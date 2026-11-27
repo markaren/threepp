@@ -2,16 +2,16 @@
 #extension GL_GOOGLE_include_directive : enable
 #include "liquid_common.glsl"
 
-// The divergence of each water cell (1/s): what its six faces carry out of it, per unit volume, less the expansion
-// the cell is asked for. 0 elsewhere.
+// The divergence of each water cell (1/s): what its six faces carry out of it, per unit volume. 0 elsewhere.
 //
-// THE EXPANSION keeps the water's volume. A divergence-free grid moves the particles, but it cannot see how close
-// together they already are, and step by step they drift into tight packs (most of all at the bottom, under the
-// weight of the water above): the water shrinks. So a cell whose particles are denser than at rest (8 a cell) is
-// asked to expand by `corr.x` of its excess each step, and the projection pushes them apart; a cell below the rest
-// density with water on all sides is asked to contract the same way. A cell at the surface is only ever pushed apart:
-// it is meant to be part empty. The excess counted is at most the rest density again: a cell particles have piled
-// into (a solid's corner) is opened up over steps, not blown apart in one (its push was the solve's fastest water).
+// THE DENSITY'S SOURCE (densityRhs) keeps the water's volume. A divergence-free grid moves the particles, but it
+// cannot see how close together they already are, and step by step they drift into tight packs: the water shrinks (a
+// jet poured into a glass, to half its volume in seconds). A cell denser than at rest (8 particles a cell, in the share
+// of it the solids leave open) is to give up corr.x of its excess this step, one below it with water on all sides to
+// take that share in; a cell at the surface is meant to be part empty and only gives. The step solves for the
+// potential whose laplacian that is and moves the particles' POSITIONS down its gradient (LiquidGrid::step,
+// liquid_density_project.comp). Asked of the pressure solve as an expansion instead, it turned into velocity, and a
+// glass of water never stopped boiling.
 //
 // THE SWEEPS' LISTS: each water cell also goes into its colour's list (pList) with its six neighbours' kinds and
 // what its air neighbours stand at (zero, or with surface tension sigma times the surface's curvature between the
@@ -41,6 +41,7 @@ void main() {
         UintBuf T = UintBuf(G.cells);
         if (T.v[ci] != 1u) {
             FloatBuf(G.divergence).v[ci] = 0.0;
+            FloatBuf(G.densityRhs).v[ci] = 0.0;
         } else {
             water     = true;
             Vec4Buf V = Vec4Buf(G.vel0);
@@ -66,9 +67,11 @@ void main() {
                 }
                 kinds |= kind << (2u * uint(k));
             }
-            const float rho    = float(IntBuf(G.accum).v[faceIdx(c) * 8 + 7]) / kFixed / 8.0;
+            // Against a wall the cell's open share holds its rest density (openShare): 8 a cell in the open.
+            const float rho    = float(IntBuf(G.accum).v[faceIdx(c) * 8 + 7]) / kFixed / 8.0 / max(openShare(ci), 0.25);
             const float excess = interior ? rho - 1.0 : max(rho - 1.0, 0.0);
-            FloatBuf(G.divergence).v[ci] = d / gH - G.corr.x * excess / gDt;
+            FloatBuf(G.densityRhs).v[ci] = -G.corr.x * excess;
+            FloatBuf(G.divergence).v[ci] = d / gH;
             colour = uint(c.x + c.y + c.z) & 1u;
             rank   = atomicAdd(sN[colour], 1u);
         }

@@ -63,7 +63,7 @@ namespace threepp::vulkan {
         float         ocean[4][4];
         std::uint64_t particles, accum, vel0, vel1, pressure, divergence, cells, solid, surfAcc, surface;
         std::uint64_t whiteState, whiteCount, whiteOffset, whiteBlocks, fieldPos, fieldPrev;
-        std::uint64_t oceanHeights, freeList, deadBlocks, cellNeed, needOffset, needBlocks, bandStats, pad0;
+        std::uint64_t oceanHeights, freeList, deadBlocks, cellNeed, needOffset, needBlocks, bandStats, densityQ;
         struct Collider {
             float a[4], b[4], vel[4];
         } col[kLiquidMaxColliders];
@@ -78,7 +78,7 @@ namespace threepp::vulkan {
             float posRadius[4], vel[4];
         } src[kLiquidMaxSources];
         // The surface as a mesh (liquid_mc_*.comp).
-        std::uint64_t mcTri, mcCount, mcOffset, mcBlocks, meshVtx, meshNrm, meshRing, meshPad;
+        std::uint64_t mcTri, mcCount, mcOffset, mcBlocks, meshVtx, meshNrm, meshRing, densityRhs;
         std::uint32_t mesh[4];// capacity (triangles), drawn this frame (triangles), ring slot, unused
         // The particles by block (liquid_bin.comp), the pressure sweeps' lists (liquid_diverge.comp), the surface's
         // curvature (liquid_curvature.comp).
@@ -153,10 +153,10 @@ namespace threepp::vulkan {
                    oceanMark = VK_NULL_HANDLE, oceanFree = VK_NULL_HANDLE, oceanNeed = VK_NULL_HANDLE,
                    oceanSpawn = VK_NULL_HANDLE, mcCount = VK_NULL_HANDLE, mcEmit = VK_NULL_HANDLE,
                    mcTail = VK_NULL_HANDLE, bin = VK_NULL_HANDLE, pressureArgs = VK_NULL_HANDLE,
-                   curvature = VK_NULL_HANDLE;
+                   curvature = VK_NULL_HANDLE, densityProject = VK_NULL_HANDLE;
         [[nodiscard]] bool ok() const {
             return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE && bin != VK_NULL_HANDLE &&
-                   pressureArgs != VK_NULL_HANDLE && curvature != VK_NULL_HANDLE;
+                   pressureArgs != VK_NULL_HANDLE && curvature != VK_NULL_HANDLE && densityProject != VK_NULL_HANDLE;
         }
 
     private:
@@ -243,7 +243,7 @@ namespace threepp::vulkan {
                 surfAcc_{}, surface_{}, whiteState_{}, whiteCount_{}, whiteOffset_{}, whiteBlocks_{}, oceanHeights_{},
                 freeList_{}, deadBlocks_{}, cellNeed_{}, needOffset_{}, needBlocks_{}, bandStats_{}, mcTri_{},
                 mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{}, binCount_{}, binOffset_{}, binBlocks_{}, binRank_{},
-                binSorted_{}, pList_{}, pArgs_{}, curvature_{};
+                binSorted_{}, pList_{}, pArgs_{}, curvature_{}, densityQ_{}, densityRhs_{};
         std::uint32_t  bins_[4]{};// blocks of kBin^3 cells per axis, all of them
         std::uint32_t* meshRingPtr_    = nullptr;// meshRing_ mapped
         bool           mcTriUploaded_ = false;

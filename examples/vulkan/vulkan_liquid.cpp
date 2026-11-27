@@ -22,8 +22,8 @@
 //   ocean a 6 m box of the FFT ocean round a rock, open on every side and below: the sea's waves come in, break
 //         on the rock and leave; the ocean is not drawn over the box (DisplacedMesh::holes) and the box's surface
 //         is drawn with the ocean's own material, as the sea's surface
-//   glass water poured into a tumbler on a table (GridLiquid::Vessel), at 1.5 mm cells, where surface tension
-//         (on by default, water's) is stronger than gravity at a cell's scale
+//   glass water poured from a jug into a tumbler on a table (GridLiquid::Vessel), at 1.5 mm cells, where surface
+//         tension (on by default, water's) is stronger than gravity at a cell's scale
 //
 // Whitewater (spray, foam, bubbles) is on; --no-white turns it off. Its sizes are the tanks': the glass has none.
 //
@@ -35,6 +35,8 @@
 //            --step S    the solver's step, seconds (default 1/240)
 //            --corr C    the density correction (default 0.3)
 //            --bare      the glass scene without its drawn glass
+//            --pt N      path trace each --shot / --film frame at N samples a pixel, the water held where the frame's
+//                        solve left it (water seen through a glass: the frame's own shade leaves it noisy)
 
 #include "capture_util.hpp"
 
@@ -233,6 +235,7 @@ int main(int argc, char** argv) {
     float       stepDt   = -1.f;// --step S: the solver's step (default: the solver's)
     float       corr     = -1.f;// --corr C: the density correction (default: the solver's)
     bool        bare     = false;// --bare: the glass scene without its drawn glass (to see the particles)
+    int         ptSamples = 0;   // --pt N: --shot / --film frames path traced at N samples a pixel
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--shot" && i + 1 < argc) shotPath = argv[++i];
@@ -255,6 +258,7 @@ int main(int argc, char** argv) {
         else if (a == "--step" && i + 1 < argc) stepDt = float(std::atof(argv[++i]));
         else if (a == "--corr" && i + 1 < argc) corr = float(std::atof(argv[++i]));
         else if (a == "--bare") bare = true;
+        else if (a == "--pt" && i + 1 < argc) ptSamples = std::atoi(argv[++i]);
     }
     const capture::Args cap      = capture::parseArgs(argc, argv);
     const bool          headless = !shotPath.empty() || !filmDir.empty() || bench || probe;
@@ -356,6 +360,7 @@ int main(int argc, char** argv) {
     // The tumbler's wall up its middle (radius, height), 3.6 mm thick: 6.8 cm across at the foot, 7.6 cm at the rim,
     // 10.5 cm tall; its base on the table (the box's floor). The water sees the same profile (GridLiquid::Vessel).
     const std::vector<Vector2> glassProfile{{0.f, 0.0018f}, {0.034f, 0.0018f}, {0.038f, 0.105f}};
+    constexpr double           kGlassPour = 2.3;// s the jug pours
     const float                glassWall = 0.0036f;
     if (glassScene) {
         // The drawn glass: the profile's outline (out along its outer side, round the rim, back down its inner side to
@@ -389,9 +394,10 @@ int main(int argc, char** argv) {
             outline.emplace_back(rim + right * (h * std::cos(a)) + up * (h * std::sin(a)));
         }
         outline.insert(outline.end(), inner.rbegin(), inner.rend());
+        // Polished: a rough glass's refraction is sampled and denoised, and read frosted.
         auto glassMat = MeshPhysicalMaterial::create(MeshPhysicalMaterial::Params{}
                                                              .color(Color(0xffffff))
-                                                             .roughness(0.02f)
+                                                             .roughness(0.f)
                                                              .metalness(0.f)
                                                              .transmission(1.f)
                                                              .ior(1.5f)
@@ -448,14 +454,14 @@ int main(int argc, char** argv) {
         v.profile   = glassProfile;
         v.thickness = glassWall;
         gl.vessels.push_back(v);
-        // A stream from 5 cm over the rim (a carafe's spout), a little off the axis: 57 ml a second, the glass full
-        // in about 7 s. The ball passes that at its speed (pi r^2 v): a source made to pour more than it can pass
-        // packs its water.
+        // A jug's pour from 5 cm over the rim, a little off the axis: 150 ml a second for 2.3 s, the glass nine
+        // tenths full (a trickle, at a third of that, filled it in slow motion), then the water settles. The ball
+        // passes that at its speed (pi r^2 v): a source made to pour more than it can pass packs its water.
         ParticleField::GridLiquid::Source s;
         s.position.set(0.012f, 0.155f, 0.f);
-        s.radius   = 0.0055f;
-        s.velocity.set(0.f, -0.6f, 0.f);
-        s.rate     = 5.7e-5f;
+        s.radius   = 0.006f;
+        s.velocity.set(0.f, -1.3f, 0.f);
+        s.rate     = 1.47e-4f;
         gl.sources.push_back(s);
     } else {
         std::fprintf(stderr, "unknown --scene %s (dam, ball, jet, still, waves, ocean, glass)\n", sceneName.c_str());
@@ -526,7 +532,7 @@ int main(int argc, char** argv) {
     waterGeo->setDrawRange(0, 0);
     auto waterMat = MeshPhysicalMaterial::create(MeshPhysicalMaterial::Params{}
                                                           .color(Color(0xd4f0f4))
-                                                          .roughness(0.03f)
+                                                          .roughness(glassScene ? 0.f : 0.03f)
                                                           .metalness(0.f)
                                                           .transmission(1.f)
                                                           .ior(1.333f)
@@ -620,6 +626,7 @@ int main(int argc, char** argv) {
                 for (std::uint32_t i = 0; i < oc.gx; ++i)
                     oc.height[i + std::size_t(oc.gx) * j] = waveHeight(x0 + (x1 - x0) * float(i) / float(oc.gx - 1), t);
         }
+        if (glassScene) gl.sources[0].rate = t < kGlassPour ? 1.47e-4f : 0.f;
         gl.time = t;
         renderer.setSimTime(t);
     };
@@ -763,6 +770,12 @@ int main(int argc, char** argv) {
     });
 
     const double kFrame = 1.0 / double(std::max(fps, 1));
+    // The path trace (--pt): enough bounces for a ray through a glass and the water in it and out again (each face
+    // a bounce), and fireflies clamped (the sun through the water onto the table).
+    VulkanRenderer::PathTraceParams ptParams;
+    ptParams.samplesPerFrame = 16;
+    ptParams.maxBounces      = 16;
+    ptParams.fireflyClamp    = 8.f;
     gl.maxStepsPerFrame = std::max<std::uint32_t>(8u, std::uint32_t(std::ceil(kFrame / gl.stepDt)) + 1u);
 
     if (probe) {
@@ -903,7 +916,8 @@ int main(int argc, char** argv) {
             if (i > 0) {
                 char name[64];
                 std::snprintf(name, sizeof(name), "f%05d.png", i - 1);
-                renderer.writeFramebuffer((fs::path(filmDir) / name).string());
+                if (ptSamples > 0) renderer.pathTraceToFile(scene, camera, fs::path(filmDir) / name, std::uint32_t(ptSamples), ptParams);
+                else renderer.writeFramebuffer((fs::path(filmDir) / name).string());
             }
             refresh();
             if (i % 30 == 0) std::printf("[film] frame %d/%d, %u particles, surface %.1f ms\n", i, n, state.particles, meshMs);
@@ -923,7 +937,8 @@ int main(int argc, char** argv) {
             canvas.animateOnce([&] { renderer.render(scene, camera); });
             if (i >= warm - 1) refresh();
         }
-        renderer.writeFramebuffer(shotPath);
+        if (ptSamples > 0) renderer.pathTraceToFile(scene, camera, shotPath, std::uint32_t(ptSamples), ptParams);
+        else renderer.writeFramebuffer(shotPath);
         std::printf("[shot] %s (%s at t=%.2f s, %u particles, surface %.1f ms)\n", shotPath.c_str(), sceneName.c_str(),
                     double(shotT), state.particles, meshMs);
         return 0;

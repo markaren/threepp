@@ -888,10 +888,11 @@ namespace threepp {
             float         overRelaxation     = 1.7f;// of the pressure solve (1 = plain Gauss-Seidel, < 2)
             Vector3       gravity{0.f, -9.81f, 0.f};
             float         maxSpeed = 30.f;// m/s cap on a particle's speed
-            // The share of a cell's excess particle density (over 8 a cell) the pressure solve pushes out in a step of
-            // 1/240 s (a shorter step, as much a second), and the share of a submerged cell's shortfall it draws in:
-            // what keeps the water's volume (0 = off, and the particles slowly pack tighter: a tank loses a fifth of
-            // its water in a few seconds of sloshing, a jet poured into a glass two thirds).
+            // The share of a cell's excess particle density (over 8 a cell) a step of 1/240 s undoes (a shorter step,
+            // as much a second), and of a submerged cell's shortfall: the particles' positions are moved down the
+            // gradient of a potential solved for it (an implicit density projection), their velocities kept. What
+            // keeps the water's volume (0 = off, and the particles slowly pack tighter: a tank loses a fifth of its
+            // water in a few seconds of sloshing, a jet poured into a glass half).
             float         densityCorrection = 0.3f;
             float         surfaceTension    = 0.0728f;// N/m (SURFACE TENSION above): water against air; 0 for none
             // The surface: the kernel's radius and the particle radius it keeps, in cells.

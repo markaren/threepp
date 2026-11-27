@@ -58,10 +58,33 @@ void main() {
         c[a] = g / gH;
     }
 
+    // The density's projection (LiquidGrid::step): the displacement on the faces (pc.a0, 0 when off), trilinear in each
+    // component's lattice like the velocity, added to the position alone, at most half a cell a step.
+    vec3 shift = vec3(0.0);
+    if (pc.a0 != 0ul) {
+        Vec4Buf D = Vec4Buf(pc.a0);
+        for (int a = 0; a < 3; ++a) {
+            ivec3 lim = gRes;
+            lim[a] += 1;
+            vec3 q = xc - 0.5;
+            q[a] += 0.5;
+            q             = clamp(q, vec3(0.0), vec3(lim - 1));
+            const ivec3 b = min(ivec3(floor(q)), lim - 2);
+            const vec3  f = q - vec3(b);
+            for (int k = 0; k < 8; ++k) {
+                const ivec3 o  = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+                const vec3  wv = mix(1.0 - f, f, vec3(o));
+                shift[a] += wv.x * wv.y * wv.z * D.v[faceIdx(b + o)][a];
+            }
+        }
+        const float s = length(shift);
+        if (s > 0.5 * gH) shift *= 0.5 * gH / s;
+    }
+
     // The move, then the walls and the solids. A particle that leaves through a side open to the sea is the sea's
     // from then on: its slot is freed.
     const vec3 from = x;
-    x += gDt * v;
+    x += gDt * v + shift;
     const vec3 lo = gBox + kSkin * gH, hi = gBox + vec3(gRes) * gH - kSkin * gH;
     for (int a = 0; a < 3; ++a) {
         const bool under = x[a] < lo[a], over = x[a] > hi[a];
@@ -107,16 +130,6 @@ void main() {
             const float vn = dot(v - sv, nrm);
             if (vn < 0.0) v -= vn * nrm;
             d = solidSdf(x, sv);
-        }
-        // Out of the grid's solid cells too (liquid_solid.comp: a cell is solid when a solid comes within half a cell
-        // of its centre): the solve treats such a cell as the solid's, and the water in it was invisible to it, held
-        // still by the solid's faces, and piled up there (most of a glass's water ended in its walls' cells).
-        vec3 sc;
-        for (int k = 0; k < 3 && solidCell(particleCell(x), sc); ++k) {
-            const vec3 nrm = solidNormal(x);
-            x += 0.5 * gH * nrm;
-            const float vn = dot(v - sv, nrm);
-            if (vn < 0.0) v -= vn * nrm;
         }
     }
     const float sp = length(v);

@@ -5,8 +5,11 @@
 // One half-sweep of red-black Gauss-Seidel, over-relaxed, of laplacian(p) = div(u) on the water cells: the cells
 // of colour pc.parity ((i + j + k) & 1) take their new value from their six neighbours, which are all of the other
 // colour, so the half-sweep updates in place. Air is p = 0 (the free surface; with surface tension the pressure
-// just inside it), a wall or a solid is no flow across it (left out of the stencil). p here is the pressure times dt over the water's density, so the projection
-// subtracts its gradient as it is.
+// just inside it), a wall or a solid is no flow across it (left out of the stencil). p here is the pressure times dt
+// over the water's density, so the projection subtracts its gradient as it is.
+//
+// pc.n 1 solves the density's potential instead (densityQ for densityRhs; LiquidGrid::step): the same sweep, with the
+// air and the sea at 0 and no surface tension.
 //
 // A thread a water cell of the colour, from its list (liquid_diverge.comp made it, with the neighbours' kinds and
 // what its air neighbours stand at: zero, or with surface tension the pressure just inside the surface;
@@ -22,7 +25,8 @@ void main() {
     const uint  first = pc.parity == 0u ? 0u : uint(gRes.x * gRes.y * gRes.z);
     const uvec4 e     = UVec4Buf(G.pList).v[first + id];
     const int   ci    = int(e.x);
-    FloatBuf    Pr    = FloatBuf(G.pressure);
+    const bool  dens  = pc.n == 1u;
+    FloatBuf    Pr    = FloatBuf(dens ? G.densityQ : G.pressure);
     float       sum = 0.0, n = 0.0;
     for (int k = 0; k < 6; ++k) {
         const uint kind = (e.y >> (2u * uint(k))) & 3u;
@@ -35,11 +39,11 @@ void main() {
             // Beyond an open side lies the sea, at its own pressure.
             ivec3 q = ivec3(ci % gRes.x, (ci / gRes.x) % gRes.y, ci / (gRes.x * gRes.y));
             q[k >> 1] += (k & 1) == 0 ? 1 : -1;
-            sum += seaPressure(q);
+            if (!dens) sum += seaPressure(q);
         }
     }
     if (n == 0.0) return;
-    sum += uintBitsToFloat(e.z);
-    const float gs = (sum - gH * gH * FloatBuf(G.divergence).v[ci]) / n;
+    if (!dens) sum += uintBitsToFloat(e.z);
+    const float gs = (sum - gH * gH * FloatBuf(dens ? G.densityRhs : G.divergence).v[ci]) / n;
     Pr.v[ci]       = mix(Pr.v[ci], gs, G.misc.y);
 }

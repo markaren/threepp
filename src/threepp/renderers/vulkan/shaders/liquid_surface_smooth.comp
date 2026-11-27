@@ -23,12 +23,12 @@ void main() {
     const int   ci  = cellIdx(c);
     const float phi = src.v[ci];
     vec3        sv;
-    if (solidCell(c, sv)) {
+    if (solidKind(c)) {
         float s = 0.0, n = 0.0;
         for (int k = 0; k < 6; ++k) {
             ivec3 q = c;
             q[k >> 1] += (k & 1) == 0 ? 1 : -1;
-            if (!inCells(q) || solidCell(q, sv)) continue;
+            if (!inCells(q) || solidKind(q)) continue;
             s += src.v[cellIdx(q)];
             n += 1.0;
         }
@@ -43,7 +43,7 @@ void main() {
     for (int k = 0; k < 6; ++k) {
         ivec3 q = c;
         q[k >> 1] += (k & 1) == 0 ? 1 : -1;
-        sum += inCells(q) && !solidCell(q, sv) ? src.v[cellIdx(q)] : phi;
+        sum += inCells(q) && !solidKind(q) ? src.v[cellIdx(q)] : phi;
     }
     dst.v[ci] = mix(phi, sum / 6.0, 0.5);
 }

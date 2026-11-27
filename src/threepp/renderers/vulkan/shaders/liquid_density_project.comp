@@ -1,0 +1,33 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// The density's projection, 2 of 2: the displacement on each face, minus the gradient of the density's potential
+// (densityQ, solved by liquid_pressure.comp with pc.n 1) across it, where water is on either side (air and the sea at
+// 0); none across a wall's or a solid's face. Written into pc.a2 (the velocity buffer the extrapolation left free),
+// vec4 per face texel like a velocity: G2P adds it to the particles' positions.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    setup();
+    const ivec3 t = ivec3(gl_GlobalInvocationID);
+    if (!inFaces(t)) return;
+    UintBuf  T = UintBuf(G.cells);
+    FloatBuf Q = FloatBuf(G.densityQ);
+    vec3     dx = vec3(0.0);
+    for (int a = 0; a < 3; ++a) {
+        if (!faceExists(a, t)) continue;
+        float sv;
+        if (solidFace(a, t, sv)) continue;
+        const ivec3 b   = t - unitAxis(a);
+        const bool  bIn = inCells(b), tIn = inCells(t);
+        const bool  bW  = bIn && T.v[cellIdx(b)] == 1u;
+        const bool  tW  = tIn && T.v[cellIdx(t)] == 1u;
+        if (!bW && !tW) continue;
+        const float qb = bW ? Q.v[cellIdx(b)] : 0.0;
+        const float qt = tW ? Q.v[cellIdx(t)] : 0.0;
+        dx[a]          = -(qt - qb) / gH;
+    }
+    Vec4Buf(pc.a2).v[faceIdx(t)] = vec4(dx, 0.0);
+}

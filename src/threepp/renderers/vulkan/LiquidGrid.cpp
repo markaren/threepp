@@ -31,6 +31,7 @@
 #include "threepp/renderers/vulkan/shaders/liquid_bin.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_pressure_args.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_curvature.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_density_project.comp.spv.h"
 
 #include "threepp/extras/pointcloud/MarchingCubes.hpp"
 #include "threepp/math/MathUtils.hpp"
@@ -128,13 +129,14 @@ LiquidPipelines::LiquidPipelines(VulkanContext& ctx) : ctx_(ctx) {
     bin            = make(kLiquidBinCompSpv, sizeof(kLiquidBinCompSpv), "liquid_bin");
     pressureArgs   = make(kLiquidPressureArgsCompSpv, sizeof(kLiquidPressureArgsCompSpv), "liquid_pressure_args");
     curvature      = make(kLiquidCurvatureCompSpv, sizeof(kLiquidCurvatureCompSpv), "liquid_curvature");
+    densityProject = make(kLiquidDensityProjectCompSpv, sizeof(kLiquidDensityProjectCompSpv), "liquid_density_project");
 }
 
 LiquidPipelines::~LiquidPipelines() {
     const VkDevice d = ctx_.device();
     for (VkPipeline p : {solid, seed, emit, p2g, grid, diverge, pressure, project, extrapolate, g2p, surfaceSplat,
                          surfaceResolve, surfaceSmooth, whiteCount, scan, whiteSpawn, whiteUpdate, oceanMark, oceanFree,
-                         oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail, bin, pressureArgs, curvature})
+                         oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail, bin, pressureArgs, curvature, densityProject})
         if (p) vkDestroyPipeline(d, p, nullptr);
     if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
 }
@@ -196,6 +198,8 @@ std::unique_ptr<LiquidGrid> LiquidGrid::create(VulkanContext& ctx, const std::in
     mk(g->binSorted_, VkDeviceSize(g->maxParticles_) * 4);
     mk(g->pList_, cells * 2 * 16);
     mk(g->curvature_, cells * 4);
+    mk(g->densityQ_, cells * 4);
+    mk(g->densityRhs_, cells * 4);
     g->pArgs_ = createBuffer(ctx.allocator(), ctx.device(), 64, kUsage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                              VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
     ok = ok && g->pArgs_.handle != VK_NULL_HANDLE && g->pArgs_.address != 0;
@@ -208,7 +212,7 @@ LiquidGrid::~LiquidGrid() {
                       &surfAcc_, &surface_, &whiteState_, &whiteCount_, &whiteOffset_, &whiteBlocks_, &oceanHeights_,
                       &freeList_, &deadBlocks_, &cellNeed_, &needOffset_, &needBlocks_, &bandStats_, &mcTri_, &mcCount_,
                       &mcOffset_, &mcBlocks_, &meshRing_, &binCount_, &binOffset_, &binBlocks_, &binRank_, &binSorted_,
-                      &pList_, &pArgs_, &curvature_})
+                      &pList_, &pArgs_, &curvature_, &densityQ_, &densityRhs_})
         destroyBuffer(ctx_.allocator(), *b);
 }
 
@@ -440,8 +444,8 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
     G.misc[1] = std::clamp(gl.overRelaxation, 0.1f, 1.98f);
     G.misc[2] = std::clamp(gl.surfaceRadius, 0.75f, 3.f);
     G.misc[3] = std::clamp(gl.particleRadius, 0.f, G.misc[2]);
-    // densityCorrection is the share a step of 1/240 s pushes out; a shorter step pushes out as much a second (the
-    // capillary limit's steps at 1.5 mm cells are a ninth of a frame: per step it would act several times as fast).
+    // densityCorrection is the share of a cell's excess density a step of 1/240 s moves the particles to undo; a
+    // shorter step undoes as much a second.
     G.corr[0] = 1.f - std::pow(1.f - std::clamp(gl.densityCorrection, 0.f, 1.f), dt * 240.f);
     // The whitewater (shaders/liquid_white_*.comp).
     const auto& ww = gl.whitewater;
@@ -512,6 +516,8 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
     G.pList      = pList_.address;
     G.pArgs      = pArgs_.address;
     G.curvature  = curvature_.address;
+    G.densityQ   = densityQ_.address;
+    G.densityRhs = densityRhs_.address;
     std::memcpy(G.bins, bins_, sizeof(bins_));
     G.head2[1] = sigma / 1000.f;// over the water's density
     // The vessels: their profiles' points packed in order, as many vessels as fit.
@@ -689,7 +695,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
         vkCmdUpdateBuffer(cb, oceanHeights_.handle, 0, plan.oceanHeights.size() * sizeof(float), plan.oceanHeights.data());
     if (plan.reset) {
         for (Buffer* b : {&vel_[0], &vel_[1], &pressure_, &solid_, &cells_, &surface_, &whiteState_, &whiteBlocks_,
-                          &accum_, &bandStats_})
+                          &accum_, &bandStats_, &densityQ_})
             vkCmdFillBuffer(cb, b->handle, 0, VK_WHOLE_SIZE, 0u);
         // A piece of the sea starts with every slot free: -1 everywhere, so every particle's w says dead.
         if (plan.ocean) vkCmdFillBuffer(cb, particles_.handle, 0, VK_WHOLE_SIZE, 0xBF800000u);
@@ -928,9 +934,35 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
     }
     velFinal_ = static_cast<int>(par);
 
+    // THE DENSITY'S PROJECTION (Kugelstadt et al. 2019): the potential whose laplacian is the cells' excess density
+    // (liquid_diverge.comp), solved on the sweeps' lists like the pressure (air and the sea at 0, the solids walls),
+    // its gradient a displacement on the faces (into the velocity buffer the extrapolation left free), which G2P adds
+    // to the particles' positions alone. The water keeps its volume without being given the velocity of it.
+    const bool density = plan.globals.corr[0] > 0.f;
+    if (density) {
+        bind(pl.pressure);
+        pc.n = 1;
+        for (std::uint32_t i = 0; i < std::max(plan.iterations / 2u, 10u); ++i) {
+            for (std::uint32_t colour = 0; colour < 2; ++colour) {
+                pc.parity = colour;
+                push();
+                vkCmdDispatchIndirect(cb, pArgs_.handle, VkDeviceSize(colour) * 16);
+                computeBarrier(cb);
+            }
+        }
+        pc.n  = 0;
+        pc.a2 = vel_[1 - par].address;
+        bind(pl.densityProject);
+        push();
+        vkCmdDispatch(cb, fx, fy, fz);
+        computeBarrier(cb);
+        pc.a2 = 0;
+    }
+
     // G2P and the move.
     bind(pl.g2p);
     pc.parity = par;
+    pc.a0     = density ? vel_[1 - par].address : 0;
     push();
     vkCmdDispatch(cb, groups(count, kParticleGroup), 1, 1);
     computeBarrier(cb);
