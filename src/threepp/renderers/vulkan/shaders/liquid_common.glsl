@@ -94,6 +94,11 @@ struct LSource {// a ball that pours water
     vec4 posRadius;
     vec4 vel;
 };
+struct LVessel {// a solid of revolution about a vertical axis: its profile swept round it, thickened
+    vec4 pos; // xyz the foot of its axis (world), w half its wall's thickness
+    vec4 vel; // xyz its velocity, w its first profile point (vesselPts)
+    vec4 info;// x its profile points, y the widest radius its wall reaches, z w the heights it spans (above its foot)
+};
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Globals {
     ivec4    res; // xyz cells per axis
@@ -166,11 +171,15 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     uint64_t pList;    // uvec2 per cell: the water cells, the red from 0 and the black from res.x * res.y * res.z,
                        // each its index and its six neighbours' kinds (2 bits each, liquid_pressure.comp)
     uint64_t pArgs;    // uint[16]: [0..2] the red sweep's dispatch, [4..6] the black's, [8] red cells, [9] black cells
-    uint64_t binPad;
+    uint64_t curvature;// float per cell: the surface's curvature (1/m, liquid_curvature.comp), with surface tension
     uvec4    bins;     // xyz blocks per axis, w all of them
+    LVessel  vessels[4];   // kLiquidMaxVessels
+    vec4     vesselPts[32];// the vessels' profile points (radius, height), two a row (kLiquidMaxVesselPoints)
+    vec4     head2;        // x vessels, y surface tension over the water's density (m^3/s^2; 0: none)
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer Vec4Buf { vec4 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer UVec4Buf { uvec4 v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer UVec2Buf { uvec2 v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer IntBuf { int v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer UintBuf { uint v[]; };
@@ -204,7 +213,7 @@ void setup() {
     gH       = G.box.w;
     gGravity = G.phys.xyz;
     gDt      = G.phys.w;
-    gSolids  = G.head.x + G.head.y > 0.5;
+    gSolids  = G.head.x + G.head.y + G.head2.x > 0.5;
     gOpen    = uint(G.ocean0.x + 0.5);
 }
 
@@ -227,6 +236,48 @@ ivec3 unitAxis(int axis) {
 }
 
 vec3 worldOfCell(ivec3 c) { return gBox + (vec3(c) + 0.5) * gH; }
+
+// Vessel point j (its radius, its height above the vessel's foot).
+vec2 vesselPoint(int j) {
+    const vec4 r = G.vesselPts[j >> 1];
+    return (j & 1) == 0 ? r.xy : r.zw;
+}
+
+// Vessel i's wall, at world point w: the signed distance (negative in the wall), or a lower bound of it once that is
+// beyond `far` (its bounding cylinder).
+float vesselSdf(int i, vec3 w, float far) {
+    const LVessel V = G.vessels[i];
+    const vec3    q = w - V.pos.xyz;
+    const vec2    p = vec2(length(q.xz), q.y);// a solid of revolution: its distance is its profile's, in that plane
+    const float   b = max(p.x - V.info.y, max(V.info.z - p.y, p.y - V.info.w));
+    if (b > far) return b;
+    const int first = int(V.vel.w + 0.5), n = int(V.info.x + 0.5);
+    float     d     = n == 1 ? length(p - vesselPoint(first)) : 1e9;
+    for (int k = 0; k + 1 < n; ++k) {
+        const vec2  a  = vesselPoint(first + k), ab = vesselPoint(first + k + 1) - a;
+        const float t  = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-12), 0.0, 1.0);
+        d              = min(d, length(p - a - ab * t));
+    }
+    return d - V.pos.w;
+}
+
+// Does world point w lie inside vessel i: within the outline its profile and its axis close (below its rim), and
+// out of its wall?
+bool inVessel(int i, vec3 w) {
+    const LVessel V     = G.vessels[i];
+    const int     first = int(V.vel.w + 0.5), n = int(V.info.x + 0.5);
+    if (n < 2) return false;
+    const vec3 q   = w - V.pos.xyz;
+    const vec2 p   = vec2(length(q.xz), q.y);
+    const vec2 top = vec2(0.0, vesselPoint(first + n - 1).y);// on the axis at the rim's height
+    bool       inside = false;
+    for (int k = 0; k <= n; ++k) {// the outline: the profile, then to the axis at the rim, then down to the start
+        const vec2 a = k < n ? vesselPoint(first + k) : top;
+        const vec2 b = k + 1 < n ? vesselPoint(first + k + 1) : (k + 1 == n ? top : vesselPoint(first));
+        if ((a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y)) inside = !inside;
+    }
+    return inside && vesselSdf(i, w, 1e9) > 0.0;
+}
 
 // Signed distance to the nearest solid (negative inside) and that solid's surface velocity.
 float solidSdf(vec3 w, out vec3 vel) {
@@ -252,6 +303,14 @@ float solidSdf(vec3 w, out vec3 vel) {
         if (d < best) {
             best = d;
             vel  = G.boxes[i].vel.xyz;
+        }
+    }
+    const int nv = int(G.head2.x);
+    for (int i = 0; i < nv; ++i) {
+        const float d = vesselSdf(i, w, best);
+        if (d < best) {
+            best = d;
+            vel  = G.vessels[i].vel.xyz;
         }
     }
     return best;
@@ -365,8 +424,11 @@ bool seaWater(ivec3 q) {
     return w.y < oceanHeight(xz, false);
 }
 
-// Is face `axis` of texel c a wall's (a closed side of the box) or a solid's (a solid cell on either side)? `vel` is
-// then the velocity the face holds: 0 on a closed side, the solid's along the axis on a solid's. A face on an open
+// Is face `axis` of texel c a wall's (a closed side of the box) or a solid's (a solid cell on one side and the water's
+// or the air's on the other)? `vel` is then the velocity the face holds: 0 on a closed side, the solid's along the axis
+// on a solid's. A face between two solid cells is neither (solidInterior): it holds no velocity until the extrapolation
+// gives it the water's, so water slides along a solid (a glass's wall) instead of dragging on the solid's own velocity
+// in the half cell next to it, where it slowed and piled up. A face on an open
 // side is the water's, between the box and the sea; an open BOTTOM moves with the sea (its vertical orbital velocity
 // there): in deep water the column under the box breathes with the waves over it, which a floor at the sea's
 // hydrostatic pressure (or a wall) would not let a shallow box do: its long waves would run slow.
@@ -382,10 +444,15 @@ bool solidFace(int axis, ivec3 c, out float vel) {
     vec3       sa, sb;
     const bool a = solidCell(c - unitAxis(axis), sa);
     const bool b = solidCell(c, sb);
-    if (!a && !b) return false;
-    const vec3 s = (a && b) ? 0.5 * (sa + sb) : (a ? sa : sb);
-    vel          = s[axis];
+    if (a == b) return false;
+    vel = (a ? sa : sb)[axis];
     return true;
+}
+
+// Does face `axis` of texel c lie between two solid cells (solidFace above)?
+bool solidInterior(int axis, ivec3 c) {
+    vec3 s;
+    return c[axis] > 0 && c[axis] < gRes[axis] && solidCell(c - unitAxis(axis), s) && solidCell(c, s);
 }
 
 // A stateless random stream: three uniforms in [0, 1) from three integers.
@@ -412,6 +479,15 @@ ivec3 particleCell(vec3 x) { return clamp(ivec3(floor((x - gBox) / gH)), ivec3(0
 uint  blockIdx(ivec3 b) { return uint(b.x) + G.bins.x * (uint(b.y) + G.bins.y * uint(b.z)); }
 // Where block b's particles start in binSorted.
 uint binStart(uint b) { return UintBuf(G.binOffset).v[b] + UintBuf(G.binBlocks).v[4u + b / 1024u]; }
+
+// The pressure (the solve's units: times dt over the water's density) an air cell `airCell` stands at beside the water
+// cell `waterCell`: the air's zero, or with surface tension sigma times the surface's curvature between them (the
+// pressure just inside the surface: a drop's 2 sigma / r).
+float airPressure(int waterCell, int airCell) {
+    if (G.head2.y <= 0.0) return 0.0;
+    FloatBuf K = FloatBuf(G.curvature);
+    return G.head2.y * gDt * 0.5 * (K.v[waterCell] + K.v[airCell]);
+}
 
 // A cell-centred scalar (the surface) anywhere, `xc` in cell coordinates: trilinear over the centres, clamped.
 float sampleCells(FloatBuf b, vec3 xc) {
@@ -455,10 +531,20 @@ vec3 sampleFaces(Vec4Buf V, vec3 xc) {
 const ivec3 kMcCorner[8] = ivec3[](ivec3(0, 0, 0), ivec3(1, 0, 0), ivec3(1, 1, 0), ivec3(0, 1, 0),
                                    ivec3(0, 0, 1), ivec3(1, 0, 1), ivec3(1, 1, 1), ivec3(0, 1, 1));
 
+// Against a solid the water's mesh ends just short of the solid's own surface, not on the stairs of the solid's cells,
+// which the particles keep out of: the surface runs on into the solid's first layer (liquid_surface_smooth.comp) and
+// is cut there by the solid's distance, a sixth of a cell before it. Short of it, not into it: a renderer that takes
+// each surface it meets for one between air and its material draws water whose mesh runs inside a glass's wall with
+// the glass's inner face as glass to air while the ray is in the water, and lit it in spikes.
 float mcPhi(ivec3 p) {
     const ivec3 c = p - 1;
     if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, gRes))) return G.misc.z * gH;
-    return FloatBuf(G.surface).v[cellIdx(c)];
+    float phi = FloatBuf(G.surface).v[cellIdx(c)];
+    if (gSolids && phi < 0.0) {
+        vec3 sv;
+        phi = max(phi, (1.0 / 6.0) * gH - solidSdf(worldOfCell(c), sv));
+    }
+    return phi;
 }
 
 int mcCubeIdx(ivec3 q) {

@@ -10,12 +10,15 @@
 // weight of the water above): the water shrinks. So a cell whose particles are denser than at rest (8 a cell) is
 // asked to expand by `corr.x` of its excess each step, and the projection pushes them apart; a cell below the rest
 // density with water on all sides is asked to contract the same way. A cell at the surface is only ever pushed apart:
-// it is meant to be part empty.
+// it is meant to be part empty. The excess counted is at most the rest density again: a cell particles have piled
+// into (a solid's corner) is opened up over steps, not blown apart in one (its push was the solve's fastest water).
 //
-// THE SWEEPS' LISTS: each water cell also goes into its colour's list (pList) with its six neighbours' kinds, which
-// hold for the whole solve, so a sweep visits the water cells only and reads no cell kinds (liquid_pressure.comp).
-// A workgroup counts its cells in shared memory and takes its places in the list with one atomic a colour; the
-// order the lists come out in does not matter, since a cell of one colour reads only cells of the other.
+// THE SWEEPS' LISTS: each water cell also goes into its colour's list (pList) with its six neighbours' kinds and
+// what its air neighbours stand at (zero, or with surface tension sigma times the surface's curvature between the
+// two cells: the pressure just inside the surface), which hold for the whole solve, so a sweep visits the water
+// cells only and reads no cell kinds (liquid_pressure.comp). A workgroup counts its cells in shared memory and takes
+// its places in the list with one atomic a colour; the order the lists come out in does not matter, since a cell of
+// one colour reads only cells of the other.
 
 layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
 
@@ -29,9 +32,10 @@ void main() {
     memoryBarrierShared();
     barrier();
 
-    bool water  = false;
-    uint colour = 0u, rank = 0u, kinds = 0u;
-    int  ci     = 0;
+    bool  water  = false;
+    uint  colour = 0u, rank = 0u, kinds = 0u;
+    int   ci     = 0;
+    float air    = 0.0;// the air neighbours' pressure, summed
     if (inCells(c)) {
         ci        = cellIdx(c);
         UintBuf T = UintBuf(G.cells);
@@ -55,7 +59,10 @@ void main() {
                 } else {
                     const uint t = T.v[cellIdx(q)];
                     kind         = t == 2u ? 0u : (t == 1u ? 2u : 1u);
-                    if (t == 0u) interior = false;
+                    if (t == 0u) {
+                        interior = false;
+                        air += airPressure(ci, cellIdx(q));
+                    }
                 }
                 kinds |= kind << (2u * uint(k));
             }
@@ -77,6 +84,6 @@ void main() {
     barrier();
     if (water) {
         const uint first = colour == 0u ? 0u : uint(gRes.x * gRes.y * gRes.z);
-        UVec2Buf(G.pList).v[first + sBase[colour] + rank] = uvec2(uint(ci), kinds);
+        UVec4Buf(G.pList).v[first + sBase[colour] + rank] = uvec4(uint(ci), kinds, floatBitsToUint(air), 0u);
     }
 }

@@ -1,0 +1,44 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// Surface tension, 1 of 2: the surface's curvature at each cell centre near it, from its signed distance (after the
+// smoothing): kappa = div(grad phi / |grad phi|), 1/m, positive where the water bulges out (a drop of radius r: 2 / r).
+// Central differences, the grid's edge read as its own value; held to one over a cell (the grid resolves nothing
+// tighter); 0 away from the surface and where the distance is flat. liquid_diverge.comp and liquid_project.comp
+// read it (airPressure in liquid_common.glsl).
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+FloatBuf gS;
+float    phiAt(ivec3 c) { return gS.v[cellIdx(clamp(c, ivec3(0), gRes - 1))]; }
+
+void main() {
+    setup();
+    const ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (!inCells(c)) return;
+    gS            = FloatBuf(G.surface);
+    const float p = phiAt(c);
+    float       k = 0.0;
+    if (abs(p) < 3.0 * gH) {
+        const ivec3 X = ivec3(1, 0, 0), Y = ivec3(0, 1, 0), Z = ivec3(0, 0, 1);
+        const float h2  = gH * gH;
+        const float px  = (phiAt(c + X) - phiAt(c - X)) / (2.0 * gH);
+        const float py  = (phiAt(c + Y) - phiAt(c - Y)) / (2.0 * gH);
+        const float pz  = (phiAt(c + Z) - phiAt(c - Z)) / (2.0 * gH);
+        const float pxx = (phiAt(c + X) - 2.0 * p + phiAt(c - X)) / h2;
+        const float pyy = (phiAt(c + Y) - 2.0 * p + phiAt(c - Y)) / h2;
+        const float pzz = (phiAt(c + Z) - 2.0 * p + phiAt(c - Z)) / h2;
+        const float pxy = (phiAt(c + X + Y) - phiAt(c + X - Y) - phiAt(c - X + Y) + phiAt(c - X - Y)) / (4.0 * h2);
+        const float pxz = (phiAt(c + X + Z) - phiAt(c + X - Z) - phiAt(c - X + Z) + phiAt(c - X - Z)) / (4.0 * h2);
+        const float pyz = (phiAt(c + Y + Z) - phiAt(c + Y - Z) - phiAt(c - Y + Z) + phiAt(c - Y - Z)) / (4.0 * h2);
+        const float g2  = px * px + py * py + pz * pz;
+        if (g2 > 0.01) {
+            k = (pxx * (py * py + pz * pz) + pyy * (px * px + pz * pz) + pzz * (px * px + py * py) -
+                 2.0 * (px * py * pxy + px * pz * pxz + py * pz * pyz)) /
+                (g2 * sqrt(g2));
+            k = clamp(k, -1.0 / gH, 1.0 / gH);
+        }
+    }
+    FloatBuf(G.curvature).v[cellIdx(c)] = k;
+}

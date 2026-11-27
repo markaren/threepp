@@ -4,7 +4,8 @@
 
 // The water at the start: fill `pc.parity` seeds 8 particles in each of its cells, one in each octant of the cell,
 // each nudged by up to 0.15 of a cell so the lattice does not show. A particle that lands in a solid is dead (it
-// never moves and nothing reads it), so a fill may overlap the solids.
+// never moves and nothing reads it), so a fill may overlap the solids; so is one outside the vessel a fill is held to
+// (its vel.w: the vessel's index + 1).
 
 layout(local_size_x = 256) in;
 
@@ -20,7 +21,7 @@ void main() {
     const vec3  j  = (hash3(uvec3(c) * uvec3(73856093u, 19349663u, 83492791u) + uvec3(sub, 7u * sub, 13u * sub)) - 0.5) * 0.3;
     const vec3  x  = gBox + gH * (vec3(c) + o + j);
     vec3        sv;
-    const bool  dead = gSolids && solidSdf(x, sv) < 0.0;
+    const bool  dead = (gSolids && solidSdf(x, sv) < 0.0) || (f.vel.w > 0.5 && !inVessel(int(f.vel.w - 0.5), x));
 
     Vec4Buf     P = Vec4Buf(G.particles);
     const int   b = pBase(uint(f.lo.w) + id);

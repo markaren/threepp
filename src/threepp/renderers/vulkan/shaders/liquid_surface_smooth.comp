@@ -3,10 +3,14 @@
 #include "liquid_common.glsl"
 
 // The surface, part 3, repeated: one round of smoothing of the signed distance near the surface. Each cell centre
-// within three cells of the water's surface moves half way to the mean of its six neighbours (a wall's side keeps
-// its own value), which takes out the bumps the particles' jittered lattice leaves on still water and leaves a flat
-// surface where it is (a plane has no curvature to lose). pc.parity 0 reads `surface` into the scratch (the surface
-// sums, done with), 1 reads the scratch back into `surface`.
+// within three cells of the water's surface moves half way to the mean of its six neighbours (a wall's side, or a
+// solid's, keeps its own value), which takes out the bumps the particles' jittered lattice leaves on still water and
+// leaves a flat surface where it is (a plane has no curvature to lose). pc.parity 0 reads `surface` into the scratch
+// (the surface sums, done with), 1 reads the scratch back into `surface`.
+//
+// A solid's cell beside open ones takes their mean: the surface runs on into the solid, square to it, instead of
+// curving away from it (no particle is ever in it). The water's mesh then meets the solid with no gap, its edge in
+// the solid's first layer, and the surface's curvature there is the water's own (no false pull off the wall).
 
 layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
 
@@ -18,6 +22,19 @@ void main() {
     FloatBuf    dst = FloatBuf(pc.parity == 0u ? G.surfAcc : G.surface);
     const int   ci  = cellIdx(c);
     const float phi = src.v[ci];
+    vec3        sv;
+    if (solidCell(c, sv)) {
+        float s = 0.0, n = 0.0;
+        for (int k = 0; k < 6; ++k) {
+            ivec3 q = c;
+            q[k >> 1] += (k & 1) == 0 ? 1 : -1;
+            if (!inCells(q) || solidCell(q, sv)) continue;
+            s += src.v[cellIdx(q)];
+            n += 1.0;
+        }
+        dst.v[ci] = n > 0.0 ? s / n : phi;
+        return;
+    }
     if (abs(phi) > 3.0 * gH) {
         dst.v[ci] = phi;
         return;
@@ -26,7 +43,7 @@ void main() {
     for (int k = 0; k < 6; ++k) {
         ivec3 q = c;
         q[k >> 1] += (k & 1) == 0 ? 1 : -1;
-        sum += inCells(q) ? src.v[cellIdx(q)] : phi;
+        sum += inCells(q) && !solidCell(q, sv) ? src.v[cellIdx(q)] : phi;
     }
     dst.v[ci] = mix(phi, sum / 6.0, 0.5);
 }

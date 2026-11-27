@@ -4,11 +4,12 @@
 
 // One half-sweep of red-black Gauss-Seidel, over-relaxed, of laplacian(p) = div(u) on the water cells: the cells
 // of colour pc.parity ((i + j + k) & 1) take their new value from their six neighbours, which are all of the other
-// colour, so the half-sweep updates in place. Air is p = 0 (the free surface), a wall or a solid is no flow across
-// it (left out of the stencil). p here is the pressure times dt over the water's density, so the projection
+// colour, so the half-sweep updates in place. Air is p = 0 (the free surface; with surface tension the pressure
+// just inside it), a wall or a solid is no flow across it (left out of the stencil). p here is the pressure times dt over the water's density, so the projection
 // subtracts its gradient as it is.
 //
-// A thread a water cell of the colour, from its list (liquid_diverge.comp made it, with the neighbours' kinds;
+// A thread a water cell of the colour, from its list (liquid_diverge.comp made it, with the neighbours' kinds and
+// what its air neighbours stand at: zero, or with surface tension the pressure just inside the surface;
 // liquid_pressure_args.comp sized this dispatch): the sweep visits no air and reads no cell kinds.
 
 layout(local_size_x = 256) in;
@@ -19,7 +20,7 @@ void main() {
     const uint id = gl_GlobalInvocationID.x;
     if (id >= A.v[8u + pc.parity]) return;
     const uint  first = pc.parity == 0u ? 0u : uint(gRes.x * gRes.y * gRes.z);
-    const uvec2 e     = UVec2Buf(G.pList).v[first + id];
+    const uvec4 e     = UVec4Buf(G.pList).v[first + id];
     const int   ci    = int(e.x);
     FloatBuf    Pr    = FloatBuf(G.pressure);
     float       sum = 0.0, n = 0.0;
@@ -38,6 +39,7 @@ void main() {
         }
     }
     if (n == 0.0) return;
+    sum += uintBitsToFloat(e.z);
     const float gs = (sum - gH * gH * FloatBuf(G.divergence).v[ci]) / n;
     Pr.v[ci]       = mix(Pr.v[ci], gs, G.misc.y);
 }

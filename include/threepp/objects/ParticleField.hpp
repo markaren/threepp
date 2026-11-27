@@ -98,6 +98,7 @@
 
 #include "threepp/constants.hpp"
 #include "threepp/math/Color.hpp"
+#include "threepp/math/Vector2.hpp"
 #include "threepp/math/Vector3.hpp"
 #include "threepp/objects/Mesh.hpp"
 
@@ -786,6 +787,28 @@ namespace threepp {
         // what lands inside one is dead. The first 16 fills, 16 sources, 64
         // colliders and 128 boxes are used.
         //
+        // VESSELS are round solids: a drinking glass, a bowl, a vase. Each is a
+        // solid of revolution about a vertical axis, its wall a `profile` up the
+        // middle of the wall (radius, height), from the axis at the bottom out
+        // and up to the rim, swept round the axis and thickened to `thickness`
+        // with round ends (the rim is round). The water stands in one, pours
+        // over its rim and runs down its outside. A fill with `vessel` set seeds
+        // only inside that vessel (below its rim, inside its wall). The first 4
+        // vessels and 64 profile points in all are used. A wall should be at
+        // least a cell thick, or the grid lets water through it.
+        //
+        // SURFACE TENSION (`surfaceTension`, water's 0.0728 N/m by default)
+        // pulls the surface toward less area: the pressure just inside it is
+        // sigma times its curvature (a drop's 2 / radius) instead of the air's
+        // zero, from the surface the particles make each step. It is what keeps
+        // a thin stream whole and rounds a drop. Over the tank above (1.5 cm
+        // cells) it is a few percent of the pressures at a cell's scale; in a
+        // glass at 1.5 mm cells it outweighs gravity there. It limits the
+        // step, below sqrt(rho h^3 / (2 pi sigma)) for cells of size h (2.7 ms
+        // at 1.5 mm): the solver takes the smaller of that and `stepDt`, and
+        // more steps a frame. The water meets a solid square on (no wetting
+        // either way).
+        //
         // WHITEWATER. Water that breaks traps air, and what a splash throws up
         // is white: spray in the air, foam on the surface, bubbles under it
         // (Ihmsen et al. 2012). Each frame every particle near the surface makes
@@ -841,12 +864,21 @@ namespace threepp {
                 Vector3 min{0.f, 0.f, 0.f};
                 Vector3 max{0.f, 0.f, 0.f};
                 Vector3 velocity{0.f, 0.f, 0.f};
+                int     vessel = -1;// >= 0: only what lies inside that vessel (below its rim, inside its wall)
             };
             struct Source {// a ball that pours
                 Vector3 position{0.f, 0.f, 0.f};
                 float   radius = 0.05f;// m
                 Vector3 velocity{0.f, 0.f, 0.f};
                 float   rate = 0.f;// m^3/s of water (0: off)
+            };
+            // A round vessel (VESSELS above). A tumbler 8 cm across and 10 cm tall with 3 mm walls: profile
+            // {(0, 0.0015), (0.04, 0.0015), (0.04, 0.1)}, thickness 0.003.
+            struct Vessel {
+                Vector3              position{0.f, 0.f, 0.f};// world: the foot of its axis
+                std::vector<Vector2> profile;   // (radius, height above `position`) along the middle of the wall, m
+                float                thickness = 0.003f;// m
+                Vector3              velocity{0.f, 0.f, 0.f};// m/s, as a collider's
             };
             bool          enabled = false;
             double        time    = 0.0;// the solver's clock, seconds
@@ -856,10 +888,12 @@ namespace threepp {
             float         overRelaxation     = 1.7f;// of the pressure solve (1 = plain Gauss-Seidel, < 2)
             Vector3       gravity{0.f, -9.81f, 0.f};
             float         maxSpeed = 30.f;// m/s cap on a particle's speed
-            // The share of a cell's excess particle density (over 8 a cell) the pressure solve pushes out each step,
-            // and the share of a submerged cell's shortfall it draws in: what keeps the water's volume (0 = off,
-            // and the particles slowly pack tighter: a tank loses a fifth of its water in a few seconds of sloshing).
+            // The share of a cell's excess particle density (over 8 a cell) the pressure solve pushes out in a step of
+            // 1/240 s (a shorter step, as much a second), and the share of a submerged cell's shortfall it draws in:
+            // what keeps the water's volume (0 = off, and the particles slowly pack tighter: a tank loses a fifth of
+            // its water in a few seconds of sloshing, a jet poured into a glass two thirds).
             float         densityCorrection = 0.3f;
+            float         surfaceTension    = 0.0728f;// N/m (SURFACE TENSION above): water against air; 0 for none
             // The surface: the kernel's radius and the particle radius it keeps, in cells.
             float surfaceRadius  = 1.5f;
             float particleRadius = 0.4f;
@@ -875,6 +909,7 @@ namespace threepp {
             std::vector<Source>                sources;
             std::vector<GridSmoke::Collider>   colliders;
             std::vector<GridSmoke::Box>        boxes;
+            std::vector<Vessel>                vessels;
             Whitewater                         whitewater;
 
             // The sea round the box (THE OCEAN above). Nothing is open by default: a closed tank.

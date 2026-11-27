@@ -30,6 +30,7 @@ void main() {
             flags |= 1u << a;
             continue;
         }
+        if (solidInterior(a, t)) continue;// the extrapolation gives it the water's
         const float w = float(A.v[fi + a]) / kFixed;
         if (w > 1e-4) {
             v[a] = clamp(float(A.v[fi + 4 + a]) / kFixed / w + gGravity[a] * gDt, -cap, cap);

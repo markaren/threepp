@@ -60,6 +60,7 @@ void main() {
 
     // The move, then the walls and the solids. A particle that leaves through a side open to the sea is the sea's
     // from then on: its slot is freed.
+    const vec3 from = x;
     x += gDt * v;
     const vec3 lo = gBox + kSkin * gH, hi = gBox + vec3(gRes) * gH - kSkin * gH;
     for (int a = 0; a < 3; ++a) {
@@ -77,11 +78,43 @@ void main() {
         }
     }
     if (gSolids) {
-        vec3        sv;
-        const float d = solidSdf(x, sv);
-        if (d < kSkin * gH) {
+        vec3  sv;
+        float d = solidSdf(x, sv);
+        // A thin wall (a glass's, a few cells) is crossed in a step by fast water, and pushed out from past its middle
+        // the water would land on its far side. So a move longer than half a cell that could reach a solid is walked
+        // in half-cell steps from where it began, and stops at the first point near one: the water stays on its side.
+        const vec3  step = x - from;
+        const float len  = length(step);
+        if (len > 0.5 * gH && solidSdf(from, sv) < len + kSkin * gH) {
+            const int n = int(ceil(len / (0.5 * gH)));
+            for (int k = 1; k < n; ++k) {
+                const vec3  q  = from + step * (float(k) / float(n));
+                const float dq = solidSdf(q, sv);
+                if (dq < kSkin * gH) {
+                    x = q;
+                    d = dq;
+                    break;
+                }
+            }
+            if (d >= kSkin * gH) d = solidSdf(x, sv);// the whole move was clear: the end's own solid and velocity
+        }
+        // Out along the solid's normal, again from where that leaves it: in a concave corner (a glass's base and
+        // wall) the first push lands it near the other surface, and a particle pushed back and forth there settled
+        // on the corner's line with everything else that came that way.
+        for (int k = 0; k < 3 && d < kSkin * gH; ++k) {
             const vec3 nrm = solidNormal(x);
             x += (kSkin * gH - d) * nrm;
+            const float vn = dot(v - sv, nrm);
+            if (vn < 0.0) v -= vn * nrm;
+            d = solidSdf(x, sv);
+        }
+        // Out of the grid's solid cells too (liquid_solid.comp: a cell is solid when a solid comes within half a cell
+        // of its centre): the solve treats such a cell as the solid's, and the water in it was invisible to it, held
+        // still by the solid's faces, and piled up there (most of a glass's water ended in its walls' cells).
+        vec3 sc;
+        for (int k = 0; k < 3 && solidCell(particleCell(x), sc); ++k) {
+            const vec3 nrm = solidNormal(x);
+            x += 0.5 * gH * nrm;
             const float vn = dot(v - sv, nrm);
             if (vn < 0.0) v -= vn * nrm;
         }

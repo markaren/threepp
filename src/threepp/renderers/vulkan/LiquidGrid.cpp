@@ -30,8 +30,10 @@
 #include "threepp/renderers/vulkan/shaders/liquid_mc_tail.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_bin.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_pressure_args.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_curvature.comp.spv.h"
 
 #include "threepp/extras/pointcloud/MarchingCubes.hpp"
+#include "threepp/math/MathUtils.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -125,13 +127,14 @@ LiquidPipelines::LiquidPipelines(VulkanContext& ctx) : ctx_(ctx) {
     mcTail         = make(kLiquidMcTailCompSpv, sizeof(kLiquidMcTailCompSpv), "liquid_mc_tail");
     bin            = make(kLiquidBinCompSpv, sizeof(kLiquidBinCompSpv), "liquid_bin");
     pressureArgs   = make(kLiquidPressureArgsCompSpv, sizeof(kLiquidPressureArgsCompSpv), "liquid_pressure_args");
+    curvature      = make(kLiquidCurvatureCompSpv, sizeof(kLiquidCurvatureCompSpv), "liquid_curvature");
 }
 
 LiquidPipelines::~LiquidPipelines() {
     const VkDevice d = ctx_.device();
     for (VkPipeline p : {solid, seed, emit, p2g, grid, diverge, pressure, project, extrapolate, g2p, surfaceSplat,
                          surfaceResolve, surfaceSmooth, whiteCount, scan, whiteSpawn, whiteUpdate, oceanMark, oceanFree,
-                         oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail, bin, pressureArgs})
+                         oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail, bin, pressureArgs, curvature})
         if (p) vkDestroyPipeline(d, p, nullptr);
     if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
 }
@@ -191,7 +194,8 @@ std::unique_ptr<LiquidGrid> LiquidGrid::create(VulkanContext& ctx, const std::in
     mk(g->binBlocks_, (VkDeviceSize(g->bins_[3]) / 1024 + 8) * 4);
     mk(g->binRank_, VkDeviceSize(g->maxParticles_) * 8);
     mk(g->binSorted_, VkDeviceSize(g->maxParticles_) * 4);
-    mk(g->pList_, cells * 2 * 8);
+    mk(g->pList_, cells * 2 * 16);
+    mk(g->curvature_, cells * 4);
     g->pArgs_ = createBuffer(ctx.allocator(), ctx.device(), 64, kUsage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                              VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
     ok = ok && g->pArgs_.handle != VK_NULL_HANDLE && g->pArgs_.address != 0;
@@ -204,7 +208,7 @@ LiquidGrid::~LiquidGrid() {
                       &surfAcc_, &surface_, &whiteState_, &whiteCount_, &whiteOffset_, &whiteBlocks_, &oceanHeights_,
                       &freeList_, &deadBlocks_, &cellNeed_, &needOffset_, &needBlocks_, &bandStats_, &mcTri_, &mcCount_,
                       &mcOffset_, &mcBlocks_, &meshRing_, &binCount_, &binOffset_, &binBlocks_, &binRank_, &binSorted_,
-                      &pList_, &pArgs_})
+                      &pList_, &pArgs_, &curvature_})
         destroyBuffer(ctx_.allocator(), *b);
 }
 
@@ -346,13 +350,55 @@ void LiquidGrid::binParticles(VkCommandBuffer cb, const LiquidPipelines& pl, std
     computeBarrier(cb);
 }
 
+void LiquidGrid::makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, std::uint32_t count,
+                             bool curvature) {
+
+    LiquidPc pc{};
+    pc.globals          = globals_.address;
+    pc.count            = count;
+    const auto bind     = [&](VkPipeline p) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p); };
+    const auto push     = [&] { vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc); };
+    const std::uint32_t cx = groups(res_[0], 8), cy = groups(res_[1], 4), cz = groups(res_[2], 4);
+    // The cells round a block a particle's kernel reaches: R past its cell's centre, half a cell from its edge.
+    pc.n = std::min(static_cast<std::uint32_t>(std::ceil(plan.globals.misc[2] + 0.5f)), 4u);
+    bind(pl.surfaceSplat);
+    push();
+    vkCmdDispatch(cb, bins_[0], bins_[1], bins_[2]);
+    computeBarrier(cb);
+    pc.n = 0;
+    bind(pl.surfaceResolve);
+    push();
+    vkCmdDispatch(cb, cx, cy, cz);
+    computeBarrier(cb);
+    // The smoothing, in pairs: surface -> scratch -> surface.
+    bind(pl.surfaceSmooth);
+    for (std::uint32_t i = 0; i < plan.smoothing; ++i) {
+        pc.parity = i & 1u;
+        push();
+        vkCmdDispatch(cb, cx, cy, cz);
+        computeBarrier(cb);
+    }
+    if (curvature) {
+        pc.parity = 0;
+        bind(pl.curvature);
+        push();
+        vkCmdDispatch(cb, cx, cy, cz);
+        computeBarrier(cb);
+    }
+}
+
 LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, std::uint64_t fieldPrev) {
 
     const auto& gl = field.gridLiquid();
     LiquidPlan  out;
 
     // ── the clock (GridSmoke's) ─────────────────────────────────────────────
-    const float dt = std::max(gl.stepDt, 1e-5f);
+    // With surface tension the step stays under the capillary waves' limit for these cells, sqrt(rho h^3 / (2 pi
+    // sigma)) (Brackbill et al. 1992), with a margin: at 1.5 mm cells 1.9 ms, at 1.5 cm 60 ms (stepDt rules).
+    const float sigma = std::isfinite(gl.surfaceTension) ? std::max(gl.surfaceTension, 0.f) : 0.f;
+    float       dt    = std::max(gl.stepDt, 1e-5f);
+    if (sigma > 0.f)
+        dt = std::min(dt, 0.7f * std::sqrt(1000.f * cell_ * cell_ * cell_ / (2.f * math::PI * sigma)));
     if (!std::isfinite(gl.time)) {
         // A clock that is not a number runs no steps.
     } else if (!clockStarted_ || field.gridLiquidResets() != seenResets_) {
@@ -367,7 +413,9 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             out.reset = true;
         } else {
             const auto whole = static_cast<std::uint32_t>(std::min(owed, 1.0e6));
-            out.steps        = std::min(whole, std::max(gl.maxStepsPerFrame, 1u));
+            // The cap counts steps of stepDt: the capillary limit's shorter steps fit as many more under it.
+            const auto per   = static_cast<std::uint32_t>(std::ceil(std::max(gl.stepDt, dt) / dt - 1e-4f));
+            out.steps        = std::min(whole, std::max(gl.maxStepsPerFrame, 1u) * std::max(per, 1u));
             lastTime_ += static_cast<double>(out.steps) * dt;
             if (whole > out.steps) lastTime_ = gl.time;// beyond the cap the water runs slow
         }
@@ -392,7 +440,9 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
     G.misc[1] = std::clamp(gl.overRelaxation, 0.1f, 1.98f);
     G.misc[2] = std::clamp(gl.surfaceRadius, 0.75f, 3.f);
     G.misc[3] = std::clamp(gl.particleRadius, 0.f, G.misc[2]);
-    G.corr[0] = std::clamp(gl.densityCorrection, 0.f, 1.f);
+    // densityCorrection is the share a step of 1/240 s pushes out; a shorter step pushes out as much a second (the
+    // capillary limit's steps at 1.5 mm cells are a ninth of a frame: per step it would act several times as fast).
+    G.corr[0] = 1.f - std::pow(1.f - std::clamp(gl.densityCorrection, 0.f, 1.f), dt * 240.f);
     // The whitewater (shaders/liquid_white_*.comp).
     const auto& ww = gl.whitewater;
     const auto  nonneg = [](float v) { return std::isfinite(v) ? std::max(v, 0.f) : 0.f; };
@@ -461,7 +511,40 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
     G.binSorted  = binSorted_.address;
     G.pList      = pList_.address;
     G.pArgs      = pArgs_.address;
+    G.curvature  = curvature_.address;
     std::memcpy(G.bins, bins_, sizeof(bins_));
+    G.head2[1] = sigma / 1000.f;// over the water's density
+    // The vessels: their profiles' points packed in order, as many vessels as fit.
+    std::uint32_t nv = 0, used = 0;
+    for (const auto& v : gl.vessels) {
+        const auto n = static_cast<std::uint32_t>(v.profile.size());
+        if (nv == kLiquidMaxVessels || n == 0 || used + n > kLiquidMaxVesselPoints) break;
+        const float half = std::max(v.thickness, 1e-4f) * 0.5f;
+        float       rMax = 0.f, yMin = 1e9f, yMax = -1e9f;
+        for (std::uint32_t k = 0; k < n; ++k) {
+            const Vector2& q = v.profile[k];
+            G.vesselPts[(used + k) / 2][((used + k) & 1u) * 2]     = std::max(q.x, 0.f);
+            G.vesselPts[(used + k) / 2][((used + k) & 1u) * 2 + 1] = q.y;
+            rMax = std::max(rMax, q.x);
+            yMin = std::min(yMin, q.y);
+            yMax = std::max(yMax, q.y);
+        }
+        auto&       g     = G.vessel[nv];
+        const float pos[4] = {v.position.x, v.position.y, v.position.z, half},
+                    vel[4] = {v.velocity.x, v.velocity.y, v.velocity.z, static_cast<float>(used)},
+                    info[4] = {static_cast<float>(n), rMax + half, yMin - half, yMax + half};
+        std::memcpy(g.pos, pos, sizeof(pos));
+        std::memcpy(g.vel, vel, sizeof(vel));
+        std::memcpy(g.info, info, sizeof(info));
+        used += n;
+        ++nv;
+    }
+    G.head2[0] = static_cast<float>(nv);
+    if (!warnedVessels_ && nv < gl.vessels.size()) {
+        warnedVessels_ = true;
+        THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: only the first %u vessels (%u profile points in all) are used",
+                     nv, used);
+    }
 
     const size_t nc = std::min<size_t>(gl.colliders.size(), kLiquidMaxColliders);
     const size_t nb = std::min<size_t>(gl.boxes.size(), kLiquidMaxBoxes);
@@ -550,7 +633,7 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             g.vel[0] = f.velocity.x;
             g.vel[1] = f.velocity.y;
             g.vel[2] = f.velocity.z;
-            g.vel[3] = 0.f;
+            g.vel[3] = f.vessel >= 0 && static_cast<std::uint32_t>(f.vessel) < nv ? static_cast<float>(f.vessel + 1) : 0.f;
             count_ += static_cast<std::uint32_t>(n);
         }
         out.fills = static_cast<std::uint32_t>(nf);
@@ -613,8 +696,8 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
     }
     fromTransfer(cb);
 
-    // The solids, rasterised once for all of this frame's steps.
-    if (plan.globals.head[0] + plan.globals.head[1] > 0.5f) {
+    // The solids (capsules, boxes, vessels), rasterised once for all of this frame's steps.
+    if (plan.globals.head[0] + plan.globals.head[1] + plan.globals.head2[0] > 0.5f) {
         bind(pl.solid);
         push();
         vkCmdDispatch(cb, cx, cy, cz);
@@ -651,27 +734,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
         fromTransfer(cb);
         // Sorted by block again: the last step moved them.
         binParticles(cb, pl, count);
-        pc         = LiquidPc{};
-        pc.globals = globals_.address;
-        pc.count   = count;
-        // The cells round a block a particle's kernel reaches: R past its cell's centre, half a cell from its edge.
-        pc.n = std::min(static_cast<std::uint32_t>(std::ceil(plan.globals.misc[2] + 0.5f)), 4u);
-        bind(pl.surfaceSplat);
-        push();
-        vkCmdDispatch(cb, bins_[0], bins_[1], bins_[2]);
-        computeBarrier(cb);
-        bind(pl.surfaceResolve);
-        push();
-        vkCmdDispatch(cb, cx, cy, cz);
-        computeBarrier(cb);
-        // The smoothing, in pairs: surface -> scratch -> surface.
-        bind(pl.surfaceSmooth);
-        for (std::uint32_t i = 0; i < plan.smoothing; ++i) {
-            pc.parity = i & 1u;
-            push();
-            vkCmdDispatch(cb, cx, cy, cz);
-            computeBarrier(cb);
-        }
+        makeSurface(cb, pl, plan, count, false);
     }
 
     // The surface as a mesh, from the surface this frame left.
@@ -804,13 +867,17 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
     pc.globals = globals_.address;
     pc.count  = count;
 
-    // P2G into cleared sums, by block of kBin^3 cells. The sweeps' list counts are cleared with them.
+    // P2G into cleared sums, by block of kBin^3 cells. The sweeps' list counts are cleared with them. With surface
+    // tension the surface (and its curvature) comes first, from where the particles start the step, sorted the same.
+    const bool tension = plan.globals.head2[1] > 0.f;
     toTransfer(cb);
     vkCmdFillBuffer(cb, accum_.handle, 0, VK_WHOLE_SIZE, 0u);
     vkCmdFillBuffer(cb, binCount_.handle, 0, VK_WHOLE_SIZE, 0u);
     vkCmdFillBuffer(cb, pArgs_.handle, 0, VK_WHOLE_SIZE, 0u);
+    if (tension) vkCmdFillBuffer(cb, surfAcc_.handle, 0, VK_WHOLE_SIZE, 0u);
     fromTransfer(cb);
     binParticles(cb, pl, count);
+    if (tension) makeSurface(cb, pl, plan, count, true);
     bind(pl.p2g);
     push();
     vkCmdDispatch(cb, bins_[0], bins_[1], bins_[2]);

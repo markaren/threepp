@@ -37,6 +37,8 @@ namespace threepp::vulkan {
     inline constexpr std::uint32_t kLiquidMaxBoxes     = 128;
     inline constexpr std::uint32_t kLiquidMaxFills     = 16;
     inline constexpr std::uint32_t kLiquidMaxSources   = 16;
+    inline constexpr std::uint32_t kLiquidMaxVessels   = 4;
+    inline constexpr std::uint32_t kLiquidMaxVesselPoints = 64;// all the vessels' profile points together
 
     // Mirrors `Pc` in shaders/liquid_common.glsl.
     struct LiquidPc {
@@ -78,9 +80,18 @@ namespace threepp::vulkan {
         // The surface as a mesh (liquid_mc_*.comp).
         std::uint64_t mcTri, mcCount, mcOffset, mcBlocks, meshVtx, meshNrm, meshRing, meshPad;
         std::uint32_t mesh[4];// capacity (triangles), drawn this frame (triangles), ring slot, unused
-        // The particles by block (liquid_bin.comp) and the pressure sweeps' lists (liquid_diverge.comp).
-        std::uint64_t binCount, binOffset, binBlocks, binRank, binSorted, pList, pArgs, binPad;
+        // The particles by block (liquid_bin.comp), the pressure sweeps' lists (liquid_diverge.comp), the surface's
+        // curvature (liquid_curvature.comp).
+        std::uint64_t binCount, binOffset, binBlocks, binRank, binSorted, pList, pArgs, curvature;
         std::uint32_t bins[4];// blocks per axis, all of them
+        // The vessels: the foot of each one's axis and half its wall's thickness; its velocity and its first profile
+        // point; its point count, the widest radius its wall reaches and the heights it spans. Their profiles' points
+        // (radius, height), two a row.
+        struct Vessel {
+            float pos[4], vel[4], info[4];
+        } vessel[kLiquidMaxVessels];
+        float vesselPts[kLiquidMaxVesselPoints / 2][4];
+        float head2[4];// x vessels, y surface tension over the water's density (m^3/s^2)
     };
     static_assert(offsetof(LiquidGpuGlobals, particles) == 240, "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, col) == 432, "LiquidGpuGlobals layout drift");
@@ -88,7 +99,10 @@ namespace threepp::vulkan {
                           432 + 48 * (kLiquidMaxColliders + kLiquidMaxBoxes + kLiquidMaxFills) + 32 * kLiquidMaxSources,
                   "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, binCount) == offsetof(LiquidGpuGlobals, mcTri) + 80, "LiquidGpuGlobals layout drift");
-    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, mcTri) + 160, "LiquidGpuGlobals layout drift");
+    static_assert(offsetof(LiquidGpuGlobals, vessel) == offsetof(LiquidGpuGlobals, mcTri) + 160, "LiquidGpuGlobals layout drift");
+    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, mcTri) + 160 + 48 * kLiquidMaxVessels +
+                                                      8 * kLiquidMaxVesselPoints + 16,
+                  "LiquidGpuGlobals layout drift");
 
     // One frame of one field, resolved on the host so recording reads no field.
     struct LiquidPlan {
@@ -138,10 +152,11 @@ namespace threepp::vulkan {
                    scan = VK_NULL_HANDLE, whiteSpawn = VK_NULL_HANDLE, whiteUpdate = VK_NULL_HANDLE,
                    oceanMark = VK_NULL_HANDLE, oceanFree = VK_NULL_HANDLE, oceanNeed = VK_NULL_HANDLE,
                    oceanSpawn = VK_NULL_HANDLE, mcCount = VK_NULL_HANDLE, mcEmit = VK_NULL_HANDLE,
-                   mcTail = VK_NULL_HANDLE, bin = VK_NULL_HANDLE, pressureArgs = VK_NULL_HANDLE;
+                   mcTail = VK_NULL_HANDLE, bin = VK_NULL_HANDLE, pressureArgs = VK_NULL_HANDLE,
+                   curvature = VK_NULL_HANDLE;
         [[nodiscard]] bool ok() const {
             return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE && bin != VK_NULL_HANDLE &&
-                   pressureArgs != VK_NULL_HANDLE;
+                   pressureArgs != VK_NULL_HANDLE && curvature != VK_NULL_HANDLE;
         }
 
     private:
@@ -214,6 +229,10 @@ namespace threepp::vulkan {
         // The live particles among the first `count` slots sorted by block (liquid_bin.comp, liquid_scan.comp), from
         // where they are now; binCount must have been cleared.
         void binParticles(VkCommandBuffer cb, const LiquidPipelines& pl, std::uint32_t count);
+        // The surface from the particles as they are sorted now (the splat by block, the distance, its smoothing;
+        // surfAcc must have been cleared), and with `curvature` its curvature too.
+        void makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, std::uint32_t count,
+                         bool curvature);
 
         VulkanContext& ctx_;
         std::int32_t   res_[3]{};
@@ -224,7 +243,7 @@ namespace threepp::vulkan {
                 surfAcc_{}, surface_{}, whiteState_{}, whiteCount_{}, whiteOffset_{}, whiteBlocks_{}, oceanHeights_{},
                 freeList_{}, deadBlocks_{}, cellNeed_{}, needOffset_{}, needBlocks_{}, bandStats_{}, mcTri_{},
                 mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{}, binCount_{}, binOffset_{}, binBlocks_{}, binRank_{},
-                binSorted_{}, pList_{}, pArgs_{};
+                binSorted_{}, pList_{}, pArgs_{}, curvature_{};
         std::uint32_t  bins_[4]{};// blocks of kBin^3 cells per axis, all of them
         std::uint32_t* meshRingPtr_    = nullptr;// meshRing_ mapped
         bool           mcTriUploaded_ = false;
@@ -241,7 +260,7 @@ namespace threepp::vulkan {
         std::uint32_t  count_        = 0;
         std::uint32_t  serial_       = 0;
         std::vector<double> pourOwed_;// particles each source owes, the fraction carried from step to step
-        bool           warnedCaps_ = false, warnedFull_ = false;
+        bool           warnedCaps_ = false, warnedFull_ = false, warnedVessels_ = false;
     };
 
 }// namespace threepp::vulkan

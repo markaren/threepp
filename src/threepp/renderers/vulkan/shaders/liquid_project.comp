@@ -31,8 +31,10 @@ void main() {
         const bool  bW  = bIn ? T.v[cellIdx(b)] == 1u : seaWater(b);
         const bool  tW  = tIn ? T.v[cellIdx(t)] == 1u : seaWater(t);
         if (!bW && !tW) continue;
-        const float pb = !bW ? 0.0 : (bIn ? Pr.v[cellIdx(b)] : seaPressure(b));
-        const float pt = !tW ? 0.0 : (tIn ? Pr.v[cellIdx(t)] : seaPressure(t));
+        // An air cell in the grid beside water stands at the surface's pressure (0, or with surface tension sigma
+        // times its curvature there), as the solve had it.
+        const float pb = !bW ? (bIn && tIn ? airPressure(cellIdx(t), cellIdx(b)) : 0.0) : (bIn ? Pr.v[cellIdx(b)] : seaPressure(b));
+        const float pt = !tW ? (bIn && tIn ? airPressure(cellIdx(b), cellIdx(t)) : 0.0) : (tIn ? Pr.v[cellIdx(t)] : seaPressure(t));
         v[a]           = old[a] - (pt - pb) / gH;
         flags |= 1u << a;
     }
