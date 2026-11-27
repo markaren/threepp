@@ -1,0 +1,40 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// The divergence of each water cell (1/s): what its six faces carry out of it, per unit volume, less the expansion
+// the cell is asked for. 0 elsewhere.
+//
+// THE EXPANSION keeps the water's volume. A divergence-free grid moves the particles, but it cannot see how close
+// together they already are, and step by step they drift into tight packs (most of all at the bottom, under the
+// weight of the water above): the water shrinks. So a cell whose particles are denser than at rest (8 a cell) is
+// asked to expand by `corr.x` of its excess each step, and the projection pushes them apart; a cell below the rest
+// density with water on all sides is asked to contract the same way. A cell at the surface is only ever pushed apart:
+// it is meant to be part empty.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    setup();
+    const ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (!inCells(c)) return;
+    const int ci = cellIdx(c);
+    if (UintBuf(G.cells).v[ci] != 1u) {
+        FloatBuf(G.divergence).v[ci] = 0.0;
+        return;
+    }
+    Vec4Buf V = Vec4Buf(G.vel0);
+    float   d = 0.0;
+    for (int a = 0; a < 3; ++a) d += V.v[faceIdx(c + unitAxis(a))][a] - V.v[faceIdx(c)][a];
+
+    UintBuf    T        = UintBuf(G.cells);
+    bool       interior = true;
+    for (int k = 0; k < 6 && interior; ++k) {
+        ivec3 q = c;
+        q[k >> 1] += (k & 1) == 0 ? 1 : -1;
+        if (inCells(q) && T.v[cellIdx(q)] == 0u) interior = false;
+    }
+    const float rho    = float(IntBuf(G.accum).v[faceIdx(c) * 8 + 7]) / kFixed / 8.0;
+    const float excess = interior ? rho - 1.0 : max(rho - 1.0, 0.0);
+    FloatBuf(G.divergence).v[ci] = d / gH - G.corr.x * excess / gDt;
+}

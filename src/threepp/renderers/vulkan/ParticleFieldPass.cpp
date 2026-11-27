@@ -282,6 +282,8 @@ ParticleFieldPass::~ParticleFieldPass() {
     // allocator alive, not by member destruction after the body.
     smokeRetire_.clear();
     smokePipes_.reset();
+    liquidRetire_.clear();
+    liquidPipes_.reset();
     // F6: exported allocations of fields swept too recently for the
     // frame-serial rule to have freed them yet.
     for (auto& r : extRetire_) vulkan::destroyExternalBuffer(ctx_.device(), r.buf);
@@ -1117,6 +1119,7 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
     const std::vector<DensityVolumeDesc> prevVols = densityVols_;
     densityVols_.clear();
     densityDispatch_.clear();
+    liquidDispatch_.clear();
     fireLights_.clear();// a field that is not drawn this frame lights nothing
     emitDispatch_.clear();
     interopCopies_.clear();
@@ -1158,6 +1161,9 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
     smokeRetire_.erase(std::remove_if(smokeRetire_.begin(), smokeRetire_.end(),
                                       [&](const RetiredSmoke& r) { return r.serial + impl::kFramesInFlight <= serial; }),
                        smokeRetire_.end());
+    liquidRetire_.erase(std::remove_if(liquidRetire_.begin(), liquidRetire_.end(),
+                                       [&](const RetiredLiquid& r) { return r.serial + impl::kFramesInFlight <= serial; }),
+                        liquidRetire_.end());
 
     if (!densitySetRetire_.empty() && densityPool_ != VK_NULL_HANDLE) {
         auto it = densitySetRetire_.begin();
@@ -1178,7 +1184,39 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
         st.glowValid      = false;// until this frame's sum is read back (the grid smoke block below)
         st.glowLit        = 0;
 
+        // ── GridLiquid (LiquidGrid.hpp) ─────────────────────────────────────
+        // The grid is latched from the field the first frame it is seen: its
+        // cells, its box and its particle capacity size every buffer. The
+        // field's own particles are its whitewater, which the solver writes in
+        // place of an emitter, so a liquid field whose solver could not be made
+        // draws nothing (its positions were never written).
+        const bool liquidField = r.field->gridLiquid().enabled;
+        if (liquidField && !st.liquid && !st.liquidFailed && ensureLiquidPipelines()) {
+            const auto&  gl = r.field->gridLiquid();
+            const float  h  = std::max(gl.cellSize, 1e-4f);
+            std::int32_t res[3];
+            float        lo[3];
+            const float  c[3] = {gl.center.x, gl.center.y, gl.center.z};
+            const float  e[3] = {gl.halfExtent.x, gl.halfExtent.y, gl.halfExtent.z};
+            for (int a = 0; a < 3; ++a) {
+                res[a] = std::max(1, static_cast<std::int32_t>(std::lround(2.f * std::max(e[a], 0.f) / h)));
+                lo[a]  = c[a] - 0.5f * h * static_cast<float>(res[a]);
+            }
+            st.liquid = LiquidGrid::create(ctx_, res, h, lo, gl.maxParticles, st.capacity);
+            if (!st.liquid) {
+                st.liquidFailed = true;
+                THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: the solver's %dx%dx%d grid and %u particles could not be "
+                             "allocated; this field has no water", res[0], res[1], res[2], gl.maxParticles);
+            }
+        }
+        if (liquidField && st.liquid) {
+            liquidDispatch_.push_back({st.liquid.get(),
+                                       st.liquid->plan(*r.field, st.rendererOwned ? st.devPositions.address : 0u,
+                                                       st.rendererOwned ? st.devPrevPositions.address : 0u)});
+        }
+
         std::uint32_t live = std::min(r.field->liveCount(), st.capacity);
+        if (liquidField && !st.liquid) live = 0;
 
         // Positions + count into this frame's slot, version-gated. A static or
         // parked field re-sends nothing; a field the sim advanced re-sends the
@@ -1360,7 +1398,7 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
         // fresh every frame and costs less than the branch that would decide
         // not to. A parked Renderer field (setLiveCount(0)) records no dispatch
         // at all, which is the one supported way to stop an emitter.
-        if (st.rendererOwned && live > 0 && emitPipe_ != VK_NULL_HANDLE) {
+        if (st.rendererOwned && live > 0 && emitPipe_ != VK_NULL_HANDLE && !liquidField) {
             const auto& ep = r.field->emitter();
             EmitPc pc{};
             pc.posAddr     = st.devPositions.address;
@@ -1893,9 +1931,12 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
             // the previous slot is a real prevPositions buffer and the streak
             // is the same expression it is for a Renderer field. Without them
             // the stretch stays zero rather than silently wrong.
-            const bool rendererOwned = st.rendererOwned;
-            const float edt = rendererOwned ? r.field->emitterDt() : r.field->hostDt();
-            bp.stretchOverDt = ((rendererOwned || hostPrevIsPrevStep) &&
+            // A grid liquid's whitewater moved by its solver's frame, and has no closed-form age.
+            const bool liquidWhite   = r.field->gridLiquid().enabled && st.liquid;
+            const bool rendererOwned = st.rendererOwned && !liquidWhite;
+            const float edt = liquidWhite ? st.liquid->frameDt()
+                                          : (rendererOwned ? r.field->emitterDt() : r.field->hostDt());
+            bp.stretchOverDt = ((rendererOwned || liquidWhite || hostPrevIsPrevStep) &&
                                 bb.stretchSeconds > 0.f && edt > 1e-6f)
                                        ? (bb.stretchSeconds / edt)
                                        : 0.f;
@@ -2053,6 +2094,7 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
                 st.marchSet = VK_NULL_HANDLE;
             }
             if (st.smoke) smokeRetire_.push_back({std::move(st.smoke), serial});
+            if (st.liquid) liquidRetire_.push_back({std::move(st.liquid), serial});
             retire(st.density);
             retire(st.densityLin);
             it = states_.erase(it);
@@ -2090,6 +2132,41 @@ bool ParticleFieldPass::smokeGridFor(const ParticleField& field,
     images = it->second->smoke->latest();
     res    = it->second->smoke->resolution();
     return true;
+}
+
+bool ParticleFieldPass::ensureLiquidPipelines() {
+
+    if (liquidPipes_) return true;
+    if (liquidPipesFailed_) return false;
+    liquidPipes_ = std::make_unique<LiquidPipelines>(ctx_);
+    if (!liquidPipes_->ok()) {
+        liquidPipes_.reset();
+        liquidPipesFailed_ = true;
+        THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: the solver's pipelines could not be created; no field has water");
+        return false;
+    }
+    return true;
+}
+
+void ParticleFieldPass::declareLiquid(rg::RenderGraph&, rg::PassBuilder& pass, rg::BufferHandle fields) const {
+    // The whitewater is published into the fields' positions and previous positions, which every draw and the
+    // density scatter read after this pass.
+    pass.use(fields, rg::Access{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                                VK_IMAGE_LAYOUT_UNDEFINED, true});
+}
+
+void ParticleFieldPass::recordLiquid(VkCommandBuffer cb) {
+
+    if (!liquidPipes_) return;
+    for (const LiquidDispatch& d : liquidDispatch_) d.grid->record(cb, *liquidPipes_, d.plan);
+}
+
+const LiquidGrid* ParticleFieldPass::liquidGridFor(const ParticleField& field) const {
+
+    const auto it = states_.find(&field);
+    if (it == states_.end() || !it->second->liquid || !it->second->liquid->ready()) return nullptr;
+    return it->second->liquid.get();
 }
 
 // The whole per-frame cost of Ownership::Renderer, and the whole per-frame

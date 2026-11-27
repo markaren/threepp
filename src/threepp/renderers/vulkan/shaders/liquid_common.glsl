@@ -1,0 +1,410 @@
+// Shared by every liquid_*.comp: the particle liquid solver behind a
+// ParticleField's GridLiquid (include/threepp/objects/ParticleField.hpp,
+// src/.../LiquidGrid.cpp).
+//
+// APIC (Jiang et al. 2015) on a staggered grid. The water is particles, each
+// with its velocity and the velocity's gradient across it (one vec3 per
+// component); a step carries their momentum to the faces of the grid (P2G),
+// adds gravity, makes the faces divergence-free with the cells that hold no
+// particle as air at zero pressure, and reads the new velocity and its gradient
+// back to the particles (G2P), which then move.
+//
+// NO DESCRIPTOR SETS: every array is a buffer reached by its device address, all
+// of them named by one block of globals (`Globals`, LiquidGpuGlobals in
+// LiquidGrid.hpp) whose own address is the one thing the push constants carry
+// besides the dispatch's few integers.
+//
+// THE GRID is gRes cells per axis over [box, box + gRes * h], cubes of side h.
+// "Cell coordinates" put cell i's centre at i + 0.5. The velocity lives on the
+// faces: texel t of a velocity buffer, (res + 1)^3 of them, holds .x = u on the
+// x face at the min side of cell t (cell coordinates (t.x, t.y + 0.5, t.z + 0.5)),
+// .y = v on its min y face, .z = w on its min z face, and .w the faces that hold
+// a velocity (bit 0 x, 1 y, 2 z; a float with a small integer in it). The six
+// sides of the box are walls: the faces on them hold no flow.
+//
+// THE P2G SUMS are integers (fixed point, kFixed per unit), added with integer
+// atomics: their order does not change the total, so the same state always
+// makes the same step.
+//
+//   accum     int[8] per face texel: weight x, y, z, the particles in the cell
+//             (when the texel is a cell), momentum x, y, z, and the particles'
+//             trilinear weight at the cell's centre (its density: 8 at rest)
+//   vel0/1    vec4 per face texel (above), a ping-pong pair
+//   pressure  float per cell (warm-started from the last step; air is 0)
+//   cells     uint per cell: 0 air, 1 water, 2 solid
+//   solid     vec4 per cell: xyz the solid's velocity, w 1 where a solid covers it
+//   surfAcc   int[4] per cell centre: the surface kernel's weight, and the
+//             weight times the particle's offset from the centre (x, y, z)
+//   surface   float per cell centre: signed distance to the water, m (< 0 inside)
+//
+// THE WHITEWATER (liquid_white_*.comp, liquid_scan.comp):
+//   whiteState  two vec4 per whitewater slot: position + kind (0 free, 1 spray,
+//               2 foam, 3 bubble, 4 new this frame), velocity + life left (s)
+//   whiteCount  uint per water particle: how many it makes this frame
+//   whiteOffset uint per water particle: where its first one goes, within its block
+//   whiteBlocks uint: [0] the ring's next slot, [1] this frame's first slot,
+//               [2] this frame's total, then one per block of 1024 water
+//               particles: its sum, then (after the scan) its offset
+//   fieldPos / fieldPrev  the FIELD's positions and previous positions (ParticleField's
+//               own buffers): xyz, w the drawn radius (< 0 a free slot)
+//
+// THE OCEAN (GridLiquid::Ocean): sides of the box may be OPEN, part of a sea the
+// host describes each frame by its surface over the box (oceanHeights: gx x gz
+// heights now, then the frame before) and its motion (the dominant wave's
+// orbital velocity, decaying with depth, plus a current). Beyond an open side
+// lies the sea: its cells are water under its surface at the sea's hydrostatic
+// pressure and air above it, so the water flows in or out through an open side
+// as its level stands below or above the sea's there (and cannot drift), a
+// particle that leaves through one is freed, and in a band
+// along each open side the water is drawn toward the sea: its velocity
+// relaxed toward the sea's, the water the sea does not have above its surface
+// freed, the water it does have below topped up (liquid_ocean_*.comp, with a
+// free list made by a prefix sum over the dead slots, so the same frames give
+// the same particles in the same slots).
+//
+// A particle is five vec4: position (w < 0: dead, never seeded or emitted
+// into a solid), velocity, and the three rows of its affine velocity (c_x,
+// c_y, c_z: the gradient of each velocity component, 1/s).
+
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+const float kFixed = 65536.0;
+
+struct LCollider {// SmokeGpuCollider: a capsule
+    vec4 a;  // xyz end A (world), w radius
+    vec4 b;  // xyz end B
+    vec4 vel;// xyz surface velocity (m/s)
+};
+struct LBox {// SmokeGpuBox: an axis-aligned block
+    vec4 lo;
+    vec4 hi;
+    vec4 vel;
+};
+struct LFill {// water at the start: whole cells of the grid
+    ivec4 lo;// xyz first cell, w the first particle it seeds
+    ivec4 n; // xyz cells per axis, w the particles it seeds (8 per cell)
+    vec4  vel;
+};
+struct LSource {// a ball that pours water
+    vec4 posRadius;
+    vec4 vel;
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Globals {
+    ivec4    res; // xyz cells per axis
+    vec4     box; // xyz world minimum, w the cell size h (m)
+    vec4     phys;// xyz gravity (m/s^2), w dt (s)
+    vec4     misc;// x speed cap (m/s), y the pressure solve's over-relaxation, z the surface kernel's radius
+                  // (cells), w the particle radius the surface keeps (cells)
+    vec4     head;// x capsules, y boxes, z fills, w sources
+    vec4     corr;// x the share of a cell's excess density the pressure solve pushes out per step
+    vec4     white0;// x trapped-air rate (1/s), y crest rate (1/s), z most new per particle a frame, w capacity
+    vec4     white1;// x, y the vorticity window (1/s); z, w the curvature window (1/m)
+    vec4     white2;// x, y the speed window (m/s); z foam lifetime (s); w this frame's dt (s)
+    vec4     white3;// x spray, y foam, z bubble radius (m); w a bubble's buoyancy (times gravity)
+    vec4     white4;// x a bubble's drag toward the water (1/s), y the air's drag on spray (1/s)
+    vec4     ocean0;// x the open sides (bits: 1 x-, 2 x+, 4 z-, 8 z+, 16 the bottom), y the band (cells),
+                    // z the still water's level (world y), w the dominant wavenumber (rad/m)
+    vec4     ocean1;// x, y the dominant wave's direction (x, z); z its angular frequency (rad/s); w the frame's dt
+                    // (s), over which the surface rose from the heights before to the heights now
+    vec4     ocean2;// xyz a steady current (m/s)
+    vec4     ocean3;// x, y the surface's points along x and z (its corners are the box's x-z corners)
+    uint64_t particles;
+    uint64_t accum;
+    uint64_t vel0;
+    uint64_t vel1;
+    uint64_t pressure;
+    uint64_t divergence;
+    uint64_t cells;
+    uint64_t solid;
+    uint64_t surfAcc;
+    uint64_t surface;
+    uint64_t whiteState;
+    uint64_t whiteCount;
+    uint64_t whiteOffset;
+    uint64_t whiteBlocks;
+    uint64_t fieldPos;
+    uint64_t fieldPrev;
+    uint64_t oceanHeights;
+    uint64_t freeList;  // uint per slot: the free slots in order, from the scan of the dead ones
+    uint64_t deadBlocks;// that scan's blocks ([2] its total: how many slots are free)
+    uint64_t cellNeed;  // uint per cell: the particles the band tops it up with
+    uint64_t needOffset;
+    uint64_t needBlocks;
+    uint64_t bandStats;// uint[4]: [0] this frame's target (8 a cell under the sea's surface, x16), [1] the band's bias
+                       // (float bits: particles a cell it tops up with beyond the sea's, from the volume's error)
+    uint64_t pad0;
+    LCollider col[64]; // kLiquidMaxColliders
+    LBox      boxes[128];// kLiquidMaxBoxes
+    LFill     fills[16]; // kLiquidMaxFills
+    LSource   src[16];   // kLiquidMaxSources
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer Vec4Buf { vec4 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer IntBuf { int v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer UintBuf { uint v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer FloatBuf { float v[]; };
+
+layout(push_constant, std430) uniform Pc {
+    uint64_t globals;
+    uint64_t a0, a1, a2;// a pass's own buffers (a prefix sum: its input, its offsets, its blocks)
+    uint     count; // the particle slots in use (a prefix sum: its elements)
+    uint     parity;// the velocity buffer read (0 = vel0), the colour of a pressure sweep, a fill's or a source's index
+    uint     base;  // the first particle a seed or an emission writes
+    uint     n;     // how many it writes
+    uint     serial;// the step's serial (an emission's random stream)
+    uint     pad;
+} pc;
+
+// The globals every pass wants, read once (setup()).
+Globals G;
+ivec3   gRes;
+vec3    gBox;
+float   gH;
+vec3    gGravity;
+float   gDt;
+bool    gSolids;
+uint    gOpen;// the open sides (ocean0.x)
+
+void setup() {
+    G        = Globals(pc.globals);
+    gRes     = G.res.xyz;
+    gBox     = G.box.xyz;
+    gH       = G.box.w;
+    gGravity = G.phys.xyz;
+    gDt      = G.phys.w;
+    gSolids  = G.head.x + G.head.y > 0.5;
+    gOpen    = uint(G.ocean0.x + 0.5);
+}
+
+int  cellIdx(ivec3 c) { return c.x + gRes.x * (c.y + gRes.y * c.z); }
+int  faceIdx(ivec3 c) { return c.x + (gRes.x + 1) * (c.y + (gRes.y + 1) * c.z); }
+bool inCells(ivec3 c) { return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, gRes)); }
+bool inFaces(ivec3 c) { return all(greaterThanEqual(c, ivec3(0))) && all(lessThanEqual(c, gRes)); }
+
+// Does texel c hold a face on `axis` (0..res along it, 0..res-1 across it)?
+bool faceExists(int axis, ivec3 c) {
+    ivec3 lim = gRes;
+    lim[axis] += 1;
+    return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, lim));
+}
+
+ivec3 unitAxis(int axis) {
+    ivec3 e = ivec3(0);
+    e[axis] = 1;
+    return e;
+}
+
+vec3 worldOfCell(ivec3 c) { return gBox + (vec3(c) + 0.5) * gH; }
+
+// Signed distance to the nearest solid (negative inside) and that solid's surface velocity.
+float solidSdf(vec3 w, out vec3 vel) {
+    float best = 1e9;
+    vel        = vec3(0.0);
+    const int n = int(G.head.x);
+    for (int i = 0; i < n; ++i) {
+        const vec3  a  = G.col[i].a.xyz;
+        const vec3  ab = G.col[i].b.xyz - a;
+        const float h  = clamp(dot(w - a, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
+        const float d  = length(w - (a + ab * h)) - G.col[i].a.w;
+        if (d < best) {
+            best = d;
+            vel  = G.col[i].vel.xyz;
+        }
+    }
+    const int nb = int(G.head.y);
+    for (int i = 0; i < nb; ++i) {
+        const vec3  c = 0.5 * (G.boxes[i].lo.xyz + G.boxes[i].hi.xyz);
+        const vec3  h = 0.5 * (G.boxes[i].hi.xyz - G.boxes[i].lo.xyz);
+        const vec3  q = abs(w - c) - h;
+        const float d = length(max(q, vec3(0.0))) + min(max(q.x, max(q.y, q.z)), 0.0);
+        if (d < best) {
+            best = d;
+            vel  = G.boxes[i].vel.xyz;
+        }
+    }
+    return best;
+}
+
+// Is the cell solid (liquid_solid.comp's mask)? `vel` is what the solid does there.
+bool solidCell(ivec3 c, out vec3 vel) {
+    vel = vec3(0.0);
+    if (!gSolids || !inCells(c)) return false;
+    const vec4 m = Vec4Buf(G.solid).v[cellIdx(c)];
+    vel          = m.xyz;
+    return m.w > 0.5;
+}
+
+// ── the sea round the box (GridLiquid::Ocean) ───────────────────────────────
+
+// Is the box's side across `axis` at its min (maxSide false) or max end open to the sea? The top never is.
+bool sideOpen(int axis, bool maxSide) {
+    if (axis == 1) return !maxSide && (gOpen & 16u) != 0u;
+    const uint bit = axis == 0 ? (maxSide ? 2u : 1u) : (maxSide ? 8u : 4u);
+    return (gOpen & bit) != 0u;
+}
+
+// The sea's surface (world y) over a world x-z point: bilinear over the host's grid. `before` reads the frame
+// before's.
+float oceanHeight(vec2 xz, bool before) {
+    FloatBuf    H  = FloatBuf(G.oceanHeights);
+    const int   gx = int(G.ocean3.x + 0.5), gz = int(G.ocean3.y + 0.5);
+    const vec2  q  = clamp((xz - gBox.xz) / (vec2(gRes.xz) * gH) * vec2(gx - 1, gz - 1), vec2(0.0), vec2(gx - 1, gz - 1));
+    const ivec2 b  = min(ivec2(floor(q)), ivec2(max(gx - 2, 0), max(gz - 2, 0)));
+    const vec2  f  = q - vec2(b);
+    const int   o  = before ? gx * gz : 0;
+    const int   i  = o + b.x + gx * b.y;
+    const int   dx = gx > 1 ? 1 : 0, dz = gz > 1 ? gx : 0;
+    return mix(mix(H.v[i], H.v[i + dx], f.x), mix(H.v[i + dz], H.v[i + dx + dz], f.x), f.y);
+}
+
+// The sea's water velocity at world point w: the dominant wave's orbit (horizontal in phase with the surface's
+// height over the still level, vertical the surface's own rise), decaying as exp(k depth) under the surface, plus
+// the current.
+vec3 oceanVelocity(vec3 w) {
+    const float eta = oceanHeight(w.xz, false);
+    const float dt  = G.ocean1.w;
+    const float ws  = dt > 0.0 ? (eta - oceanHeight(w.xz, true)) / dt : 0.0;
+    const float f   = exp(min(G.ocean0.w * (w.y - eta), 0.0));
+    const vec2  uh  = G.ocean1.z * (eta - G.ocean0.z) * G.ocean1.xy;
+    return vec3(uh.x * f, ws * f, uh.y * f) + G.ocean2.xyz;
+}
+
+// How many cells from the nearest open side world point w lies (1e9 when no side is open).
+float bandDistance(vec3 w) {
+    const vec3 lo = (w - gBox) / gH, hi = vec3(gRes) - lo;
+    float      d  = 1e9;
+    if ((gOpen & 1u) != 0u) d = min(d, lo.x);
+    if ((gOpen & 2u) != 0u) d = min(d, hi.x);
+    if ((gOpen & 4u) != 0u) d = min(d, lo.z);
+    if ((gOpen & 8u) != 0u) d = min(d, hi.z);
+    if ((gOpen & 16u) != 0u) d = min(d, lo.y);
+    return d;
+}
+
+// The share of the sea's velocity the water at w is drawn to: 1 at an open side, 0 from the band's inner edge on.
+float bandWeight(vec3 w) { return 1.0 - smoothstep(0.0, max(G.ocean0.y, 1e-3), bandDistance(w)); }
+
+// Does world point w lie within one and a half bands of an open SIDE (the bottom not counted)? The water there is
+// the sea's more than the box's own: the band's pull on it is no splash, so it makes no whitewater, and the
+// whitewater that drifts into it fades (the box's surface is drawn to the sea's there, under the ocean's margin).
+bool nearOpenSide(vec3 w) {
+    if ((gOpen & 15u) == 0u) return false;
+    const vec3 lo = (w - gBox) / gH, hi = vec3(gRes) - lo;
+    float      d  = 1e9;
+    if ((gOpen & 1u) != 0u) d = min(d, lo.x);
+    if ((gOpen & 2u) != 0u) d = min(d, hi.x);
+    if ((gOpen & 4u) != 0u) d = min(d, lo.z);
+    if ((gOpen & 8u) != 0u) d = min(d, hi.z);
+    return d < 1.5 * G.ocean0.y;
+}
+
+// The face's centre, in world space.
+vec3 worldOfFace(int axis, ivec3 c) {
+    vec3 p = vec3(c) + 0.5;
+    p[axis] -= 0.5;
+    return gBox + p * gH;
+}
+
+// Does cell q, outside the grid, lie beyond an open side (the sea) rather than a closed one (a wall)? A cell beyond
+// two sides is the sea's only if both are open. Never below the box: an open bottom is the sea's moving floor
+// (solidFace), not its pressure.
+bool seaCell(ivec3 q) {
+    if (gOpen == 0u || q.y < 0) return false;
+    for (int a = 0; a < 3; ++a) {
+        if (q[a] < 0 && !sideOpen(a, false)) return false;
+        if (q[a] >= gRes[a] && !sideOpen(a, true)) return false;
+    }
+    return true;
+}
+
+// The sea's pressure in cell q beyond an open side, in the solve's units (the pressure times dt over the water's
+// density): hydrostatic under the sea's surface (over the nearest point of the box's footprint), 0 above it.
+float seaPressure(ivec3 q) {
+    const vec3  w   = gBox + (vec3(q) + 0.5) * gH;
+    const vec2  xz  = clamp(w.xz, gBox.xz, gBox.xz + vec2(gRes.xz) * gH);
+    const float eta = oceanHeight(xz, false);
+    return max(eta - w.y, 0.0) * gDt * max(-gGravity.y, 0.0);
+}
+
+// Is the sea's cell q (beyond an open side) water?
+bool seaWater(ivec3 q) {
+    const vec3 w  = gBox + (vec3(q) + 0.5) * gH;
+    const vec2 xz = clamp(w.xz, gBox.xz, gBox.xz + vec2(gRes.xz) * gH);
+    return w.y < oceanHeight(xz, false);
+}
+
+// Is face `axis` of texel c a wall's (a closed side of the box) or a solid's (a solid cell on either side)? `vel` is
+// then the velocity the face holds: 0 on a closed side, the solid's along the axis on a solid's. A face on an open
+// side is the water's, between the box and the sea; an open BOTTOM moves with the sea (its vertical orbital velocity
+// there): in deep water the column under the box breathes with the waves over it, which a floor at the sea's
+// hydrostatic pressure (or a wall) would not let a shallow box do: its long waves would run slow.
+bool solidFace(int axis, ivec3 c, out float vel) {
+    vel = 0.0;
+    if (c[axis] == 0 || c[axis] == gRes[axis]) {
+        if (gOpen != 0u && sideOpen(axis, c[axis] != 0)) {
+            if (axis != 1) return false;
+            vel = oceanVelocity(worldOfFace(axis, c)).y;
+        }
+        return true;
+    }
+    vec3       sa, sb;
+    const bool a = solidCell(c - unitAxis(axis), sa);
+    const bool b = solidCell(c, sb);
+    if (!a && !b) return false;
+    const vec3 s = (a && b) ? 0.5 * (sa + sb) : (a ? sa : sb);
+    vel          = s[axis];
+    return true;
+}
+
+// A stateless random stream: three uniforms in [0, 1) from three integers.
+vec3 hash3(uvec3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return vec3(v & uvec3(0x00ffffffu)) / float(0x01000000);
+}
+
+// Particle i's five vec4.
+int pBase(uint i) { return int(i) * 5; }
+
+// A cell-centred scalar (the surface) anywhere, `xc` in cell coordinates: trilinear over the centres, clamped.
+float sampleCells(FloatBuf b, vec3 xc) {
+    const vec3  q  = clamp(xc - 0.5, vec3(0.0), vec3(gRes - 1));
+    const ivec3 b0 = min(ivec3(floor(q)), max(gRes - 2, ivec3(0)));
+    const vec3  f  = q - vec3(b0);
+    float       s  = 0.0;
+    for (int k = 0; k < 8; ++k) {
+        const ivec3 o  = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        const vec3  wv = mix(1.0 - f, f, vec3(o));
+        s += wv.x * wv.y * wv.z * b.v[cellIdx(min(b0 + o, gRes - 1))];
+    }
+    return s;
+}
+
+// The water's velocity anywhere, `xc` in cell coordinates: each component trilinear over its own faces, clamped.
+vec3 sampleFaces(Vec4Buf V, vec3 xc) {
+    vec3 v = vec3(0.0);
+    for (int a = 0; a < 3; ++a) {
+        ivec3 lim = gRes;
+        lim[a] += 1;
+        vec3 q = xc - 0.5;
+        q[a] += 0.5;
+        q             = clamp(q, vec3(0.0), vec3(lim - 1));
+        const ivec3 b = min(ivec3(floor(q)), max(lim - 2, ivec3(0)));
+        const vec3  f = q - vec3(b);
+        for (int k = 0; k < 8; ++k) {
+            const ivec3 o  = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+            const vec3  wv = mix(1.0 - f, f, vec3(o));
+            v[a] += wv.x * wv.y * wv.z * V.v[faceIdx(b + o)][a];
+        }
+    }
+    return v;
+}

@@ -1,0 +1,40 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// Subtract the pressure gradient across every face that touches water (air on the other side is p = 0), which
+// leaves each water cell's six faces with the divergence the solve could not remove. A face between two air cells
+// holds no velocity (the extrapolation fills it); a wall's or a solid's keeps the solid's. Reads vel0, writes vel1.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    setup();
+    const ivec3 t = ivec3(gl_GlobalInvocationID);
+    if (!inFaces(t)) return;
+    const vec4 old   = Vec4Buf(G.vel0).v[faceIdx(t)];
+    UintBuf    T     = UintBuf(G.cells);
+    FloatBuf   Pr    = FloatBuf(G.pressure);
+    vec3       v     = vec3(0.0);
+    uint       flags = 0u;
+    for (int a = 0; a < 3; ++a) {
+        if (!faceExists(a, t)) continue;
+        float sv;
+        if (solidFace(a, t, sv)) {
+            v[a] = sv;
+            flags |= 1u << a;
+            continue;
+        }
+        // Both cells are in the grid, or one is the sea's beyond an open side (a closed side's face is a wall's).
+        const ivec3 b   = t - unitAxis(a);
+        const bool  bIn = inCells(b), tIn = inCells(t);
+        const bool  bW  = bIn ? T.v[cellIdx(b)] == 1u : seaWater(b);
+        const bool  tW  = tIn ? T.v[cellIdx(t)] == 1u : seaWater(t);
+        if (!bW && !tW) continue;
+        const float pb = !bW ? 0.0 : (bIn ? Pr.v[cellIdx(b)] : seaPressure(b));
+        const float pt = !tW ? 0.0 : (tIn ? Pr.v[cellIdx(t)] : seaPressure(t));
+        v[a]           = old[a] - (pt - pb) / gH;
+        flags |= 1u << a;
+    }
+    Vec4Buf(G.vel1).v[faceIdx(t)] = vec4(v, float(flags));
+}

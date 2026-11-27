@@ -1,0 +1,26 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// The surface, part 2: the signed distance at each cell centre is its distance to the kernel-weighted mean of the
+// particles round it, less the particle radius (m, negative inside the water). A centre no particle reaches is the
+// kernel's radius outside.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    setup();
+    const ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (!inCells(c)) return;
+    IntBuf      S  = IntBuf(G.surfAcc);
+    const int   ni = cellIdx(c) * 4;
+    const float w  = float(S.v[ni]) / kFixed;
+    float       phi;
+    if (w < 1e-3) {
+        phi = G.misc.z * gH;
+    } else {
+        const vec3 off = vec3(S.v[ni + 1], S.v[ni + 2], S.v[ni + 3]) / kFixed / w;
+        phi            = (length(off) - G.misc.w) * gH;
+    }
+    FloatBuf(G.surface).v[cellIdx(c)] = phi;
+}

@@ -1,0 +1,669 @@
+#include "LiquidGrid.hpp"
+
+#include "VulkanContext.hpp"
+#include "threepp/objects/ParticleField.hpp"
+#include "threepp/renderers/vulkan/VulkanLog.hpp"
+
+#include "threepp/renderers/vulkan/shaders/liquid_diverge.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_emit.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_extrapolate.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_g2p.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_grid.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_p2g.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_pressure.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_project.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_seed.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_solid.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_surface_resolve.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_surface_smooth.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_surface_splat.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_scan.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_white_count.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_white_spawn.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_white_update.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_ocean_free.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_ocean_mark.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_ocean_need.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_ocean_spawn.comp.spv.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+using namespace threepp;
+using namespace threepp::vulkan;
+
+namespace {
+
+    constexpr std::uint32_t kParticleGroup = 256;// local_size_x of the particle passes
+    constexpr VkDeviceSize  kParticleBytes = 5 * 16;
+
+    void barrier(VkCommandBuffer cb, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
+                 VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
+        VkMemoryBarrier2 mb{};
+        mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+        mb.srcStageMask  = srcStage;
+        mb.srcAccessMask = srcAccess;
+        mb.dstStageMask  = dstStage;
+        mb.dstAccessMask = dstAccess;
+        VkDependencyInfo dep{};
+        dep.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        dep.memoryBarrierCount = 1;
+        dep.pMemoryBarriers    = &mb;
+        vkCmdPipelineBarrier2(cb, &dep);
+    }
+
+    constexpr VkAccessFlags2 kRW = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+
+    void computeBarrier(VkCommandBuffer cb) {
+        barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kRW);
+    }
+
+    // Compute reads and writes before a transfer write (a fill or an update), and the transfer before the compute.
+    void toTransfer(VkCommandBuffer cb) {
+        barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                kRW | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    }
+    void fromTransfer(VkCommandBuffer cb) {
+        barrier(cb, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kRW);
+    }
+
+    std::uint32_t groups(std::uint32_t n, std::uint32_t g) { return (n + g - 1u) / g; }
+
+}// namespace
+
+// ── LiquidPipelines ──────────────────────────────────────────────────────────
+
+LiquidPipelines::LiquidPipelines(VulkanContext& ctx) : ctx_(ctx) {
+
+    const VkDevice      d = ctx.device();
+    VkPushConstantRange pcr{};
+    pcr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    pcr.size       = sizeof(LiquidPc);
+    VkPipelineLayoutCreateInfo plci{};
+    plci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    plci.pushConstantRangeCount = 1;
+    plci.pPushConstantRanges    = &pcr;
+    check(vkCreatePipelineLayout(d, &plci, nullptr, &layout), "vkCreatePipelineLayout(liquid)");
+
+    const auto make = [&](const std::uint32_t* spv, size_t bytes, const char* name) {
+        return createComputePipeline(d, ctx.pipelineCache(), layout, spv, bytes, name);
+    };
+    solid          = make(kLiquidSolidCompSpv, sizeof(kLiquidSolidCompSpv), "liquid_solid");
+    seed           = make(kLiquidSeedCompSpv, sizeof(kLiquidSeedCompSpv), "liquid_seed");
+    emit           = make(kLiquidEmitCompSpv, sizeof(kLiquidEmitCompSpv), "liquid_emit");
+    p2g            = make(kLiquidP2gCompSpv, sizeof(kLiquidP2gCompSpv), "liquid_p2g");
+    grid           = make(kLiquidGridCompSpv, sizeof(kLiquidGridCompSpv), "liquid_grid");
+    diverge        = make(kLiquidDivergeCompSpv, sizeof(kLiquidDivergeCompSpv), "liquid_diverge");
+    pressure       = make(kLiquidPressureCompSpv, sizeof(kLiquidPressureCompSpv), "liquid_pressure");
+    project        = make(kLiquidProjectCompSpv, sizeof(kLiquidProjectCompSpv), "liquid_project");
+    extrapolate    = make(kLiquidExtrapolateCompSpv, sizeof(kLiquidExtrapolateCompSpv), "liquid_extrapolate");
+    g2p            = make(kLiquidG2pCompSpv, sizeof(kLiquidG2pCompSpv), "liquid_g2p");
+    surfaceSplat   = make(kLiquidSurfaceSplatCompSpv, sizeof(kLiquidSurfaceSplatCompSpv), "liquid_surface_splat");
+    surfaceResolve = make(kLiquidSurfaceResolveCompSpv, sizeof(kLiquidSurfaceResolveCompSpv), "liquid_surface_resolve");
+    surfaceSmooth  = make(kLiquidSurfaceSmoothCompSpv, sizeof(kLiquidSurfaceSmoothCompSpv), "liquid_surface_smooth");
+    whiteCount     = make(kLiquidWhiteCountCompSpv, sizeof(kLiquidWhiteCountCompSpv), "liquid_white_count");
+    scan           = make(kLiquidScanCompSpv, sizeof(kLiquidScanCompSpv), "liquid_scan");
+    whiteSpawn     = make(kLiquidWhiteSpawnCompSpv, sizeof(kLiquidWhiteSpawnCompSpv), "liquid_white_spawn");
+    whiteUpdate    = make(kLiquidWhiteUpdateCompSpv, sizeof(kLiquidWhiteUpdateCompSpv), "liquid_white_update");
+    oceanMark      = make(kLiquidOceanMarkCompSpv, sizeof(kLiquidOceanMarkCompSpv), "liquid_ocean_mark");
+    oceanFree      = make(kLiquidOceanFreeCompSpv, sizeof(kLiquidOceanFreeCompSpv), "liquid_ocean_free");
+    oceanNeed      = make(kLiquidOceanNeedCompSpv, sizeof(kLiquidOceanNeedCompSpv), "liquid_ocean_need");
+    oceanSpawn     = make(kLiquidOceanSpawnCompSpv, sizeof(kLiquidOceanSpawnCompSpv), "liquid_ocean_spawn");
+}
+
+LiquidPipelines::~LiquidPipelines() {
+    const VkDevice d = ctx_.device();
+    for (VkPipeline p : {solid, seed, emit, p2g, grid, diverge, pressure, project, extrapolate, g2p, surfaceSplat,
+                         surfaceResolve, surfaceSmooth, whiteCount, scan, whiteSpawn, whiteUpdate, oceanMark, oceanFree,
+                         oceanNeed, oceanSpawn})
+        if (p) vkDestroyPipeline(d, p, nullptr);
+    if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
+}
+
+// ── LiquidGrid ───────────────────────────────────────────────────────────────
+
+std::unique_ptr<LiquidGrid> LiquidGrid::create(VulkanContext& ctx, const std::int32_t res[3], float cell,
+                                               const float boxMin[3], std::uint32_t maxParticles,
+                                               std::uint32_t whiteCapacity) {
+
+    std::unique_ptr<LiquidGrid> g(new LiquidGrid(ctx));
+    for (int a = 0; a < 3; ++a) {
+        g->res_[a] = std::max(res[a], 1);
+        g->box_[a] = boxMin[a];
+    }
+    g->cell_          = cell;
+    g->maxParticles_  = std::max(maxParticles, 1u);
+    g->whiteCapacity_ = std::max(whiteCapacity, 1u);
+
+    const VkDeviceSize cells = VkDeviceSize(g->res_[0]) * g->res_[1] * g->res_[2];
+    const VkDeviceSize faces = VkDeviceSize(g->res_[0] + 1) * (g->res_[1] + 1) * (g->res_[2] + 1);
+    constexpr VkBufferUsageFlags kUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    bool       ok = true;
+    const auto mk = [&](Buffer& b, VkDeviceSize bytes) {
+        b = createBuffer(ctx.allocator(), ctx.device(), bytes, kUsage, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
+        ok = ok && b.handle != VK_NULL_HANDLE && b.address != 0;
+    };
+    mk(g->globals_, sizeof(LiquidGpuGlobals));
+    mk(g->particles_, VkDeviceSize(g->maxParticles_) * kParticleBytes);
+    mk(g->accum_, faces * 32);
+    mk(g->vel_[0], faces * 16);
+    mk(g->vel_[1], faces * 16);
+    mk(g->pressure_, cells * 4);
+    mk(g->divergence_, cells * 4);
+    mk(g->cells_, cells * 4);
+    mk(g->solid_, cells * 16);
+    mk(g->surfAcc_, cells * 16);
+    mk(g->surface_, cells * 4);
+    mk(g->whiteState_, VkDeviceSize(g->whiteCapacity_) * 32);
+    mk(g->whiteCount_, VkDeviceSize(g->maxParticles_) * 4);
+    mk(g->whiteOffset_, VkDeviceSize(g->maxParticles_) * 4);
+    mk(g->whiteBlocks_, (VkDeviceSize(g->maxParticles_) / 1024 + 8) * 4);
+    mk(g->oceanHeights_, VkDeviceSize(kLiquidMaxOceanPoints) * 2 * 4);
+    mk(g->freeList_, VkDeviceSize(g->maxParticles_) * 4);
+    mk(g->deadBlocks_, (VkDeviceSize(g->maxParticles_) / 1024 + 8) * 4);
+    mk(g->cellNeed_, cells * 4);
+    mk(g->needOffset_, cells * 4);
+    mk(g->needBlocks_, (cells / 1024 + 8) * 4);
+    mk(g->bandStats_, 16);
+    if (!ok) return nullptr;// ~LiquidGrid frees what was made
+    return g;
+}
+
+LiquidGrid::~LiquidGrid() {
+    for (Buffer* b : {&globals_, &particles_, &accum_, &vel_[0], &vel_[1], &pressure_, &divergence_, &cells_, &solid_,
+                      &surfAcc_, &surface_, &whiteState_, &whiteCount_, &whiteOffset_, &whiteBlocks_, &oceanHeights_,
+                      &freeList_, &deadBlocks_, &cellNeed_, &needOffset_, &needBlocks_, &bandStats_})
+        destroyBuffer(ctx_.allocator(), *b);
+}
+
+LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, std::uint64_t fieldPrev) {
+
+    const auto& gl = field.gridLiquid();
+    LiquidPlan  out;
+
+    // ── the clock (GridSmoke's) ─────────────────────────────────────────────
+    const float dt = std::max(gl.stepDt, 1e-5f);
+    if (!std::isfinite(gl.time)) {
+        // A clock that is not a number runs no steps.
+    } else if (!clockStarted_ || field.gridLiquidResets() != seenResets_) {
+        clockStarted_ = true;
+        seenResets_   = field.gridLiquidResets();
+        lastTime_     = gl.time;
+        out.reset     = true;
+    } else {
+        const double owed = (gl.time - lastTime_) / static_cast<double>(dt);
+        if (owed < 0.0) {
+            lastTime_ = gl.time;
+            out.reset = true;
+        } else {
+            const auto whole = static_cast<std::uint32_t>(std::min(owed, 1.0e6));
+            out.steps        = std::min(whole, std::max(gl.maxStepsPerFrame, 1u));
+            lastTime_ += static_cast<double>(out.steps) * dt;
+            if (whole > out.steps) lastTime_ = gl.time;// beyond the cap the water runs slow
+        }
+    }
+    if (!ready_) out.reset = true;
+    out.iterations    = std::clamp(gl.pressureIterations, 1u, 1000u);
+    out.extrapolation = 3;
+    out.smoothing     = 2u * ((std::min(gl.surfaceSmoothing, 16u) + 1u) / 2u);
+
+    // ── the globals ─────────────────────────────────────────────────────────
+    LiquidGpuGlobals& G = out.globals;
+    for (int a = 0; a < 3; ++a) {
+        G.res[a] = res_[a];
+        G.box[a] = box_[a];
+    }
+    G.box[3]  = cell_;
+    G.phys[0] = gl.gravity.x;
+    G.phys[1] = gl.gravity.y;
+    G.phys[2] = gl.gravity.z;
+    G.phys[3] = dt;
+    G.misc[0] = std::max(gl.maxSpeed, 0.1f);
+    G.misc[1] = std::clamp(gl.overRelaxation, 0.1f, 1.98f);
+    G.misc[2] = std::clamp(gl.surfaceRadius, 0.75f, 3.f);
+    G.misc[3] = std::clamp(gl.particleRadius, 0.f, G.misc[2]);
+    G.corr[0] = std::clamp(gl.densityCorrection, 0.f, 1.f);
+    // The whitewater (shaders/liquid_white_*.comp).
+    const auto& ww = gl.whitewater;
+    const auto  nonneg = [](float v) { return std::isfinite(v) ? std::max(v, 0.f) : 0.f; };
+    frameDt_         = static_cast<float>(out.steps) * dt;
+    const float w[5][4] = {
+            {nonneg(ww.trappedAir), nonneg(ww.waveCrest), static_cast<float>(std::min(ww.maxPerParticle, 64u)),
+             static_cast<float>(whiteCapacity_)},
+            {nonneg(ww.vorticityMin), nonneg(ww.vorticityMax), nonneg(ww.curvatureMin), nonneg(ww.curvatureMax)},
+            {nonneg(ww.speedMin), nonneg(ww.speedMax), std::max(nonneg(ww.foamLifetime), 1e-3f), frameDt_},
+            {nonneg(ww.sprayRadius), nonneg(ww.foamRadius), nonneg(ww.bubbleRadius), nonneg(ww.bubbleBuoyancy)},
+            {nonneg(ww.bubbleDrag), nonneg(ww.sprayDrag), 0.f, 0.f}};
+    std::memcpy(G.white, w, sizeof(w));
+    G.whiteState  = whiteState_.address;
+    G.whiteCount  = whiteCount_.address;
+    G.whiteOffset = whiteOffset_.address;
+    G.whiteBlocks = whiteBlocks_.address;
+    G.fieldPos    = fieldPos;
+    G.fieldPrev   = fieldPrev;
+    out.white       = ww.enabled && whiteCapacity_ > 1 && fieldPos != 0 && fieldPrev != 0;
+    out.whiteSerial = whiteSerial_++;
+    G.oceanHeights  = oceanHeights_.address;
+    G.freeList      = freeList_.address;
+    G.deadBlocks    = deadBlocks_.address;
+    G.cellNeed      = cellNeed_.address;
+    G.needOffset    = needOffset_.address;
+    G.needBlocks    = needBlocks_.address;
+    G.bandStats     = bandStats_.address;
+
+    // ── the sea (GridLiquid::Ocean) ─────────────────────────────────────────
+    // Open sides need a surface to be the sea's: without a whole grid of heights the box stays a closed tank.
+    const auto&       oc     = gl.ocean;
+    const std::size_t points = std::size_t(oc.gx) * oc.gz;
+    out.ocean = (oc.openSides & 31u) != 0u && oc.gx >= 2 && oc.gz >= 2 && points <= kLiquidMaxOceanPoints &&
+                oc.height.size() >= points;
+    if (out.ocean) {
+        const float dlen = std::sqrt(oc.dirX * oc.dirX + oc.dirZ * oc.dirZ);
+        const float o[4][4] = {
+                {static_cast<float>(oc.openSides & 31u), std::max(nonneg(oc.band), 1.f), oc.stillLevel, nonneg(oc.wavenumber)},
+                {dlen > 1e-6f ? oc.dirX / dlen : 1.f, dlen > 1e-6f ? oc.dirZ / dlen : 0.f, nonneg(oc.omega), frameDt_},
+                {oc.current.x, oc.current.y, oc.current.z, 0.f},
+                {static_cast<float>(oc.gx), static_cast<float>(oc.gz), 0.f, 0.f}};
+        std::memcpy(G.ocean, o, sizeof(o));
+        // Now, and the frame before (the same on the first frame, or when the grid changed size).
+        out.oceanHeights.resize(points * 2);
+        std::copy(oc.height.begin(), oc.height.begin() + static_cast<std::ptrdiff_t>(points), out.oceanHeights.begin());
+        const bool before = lastHeights_.size() == points && !out.reset;
+        std::copy(before ? lastHeights_.begin() : oc.height.begin(),
+                  before ? lastHeights_.end() : oc.height.begin() + static_cast<std::ptrdiff_t>(points),
+                  out.oceanHeights.begin() + static_cast<std::ptrdiff_t>(points));
+        lastHeights_.assign(oc.height.begin(), oc.height.begin() + static_cast<std::ptrdiff_t>(points));
+    }
+    G.particles  = particles_.address;
+    G.accum      = accum_.address;
+    G.vel0       = vel_[0].address;
+    G.vel1       = vel_[1].address;
+    G.pressure   = pressure_.address;
+    G.divergence = divergence_.address;
+    G.cells      = cells_.address;
+    G.solid      = solid_.address;
+    G.surfAcc    = surfAcc_.address;
+    G.surface    = surface_.address;
+
+    const size_t nc = std::min<size_t>(gl.colliders.size(), kLiquidMaxColliders);
+    const size_t nb = std::min<size_t>(gl.boxes.size(), kLiquidMaxBoxes);
+    const size_t nf = std::min<size_t>(gl.fills.size(), kLiquidMaxFills);
+    const size_t ns = std::min<size_t>(gl.sources.size(), kLiquidMaxSources);
+    if (!warnedCaps_ && (gl.colliders.size() > nc || gl.boxes.size() > nb || gl.fills.size() > nf || gl.sources.size() > ns)) {
+        warnedCaps_ = true;
+        THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: only the first %zu colliders, %zu boxes, %zu fills and %zu sources "
+                     "are used", size_t(kLiquidMaxColliders), size_t(kLiquidMaxBoxes), size_t(kLiquidMaxFills),
+                     size_t(kLiquidMaxSources));
+    }
+    G.head[0] = static_cast<float>(nc);
+    G.head[1] = static_cast<float>(nb);
+    G.head[2] = static_cast<float>(nf);
+    G.head[3] = static_cast<float>(ns);
+    for (size_t i = 0; i < nc; ++i) {
+        const auto& c = gl.colliders[i];
+        auto&       g = G.col[i];
+        const float a[4] = {c.a.x, c.a.y, c.a.z, std::max(c.radius, 1e-4f)}, b[4] = {c.b.x, c.b.y, c.b.z, 0.f},
+                    v[4] = {c.velocity.x, c.velocity.y, c.velocity.z, 0.f};
+        std::memcpy(g.a, a, sizeof(a));
+        std::memcpy(g.b, b, sizeof(b));
+        std::memcpy(g.vel, v, sizeof(v));
+    }
+    for (size_t i = 0; i < nb; ++i) {
+        const auto& b = gl.boxes[i];
+        auto&       g = G.box_[i];
+        const float lo[4] = {b.min.x, b.min.y, b.min.z, 0.f}, hi[4] = {b.max.x, b.max.y, b.max.z, 0.f},
+                    v[4] = {b.velocity.x, b.velocity.y, b.velocity.z, 0.f};
+        std::memcpy(g.lo, lo, sizeof(lo));
+        std::memcpy(g.hi, hi, sizeof(hi));
+        std::memcpy(g.vel, v, sizeof(v));
+    }
+    for (size_t i = 0; i < ns; ++i) {
+        const auto& s = gl.sources[i];
+        auto&       g = G.src[i];
+        const float p[4] = {s.position.x, s.position.y, s.position.z, std::max(s.radius, 1e-4f)},
+                    v[4] = {s.velocity.x, s.velocity.y, s.velocity.z, 0.f};
+        std::memcpy(g.posRadius, p, sizeof(p));
+        std::memcpy(g.vel, v, sizeof(v));
+    }
+
+    // ── the fills, on a reset: whole cells, 8 particles each ────────────────
+    // The particle count is the host's: the fills' cells are counted here and every source's pour below, and no
+    // particle is ever removed (a dead one keeps its slot), so the device never has to say how many it holds.
+    const auto fullWarn = [&] {
+        if (warnedFull_) return;
+        warnedFull_ = true;
+        THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: maxParticles (%u) reached; the water stops growing",
+                     maxParticles_);
+    };
+    if (out.ocean) {
+        // A piece of the sea: every slot is in play (a free one is dead), the box fills itself from the sea's
+        // surface, and the fills and the sources are not used.
+        count_ = maxParticles_;
+        if (out.reset) serial_ = 0;
+        out.countBefore = count_;
+        serial_ += out.steps;
+        return out;
+    }
+    if (out.reset) {
+        count_  = 0;
+        serial_ = 0;
+        pourOwed_.assign(kLiquidMaxSources, 0.0);
+        for (size_t i = 0; i < nf; ++i) {
+            const auto&   f    = gl.fills[i];
+            auto&         g    = G.fill[i];
+            const float   fmin[3] = {f.min.x, f.min.y, f.min.z}, fmax[3] = {f.max.x, f.max.y, f.max.z};
+            std::int64_t  cellsIn = 1;
+            for (int a = 0; a < 3; ++a) {
+                // The cells whose centres the fill holds.
+                const int c0 = std::max(0, static_cast<int>(std::ceil((fmin[a] - box_[a]) / cell_ - 0.5f)));
+                const int c1 = std::min(res_[a] - 1, static_cast<int>(std::floor((fmax[a] - box_[a]) / cell_ - 0.5f)));
+                g.lo[a]      = c0;
+                g.n[a]       = std::max(0, c1 - c0 + 1);
+                cellsIn *= g.n[a];
+            }
+            const std::int64_t room = std::int64_t(maxParticles_) - count_;
+            std::int64_t       n    = cellsIn * 8;
+            if (n > room) {
+                n = std::max<std::int64_t>(room, 0);
+                fullWarn();
+            }
+            g.lo[3]  = static_cast<std::int32_t>(count_);
+            g.n[3]   = static_cast<std::int32_t>(n);
+            g.vel[0] = f.velocity.x;
+            g.vel[1] = f.velocity.y;
+            g.vel[2] = f.velocity.z;
+            g.vel[3] = 0.f;
+            count_ += static_cast<std::uint32_t>(n);
+        }
+        out.fills = static_cast<std::uint32_t>(nf);
+    }
+    out.countBefore = count_;
+
+    // ── the pouring, step by step ───────────────────────────────────────────
+    const double perParticle = static_cast<double>(cell_) * cell_ * cell_ / 8.0;// m^3 a particle stands for
+    if (pourOwed_.size() < kLiquidMaxSources) pourOwed_.assign(kLiquidMaxSources, 0.0);
+    for (std::uint32_t s = 0; s < out.steps; ++s) {
+        for (size_t i = 0; i < ns; ++i) {
+            const float rate = gl.sources[i].rate;
+            if (!(rate > 0.f)) continue;
+            const double owed  = pourOwed_[i] + static_cast<double>(rate) * dt / perParticle;
+            auto         n     = static_cast<std::uint32_t>(std::floor(owed));
+            pourOwed_[i]       = owed - n;
+            const std::uint32_t room = maxParticles_ - count_;
+            if (n > room) {
+                n = room;
+                fullWarn();
+            }
+            if (n == 0) continue;
+            out.pours.push_back({s, static_cast<std::uint32_t>(i), count_, n, serial_ + s});
+            count_ += n;
+        }
+    }
+    serial_ += out.steps;
+    return out;
+}
+
+void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan) {
+
+    LiquidPc pc{};
+    pc.globals       = globals_.address;
+    const auto bind  = [&](VkPipeline p) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p); };
+    const auto push  = [&] { vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc); };
+    const std::uint32_t cx = groups(res_[0], 8), cy = groups(res_[1], 4), cz = groups(res_[2], 4);
+
+    // This frame's globals. The last frame's reads of the block (and of everything a reset clears) are ordered
+    // before the writes, and the writes before this frame's dispatches.
+    toTransfer(cb);
+    vkCmdUpdateBuffer(cb, globals_.handle, 0, sizeof(LiquidGpuGlobals), &plan.globals);
+    if (plan.ocean && !plan.oceanHeights.empty())
+        vkCmdUpdateBuffer(cb, oceanHeights_.handle, 0, plan.oceanHeights.size() * sizeof(float), plan.oceanHeights.data());
+    if (plan.reset) {
+        for (Buffer* b : {&vel_[0], &vel_[1], &pressure_, &solid_, &cells_, &surface_, &whiteState_, &whiteBlocks_,
+                          &accum_, &bandStats_})
+            vkCmdFillBuffer(cb, b->handle, 0, VK_WHOLE_SIZE, 0u);
+        // A piece of the sea starts with every slot free: -1 everywhere, so every particle's w says dead.
+        if (plan.ocean) vkCmdFillBuffer(cb, particles_.handle, 0, VK_WHOLE_SIZE, 0xBF800000u);
+    }
+    fromTransfer(cb);
+
+    // The solids, rasterised once for all of this frame's steps.
+    if (plan.globals.head[0] + plan.globals.head[1] > 0.5f) {
+        bind(pl.solid);
+        push();
+        vkCmdDispatch(cb, cx, cy, cz);
+        computeBarrier(cb);
+    }
+
+    // The water at the start.
+    if (plan.reset && plan.fills > 0) {
+        bind(pl.seed);
+        for (std::uint32_t i = 0; i < plan.fills; ++i) {
+            const std::uint32_t n = static_cast<std::uint32_t>(plan.globals.fill[i].n[3]);
+            if (n == 0) continue;
+            pc.parity = i;
+            push();
+            vkCmdDispatch(cb, groups(n, kParticleGroup), 1, 1);
+        }
+        computeBarrier(cb);
+    }
+
+    // A piece of the sea fills itself below the sea's surface on its first frame.
+    if (plan.ocean && plan.reset) band(cb, pl, plan, true);
+
+    std::uint32_t count = plan.countBefore;
+    for (std::uint32_t s = 0; s < plan.steps; ++s) step(cb, pl, plan, s, count);
+
+    // The band: the sea's water above its surface freed, what is missing below it topped up.
+    if (plan.ocean && plan.steps > 0) band(cb, pl, plan, false);
+
+    // The surface, from where the particles are now.
+    if (count > 0) {
+        toTransfer(cb);
+        vkCmdFillBuffer(cb, surfAcc_.handle, 0, VK_WHOLE_SIZE, 0u);
+        fromTransfer(cb);
+        pc        = LiquidPc{};
+        pc.globals = globals_.address;
+        pc.count  = count;
+        bind(pl.surfaceSplat);
+        push();
+        vkCmdDispatch(cb, groups(count, kParticleGroup), 1, 1);
+        computeBarrier(cb);
+        bind(pl.surfaceResolve);
+        push();
+        vkCmdDispatch(cb, cx, cy, cz);
+        computeBarrier(cb);
+        // The smoothing, in pairs: surface -> scratch -> surface.
+        bind(pl.surfaceSmooth);
+        for (std::uint32_t i = 0; i < plan.smoothing; ++i) {
+            pc.parity = i & 1u;
+            push();
+            vkCmdDispatch(cb, cx, cy, cz);
+            computeBarrier(cb);
+        }
+    }
+
+    // The whitewater, from the water and the surface this frame left: made (count, scan, spawn) when the clock moved,
+    // then every slot moved and published to the field's positions, which the field's draws read after this pass.
+    if (plan.white) {
+        pc         = LiquidPc{};
+        pc.globals = globals_.address;
+        pc.count   = count;
+        pc.serial  = plan.whiteSerial;
+        if (count > 0 && plan.globals.white[2][3] > 0.f) {
+            bind(pl.whiteCount);
+            push();
+            vkCmdDispatch(cb, groups(count, kParticleGroup), 1, 1);
+            computeBarrier(cb);
+            bind(pl.scan);
+            pc.a0     = whiteCount_.address;
+            pc.a1     = whiteOffset_.address;
+            pc.a2     = whiteBlocks_.address;
+            pc.n      = whiteCapacity_;// the ring
+            pc.parity = 0;
+            push();
+            vkCmdDispatch(cb, groups(count, 1024), 1, 1);
+            computeBarrier(cb);
+            pc.parity = 1;
+            push();
+            vkCmdDispatch(cb, 1, 1, 1);
+            computeBarrier(cb);
+            pc.n = 0;
+            bind(pl.whiteSpawn);
+            push();
+            vkCmdDispatch(cb, groups(count, kParticleGroup), 1, 1);
+            computeBarrier(cb);
+        }
+        bind(pl.whiteUpdate);
+        pc.parity = static_cast<std::uint32_t>(velFinal_);
+        push();
+        vkCmdDispatch(cb, groups(whiteCapacity_, kParticleGroup), 1, 1);
+        computeBarrier(cb);
+    }
+    ready_ = true;
+}
+
+void LiquidGrid::band(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, bool everywhere) {
+
+    LiquidPc pc{};
+    pc.globals      = globals_.address;
+    pc.serial       = plan.whiteSerial;
+    const auto bind = [&](VkPipeline p) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p); };
+    const auto push = [&] { vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc); };
+    const std::uint32_t cx = groups(res_[0], 8), cy = groups(res_[1], 4), cz = groups(res_[2], 4);
+    const std::uint32_t cells = std::uint32_t(res_[0]) * std::uint32_t(res_[1]) * std::uint32_t(res_[2]);
+    const auto scan = [&](VkDeviceAddress in, VkDeviceAddress off, VkDeviceAddress blocks, std::uint32_t n) {
+        LiquidPc sp{};
+        sp.globals = globals_.address;
+        sp.a0      = in;
+        sp.a1      = off;
+        sp.a2      = blocks;
+        sp.count   = n;
+        bind(pl.scan);
+        vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(sp), &sp);
+        vkCmdDispatch(cb, groups(n, 1024), 1, 1);
+        computeBarrier(cb);
+        sp.parity = 1;
+        vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(sp), &sp);
+        vkCmdDispatch(cb, 1, 1, 1);
+        computeBarrier(cb);
+    };
+
+    // The free slots: marked (the sea's water above its surface freed first), ranked, listed. The whitewater's
+    // count and offset buffers serve as the flags and their ranks: the whitewater runs after this and rewrites them.
+    pc.count = count_;
+    pc.a0    = whiteCount_.address;
+    bind(pl.oceanMark);
+    push();
+    vkCmdDispatch(cb, groups(count_, kParticleGroup), 1, 1);
+    computeBarrier(cb);
+    scan(whiteCount_.address, whiteOffset_.address, deadBlocks_.address, count_);
+    pc.a1 = whiteOffset_.address;
+    pc.a2 = deadBlocks_.address;
+    bind(pl.oceanFree);
+    push();
+    vkCmdDispatch(cb, groups(count_, kParticleGroup), 1, 1);
+    computeBarrier(cb);
+
+    // What each cell of the band is missing, ranked, and written into the free slots in that order.
+    pc.parity = everywhere ? 1u : 0u;
+    bind(pl.oceanNeed);
+    push();
+    vkCmdDispatch(cb, cx, cy, cz);
+    computeBarrier(cb);
+    scan(cellNeed_.address, needOffset_.address, needBlocks_.address, cells);
+    pc.a1 = needOffset_.address;
+    pc.a2 = needBlocks_.address;
+    bind(pl.oceanSpawn);
+    push();
+    vkCmdDispatch(cb, cx, cy, cz);
+    computeBarrier(cb);
+}
+
+void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, std::uint32_t s,
+                      std::uint32_t& count) {
+
+    LiquidPc pc{};
+    pc.globals      = globals_.address;
+    const auto bind = [&](VkPipeline p) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p); };
+    const auto push = [&] { vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc); };
+    const std::uint32_t cx = groups(res_[0], 8), cy = groups(res_[1], 4), cz = groups(res_[2], 4);
+    const std::uint32_t fx = groups(res_[0] + 1, 8), fy = groups(res_[1] + 1, 4), fz = groups(res_[2] + 1, 4);
+
+    // This step's pouring.
+    bool poured = false;
+    for (const auto& p : plan.pours) {
+        if (p.step != s) continue;
+        if (!poured) bind(pl.emit);
+        poured    = true;
+        pc.parity = p.source;
+        pc.base   = p.base;
+        pc.n      = p.n;
+        pc.serial = p.serial;
+        push();
+        vkCmdDispatch(cb, groups(p.n, kParticleGroup), 1, 1);
+        count = std::max(count, p.base + p.n);
+    }
+    if (poured) computeBarrier(cb);
+    if (count == 0) return;
+    pc        = LiquidPc{};
+    pc.globals = globals_.address;
+    pc.count  = count;
+
+    // P2G into cleared sums.
+    toTransfer(cb);
+    vkCmdFillBuffer(cb, accum_.handle, 0, VK_WHOLE_SIZE, 0u);
+    fromTransfer(cb);
+    bind(pl.p2g);
+    push();
+    vkCmdDispatch(cb, groups(count, kParticleGroup), 1, 1);
+    computeBarrier(cb);
+
+    // The faces' velocity and gravity, the cells' kinds; the divergence.
+    bind(pl.grid);
+    push();
+    vkCmdDispatch(cb, fx, fy, fz);
+    computeBarrier(cb);
+    bind(pl.diverge);
+    push();
+    vkCmdDispatch(cb, cx, cy, cz);
+    computeBarrier(cb);
+
+    // The pressure: red, black, red, ...
+    bind(pl.pressure);
+    for (std::uint32_t i = 0; i < plan.iterations; ++i) {
+        for (std::uint32_t colour = 0; colour < 2; ++colour) {
+            pc.parity = colour;
+            push();
+            vkCmdDispatch(cb, cx, cy, cz);
+            computeBarrier(cb);
+        }
+    }
+
+    // The projection (vel0 -> vel1), then the extrapolation into the air, ping-pong.
+    bind(pl.project);
+    pc.parity = 0;
+    push();
+    vkCmdDispatch(cb, fx, fy, fz);
+    computeBarrier(cb);
+    std::uint32_t par = 1;
+    bind(pl.extrapolate);
+    for (std::uint32_t e = 0; e < plan.extrapolation; ++e) {
+        pc.parity = par;
+        push();
+        vkCmdDispatch(cb, fx, fy, fz);
+        computeBarrier(cb);
+        par ^= 1u;
+    }
+    velFinal_ = static_cast<int>(par);
+
+    // G2P and the move.
+    bind(pl.g2p);
+    pc.parity = par;
+    push();
+    vkCmdDispatch(cb, groups(count, kParticleGroup), 1, 1);
+    computeBarrier(cb);
+}

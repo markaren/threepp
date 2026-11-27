@@ -1,0 +1,15 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// THE OCEAN BAND, 2 of 4: every free slot writes itself into the free list at its rank among the free slots (the
+// prefix sum of liquid_ocean_mark.comp's flags: pc.a0 the flags, pc.a1 the offsets, pc.a2 the blocks).
+
+layout(local_size_x = 256) in;
+
+void main() {
+    setup();
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.count || UintBuf(pc.a0).v[id] == 0u) return;
+    UintBuf(G.freeList).v[UintBuf(pc.a2).v[4u + id / 1024u] + UintBuf(pc.a1).v[id]] = id;
+}

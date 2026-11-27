@@ -1,0 +1,42 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// One half-sweep of red-black Gauss-Seidel, over-relaxed, of laplacian(p) = div(u) on the water cells: the cells
+// of colour pc.parity ((i + j + k) & 1) take their new value from their six neighbours, which are all of the other
+// colour, so the half-sweep updates in place. Air is p = 0 (the free surface), a wall or a solid is no flow across
+// it (left out of the stencil). p here is the pressure times dt over the water's density, so the projection
+// subtracts its gradient as it is.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    setup();
+    const ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (!inCells(c) || ((c.x + c.y + c.z) & 1) != int(pc.parity)) return;
+    const int ci = cellIdx(c);
+    UintBuf   T  = UintBuf(G.cells);
+    if (T.v[ci] != 1u) return;
+    FloatBuf Pr  = FloatBuf(G.pressure);
+    float    sum = 0.0, n = 0.0;
+    for (int k = 0; k < 6; ++k) {
+        ivec3 q = c;
+        q[k >> 1] += (k & 1) == 0 ? 1 : -1;
+        if (!inCells(q)) {
+            // Beyond an open side lies the sea, at its own pressure; beyond a closed one, a wall.
+            if (seaCell(q)) {
+                n += 1.0;
+                sum += seaPressure(q);
+            }
+            continue;
+        }
+        const int  qi = cellIdx(q);
+        const uint t  = T.v[qi];
+        if (t == 2u) continue;
+        n += 1.0;
+        if (t == 1u) sum += Pr.v[qi];
+    }
+    if (n == 0.0) return;
+    const float gs = (sum - gH * gH * FloatBuf(G.divergence).v[ci]) / n;
+    Pr.v[ci]       = mix(Pr.v[ci], gs, G.misc.y);
+}

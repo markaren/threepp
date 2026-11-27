@@ -1,0 +1,90 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// WHITEWATER, 4 of 4: every slot moves by what it is, then is published to the field's own positions (the
+// BillboardRepr draws them). What it is follows from the surface's signed distance where it is:
+//   above half a cell: SPRAY, gravity and a little air drag
+//   within it:         FOAM, carried by the water's velocity there, ageing (its drawn radius shrinks over its
+//                      last 0.4 s, and it is gone at the end of its life)
+//   below 1.5 cells:   a BUBBLE, drawn toward the water's velocity and lifted by its buoyancy
+// One that leaves the box or lands in a solid is gone. A free slot is published as w = -1. Reads vel[parity].
+
+layout(local_size_x = 256) in;
+
+void main() {
+    setup();
+    const uint id  = gl_GlobalInvocationID.x;
+    const uint cap = uint(G.white0.w);
+    if (id >= cap) return;
+    Vec4Buf    W  = Vec4Buf(G.whiteState);
+    Vec4Buf    FP = Vec4Buf(G.fieldPos);
+    Vec4Buf    FV = Vec4Buf(G.fieldPrev);
+    const vec4 s0 = W.v[2 * id];
+    const vec4 s1 = W.v[2 * id + 1];
+    int        kind = int(s0.w + 0.5);
+    if (kind <= 0) {
+        FP.v[id] = vec4(0.0, 0.0, 0.0, -1.0);
+        FV.v[id] = vec4(0.0, 0.0, 0.0, -1.0);
+        return;
+    }
+    const bool  fresh = kind == 4;
+    vec3        x     = s0.xyz;
+    vec3        v     = s1.xyz;
+    float       life  = s1.w;
+    const float dt    = G.white2.w;
+    if (dt > 0.0) {
+        const vec3  xc  = (x - gBox) / gH;
+        const float phi = sampleCells(FloatBuf(G.surface), xc);
+        const vec3  u   = sampleFaces(Vec4Buf(pc.parity == 0u ? G.vel0 : G.vel1), xc);
+        if (phi > 0.5 * gH) {
+            kind = 1;
+            v += gGravity * dt;
+            v *= exp(-G.white4.y * dt);
+        } else if (phi < -1.5 * gH) {
+            kind = 3;
+            v = u + (v - u) * exp(-G.white4.x * dt) - G.white3.w * gGravity * dt;
+        } else {
+            kind = 2;
+            v = u;
+            if (nearOpenSide(x)) life = min(life, 0.4);// fades out near an open side
+            life -= dt;
+        }
+        x += v * dt;
+    }
+    // The walls and the floor hold whitewater 0.6 of a cell inside them, behind the water's own face against them
+    // (meshed about 0.3 of a cell in), so a bubble against a wall stays under the water instead of drawing on its
+    // face; only the box's top lets it out.
+    const vec3 lo = gBox + 0.6 * gH, hi = gBox + vec3(gRes) * gH - 0.6 * gH;
+    bool       gone = false;
+    for (int a = 0; a < 3; ++a) {
+        // Through a side open to the sea it is gone.
+        if (gOpen != 0u && ((x[a] < gBox[a] && sideOpen(a, false)) ||
+                            (x[a] > gBox[a] + float(gRes[a]) * gH && sideOpen(a, true)))) gone = true;
+        if (x[a] < lo[a]) {
+            x[a] = lo[a];
+            v[a] = max(v[a], 0.0);
+        } else if (a != 1 && x[a] > hi[a]) {
+            x[a] = hi[a];
+            v[a] = min(v[a], 0.0);
+        }
+    }
+    bool dead = gone || life <= 0.0 || x.y > gBox.y + float(gRes.y) * gH;
+    if (!dead && gSolids) {
+        vec3 sv;
+        dead = solidSdf(x, sv) < 0.0;
+    }
+    if (dead) {
+        W.v[2 * id] = vec4(0.0);
+        FP.v[id]    = vec4(0.0, 0.0, 0.0, -1.0);
+        FV.v[id]    = vec4(0.0, 0.0, 0.0, -1.0);
+        return;
+    }
+    if (kind == 4) kind = 2;// a new one that has not moved yet (a held clock): foam until it does
+    W.v[2 * id]     = vec4(x, float(kind));
+    W.v[2 * id + 1] = vec4(v, life);
+    const float r   = kind == 1 ? G.white3.x : (kind == 2 ? G.white3.y * clamp(life / 0.4, 0.0, 1.0) : G.white3.z);
+    const vec4  old = FP.v[id];
+    FV.v[id]        = (fresh || old.w < 0.0) ? vec4(x, r) : old;
+    FP.v[id]        = vec4(x, r);
+}

@@ -1806,6 +1806,139 @@ namespace threepp {
         return true;
     }
 
+    namespace {
+        // Copies whole buffers to the host in one submission, after draining the device. For the audit and film
+        // readbacks: a frame that calls it waits for the GPU.
+        std::vector<std::vector<uint8_t>> copyBuffersToHost(vulkan::VulkanContext& ctx,
+                                                            const std::vector<std::pair<VkBuffer, VkDeviceSize>>& what,
+                                                            const char* label) {
+            vkDeviceWaitIdle(ctx.device());
+            VkDeviceSize total = 0;
+            for (const auto& w : what) total += w.second;
+            std::vector<std::vector<uint8_t>> out(what.size());
+            if (total == 0) return out;
+            vulkan::Buffer staging = vulkan::createBuffer(
+                    ctx.allocator(), ctx.device(), total, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                    VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                    VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+
+            VkCommandPoolCreateInfo cpci{};
+            cpci.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+            cpci.flags            = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+            cpci.queueFamilyIndex = ctx.queueFamilies().graphics;
+            VkCommandPool cpool = VK_NULL_HANDLE;
+            vulkan::check(vkCreateCommandPool(ctx.device(), &cpci, nullptr, &cpool), label);
+            VkCommandBufferAllocateInfo cbai{};
+            cbai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            cbai.commandPool        = cpool;
+            cbai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            cbai.commandBufferCount = 1;
+            VkCommandBuffer cb = VK_NULL_HANDLE;
+            vulkan::check(vkAllocateCommandBuffers(ctx.device(), &cbai, &cb), label);
+            VkCommandBufferBeginInfo bi{};
+            bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            vulkan::check(vkBeginCommandBuffer(cb, &bi), label);
+            VkMemoryBarrier mb{};
+            mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0,
+                                 nullptr, 0, nullptr);
+            VkDeviceSize at = 0;
+            for (const auto& w : what) {
+                if (w.second > 0) {
+                    const VkBufferCopy region{0, at, w.second};
+                    vkCmdCopyBuffer(cb, w.first, staging.handle, 1, &region);
+                }
+                at += w.second;
+            }
+            vulkan::check(vkEndCommandBuffer(cb), label);
+            VkFenceCreateInfo fci{};
+            fci.sType     = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            VkFence fence = VK_NULL_HANDLE;
+            vulkan::check(vkCreateFence(ctx.device(), &fci, nullptr, &fence), label);
+            VkSubmitInfo si{};
+            si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.commandBufferCount = 1;
+            si.pCommandBuffers    = &cb;
+            vulkan::check(vkQueueSubmit(ctx.graphicsQueue(), 1, &si, fence), label);
+            vulkan::check(vkWaitForFences(ctx.device(), 1, &fence, VK_TRUE, UINT64_MAX), label);
+
+            void* mapped = nullptr;
+            vulkan::check(vmaMapMemory(ctx.allocator(), staging.alloc, &mapped), label);
+            vulkan::invalidateHostReads(ctx.allocator(), staging.alloc, 0, total);
+            at = 0;
+            for (size_t i = 0; i < what.size(); ++i) {
+                out[i].resize(static_cast<size_t>(what[i].second));
+                std::memcpy(out[i].data(), static_cast<const uint8_t*>(mapped) + at, out[i].size());
+                at += what[i].second;
+            }
+            vmaUnmapMemory(ctx.allocator(), staging.alloc);
+            vkDestroyFence(ctx.device(), fence, nullptr);
+            vkDestroyCommandPool(ctx.device(), cpool, nullptr);
+            vulkan::destroyBuffer(ctx.allocator(), staging);
+            return out;
+        }
+    }// namespace
+
+    bool VulkanRenderer::readGridLiquid(const ParticleField& field, GridLiquidState& out, bool readParticles,
+                                        bool readGrid) {
+        auto& impl = *core();
+        auto* ctx  = impl.ctx.get();
+        if (!ctx || !impl.particleFieldPass_) return false;
+        const vulkan::LiquidGrid* g = impl.particleFieldPass_->liquidGridFor(field);
+        if (!g) return false;
+
+        const int32_t*     r     = g->resolution();
+        const VkDeviceSize cells = VkDeviceSize(r[0]) * r[1] * r[2];
+        const VkDeviceSize faces = VkDeviceSize(r[0] + 1) * (r[1] + 1) * (r[2] + 1);
+        const uint32_t     n     = g->particleCount();
+        const auto         b     = g->latest();
+        std::vector<std::pair<VkBuffer, VkDeviceSize>> what{{b.surface, cells * 4}};
+        if (readParticles) what.push_back({b.particles, VkDeviceSize(n) * 80});
+        if (readGrid) {
+            what.push_back({b.cells, cells * 4});
+            what.push_back({b.pressure, cells * 4});
+            what.push_back({b.divergence, cells * 4});
+            what.push_back({b.velocity, faces * 16});
+        }
+        const auto bytes = copyBuffersToHost(*ctx, what, "readGridLiquid");
+
+        out.resolution = {r[0], r[1], r[2]};
+        out.cellSize   = g->cellSize();
+        out.boxMin     = Vector3(g->boxMin()[0], g->boxMin()[1], g->boxMin()[2]);
+        out.particles  = n;
+        const auto asFloats = [](const std::vector<uint8_t>& src, std::vector<float>& dst) {
+            dst.resize(src.size() / 4);
+            std::memcpy(dst.data(), src.data(), dst.size() * 4);
+        };
+        size_t at = 0;
+        asFloats(bytes[at++], out.surface);
+        out.positions.clear();
+        out.velocities.clear();
+        if (readParticles) {
+            const auto& p = bytes[at++];
+            out.positions.resize(size_t(n) * 4);
+            out.velocities.resize(size_t(n) * 3);
+            for (uint32_t i = 0; i < n; ++i) {
+                float v[8];
+                std::memcpy(v, p.data() + size_t(i) * 80, sizeof(v));
+                for (int k = 0; k < 4; ++k) out.positions[size_t(i) * 4 + k] = v[k];
+                for (int k = 0; k < 3; ++k) out.velocities[size_t(i) * 3 + k] = v[4 + k];
+            }
+        }
+        if (readGrid) {
+            const auto& c = bytes[at++];
+            out.cells.resize(c.size() / 4);
+            std::memcpy(out.cells.data(), c.data(), out.cells.size() * 4);
+            asFloats(bytes[at++], out.pressure);
+            asFloats(bytes[at++], out.divergence);
+            asFloats(bytes[at++], out.velocity);
+        }
+        return true;
+    }
+
     bool VulkanRenderer::readGridSmoke(const ParticleField& field, GridSmokeState& out) {
         auto& impl = *core();
         auto* ctx  = impl.ctx.get();

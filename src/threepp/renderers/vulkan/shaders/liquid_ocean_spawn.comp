@@ -1,0 +1,52 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// THE OCEAN BAND, 4 of 4: each cell writes its new particles into the free slots its rank among the cells' needs
+// names (pc.a1 the cells' offsets within their blocks, pc.a2 their blocks; the free list and its length from the
+// first prefix sum), one in each octant of the cell from the bottom up (the lower four first), nudged by up to 0.15
+// of a cell, at the sea's velocity there; one the sea's surface does not cover is not made, and its slot stays free.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    setup();
+    const ivec3 c = ivec3(gl_GlobalInvocationID);
+    // The volume's controller, once a frame (THE VOLUME, liquid_ocean_need.comp): the particles the box holds after
+    // this frame's top-up (the slots in play less the free ones, plus what the band asked for, as near as it gets
+    // it) against the target, and the band's bias moved by the error (an integral control, held to +-3 particles a
+    // cell); then the target is cleared for the next frame's sums.
+    if (all(equal(c, ivec3(0)))) {
+        UintBuf     S      = UintBuf(G.bandStats);
+        const float target = float(S.v[0]) / 16.0;
+        const float free   = float(UintBuf(G.deadBlocks).v[2]);
+        const float live   = float(pc.count) - free + min(float(UintBuf(pc.a2).v[2]), free);
+        const float e      = target > 0.0 ? (target - live) / target : 0.0;
+        const float bias   = clamp(uintBitsToFloat(S.v[1]) + 2.0 * e, -3.0, 3.0);
+        S.v[1]             = floatBitsToUint(bias);
+        S.v[0]             = 0u;
+    }
+    if (!inCells(c)) return;
+    const int  ci = cellIdx(c);
+    const uint n  = UintBuf(G.cellNeed).v[ci];
+    if (n == 0u) return;
+    const uint first = UintBuf(pc.a2).v[4u + uint(ci) / 1024u] + UintBuf(pc.a1).v[ci];
+    const uint free  = UintBuf(G.deadBlocks).v[2];
+    UintBuf    F     = UintBuf(G.freeList);
+    Vec4Buf    P     = Vec4Buf(G.particles);
+    for (uint j = 0u; j < n; ++j) {
+        const uint r = first + j;
+        if (r >= free) break;
+        const uint sub = j & 7u;
+        const vec3 o   = vec3(float(sub & 1u), float((sub >> 2u) & 1u), float((sub >> 1u) & 1u)) * 0.5 + 0.25;
+        const vec3 jit = (hash3(uvec3(c) * uvec3(73856093u, 19349663u, 83492791u) + uvec3(sub, pc.serial, 5u)) - 0.5) * 0.3;
+        const vec3 x   = gBox + gH * (vec3(c) + o + jit);
+        if (x.y > oceanHeight(x.xz, false)) continue;
+        const int b = pBase(F.v[r]);
+        P.v[b]      = vec4(x, 0.0);
+        P.v[b + 1]  = vec4(oceanVelocity(x), 0.0);
+        P.v[b + 2]  = vec4(0.0);
+        P.v[b + 3]  = vec4(0.0);
+        P.v[b + 4]  = vec4(0.0);
+    }
+}

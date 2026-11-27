@@ -1,0 +1,207 @@
+// LiquidGrid — the device-side particle liquid solver behind ParticleField::GridLiquid.
+//
+// One LiquidGrid is one field's water: its particles (APIC: position, velocity
+// and the velocity's gradient), the staggered grid the pressure is solved on,
+// the solid mask, the P2G sums, and the surface (a signed distance on the cell
+// centres the application meshes). All of it is plain buffers reached by device
+// address: no descriptor set, no image, no render-graph resource, so the solver
+// records into any compute pass and orders itself with its own barriers.
+// LiquidPipelines is the part that does not depend on a field.
+//
+// A frame is `plan()` (host: the steps owed, the particles each source pours in
+// each of them, the globals block, all by value) and `record()` (device: the
+// solid mask, the steps, the surface). See shaders/liquid_common.glsl for the
+// method and the layouts.
+
+#ifndef THREEPP_VULKAN_LIQUIDGRID_HPP
+#define THREEPP_VULKAN_LIQUIDGRID_HPP
+
+#include "VulkanResources.hpp"
+
+#include <vulkan/vulkan.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace threepp {
+    class ParticleField;
+}
+
+namespace threepp::vulkan {
+
+    class VulkanContext;
+
+    inline constexpr std::uint32_t kLiquidMaxColliders = 64;
+    inline constexpr std::uint32_t kLiquidMaxBoxes     = 128;
+    inline constexpr std::uint32_t kLiquidMaxFills     = 16;
+    inline constexpr std::uint32_t kLiquidMaxSources   = 16;
+
+    // Mirrors `Pc` in shaders/liquid_common.glsl.
+    struct LiquidPc {
+        std::uint64_t globals;
+        std::uint64_t a0, a1, a2;// a pass's own buffers (a prefix sum: its input, offsets and blocks)
+        std::uint32_t count, parity, base, n, serial, pad;
+    };
+    static_assert(sizeof(LiquidPc) == 56, "LiquidPc layout drift");
+
+    // The most points of a sea's surface grid (GridLiquid::Ocean): now and before, as floats, in one 64 KB update.
+    inline constexpr std::uint32_t kLiquidMaxOceanPoints = 8192;
+
+    // Mirrors `Globals` in shaders/liquid_common.glsl (std430).
+    struct LiquidGpuGlobals {
+        std::int32_t  res[4];
+        float         box[4];
+        float         phys[4];
+        float         misc[4];
+        float         head[4];
+        float         corr[4];
+        float         white[5][4];
+        float         ocean[4][4];
+        std::uint64_t particles, accum, vel0, vel1, pressure, divergence, cells, solid, surfAcc, surface;
+        std::uint64_t whiteState, whiteCount, whiteOffset, whiteBlocks, fieldPos, fieldPrev;
+        std::uint64_t oceanHeights, freeList, deadBlocks, cellNeed, needOffset, needBlocks, bandStats, pad0;
+        struct Collider {
+            float a[4], b[4], vel[4];
+        } col[kLiquidMaxColliders];
+        struct Box {
+            float lo[4], hi[4], vel[4];
+        } box_[kLiquidMaxBoxes];
+        struct Fill {
+            std::int32_t lo[4], n[4];
+            float        vel[4];
+        } fill[kLiquidMaxFills];
+        struct Source {
+            float posRadius[4], vel[4];
+        } src[kLiquidMaxSources];
+    };
+    static_assert(offsetof(LiquidGpuGlobals, particles) == 240, "LiquidGpuGlobals layout drift");
+    static_assert(offsetof(LiquidGpuGlobals, col) == 432, "LiquidGpuGlobals layout drift");
+    static_assert(sizeof(LiquidGpuGlobals) == 432 + 48 * (kLiquidMaxColliders + kLiquidMaxBoxes + kLiquidMaxFills) +
+                                                  32 * kLiquidMaxSources,
+                  "LiquidGpuGlobals layout drift");
+
+    // One frame of one field, resolved on the host so recording reads no field.
+    struct LiquidPlan {
+        bool          reset  = false;
+        std::uint32_t steps  = 0;
+        std::uint32_t iterations = 60;
+        std::uint32_t extrapolation = 3;
+        std::uint32_t smoothing     = 2;// rounds of surface smoothing, even (each pair ends back in `surface`)
+        // The particles alive at the start of the frame, and after each step's pouring.
+        std::uint32_t countBefore = 0;
+        struct Pour {
+            std::uint32_t step, source, base, n, serial;
+        };
+        std::vector<Pour> pours;
+        std::uint32_t     fills = 0;// on a reset: the fills to seed (their counts are in globals)
+        // The whitewater this frame: made, moved and published to the field's positions (when it has a capacity and
+        // the field's buffers were given), with its frame's random stream.
+        bool              white       = false;
+        std::uint32_t     whiteSerial = 0;
+        // The sea (GridLiquid::Ocean): open sides, and its surface now and the frame before (2 x gx x gz floats).
+        bool               ocean = false;
+        std::vector<float> oceanHeights;
+        LiquidGpuGlobals  globals{};
+    };
+
+    class LiquidPipelines {
+
+    public:
+        explicit LiquidPipelines(VulkanContext& ctx);
+        ~LiquidPipelines();
+        LiquidPipelines(const LiquidPipelines&)            = delete;
+        LiquidPipelines& operator=(const LiquidPipelines&) = delete;
+
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkPipeline solid = VK_NULL_HANDLE, seed = VK_NULL_HANDLE, emit = VK_NULL_HANDLE, p2g = VK_NULL_HANDLE,
+                   grid = VK_NULL_HANDLE, diverge = VK_NULL_HANDLE, pressure = VK_NULL_HANDLE, project = VK_NULL_HANDLE,
+                   extrapolate = VK_NULL_HANDLE, g2p = VK_NULL_HANDLE, surfaceSplat = VK_NULL_HANDLE,
+                   surfaceResolve = VK_NULL_HANDLE, surfaceSmooth = VK_NULL_HANDLE, whiteCount = VK_NULL_HANDLE,
+                   scan = VK_NULL_HANDLE, whiteSpawn = VK_NULL_HANDLE, whiteUpdate = VK_NULL_HANDLE,
+                   oceanMark = VK_NULL_HANDLE, oceanFree = VK_NULL_HANDLE, oceanNeed = VK_NULL_HANDLE,
+                   oceanSpawn = VK_NULL_HANDLE;
+        [[nodiscard]] bool ok() const { return oceanSpawn != VK_NULL_HANDLE; }
+
+    private:
+        VulkanContext& ctx_;
+    };
+
+    class LiquidGrid {
+
+    public:
+        // Null when the buffers could not be made. `res` is the cells per axis, `cell` their size (m), `boxMin` the
+        // grid's world minimum.
+        // `whiteCapacity` is the field's: the whitewater slots, one per field particle.
+        static std::unique_ptr<LiquidGrid> create(VulkanContext& ctx, const std::int32_t res[3], float cell,
+                                                  const float boxMin[3], std::uint32_t maxParticles,
+                                                  std::uint32_t whiteCapacity);
+        ~LiquidGrid();
+        LiquidGrid(const LiquidGrid&)            = delete;
+        LiquidGrid& operator=(const LiquidGrid&) = delete;
+
+        // `fieldPos` / `fieldPrev`: the device addresses of the field's own positions and previous positions, where
+        // the whitewater is published (0: no whitewater this frame).
+        LiquidPlan plan(const ParticleField& field, std::uint64_t fieldPos, std::uint64_t fieldPrev);
+        void       record(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan);
+
+        [[nodiscard]] bool          ready() const { return ready_; }
+        [[nodiscard]] std::uint32_t particleCount() const { return count_; }
+        [[nodiscard]] const std::int32_t* resolution() const { return res_; }
+        [[nodiscard]] float         cellSize() const { return cell_; }
+        [[nodiscard]] const float*  boxMin() const { return box_; }
+        // The simulated time the last planned frame advanced (its steps times the step): the interval between the
+        // whitewater's previous and current positions.
+        [[nodiscard]] float         frameDt() const { return frameDt_; }
+
+        // TEST/AUDIT and the application's surface: the buffers the last recorded frame left. Valid to copy once
+        // the device has drained (VulkanRenderer::readGridLiquid).
+        struct Buffers {
+            VkBuffer particles = VK_NULL_HANDLE;// 5 vec4 per particle
+            VkBuffer velocity  = VK_NULL_HANDLE;// vec4 per face texel, the last step's final velocity
+            VkBuffer pressure  = VK_NULL_HANDLE;
+            VkBuffer divergence = VK_NULL_HANDLE;// before the projection
+            VkBuffer cells     = VK_NULL_HANDLE;
+            VkBuffer surface   = VK_NULL_HANDLE;
+        };
+        [[nodiscard]] Buffers latest() const {
+            return {particles_.handle, vel_[velFinal_].handle, pressure_.handle, divergence_.handle, cells_.handle,
+                    surface_.handle};
+        }
+
+    private:
+        explicit LiquidGrid(VulkanContext& ctx) : ctx_(ctx) {}
+        void step(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, std::uint32_t s,
+                  std::uint32_t& count);
+        // The band along the open sides (liquid_ocean_*.comp): the sea's water above its surface freed, what is
+        // missing below it topped up into the free slots; `everywhere` fills the whole box (the first frame).
+        void band(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, bool everywhere);
+
+        VulkanContext& ctx_;
+        std::int32_t   res_[3]{};
+        float          cell_ = 0.f;
+        float          box_[3]{};
+        std::uint32_t  maxParticles_ = 0;
+        Buffer         globals_{}, particles_{}, accum_{}, vel_[2]{}, pressure_{}, divergence_{}, cells_{}, solid_{},
+                surfAcc_{}, surface_{}, whiteState_{}, whiteCount_{}, whiteOffset_{}, whiteBlocks_{}, oceanHeights_{},
+                freeList_{}, deadBlocks_{}, cellNeed_{}, needOffset_{}, needBlocks_{}, bandStats_{};
+        std::vector<float> lastHeights_;// the sea's surface the last frame was given (the "before" of the next)
+        std::uint32_t  whiteCapacity_ = 0;
+        float          frameDt_       = 0.f;
+        std::uint32_t  whiteSerial_   = 0;
+        int            velFinal_ = 1;
+        bool           ready_    = false;
+        // The field's clock, its particle count and its pouring.
+        bool           clockStarted_ = false;
+        double         lastTime_     = 0.0;
+        std::uint64_t  seenResets_   = 0;
+        std::uint32_t  count_        = 0;
+        std::uint32_t  serial_       = 0;
+        std::vector<double> pourOwed_;// particles each source owes, the fraction carried from step to step
+        bool           warnedCaps_ = false, warnedFull_ = false;
+    };
+
+}// namespace threepp::vulkan
+
+#endif

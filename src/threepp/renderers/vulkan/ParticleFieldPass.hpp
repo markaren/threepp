@@ -63,6 +63,7 @@
 #include "threepp/renderers/vulkan/RenderGraph.hpp"
 #include "VulkanResources.hpp"
 #include "SmokeGrid.hpp"
+#include "LiquidGrid.hpp"
 
 #include <vulkan/vulkan.h>
 
@@ -791,6 +792,16 @@ namespace threepp::vulkan {
         [[nodiscard]] bool smokeGridFor(const ParticleField& field,
                                         SmokeGrid::Images& images, std::uint32_t& res) const;
 
+        // ── GridLiquid ──────────────────────────────────────────────────────
+        // Every grid-liquid field's solver this frame (LiquidGrid.hpp): its
+        // buffers are its own and it orders itself, so it records into a pass
+        // of its own, ahead of anything that could read what it leaves.
+        void recordLiquid(VkCommandBuffer cb);
+        void declareLiquid(rg::RenderGraph& g, rg::PassBuilder& pass, rg::BufferHandle fields) const;
+        [[nodiscard]] bool liquidActive() const { return !liquidDispatch_.empty(); }
+        // The field's solver, once it has run; null otherwise. See VulkanRenderer::readGridLiquid.
+        [[nodiscard]] const LiquidGrid* liquidGridFor(const ParticleField& field) const;
+
         // Fields with resident device state. Read by the renderer's own
         // early-out: a scene that never had a field must not pay for one, and a
         // scene that just lost its last field still has a sweep to run.
@@ -962,6 +973,13 @@ namespace threepp::vulkan {
             bool          glowValid = false;
             std::uint8_t  glowLit   = 0;
             std::array<std::shared_ptr<PointLight>, 8> fireLights{};
+
+            // ── GridLiquid: the field's water (ParticleField::GridLiquid) ───
+            // Created on the first frame the field is seen, at the grid the field
+            // latched; null on every other field. Said once and not retried when
+            // its buffers could not be made.
+            std::unique_ptr<LiquidGrid> liquid;
+            bool                        liquidFailed = false;
 
             // ── F5: the baked height map ────────────────────────────────────
             // RINGED over the frames in flight, unlike the density volume,
@@ -1201,6 +1219,20 @@ namespace threepp::vulkan {
         };
         std::vector<RetiredSmoke> smokeRetire_;
 
+        // GridLiquid: the same rules (LiquidGrid.hpp), and this frame's solves.
+        std::unique_ptr<LiquidPipelines> liquidPipes_;
+        bool                             liquidPipesFailed_ = false;
+        struct RetiredLiquid {
+            std::unique_ptr<LiquidGrid> grid;
+            std::uint64_t               serial;
+        };
+        std::vector<RetiredLiquid> liquidRetire_;
+        struct LiquidDispatch {
+            LiquidGrid* grid = nullptr;
+            LiquidPlan  plan;
+        };
+        std::vector<LiquidDispatch> liquidDispatch_;
+
         // F6: the same rule for a swept field's EXPORTED allocation, which the
         // renderer's retire queue cannot take (it holds Buffers, and this one is
         // outside VMA). Destroying it inline would free memory an in-flight
@@ -1246,6 +1278,7 @@ namespace threepp::vulkan {
         void   ensureEmitPipeline();
         void   ensureDensityPipeline();
         bool   ensureSmokePipelines();
+        bool   ensureLiquidPipelines();
         // R8. False when the pipeline could not be created, which leaves the
         // field's kBbVolume bit clear and its sprites flat rather than wrong.
         bool   ensureTransmittancePipeline();

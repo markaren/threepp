@@ -1,0 +1,61 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// P2G: each particle adds its weight and its APIC momentum to the faces around it, trilinear in each component's
+// own lattice, and counts itself in its cell (a cell with a particle in it is water). The momentum a face gets is
+// w (v_a + c_a . (x_face - x_p)): the particle's velocity carried to the face along its own gradient, which is what
+// keeps a vortex turning instead of smearing it (APIC). Integer atomics: any order, the same sums.
+
+layout(local_size_x = 256) in;
+
+void main() {
+    setup();
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.count) return;
+    Vec4Buf    P  = Vec4Buf(G.particles);
+    const int  pb = pBase(id);
+    const vec4 p0 = P.v[pb];
+    if (p0.w < 0.0) return;
+    const vec3 x    = p0.xyz;
+    const vec3 v    = P.v[pb + 1].xyz;
+    const vec3 c[3] = vec3[3](P.v[pb + 2].xyz, P.v[pb + 3].xyz, P.v[pb + 4].xyz);
+    const vec3 xc   = (x - gBox) / gH;
+    IntBuf     A    = IntBuf(G.accum);
+
+    for (int a = 0; a < 3; ++a) {
+        vec3 q = xc - 0.5;
+        q[a] += 0.5;// face texel t of this component sits at q = t
+        const ivec3 b = ivec3(floor(q));
+        const vec3  f = q - vec3(b);
+        for (int k = 0; k < 8; ++k) {
+            const ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+            const ivec3 t = b + o;
+            if (!faceExists(a, t)) continue;
+            const vec3  wv = mix(1.0 - f, f, vec3(o));
+            const float w  = wv.x * wv.y * wv.z;
+            if (w <= 0.0) continue;
+            vec3 xi = gBox + gH * (vec3(t) + 0.5);
+            xi[a] -= 0.5 * gH;
+            const float m  = w * (v[a] + dot(c[a], xi - x));
+            const int   fi = faceIdx(t) * 8;
+            atomicAdd(A.v[fi + a], int(round(w * kFixed)));
+            atomicAdd(A.v[fi + 4 + a], int(round(m * kFixed)));
+        }
+    }
+    const ivec3 cc = clamp(ivec3(floor(xc)), ivec3(0), gRes - 1);
+    atomicAdd(A.v[faceIdx(cc) * 8 + 3], 1);
+
+    // The density: trilinear to the cell centres round it. A centre beyond a wall folds back onto the cell inside
+    // it, so a cell against a wall counts what a cell in the open does.
+    const vec3  q = xc - 0.5;
+    const ivec3 b = ivec3(floor(q));
+    const vec3  f = q - vec3(b);
+    for (int k = 0; k < 8; ++k) {
+        const ivec3 o  = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        const vec3  wv = mix(1.0 - f, f, vec3(o));
+        const float w  = wv.x * wv.y * wv.z;
+        if (w <= 0.0) continue;
+        atomicAdd(A.v[faceIdx(clamp(b + o, ivec3(0), gRes - 1)) * 8 + 7], int(round(w * kFixed)));
+    }
+}

@@ -879,6 +879,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/VulkanSceneTypes.hpp"
             "threepp/renderers/vulkan/ParticleFieldPass.hpp"
             "threepp/renderers/vulkan/SmokeGrid.hpp"
+            "threepp/renderers/vulkan/LiquidGrid.hpp"
             "threepp/renderers/vulkan/VulkanViewContext.hpp"
             "threepp/renderers/vulkan/SceneBuildFrame.hpp"
             # The state groups VulkanRenderer::Impl inherits (state/*.hpp).
@@ -986,6 +987,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/TlasGen.cpp"
             "threepp/renderers/vulkan/ParticleFieldPass.cpp"
             "threepp/renderers/vulkan/SmokeGrid.cpp"
+            "threepp/renderers/vulkan/LiquidGrid.cpp"
             "threepp/renderers/vulkan/WaterDisplacePipeline.cpp"
             "threepp/renderers/vulkan/WakeFieldPipeline.cpp"
             "threepp/renderers/vulkan/GrassWindPipeline.cpp"
@@ -1411,6 +1413,30 @@ if (THREEPP_WITH_VULKAN)
     # A burning grid smoke's light: its glow summed per octant of the box, which
     # the renderer reads back and turns into point lights.
     compile_vulkan_shader(threepp "${_vk_shaders}/smoke_glow.comp" kSmokeGlowCompSpv)
+    # ParticleField GRID LIQUID (ParticleField::GridLiquid): APIC water on a
+    # staggered grid, every array a buffer by device address. See
+    # LiquidGrid.{hpp,cpp} and shaders/liquid_common.glsl.
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_solid.comp" kLiquidSolidCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_seed.comp" kLiquidSeedCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_emit.comp" kLiquidEmitCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_p2g.comp" kLiquidP2gCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_grid.comp" kLiquidGridCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_diverge.comp" kLiquidDivergeCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_pressure.comp" kLiquidPressureCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_project.comp" kLiquidProjectCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_extrapolate.comp" kLiquidExtrapolateCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_g2p.comp" kLiquidG2pCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_surface_splat.comp" kLiquidSurfaceSplatCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_surface_resolve.comp" kLiquidSurfaceResolveCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_surface_smooth.comp" kLiquidSurfaceSmoothCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_white_count.comp" kLiquidWhiteCountCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_scan.comp" kLiquidScanCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_white_spawn.comp" kLiquidWhiteSpawnCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_white_update.comp" kLiquidWhiteUpdateCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_ocean_mark.comp" kLiquidOceanMarkCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_ocean_free.comp" kLiquidOceanFreeCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_ocean_need.comp" kLiquidOceanNeedCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_ocean_spawn.comp" kLiquidOceanSpawnCompSpv)
     # ParticleField DEVICE EMITTER (Ownership::Renderer,
     # plans/particle-atmosphere.md F-C): one thread per slot evaluates a
     # stateless closed-form trajectory and writes this frame's positions AND

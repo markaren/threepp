@@ -1,0 +1,97 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// G2P, then the move: each particle takes the grid's new velocity where it is (trilinear in each component's
+// lattice) and its gradient (the same weights' gradients: APIC's c for a trilinear kernel), moves by it, and is
+// kept out of the walls and the solids: put back on the surface it crossed, with the part of its velocity into
+// that surface (relative to the solid) taken away. Reads vel[parity].
+
+layout(local_size_x = 256) in;
+
+const float kSkin = 0.1;// cells: how close to a wall or a solid a particle may come
+
+// The outward normal of the solids at w, by central differences of their distance.
+vec3 solidNormal(vec3 w) {
+    const float e = 0.25 * gH;
+    vec3        sv;
+    const vec3  g = vec3(solidSdf(w + vec3(e, 0, 0), sv) - solidSdf(w - vec3(e, 0, 0), sv),
+                         solidSdf(w + vec3(0, e, 0), sv) - solidSdf(w - vec3(0, e, 0), sv),
+                         solidSdf(w + vec3(0, 0, e), sv) - solidSdf(w - vec3(0, 0, e), sv));
+    const float l = length(g);
+    return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
+}
+
+void main() {
+    setup();
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.count) return;
+    Vec4Buf    P  = Vec4Buf(G.particles);
+    const int  pb = pBase(id);
+    const vec4 p0 = P.v[pb];
+    if (p0.w < 0.0) return;
+    Vec4Buf    V  = Vec4Buf(pc.parity == 0u ? G.vel0 : G.vel1);
+    vec3       x  = p0.xyz;
+    const vec3 xc = (x - gBox) / gH;
+
+    vec3 v = vec3(0.0);
+    vec3 c[3];
+    for (int a = 0; a < 3; ++a) {
+        ivec3 lim = gRes;
+        lim[a] += 1;
+        vec3 q = xc - 0.5;
+        q[a] += 0.5;
+        q             = clamp(q, vec3(0.0), vec3(lim - 1));
+        const ivec3 b = min(ivec3(floor(q)), lim - 2);
+        const vec3  f = q - vec3(b);
+        float       u = 0.0;
+        vec3        g = vec3(0.0);
+        for (int k = 0; k < 8; ++k) {
+            const ivec3 o  = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+            const float ua = V.v[faceIdx(b + o)][a];
+            const vec3  wv = mix(1.0 - f, f, vec3(o));
+            const vec3  sg = vec3(o) * 2.0 - 1.0;
+            u += wv.x * wv.y * wv.z * ua;
+            g += sg * vec3(wv.y * wv.z, wv.x * wv.z, wv.x * wv.y) * ua;
+        }
+        v[a] = u;
+        c[a] = g / gH;
+    }
+
+    // The move, then the walls and the solids. A particle that leaves through a side open to the sea is the sea's
+    // from then on: its slot is freed.
+    x += gDt * v;
+    const vec3 lo = gBox + kSkin * gH, hi = gBox + vec3(gRes) * gH - kSkin * gH;
+    for (int a = 0; a < 3; ++a) {
+        const bool under = x[a] < lo[a], over = x[a] > hi[a];
+        if ((under || over) && gOpen != 0u && sideOpen(a, over)) {
+            P.v[pb] = vec4(x, -1.0);
+            return;
+        }
+        if (under) {
+            x[a] = lo[a];
+            v[a] = max(v[a], 0.0);
+        } else if (over) {
+            x[a] = hi[a];
+            v[a] = min(v[a], 0.0);
+        }
+    }
+    if (gSolids) {
+        vec3        sv;
+        const float d = solidSdf(x, sv);
+        if (d < kSkin * gH) {
+            const vec3 nrm = solidNormal(x);
+            x += (kSkin * gH - d) * nrm;
+            const float vn = dot(v - sv, nrm);
+            if (vn < 0.0) v -= vn * nrm;
+        }
+    }
+    const float sp = length(v);
+    if (sp > G.misc.x) v *= G.misc.x / sp;
+
+    P.v[pb]     = vec4(x, 0.0);
+    P.v[pb + 1] = vec4(v, 0.0);
+    P.v[pb + 2] = vec4(c[0], 0.0);
+    P.v[pb + 3] = vec4(c[1], 0.0);
+    P.v[pb + 4] = vec4(c[2], 0.0);
+}

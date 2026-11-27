@@ -289,6 +289,36 @@ namespace threepp {
         };
         [[nodiscard]] bool readGridSmokeLight(const ParticleField& field, GridSmokeLight& out) const;
 
+        // ── GridLiquid state ─────────────────────────────────────────────
+        // What a grid-liquid field's solver left after the last rendered frame
+        // (ParticleField::GridLiquid): its SURFACE, the signed distance to the
+        // water on the cell centres (m, negative inside), which an application
+        // meshes and draws; and, when asked, the particles and the grid, which
+        // the tests measure. Cell (i, j, k) is entry i + rx (j + ry k), its
+        // centre at boxMin + (i + 0.5, j + 0.5, k + 0.5) cellSize; face texel
+        // (i, j, k) of `velocity` is entry i + (rx + 1) (j + (ry + 1) k), with
+        // u on the cell's min x face, v on its min y face, w on its min z face
+        // and the faces that held a velocity in the fourth (bits 0, 1, 2).
+        //
+        // DRAINS THE DEVICE: a film or a still can call it every frame, a game
+        // cannot. Returns false when the field is not a grid liquid or its
+        // solver has not run yet.
+        struct GridLiquidState {
+            std::array<int32_t, 3> resolution{};// cells per axis
+            float                  cellSize = 0.f;// m
+            Vector3                boxMin;
+            uint32_t               particles = 0;// particle slots in use (dead ones included)
+            std::vector<float>     surface;      // 1 per cell centre
+            std::vector<float>     positions;    // 4 per particle (with readParticles): xyz, w < 0 for a dead one
+            std::vector<float>     velocities;   // 3 per particle (with readParticles)
+            std::vector<uint32_t>  cells;        // 1 per cell (with readGrid): 0 air, 1 water, 2 solid
+            std::vector<float>     pressure;     // 1 per cell (with readGrid): times dt over the water's density
+            std::vector<float>     divergence;   // 1 per cell (with readGrid): 1/s, before the last projection
+            std::vector<float>     velocity;     // 4 per face texel (with readGrid), m/s
+        };
+        [[nodiscard]] bool readGridLiquid(const ParticleField& field, GridLiquidState& out,
+                                          bool readParticles = false, bool readGrid = false);
+
         // ── Gaussian-splat depth AOV ─────────────────────────────────────
         // A splat cloud is composited by a compute tile rasterizer and is in no
         // acceleration structure, so it writes no G-buffer depth and every

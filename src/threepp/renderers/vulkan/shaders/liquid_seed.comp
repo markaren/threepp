@@ -1,0 +1,32 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// The water at the start: fill `pc.parity` seeds 8 particles in each of its cells, one in each octant of the cell,
+// each nudged by up to 0.15 of a cell so the lattice does not show. A particle that lands in a solid is dead (it
+// never moves and nothing reads it), so a fill may overlap the solids.
+
+layout(local_size_x = 256) in;
+
+void main() {
+    setup();
+    const uint  id = gl_GlobalInvocationID.x;
+    const LFill f  = G.fills[pc.parity];
+    if (id >= uint(f.n.w)) return;
+    const uint  cellLocal = id >> 3u, sub = id & 7u;
+    const uint  nx = uint(f.n.x), ny = uint(f.n.y);
+    const ivec3 c  = f.lo.xyz + ivec3(int(cellLocal % nx), int((cellLocal / nx) % ny), int(cellLocal / (nx * ny)));
+    const vec3  o  = vec3(float(sub & 1u), float((sub >> 1u) & 1u), float((sub >> 2u) & 1u)) * 0.5 + 0.25;
+    const vec3  j  = (hash3(uvec3(c) * uvec3(73856093u, 19349663u, 83492791u) + uvec3(sub, 7u * sub, 13u * sub)) - 0.5) * 0.3;
+    const vec3  x  = gBox + gH * (vec3(c) + o + j);
+    vec3        sv;
+    const bool  dead = gSolids && solidSdf(x, sv) < 0.0;
+
+    Vec4Buf     P = Vec4Buf(G.particles);
+    const int   b = pBase(uint(f.lo.w) + id);
+    P.v[b]        = vec4(x, dead ? -1.0 : 0.0);
+    P.v[b + 1]    = vec4(f.vel.xyz, 0.0);
+    P.v[b + 2]    = vec4(0.0);
+    P.v[b + 3]    = vec4(0.0);
+    P.v[b + 4]    = vec4(0.0);
+}

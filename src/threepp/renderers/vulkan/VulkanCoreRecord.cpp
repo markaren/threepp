@@ -84,6 +84,15 @@ void VulkanRenderer::Impl::addHeadPasses(rg::RenderGraph& g) {
                 });
                 particleFieldPass_->declareEmit(g, pass, fields);
             }
+            // The grid liquids' solves (ParticleField::GridLiquid): their own buffers order themselves; what the
+            // frame reads after them is the whitewater they publish into the fields' positions.
+            if (particleFieldPass_->liquidActive()) {
+                auto pass = g.addPass("fields.liquid", [this](VkCommandBuffer c) {
+                    THREEPP_CPUPROF("frame.M3_instExpandRec");
+                    particleFieldPass_->recordLiquid(c);
+                });
+                particleFieldPass_->declareLiquid(g, pass, fields);
+            }
             // The interop snapshot and the device-side instanceCount publish.
             {
                 auto pass = g.addPass("fields.counts", [this](VkCommandBuffer c) {

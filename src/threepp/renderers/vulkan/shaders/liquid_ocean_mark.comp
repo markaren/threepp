@@ -1,0 +1,28 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// THE OCEAN BAND, 1 of 4, once a frame after the steps: in the two layers of cells against an open side (where the
+// band tops the water up too), a particle more than half a cell above the sea's surface is water the sea does not
+// have there, and is freed; then every
+// slot says whether it is free (pc.a0, 1 free), for the prefix sum that makes the free list.
+
+layout(local_size_x = 256) in;
+
+void main() {
+    setup();
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.count) return;
+    Vec4Buf   P    = Vec4Buf(G.particles);
+    const int pb   = pBase(id);
+    vec4      p0   = P.v[pb];
+    uint      free = 1u;
+    if (p0.w >= 0.0) {
+        if (bandDistance(p0.xyz) < 2.0 && p0.y > oceanHeight(p0.xz, false) + 0.5 * gH) {
+            P.v[pb] = vec4(p0.xyz, -1.0);
+        } else {
+            free = 0u;
+        }
+    }
+    UintBuf(pc.a0).v[id] = free;
+}

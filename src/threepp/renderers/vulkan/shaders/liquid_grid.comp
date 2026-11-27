@@ -1,0 +1,53 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// After P2G: each face's velocity is its momentum over its weight, plus gravity's step; a face the particles did not
+// reach holds none yet (the extrapolation fills it). A wall's or a solid's face holds the solid's velocity. Each cell
+// is marked water (a particle in it), solid or air, and air is at zero pressure; water keeps the pressure of the
+// last step, the first guess of this step's solve. Writes vel0.
+//
+// In the band along an open side (GridLiquid::Ocean) a face the water reached is drawn toward the sea's velocity
+// there, all the way at the side and not at all from the band's inner edge on: waves the sea brings come in, and
+// waves the water makes go out without coming back.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    setup();
+    const ivec3 t = ivec3(gl_GlobalInvocationID);
+    if (!inFaces(t)) return;
+    IntBuf      A  = IntBuf(G.accum);
+    const int   fi = faceIdx(t) * 8;
+    const float cap = G.misc.x;
+    vec3        v     = vec3(0.0);
+    uint        flags = 0u;
+    for (int a = 0; a < 3; ++a) {
+        if (!faceExists(a, t)) continue;
+        float sv;
+        if (solidFace(a, t, sv)) {
+            v[a] = sv;
+            flags |= 1u << a;
+            continue;
+        }
+        const float w = float(A.v[fi + a]) / kFixed;
+        if (w > 1e-4) {
+            v[a] = clamp(float(A.v[fi + 4 + a]) / kFixed / w + gGravity[a] * gDt, -cap, cap);
+            flags |= 1u << a;
+            if (gOpen != 0u) {
+                const vec3  wf = worldOfFace(a, t);
+                const float al = bandWeight(wf);
+                if (al > 0.0) v[a] = mix(v[a], oceanVelocity(wf)[a], al);
+            }
+        }
+    }
+    Vec4Buf(G.vel0).v[faceIdx(t)] = vec4(v, float(flags));
+
+    if (inCells(t)) {
+        vec3       sv;
+        const int  ci   = cellIdx(t);
+        const uint type = solidCell(t, sv) ? 2u : (A.v[fi + 3] > 0 ? 1u : 0u);
+        UintBuf(G.cells).v[ci] = type;
+        if (type != 1u) FloatBuf(G.pressure).v[ci] = 0.0;
+    }
+}
