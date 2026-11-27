@@ -76,6 +76,8 @@
 #include <vector>
 
 namespace threepp {
+    class BufferGeometry;
+    class Mesh;
     class Object3D;
     class ParticleField;
     class PointLight;
@@ -801,6 +803,18 @@ namespace threepp::vulkan {
         [[nodiscard]] bool liquidActive() const { return !liquidDispatch_.empty(); }
         // The field's solver, once it has run; null otherwise. See VulkanRenderer::readGridLiquid.
         [[nodiscard]] const LiquidGrid* liquidGridFor(const ParticleField& field) const;
+        // The surface as a mesh (GridLiquid::surface). The renderer names the device buffers a geometry lives in:
+        // its positions and normals (float x 3 a vertex) and its vertex count; true only for a geometry the
+        // renderer keeps as a GPU-written surface, whose buffers exist this frame.
+        using SurfaceTargetFn =
+                std::function<bool(const BufferGeometry&, std::uint64_t&, std::uint64_t&, std::uint32_t&)>;
+        void setSurfaceTarget(SurfaceTargetFn fn) { surfaceTarget_ = std::move(fn); }
+        // This frame's liquids write a mesh's buffers: their pass writes scene geometry.
+        [[nodiscard]] bool liquidWritesGeometry() const { return liquidWritesGeometry_; }
+        // The draw ranges the surfaces' meshes take next frame (sized from the counts of the frames before), set
+        // before the next frame's scene build reads them: a range read twice in one frame (the draws early, the
+        // acceleration structure's build at recording) must not change between the reads.
+        void applySurfaceRanges();
 
         // Fields with resident device state. Read by the renderer's own
         // early-out: a scene that never had a field must not pay for one, and a
@@ -980,6 +994,10 @@ namespace threepp::vulkan {
             // its buffers could not be made.
             std::unique_ptr<LiquidGrid> liquid;
             bool                        liquidFailed = false;
+            // Its surface mesh's triangles: the most made of late (decaying), and the frames meshed so far.
+            float         surfaceHigh   = 0.f;
+            std::uint32_t surfaceFrames = 0;
+            bool          surfaceWarned = false;
 
             // ── F5: the baked height map ────────────────────────────────────
             // RINGED over the frames in flight, unlike the density volume,
@@ -1232,6 +1250,16 @@ namespace threepp::vulkan {
             LiquidPlan  plan;
         };
         std::vector<LiquidDispatch> liquidDispatch_;
+        // The surface as a mesh: where the renderer keeps it, whether this frame writes one, and the ranges for the
+        // next frame.
+        SurfaceTargetFn surfaceTarget_;
+        bool            liquidWritesGeometry_ = false;
+        struct PendingRange {
+            std::weak_ptr<Mesh> mesh;
+            int                 vertices = 0;
+        };
+        std::vector<PendingRange> pendingRanges_;
+        void planLiquidSurface(State& st, const ParticleField& field, LiquidPlan& plan, std::uint32_t frame);
 
         // F6: the same rule for a swept field's EXPORTED allocation, which the
         // renderer's retire queue cannot take (it holds Buffers, and this one is

@@ -1914,6 +1914,13 @@ namespace threepp {
         // whatever the foreign API wrote, so they are refused rather than
         // silently fighting over the buffer.
         BlasRecord* interopRecordFor(const Mesh& mesh);
+        // A mesh a renderer pass writes on the device (userData "threepp.gpuSurface"): marked before its first
+        // record is built, and its records stamped as internal interop records (VulkanCoreGeometry.cpp).
+        void noteGpuSurface(const Mesh& mesh);
+        void stampGpuSurface(BlasRecord& rec, const BufferGeometry& geom) const;
+        // Its device buffers this frame (ParticleFieldPass::SurfaceTargetFn); false when it has no such record.
+        [[nodiscard]] bool gpuSurfaceTarget(const BufferGeometry& geom, uint64_t& vertices, uint64_t& normals,
+                                            uint32_t& count) const;
 
         // Definition moved to VulkanGeometryState.hpp.
         using GeomRefreshOp = vulkan::impl::GeomRefreshOp;
@@ -2469,6 +2476,11 @@ namespace threepp {
         // the TLAS + scene desc buffers, and rewrites bindings 0/3/4 across
         // every descriptor set without re-allocating from the pool.
         void ensureSceneBuilt(Object3D& scene, Camera& camera);
+        // The grid liquids' surface meshes take the draw ranges the last frame sized for them, before the scene
+        // build reads them (ParticleFieldPass::applySurfaceRanges).
+        void applyLiquidSurfaceRanges() {
+            if (particleFieldPass_) particleFieldPass_->applySurfaceRanges();
+        }
 
         // ── ensureSceneBuilt's phases (VulkanCoreScene.cpp), in call order ──
         // ensureSceneBuilt is a driver over these; each holds the code its phase

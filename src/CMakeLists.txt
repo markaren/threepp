@@ -1437,6 +1437,10 @@ if (THREEPP_WITH_VULKAN)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_ocean_free.comp" kLiquidOceanFreeCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_ocean_need.comp" kLiquidOceanNeedCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_ocean_spawn.comp" kLiquidOceanSpawnCompSpv)
+    # The surface as a mesh: marching cubes into a scene mesh's own buffers.
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_mc_count.comp" kLiquidMcCountCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_mc_emit.comp" kLiquidMcEmitCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_mc_tail.comp" kLiquidMcTailCompSpv)
     # ParticleField DEVICE EMITTER (Ownership::Renderer,
     # plans/particle-atmosphere.md F-C): one thread per slot evaluates a
     # stateless closed-form trajectory and writes this frame's positions AND

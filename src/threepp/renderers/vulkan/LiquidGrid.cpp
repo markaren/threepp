@@ -25,6 +25,11 @@
 #include "threepp/renderers/vulkan/shaders/liquid_ocean_mark.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_ocean_need.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_ocean_spawn.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_mc_count.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_mc_emit.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_mc_tail.comp.spv.h"
+
+#include "threepp/extras/pointcloud/MarchingCubes.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -112,13 +117,16 @@ LiquidPipelines::LiquidPipelines(VulkanContext& ctx) : ctx_(ctx) {
     oceanFree      = make(kLiquidOceanFreeCompSpv, sizeof(kLiquidOceanFreeCompSpv), "liquid_ocean_free");
     oceanNeed      = make(kLiquidOceanNeedCompSpv, sizeof(kLiquidOceanNeedCompSpv), "liquid_ocean_need");
     oceanSpawn     = make(kLiquidOceanSpawnCompSpv, sizeof(kLiquidOceanSpawnCompSpv), "liquid_ocean_spawn");
+    mcCount        = make(kLiquidMcCountCompSpv, sizeof(kLiquidMcCountCompSpv), "liquid_mc_count");
+    mcEmit         = make(kLiquidMcEmitCompSpv, sizeof(kLiquidMcEmitCompSpv), "liquid_mc_emit");
+    mcTail         = make(kLiquidMcTailCompSpv, sizeof(kLiquidMcTailCompSpv), "liquid_mc_tail");
 }
 
 LiquidPipelines::~LiquidPipelines() {
     const VkDevice d = ctx_.device();
     for (VkPipeline p : {solid, seed, emit, p2g, grid, diverge, pressure, project, extrapolate, g2p, surfaceSplat,
                          surfaceResolve, surfaceSmooth, whiteCount, scan, whiteSpawn, whiteUpdate, oceanMark, oceanFree,
-                         oceanNeed, oceanSpawn})
+                         oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail})
         if (p) vkDestroyPipeline(d, p, nullptr);
     if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
 }
@@ -176,8 +184,116 @@ std::unique_ptr<LiquidGrid> LiquidGrid::create(VulkanContext& ctx, const std::in
 LiquidGrid::~LiquidGrid() {
     for (Buffer* b : {&globals_, &particles_, &accum_, &vel_[0], &vel_[1], &pressure_, &divergence_, &cells_, &solid_,
                       &surfAcc_, &surface_, &whiteState_, &whiteCount_, &whiteOffset_, &whiteBlocks_, &oceanHeights_,
-                      &freeList_, &deadBlocks_, &cellNeed_, &needOffset_, &needBlocks_, &bandStats_})
+                      &freeList_, &deadBlocks_, &cellNeed_, &needOffset_, &needBlocks_, &bandStats_, &mcTri_, &mcCount_,
+                      &mcOffset_, &mcBlocks_, &meshRing_})
         destroyBuffer(ctx_.allocator(), *b);
+}
+
+bool LiquidGrid::ensureMesh() {
+    if (meshRing_.handle != VK_NULL_HANDLE) return true;
+    const VkDeviceSize cubes = VkDeviceSize(res_[0] + 1) * (res_[1] + 1) * (res_[2] + 1);
+    constexpr VkBufferUsageFlags kUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bool       ok = true;
+    const auto mk = [&](Buffer& b, VkDeviceSize bytes) {
+        b  = createBuffer(ctx_.allocator(), ctx_.device(), bytes, kUsage, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
+        ok = ok && b.handle != VK_NULL_HANDLE && b.address != 0;
+    };
+    mk(mcTri_, 256 * 16 * sizeof(std::int32_t));
+    mk(mcCount_, cubes * 4);
+    mk(mcOffset_, cubes * 4);
+    mk(mcBlocks_, (cubes / 1024 + 8) * 4);
+    // The counts back to the host: mapped, one uint a frame slot.
+    meshRing_ = createBuffer(ctx_.allocator(), ctx_.device(), 64, kUsage, VMA_MEMORY_USAGE_AUTO,
+                             VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    if (meshRing_.handle != VK_NULL_HANDLE) {
+        VmaAllocationInfo info{};
+        vmaGetAllocationInfo(ctx_.allocator(), meshRing_.alloc, &info);
+        meshRingPtr_ = static_cast<std::uint32_t*>(info.pMappedData);
+    }
+    if (!ok || !meshRingPtr_ || meshRing_.address == 0) {
+        for (Buffer* b : {&mcTri_, &mcCount_, &mcOffset_, &mcBlocks_, &meshRing_}) destroyBuffer(ctx_.allocator(), *b);
+        meshRingPtr_ = nullptr;
+        return false;
+    }
+    std::memset(meshRingPtr_, 0, 64);
+    flushHostWrites(ctx_.allocator(), meshRing_.alloc, 0, 64);
+    mcTriUploaded_ = false;
+    return true;
+}
+
+std::uint32_t LiquidGrid::meshTriangles(std::uint32_t slot) const {
+    if (!meshRingPtr_ || slot >= 16) return 0;
+    invalidateHostReads(ctx_.allocator(), meshRing_.alloc, 0, 64);
+    return meshRingPtr_[slot];
+}
+
+bool LiquidGrid::planMesh(LiquidPlan& plan, std::uint64_t vertices, std::uint64_t normals, std::uint32_t capacity,
+                          std::uint32_t drawn, std::uint32_t slot) {
+    if (vertices == 0 || normals == 0 || capacity == 0 || slot >= 16 || !ensureMesh()) return false;
+    plan.mesh = {true, vertices, normals, capacity, std::min(drawn, capacity), slot};
+    LiquidGpuGlobals& G = plan.globals;
+    G.mcTri    = mcTri_.address;
+    G.mcCount  = mcCount_.address;
+    G.mcOffset = mcOffset_.address;
+    G.mcBlocks = mcBlocks_.address;
+    G.meshVtx  = vertices;
+    G.meshNrm  = normals;
+    G.meshRing = meshRing_.address;
+    G.mesh[0]  = capacity;
+    G.mesh[1]  = plan.mesh.drawn;
+    G.mesh[2]  = slot;
+    G.mesh[3]  = 0;
+    return true;
+}
+
+void LiquidGrid::meshSurface(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan,
+                             std::uint32_t count) {
+
+    LiquidPc pc{};
+    pc.globals      = globals_.address;
+    const auto bind = [&](VkPipeline p) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p); };
+    const auto push = [&] { vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc); };
+    const std::uint32_t qx = groups(std::uint32_t(res_[0]) + 1u, 8), qy = groups(std::uint32_t(res_[1]) + 1u, 4),
+                        qz = groups(std::uint32_t(res_[2]) + 1u, 4);
+    const std::uint32_t cubes = std::uint32_t(res_[0] + 1) * std::uint32_t(res_[1] + 1) * std::uint32_t(res_[2] + 1);
+    if (count > 0) {
+        // Each cube's triangles, their scan (each cube's first, the total in mcBlocks[2]), the triangles.
+        bind(pl.mcCount);
+        push();
+        vkCmdDispatch(cb, qx, qy, qz);
+        computeBarrier(cb);
+        LiquidPc sp{};
+        sp.globals = globals_.address;
+        sp.a0      = mcCount_.address;
+        sp.a1      = mcOffset_.address;
+        sp.a2      = mcBlocks_.address;
+        sp.count   = cubes;
+        bind(pl.scan);
+        vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(sp), &sp);
+        vkCmdDispatch(cb, groups(cubes, 1024), 1, 1);
+        computeBarrier(cb);
+        sp.parity = 1;
+        vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(sp), &sp);
+        vkCmdDispatch(cb, 1, 1, 1);
+        computeBarrier(cb);
+        bind(pl.mcEmit);
+        push();
+        vkCmdDispatch(cb, qx, qy, qz);
+        computeBarrier(cb);
+    } else {
+        // No water: no triangles.
+        toTransfer(cb);
+        vkCmdFillBuffer(cb, mcBlocks_.handle, 0, 16, 0u);
+        fromTransfer(cb);
+    }
+    // The drawn triangles past the made ones degenerate, and the count into the host's ring (thread 0: at least one
+    // group runs).
+    bind(pl.mcTail);
+    push();
+    vkCmdDispatch(cb, groups(std::max(plan.mesh.drawn, 1u), kParticleGroup), 1, 1);
+    barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
 }
 
 LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, std::uint64_t fieldPrev) {
@@ -419,6 +535,15 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
     // before the writes, and the writes before this frame's dispatches.
     toTransfer(cb);
     vkCmdUpdateBuffer(cb, globals_.handle, 0, sizeof(LiquidGpuGlobals), &plan.globals);
+    if (plan.mesh.on && !mcTriUploaded_) {
+        // The marching-cubes triangle table, once (MarchingCubes.hpp's, -1 terminated rows of 16).
+        std::int32_t tri[256 * 16];
+        const auto&  t = threepp::detail::mcTriTable();
+        for (int c = 0; c < 256; ++c)
+            for (int k = 0; k < 16; ++k) tri[c * 16 + k] = t[c][k];
+        vkCmdUpdateBuffer(cb, mcTri_.handle, 0, sizeof(tri), tri);
+        mcTriUploaded_ = true;
+    }
     if (plan.ocean && !plan.oceanHeights.empty())
         vkCmdUpdateBuffer(cb, oceanHeights_.handle, 0, plan.oceanHeights.size() * sizeof(float), plan.oceanHeights.data());
     if (plan.reset) {
@@ -485,6 +610,9 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
             computeBarrier(cb);
         }
     }
+
+    // The surface as a mesh, from the surface this frame left.
+    if (plan.mesh.on) meshSurface(cb, pl, plan, count);
 
     // The whitewater, from the water and the surface this frame left: made (count, scan, spawn) when the clock moved,
     // then every slot moved and published to the field's positions, which the field's draws read after this pass.

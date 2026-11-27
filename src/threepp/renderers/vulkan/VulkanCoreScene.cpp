@@ -4645,6 +4645,7 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                         // un-pack an unrelated mesh.
                         forceUnpackedGeoms_.erase(it->first);
                         worldStaticGeoms_.erase(it->first);// same hazard, same fix
+                        gpuSurfaceGeoms_.erase(it->first);
                         it = blasCache.erase(it);
                     } else {
                         ++it;
@@ -5163,6 +5164,7 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                         it = blasCache.end();
                     }
                     if (it == blasCache.end()) {
+                        noteGpuSurface(*m);
                         auto rec = buildBlasFor(*m->geometry(), /*allowPacked=*/true, /*updatable=*/false,
                                                 nullptr, VertexWriter::Host, traced);
                         if (!rec) continue;// degenerate / unsupported geometry

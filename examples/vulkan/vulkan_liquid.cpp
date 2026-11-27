@@ -2,14 +2,16 @@
 //
 // The water is a particle liquid solved on the device: APIC particles carry it,
 // a staggered grid over the tank does the pressure, and the cells no particle is
-// in are air. Each frame the solver also leaves the water's surface as a signed
-// distance on its cell centres; this example reads that back, meshes it with
-// marching cubes on the CPU and draws the mesh with a water material, so the
-// renderer's ray-traced glass path does the refraction and the reflections.
+// in are air. Each frame the solver also meshes the water's surface on the
+// device (ParticleField::createGridLiquidSurface: marching cubes into a scene
+// mesh's own buffers, drawn the same frame), which is drawn with a water
+// material, so the renderer's ray-traced glass path does the refraction and the
+// reflections. Nothing is read back.
 //
-// The surface drawn in a frame is the one the previous frame's solve left (the
-// solve runs inside the frame that draws), so the ball is drawn where it was
-// then too: what is on screen is one consistent instant.
+// The ocean scene (and --points) reads the solver back instead and meshes on the
+// CPU: its surface is cut at the ocean's hole and blended to the sea there. The
+// surface drawn in a frame is then the one the previous frame's solve left, so
+// moving things are drawn where they were then too.
 //
 // Scenes (--scene):
 //   dam   a column of water released at one end of the tank onto a wet floor
@@ -54,6 +56,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -440,10 +443,15 @@ int main(int argc, char** argv) {
                                                           .thickness(0.5f)
                                                           .attenuationColor(Color(0x2a8c9e))
                                                           .attenuationDistance(1.6f));
-    auto water = Mesh::create(waterGeo, oceanScene ? ocean->material() : waterMat);
+    // The tanks' surface is meshed on the device into a mesh of its own; the ocean's is read back and meshed here.
+    const bool gpuSurface = !oceanScene && !points;
+    auto       water      = gpuSurface ? field->createGridLiquidSurface(waterMat, 1'000'000)
+                                       : Mesh::create(waterGeo, oceanScene ? ocean->material() : waterMat);
     water->frustumCulled = false;
     if (oceanScene) water->userData["threepp.oceanSurface"] = true;
     if (!points) scene.add(water);
+    // What a frame draws is solved in it (the device surface) or in the frame before (the read-back one).
+    const double drawLag = gpuSurface ? 0.0 : 1.0;
 
     // --points: the particles themselves, coloured by speed.
     constexpr std::size_t kCapPoints = 4'000'000;
@@ -534,6 +542,7 @@ int main(int argc, char** argv) {
     double                          meshMs = 0.0;
     const auto refresh = [&]() -> bool {
         const auto t0 = std::chrono::steady_clock::now();
+        if (gpuSurface) return true;// meshed on the device, nothing to read
         if (!renderer.readGridLiquid(*field, state, points)) return false;
         if (points) {
             auto&             p  = ptsGeo->getAttribute<float>("position")->array();
@@ -766,21 +775,28 @@ int main(int argc, char** argv) {
     if (bench) {
         double ms = 0, gpu = 0;
         int    n  = 0;
+        std::map<std::string, double> passMs;// the frame graph's passes, summed over the measured frames
         for (int i = 0; i < 180; ++i) {
-            tick(double(i) * kFrame, double(std::max(i - 1, 0)) * kFrame);
+            tick(double(i) * kFrame, std::max(double(i) - drawLag, 0.0) * kFrame);
             const auto t0 = std::chrono::steady_clock::now();
             canvas.animateOnce([&] { renderer.render(scene, camera); });
             if (i >= 60) {
                 const auto t = renderer.lastFrameTimings();
                 gpu += t.gpuTotalMs;
+                for (const auto& p : t.passes) passMs[p.name] += p.gpuMs;
                 ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 ++n;
             }
         }
-        refresh();
+        renderer.readGridLiquid(*field, state, false);
         std::printf("[bench] %dx%dx%d cells, %u particles, %u sweeps, %u steps/frame: GPU frame %.2f ms, wall %.2f ms\n",
                     state.resolution[0], state.resolution[1], state.resolution[2], state.particles, gl.pressureIterations,
                     std::uint32_t(std::lround(kFrame / gl.stepDt)), gpu / n, ms / n);
+        std::vector<std::pair<double, std::string>> top;
+        for (const auto& [name, sum] : passMs) top.emplace_back(sum / n, name);
+        std::sort(top.rbegin(), top.rend());
+        for (std::size_t k = 0; k < std::min<std::size_t>(top.size(), 10); ++k)
+            std::printf("[bench]   %-28s %6.2f ms\n", top[k].second.c_str(), top[k].first);
         return 0;
     }
 
@@ -789,7 +805,7 @@ int main(int argc, char** argv) {
         fs::create_directories(filmDir);
         const int n = int(seconds * float(fps));
         for (int i = 0; i <= n; ++i) {
-            tick(double(i) * kFrame, double(std::max(i - 1, 0)) * kFrame);
+            tick(double(i) * kFrame, std::max(double(i) - drawLag, 0.0) * kFrame);
             canvas.animateOnce([&] { renderer.render(scene, camera); });
             if (i > 0) {
                 char name[64];
@@ -827,7 +843,7 @@ int main(int argc, char** argv) {
     double simT = 0.0, lastT = 0.0;
     canvas.animate([&] {
         simT += std::min(clock.getDelta(), 0.05f);
-        tick(simT, lastT);
+        tick(simT, gpuSurface ? simT : lastT);
         lastT = simT;
         renderer.render(scene, camera);
         refresh();

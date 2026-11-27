@@ -140,6 +140,19 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     LBox      boxes[128];// kLiquidMaxBoxes
     LFill     fills[16]; // kLiquidMaxFills
     LSource   src[16];   // kLiquidMaxSources
+    // The surface as a mesh (liquid_mc_*.comp; zero when the field has none): the triangle table (int[256][16]), the
+    // triangles each cube makes and their scan, the mesh's positions and normals (float x 3 a vertex, 3 vertices a
+    // triangle) and the host's ring the count goes back through.
+    uint64_t mcTri;
+    uint64_t mcCount;
+    uint64_t mcOffset;
+    uint64_t mcBlocks;
+    uint64_t meshVtx;
+    uint64_t meshNrm;
+    uint64_t meshRing;
+    uint64_t meshPad;
+    uvec4    mesh;// x the mesh's capacity (triangles), y the triangles it is drawn with this frame (past the count
+                  // they are made degenerate up to it), z the ring's slot
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer Vec4Buf { vec4 v[]; };
@@ -407,4 +420,38 @@ vec3 sampleFaces(Vec4Buf V, vec3 xc) {
         }
     }
     return v;
+}
+
+// ── The surface as a mesh (liquid_mc_*.comp) ─────────────────────────────────
+// Marching cubes over the surface's signed distance on the cell centres with a layer of air round the grid, so the
+// mesh closes against the walls and the water is inside it. Corner p (0 .. res + 1 a axis) is cell p - 1, or the
+// air; cube q (0 .. res) spans corners q and q + 1; a corner is inside where the distance is below zero.
+
+const ivec3 kMcCorner[8] = ivec3[](ivec3(0, 0, 0), ivec3(1, 0, 0), ivec3(1, 1, 0), ivec3(0, 1, 0),
+                                   ivec3(0, 0, 1), ivec3(1, 0, 1), ivec3(1, 1, 1), ivec3(0, 1, 1));
+
+float mcPhi(ivec3 p) {
+    const ivec3 c = p - 1;
+    if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, gRes))) return G.misc.z * gH;
+    return FloatBuf(G.surface).v[cellIdx(c)];
+}
+
+int mcCubeIdx(ivec3 q) {
+    const ivec3 n = gRes + 1;
+    return q.x + n.x * (q.y + n.y * q.z);
+}
+
+// Corner p's world position.
+vec3 mcCornerPos(ivec3 p) { return gBox + (vec3(p) - 0.5) * gH; }
+
+// Vertex `v` of the mesh: its position and normal.
+void mcWrite(uint v, vec3 pos, vec3 nrm) {
+    FloatBuf P = FloatBuf(G.meshVtx);
+    FloatBuf N = FloatBuf(G.meshNrm);
+    P.v[3u * v] = pos.x;
+    P.v[3u * v + 1u] = pos.y;
+    P.v[3u * v + 2u] = pos.z;
+    N.v[3u * v] = nrm.x;
+    N.v[3u * v + 1u] = nrm.y;
+    N.v[3u * v + 2u] = nrm.z;
 }

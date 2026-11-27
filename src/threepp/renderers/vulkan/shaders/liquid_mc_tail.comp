@@ -1,0 +1,18 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// THE SURFACE AS A MESH, 3 of 3: the triangles the mesh is drawn with this frame past the ones made (the host sizes
+// its draw range from the counts of frames before) become degenerate, three vertices at one point: no area, so
+// nothing draws them and no ray meets them. Thread 0 hands the count (uncapped) back through the host's ring.
+
+layout(local_size_x = 256) in;
+
+void main() {
+    setup();
+    const uint made = UintBuf(G.mcBlocks).v[2];
+    if (gl_GlobalInvocationID.x == 0u && G.meshRing != 0ul) UintBuf(G.meshRing).v[G.mesh.z] = made;
+    const uint slot = min(made, G.mesh.x) + gl_GlobalInvocationID.x;
+    if (slot >= G.mesh.y) return;
+    for (uint k = 0u; k < 3u; ++k) mcWrite(3u * slot + k, gBox, vec3(0.0, 1.0, 0.0));
+}

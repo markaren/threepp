@@ -75,12 +75,16 @@ namespace threepp::vulkan {
         struct Source {
             float posRadius[4], vel[4];
         } src[kLiquidMaxSources];
+        // The surface as a mesh (liquid_mc_*.comp).
+        std::uint64_t mcTri, mcCount, mcOffset, mcBlocks, meshVtx, meshNrm, meshRing, meshPad;
+        std::uint32_t mesh[4];// capacity (triangles), drawn this frame (triangles), ring slot, unused
     };
     static_assert(offsetof(LiquidGpuGlobals, particles) == 240, "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, col) == 432, "LiquidGpuGlobals layout drift");
-    static_assert(sizeof(LiquidGpuGlobals) == 432 + 48 * (kLiquidMaxColliders + kLiquidMaxBoxes + kLiquidMaxFills) +
-                                                  32 * kLiquidMaxSources,
+    static_assert(offsetof(LiquidGpuGlobals, mcTri) ==
+                          432 + 48 * (kLiquidMaxColliders + kLiquidMaxBoxes + kLiquidMaxFills) + 32 * kLiquidMaxSources,
                   "LiquidGpuGlobals layout drift");
+    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, mcTri) + 80, "LiquidGpuGlobals layout drift");
 
     // One frame of one field, resolved on the host so recording reads no field.
     struct LiquidPlan {
@@ -103,6 +107,14 @@ namespace threepp::vulkan {
         // The sea (GridLiquid::Ocean): open sides, and its surface now and the frame before (2 x gx x gz floats).
         bool               ocean = false;
         std::vector<float> oceanHeights;
+        // The surface as a mesh (GridLiquid::surface): its positions and normals by device address (float x 3 a
+        // vertex), its capacity and the triangles it is drawn with this frame, and the frame's slot of the count's
+        // ring. The addresses go into the globals.
+        struct Mesh {
+            bool          on = false;
+            std::uint64_t vertices = 0, normals = 0;
+            std::uint32_t capacity = 0, drawn = 0, slot = 0;
+        } mesh;
         LiquidGpuGlobals  globals{};
     };
 
@@ -121,8 +133,9 @@ namespace threepp::vulkan {
                    surfaceResolve = VK_NULL_HANDLE, surfaceSmooth = VK_NULL_HANDLE, whiteCount = VK_NULL_HANDLE,
                    scan = VK_NULL_HANDLE, whiteSpawn = VK_NULL_HANDLE, whiteUpdate = VK_NULL_HANDLE,
                    oceanMark = VK_NULL_HANDLE, oceanFree = VK_NULL_HANDLE, oceanNeed = VK_NULL_HANDLE,
-                   oceanSpawn = VK_NULL_HANDLE;
-        [[nodiscard]] bool ok() const { return oceanSpawn != VK_NULL_HANDLE; }
+                   oceanSpawn = VK_NULL_HANDLE, mcCount = VK_NULL_HANDLE, mcEmit = VK_NULL_HANDLE,
+                   mcTail = VK_NULL_HANDLE;
+        [[nodiscard]] bool ok() const { return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE; }
 
     private:
         VulkanContext& ctx_;
@@ -155,6 +168,18 @@ namespace threepp::vulkan {
         // whitewater's previous and current positions.
         [[nodiscard]] float         frameDt() const { return frameDt_; }
 
+        // The surface as a mesh: makes its buffers (the triangle table, the per-cube counts and their scan, the
+        // host ring the counts come back through); false when they could not be made.
+        bool ensureMesh();
+        // The triangles the surface made in the frame that last used ring slot `slot` (read once its fence has
+        // been waited: the frame kFramesInFlight back); 0 before any.
+        [[nodiscard]] std::uint32_t meshTriangles(std::uint32_t slot) const;
+        // Put the surface's mesh in a planned frame: its positions and normals by device address, its capacity and
+        // the triangles it is drawn with (both in triangles), and the frame's ring slot. False (nothing planned)
+        // when the mesh's buffers could not be made.
+        bool planMesh(LiquidPlan& plan, std::uint64_t vertices, std::uint64_t normals, std::uint32_t capacity,
+                      std::uint32_t drawn, std::uint32_t slot);
+
         // TEST/AUDIT and the application's surface: the buffers the last recorded frame left. Valid to copy once
         // the device has drained (VulkanRenderer::readGridLiquid).
         struct Buffers {
@@ -177,6 +202,8 @@ namespace threepp::vulkan {
         // The band along the open sides (liquid_ocean_*.comp): the sea's water above its surface freed, what is
         // missing below it topped up into the free slots; `everywhere` fills the whole box (the first frame).
         void band(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, bool everywhere);
+        // Marching cubes over the surface into the plan's mesh (liquid_mc_*.comp); `count` the particles there are.
+        void meshSurface(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, std::uint32_t count);
 
         VulkanContext& ctx_;
         std::int32_t   res_[3]{};
@@ -185,7 +212,10 @@ namespace threepp::vulkan {
         std::uint32_t  maxParticles_ = 0;
         Buffer         globals_{}, particles_{}, accum_{}, vel_[2]{}, pressure_{}, divergence_{}, cells_{}, solid_{},
                 surfAcc_{}, surface_{}, whiteState_{}, whiteCount_{}, whiteOffset_{}, whiteBlocks_{}, oceanHeights_{},
-                freeList_{}, deadBlocks_{}, cellNeed_{}, needOffset_{}, needBlocks_{}, bandStats_{};
+                freeList_{}, deadBlocks_{}, cellNeed_{}, needOffset_{}, needBlocks_{}, bandStats_{}, mcTri_{},
+                mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{};
+        std::uint32_t* meshRingPtr_    = nullptr;// meshRing_ mapped
+        bool           mcTriUploaded_ = false;
         std::vector<float> lastHeights_;// the sea's surface the last frame was given (the "before" of the next)
         std::uint32_t  whiteCapacity_ = 0;
         float          frameDt_       = 0.f;

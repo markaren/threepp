@@ -92,6 +92,13 @@ void VulkanRenderer::Impl::addHeadPasses(rg::RenderGraph& g) {
                     particleFieldPass_->recordLiquid(c);
                 });
                 particleFieldPass_->declareLiquid(g, pass, fields);
+                // A surface meshed into a scene mesh's own buffers: written here, ahead of that mesh's rebuild
+                // (deform.dynGeom) and of every pass that draws or traces it.
+                if (particleFieldPass_->liquidWritesGeometry())
+                    pass.use(g.importMemory(kSceneGeometry),
+                             rg::Access{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                                        VK_IMAGE_LAYOUT_UNDEFINED, true});
             }
             // The interop snapshot and the device-side instanceCount publish.
             {

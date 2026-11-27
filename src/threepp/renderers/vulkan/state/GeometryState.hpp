@@ -126,6 +126,10 @@ namespace threepp::vulkan::impl {
         // interopWorldStatic from this set, so the declaration outlives record
         // rebuilds; pruned with the record like forceUnpackedGeoms_.
         std::unordered_set<const BufferGeometry*> worldStaticGeoms_;
+        // Geometries a renderer pass writes on the device (a GridLiquid's surface mesh: noteGpuSurface): their
+        // records are internal interop records (BlasRecord::interopInternal), stamped by buildBlasFor; pruned with
+        // the record like forceUnpackedGeoms_.
+        std::unordered_set<const BufferGeometry*> gpuSurfaceGeoms_;
         // Lazily built on the first enableVertexInterop — most scenes never own
         // one, and it costs a pipeline + descriptor pool. See
         // vulkan/VertexSanitizePipeline.{hpp,cpp}.

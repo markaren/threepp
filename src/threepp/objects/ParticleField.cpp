@@ -4,6 +4,8 @@
 #include "threepp/core/BufferAttribute.hpp"
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
+#include "threepp/math/Box3.hpp"
+#include "threepp/math/Sphere.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -103,6 +105,30 @@ std::shared_ptr<ParticleField> ParticleField::createGridSmoke(const Vector3& cen
     f->setDensityRepr(center, halfExtent, 1.f, resolution);
     f->gridSmoke_.enabled = true;
     return f;
+}
+
+std::shared_ptr<Mesh> ParticleField::createGridLiquidSurface(std::shared_ptr<Material> material,
+                                                            std::uint32_t maxTriangles) {
+    auto& gl = gridLiquid_;
+    if (gl.surface) return gl.surface;
+    // Fixed capacity, written on the device (the renderer marks the mesh by its userData and keeps its geometry
+    // unpacked, rebuilt every frame and world-static to the temporal passes: a marching-cubes soup has no
+    // per-vertex history). The host arrays only size it.
+    const std::size_t verts = std::size_t(std::max(maxTriangles, 1u)) * 3u;
+    auto geo = BufferGeometry::create();
+    geo->setAttribute("position", FloatBufferAttribute::create(std::vector<float>(verts * 3u, 0.f), 3));
+    geo->setAttribute("normal", FloatBufferAttribute::create(std::vector<float>(verts * 3u, 0.f), 3));
+    geo->setDrawRange(0, 0);
+    // The surface stays in the box, which grows to whole cells: two cells of slack.
+    const Vector3 slack(2.f * gl.cellSize, 2.f * gl.cellSize, 2.f * gl.cellSize);
+    const Vector3 lo = gl.center.clone().sub(gl.halfExtent).sub(slack);
+    const Vector3 hi = gl.center.clone().add(gl.halfExtent).add(slack);
+    geo->boundingBox    = Box3(lo, hi);
+    geo->boundingSphere = Sphere(gl.center, gl.halfExtent.clone().add(slack).length());
+    auto mesh = Mesh::create(geo, std::move(material));
+    mesh->userData["threepp.gpuSurface"] = true;
+    gl.surface = mesh;
+    return mesh;
 }
 
 std::shared_ptr<ParticleField> ParticleField::createGridLiquid(const Vector3& center, const Vector3& halfExtent,

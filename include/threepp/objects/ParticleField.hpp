@@ -763,12 +763,14 @@ namespace threepp {
         // Make one with ParticleField::createGridLiquid. The grid's cells are
         // cubes: the resolution given is the cells along the box's longest axis,
         // and the box grows to a whole number of cells along the others. It
-        // carries no particle representation of its own, and nothing draws the
-        // water yet: each frame the solver also makes the SURFACE, a signed
-        // distance to the water on the cell centres (Zhu and Bridson: the
-        // distance to the particles' local mean, less `particleRadius`;
-        // negative inside), which VulkanRenderer::readGridLiquid hands to the
-        // host to mesh (MarchingCubes.hpp) and draw.
+        // carries no particle representation of its own: each frame the solver
+        // also makes the SURFACE, a signed distance to the water on the cell
+        // centres (Zhu and Bridson: the distance to the particles' local mean,
+        // less `particleRadius`; negative inside), and createGridLiquidSurface
+        // gives the mesh the renderer meshes it into on the device every frame
+        // (marching cubes, closed against the box's walls), drawn and traced
+        // like any mesh. VulkanRenderer::readGridLiquid hands the distance (and
+        // the particles) to the host instead, draining the device.
         //
         // THE CLOCK is GridSmoke's: set `time` every frame and the renderer runs
         // the whole steps owed since the last frame, at most `maxStepsPerFrame`
@@ -893,6 +895,11 @@ namespace threepp {
                 Vector3 current{0.f, 0.f, 0.f};
             };
             Ocean ocean;
+
+            // The surface as a mesh (createGridLiquidSurface): the renderer meshes the water into this mesh's
+            // geometry on the device every frame and keeps its draw range to the triangles in use, so the geometry
+            // is the renderer's (its contents on the host are never read). Null: no mesh, nothing meshed.
+            std::shared_ptr<Mesh> surface;
         };
         struct TracedRepr {// procedural-AABB BLAS
             float radiusScale = 1.f;// AABB dilation vs the render radius
@@ -1205,6 +1212,12 @@ namespace threepp {
                                                                std::uint32_t whitewater = 1'000'000);
         [[nodiscard]] GridLiquid&       gridLiquid() { return gridLiquid_; }
         [[nodiscard]] const GridLiquid& gridLiquid() const { return gridLiquid_; }
+        // The water's surface as a mesh the renderer fills on the device every frame (GridLiquid::surface): drawn
+        // with `material`, closed (the water is inside it, for a transmissive material's refraction), holding at
+        // most `maxTriangles` (3 vertices each, 24 bytes a vertex on the host and again on the device; a surface
+        // that needs more is cut). Add it to the scene. Made once: a second call returns the same mesh.
+        std::shared_ptr<Mesh> createGridLiquidSurface(std::shared_ptr<Material> material,
+                                                      std::uint32_t maxTriangles = 1'000'000);
         // Throw the water away, seed the fills again and restart the clock at gridLiquid().time.
         void resetGridLiquid() { ++gridLiquidResets_; }
         [[nodiscard]] std::uint64_t gridLiquidResets() const { return gridLiquidResets_; }

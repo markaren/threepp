@@ -638,6 +638,10 @@ void VulkanRenderer::Impl::ensureParticleFieldPass() {
                    VkImageUsageFlags usage, const char* name) {
                 return createImage3D(w, h, d, fmt, usage, name);
             });
+    // A grid liquid's surface mesh: the buffers its geometry's record keeps (VulkanCoreGeometry.cpp).
+    particleFieldPass_->setSurfaceTarget([this](const BufferGeometry& g, uint64_t& v, uint64_t& n, uint32_t& c) {
+        return gpuSurfaceTarget(g, v, n, c);
+    });
 }
 
 void VulkanRenderer::Impl::ensureGbufDummyMS() {

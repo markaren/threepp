@@ -1028,6 +1028,7 @@ std::unique_ptr<VulkanRenderer::Impl::BlasRecord> VulkanRenderer::Impl::finishBl
                 rec->lastDrawStart  = geom.drawRange.start;
                 rec->lastDrawCount  = geom.drawRange.count;
                 if (worldStaticGeoms_.count(&geom) != 0) rec->interopWorldStatic = true;
+                stampGpuSurface(*rec, geom);
                 // No BLAS storage that could be too small for the interop
                 // lineage (enableVertexInterop would otherwise rebuild forever).
                 rec->storageFitsFastBuild = interopTarget;
@@ -1111,8 +1112,42 @@ std::unique_ptr<VulkanRenderer::Impl::BlasRecord> VulkanRenderer::Impl::finishBl
             // rebuilt record keeps it. Interop records get theirs from
             // enableVertexInterop, which runs after this.
             if (worldStaticGeoms_.count(&geom) != 0) rec->interopWorldStatic = true;
+            stampGpuSurface(*rec, geom);
 
             return rec;
+        }
+
+// A geometry a renderer pass writes on the device (gpuSurfaceGeoms_): an interop record with no exports, rebuilt
+// every frame over its draw range, world-static to the temporal passes (a marching-cubes soup has no per-vertex
+// history). Its producer writes rec.vertex / rec.normal by address in a head pass, ahead of the refit.
+void VulkanRenderer::Impl::stampGpuSurface(BlasRecord& rec, const BufferGeometry& geom) const {
+            if (gpuSurfaceGeoms_.count(&geom) == 0) return;
+            rec.interop            = true;
+            rec.interopInternal    = true;
+            rec.interopWorldStatic = true;
+            rec.interopValidate    = false;
+            rec.perFrameDynamic    = true;
+        }
+
+void VulkanRenderer::Impl::noteGpuSurface(const Mesh& mesh) {
+            if (mesh.userData.count("threepp.gpuSurface") == 0 || !mesh.geometry()) return;
+            const BufferGeometry* g = mesh.geometry().get();
+            gpuSurfaceGeoms_.insert(g);
+            forceUnpackedGeoms_.insert(g);// the producer writes float normals
+            worldStaticGeoms_.insert(g);
+        }
+
+bool VulkanRenderer::Impl::gpuSurfaceTarget(const BufferGeometry& geom, uint64_t& vertices, uint64_t& normals,
+                                            uint32_t& count) const {
+            const auto it = blasCache.find(&geom);
+            if (it == blasCache.end() || !it->second) return false;
+            const BlasRecord& rec = *it->second;
+            if (!rec.interopInternal || rec.packedMask != 0u || rec.vertex.address == 0 || rec.normal.address == 0)
+                return false;
+            vertices = rec.vertex.address;
+            normals  = rec.normal.address;
+            count    = rec.vertexCount;
+            return true;
         }
 
 void VulkanRenderer::Impl::recordCompactedSizeQueries(VkCommandBuffer cb,
@@ -2977,6 +3012,8 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                 for (size_t k : liveOps) {
                     auto& rec = *pendingDynamicGeomRefits_[k].rec;
                     if (rec.interop) {
+                        // A renderer pass wrote vertex/normal in place: nothing to copy.
+                        if (rec.interopInternal) continue;
                         // Same two copies, different source: the exported
                         // allocations the producer just filled, instead of this
                         // frame's staging slot. Sizes come from the BLAS buffers

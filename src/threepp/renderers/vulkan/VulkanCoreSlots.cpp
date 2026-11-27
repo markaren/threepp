@@ -585,6 +585,7 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
             THREEPP_CPUPROF_NAMED(seBlas, "scene.S3a_slotBlas");
             for (const auto& [gk, mesh] : toBuild) {
                 const auto geomSp = mesh->geometry();
+                noteGpuSurface(*mesh);
                 auto rec = buildBlasFor(*geomSp, /*allowPacked=*/true, /*updatable=*/false, nullptr,
                                         VertexWriter::Host, /*traced=*/rq);
                 if (!rec) continue;// degenerate: its entries get default rows and no instance, as in a rebuild
@@ -953,6 +954,7 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
             beginOneShotBatch();
             for (const auto& [gk, mesh] : toBuild) {
                 const auto geomSp = mesh->geometry();
+                noteGpuSurface(*mesh);
                 auto rec = buildBlasFor(*geomSp, /*allowPacked=*/true, /*updatable=*/false, nullptr,
                                         VertexWriter::Host, /*traced=*/rq);
                 if (!rec) continue;// degenerate: default rows and no instance, as in a rebuild
@@ -1217,6 +1219,7 @@ void VulkanRenderer::Impl::pruneFreedAssets() {
                         if (q.first == it->first) q.first = nullptr;
                 forceUnpackedGeoms_.erase(it->first);
                 worldStaticGeoms_.erase(it->first);
+                gpuSurfaceGeoms_.erase(it->first);
                 // The dynamic-geometry queues hold records by pointer for the
                 // frame being recorded; a dead geometry is never queued, but a
                 // frame that queued and never recorded must not hand it on.
@@ -1492,6 +1495,7 @@ void VulkanRenderer::Impl::pumpHiddenAdmissions() {
                     THREEPP_CPUPROF("scene.E2_admitBlas");
                     auto rit = geom ? blasCache.find(geom.get()) : blasCache.end();
                     if (geom && rit == blasCache.end()) {
+                        noteGpuSurface(m);
                         auto rec = buildBlasFor(*geom, /*allowPacked=*/true, /*updatable=*/false, nullptr,
                                                 VertexWriter::Host, /*traced=*/rq);
                         if (rec) {

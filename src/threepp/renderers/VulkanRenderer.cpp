@@ -683,6 +683,7 @@ namespace threepp {
             // Once per frame: the scene-building render() is the frame's one.
             core()->advanceHeadlessClock();
             const auto sceneStart = std::chrono::high_resolution_clock::now();
+            core()->applyLiquidSurfaceRanges();
             core()->ensureSceneBuilt(scene, camera);
             // The fisheye rig's side views (LensRig.hpp): created, re-aimed
             // at this camera's pose this frame, or removed. Here, after the
