@@ -7,34 +7,35 @@
 // colour, so the half-sweep updates in place. Air is p = 0 (the free surface), a wall or a solid is no flow across
 // it (left out of the stencil). p here is the pressure times dt over the water's density, so the projection
 // subtracts its gradient as it is.
+//
+// A thread a water cell of the colour, from its list (liquid_diverge.comp made it, with the neighbours' kinds;
+// liquid_pressure_args.comp sized this dispatch): the sweep visits no air and reads no cell kinds.
 
-layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+layout(local_size_x = 256) in;
 
 void main() {
     setup();
-    const ivec3 c = ivec3(gl_GlobalInvocationID);
-    if (!inCells(c) || ((c.x + c.y + c.z) & 1) != int(pc.parity)) return;
-    const int ci = cellIdx(c);
-    UintBuf   T  = UintBuf(G.cells);
-    if (T.v[ci] != 1u) return;
-    FloatBuf Pr  = FloatBuf(G.pressure);
-    float    sum = 0.0, n = 0.0;
+    UintBuf    A  = UintBuf(G.pArgs);
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= A.v[8u + pc.parity]) return;
+    const uint  first = pc.parity == 0u ? 0u : uint(gRes.x * gRes.y * gRes.z);
+    const uvec2 e     = UVec2Buf(G.pList).v[first + id];
+    const int   ci    = int(e.x);
+    FloatBuf    Pr    = FloatBuf(G.pressure);
+    float       sum = 0.0, n = 0.0;
     for (int k = 0; k < 6; ++k) {
-        ivec3 q = c;
-        q[k >> 1] += (k & 1) == 0 ? 1 : -1;
-        if (!inCells(q)) {
-            // Beyond an open side lies the sea, at its own pressure; beyond a closed one, a wall.
-            if (seaCell(q)) {
-                n += 1.0;
-                sum += seaPressure(q);
-            }
-            continue;
-        }
-        const int  qi = cellIdx(q);
-        const uint t  = T.v[qi];
-        if (t == 2u) continue;
+        const uint kind = (e.y >> (2u * uint(k))) & 3u;
+        if (kind == 0u) continue;// a wall or a solid
         n += 1.0;
-        if (t == 1u) sum += Pr.v[qi];
+        if (kind == 2u) {
+            const int axis = k >> 1, stride = axis == 0 ? 1 : (axis == 1 ? gRes.x : gRes.x * gRes.y);
+            sum += Pr.v[ci + ((k & 1) == 0 ? stride : -stride)];
+        } else if (kind == 3u) {
+            // Beyond an open side lies the sea, at its own pressure.
+            ivec3 q = ivec3(ci % gRes.x, (ci / gRes.x) % gRes.y, ci / (gRes.x * gRes.y));
+            q[k >> 1] += (k & 1) == 0 ? 1 : -1;
+            sum += seaPressure(q);
+        }
     }
     if (n == 0.0) return;
     const float gs = (sum - gH * gH * FloatBuf(G.divergence).v[ci]) / n;

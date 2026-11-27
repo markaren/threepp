@@ -11,30 +11,72 @@
 // asked to expand by `corr.x` of its excess each step, and the projection pushes them apart; a cell below the rest
 // density with water on all sides is asked to contract the same way. A cell at the surface is only ever pushed apart:
 // it is meant to be part empty.
+//
+// THE SWEEPS' LISTS: each water cell also goes into its colour's list (pList) with its six neighbours' kinds, which
+// hold for the whole solve, so a sweep visits the water cells only and reads no cell kinds (liquid_pressure.comp).
+// A workgroup counts its cells in shared memory and takes its places in the list with one atomic a colour; the
+// order the lists come out in does not matter, since a cell of one colour reads only cells of the other.
 
 layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
 
+shared uint sN[2], sBase[2];
+
 void main() {
     setup();
-    const ivec3 c = ivec3(gl_GlobalInvocationID);
-    if (!inCells(c)) return;
-    const int ci = cellIdx(c);
-    if (UintBuf(G.cells).v[ci] != 1u) {
-        FloatBuf(G.divergence).v[ci] = 0.0;
-        return;
-    }
-    Vec4Buf V = Vec4Buf(G.vel0);
-    float   d = 0.0;
-    for (int a = 0; a < 3; ++a) d += V.v[faceIdx(c + unitAxis(a))][a] - V.v[faceIdx(c)][a];
+    const ivec3 c   = ivec3(gl_GlobalInvocationID);
+    const uint  lid = gl_LocalInvocationIndex;
+    if (lid < 2u) sN[lid] = 0u;
+    memoryBarrierShared();
+    barrier();
 
-    UintBuf    T        = UintBuf(G.cells);
-    bool       interior = true;
-    for (int k = 0; k < 6 && interior; ++k) {
-        ivec3 q = c;
-        q[k >> 1] += (k & 1) == 0 ? 1 : -1;
-        if (inCells(q) && T.v[cellIdx(q)] == 0u) interior = false;
+    bool water  = false;
+    uint colour = 0u, rank = 0u, kinds = 0u;
+    int  ci     = 0;
+    if (inCells(c)) {
+        ci        = cellIdx(c);
+        UintBuf T = UintBuf(G.cells);
+        if (T.v[ci] != 1u) {
+            FloatBuf(G.divergence).v[ci] = 0.0;
+        } else {
+            water     = true;
+            Vec4Buf V = Vec4Buf(G.vel0);
+            float   d = 0.0;
+            for (int a = 0; a < 3; ++a) d += V.v[faceIdx(c + unitAxis(a))][a] - V.v[faceIdx(c)][a];
+
+            // The neighbours, +x -x +y -y +z -z: 0 a wall or a solid (no flow across), 1 air (p = 0), 2 water,
+            // 3 the sea's beyond an open side (at its own pressure). Air beside it makes the cell a surface one.
+            bool interior = true;
+            for (int k = 0; k < 6; ++k) {
+                ivec3 q = c;
+                q[k >> 1] += (k & 1) == 0 ? 1 : -1;
+                uint kind;
+                if (!inCells(q)) {
+                    kind = seaCell(q) ? 3u : 0u;
+                } else {
+                    const uint t = T.v[cellIdx(q)];
+                    kind         = t == 2u ? 0u : (t == 1u ? 2u : 1u);
+                    if (t == 0u) interior = false;
+                }
+                kinds |= kind << (2u * uint(k));
+            }
+            const float rho    = float(IntBuf(G.accum).v[faceIdx(c) * 8 + 7]) / kFixed / 8.0;
+            const float excess = interior ? rho - 1.0 : max(rho - 1.0, 0.0);
+            FloatBuf(G.divergence).v[ci] = d / gH - G.corr.x * excess / gDt;
+            colour = uint(c.x + c.y + c.z) & 1u;
+            rank   = atomicAdd(sN[colour], 1u);
+        }
     }
-    const float rho    = float(IntBuf(G.accum).v[faceIdx(c) * 8 + 7]) / kFixed / 8.0;
-    const float excess = interior ? rho - 1.0 : max(rho - 1.0, 0.0);
-    FloatBuf(G.divergence).v[ci] = d / gH - G.corr.x * excess / gDt;
+    memoryBarrierShared();
+    barrier();
+    if (lid == 0u) {
+        UintBuf A = UintBuf(G.pArgs);
+        sBase[0]  = sN[0] > 0u ? atomicAdd(A.v[8], sN[0]) : 0u;
+        sBase[1]  = sN[1] > 0u ? atomicAdd(A.v[9], sN[1]) : 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (water) {
+        const uint first = colour == 0u ? 0u : uint(gRes.x * gRes.y * gRes.z);
+        UVec2Buf(G.pList).v[first + sBase[colour] + rank] = uvec2(uint(ci), kinds);
+    }
 }

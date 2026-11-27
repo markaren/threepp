@@ -78,13 +78,17 @@ namespace threepp::vulkan {
         // The surface as a mesh (liquid_mc_*.comp).
         std::uint64_t mcTri, mcCount, mcOffset, mcBlocks, meshVtx, meshNrm, meshRing, meshPad;
         std::uint32_t mesh[4];// capacity (triangles), drawn this frame (triangles), ring slot, unused
+        // The particles by block (liquid_bin.comp) and the pressure sweeps' lists (liquid_diverge.comp).
+        std::uint64_t binCount, binOffset, binBlocks, binRank, binSorted, pList, pArgs, binPad;
+        std::uint32_t bins[4];// blocks per axis, all of them
     };
     static_assert(offsetof(LiquidGpuGlobals, particles) == 240, "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, col) == 432, "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, mcTri) ==
                           432 + 48 * (kLiquidMaxColliders + kLiquidMaxBoxes + kLiquidMaxFills) + 32 * kLiquidMaxSources,
                   "LiquidGpuGlobals layout drift");
-    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, mcTri) + 80, "LiquidGpuGlobals layout drift");
+    static_assert(offsetof(LiquidGpuGlobals, binCount) == offsetof(LiquidGpuGlobals, mcTri) + 80, "LiquidGpuGlobals layout drift");
+    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, mcTri) + 160, "LiquidGpuGlobals layout drift");
 
     // One frame of one field, resolved on the host so recording reads no field.
     struct LiquidPlan {
@@ -134,8 +138,11 @@ namespace threepp::vulkan {
                    scan = VK_NULL_HANDLE, whiteSpawn = VK_NULL_HANDLE, whiteUpdate = VK_NULL_HANDLE,
                    oceanMark = VK_NULL_HANDLE, oceanFree = VK_NULL_HANDLE, oceanNeed = VK_NULL_HANDLE,
                    oceanSpawn = VK_NULL_HANDLE, mcCount = VK_NULL_HANDLE, mcEmit = VK_NULL_HANDLE,
-                   mcTail = VK_NULL_HANDLE;
-        [[nodiscard]] bool ok() const { return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE; }
+                   mcTail = VK_NULL_HANDLE, bin = VK_NULL_HANDLE, pressureArgs = VK_NULL_HANDLE;
+        [[nodiscard]] bool ok() const {
+            return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE && bin != VK_NULL_HANDLE &&
+                   pressureArgs != VK_NULL_HANDLE;
+        }
 
     private:
         VulkanContext& ctx_;
@@ -204,6 +211,9 @@ namespace threepp::vulkan {
         void band(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, bool everywhere);
         // Marching cubes over the surface into the plan's mesh (liquid_mc_*.comp); `count` the particles there are.
         void meshSurface(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, std::uint32_t count);
+        // The live particles among the first `count` slots sorted by block (liquid_bin.comp, liquid_scan.comp), from
+        // where they are now; binCount must have been cleared.
+        void binParticles(VkCommandBuffer cb, const LiquidPipelines& pl, std::uint32_t count);
 
         VulkanContext& ctx_;
         std::int32_t   res_[3]{};
@@ -213,7 +223,9 @@ namespace threepp::vulkan {
         Buffer         globals_{}, particles_{}, accum_{}, vel_[2]{}, pressure_{}, divergence_{}, cells_{}, solid_{},
                 surfAcc_{}, surface_{}, whiteState_{}, whiteCount_{}, whiteOffset_{}, whiteBlocks_{}, oceanHeights_{},
                 freeList_{}, deadBlocks_{}, cellNeed_{}, needOffset_{}, needBlocks_{}, bandStats_{}, mcTri_{},
-                mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{};
+                mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{}, binCount_{}, binOffset_{}, binBlocks_{}, binRank_{},
+                binSorted_{}, pList_{}, pArgs_{};
+        std::uint32_t  bins_[4]{};// blocks of kBin^3 cells per axis, all of them
         std::uint32_t* meshRingPtr_    = nullptr;// meshRing_ mapped
         bool           mcTriUploaded_ = false;
         std::vector<float> lastHeights_;// the sea's surface the last frame was given (the "before" of the next)

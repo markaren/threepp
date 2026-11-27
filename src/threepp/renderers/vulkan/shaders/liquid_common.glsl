@@ -24,7 +24,10 @@
 //
 // THE P2G SUMS are integers (fixed point, kFixed per unit), added with integer
 // atomics: their order does not change the total, so the same state always
-// makes the same step.
+// makes the same step. Each step sorts the live particles by block of kBin^3
+// cells (liquid_bin.comp), and P2G and the surface's splat run a workgroup a
+// block: its particles add into the block's sums in shared memory, the block
+// into the grid's once, the same integers in fewer global atomics.
 //
 //   accum     int[8] per face texel: weight x, y, z, the particles in the cell
 //             (when the texel is a cell), momentum x, y, z, and the particles'
@@ -153,9 +156,22 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     uint64_t meshPad;
     uvec4    mesh;// x the mesh's capacity (triangles), y the triangles it is drawn with this frame (past the count
                   // they are made degenerate up to it), z the ring's slot
+    // The live particles sorted by block of kBin^3 cells (liquid_bin.comp), for P2G and the surface's splat; and
+    // the water cells of each colour, listed for the pressure's sweeps (liquid_diverge.comp).
+    uint64_t binCount; // uint per block: its live particles
+    uint64_t binOffset;// their scan within its run of 1024 blocks (liquid_scan.comp)
+    uint64_t binBlocks;// the scan's blocks: [2] the live particles, [4 + k] run k's offset
+    uint64_t binRank;  // uvec2 per particle slot: its block and its place among the block's (x ~0: not live)
+    uint64_t binSorted;// uint per live particle: the particles' slots, block by block
+    uint64_t pList;    // uvec2 per cell: the water cells, the red from 0 and the black from res.x * res.y * res.z,
+                       // each its index and its six neighbours' kinds (2 bits each, liquid_pressure.comp)
+    uint64_t pArgs;    // uint[16]: [0..2] the red sweep's dispatch, [4..6] the black's, [8] red cells, [9] black cells
+    uint64_t binPad;
+    uvec4    bins;     // xyz blocks per axis, w all of them
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer Vec4Buf { vec4 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer UVec2Buf { uvec2 v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer IntBuf { int v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer UintBuf { uint v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer FloatBuf { float v[]; };
@@ -387,6 +403,15 @@ vec3 hash3(uvec3 v) {
 
 // Particle i's five vec4.
 int pBase(uint i) { return int(i) * 5; }
+
+// ── The particles by block (liquid_bin.comp) ─────────────────────────────────
+const int kBin = 4;// cells a block's side
+
+// The cell a particle at world point x counts in (P2G's), and its block.
+ivec3 particleCell(vec3 x) { return clamp(ivec3(floor((x - gBox) / gH)), ivec3(0), gRes - 1); }
+uint  blockIdx(ivec3 b) { return uint(b.x) + G.bins.x * (uint(b.y) + G.bins.y * uint(b.z)); }
+// Where block b's particles start in binSorted.
+uint binStart(uint b) { return UintBuf(G.binOffset).v[b] + UintBuf(G.binBlocks).v[4u + b / 1024u]; }
 
 // A cell-centred scalar (the surface) anywhere, `xc` in cell coordinates: trilinear over the centres, clamped.
 float sampleCells(FloatBuf b, vec3 xc) {
