@@ -841,6 +841,10 @@ namespace threepp {
         // An entry's GeometryDesc for the selected BLAS level, as the
         // structural rebuild and the slot path both write it.
         GeometryDesc buildGeometryDesc(const MeshEntry& en, const BlasRecord& rec, const LodGeomSel& lodSel) const;
+        // GeometryDesc::foamAddress for a mesh that says it is the sea's surface (userData "threepp.oceanSurface"):
+        // the wake/shore table of the ocean that shares its material, else of the first ocean that has one, else
+        // the bare 1 (water without a wake field). Never 0.
+        [[nodiscard]] VkDeviceAddress seaSurfaceFoamAddress(const Mesh& mesh) const;
 
         // The source the frame actually runs. Final needs a final frame
         // (eventsOnlyMode skips producing one) and a device that can imageLoad

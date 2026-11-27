@@ -2126,9 +2126,12 @@ VulkanRenderer::Impl::enableVertexInterop(const Mesh& mesh, std::function<void()
                     gd.normalAddress = recPtr->normal.address;
                     gd.indexAddress  = lodSel0.indexAddress;
                     gd.uvAddress     = recPtr->uv.address;
+                    // A mesh marked as the sea's surface keeps what the
+                    // structural build gave it (seaSurfaceFoamAddress): the
+                    // mark is the mesh's, not the geometry's.
                     gd.foamAddress   = recPtr->isOceanSurface
                                                ? (recPtr->oceanWakeTable ? recPtr->oceanWakeTable : 1ull)
-                                               : 0ull;
+                                               : gd.foamAddress;
                     // The slot keeps the vertex-colour decision the structural
                     // rebuild made from the material (a colour buffer exists for
                     // the same geometry packed or not), so the material is not
@@ -3844,8 +3847,8 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
             // nothing is allocated per frame.
             static_assert(DisplacedMeshState::kMaxVessels == DisplacedMesh::kMaxVessels);
             static_assert(DisplacedMeshState::kVesselHullBytes ==
-                          DisplacedMeshState::kMaxVessels * sizeof(vulkan::OceanHullGpu));
-            std::array<vulkan::OceanHullGpu, DisplacedMesh::kMaxVessels> hulls{};
+                          (DisplacedMeshState::kMaxVessels + DisplacedMesh::kMaxHoles) * sizeof(vulkan::OceanHullGpu));
+            std::array<vulkan::OceanHullGpu, DisplacedMesh::kMaxVessels + DisplacedMesh::kMaxHoles> hulls{};
             uint32_t hullCount = 0;
             for (uint32_t v = 0; v < DisplacedMesh::kMaxVessels; ++v) {
                 const DisplacedMesh::HullExclusion& he = dm.vesselHull(v);
@@ -3863,8 +3866,60 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
                 g.sternBeam    = std::clamp(he.sternBeam, 0.f, 1.f);
                 ++hullCount;
             }
+            // The holes, after the vessels in the same buffer: min x, min z, max x, max z in the first four
+            // fields, the margin in the fifth, and the address of the surface the hole meets (its height map, in
+            // this frame's slot of holeMapBuffer: x0, z0, cell, nx, nz, three unused words, then the heights) as
+            // the bits of centerY (low) and pitch (high); 0 for none. Only water_displace reads them (waveModel bits
+            // 2-3); every other reader of the buffer stops at hullCount.
+            uint32_t     holeCount = 0;
+            VkDeviceSize mapBytes  = 0;
+            const auto   hasMap    = [](const DisplacedMesh::Hole& h) {
+                return h.nx >= 2u && h.nz >= 2u && h.cell > 0.f && h.heights.size() >= std::size_t(h.nx) * h.nz;
+            };
+            for (const DisplacedMesh::Hole& h : dm.holes)
+                if (h.maxX > h.minX && h.maxZ > h.minZ && hasMap(h))
+                    mapBytes += (8u + VkDeviceSize(h.nx) * h.nz) * sizeof(float);
+            if (mapBytes > 0u && st.holeMapBuffer[currentFrame].size < mapBytes) {
+                // This slot was last read kFramesInFlight frames ago, and that frame's fence has signalled.
+                destroyBuffer(ctx->allocator(), st.holeMapBuffer[currentFrame]);
+                st.holeMapBuffer[currentFrame] = createBuffer(
+                        ctx->allocator(), ctx->device(), mapBytes,
+                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                        VMA_MEMORY_USAGE_AUTO, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+                ctx->setObjectName(st.holeMapBuffer[currentFrame].handle,
+                                   (std::string("ocean.holeMaps.") + std::to_string(currentFrame)).c_str());
+            }
+            VkDeviceSize mapAt = 0;
+            for (const DisplacedMesh::Hole& h : dm.holes) {
+                if (!(h.maxX > h.minX && h.maxZ > h.minZ)) continue;
+                vulkan::OceanHullGpu& g = hulls[hullCount + holeCount];
+                g = vulkan::OceanHullGpu{};
+                g.centerX    = h.minX;
+                g.centerZ    = h.minZ;
+                g.halfLength = h.maxX;
+                g.halfBeam   = h.maxZ;
+                g.sinYaw     = std::max(h.margin, 0.f);
+                if (hasMap(h) && st.holeMapBuffer[currentFrame].handle != VK_NULL_HANDLE) {
+                    const Buffer& mb   = st.holeMapBuffer[currentFrame];
+                    const std::size_t n = std::size_t(h.nx) * h.nz;
+                    std::vector<float> block(8u + n, 0.f);
+                    block[0] = h.x0;
+                    block[1] = h.z0;
+                    block[2] = h.cell;
+                    std::memcpy(&block[3], &h.nx, sizeof(float));
+                    std::memcpy(&block[4], &h.nz, sizeof(float));
+                    std::memcpy(block.data() + 8, h.heights.data(), n * sizeof(float));
+                    uploadHostVisible(ctx->allocator(), mb, block.data(), block.size() * sizeof(float), mapAt);
+                    const std::uint64_t addr = mb.address + mapAt;
+                    const std::uint32_t lo = std::uint32_t(addr & 0xffffffffu), hi = std::uint32_t(addr >> 32);
+                    std::memcpy(&g.centerY, &lo, sizeof(float));
+                    std::memcpy(&g.pitch, &hi, sizeof(float));
+                    mapAt += block.size() * sizeof(float);
+                }
+                ++holeCount;
+            }
             VkDeviceAddress hullAddr = 0;
-            if (hullCount > 0u) {
+            if (hullCount + holeCount > 0u) {
                 if (st.vesselBuffer[0].handle == VK_NULL_HANDLE) {
                     for (uint32_t s = 0; s < kFramesInFlight; ++s) {
                         st.vesselBuffer[s] = createBuffer(
@@ -3879,7 +3934,7 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
                     }
                 }
                 const Buffer& vb = st.vesselBuffer[currentFrame];
-                uploadHostVisible(ctx->allocator(), vb, hulls.data(), hullCount * sizeof(vulkan::OceanHullGpu));
+                uploadHostVisible(ctx->allocator(), vb, hulls.data(), (hullCount + holeCount) * sizeof(vulkan::OceanHullGpu));
                 hullAddr = vb.address;
             }
 
@@ -3908,7 +3963,7 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
             // UVs for) for the displacement each vertex was drawn with;
             // st.crestFoamOn already says the mesh has a UV buffer.
             const bool foamOut = st.crestFoamOn;
-            pc.waveModel      = (cwmOn ? 1u : 0u) | (boundOn ? 2u : 0u) | (foamOut ? 16u : 0u) |
+            pc.waveModel      = (cwmOn ? 1u : 0u) | (boundOn ? 2u : 0u) | (foamOut ? 16u : 0u) | ((holeCount & 3u) << 2u) |
                                 ((st.chopOn && st.c1Mips) ? 32u : 0u) |
                                 // Hull contact: the narrow blend to each waterline plane.
                                 ((hullCount > 0u && dm.hullContactOn()) ? 128u : 0u) |

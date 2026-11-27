@@ -770,8 +770,12 @@ namespace threepp::vulkan::impl {
         // flight must keep reading its own. Allocated on the first frame with
         // an active vessel, never reallocated; null handles until then.
         static constexpr uint32_t kMaxVessels     = 8;// = DisplacedMesh::kMaxVessels (asserted at the upload)
-        static constexpr VkDeviceSize kVesselHullBytes  = kMaxVessels * 40u;// vulkan::OceanHullGpu
+        // The vessels, then the holes (DisplacedMesh::kMaxHoles of them).
+        static constexpr VkDeviceSize kVesselHullBytes  = (kMaxVessels + 3u) * 40u;// vulkan::OceanHullGpu
         Buffer    vesselBuffer[kFramesInFlight] = {};
+        // The holes' surfaces (DisplacedMesh::Hole::heights): this frame's slot of a ring, rewritten each frame a hole
+        // has one, grown (in that slot only) when a frame's maps need more than it holds.
+        Buffer    holeMapBuffer[kFramesInFlight] = {};
 
         // The wake field (DisplacedMesh::WakeField), when the mesh had one
         // switched on as the renderer first saw it; null otherwise.
