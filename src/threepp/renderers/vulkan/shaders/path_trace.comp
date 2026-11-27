@@ -1574,6 +1574,98 @@ bool dielectricScatter(vec3 V, vec3 N, vec3 Ng, float ior, float eta, bool thin,
     return dot(next, Ng) < 0.0;
 }
 
+// ── The media a path is inside ──────────────────────────────────────────────
+// A short stack, the innermost last: each the instance whose front face the path came in through, with its ior and
+// its Beer-Lambert. A surface between two dielectrics bends by the ratio of their iors (a glass's water meets the
+// glass at 1.333 to 1.5, where the glass met air); a surface met while a medium entered after it is the innermost lies
+// inside that one and is no interface at all: the path goes straight through it and forgets that medium. So a liquid
+// modelled a little into its vessel's wall (the way a liquid is modelled to touch its glass) meets the glass where the
+// glass is, with no air between, and is entered and left by the glass's own faces. Taking every surface for one
+// between air and its material, the film of air such a model leaves (or its overlap's faces) trapped the light inside
+// the liquid by total internal reflection: water in a glass traced black where it met the glass.
+const int kPtMedia = 4;
+struct PtMedia {
+    int   n;
+    int   id[kPtMedia];
+    float ior[kPtMedia];
+    vec3  att[kPtMedia];
+    float dist[kPtMedia];
+};
+// Crossing a dielectric's surface: the iors on the side the path comes from (n1) and the side it goes to (n2), and
+// what the crossing does to the media (push: entering; remove: the entry it leaves, -1 none). falseFace: the surface
+// lies inside a medium entered after its own, and is no interface.
+struct PtCross {
+    float n1, n2;
+    bool  push, falseFace;
+    int   remove;
+};
+PtCross ptCross(PtMedia m, int id, float ior, bool entering) {
+    PtCross     c;
+    c.push      = false;
+    c.falseFace = false;
+    c.remove    = -1;
+    const float cur = m.n > 0 ? m.ior[m.n - 1] : 1.0;
+    if (entering) {
+        c.n1   = cur;
+        c.n2   = ior;
+        c.push = true;
+        return c;
+    }
+    int k = -1;
+    for (int j = m.n - 1; j >= 0; --j)
+        if (m.id[j] == id) {
+            k = j;
+            break;
+        }
+    if (k < 0) {// leaving one it never entered (the camera inside it): to what surrounds it
+        c.n1 = ior;
+        c.n2 = cur;
+    } else if (k == m.n - 1) {
+        c.n1     = ior;
+        c.n2     = k > 0 ? m.ior[k - 1] : 1.0;
+        c.remove = k;
+    } else {
+        c.n1        = cur;
+        c.n2        = cur;
+        c.falseFace = true;
+        c.remove    = k;
+    }
+    return c;
+}
+void ptApply(inout PtMedia m, PtCross c, int id, float ior, vec3 att, float dist) {
+    if (c.remove >= 0) {
+        for (int j = c.remove; j + 1 < m.n; ++j) {
+            m.id[j]   = m.id[j + 1];
+            m.ior[j]  = m.ior[j + 1];
+            m.att[j]  = m.att[j + 1];
+            m.dist[j] = m.dist[j + 1];
+        }
+        m.n -= 1;
+    }
+    if (c.push) {
+        if (m.n == kPtMedia) {// deeper than the stack: the outermost is forgotten
+            for (int j = 0; j + 1 < kPtMedia; ++j) {
+                m.id[j]   = m.id[j + 1];
+                m.ior[j]  = m.ior[j + 1];
+                m.att[j]  = m.att[j + 1];
+                m.dist[j] = m.dist[j + 1];
+            }
+            m.n -= 1;
+        }
+        m.id[m.n]   = id;
+        m.ior[m.n]  = ior;
+        m.att[m.n]  = att;
+        m.dist[m.n] = dist;
+        m.n += 1;
+    }
+}
+// The Fresnel ior and the refraction's eta for a crossing: the material's own against air (as a lone dielectric
+// always was), the two media's ratio between two.
+void ptCrossIors(PtCross c, float ior, out float fIor, out float eta) {
+    eta  = c.n1 / c.n2;
+    fIor = (c.n1 == 1.0 || c.n2 == 1.0) ? ior : max(c.n1, c.n2) / min(c.n1, c.n2);
+}
+
 // ── The photon grid ─────────────────────────────────────────────────────────
 // Cells of twice the gather radius, hashed into pgHashMask + 1 buckets; a
 // bucket's photons sit together in the sorted half of the photon buffer,
@@ -1918,6 +2010,8 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
     bool  inside     = false;// travelling inside a dielectric (Beer-Lambert on the next leg)
     vec3  insideAtt  = vec3(1.0);// per-metre transmittance while inside
     float insideDist = 0.0;      // attenuationDistance of that medium
+    PtMedia media;               // the dielectrics it is inside (inside: the innermost's)
+    media.n = 0;
     // The ray left a vertex the sky guide served (skyGuideNee) with this
     // bounce, nothing between: its escape teaches the guide and is weighted
     // against it (at pvP).
@@ -2171,28 +2265,42 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
             const bool  thin = hm.thinWalled != 0 && !isOcean;
             const vec3  NgUp = dot(hh.Ng, airUp()) >= 0.0 ? hh.Ng : -hh.Ng;
             const bool  entering = isOcean ? dot(d, NgUp) < 0.0 : front;
-            const float eta  = thin ? 1.0 : (entering ? 1.0 / ior : ior);
+            // The media on its two sides (PtMedia). A surface inside a medium entered after its own is passed straight
+            // through, the medium forgotten.
+            const PtCross cr = ptCross(media, hitId, ior, entering);
+            const vec3    mAtt = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
+            if (!thin && cr.falseFace) {
+                ptApply(media, cr, hitId, ior, mAtt, hm.attenuationDistance);
+                o = P - Ng * (SHADOW_EPS * 0.05);
+                continue;
+            }
+            float fIor = ior, eta = 1.0;
+            if (!thin) ptCrossIors(cr, ior, fIor, eta);
             // The point and spot lights' glints on the interface: a GGX
             // reflection lobe at the surface's roughness (at least 0.03), by
             // next-event estimation, since a delta light is never found by the
             // mirror ray the interface samples. The sun's glint is the
             // background's disc on that mirror ray, so it is left out here.
             // A thin-walled pane glints like any other glass (it was skipped).
-            L += throughput * dielectricGlints(P, N, Ng, V, ior, max(rough, 0.03));
+            L += throughput * dielectricGlints(P, N, Ng, V, fIor, max(rough, 0.03));
             vec3 next;
             bool reflected;
-            const bool goesOn = dielectricScatter(V, N, Ng, ior, eta, thin, rough, seed, next, reflected);
+            const bool goesOn = dielectricScatter(V, N, Ng, fIor, eta, thin, rough, seed, next, reflected);
+            // The next leg starts a hair off the hit, a ray query's own and exact to float ULPs: a whole SHADOW_EPS
+            // (1 mm at least) stepped over a surface less than that behind this one (a liquid's, inside its glass's
+            // wall), and the media lost count.
             if (reflected) {
-                o = P + Ng * SHADOW_EPS;
+                o = P + Ng * (SHADOW_EPS * 0.05);
             } else {
                 if (!goesOn) break;
                 throughput *= albedo;
-                o = P - Ng * SHADOW_EPS;
+                o = P - Ng * (SHADOW_EPS * 0.05);
                 if (!thin) {
-                    inside = entering;// entering on a front face, leaving on a back face
+                    ptApply(media, cr, hitId, ior, mAtt, hm.attenuationDistance);
+                    inside = media.n > 0;// entering on a front face, leaving on a back face
                     if (inside) {
-                        insideDist = hm.attenuationDistance;
-                        insideAtt  = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
+                        insideDist = media.dist[media.n - 1];
+                        insideAtt  = media.att[media.n - 1];
                     }
                 }
             }
@@ -2349,6 +2457,8 @@ void tracePhotonPath(vec3 o, vec3 d, vec3 beta, bool sun, inout uint seed) {
     bool  inside     = false;
     vec3  insideAtt  = vec3(1.0);
     float insideDist = 0.0;
+    PtMedia media;// as the camera path's
+    media.n = 0;
     for (uint ev = 0u; ev < kPhotonMaxEvents; ++ev) {
         rayQueryEXT rq;
         const uint rayKey = pcgHash(uint(rnd(seed) * 4294967295.0));
@@ -2424,24 +2534,33 @@ void tracePhotonPath(vec3 o, vec3 d, vec3 beta, bool sun, inout uint seed) {
         const bool  thin     = hm.thinWalled != 0 && !isOcean;
         const vec3  NgUp     = dot(hh.Ng, airUp()) >= 0.0 ? hh.Ng : -hh.Ng;
         const bool  entering = isOcean ? dot(d, NgUp) < 0.0 : front;
-        const float eta      = thin ? 1.0 : (entering ? 1.0 / ior : ior);
+        const PtCross cr     = ptCross(media, hitId, ior, entering);
+        const vec3    mAtt   = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
+        if (!thin && cr.falseFace) {
+            ptApply(media, cr, hitId, ior, mAtt, hm.attenuationDistance);
+            o = P - Ng * (SHADOW_EPS * 0.05);
+            continue;
+        }
+        float fIor = ior, eta = 1.0;
+        if (!thin) ptCrossIors(cr, ior, fIor, eta);
         vec3 next;
         bool reflected;
-        const bool goesOn = dielectricScatter(V, N, Ng, ior, eta, thin, sf.roughness, seed, next, reflected);
+        const bool goesOn = dielectricScatter(V, N, Ng, fIor, eta, thin, sf.roughness, seed, next, reflected);
         if (reflected) {
-            o = P + Ng * SHADOW_EPS;
+            o = P + Ng * (SHADOW_EPS * 0.05);
         } else {
             if (!goesOn) return;
             beta *= sf.albedo;
-            o = P - Ng * SHADOW_EPS;
+            o = P - Ng * (SHADOW_EPS * 0.05);
             if (!thin) {
                 // Not at the ocean: the murk's sun, which these photons take
                 // over from, is the light in the water, n² and all.
                 if (!isOcean) beta *= eta * eta;
-                inside = entering;
+                ptApply(media, cr, hitId, ior, mAtt, hm.attenuationDistance);
+                inside = media.n > 0;
                 if (inside) {
-                    insideDist = hm.attenuationDistance;
-                    insideAtt  = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
+                    insideDist = media.dist[media.n - 1];
+                    insideAtt  = media.att[media.n - 1];
                 }
             }
         }
