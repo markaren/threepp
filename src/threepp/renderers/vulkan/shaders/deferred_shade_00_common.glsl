@@ -729,6 +729,7 @@ vec3 giSunLeg(vec3 P, inout vec3 L) { return murkSunLeg(P, L); }
 vec3 murkAmbient(vec3 amb, vec3 P, vec3 dir);
 
 #include "pcg_rng.glsl"
+#include "dielectric_media.glsl"// Media: the dielectrics a glass trace is inside (deferred_shade_40, _50)
 #include "deferred_shade_10_lighting_utils.glsl"
 #include "deferred_shade_20_restir_di.glsl"
 #include "deferred_shade_30_gi_gather.glsl"

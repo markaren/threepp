@@ -275,6 +275,15 @@ vec3 gTraceMissTput  = vec3(0.0);
 // The water's bottom keeps the env fill (see traceRadiance's header).
 bool gSeenThroughHits = false;
 
+// The media the next traceRadiance starts inside (dielectric_media.glsl), when gTraceMediaSeeded: the solid glass a
+// behind trace carries on from inside (shadeGlassBegin, from a liquid's face met inside the glass's wall). Every other
+// trace starts in the air.
+bool  gTraceMediaSeeded = false;
+Media gTraceMediaSeed;
+// ... and its first leg starts from t 0 (the caller put the origin a hair before the surface it is to meet), not 1 mm
+// on: a hand-off at a liquid's face inside the glass, not a reflection turned back inside it.
+bool  gTraceSeedFine = false;
+
 // Set by the callers whose trace runs along this pixel's own view ray (a thin
 // pane's straight-through leg, the additive and alpha-blend behind-views):
 // its first-leg hits are lit by the lamps of their own cluster cell
@@ -419,14 +428,18 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
     vec3  tput       = vec3(1.0);
     vec3  o          = origin;
     vec3  d          = dir;
-    // The volume the ray is in: a SOLID transmissive surface (thickness > 0)
-    // it entered through a front face and has not left through a back face.
-    // Every leg run inside it is absorbed, Beer-Lambert over the material's
-    // attenuation, as the path tracer's inside leg. The ray starts in the air:
-    // the callers launch it outside any volume (a solid's own shade starts its
-    // ray past the back face).
-    vec3  insideAtt  = vec3(1.0);// transmittance over insideDist
-    float insideDist = 0.0;      // 0: in the air, or in a volume that absorbs nothing
+    // The volumes the ray is in (media, dielectric_media.glsl): each SOLID
+    // transmissive surface (thickness > 0) it entered through a front face and
+    // has not left through a back face, the innermost last. Every leg run inside
+    // one is absorbed, Beer-Lambert over the innermost's attenuation, as the path
+    // tracer's inside leg. The ray starts in the air (the callers launch it
+    // outside any volume: a solid's own shade starts its ray past the back
+    // face), or in the media its caller seeded (gTraceMediaSeeded).
+    Media media;
+    media.n = 0;
+    if (gTraceMediaSeeded) media = gTraceMediaSeed;
+    vec3  insideAtt  = media.n > 0 ? media.att[max(media.n - 1, 0)] : vec3(1.0);// transmittance over insideDist
+    float insideDist = media.n > 0 ? max(media.dist[max(media.n - 1, 0)], 0.0) : 0.0;// 0: in the air, or absorbing nothing
     // A solid bent the ray (refraction, or a total internal reflection): its
     // escape is no longer along the caller's lobe, so the caller cannot shade
     // it (gTraceDeferMiss); it is shaded here.
@@ -485,10 +498,20 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
     int   wetId   = -1;
     float wetT    = 0.0;
     vec3  wetRad  = vec3(0.0);
+    // The leg after a solid's surface between two media (passNested) starts a twentieth of SHADOW_EPS off the hit
+    // along the triangle's own normal and from t 0, as the path tracer's: a liquid modelled into its glass's wall has
+    // its face 0.4 mm inside the glass, and a millimetre's step went past it (the media lost count of it). Every other
+    // leg starts 1 mm on, but the first of a trace its caller started inside a solid (gTraceMediaSeeded), from a hair
+    // before the surface it is to meet.
+    bool fineLeg = gTraceMediaSeeded && gTraceSeedFine;
+    // The ray passed through a moving or deforming surface (a liquid's mesh, made anew every frame): what it shows
+    // past it moves with it (see the end).
+    bool throughMoved = false;
     for (; step < REFL_MAX_STEPS; ++step) {
         bool cutoutCapped = false;// this traversal's budget confirmed a transparent texel
         rayQueryEXT rq;
-        rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoneEXT, kRayMaskAll, o, 1e-3, d, 1e30);
+        rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoneEXT, kRayMaskAll, o, fineLeg ? 0.0 : 1e-3, d, 1e30);
+        fineLeg = false;
         while (rayQueryProceedEXT(rq)) {
             if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
             const int ci = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
@@ -741,9 +764,12 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         float hitAlpha = 1.0;      // weight of this hit's own shade
         vec3  hitPass  = vec3(0.0);// throughput carried on past it
         bool  passBent = false;    // a solid bent the ray: it goes on along passDir from passFrom
+        bool  passFine = false;    // a solid's surface passed straight: it goes on from passFrom, just past it
+        bool  passNested = false;  // that surface lay between two media: the next leg is a fine one (fineLeg)
         vec3  passDir  = d;
         vec3  passFrom = vec3(0.0);
         if (passThrough) {
+            if ((geoms[hitId].flags & kGeomFlagMoved) != 0u) throughMoved = true;
             const float cov = (hm.alphaCutoff < 0.0) ? hitTexAlpha(hm.albedoTexIndex, hm.uvTransform, hitUv) : 1.0;
             if (hm.transmission > 1.0) {
                 hitAlpha = cov * clamp(hm.transmission - 1.0, 0.0, 1.0);
@@ -760,7 +786,25 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                 const bool solidHit  = !isFlatAlphaBlend(hm.ior) && t > 0.0 && hm.thinWalled == 0 &&
                                        geoms[hitId].foamAddress == 0ul;
                 const bool solidFrom = solidHit && rayQueryGetIntersectionFrontFaceEXT(rq, true);
-                if (!isFlatAlphaBlend(hm.ior) && t > 0.0 && !(solidHit && !solidFrom)) {
+                // The crossing's two sides (media): a solid's surface between two
+                // dielectrics bends by the ratio of their iors and mirrors by it
+                // (a glass's water meets the glass at 1.333 to 1.5, not as air to
+                // 1.5 on one side and water to air on the other); one inside a
+                // medium entered after its own is no interface at all (falseFace):
+                // the ray goes on straight, nothing mirrored or tinted, and that
+                // medium is forgotten. A liquid modelled into its glass's wall
+                // was bent at every face of the overlap, and the water seen
+                // through its glass read as crumpled frost.
+                const float sIor = max(hm.ior, 1.0);
+                MediaCross  cr   = MediaCross(1.0, sIor, false, false, -1);
+                float       fIor = sIor;
+                float       eta  = solidFrom ? 1.0 / sIor : sIor;
+                if (solidHit) {
+                    cr = mediaCross(media, hitId, sIor, solidFrom);
+                    mediaIors(cr, sIor, fIor, eta);
+                    if (cr.falseFace) hitAlpha = 0.0;// no surface: nothing of it shades
+                }
+                if (!isFlatAlphaBlend(hm.ior) && t > 0.0 && !(solidHit && !solidFrom) && !cr.falseFace) {
                     // GLASS met by a traced ray reflects too. It used to pass
                     // straight on with its tint alone, so glass seen in a
                     // mirror, in the sea, in paint, or behind other glass was a
@@ -786,17 +830,16 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                     // brighter than the path tracer, by F times what lies
                     // behind it; it is never darker than before.
                     const vec3  gN   = dot(hitN, d) < 0.0 ? hitN : -hitN;
-                    const float gIor = max(hm.ior, 1.0);
-                    const float gF0n = (gIor - 1.0) / (gIor + 1.0);
+                    const float gF0n = (fIor - 1.0) / (fIor + 1.0);
                     const vec3  gF   = glassFresnel(gF0n * gF0n, clamp(-dot(gN, d), 0.0, 1.0),
                                                     hm.iridescence, hm.iridescenceIOR, hm.iridescenceThicknessNm);
                     const vec3  gR   = reflect(d, gN);
                     const vec3  gP   = o + d * tHit;
-                    const float gLod = max(glassRough(hm.roughness, gIor), 0.10) * maxLod;
+                    const float gLod = max(glassRough(hm.roughness, sIor), 0.10) * maxLod;
                     radiance += tput * (cov * t) * gF * murkAmbient(sampleEnvLod(gR, gLod), gP, gR)
                               * probeEnvFillVis(gP + gN * SHADOW_EPS, gN, maxLod) * envInt;
                 }
-                hitPass  = vec3(1.0 - cov) + cov * t * tint;
+                hitPass  = cr.falseFace ? vec3(1.0) : vec3(1.0 - cov) + cov * t * tint;
                 // The ray crosses a solid's surface the way the primary's
                 // solid-glass shade crosses the first one: bent by Snell's law
                 // at the surface's own normal, or turned back inside where the
@@ -811,20 +854,36 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                 // ray goes straight on rather than bend through the wrong side.
                 //
                 // Crossing it enters or leaves the volume, so the legs inside
-                // are absorbed (insideDist): a liquid in a glass vessel was a
-                // hole, its surfaces crossed with their tint alone (white), and
-                // a teapot full of tea drew empty. Turned back inside, the ray
-                // stays in the volume. The ocean's body is waterHitBody's.
+                // are absorbed (insideDist, the innermost medium's): a liquid in
+                // a glass vessel was a hole, its surfaces crossed with their tint
+                // alone (white), and a teapot full of tea drew empty. Turned back
+                // inside, the ray stays in the volume. The ocean's body is
+                // waterHitBody's.
                 if (solidHit) {
                     const vec3 nOut = solidFrom ? hitN : -hitN;// the normal on the side the ray came from
-                    if (dot(nOut, d) < 0.0) {
-                        const float sIor = max(hm.ior, 1.0);
-                        const vec3  rd   = refract(d, nOut, solidFrom ? 1.0 / sIor : sIor);
-                        const vec3  sP   = o + d * tHit;
+                    const vec3 sP   = o + d * tHit;
+                    const vec3 mAtt = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
+                    // Between two media (a medium on both sides, or a false
+                    // face) the next leg starts a twentieth of SHADOW_EPS off
+                    // the hit along the triangle's own normal, from t 0
+                    // (fineLeg): a liquid's face lies 0.4 mm inside its glass.
+                    // A lone dielectric against air keeps the millimetre along
+                    // the shading normal it always had: the finer start moved
+                    // a glass sphere's silhouette samples (msaa4_glass golden).
+                    passNested = cr.falseFace || (cr.push ? media.n >= 1 : media.n >= 2) ||
+                                 (cr.remove < 0 && !cr.push && media.n >= 1);
+                    vec3 fN = nOut;
+                    if (passNested) {
+                        fN = fetchFacetNormal(hitId, primId, w2o);
+                        if (dot(fN, nOut) < 0.0) fN = -fN;
+                    }
+                    const float off = passNested ? SHADOW_EPS * 0.05 : SHADOW_EPS;
+                    if (!cr.falseFace && dot(nOut, d) < 0.0) {
                         passBent = true;
+                        const vec3 rd = refract(d, nOut, eta);
                         if (dot(rd, rd) < 1e-6) {
                             passDir  = reflect(d, nOut);
-                            passFrom = sP + nOut * SHADOW_EPS;
+                            passFrom = sP + fN * off;
                             // Turned back inside, the ray never crossed the
                             // surface: the tint is the crossing's (the path
                             // tracer's is the refraction's), and the volume's
@@ -833,14 +892,16 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                             hitPass = vec3(1.0 - cov) + cov * t;
                         } else {
                             passDir  = normalize(rd);
-                            passFrom = sP - nOut * SHADOW_EPS;
-                            insideDist = (solidFrom && hm.attenuationDistance > 0.0) ? hm.attenuationDistance : 0.0;
-                            insideAtt  = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
+                            passFrom = sP - fN * off;
+                            mediaApply(media, cr, hitId, sIor, mAtt, hm.attenuationDistance);
                         }
                     } else {
-                        insideDist = (solidFrom && hm.attenuationDistance > 0.0) ? hm.attenuationDistance : 0.0;
-                        insideAtt  = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
+                        passFine = passNested;// else straight on 1 mm past it, as always
+                        passFrom = sP + d * (SHADOW_EPS * 0.05 / max(abs(dot(d, fN)), 0.05));
+                        mediaApply(media, cr, hitId, sIor, mAtt, hm.attenuationDistance);
                     }
+                    insideAtt  = media.n > 0 ? media.att[max(media.n - 1, 0)] : vec3(1.0);
+                    insideDist = media.n > 0 ? max(media.dist[max(media.n - 1, 0)], 0.0) : 0.0;
                 }
             }
             if (hitAlpha <= 0.01) {// nothing to composite — carry on
@@ -849,6 +910,9 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                 if (passBent) {
                     legEyeDist = hitEyeDist;
                     d = passDir; o = passFrom; legOrigin = o; bent = true;
+                    fineLeg = passNested;
+                } else if (passFine) {
+                    o = passFrom; fineLeg = true;
                 } else {
                     o = o + d * (tHit + 1e-3);
                 }
@@ -1042,6 +1106,9 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
             if (passBent) {
                 legEyeDist = hitEyeDist;
                 d = passDir; o = passFrom; legOrigin = o; bent = true;
+                fineLeg = passNested;
+            } else if (passFine) {
+                o = passFrom; fineLeg = true;
             } else {
                 o = o + d * (tHit + 1e-3);
             }
@@ -1141,6 +1208,13 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
     // static surface CARRYING the shadow, not the mover). Fold it into the same
     // hard-reset; when the caster stops the flag drops and accumulation resumes.
     if (gShadowMovingOccluder) gTraceHitMoved = true;
+    // So is what the ray saw THROUGH a moving or deforming surface: the hit is
+    // static (the table behind a glass of water) but the water the ray crossed
+    // to it is made anew every frame. Seen through glass under a still camera
+    // the history otherwise kept up to 512 frames of it: the jug's stream stood
+    // in the water as a dark column, and the pour's churned surface as frost,
+    // for seconds after the water had settled.
+    if (throughMoved) gTraceHitMoved = true;
     return radiance;
 }
 
