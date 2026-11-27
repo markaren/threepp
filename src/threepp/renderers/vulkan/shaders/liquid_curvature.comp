@@ -7,6 +7,10 @@
 // Central differences, the grid's edge read as its own value; held to one over a cell (the grid resolves nothing
 // tighter); 0 away from the surface and where the distance is flat. liquid_diverge.comp and liquid_project.comp
 // read it (airPressure in liquid_common.glsl).
+//
+// Faded out from three cells to one off a solid: the water meets a solid square on, wetting it neither way, and the
+// distance there is no guide to a curvature (the particles keep off the solid, and the water by a glass's wall read
+// as a surface curving down to it: its pull, 8 Pa all round the wall, kept the water in the glass sloshing).
 
 layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
 
@@ -38,6 +42,10 @@ void main() {
                  2.0 * (px * py * pxy + px * pz * pxz + py * pz * pyz)) /
                 (g2 * sqrt(g2));
             k = clamp(k, -1.0 / gH, 1.0 / gH);
+            if (gSolids) {
+                vec3 sv;
+                k *= smoothstep(gH, 3.0 * gH, solidSdf(worldOfCell(c), sv));
+            }
         }
     }
     FloatBuf(G.curvature).v[cellIdx(c)] = k;

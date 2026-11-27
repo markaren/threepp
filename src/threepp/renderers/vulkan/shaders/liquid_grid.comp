@@ -47,7 +47,7 @@ void main() {
     if (inCells(t)) {
         vec3       sv;
         const int  ci   = cellIdx(t);
-        const uint type = A.v[fi + 3] > 0 ? 1u : (solidCell(t, sv) ? 2u : 0u);// water first: solidEmpty
+        const uint type = A.v[fi + 3] > 0 ? 1u : (solidEmpty(t, sv) ? 2u : 0u);
         UintBuf(G.cells).v[ci] = type;
         if (type != 1u) {
             FloatBuf(G.pressure).v[ci] = 0.0;

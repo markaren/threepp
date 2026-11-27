@@ -1,0 +1,108 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// The surface, part 4: still water levelled. Smoothed in three dimensions the particles' surface keeps bumps up to a
+// couple of centimetres across and a tenth of a cell high, which still tilt it a degree or more: still water read as
+// rippled glass, not a mirror, and the bumps drifted with whatever the water still did under them, long after the
+// water itself had settled. Heights under a cell are not the solver's (it sees the surface a cell at a time) but the
+// particles' arrangement in the top cells, so where the water's top is level, with water under it, its height is a
+// mean of the heights round it, those within a fraction of a cell of its own: a wave a cell high or more, whose
+// heights differ more over that reach, keeps its shape, and a drop or a sheet (no deep water under it) is not
+// touched. The frame's surface is also a mean over time, over a quarter of a second, where its height moves less
+// than that fraction of a cell (a wave, a splash, a pour arriving is followed at once): the particles under still
+// water go on rearranging and their bumps drift, which still water does not. Only in a box closed to the sea (an open
+// box's surface is the sea's).
+//
+// pc.a0: eight floats a column (x, z): the top surface's height (m), its weight (0: not levelled), the levelled
+// height; the frame's levelled height and whether it holds one. pc.n 0, a thread a column: the topmost crossing of
+// the distance from air to water with deep water under it (a drop over the surface is looked past: taken for the
+// surface, its column was left out and its own bump stood in the levelled surface round it), and the weight from how
+// level the surface is there (the distance's gradient). pc.n 1, a thread a column: the levelled height, a Gaussian
+// over the columns within kReach, weighted by theirs and by how near their heights are; for the frame's surface
+// (pc.parity 1) mixed with the last frame's by pc.base's float (1 - e^(-dt / 0.25 s) for the frame's dt). pc.n 2, a
+// thread a cell: within three cells of a levelled column's height, the distance goes toward its height over the
+// levelled one, by the column's weight, where the two are within a cell (a drop over the surface keeps its own).
+
+const float kSigma = 6.0;// columns: the Gaussian's
+const int   kReach = 16; // columns: how far it reads
+const float kNear  = 0.5;// cells: the height difference that weighs e^-1
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+float at(FloatBuf S, ivec3 c) { return S.v[cellIdx(clamp(c, ivec3(0), gRes - 1))]; }
+
+void main() {
+    setup();
+    FloatBuf C = FloatBuf(pc.a0);
+    FloatBuf S = FloatBuf(G.surface);
+
+    if (pc.n == 2u) {
+        const ivec3 c = ivec3(gl_GlobalInvocationID);
+        if (!inCells(c)) return;
+        const int   k = 8 * (c.x + gRes.x * c.z);
+        const float w = C.v[k + 1];
+        if (w <= 0.0) return;
+        const float d = gBox.y + (float(c.y) + 0.5) * gH - C.v[k + 2];
+        if (abs(d) > 3.0 * gH) return;
+        const int   ci   = cellIdx(c);
+        const float phi  = S.v[ci];
+        const float near = 1.0 - smoothstep(0.5 * gH, gH, abs(phi - d));
+        S.v[ci]          = mix(phi, d, w * near);
+        return;
+    }
+
+    // A thread a column, in a one-dimensional dispatch.
+    const int col = int(gl_WorkGroupID.x * 128u + gl_LocalInvocationIndex);
+    if (col >= gRes.x * gRes.z) return;
+    const ivec2 q = ivec2(col % gRes.x, col / gRes.x);
+    const int   k = 8 * col;
+
+    if (pc.n == 0u) {
+        float h = 0.0, w = 0.0;
+        for (int y = gRes.y - 2; y >= 2; --y) {
+            const ivec3 c = ivec3(q.x, y, q.y);
+            const float b = S.v[cellIdx(c)], a = S.v[cellIdx(c + ivec3(0, 1, 0))];
+            if (b > 0.0 || a <= 0.0 || at(S, c - ivec3(0, 2, 0)) >= -1.5 * gH) continue;
+            h              = gBox.y + (float(y) + 0.5 + b / (b - a)) * gH;
+            const vec3  g  = vec3(at(S, c + ivec3(1, 0, 0)) - at(S, c - ivec3(1, 0, 0)), a - at(S, c - ivec3(0, 1, 0)),
+                                  at(S, c + ivec3(0, 0, 1)) - at(S, c - ivec3(0, 0, 1)));
+            const float ny = g.y / max(length(g), 1e-12);
+            if (!solidKind(c)) w = smoothstep(0.9, 0.97, ny);
+            break;
+        }
+        C.v[k]     = h;
+        C.v[k + 1] = w;
+        C.v[k + 2] = h;
+        return;
+    }
+
+    const bool  frame = pc.parity == 1u;
+    const float h = C.v[k], w0 = C.v[k + 1];
+    if (w0 <= 0.0) {
+        if (frame) C.v[k + 5] = 0.0;// the next frame starts over here
+        return;
+    }
+    float sw = 0.0, sh = 0.0;
+    for (int dz = -kReach; dz <= kReach; ++dz)
+        for (int dx = -kReach; dx <= kReach; ++dx) {
+            const ivec2 r = q + ivec2(dx, dz);
+            if (r.x < 0 || r.y < 0 || r.x >= gRes.x || r.y >= gRes.z) continue;
+            const int   j  = 8 * (r.x + gRes.x * r.y);
+            const float wj = C.v[j + 1];
+            if (wj <= 0.0) continue;
+            const float hj = C.v[j];
+            const float dh = (hj - h) / (kNear * gH);
+            const float g  = wj * exp(-float(dx * dx + dz * dz) / (2.0 * kSigma * kSigma) - dh * dh);
+            sw += g;
+            sh += g * hj;
+        }
+    float level = sh / sw;
+    if (frame) {
+        const float last = C.v[k + 4];
+        if (C.v[k + 5] > 0.5 && abs(level - last) < kNear * gH) level = mix(last, level, uintBitsToFloat(pc.base));
+        C.v[k + 4] = level;
+        C.v[k + 5] = 1.0;
+    }
+    C.v[k + 2] = level;
+}

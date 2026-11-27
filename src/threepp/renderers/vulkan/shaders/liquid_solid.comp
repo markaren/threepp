@@ -5,7 +5,8 @@
 // Once a frame, before the steps: the solids (capsules, boxes and vessels) rasterised into the mask every pass reads: the
 // solid's share of each cell (0.5 - d / h from its distance d at the centre, clamped), above 0 where a solid comes
 // within half a cell of the centre, so a wall thinner than a cell still exists for the water. Such a cell is the
-// solid's only while no particle is in it (liquid_common.glsl: solidEmpty).
+// solid's only while no particle is in it, and then only with its centre inside the solid or water beside it
+// (liquid_common.glsl: solidEmpty); the share also sets how many particles it holds at rest (openShare).
 
 layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
 

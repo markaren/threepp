@@ -767,11 +767,21 @@ namespace threepp {
         // carries no particle representation of its own: each frame the solver
         // also makes the SURFACE, a signed distance to the water on the cell
         // centres (Zhu and Bridson: the distance to the particles' local mean,
-        // less `particleRadius`; negative inside), and createGridLiquidSurface
-        // gives the mesh the renderer meshes it into on the device every frame
-        // (marching cubes, closed against the box's walls), drawn and traced
-        // like any mesh. VulkanRenderer::readGridLiquid hands the distance (and
-        // the particles) to the host instead, draining the device.
+        // less `particleRadius`; negative inside; smoothed `surfaceSmoothing`
+        // rounds), and createGridLiquidSurface gives the mesh the renderer
+        // meshes it into on the device every frame (marching cubes, closed
+        // against the box's walls), drawn and traced like any mesh. Still water
+        // is LEVELLED: where the water's top is level, with water under it, its
+        // height is a mean over its neighbours a few centimetres round (only
+        // those within a fraction of a cell of it, so a wave keeps its shape)
+        // and over the last quarter of a second, since heights under a cell
+        // are the particles' arrangement, not the solver's (in a box open to
+        // the sea the surface is the sea's, and is not levelled). Against a
+        // solid the mesh is the water's surface carried across to it, and runs
+        // a quarter of a cell into it, as a liquid is modelled to touch its
+        // vessel (the path tracer finds the glass's face between glass and
+        // water). VulkanRenderer::readGridLiquid hands the distance (and the
+        // particles) to the host instead, draining the device.
         //
         // THE CLOCK is GridSmoke's: set `time` every frame and the renderer runs
         // the whole steps owed since the last frame, at most `maxStepsPerFrame`
@@ -899,7 +909,8 @@ namespace threepp {
             float surfaceRadius  = 1.5f;
             float particleRadius = 0.4f;
             // Rounds of smoothing of the surface near the water's edge (rounded up to even, at most 16): still water
-            // reads flat, a sharp crest a little softer.
+            // reads flat, a sharp crest a little softer. Small cells want more (a glass at 1.5 mm cells: 8), each a
+            // pass over the grid every step.
             std::uint32_t surfaceSmoothing = 2;
             // The box (world) and its cells: set by createGridLiquid and latched at the first frame.
             Vector3       center{0.f, 0.f, 0.f};

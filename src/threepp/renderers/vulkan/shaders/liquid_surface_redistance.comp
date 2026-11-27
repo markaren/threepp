@@ -1,0 +1,88 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// The surface, part 2b: the particles' distance made a distance before the smoothing. Part 2's is one outside the
+// water, out to the kernel's radius, but inside it stays within a particle radius of zero however deep the cell is,
+// and the smoothing (a cell half way to its neighbours' mean) read the water under a still surface as shallower than
+// it is and sank the surface, half a cell over eight rounds, and thin water more.
+//
+// pc.n 0 (surface -> scratch): a cell with a neighbour across zero (beside the surface) takes its distance to where
+// the distance crosses zero toward those neighbours, the nearest crossing along each axis combined as for a plane
+// (1 / sqrt(sum 1 / d^2)); any other cell is kFar cells out on its side. pc.n 1, a round a layer of cells (scratch ->
+// surface for pc.parity 0, surface -> scratch for 1): a cell not beside the surface takes the distance its neighbours
+// give it, when nearer (the eikonal equation's upwind update, Godunov's). The crossings stay where the particles put
+// them. A solid's cell is left as it is and read as nothing: the particles keep off a solid, so their distance in the
+// solid's cells beside the water is the air's, and a crossing there (the water's edge against a glass's wall, no
+// surface at all) made the water a cell or two from the wall read a quarter of a cell deep, and its curvature pulled
+// on the water's top all round the wall. The smoothing gives the solid's cells the water's (part 3).
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+const float kFar = 3.0;// cells: a cell no round has reached
+
+void main() {
+    setup();
+    const ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (!inCells(c)) return;
+    const bool  init      = pc.n == 0u;
+    const bool  toSurface = !init && pc.parity == 0u;
+    FloatBuf    src       = FloatBuf(toSurface ? G.surfAcc : G.surface);
+    FloatBuf    dst       = FloatBuf(toSurface ? G.surface : G.surfAcc);
+    const int   ci        = cellIdx(c);
+    const float v         = src.v[ci];
+    const bool  inside    = v < 0.0;
+    if (solidKind(c)) {
+        dst.v[ci] = v;
+        return;
+    }
+
+    // The six neighbours (the grid's edge and a solid's cell read as the cell itself), and along each axis the nearest
+    // crossing, in cells (0: none).
+    float nb[6];
+    vec3  cross  = vec3(0.0);
+    bool  beside = false;
+    for (int k = 0; k < 6; ++k) {
+        ivec3 q = c;
+        q[k >> 1] += (k & 1) == 0 ? 1 : -1;
+        const float u = inCells(q) && !solidKind(q) ? src.v[cellIdx(q)] : v;
+        nb[k]         = u;
+        if ((u < 0.0) != inside) {
+            beside       = true;
+            const float t = max(v / (v - u), 1e-3);
+            const int   a = k >> 1;
+            cross[a]      = cross[a] == 0.0 ? t : min(cross[a], t);
+        }
+    }
+
+    float d;
+    if (beside) {
+        if (!init) {
+            dst.v[ci] = v;
+            return;
+        }
+        float s = 0.0;
+        for (int a = 0; a < 3; ++a)
+            if (cross[a] > 0.0) s += 1.0 / (cross[a] * cross[a]);
+        d = 1.0 / sqrt(s);
+    } else if (init) {
+        d = kFar;
+    } else {
+        // Godunov: the nearest neighbour along each axis, sorted, and the distance a plane through them puts here.
+        float a = min(abs(nb[0]), abs(nb[1])) / gH, b = min(abs(nb[2]), abs(nb[3])) / gH;
+        float e = min(abs(nb[4]), abs(nb[5])) / gH;
+        if (a > b) { const float t = a; a = b; b = t; }
+        if (b > e) { const float t = b; b = e; e = t; }
+        if (a > b) { const float t = a; a = b; b = t; }
+        float u = a + 1.0;
+        if (u > b) {
+            u = 0.5 * (a + b + sqrt(max(2.0 - (a - b) * (a - b), 0.0)));
+            if (u > e) {
+                const float s = a + b + e;
+                u             = (s + sqrt(max(s * s - 3.0 * (a * a + b * b + e * e - 1.0), 0.0))) / 3.0;
+            }
+        }
+        d = min(abs(v) / gH, u);
+    }
+    dst.v[ci] = (inside ? -d : d) * gH;
+}

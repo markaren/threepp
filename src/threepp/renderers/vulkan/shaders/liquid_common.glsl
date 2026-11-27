@@ -316,6 +316,17 @@ float solidSdf(vec3 w, out vec3 vel) {
     return best;
 }
 
+// The outward normal of the solids at w, by central differences of their distance.
+vec3 solidNormal(vec3 w) {
+    const float e = 0.25 * gH;
+    vec3        sv;
+    const vec3  g = vec3(solidSdf(w + vec3(e, 0, 0), sv) - solidSdf(w - vec3(e, 0, 0), sv),
+                         solidSdf(w + vec3(0, e, 0), sv) - solidSdf(w - vec3(0, e, 0), sv),
+                         solidSdf(w + vec3(0, 0, e), sv) - solidSdf(w - vec3(0, 0, e), sv));
+    const float l = length(g);
+    return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
+}
+
 // Does a solid reach the cell (liquid_solid.comp's mask: within half a cell of its centre)? `vel` is what the solid
 // does there.
 bool solidCell(ivec3 c, out vec3 vel) {
@@ -326,12 +337,32 @@ bool solidCell(ivec3 c, out vec3 vel) {
     return m.w > 0.0;
 }
 
-// Is the cell the solid's: reached by one and holding no particle (the step's P2G count)? A cell a solid reaches with
-// water in it is the water's, so the water against a solid is always in cells the solve sees. Kept out of the solid's
-// cells instead, it piled up in the cells beside them, and the density correction threw it up the wall (a glass
-// went on boiling after the pour). Valid from P2G on, in the step's grid passes.
+// Is the cell the solid's: one reaches it, no particle is in it (the step's P2G count), and its centre is inside the
+// solid or the open cell beside it (the neighbour the solid leaves most room in) has water in it? A cell with water in
+// it is the water's, so the water against a solid is always in cells the solve sees (kept out of the solid's cells, it
+// piled up beside them and the density correction threw it up the wall: a glass went on boiling after the pour). An
+// empty one under the water is the solid's, not air: the particles keep off the wall, and as air at zero pressure
+// under the water it drew the water round it in (jets along a glass's base, 30 particles a cell). An empty one with
+// air beside it is air: as the solid's, the cells along a glass's wall above the water were solid under a drop in the
+// one next to them and held it up the glass. Valid from P2G on, in the step's grid passes.
 bool solidEmpty(ivec3 c, out vec3 vel) {
-    return solidCell(c, vel) && IntBuf(G.accum).v[faceIdx(c) * 8 + 3] == 0;
+    IntBuf A = IntBuf(G.accum);
+    if (!solidCell(c, vel) || A.v[faceIdx(c) * 8 + 3] != 0) return false;
+    Vec4Buf M = Vec4Buf(G.solid);
+    if (M.v[cellIdx(c)].w > 0.5) return true;
+    float best = 2.0;
+    ivec3 open = c;
+    for (int k = 0; k < 6; ++k) {
+        ivec3 q = c;
+        q[k >> 1] += (k & 1) == 0 ? 1 : -1;
+        if (!inCells(q)) continue;
+        const float w = M.v[cellIdx(q)].w;
+        if (w < best) {
+            best = w;
+            open = q;
+        }
+    }
+    return open != c && A.v[faceIdx(open) * 8 + 3] != 0;
 }
 
 // The share of cell ci the solids leave open (1 without solids): a cell a wall reaches holds that share of 8
@@ -547,41 +578,34 @@ vec3 sampleFaces(Vec4Buf V, vec3 xc) {
 const ivec3 kMcCorner[8] = ivec3[](ivec3(0, 0, 0), ivec3(1, 0, 0), ivec3(1, 1, 0), ivec3(0, 1, 0),
                                    ivec3(0, 0, 1), ivec3(1, 0, 1), ivec3(1, 1, 1), ivec3(0, 1, 1));
 
-// Is cell c water with water or a solid above it (not the top layer)? Is a cell beside c such?
-bool submergedWater(ivec3 c) {
-    UintBuf T = UintBuf(G.cells);
-    if (!inCells(c) || T.v[cellIdx(c)] != 1u) return false;
-    const ivec3 u = c + ivec3(0, 1, 0);
-    return inCells(u) && T.v[cellIdx(u)] != 0u;
-}
-bool besideSubmergedWater(ivec3 c) {
-    for (int k = 0; k < 6; ++k) {
-        ivec3 q = c;
-        q[k >> 1] += (k & 1) == 0 ? 1 : -1;
-        if (submergedWater(q)) return true;
-    }
-    return false;
-}
-
-// Against a solid the water's mesh follows the solid's own surface a quarter of a cell inside it, the way a liquid is
-// modelled to touch its vessel: within a cell and a half of a solid, water there (the surface runs on into the solid's
-// first layer, liquid_surface_smooth.comp) counts as half a cell deep, and the solid's distance cuts it. So water meets
-// a glass along the glass, smooth, not along the particles' edge (rough: water against a glass looked frosted) or the
-// solid's cells' stairs; a renderer that knows which medium a ray is in (the path tracer's media) finds the glass's
-// own face between glass and water, and no air. Where the water's top meets the solid it keeps its own height.
+// Against a solid the water's mesh is the water's own surface carried across to the solid: within a cell and a half of
+// a solid the distance is read a cell and a half out from the solid along its normal, so the water meets the solid at
+// the height it has there, smooth. Next to the solid the particles' surface is no guide: they keep a skin off it, their
+// surface rounds off short of it, and the cells there are the solid's or the water's by whether a particle is in them
+// (read there, or forced wet a cell at a time, the water's edge took the cells' stairs and stood up a glass in beads).
+// It is cut a quarter of a cell inside the solid, the way a liquid is modelled to touch its vessel: a renderer that
+// knows which medium a ray is in (the path tracer's media) finds the glass's own face between glass and water, and no
+// air (cut deeper, the water's side inside the glass caught grazing light in specks). The cut is rounded into the
+// surface over three quarters of a cell (a smooth maximum): a sharp one, sampled a cell at a time, met a glass's wall
+// in a saw-tooth line. Under the surface (the water read more than half a cell deep) the cut alone is the water's
+// side. Water thinner than the reach against a solid is not drawn there.
 float mcPhi(ivec3 p) {
     const ivec3 c = p - 1;
     if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, gRes))) return G.misc.z * gH;
-    float phi = FloatBuf(G.surface).v[cellIdx(c)];
+    FloatBuf S   = FloatBuf(G.surface);
+    float    phi = S.v[cellIdx(c)];
     if (gSolids) {
+        const vec3  w = worldOfCell(c);
         vec3        sv;
-        const float d = solidSdf(worldOfCell(c), sv);
-        if (d < 1.5 * gH) {
-            // Wet: inside the surface, a cell with water in it under the top, or a solid's cell beside one (the
-            // particles' own surface, thin against a wall, left the mesh short of it in places: a film of air, lit
-            // up). At the top the water's own surface decides (forced there, its edge took the cells' stairs).
-            const bool wet = phi < 0.0 || submergedWater(c) || (solidKind(c) && besideSubmergedWater(c));
-            if (wet) phi = max(min(phi, -0.5 * gH), -(d + 0.25 * gH));
+        const float d     = solidSdf(w, sv);
+        const float reach = 1.5 * gH;
+        if (d < reach) {
+            const vec3 q = w + solidNormal(w) * (reach - d);
+            float       a = sampleCells(S, (q - gBox) / gH);
+            a += 4.0 * min(a + 0.5 * gH, 0.0);
+            const float b = -(d + 0.25 * gH);
+            const float k = max(0.75 * gH - abs(a - b), 0.0) / (0.75 * gH);
+            phi           = max(a, b) + 0.1875 * gH * k * k;
         }
     }
     return phi;

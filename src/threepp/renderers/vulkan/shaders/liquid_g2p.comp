@@ -11,17 +11,6 @@ layout(local_size_x = 256) in;
 
 const float kSkin = 0.1;// cells: how close to a wall or a solid a particle may come
 
-// The outward normal of the solids at w, by central differences of their distance.
-vec3 solidNormal(vec3 w) {
-    const float e = 0.25 * gH;
-    vec3        sv;
-    const vec3  g = vec3(solidSdf(w + vec3(e, 0, 0), sv) - solidSdf(w - vec3(e, 0, 0), sv),
-                         solidSdf(w + vec3(0, e, 0), sv) - solidSdf(w - vec3(0, e, 0), sv),
-                         solidSdf(w + vec3(0, 0, e), sv) - solidSdf(w - vec3(0, 0, e), sv));
-    const float l = length(g);
-    return l > 1e-12 ? g / l : vec3(0.0, 1.0, 0.0);
-}
-
 void main() {
     setup();
     const uint id = gl_GlobalInvocationID.x;

@@ -454,6 +454,9 @@ int main(int argc, char** argv) {
         v.profile   = glassProfile;
         v.thickness = glassWall;
         gl.vessels.push_back(v);
+        // Eight rounds of smoothing, not two: at 1.5 mm cells the particles' bumps on still water are a fifth of a
+        // millimetre high, and seen across the water at a low angle they read as ripples.
+        gl.surfaceSmoothing = 8;
         // A jug's pour from 5 cm over the rim, a little off the axis: 150 ml a second for 2.3 s, the glass nine
         // tenths full (a trickle, at a third of that, filled it in slow motion), then the water settles. The ball
         // passes that at its speed (pi r^2 v): a source made to pour more than it can pass packs its water.

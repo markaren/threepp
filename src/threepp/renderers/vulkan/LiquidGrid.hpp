@@ -153,10 +153,12 @@ namespace threepp::vulkan {
                    oceanMark = VK_NULL_HANDLE, oceanFree = VK_NULL_HANDLE, oceanNeed = VK_NULL_HANDLE,
                    oceanSpawn = VK_NULL_HANDLE, mcCount = VK_NULL_HANDLE, mcEmit = VK_NULL_HANDLE,
                    mcTail = VK_NULL_HANDLE, bin = VK_NULL_HANDLE, pressureArgs = VK_NULL_HANDLE,
-                   curvature = VK_NULL_HANDLE, densityProject = VK_NULL_HANDLE;
+                   curvature = VK_NULL_HANDLE, densityProject = VK_NULL_HANDLE, surfaceRedistance = VK_NULL_HANDLE,
+                   surfaceLevel = VK_NULL_HANDLE;
         [[nodiscard]] bool ok() const {
             return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE && bin != VK_NULL_HANDLE &&
-                   pressureArgs != VK_NULL_HANDLE && curvature != VK_NULL_HANDLE && densityProject != VK_NULL_HANDLE;
+                   pressureArgs != VK_NULL_HANDLE && curvature != VK_NULL_HANDLE && densityProject != VK_NULL_HANDLE &&
+                   surfaceRedistance != VK_NULL_HANDLE && surfaceLevel != VK_NULL_HANDLE;
         }
 
     private:
@@ -243,7 +245,7 @@ namespace threepp::vulkan {
                 surfAcc_{}, surface_{}, whiteState_{}, whiteCount_{}, whiteOffset_{}, whiteBlocks_{}, oceanHeights_{},
                 freeList_{}, deadBlocks_{}, cellNeed_{}, needOffset_{}, needBlocks_{}, bandStats_{}, mcTri_{},
                 mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{}, binCount_{}, binOffset_{}, binBlocks_{}, binRank_{},
-                binSorted_{}, pList_{}, pArgs_{}, curvature_{}, densityQ_{}, densityRhs_{};
+                binSorted_{}, pList_{}, pArgs_{}, curvature_{}, densityQ_{}, densityRhs_{}, columns_{};
         std::uint32_t  bins_[4]{};// blocks of kBin^3 cells per axis, all of them
         std::uint32_t* meshRingPtr_    = nullptr;// meshRing_ mapped
         bool           mcTriUploaded_ = false;

@@ -32,6 +32,8 @@
 #include "threepp/renderers/vulkan/shaders/liquid_pressure_args.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_curvature.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_density_project.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_surface_redistance.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_surface_level.comp.spv.h"
 
 #include "threepp/extras/pointcloud/MarchingCubes.hpp"
 #include "threepp/math/MathUtils.hpp"
@@ -130,13 +132,17 @@ LiquidPipelines::LiquidPipelines(VulkanContext& ctx) : ctx_(ctx) {
     pressureArgs   = make(kLiquidPressureArgsCompSpv, sizeof(kLiquidPressureArgsCompSpv), "liquid_pressure_args");
     curvature      = make(kLiquidCurvatureCompSpv, sizeof(kLiquidCurvatureCompSpv), "liquid_curvature");
     densityProject = make(kLiquidDensityProjectCompSpv, sizeof(kLiquidDensityProjectCompSpv), "liquid_density_project");
+    surfaceRedistance =
+            make(kLiquidSurfaceRedistanceCompSpv, sizeof(kLiquidSurfaceRedistanceCompSpv), "liquid_surface_redistance");
+    surfaceLevel = make(kLiquidSurfaceLevelCompSpv, sizeof(kLiquidSurfaceLevelCompSpv), "liquid_surface_level");
 }
 
 LiquidPipelines::~LiquidPipelines() {
     const VkDevice d = ctx_.device();
     for (VkPipeline p : {solid, seed, emit, p2g, grid, diverge, pressure, project, extrapolate, g2p, surfaceSplat,
                          surfaceResolve, surfaceSmooth, whiteCount, scan, whiteSpawn, whiteUpdate, oceanMark, oceanFree,
-                         oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail, bin, pressureArgs, curvature, densityProject})
+                         oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail, bin, pressureArgs, curvature, densityProject,
+                         surfaceRedistance, surfaceLevel})
         if (p) vkDestroyPipeline(d, p, nullptr);
     if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
 }
@@ -200,6 +206,7 @@ std::unique_ptr<LiquidGrid> LiquidGrid::create(VulkanContext& ctx, const std::in
     mk(g->curvature_, cells * 4);
     mk(g->densityQ_, cells * 4);
     mk(g->densityRhs_, cells * 4);
+    mk(g->columns_, VkDeviceSize(g->res_[0]) * VkDeviceSize(g->res_[2]) * 32);
     g->pArgs_ = createBuffer(ctx.allocator(), ctx.device(), 64, kUsage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                              VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
     ok = ok && g->pArgs_.handle != VK_NULL_HANDLE && g->pArgs_.address != 0;
@@ -212,7 +219,7 @@ LiquidGrid::~LiquidGrid() {
                       &surfAcc_, &surface_, &whiteState_, &whiteCount_, &whiteOffset_, &whiteBlocks_, &oceanHeights_,
                       &freeList_, &deadBlocks_, &cellNeed_, &needOffset_, &needBlocks_, &bandStats_, &mcTri_, &mcCount_,
                       &mcOffset_, &mcBlocks_, &meshRing_, &binCount_, &binOffset_, &binBlocks_, &binRank_, &binSorted_,
-                      &pList_, &pArgs_, &curvature_, &densityQ_, &densityRhs_})
+                      &pList_, &pArgs_, &curvature_, &densityQ_, &densityRhs_, &columns_})
         destroyBuffer(ctx_.allocator(), *b);
 }
 
@@ -374,6 +381,17 @@ void LiquidGrid::makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, cons
     push();
     vkCmdDispatch(cb, cx, cy, cz);
     computeBarrier(cb);
+    // Made a distance on both sides (liquid_surface_redistance.comp): surface -> scratch, then three rounds (a layer of
+    // cells each, past the band the smoothing touches) ending in the surface.
+    bind(pl.surfaceRedistance);
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        pc.n      = i == 0 ? 0u : 1u;
+        pc.parity = i & 1u ? 0u : 1u;
+        push();
+        vkCmdDispatch(cb, cx, cy, cz);
+        computeBarrier(cb);
+    }
+    pc.n = 0;
     // The smoothing, in pairs: surface -> scratch -> surface.
     bind(pl.surfaceSmooth);
     for (std::uint32_t i = 0; i < plan.smoothing; ++i) {
@@ -381,6 +399,28 @@ void LiquidGrid::makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, cons
         push();
         vkCmdDispatch(cb, cx, cy, cz);
         computeBarrier(cb);
+    }
+    // Still water levelled (liquid_surface_level.comp), in a box closed to the sea: its columns' heights, the
+    // levelled ones (the frame's also over time, a quarter of a second, by its share of this frame's time), the
+    // distance toward them.
+    if (!plan.ocean) {
+        const std::uint32_t columns = static_cast<std::uint32_t>(res_[0] * res_[2]);
+        const float         share   = 1.f - std::exp(-frameDt_ / 0.25f);
+        pc.a0                       = columns_.address;
+        pc.parity                   = curvature ? 0u : 1u;
+        std::memcpy(&pc.base, &share, sizeof(float));
+        bind(pl.surfaceLevel);
+        for (std::uint32_t mode = 0; mode < 3; ++mode) {
+            pc.n = mode;
+            push();
+            if (mode < 2) vkCmdDispatch(cb, groups(columns, 128), 1, 1);
+            else vkCmdDispatch(cb, cx, cy, cz);
+            computeBarrier(cb);
+        }
+        pc.n      = 0;
+        pc.a0     = 0;
+        pc.parity = 0;
+        pc.base   = 0;
     }
     if (curvature) {
         pc.parity = 0;
@@ -695,7 +735,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
         vkCmdUpdateBuffer(cb, oceanHeights_.handle, 0, plan.oceanHeights.size() * sizeof(float), plan.oceanHeights.data());
     if (plan.reset) {
         for (Buffer* b : {&vel_[0], &vel_[1], &pressure_, &solid_, &cells_, &surface_, &whiteState_, &whiteBlocks_,
-                          &accum_, &bandStats_, &densityQ_})
+                          &accum_, &bandStats_, &densityQ_, &columns_})
             vkCmdFillBuffer(cb, b->handle, 0, VK_WHOLE_SIZE, 0u);
         // A piece of the sea starts with every slot free: -1 everywhere, so every particle's w says dead.
         if (plan.ocean) vkCmdFillBuffer(cb, particles_.handle, 0, VK_WHOLE_SIZE, 0xBF800000u);

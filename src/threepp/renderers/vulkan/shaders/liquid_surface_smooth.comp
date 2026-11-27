@@ -5,8 +5,9 @@
 // The surface, part 3, repeated: one round of smoothing of the signed distance near the surface. Each cell centre
 // within three cells of the water's surface moves half way to the mean of its six neighbours (a wall's side, or a
 // solid's, keeps its own value), which takes out the bumps the particles' jittered lattice leaves on still water and
-// leaves a flat surface where it is (a plane has no curvature to lose). pc.parity 0 reads `surface` into the scratch
-// (the surface sums, done with), 1 reads the scratch back into `surface`.
+// leaves a flat surface where it is: a plane has no curvature to lose, once the distance is one on both sides of it
+// (part 2b). pc.parity 0 reads `surface` into the scratch (the surface sums, done with), 1 reads the scratch back
+// into `surface`.
 //
 // A solid's cell beside open ones takes their mean: the surface runs on into the solid, square to it, instead of
 // curving away from it (no particle is ever in it). The water's mesh then meets the solid with no gap, its edge in
