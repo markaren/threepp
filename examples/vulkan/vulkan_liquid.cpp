@@ -22,8 +22,9 @@
 //   ocean a 6 m box of the FFT ocean round a rock, open on every side and below: the sea's waves come in, break
 //         on the rock and leave; the ocean is not drawn over the box (DisplacedMesh::holes) and the box's surface
 //         is drawn with the ocean's own material, as the sea's surface
-//   glass water poured from a carafe into a tumbler on a table (GridLiquid::Vessel, the carafe one tipped), at
-//         1.5 mm cells, where surface tension (on by default, water's) is stronger than gravity at a cell's scale
+//   glass a carafe lifted off a table, pouring into a tumbler and set down again (GridLiquid::Vessel, the carafe
+//         one moved and tipped), at 1.5 mm cells, where surface tension (on by default, water's) is stronger than
+//         gravity at a cell's scale. The pour takes 8 s; in a --shot or --film the camera moves with it.
 //
 // Whitewater (spray, foam, bubbles) is on; --no-white turns it off. Its sizes are the tanks'; in the glass only its
 // bubbles are drawn, as bubbles of air in the water's mesh (Whitewater::bubblesInSurface).
@@ -99,6 +100,88 @@ namespace {
         auto t             = DataTexture::create(ImageData{std::move(px)}, kN, kN);
         t->colorSpace      = ColorSpace::sRGB;
         t->wrapS = t->wrapT = TextureWrapping::Repeat;
+        t->magFilter       = Filter::Linear;
+        t->minFilter       = Filter::LinearMipmapLinear;
+        t->generateMipmaps = true;
+        t->needsUpdate();
+        return t;
+    }
+
+    // The glass scene's room, made here as an equirectangular map of radiance: a warm wall with a window behind the set
+    // to the left (sky above, a garden's greens below, out of focus in the picture), and what a photographer puts round
+    // glass: soft boxes whose reflections are the bright lines down its sides, dark flags that draw its edges. All in
+    // degrees: the azimuth from -z (where the camera looks) toward +x, the elevation up from the horizon.
+    std::shared_ptr<DataTexture> studioRoom() {
+        constexpr int kW = 2048, kH = 1024;
+        struct Rgb {
+            float r, g, b;
+        };
+        const auto mix = [](Rgb a, Rgb b, float t) { return Rgb{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t}; };
+        const auto step = [](float a, float b, float x) {
+            const float t = std::clamp((x - a) / (b - a), 0.f, 1.f);
+            return t * t * (3.f - 2.f * t);
+        };
+        std::vector<float> px(std::size_t(kW) * kH * 4, 1.f);
+        for (int y = 0; y < kH; ++y) {
+            const float el = (float(y) + 0.5f) / float(kH) * 180.f - 90.f;// the first row is straight down
+            for (int x = 0; x < kW; ++x) {
+                float az = (float(x) + 0.5f) / float(kW) * 360.f - 90.f;// u = 0.5 + atan(z, x) / 2 pi
+                if (az >= 180.f) az -= 360.f;
+                // A rectangle on the map, its edges `soft` degrees either way.
+                const auto rect = [&](float a0, float a1, float e0, float e1, float soft) {
+                    return step(a0 - soft, a0 + soft, az) * (1.f - step(a1 - soft, a1 + soft, az)) *
+                           step(e0 - soft, e0 + soft, el) * (1.f - step(e1 - soft, e1 + soft, el));
+                };
+                // Smooth noise, a value every `size` degrees.
+                const auto noise = [&](float size, std::uint32_t seed) {
+                    const float u = (az + 180.f) / size, v = (el + 90.f) / size;
+                    const int   i = int(u), j = int(v);
+                    const auto  at = [&](int a, int b) {
+                        std::uint32_t h = std::uint32_t(a) * 374761393u + std::uint32_t(b) * 668265263u + seed * 2246822519u;
+                        h               = (h ^ (h >> 13)) * 1274126177u;
+                        return float((h ^ (h >> 16)) & 0xffffu) / 65535.f;
+                    };
+                    const float fu = step(0.f, 1.f, u - float(i)), fv = step(0.f, 1.f, v - float(j));
+                    return (at(i, j) * (1.f - fu) + at(i + 1, j) * fu) * (1.f - fv) +
+                           (at(i, j + 1) * (1.f - fu) + at(i + 1, j + 1) * fu) * fv;
+                };
+                // The wall, darker up to the ceiling and down to the floor, lit round the window.
+                Rgb c = mix({0.135f, 0.112f, 0.094f}, {0.085f, 0.08f, 0.076f}, step(20.f, 75.f, el));
+                c     = mix(c, {0.062f, 0.048f, 0.038f}, 1.f - step(-24.f, -3.f, el));
+                const float da = (az + 12.f) / 42.f, de = (el - 8.f) / 38.f;
+                const float lit = 1.f + 1.7f * std::exp(-da * da - de * de);
+                c               = {c.r * lit, c.g * lit, c.b * lit};
+                // The window: its frame, two upright bars and one across, the sill under it, and outside it the sky
+                // over a garden.
+                const Rgb   sky   = mix({2.6f, 2.8f, 2.9f}, {1.7f, 2.1f, 2.7f}, step(8.f, 30.f, el));
+                const float leaf  = 0.6f * noise(2.2f, 1u) + 0.4f * noise(5.f, 2u);
+                const Rgb   green = mix({0.18f, 0.3f, 0.12f}, {1.15f, 1.45f, 0.7f}, step(0.35f, 0.75f, leaf));
+                const Rgb   out   = mix(sky, green, 1.f - step(-1.f, 7.f, el + 9.f * (noise(7.f, 3u) - 0.5f)));
+                const float panes = rect(-31.f, 11.f, -7.f, 33.f, 0.5f) * (1.f - rect(-18.f, -16.4f, -10.f, 36.f, 0.35f)) *
+                                    (1.f - rect(-3.6f, -2.f, -10.f, 36.f, 0.35f)) * (1.f - rect(-34.f, 14.f, 11.f, 12.5f, 0.35f));
+                c = mix(c, {0.42f, 0.38f, 0.33f}, rect(-33.f, 13.f, -9.f, 35.f, 0.5f));
+                c = mix(c, out, panes);
+                c = mix(c, {0.75f, 0.68f, 0.58f}, rect(-35.f, 15.f, -11.2f, -9.f, 0.4f));
+                // The soft boxes: a tall one right and a narrower one left, a fill behind the camera, one overhead, and
+                // a thin strip each side just out of the picture.
+                const auto add = [&](float w, Rgb l) { c = {c.r + w * l.r, c.g + w * l.g, c.b + w * l.b}; };
+                add(rect(66.f, 80.f, -8.f, 48.f, 2.5f), {3.2f, 3.1f, 2.9f});
+                add(rect(-96.f, -86.f, -5.f, 40.f, 2.f), {1.4f, 1.45f, 1.55f});
+                add(std::max(rect(130.f, 190.f, 5.f, 45.f, 8.f), rect(-190.f, -150.f, 5.f, 45.f, 8.f)), {0.75f, 0.72f, 0.68f});
+                add(step(62.f, 72.f, el), {0.7f, 0.68f, 0.65f});
+                add(rect(50.f, 54.f, -10.f, 40.f, 0.8f), {2.2f, 2.15f, 2.05f});
+                add(rect(-60.f, -56.f, -10.f, 36.f, 0.8f), {1.2f, 1.25f, 1.3f});
+                // The flags.
+                const float dim = 1.f - 0.82f * std::max(rect(84.f, 128.f, -6.f, 50.f, 4.f), rect(-132.f, -100.f, -6.f, 50.f, 4.f));
+                float*      p   = &px[(std::size_t(y) * kW + x) * 4];
+                p[0] = c.r * dim, p[1] = c.g * dim, p[2] = c.b * dim;
+            }
+        }
+        auto t             = DataTexture::create(ImageData{std::move(px)}, kW, kH);
+        t->type            = Type::Float;
+        t->colorSpace      = ColorSpace::Linear;
+        t->mapping         = Mapping::EquirectangularReflection;
+        t->wrapS           = TextureWrapping::Repeat;
         t->magFilter       = Filter::Linear;
         t->minFilter       = Filter::LinearMipmapLinear;
         t->generateMipmaps = true;
@@ -223,7 +306,7 @@ int main(int argc, char** argv) {
 
     std::string shotPath, filmDir, sceneName = "dam";
     float       shotT   = 1.5f;
-    float       seconds = 6.f;
+    float       seconds = -1.f;// --seconds S (default 6, the glass scene's pour 8)
     int         fps     = 60;
     int         res     = 128;
     int         iters   = 60;
@@ -231,7 +314,7 @@ int main(int argc, char** argv) {
     bool        points  = false;
     bool        probe   = false;
     bool        white   = true;
-    float       exposure = 0.8f;
+    float       exposure = -1.f;// --exposure E (default 0.8, the glass scene 0.7)
     bool        resGiven = false;
     float       tension  = -1.f;// --tension N/m: surface tension (default: the solver's, water's)
     float       stepDt   = -1.f;// --step S: the solver's step (default: the solver's)
@@ -239,7 +322,6 @@ int main(int argc, char** argv) {
     bool        bare     = false;// --bare: the glass scene without its drawn glass (to see the particles)
     int         ptSamples = 0;   // --pt N: --shot / --film frames path traced at N samples a pixel
     std::string woodDir;         // --wood DIR: the glass scene's table, a Poly Haven rough_wood set (diff, nor_gl, arm)
-    float       envTurn  = 240.f;// --env-turn DEG: the glass scene's room turned about the vertical (240: its windows behind the set)
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--shot" && i + 1 < argc) shotPath = argv[++i];
@@ -264,8 +346,8 @@ int main(int argc, char** argv) {
         else if (a == "--bare") bare = true;
         else if (a == "--pt" && i + 1 < argc) ptSamples = std::atoi(argv[++i]);
         else if (a == "--wood" && i + 1 < argc) woodDir = argv[++i];
-        else if (a == "--env-turn" && i + 1 < argc) envTurn = float(std::atof(argv[++i]));
     }
+    if (seconds < 0.f) seconds = sceneName == "glass" ? 8.f : 6.f;
     const capture::Args cap      = capture::parseArgs(argc, argv);
     const bool          headless = !shotPath.empty() || !filmDir.empty() || bench || probe;
 
@@ -273,22 +355,16 @@ int main(int argc, char** argv) {
                   {{"size", std::pair<int, int>{1600, 900}}, {"vsync", false}, {"headless", headless}});
     VulkanRenderer renderer(canvas);
     renderer.toneMapping         = ToneMapping::ACESFilmic;
-    renderer.toneMappingExposure = exposure;
+    renderer.toneMappingExposure = exposure >= 0.f ? exposure : sceneName == "glass" ? 0.7f : 0.8f;
     renderer.setAutoExposure(false);
     renderer.setDeferredStarfield(0.f);
 
     Scene scene;
     RGBELoader rgbe;
     const bool glassSet = sceneName == "glass";
-    // The glass stands in a bright room (a white warehouse, turned so its wall of windows stands behind the set, out of
-    // focus), lit from behind: the cool daylight a photographer pours water in front of, which draws a glass's edges
-    // dark and lights the water from within.
-    if (auto env = rgbe.load(std::string(DATA_FOLDER) + (glassSet ? "/textures/env/empty_warehouse_01_2k.hdr"
-                                                                  : "/textures/env/autumn_field_puresky_2k.hdr"))) {
+    if (auto env = glassSet ? studioRoom() : rgbe.load(std::string(DATA_FOLDER) + "/textures/env/autumn_field_puresky_2k.hdr")) {
         scene.background  = env;
         scene.environment = env;
-        scene.backgroundRotation.y  = glassSet ? math::degToRad(envTurn) : 0.f;
-        scene.environmentRotation.y = glassSet ? math::degToRad(envTurn) : 0.f;
     }
     auto sun = DirectionalLight::create(Color(1.0f, 0.95f, 0.86f), glassSet ? 3.f : 2.2f);
     if (glassSet) sun->position.set(-1.4f, 2.2f, -3.f);
@@ -376,8 +452,9 @@ int main(int argc, char** argv) {
     const std::vector<Vector2> glassProfile{{0.f, 0.0018f}, {0.034f, 0.0018f}, {0.038f, 0.105f}};
     const float                glassWall = 0.0036f;
     // The carafe the water pours from (a vessel of the water's as well as drawn): clear glass, 21 cm tall, its wall
-    // 3.6 mm (2.5 let the water through as it turned); it turns about its pouring lip (the rim on the side it tips
-    // to), which stays 5 cm over the glass's rim and 3 cm right of its axis (the stream leaves the lip moving left).
+    // 3.6 mm (2.5 let the water through as it turned); while it pours it turns about its pouring lip (the rim on the side
+    // it tips to), which stays 5 cm over the glass's rim and 3 cm right of its axis (the stream leaves the lip moving
+    // left).
     // Its outline a smooth curve through these points (Catmull-Rom, 5 between each pair up the side): drawn through
     // the points alone, its shoulder and neck showed their corners against the light. The water sees the same curve.
     const std::vector<Vector2> carafeProfile = [] {
@@ -404,16 +481,38 @@ int main(int argc, char** argv) {
     const float                carafeWall = 0.0036f;
     const Vector3              carafeLip(-0.031f, 0.205f, 0.f);// in its own frame
     const Vector3              pourPoint(0.03f, 0.154f, 0.f);  // the lip in the world
-    // Its tip over time (degrees): held at 50 (a third of a litre in it, its surface 7 cm under the lip), tipped in
-    // half a second to 78 (the water at the lip), on slowly to 98 over two seconds while it pours (it holds 0.33 L under
-    // its lip at 80 degrees, none past 100), then back to 50. Tipped faster, it gushed from its whole mouth.
-    const auto carafeTilt = [](double t) {
+    const Vector3              carafeRest(0.15f, 0.0005f, 0.f);// its foot as it stands on the table, right of the glass
+    // Where it is over time (its foot, and its tip in degrees). It stands for half a second, is lifted and carried to
+    // the glass in 1.3 s, tipping to 50 on the way (it leaves the table before it tips far), and turns about its lip
+    // from there: tipped in half a second to 78 (the water at the lip), on slowly to 98 over two seconds while it pours
+    // (it holds 0.33 L under its lip at 80 degrees, none past 100), then back to 50. Tipped faster, it gushed from its
+    // whole mouth. From 5.2 s it goes back the way it came, and stands again at 6.5 s.
+    struct Pose {
+        Vector3 foot;
+        double  tilt;
+    };
+    const auto carafePose = [=](double t) {
         const auto ease = [](double a) {
             a = std::clamp(a, 0.0, 1.0);
             return a * a * (3.0 - 2.0 * a);
         };
-        return 50.0 + 28.0 * ease((t - 0.3) / 0.5) + 20.0 * (std::clamp((t - 0.8) / 2.0, 0.0, 1.0)) -
-               48.0 * ease((t - 2.9) / 0.7);
+        const auto footAbout = [&](double tilt) {// its foot with the lip at pourPoint
+            const float a = math::degToRad(float(tilt)), c = std::cos(a), sn = std::sin(a);
+            return pourPoint - Vector3(carafeLip.x * c - carafeLip.y * sn, carafeLip.x * sn + carafeLip.y * c, 0.f);
+        };
+        // How far it is carried: 0 standing, 1 where the pour starts.
+        const double carry = t < 3.0 ? (t - 0.5) / 1.3 : 1.0 - (t - 5.2) / 1.3;
+        if (carry < 1.0) {
+            const double  k = std::max(carry, 0.0);
+            const Vector3 to = footAbout(50.0);
+            return Pose{Vector3(carafeRest.x + (to.x - carafeRest.x) * float(ease(k)),
+                                carafeRest.y + (to.y - carafeRest.y) * float(ease(1.5 * k)), 0.f),
+                        50.0 * ease((k - 0.2) / 0.8)};
+        }
+        const double u    = t - 1.5;
+        const double tilt = 50.0 + 28.0 * ease((u - 0.3) / 0.5) + 20.0 * std::clamp((u - 0.8) / 2.0, 0.0, 1.0) -
+                            48.0 * ease((u - 2.9) / 0.7);
+        return Pose{footAbout(tilt), tilt};
     };
     std::shared_ptr<Mesh>      carafe;// drawn, posed by the clock's tick with the vessel
     if (glassScene) {
@@ -594,13 +693,15 @@ int main(int argc, char** argv) {
         // millimetre high, and seen across the water at a low angle they read as ripples.
         gl.surfaceSmoothing = 8;
         // The carafe, the water's second vessel (posed every frame by the tick), a third of a litre in it at the start:
-        // its inside under 8.1 cm as it stands at 50 degrees. The fill's box hugs that water (x 9.9 to 23 cm, z 4.8 cm
-        // either side): a fill takes 8 slots a cell of its box, and the cells outside the vessel keep theirs, dead.
+        // its inside under 5.4 cm as it stands on the table. The fill's box hugs that water (4.9 cm either side of its
+        // axis): a fill takes 8 slots a cell of its box, and the cells outside the vessel keep theirs, dead.
         ParticleField::GridLiquid::Vessel c;
+        c.position  = carafeRest;
         c.profile   = carafeProfile;
         c.thickness = carafeWall;
         gl.vessels.push_back(c);
-        gl.fills.push_back(Fill{Vector3(0.097f, 0.015f, -0.05f), Vector3(0.232f, 0.081f, 0.05f), Vector3(), 1});
+        gl.fills.push_back(Fill{Vector3(carafeRest.x - 0.049f, 0.002f, -0.049f),
+                                Vector3(carafeRest.x + 0.049f, 0.054f, 0.049f), Vector3(), 1});
     } else {
         std::fprintf(stderr, "unknown --scene %s (dam, ball, jet, still, waves, ocean, glass)\n", sceneName.c_str());
         return 2;
@@ -765,18 +866,16 @@ int main(int argc, char** argv) {
                     oc.height[i + std::size_t(oc.gx) * j] = waveHeight(x0 + (x1 - x0) * float(i) / float(oc.gx - 1), t);
         }
         if (glassScene) {
-            // The carafe turned about its lip (pourPoint) by its tilt now; the water's vessel the same (the solver
-            // carries it there from the last frame's pose, its wall pushing the water as it tips).
-            const float tilt = math::degToRad(float(carafeTilt(t)));
-            const float c = std::cos(tilt), sn = std::sin(tilt);
-            const Vector3 arm(carafeLip.x * c - carafeLip.y * sn, carafeLip.x * sn + carafeLip.y * c, 0.f);// foot to lip
-            const Vector3 foot = pourPoint - arm;
-            auto& v = gl.vessels[1];
-            v.position = foot;
+            // The carafe where it is now, drawn and as the water's vessel (the solver carries that there from the last
+            // frame's pose, its wall pushing the water as it moves and tips).
+            const Pose  pose = carafePose(t);
+            const float tilt = math::degToRad(float(pose.tilt));
+            auto&       v    = gl.vessels[1];
+            v.position       = pose.foot;
             v.quaternion.setFromAxisAngle(Vector3(0.f, 0.f, 1.f), tilt);
             if (carafe) {
                 carafe->rotation.z = tilt;
-                carafe->position.copy(foot);
+                carafe->position.copy(pose.foot);
             }
         }
         gl.time = t;
@@ -909,10 +1008,10 @@ int main(int argc, char** argv) {
     PerspectiveCamera camera(glassScene ? 30.f : 40.f, canvas.aspect(), glassScene ? 0.01f : 0.05f, oceanScene ? 4000.f : 200.f);
     camera.position.set(0.15f, 1.75f, 2.75f);
     if (oceanScene) camera.position.set(4.8f, 1.7f, 7.2f);
-    if (glassScene) camera.position.set(-0.12f, 0.19f, 0.52f);
+    if (glassScene) camera.position.set(-0.12f, 0.2f, 0.57f);
     if (cap.camPos) camera.position.copy(*cap.camPos);
     const Vector3 target = cap.camTarget.value_or(oceanScene   ? Vector3(0.2f, 0.f, 0.f)
-                                                  : glassScene ? Vector3(0.06f, 0.11f, 0.f)
+                                                  : glassScene ? Vector3(0.062f, 0.12f, 0.f)
                                                                : Vector3(0.f, 0.3f, 0.f));
     camera.lookAt(target);
     if (glassScene) {
@@ -926,6 +1025,40 @@ int main(int argc, char** argv) {
         camera.updateProjectionMatrix();
         renderer.setSize(s);
     });
+
+    // The glass scene's camera through a film or a shot: from the three things at rest on the table, back for the pour
+    // (the carafe reaches 26 cm), and in toward the filled glass as the carafe is put down. A cubic through these
+    // views, still at both ends and wherever a coordinate turns back. --cam / --look hold it where they say, and the
+    // window's camera is the mouse's.
+    const bool movingCamera = glassScene && !cap.camPos && !cap.camTarget;
+    const auto moveCamera   = [&](double t) {
+        if (!movingCamera) return;
+        struct View {
+            double t;
+            float  v[6];// the eye, and what it looks at
+        };
+        static constexpr View kViews[] = {{0.0, {-0.06f, 0.215f, 0.57f, 0.062f, 0.105f, 0.f}},
+                                          {3.6, {-0.12f, 0.2f, 0.57f, 0.062f, 0.12f, 0.f}},
+                                          {8.0, {-0.14f, 0.185f, 0.49f, 0.048f, 0.092f, 0.f}}};
+        constexpr int         n        = 3;
+        int                   k        = 0;
+        while (k < n - 2 && t >= kViews[k + 1].t) ++k;
+        const float d = float(kViews[k + 1].t - kViews[k].t);
+        const float u = std::clamp(float(t - kViews[k].t) / d, 0.f, 1.f), u2 = u * u, u3 = u2 * u;
+        float       out[6];
+        for (int c = 0; c < 6; ++c) {
+            const auto slope = [&](int i) {
+                if (i == 0 || i == n - 1) return 0.f;
+                const float a = kViews[i].v[c] - kViews[i - 1].v[c], b = kViews[i + 1].v[c] - kViews[i].v[c];
+                return a * b <= 0.f ? 0.f : (a + b) / float(kViews[i + 1].t - kViews[i - 1].t);
+            };
+            out[c] = (2.f * u3 - 3.f * u2 + 1.f) * kViews[k].v[c] + (u3 - 2.f * u2 + u) * d * slope(k) +
+                     (-2.f * u3 + 3.f * u2) * kViews[k + 1].v[c] + (u3 - u2) * d * slope(k + 1);
+        }
+        camera.position.set(out[0], out[1], out[2]);
+        camera.lookAt(Vector3(out[3], out[4], out[5]));
+        renderer.setFocusDistance(camera.position.distanceTo(Vector3(0.f, 0.07f, 0.f)));
+    };
 
     const double kFrame = 1.0 / double(std::max(fps, 1));
     // The path trace (--pt): enough bounces for a ray through a glass and the water in it and out again (each face
@@ -949,10 +1082,10 @@ int main(int argc, char** argv) {
                 // Where the water is: in the glass, in the carafe (each inside the outline its profile and its axis
                 // close, the carafe's turned back by its tilt) or neither (in the stream, or spilled).
                 const double  t    = double(i) * kFrame;
-                const float   tilt = math::degToRad(float(carafeTilt(t)));
+                const Pose    pose = carafePose(t);
+                const float   tilt = math::degToRad(float(pose.tilt));
                 const float   c = std::cos(tilt), sn = std::sin(tilt);
-                const Vector3 arm(carafeLip.x * c - carafeLip.y * sn, carafeLip.x * sn + carafeLip.y * c, 0.f);
-                const Vector3 foot   = pourPoint - arm;
+                const Vector3 foot   = pose.foot;
                 const auto    inside = [](const std::vector<Vector2>& pr, float px, float py) {
                     const Vector2     top(0.f, pr.back().y);
                     const std::size_t m  = pr.size();
@@ -1001,7 +1134,7 @@ int main(int argc, char** argv) {
                 const double hm = hn ? hs / hn : 0.0, hsd = hn ? std::sqrt(std::max(hss / hn - hm * hm, 0.0)) : 0.0;
                 std::printf("[probe] t=%.3f carafe at %.1f degrees: particles in the glass %zu, in the carafe %zu, neither %zu; "
                             "the glass's water |v| %.4f m/s, its top %.4f m +- %.5f\n",
-                            t, double(carafeTilt(t)), inGlass, inCarafe, out, inGlass ? glassSpeed / double(inGlass) : 0.0, hm, hsd);
+                            t, pose.tilt, inGlass, inCarafe, out, inGlass ? glassSpeed / double(inGlass) : 0.0, hm, hsd);
                 continue;
             }
             const int    rx = state.resolution[0], ry = state.resolution[1], rz = state.resolution[2];
@@ -1129,6 +1262,7 @@ int main(int argc, char** argv) {
         const int n = int(seconds * float(fps));
         for (int i = 0; i <= n; ++i) {
             tick(double(i) * kFrame, std::max(double(i) - drawLag, 0.0) * kFrame);
+            moveCamera(double(i) * kFrame);
             canvas.animateOnce([&] { renderer.render(scene, camera); });
             if (i > 0) {
                 char name[64];
@@ -1151,6 +1285,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i <= warm + settle; ++i) {
             const int k = std::min(i, warm);
             tick(double(k) * kFrame, double(std::min(i, warm)) * kFrame);
+            moveCamera(double(k) * kFrame);
             canvas.animateOnce([&] { renderer.render(scene, camera); });
             if (i >= warm - 1) refresh();
         }
