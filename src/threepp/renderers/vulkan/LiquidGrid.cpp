@@ -515,15 +515,18 @@ void LiquidGrid::makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, cons
     computeBarrier(cb);
     // Made a distance on both sides (liquid_surface_redistance.comp): surface -> scratch, then three rounds (a layer of
     // cells each, past the band the smoothing touches) ending in the surface.
-    bind(pl.surfaceRedistance);
-    for (std::uint32_t i = 0; i < 4; ++i) {
-        pc.n      = i == 0 ? 0u : 1u;
-        pc.parity = i & 1u ? 0u : 1u;
-        push();
-        gridDispatch(cb, cx, cy, cz);
-        computeBarrier(cb);
-    }
-    pc.n = 0;
+    const auto redistance = [&] {
+        bind(pl.surfaceRedistance);
+        for (std::uint32_t i = 0; i < 4; ++i) {
+            pc.n      = i == 0 ? 0u : 1u;
+            pc.parity = i & 1u ? 0u : 1u;
+            push();
+            gridDispatch(cb, cx, cy, cz);
+            computeBarrier(cb);
+        }
+        pc.n = 0;
+    };
+    redistance();
     // The smoothing, in pairs: surface -> scratch -> surface. The step's surface (the solve's free surface and its
     // curvature) takes two rounds: more are for the drawn surface's still water (surfaceSmoothing), and its bumps are
     // the solve's to pull flat. The capillary step (LiquidGrid::plan) counts on the two: they damp the grid's shortest
@@ -536,6 +539,16 @@ void LiquidGrid::makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, cons
         gridDispatch(cb, cx, cy, cz);
         computeBarrier(cb);
     }
+    // The drawn surface made a distance again: the smoothing closes a pocket of a cell or two the particles leave in
+    // the water (fewer of them there for a moment) but leaves the water round it reading shallow, a cell from a surface
+    // that is no longer there, and two readers drew that as air. The mesh closes the water against a wall a share of
+    // a cell from the wall's cell by its distance, so shallow water stood off the glass and the floor in patches that
+    // never cleared; and against a solid the water is read a cell and a half out (mcPhiOf), where shallow water and the
+    // solid's cut together rounded up past zero, a pocket of air on a fish's belly. The surface the smoothing left
+    // stays where it is (a cell beside it takes its distance to the crossings the smoothing put there); only the water
+    // and the air away from it are measured again. The step's surface only feeds the solve at the surface, so it is
+    // left as smoothed.
+    if (!curvature && rounds > 0) redistance();
     // Still water levelled at the particles' grain (liquid_surface_level.comp), in a box closed to the sea: its
     // columns' heights, the levelled ones, the distance toward them. The frame's surface only: the step's is where the
     // pressure solve puts the free surface (surfaceTheta), and its bumps are for the solve to pull flat, not to be
