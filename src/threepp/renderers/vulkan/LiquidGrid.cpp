@@ -464,7 +464,8 @@ void LiquidGrid::makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, cons
     pc.n = 0;
     // The smoothing, in pairs: surface -> scratch -> surface. The step's surface (the solve's free surface and its
     // curvature) takes two rounds: more are for the drawn surface's still water (surfaceSmoothing), and its bumps are
-    // the solve's to pull flat.
+    // the solve's to pull flat. The capillary step (LiquidGrid::plan) counts on the two: they damp the grid's shortest
+    // wave, which sets it.
     bind(pl.surfaceSmooth);
     const std::uint32_t rounds = curvature ? std::min(plan.smoothing, 2u) : plan.smoothing;
     for (std::uint32_t i = 0; i < rounds; ++i) {
@@ -508,12 +509,18 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
     // ── the clock (GridSmoke's) ─────────────────────────────────────────────
     // With surface tension the step stays under the capillary waves' limit for these cells, sqrt(rho h^3 / (2 pi
     // sigma)) (Brackbill et al. 1992), rho the water's (no air is solved): at 1.5 mm cells 2.7 ms, at 1.5 cm 85 ms
-    // (stepDt rules). The jump's pull is sigma kappa over a whole cell (airPressure), as the limit has it; held to
-    // seven tenths of it, the glass's pour came out the same in a third more steps.
-    const float sigma = std::isfinite(gl.surfaceTension) ? std::max(gl.surfaceTension, 0.f) : 0.f;
-    float       dt    = std::max(gl.stepDt, 1e-5f);
+    // (stepDt rules). The jump's pull is sigma kappa over a whole cell (airPressure), as the limit has it. The limit is
+    // the grid's shortest wave's (two cells), and the curvature is the step's surface's after its smoothing rounds
+    // (makeSurface): a round takes that wave to two thirds, so its curvature to (2/3)^rounds, its capillary frequency
+    // to (2/3)^(rounds / 2), and the step that holds it stable to (3/2)^(rounds / 2) times the limit: 1.5 for the
+    // step's two rounds. Stable that far, the glass's pour at 1.5 mm cells (8 steps a frame at 30 fps for 13) read
+    // thicker; the step is held to 1.2 times the limit (10 steps a frame).
+    const float         sigma      = std::isfinite(gl.surfaceTension) ? std::max(gl.surfaceTension, 0.f) : 0.f;
+    const std::uint32_t stepRounds = std::min(2u * ((std::min(gl.surfaceSmoothing, 16u) + 1u) / 2u), 2u);
+    float               dt         = std::max(gl.stepDt, 1e-5f);
     if (sigma > 0.f)
-        dt = std::min(dt, std::sqrt(1000.f * cell_ * cell_ * cell_ / (2.f * math::PI * sigma)));
+        dt = std::min(dt, (stepRounds >= 2u ? 1.2f : 1.f) *
+                                  std::sqrt(1000.f * cell_ * cell_ * cell_ / (2.f * math::PI * sigma)));
     if (!std::isfinite(gl.time)) {
         // A clock that is not a number runs no steps.
     } else if (!clockStarted_ || field.gridLiquidResets() != seenResets_) {
