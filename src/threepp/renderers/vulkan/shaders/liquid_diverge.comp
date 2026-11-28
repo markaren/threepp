@@ -13,10 +13,11 @@
 // liquid_density_project.comp). Asked of the pressure solve as an expansion instead, it turned into velocity, and a
 // glass of water never stopped boiling.
 //
-// THE SWEEPS' LISTS: each water cell also goes into its colour's list (pList) with its six neighbours' kinds and
-// what its air neighbours stand at (zero, or with surface tension sigma times the surface's curvature between the
-// two cells: the pressure just inside the surface), which hold for the whole solve, so a sweep visits the water
-// cells only and reads no cell kinds (liquid_pressure.comp). A workgroup counts its cells in shared memory and takes
+// THE SWEEPS' LISTS: each water cell also goes into its colour's list (pList) with its six neighbours' kinds, what its
+// air neighbours stand at (zero, or with surface tension sigma times the surface's curvature between the two cells:
+// the pressure just inside the surface) over where the surface lies between them (surfaceTheta), and their weights
+// (1 / theta), which hold for the whole solve, so a sweep visits the water cells only and reads no cell kinds
+// (liquid_pressure.comp). A workgroup counts its cells in shared memory and takes
 // its places in the list with one atomic a colour; the order the lists come out in does not matter, since a cell of
 // one colour reads only cells of the other.
 
@@ -35,7 +36,8 @@ void main() {
     bool  water  = false;
     uint  colour = 0u, rank = 0u, kinds = 0u;
     int   ci     = 0;
-    float air    = 0.0;// the air neighbours' pressure, summed
+    float air    = 0.0;// the air neighbours' pressure over theta, summed
+    float airW   = 0.0;// their weights in the stencil, 1 / theta, summed (surfaceTheta)
     if (inCells(c)) {
         ci        = cellIdx(c);
         UintBuf T = UintBuf(G.cells);
@@ -62,7 +64,9 @@ void main() {
                     kind         = t == 2u ? 0u : (t == 1u ? 2u : 1u);
                     if (t == 0u) {
                         interior = false;
-                        air += airPressure(ci, cellIdx(q));
+                        const float th = surfaceTheta(ci, cellIdx(q));
+                        air += airPressure(ci, cellIdx(q)) / th;
+                        airW += 1.0 / th;
                     }
                 }
                 kinds |= kind << (2u * uint(k));
@@ -87,6 +91,6 @@ void main() {
     barrier();
     if (water) {
         const uint first = colour == 0u ? 0u : uint(gRes.x * gRes.y * gRes.z);
-        UVec4Buf(G.pList).v[first + sBase[colour] + rank] = uvec4(uint(ci), kinds, floatBitsToUint(air), 0u);
+        UVec4Buf(G.pList).v[first + sBase[colour] + rank] = uvec4(uint(ci), kinds, floatBitsToUint(air), floatBitsToUint(airW));
     }
 }

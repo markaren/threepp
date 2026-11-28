@@ -2,30 +2,28 @@
 #extension GL_GOOGLE_include_directive : enable
 #include "liquid_common.glsl"
 
-// The surface, part 4: still water levelled. Smoothed in three dimensions the particles' surface keeps bumps up to a
-// couple of centimetres across and a tenth of a cell high, which still tilt it a degree or more: still water read as
-// rippled glass, not a mirror, and the bumps drifted with whatever the water still did under them, long after the
-// water itself had settled. Heights under a cell are not the solver's (it sees the surface a cell at a time) but the
-// particles' arrangement in the top cells, so where the water's top is level, with water under it, its height is a
-// mean of the heights round it, those within a fraction of a cell of its own: a wave a cell high or more, whose
-// heights differ more over that reach, keeps its shape, and a drop or a sheet (no deep water under it) is not
-// touched. The frame's surface is also a mean over time, over a quarter of a second, where its height moves less
-// than that fraction of a cell (a wave, a splash, a pour arriving is followed at once): the particles under still
-// water go on rearranging and their bumps drift, which still water does not. Only in a box closed to the sea (an open
-// box's surface is the sea's).
+// The surface, part 4: still water levelled, at the scale of the particles' grain. Smoothed in three dimensions the
+// particles' surface keeps bumps a few cells across and a tenth of a cell high, which still tilt it a degree: still
+// water read as rippled glass. The pressure solve pulls the bumps a cell across and more flat (surfaceTheta: the free
+// surface between cells), but finer than that the grain is the particles' arrangement, so where the water's top is
+// level, with water under it, its height is a mean of the heights round it over a few columns, those within a
+// fraction of a cell of its own: a wave a cell high or more, whose heights differ more over that reach, keeps its
+// shape, a ripple a centimetre long or more passes, and a drop or a sheet (no deep water under it) is not touched. No
+// mean over time and no wider reach: either smoothed away the ripples water rings with as it settles (a quarter of a
+// second's mean cut the glass's slosh to a fifth), and the settling read as cream. Only in a box closed to the sea
+// (an open box's surface is the sea's), and only the frame's surface (the step's is the solve's free surface).
 //
-// pc.a0: eight floats a column (x, z): the top surface's height (m), its weight (0: not levelled), the levelled
-// height; the frame's levelled height and whether it holds one. pc.n 0, a thread a column: the topmost crossing of
-// the distance from air to water with deep water under it (a drop over the surface is looked past: taken for the
-// surface, its column was left out and its own bump stood in the levelled surface round it), and the weight from how
-// level the surface is there (the distance's gradient). pc.n 1, a thread a column: the levelled height, a Gaussian
-// over the columns within kReach, weighted by theirs and by how near their heights are; for the frame's surface
-// (pc.parity 1) mixed with the last frame's by pc.base's float (1 - e^(-dt / 0.25 s) for the frame's dt). pc.n 2, a
-// thread a cell: within three cells of a levelled column's height, the distance goes toward its height over the
-// levelled one, by the column's weight, where the two are within a cell (a drop over the surface keeps its own).
+// pc.a0: four floats a column (x, z): the top surface's height (m), its weight (0: not levelled), the levelled
+// height. pc.n 0, a thread a column: the topmost crossing of the distance from air to water with deep water under it
+// (a drop over the surface is looked past: taken for the surface, its column was left out and its own bump stood in
+// the levelled surface round it), and the weight from how level the surface is there (the distance's gradient). pc.n
+// 1, a thread a column: the levelled height, a Gaussian over the columns within kReach, weighted by theirs and by how
+// near their heights are. pc.n 2, a thread a cell: within three cells of a levelled column's height, the distance
+// goes toward its height over the levelled one, by the column's weight, where the two are within a cell (a drop over
+// the surface keeps its own).
 
-const float kSigma = 6.0;// columns: the Gaussian's
-const int   kReach = 16; // columns: how far it reads
+const float kSigma = 3.0;// columns: the Gaussian's
+const int   kReach = 8;  // columns: how far it reads
 const float kNear  = 0.5;// cells: the height difference that weighs e^-1
 
 layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
@@ -40,7 +38,7 @@ void main() {
     if (pc.n == 2u) {
         const ivec3 c = ivec3(gl_GlobalInvocationID);
         if (!inCells(c)) return;
-        const int   k = 8 * (c.x + gRes.x * c.z);
+        const int   k = 4 * (c.x + gRes.x * c.z);
         const float w = C.v[k + 1];
         if (w <= 0.0) return;
         const float d = gBox.y + (float(c.y) + 0.5) * gH - C.v[k + 2];
@@ -56,7 +54,7 @@ void main() {
     const int col = int(gl_WorkGroupID.x * 128u + gl_LocalInvocationIndex);
     if (col >= gRes.x * gRes.z) return;
     const ivec2 q = ivec2(col % gRes.x, col / gRes.x);
-    const int   k = 8 * col;
+    const int   k = 4 * col;
 
     if (pc.n == 0u) {
         float h = 0.0, w = 0.0;
@@ -77,18 +75,14 @@ void main() {
         return;
     }
 
-    const bool  frame = pc.parity == 1u;
     const float h = C.v[k], w0 = C.v[k + 1];
-    if (w0 <= 0.0) {
-        if (frame) C.v[k + 5] = 0.0;// the next frame starts over here
-        return;
-    }
+    if (w0 <= 0.0) return;
     float sw = 0.0, sh = 0.0;
     for (int dz = -kReach; dz <= kReach; ++dz)
         for (int dx = -kReach; dx <= kReach; ++dx) {
             const ivec2 r = q + ivec2(dx, dz);
             if (r.x < 0 || r.y < 0 || r.x >= gRes.x || r.y >= gRes.z) continue;
-            const int   j  = 8 * (r.x + gRes.x * r.y);
+            const int   j  = 4 * (r.x + gRes.x * r.y);
             const float wj = C.v[j + 1];
             if (wj <= 0.0) continue;
             const float hj = C.v[j];
@@ -97,12 +91,5 @@ void main() {
             sw += g;
             sh += g * hj;
         }
-    float level = sh / sw;
-    if (frame) {
-        const float last = C.v[k + 4];
-        if (C.v[k + 5] > 0.5 && abs(level - last) < kNear * gH) level = mix(last, level, uintBitsToFloat(pc.base));
-        C.v[k + 4] = level;
-        C.v[k + 5] = 1.0;
-    }
-    C.v[k + 2] = level;
+    C.v[k + 2] = sh / sw;
 }

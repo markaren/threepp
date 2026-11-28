@@ -536,6 +536,26 @@ float airPressure(int waterCell, int airCell) {
     return G.head2.y * gDt * 0.5 * (K.v[waterCell] + K.v[airCell]);
 }
 
+// THE FREE SURFACE BETWEEN CELLS (Enright, Nguyen, Gibou and Fedkiw 2003): how far the surface lies from water cell
+// waterCell's centre toward air cell airCell's, a share of the cell, from the step's surface (its distance at the two
+// centres, linear between them). The air's pressure holds there, not at the air cell's centre: the pressure solve's
+// stencil takes that neighbour by 1 / theta, and the projection the face's gradient over theta cells. Put at the air
+// cell's centre, as before, a ripple lower than a cell (every ripple left in a glass of water after a pour) moved no
+// pressure, so gravity never pulled it back: the water did not ring and damp out, its particles' bumps drifted, and
+// the levelled surface settled like cream. At least kThetaMin (the stencil's weight at most 1 / kThetaMin); a water
+// cell its distance calls outside the water is a sliver of it (kThetaMin), an air cell the distance calls inside
+// takes the air at its centre (1). Without surface tension there is no surface for the step (it is made only for
+// the curvature), and the air is at its cell's centre.
+const float kThetaMin = 0.1;
+float surfaceTheta(int waterCell, int airCell) {
+    if (G.head2.y <= 0.0) return 1.0;
+    FloatBuf    S  = FloatBuf(G.surface);
+    const float pw = S.v[waterCell], pa = S.v[airCell];
+    if (pa <= 0.0) return 1.0;
+    if (pw >= 0.0) return kThetaMin;
+    return clamp(pw / (pw - pa), kThetaMin, 1.0);
+}
+
 // A cell-centred scalar (the surface) anywhere, `xc` in cell coordinates: trilinear over the centres, clamped.
 float sampleCells(FloatBuf b, vec3 xc) {
     const vec3  q  = clamp(xc - 0.5, vec3(0.0), vec3(gRes - 1));

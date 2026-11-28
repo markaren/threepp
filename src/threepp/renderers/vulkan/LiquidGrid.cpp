@@ -206,7 +206,7 @@ std::unique_ptr<LiquidGrid> LiquidGrid::create(VulkanContext& ctx, const std::in
     mk(g->curvature_, cells * 4);
     mk(g->densityQ_, cells * 4);
     mk(g->densityRhs_, cells * 4);
-    mk(g->columns_, VkDeviceSize(g->res_[0]) * VkDeviceSize(g->res_[2]) * 32);
+    mk(g->columns_, VkDeviceSize(g->res_[0]) * VkDeviceSize(g->res_[2]) * 16);
     g->pArgs_ = createBuffer(ctx.allocator(), ctx.device(), 64, kUsage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                              VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
     ok = ok && g->pArgs_.handle != VK_NULL_HANDLE && g->pArgs_.address != 0;
@@ -400,15 +400,13 @@ void LiquidGrid::makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, cons
         vkCmdDispatch(cb, cx, cy, cz);
         computeBarrier(cb);
     }
-    // Still water levelled (liquid_surface_level.comp), in a box closed to the sea: its columns' heights, the
-    // levelled ones (the frame's also over time, a quarter of a second, by its share of this frame's time), the
-    // distance toward them.
-    if (!plan.ocean) {
+    // Still water levelled at the particles' grain (liquid_surface_level.comp), in a box closed to the sea: its
+    // columns' heights, the levelled ones, the distance toward them. The frame's surface only: the step's is where the
+    // pressure solve puts the free surface (surfaceTheta), and its bumps are for the solve to pull flat, not to be
+    // hidden from it.
+    if (!plan.ocean && !curvature) {
         const std::uint32_t columns = static_cast<std::uint32_t>(res_[0] * res_[2]);
-        const float         share   = 1.f - std::exp(-frameDt_ / 0.25f);
         pc.a0                       = columns_.address;
-        pc.parity                   = curvature ? 0u : 1u;
-        std::memcpy(&pc.base, &share, sizeof(float));
         bind(pl.surfaceLevel);
         for (std::uint32_t mode = 0; mode < 3; ++mode) {
             pc.n = mode;
@@ -417,10 +415,8 @@ void LiquidGrid::makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, cons
             else vkCmdDispatch(cb, cx, cy, cz);
             computeBarrier(cb);
         }
-        pc.n      = 0;
-        pc.a0     = 0;
-        pc.parity = 0;
-        pc.base   = 0;
+        pc.n  = 0;
+        pc.a0 = 0;
     }
     if (curvature) {
         pc.parity = 0;
@@ -735,7 +731,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
         vkCmdUpdateBuffer(cb, oceanHeights_.handle, 0, plan.oceanHeights.size() * sizeof(float), plan.oceanHeights.data());
     if (plan.reset) {
         for (Buffer* b : {&vel_[0], &vel_[1], &pressure_, &solid_, &cells_, &surface_, &whiteState_, &whiteBlocks_,
-                          &accum_, &bandStats_, &densityQ_, &columns_})
+                          &accum_, &bandStats_, &densityQ_})
             vkCmdFillBuffer(cb, b->handle, 0, VK_WHOLE_SIZE, 0u);
         // A piece of the sea starts with every slot free: -1 everywhere, so every particle's w says dead.
         if (plan.ocean) vkCmdFillBuffer(cb, particles_.handle, 0, VK_WHOLE_SIZE, 0xBF800000u);

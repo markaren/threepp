@@ -5,7 +5,8 @@
 // One half-sweep of red-black Gauss-Seidel, over-relaxed, of laplacian(p) = div(u) on the water cells: the cells
 // of colour pc.parity ((i + j + k) & 1) take their new value from their six neighbours, which are all of the other
 // colour, so the half-sweep updates in place. Air is p = 0 (the free surface; with surface tension the pressure
-// just inside it), a wall or a solid is no flow across it (left out of the stencil). p here is the pressure times dt
+// just inside it) where the surface lies between the cells (surfaceTheta: the air neighbour weighs 1 / theta), a
+// wall or a solid is no flow across it (left out of the stencil). p here is the pressure times dt
 // over the water's density, so the projection subtracts its gradient as it is.
 //
 // pc.n 1 solves the density's potential instead (densityQ for densityRhs; LiquidGrid::step): the same sweep, with the
@@ -31,6 +32,7 @@ void main() {
     for (int k = 0; k < 6; ++k) {
         const uint kind = (e.y >> (2u * uint(k))) & 3u;
         if (kind == 0u) continue;// a wall or a solid
+        if (kind == 1u && !dens) continue;// the air: its weight and pressure from the list (e.z, e.w)
         n += 1.0;
         if (kind == 2u) {
             const int axis = k >> 1, stride = axis == 0 ? 1 : (axis == 1 ? gRes.x : gRes.x * gRes.y);
@@ -42,8 +44,11 @@ void main() {
             if (!dens) sum += seaPressure(q);
         }
     }
+    if (!dens) {
+        sum += uintBitsToFloat(e.z);
+        n += uintBitsToFloat(e.w);
+    }
     if (n == 0.0) return;
-    if (!dens) sum += uintBitsToFloat(e.z);
     const float gs = (sum - gH * gH * FloatBuf(dens ? G.densityRhs : G.divergence).v[ci]) / n;
     Pr.v[ci]       = mix(Pr.v[ci], gs, G.misc.y);
 }
