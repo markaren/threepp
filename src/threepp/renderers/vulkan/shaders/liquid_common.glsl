@@ -552,15 +552,6 @@ uint  blockIdx(ivec3 b) { return uint(b.x) + G.bins.x * (uint(b.y) + G.bins.y * 
 // Where block b's particles start in binSorted.
 uint binStart(uint b) { return UintBuf(G.binOffset).v[b] + UintBuf(G.binBlocks).v[4u + b / 1024u]; }
 
-// The pressure (the solve's units: times dt over the water's density) an air cell `airCell` stands at beside the water
-// cell `waterCell`: the air's zero, or with surface tension sigma times the surface's curvature between them (the
-// pressure just inside the surface: a drop's 2 sigma / r).
-float airPressure(int waterCell, int airCell) {
-    if (G.head2.y <= 0.0) return 0.0;
-    FloatBuf K = FloatBuf(G.curvature);
-    return G.head2.y * gDt * 0.5 * (K.v[waterCell] + K.v[airCell]);
-}
-
 // THE FREE SURFACE BETWEEN CELLS (Enright, Nguyen, Gibou and Fedkiw 2003): how far the surface lies from water cell
 // waterCell's centre toward air cell airCell's, a share of the cell, from the step's surface (its distance at the two
 // centres, linear between them). The air's pressure holds there, not at the air cell's centre: the pressure solve's
@@ -579,6 +570,20 @@ float surfaceTheta(int waterCell, int airCell) {
     if (pa <= 0.0) return 1.0;
     if (pw >= 0.0) return kThetaMin;
     return clamp(pw / (pw - pa), kThetaMin, 1.0);
+}
+
+// The pressure (the solve's units: times dt over the water's density) an air cell `airCell` stands at beside the water
+// cell `waterCell`: the air's zero, or with surface tension sigma times the surface's curvature between them (the
+// pressure just inside the surface: a drop's 2 sigma / r), times the share of the cell to the surface (surfaceTheta):
+// the solve and the projection take the face's gradient over that share, and the jump's own pull is then sigma kappa
+// over a whole cell, the stiffness the capillary step (LiquidGrid::plan) holds stable. Over the share alone, a sliver
+// of water at a thin stream's edge (a tenth of a cell) took its curvature's noise ten times over, a step 30 times past
+// its stable one, and the stream shed a mist of single particles that ran down the glass's outside and gathered round
+// its foot. Still water has no curvature: its settle (the share) is unchanged.
+float airPressure(int waterCell, int airCell) {
+    if (G.head2.y <= 0.0) return 0.0;
+    FloatBuf K = FloatBuf(G.curvature);
+    return G.head2.y * gDt * 0.5 * (K.v[waterCell] + K.v[airCell]) * surfaceTheta(waterCell, airCell);
 }
 
 // A cell-centred scalar (the surface) anywhere, `xc` in cell coordinates: trilinear over the centres, clamped.
