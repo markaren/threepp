@@ -931,6 +931,12 @@ namespace threepp {
             Vector3       halfExtent{0.5f, 0.5f, 0.5f};
             float         cellSize     = 1.f / 64.f;
             std::uint32_t maxParticles = 4'000'000;
+            // A rate (1/s) at which the water's motion is taken away: each step every velocity it holds is scaled
+            // by exp(-damping dt) before gravity's step (0.9 takes about 59 % a second). Water left to itself rocks
+            // a tank for a minute after a splash; a scene that wants it at rest sooner raises this, from 0, the
+            // default: none. It draws toward zero velocity, so it works against an Ocean's inflow and moving
+            // solids, and air caught in the water stays where it is. Read every frame, unlike the box above.
+            float damping = 0.f;
             std::vector<Fill>                  fills;
             std::vector<Source>                sources;
             std::vector<GridSmoke::Collider>   colliders;

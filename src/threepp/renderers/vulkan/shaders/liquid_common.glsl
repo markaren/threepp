@@ -109,7 +109,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     vec4     misc;// x speed cap (m/s), y the pressure solve's over-relaxation, z the surface kernel's radius
                   // (cells), w the particle radius the surface keeps (cells)
     vec4     head;// x capsules, y boxes, z fills, w sources
-    vec4     corr;// x the share of a cell's excess density the pressure solve pushes out per step
+    vec4     corr;// x the share of a cell's excess density the pressure solve pushes out per step, y the share of
+                  // each velocity a step keeps (GridLiquid::damping; 1: all of it)
     vec4     white0;// x trapped-air rate (1/s), y crest rate (1/s), z most new per particle a frame, w capacity
     vec4     white1;// x, y the vorticity window (1/s); z, w the curvature window (1/m)
     vec4     white2;// x, y the speed window (m/s); z foam lifetime (s); w this frame's dt (s)

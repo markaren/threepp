@@ -569,6 +569,8 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
     // densityCorrection is the share of a cell's excess density a step of 1/240 s moves the particles to undo; a
     // shorter step undoes as much a second.
     G.corr[0] = 1.f - std::pow(1.f - std::clamp(gl.densityCorrection, 0.f, 1.f), dt * 240.f);
+    // GridLiquid::damping: the share of each velocity a step keeps.
+    G.corr[1] = std::isfinite(gl.damping) ? std::exp(-std::max(gl.damping, 0.f) * dt) : 1.f;
     // The whitewater (shaders/liquid_white_*.comp).
     const auto& ww = gl.whitewater;
     const auto  nonneg = [](float v) { return std::isfinite(v) ? std::max(v, 0.f) : 0.f; };
