@@ -867,11 +867,19 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                     // face) the next leg starts a twentieth of SHADOW_EPS off
                     // the hit along the triangle's own normal, from t 0
                     // (fineLeg): a liquid's face lies 0.4 mm inside its glass.
-                    // A lone dielectric against air keeps the millimetre along
-                    // the shading normal it always had: the finer start moved
-                    // a glass sphere's silhouette samples (msaa4_glass golden).
+                    // So does the leg out of the last medium into air: what
+                    // stands outside may lie within the millimetre (the table
+                    // a glass is set on, a fraction of a millimetre under its
+                    // foot), and a leg 1 mm on started inside the table (an
+                    // empty glass's floor drew black, or as grain where the
+                    // two faces met; two of the msaa4_glass golden's rim pixels,
+                    // stray bright ones, took their neighbours' shade). A
+                    // dielectric entered from air keeps the millimetre along the
+                    // shading normal it always had: the finer start, tried on
+                    // every crossing, moved a glass sphere's silhouette samples.
                     passNested = cr.falseFace || (cr.push ? media.n >= 1 : media.n >= 2) ||
-                                 (cr.remove < 0 && !cr.push && media.n >= 1);
+                                 (cr.remove < 0 && !cr.push && media.n >= 1) ||
+                                 (!cr.push && cr.remove == 0 && media.n == 1);
                     vec3 fN = nOut;
                     if (passNested) {
                         fN = fetchFacetNormal(hitId, primId, w2o);
