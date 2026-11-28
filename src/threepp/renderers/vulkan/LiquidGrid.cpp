@@ -36,6 +36,7 @@
 #include "threepp/renderers/vulkan/shaders/liquid_density_project.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_surface_redistance.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_surface_level.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_body.comp.spv.h"
 
 #include "threepp/extras/pointcloud/MarchingCubes.hpp"
 #include "threepp/math/MathUtils.hpp"
@@ -139,6 +140,7 @@ LiquidPipelines::LiquidPipelines(VulkanContext& ctx) : ctx_(ctx) {
     surfaceRedistance =
             make(kLiquidSurfaceRedistanceCompSpv, sizeof(kLiquidSurfaceRedistanceCompSpv), "liquid_surface_redistance");
     surfaceLevel = make(kLiquidSurfaceLevelCompSpv, sizeof(kLiquidSurfaceLevelCompSpv), "liquid_surface_level");
+    body         = make(kLiquidBodyCompSpv, sizeof(kLiquidBodyCompSpv), "liquid_body");
 }
 
 LiquidPipelines::~LiquidPipelines() {
@@ -146,7 +148,7 @@ LiquidPipelines::~LiquidPipelines() {
     for (VkPipeline p : {solid, seed, emit, p2g, grid, diverge, pressure, project, extrapolate, g2p, surfaceSplat,
                          surfaceResolve, surfaceSmooth, whiteCount, scan, whiteSpawn, whiteUpdate, oceanMark, oceanFree,
                          oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail, mcBubbles, bin, pressureArgs, curvature, densityProject,
-                         surfaceRedistance, surfaceLevel, blocks})
+                         surfaceRedistance, surfaceLevel, blocks, body})
         if (p) vkDestroyPipeline(d, p, nullptr);
     if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
 }
@@ -237,8 +239,39 @@ LiquidGrid::~LiquidGrid() {
                       &freeList_, &deadBlocks_, &cellNeed_, &needOffset_, &needBlocks_, &bandStats_, &mcTri_, &mcCount_,
                       &mcOffset_, &mcBlocks_, &meshRing_, &binCount_, &binOffset_, &binBlocks_, &binRank_, &binSorted_,
                       &pList_, &pArgs_, &curvature_, &densityQ_, &densityRhs_, &columns_, &blockFlags_, &blockList_,
-                      &resetList_, &blockArgs_, &surfTmp_, &mcPhi_})
+                      &resetList_, &blockArgs_, &surfTmp_, &mcPhi_, &bodyPos_[0], &bodyPos_[1], &bodyTri_, &bodyKey_,
+                      &bodyWind_, &bodyField_})
         destroyBuffer(ctx_.allocator(), *b);
+}
+
+bool LiquidGrid::ensureBodies(std::size_t vertices, std::size_t triangles, std::size_t voxels) {
+    if (bodyPos_[0].handle != VK_NULL_HANDLE) return true;
+    if (bodiesFailed_) return false;
+    bodyVertCap_ = std::max<std::size_t>(vertices * 2, 4096);
+    bodyTriCap_  = std::max<std::size_t>(triangles * 2, 8192);
+    bodyVoxCap_  = std::clamp<std::size_t>(voxels * 2, std::size_t(1) << 21, std::size_t(1) << 24);
+    constexpr VkBufferUsageFlags kUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bool       ok = true;
+    const auto mk = [&](Buffer& b, VkDeviceSize bytes) {
+        b  = createBuffer(ctx_.allocator(), ctx_.device(), bytes, kUsage, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
+        ok = ok && b.handle != VK_NULL_HANDLE && b.address != 0;
+    };
+    mk(bodyPos_[0], VkDeviceSize(bodyVertCap_) * 16);
+    mk(bodyPos_[1], VkDeviceSize(bodyVertCap_) * 16);
+    mk(bodyTri_, VkDeviceSize(bodyTriCap_) * 12);
+    mk(bodyKey_, VkDeviceSize(bodyVoxCap_) * 4);
+    mk(bodyWind_, VkDeviceSize(bodyVoxCap_) * 4);
+    mk(bodyField_, VkDeviceSize(bodyVoxCap_) * 16);
+    if (!ok) {
+        for (Buffer* b : {&bodyPos_[0], &bodyPos_[1], &bodyTri_, &bodyKey_, &bodyWind_, &bodyField_})
+            destroyBuffer(ctx_.allocator(), *b);
+        bodiesFailed_ = true;
+        THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: the bodies' buffers (%zu vertices, %zu triangles, %zu voxels) "
+                     "could not be made; the water feels no body", bodyVertCap_, bodyTriCap_, bodyVoxCap_);
+        return false;
+    }
+    return true;
 }
 
 bool LiquidGrid::ensureMesh() {
@@ -429,6 +462,35 @@ void LiquidGrid::listBlocks(VkCommandBuffer cb, const LiquidPipelines& pl) {
 void LiquidGrid::gridDispatch(VkCommandBuffer cb, std::uint32_t x, std::uint32_t y, std::uint32_t z) const {
     if (sparse_) vkCmdDispatchIndirect(cb, blockArgs_.handle, 0);
     else vkCmdDispatch(cb, x, y, z);
+}
+
+void LiquidGrid::buildBodies(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT) {
+    const LiquidGpuGlobals& G  = plan.globals;
+    const auto              nb = static_cast<std::uint32_t>(G.head3[0]);
+    if (nb == 0) return;
+    LiquidPc pc{};
+    pc.globals = globals_.address;
+    std::memcpy(&pc.stepT, &stepT, sizeof(float));
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl.body);
+    // Workgroups in rows of at most 65535 (liquid_body.comp's flatId and its triangle's index).
+    const auto rows = [&](std::uint32_t n) {
+        const std::uint32_t x = std::min<std::uint32_t>(n, 65535u);
+        vkCmdDispatch(cb, std::max(x, 1u), (n + 65534u) / 65535u, 1);
+    };
+    // Cleared, then the triangles' band and crossings, then the columns resolved: each pass for every body.
+    for (std::uint32_t pass = 0; pass < 3; ++pass) {
+        for (std::uint32_t i = 0; i < nb; ++i) {
+            const auto&         b = G.body[i];
+            const std::uint32_t voxels = std::uint32_t(b.n[0]) * std::uint32_t(b.n[1]) * std::uint32_t(b.n[2]);
+            const std::uint32_t columns = std::uint32_t(b.n[0]) * std::uint32_t(b.n[2]);
+            pc.parity = i;
+            pc.n      = pass;
+            vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            if (pass == 1) rows(b.mesh[3]);// a workgroup a triangle
+            else rows(groups(pass == 0 ? voxels : columns, 64));
+        }
+        computeBarrier(cb);
+    }
 }
 
 void LiquidGrid::makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, std::uint32_t count,
@@ -713,6 +775,161 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
                      nv, used);
     }
 
+    // ── the bodies (GridLiquid::Body) ───────────────────────────────────────
+    // Built on a frame that steps (and on a reset, for the fills' seeding); a frame with no step keeps the lattices
+    // the last one built, and its globals say what they hold. A lattice spans its body over the frame's move, out by
+    // the band and a voxel, in voxels half a cell across (coarser when they would not fit), its minimum on a multiple
+    // of its voxel from the grid's, so a body standing still has the same distance every frame.
+    {
+        auto&                                               Bp       = out.bodies;
+        const bool                                          stepping = out.reset || out.steps > 0;
+        std::vector<const ParticleField::GridLiquid::Body*> use;
+        std::size_t                                         verts = 0, tris = 0;
+        for (const auto& b : gl.bodies) {
+            if (use.size() == kLiquidMaxBodies) break;
+            const std::size_t nt = b.indices.size() / 3;
+            if (b.positions.empty() || nt == 0 || nt > kLiquidMaxBodyTriangles) continue;
+            const auto nVerts = static_cast<std::uint32_t>(b.positions.size());
+            if (std::any_of(b.indices.begin(), b.indices.begin() + static_cast<std::ptrdiff_t>(nt * 3),
+                            [&](std::uint32_t i) { return i >= nVerts; }))
+                continue;
+            use.push_back(&b);
+            verts += b.positions.size();
+            tris += nt;
+        }
+        const float band = 3.f * cell_;// the distance's reach: as far as the solids' readers look (the curvature's 3 cells)
+        float       vox  = 0.5f * cell_;
+        // Each body's bounds over the frame's move (its vertices now and as the last frame that stepped left them).
+        std::vector<float>       now;
+        std::vector<std::size_t> counts;
+        for (const auto* b : use) {
+            counts.push_back(b->positions.size());
+            for (const auto& p : b->positions) now.insert(now.end(), {p.x, p.y, p.z, 0.f});
+        }
+        const bool still = out.reset || counts != lastBodyCounts_ || lastBodyPos_.size() != now.size() || frameDt_ <= 0.f;
+        struct Span {
+            float lo[3], hi[3], mean[3];
+            bool  moved;
+        };
+        std::vector<Span> spans(use.size());
+        for (std::size_t i = 0, v = 0; i < use.size(); ++i) {
+            Span& s = spans[i];
+            for (int a = 0; a < 3; ++a) s.lo[a] = 1e30f, s.hi[a] = -1e30f, s.mean[a] = 0.f;
+            s.moved = false;
+            for (std::size_t k = 0; k < counts[i]; ++k, ++v) {
+                for (int a = 0; a < 3; ++a) {
+                    const float p = now[4 * v + a], q = still ? p : lastBodyPos_[4 * v + a];
+                    s.lo[a] = std::min(s.lo[a], std::min(p, q));
+                    s.hi[a] = std::max(s.hi[a], std::max(p, q));
+                    s.mean[a] += p - q;
+                    s.moved |= p != q;
+                }
+            }
+            for (int a = 0; a < 3; ++a) s.mean[a] /= static_cast<float>(counts[i]) * (still ? 1.f : frameDt_);
+        }
+        const auto lattice = [&](const Span& s, float v, std::int32_t n[3], float lo[3]) {
+            const float margin = band + v;
+            for (int a = 0; a < 3; ++a) {
+                lo[a] = box_[a] + std::floor((s.lo[a] - margin - box_[a]) / v) * v;
+                n[a]  = std::max(2, static_cast<std::int32_t>(std::ceil((s.hi[a] + margin - lo[a]) / v)));
+            }
+            return std::size_t(n[0]) * std::size_t(n[1]) * std::size_t(n[2]);
+        };
+        const auto voxelsAt = [&](float v) {
+            std::size_t total = 0;
+            for (const auto& s : spans) {
+                std::int32_t n[3];
+                float        lo[3];
+                total += lattice(s, v, n, lo);
+            }
+            return total;
+        };
+        bool ok = stepping && !use.empty() && ensureBodies(verts, tris, voxelsAt(vox));
+        if (ok) {
+            // More than the buffers hold: the last bodies go (said once); more voxels: coarser ones.
+            while (!use.empty() && (verts > bodyVertCap_ || tris > bodyTriCap_)) {
+                verts -= use.back()->positions.size();
+                tris -= use.back()->indices.size() / 3;
+                now.resize(now.size() - 4 * use.back()->positions.size());
+                counts.pop_back();
+                spans.pop_back();
+                use.pop_back();
+            }
+            for (int k = 0; k < 16 && voxelsAt(vox) > bodyVoxCap_; ++k)
+                vox *= 1.02f * std::cbrt(static_cast<float>(voxelsAt(vox)) / static_cast<float>(bodyVoxCap_));
+            ok = !use.empty();
+        }
+        if (!warnedBodies_ && (use.size() < gl.bodies.size() || vox > 0.5f * cell_)) {
+            warnedBodies_ = true;
+            THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: %zu of %zu bodies are used (at most %u, each with at most %u "
+                         "triangles, every index one of its vertices, within the room the first frame made: %zu "
+                         "vertices, %zu triangles), on voxels of %.4g m (%zu at most)",
+                         use.size(), gl.bodies.size(), kLiquidMaxBodies, kLiquidMaxBodyTriangles, bodyVertCap_,
+                         bodyTriCap_, static_cast<double>(vox), bodyVoxCap_);
+        }
+        if (ok) {
+            std::vector<std::uint32_t> triangles;
+            triangles.reserve(tris * 3);
+            std::uint32_t firstVertex = 0, firstTriangle = 0, firstVoxel = 0;
+            bool          moving      = false;
+            for (std::size_t i = 0; i < use.size(); ++i) {
+                const auto& b  = *use[i];
+                const auto  nt = static_cast<std::uint32_t>(b.indices.size() / 3);
+                triangles.insert(triangles.end(), b.indices.begin(), b.indices.begin() + std::ptrdiff_t(nt) * 3);
+                auto&        g = G.body[i];
+                std::int32_t n[3];
+                float        lo[3];
+                lattice(spans[i], vox, n, lo);
+                const float  glo[4] = {lo[0], lo[1], lo[2], vox};
+                const std::int32_t gn[4] = {n[0], n[1], n[2], static_cast<std::int32_t>(firstVoxel)};
+                const std::uint32_t gm[4] = {firstVertex, static_cast<std::uint32_t>(counts[i]), firstTriangle, nt};
+                const float  gv[4] = {spans[i].mean[0], spans[i].mean[1], spans[i].mean[2], band};
+                std::memcpy(g.lo, glo, sizeof(glo));
+                std::memcpy(g.n, gn, sizeof(gn));
+                std::memcpy(g.mesh, gm, sizeof(gm));
+                std::memcpy(g.vel, gv, sizeof(gv));
+                firstVertex += static_cast<std::uint32_t>(counts[i]);
+                firstTriangle += nt;
+                firstVoxel += static_cast<std::uint32_t>(std::size_t(n[0]) * std::size_t(n[1]) * std::size_t(n[2]));
+                moving |= spans[i].moved && !still;
+            }
+            // The vertices now go into the buffer the last frame's do not hold; on a start into both.
+            bodyCur_  = still ? bodyCur_ : 1 - bodyCur_;
+            Bp.build  = true;
+            Bp.still  = still;
+            Bp.moving = moving;
+            Bp.target = bodyCur_;
+            Bp.now    = now;
+            if (triangles != bodyTriUploaded_) {
+                Bp.triangles     = triangles;
+                bodyTriUploaded_ = std::move(triangles);
+            }
+            const float h3[4] = {static_cast<float>(use.size()), still ? 0.f : frameDt_, 0.f, 0.f};
+            std::memcpy(G.head3, h3, sizeof(h3));
+            std::memcpy(lastBody_, G.body, sizeof(lastBody_));
+            std::memcpy(lastHead3_, h3, sizeof(h3));
+            lastBodyPos_    = std::move(now);
+            lastBodyCounts_ = std::move(counts);
+        } else if (!stepping && !use.empty()) {
+            // No step: the lattices the last frame that stepped built, as they are.
+            std::memcpy(G.body, lastBody_, sizeof(lastBody_));
+            std::memcpy(G.head3, lastHead3_, sizeof(lastHead3_));
+        } else {
+            std::memset(G.head3, 0, sizeof(G.head3));
+            if (use.empty()) {
+                lastBodyPos_.clear();
+                lastBodyCounts_.clear();
+                std::memset(lastHead3_, 0, sizeof(lastHead3_));
+            }
+        }
+        G.bodyNow   = bodyPos_[bodyCur_].address;
+        G.bodyWas   = bodyPos_[1 - bodyCur_].address;
+        G.bodyTri   = bodyTri_.address;
+        G.bodyKey   = bodyKey_.address;
+        G.bodyWind  = bodyWind_.address;
+        G.bodyField = bodyField_.address;
+    }
+
     const size_t nc = std::min<size_t>(gl.colliders.size(), kLiquidMaxColliders);
     const size_t nb = std::min<size_t>(gl.boxes.size(), kLiquidMaxBoxes);
     const size_t nf = std::min<size_t>(gl.fills.size(), kLiquidMaxFills);
@@ -854,6 +1071,20 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
     }
     if (plan.ocean && !plan.oceanHeights.empty())
         vkCmdUpdateBuffer(cb, oceanHeights_.handle, 0, plan.oceanHeights.size() * sizeof(float), plan.oceanHeights.data());
+    // The bodies' vertices now (on a start, as the frame before too) and their triangles when they changed, in updates of
+    // at most 64 KB.
+    if (plan.bodies.build) {
+        const auto update = [&](VkBuffer dst, const void* data, VkDeviceSize bytes) {
+            const auto* p = static_cast<const std::uint8_t*>(data);
+            for (VkDeviceSize at = 0; at < bytes; at += 65536)
+                vkCmdUpdateBuffer(cb, dst, at, std::min<VkDeviceSize>(65536, bytes - at), p + at);
+        };
+        const VkDeviceSize nowBytes = plan.bodies.now.size() * sizeof(float);
+        update(bodyPos_[plan.bodies.target].handle, plan.bodies.now.data(), nowBytes);
+        if (plan.bodies.still) update(bodyPos_[1 - plan.bodies.target].handle, plan.bodies.now.data(), nowBytes);
+        if (!plan.bodies.triangles.empty())
+            update(bodyTri_.handle, plan.bodies.triangles.data(), plan.bodies.triangles.size() * sizeof(std::uint32_t));
+    }
     sparse_ = plan.sparse;
     if (plan.reset) {
         for (Buffer* b : {&vel_[0], &vel_[1], &pressure_, &solid_, &cells_, &surface_, &whiteState_, &whiteBlocks_,
@@ -878,8 +1109,10 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
     meshOnLast_ = plan.mesh.on;
     fromTransfer(cb);
 
-    // The solids (capsules, boxes, vessels), rasterised once for all of this frame's steps.
-    if (plan.globals.head[0] + plan.globals.head[1] + plan.globals.head2[0] > 0.5f) {
+    // The solids (capsules, boxes, vessels, bodies), rasterised once for all of this frame's steps: the bodies' lattices
+    // first, at the frame's pose.
+    if (plan.bodies.build) buildBodies(cb, pl, plan, 0.f);
+    if (plan.globals.head[0] + plan.globals.head[1] + plan.globals.head2[0] + plan.globals.head3[0] > 0.5f) {
         bind(pl.solid);
         push();
         vkCmdDispatch(cb, cx, cy, cz);
@@ -904,6 +1137,9 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
 
     std::uint32_t count = plan.countBefore;
     for (std::uint32_t s = 0; s < plan.steps; ++s) step(cb, pl, plan, s, count);
+    // A moving body's lattices, which the last step built where it stood, back at the frame's pose for the surface and
+    // the whitewater (and drawn there).
+    if (plan.bodies.moving && plan.steps > 0) buildBodies(cb, pl, plan, 0.f);
 
     // The band: the sea's water above its surface freed, what is missing below it topped up.
     if (plan.ocean && plan.steps > 0) band(cb, pl, plan, false);
@@ -1048,18 +1284,18 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
     pc        = LiquidPc{};
     pc.globals = globals_.address;
     pc.count  = count;
-    // The step's time from the frame's (the middle of the step): where the moving vessels stand in it, their mask
-    // rasterised again for it once the particles are listed (only when one moves: a still vessel's is the frame's).
-    {
-        const float stepT = (static_cast<float>(s) + 0.5f - static_cast<float>(plan.steps)) * plan.globals.phys[3];
-        std::memcpy(&pc.stepT, &stepT, sizeof(float));
-    }
-    bool moving = false;
+    // The step's time from the frame's (the middle of the step): where the moving vessels and bodies stand in it, their
+    // mask rasterised again for it once the particles are listed (only when one moves: a still one's is the frame's).
+    const float stepT = (static_cast<float>(s) + 0.5f - static_cast<float>(plan.steps)) * plan.globals.phys[3];
+    std::memcpy(&pc.stepT, &stepT, sizeof(float));
+    bool moving = plan.bodies.moving;
     for (int i = 0; i < static_cast<int>(plan.globals.head2[0]) && !moving; ++i) {
         const auto& v = plan.globals.vessel[i];
         moving = v.vel[0] != 0.f || v.vel[1] != 0.f || v.vel[2] != 0.f || v.spin[0] != 0.f || v.spin[1] != 0.f ||
                  v.spin[2] != 0.f;
     }
+    // A moving body's lattices where it stands in the step, for the step's mask and every solid the step reads.
+    if (plan.bodies.moving) buildBodies(cb, pl, plan, stepT);
 
     // P2G into cleared sums, by block of kBin^3 cells. The sweeps' list counts are cleared with them. With surface
     // tension the surface (and its curvature) comes first, from where the particles start the step, sorted the same.

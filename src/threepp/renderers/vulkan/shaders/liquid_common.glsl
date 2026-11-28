@@ -101,6 +101,12 @@ struct LVessel {// a solid of revolution about its axis: its profile swept round
     vec4 rot; // its turn from upright about its foot, a quaternion (xyz, w)
     vec4 spin;// xyz its angular velocity (rad/s, world, about its foot)
 };
+struct LBody {// GridLiquid::Body: a closed mesh, and the lattice its distance is built on (liquid_body.comp)
+    vec4  lo;  // xyz the lattice's world minimum, w its voxel's side (m)
+    ivec4 n;   // xyz voxels per axis (x fastest, then y), w its first voxel in bodyKey, bodyWind and bodyField
+    uvec4 mesh;// x its first vertex in bodyNow and bodyWas, y its vertices, z its first triangle in bodyTri, w its triangles
+    vec4  vel; // xyz its mean velocity (m/s), w the band its distance is made out to (m)
+};
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Globals {
     ivec4    res; // xyz cells per axis
@@ -190,6 +196,17 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     uint64_t surfTmp;   // float per cell: the surface's scratch (its distance's and its smoothing's rounds)
     uint64_t mcPhiCache;// float per cell: the distance the mesh's cubes cut (mcPhiOf at corner c + 1), once a frame
     uvec4    blocks;    // xyz blocks per axis, w 1: the grid's passes run on the list (0: on every block)
+    // THE BODIES (GridLiquid::Body, liquid_body.comp): each one's mesh and lattice, their vertices now and the frame
+    // before, their triangles, and over the lattices' voxels the nearest triangle, the surface's crossings and the field
+    // the solids are read from.
+    LBody    bodies[4];// kLiquidMaxBodies
+    uint64_t bodyNow;  // vec4 per vertex: where the frame's pose puts it (xyz, world)
+    uint64_t bodyWas;  // vec4 per vertex: where the last frame that stepped put it (bodyNow's on a start)
+    uint64_t bodyTri;  // uint per corner, three a triangle, into its body's own vertices
+    uint64_t bodyKey;  // uint per voxel: the nearest triangle within the band (its distance's 12 bits over its 20)
+    uint64_t bodyWind; // int per voxel: the surface's crossings of the voxel's column just above it, out minus in
+    uint64_t bodyField;// vec4 per voxel: x the signed distance (m, within the band), yzw the surface's velocity there
+    vec4     head3;    // x bodies, y the frame's dt the bodies move over from bodyWas to bodyNow (s; 0: still)
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer Vec4Buf { vec4 v[]; };
@@ -229,7 +246,7 @@ void setup() {
     gH       = G.box.w;
     gGravity = G.phys.xyz;
     gDt      = G.phys.w;
-    gSolids  = G.head.x + G.head.y + G.head2.x > 0.5;
+    gSolids  = G.head.x + G.head.y + G.head2.x + G.head3.x > 0.5;
     gOpen    = uint(G.ocean0.x + 0.5);
     gStepT   = uintBitsToFloat(pc.stepT);
 }
@@ -328,6 +345,44 @@ bool inVessel(int i, vec3 w) {
     return inside && vesselSdf(i, w, 1e9) > 0.0;
 }
 
+// A body's vertex k (its own numbering) at the step's time: back from the frame's pose along the straight line from
+// where the last frame that stepped left it (gStepT, like a vessel's foot).
+vec3 bodyVertex(LBody B, uint k) {
+    const uint  i   = B.mesh.x + k;
+    const vec3  now = Vec4Buf(G.bodyNow).v[i].xyz;
+    const float fdt = G.head3.y;
+    if (fdt <= 0.0) return now;
+    return now + (now - Vec4Buf(G.bodyWas).v[i].xyz) * (gStepT / fdt);
+}
+vec3 bodyVertexVelocity(LBody B, uint k) {
+    const uint  i   = B.mesh.x + k;
+    const float fdt = G.head3.y;
+    return fdt > 0.0 ? (Vec4Buf(G.bodyNow).v[i].xyz - Vec4Buf(G.bodyWas).v[i].xyz) / fdt : vec3(0.0);
+}
+
+// Body i's signed distance at world point w, trilinear over its lattice's voxel centres (beyond the lattice, the band
+// plus the way to the lattice: a lower bound, as far as any solid's reader looks), and its surface's velocity there.
+float bodySdf(int i, vec3 w, out vec3 vel) {
+    const LBody B      = G.bodies[i];
+    const vec3  hi     = B.lo.xyz + vec3(B.n.xyz) * B.lo.w;
+    const vec3  beyond = max(max(B.lo.xyz - w, w - hi), vec3(0.0));
+    vel                = B.vel.xyz;
+    if (beyond.x + beyond.y + beyond.z > 0.0) return B.vel.w + length(beyond);
+    const vec3  q  = clamp((w - B.lo.xyz) / B.lo.w - 0.5, vec3(0.0), vec3(B.n.xyz - 1));
+    const ivec3 b0 = min(ivec3(floor(q)), max(B.n.xyz - 2, ivec3(0)));
+    const vec3  f  = q - vec3(b0);
+    Vec4Buf     F  = Vec4Buf(G.bodyField);
+    vec4        s  = vec4(0.0);
+    for (int k = 0; k < 8; ++k) {
+        const ivec3 o  = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        const vec3  wv = mix(1.0 - f, f, vec3(o));
+        const ivec3 c  = min(b0 + o, B.n.xyz - 1);
+        s += wv.x * wv.y * wv.z * F.v[B.n.w + c.x + B.n.x * (c.y + B.n.y * c.z)];
+    }
+    vel = s.yzw;
+    return s.x;
+}
+
 // Signed distance to the nearest solid (negative inside) and that solid's surface velocity.
 float solidSdf(vec3 w, out vec3 vel) {
     float best = 1e9;
@@ -360,6 +415,15 @@ float solidSdf(vec3 w, out vec3 vel) {
         if (d < best) {
             best = d;
             vel  = vesselVelocity(G.vessels[i], w);
+        }
+    }
+    const int nbo = int(G.head3.x);
+    for (int i = 0; i < nbo; ++i) {
+        vec3        bv;
+        const float d = bodySdf(i, w, bv);
+        if (d < best) {
+            best = d;
+            vel  = bv;
         }
     }
     return best;

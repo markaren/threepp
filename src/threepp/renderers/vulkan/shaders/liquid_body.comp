@@ -1,0 +1,183 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// THE BODIES (GridLiquid::Body): body pc.parity's signed distance and its surface's velocity on its lattice, for the
+// step's time (gStepT: its vertices back along their frame's move), in three passes.
+//
+//   pc.n 0  the lattice cleared: no triangle near any voxel, no crossing in any column (a thread a voxel).
+//   pc.n 1  a workgroup a triangle. THE BAND: every voxel within the band of the triangle keeps the nearest triangle,
+//           its distance's 12 bits over the triangle's 20 (atomicMin: the nearest wins, and of two as near the first).
+//           THE COLUMNS: the triangle's shadow on x-z covers the centres of some columns of voxels; where it crosses
+//           each one it adds its facing (1 facing up, the way out of the body going up; -1 facing down) to the highest
+//           voxel under the crossing. The test is exact, so a column through an edge or a corner two triangles share
+//           is counted by one of them, never both or neither: the corners are snapped to 1/256 of a voxel, the edge
+//           functions are integers, and a centre on an edge or a corner goes to the triangle the point a hair off it
+//           (+x, then +z) lies in.
+//   pc.n 2  a thread a column, top down: the crossings above each voxel summed (how many times the surface winds
+//           round it: above 0 inside), its distance and velocity from its nearest triangle (the closest point on it,
+//           its vertices' velocities by their weights there), or beyond the band of every triangle the band and the
+//           body's mean velocity.
+
+layout(local_size_x = 64) in;
+
+// The point of triangle abc nearest p, as weights of a, b and c (Ericson, Real-Time Collision Detection 5.1.5).
+vec3 nearestOnTriangle(vec3 p, vec3 a, vec3 b, vec3 c) {
+    const vec3  ab = b - a, ac = c - a, ap = p - a;
+    const float d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0.0 && d2 <= 0.0) return vec3(1.0, 0.0, 0.0);
+    const vec3  bp = p - b;
+    const float d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0.0 && d4 <= d3) return vec3(0.0, 1.0, 0.0);
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+        const float v = d1 / (d1 - d3);
+        return vec3(1.0 - v, v, 0.0);
+    }
+    const vec3  cp = p - c;
+    const float d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0.0 && d5 <= d6) return vec3(0.0, 0.0, 1.0);
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+        const float w = d2 / (d2 - d6);
+        return vec3(1.0 - w, 0.0, w);
+    }
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0) {
+        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return vec3(0.0, 1.0 - w, w);
+    }
+    const float sum = va + vb + vc;
+    if (!(sum > 0.0)) return vec3(1.0, 0.0, 0.0);// a triangle with no area: the regions above hold every point of it
+    const float v = vb / sum, w = vc / sum;
+    return vec3(1.0 - v - w, v, w);
+}
+
+// Twice the signed area of (u, v, p) on x-z, exactly: positive with p to the left of u -> v.
+int64_t edgeFn(ivec2 u, ivec2 v, ivec2 p) {
+    return int64_t(v.x - u.x) * int64_t(p.y - u.y) - int64_t(v.y - u.y) * int64_t(p.x - u.x);
+}
+// Does a centre on edge u -> v (its function 0) belong to the triangle on its left: is the point a hair off it, along
+// +x then +z, to the left of it?
+bool ownsEdge(ivec2 u, ivec2 v) {
+    const ivec2 d = v - u;
+    return d.y < 0 || (d.y == 0 && d.x > 0);
+}
+
+uint voxelIdx(LBody B, ivec3 c) { return uint(B.n.w + c.x + B.n.x * (c.y + B.n.y * c.z)); }
+
+// A thread's place in a pass of one thread an element, its workgroups in rows of at most 65535 (LiquidGrid's
+// bodyGroups).
+uint flatId() { return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x; }
+
+void main() {
+    setup();
+    const LBody B = G.bodies[pc.parity];
+    UintBuf     K = UintBuf(G.bodyKey);
+    IntBuf      W = IntBuf(G.bodyWind);
+
+    if (pc.n == 0u) {
+        const uint id = flatId();
+        if (id >= uint(B.n.x * B.n.y * B.n.z)) return;
+        K.v[uint(B.n.w) + id] = 0xFFFFFFFFu;
+        W.v[uint(B.n.w) + id] = 0;
+        return;
+    }
+
+    const float vox = B.lo.w, band = B.vel.w;
+    UintBuf     T   = UintBuf(G.bodyTri);
+
+    if (pc.n == 2u) {
+        const uint id = flatId();
+        if (id >= uint(B.n.x * B.n.z)) return;
+        const int x = int(id % uint(B.n.x)), z = int(id / uint(B.n.x));
+        Vec4Buf   F = Vec4Buf(G.bodyField);
+        int       wind = 0;
+        for (int y = B.n.y - 1; y >= 0; --y) {
+            const uint vi = voxelIdx(B, ivec3(x, y, z));
+            wind += W.v[vi];
+            const uint key = K.v[vi];
+            float      d   = band;
+            vec3       vel = B.vel.xyz;
+            if (key != 0xFFFFFFFFu) {
+                const uint t  = key & 0xFFFFFu;
+                const uint i0 = T.v[3u * (B.mesh.z + t)], i1 = T.v[3u * (B.mesh.z + t) + 1u], i2 = T.v[3u * (B.mesh.z + t) + 2u];
+                const vec3 a = bodyVertex(B, i0), b = bodyVertex(B, i1), c = bodyVertex(B, i2);
+                const vec3 p = B.lo.xyz + (vec3(x, y, z) + 0.5) * vox;
+                const vec3 l = nearestOnTriangle(p, a, b, c);
+                d            = min(length(p - (l.x * a + l.y * b + l.z * c)), band);
+                vel = l.x * bodyVertexVelocity(B, i0) + l.y * bodyVertexVelocity(B, i1) + l.z * bodyVertexVelocity(B, i2);
+            }
+            F.v[vi] = vec4(wind > 0 ? -d : d, vel);
+        }
+        return;
+    }
+
+    // pc.n 1: a triangle.
+    const uint t = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (t >= B.mesh.w) return;
+    const uint base = 3u * (B.mesh.z + t);
+    const vec3 a = bodyVertex(B, T.v[base]), b = bodyVertex(B, T.v[base + 1u]), c = bodyVertex(B, T.v[base + 2u]);
+
+    // The band.
+    {
+        const ivec3 v0   = max(ivec3(floor((min(min(a, b), c) - band - B.lo.xyz) / vox - 0.5)), ivec3(0));
+        const ivec3 v1   = min(ivec3(ceil((max(max(a, b), c) + band - B.lo.xyz) / vox - 0.5)), B.n.xyz - 1);
+        const ivec3 span = v1 - v0 + 1;
+        if (all(greaterThan(span, ivec3(0)))) {
+            const uint total = uint(span.x * span.y * span.z);
+            for (uint k = gl_LocalInvocationID.x; k < total; k += gl_WorkGroupSize.x) {
+                const ivec3 cv = v0 + ivec3(int(k % uint(span.x)), int((k / uint(span.x)) % uint(span.y)),
+                                            int(k / uint(span.x * span.y)));
+                const vec3  p  = B.lo.xyz + (vec3(cv) + 0.5) * vox;
+                const vec3  l  = nearestOnTriangle(p, a, b, c);
+                const float d  = length(p - (l.x * a + l.y * b + l.z * c));
+                if (d >= band) continue;
+                const uint key = (min(uint(d / band * 4096.0), 4095u) << 20) | t;
+                const uint vi  = voxelIdx(B, cv);
+                if (key < K.v[vi]) atomicMin(K.v[vi], key);// a stale read is never below the minimum: only a skip
+            }
+        }
+    }
+
+    // The columns. Snapped to 1/256 of a voxel on x-z, the lattice's minimum at 0; a column's centre is at
+    // (2 i + 1) * 128.
+    ivec2 A  = ivec2(round((a.xz - B.lo.xz) / vox * 256.0));
+    ivec2 Bq = ivec2(round((b.xz - B.lo.xz) / vox * 256.0));
+    ivec2 C  = ivec2(round((c.xz - B.lo.xz) / vox * 256.0));
+    const int64_t area0 = edgeFn(A, Bq, C);
+    if (area0 == 0l) return;// edge on to the columns: it crosses none
+    // Wound counter-clockwise from outside, the triangle faces up (its normal's y = -area0) when it is clockwise on x-z.
+    const int facing = area0 < 0l ? 1 : -1;
+    float     ya = a.y, yb = b.y, yc = c.y;
+    if (area0 < 0l) {// counter-clockwise on x-z from here on: inside is left of every edge
+        const ivec2 s = Bq;
+        Bq            = C;
+        C             = s;
+        const float r = yb;
+        yb            = yc;
+        yc            = r;
+    }
+    const int64_t area = area0 < 0l ? -area0 : area0;
+    const ivec2   lo2  = min(min(A, Bq), C), hi2 = max(max(A, Bq), C);
+    // The columns whose centres lie in the snapped bounds: (2 i + 1) * 128 in [lo, hi].
+    const int i0 = max((lo2.x - 128 + 255) >> 8, 0), i1 = min((hi2.x - 128) >> 8, B.n.x - 1);
+    const int k0 = max((lo2.y - 128 + 255) >> 8, 0), k1 = min((hi2.y - 128) >> 8, B.n.z - 1);
+    if (i1 < i0 || k1 < k0) return;
+    const bool  oA = ownsEdge(Bq, C), oB = ownsEdge(C, A), oC = ownsEdge(A, Bq);
+    const int   ni = i1 - i0 + 1;
+    const uint  cols = uint(ni * (k1 - k0 + 1));
+    const float fa = float(area);
+    for (uint k = gl_LocalInvocationID.x; k < cols; k += gl_WorkGroupSize.x) {
+        const int   i = i0 + int(k % uint(ni)), kz = k0 + int(k / uint(ni));
+        const ivec2 P = ivec2(i * 256 + 128, kz * 256 + 128);
+        const int64_t w0 = edgeFn(Bq, C, P), w1 = edgeFn(C, A, P), w2 = edgeFn(A, Bq, P);
+        if (w0 < 0l || w1 < 0l || w2 < 0l) continue;
+        if ((w0 == 0l && !oA) || (w1 == 0l && !oB) || (w2 == 0l && !oC)) continue;
+        const float y  = (float(w0) * ya + float(w1) * yb + float(w2) * yc) / fa;
+        // The highest voxel whose centre lies under the crossing; one above the lattice counts for the whole column.
+        const int   j0 = min(int(ceil((y - B.lo.y) / vox - 0.5)) - 1, B.n.y - 1);
+        if (j0 < 0) continue;
+        atomicAdd(W.v[voxelIdx(B, ivec3(i, j0, kz))], facing);
+    }
+}

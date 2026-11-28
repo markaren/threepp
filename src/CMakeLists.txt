@@ -1417,6 +1417,8 @@ if (THREEPP_WITH_VULKAN)
     # staggered grid, every array a buffer by device address. See
     # LiquidGrid.{hpp,cpp} and shaders/liquid_common.glsl.
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_solid.comp" kLiquidSolidCompSpv)
+    # A body of any shape (GridLiquid::Body): its signed distance built from its triangles on a lattice round it.
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_body.comp" kLiquidBodyCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_seed.comp" kLiquidSeedCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_emit.comp" kLiquidEmitCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_p2g.comp" kLiquidP2gCompSpv)

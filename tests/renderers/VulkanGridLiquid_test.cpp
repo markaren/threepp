@@ -1,0 +1,284 @@
+// VulkanGridLiquid_test — what the grid liquid's bodies (ParticleField::GridLiquid::Body, shaders/liquid_body.comp) must
+// do, measured on the solver's own state (VulkanRenderer::readGridLiquid) against the shapes' exact distances.
+//
+//   A  still torus   a torus tilted under still water, its mesh closed and wound counter-clockwise from outside: no
+//                    particle lies inside its tube, the cells deep in the tube are the solid's, and the water fills
+//                    the hole through it and the space round it (the inside counted down each column of voxels
+//                    crosses the surface four times through a torus)
+//   B  moving ball   a ball driven through the water at a cell a step: after every frame no particle lies inside
+//                    it, and no particle is lost
+//
+// Every case prints its numbers before its verdict, so a failure says by how much. An argument runs only the cases
+// it names: `VulkanGridLiquid_test B`.
+//
+// Plain exit-code program (not Catch2), like the other Vulkan tests here. Exits 42 (CTest "Skipped") when no Vulkan
+// device is available.
+
+#include "threepp/threepp.hpp"
+
+#include "threepp/objects/ParticleField.hpp"
+#include "threepp/renderers/VulkanRenderer.hpp"
+#include "threepp/renderers/vulkan/ValidationReport.hpp"
+#include "vulkan_test_util.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace threepp;
+
+namespace {
+
+    using vktest::check;
+    using vktest::kSkipCode;
+
+    using State = VulkanRenderer::GridLiquidState;
+    using Body  = ParticleField::GridLiquid::Body;
+
+    struct Rig {
+        Canvas&            canvas;
+        VulkanRenderer&    renderer;
+        Scene&             scene;
+        PerspectiveCamera& camera;
+        void               render() { canvas.animateOnce([&] { renderer.render(scene, camera); }); }
+    };
+
+    // A closed surface from a grid of (u, v) points, both directions wrapping (`poles` false: a torus) or u wrapping
+    // between two poles (true: a ball), wound counter-clockwise seen from outside by the `outward` direction at each
+    // triangle's centre.
+    Body surface(int nu, int nv, bool poles, const std::function<Vector3(float, float)>& at,
+                 const std::function<Vector3(const Vector3&)>& outward) {
+        Body b;
+        const auto id = [&](int i, int j) { return std::uint32_t(((i % nu) + nu) % nu + nu * j); };
+        const int  rows = poles ? nv - 1 : nv;// the ball's rows lie between its poles
+        for (int j = 0; j < rows; ++j)
+            for (int i = 0; i < nu; ++i) {
+                const float u = 2.f * math::PI * float(i) / float(nu);
+                const float v = poles ? math::PI * float(j + 1) / float(nv) : 2.f * math::PI * float(j) / float(nv);
+                b.positions.push_back(at(u, v));
+            }
+        const auto tri = [&](std::uint32_t a, std::uint32_t c, std::uint32_t d) {
+            const Vector3 &pa = b.positions[a], &pc = b.positions[c], &pd = b.positions[d];
+            const Vector3  n  = Vector3().subVectors(pc, pa).cross(Vector3().subVectors(pd, pa));
+            const Vector3  m  = (pa + pc + pd) * (1.f / 3.f);
+            if (n.dot(outward(m)) >= 0.f) b.indices.insert(b.indices.end(), {a, c, d});
+            else b.indices.insert(b.indices.end(), {a, d, c});
+        };
+        for (int j = 0; j + 1 < rows || (!poles && j < rows); ++j)
+            for (int i = 0; i < nu; ++i) {
+                const std::uint32_t a = id(i, j), c = id(i + 1, j), d = id(i + 1, (j + 1) % rows), e = id(i, (j + 1) % rows);
+                tri(a, c, d);
+                tri(a, d, e);
+            }
+        if (poles) {
+            const auto north = std::uint32_t(b.positions.size()), south = north + 1;
+            b.positions.push_back(at(0.f, 0.f));
+            b.positions.push_back(at(0.f, math::PI));
+            for (int i = 0; i < nu; ++i) {
+                tri(north, id(i, 0), id(i + 1, 0));
+                tri(south, id(i, rows - 1), id(i + 1, rows - 1));
+            }
+        }
+        return b;
+    }
+
+    // A tank of still water (the box's bottom three quarters), `res` cells along its 0.2 m side.
+    std::shared_ptr<ParticleField> tank(Rig& rig, std::uint32_t res, float stepDt) {
+        auto  field = ParticleField::createGridLiquid(Vector3(0.f, 0.1f, 0.f), Vector3(0.1f, 0.1f, 0.1f), res, 1024u);
+        auto& gl    = field->gridLiquid();
+        gl.stepDt           = stepDt;
+        gl.maxStepsPerFrame = 64;
+        gl.maxParticles     = res * res * res * 8;
+        gl.whitewater.enabled = false;
+        gl.fills.push_back({Vector3(-0.1f, 0.f, -0.1f), Vector3(0.1f, 0.15f, 0.1f), Vector3()});
+        rig.scene.add(field);
+        return field;
+    }
+
+    struct Tally {
+        std::size_t live = 0, inside = 0;// live particles, and those deeper than the tolerance inside the shape
+        double      deepest = 0.0;       // m, the deepest of them
+    };
+    Tally tally(const State& s, const std::function<float(const Vector3&)>& sdf, float tolerance) {
+        Tally t;
+        for (std::uint32_t k = 0; k < s.particles; ++k) {
+            if (s.positions[4 * k + 3] < 0.f) continue;
+            ++t.live;
+            const float d = sdf(Vector3(s.positions[4 * k], s.positions[4 * k + 1], s.positions[4 * k + 2]));
+            if (d < -tolerance) {
+                ++t.inside;
+                t.deepest = std::max(t.deepest, double(-d));
+            }
+        }
+        return t;
+    }
+
+    void caseStillTorus(Rig& rig) {
+        std::printf("\nA  still torus\n");
+        constexpr std::uint32_t kRes = 64;
+        const float             h    = 0.2f / float(kRes);
+        auto                    field = tank(rig, kRes, 1.f / 240.f);
+        auto&                   gl    = field->gridLiquid();
+        // Major radius 4 cm, tube 1.5 cm, centred 7 cm up and turned 30 degrees about x.
+        const Vector3    centre(0.f, 0.07f, 0.f);
+        const float      R = 0.04f, r = 0.015f, tilt = math::degToRad(30.f), ct = std::cos(tilt), st = std::sin(tilt);
+        const auto       toWorld = [&](const Vector3& q) { return centre + Vector3(q.x, ct * q.y - st * q.z, st * q.y + ct * q.z); };
+        const auto       toLocal = [&](const Vector3& w) {
+            const Vector3 p = w - centre;
+            return Vector3(p.x, ct * p.y + st * p.z, -st * p.y + ct * p.z);
+        };
+        const auto sdf = [&](const Vector3& w) {
+            const Vector3 q = toLocal(w);
+            return std::hypot(std::hypot(q.x, q.z) - R, q.y) - r;
+        };
+        gl.bodies.push_back(surface(
+                96, 32, false,
+                [&](float u, float v) {
+                    return toWorld(Vector3((R + r * std::cos(v)) * std::cos(u), r * std::sin(v), (R + r * std::cos(v)) * std::sin(u)));
+                },
+                [&](const Vector3& m) {
+                    const Vector3 q = toLocal(m);
+                    const float   l = std::hypot(q.x, q.z);
+                    return toWorld(q - Vector3(q.x / l * R, 0.f, q.z / l * R)) - centre;
+                }));
+        std::printf("  the torus: %zu vertices, %zu triangles; cells of %.2f mm\n", gl.bodies[0].positions.size(),
+                    gl.bodies[0].indices.size() / 3, double(h) * 1000.0);
+
+        gl.time = 0.0;
+        rig.render();// starts the clock
+        for (int f = 1; f <= 15; ++f) {
+            gl.time = f / 30.0;
+            rig.render();
+        }
+        State s;
+        if (!rig.renderer.readGridLiquid(*field, s, true, true)) {
+            check(false, "A: the solver's state could not be read");
+            rig.scene.remove(*field);
+            return;
+        }
+        const Tally t = tally(s, sdf, 0.25f * h);
+        std::printf("  %zu live particles, %zu more than a quarter cell inside the tube (deepest %.2f mm)\n", t.live, t.inside,
+                    t.deepest * 1000.0);
+        check(t.live > 0 && t.inside == 0, "A: no particle lies inside the tube");
+
+        // The cells: deep in the tube the solid's, clear of it and under the water the water's, the hole through it
+        // too (its middle is R - r from the tube).
+        std::size_t deep = 0, deepSolid = 0, clear = 0, clearWater = 0, hole = 0, holeWater = 0;
+        const int   rx = s.resolution[0], ry = s.resolution[1], rz = s.resolution[2];
+        for (int z = 0; z < rz; ++z)
+            for (int y = 0; y < ry; ++y)
+                for (int x = 0; x < rx; ++x) {
+                    const Vector3 w = s.boxMin + Vector3(float(x) + 0.5f, float(y) + 0.5f, float(z) + 0.5f) * s.cellSize;
+                    const auto    kind = s.cells[x + rx * (y + ry * z)];
+                    const float   d    = sdf(w);
+                    if (d < -0.75f * h) {
+                        ++deep;
+                        deepSolid += kind == 2u;
+                    } else if (d > 1.5f * h && w.y < 0.15f - 3.f * h && w.y > 2.f * h) {
+                        ++clear;
+                        clearWater += kind == 1u;
+                        const Vector3 q = toLocal(w);
+                        if (std::hypot(q.x, q.z) < R - r - 1.5f * h && std::abs(q.y) < r) ++hole, holeWater += kind == 1u;
+                    }
+                }
+        std::printf("  cells deep in the tube: %zu, the solid's %zu; clear of it under the water: %zu, water %zu; in the "
+                    "hole: %zu, water %zu\n", deep, deepSolid, clear, clearWater, hole, holeWater);
+        check(deep > 0 && deepSolid == deep, "A: every cell deep in the tube is the solid's");
+        check(hole > 0 && holeWater == hole, "A: the hole through the torus is water");
+        check(clear > 0 && double(clearWater) >= 0.999 * double(clear), "A: the water round the torus is water (99.9 %)");
+        rig.scene.remove(*field);
+        rig.render();
+    }
+
+    void caseMovingBall(Rig& rig) {
+        std::printf("\nB  moving ball\n");
+        constexpr std::uint32_t kRes = 64;
+        const float             h = 0.2f / float(kRes), stepDt = 1.f / 480.f;
+        auto                    field = tank(rig, kRes, stepDt);
+        auto&                   gl    = field->gridLiquid();
+        // 2 cm across, driven along x at a cell a step (1.5 m/s), 7 cm up, from one side of the tank to the other.
+        const float  rad = 0.02f, speed = h / stepDt;
+        const auto   centreAt = [&](double t) { return Vector3(-0.06f + speed * float(std::max(t - 0.2, 0.0)), 0.07f, 0.01f); };
+        const Body   unit     = surface(48, 24, true,
+                                        [&](float u, float v) {
+                                      return Vector3(std::sin(v) * std::cos(u), std::cos(v), std::sin(v) * std::sin(u));
+                                  },
+                                        [](const Vector3& m) { return m; });
+        const auto pose = [&](double t) {
+            const Vector3 c = centreAt(t);
+            auto&         b = gl.bodies.front();
+            for (std::size_t k = 0; k < unit.positions.size(); ++k) b.positions[k] = c + unit.positions[k] * rad;
+        };
+        gl.bodies.push_back(unit);
+        pose(0.0);
+        gl.time = 0.0;
+        rig.render();
+        std::size_t first = 0, worst = 0;
+        double      deepest = 0.0;
+        bool        read    = true;
+        // Still for 0.2 s, then across for 0.067 s: 10 cm, its far side still 4 cm from the wall.
+        for (int f = 1; f <= 8; ++f) {
+            const double t = f / 30.0;
+            pose(t);
+            gl.time = t;
+            rig.render();
+            State s;
+            if (!rig.renderer.readGridLiquid(*field, s, true, false)) {
+                read = false;
+                break;
+            }
+            const Vector3 c     = centreAt(t);
+            const Tally   tl    = tally(s, [&](const Vector3& w) { return w.distanceTo(c) - rad; }, 0.5f * h);
+            if (f == 1) first = tl.live;
+            worst   = std::max(worst, tl.inside);
+            deepest = std::max(deepest, tl.deepest);
+            std::printf("  t %.3f s, ball at x %+.3f: %zu live, %zu more than half a cell inside (deepest %.2f mm)\n", t, double(c.x),
+                        tl.live, tl.inside, tl.deepest * 1000.0);
+            if (tl.live != first) {
+                check(false, "B: no particle is lost (" + std::to_string(tl.live) + " live, " + std::to_string(first) + " at first)");
+                read = false;
+                break;
+            }
+        }
+        check(read, "B: the solver's state was read every frame and no particle was lost");
+        check(worst == 0, "B: after every frame no particle lies inside the moving ball");
+        rig.scene.remove(*field);
+        rig.render();
+    }
+
+}// namespace
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+
+    auto gpu = vktest::openHeadlessVulkan("VulkanGridLiquid_test", 96, 96);
+    if (!gpu) return kSkipCode;
+    VulkanRenderer& renderer = *gpu.renderer;
+    vktest::pinNativeOutput(renderer);
+
+    Scene scene;
+    scene.add(AmbientLight::create(0xffffff, 1.f));
+    auto camera = PerspectiveCamera::create(60.f, 1.f, 0.01f, 10.f);
+    camera->position.set(0.f, 0.1f, 0.6f);
+    camera->lookAt(Vector3(0.f, 0.1f, 0.f));
+    Rig rig{*gpu.canvas, renderer, scene, *camera};
+
+    const std::uint32_t errorsBefore = vulkan::validationErrorCount();
+    const std::string   only = argc > 1 ? argv[1] : "";
+    const auto          want = [&](char c) { return only.empty() || only.find(c) != std::string::npos; };
+    if (want('A')) caseStillTorus(rig);
+    if (want('B')) caseMovingBall(rig);
+
+    std::printf("\n");
+    if (vulkan::validationActive()) {
+        const std::uint32_t errs = vulkan::validationErrorCount() - errorsBefore;
+        check(errs == 0, "the solver provokes no validation errors (" + std::to_string(errs) + ")");
+    } else {
+        std::printf("[note] no validation layer (THREEPP_VULKAN_VALIDATION=1 asks for it): the zero-error check did not run\n");
+    }
+    std::printf("\n%s: %d check(s) failed\n", vktest::failures ? "FAILED" : "OK", vktest::failures);
+    return vktest::failures ? 1 : 0;
+}

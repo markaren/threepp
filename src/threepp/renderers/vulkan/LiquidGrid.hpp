@@ -39,6 +39,8 @@ namespace threepp::vulkan {
     inline constexpr std::uint32_t kLiquidMaxSources   = 16;
     inline constexpr std::uint32_t kLiquidMaxVessels   = 4;
     inline constexpr std::uint32_t kLiquidMaxVesselPoints = 64;// all the vessels' profile points together
+    inline constexpr std::uint32_t kLiquidMaxBodies       = 4;
+    inline constexpr std::uint32_t kLiquidMaxBodyTriangles = 1u << 20;// a body's: the key's 20 bits (liquid_body.comp)
 
     // Mirrors `Pc` in shaders/liquid_common.glsl.
     struct LiquidPc {
@@ -98,6 +100,18 @@ namespace threepp::vulkan {
         // blocks per axis and w 1 when the grid's passes run on the list.
         std::uint64_t blockFlags, blockList, resetList, blockArgs, surfTmp, mcPhiCache;
         std::uint32_t blocks[4];
+        // The bodies (liquid_body.comp): each one's lattice (its world minimum and voxel's side; its voxels per axis
+        // and its first voxel), its mesh (first vertex, vertices, first triangle, triangles), its mean velocity and the
+        // band its distance is made out to. Their vertices now and before, their triangles, the lattices' nearest
+        // triangles, crossings and fields; x the bodies, y the frame's dt they move over.
+        struct Body {
+            float         lo[4];
+            std::int32_t  n[4];
+            std::uint32_t mesh[4];
+            float         vel[4];
+        } body[kLiquidMaxBodies];
+        std::uint64_t bodyNow, bodyWas, bodyTri, bodyKey, bodyWind, bodyField;
+        float         head3[4];
     };
     static_assert(offsetof(LiquidGpuGlobals, particles) == 240, "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, col) == 432, "LiquidGpuGlobals layout drift");
@@ -106,8 +120,11 @@ namespace threepp::vulkan {
                   "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, binCount) == offsetof(LiquidGpuGlobals, mcTri) + 80, "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, vessel) == offsetof(LiquidGpuGlobals, mcTri) + 160, "LiquidGpuGlobals layout drift");
-    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, mcTri) + 160 + 80 * kLiquidMaxVessels +
-                                                      8 * kLiquidMaxVesselPoints + 16 + 64,
+    static_assert(offsetof(LiquidGpuGlobals, body) == offsetof(LiquidGpuGlobals, mcTri) + 160 + 80 * kLiquidMaxVessels +
+                                                              8 * kLiquidMaxVesselPoints + 16 + 64,
+                  "LiquidGpuGlobals layout drift");
+    static_assert(offsetof(LiquidGpuGlobals, body) % 16 == 0, "LiquidGpuGlobals layout drift");
+    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, body) + 64 * kLiquidMaxBodies + 48 + 16,
                   "LiquidGpuGlobals layout drift");
 
     // One frame of one field, resolved on the host so recording reads no field.
@@ -140,6 +157,16 @@ namespace threepp::vulkan {
             std::uint64_t vertices = 0, normals = 0;
             std::uint32_t capacity = 0, drawn = 0, slot = 0;
         } mesh;
+        // The bodies (GridLiquid::Body): built this frame (a frame with no step keeps the last one's), their vertices
+        // now (4 floats each, all the bodies' in order) for bodyNow, and for bodyWas too on a start (still), their
+        // triangles when they changed (else none), and whether any moved since the last frame (each step builds them
+        // again where it stands).
+        struct Bodies {
+            bool                       build = false, still = true, moving = false;
+            int                        target = 0;// the bodyPos_ the vertices now go into
+            std::vector<float>         now;
+            std::vector<std::uint32_t> triangles;
+        } bodies;
         LiquidGpuGlobals  globals{};
     };
 
@@ -161,11 +188,12 @@ namespace threepp::vulkan {
                    oceanSpawn = VK_NULL_HANDLE, mcCount = VK_NULL_HANDLE, mcEmit = VK_NULL_HANDLE,
                    mcTail = VK_NULL_HANDLE, mcBubbles = VK_NULL_HANDLE, bin = VK_NULL_HANDLE, pressureArgs = VK_NULL_HANDLE,
                    curvature = VK_NULL_HANDLE, densityProject = VK_NULL_HANDLE, surfaceRedistance = VK_NULL_HANDLE,
-                   surfaceLevel = VK_NULL_HANDLE, blocks = VK_NULL_HANDLE;
+                   surfaceLevel = VK_NULL_HANDLE, blocks = VK_NULL_HANDLE, body = VK_NULL_HANDLE;
         [[nodiscard]] bool ok() const {
             return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE && mcBubbles != VK_NULL_HANDLE && bin != VK_NULL_HANDLE &&
                    pressureArgs != VK_NULL_HANDLE && curvature != VK_NULL_HANDLE && densityProject != VK_NULL_HANDLE &&
-                   surfaceRedistance != VK_NULL_HANDLE && surfaceLevel != VK_NULL_HANDLE && blocks != VK_NULL_HANDLE;
+                   surfaceRedistance != VK_NULL_HANDLE && surfaceLevel != VK_NULL_HANDLE && blocks != VK_NULL_HANDLE &&
+                   body != VK_NULL_HANDLE;
         }
 
     private:
@@ -249,6 +277,11 @@ namespace threepp::vulkan {
         void listBlocks(VkCommandBuffer cb, const LiquidPipelines& pl);
         // A grid pass: on the listed blocks (sparse_), or on all of them (x, y, z workgroups).
         void gridDispatch(VkCommandBuffer cb, std::uint32_t x, std::uint32_t y, std::uint32_t z) const;
+        // The bodies' lattices for time `stepT` from the frame's (liquid_body.comp's three passes, body by body).
+        void buildBodies(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT);
+        // The bodies' buffers for this many vertices, triangles and voxels, made at the first frame that has a body,
+        // with room to spare (they are never made again: a frame that needs more drops bodies or coarsens voxels).
+        bool ensureBodies(std::size_t vertices, std::size_t triangles, std::size_t voxels);
 
         VulkanContext& ctx_;
         std::int32_t   res_[3]{};
@@ -260,7 +293,19 @@ namespace threepp::vulkan {
                 freeList_{}, deadBlocks_{}, cellNeed_{}, needOffset_{}, needBlocks_{}, bandStats_{}, mcTri_{},
                 mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{}, binCount_{}, binOffset_{}, binBlocks_{}, binRank_{},
                 binSorted_{}, pList_{}, pArgs_{}, curvature_{}, densityQ_{}, densityRhs_{}, columns_{}, blockFlags_{},
-                blockList_{}, resetList_{}, blockArgs_{}, surfTmp_{}, mcPhi_{};
+                blockList_{}, resetList_{}, blockArgs_{}, surfTmp_{}, mcPhi_{}, bodyPos_[2]{}, bodyTri_{}, bodyKey_{},
+                bodyWind_{}, bodyField_{};
+        // The bodies: the room their buffers were made with, which of bodyPos_ holds the vertices now (the other the
+        // last frame's), the triangles bodyTri_ holds, the vertices the last frame that stepped gave (4 floats
+        // each), the lattices that frame built (a frame with no step reads them), and whether the buffers failed.
+        std::size_t                bodyVertCap_ = 0, bodyTriCap_ = 0, bodyVoxCap_ = 0;
+        int                        bodyCur_     = 0;
+        std::vector<std::uint32_t> bodyTriUploaded_;
+        std::vector<float>         lastBodyPos_;
+        std::vector<std::size_t>   lastBodyCounts_;// each body's vertices that frame
+        LiquidGpuGlobals::Body     lastBody_[kLiquidMaxBodies]{};
+        float                      lastHead3_[4]{};
+        bool                       bodiesFailed_ = false, warnedBodies_ = false;
         std::uint32_t  blocks_[4]{};// blocks of 8 x 4 x 4 cells per axis (over the faces), all of them
         bool           sparse_        = false;// this frame's grid passes run on the listed blocks
         bool           meshOnLast_    = false;// the last frame made the mesh

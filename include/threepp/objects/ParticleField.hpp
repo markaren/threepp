@@ -798,6 +798,29 @@ namespace threepp {
         // what lands inside one is dead. The first 16 fills, 16 sources, 64
         // colliders and 128 boxes are used.
         //
+        // BODIES are solids of any shape: each a closed mesh of triangles in
+        // world space, posed for every frame's `time` (a soft body's skin, a
+        // character, a hull). The water meets the body's own surface, not a
+        // stand-in for it: each step the solver builds the body's signed
+        // distance on a lattice of voxels half a cell across round it (the
+        // distance to its nearest triangle out to three cells from its skin;
+        // in or out by how many times its surface winds round the voxel, counted
+        // down each column of voxels), and its surface carries the water at the
+        // speed each vertex moves at. A body posed somewhere new is carried from
+        // the last frame's pose to this one through the frame's steps, every
+        // vertex in a straight line, so a fast fall moves it a step at a time,
+        // not a frame. Give the same triangles every frame and move only the
+        // positions: a frame whose vertex count changed, and the first after a
+        // reset, start it still. The mesh must be closed (every edge in two
+        // triangles) and wound counter-clockwise seen from outside, or a hole
+        // lets the inside out along the voxels' columns through it. A part
+        // thinner than a voxel (a fin) is a wall to the water with no inside,
+        // and the water meets it on both sides. The first 4 bodies are used,
+        // each with at most 1048576 triangles. The first frame with a body
+        // makes room for twice its vertices, triangles and voxels: a later
+        // frame with more vertices or triangles leaves its last bodies out, and
+        // one whose lattices would hold more voxels takes coarser ones.
+        //
         // VESSELS are round solids: a drinking glass, a bowl, a vase. Each is a
         // solid of revolution about its axis, its wall a `profile` up the
         // middle of the wall (radius, height), from the axis at the bottom out
@@ -904,6 +927,11 @@ namespace threepp {
                 float                thickness = 0.003f;// m
                 Quaternion           quaternion;// its turn from upright, about its foot: a carafe tipped to pour
             };
+            // A solid of any shape (BODIES above): a fish dropped in a tank, a hand in a basin.
+            struct Body {
+                std::vector<Vector3>       positions;// world: each vertex where it is at the frame's `time`
+                std::vector<std::uint32_t> indices;  // three a triangle into `positions`, counter-clockwise from outside
+            };
             bool          enabled = false;
             double        time    = 0.0;// the solver's clock, seconds
             float         stepDt  = 1.f / 240.f;
@@ -942,6 +970,7 @@ namespace threepp {
             std::vector<GridSmoke::Collider>   colliders;
             std::vector<GridSmoke::Box>        boxes;
             std::vector<Vessel>                vessels;
+            std::vector<Body>                  bodies;
             Whitewater                         whitewater;
 
             // The sea round the box (THE OCEAN above). Nothing is open by default: a closed tank.
