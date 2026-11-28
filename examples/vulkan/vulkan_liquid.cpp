@@ -589,7 +589,13 @@ int main(int argc, char** argv) {
                     uv[2 * v + 1] = pos[3 * v] / tile;
                 }
                 auto board = Mesh::create(geo, woodMat);
-                board->position.set(0.f, -0.5f * boardT, float(b) * boardW);
+                // Their top a hair (25 um) under the glasses' feet: at the feet' own height it is the same plane
+                // as each glass's bottom face, and the trace through the glass picks one or the other pixel by
+                // pixel (an empty glass's floor drew as grain). A hair under, the glass's face is met first and
+                // the ray out of it starts in the board, as both renderers have it with the glass standing on
+                // the board: the dark under the water in the glass. 0.2 mm under, they see the wood there and the
+                // poured water reads paler.
+                board->position.set(0.f, -0.5f * boardT - 0.000025f, float(b) * boardW);
                 scene.add(board);
             }
         } else {
