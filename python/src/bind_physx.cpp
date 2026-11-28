@@ -109,10 +109,10 @@ inline ::physx::PxCombineMode::Enum combineModeFromString(const std::string& s) 
     public:
         explicit RigidBody(::physx::PxRigidActor* a) : actor_(a) {}
 
-        Vector3 position() const { return fromPxVec3(actor_->getGlobalPose().p); }
-        Quaternion quaternion() const { return fromPxQuat(actor_->getGlobalPose().q); }
-        void setPose(const Vector3& p, const Quaternion& q) { actor_->setGlobalPose(toPxTransform(p, q)); }
-        bool isDynamic() const { return actor_->is<::physx::PxRigidDynamic>() != nullptr; }
+        Vector3 position() const { return fromPxVec3(raw()->getGlobalPose().p); }
+        Quaternion quaternion() const { return fromPxQuat(raw()->getGlobalPose().q); }
+        void setPose(const Vector3& p, const Quaternion& q) { raw()->setGlobalPose(toPxTransform(p, q)); }
+        bool isDynamic() const { return raw()->is<::physx::PxRigidDynamic>() != nullptr; }
 
         void setLinearVelocity(const Vector3& v) { dyn()->setLinearVelocity(toPxVec3(v)); }
         Vector3 linearVelocity() const { return fromPxVec3(dyn()->getLinearVelocity()); }
@@ -131,12 +131,19 @@ inline ::physx::PxCombineMode::Enum combineModeFromString(const std::string& s) 
         void setKinematic(bool k) { dyn()->setRigidBodyFlag(::physx::PxRigidBodyFlag::eKINEMATIC, k); }
         void setKinematicTarget(const Vector3& p, const Quaternion& q) { dyn()->setKinematicTarget(toPxTransform(p, q)); }
 
-        ::physx::PxRigidActor* raw() const { return actor_; }     // for PhysxWorld::removeActor
+        // The actor, for every call into PhysX: raises once the body is removed,
+        // so a dead handle never reaches PhysX as a null actor (which a joint
+        // would read as "the world").
+        ::physx::PxRigidActor* raw() const {
+            if (!actor_) throw std::runtime_error("RigidBody: this body was removed from its world");
+            return actor_;
+        }
+        bool removed() const { return !actor_; }
         void invalidate() { actor_ = nullptr; }                   // after world.remove: handle no longer usable
 
     private:
         ::physx::PxRigidDynamic* dyn() const {
-            auto* d = actor_->is<::physx::PxRigidDynamic>();
+            auto* d = raw()->is<::physx::PxRigidDynamic>();
             if (!d) throw std::runtime_error("RigidBody: this operation needs a dynamic body (this one is static)");
             return d;
         }
@@ -1069,13 +1076,15 @@ namespace threepp_py {
                      "`material` (from create_material) sets its friction/restitution — e.g. a grippy floor.")
                 .def("remove",
                      [](PhysxWorld& w, RigidBody& body) {
+                         if (body.removed()) return;
                          w.removeActor(body.raw());
-                         body.invalidate();   // the handle is now dead — reusing it is undefined
+                         body.invalidate();   // the handle is now dead — reusing it raises
                      },
                      py::arg("body"),
                      "Remove a body (from add / add_static / add_dynamic_convex / add_static_trimesh) from the "
                      "world and release it — e.g. to rebuild geometry without recreating the world. Any mesh "
-                     "binding is dropped; the RigidBody handle is INVALID afterwards (don't reuse it).")
+                     "binding is dropped; using the RigidBody handle afterwards raises RuntimeError, and removing "
+                     "it again does nothing.")
                 .def("create_material",
                      [](PhysxWorld& w, float static_friction, float dynamic_friction, float restitution,
                         const std::string& friction_combine, const std::string& restitution_combine) {

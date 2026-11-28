@@ -33,6 +33,11 @@
 //       surface in spot_slam: VK_ERROR_DEVICE_LOST, or a neighbouring vertex
 //       buffer drawn as a fan of garbage); the record moves to storage that
 //       fits, and the renderer refuses the build when it does not.
+// Then a scene of its own: two quads of one SKINNED geometry above a floor, the
+// sun straight down, posed every frame. The floor under a quad is shadowed
+// exactly while the draw range draws it, from the first build on and as the
+// range grows and shrinks: the skinned BLAS was refit with the full index count
+// whatever the range said.
 //
 // Plain exit-code program, not Catch2, like the other Vulkan tests here.
 // Exits 42 (CTest "Skipped") when no Vulkan GPU is available.
@@ -43,8 +48,12 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/geometries/PlaneGeometry.hpp"
 #include "threepp/geometries/SphereGeometry.hpp"
+#include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/objects/Bone.hpp"
 #include "threepp/objects/Mesh.hpp"
+#include "threepp/objects/Skeleton.hpp"
+#include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/scenes/Scene.hpp"
 #include "threepp/renderers/vulkan/ValidationReport.hpp"
@@ -196,6 +205,30 @@ namespace {
         return mesh;
     }
 
+    // Two horizontal 1 m quads 1.5 m up, at x = -1.2 and x = 1.2, in one skinned
+    // geometry on one bone: indices 0..5 draw the left one, 6..11 the right.
+    std::shared_ptr<BufferGeometry> twoSkinnedQuads() {
+        std::vector<float> pos, nrm, boneIndex(8 * 4, 0.f), boneWeight(8 * 4, 0.f);
+        std::vector<unsigned int> index;
+        for (unsigned q = 0; q < 2; ++q) {
+            const float x = q == 0 ? -1.2f : 1.2f;
+            const float xz[4][2] = {{-0.5f, 0.5f}, {0.5f, 0.5f}, {0.5f, -0.5f}, {-0.5f, -0.5f}};
+            for (const auto& c : xz) {
+                pos.insert(pos.end(), {x + c[0], 1.5f, c[1]});
+                nrm.insert(nrm.end(), {0.f, 1.f, 0.f});
+            }
+            for (const unsigned i : {0u, 1u, 2u, 0u, 2u, 3u}) index.push_back(q * 4 + i);
+        }
+        for (int v = 0; v < 8; ++v) boneWeight[v * 4] = 1.f;
+        auto geom = BufferGeometry::create();
+        geom->setAttribute("position", FloatBufferAttribute::create(std::move(pos), 3));
+        geom->setAttribute("normal", FloatBufferAttribute::create(std::move(nrm), 3));
+        geom->setAttribute("skinIndex", FloatBufferAttribute::create(std::move(boneIndex), 4));
+        geom->setAttribute("skinWeight", FloatBufferAttribute::create(std::move(boneWeight), 4));
+        geom->setIndex(std::move(index));
+        return geom;
+    }
+
 }// namespace
 
 int main() {
@@ -280,7 +313,7 @@ int main() {
     };
 
     int frame = 0;
-    canvas.animate([&] {
+    while (frame < 2 * kFramesPerPhase) canvas.animateOnce([&] {
         // Quad 1 is edited on 8 frames in a row, ending blue: the record
         // graduates to the per-frame path on the way.
         if (frame >= kFramesPerPhase && frame < kFramesPerPhase + 8) {
@@ -354,13 +387,75 @@ int main() {
             check("strip grew to twelve quads, its BLAS storage with it",
                   dominant(samplePoint(px, stripCenterX(0), kStripY)) == 1 &&
                           dominant(samplePoint(px, stripCenterX(kStripQuads - 1), kStripY)) == 1);
-            if (vulkan::validationActive()) {
-                check("no validation errors", vulkan::validationErrorCount() == 0u);
-            }
-
-            std::printf("geometry refresh: %d failure(s)\n", failures);
-            std::exit(failures == 0 ? 0 : 1);
         }
     });
-    return 0;
+
+    {
+        std::printf("skinned draw range:\n");
+        Scene s;
+        s.background = Color(0x000000);
+        s.environment = constantEnv(0.05f);
+        auto floorMat = MeshStandardMaterial::create();
+        floorMat->roughness = 1.f;
+        auto floor = Mesh::create(PlaneGeometry::create(20.f, 20.f), floorMat);
+        floor->rotation.x = -math::PI / 2.f;
+        floor->receiveShadow = true;
+        s.add(floor);
+        auto sun = DirectionalLight::create(0xffffff, 3.f);
+        sun->position.set(0.f, 10.f, 0.f);
+        sun->castShadow = true;
+        s.add(sun);
+
+        auto geometry = twoSkinnedQuads();
+        geometry->setDrawRange(0, 6);
+        auto material = MeshStandardMaterial::create();
+        material->side = Side::Double;
+        auto bone = Bone::create();
+        s.add(bone);
+        auto skinned = SkinnedMesh::create(geometry, material);
+        skinned->castShadow = true;
+        skinned->frustumCulled = false;
+        s.add(skinned);
+        s.updateMatrixWorld(true);
+        skinned->bind(Skeleton::create({bone}), Matrix4());
+
+        // Below the quads, so the floor under them is in view.
+        PerspectiveCamera low(40.f, static_cast<float>(kW) / kH, 0.1f, 100.f);
+        low.position.set(0.f, 1.2f, 4.f);
+        low.lookAt(Vector3{0.f, 0.2f, 0.f});
+        low.updateMatrixWorld();
+
+        const auto brightness = [&](const std::vector<unsigned char>& px, float wx) {
+            Vector3 p(wx, 0.f, 0.f);
+            p.project(low);
+            const int x = static_cast<int>((p.x * 0.5f + 0.5f) * kW);
+            const int y = static_cast<int>((1.f - (p.y * 0.5f + 0.5f)) * kH);
+            const auto c = patch(px, x, y, 3);
+            return (c[0] + c[1] + c[2]) / 3.0;
+        };
+        // Enough frames to pass the refit path's periodic full rebuild.
+        const auto settle = [&](bool rightDrawn, const char* label) {
+            for (int i = 0; i < 80; ++i) {
+                bone->position.x = 0.002f * static_cast<float>(i % 2);
+                canvas.animateOnce([&] { renderer.render(s, low); });
+            }
+            const auto px = read();
+            const double open = brightness(px, 0.f), left = brightness(px, -1.2f), right = brightness(px, 1.2f);
+            std::printf("  %s: floor open %.1f, under left %.1f, under right %.1f\n", label, open, left, right);
+            check("the left quad casts its shadow", left < 0.6 * open);
+            check(rightDrawn ? "the right quad casts its shadow" : "the hidden right quad casts no shadow",
+                  rightDrawn ? right < 0.6 * open : right > 0.85 * open);
+        };
+        settle(false, "built with the range on the left quad");
+        geometry->setDrawRange(0, 12);
+        settle(true, "range grown to both");
+        geometry->setDrawRange(0, 6);
+        settle(false, "range shrunk to the left quad");
+    }
+
+    if (vulkan::validationActive()) {
+        check("no validation errors", vulkan::validationErrorCount() == 0u);
+    }
+    std::printf("geometry refresh: %d failure(s)\n", failures);
+    return failures == 0 ? 0 : 1;
 }

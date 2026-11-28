@@ -1666,6 +1666,12 @@ namespace {
             if (auto* withShadow = dynamic_cast<LightWithShadow*>(light)) {
                 if (withShadow->shadow) data["shadow"] = writeShadow(*withShadow->shadow, meta);
             }
+            // three.js's key. A target with a parent is a node of a scene graph;
+            // the default target and a loose object have none, and a loader has
+            // nothing to find them by.
+            if (const auto* aimed = dynamic_cast<const LightWithTarget*>(light)) {
+                if (aimed->target().parent) data["target"] = aimed->target().uuid;
+            }
         }
 
         // ---- scene

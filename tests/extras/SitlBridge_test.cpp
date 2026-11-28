@@ -20,6 +20,7 @@
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -29,6 +30,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <thread>
 
 using Catch::Approx;
@@ -173,13 +175,44 @@ TEST_CASE("bridge loopback: frame, reply, reset detection") {
     send(0);
     REQUIRE(pollUntil(out) == SitlBridge::Event::Reset);
 
-    // A state reply reaches the peer (the fake SITL socket did not send, so
-    // reply to the tx socket: bind it first to receive).
+    // A state reply reaches the peer, which is where the last frame came from.
+    const auto receive = [&]() -> std::string {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(tx, &readable);
+        timeval timeout{1, 0};
+        if (::select(static_cast<int>(tx) + 1, &readable, nullptr, nullptr, &timeout) <= 0) return {};
+        char reply[16384];
+        const auto n = ::recv(tx, reply, sizeof reply, 0);
+        return n > 0 ? std::string(reply, static_cast<std::size_t>(n)) : std::string{};
+    };
+
     FdmState s{};
     s.timestampSec = 1.25;
     s.accelBody[2] = -9.81;
     s.rangefinderM = 0.1;
     bridge.sendState(s);// must not crash / block
+    const auto reply = receive();
+    REQUIRE_FALSE(reply.empty());
+    CHECK(reply.front() == '{');
+    CHECK(reply.back() == '\n');
+
+    // A diverged simulation: every field prints in hundreds of characters, and
+    // the reply is still whole.
+    for (double* v : {s.gyro, s.accelBody, s.positionNed, s.velocityNed, s.attitudeRpy, s.windNed}) {
+        v[0] = v[1] = v[2] = -1e300;
+    }
+    s.timestampSec = 1e300;
+    s.rangefinderM = -1e300;
+    s.airspeed = 1e300;
+    s.batteryV = 1e300;
+    s.batteryA = 1e300;
+    bridge.sendState(s);
+    const auto huge = receive();
+    CHECK(huge.size() > 4000);
+    CHECK(huge.find("\"battery\"") != std::string::npos);
+    REQUIRE(huge.size() > 3);
+    CHECK(huge.substr(huge.size() - 3) == "}}\n");
 
 #ifdef _WIN32
     closesocket(tx);

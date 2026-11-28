@@ -74,6 +74,31 @@ def test_static_body_dynamic_op_raises():
         b.set_linear_velocity(tp.Vector3(1, 0, 0))
 
 
+def test_removed_body_raises():
+    world = tp.PhysxWorld()
+    a = world.add(box(), density=10)
+    other = box()
+    other.position.set(3, 0, 0)
+    b = world.add(other, density=10)
+    world.remove(a)
+    uses = (
+        lambda: a.position,
+        lambda: a.quaternion,
+        lambda: a.is_dynamic,
+        lambda: a.mass,
+        lambda: a.linear_velocity,
+        lambda: a.set_pose(tp.Vector3()),
+        lambda: a.add_force(tp.Vector3(1, 0, 0)),
+        # a removed body must not read as "the world" and weld b to it
+        lambda: tp.Joint(world, a, b, tp.Vector3()),
+    )
+    for use in uses:
+        with pytest.raises(RuntimeError, match="removed"):
+            use()
+    world.remove(a)  # a second remove does nothing
+    world.step(1 / 60)
+
+
 def test_substep_callback_fires():
     world = tp.PhysxWorld()
     b = box()

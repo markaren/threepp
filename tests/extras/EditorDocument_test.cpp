@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include "threepp/extras/editor/EditorSettings.hpp"
 #include "threepp/extras/editor/ObjectFactory.hpp"
 #include "threepp/extras/editor/PhysicsConfig.hpp"
 #include "threepp/extras/editor/SceneDocument.hpp"
@@ -73,6 +74,30 @@ namespace {
 
 }// namespace
 
+
+TEST_CASE("EditorSettings keeps paths outside ASCII", "[editor]") {
+
+    // Spelled as UTF-8 bytes, so the name does not depend on how this file is read.
+    const auto folder = scratchDir() / std::filesystem::u8path("bl\xc3\xa5"
+                                                               "b\xc3\xa6r");
+    std::filesystem::create_directories(folder);
+    const auto scene = folder / "scene.json";
+    std::ofstream(scene) << "{}";
+
+    const auto file = scratchDir() / "settings.json";
+    std::filesystem::remove(file);
+
+    EditorSettings saved;
+    saved.sceneDir = folder.string();
+    saved.addRecentFile(scene);
+    REQUIRE(saved.save(file));
+
+    EditorSettings loaded;
+    REQUIRE(loaded.load(file));
+    CHECK(std::filesystem::equivalent(std::filesystem::path(loaded.sceneDir), folder));
+    REQUIRE(loaded.recentFiles().size() == 1);
+    CHECK(std::filesystem::equivalent(std::filesystem::path(loaded.recentFiles().front()), scene));
+}
 
 TEST_CASE("PhysicsConfig round-trips through userData", "[editor]") {
 

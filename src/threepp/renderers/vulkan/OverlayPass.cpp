@@ -1539,12 +1539,14 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
             d.rotation = mr->rotation;
         }
         if (sp->screenSpace) {
-            // Pixel position = anchor·viewport + position.xy.
+            // Pixel position = anchor·viewport + position.xy, the viewport
+            // being the pane in a split-screen call.
             // Negative offsets read as "from the opposite edge".
-            const float pxX = sp->screenAnchor.x * static_cast<float>(extEarly.width)
-                            + static_cast<float>(sp->position.x);
-            const float pxY = sp->screenAnchor.y * static_cast<float>(extEarly.height)
-                            + static_cast<float>(sp->position.y);
+            const bool  pane = regionW > 0u && regionH > 0u;
+            const float viewW = static_cast<float>(pane ? regionW : extEarly.width);
+            const float viewH = static_cast<float>(pane ? regionH : extEarly.height);
+            const float pxX = sp->screenAnchor.x * viewW + static_cast<float>(sp->position.x);
+            const float pxY = sp->screenAnchor.y * viewH + static_cast<float>(sp->position.y);
             // Compose: T(pxX,pxY,0) * R(quaternion) * S(scale). Reuse
             // the sprite's own quaternion + scale (TextSprite::applyScale
             // packs glyph-atlas pixel dimensions into scale.xy).
@@ -2044,7 +2046,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
     std::memcpy(projMat.elements.data(),
                 camera.projectionMatrix.elements.data(), 64);
 
-    // A screenSpace sprite's effWorld is in swapchain pixels (collected
+    // A screenSpace sprite's effWorld is in the viewport's pixels (collected
     // above), so it projects through a pixel-space ortho camera — left 0,
     // right width, top height, bottom 0, at z = 1 — whatever `camera` is.
     // The screen-space auto-overlay already passes that camera
@@ -2053,8 +2055,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
     // it a label at pixel (5, 48) would fall far outside the frustum. Same
     // camera as GLRenderer's renderScreenSpaceSprites.
     Matrix4 pixelProj;
-    pixelProj.makeOrthographic(0.f, static_cast<float>(ext.width),
-                               static_cast<float>(ext.height), 0.f, 0.1f, 10.f);
+    pixelProj.makeOrthographic(0.f, rgw, rgh, 0.f, 0.1f, 10.f);
     Matrix4 pixelView;
     pixelView.makeTranslation(0.f, 0.f, -1.f);
 

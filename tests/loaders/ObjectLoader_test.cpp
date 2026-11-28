@@ -11,6 +11,7 @@
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/lights/PointLight.hpp"
+#include "threepp/lights/SpotLight.hpp"
 #include "threepp/loaders/ObjectExporter.hpp"
 #include "threepp/loaders/ObjectLoader.hpp"
 #include "threepp/loaders/TextureLoader.hpp"
@@ -1636,4 +1637,71 @@ TEST_CASE("position, rotation, quaternion and scale are read as three.js reads t
     auto* none = loaded->getObjectByName("none");
     REQUIRE(none != nullptr);
     CHECK((none->position.x == 0.f && static_cast<float>(none->quaternion.w) == 1.f && none->scale.x == 1.f));
+}
+
+TEST_CASE("directional and spot light targets survive the round-trip") {
+
+    auto scene = Scene::create();
+
+    // The target comes after its light: it is found whatever the order.
+    auto sun = DirectionalLight::create();
+    sun->name = "sun";
+    auto aim = Object3D::create();
+    aim->name = "aim";
+    aim->position.set(5.f, 0.f, -2.f);
+    sun->setTarget(*aim);
+    scene->add(sun);
+    scene->add(aim);
+
+    // A spot aimed at its own child, as the glTF loader aims a light.
+    auto spot = SpotLight::create();
+    spot->name = "spot";
+    auto child = Object3D::create();
+    child->name = "child";
+    child->position.set(0.f, 0.f, -1.f);
+    spot->add(child);
+    spot->setTarget(*child);
+    scene->add(spot);
+
+    auto plain = DirectionalLight::create();
+    plain->name = "plain";
+    scene->add(plain);
+
+    ObjectExporter exporter;
+    auto document = nlohmann::json::parse(exporter.toJson(*scene));
+
+    // three.js's key, and only on a light that was aimed.
+    int aimed = 0;
+    for (auto& entry : document["object"]["children"]) {
+        const auto name = entry.value("name", "");
+        if (name == "sun") CHECK(entry.value("target", "") == aim->uuid);
+        if (name == "spot") CHECK(entry.value("target", "") == child->uuid);
+        if (name == "plain") CHECK_FALSE(entry.contains("target"));
+        if (entry.contains("target")) ++aimed;
+    }
+    CHECK(aimed == 2);
+
+    ObjectLoader loader;
+    auto loaded = loader.parse(document.dump());
+    REQUIRE(loaded);
+
+    auto* loadedSun = dynamic_cast<DirectionalLight*>(loaded->getObjectByName("sun"));
+    auto* loadedSpot = dynamic_cast<SpotLight*>(loaded->getObjectByName("spot"));
+    auto* loadedPlain = dynamic_cast<DirectionalLight*>(loaded->getObjectByName("plain"));
+    REQUIRE(loadedSun);
+    REQUIRE(loadedSpot);
+    REQUIRE(loadedPlain);
+    CHECK(&loadedSun->target() == loaded->getObjectByName("aim"));
+    CHECK(&loadedSpot->target() == loaded->getObjectByName("child"));
+    CHECK(loadedPlain->target().parent == nullptr);
+
+    // three.js writes the uuid of a target that was never added to the scene.
+    for (auto& entry : document["object"]["children"]) {
+        if (entry.value("name", "") == "sun") entry["target"] = "00000000-0000-0000-0000-000000000000";
+    }
+    auto dangling = loader.parse(document.dump());
+    REQUIRE(dangling);
+    auto* unaimed = dynamic_cast<DirectionalLight*>(dangling->getObjectByName("sun"));
+    REQUIRE(unaimed);
+    CHECK(unaimed->target().parent == nullptr);
 }

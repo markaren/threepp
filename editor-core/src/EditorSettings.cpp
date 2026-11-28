@@ -18,10 +18,33 @@ namespace {
         return value ? std::string(value) : std::string{};
     }
 
+    // The file is UTF-8, as JSON is; the members hold what path::string() gives,
+    // which on Windows is the ANSI code page. These two convert between them.
+    std::string toUtf8(const std::string& native) {
+
+        const auto u8 = std::filesystem::path(native).u8string();
+        return {u8.begin(), u8.end()};
+    }
+
+    // Empty when the code page cannot spell the path.
+    std::string fromUtf8(const std::string& text) {
+
+        try {
+            return std::filesystem::u8path(text).string();
+        } catch (const std::exception&) {
+            return {};
+        }
+    }
+
     std::string getString(const nlohmann::json& j, const char* key) {
 
         if (!j.contains(key) || !j[key].is_string()) return {};
         return j[key].get<std::string>();
+    }
+
+    std::string getPath(const nlohmann::json& j, const char* key) {
+
+        return fromUtf8(getString(j, key));
     }
 
     // Stored as words, not enum ordinals: the file is meant to be readable and
@@ -93,13 +116,13 @@ bool EditorSettings::load(const std::filesystem::path& path) {
     }
     if (!j.is_object()) return false;
 
-    sceneDir = getString(j, "sceneDir");
-    prefabDir = getString(j, "prefabDir");
-    modelDir = getString(j, "modelDir");
-    textureDir = getString(j, "textureDir");
-    environmentDir = getString(j, "environmentDir");
-    scriptDir = getString(j, "scriptDir");
-    soundDir = getString(j, "soundDir");
+    sceneDir = getPath(j, "sceneDir");
+    prefabDir = getPath(j, "prefabDir");
+    modelDir = getPath(j, "modelDir");
+    textureDir = getPath(j, "textureDir");
+    environmentDir = getPath(j, "environmentDir");
+    scriptDir = getPath(j, "scriptDir");
+    soundDir = getPath(j, "soundDir");
 
     if (j.contains("bottomPanelOpen") && j["bottomPanelOpen"].is_boolean()) {
         bottomPanelOpen = j["bottomPanelOpen"].get<bool>();
@@ -123,10 +146,10 @@ bool EditorSettings::load(const std::filesystem::path& path) {
     if (j.contains("recentFiles") && j["recentFiles"].is_array()) {
         for (const auto& entry : j["recentFiles"]) {
             if (!entry.is_string()) continue;
-            auto value = entry.get<std::string>();
+            auto value = fromUtf8(entry.get<std::string>());
             // A recent entry pointing at a deleted file is noise in the menu.
             std::error_code ec;
-            if (!std::filesystem::exists(value, ec)) continue;
+            if (value.empty() || !std::filesystem::exists(value, ec)) continue;
             recentFiles_.push_back(std::move(value));
             if (recentFiles_.size() >= maxRecentFiles) break;
         }
@@ -141,25 +164,48 @@ bool EditorSettings::save(const std::filesystem::path& path) const {
     std::filesystem::create_directories(path.parent_path(), ec);
 
     nlohmann::json j;
-    j["sceneDir"] = sceneDir;
-    j["prefabDir"] = prefabDir;
-    j["modelDir"] = modelDir;
-    j["textureDir"] = textureDir;
-    j["environmentDir"] = environmentDir;
-    j["scriptDir"] = scriptDir;
-    j["soundDir"] = soundDir;
+    j["sceneDir"] = toUtf8(sceneDir);
+    j["prefabDir"] = toUtf8(prefabDir);
+    j["modelDir"] = toUtf8(modelDir);
+    j["textureDir"] = toUtf8(textureDir);
+    j["environmentDir"] = toUtf8(environmentDir);
+    j["scriptDir"] = toUtf8(scriptDir);
+    j["soundDir"] = toUtf8(soundDir);
     j["bottomPanelOpen"] = bottomPanelOpen;
     j["imageStorage"] = storageName(imageStorage);
     j["modelStorage"] = modelStorage == ModelStorage::Reference ? "reference" : "embed";
     j["hierarchyWidth"] = hierarchyWidth;
     j["inspectorWidth"] = inspectorWidth;
     j["bottomPanelHeight"] = bottomPanelHeight;
-    j["recentFiles"] = recentFiles_;
+    auto recent = nlohmann::json::array();
+    for (const auto& file : recentFiles_) recent.push_back(toUtf8(file));
+    j["recentFiles"] = recent;
 
-    std::ofstream file(path);
-    if (!file.is_open()) return false;
-    file << j.dump(2) << "\n";
-    return file.good();
+    // Serialised before any file is touched, written beside the old one and
+    // renamed over it: a save that fails leaves the last good settings. A name
+    // that is not valid UTF-8 (possible on Linux) is replaced, not thrown on.
+    const auto text = j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
+
+    auto temp = path;
+    temp += ".tmp";
+    {
+        std::ofstream file(temp, std::ios::trunc);
+        if (!file.is_open()) return false;
+        file << text;
+        file.flush();
+        if (!file.good()) {
+            file.close();
+            std::filesystem::remove(temp, ec);
+            return false;
+        }
+    }
+    std::filesystem::rename(temp, path, ec);
+    if (ec) {
+        std::error_code ignored;
+        std::filesystem::remove(temp, ignored);
+        return false;
+    }
+    return true;
 }
 
 void EditorSettings::addRecentFile(const std::filesystem::path& path) {

@@ -12,8 +12,11 @@
 #include "threepp/extras/physx/PhysxDebugRenderer.hpp"
 #include "threepp/extras/physx/PhysxVehicle.hpp"
 #include "threepp/extras/physx/PhysxWorld.hpp"
+#include "threepp/canvas/Monitor.hpp"
 #include "threepp/helpers/DepthSensor.hpp"
+#include "threepp/loaders/FontLoader.hpp"
 #include "threepp/objects/Points.hpp"
+#include "threepp/objects/TextSprite.hpp"
 
 #include "EvoqueRig.hpp"
 #include "LandRoverScene.hpp"
@@ -264,6 +267,18 @@ int main() {
         depthPoints = Points::create(pcGeom, pcMat);
         depthPoints->frustumCulled = false;
         sensorScene->addRef(*depthPoints);
+
+        // A screen-space label in the inset's top-left corner. The renderer
+        // places it in pixels of the viewport it is drawn into, so the anchor
+        // is the inset's corner and the text keeps its size in the small pane.
+        auto label = TextSprite::create(FontLoader().defaultFont(), 14 * monitor::contentScale().first);
+        label->setText("Depth sensor");
+        label->setColor(Color::white);
+        label->setVerticalAlignment(TextSprite::VerticalAlignment::Below);
+        label->screenSpace = true;
+        label->screenAnchor.set(0.f, 1.f);
+        label->position.set(6.f, -6.f, 0.f);
+        sensorScene->add(label);
     }
 
     Clock clock;

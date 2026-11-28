@@ -10004,7 +10004,7 @@ class PhysxWorld:
         """
     def remove(self, body: RigidBody) -> None:
         """
-        Remove a body (from add / add_static / add_dynamic_convex / add_static_trimesh) from the world and release it — e.g. to rebuild geometry without recreating the world. Any mesh binding is dropped; the RigidBody handle is INVALID afterwards (don't reuse it).
+        Remove a body (from add / add_static / add_dynamic_convex / add_static_trimesh) from the world and release it — e.g. to rebuild geometry without recreating the world. Any mesh binding is dropped; using the RigidBody handle afterwards raises RuntimeError, and removing it again does nothing.
         """
     def remove_soft_body(self, body: SoftBody) -> None:
         """

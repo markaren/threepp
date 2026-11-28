@@ -335,11 +335,15 @@ void VulkanRenderer::Impl::recordSkinnedDeforms(VkCommandBuffer cb) {
             // Persistent scratch is sized to buildScratchSize, which is
             // always >= updateScratchSize, so the same buffer serves both.
             for (auto* st : pendingSkinnedRebuilds_) {
+                // An update must name the primitive count its source was built
+                // with, so a moved draw range is a full build.
                 const bool fullRebuild = blasRebuildThisFrame_ ||
+                        st->primitiveCount != st->blas->blasBuiltPrims ||
                         st->blasRefitCounter >=
                         SkinnedMeshState::kBlasFullRebuildInterval;
                 st->blasRefitCounter = fullRebuild ? 0u
                                                    : (st->blasRefitCounter + 1u);
+                st->blas->blasBuiltPrims = st->primitiveCount;
                 VkAccelerationStructureGeometryTrianglesDataKHR triData{};
                 triData.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
                 triData.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
@@ -436,8 +440,10 @@ void VulkanRenderer::Impl::recordTetDeforms(VkCommandBuffer cb) {
 
             for (auto* st : pendingTetRebuilds_) {
                 const bool fullRebuild = blasRebuildThisFrame_ ||
+                        st->primitiveCount != st->blas->blasBuiltPrims ||// see the skinned refit
                         st->blasRefitCounter >= TetMeshState::kBlasFullRebuildInterval;
                 st->blasRefitCounter = fullRebuild ? 0u : (st->blasRefitCounter + 1u);
+                st->blas->blasBuiltPrims = st->primitiveCount;
                 VkAccelerationStructureGeometryTrianglesDataKHR triData{};
                 triData.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
                 triData.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
