@@ -1446,6 +1446,7 @@ if (THREEPP_WITH_VULKAN)
     # The surface as a mesh: marching cubes into a scene mesh's own buffers.
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_mc_count.comp" kLiquidMcCountCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_mc_emit.comp" kLiquidMcEmitCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_blocks.comp" kLiquidBlocksCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_mc_bubbles.comp" kLiquidMcBubblesCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_mc_tail.comp" kLiquidMcTailCompSpv)
     # ParticleField DEVICE EMITTER (Ownership::Renderer,

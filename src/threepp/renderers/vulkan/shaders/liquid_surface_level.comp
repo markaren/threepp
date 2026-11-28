@@ -36,7 +36,7 @@ void main() {
     FloatBuf S = FloatBuf(G.surface);
 
     if (pc.n == 2u) {
-        const ivec3 c = ivec3(gl_GlobalInvocationID);
+        const ivec3 c = gridThread();
         if (!inCells(c)) return;
         const int   k = 4 * (c.x + gRes.x * c.z);
         const float w = C.v[k + 1];

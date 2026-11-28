@@ -7,12 +7,14 @@
 // within half a cell of the centre, so a wall thinner than a cell still exists for the water. Such a cell is the
 // solid's only while no particle is in it, and then only with its centre inside the solid or water beside it
 // (liquid_common.glsl: solidEmpty); the share also sets how many particles it holds at rest (openShare).
+// pc.n 1: again in a step, for a moving vessel where it stands in the step, near the water only (gridThread: the
+// listed blocks; the frame's raster holds the rest, which no step reads).
 
 layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
 
 void main() {
     setup();
-    const ivec3 c = ivec3(gl_GlobalInvocationID);
+    const ivec3 c = pc.n == 1u ? gridThread() : ivec3(gl_GlobalInvocationID);
     if (!inCells(c)) return;
     vec3        vel;
     const float d = solidSdf(worldOfCell(c), vel);

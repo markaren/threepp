@@ -11,7 +11,7 @@ layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
 
 void main() {
     setup();
-    const ivec3 t = ivec3(gl_GlobalInvocationID);
+    const ivec3 t = gridThread();
     if (!inFaces(t)) return;
     Vec4Buf    In    = Vec4Buf(pc.parity == 0u ? G.vel0 : G.vel1);
     Vec4Buf    Out   = Vec4Buf(pc.parity == 0u ? G.vel1 : G.vel0);

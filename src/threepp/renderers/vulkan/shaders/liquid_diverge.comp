@@ -27,7 +27,7 @@ shared uint sN[2], sBase[2];
 
 void main() {
     setup();
-    const ivec3 c   = ivec3(gl_GlobalInvocationID);
+    const ivec3 c   = gridThread();
     const uint  lid = gl_LocalInvocationIndex;
     if (lid < 2u) sN[lid] = 0u;
     memoryBarrierShared();

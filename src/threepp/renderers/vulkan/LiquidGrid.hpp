@@ -93,6 +93,11 @@ namespace threepp::vulkan {
         } vessel[kLiquidMaxVessels];
         float vesselPts[kLiquidMaxVesselPoints / 2][4];
         float head2[4];// x vessels, y surface tension over the water's density (m^3/s^2)
+        // The active blocks (liquid_blocks.comp): their flags, the list, the ones put back to air, the two lists'
+        // dispatches, the surface's scratch, the mesh's distance at each cell (mcPhi, made once a frame); the
+        // blocks per axis and w 1 when the grid's passes run on the list.
+        std::uint64_t blockFlags, blockList, resetList, blockArgs, surfTmp, mcPhiCache;
+        std::uint32_t blocks[4];
     };
     static_assert(offsetof(LiquidGpuGlobals, particles) == 240, "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, col) == 432, "LiquidGpuGlobals layout drift");
@@ -102,12 +107,13 @@ namespace threepp::vulkan {
     static_assert(offsetof(LiquidGpuGlobals, binCount) == offsetof(LiquidGpuGlobals, mcTri) + 80, "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, vessel) == offsetof(LiquidGpuGlobals, mcTri) + 160, "LiquidGpuGlobals layout drift");
     static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, mcTri) + 160 + 80 * kLiquidMaxVessels +
-                                                      8 * kLiquidMaxVesselPoints + 16,
+                                                      8 * kLiquidMaxVesselPoints + 16 + 64,
                   "LiquidGpuGlobals layout drift");
 
     // One frame of one field, resolved on the host so recording reads no field.
     struct LiquidPlan {
         bool          reset  = false;
+        bool          sparse = false;// the grid's passes run on the active blocks (not with a sea round the box)
         std::uint32_t steps  = 0;
         std::uint32_t iterations = 60;
         std::uint32_t extrapolation = 3;
@@ -155,11 +161,11 @@ namespace threepp::vulkan {
                    oceanSpawn = VK_NULL_HANDLE, mcCount = VK_NULL_HANDLE, mcEmit = VK_NULL_HANDLE,
                    mcTail = VK_NULL_HANDLE, mcBubbles = VK_NULL_HANDLE, bin = VK_NULL_HANDLE, pressureArgs = VK_NULL_HANDLE,
                    curvature = VK_NULL_HANDLE, densityProject = VK_NULL_HANDLE, surfaceRedistance = VK_NULL_HANDLE,
-                   surfaceLevel = VK_NULL_HANDLE;
+                   surfaceLevel = VK_NULL_HANDLE, blocks = VK_NULL_HANDLE;
         [[nodiscard]] bool ok() const {
             return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE && mcBubbles != VK_NULL_HANDLE && bin != VK_NULL_HANDLE &&
                    pressureArgs != VK_NULL_HANDLE && curvature != VK_NULL_HANDLE && densityProject != VK_NULL_HANDLE &&
-                   surfaceRedistance != VK_NULL_HANDLE && surfaceLevel != VK_NULL_HANDLE;
+                   surfaceRedistance != VK_NULL_HANDLE && surfaceLevel != VK_NULL_HANDLE && blocks != VK_NULL_HANDLE;
         }
 
     private:
@@ -230,12 +236,19 @@ namespace threepp::vulkan {
         // Marching cubes over the surface into the plan's mesh (liquid_mc_*.comp); `count` the particles there are.
         void meshSurface(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, std::uint32_t count);
         // The live particles among the first `count` slots sorted by block (liquid_bin.comp, liquid_scan.comp), from
-        // where they are now; binCount must have been cleared.
+        // where they are now, and with the active blocks the blocks near them listed (listBlocks); binCount must have
+        // been cleared.
         void binParticles(VkCommandBuffer cb, const LiquidPipelines& pl, std::uint32_t count);
         // The surface from the particles as they are sorted now (the splat by block, the distance, its smoothing;
-        // surfAcc must have been cleared), and with `curvature` its curvature too.
+        // surfAcc must have been cleared, or with the active blocks the listed blocks' by listBlocks), and with
+        // `curvature` its curvature too.
         void makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, std::uint32_t count,
                          bool curvature);
+        // The blocks near the water listed, the ones that left the list put back to air, the listed ones' sums
+        // cleared (liquid_blocks.comp), from the particles as binParticles sorted them.
+        void listBlocks(VkCommandBuffer cb, const LiquidPipelines& pl);
+        // A grid pass: on the listed blocks (sparse_), or on all of them (x, y, z workgroups).
+        void gridDispatch(VkCommandBuffer cb, std::uint32_t x, std::uint32_t y, std::uint32_t z) const;
 
         VulkanContext& ctx_;
         std::int32_t   res_[3]{};
@@ -246,7 +259,11 @@ namespace threepp::vulkan {
                 surfAcc_{}, surface_{}, whiteState_{}, whiteCount_{}, whiteOffset_{}, whiteBlocks_{}, oceanHeights_{},
                 freeList_{}, deadBlocks_{}, cellNeed_{}, needOffset_{}, needBlocks_{}, bandStats_{}, mcTri_{},
                 mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{}, binCount_{}, binOffset_{}, binBlocks_{}, binRank_{},
-                binSorted_{}, pList_{}, pArgs_{}, curvature_{}, densityQ_{}, densityRhs_{}, columns_{};
+                binSorted_{}, pList_{}, pArgs_{}, curvature_{}, densityQ_{}, densityRhs_{}, columns_{}, blockFlags_{},
+                blockList_{}, resetList_{}, blockArgs_{}, surfTmp_{}, mcPhi_{};
+        std::uint32_t  blocks_[4]{};// blocks of 8 x 4 x 4 cells per axis (over the faces), all of them
+        bool           sparse_        = false;// this frame's grid passes run on the listed blocks
+        bool           meshOnLast_    = false;// the last frame made the mesh
         std::uint32_t  bins_[4]{};// blocks of kBin^3 cells per axis, all of them
         std::uint32_t* meshRingPtr_    = nullptr;// meshRing_ mapped
         bool           mcTriUploaded_ = false;

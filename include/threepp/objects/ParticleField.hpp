@@ -908,7 +908,7 @@ namespace threepp {
             double        time    = 0.0;// the solver's clock, seconds
             float         stepDt  = 1.f / 240.f;
             std::uint32_t maxStepsPerFrame   = 8;
-            std::uint32_t pressureIterations = 60;// red-black sweeps of the pressure solve per step
+            std::uint32_t pressureIterations = 60;// red-black sweeps of the pressure solve per step of stepDt (a shorter step, fewer)
             float         overRelaxation     = 1.7f;// of the pressure solve (1 = plain Gauss-Seidel, < 2)
             Vector3       gravity{0.f, -9.81f, 0.f};
             float         maxSpeed = 30.f;// m/s cap on a particle's speed
@@ -922,9 +922,9 @@ namespace threepp {
             // The surface: the kernel's radius and the particle radius it keeps, in cells.
             float surfaceRadius  = 1.5f;
             float particleRadius = 0.4f;
-            // Rounds of smoothing of the surface near the water's edge (rounded up to even, at most 16): still water
-            // reads flat, a sharp crest a little softer. Small cells want more (a glass at 1.5 mm cells: 8), each a
-            // pass over the grid every step.
+            // Rounds of smoothing of the drawn surface near the water's edge (rounded up to even, at most 16): still
+            // water reads flat, a sharp crest a little softer. Small cells want more (a glass at 1.5 mm cells: 8). The
+            // solver's own surface (each step, for surface tension) takes two whatever this is.
             std::uint32_t surfaceSmoothing = 2;
             // The box (world) and its cells: set by createGridLiquid and latched at the first frame.
             Vector3       center{0.f, 0.f, 0.f};

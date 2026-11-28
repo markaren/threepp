@@ -14,7 +14,7 @@ const ivec2 kMcEdge[12] = ivec2[](ivec2(0, 1), ivec2(1, 2), ivec2(2, 3), ivec2(3
 
 void main() {
     setup();
-    const ivec3 q = ivec3(gl_GlobalInvocationID);
+    const ivec3 q = gridThread();
     if (any(greaterThanEqual(q, gRes + 1))) return;
     const int  ci = mcCubeIdx(q);
     const uint n  = UintBuf(G.mcCount).v[ci];

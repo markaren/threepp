@@ -178,6 +178,17 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     LVessel  vessels[4];   // kLiquidMaxVessels
     vec4     vesselPts[32];// the vessels' profile points (radius, height), two a row (kLiquidMaxVesselPoints)
     vec4     head2;        // x vessels, y surface tension over the water's density (m^3/s^2; 0: none)
+    // THE ACTIVE BLOCKS (liquid_blocks.comp): the grid in blocks of 8 x 4 x 4 cells (faces, cubes), and the ones near
+    // the water each step, listed; the grid's passes run one workgroup a listed block (gridThread). A block that
+    // leaves the list is put back to air, so a pass that reads past the list's edge reads what the whole grid would
+    // hold there.
+    uint64_t blockFlags;// uint per block: 1 while it holds the water's state (listed, or not yet put back to air)
+    uint64_t blockList; // uint per block: the listed blocks
+    uint64_t resetList; // uint per block: the blocks put back to air this step
+    uint64_t blockArgs; // uint[8]: [0..2] the listed blocks' dispatch, [3] their count; [4..6], [7] the put-back ones'
+    uint64_t surfTmp;   // float per cell: the surface's scratch (its distance's and its smoothing's rounds)
+    uint64_t mcPhiCache;// float per cell: the distance the mesh's cubes cut (mcPhiOf at corner c + 1), once a frame
+    uvec4    blocks;    // xyz blocks per axis, w 1: the grid's passes run on the list (0: on every block)
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer Vec4Buf { vec4 v[]; };
@@ -223,6 +234,18 @@ void setup() {
 }
 
 int  cellIdx(ivec3 c) { return c.x + gRes.x * (c.y + gRes.y * c.z); }
+// The cell (face, cube) a grid pass's thread takes: its place in the grid, or with the active blocks (G.blocks.w)
+// its place in its workgroup's listed block.
+ivec3 gridThread() {
+    if (G.blocks.w == 0u) return ivec3(gl_GlobalInvocationID);
+    // The dispatch is two-dimensional (liquid_blocks.comp pc.n 3); a workgroup past the list's end takes a place
+    // outside the grid, which every pass's own bounds turn away.
+    const uint i = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (i >= UintBuf(G.blockArgs).v[3]) return ivec3(1 << 24);
+    const uint  b = UintBuf(G.blockList).v[i];
+    const uvec3 n = G.blocks.xyz;
+    return ivec3(int(b % n.x), int((b / n.x) % n.y), int(b / (n.x * n.y))) * ivec3(8, 4, 4) + ivec3(gl_LocalInvocationID);
+}
 int  faceIdx(ivec3 c) { return c.x + (gRes.x + 1) * (c.y + (gRes.y + 1) * c.z); }
 bool inCells(ivec3 c) { return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, gRes)); }
 bool inFaces(ivec3 c) { return all(greaterThanEqual(c, ivec3(0))) && all(lessThanEqual(c, gRes)); }
@@ -639,7 +662,7 @@ const ivec3 kMcCorner[8] = ivec3[](ivec3(0, 0, 0), ivec3(1, 0, 0), ivec3(1, 1, 0
 // surface over three quarters of a cell (a smooth maximum): a sharp one, sampled a cell at a time, met a glass's wall
 // in a saw-tooth line. Under the surface (the water read more than half a cell deep) the cut alone is the water's
 // side. Water thinner than the reach against a solid is not drawn there.
-float mcPhi(ivec3 p) {
+float mcPhiOf(ivec3 p) {
     const ivec3 c = p - 1;
     if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, gRes))) return G.misc.z * gH;
     FloatBuf S   = FloatBuf(G.surface);
@@ -659,6 +682,14 @@ float mcPhi(ivec3 p) {
         }
     }
     return phi;
+}
+
+// mcPhiOf as liquid_mc_count.comp (pc.n 1) left it at the corner's cell this frame (a cell away from the water,
+// put back to air, the far air's distance).
+float mcPhi(ivec3 p) {
+    const ivec3 c = p - 1;
+    if (any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, gRes))) return G.misc.z * gH;
+    return FloatBuf(G.mcPhiCache).v[cellIdx(c)];
 }
 
 int mcCubeIdx(ivec3 q) {

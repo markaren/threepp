@@ -23,12 +23,12 @@ const float kFar = 3.0;// cells: a cell no round has reached
 
 void main() {
     setup();
-    const ivec3 c = ivec3(gl_GlobalInvocationID);
+    const ivec3 c = gridThread();
     if (!inCells(c)) return;
     const bool  init      = pc.n == 0u;
     const bool  toSurface = !init && pc.parity == 0u;
-    FloatBuf    src       = FloatBuf(toSurface ? G.surfAcc : G.surface);
-    FloatBuf    dst       = FloatBuf(toSurface ? G.surface : G.surfAcc);
+    FloatBuf    src       = FloatBuf(toSurface ? G.surfTmp : G.surface);
+    FloatBuf    dst       = FloatBuf(toSurface ? G.surface : G.surfTmp);
     const int   ci        = cellIdx(c);
     const float v         = src.v[ci];
     const bool  inside    = v < 0.0;

@@ -1,0 +1,115 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// THE ACTIVE BLOCKS. The grid's passes (the surface, the faces' velocity, the divergence, the projection and the
+// extrapolation, the mesh) touch every cell, but the water is a few percent of the box (a glass and a carafe in a
+// box 31 cm across); so each step, once the particles are sorted by block (liquid_bin.comp), the grid is taken in
+// blocks of 8 x 4 x 4 cells (one workgroup's), and the blocks near the water are listed: those passes run one
+// workgroup a listed block (gridThread in liquid_common.glsl), each thread its own cell, face or cube as before.
+//
+// A block is listed while a particle is within kReach cells of it: past the water the surface's band reaches three
+// cells and a stencil one more, the extrapolation three faces. A block that leaves the list is put back to air: its
+// surface (and the surface's scratch) at the far air's distance, its cells air or solid as the grid pass would mark
+// them with no water near, its faces still, its sums empty, its cubes without triangles (and the mesh's distance
+// at its cells the far air's). A pass that reads past the
+// list's edge then reads what the whole grid would hold there, and the step comes out the same.
+//
+//   pc.n 0  a thread a block: listed or not (the particles' blocks within kReach), into blockList; one that was
+//           holding the water's state and is not listed any more, into resetList. blockArgs [3] and [7] count them.
+//   pc.n 3  one thread: the two counts laid out as two-dimensional dispatches (blockArgs [0..2] and [4..6]), at most
+//           32768 workgroups wide (some devices take no more than 65535 in one dimension).
+//   pc.n 1  a workgroup a block of resetList: put back to air.
+//   pc.n 2  a workgroup a block of blockList: the sums P2G and the surface's splat add into, cleared.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+const int kReach = 6;// cells
+
+void main() {
+    setup();
+    const uvec3 nb    = G.blocks.xyz;
+    const uint  total = nb.x * nb.y * nb.z;
+    UintBuf     F     = UintBuf(G.blockFlags);
+    UintBuf     A     = UintBuf(G.blockArgs);
+
+    if (pc.n == 0u) {
+        const uint b = gl_WorkGroupID.x * 128u + gl_LocalInvocationIndex;
+        if (b >= total) return;
+        const ivec3 o  = ivec3(int(b % nb.x), int((b / nb.x) % nb.y), int(b / (nb.x * nb.y))) * ivec3(8, 4, 4);
+        const ivec3 lo = max(o - kReach, ivec3(0));
+        const ivec3 hi = min(o + ivec3(7, 3, 3) + kReach, gRes - 1);
+        bool        listed = false;
+        if (all(lessThanEqual(lo, hi))) {
+            const ivec3 b0 = lo / kBin, b1 = hi / kBin;
+            UintBuf     C  = UintBuf(G.binCount);
+            for (int z = b0.z; z <= b1.z && !listed; ++z)
+                for (int y = b0.y; y <= b1.y && !listed; ++y)
+                    for (int x = b0.x; x <= b1.x && !listed; ++x) listed = C.v[blockIdx(ivec3(x, y, z))] > 0u;
+        }
+        if (listed) {
+            UintBuf(G.blockList).v[atomicAdd(A.v[3], 1u)] = b;
+        } else if (F.v[b] != 0u) {
+            UintBuf(G.resetList).v[atomicAdd(A.v[7], 1u)] = b;
+        }
+        F.v[b] = listed ? 1u : 0u;
+        return;
+    }
+
+    if (pc.n == 3u) {
+        if (gl_LocalInvocationIndex != 0u) return;
+        for (uint k = 0u; k < 2u; ++k) {
+            const uint n = A.v[4u * k + 3u], x = min(n, 32768u);
+            A.v[4u * k]      = x;
+            A.v[4u * k + 1u] = n == 0u ? 1u : (n + x - 1u) / x;
+            A.v[4u * k + 2u] = 1u;
+        }
+        return;
+    }
+
+    const uint i = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (i >= A.v[pc.n == 1u ? 7u : 3u]) return;// past the list's end (the dispatch is two-dimensional)
+    const uint  b = UintBuf(pc.n == 1u ? G.resetList : G.blockList).v[i];
+    const ivec3 t = ivec3(int(b % nb.x), int((b / nb.x) % nb.y), int(b / (nb.x * nb.y))) * ivec3(8, 4, 4) +
+                    ivec3(gl_LocalInvocationID);
+    const bool  face = all(lessThanEqual(t, gRes)), cell = inCells(t);
+
+    if (pc.n == 2u) {
+        if (face) {
+            IntBuf    S = IntBuf(G.accum);
+            const int f = faceIdx(t) * 8;
+            for (int k = 0; k < 8; ++k) S.v[f + k] = 0;
+        }
+        if (cell) {
+            IntBuf    S = IntBuf(G.surfAcc);
+            const int c = cellIdx(t) * 4;
+            for (int k = 0; k < 4; ++k) S.v[c + k] = 0;
+        }
+        return;
+    }
+
+    // Back to air.
+    if (face) {
+        const int f = faceIdx(t);
+        Vec4Buf(G.vel0).v[f] = vec4(0.0);
+        Vec4Buf(G.vel1).v[f] = vec4(0.0);
+        IntBuf S = IntBuf(G.accum);
+        for (int k = 0; k < 8; ++k) S.v[f * 8 + k] = 0;
+        if (G.mcCount != 0ul) UintBuf(G.mcCount).v[mcCubeIdx(t)] = 0u;
+    }
+    if (cell) {
+        const int   ci  = cellIdx(t);
+        const float air = 3.0 * gH;// the surface's distance where no round of liquid_surface_redistance.comp reached
+        FloatBuf(G.surface).v[ci] = air;
+        FloatBuf(G.surfTmp).v[ci] = air;
+        FloatBuf(G.mcPhiCache).v[ci] = air;
+        vec3 sv;
+        UintBuf(G.cells).v[ci] = gSolids && solidCell(t, sv) && Vec4Buf(G.solid).v[ci].w > 0.5 ? 2u : 0u;
+        FloatBuf(G.pressure).v[ci]   = 0.0;
+        FloatBuf(G.densityQ).v[ci]   = 0.0;
+        FloatBuf(G.divergence).v[ci] = 0.0;
+        FloatBuf(G.curvature).v[ci]  = 0.0;
+        IntBuf S = IntBuf(G.surfAcc);
+        for (int k = 0; k < 4; ++k) S.v[ci * 4 + k] = 0;
+    }
+}

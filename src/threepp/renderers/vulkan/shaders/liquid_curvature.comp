@@ -19,7 +19,7 @@ float    phiAt(ivec3 c) { return gS.v[cellIdx(clamp(c, ivec3(0), gRes - 1))]; }
 
 void main() {
     setup();
-    const ivec3 c = ivec3(gl_GlobalInvocationID);
+    const ivec3 c = gridThread();
     if (!inCells(c)) return;
     gS            = FloatBuf(G.surface);
     const float p = phiAt(c);
