@@ -44,7 +44,8 @@ namespace threepp::vulkan {
     struct LiquidPc {
         std::uint64_t globals;
         std::uint64_t a0, a1, a2;// a pass's own buffers (a prefix sum: its input, offsets and blocks)
-        std::uint32_t count, parity, base, n, serial, pad;
+        std::uint32_t count, parity, base, n, serial;
+        std::uint32_t stepT;// float bits: the step's time from the frame's (s, <= 0), where a moving vessel stands
     };
     static_assert(sizeof(LiquidPc) == 56, "LiquidPc layout drift");
 
@@ -85,10 +86,10 @@ namespace threepp::vulkan {
         std::uint64_t binCount, binOffset, binBlocks, binRank, binSorted, pList, pArgs, curvature;
         std::uint32_t bins[4];// blocks per axis, all of them
         // The vessels: the foot of each one's axis and half its wall's thickness; its velocity and its first profile
-        // point; its point count, the widest radius its wall reaches and the heights it spans. Their profiles' points
-        // (radius, height), two a row.
+        // point; its point count, the widest radius its wall reaches and the heights it spans; its turn from upright
+        // (a quaternion); its angular velocity. Their profiles' points (radius, height), two a row.
         struct Vessel {
-            float pos[4], vel[4], info[4];
+            float pos[4], vel[4], info[4], rot[4], spin[4];
         } vessel[kLiquidMaxVessels];
         float vesselPts[kLiquidMaxVesselPoints / 2][4];
         float head2[4];// x vessels, y surface tension over the water's density (m^3/s^2)
@@ -100,7 +101,7 @@ namespace threepp::vulkan {
                   "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, binCount) == offsetof(LiquidGpuGlobals, mcTri) + 80, "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, vessel) == offsetof(LiquidGpuGlobals, mcTri) + 160, "LiquidGpuGlobals layout drift");
-    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, mcTri) + 160 + 48 * kLiquidMaxVessels +
+    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, mcTri) + 160 + 80 * kLiquidMaxVessels +
                                                       8 * kLiquidMaxVesselPoints + 16,
                   "LiquidGpuGlobals layout drift");
 
@@ -152,11 +153,11 @@ namespace threepp::vulkan {
                    scan = VK_NULL_HANDLE, whiteSpawn = VK_NULL_HANDLE, whiteUpdate = VK_NULL_HANDLE,
                    oceanMark = VK_NULL_HANDLE, oceanFree = VK_NULL_HANDLE, oceanNeed = VK_NULL_HANDLE,
                    oceanSpawn = VK_NULL_HANDLE, mcCount = VK_NULL_HANDLE, mcEmit = VK_NULL_HANDLE,
-                   mcTail = VK_NULL_HANDLE, bin = VK_NULL_HANDLE, pressureArgs = VK_NULL_HANDLE,
+                   mcTail = VK_NULL_HANDLE, mcBubbles = VK_NULL_HANDLE, bin = VK_NULL_HANDLE, pressureArgs = VK_NULL_HANDLE,
                    curvature = VK_NULL_HANDLE, densityProject = VK_NULL_HANDLE, surfaceRedistance = VK_NULL_HANDLE,
                    surfaceLevel = VK_NULL_HANDLE;
         [[nodiscard]] bool ok() const {
-            return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE && bin != VK_NULL_HANDLE &&
+            return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE && mcBubbles != VK_NULL_HANDLE && bin != VK_NULL_HANDLE &&
                    pressureArgs != VK_NULL_HANDLE && curvature != VK_NULL_HANDLE && densityProject != VK_NULL_HANDLE &&
                    surfaceRedistance != VK_NULL_HANDLE && surfaceLevel != VK_NULL_HANDLE;
         }
@@ -250,6 +251,7 @@ namespace threepp::vulkan {
         std::uint32_t* meshRingPtr_    = nullptr;// meshRing_ mapped
         bool           mcTriUploaded_ = false;
         std::vector<float> lastHeights_;// the sea's surface the last frame was given (the "before" of the next)
+        std::vector<float> lastVessels_;// the vessels' poses the last frame that stepped was given: position, quaternion
         std::uint32_t  whiteCapacity_ = 0;
         float          frameDt_       = 0.f;
         std::uint32_t  whiteSerial_   = 0;

@@ -27,6 +27,7 @@
 #include "threepp/renderers/vulkan/shaders/liquid_ocean_spawn.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_mc_count.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_mc_emit.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_mc_bubbles.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_mc_tail.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_bin.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_pressure_args.comp.spv.h"
@@ -128,6 +129,7 @@ LiquidPipelines::LiquidPipelines(VulkanContext& ctx) : ctx_(ctx) {
     mcCount        = make(kLiquidMcCountCompSpv, sizeof(kLiquidMcCountCompSpv), "liquid_mc_count");
     mcEmit         = make(kLiquidMcEmitCompSpv, sizeof(kLiquidMcEmitCompSpv), "liquid_mc_emit");
     mcTail         = make(kLiquidMcTailCompSpv, sizeof(kLiquidMcTailCompSpv), "liquid_mc_tail");
+    mcBubbles      = make(kLiquidMcBubblesCompSpv, sizeof(kLiquidMcBubblesCompSpv), "liquid_mc_bubbles");
     bin            = make(kLiquidBinCompSpv, sizeof(kLiquidBinCompSpv), "liquid_bin");
     pressureArgs   = make(kLiquidPressureArgsCompSpv, sizeof(kLiquidPressureArgsCompSpv), "liquid_pressure_args");
     curvature      = make(kLiquidCurvatureCompSpv, sizeof(kLiquidCurvatureCompSpv), "liquid_curvature");
@@ -141,7 +143,7 @@ LiquidPipelines::~LiquidPipelines() {
     const VkDevice d = ctx_.device();
     for (VkPipeline p : {solid, seed, emit, p2g, grid, diverge, pressure, project, extrapolate, g2p, surfaceSplat,
                          surfaceResolve, surfaceSmooth, whiteCount, scan, whiteSpawn, whiteUpdate, oceanMark, oceanFree,
-                         oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail, bin, pressureArgs, curvature, densityProject,
+                         oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail, mcBubbles, bin, pressureArgs, curvature, densityProject,
                          surfaceRedistance, surfaceLevel})
         if (p) vkDestroyPipeline(d, p, nullptr);
     if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
@@ -315,6 +317,13 @@ void LiquidGrid::meshSurface(VkCommandBuffer cb, const LiquidPipelines& pl, cons
         push();
         vkCmdDispatch(cb, qx, qy, qz);
         computeBarrier(cb);
+        // The whitewater's bubbles as spheres of air in the mesh (Whitewater::bubblesInSurface), after the cubes'.
+        if (plan.white && plan.globals.white[4][2] > 0.5f) {
+            bind(pl.mcBubbles);
+            push();
+            vkCmdDispatch(cb, groups(whiteCapacity_, 64), 1, 1);
+            computeBarrier(cb);
+        }
     } else {
         // No water: no triangles.
         toTransfer(cb);
@@ -493,7 +502,7 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             {nonneg(ww.vorticityMin), nonneg(ww.vorticityMax), nonneg(ww.curvatureMin), nonneg(ww.curvatureMax)},
             {nonneg(ww.speedMin), nonneg(ww.speedMax), std::max(nonneg(ww.foamLifetime), 1e-3f), frameDt_},
             {nonneg(ww.sprayRadius), nonneg(ww.foamRadius), nonneg(ww.bubbleRadius), nonneg(ww.bubbleBuoyancy)},
-            {nonneg(ww.bubbleDrag), nonneg(ww.sprayDrag), 0.f, 0.f}};
+            {nonneg(ww.bubbleDrag), nonneg(ww.sprayDrag), ww.bubblesInSurface ? 1.f : 0.f, 0.f}};
     std::memcpy(G.white, w, sizeof(w));
     G.whiteState  = whiteState_.address;
     G.whiteCount  = whiteCount_.address;
@@ -556,8 +565,13 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
     G.densityRhs = densityRhs_.address;
     std::memcpy(G.bins, bins_, sizeof(bins_));
     G.head2[1] = sigma / 1000.f;// over the water's density
-    // The vessels: their profiles' points packed in order, as many vessels as fit.
-    std::uint32_t nv = 0, used = 0;
+    // The vessels: their profiles' points packed in order, as many vessels as fit. A vessel moved or turned since the
+    // last frame that stepped is carried from that pose to this one through this frame's steps, at the speed and the
+    // turn rate that takes (liquid_common.glsl's vesselLocal: each step's pose between the two), and its wall carries
+    // the water at that speed. Set back from the end at the end's own rate instead, a frame whose rate had changed
+    // began its steps with the wall millimetres from where the last frame's left it, through the water against it.
+    std::uint32_t      nv = 0, used = 0;
+    std::vector<float> poses;
     for (const auto& v : gl.vessels) {
         const auto n = static_cast<std::uint32_t>(v.profile.size());
         if (nv == kLiquidMaxVessels || n == 0 || used + n > kLiquidMaxVesselPoints) break;
@@ -571,17 +585,37 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             yMin = std::min(yMin, q.y);
             yMax = std::max(yMax, q.y);
         }
-        auto&       g     = G.vessel[nv];
-        const float pos[4] = {v.position.x, v.position.y, v.position.z, half},
-                    vel[4] = {v.velocity.x, v.velocity.y, v.velocity.z, static_cast<float>(used)},
-                    info[4] = {static_cast<float>(n), rMax + half, yMin - half, yMax + half};
+        const float pose[7] = {v.position.x,      v.position.y,      v.position.z,     v.quaternion[0],
+                               v.quaternion[1],   v.quaternion[2],   v.quaternion[3]};
+        float       move[3] = {0.f, 0.f, 0.f}, turn[3] = {0.f, 0.f, 0.f};
+        if (!out.reset && frameDt_ > 0.f && lastVessels_.size() >= 7u * (nv + 1u)) {
+            const float* was = &lastVessels_[7u * nv];
+            for (int a = 0; a < 3; ++a) move[a] = (pose[a] - was[a]) / frameDt_;
+            // The turn since: this pose's quaternion times the last's inverse, as an angle about an axis.
+            Quaternion d;
+            d.multiplyQuaternions(v.quaternion, Quaternion(was[3], was[4], was[5], was[6]).conjugate());
+            const float sg = d[3] < 0.f ? -1.f : 1.f;// the short way round
+            const float s  = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (s > 1e-9f) {
+                const float rate = 2.f * std::atan2(s, sg * d[3]) / frameDt_;
+                for (int a = 0; a < 3; ++a) turn[a] = sg * d[a] / s * rate;
+            }
+        }
+        poses.insert(poses.end(), pose, pose + 7);
+        auto&       g      = G.vessel[nv];
+        const float pos[4] = {pose[0], pose[1], pose[2], half}, vel[4] = {move[0], move[1], move[2], static_cast<float>(used)},
+                    info[4] = {static_cast<float>(n), rMax + half, yMin - half, yMax + half},
+                    rot[4] = {pose[3], pose[4], pose[5], pose[6]}, spin[4] = {turn[0], turn[1], turn[2], 0.f};
         std::memcpy(g.pos, pos, sizeof(pos));
         std::memcpy(g.vel, vel, sizeof(vel));
         std::memcpy(g.info, info, sizeof(info));
+        std::memcpy(g.rot, rot, sizeof(rot));
+        std::memcpy(g.spin, spin, sizeof(spin));
         used += n;
         ++nv;
     }
     G.head2[0] = static_cast<float>(nv);
+    if (out.reset || out.steps > 0) lastVessels_ = std::move(poses);// a frame with no step leaves its move to the next
     if (!warnedVessels_ && nv < gl.vessels.size()) {
         warnedVessels_ = true;
         THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: only the first %u vessels (%u profile points in all) are used",
@@ -779,9 +813,6 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
         makeSurface(cb, pl, plan, count, false);
     }
 
-    // The surface as a mesh, from the surface this frame left.
-    if (plan.mesh.on) meshSurface(cb, pl, plan, count);
-
     // The whitewater, from the water and the surface this frame left: made (count, scan, spawn) when the clock moved,
     // then every slot moved and published to the field's positions, which the field's draws read after this pass.
     if (plan.white) {
@@ -819,6 +850,9 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
         vkCmdDispatch(cb, groups(whiteCapacity_, kParticleGroup), 1, 1);
         computeBarrier(cb);
     }
+
+    // The surface as a mesh, from the surface this frame left (and its bubbles, from the whitewater as it moved).
+    if (plan.mesh.on) meshSurface(cb, pl, plan, count);
     ready_ = true;
 }
 
@@ -908,6 +942,24 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
     pc        = LiquidPc{};
     pc.globals = globals_.address;
     pc.count  = count;
+    // The step's time from the frame's (the middle of the step): where the moving vessels stand in it, their mask
+    // rasterised again for it (only when one moves: a still vessel's is the frame's).
+    {
+        const float stepT = (static_cast<float>(s) + 0.5f - static_cast<float>(plan.steps)) * plan.globals.phys[3];
+        std::memcpy(&pc.stepT, &stepT, sizeof(float));
+    }
+    bool moving = false;
+    for (int i = 0; i < static_cast<int>(plan.globals.head2[0]) && !moving; ++i) {
+        const auto& v = plan.globals.vessel[i];
+        moving = v.vel[0] != 0.f || v.vel[1] != 0.f || v.vel[2] != 0.f || v.spin[0] != 0.f || v.spin[1] != 0.f ||
+                 v.spin[2] != 0.f;
+    }
+    if (moving) {
+        bind(pl.solid);
+        push();
+        vkCmdDispatch(cb, cx, cy, cz);
+        computeBarrier(cb);
+    }
 
     // P2G into cleared sums, by block of kBin^3 cells. The sweeps' list counts are cleared with them. With surface
     // tension the surface (and its curvature) comes first, from where the particles start the step, sorted the same.

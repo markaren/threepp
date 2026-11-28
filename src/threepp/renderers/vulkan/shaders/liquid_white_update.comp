@@ -83,6 +83,12 @@ void main() {
     if (kind == 4) kind = 2;// a new one that has not moved yet (a held clock): foam until it does
     W.v[2 * id]     = vec4(x, float(kind));
     W.v[2 * id + 1] = vec4(v, life);
+    // A bubble the surface's mesh carries (Whitewater::bubblesInSurface, liquid_mc_bubbles.comp) is no sprite.
+    if (kind == 3 && G.white4.z > 0.5) {
+        FP.v[id] = vec4(x, -1.0);
+        FV.v[id] = vec4(x, -1.0);
+        return;
+    }
     const float r   = kind == 1 ? G.white3.x : (kind == 2 ? G.white3.y * clamp(life / 0.4, 0.0, 1.0) : G.white3.z);
     const vec4  old = FP.v[id];
     FV.v[id]        = (fresh || old.w < 0.0) ? vec4(x, r) : old;

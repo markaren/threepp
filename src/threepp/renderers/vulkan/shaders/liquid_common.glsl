@@ -94,10 +94,12 @@ struct LSource {// a ball that pours water
     vec4 posRadius;
     vec4 vel;
 };
-struct LVessel {// a solid of revolution about a vertical axis: its profile swept round it, thickened
+struct LVessel {// a solid of revolution about its axis: its profile swept round it, thickened
     vec4 pos; // xyz the foot of its axis (world), w half its wall's thickness
     vec4 vel; // xyz its velocity, w its first profile point (vesselPts)
     vec4 info;// x its profile points, y the widest radius its wall reaches, z w the heights it spans (above its foot)
+    vec4 rot; // its turn from upright about its foot, a quaternion (xyz, w)
+    vec4 spin;// xyz its angular velocity (rad/s, world, about its foot)
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Globals {
@@ -112,7 +114,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     vec4     white1;// x, y the vorticity window (1/s); z, w the curvature window (1/m)
     vec4     white2;// x, y the speed window (m/s); z foam lifetime (s); w this frame's dt (s)
     vec4     white3;// x spray, y foam, z bubble radius (m); w a bubble's buoyancy (times gravity)
-    vec4     white4;// x a bubble's drag toward the water (1/s), y the air's drag on spray (1/s)
+    vec4     white4;// x a bubble's drag toward the water (1/s), y the air's drag on spray (1/s), z 1: bubbles in the mesh
     vec4     ocean0;// x the open sides (bits: 1 x-, 2 x+, 4 z-, 8 z+, 16 the bottom), y the band (cells),
                     // z the still water's level (world y), w the dominant wavenumber (rad/m)
     vec4     ocean1;// x, y the dominant wave's direction (x, z); z its angular frequency (rad/s); w the frame's dt
@@ -193,7 +195,8 @@ layout(push_constant, std430) uniform Pc {
     uint     base;  // the first particle a seed or an emission writes
     uint     n;     // how many it writes
     uint     serial;// the step's serial (an emission's random stream)
-    uint     pad;
+    uint     stepT; // float bits: the step's time from the frame's (s, <= 0; the middle of the step): where a moving
+                    // vessel stands in it
 } pc;
 
 // The globals every pass wants, read once (setup()).
@@ -205,6 +208,7 @@ vec3    gGravity;
 float   gDt;
 bool    gSolids;
 uint    gOpen;// the open sides (ocean0.x)
+float   gStepT;// the step's time from the frame's (pc.stepT): where a moving vessel stands in it
 
 void setup() {
     G        = Globals(pc.globals);
@@ -215,6 +219,7 @@ void setup() {
     gDt      = G.phys.w;
     gSolids  = G.head.x + G.head.y + G.head2.x > 0.5;
     gOpen    = uint(G.ocean0.x + 0.5);
+    gStepT   = uintBitsToFloat(pc.stepT);
 }
 
 int  cellIdx(ivec3 c) { return c.x + gRes.x * (c.y + gRes.y * c.z); }
@@ -245,9 +250,29 @@ vec2 vesselPoint(int j) {
 
 // Vessel i's wall, at world point w: the signed distance (negative in the wall), or a lower bound of it once that is
 // beyond `far` (its bounding cylinder).
+// A moving vessel at the step's time (gStepT, back from the frame's pose): its foot moved back by its velocity and its
+// turn by its spin, which LiquidGrid sets to take it from the last frame's pose to this one (at the frame's start it
+// stands where the last frame left it), so its wall moves through a frame's steps instead of jumping once a frame (a
+// carafe tipped at a radian a second moves its base a few cells a frame). World point w in its own frame: upright,
+// its foot at the origin.
+vec3 quatRotate(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+vec3 vesselFoot(LVessel V) { return V.pos.xyz + V.vel.xyz * gStepT; }
+vec3 vesselLocal(LVessel V, vec3 w) {
+    vec3        q = w - vesselFoot(V);
+    const float s = length(V.spin.xyz);
+    if (s > 0.0 && gStepT != 0.0) {
+        const vec3  k = V.spin.xyz / s;
+        const float a = -s * gStepT;// back by the turn since the frame's pose (gStepT <= 0: forward)
+        q             = q * cos(a) + cross(k, q) * sin(a) + k * dot(k, q) * (1.0 - cos(a));
+    }
+    return quatRotate(vec4(-V.rot.xyz, V.rot.w), q);
+}
+// The velocity of a vessel's wall at world point w: its own and its spin's about its foot.
+vec3 vesselVelocity(LVessel V, vec3 w) { return V.vel.xyz + cross(V.spin.xyz, w - vesselFoot(V)); }
+
 float vesselSdf(int i, vec3 w, float far) {
     const LVessel V = G.vessels[i];
-    const vec3    q = w - V.pos.xyz;
+    const vec3    q = vesselLocal(V, w);
     const vec2    p = vec2(length(q.xz), q.y);// a solid of revolution: its distance is its profile's, in that plane
     const float   b = max(p.x - V.info.y, max(V.info.z - p.y, p.y - V.info.w));
     if (b > far) return b;
@@ -267,7 +292,7 @@ bool inVessel(int i, vec3 w) {
     const LVessel V     = G.vessels[i];
     const int     first = int(V.vel.w + 0.5), n = int(V.info.x + 0.5);
     if (n < 2) return false;
-    const vec3 q   = w - V.pos.xyz;
+    const vec3 q   = vesselLocal(V, w);
     const vec2 p   = vec2(length(q.xz), q.y);
     const vec2 top = vec2(0.0, vesselPoint(first + n - 1).y);// on the axis at the rim's height
     bool       inside = false;
@@ -310,7 +335,7 @@ float solidSdf(vec3 w, out vec3 vel) {
         const float d = vesselSdf(i, w, best);
         if (d < best) {
             best = d;
-            vel  = G.vessels[i].vel.xyz;
+            vel  = vesselVelocity(G.vessels[i], w);
         }
     }
     return best;

@@ -99,6 +99,7 @@
 #include "threepp/constants.hpp"
 #include "threepp/math/Color.hpp"
 #include "threepp/math/Vector2.hpp"
+#include "threepp/math/Quaternion.hpp"
 #include "threepp/math/Vector3.hpp"
 #include "threepp/objects/Mesh.hpp"
 
@@ -772,10 +773,10 @@ namespace threepp {
         // meshes it into on the device every frame (marching cubes, closed
         // against the box's walls), drawn and traced like any mesh. Still water
         // is LEVELLED: where the water's top is level, with water under it, its
-        // height is a mean over its neighbours a few centimetres round (only
-        // those within a fraction of a cell of it, so a wave keeps its shape)
-        // and over the last quarter of a second, since heights under a cell
-        // are the particles' arrangement, not the solver's (in a box open to
+        // height is a mean over the columns a few cells round (only those
+        // within a fraction of a cell of it, so a wave or a ripple keeps its
+        // shape), since heights under a cell are the particles' arrangement,
+        // not the solver's (in a box open to
         // the sea the surface is the sea's, and is not levelled). Against a
         // solid the mesh is the water's surface carried across to it, and runs
         // a quarter of a cell into it, as a liquid is modelled to touch its
@@ -798,14 +799,20 @@ namespace threepp {
         // colliders and 128 boxes are used.
         //
         // VESSELS are round solids: a drinking glass, a bowl, a vase. Each is a
-        // solid of revolution about a vertical axis, its wall a `profile` up the
+        // solid of revolution about its axis, its wall a `profile` up the
         // middle of the wall (radius, height), from the axis at the bottom out
         // and up to the rim, swept round the axis and thickened to `thickness`
-        // with round ends (the rim is round). The water stands in one, pours
-        // over its rim and runs down its outside. A fill with `vessel` set seeds
-        // only inside that vessel (below its rim, inside its wall). The first 4
-        // vessels and 64 profile points in all are used. A wall should be at
-        // least a cell thick, or the grid lets water through it.
+        // with round ends (the rim is round). The axis is upright unless the
+        // vessel is turned (`quaternion`, about its foot). Pose it for each
+        // frame's `time` and the solver carries it from the last frame's pose
+        // to the new one through the frame's steps, its wall pushing the water
+        // at that speed: a carafe tipped pours the water in it over its lip.
+        // The water stands in one, pours over its rim
+        // and runs down its outside. A fill with `vessel` set seeds only inside
+        // that vessel (below its rim, inside its wall), as it stands at the
+        // reset. The first 4 vessels and 64 profile points in all are used. A
+        // wall should be at least a cell thick, or the grid lets water through
+        // it.
         //
         // SURFACE TENSION (`surfaceTension`, water's 0.0728 N/m by default)
         // pulls the surface toward less area: the pressure just inside it is
@@ -832,7 +839,10 @@ namespace threepp {
         // writes them into the field's positions (w the radius, < 0 a free
         // slot), so the field's BillboardRepr draws them (createGridLiquid turns
         // on white, lit, alpha-over sprites) and its DensityRepr, when enabled,
-        // splats them into a volume. The capacity is createGridLiquid's
+        // splats them into a volume. With `bubblesInSurface` the bubbles are
+        // instead spheres of air in the surface's mesh, refracted and traced
+        // like the water's own surface (a bubble within its radius of the
+        // surface has burst, one against a solid is left out). The capacity is createGridLiquid's
         // `whitewater`; new particles take the oldest slots when it is full. The
         // field must stay at the world origin (the solver works in world space).
         //
@@ -868,6 +878,10 @@ namespace threepp {
                 float bubbleBuoyancy = 0.5f;// times gravity, upward
                 float bubbleDrag     = 15.f;// 1/s toward the water's velocity (rise speed ~ buoyancy g / drag)
                 float sprayDrag      = 0.3f;// 1/s, the air's
+                // The bubbles as spheres of air in the surface's mesh (createGridLiquidSurface) instead of sprites:
+                // for water seen close, a glass poured, where a bubble is seen as one (its radius bubbleRadius times
+                // 0.5 to 1.5). The sprites are for water seen whole, a tank or the sea, whose bubbles read as a cloud.
+                bool bubblesInSurface = false;
             };
 
             struct Fill {// a block of water at the start
@@ -888,7 +902,7 @@ namespace threepp {
                 Vector3              position{0.f, 0.f, 0.f};// world: the foot of its axis
                 std::vector<Vector2> profile;   // (radius, height above `position`) along the middle of the wall, m
                 float                thickness = 0.003f;// m
-                Vector3              velocity{0.f, 0.f, 0.f};// m/s, as a collider's
+                Quaternion           quaternion;// its turn from upright, about its foot: a carafe tipped to pour
             };
             bool          enabled = false;
             double        time    = 0.0;// the solver's clock, seconds

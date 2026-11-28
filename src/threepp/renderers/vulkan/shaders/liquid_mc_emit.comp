@@ -48,6 +48,16 @@ void main() {
         const vec3  gn = mix(g[a], g[b], t);
         const float l  = length(gn);
         vn[e]          = l > 1e-12 ? gn / l : vec3(0.0, 1.0, 0.0);
+        // The water's side against a solid (the cut a quarter of a cell into it, mcPhi) faces as the solid does, the
+        // way into it: there the distance's differences a cell either side reach through a thin wall (a glass's is two
+        // or three cells) past its middle, where the wall's distance folds back, at the cells' stairs, and a curved
+        // wall's water, seen through it, stood in terraces. Off the cut, over the smooth maximum's width, the water's
+        // own surface takes over.
+        if (gSolids) {
+            vec3        sv;
+            const float cut = 1.0 - smoothstep(0.0, 0.75 * gH, abs(solidSdf(vp[e], sv) + 0.25 * gH));
+            if (cut > 0.0) vn[e] = normalize(mix(vn[e], -solidNormal(vp[e]), cut));
+        }
     }
     IntBuf T = IntBuf(G.mcTri);
     for (uint k = 0u; k < n; ++k) {

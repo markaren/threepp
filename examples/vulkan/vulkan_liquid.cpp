@@ -22,10 +22,11 @@
 //   ocean a 6 m box of the FFT ocean round a rock, open on every side and below: the sea's waves come in, break
 //         on the rock and leave; the ocean is not drawn over the box (DisplacedMesh::holes) and the box's surface
 //         is drawn with the ocean's own material, as the sea's surface
-//   glass water poured from a jug into a tumbler on a table (GridLiquid::Vessel), at 1.5 mm cells, where surface
-//         tension (on by default, water's) is stronger than gravity at a cell's scale
+//   glass water poured from a carafe into a tumbler on a table (GridLiquid::Vessel, the carafe one tipped), at
+//         1.5 mm cells, where surface tension (on by default, water's) is stronger than gravity at a cell's scale
 //
-// Whitewater (spray, foam, bubbles) is on; --no-white turns it off. Its sizes are the tanks': the glass has none.
+// Whitewater (spray, foam, bubbles) is on; --no-white turns it off. Its sizes are the tanks'; in the glass only its
+// bubbles are drawn, as bubbles of air in the water's mesh (Whitewater::bubblesInSurface).
 //
 // Headless:  vulkan_liquid --shot out.png [--t SECONDS] [--scene S] [--res N] [--cam x,y,z --look x,y,z]
 //            vulkan_liquid --film DIR [--seconds S] [--fps F]    consecutive PNG frames
@@ -48,6 +49,7 @@
 #include "threepp/geometries/SphereGeometry.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/loaders/RGBELoader.hpp"
+#include "threepp/loaders/TextureLoader.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/materials/PointsMaterial.hpp"
@@ -236,6 +238,8 @@ int main(int argc, char** argv) {
     float       corr     = -1.f;// --corr C: the density correction (default: the solver's)
     bool        bare     = false;// --bare: the glass scene without its drawn glass (to see the particles)
     int         ptSamples = 0;   // --pt N: --shot / --film frames path traced at N samples a pixel
+    std::string woodDir;         // --wood DIR: the glass scene's table, a Poly Haven rough_wood set (diff, nor_gl, arm)
+    float       envTurn  = 0.f;  // --env-turn DEG: the glass scene's room turned about the vertical
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--shot" && i + 1 < argc) shotPath = argv[++i];
@@ -259,6 +263,8 @@ int main(int argc, char** argv) {
         else if (a == "--corr" && i + 1 < argc) corr = float(std::atof(argv[++i]));
         else if (a == "--bare") bare = true;
         else if (a == "--pt" && i + 1 < argc) ptSamples = std::atoi(argv[++i]);
+        else if (a == "--wood" && i + 1 < argc) woodDir = argv[++i];
+        else if (a == "--env-turn" && i + 1 < argc) envTurn = float(std::atof(argv[++i]));
     }
     const capture::Args cap      = capture::parseArgs(argc, argv);
     const bool          headless = !shotPath.empty() || !filmDir.empty() || bench || probe;
@@ -273,12 +279,19 @@ int main(int argc, char** argv) {
 
     Scene scene;
     RGBELoader rgbe;
-    if (auto env = rgbe.load(std::string(DATA_FOLDER) + "/textures/env/autumn_field_puresky_2k.hdr")) {
+    const bool glassSet = sceneName == "glass";
+    // The glass stands in a bright room (a white warehouse with a wall of windows behind it, out of focus), lit from
+    // behind: the light a photographer pours water in front of, which draws a glass's edges and the water's surface.
+    if (auto env = rgbe.load(std::string(DATA_FOLDER) + (glassSet ? "/textures/env/empty_warehouse_01_2k.hdr"
+                                                                  : "/textures/env/autumn_field_puresky_2k.hdr"))) {
         scene.background  = env;
         scene.environment = env;
+        scene.backgroundRotation.y  = math::degToRad(envTurn);
+        scene.environmentRotation.y = math::degToRad(envTurn);
     }
-    auto sun = DirectionalLight::create(Color(1.0f, 0.95f, 0.86f), 2.2f);
-    sun->position.set(2.5f, 4.f, 1.8f);
+    auto sun = DirectionalLight::create(Color(1.0f, 0.95f, 0.86f), glassSet ? 3.f : 2.2f);
+    if (glassSet) sun->position.set(-1.4f, 2.2f, -3.f);
+    else sun->position.set(2.5f, 4.f, 1.8f);
     scene.add(sun);
 
     // ── the ocean scene: a box of the FFT ocean round a rock ────────────────
@@ -290,12 +303,12 @@ int main(int argc, char** argv) {
     // the sea is under the ocean's margin.
     const bool oceanScene = sceneName == "ocean";
     const bool glassScene = sceneName == "glass";
-    // The glass's box: 12 x 24 x 12 cm over the table, 1.5 mm cells at the default resolution (160 along its height).
-    const Vector3 boxCenter = oceanScene ? Vector3(0.f, 0.2f, 0.f) : glassScene ? Vector3(0.f, 0.12f, 0.f) : kTankCenter;
-    const Vector3 boxHalf   = oceanScene ? Vector3(3.f, 1.4f, 3.f) : glassScene ? Vector3(0.06f, 0.12f, 0.06f) : kTankHalf;
+    // The glass's box: the glass and the carafe pouring into it as it swings, 31.5 x 32 x 13 cm over the table, 1.5 mm
+    // cells at the default resolution (213 along its height).
+    const Vector3 boxCenter = oceanScene ? Vector3(0.f, 0.2f, 0.f) : glassScene ? Vector3(0.0925f, 0.16f, 0.f) : kTankCenter;
+    const Vector3 boxHalf   = oceanScene ? Vector3(3.f, 1.4f, 3.f) : glassScene ? Vector3(0.1575f, 0.16f, 0.065f) : kTankHalf;
     if (oceanScene && !resGiven) res = 96;
-    if (glassScene && !resGiven) res = 160;
-    if (glassScene) white = false;
+    if (glassScene && !resGiven) res = 213;
     std::shared_ptr<Ocean> ocean;
     const Vector3 rockAt(0.4f, 0.f, 0.2f);
     const float   rockR = 0.7f;
@@ -360,40 +373,62 @@ int main(int argc, char** argv) {
     // The tumbler's wall up its middle (radius, height), 3.6 mm thick: 6.8 cm across at the foot, 7.6 cm at the rim,
     // 10.5 cm tall; its base on the table (the box's floor). The water sees the same profile (GridLiquid::Vessel).
     const std::vector<Vector2> glassProfile{{0.f, 0.0018f}, {0.034f, 0.0018f}, {0.038f, 0.105f}};
-    constexpr double           kGlassPour = 2.3;// s the jug pours
     const float                glassWall = 0.0036f;
-    if (glassScene) {
-        // The drawn glass: the profile's outline (out along its outer side, round the rim, back down its inner side to
-        // the axis), turned round the axis.
-        const float          h = 0.5f * glassWall;
-        const auto           n = glassProfile.size();
-        const auto           rightOf = [&](std::size_t k) {// the outward normal of segment k -> k + 1
-            Vector2 d = glassProfile[k + 1] - glassProfile[k];
-            d.normalize();
-            return Vector2(d.y, -d.x);
+    // The carafe the water pours from (a vessel of the water's as well as drawn): clear glass, 21 cm tall, its wall
+    // 3.6 mm (2.5 let the water through as it turned); it turns about its pouring lip (the rim on the side it tips
+    // to), which stays 5 cm over the glass's rim and 3 cm right of its axis (the stream leaves the lip moving left).
+    const std::vector<Vector2> carafeProfile{{0.f, 0.0013f}, {0.044f, 0.0013f}, {0.05f, 0.05f}, {0.047f, 0.1f},
+                                             {0.03f, 0.15f}, {0.026f, 0.18f}, {0.031f, 0.205f}};
+    const float                carafeWall = 0.0036f;
+    const Vector3              carafeLip(-0.031f, 0.205f, 0.f);// in its own frame
+    const Vector3              pourPoint(0.03f, 0.154f, 0.f);  // the lip in the world
+    // Its tip over time (degrees): held at 50 (a third of a litre in it, its surface 7 cm under the lip), tipped in
+    // half a second to 78 (the water at the lip), on slowly to 98 over two seconds while it pours (it holds 0.33 L under
+    // its lip at 80 degrees, none past 100), then back to 50. Tipped faster, it gushed from its whole mouth.
+    const auto carafeTilt = [](double t) {
+        const auto ease = [](double a) {
+            a = std::clamp(a, 0.0, 1.0);
+            return a * a * (3.0 - 2.0 * a);
         };
-        std::vector<Vector2> outer, inner;
-        for (std::size_t k = 0; k < n; ++k) {
-            // At a corner the two segments' normals meet in a mitre, as long as the wall is thick along each.
-            Vector2 nrm = k == 0 ? rightOf(0) : (k + 1 == n ? rightOf(n - 2) : rightOf(k - 1) + rightOf(k));
-            nrm.normalize();
-            const float len = k == 0 || k + 1 == n ? h : h / std::max(nrm.dot(rightOf(k - 1)), 0.5f);
-            outer.emplace_back(glassProfile[k] + nrm * len);
-            inner.emplace_back(glassProfile[k] - nrm * len);
-        }
-        outer.front().x = 0.f;// on the axis
-        inner.front().x = 0.f;
-        std::vector<Vector2> outline(outer.begin(), outer.end());
-        // Round the rim: a half circle from the outer side over the top to the inner side.
-        const Vector2 rim = glassProfile.back();
-        Vector2       up  = glassProfile[n - 1] - glassProfile[n - 2];
-        up.normalize();
-        const Vector2 right(up.y, -up.x);
-        for (int k = 1; k < 12; ++k) {
-            const float a = math::PI * float(k) / 12.f;
-            outline.emplace_back(rim + right * (h * std::cos(a)) + up * (h * std::sin(a)));
-        }
-        outline.insert(outline.end(), inner.rbegin(), inner.rend());
+        return 50.0 + 28.0 * ease((t - 0.3) / 0.5) + 20.0 * (std::clamp((t - 0.8) / 2.0, 0.0, 1.0)) -
+               48.0 * ease((t - 2.9) / 0.7);
+    };
+    std::shared_ptr<Mesh>      carafe;// drawn, posed by the clock's tick with the vessel
+    if (glassScene) {
+        // A vessel's wall as drawn: the outline of `profile` (up the middle of the wall) at `wall` thick, out along
+        // its outer side, round the rim, back down its inner side to the axis; turned round the axis by LatheGeometry.
+        const auto shellOutline = [](const std::vector<Vector2>& profile, float wall) {
+            const float h = 0.5f * wall;
+            const auto  n = profile.size();
+            const auto  rightOf = [&](std::size_t k) {// the outward normal of segment k -> k + 1
+                Vector2 d = profile[k + 1] - profile[k];
+                d.normalize();
+                return Vector2(d.y, -d.x);
+            };
+            std::vector<Vector2> outer, inner;
+            for (std::size_t k = 0; k < n; ++k) {
+                // At a corner the two segments' normals meet in a mitre, as long as the wall is thick along each.
+                Vector2 nrm = k == 0 ? rightOf(0) : (k + 1 == n ? rightOf(n - 2) : rightOf(k - 1) + rightOf(k));
+                nrm.normalize();
+                const float len = k == 0 || k + 1 == n ? h : h / std::max(nrm.dot(rightOf(k - 1)), 0.5f);
+                outer.emplace_back(profile[k] + nrm * len);
+                inner.emplace_back(profile[k] - nrm * len);
+            }
+            outer.front().x = 0.f;// on the axis
+            inner.front().x = 0.f;
+            std::vector<Vector2> outline(outer.begin(), outer.end());
+            // Round the rim: a half circle from the outer side over the top to the inner side.
+            const Vector2 rim = profile.back();
+            Vector2       up  = profile[n - 1] - profile[n - 2];
+            up.normalize();
+            const Vector2 right(up.y, -up.x);
+            for (int k = 1; k < 12; ++k) {
+                const float a = math::PI * float(k) / 12.f;
+                outline.emplace_back(rim + right * (h * std::cos(a)) + up * (h * std::sin(a)));
+            }
+            outline.insert(outline.end(), inner.rbegin(), inner.rend());
+            return outline;
+        };
         // Polished: a rough glass's refraction is sampled and denoised, and read frosted.
         auto glassMat = MeshPhysicalMaterial::create(MeshPhysicalMaterial::Params{}
                                                              .color(Color(0xffffff))
@@ -402,25 +437,104 @@ int main(int argc, char** argv) {
                                                              .transmission(1.f)
                                                              .ior(1.5f)
                                                              .thickness(glassWall));
-        auto glass = Mesh::create(LatheGeometry::create(LatheGeometry::Params(outline, 128)), glassMat);
+        auto glassGeo = LatheGeometry::create(LatheGeometry::Params(shellOutline(glassProfile, glassWall), 128));
+        auto glass    = Mesh::create(glassGeo, glassMat);
         if (!bare) scene.add(glass);
-        auto table = Mesh::create(PlaneGeometry::create(3.f, 3.f, 1, 1),
-                                  MeshStandardMaterial::create(MeshStandardMaterial::Params{}.color(Color(0.42f, 0.30f, 0.21f)).roughness(0.6f)));
-        table->rotateX(-math::PI / 2.f);
-        table->position.y = -0.0002f;
-        scene.add(table);
+
+        // The table: weathered boards 12 cm wide running across the view, 3 cm thick, a few millimetres apart, the
+        // glass on the middle one. The wood's grain runs along each board, each board a different stretch of it.
+        if (!woodDir.empty()) {
+            TextureLoader tl;
+            auto diff = tl.load(woodDir + "/rough_wood_diff_2k.jpg", ColorSpace::sRGB);
+            auto nor  = tl.load(woodDir + "/rough_wood_nor_gl_2k.jpg", ColorSpace::NoColorSpace);
+            auto arm  = tl.load(woodDir + "/rough_wood_arm_2k.jpg", ColorSpace::NoColorSpace);
+            for (auto& t : {diff, nor, arm})
+                if (t) t->wrapS = t->wrapT = TextureWrapping::Repeat;
+            auto woodMat = MeshStandardMaterial::create(MeshStandardMaterial::Params{}
+                                                                .map(diff)
+                                                                .normalMap(nor)
+                                                                .roughnessMap(arm)
+                                                                .color(Color(0.62f, 0.47f, 0.36f))
+                                                                .roughness(1.f)
+                                                                .metalness(0.f));
+            const float boardW = 0.122f, gap = 0.0025f, boardT = 0.03f, boardL = 1.6f, tile = 0.45f;
+            for (int b = -3; b <= 3; ++b) {
+                auto  geo = BoxGeometry::create(boardL, boardT, boardW - gap);
+                auto& pos = geo->getAttribute<float>("position")->array();
+                auto& uv  = geo->getAttribute<float>("uv")->array();
+                const float off = 0.37f * float(b + 3);// a different stretch of the wood for each board
+                for (std::size_t v = 0; 3 * v + 2 < pos.size(); ++v) {
+                    uv[2 * v]     = (pos[3 * v + 2] + pos[3 * v + 1]) / tile + off;
+                    uv[2 * v + 1] = pos[3 * v] / tile;
+                }
+                auto board = Mesh::create(geo, woodMat);
+                board->position.set(0.f, -0.5f * boardT, float(b) * boardW);
+                scene.add(board);
+            }
+        } else {
+            auto table = Mesh::create(PlaneGeometry::create(3.f, 3.f, 1, 1),
+                                      MeshStandardMaterial::create(MeshStandardMaterial::Params{}.color(Color(0.42f, 0.30f, 0.21f)).roughness(0.6f)));
+            table->rotateX(-math::PI / 2.f);
+            table->position.y = -0.0002f;
+            scene.add(table);
+        }
+
+        // A second glass behind, two thirds full and still, out of focus: its water a little into its wall, as the
+        // poured water is (the path tracer and the deferred glass meet them as glass to water).
+        {
+            auto back = Mesh::create(glassGeo, glassMat);
+            back->position.set(-0.12f, 0.f, -0.24f);
+            scene.add(back);
+            const auto innerAt = [&](float y) {// the wall's inner side at height y
+                return 0.034f + 0.004f * (y - 0.0018f) / (0.105f - 0.0018f) - 0.5f * glassWall;
+            };
+            const float base = 0.0036f, level = 0.068f, into = 0.0004f;
+            const std::vector<Vector2> still{{0.f, base - into}, {innerAt(base) + into, base - into},
+                                             {innerAt(level) + into, level}, {0.f, level}};
+            auto stillMat = MeshPhysicalMaterial::create(MeshPhysicalMaterial::Params{}
+                                                                 .color(Color(0xf4fbfc))
+                                                                 .roughness(0.f)
+                                                                 .metalness(0.f)
+                                                                 .transmission(1.f)
+                                                                 .ior(1.333f)
+                                                                 .thickness(0.5f)
+                                                                 .attenuationColor(Color(0x2a8c9e))
+                                                                 .attenuationDistance(6.f));
+            auto stillWater = Mesh::create(LatheGeometry::create(LatheGeometry::Params(still, 128)), stillMat);
+            stillWater->position.copy(back->position);
+            scene.add(stillWater);
+        }
+
+        // The carafe the water pours from: clear glass, 21 cm tall, tipped toward the glass with its lip over the
+        // pour (the stream's source), and tipped back up once the pour ends (the clock's tick).
+        {
+            carafe = Mesh::create(LatheGeometry::create(LatheGeometry::Params(shellOutline(carafeProfile, carafeWall), 96)),
+                                  glassMat);
+            if (!bare) scene.add(carafe);
+        }
     }
 
     // ── the water ───────────────────────────────────────────────────────────
-    auto  field = ParticleField::createGridLiquid(boxCenter, boxHalf, static_cast<std::uint32_t>(res));
+    auto  field = ParticleField::createGridLiquid(boxCenter, boxHalf, static_cast<std::uint32_t>(res),
+                                                  glassScene ? 65'536u : 1'000'000u);
     auto& gl    = field->gridLiquid();
     gl.pressureIterations = static_cast<std::uint32_t>(iters);
     if (tension >= 0.f) gl.surfaceTension = tension;
     if (stepDt > 0.f) gl.stepDt = stepDt;
     if (corr >= 0.f) gl.densityCorrection = corr;
-    // The whitewater (spray, foam, bubbles) is the field's own particles, drawn as its white sprites.
-    gl.whitewater.enabled            = white;
-    field->billboardRepr().enabled   = white;
+    // The whitewater (spray, foam, bubbles) is the field's own particles, drawn as its white sprites. In the glass the
+    // bubbles the stream drives under are air in the water's mesh, under a millimetre across, and none is a sprite:
+    // clean water's bubbles burst as they reach its top, and the stream throws up next to no spray. Made from slower
+    // water than a tank's (the stream meets the water at 1.4 m/s).
+    gl.whitewater.enabled          = white;
+    field->billboardRepr().enabled = white && !glassScene;
+    if (glassScene) {
+        auto& ww            = gl.whitewater;
+        ww.bubblesInSurface = true;
+        ww.bubbleRadius     = 0.0006f;
+        ww.speedMin         = 0.3f;
+        ww.speedMax         = 1.5f;
+    }
     using Fill = ParticleField::GridLiquid::Fill;
     double      ballT0 = 0.4;
     const float ballR = 0.11f, ballY0 = 0.95f;
@@ -457,15 +571,14 @@ int main(int argc, char** argv) {
         // Eight rounds of smoothing, not two: at 1.5 mm cells the particles' bumps on still water are a fifth of a
         // millimetre high, and seen across the water at a low angle they read as ripples.
         gl.surfaceSmoothing = 8;
-        // A jug's pour from 5 cm over the rim, a little off the axis: 150 ml a second for 2.3 s, the glass nine
-        // tenths full (a trickle, at a third of that, filled it in slow motion), then the water settles. The ball
-        // passes that at its speed (pi r^2 v): a source made to pour more than it can pass packs its water.
-        ParticleField::GridLiquid::Source s;
-        s.position.set(0.012f, 0.155f, 0.f);
-        s.radius   = 0.006f;
-        s.velocity.set(0.f, -1.3f, 0.f);
-        s.rate     = 1.47e-4f;
-        gl.sources.push_back(s);
+        // The carafe, the water's second vessel (posed every frame by the tick), a third of a litre in it at the start:
+        // its inside under 8.1 cm as it stands at 50 degrees. The fill's box hugs that water (x 9.9 to 23 cm, z 4.8 cm
+        // either side): a fill takes 8 slots a cell of its box, and the cells outside the vessel keep theirs, dead.
+        ParticleField::GridLiquid::Vessel c;
+        c.profile   = carafeProfile;
+        c.thickness = carafeWall;
+        gl.vessels.push_back(c);
+        gl.fills.push_back(Fill{Vector3(0.097f, 0.015f, -0.05f), Vector3(0.232f, 0.081f, 0.05f), Vector3(), 1});
     } else {
         std::fprintf(stderr, "unknown --scene %s (dam, ball, jet, still, waves, ocean, glass)\n", sceneName.c_str());
         return 2;
@@ -534,7 +647,7 @@ int main(int argc, char** argv) {
     waterGeo->setAttribute("normal", FloatBufferAttribute::create(std::vector<float>(kCapVerts * 3, 0.f), 3));
     waterGeo->setDrawRange(0, 0);
     auto waterMat = MeshPhysicalMaterial::create(MeshPhysicalMaterial::Params{}
-                                                          .color(Color(0xd4f0f4))
+                                                          .color(glassScene ? Color(0xf4fbfc) : Color(0xd4f0f4))
                                                           .roughness(glassScene ? 0.f : 0.03f)
                                                           .metalness(0.f)
                                                           .transmission(1.f)
@@ -629,7 +742,21 @@ int main(int argc, char** argv) {
                 for (std::uint32_t i = 0; i < oc.gx; ++i)
                     oc.height[i + std::size_t(oc.gx) * j] = waveHeight(x0 + (x1 - x0) * float(i) / float(oc.gx - 1), t);
         }
-        if (glassScene) gl.sources[0].rate = t < kGlassPour ? 1.47e-4f : 0.f;
+        if (glassScene) {
+            // The carafe turned about its lip (pourPoint) by its tilt now; the water's vessel the same (the solver
+            // carries it there from the last frame's pose, its wall pushing the water as it tips).
+            const float tilt = math::degToRad(float(carafeTilt(t)));
+            const float c = std::cos(tilt), sn = std::sin(tilt);
+            const Vector3 arm(carafeLip.x * c - carafeLip.y * sn, carafeLip.x * sn + carafeLip.y * c, 0.f);// foot to lip
+            const Vector3 foot = pourPoint - arm;
+            auto& v = gl.vessels[1];
+            v.position = foot;
+            v.quaternion.setFromAxisAngle(Vector3(0.f, 0.f, 1.f), tilt);
+            if (carafe) {
+                carafe->rotation.z = tilt;
+                carafe->position.copy(foot);
+            }
+        }
         gl.time = t;
         renderer.setSimTime(t);
     };
@@ -757,15 +884,21 @@ int main(int argc, char** argv) {
         return true;
     };
 
-    PerspectiveCamera camera(40.f, canvas.aspect(), glassScene ? 0.01f : 0.05f, oceanScene ? 4000.f : 200.f);
+    PerspectiveCamera camera(glassScene ? 30.f : 40.f, canvas.aspect(), glassScene ? 0.01f : 0.05f, oceanScene ? 4000.f : 200.f);
     camera.position.set(0.15f, 1.75f, 2.75f);
     if (oceanScene) camera.position.set(4.8f, 1.7f, 7.2f);
-    if (glassScene) camera.position.set(0.f, 0.15f, 0.33f);
+    if (glassScene) camera.position.set(-0.12f, 0.19f, 0.52f);
     if (cap.camPos) camera.position.copy(*cap.camPos);
     const Vector3 target = cap.camTarget.value_or(oceanScene   ? Vector3(0.2f, 0.f, 0.f)
-                                                  : glassScene ? Vector3(0.f, 0.08f, 0.f)
+                                                  : glassScene ? Vector3(0.06f, 0.11f, 0.f)
                                                                : Vector3(0.f, 0.3f, 0.f));
     camera.lookAt(target);
+    if (glassScene) {
+        // A photographer's depth of field: f/2.8 focused on the glass, the glass behind and the room soft.
+        renderer.setCameraExposure(2.8f, 1.f / 100.f, 100.f);
+        renderer.setFocusDistance(camera.position.distanceTo(Vector3(0.f, 0.07f, 0.f)));
+        renderer.setDepthOfField(true);
+    }
     canvas.onWindowResize([&](WindowSize s) {
         camera.aspect = s.aspect();
         camera.updateProjectionMatrix();
@@ -790,6 +923,38 @@ int main(int argc, char** argv) {
             canvas.animateOnce([&] { renderer.render(scene, camera); });
             if (i % 6 != 0) continue;
             if (!renderer.readGridLiquid(*field, state, true, true)) continue;
+            if (glassScene) {
+                // Where the water is: in the glass, in the carafe (each inside the outline its profile and its axis
+                // close, the carafe's turned back by its tilt) or neither (in the stream, or spilled).
+                const double  t    = double(i) * kFrame;
+                const float   tilt = math::degToRad(float(carafeTilt(t)));
+                const float   c = std::cos(tilt), sn = std::sin(tilt);
+                const Vector3 arm(carafeLip.x * c - carafeLip.y * sn, carafeLip.x * sn + carafeLip.y * c, 0.f);
+                const Vector3 foot   = pourPoint - arm;
+                const auto    inside = [](const std::vector<Vector2>& pr, float px, float py) {
+                    const Vector2     top(0.f, pr.back().y);
+                    const std::size_t m  = pr.size();
+                    bool              in = false;
+                    for (std::size_t k = 0; k <= m; ++k) {
+                        const Vector2 a = k < m ? pr[k] : top;
+                        const Vector2 b = k + 1 < m ? pr[k + 1] : (k + 1 == m ? top : pr[0]);
+                        if ((a.y > py) != (b.y > py) && px < a.x + (b.x - a.x) * (py - a.y) / (b.y - a.y)) in = !in;
+                    }
+                    return in;
+                };
+                std::size_t inGlass = 0, inCarafe = 0, out = 0;
+                for (std::uint32_t k = 0; k < state.particles; ++k) {
+                    const float* p = &state.positions[k * 4];
+                    if (p[3] < 0.f) continue;
+                    const float qx = p[0] - foot.x, qy = p[1] - foot.y;
+                    if (inside(glassProfile, std::hypot(p[0], p[2]), p[1])) ++inGlass;
+                    else if (inside(carafeProfile, std::hypot(c * qx + sn * qy, p[2]), -sn * qx + c * qy)) ++inCarafe;
+                    else ++out;
+                }
+                std::printf("[probe] t=%.3f carafe at %.1f degrees: particles in the glass %zu, in the carafe %zu, neither %zu\n", t,
+                            double(carafeTilt(t)), inGlass, inCarafe, out);
+                continue;
+            }
             const int    rx = state.resolution[0], ry = state.resolution[1], rz = state.resolution[2];
             std::size_t  water = 0, live = 0;
             double       vmax = 0, vsum = 0, dmax = 0, dsum = 0, ytop = -1e9, ysum = 0;
