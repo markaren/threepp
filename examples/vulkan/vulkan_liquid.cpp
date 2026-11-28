@@ -239,7 +239,7 @@ int main(int argc, char** argv) {
     bool        bare     = false;// --bare: the glass scene without its drawn glass (to see the particles)
     int         ptSamples = 0;   // --pt N: --shot / --film frames path traced at N samples a pixel
     std::string woodDir;         // --wood DIR: the glass scene's table, a Poly Haven rough_wood set (diff, nor_gl, arm)
-    float       envTurn  = 0.f;  // --env-turn DEG: the glass scene's room turned about the vertical
+    float       envTurn  = 240.f;// --env-turn DEG: the glass scene's room turned about the vertical (240: its windows behind the set)
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--shot" && i + 1 < argc) shotPath = argv[++i];
@@ -280,14 +280,15 @@ int main(int argc, char** argv) {
     Scene scene;
     RGBELoader rgbe;
     const bool glassSet = sceneName == "glass";
-    // The glass stands in a bright room (a white warehouse with a wall of windows behind it, out of focus), lit from
-    // behind: the light a photographer pours water in front of, which draws a glass's edges and the water's surface.
+    // The glass stands in a bright room (a white warehouse, turned so its wall of windows stands behind the set, out of
+    // focus), lit from behind: the cool daylight a photographer pours water in front of, which draws a glass's edges
+    // dark and lights the water from within.
     if (auto env = rgbe.load(std::string(DATA_FOLDER) + (glassSet ? "/textures/env/empty_warehouse_01_2k.hdr"
                                                                   : "/textures/env/autumn_field_puresky_2k.hdr"))) {
         scene.background  = env;
         scene.environment = env;
-        scene.backgroundRotation.y  = math::degToRad(envTurn);
-        scene.environmentRotation.y = math::degToRad(envTurn);
+        scene.backgroundRotation.y  = glassSet ? math::degToRad(envTurn) : 0.f;
+        scene.environmentRotation.y = glassSet ? math::degToRad(envTurn) : 0.f;
     }
     auto sun = DirectionalLight::create(Color(1.0f, 0.95f, 0.86f), glassSet ? 3.f : 2.2f);
     if (glassSet) sun->position.set(-1.4f, 2.2f, -3.f);
@@ -377,8 +378,29 @@ int main(int argc, char** argv) {
     // The carafe the water pours from (a vessel of the water's as well as drawn): clear glass, 21 cm tall, its wall
     // 3.6 mm (2.5 let the water through as it turned); it turns about its pouring lip (the rim on the side it tips
     // to), which stays 5 cm over the glass's rim and 3 cm right of its axis (the stream leaves the lip moving left).
-    const std::vector<Vector2> carafeProfile{{0.f, 0.0013f}, {0.044f, 0.0013f}, {0.05f, 0.05f}, {0.047f, 0.1f},
-                                             {0.03f, 0.15f}, {0.026f, 0.18f}, {0.031f, 0.205f}};
+    // Its outline a smooth curve through these points (Catmull-Rom, 5 between each pair up the side): drawn through
+    // the points alone, its shoulder and neck showed their corners against the light. The water sees the same curve.
+    const std::vector<Vector2> carafeProfile = [] {
+        const std::vector<Vector2> key{{0.f, 0.0013f}, {0.044f, 0.0013f}, {0.05f, 0.05f}, {0.047f, 0.1f},
+                                       {0.03f, 0.15f}, {0.026f, 0.18f}, {0.031f, 0.205f}};
+        std::vector<Vector2> out{key[0]};
+        const std::size_t    n = key.size();
+        for (std::size_t k = 1; k + 1 < n; ++k) {
+            const Vector2& p0 = key[k == 1 ? 1 : k - 1];
+            const Vector2& p1 = key[k];
+            const Vector2& p2 = key[k + 1];
+            const Vector2& p3 = key[std::min(k + 2, n - 1)];
+            for (int s = 0; s < 6; ++s) {
+                const float t = float(s) / 6.f, t2 = t * t, t3 = t2 * t;
+                out.emplace_back(0.5f * (2.f * p1.x + (p2.x - p0.x) * t + (2.f * p0.x - 5.f * p1.x + 4.f * p2.x - p3.x) * t2 +
+                                         (3.f * p1.x - p0.x - 3.f * p2.x + p3.x) * t3),
+                                 0.5f * (2.f * p1.y + (p2.y - p0.y) * t + (2.f * p0.y - 5.f * p1.y + 4.f * p2.y - p3.y) * t2 +
+                                         (3.f * p1.y - p0.y - 3.f * p2.y + p3.y) * t3));
+            }
+        }
+        out.push_back(key[n - 1]);
+        return out;
+    }();
     const float                carafeWall = 0.0036f;
     const Vector3              carafeLip(-0.031f, 0.205f, 0.f);// in its own frame
     const Vector3              pourPoint(0.03f, 0.154f, 0.f);  // the lip in the world
@@ -943,16 +965,43 @@ int main(int argc, char** argv) {
                     return in;
                 };
                 std::size_t inGlass = 0, inCarafe = 0, out = 0;
+                double      glassSpeed = 0.0;
                 for (std::uint32_t k = 0; k < state.particles; ++k) {
                     const float* p = &state.positions[k * 4];
                     if (p[3] < 0.f) continue;
                     const float qx = p[0] - foot.x, qy = p[1] - foot.y;
-                    if (inside(glassProfile, std::hypot(p[0], p[2]), p[1])) ++inGlass;
-                    else if (inside(carafeProfile, std::hypot(c * qx + sn * qy, p[2]), -sn * qx + c * qy)) ++inCarafe;
+                    if (inside(glassProfile, std::hypot(p[0], p[2]), p[1])) {
+                        ++inGlass;
+                        const float* v = &state.velocities[k * 3];
+                        glassSpeed += std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                    } else if (inside(carafeProfile, std::hypot(c * qx + sn * qy, p[2]), -sn * qx + c * qy)) ++inCarafe;
                     else ++out;
                 }
-                std::printf("[probe] t=%.3f carafe at %.1f degrees: particles in the glass %zu, in the carafe %zu, neither %zu\n", t,
-                            double(carafeTilt(t)), inGlass, inCarafe, out);
+                // How level the glass's water is: its top's height (the drawn surface crossing zero, topmost under the
+                // rim) in every column 2.5 cm or less from the axis, and their spread.
+                double hs = 0.0, hss = 0.0;
+                int    hn = 0;
+                const int rx = state.resolution[0], ry = state.resolution[1], rz = state.resolution[2];
+                for (int z = 0; z < rz; ++z)
+                    for (int x = 0; x < rx; ++x) {
+                        const float wx = state.boxMin.x + (x + 0.5f) * state.cellSize, wz = state.boxMin.z + (z + 0.5f) * state.cellSize;
+                        if (std::hypot(wx, wz) > 0.025f) continue;
+                        const int ytop = std::min(ry - 1, int((0.1f - state.boxMin.y) / state.cellSize));
+                        for (int y = ytop; y > 0; --y) {
+                            const float a = state.surface[x + rx * (y + ry * z)], b = state.surface[x + rx * (y - 1 + ry * z)];
+                            if (a > 0.f && b <= 0.f) {
+                                const double yy = state.boxMin.y + (y - 0.5 - b / (a - b)) * state.cellSize;
+                                hs += yy;
+                                hss += yy * yy;
+                                ++hn;
+                                break;
+                            }
+                        }
+                    }
+                const double hm = hn ? hs / hn : 0.0, hsd = hn ? std::sqrt(std::max(hss / hn - hm * hm, 0.0)) : 0.0;
+                std::printf("[probe] t=%.3f carafe at %.1f degrees: particles in the glass %zu, in the carafe %zu, neither %zu; "
+                            "the glass's water |v| %.4f m/s, its top %.4f m +- %.5f\n",
+                            t, double(carafeTilt(t)), inGlass, inCarafe, out, inGlass ? glassSpeed / double(inGlass) : 0.0, hm, hsd);
                 continue;
             }
             const int    rx = state.resolution[0], ry = state.resolution[1], rz = state.resolution[2];
