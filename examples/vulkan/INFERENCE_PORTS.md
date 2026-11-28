@@ -9,7 +9,7 @@ history keeps it.
 Numbers are end-to-end (preprocess + forward + postprocess) with a lean pre/post (not the
 framework convenience API), `cudnn.benchmark` on for baselines. YOLOv8n: NVIDIA RTX 4070, fp32
 (May 2026). RF-DETR: NVIDIA RTX 5080 (2026-11-28), the Vulkan port on fp16 tensor cores and in
-fp32, against PyTorch's fastest config at the same two precisions.
+fp32, against PyTorch's fastest config and TensorRT at the same two precisions.
 
 ---
 
@@ -35,50 +35,63 @@ fp32, against PyTorch's fastest config at the same two precisions.
 > Across detectors spanning the CNN (YOLOv8n) and transformer (RF-DETR)
 > families, the hand-written Vulkan path matches or beats optimized PyTorch end-to-end
 > on desktop NVIDIA GPUs at equal precision: at parity for the CNN in fp32, and
-> 1.1–1.4× faster for the transformer both in fp32 and with half-precision tensor-core
+> 1.1–1.5× faster for the transformer both in fp32 and with half-precision tensor-core
 > matrix products (through `VK_KHR_cooperative_matrix`), against PyTorch's
-> corresponding path replayed as a CUDA graph. Speed is not the only contribution:
-> the path is a single dependency-free binary, vendor-portable across any
-> Vulkan-capable GPU (including mobile Mali/Adreno and integrated Intel/AMD GPUs,
-> where TensorRT is unavailable), with perception co-resident on the rendering device.
+> corresponding path replayed as a CUDA graph. NVIDIA's TensorRT remains faster: its
+> half-precision engine runs the transformer's forward pass about 2× faster than the
+> Vulkan path, and end to end up to 1.3×. The contribution is therefore not peak
+> throughput but deployment properties: a single dependency-free binary, vendor-portable
+> across any Vulkan-capable GPU (including mobile Mali/Adreno and integrated Intel/AMD
+> GPUs, where TensorRT is unavailable), with perception co-resident on the rendering device.
 
 (Reword/trim to taste; the claims are calibrated to what the benchmarks actually
-support: "faster" holds at equal precision, end to end, against PyTorch without TensorRT
-or Triton, which this machine lacks. The Vulkan fp16 forward alone still trails cuBLAS by
-~10–15 %; the end-to-end lead comes from the lighter pre/post.)
+support: "faster" holds at equal precision, end to end, against PyTorch; TensorRT is faster
+than the Vulkan path. Triton was not available.)
 
 ---
 
 ## Cross-port benchmark (end-to-end, lean pre/post)
 
-| model | GPU | Vulkan fp32 | Vulkan fp16 tensor cores | PyTorch fp32 (fastest) | PyTorch fp16 (fastest) | read |
-|---|---|---|---|---|---|---|
-| YOLOv8n @640 | RTX 4070 | 7.9 ms | (not built) | 8.2 ms (TorchScript) | (not measured) | fp32 **parity** (within noise) |
-| RF-DETR-Nano @384 | RTX 5080 | 3.71 ms | 1.99 ms | 4.75 ms | 2.31 ms | Vulkan 1.28× (fp32), 1.16× (fp16) faster |
-| RF-DETR-Medium @576 | RTX 5080 | 6.43 ms | 3.01 ms | 7.10 ms | 3.31 ms | Vulkan 1.10× (fp32), 1.10× (fp16) faster |
-| RF-DETR Keypoint @576 | RTX 5080 | 10.93 ms | 5.37 ms | 15.17 ms | 7.47 ms | Vulkan 1.39× (fp32), 1.39× (fp16) faster |
+| model | GPU | Vulkan fp32 | Vulkan fp16 tensor cores | PyTorch fp32 (fastest) | PyTorch fp16 (fastest) | TensorRT fp32 | TensorRT fp16 | read |
+|---|---|---|---|---|---|---|---|---|
+| YOLOv8n @640 | RTX 4070 | 7.9 ms | (not built) | 8.2 ms (TorchScript) | (not measured) | (not measured) | (not measured) | fp32 **parity** with PyTorch (within noise) |
+| RF-DETR-Nano @384 | RTX 5080 | 3.70 ms | 2.01 ms | 4.78 ms | 2.37 ms | 3.33 ms | 1.85 ms | Vulkan beats PyTorch 1.29× / 1.18×; TensorRT fp16 1.09× faster than Vulkan |
+| RF-DETR-Medium @576 | RTX 5080 | 6.48 ms | 3.02 ms | 7.47 ms | 3.36 ms | 5.18 ms | 2.31 ms | Vulkan beats PyTorch 1.15× / 1.11×; TensorRT fp16 1.31× faster than Vulkan |
+| RF-DETR Keypoint @576 | RTX 5080 | 10.97 ms | 5.45 ms | 16.92 ms | 8.19 ms | 12.71 ms | 5.59 ms | Vulkan beats PyTorch 1.54× / 1.50× and TensorRT 1.03× (postprocess, see below) |
 
-RF-DETR rows (2026-11-28, bus.jpg, medians of 100 after a 2 s warm-up, the four columns
-interleaved in one run): PyTorch is rfdetr 1.12.1 on torch 2.12.1+cu130 in the package's own
-optimized path, a frozen TorchScript trace replayed as one CUDA graph, with TF32 off for the
-fp32 column; the timed path is the Vulkan `--bench`'s (pinned RGBA staging, upload, GPU resize,
-forward, rfdetr's PostProcess on the GPU, results to the host). The Vulkan fp32 column is
-`--fp32`. In the run before, the package's default eager fp32 took 13.6 / 15.8 / 28.4 ms and TF32
-with the CUDA graph 3.2 / 5.2 / 11.8 ms. fp16 costs little accuracy on either side: PyTorch's fp16
-Keypoint is within 0.0012 confidence and 0.64 px keypoints of its fp32 (bf16 is no faster and
-moves keypoints up to 9 px); the Vulkan port on tensor cores is within 0.002 confidence and
-0.5 px boxes of its `--fp32` on all three variants, and its Keypoint detections are within
-0.0003 confidence, 0.02 px boxes and 0.07 px keypoints of PyTorch's. This machine has neither
-Triton (`torch.compile`) nor TensorRT; both are untested here and could be faster.
+RF-DETR rows (2026-11-28, bus.jpg, medians of 100 after a 2 s warm-up, all columns interleaved
+in one run): PyTorch is rfdetr 1.12.1 on torch 2.12.1+cu130 in the package's own optimized path,
+a frozen TorchScript trace replayed as one CUDA graph, with TF32 off for the fp32 column.
+TensorRT is rfdetr's own TensorRT export (TensorRT 11.5, TF32 off; fp16 from a graph rfdetr
+casts to fp16), the engine's launch replayed as one CUDA graph. Both run inside the same lean
+pre/post, the path the Vulkan `--bench` times: pinned RGBA staging, upload, GPU resize, forward,
+rfdetr's PostProcess on the GPU, results to the host. The Vulkan fp32 column is `--fp32`. An
+earlier run measured the package's default eager fp32 at 13.6 / 15.8 / 28.4 ms and TF32 with the
+CUDA graph at 3.2 / 5.2 / 11.8 ms. fp16 costs little accuracy anywhere. Against PyTorch fp32,
+every config finds the same objects:
+- PyTorch fp16: within 0.0031 confidence and 0.64 px keypoints (bf16 is no faster and moves
+  keypoints up to 9 px);
+- TensorRT fp16: within 0.0046 confidence and 0.86 px keypoints;
+- the Vulkan port on tensor cores: within 0.002 confidence and 0.5 px boxes of its `--fp32` on all
+  three variants, and its Keypoint detections within 0.0003 confidence and 0.07 px keypoints of
+  PyTorch's.
 
-Where the lead comes from: the Vulkan forward roughly matches cuBLAS in fp32 (GPU frame 3.4 /
-6.1 / 10.4 ms against PyTorch's 3.6 / 5.9 / 12.1 ms forward) and trails it by ~10–15 % in fp16
-(Medium 2.67 and Keypoint 5.06 ms GPU frame against 2.2 and 4.4 ms forward). Its pre/post is
-lighter (rfdetr's keypoint postprocess alone takes ~3 ms), and the frame is recorded once and
-replayed. The fp16 path runs every matrix product (GEMMs, convolutions as implicit GEMMs,
-attention's QKᵀ and PV) on tensor cores through `VK_KHR_cooperative_matrix` with fp32 sums;
-everything else stays fp32 (`rfdetr/PORTING_NOTES.md` §11). Before the November work (RTX 4070,
-May) RF-DETR-Nano ran ~23.6 ms against TorchScript's 21.5 ms.
+Triton (`torch.compile`) was not available.
+
+Where the time goes (forward pass alone, GPU): TensorRT fp16 takes 0.78 / 1.20 / 2.34 ms, about 2×
+faster than the Vulkan tensor-core frame (Medium 2.67, Keypoint 5.06 ms, which also hold ~0.2 ms of
+preprocess); PyTorch fp16 takes 1.31 / 2.25 / 4.35 ms, ~10–15 % ahead of the Vulkan frame. In fp32
+the Vulkan frame (3.4 / 6.1 / 10.4 ms) roughly matches PyTorch (3.65 / 6.20 / 12.69 ms) and TensorRT
+is 1.1–1.5× faster (2.22 / 4.01 / 9.44 ms). The Vulkan port's end-to-end standing comes from its
+lighter pre/post and its replayed frame. On Keypoint, the harness runs rfdetr's keypoint
+postprocess (~3 ms on the GPU) around TensorRT's 2.34 ms engine; with a lean postprocess TensorRT
+would lead there too. For a C++ reference,
+[rf-detr-cpp](https://github.com/infracv/rf-detr-cpp) (TensorRT 11.1) reports Nano at 1.94 ms FP16
+for its whole pipeline on an RTX 5070 Ti. The Vulkan fp16 path runs every matrix product (GEMMs,
+convolutions as implicit GEMMs, attention's QKᵀ and PV) on tensor cores through
+`VK_KHR_cooperative_matrix` with fp32 sums; everything else stays fp32
+(`rfdetr/PORTING_NOTES.md` §11). Before the November work (RTX 4070, May) RF-DETR-Nano ran
+~23.6 ms against TorchScript's 21.5 ms.
 
 ---
 
@@ -113,6 +126,12 @@ May) RF-DETR-Nano ran ~23.6 ms against TorchScript's 21.5 ms.
   the exact path, which GPUs without the features take): Nano 3.71 → 1.99 ms, Medium 6.43 →
   3.01 ms, Keypoint 10.93 → 5.37 ms end-to-end, ahead of PyTorch's fp16 CUDA graph. The
   renderer's device enables the features when the GPU has them. `rfdetr/PORTING_NOTES.md` §11.
+- Against TensorRT since 2026-11-28 (rfdetr's own TensorRT 11.5 export, CUDA graph): its fp16
+  forward is about 2× faster than the Vulkan tensor-core frame, and end to end it is 1.09×
+  and 1.31× faster on Nano and Medium. `rfdetr/PORTING_NOTES.md` §7. A profile puts most of
+  the gap in the attention and matrix kernels; a flash attention on NVIDIA's
+  `VK_NV_cooperative_matrix2` made the attention 13 % faster but nothing end to end, and was
+  dropped (§11).
 
 ---
 
@@ -132,13 +151,14 @@ May) RF-DETR-Nano ran ~23.6 ms against TorchScript's 21.5 ms.
   fp16 weight copies made at load, a K split for three workgroups per SM) the GEMM runs
   2.1–3.1× faster than the fp32 one per shape; with attention's two products on tensor
   cores as well, Keypoint's GPU frame went 10.3 → 5.1 ms.
-- **Benchmark only against optimized PyTorch**, with `cudnn.benchmark` on and a lean
+- **Benchmark only against optimized baselines**, with `cudnn.benchmark` on and a lean
   pre/post; the framework's `predict()` convenience API carries large host tax and is
-  not a deployment path. Getting this wrong flipped conclusions twice during this work.
-- **The honest pitch is portability + framework-free + unified-device** first. Claim
-  "faster" only at equal precision and against what was measured: PyTorch's fastest path
-  here, end to end. TensorRT and Triton were not available, and the Vulkan fp16 forward
-  alone still trails cuBLAS by ~10–15 %.
+  not a deployment path. Getting this wrong flipped conclusions twice during this work,
+  and a third time when TensorRT, measured last, beat the port that had beaten every
+  PyTorch config.
+- **The honest pitch is portability + framework-free + unified-device**, not speed. Claim
+  "faster" only at equal precision and against what was measured: faster than PyTorch end
+  to end, slower than TensorRT, whose fp16 forward is about 2× faster.
 
 ## Reproducibility
 - Weights/refs: `scripts/export_*_weights.py`, `scripts/capture_*_activations.py`.
@@ -147,6 +167,8 @@ May) RF-DETR-Nano ran ~23.6 ms against TorchScript's 21.5 ms.
   exact fp32 path).
 - Detection: `<exe> <image> <weights>`; pose: `vulkan_rfdetr_inference --variant keypoint
   <image> rfdetr-keypoint.weights` (export with `--variant keypoint --checkpoint <pth>`).
-- PyTorch baselines: `scripts/bench_rfdetr_pytorch.py --variant nano|small|medium|keypoint`
-  (fp32 eager, fp32 / TF32 / fp16 / bf16 CUDA graph; `--checkpoint <pth>` for keypoint),
+- PyTorch and TensorRT baselines: `scripts/bench_rfdetr_pytorch.py --variant
+  nano|small|medium|keypoint` (fp32 eager, fp32 / TF32 / fp16 / bf16 CUDA graph, and rfdetr's
+  TensorRT engines `trt-fp32` / `trt-fp16`, built once into `--trt-dir`; `--checkpoint <pth>`
+  for keypoint; TensorRT needs `tensorrt`, `polygraphy`, `onnx` and `onnxconverter-common`),
   `scripts/yolo_benchmark.py`.

@@ -269,32 +269,47 @@ This was where rigor mattered most, and where I corrected myself twice.
 
 ### Honest standing (same GPU, end-to-end, lean pre/post)
 
-RTX 5080, 2026-11-28, after §11 (`scripts/bench_rfdetr_pytorch.py`; PyTorch is rfdetr 1.12.1's
-own optimized path, a frozen TorchScript trace replayed as one CUDA graph). The four columns
-come from one interleaved run, medians of 100 after a 2 s warm-up:
+RTX 5080, 2026-11-28, after §11 (`scripts/bench_rfdetr_pytorch.py`). PyTorch is rfdetr 1.12.1's
+own optimized path, a frozen TorchScript trace replayed as one CUDA graph. TensorRT is rfdetr's
+own TensorRT export (TensorRT 11.5, TF32 off), the engine's launch replayed as one CUDA graph
+inside the same pre/post as PyTorch's. All columns come from one interleaved run, medians of
+100 after a 2 s warm-up:
 
-| bus.jpg, end to end | Vulkan fp16 tensor cores | Vulkan fp32 (`--fp32`) | PyTorch fp32 graph | PyTorch fp16 graph |
-|---|---|---|---|---|
-| Nano | 1.99 ms | 3.71 ms | 4.75 ms | 2.31 ms |
-| Medium | 3.01 ms | 6.43 ms | 7.10 ms | 3.31 ms |
-| Keypoint | 5.37 ms | 10.93 ms | 15.17 ms | 7.47 ms |
+| bus.jpg, end to end | Vulkan tensor cores | Vulkan `--fp32` | PyTorch fp32 graph | PyTorch fp16 graph | TensorRT fp32 | TensorRT fp16 |
+|---|---|---|---|---|---|---|
+| Nano | 2.01 ms | 3.70 ms | 4.78 ms | 2.37 ms | 3.33 ms | 1.85 ms |
+| Medium | 3.02 ms | 6.48 ms | 7.47 ms | 3.36 ms | 5.18 ms | 2.31 ms |
+| Keypoint | 5.45 ms | 10.97 ms | 16.92 ms | 8.19 ms | 12.71 ms | 5.59 ms |
 
-The run before it measured PyTorch's eager fp32 at 13.6 / 15.8 / 28.4 ms and its TF32 graph
-at 3.19 / 5.20 / 11.75 ms.
+| forward pass alone (GPU) | Vulkan frame, tensor cores / fp32 | PyTorch fp32 | PyTorch fp16 | TensorRT fp32 | TensorRT fp16 |
+|---|---|---|---|---|---|
+| Nano | (not measured) / 3.4 ms | 3.65 ms | 1.31 ms | 2.22 ms | 0.78 ms |
+| Medium | 2.67 / 6.1 ms | 6.20 ms | 2.25 ms | 4.01 ms | 1.20 ms |
+| Keypoint | 5.06 / 10.4 ms | 12.69 ms | 4.35 ms | 9.44 ms | 2.34 ms |
 
-- **At each precision the Vulkan port is faster end to end:** 1.28 / 1.10 / 1.39× over
-  PyTorch's fp32 graph and 1.16 / 1.10 / 1.39× over its fp16 graph.
-- **The forward alone is even in fp32 and behind in fp16.** In fp32 the whole GPU frame
-  (3.4 / 6.1 / 10.4 ms) roughly matches cuBLAS's forward (3.6 / 5.9 / 12.1 ms). In fp16
-  Medium's GPU frame is 2.67 ms and Keypoint's 5.06 ms, against PyTorch's 2.2 and 4.4 ms
-  forward: ~10–15 % behind once the preprocess is taken out. The end-to-end lead is the
-  lighter pre/post (rfdetr's keypoint postprocess alone takes ~3 ms on the GPU) and the
+The Vulkan frame (from the profiler runs of §10 and §11) also holds the preprocess (~0.2 ms)
+and the GPU part of the postprocess. An earlier run measured PyTorch's eager fp32 at 13.6 /
+15.8 / 28.4 ms and its TF32 graph at 3.19 / 5.20 / 11.75 ms end to end.
+
+- **TensorRT is the fastest.** Its fp16 forward is about 2× faster than the Vulkan port's
+  tensor-core frame (Medium 1.20 against 2.67 ms, Keypoint 2.34 against 5.06), and its fp32
+  forward 1.1–1.5× faster than the Vulkan fp32 frame. End to end TensorRT fp16 is 1.09× and
+  1.31× faster on Nano and Medium. On Keypoint the Vulkan port comes out 1.03× faster only
+  because the harness runs rfdetr's keypoint postprocess (~3 ms on the GPU) around the
+  2.34 ms engine; with a lean postprocess TensorRT would lead there too.
+- **Against PyTorch the Vulkan port is faster end to end at both precisions:** 1.29 / 1.15
+  / 1.54× over the fp32 graph and 1.18 / 1.11 / 1.50× over the fp16 graph. Its fp32 frame
+  roughly matches cuBLAS's forward; its fp16 frame trails PyTorch's fp16 forward by ~10–15 %
+  once the preprocess is taken out. The end-to-end lead is the lighter pre/post and the
   replayed frame.
-- fp16 costs little on either side. PyTorch's fp16 Keypoint is within 0.0012 confidence and
-  0.64 px keypoints of its fp32; bf16 is no faster and moves keypoints up to 9 px. The
-  Vulkan port's numbers are in §11.
-- No Triton (`torch.compile`) or TensorRT on this machine; both are untested here and could
-  be faster.
+- Accuracy against PyTorch fp32, the same objects in every config: PyTorch fp16 within
+  0.0031 confidence, 0.93 px boxes and 0.64 px keypoints; TensorRT fp32 within 0.0001 and
+  0.67 px; TensorRT fp16 within 0.0046, 0.72 px and 0.86 px keypoints; bf16 (earlier run)
+  moves keypoints up to 9 px. The Vulkan port's numbers are in §11.
+- A public C++ TensorRT runtime for RF-DETR, [rf-detr-cpp](https://github.com/infracv/rf-detr-cpp),
+  reports Nano detection at 1.94 ms FP16 for its whole pipeline on an RTX 5070 Ti (TensorRT
+  11.1), in line with the TensorRT fp16 number here on a larger GPU.
+- No Triton (`torch.compile`) here.
 
 RTX 4070, May (before §6's later work and §10):
 - **RF-DETR:** ~23.6 ms (42 FPS) vs optimized PyTorch ~21.5 ms (46 FPS) — within
@@ -302,14 +317,15 @@ RTX 4070, May (before §6's later work and §10):
 - **YOLOv8n:** 7.9 ms (126.8 FPS) vs TorchScript 8.2 ms — parity (within noise);
   the lean C++ pre/post offsets the conv compute gap at ~8 ms.
 - At that time the Vulkan path was a speed win on NVIDIA **only at equal (fp32)
-  precision**; tensor cores (PyTorch fp16, TensorRT) kept the lead until §11. The
-  defensible contribution is still **framework-free, vendor-portable (runs on any Vulkan
-  GPU — Mali/Adreno/Intel/AMD), and co-resident with the renderer on one device**. Say
-  "faster" only at equal precision and against what was measured.
+  precision**; tensor cores kept PyTorch's fp16 ahead until §11, and TensorRT is still
+  ahead (above). The defensible contribution is **framework-free, vendor-portable (runs on
+  any Vulkan GPU — Mali/Adreno/Intel/AMD), and co-resident with the renderer on one device**.
+  Say "faster" only at equal precision and against what was measured: PyTorch, not TensorRT.
 
-Baselines live in `scripts/bench_rfdetr_pytorch.py` (fp32 eager and fp32 / TF32 / fp16 / bf16
-CUDA graph, forward and end-to-end, with each config's detections checked against fp32) and
-`scripts/yolo_benchmark.py` (eager / TorchScript / fp16 / TensorRT-if-present).
+Baselines live in `scripts/bench_rfdetr_pytorch.py` (fp32 eager, fp32 / TF32 / fp16 / bf16
+CUDA graph and rfdetr's fp32 / fp16 TensorRT engines, forward and end-to-end, with each config's
+detections checked against the first) and `scripts/yolo_benchmark.py` (eager / TorchScript /
+fp16 / TensorRT-if-present).
 
 ---
 
@@ -449,11 +465,14 @@ next (§11).
 
 ## 11. fp16 tensor cores (2026-11-28, RTX 5080)
 
-| bus.jpg, RTX 5080, end to end (median of 100, interleaved) | fp32 (`--fp32`) | tensor cores (default) | PyTorch fp16 CUDA graph |
-|---|---|---|---|
-| Nano (384 px) | 3.71 ms | 1.99 ms | 2.31 ms |
-| Medium (576 px) | 6.43 ms | 3.01 ms | 3.31 ms |
-| Keypoint (576 px, patch 12) | 10.93 ms | 5.37 ms | 7.47 ms |
+| bus.jpg, RTX 5080, end to end (median of 100, interleaved) | fp32 (`--fp32`) | tensor cores (default) | PyTorch fp16 CUDA graph | TensorRT fp16 |
+|---|---|---|---|---|
+| Nano (384 px) | 3.70 ms | 2.01 ms | 2.37 ms | 1.85 ms |
+| Medium (576 px) | 6.48 ms | 3.02 ms | 3.36 ms | 2.31 ms |
+| Keypoint (576 px, patch 12) | 10.97 ms | 5.45 ms | 8.19 ms | 5.59 ms |
+
+(The run of §7. An earlier interleaved run without TensorRT gave 1.99 / 3.01 / 5.37 ms on
+tensor cores.)
 
 Every matrix product now runs on tensor cores where the device has them: the GEMMs, the
 convolutions (as implicit GEMMs) and attention's QKᵀ and PV take fp16 inputs and sum in
@@ -530,8 +549,57 @@ stage through the projectors OK, the decoder rows as above, the detections OK. R
 validation layer with synchronization validation log nothing: the benchmark of all three
 variants on tensor cores, Keypoint's also with `--fp32`, and Keypoint's `--validate`.
 
-**Left:** the fp16 forward trails cuBLAS by ~10–15 % (§7); Keypoint's decoder is ~1.0 ms of
-mostly small dispatches.
+**Left: the gap to TensorRT, profiled** (Keypoint fp16). TensorRT's kernels, traced with CUPTI,
+take 2.29 ms in 344 launches, 98 % of its 2.34 ms forward. The Vulkan frame is ~4.9 ms without
+the preprocess, in 428 dispatches. Its stage marks give the ViT 2.91 ms (GEMMs 1.53 ms, timed
+per shape; attention 1.01 ms, priced by repeating it; LayerNorm and the rest ~0.37 ms), the two
+projectors 0.70 ms and the decoder 1.04 ms. By kind of kernel, TensorRT's whole network is:
+
+| TensorRT Keypoint fp16 | ms | share |
+|---|---|---|
+| matrix products, fp16 accumulation | 1.12 | 49 % |
+| fused attention (20 calls) | 0.44 | 19 % |
+| element-wise and data movement | 0.33 | 14 % |
+| matrix products, fp32 accumulation | 0.18 | 8 % |
+| LayerNorm with fused element-wise | 0.12 | 5 % |
+| convolutions | 0.11 | 5 % |
+
+- **Attention is the largest gap:** 1.01 ms per Keypoint frame (priced by repeating it in
+  the frame), against 0.44 ms for all of TensorRT's attention. `VK_KHR_cooperative_matrix`
+  hides the fragments' layout, so the softmax and P go through shared memory between the two
+  products, where NVIDIA's fused kernels keep them in registers.
+  `VK_NV_cooperative_matrix2`, which this driver exposes, has the missing pieces (per-element
+  operations with coordinates, row reductions, a result converted into an operand); tried
+  below, it is not where the time goes.
+- **Matrix products:** on the ViT shapes cuBLAS with fp32 accumulation is 1.2–1.4× faster
+  than `gemm_cm.comp` (qkv 24.9 / fc1 30.9 / fc2 31.0 µs against 30.4 / 42.1 / 41.6 µs).
+  TensorRT runs most of its products with fp16 accumulation (kernels named
+  `f16f16_f16f16_f16`). This card runs those 1.5× faster at peak (169 against 111 TFLOPS on
+  an 8192³ cuBLAS GEMM) and 0.95–1.28× faster on the ViT shapes. It is also why TensorRT's fp16
+  detections drift furthest (§7). Its big tiles are 256x64 and 128x128 with 3–5 pipeline
+  stages, against 64x64 double-buffered here, and it needs no split-K, where a Vulkan
+  Keypoint frame runs 123 reduce passes.
+- **The rest:** LayerNorm, element-wise work and data movement take 0.45 ms in TensorRT, with
+  fp16 activations; here they read and write fp32. Launch counts are similar (344 against
+  428), so the gap is in the kernels, not in how many there are.
+
+**Negative result: attention on `VK_NV_cooperative_matrix2`.** A flash-attention kernel on
+NVIDIA's workgroup-wide matrices: 64 queries and 64 keys per step on 128 invocations, the softmax
+through coopmat2's row reductions and per-element operations, P converted straight into the
+second product's operand. The qkv GEMM wrote fp16, so Q, K (through a transposing view) and V
+loaded directly into operands. It matched PyTorch: Keypoint detections within 0.0003 confidence
+and 0.14 px keypoints. Priced by repeating it in the frame, it took Keypoint's attention from
+1.01 to 0.89 ms and Medium's from 0.35 to 0.29 ms. End to end the difference stayed inside the
+run-to-run noise: Keypoint 5.37 / 5.48 against 5.55 / 5.44 ms. With every softmax step removed,
+the kernel still took 0.73 ms: its two products run at ~59 TFLOPS, so the bookkeeping was never
+the limit.
+- Reading the fp32 qkv and converting and transposing inside the kernel was slower than the
+  existing kernel (0.45 against 0.33 ms per global layer).
+- A row reduction in place of the product with a matrix of ones changed nothing.
+- 128 queries per workgroup on 256 invocations was slower (0.98 ms).
+
+Not kept: an NVIDIA-only device extension and a second attention kernel, for a gain inside the
+noise.
 
 ---
 
@@ -551,5 +619,7 @@ mostly small dispatches.
   lost on 2026-11-27 (§6) won 2.1–3.1× per shape a day later, restructured (§11).
 - For a hand-written portable compute path, the honest pitch is portability and
   deployment footprint first. Speed claims hold at equal precision, against what was
-  measured (PyTorch's fastest path here, no TensorRT or Triton) and end to end, where the
-  lighter pre/post counts; the fp16 forward alone still trails cuBLAS.
+  measured and end to end, where the lighter pre/post counts: faster than PyTorch, slower
+  than TensorRT, whose fp16 forward is about 2× faster.
+- Measure the vendor's best before claiming a win: the port beat every PyTorch config, and
+  TensorRT, installed afterwards, beat the port.
