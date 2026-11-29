@@ -3,13 +3,22 @@
 /// Usage:
 ///   vulkan_rfdetr_inference <image> <weights>               run detection + visualize
 ///   vulkan_rfdetr_inference <image> <weights> --bench <N>   time N inferences, print, exit
+///   vulkan_rfdetr_inference --stream <weights> [--score t]  detect in frames piped to stdin
 ///   vulkan_rfdetr_inference --validate <weights> <ref.bin>  numeric self-check
 ///
 ///   --variant nano|small|medium|keypoint picks the model (default nano);
 ///   keypoint is RF-DETR Keypoint: people with their 17 COCO keypoints.
 ///   --fp32 keeps every matrix product in fp32 where the GPU would use fp16
 ///   tensor cores (exact against PyTorch's fp32; ~2x slower).
-///   --bench, --validate and --shot run in a hidden window.
+///   --stream, --bench, --validate and --shot run in a hidden window.
+///
+///   --stream lets another program drive the detector (a script rendering frames).
+///   In, per frame: uint32 width, uint32 height (little endian), then width x height
+///   RGBA8 pixels, top row first. Out, once the weights are loaded: "@ready"; then
+///   per frame one line "@det <frame> <n>" followed by n times
+///   "classId confidence x1 y1 x2 y2" (image pixels, boxes only). Other lines on
+///   stdout are log output. Ends when stdin closes. --score sets the threshold
+///   (default 0.5).
 ///
 ///   image    – JPEG/PNG input image
 ///   weights  – scripts/rfdetr-nano.weights   (export_rfdetr_weights.py)
@@ -37,11 +46,18 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 using namespace threepp;
 
@@ -260,6 +276,39 @@ static int runValidation(rfdetr::RfDetrVk& model, const std::string& weightsPath
     return 0;
 }
 
+// ── Stream mode: frames on stdin, detections on stdout (the protocol is at the top) ──
+static int runStream(rfdetr::RfDetrVk& model, const std::string& weightsPath, float scoreThresh) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);// no newline translation inside the pixels
+#endif
+    model.loadWeights(weightsPath);
+    std::cout << "@ready" << std::endl;
+    std::vector<unsigned char> rgba;
+    for (uint64_t frame = 0;; ++frame) {
+        uint32_t size[2];
+        const size_t got = std::fread(size, 1, sizeof(size), stdin);
+        if (got == 0 && std::feof(stdin)) return 0;// the writer closed the pipe between frames
+        if (got != sizeof(size)) {
+            std::cerr << "ERROR: the stream ended inside a frame header\n";
+            return 1;
+        }
+        if (size[0] == 0 || size[1] == 0 || size[0] > 16384 || size[1] > 16384) {
+            std::cerr << "ERROR: bad frame size " << size[0] << "x" << size[1] << "\n";
+            return 1;
+        }
+        rgba.resize(size_t(size[0]) * size[1] * 4);
+        if (std::fread(rgba.data(), 1, rgba.size(), stdin) != rgba.size()) {
+            std::cerr << "ERROR: the stream ended inside a frame\n";
+            return 1;
+        }
+        const auto dets = model.infer(rgba.data(), int(size[0]), int(size[1]), scoreThresh);
+        std::cout << "@det " << frame << ' ' << dets.size();
+        for (const auto& d : dets)
+            std::cout << ' ' << d.classId << ' ' << d.confidence << ' ' << d.x1 << ' ' << d.y1 << ' ' << d.x2 << ' ' << d.y2;
+        std::cout << std::endl;
+    }
+}
+
 // ── Detection mode: run inference and visualize boxes over the image ──
 static int runDetection(Canvas& canvas, VulkanRenderer& renderer, rfdetr::RfDetrVk& model,
                         const std::string& imgPath, const std::string& weightsPath,
@@ -426,9 +475,29 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --score <t>: the stream's detection threshold, 0..1.
+    float streamScore = 0.5f;
+    bool scoreGiven = false;
+    for (size_t i = 0; i + 1 < args.size();) {
+        if (args[i] == "--score") {
+            char* end = nullptr;
+            streamScore = std::strtof(args[i + 1].c_str(), &end);
+            if (end == args[i + 1].c_str() || *end != '\0' || !(streamScore >= 0.f && streamScore <= 1.f)) {
+                std::cerr << "--score takes a number from 0 to 1, not '" << args[i + 1] << "'\n";
+                return 1;
+            }
+            scoreGiven = true;
+            args.erase(args.begin() + i, args.begin() + i + 2);
+        } else {
+            ++i;
+        }
+    }
+
     const bool validate = !args.empty() && args[0] == "--validate";
-    if ((validate && args.size() < 3) || (!validate && args.size() < 2)) {
+    const bool stream = !args.empty() && args[0] == "--stream";
+    if ((validate && args.size() < 3) || (!validate && args.size() < 2) || (scoreGiven && !stream)) {
         std::cerr << "Usage: " << argv[0] << " [--variant nano|small|medium|keypoint] [--fp32] <image> <weights> [--shot out.png | --bench N]\n"
+                  << "   or: " << argv[0] << " [--variant nano|small|medium|keypoint] [--fp32] --stream <weights> [--score t]\n"
                   << "   or: " << argv[0] << " [--variant nano|small|medium|keypoint] [--fp32] --validate <weights> <ref.bin>\n";
         return 1;
     }
@@ -436,7 +505,7 @@ int main(int argc, char** argv) {
     Canvas::Parameters params;
     params.title("RF-DETR Vulkan Inference").size(900, 900);
     // Nobody looks at these runs: a hidden window keeps the keyboard focus where it was.
-    params.headless(validate || benchRuns > 0 || !shotPath.empty());
+    params.headless(validate || stream || benchRuns > 0 || !shotPath.empty());
     Canvas canvas(params);
     VulkanRenderer renderer(canvas);
     renderer.setClearColor(Color(0x1a1a2e));
@@ -445,6 +514,8 @@ int main(int argc, char** argv) {
         rfdetr::RfDetrVk model(renderer, variant, /*tensorCores=*/!fp32);
         if (validate)
             return runValidation(model, args[1], args[2]);
+        if (stream)
+            return runStream(model, args[1], streamScore);
         return runDetection(canvas, renderer, model, args[0], args[1], shotPath, benchRuns);
     } catch (const std::exception& e) {
         std::cerr << "ERROR: " << e.what() << std::endl;
