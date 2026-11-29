@@ -119,7 +119,7 @@ namespace threepp::vulkan {
             float         boxLo[4];  // xyz its vertices' bounds round its centre of mass, in its own frame
             float         boxHi[4];
         } body[kLiquidMaxBodies];
-        std::uint64_t bodyNow, bodyWas, bodyTri, bodyKey, bodyWind, bodyField, bodyState, bodyPad;
+        std::uint64_t bodyNow, bodyWas, bodyTri, bodyKey, bodyWind, bodyField, bodyState, solidNode;
         float         head3[4];
         float         bubbler[2][4];// Whitewater::Bubbler: xyz its middle, w its radius; x each particle's bubbles a second in it
     };
@@ -309,7 +309,7 @@ namespace threepp::vulkan {
         float          cell_ = 0.f;
         float          box_[3]{};
         std::uint32_t  maxParticles_ = 0;
-        Buffer         globals_{}, particles_{}, accum_{}, vel_[2]{}, pressure_{}, divergence_{}, cells_{}, solid_{},
+        Buffer         globals_{}, particles_{}, accum_{}, vel_[2]{}, pressure_{}, divergence_{}, cells_{}, solid_{}, solidNode_{},
                 surfAcc_{}, surface_{}, whiteState_{}, whiteCount_{}, whiteOffset_{}, whiteBlocks_{}, oceanHeights_{},
                 freeList_{}, deadBlocks_{}, cellNeed_{}, needOffset_{}, needBlocks_{}, bandStats_{}, mcTri_{},
                 mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{}, binCount_{}, binOffset_{}, binBlocks_{}, binRank_{},

@@ -25,6 +25,7 @@ void main() {
         const bool  bW  = bIn && T.v[cellIdx(b)] == 1u;
         const bool  tW  = tIn && T.v[cellIdx(t)] == 1u;
         if (!bW && !tW) continue;
+        if (bIn && tIn && faceOpen(a, t) <= 0.0) continue;// shut by the solids (the cut cells)
         const float qb = bW ? Q.v[cellIdx(b)] : 0.0;
         const float qt = tW ? Q.v[cellIdx(t)] : 0.0;
         dx[a]          = -(qt - qb) / gH;

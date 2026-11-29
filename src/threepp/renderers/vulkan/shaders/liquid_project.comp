@@ -32,6 +32,13 @@ void main() {
         const bool  bW  = bIn ? T.v[cellIdx(b)] == 1u : seaWater(b);
         const bool  tW  = tIn ? T.v[cellIdx(t)] == 1u : seaWater(t);
         if (!bW && !tW) continue;
+        // A face the solids shut between two cells in the grid (the cut cells: faceOpen) carries the solid's
+        // velocity; the open share of any other, the water's.
+        if (bIn && tIn && faceOpen(a, t) <= 0.0) {
+            v[a] = faceSolid(a, t);
+            flags |= 1u << a;
+            continue;
+        }
         // An air cell in the grid beside water stands at the surface's pressure (0, or with surface tension sigma
         // times its curvature there), as the solve had it.
         const float pb = !bW ? (bIn && tIn ? airPressure(cellIdx(t), cellIdx(b)) : 0.0) : (bIn ? Pr.v[cellIdx(b)] : seaPressure(b));

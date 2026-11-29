@@ -6,7 +6,8 @@
 // of colour pc.parity ((i + j + k) & 1) take their new value from their six neighbours, which are all of the other
 // colour, so the half-sweep updates in place. Air is p = 0 (the free surface; with surface tension the pressure
 // just inside it) where the surface lies between the cells (surfaceTheta: the air neighbour weighs 1 / theta), a
-// wall or a solid is no flow across it (left out of the stencil). p here is the pressure times dt
+// wall or a solid is no flow across it (left out of the stencil), and a face a solid cuts weighs its share left open
+// (the cut cells). p here is the pressure times dt
 // over the water's density, so the projection subtracts its gradient as it is.
 //
 // pc.n 1 solves the density's potential instead (densityQ for densityRhs; LiquidGrid::step): the same sweep, with the
@@ -24,7 +25,11 @@ void main() {
     const uint id = gl_GlobalInvocationID.x;
     if (id >= A.v[8u + pc.parity]) return;
     const uint  first = pc.parity == 0u ? 0u : uint(gRes.x * gRes.y * gRes.z);
-    const uvec4 e     = UVec4Buf(G.pList).v[first + id];
+    const uvec4 e     = UVec4Buf(G.pList).v[2u * (first + id)];
+    const uvec4 e2    = UVec4Buf(G.pList).v[2u * (first + id) + 1u];
+    // Each neighbour weighs its face's share left open (the cut cells: faceOpen in liquid_common.glsl).
+    const vec2  w01 = unpackUnorm2x16(e2.x), w23 = unpackUnorm2x16(e2.y), w45 = unpackUnorm2x16(e2.z);
+    const float w[6] = float[6](w01.x, w01.y, w23.x, w23.y, w45.x, w45.y);
     const int   ci    = int(e.x);
     const bool  dens  = pc.n == 1u;
     FloatBuf    Pr    = FloatBuf(dens ? G.densityQ : G.pressure);
@@ -33,22 +38,22 @@ void main() {
         const uint kind = (e.y >> (2u * uint(k))) & 3u;
         if (kind == 0u) continue;// a wall or a solid
         if (kind == 1u && !dens) continue;// the air: its weight and pressure from the list (e.z, e.w)
-        n += 1.0;
+        n += w[k];
         if (kind == 2u) {
             const int axis = k >> 1, stride = axis == 0 ? 1 : (axis == 1 ? gRes.x : gRes.x * gRes.y);
-            sum += Pr.v[ci + ((k & 1) == 0 ? stride : -stride)];
+            sum += w[k] * Pr.v[ci + ((k & 1) == 0 ? stride : -stride)];
         } else if (kind == 3u) {
             // Beyond an open side lies the sea, at its own pressure.
             ivec3 q = ivec3(ci % gRes.x, (ci / gRes.x) % gRes.y, ci / (gRes.x * gRes.y));
             q[k >> 1] += (k & 1) == 0 ? 1 : -1;
-            if (!dens) sum += seaPressure(q);
+            if (!dens) sum += w[k] * seaPressure(q);
         }
     }
     if (!dens) {
         sum += uintBitsToFloat(e.z);
         n += uintBitsToFloat(e.w);
     }
-    if (n == 0.0) return;
+    if (n < 1e-3) return;// shut in (a cell the solids all but close)
     const float gs = (sum - gH * gH * FloatBuf(dens ? G.densityRhs : G.divergence).v[ci]) / n;
     Pr.v[ci]       = mix(Pr.v[ci], gs, G.misc.y);
 }

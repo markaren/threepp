@@ -185,8 +185,9 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     uint64_t binBlocks;// the scan's blocks: [2] the live particles, [4 + k] run k's offset
     uint64_t binRank;  // uvec2 per particle slot: its block and its place among the block's (x ~0: not live)
     uint64_t binSorted;// uint per live particle: the particles' slots, block by block
-    uint64_t pList;    // uvec2 per cell: the water cells, the red from 0 and the black from res.x * res.y * res.z,
-                       // each its index and its six neighbours' kinds (2 bits each, liquid_pressure.comp)
+    uint64_t pList;    // two uvec4 per cell: the water cells, the red from 0 and the black from res.x * res.y * res.z,
+                       // each its index, its six neighbours' kinds (2 bits each), its air's pressure and weight, then
+                       // its six faces' shares open (unorm16 pairs; liquid_diverge.comp, liquid_pressure.comp)
     uint64_t pArgs;    // uint[16]: [0..2] the red sweep's dispatch, [4..6] the black's, [8] red cells, [9] black cells
     uint64_t curvature;// float per cell: the surface's curvature (1/m, liquid_curvature.comp), with surface tension
     uvec4    bins;     // xyz blocks per axis, w all of them
@@ -218,7 +219,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     uint64_t bodyState;// 8 vec4 per body the water moves: its centre of mass, its turn (a quaternion), its velocity and
                        // angular velocity, its last acceleration and angular acceleration, the step's push (impulse,
                        // w the step) and its torque (angular impulse)
-    uint64_t bodyPad;
+    uint64_t solidNode;// float per grid node (a cell's min corner, numbered as the faces): the solids' signed
+                       // distance there (liquid_solid.comp), each face's share left open from it (faceOpen)
     vec4     head3;    // x bodies, y the frame's dt the bodies move over from bodyWas to bodyNow (s; 0: still)
     vec4     bubbler[2];// Whitewater::Bubbler: xyz its middle, w its radius; x each water particle's bubbles a second in it
 };
@@ -701,6 +703,37 @@ bool solidFace(int axis, ivec3 c, out float vel) {
 bool solidInterior(int axis, ivec3 c) {
     vec3 s;
     return c[axis] > 0 && c[axis] < gRes[axis] && solidEmpty(c - unitAxis(axis), s) && solidEmpty(c, s);
+}
+
+// THE CUT CELLS (Batty, Bertails and Bridson 2007): the share of face `axis` of texel c the solids leave open, from
+// their distance at its four corners (solidNode), bilinear over the face and taken at 4 x 4 points, each shut from an
+// eighth of a cell inside the solid to open an eighth outside, so the share moves smoothly as a solid moves through
+// the face. 1 with no solid near its corners. A face between two cells the water or the air holds carries the water's
+// velocity over its open share and the solid's over the rest (liquid_diverge.comp), and weighs its neighbour in the
+// solve by that share (liquid_pressure.comp): a blade moving through cells the water holds pushes it as it goes, not
+// a cell at a time. A face against a solid's own cell (solidFace) is shut, as before.
+float faceOpen(int axis, ivec3 c) {
+    if (!gSolids) return 1.0;
+    FloatBuf    N   = FloatBuf(G.solidNode);
+    const ivec3 u   = unitAxis(axis == 0 ? 1 : 0), v = unitAxis(axis == 2 ? 1 : 2);
+    const float p00 = N.v[faceIdx(c)], p10 = N.v[faceIdx(c + u)], p01 = N.v[faceIdx(c + v)], p11 = N.v[faceIdx(c + u + v)];
+    const float q   = 0.25 * gH;// the points' spacing
+    if (min(min(p00, p10), min(p01, p11)) >= 0.5 * q) return 1.0;
+    if (max(max(p00, p10), max(p01, p11)) <= -0.5 * q) return 0.0;
+    float shut = 0.0;
+    for (int j = 0; j < 4; ++j) {
+        const float t = (float(j) + 0.5) * 0.25, pa = mix(p00, p01, t), pb = mix(p10, p11, t);
+        for (int i = 0; i < 4; ++i) shut += clamp(0.5 - mix(pa, pb, (float(i) + 0.5) * 0.25) / q, 0.0, 1.0);
+    }
+    return 1.0 - shut / 16.0;
+}
+// The solids' velocity across face `axis` of texel c, its shut share's: the mean of the two cells' beside it (the
+// mask's, liquid_solid.comp).
+float faceSolid(int axis, ivec3 c) {
+    Vec4Buf     M  = Vec4Buf(G.solid);
+    const ivec3 b  = c - unitAxis(axis);
+    const float vb = inCells(b) ? M.v[cellIdx(b)][axis] : 0.0, vt = inCells(c) ? M.v[cellIdx(c)][axis] : 0.0;
+    return 0.5 * (vb + vt);
 }
 
 // A stateless random stream: three uniforms in [0, 1) from three integers.

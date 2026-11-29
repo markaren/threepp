@@ -186,6 +186,7 @@ std::unique_ptr<LiquidGrid> LiquidGrid::create(VulkanContext& ctx, const std::in
     mk(g->divergence_, cells * 4);
     mk(g->cells_, cells * 4);
     mk(g->solid_, cells * 16);
+    mk(g->solidNode_, faces * 4);
     mk(g->surfAcc_, cells * 16);
     mk(g->surface_, cells * 4);
     mk(g->whiteState_, VkDeviceSize(g->whiteCapacity_) * 32);
@@ -208,7 +209,7 @@ std::unique_ptr<LiquidGrid> LiquidGrid::create(VulkanContext& ctx, const std::in
     mk(g->binBlocks_, (VkDeviceSize(g->bins_[3]) / 1024 + 8) * 4);
     mk(g->binRank_, VkDeviceSize(g->maxParticles_) * 8);
     mk(g->binSorted_, VkDeviceSize(g->maxParticles_) * 4);
-    mk(g->pList_, cells * 2 * 16);
+    mk(g->pList_, cells * 2 * 32);
     mk(g->curvature_, cells * 4);
     mk(g->densityQ_, cells * 4);
     mk(g->densityRhs_, cells * 4);
@@ -234,7 +235,7 @@ std::unique_ptr<LiquidGrid> LiquidGrid::create(VulkanContext& ctx, const std::in
 }
 
 LiquidGrid::~LiquidGrid() {
-    for (Buffer* b : {&globals_, &particles_, &accum_, &vel_[0], &vel_[1], &pressure_, &divergence_, &cells_, &solid_,
+    for (Buffer* b : {&globals_, &particles_, &accum_, &vel_[0], &vel_[1], &pressure_, &divergence_, &cells_, &solid_, &solidNode_,
                       &surfAcc_, &surface_, &whiteState_, &whiteCount_, &whiteOffset_, &whiteBlocks_, &oceanHeights_,
                       &freeList_, &deadBlocks_, &cellNeed_, &needOffset_, &needBlocks_, &bandStats_, &mcTri_, &mcCount_,
                       &mcOffset_, &mcBlocks_, &meshRing_, &binCount_, &binOffset_, &binBlocks_, &binRank_, &binSorted_,
@@ -778,6 +779,7 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
     G.divergence = divergence_.address;
     G.cells      = cells_.address;
     G.solid      = solid_.address;
+    G.solidNode  = solidNode_.address;
     G.surfAcc    = surfAcc_.address;
     G.surface    = surface_.address;
     G.binCount   = binCount_.address;
@@ -1293,6 +1295,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
     const auto bind  = [&](VkPipeline p) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p); };
     const auto push  = [&] { vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc); };
     const std::uint32_t cx = groups(res_[0], 8), cy = groups(res_[1], 4), cz = groups(res_[2], 4);
+    const std::uint32_t nx = groups(res_[0] + 1, 8), ny = groups(res_[1] + 1, 4), nz = groups(res_[2] + 1, 4);
 
     // This frame's globals. The last frame's reads of the block (and of everything a reset clears) are ordered
     // before the writes, and the writes before this frame's dispatches.
@@ -1330,6 +1333,8 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
         for (Buffer* b : {&vel_[0], &vel_[1], &pressure_, &solid_, &cells_, &surface_, &whiteState_, &whiteBlocks_,
                           &accum_, &bandStats_, &densityQ_})
             vkCmdFillBuffer(cb, b->handle, 0, VK_WHOLE_SIZE, 0u);
+        // The solids' distance at the nodes far everywhere (1e30f) until they are rasterised: every face open.
+        vkCmdFillBuffer(cb, solidNode_.handle, 0, VK_WHOLE_SIZE, 0x7149F2CAu);
         // Every block as if it held the water's state: the first listing puts every block away from the water back
         // to air (liquid_blocks.comp).
         vkCmdFillBuffer(cb, blockFlags_.handle, 0, VK_WHOLE_SIZE, 1u);
@@ -1356,7 +1361,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
     if (plan.globals.head[0] + plan.globals.head[1] + plan.globals.head2[0] + plan.globals.head3[0] > 0.5f) {
         bind(pl.solid);
         push();
-        vkCmdDispatch(cb, cx, cy, cz);
+        vkCmdDispatch(cb, nx, ny, nz);// every node as well as every cell (the cut cells' faces)
         computeBarrier(cb);
     }
 
