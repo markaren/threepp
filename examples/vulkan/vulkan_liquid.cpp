@@ -25,9 +25,9 @@
 //   glass a carafe lifted off a table, pouring into a tumbler and set down again (GridLiquid::Vessel, the carafe
 //         one moved and tipped), at 1.5 mm cells, where surface tension (on by default, water's) is stronger than
 //         gravity at a cell's scale. The pour takes 8 s; in a --shot or --film the camera moves with it.
-//   prop  a propeller on a pod drive in a small glass tank on the glass scene's table, spun up to --rpm from 0.3 s:
-//         the propeller a body that turns (GridLiquid::Body::angularVelocity), the pod and its strut capsules, at
-//         2 mm cells.
+//   prop  a propeller half out of the water (a surface-piercing drive) on a pod in a small glass tank on the glass
+//         scene's table, spun up to --rpm from 0.3 s: the propeller a body that turns
+//         (GridLiquid::Body::angularVelocity), the pod and its strut capsules, at 2 mm cells.
 //
 // Whitewater (spray, foam, bubbles) is on; --no-white turns it off. Its sizes are the tanks'; in the glass only its
 // bubbles are drawn, as bubbles of air in the water's mesh (Whitewater::bubblesInSurface).
@@ -778,6 +778,7 @@ int main(int argc, char** argv) {
     // ends were mirrors, and a glass floor with air under it was one, white, seen this low.
     const float   propR = 0.022f, podR = 0.0065f, strutR = 0.004f;
     const Vector3 propAt(0.015f, 0.048f - kPaneInto, 0.f);// the disc's centre
+    const float   propWaterTop = propAt.y;// the water's top: at the propeller's axis, half its disc out of the water
     const Vector3 podAft(propAt.x + 0.4f * propR + 0.001f, propAt.y, 0.f), podFore(podAft.x + 0.04f, propAt.y, 0.f);
     const Vector3 strutLow(podAft.x + 0.024f, propAt.y, 0.f), strutHigh(strutLow.x, 0.3f, 0.f);
     const ParticleField::GridLiquid::Body propLocal = propeller(propR, 0.27f * propR, 3, 1.f, 1.5f * 2.f * boxHalf.x / float(res));
@@ -849,7 +850,7 @@ int main(int argc, char** argv) {
     // where its jet runs along the top: the water's to move (GridLiquid::Body::mass), drawn where the water has it.
     const Vector3         blockHalf(0.015f, 0.0075f, 0.015f);
     const float           blockMass = 600.f * 8.f * blockHalf.x * blockHalf.y * blockHalf.z;
-    const Vector3         blockStart(propAt.x - 0.045f, 0.08f - kPaneInto + blockHalf.y - 0.6f * 2.f * blockHalf.y, 0.f);
+    const Vector3         blockStart(propAt.x - 0.045f, propWaterTop + blockHalf.y - 0.6f * 2.f * blockHalf.y, 0.f);
     std::shared_ptr<Mesh> blockMesh;
     double                blockT = -1.0;// the time the block was last drawn at
     Vector3               blockAt = blockStart;
@@ -930,8 +931,9 @@ int main(int argc, char** argv) {
         gl.fills.push_back(Fill{Vector3(carafeRest.x - 0.049f, 0.002f, -0.049f),
                                 Vector3(carafeRest.x + 0.049f, 0.054f, 0.049f), Vector3(), 1});
     } else if (propScene) {
-        // The water 8 cm deep, the pod and its strut, and the propeller (posed every frame by the tick).
-        gl.fills.push_back(Fill{Vector3(x0, y0, z0), Vector3(x1, y0 + 0.08f, z1), Vector3()});
+        // The water up to the propeller's axis, the pod and its strut, and the propeller (posed every frame by the
+        // tick).
+        gl.fills.push_back(Fill{Vector3(x0, y0, z0), Vector3(x1, propWaterTop, z1), Vector3()});
         gl.colliders.resize(2);
         gl.colliders[0].a      = podAft;
         gl.colliders[0].b      = podFore;
@@ -949,11 +951,6 @@ int main(int argc, char** argv) {
                                 blockMass / 3.f * (blockHalf.x * blockHalf.x + blockHalf.z * blockHalf.z),
                                 blockMass / 3.f * (blockHalf.x * blockHalf.x + blockHalf.y * blockHalf.y));
         gl.bodies.push_back(block);
-        // An air stone 1 cm off the floor under the propeller's disc: its bubbles rise into the propeller and gather in
-        // the water's vortices (Whitewater::Bubbler).
-        gl.whitewater.bubbler.position.set(propAt.x + 0.004f, y0 + 0.01f, 0.f);
-        gl.whitewater.bubbler.radius = 0.003f;
-        gl.whitewater.bubbler.rate   = 1500.f;
         gl.surfaceSmoothing = 6;
     } else {
         std::fprintf(stderr, "unknown --scene %s (dam, ball, jet, still, waves, ocean, glass, prop)\n", sceneName.c_str());
@@ -1307,10 +1304,8 @@ int main(int argc, char** argv) {
         renderer.setDepthOfField(true);
     }
     if (propScene) {
-        // Focused on the propeller at f/5.6: the tank sharp through, the room soft.
+        // Exposed as at f/5.6, 1/100 s and ISO 100, with no depth of field: the tank and the room both sharp.
         renderer.setCameraExposure(5.6f, 1.f / 100.f, 100.f);
-        renderer.setFocusDistance(camera.position.distanceTo(propAt));
-        renderer.setDepthOfField(true);
     }
     canvas.onWindowResize([&](WindowSize s) {
         camera.aspect = s.aspect();
