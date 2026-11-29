@@ -320,83 +320,6 @@ namespace {
         return b;
     }
 
-    // A box of wood the water carries: moved every frame by the water's push on it (GridLiquidState::bodyForce, and
-    // bodyTorque about its middle) and its weight, and handed back to the water as a body that turns. The push read is
-    // the mean over the frame's move, half a frame behind the box, so it is carried on by its change since the frame
-    // before; the water the box drags as it speeds up or turns pushes back a frame late, so a stand-in for it (half
-    // the water it could put aside, and that water's inertia) is given its own last acceleration back and the late part
-    // cancels. Frames of 1/240 s: at 30 a second a light board's roll, fed by the late push, grew until it turned over.
-    struct Floater {
-        ParticleField::GridLiquid::Body local;// its triangles about its middle
-        Vector3                         half; // its half-extents
-        double                          mass = 0.0, addedMass = 0.0;
-        Vector3                         inertia, addedInertia;// about its middle, in its own frame
-        Vector3                         x, v, w, aLast, alphaLast, fLast, tLast;
-        Quaternion                      q;
-        bool                            first = true;
-
-        Floater(const Vector3& halfExtents, double density) : local(boxTriangles(halfExtents)), half(halfExtents) {
-            const double vol = 8.0 * double(half.x) * double(half.y) * double(half.z);
-            mass             = density * vol;
-            addedMass        = 0.5 * 1000.0 * vol;
-            const auto sq    = [](float a) { return double(a) * double(a); };
-            inertia.set(float(mass / 3.0 * (sq(half.y) + sq(half.z))), float(mass / 3.0 * (sq(half.x) + sq(half.z))),
-                        float(mass / 3.0 * (sq(half.x) + sq(half.y))));
-            addedInertia = inertia * float(0.5 * 1000.0 / density);
-        }
-        // Its motion over dt from the water's push (F0, and t0 about its middle) and gravity (semi-implicit Euler).
-        void step(const Vector3& F0, const Vector3& t0, const Vector3& gravity, double dt) {
-            const Vector3 F = first ? F0 : F0 * 1.5f - fLast * 0.5f, tau = first ? t0 : t0 * 1.5f - tLast * 0.5f;
-            fLast = F0, tLast = t0, first = false;
-            const Vector3 a = (F + gravity * float(mass) + aLast * float(addedMass)) * float(1.0 / (mass + addedMass));
-            aLast           = a;
-            v += a * float(dt);
-            x += v * float(dt);
-            const Quaternion back = q.clone().invert();
-            const Vector3    wb = Vector3(w).applyQuaternion(back), tb = Vector3(tau).applyQuaternion(back);
-            const Vector3    lb = Vector3(alphaLast).applyQuaternion(back);
-            const Vector3    gyro = Vector3(wb).cross(Vector3(wb.x * inertia.x, wb.y * inertia.y, wb.z * inertia.z));
-            const Vector3    I = inertia + addedInertia;
-            const Vector3    ab((tb.x - gyro.x + addedInertia.x * lb.x) / I.x, (tb.y - gyro.y + addedInertia.y * lb.y) / I.y,
-                                (tb.z - gyro.z + addedInertia.z * lb.z) / I.z);
-            alphaLast = Vector3(ab).applyQuaternion(q);
-            w += alphaLast * float(dt);
-            if (const float turn = w.length() * float(dt); turn > 0.f) {
-                Quaternion dq;
-                dq.setFromAxisAngle(Vector3(w).normalize(), turn);
-                q.premultiply(dq).normalize();
-            }
-        }
-        // Kept between lo and hi (a tank's inside): a corner past a wall puts the box back inside and turns its speed
-        // into the wall back out at a third.
-        void walls(const Vector3& lo, const Vector3& hi) {
-            for (int a = 0; a < 3; ++a) {
-                float under = 0.f, over = 0.f;
-                for (int k = 0; k < 8; ++k) {
-                    const Vector3 c = x + Vector3(k & 1 ? half.x : -half.x, k & 2 ? half.y : -half.y, k & 4 ? half.z : -half.z).applyQuaternion(q);
-                    under = std::max(under, lo[a] - c[a]);
-                    over  = std::max(over, c[a] - hi[a]);
-                }
-                if (under > 0.f) {
-                    x[a] += under;
-                    if (v[a] < 0.f) v[a] *= -0.3f;
-                }
-                if (over > 0.f) {
-                    x[a] -= over;
-                    if (v[a] > 0.f) v[a] *= -0.3f;
-                }
-            }
-        }
-        // Where the water meets it, as a body turning about its middle.
-        void pose(ParticleField::GridLiquid::Body& b) const {
-            b.indices = local.indices;
-            b.positions.resize(local.positions.size());
-            for (std::size_t k = 0; k < local.positions.size(); ++k) b.positions[k] = x + Vector3(local.positions[k]).applyQuaternion(q);
-            b.angularVelocity = w;
-            b.pivot           = x;
-        }
-    };
-
     // A ship's propeller in its own frame, its shaft along x and its disc's centre at the origin, `radius` to its tips:
     // `blades` blades round a hub of `hubRadius`, each a lens-shaped section (its trailing edge the thinner) wrapped on
     // the cylinder at each radius along the pitch's helix (`pitchRatio` diameters a turn), widest a little past half way
@@ -494,7 +417,6 @@ int main(int argc, char** argv) {
     float       shotT   = 1.5f;
     float       seconds = -1.f;// --seconds S (default 6, the glass scene's pour 8)
     int         fps     = 60;
-    bool        fpsGiven = false;
     int         res     = 128;
     int         iters   = 60;
     bool        bench   = false;
@@ -516,7 +438,7 @@ int main(int argc, char** argv) {
         else if (a == "--film" && i + 1 < argc) filmDir = argv[++i];
         else if (a == "--t" && i + 1 < argc) shotT = float(std::atof(argv[++i]));
         else if (a == "--seconds" && i + 1 < argc) seconds = float(std::atof(argv[++i]));
-        else if (a == "--fps" && i + 1 < argc) fps = std::atoi(argv[++i]), fpsGiven = true;
+        else if (a == "--fps" && i + 1 < argc) fps = std::atoi(argv[++i]);
         else if (a == "--res" && i + 1 < argc) {
             res      = std::atoi(argv[++i]);
             resGiven = true;
@@ -586,7 +508,6 @@ int main(int argc, char** argv) {
     if (oceanScene && !resGiven) res = 96;
     if (glassScene && !resGiven) res = 213;
     if (propScene && !resGiven) res = 80;
-    if (propScene && !fpsGiven) fps = 240;// the floating block's frames (Floater)
     std::shared_ptr<Ocean> ocean;
     const Vector3 rockAt(0.4f, 0.f, 0.2f);
     const float   rockR = 0.7f;
@@ -924,21 +845,21 @@ int main(int argc, char** argv) {
         prop->position.copy(propAt);
         scene.add(prop);
     }
-    // A pine block, 3 x 1.5 x 3 cm, afloat 4.5 cm behind the propeller (0.9 cm of it under the water), where its jet
-    // runs along the top: the water carries it off (Floater, posed every frame by the tick from the water's push).
-    Floater               block(Vector3(0.015f, 0.0075f, 0.015f), 600.0);
+    // A pine block, 3 x 1.5 x 3 cm (600 kg/m^3), afloat 4.5 cm behind the propeller (0.9 cm of it under the water),
+    // where its jet runs along the top: the water's to move (GridLiquid::Body::mass), drawn where the water has it.
+    const Vector3         blockHalf(0.015f, 0.0075f, 0.015f);
+    const float           blockMass = 600.f * 8.f * blockHalf.x * blockHalf.y * blockHalf.z;
+    const Vector3         blockStart(propAt.x - 0.045f, 0.08f - kPaneInto + blockHalf.y - 0.6f * 2.f * blockHalf.y, 0.f);
     std::shared_ptr<Mesh> blockMesh;
-    double                blockT = -1.0;// the time the block was last moved to
+    double                blockT = -1.0;// the time the block was last drawn at
+    Vector3               blockAt = blockStart;
+    Quaternion            blockTurn;
     VulkanRenderer::GridLiquidState blockState;
     if (propScene) {
-        block.x.set(propAt.x - 0.045f, 0.08f - kPaneInto + block.half.y - 0.6f * 2.f * block.half.y, 0.f);
-        blockMesh = Mesh::create(BoxGeometry::create(2.f * block.half.x, 2.f * block.half.y, 2.f * block.half.z),
+        blockMesh = Mesh::create(BoxGeometry::create(2.f * blockHalf.x, 2.f * blockHalf.y, 2.f * blockHalf.z),
                                  MeshStandardMaterial::create(MeshStandardMaterial::Params{}.color(Color(0.78f, 0.6f, 0.42f)).roughness(0.7f).metalness(0.f)));
-        blockMesh->position.copy(block.x);
+        blockMesh->position.copy(blockStart);
         scene.add(blockMesh);
-        if (fps < 120)
-            std::fprintf(stderr, "note: the floating block wants frames of 1/240 s (--fps 240): at %d a second the water's "
-                         "push, read a frame late, rocks it over\n", fps);
     }
 
     // ── the water ───────────────────────────────────────────────────────────
@@ -1019,8 +940,15 @@ int main(int argc, char** argv) {
         gl.colliders[1].b      = strutHigh;
         gl.colliders[1].radius = strutR;
         gl.bodies.push_back(propLocal);
-        gl.bodies.emplace_back();// the block (posed every frame by the tick)
-        block.pose(gl.bodies.back());
+        // The block, the water's to move from where it starts (its inertia a box's about its middle).
+        auto block = boxTriangles(blockHalf);
+        for (auto& p : block.positions) p += blockStart;
+        block.pivot   = blockStart;
+        block.mass    = blockMass;
+        block.inertia = Vector3(blockMass / 3.f * (blockHalf.y * blockHalf.y + blockHalf.z * blockHalf.z),
+                                blockMass / 3.f * (blockHalf.x * blockHalf.x + blockHalf.z * blockHalf.z),
+                                blockMass / 3.f * (blockHalf.x * blockHalf.x + blockHalf.y * blockHalf.y));
+        gl.bodies.push_back(block);
         // An air stone 1 cm off the floor under the propeller's disc: its bubbles rise into the propeller and gather in
         // the water's vortices (Whitewater::Bubbler).
         gl.whitewater.bubbler.position.set(propAt.x + 0.004f, y0 + 0.01f, 0.f);
@@ -1215,18 +1143,23 @@ int main(int argc, char** argv) {
             b.angularVelocity.set(propSpin(t), 0.f, 0.f);
             b.pivot = propAt;
             if (prop) prop->rotation.x = ang;
-            // The block, moved from where the last frame left it by the water's push in that frame and its weight,
-            // kept inside the tank, and posed for this one.
-            if (t > blockT) {
-                if (blockT >= 0.0 && renderer.readGridLiquid(*field, blockState) && blockState.bodyForce.size() >= 2) {
-                    block.step(blockState.bodyForce[1], blockState.bodyTorque[1], gl.gravity, t - blockT);
-                    // The panes' inner faces (the solver's box reaches kPaneInto into the glass).
-                    block.walls(Vector3(x0 + kPaneInto, y0, z0 + kPaneInto), Vector3(x1 - kPaneInto, y1 + 0.05f, z1 - kPaneInto));
+            // The block where the water has moved it, read after the last frame's steps and carried on to t by how it
+            // moved then: drawn the frame the water round it is.
+            if (blockMesh && t > blockT) {
+                if (blockT >= 0.0 && renderer.readGridLiquid(*field, blockState) && blockState.bodyPosition.size() >= 2) {
+                    const float   dt = float(t - blockT);
+                    const Vector3 w  = blockState.bodyAngularVelocity[1];
+                    blockAt          = blockState.bodyPosition[1] + blockState.bodyVelocity[1] * dt;
+                    blockTurn.copy(blockState.bodyQuaternion[1]);
+                    if (const float turn = w.length() * dt; turn > 0.f) {
+                        Quaternion dq;
+                        dq.setFromAxisAngle(Vector3(w).normalize(), turn);
+                        blockTurn.premultiply(dq);
+                    }
                 }
                 blockT = t;
-                block.pose(gl.bodies[1]);
-                blockMesh->position.copy(block.x);
-                blockMesh->quaternion.copy(block.q);
+                blockMesh->position.copy(blockAt);
+                blockMesh->quaternion.copy(blockTurn);
             }
         }
         gl.time = t;
@@ -1534,19 +1467,23 @@ int main(int argc, char** argv) {
                                 "K_T %.3f, K_Q %.4f\n",
                                 t, T, double(state.bodyForce[0].x), Q, q4 > 0.0 ? T / q4 : 0.0, q4 > 0.0 ? Q / (q4 * D) : 0.0);
                 }
-                // The block: where it is, how it moves, its tilt, and how near its corners come to the glass (the
-                // panes' inner faces, kPaneInto inside the solver's box; negative: into the glass).
-                float gap = 1.f;
-                for (int k = 0; k < 8; ++k) {
-                    const Vector3 c = block.x + Vector3(k & 1 ? block.half.x : -block.half.x, k & 2 ? block.half.y : -block.half.y,
-                                                        k & 4 ? block.half.z : -block.half.z).applyQuaternion(block.q);
-                    gap = std::min({gap, c.x - (x0 + kPaneInto), (x1 - kPaneInto) - c.x, c.z - (z0 + kPaneInto), (z1 - kPaneInto) - c.z});
+                // The block: where the water has moved it, how it moves, its tilt, and how near its corners come to
+                // the glass (the panes' inner faces, kPaneInto inside the solver's box; negative: into the glass).
+                if (state.bodyPosition.size() >= 2) {
+                    const Vector3    bx = state.bodyPosition[1], bv = state.bodyVelocity[1];
+                    const Quaternion bq = state.bodyQuaternion[1];
+                    float            gap = 1.f;
+                    for (int k = 0; k < 8; ++k) {
+                        const Vector3 c = bx + Vector3(k & 1 ? blockHalf.x : -blockHalf.x, k & 2 ? blockHalf.y : -blockHalf.y,
+                                                       k & 4 ? blockHalf.z : -blockHalf.z).applyQuaternion(bq);
+                        gap = std::min({gap, c.x - (x0 + kPaneInto), (x1 - kPaneInto) - c.x, c.z - (z0 + kPaneInto), (z1 - kPaneInto) - c.z});
+                    }
+                    std::printf("[probe] t=%.3f the block at (%+.4f, %.4f, %+.4f) m going (%+.3f, %+.3f, %+.3f) m/s, tilted %.1f deg, "
+                                "%.2f mm from the glass\n",
+                                t, double(bx.x), double(bx.y), double(bx.z), double(bv.x), double(bv.y), double(bv.z),
+                                double(math::radToDeg(std::acos(std::clamp(Vector3(0.f, 1.f, 0.f).applyQuaternion(bq).y, -1.f, 1.f)))),
+                                double(gap) * 1000.0);
                 }
-                std::printf("[probe] t=%.3f the block at (%+.4f, %.4f, %+.4f) m going (%+.3f, %+.3f, %+.3f) m/s, tilted %.1f deg, "
-                            "%.2f mm from the glass\n",
-                            t, double(block.x.x), double(block.x.y), double(block.x.z), double(block.v.x), double(block.v.y),
-                            double(block.v.z), double(math::radToDeg(std::acos(std::clamp(Vector3(0.f, 1.f, 0.f).applyQuaternion(block.q).y, -1.f, 1.f)))),
-                            double(gap) * 1000.0);
             }
             const int    rx = state.resolution[0], ry = state.resolution[1], rz = state.resolution[2];
             std::size_t  water = 0, live = 0;
