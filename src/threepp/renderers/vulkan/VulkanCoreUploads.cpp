@@ -1278,10 +1278,10 @@ namespace threepp {
     // mirroring three.js's DirectionalLight.target convention. The shader
     // expects the L vector (toward the light), so we negate.
     void VulkanRenderer::Impl::updateLightsUbo(uint32_t frame, Object3D& scene, Camera& camera) {
-        // force=false: ensureSceneBuilt already brought the graph current
-        // this frame — the forced variant here was a SECOND full
-        // world-multiply pass over every node, every frame.
-        scene.updateMatrixWorld();
+        // No scene.updateMatrixWorld() here: ensureSceneBuilt brought the graph
+        // current earlier in this render(), and a second walk visits every node
+        // even when nothing moved. A light's position is read through
+        // getWorldPosition, which brings its own chain up to date.
 
         GpuLightsUbo ubo{};
         // Dir light 0's shadow settings for the shadow maps (shadowSun_).

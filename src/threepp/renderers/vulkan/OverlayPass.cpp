@@ -1441,15 +1441,15 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
     // computation here keeps us self-contained (no implicit
     // requirement that the user call updateMatrixWorld).
     //
-    // NOT forced: this runs unconditionally every deferred frame (see the
-    // screen-space sprite auto-overlay call in VulkanCoreFrame.cpp), and
-    // ensureSceneBuilt already ran the non-forced pass this frame. force=true
-    // ignored the dirty flags and re-did a 4x4 multiply for every node in the
-    // graph, every frame. Change detection keeps the graph just as current.
-    // The camera stays forced — it is one node, and a HUD camera is commonly
-    // mutated after the main render without its dirty flag being set.
+    // Not for the screen-space auto-overlay (screenSpaceOnly, from
+    // VulkanCoreFrame.cpp): it ends the deferred frame, on the scene
+    // ensureSceneBuilt brought current earlier in the same render(), and a walk
+    // visits every node even when nothing moved. Not forced elsewhere: change
+    // detection keeps the graph just as current. The camera stays forced — it
+    // is one node, and a HUD camera is commonly mutated after the main render
+    // without its dirty flag being set.
     // (tests/core/MatrixWorldForceEquivalence_test.cpp pins the equivalence.)
-    scene.updateMatrixWorld();
+    if (!screenSpaceOnly) scene.updateMatrixWorld();
     camera.updateMatrixWorld(true);
 
     // Draw-list types live on the reused scratch (see OverlayRecordScratch);
