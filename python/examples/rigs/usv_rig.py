@@ -138,6 +138,27 @@ def orthonormal(R):
     return u @ vt
 
 
+_I3 = np.eye(3)
+
+
+def turned(R, wx, wy, wz):
+    """orthonormal(R @ rodrigues(w)), w = (wx, wy, wz): the rotation R turned by w, kept a rotation. To rounding
+    the same, in a fraction of the time: the product of two rotations is one to rounding, and so close one Newton
+    step of the polar factor is the SVD's."""
+    th = math.sqrt(wx * wx + wy * wy + wz * wz)
+    if th >= 1e-12:
+        kx, ky, kz = wx / th, wy / th, wz / th
+        s, c = math.sin(th), 1.0 - math.cos(th)
+        R = R @ np.array(((1.0 - c * (ky * ky + kz * kz), c * kx * ky - s * kz, c * kx * kz + s * ky),
+                          (c * kx * ky + s * kz, 1.0 - c * (kx * kx + kz * kz), c * ky * kz - s * kx),
+                          (c * kx * kz - s * ky, c * ky * kz + s * kx, 1.0 - c * (kx * kx + ky * ky))))
+    G = R.T @ R - _I3
+    (g00, g01, g02), (_, g11, g12), (_, _, g22) = G.tolist()
+    if max(abs(g00), abs(g01), abs(g02), abs(g11), abs(g12), abs(g22)) > 1e-6:      # set from outside: far from one
+        return orthonormal(R)
+    return R - 0.5 * (R @ G)
+
+
 def quat_of(R):
     """(x, y, z, w) of a rotation matrix: a 3x3 array, or its three rows."""
     # on plain floats: nine reads of a numpy element cost more than the formula
@@ -284,15 +305,23 @@ class StripHull:
         self.psi = 0.0                         # heading, rad clockwise from north (NED)
 
     # ---- the sea under her
+    presampled = False                         # sample_hulls() has read the water for the next advance()
+
     def probe_points(self):
         """World XZ under each half-section's probe, at the CoG's height."""
-        rel = np.stack([self.sx - self.cog[0], np.zeros(len(self.sx)), self.side * self.probe_z - self.cog[2]], axis=1)
+        rel = np.zeros((len(self.sx), 3))
+        rel[:, 0] = self.sx - self.cog[0]
+        rel[:, 2] = self.side * self.probe_z - self.cog[2]
         return self.p + rel @ self.R.T
 
     def sample_water(self):
-        self.pts = pts = self.probe_points()
-        self.water = sea_heights(self.ocean, pts[:, 0], pts[:, 2], self.mask)
+        pts = self.probe_points()
+        self.take_water(pts, sea_heights(self.ocean, pts[:, 0], pts[:, 2], self.mask))
         return pts
+
+    def take_water(self, pts, water):
+        """The sea's heights at pts, her probe points (a subclass's own reading of them goes here)."""
+        self.pts, self.water = pts, water
 
     def seat(self, x, z, heading):
         """Drop her on her design waterline and trim at (x, z), heading, at rest."""
@@ -313,40 +342,50 @@ class StripHull:
     def dp_loads(self, vb):
         """Vessel-frame force and moment of the DP: a horizontal PD toward the target (world),
         the target's velocity and acceleration fed forward, and the heave, roll and pitch damping."""
-        R, v, w = self.R, self.v, self.w
+        (r00, r01, r02), (_, _, _), (r20, r21, r22) = self.R.tolist()
+        (vx, _, vz), (w0, w1, w2), (px, _, pz) = self.v.tolist(), self.w.tolist(), self.p.tolist()
         tx, tz, th = self.target
         tvx, tvz, trate = self.target_v
         wn, ze = self.wn_xy, self.zeta
-        acc = np.array([self.target_a[0] + wn * wn * (tx - self.p[0]) + 2 * ze * wn * (tvx - v[0]), 0.0,
-                        self.target_a[1] + wn * wn * (tz - self.p[2]) + 2 * ze * wn * (tvz - v[2])])
-        F_dp = self.mass * 1.3 * acc
-        hd = attitude(R)[0]
+        k = self.mass * 1.3
+        ax = k * (self.target_a[0] + wn * wn * (tx - px) + 2 * ze * wn * (tvx - vx))       # the DP's force, world
+        az = k * (self.target_a[1] + wn * wn * (tz - pz) + 2 * ze * wn * (tvz - vz))
+        hd = math.atan2(-r20, r00)             # attitude(R)[0]
         wy = self.wn_yaw
-        M_yaw = self.i_eff[1] * (wy * wy * wrap(th - hd) + 2 * ze * wy * (trate - w[1]))
-        Fb = np.array([0.0, -self.c_heave * vb[1], 0.0]) + R.T @ F_dp
-        Mb = np.array([-self.c_roll * w[0], M_yaw, -self.c_pitch * w[2]])
+        M_yaw = self.i_eff[1] * (wy * wy * wrap(th - hd) + 2 * ze * wy * (trate - w1))
+        # that force in the vessel's frame (R^T F), and the heave damping
+        Fb = np.array((r00 * ax + r20 * az, -self.c_heave * vb[1] + (r01 * ax + r21 * az), r02 * ax + r22 * az))
+        Mb = np.array((-self.c_roll * w0, M_yaw, -self.c_pitch * w2))
         return Fb, Mb
 
     def buoyancy(self):
         """The strips' buoyancy less the weight, world frame: (force, moment about the CoG, each
         half-section's immersed area). Sets self.buoy."""
-        R = self.R
-        cog, sx, side = self.cog, self.sx, self.side
+        (r00, r01, r02), (r10, r11, r12), (r20, r21, r22) = self.R.tolist()
+        cx, cy, cz = self.cog.tolist()
+        side = self.side
         # buoyancy: each half-section at its own water level, in vessel y
-        rx, rz = sx - cog[0], side * self.probe_z - cog[2]
-        yb = cog[1] + (self.water - self.p[1] - R[1, 0] * rx - R[1, 2] * rz) / max(R[1, 1], 0.3)
-        t = np.clip((yb - self.h0) / self.dh, 0.0, self.nh - 1.001)
+        rx, rz = self.sx - cx, side * self.probe_z - cz
+        yb = cy + (self.water - self.p[1] - r10 * rx - r12 * rz) / max(r11, 0.3)
+        t = np.minimum(np.maximum((yb - self.h0) / self.dh, 0.0), self.nh - 1.001)      # np.clip, without its cost a call
         i = t.astype(np.intp)
         f = t - i
-        row = self.row
-        area = self.tab_a[row, i] + (self.tab_a[row, i + 1] - self.tab_a[row, i]) * f
-        zc = self.tab_z[row, i] + (self.tab_z[row, i + 1] - self.tab_z[row, i]) * f
-        yc = self.tab_y[row, i] + (self.tab_y[row, i + 1] - self.tab_y[row, i]) * f
+        k = self.row * self.tab_a.shape[1] + i      # the tables read flat: each half-section's row, then its height
+        tab = self.tab_a.ravel()
+        lo = tab.take(k)
+        area = lo + (tab.take(k + 1) - lo) * f
+        tab = self.tab_z.ravel()
+        lo = tab.take(k)
+        zc = lo + (tab.take(k + 1) - lo) * f
+        tab = self.tab_y.ravel()
+        lo = tab.take(k)
+        yc = lo + (tab.take(k + 1) - lo) * f
         fb = self.rho * self.g * self.dx * area
-        arm = np.stack([sx - cog[0], yc - cog[1], side * zc - cog[2]], axis=1) @ R.T
-        F = np.array([0.0, float(fb.sum()) - self.mass * self.g, 0.0])
-        tau = np.array([-float(arm[:, 2] @ fb), 0.0, float(arm[:, 0] @ fb)])     # sum r x (0, fb, 0)
-        self.buoy = float(fb.sum())
+        ay, az = yc - cy, side * zc - cz       # each part's arm from the CoG (rx ahead), turned to the world's x and z
+        total = float(fb.sum())
+        F = np.array((0.0, total - self.mass * self.g, 0.0))
+        tau = np.array((-float((r20 * rx + r21 * ay + r22 * az) @ fb), 0.0, float((r00 * rx + r01 * ay + r02 * az) @ fb)))     # sum r x (0, fb, 0)
+        self.buoy = total
         return F, tau, area
 
     def step(self, dt):
@@ -355,20 +394,35 @@ class StripHull:
             return self.step_manoeuvring(dt)
         R, v, w = self.R, self.v, self.w
         F, tau, area = self.buoyancy()
+        # on plain floats from here: numpy's cost a call on three numbers would be most of a substep
+        (r00, r01, r02), (r10, r11, r12), (r20, r21, r22) = R.tolist()
+        vx, vy, vz = v.tolist()
         # vessel-frame loads from everything but buoyancy and gravity, damping included
-        vb = R.T @ v
+        vb = np.array((r00 * vx + r10 * vy + r20 * vz, r01 * vx + r11 * vy + r21 * vz, r02 * vx + r12 * vy + r22 * vz))
         self.u = vb[0]
         Fb, Mb = self.dp_loads(vb) if self.drive is None else self.drive.loads(vb, w, area)
         # integrate: forces in the vessel frame against the per-axis added mass
-        tb = R.T @ tau
-        Fv = R.T @ F + Fb
-        tv = tb + Mb
-        self.balance = (vb, w, tb, Mb)
-        self.v = v + (R @ (Fv / self.m_eff)) * dt
-        self.p = self.p + self.v * dt
-        Iw = self.i_eff * w
-        self.w = w + (tv - np.cross(w, Iw)) / self.i_eff * dt
-        self.R = orthonormal(R @ rodrigues(self.w * dt))
+        (qx, qy, qz), (Fx, Fy, Fz) = tau.tolist(), F.tolist()
+        tb = (r00 * qx + r10 * qy + r20 * qz, r01 * qx + r11 * qy + r21 * qz, r02 * qx + r12 * qy + r22 * qz)
+        fb0, fb1, fb2 = np.asarray(Fb, float).tolist()
+        mb0, mb1, mb2 = np.asarray(Mb, float).tolist()
+        m0, m1, m2 = self.m_eff.tolist()
+        a0 = (r00 * Fx + r10 * Fy + r20 * Fz + fb0) / m0
+        a1 = (r01 * Fx + r11 * Fy + r21 * Fz + fb1) / m1
+        a2 = (r02 * Fx + r12 * Fy + r22 * Fz + fb2) / m2
+        self.balance = (vb, w, np.array(tb), Mb)
+        vx += (r00 * a0 + r01 * a1 + r02 * a2) * dt
+        vy += (r10 * a0 + r11 * a1 + r12 * a2) * dt
+        vz += (r20 * a0 + r21 * a1 + r22 * a2) * dt
+        self.v = np.array((vx, vy, vz))
+        px, py, pz = self.p.tolist()
+        self.p = np.array((px + vx * dt, py + vy * dt, pz + vz * dt))
+        (w0, w1, w2), (i0, i1, i2) = w.tolist(), self.i_eff.tolist()
+        h0, h1, h2 = i0 * w0, i1 * w1, i2 * w2                   # the angular momentum, vessel frame
+        w0, w1, w2 = (w0 + (tb[0] + mb0 - (w1 * h2 - w2 * h1)) / i0 * dt, w1 + (tb[1] + mb1 - (w2 * h0 - w0 * h2)) / i1 * dt,
+                      w2 + (tb[2] + mb2 - (w0 * h1 - w1 * h0)) / i2 * dt)
+        self.w = np.array((w0, w1, w2))
+        self.R = turned(R, w0 * dt, w1 * dt, w2 * dt)
 
     # ---- MANOEUVRING (opt-in)
     def mass_3dof(self):
@@ -428,8 +482,11 @@ class StripHull:
         self.psi = psi
 
     def advance(self, dt, substeps=1):
-        """Sample the (already rendered) sea, then step. Logs draft, trim, roll."""
-        self.sample_water()
+        """Sample the (already rendered) sea (unless sample_hulls() just has), then step. Logs draft, trim, roll."""
+        if self.presampled:
+            self.presampled = False
+        else:
+            self.sample_water()
         for _ in range(substeps):
             self.step(dt / substeps)
         r = self.readout()
@@ -475,8 +532,9 @@ class StripHull:
 
     def readout(self):
         hd, pitch, roll = attitude(self.R)
-        wl = float(np.mean(self.water))
-        low = float(self.to_world([0.0, self.lowest, 0.0])[1])
+        wl = float(self.water.sum()) / len(self.water)
+        (r10, r11, r12), (cx, cy, cz) = self.R[1].tolist(), self.cog.tolist()
+        low = float(self.p[1]) - r10 * cx + r11 * (self.lowest - cy) - r12 * cz      # to_world of her lowest point
         return {"heading": math.degrees(hd), "trim": math.degrees(pitch), "roll": math.degrees(roll),
                 "draft": wl - low}
 
@@ -485,6 +543,26 @@ class StripHull:
         return (f"{self.boat}: {self.mass:.0f} kg, draft {a[:, 0].mean():.3f} m (range {a[:, 0].min():.3f}"
                 f"..{a[:, 0].max():.3f}), trim {a[:, 1].min():+.2f}..{a[:, 1].max():+.2f} deg, "
                 f"roll {a[:, 2].min():+.2f}..{a[:, 2].max():+.2f} deg")
+
+
+def sample_hulls(hulls):
+    """Every hull's sample_water() with one call on each sea (and cascade mask) for all their points, before each
+    one's advance(): a call a hull spends more in waking the sea's threads than in the sampling. A hull with a
+    sample_water or an advance of its own is left to read for itself."""
+    batches = {}
+    for h in hulls:
+        if (isinstance(h, StripHull) and type(h).sample_water is StripHull.sample_water and type(h).advance is StripHull.advance
+                and not {"sample_water", "advance"} & vars(h).keys()):
+            batches.setdefault((id(h.ocean), h.mask), []).append((h, h.probe_points()))
+    for batch in batches.values():
+        ocean, mask = batch[0][0].ocean, batch[0][0].mask
+        pts = np.concatenate([p for _, p in batch])
+        water = sea_heights(ocean, pts[:, 0], pts[:, 2], mask)
+        end = 0
+        for h, p in batch:
+            start, end = end, end + len(p)
+            h.take_water(p, water[start:end])
+            h.presampled = True
 
 
 # --------------------------------------------------------------------------- #
