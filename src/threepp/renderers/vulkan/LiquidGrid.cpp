@@ -240,7 +240,7 @@ LiquidGrid::~LiquidGrid() {
                       &mcOffset_, &mcBlocks_, &meshRing_, &binCount_, &binOffset_, &binBlocks_, &binRank_, &binSorted_,
                       &pList_, &pArgs_, &curvature_, &densityQ_, &densityRhs_, &columns_, &blockFlags_, &blockList_,
                       &resetList_, &blockArgs_, &surfTmp_, &mcPhi_, &bodyPos_[0], &bodyPos_[1], &bodyTri_, &bodyKey_,
-                      &bodyWind_, &bodyField_, &bodyPart_, &bodyPush_})
+                      &bodyWind_, &bodyField_, &bodyPart_, &bodyPush_, &bodyState_})
         destroyBuffer(ctx_.allocator(), *b);
 }
 
@@ -263,12 +263,15 @@ bool LiquidGrid::ensureBodies(std::size_t vertices, std::size_t triangles, std::
     mk(bodyKey_, VkDeviceSize(bodyVoxCap_) * 4);
     mk(bodyWind_, VkDeviceSize(bodyVoxCap_) * 4);
     mk(bodyField_, VkDeviceSize(bodyVoxCap_) * 16);
-    mk(bodyPart_, VkDeviceSize(bodyTriCap_ / 64 + 1) * 32);// pushOfWater: a workgroup's sums, two vec4
+    mk(bodyPart_, VkDeviceSize(bodyTriCap_) * 32);// pushOfWater: a triangle's sums, two vec4
     bodyPush_ = createBuffer(ctx_.allocator(), ctx_.device(), VkDeviceSize(kLiquidMaxBodies) * 32,
                              kUsage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
     ok = ok && bodyPush_.handle != VK_NULL_HANDLE && bodyPush_.address != 0;
+    bodyState_ = createBuffer(ctx_.allocator(), ctx_.device(), VkDeviceSize(kLiquidMaxBodies) * 128,
+                              kUsage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
+    ok = ok && bodyState_.handle != VK_NULL_HANDLE && bodyState_.address != 0;
     if (!ok) {
-        for (Buffer* b : {&bodyPos_[0], &bodyPos_[1], &bodyTri_, &bodyKey_, &bodyWind_, &bodyField_, &bodyPart_, &bodyPush_})
+        for (Buffer* b : {&bodyPos_[0], &bodyPos_[1], &bodyTri_, &bodyKey_, &bodyWind_, &bodyField_, &bodyPart_, &bodyPush_, &bodyState_})
             destroyBuffer(ctx_.allocator(), *b);
         bodiesFailed_ = true;
         THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: the bodies' buffers (%zu vertices, %zu triangles, %zu voxels) "
@@ -473,7 +476,8 @@ void LiquidGrid::gridDispatch(VkCommandBuffer cb, std::uint32_t x, std::uint32_t
     else vkCmdDispatch(cb, x, y, z);
 }
 
-void LiquidGrid::buildBodies(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT) {
+void LiquidGrid::buildBodies(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT,
+                             bool withFree) {
     const LiquidGpuGlobals& G  = plan.globals;
     const auto              nb = static_cast<std::uint32_t>(G.head3[0]);
     if (nb == 0) return;
@@ -489,7 +493,8 @@ void LiquidGrid::buildBodies(VkCommandBuffer cb, const LiquidPipelines& pl, cons
     // Cleared, then the triangles' band and crossings, then the columns resolved: each pass for every body.
     for (std::uint32_t pass = 0; pass < 3; ++pass) {
         for (std::uint32_t i = 0; i < nb; ++i) {
-            const auto&         b = G.body[i];
+            const auto& b = G.body[i];
+            if (!withFree && b.rigid[0] > 0.f) continue;// in its own frame: built once a frame
             const std::uint32_t voxels = std::uint32_t(b.n[0]) * std::uint32_t(b.n[1]) * std::uint32_t(b.n[2]);
             const std::uint32_t columns = std::uint32_t(b.n[0]) * std::uint32_t(b.n[2]);
             pc.parity = i;
@@ -512,10 +517,10 @@ void LiquidGrid::pushOfWater(VkCommandBuffer cb, const LiquidPipelines& pl, cons
     pc.a1      = bodyPush_.address;
     std::memcpy(&pc.stepT, &stepT, sizeof(float));
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl.body);
-    // Body by body: its triangles' sums (a workgroup 64 triangles, in rows of at most 65535), then their total; the
+    // Body by body: its triangles' sums (a workgroup a triangle, in rows of at most 65535), then their total; the
     // next body's sums go where this one's were.
     for (std::uint32_t i = 0; i < nb; ++i) {
-        const std::uint32_t parts = groups(G.body[i].mesh[3], 64);
+        const std::uint32_t parts = G.body[i].mesh[3];
         pc.parity                 = i;
         pc.n                      = 3;
         vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
@@ -525,6 +530,13 @@ void LiquidGrid::pushOfWater(VkCommandBuffer cb, const LiquidPipelines& pl, cons
         vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
         vkCmdDispatch(cb, 1, 1, 1);
         computeBarrier(cb);
+        // A body the water moves, moved over the step by that push (pass 5).
+        if (G.body[i].rigid[0] > 0.f) {
+            pc.n = 5;
+            vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            vkCmdDispatch(cb, 1, 1, 1);
+            computeBarrier(cb);
+        }
     }
 }
 
@@ -638,6 +650,7 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
         const auto& b = gl.bodies[i];
         if (b.positions.empty() || b.indices.size() < 3) continue;
         ++used;
+        if (b.mass > 0.f) continue;// the water's to move: its turn is the solver's
         const float w = b.angularVelocity.length();
         if (!(w > 0.f) || !std::isfinite(w)) continue;
         const Vector3 ax    = b.angularVelocity.clone().divideScalar(w);
@@ -875,9 +888,12 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
         // Each body's bounds over the frame's move (its vertices now and as the last frame that stepped left them).
         std::vector<float>       now;
         std::vector<std::size_t> counts;
+        // A body the water moves gives its vertices round its centre of mass (its own frame).
+        const auto waterMoves = [](const ParticleField::GridLiquid::Body& b) { return b.mass > 0.f && std::isfinite(b.mass); };
         for (const auto* b : use) {
             counts.push_back(b->positions.size());
-            for (const auto& p : b->positions) now.insert(now.end(), {p.x, p.y, p.z, 0.f});
+            const Vector3 o = waterMoves(*b) ? b->pivot : Vector3();
+            for (const auto& p : b->positions) now.insert(now.end(), {p.x - o.x, p.y - o.y, p.z - o.z, 0.f});
         }
         const bool still = out.reset || counts != lastBodyCounts_ || lastBodyPos_.size() != now.size() || frameDt_ <= 0.f;
         struct Span {
@@ -889,9 +905,20 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             Span& s = spans[i];
             for (int a = 0; a < 3; ++a) s.lo[a] = 1e30f, s.hi[a] = -1e30f, s.mean[a] = 0.f;
             s.moved = false;
-            // A body that turns sweeps each vertex's circle round its axis (the whole of it: a frame's turn may be most
-            // of one), shifted over the frame by what the turn leaves out of the last pose (bodyVertex in
-            // liquid_common.glsl); its velocity there is the turn's and that shift's.
+            if (waterMoves(*use[i])) {// its lattice in its own frame, round its vertices there
+                for (std::size_t k = 0; k < counts[i]; ++k, ++v)
+                    for (int a = 0; a < 3; ++a) {
+                        s.lo[a] = std::min(s.lo[a], now[4 * v + a]);
+                        s.hi[a] = std::max(s.hi[a], now[4 * v + a]);
+                    }
+                s.moved = true;
+                continue;
+            }
+            // A body that turns sweeps each vertex along an arc round its axis, shifted over the frame by what the turn
+            // leaves out of the last pose (bodyVertex in liquid_common.glsl): within the chord from where the last
+            // frame left it to where it is now, out by the arc's height over that chord, or for half a turn a frame
+            // or more anywhere on its circle (a block rocking on the water, bounded by its circle, built a lattice
+            // the size of a ball round it every step). Its velocity there is the turn's and that shift's.
             const Vector3& spin  = use[i]->angularVelocity;
             const Vector3& o     = use[i]->pivot;
             const float    w     = spin.length();
@@ -908,11 +935,17 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
                     const Vector3 off   = q - o - was;
                     const Vector3 moved = spin.clone().cross(r) * frameDt_ - off;// its velocity, times frameDt_
                     const float   axv[3] = {ax.x, ax.y, ax.z}, cv[3] = {c.x, c.y, c.z}, ov[3] = {off.x, off.y, off.z},
-                                mv[3]  = {moved.x, moved.y, moved.z};
+                                mv[3]  = {moved.x, moved.y, moved.z}, pv[3] = {p.x, p.y, p.z}, qv[3] = {q.x, q.y, q.z};
+                    const float   turn = w * frameDt_, height = rho * (1.f - std::cos(0.5f * turn));
                     for (int a = 0; a < 3; ++a) {
-                        const float e = rho * std::sqrt(std::max(0.f, 1.f - axv[a] * axv[a]));
-                        s.lo[a]       = std::min(s.lo[a], cv[a] - e + std::min(ov[a], 0.f));
-                        s.hi[a]       = std::max(s.hi[a], cv[a] + e + std::max(ov[a], 0.f));
+                        if (turn < math::PI) {
+                            s.lo[a] = std::min(s.lo[a], std::min(pv[a], qv[a]) - height);
+                            s.hi[a] = std::max(s.hi[a], std::max(pv[a], qv[a]) + height);
+                        } else {
+                            const float e = rho * std::sqrt(std::max(0.f, 1.f - axv[a] * axv[a]));
+                            s.lo[a]       = std::min(s.lo[a], cv[a] - e + std::min(ov[a], 0.f));
+                            s.hi[a]       = std::max(s.hi[a], cv[a] + e + std::max(ov[a], 0.f));
+                        }
                         s.mean[a] += mv[a];
                     }
                     s.moved = true;
@@ -995,11 +1028,46 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
                 const float    gp[4] = {b.pivot.x, b.pivot.y, b.pivot.z, 0.f};
                 std::memcpy(g.spin, gs, sizeof(gs));
                 std::memcpy(g.pivot, gp, sizeof(gp));
+                // One the water moves: its mass, the stand-in for the water it drags (half the water it could put
+                // aside: its volume from its triangles) and that water's share of its inertia, its slot; its inertia
+                // (a box's of its bounds if none is given); its bounds in its own frame.
+                float rig[4] = {0.f, 0.f, 0.f, static_cast<float>(i)}, ine[4] = {0.f, 0.f, 0.f, 0.f};
+                if (waterMoves(b)) {
+                    double vol = 0.0;
+                    for (std::uint32_t k = 0; k + 2 < nt * 3; k += 3) {
+                        const Vector3 a = b.positions[b.indices[k]] - b.pivot, c = b.positions[b.indices[k + 1]] - b.pivot,
+                                      d = b.positions[b.indices[k + 2]] - b.pivot;
+                        vol += double(a.dot(Vector3(c).cross(d))) / 6.0;
+                    }
+                    const float ex = spans[i].hi[0] - spans[i].lo[0], ey = spans[i].hi[1] - spans[i].lo[1],
+                                ez = spans[i].hi[2] - spans[i].lo[2];
+                    if (!(vol > 0.0)) vol = double(ex) * ey * ez;
+                    rig[0] = b.mass;
+                    rig[1] = static_cast<float>(500.0 * vol);
+                    rig[2] = static_cast<float>(500.0 * vol / double(b.mass));
+                    const bool given = b.inertia.x > 0.f && b.inertia.y > 0.f && b.inertia.z > 0.f;
+                    ine[0] = given ? b.inertia.x : b.mass / 12.f * (ey * ey + ez * ez);
+                    ine[1] = given ? b.inertia.y : b.mass / 12.f * (ex * ex + ez * ez);
+                    ine[2] = given ? b.inertia.z : b.mass / 12.f * (ex * ex + ey * ey);
+                }
+                const float blo[4] = {spans[i].lo[0], spans[i].lo[1], spans[i].lo[2], 0.f},
+                            bhi[4] = {spans[i].hi[0], spans[i].hi[1], spans[i].hi[2], 0.f};
+                std::memcpy(g.rigid, rig, sizeof(rig));
+                std::memcpy(g.inertia, ine, sizeof(ine));
+                std::memcpy(g.boxLo, blo, sizeof(blo));
+                std::memcpy(g.boxHi, bhi, sizeof(bhi));
                 firstVertex += static_cast<std::uint32_t>(counts[i]);
                 firstTriangle += nt;
                 firstVoxel += static_cast<std::uint32_t>(std::size_t(n[0]) * std::size_t(n[1]) * std::size_t(n[2]));
-                moving |= spans[i].moved && !still;
+                moving |= (spans[i].moved && !still) || waterMoves(b);
             }
+            // On a start every body's state from rest: its centre of mass at its pivot, unturned.
+            Bp.state.clear();
+            if (still)
+                for (const auto* b : use)
+                    Bp.state.insert(Bp.state.end(), {b->pivot.x, b->pivot.y, b->pivot.z, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f,
+                                                     0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f,
+                                                     0.f, 0.f, 0.f, 0.f});
             // The vertices now go into the buffer the last frame's do not hold; on a start into both.
             bodyCur_  = still ? bodyCur_ : 1 - bodyCur_;
             Bp.build  = true;
@@ -1035,6 +1103,7 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
         G.bodyKey   = bodyKey_.address;
         G.bodyWind  = bodyWind_.address;
         G.bodyField = bodyField_.address;
+        G.bodyState = bodyState_.address;
     }
 
     const size_t nc = std::min<size_t>(gl.colliders.size(), kLiquidMaxColliders);
@@ -1191,6 +1260,8 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
         if (plan.bodies.still) update(bodyPos_[1 - plan.bodies.target].handle, plan.bodies.now.data(), nowBytes);
         if (!plan.bodies.triangles.empty())
             update(bodyTri_.handle, plan.bodies.triangles.data(), plan.bodies.triangles.size() * sizeof(std::uint32_t));
+        if (!plan.bodies.state.empty())
+            update(bodyState_.handle, plan.bodies.state.data(), plan.bodies.state.size() * sizeof(float));
     }
     sparse_ = plan.sparse;
     if (plan.reset) {
@@ -1219,7 +1290,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
 
     // The solids (capsules, boxes, vessels, bodies), rasterised once for all of this frame's steps: the bodies' lattices
     // first, at the frame's pose.
-    if (plan.bodies.build) buildBodies(cb, pl, plan, 0.f);
+    if (plan.bodies.build) buildBodies(cb, pl, plan, 0.f, true);
     if (plan.globals.head[0] + plan.globals.head[1] + plan.globals.head2[0] + plan.globals.head3[0] > 0.5f) {
         bind(pl.solid);
         push();
@@ -1254,7 +1325,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
     for (std::uint32_t s = 0; s < plan.steps; ++s) step(cb, pl, plan, s, count);
     // A moving body's lattices, which the last step built where it stood, back at the frame's pose for the surface and
     // the whitewater (and drawn there).
-    if (plan.bodies.moving && plan.steps > 0) buildBodies(cb, pl, plan, 0.f);
+    if (plan.bodies.moving && plan.steps > 0) buildBodies(cb, pl, plan, 0.f, false);
 
     // The band: the sea's water above its surface freed, what is missing below it topped up.
     if (plan.ocean && plan.steps > 0) band(cb, pl, plan, false);
@@ -1410,7 +1481,7 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
                  v.spin[2] != 0.f;
     }
     // A moving body's lattices where it stands in the step, for the step's mask and every solid the step reads.
-    if (plan.bodies.moving) buildBodies(cb, pl, plan, stepT);
+    if (plan.bodies.moving) buildBodies(cb, pl, plan, stepT, false);
 
     // P2G into cleared sums, by block of kBin^3 cells. The sweeps' list counts are cleared with them. With surface
     // tension the surface (and its curvature) comes first, from where the particles start the step, sorted the same.

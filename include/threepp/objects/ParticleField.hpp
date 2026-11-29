@@ -760,8 +760,8 @@ namespace threepp {
         // across it, so a vortex keeps turning), and a staggered grid over a
         // world box does the pressure, with the cells no particle is in as air
         // at zero pressure (the free surface). Gravity, the box's six walls (a
-        // closed tank) and the solids act on it; it moves none of them, but
-        // says how hard it pushes on each body (BODIES below).
+        // closed tank) and the solids act on it; it moves the bodies given a
+        // mass, and says how hard it pushes on each body (BODIES below).
         //
         // Make one with ParticleField::createGridLiquid. The grid's cells are
         // cubes: the resolution given is the cells along the box's longest axis,
@@ -830,9 +830,19 @@ namespace threepp {
         // summed every step and given as means over the frame by
         // VulkanRenderer::readGridLiquid (GridLiquidState::bodyForce, and
         // bodyTorque about its `pivot`): a still body's buoyancy, a
-        // propeller's thrust and the torque against its turn. The solver
-        // moves no body by it; the host does, posing the body where that push
-        // and its own weight take it. Give the
+        // propeller's thrust and the torque against its turn. A body with a
+        // MASS is the water's to move: from where its positions put it at its
+        // start (a reset, its first frame, a frame whose vertex count
+        // changed), its centre of mass at `pivot` and at rest, the solver
+        // carries it every step by that push and its weight (a stand-in for
+        // the water it drags, given its own last acceleration back, steadies
+        // a light one), keeps it a cell inside the box's walls, and reads no
+        // more of its positions; readGridLiquid says where it is and how it
+        // moves (GridLiquidState::bodyPosition, bodyQuaternion: its turn from
+        // the start). Moved a step at a time, it floats at any frame rate:
+        // the host moving it a frame at a time by the push read a frame late,
+        // a light board rolled over at 30 frames a second. Its distance is
+        // built once a frame, in its own frame. Give the
         // same triangles every frame and move only the
         // positions: a frame whose vertex count changed, and the first after a
         // reset, start it still. The mesh must be closed (every edge in two
@@ -971,6 +981,10 @@ namespace threepp {
                 // on its axis at the frame's `time`.
                 Vector3 angularVelocity{0.f, 0.f, 0.f};
                 Vector3 pivot{0.f, 0.f, 0.f};
+                // A body the water moves (BODIES above): its mass (kg; 0, the host poses it), and its moments of
+                // inertia about its centre of mass (`pivot`) along the axes its positions are given in (kg m^2).
+                float   mass = 0.f;
+                Vector3 inertia{0.f, 0.f, 0.f};
             };
             bool          enabled = false;
             double        time    = 0.0;// the solver's clock, seconds

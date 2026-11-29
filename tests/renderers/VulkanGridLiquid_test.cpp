@@ -14,8 +14,8 @@
 //                    frame no particle lies inside it and none is lost, and the water round it turns its way
 //   E  water's push  a ball held under still water and a box held half in it (GridLiquidState::bodyForce): each is
 //                    pushed up by the weight of the water it puts aside (Archimedes), and not sideways or round
-//   F  floating board a pine board let go too high on still water, moved each frame by the water's push and its own
-//                    weight: it settles level with the share of it under the water its density gives
+//   F  floating board a pine board let go too high on still water, the water's to move (Body::mass), read at 30
+//                    frames a second: it settles level with the share of it under the water its density gives
 //
 // Every case prints its numbers before its verdict, so a failure says by how much. An argument runs only the cases
 // it names: `VulkanGridLiquid_test B`.
@@ -521,80 +521,38 @@ namespace {
         auto                    field = tank(rig, kRes, 1.f / 240.f);
         auto&                   gl    = field->gridLiquid();
         // A pine board 6 x 2 x 6 cm, 600 kg/m^3: afloat, 1.2 cm of it under the water (15 cm deep). Let go level over
-        // the middle with 0.4 cm under.
-        const Vector3 half(0.03f, 0.01f, 0.03f);
+        // the middle with 0.4 cm under, the water's to move (Body::mass), read at 30 frames a second: moved by the
+        // host a frame at a time by the push read a frame late, it rolled over at this rate.
+        const Vector3 half(0.03f, 0.01f, 0.03f), start(0.f, 0.15f + 0.01f - 0.004f, 0.f);
         const double  vol = 8.0 * double(half.x * half.y * half.z), m = 600.0 * vol, draft = 0.6 * 2.0 * double(half.y);
-        const Vector3 inertia(float(m / 3.0 * double(half.y * half.y + half.z * half.z)),
-                              float(m / 3.0 * double(half.x * half.x + half.z * half.z)),
-                              float(m / 3.0 * double(half.x * half.x + half.y * half.y)));
-        // The water it drags along when it speeds up pushes back on it a frame late (the push is the last frame's): a
-        // stand-in mass for that water, half the water it could put aside, is given its own last acceleration back,
-        // so the late part cancels instead of growing (and a body lighter than that water does not shake itself apart).
-        const double ma = 0.5 * 1000.0 * vol;
-        // And for its turn, the same share of the turning water: its inertia, as if of water, half of it.
-        const Vector3 ia = inertia * float(0.5 * 1000.0 / 600.0);
-        const Body    unit = boxBody(half);
-        Vector3       x(0.f, 0.15f + half.y - 0.004f, 0.f), v, w, aLast, alphaLast, fLast, tauLast;
-        bool          first = true;
-        Quaternion   q;
-        gl.bodies.push_back(unit);
-        const auto pose = [&] {
-            auto& b = gl.bodies.front();
-            for (std::size_t k = 0; k < unit.positions.size(); ++k) b.positions[k] = x + Vector3(unit.positions[k]).applyQuaternion(q);
-            b.angularVelocity = w;
-            b.pivot           = x;
-        };
-        pose();
+        Body          board = boxBody(half);
+        for (auto& p : board.positions) p += start;
+        board.pivot   = start;
+        board.mass    = float(m);
+        board.inertia = Vector3(float(m / 3.0 * double(half.y * half.y + half.z * half.z)),
+                                float(m / 3.0 * double(half.x * half.x + half.z * half.z)),
+                                float(m / 3.0 * double(half.x * half.x + half.y * half.y)));
+        gl.bodies.push_back(board);
         gl.time = 0.0;
         rig.render();
-        // A frame of 1/240 s, a step's: the push read after a frame is its mean over the frame's move, half a frame
-        // behind the board, and a spring's push late by that much feeds the bob (it grows as fast as omega^2 tau / 2:
-        // at 30 frames a second, the board's 21 rad/s bob grew threefold in a quarter of a second and it turned over).
-        constexpr double kDt = 1.0 / 240.0;
-        constexpr int    kFrames = 720;
-        double           level = 0.15, lowest = 1.0;
-        float            maxTilt = 0.f;
-        std::vector<double> under;// how much of it is under the water, 30 times a second
-        bool             read = true;
+        constexpr int       kFrames = 90;
+        double              lowest = 1.0;
+        float               maxTilt = 0.f;
+        std::vector<double> under;// how much of it is under the water, every frame
+        bool                read = true;
         for (int f = 1; f <= kFrames; ++f) {
+            gl.time = f / 30.0;
+            rig.render();
             State s;
-            if (!rig.renderer.readGridLiquid(*field, s) || s.bodyForce.empty()) {
+            if (!rig.renderer.readGridLiquid(*field, s) || s.bodyPosition.size() != 1) {
                 read = false;
                 break;
             }
-            // Its motion from the last frame's push and its weight (semi-implicit Euler), turned about its middle. The
-            // push read is its mean over the frame's move, as the board stood half a frame ago: carried on to where
-            // it stands now by the change since the frame before (late, a spring's push feeds the bob it answers).
-            const Vector3 F0 = s.bodyForce[0], t0 = s.bodyTorque[0];
-            const Vector3 F   = first ? F0 : F0 * 1.5f - fLast * 0.5f, tau = first ? t0 : t0 * 1.5f - tauLast * 0.5f;
-            fLast   = F0;
-            tauLast = t0;
-            first   = false;
-            const Vector3 a = (F + gl.gravity * float(m) + aLast * float(ma)) * float(1.0 / (m + ma));
-            aLast           = a;
-            v += a * float(kDt);
-            x += v * float(kDt);
-            const Quaternion back = q.clone().invert();
-            const Vector3    wb   = Vector3(w).applyQuaternion(back), tb = Vector3(tau).applyQuaternion(back);
-            const Vector3    gyro = Vector3(wb).cross(Vector3(wb.x * inertia.x, wb.y * inertia.y, wb.z * inertia.z));
-            const Vector3    lb = Vector3(alphaLast).applyQuaternion(back);
-            const Vector3    ab((tb.x - gyro.x + ia.x * lb.x) / (inertia.x + ia.x), (tb.y - gyro.y + ia.y * lb.y) / (inertia.y + ia.y),
-                                (tb.z - gyro.z + ia.z * lb.z) / (inertia.z + ia.z));
-            alphaLast = Vector3(ab).applyQuaternion(q);
-            w += alphaLast * float(kDt);
-            const float turn = w.length() * float(kDt);
-            if (turn > 0.f) {
-                Quaternion dq;
-                dq.setFromAxisAngle(Vector3(w).normalize(), turn);
-                q.premultiply(dq).normalize();
-            }
-            pose();
-            gl.time = f * kDt;
-            rig.render();
-            lowest = std::min(lowest, double(x.y - half.y));
-            maxTilt = std::max(maxTilt, std::acos(std::clamp(Vector3(0.f, 1.f, 0.f).applyQuaternion(q).y, -1.f, 1.f)));
-            if (f % 8 != 0) continue;
-            // 30 times a second: the water's top clear of the board by 2 cm, and how much of the board is under it.
+            const Vector3 x = s.bodyPosition[0], v = s.bodyVelocity[0];
+            const float   tilt = std::acos(std::clamp(Vector3(0.f, 1.f, 0.f).applyQuaternion(s.bodyQuaternion[0]).y, -1.f, 1.f));
+            lowest  = std::min(lowest, double(x.y - half.y));
+            maxTilt = std::max(maxTilt, tilt);
+            // The water's top clear of the board by 2 cm, and how much of the board is under it.
             double    sum = 0.0;
             int       n   = 0;
             const int rx = s.resolution[0], ry = s.resolution[1], rz = s.resolution[2];
@@ -611,12 +569,10 @@ namespace {
                         }
                     }
                 }
-            level = n ? sum / n : level;
-            under.push_back(level - double(x.y - half.y));
-            if (f % 120 == 0)
-                std::printf("  t %.2f s: under the water %.2f mm (afloat %.1f), going %+.1f mm/s, tilted %.1f deg\n", f * kDt,
-                            under.back() * 1000.0, draft * 1000.0, double(v.y) * 1000.0,
-                            double(math::radToDeg(std::acos(std::clamp(Vector3(0.f, 1.f, 0.f).applyQuaternion(q).y, -1.f, 1.f)))));
+            under.push_back((n ? sum / n : 0.15) - double(x.y - half.y));
+            if (f % 15 == 0)
+                std::printf("  t %.2f s: under the water %.2f mm (afloat %.1f), going %+.1f mm/s, tilted %.1f deg\n", f / 30.0,
+                            under.back() * 1000.0, draft * 1000.0, double(v.y) * 1000.0, double(math::radToDeg(tilt)));
         }
         // Over its first second and its last: how much of it was under the water, at the least and the most, and on
         // the mean over the last (a tank's walls send its waves back to it: it settles slowly, as a real one would).
@@ -636,11 +592,11 @@ namespace {
                     "tilted at most %.1f deg\n",
                     lo0 * 1000.0, hi0 * 1000.0, lo1 * 1000.0, hi1 * 1000.0, m1 * 1000.0, draft * 1000.0,
                     double(math::radToDeg(maxTilt)));
-        check(read && under.size() == std::size_t(kFrames / 8), "F: the water's push was read every frame");
+        check(read && under.size() == std::size_t(kFrames), "F: where the water has moved the board was read every frame");
         check(std::abs(m1 - draft) < 0.05 * draft, "F: it floats with the share of it under the water its density gives (5 %)");
         check(hi1 - lo1 < 0.5 * (hi0 - lo0), "F: its bob dies away (the last second's under half the first's)");
         check(maxTilt < math::degToRad(3.f), "F: it stays level (never tilted 3 degrees)");
-        check(lowest > double(x.y - half.y) - 0.012, "F: it does not plunge (no more than 12 mm under where it settles)");
+        check(lowest > 0.15 - draft - 0.012, "F: it does not plunge (no more than 12 mm under where it floats)");
         rig.scene.remove(*field);
         rig.render();
     }

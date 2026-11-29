@@ -18,16 +18,26 @@
 //           round it: above 0 inside), its distance and velocity from its nearest triangle (the closest point on it,
 //           its vertices' velocities by their weights there), or beyond the band of every triangle the band and the
 //           body's mean velocity.
-//   pc.n 3  THE WATER'S PUSH on the body, a thread a triangle at the step's pose: the water's pressure on it (sampled a
-//           cell out along its normal, from the cells round there that are water or air, and carried back to the
-//           triangle by the water's weight over that cell, so a still body has exactly its buoyancy) times its area,
-//           against its normal, and that force's torque about the body's pivot, as impulses over the step; each
-//           workgroup's sums into pc.a0. A triangle wider than a cell is taken in as many equal pieces as make each
-//           of them a cell or less across (at most 24 a side): a box's face is two triangles, and the pressure at
-//           their two middles put a third of the turn a tilted floor of water gives into a board, too little to
-//           right it.
+//   pc.n 3  THE WATER'S PUSH on the body, a workgroup a triangle at the step's pose: the water's pressure on it
+//           (sampled a cell out along its normal, from the cells round there that are water or air, and carried back
+//           to the triangle by the water's weight over that cell, so a still body has exactly its buoyancy) times its
+//           area, against its normal, and that force's torque about the body's pivot, as impulses over the step; the
+//           triangle's sums into pc.a0. A triangle wider than a cell is taken in as many equal pieces as make each of
+//           them a cell or less across (at most 24 a side), shared among the workgroup's threads: a box's face is two
+//           triangles, and the pressure at their two middles put a third of the turn a tilted floor of water gives
+//           into a board, too little to right it (and one thread a triangle walking all of a board's pieces kept the
+//           step waiting on it).
 //   pc.n 4  one workgroup: the step's sums added up, always in the same order, into the frame's (pc.a1, the body's
-//           two vec4: impulse and seconds, angular impulse).
+//           two vec4: impulse and seconds, angular impulse), and for a body the water moves into its state as the
+//           step's.
+//   pc.n 5  one thread, a body the water moves (Body::mass): moved over the step by the step's push and its weight
+//           (semi-implicit Euler; a stand-in for the water it drags, half the water it could put aside and that water's
+//           share of its inertia, given its own last acceleration back, so the push a step late on it does not feed a
+//           light body's bob or roll), and kept a cell inside the box's walls by its bounds' corners.
+//
+// A body the water moves is built in its own frame (its vertices round its centre of mass, bodyLocalVertex): it is
+// rigid, so its lattice holds wherever it goes and is built once a frame, never a step, and the field keeps its
+// outward normal for bodySdf to turn into its surface's velocity where it stands.
 
 layout(local_size_x = 64) in;
 
@@ -116,6 +126,9 @@ bool ownsEdge(ivec2 u, ivec2 v) {
 
 uint voxelIdx(LBody B, ivec3 c) { return uint(B.n.w + c.x + B.n.x * (c.y + B.n.y * c.z)); }
 
+// A vertex as the lattice is built from it: a body the water moves in its own frame, any other where it stands.
+vec3 latticeVertex(LBody B, uint k) { return bodyFree(B) ? bodyLocalVertex(B, k) : bodyVertex(B, k); }
+
 // A thread's place in a pass of one thread an element, its workgroups in rows of at most 65535 (LiquidGrid's
 // bodyGroups).
 uint flatId() { return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x; }
@@ -148,14 +161,21 @@ void main() {
             wind += W.v[vi];
             const uint key = K.v[vi];
             float      d   = band;
-            vec3       vel = B.vel.xyz;
+            vec3       vel = bodyFree(B) ? vec3(0.0) : B.vel.xyz;
             if (key != 0xFFFFFFFFu) {
                 const uint t  = key & 0xFFFFFu;
                 const uint i0 = T.v[3u * (B.mesh.z + t)], i1 = T.v[3u * (B.mesh.z + t) + 1u], i2 = T.v[3u * (B.mesh.z + t) + 2u];
-                const vec3 a = bodyVertex(B, i0), b = bodyVertex(B, i1), c = bodyVertex(B, i2);
+                const vec3 a = latticeVertex(B, i0), b = latticeVertex(B, i1), c = latticeVertex(B, i2);
                 const vec3 p = B.lo.xyz + (vec3(x, y, z) + 0.5) * vox;
                 const vec3 l = nearestOnTriangle(p, a, b, c);
                 d            = min(length(p - (l.x * a + l.y * b + l.z * c)), band);
+                if (bodyFree(B)) {
+                    // Its outward normal (the way from the nearest point, turned outward inside it).
+                    vec3 n = p - (l.x * a + l.y * b + l.z * c);
+                    if (dot(n, n) < 1e-14) n = cross(b - a, c - a);
+                    F.v[vi] = vec4(wind > 0 ? -d : d, normalize(n) * (wind > 0 ? -1.0 : 1.0));
+                    continue;
+                }
                 vel = l.x * bodyVertexVelocity(B, i0) + l.y * bodyVertexVelocity(B, i1) + l.z * bodyVertexVelocity(B, i2);
                 // A body's turn moves the water only along its surface's normal there (the way from the nearest point
                 // to the voxel, or the triangle's own on it). The grid's cells give a solid's face the solid's whole
@@ -178,9 +198,9 @@ void main() {
     }
 
     if (pc.n == 3u) {
-        const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-        const uint t     = group * 64u + gl_LocalInvocationIndex;
+        const uint t    = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
         vec3       push = vec3(0.0), turn = vec3(0.0);
+        const vec3 pivot = bodyFree(B) ? Vec4Buf(G.bodyState).v[bodySlot(B)].xyz : B.pivot.xyz;
         if (t < B.mesh.w) {
             const uint  base = 3u * (B.mesh.z + t);
             const vec3  a = bodyVertex(B, T.v[base]), b = bodyVertex(B, T.v[base + 1u]), c = bodyVertex(B, T.v[base + 2u]);
@@ -192,36 +212,38 @@ void main() {
                 const int   k    = clamp(int(ceil(edge / gH)), 1, 24);
                 // Each piece's share of the step's impulse, p dt A = (p dt / rho) rho A, against the normal.
                 const vec3 dA = -1000.0 * (0.5 * l / float(k * k)) * n;
-                // The k^2 equal pieces: (i, j) pointing one way, and for i + j < k - 1 the one between pointing the
-                // other, each sampled at its middle.
-                for (int i = 0; i < k; ++i)
-                    for (int j = 0; j < k - i; ++j)
-                        for (int h = 0; h < (i + j < k - 1 ? 2 : 1); ++h) {
-                            const vec2  uv = (vec2(i, j) + (h == 0 ? 1.0 / 3.0 : 2.0 / 3.0)) / float(k);
-                            const vec3  x  = a + (b - a) * uv.x + (c - a) * uv.y;
-                            float       wet;
-                            const float pOut = pressureAt(x + n * gH, wet);
-                            // Back to the piece by the water's weight over the cell between (p grows by rho g
-                            // along -g): the pressure there in still water.
-                            const vec3 p = max(pOut - gDt * dot(gGravity, n) * gH * wet, 0.0) * dA;
-                            push += p;
-                            turn += cross(x - B.pivot.xyz, p);
-                        }
+                // The k^2 equal pieces, the threads taking the k x k (i, j) in turn: (i, j) pointing one way where
+                // i + j < k, and the one between pointing the other where i + j < k - 1, each sampled at its middle.
+                for (int q = int(gl_LocalInvocationIndex); q < k * k; q += 64) {
+                    const int i = q / k, j = q % k;
+                    for (int h = 0; h < 2; ++h) {
+                        if (i + j >= k - h) break;
+                        const vec2  uv = (vec2(i, j) + (h == 0 ? 1.0 / 3.0 : 2.0 / 3.0)) / float(k);
+                        const vec3  x  = a + (b - a) * uv.x + (c - a) * uv.y;
+                        float       wet;
+                        const float pOut = pressureAt(x + n * gH, wet);
+                        // Back to the piece by the water's weight over the cell between (p grows by rho g along -g):
+                        // the pressure there in still water.
+                        const vec3 p = max(pOut - gDt * dot(gGravity, n) * gH * wet, 0.0) * dA;
+                        push += p;
+                        turn += cross(x - pivot, p);
+                    }
+                }
             }
         }
         sPush[gl_LocalInvocationIndex] = vec4(push, 0.0);
         sTurn[gl_LocalInvocationIndex] = vec4(turn, 0.0);
         barrier();
         sumShared();
-        if (gl_LocalInvocationIndex == 0u) {
-            Vec4Buf Q          = Vec4Buf(pc.a0);
-            Q.v[2u * group]      = sPush[0];
-            Q.v[2u * group + 1u] = sTurn[0];
+        if (gl_LocalInvocationIndex == 0u && t < B.mesh.w) {// past the triangles: a row's spare workgroups
+            Vec4Buf Q        = Vec4Buf(pc.a0);
+            Q.v[2u * t]      = sPush[0];
+            Q.v[2u * t + 1u] = sTurn[0];
         }
         return;
     }
     if (pc.n == 4u) {
-        const uint parts = (B.mesh.w + 63u) / 64u;
+        const uint parts = B.mesh.w;
         Vec4Buf    Q     = Vec4Buf(pc.a0);
         vec4       push = vec4(0.0), turn = vec4(0.0);
         for (uint k = gl_LocalInvocationIndex; k < parts; k += 64u) {
@@ -236,7 +258,61 @@ void main() {
             Vec4Buf A           = Vec4Buf(pc.a1);
             A.v[2u * pc.parity]      += vec4(sPush[0].xyz, gDt);
             A.v[2u * pc.parity + 1u] += vec4(sTurn[0].xyz, 0.0);
+            if (bodyFree(B)) {
+                Vec4Buf S                = Vec4Buf(G.bodyState);
+                S.v[bodySlot(B) + 6u]    = vec4(sPush[0].xyz, gDt);
+                S.v[bodySlot(B) + 7u]    = vec4(sTurn[0].xyz, 0.0);
+            }
         }
+        return;
+    }
+    if (pc.n == 5u) {
+        if (gl_LocalInvocationIndex != 0u || !bodyFree(B)) return;
+        Vec4Buf    S  = Vec4Buf(G.bodyState);
+        const uint s0 = bodySlot(B);
+        vec3       x = S.v[s0].xyz, v = S.v[s0 + 2u].xyz, w = S.v[s0 + 3u].xyz;
+        vec4       q = S.v[s0 + 1u];
+        const vec3 aLast = S.v[s0 + 4u].xyz, alphaLast = S.v[s0 + 5u].xyz;
+        const float dt = gDt;
+        const vec3  F = S.v[s0 + 6u].xyz / dt, tau = S.v[s0 + 7u].xyz / dt;
+        const float m = B.rigid.x, ma = B.rigid.y;
+        const vec3  a = (F + gGravity * m + aLast * ma) / (m + ma);
+        v += a * dt;
+        x += v * dt;
+        // Turned about its centre of mass, in its own frame (its inertia along its own axes).
+        const vec4 back = vec4(-q.xyz, q.w);
+        const vec3 wb = quatRotate(back, w), tb = quatRotate(back, tau), lb = quatRotate(back, alphaLast);
+        const vec3 I = B.inertia.xyz, Ia = B.inertia.xyz * B.rigid.z;
+        const vec3 alpha = quatRotate(q, (tb - cross(wb, I * wb) + Ia * lb) / (I + Ia));
+        w += alpha * dt;
+        const float turn = length(w) * dt;
+        if (turn > 0.0) q = normalize(quatMul(vec4(normalize(w) * sin(0.5 * turn), cos(0.5 * turn)), q));
+        // A cell inside the box's walls: a corner of its bounds past one puts it back, its speed into the wall back
+        // out at a third.
+        const vec3 lo = gBox + gH, hi = gBox + vec3(gRes) * gH - gH;
+        for (int ax = 0; ax < 3; ++ax) {
+            float under = 0.0, over = 0.0;
+            for (int c = 0; c < 8; ++c) {
+                const vec3 corner = x + quatRotate(q, vec3((c & 1) != 0 ? B.boxHi.x : B.boxLo.x, (c & 2) != 0 ? B.boxHi.y : B.boxLo.y,
+                                                          (c & 4) != 0 ? B.boxHi.z : B.boxLo.z));
+                under = max(under, lo[ax] - corner[ax]);
+                over  = max(over, corner[ax] - hi[ax]);
+            }
+            if (under > 0.0) {
+                x[ax] += under;
+                if (v[ax] < 0.0) v[ax] *= -0.3;
+            }
+            if (over > 0.0) {
+                x[ax] -= over;
+                if (v[ax] > 0.0) v[ax] *= -0.3;
+            }
+        }
+        S.v[s0]      = vec4(x, 0.0);
+        S.v[s0 + 1u] = q;
+        S.v[s0 + 2u] = vec4(v, 0.0);
+        S.v[s0 + 3u] = vec4(w, 0.0);
+        S.v[s0 + 4u] = vec4(a, 0.0);
+        S.v[s0 + 5u] = vec4(alpha, 0.0);
         return;
     }
 
@@ -244,7 +320,7 @@ void main() {
     const uint t = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     if (t >= B.mesh.w) return;
     const uint base = 3u * (B.mesh.z + t);
-    const vec3 a = bodyVertex(B, T.v[base]), b = bodyVertex(B, T.v[base + 1u]), c = bodyVertex(B, T.v[base + 2u]);
+    const vec3 a = latticeVertex(B, T.v[base]), b = latticeVertex(B, T.v[base + 1u]), c = latticeVertex(B, T.v[base + 2u]);
 
     // The band.
     {

@@ -22,6 +22,7 @@
 #include "threepp/cameras/LensDistortion.hpp"
 #include "threepp/canvas/Canvas.hpp"
 #include "threepp/helpers/LidarTypes.hpp"
+#include "threepp/math/Quaternion.hpp"
 #include "threepp/math/Vector3.hpp"
 #include "threepp/renderers/Renderer.hpp"
 
@@ -319,6 +320,11 @@ namespace threepp {
             // order), as means over that frame's steps: the force (N) and its torque about the body's `pivot` (N m).
             // A still body's buoyancy, a propeller's thrust and the torque against its turn.
             std::vector<Vector3>   bodyForce, bodyTorque;
+            // Where each body the water moves (GridLiquid::Body::mass) is at the end of the last frame that stepped:
+            // its centre of mass, its turn from its start, its velocity and angular velocity (for a body the host
+            // poses: its pivot at its start, unturned, still).
+            std::vector<Vector3>    bodyPosition, bodyVelocity, bodyAngularVelocity;
+            std::vector<Quaternion> bodyQuaternion;
         };
         [[nodiscard]] bool readGridLiquid(const ParticleField& field, GridLiquidState& out,
                                           bool readParticles = false, bool readGrid = false);

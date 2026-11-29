@@ -108,6 +108,11 @@ struct LBody {// GridLiquid::Body: a closed mesh, and the lattice its distance i
     vec4  vel; // xyz its mean velocity (m/s), w the band its distance is made out to (m)
     vec4  spin;// xyz its angular velocity (rad/s, world; zero: it does not turn)
     vec4  pivot;// xyz a point on its axis at the frame's time
+    vec4  rigid;  // one the water moves (Body::mass): x its mass (0: the host poses it), y the stand-in for the water it
+                  // drags, z that water's share of its inertia, w its slot in bodyState
+    vec4  inertia;// xyz its moments of inertia along its own axes
+    vec4  boxLo;  // xyz its vertices' bounds round its centre of mass, in its own frame
+    vec4  boxHi;
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Globals {
@@ -208,6 +213,11 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     uint64_t bodyKey;  // uint per voxel: the nearest triangle within the band (its distance's 12 bits over its 20)
     uint64_t bodyWind; // int per voxel: the surface's crossings of the voxel's column just above it, out minus in
     uint64_t bodyField;// vec4 per voxel: x the signed distance (m, within the band), yzw the surface's velocity there
+                       // (for a body the water moves, built in its own frame: its outward normal there)
+    uint64_t bodyState;// 8 vec4 per body the water moves: its centre of mass, its turn (a quaternion), its velocity and
+                       // angular velocity, its last acceleration and angular acceleration, the step's push (impulse,
+                       // w the step) and its torque (angular impulse)
+    uint64_t bodyPad;
     vec4     head3;    // x bodies, y the frame's dt the bodies move over from bodyWas to bodyNow (s; 0: still)
     vec4     bubbler[2];// Whitewater::Bubbler: xyz its middle, w its radius; x each water particle's bubbles a second in it
 };
@@ -300,6 +310,7 @@ vec2 vesselPoint(int j) {
 // carafe tipped at a radian a second moves its base a few cells a frame). World point w in its own frame: upright,
 // its foot at the origin.
 vec3 quatRotate(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+vec4 quatMul(vec4 a, vec4 b) { return vec4(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz)); }
 vec3 vesselFoot(LVessel V) { return V.pos.xyz + V.vel.xyz * gStepT; }
 vec3 vesselLocal(LVessel V, vec3 w) {
     vec3        q = w - vesselFoot(V);
@@ -358,7 +369,16 @@ vec3 bodyTurned(LBody B, vec3 r, float t) {// r turned by the body's spin over t
     const vec3  k = B.spin.xyz / s;
     return r * cos(a) + cross(k, r) * sin(a) + k * (dot(k, r) * (1.0 - cos(a)));
 }
+// A body the water moves (Body::mass) is where its state puts it (bodyState, liquid_body.comp's pass 5), bodyNow
+// holding its vertices in its own frame, round its centre of mass.
+bool bodyFree(LBody B) { return B.rigid.x > 0.0; }
+uint bodySlot(LBody B) { return 8u * uint(B.rigid.w + 0.5); }
+vec3 bodyLocalVertex(LBody B, uint k) { return Vec4Buf(G.bodyNow).v[B.mesh.x + k].xyz; }
 vec3 bodyVertex(LBody B, uint k) {
+    if (bodyFree(B)) {
+        Vec4Buf S = Vec4Buf(G.bodyState);
+        return S.v[bodySlot(B)].xyz + quatRotate(S.v[bodySlot(B) + 1u], bodyLocalVertex(B, k));
+    }
     const uint  i   = B.mesh.x + k;
     const vec3  now = Vec4Buf(G.bodyNow).v[i].xyz;
     const float fdt = G.head3.y;
@@ -370,6 +390,11 @@ vec3 bodyVertex(LBody B, uint k) {
     return B.pivot.xyz + bodyTurned(B, r, gStepT) - off * (gStepT / fdt);
 }
 vec3 bodyVertexVelocity(LBody B, uint k) {
+    if (bodyFree(B)) {
+        Vec4Buf S = Vec4Buf(G.bodyState);
+        const uint s = bodySlot(B);
+        return S.v[s + 2u].xyz + cross(S.v[s + 3u].xyz, quatRotate(S.v[s + 1u], bodyLocalVertex(B, k)));
+    }
     const uint  i   = B.mesh.x + k;
     const float fdt = G.head3.y;
     if (fdt <= 0.0) return vec3(0.0);
@@ -381,19 +406,38 @@ vec3 bodyVertexVelocity(LBody B, uint k) {
 }
 // The part of vertex k's velocity its body's turn gives it (zero for a body that does not turn).
 vec3 bodyVertexTurn(LBody B, uint k) {
+    if (bodyFree(B)) {
+        Vec4Buf S = Vec4Buf(G.bodyState);
+        const uint s = bodySlot(B);
+        return cross(S.v[s + 3u].xyz, quatRotate(S.v[s + 1u], bodyLocalVertex(B, k)));
+    }
     if (G.head3.y <= 0.0 || dot(B.spin.xyz, B.spin.xyz) <= 0.0) return vec3(0.0);
     return cross(B.spin.xyz, bodyTurned(B, Vec4Buf(G.bodyNow).v[B.mesh.x + k].xyz - B.pivot.xyz, gStepT));
 }
 
 // Body i's signed distance at world point w, trilinear over its lattice's voxel centres (beyond the lattice, the band
 // plus the way to the lattice: a lower bound, as far as any solid's reader looks), and its surface's velocity there.
+// One the water moves is looked up in its own frame, where its lattice is built, and its surface moves by its state:
+// its velocity, and its turn along the surface's normal there (as a turning body's: liquid_body.comp's pass 2).
 float bodySdf(int i, vec3 w, out vec3 vel) {
-    const LBody B      = G.bodies[i];
-    const vec3  hi     = B.lo.xyz + vec3(B.n.xyz) * B.lo.w;
-    const vec3  beyond = max(max(B.lo.xyz - w, w - hi), vec3(0.0));
-    vel                = B.vel.xyz;
+    const LBody B    = G.bodies[i];
+    const bool  free = bodyFree(B);
+    vec3        p    = w, x0 = vec3(0.0), v0 = vec3(0.0), w0 = vec3(0.0);
+    vec4        q0   = vec4(0.0, 0.0, 0.0, 1.0);
+    if (free) {
+        Vec4Buf S    = Vec4Buf(G.bodyState);
+        const uint s = bodySlot(B);
+        x0           = S.v[s].xyz;
+        q0           = S.v[s + 1u];
+        v0           = S.v[s + 2u].xyz;
+        w0           = S.v[s + 3u].xyz;
+        p            = quatRotate(vec4(-q0.xyz, q0.w), w - x0);
+    }
+    const vec3 hi     = B.lo.xyz + vec3(B.n.xyz) * B.lo.w;
+    const vec3 beyond = max(max(B.lo.xyz - p, p - hi), vec3(0.0));
+    vel               = free ? v0 : B.vel.xyz;
     if (beyond.x + beyond.y + beyond.z > 0.0) return B.vel.w + length(beyond);
-    const vec3  q  = clamp((w - B.lo.xyz) / B.lo.w - 0.5, vec3(0.0), vec3(B.n.xyz - 1));
+    const vec3  q  = clamp((p - B.lo.xyz) / B.lo.w - 0.5, vec3(0.0), vec3(B.n.xyz - 1));
     const ivec3 b0 = min(ivec3(floor(q)), max(B.n.xyz - 2, ivec3(0)));
     const vec3  f  = q - vec3(b0);
     Vec4Buf     F  = Vec4Buf(G.bodyField);
@@ -404,7 +448,13 @@ float bodySdf(int i, vec3 w, out vec3 vel) {
         const ivec3 c  = min(b0 + o, B.n.xyz - 1);
         s += wv.x * wv.y * wv.z * F.v[B.n.w + c.x + B.n.x * (c.y + B.n.y * c.z)];
     }
-    vel = s.yzw;
+    if (free) {
+        const vec3  n = quatRotate(q0, s.yzw);
+        const float l = length(n);
+        vel           = v0 + (l > 1e-6 ? dot(cross(w0, w - x0), n / l) * (n / l) : vec3(0.0));
+    } else {
+        vel = s.yzw;
+    }
     return s.x;
 }
 

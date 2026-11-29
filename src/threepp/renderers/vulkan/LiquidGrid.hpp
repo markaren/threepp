@@ -102,9 +102,11 @@ namespace threepp::vulkan {
         std::uint32_t blocks[4];
         // The bodies (liquid_body.comp): each one's lattice (its world minimum and voxel's side; its voxels per axis
         // and its first voxel), its mesh (first vertex, vertices, first triangle, triangles), its mean velocity and the
-        // band its distance is made out to, its turn (Body::angularVelocity) and a point on its axis (Body::pivot).
-        // Their vertices now and before, their triangles, the lattices' nearest triangles, crossings and fields; x the
-        // bodies, y the frame's dt they move over.
+        // band its distance is made out to, its turn (Body::angularVelocity) and a point on its axis (Body::pivot);
+        // for one the water moves (Body::mass) its mass, the stand-in for the water it drags and that water's share of
+        // its inertia, its slot in bodyState, its inertia, and its vertices' bounds round its centre of mass. Their
+        // vertices now (in its own frame, for one the water moves) and before, their triangles, the lattices' nearest
+        // triangles, crossings and fields, the moved ones' state; x the bodies, y the frame's dt they move over.
         struct Body {
             float         lo[4];
             std::int32_t  n[4];
@@ -112,8 +114,12 @@ namespace threepp::vulkan {
             float         vel[4];
             float         spin[4];
             float         pivot[4];
+            float         rigid[4];  // x mass (0: the host poses it), y the stand-in mass, z the inertia's share, w its slot
+            float         inertia[4];// xyz along its own axes
+            float         boxLo[4];  // xyz its vertices' bounds round its centre of mass, in its own frame
+            float         boxHi[4];
         } body[kLiquidMaxBodies];
-        std::uint64_t bodyNow, bodyWas, bodyTri, bodyKey, bodyWind, bodyField;
+        std::uint64_t bodyNow, bodyWas, bodyTri, bodyKey, bodyWind, bodyField, bodyState, bodyPad;
         float         head3[4];
         float         bubbler[2][4];// Whitewater::Bubbler: xyz its middle, w its radius; x each particle's bubbles a second in it
     };
@@ -128,7 +134,7 @@ namespace threepp::vulkan {
                                                               8 * kLiquidMaxVesselPoints + 16 + 64,
                   "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, body) % 16 == 0, "LiquidGpuGlobals layout drift");
-    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, body) + 96 * kLiquidMaxBodies + 48 + 16 + 32,
+    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, body) + 160 * kLiquidMaxBodies + 64 + 16 + 32,
                   "LiquidGpuGlobals layout drift");
 
     // One frame of one field, resolved on the host so recording reads no field.
@@ -170,6 +176,7 @@ namespace threepp::vulkan {
             int                        target = 0;// the bodyPos_ the vertices now go into
             std::vector<float>         now;
             std::vector<std::uint32_t> triangles;
+            std::vector<float>         state;// on a start: every body's state (8 vec4 each), from rest
         } bodies;
         LiquidGpuGlobals  globals{};
     };
@@ -255,10 +262,12 @@ namespace threepp::vulkan {
             // Two vec4 a body (kLiquidMaxBodies): the water's impulse on it over the last frame that stepped and that
             // frame's seconds (w), its angular impulse about the body's pivot. Null before the first frame with one.
             VkBuffer bodyPush  = VK_NULL_HANDLE;
+            // Eight vec4 a body: the pose and motion of one the water moves (liquid_body.comp's pass 5).
+            VkBuffer bodyState = VK_NULL_HANDLE;
         };
         [[nodiscard]] Buffers latest() const {
             return {particles_.handle, vel_[velFinal_].handle, pressure_.handle, divergence_.handle, cells_.handle,
-                    surface_.handle, bodyPush_.handle};
+                    surface_.handle, bodyPush_.handle, bodyState_.handle};
         }
         // The bodies the last frame that stepped used (the first of GridLiquid::bodies, in order).
         [[nodiscard]] std::uint32_t bodiesUsed() const { return static_cast<std::uint32_t>(lastHead3_[0]); }
@@ -287,7 +296,7 @@ namespace threepp::vulkan {
         // A grid pass: on the listed blocks (sparse_), or on all of them (x, y, z workgroups).
         void gridDispatch(VkCommandBuffer cb, std::uint32_t x, std::uint32_t y, std::uint32_t z) const;
         // The bodies' lattices for time `stepT` from the frame's (liquid_body.comp's three passes, body by body).
-        void buildBodies(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT);
+        void buildBodies(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT, bool withFree);
         // The water's push on each body in the step that has just solved its pressure, added to the frame's
         // (liquid_body.comp's passes 3 and 4).
         void pushOfWater(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT);
@@ -306,7 +315,7 @@ namespace threepp::vulkan {
                 mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{}, binCount_{}, binOffset_{}, binBlocks_{}, binRank_{},
                 binSorted_{}, pList_{}, pArgs_{}, curvature_{}, densityQ_{}, densityRhs_{}, columns_{}, blockFlags_{},
                 blockList_{}, resetList_{}, blockArgs_{}, surfTmp_{}, mcPhi_{}, bodyPos_[2]{}, bodyTri_{}, bodyKey_{},
-                bodyWind_{}, bodyField_{}, bodyPart_{}, bodyPush_{};
+                bodyWind_{}, bodyField_{}, bodyPart_{}, bodyPush_{}, bodyState_{};
         // The bodies: the room their buffers were made with, which of bodyPos_ holds the vertices now (the other the
         // last frame's), the triangles bodyTri_ holds, the vertices the last frame that stepped gave (4 floats
         // each), the lattices that frame built (a frame with no step reads them), and whether the buffers failed.

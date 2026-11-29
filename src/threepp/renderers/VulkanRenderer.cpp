@@ -1904,6 +1904,7 @@ namespace threepp {
             what.push_back({b.velocity, faces * 16});
         }
         if (b.bodyPush) what.push_back({b.bodyPush, VkDeviceSize(vulkan::kLiquidMaxBodies) * 32});
+        if (b.bodyState) what.push_back({b.bodyState, VkDeviceSize(vulkan::kLiquidMaxBodies) * 128});
         const auto bytes = copyBuffersToHost(*ctx, what, "readGridLiquid");
 
         out.resolution = {r[0], r[1], r[2]};
@@ -1948,6 +1949,22 @@ namespace threepp {
                 const float  s = f[3] > 0.f ? 1.f / f[3] : 0.f;
                 out.bodyForce.emplace_back(f[0] * s, f[1] * s, f[2] * s);
                 out.bodyTorque.emplace_back(f[4] * s, f[5] * s, f[6] * s);
+            }
+        }
+        out.bodyPosition.clear();
+        out.bodyVelocity.clear();
+        out.bodyAngularVelocity.clear();
+        out.bodyQuaternion.clear();
+        if (b.bodyState) {
+            // Eight vec4 a body: its centre of mass, its turn, velocity, angular velocity, ...
+            std::vector<float> st;
+            asFloats(bytes[at++], st);
+            for (uint32_t i = 0; i < std::min(g->bodiesUsed(), vulkan::kLiquidMaxBodies); ++i) {
+                const float* f = st.data() + size_t(i) * 32;
+                out.bodyPosition.emplace_back(f[0], f[1], f[2]);
+                out.bodyQuaternion.emplace_back(f[4], f[5], f[6], f[7]);
+                out.bodyVelocity.emplace_back(f[8], f[9], f[10]);
+                out.bodyAngularVelocity.emplace_back(f[12], f[13], f[14]);
             }
         }
         return true;
