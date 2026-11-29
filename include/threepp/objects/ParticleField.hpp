@@ -760,7 +760,8 @@ namespace threepp {
         // across it, so a vortex keeps turning), and a staggered grid over a
         // world box does the pressure, with the cells no particle is in as air
         // at zero pressure (the free surface). Gravity, the box's six walls (a
-        // closed tank) and the solids act on it; it pushes back on nothing.
+        // closed tank) and the solids act on it; it moves none of them, but
+        // says how hard it pushes on each body (BODIES below).
         //
         // Make one with ParticleField::createGridLiquid. The grid's cells are
         // cubes: the resolution given is the cells along the box's longest axis,
@@ -824,7 +825,14 @@ namespace threepp {
         // turning body holds the step to one in which its fastest point moves
         // a cell, and a blade must be a cell thick or more, as any wall: the
         // grid takes a cell as the solid's only where no water is in it, so a
-        // thinner blade turns through the water without driving it. Give the
+        // thinner blade turns through the water without driving it. THE
+        // WATER'S PUSH on each body, its pressure over the body's surface, is
+        // summed every step and given as means over the frame by
+        // VulkanRenderer::readGridLiquid (GridLiquidState::bodyForce, and
+        // bodyTorque about its `pivot`): a still body's buoyancy, a
+        // propeller's thrust and the torque against its turn. The solver
+        // moves no body by it; the host does, posing the body where that push
+        // and its own weight take it. Give the
         // same triangles every frame and move only the
         // positions: a frame whose vertex count changed, and the first after a
         // reset, start it still. The mesh must be closed (every edge in two

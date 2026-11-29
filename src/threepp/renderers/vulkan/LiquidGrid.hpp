@@ -251,11 +251,16 @@ namespace threepp::vulkan {
             VkBuffer divergence = VK_NULL_HANDLE;// before the projection
             VkBuffer cells     = VK_NULL_HANDLE;
             VkBuffer surface   = VK_NULL_HANDLE;
+            // Two vec4 a body (kLiquidMaxBodies): the water's impulse on it over the last frame that stepped and that
+            // frame's seconds (w), its angular impulse about the body's pivot. Null before the first frame with one.
+            VkBuffer bodyPush  = VK_NULL_HANDLE;
         };
         [[nodiscard]] Buffers latest() const {
             return {particles_.handle, vel_[velFinal_].handle, pressure_.handle, divergence_.handle, cells_.handle,
-                    surface_.handle};
+                    surface_.handle, bodyPush_.handle};
         }
+        // The bodies the last frame that stepped used (the first of GridLiquid::bodies, in order).
+        [[nodiscard]] std::uint32_t bodiesUsed() const { return static_cast<std::uint32_t>(lastHead3_[0]); }
 
     private:
         explicit LiquidGrid(VulkanContext& ctx) : ctx_(ctx) {}
@@ -282,6 +287,9 @@ namespace threepp::vulkan {
         void gridDispatch(VkCommandBuffer cb, std::uint32_t x, std::uint32_t y, std::uint32_t z) const;
         // The bodies' lattices for time `stepT` from the frame's (liquid_body.comp's three passes, body by body).
         void buildBodies(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT);
+        // The water's push on each body in the step that has just solved its pressure, added to the frame's
+        // (liquid_body.comp's passes 3 and 4).
+        void pushOfWater(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT);
         // The bodies' buffers for this many vertices, triangles and voxels, made at the first frame that has a body,
         // with room to spare (they are never made again: a frame that needs more drops bodies or coarsens voxels).
         bool ensureBodies(std::size_t vertices, std::size_t triangles, std::size_t voxels);
@@ -297,7 +305,7 @@ namespace threepp::vulkan {
                 mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{}, binCount_{}, binOffset_{}, binBlocks_{}, binRank_{},
                 binSorted_{}, pList_{}, pArgs_{}, curvature_{}, densityQ_{}, densityRhs_{}, columns_{}, blockFlags_{},
                 blockList_{}, resetList_{}, blockArgs_{}, surfTmp_{}, mcPhi_{}, bodyPos_[2]{}, bodyTri_{}, bodyKey_{},
-                bodyWind_{}, bodyField_{};
+                bodyWind_{}, bodyField_{}, bodyPart_{}, bodyPush_{};
         // The bodies: the room their buffers were made with, which of bodyPos_ holds the vertices now (the other the
         // last frame's), the triangles bodyTri_ holds, the vertices the last frame that stepped gave (4 floats
         // each), the lattices that frame built (a frame with no step reads them), and whether the buffers failed.

@@ -1903,6 +1903,7 @@ namespace threepp {
             what.push_back({b.divergence, cells * 4});
             what.push_back({b.velocity, faces * 16});
         }
+        if (b.bodyPush) what.push_back({b.bodyPush, VkDeviceSize(vulkan::kLiquidMaxBodies) * 32});
         const auto bytes = copyBuffersToHost(*ctx, what, "readGridLiquid");
 
         out.resolution = {r[0], r[1], r[2]};
@@ -1935,6 +1936,19 @@ namespace threepp {
             asFloats(bytes[at++], out.pressure);
             asFloats(bytes[at++], out.divergence);
             asFloats(bytes[at++], out.velocity);
+        }
+        out.bodyForce.clear();
+        out.bodyTorque.clear();
+        if (b.bodyPush) {
+            // Impulses over the frame's seconds (w): its mean force and torque.
+            std::vector<float> push;
+            asFloats(bytes[at++], push);
+            for (uint32_t i = 0; i < std::min(g->bodiesUsed(), vulkan::kLiquidMaxBodies); ++i) {
+                const float* f = push.data() + size_t(i) * 8;
+                const float  s = f[3] > 0.f ? 1.f / f[3] : 0.f;
+                out.bodyForce.emplace_back(f[0] * s, f[1] * s, f[2] * s);
+                out.bodyTorque.emplace_back(f[4] * s, f[5] * s, f[6] * s);
+            }
         }
         return true;
     }

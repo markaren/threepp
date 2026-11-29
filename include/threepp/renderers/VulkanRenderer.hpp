@@ -315,6 +315,10 @@ namespace threepp {
             std::vector<float>     pressure;     // 1 per cell (with readGrid): times dt over the water's density
             std::vector<float>     divergence;   // 1 per cell (with readGrid): 1/s, before the last projection
             std::vector<float>     velocity;     // 4 per face texel (with readGrid), m/s
+            // The water's push on each body the last frame that stepped used (the first of GridLiquid::bodies, in
+            // order), as means over that frame's steps: the force (N) and its torque about the body's `pivot` (N m).
+            // A still body's buoyancy, a propeller's thrust and the torque against its turn.
+            std::vector<Vector3>   bodyForce, bodyTorque;
         };
         [[nodiscard]] bool readGridLiquid(const ParticleField& field, GridLiquidState& out,
                                           bool readParticles = false, bool readGrid = false);

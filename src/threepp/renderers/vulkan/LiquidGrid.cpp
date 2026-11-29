@@ -240,7 +240,7 @@ LiquidGrid::~LiquidGrid() {
                       &mcOffset_, &mcBlocks_, &meshRing_, &binCount_, &binOffset_, &binBlocks_, &binRank_, &binSorted_,
                       &pList_, &pArgs_, &curvature_, &densityQ_, &densityRhs_, &columns_, &blockFlags_, &blockList_,
                       &resetList_, &blockArgs_, &surfTmp_, &mcPhi_, &bodyPos_[0], &bodyPos_[1], &bodyTri_, &bodyKey_,
-                      &bodyWind_, &bodyField_})
+                      &bodyWind_, &bodyField_, &bodyPart_, &bodyPush_})
         destroyBuffer(ctx_.allocator(), *b);
 }
 
@@ -263,8 +263,12 @@ bool LiquidGrid::ensureBodies(std::size_t vertices, std::size_t triangles, std::
     mk(bodyKey_, VkDeviceSize(bodyVoxCap_) * 4);
     mk(bodyWind_, VkDeviceSize(bodyVoxCap_) * 4);
     mk(bodyField_, VkDeviceSize(bodyVoxCap_) * 16);
+    mk(bodyPart_, VkDeviceSize(bodyTriCap_ / 64 + 1) * 32);// pushOfWater: a workgroup's sums, two vec4
+    bodyPush_ = createBuffer(ctx_.allocator(), ctx_.device(), VkDeviceSize(kLiquidMaxBodies) * 32,
+                             kUsage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
+    ok = ok && bodyPush_.handle != VK_NULL_HANDLE && bodyPush_.address != 0;
     if (!ok) {
-        for (Buffer* b : {&bodyPos_[0], &bodyPos_[1], &bodyTri_, &bodyKey_, &bodyWind_, &bodyField_})
+        for (Buffer* b : {&bodyPos_[0], &bodyPos_[1], &bodyTri_, &bodyKey_, &bodyWind_, &bodyField_, &bodyPart_, &bodyPush_})
             destroyBuffer(ctx_.allocator(), *b);
         bodiesFailed_ = true;
         THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: the bodies' buffers (%zu vertices, %zu triangles, %zu voxels) "
@@ -494,6 +498,32 @@ void LiquidGrid::buildBodies(VkCommandBuffer cb, const LiquidPipelines& pl, cons
             if (pass == 1) rows(b.mesh[3]);// a workgroup a triangle
             else rows(groups(pass == 0 ? voxels : columns, 64));
         }
+        computeBarrier(cb);
+    }
+}
+
+void LiquidGrid::pushOfWater(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT) {
+    const LiquidGpuGlobals& G  = plan.globals;
+    const auto              nb = static_cast<std::uint32_t>(G.head3[0]);
+    if (nb == 0 || bodyPush_.handle == VK_NULL_HANDLE) return;
+    LiquidPc pc{};
+    pc.globals = globals_.address;
+    pc.a0      = bodyPart_.address;
+    pc.a1      = bodyPush_.address;
+    std::memcpy(&pc.stepT, &stepT, sizeof(float));
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl.body);
+    // Body by body: its triangles' sums (a workgroup 64 triangles, in rows of at most 65535), then their total; the
+    // next body's sums go where this one's were.
+    for (std::uint32_t i = 0; i < nb; ++i) {
+        const std::uint32_t parts = groups(G.body[i].mesh[3], 64);
+        pc.parity                 = i;
+        pc.n                      = 3;
+        vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cb, std::max(std::min(parts, 65535u), 1u), (parts + 65534u) / 65535u, 1);
+        computeBarrier(cb);
+        pc.n = 4;
+        vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cb, 1, 1, 1);
         computeBarrier(cb);
     }
 }
@@ -1206,6 +1236,13 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
     if (plan.ocean && plan.reset) band(cb, pl, plan, true);
 
     std::uint32_t count = plan.countBefore;
+    // The water's push on the bodies is summed over this frame's steps (pushOfWater): from nothing (and nothing on a
+    // reset, which steps none).
+    if ((plan.steps > 0 || plan.reset) && plan.globals.head3[0] > 0.5f && bodyPush_.handle != VK_NULL_HANDLE) {
+        toTransfer(cb);
+        vkCmdFillBuffer(cb, bodyPush_.handle, 0, VK_WHOLE_SIZE, 0u);
+        fromTransfer(cb);
+    }
     for (std::uint32_t s = 0; s < plan.steps; ++s) step(cb, pl, plan, s, count);
     // A moving body's lattices, which the last step built where it stood, back at the frame's pose for the surface and
     // the whitewater (and drawn there).
@@ -1435,6 +1472,8 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
         par ^= 1u;
     }
     velFinal_ = static_cast<int>(par);
+    // The water's push on the bodies, from this step's pressure.
+    pushOfWater(cb, pl, plan, stepT);
 
     // THE DENSITY'S PROJECTION (Kugelstadt et al. 2019): the potential whose laplacian is the cells' excess density
     // (liquid_diverge.comp), solved on the sweeps' lists like the pressure (air and the sea at 0, the solids walls),
