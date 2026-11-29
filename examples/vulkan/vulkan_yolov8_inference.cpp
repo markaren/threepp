@@ -1,9 +1,10 @@
 /// YOLOv8n Vulkan Object Detection Inference Example
 ///
-/// Usage: vulkan_yolov8_inference [image_path] [weights_path]
+/// Usage: vulkan_yolov8_inference <image> <weights> [--fp32] [--shot out.png | --bench N]
 ///   image_path   – JPEG/PNG input image
 ///   weights_path – .bin file exported by scripts/export_yolov8n_weights.py
-///
+///   --fp32       – every product in fp32, also where the GPU has fp16 tensor cores
+///   --shot and --bench run in a hidden window.
 ///
 /// Runs the full
 /// YOLOv8n forward pass on the Vulkan compute pipeline, then displays the
@@ -26,6 +27,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -46,11 +48,17 @@ static const char* kCocoNames[80] = {
 
 int main(int argc, char** argv) {
     std::string imgPath, weightsPath, shotPath;
+    int benchRuns = 0;
     std::vector<std::string> args(argv + 1, argv + argc);
+    const bool fp32 = std::erase(args, "--fp32") > 0;
     // --shot <png>: headless capture — render a few viewer frames, save, exit.
+    // --bench <N>:  time N inferences after the warm-up, print them, exit (no viewer).
     for (size_t i = 0; i + 1 < args.size();) {
         if (args[i] == "--shot") {
             shotPath = args[i + 1];
+            args.erase(args.begin() + i, args.begin() + i + 2);
+        } else if (args[i] == "--bench") {
+            benchRuns = std::max(1, std::atoi(args[i + 1].c_str()));
             args.erase(args.begin() + i, args.begin() + i + 2);
         } else {
             ++i;
@@ -59,7 +67,7 @@ int main(int argc, char** argv) {
     if (args.size() > 0) imgPath     = args[0];
     if (args.size() > 1) weightsPath = args[1];
     if (imgPath.empty() || weightsPath.empty()) {
-        std::cerr << "Usage: " << argv[0] << " imgPath weightsPath [--shot out.png]\n";
+        std::cerr << "Usage: " << argv[0] << " imgPath weightsPath [--fp32] [--shot out.png | --bench N]\n";
         return 1;
     }
 
@@ -75,6 +83,7 @@ int main(int argc, char** argv) {
     constexpr int WIN = 900;
     Canvas::Parameters params;
     params.title("YOLOv8n Vulkan Inference").size(WIN, WIN);
+    params.headless(benchRuns > 0 || !shotPath.empty());
 
     Canvas canvas(params);
     VulkanRenderer renderer(canvas);
@@ -85,59 +94,46 @@ int main(int argc, char** argv) {
 
     std::vector<yolo::Detection> detections;
     {
-        constexpr int WARMUP = 2;
-        constexpr int RUNS   = 10;
-
-        yolo::YoloV8nVk model(renderer);
+        yolo::YoloV8nVk model(renderer, !fp32);
         std::cout << "Loading weights from '" << weightsPath << "' ...\n";
         model.loadWeights(weightsPath);
 
         auto& rgba = img.data<unsigned char>();
-        std::string bar(52, '=');
-        std::cout << "\n" << bar << "\n"
-                  << "  YOLOv8n Vulkan Inference Benchmark\n"
-                  << bar << "\n"
-                  << "  Device : Vulkan\n"
-                  << "  Warmup : " << WARMUP << " runs\n"
-                  << "  Runs   : " << RUNS << "\n"
-                  << bar << "\n\n";
+        auto infer = [&] {
+            return model.infer(rgba.data(), static_cast<int>(img.width()), static_cast<int>(img.height()));
+        };
 
-        std::cout << "Warming up..." << std::flush;
-        for (int i = 0; i < WARMUP; ++i)
-            detections = model.infer(rgba.data(), static_cast<int>(img.width()), static_cast<int>(img.height()));
-        std::cout << " done.\n\n";
+        // Sustained warm-up: short bursty runs leave the GPU idle-clocked, which
+        // understates throughput. Drive load for ~2 s so the boost clock settles.
+        const auto warmupStart = clk::now();
+        do { detections = infer(); }
+        while (ms(clk::now() - warmupStart) < 2000.0);
 
-        std::vector<double> times_ms;
-        times_ms.reserve(RUNS);
-        for (int i = 0; i < RUNS; ++i) {
-            auto ta = clk::now();
-            detections = model.infer(rgba.data(), static_cast<int>(img.width()), static_cast<int>(img.height()));
-            auto tb = clk::now();
-            double dt = ms(tb - ta);
-            times_ms.push_back(dt);
-            std::cout << "  Run " << std::setw(2) << (i + 1) << "/" << RUNS << "  "
-                      << std::fixed << std::setprecision(2) << std::setw(8) << dt
-                      << " ms   detections: " << detections.size() << "\n";
-            for (auto& d : detections) {
-                const char* name = (d.cls_id >= 0 && d.cls_id < 80) ? kCocoNames[d.cls_id] : "unknown";
-                std::cout << "             > " << std::left << std::setw(20) << name << std::right
-                          << "  conf: " << std::fixed << std::setprecision(3) << d.conf << "\n";
-            }
+        const int runs = benchRuns > 0 ? benchRuns : 50;
+        std::vector<double> times(static_cast<size_t>(runs));
+        for (auto& t : times) {
+            const auto start = clk::now();
+            detections = infer();
+            t = ms(clk::now() - start);
         }
 
-        auto sorted = times_ms;
+        // The distribution, not just the mean: one slow outlier (a driver hiccup)
+        // moves a mean of short runs but not the median.
+        auto sorted = times;
         std::ranges::sort(sorted);
-        double sum = 0.0;
-        for (double v : times_ms) sum += v;
-        double mean = sum / RUNS;
-        std::string sep(52, '-');
-        std::cout << "\n" << bar << "\n"
-                  << "  Mean   : " << std::fixed << std::setprecision(2) << mean
-                  << " ms   (" << std::setprecision(1) << (1000.0 / mean) << " FPS)\n"
-                  << "  Min    : " << std::setprecision(2) << sorted.front() << " ms\n"
-                  << "  Max    : " << sorted.back() << " ms\n"
-                  << bar << "\n\n";
+        auto at = [&](double q) { return sorted[static_cast<size_t>(q * double(sorted.size() - 1) + 0.5)]; };
+        const double mean = std::accumulate(times.begin(), times.end(), 0.0) / runs;
+        std::cout << std::fixed << std::setprecision(2)
+                  << "bench: " << runs << " runs  median " << at(0.5) << " ms  mean " << mean
+                  << "  p10 " << at(0.1) << "  p90 " << at(0.9) << "  min " << sorted.front() << "\n";
+        for (auto& d : detections) {
+            const char* name = (d.cls_id >= 0 && d.cls_id < 80) ? kCocoNames[d.cls_id] : "unknown";
+            std::cout << "  " << std::left << std::setw(16) << name << std::right
+                      << "  conf " << std::setprecision(4) << d.conf
+                      << "  [" << std::setprecision(1) << d.x1 << ", " << d.y1 << ", " << d.x2 << ", " << d.y2 << "]\n";
+        }
     }
+    if (benchRuns > 0) return 0;
 
     // ---- Scene: image Sprite + detection-box LineSegments under an ortho camera ----
     // VulkanRenderer draws this through its ortho HUD overlay: the Sprite samples

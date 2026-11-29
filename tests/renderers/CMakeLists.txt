@@ -379,6 +379,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # where the GPU can, and in the no-ray-tracing mode.
     add_vulkan_test(VulkanAoMap_test NORT)
 
+    # A glTF normal map leans the surface up the picture with and without a
+    # TANGENT attribute, and Texture::flipY (GLRenderer's, see
+    # GLGltfNormalMap_test) leaves the Vulkan frame as it is. Twice: ray
+    # traced where the GPU can, and in the no-ray-tracing mode.
+    add_vulkan_test(VulkanGltfNormalMap_test SRC NORT)
+
     # A material edited after its first frame (a colour, an emission, a map's
     # offset, a map swapped, an edit while hidden) shows without needsUpdate(),
     # as under the GL renderer.
@@ -431,6 +437,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # lost), and switching one with uint32 indices to glow-only crumpled it in
     # every reflection.
     add_vulkan_test(VulkanEmissiveCastsLight_test SRC)
+
+    # The wake field's sparse step (wake_tiles.comp) leaves what a step over
+    # every texel leaves (THREEPP_WAKE_DENSE), texel for texel: a ship's
+    # thickness, a boat that jumps, a kayak's paddles, an empty patch, breaking
+    # ripples and a stalled step.
+    add_vulkan_test(VulkanWakeSparse_test)
 
     # The specular light of an emissive mesh on a glossy floor: a light whose
     # NEE strata are too sparse for the lobe is drawn by the reflection ray (its

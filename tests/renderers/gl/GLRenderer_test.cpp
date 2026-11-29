@@ -708,6 +708,44 @@ TEST_CASE("GL: setScissorTest confines the render to the scissor box") {
 }
 
 
+TEST_CASE("GL: a screen-space sprite is placed in pixels of the viewport it is drawn into") {
+    GLRenderer renderer(glCanvas());
+
+    auto material = SpriteMaterial::create();
+    material->color = Color(0xff0000);
+    auto sprite = Sprite::create(material);
+    sprite->screenSpace = true;
+    sprite->screenAnchor.set(0.f, 1.f);// 10 px in from the pane's top-left
+    sprite->position.set(10.f, -10.f, 0.f);
+    sprite->scale.set(8.f, 8.f, 1.f);
+    auto scene = Scene::create();
+    scene->add(sprite);
+
+    auto camera = OrthographicCamera::create(-1.f, 1.f, 1.f, -1.f, 0.1f, 10.f);
+    camera->position.z = 1.f;
+
+    // The bottom-right quadrant as a pane.
+    renderer.setClearColor(Color(0x000000));
+    renderer.setScissorTest(true);
+    renderer.setViewport(RT_WIDTH / 2, 0, RT_WIDTH / 2, RT_HEIGHT / 2);
+    renderer.setScissor(RT_WIDTH / 2, 0, RT_WIDTH / 2, RT_HEIGHT / 2);
+    renderer.render(*scene, *camera);
+
+    const auto pixels = renderer.readRGBPixels();
+    REQUIRE(pixels.size() == DATA_SIZE);
+    const auto red = [&](int x, int y) { return pixels[(y * RT_WIDTH + x) * 3] > 200; };// rows from the bottom
+
+    const int cx = RT_WIDTH / 2 + 10, cy = RT_HEIGHT / 2 - 10;
+    CHECK(red(cx, cy));
+    CHECK(red(cx + 3, cy + 3));// 8 px wide and high, not scaled to the pane
+    CHECK(red(cx - 3, cy - 3));
+    CHECK_FALSE(red(cx + 6, cy));
+
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, RT_WIDTH, RT_HEIGHT);
+    renderer.dispose();
+}
+
 // =============================================================================
 // Section 12: GL-only — Multiple lights combined
 // =============================================================================

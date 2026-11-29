@@ -77,6 +77,16 @@ namespace threepp {
 
         EncodedImage encodedSource;
 
+        // The row order the pixels were decoded with, the flag every image
+        // loader takes. true, their default, stores the picture's bottom row
+        // first, so v runs up the picture as OpenGL lays out UVs; false keeps
+        // the file's top-down rows, as glTF does because its UV origin is the
+        // top-left corner. Nothing reorders the rows on upload: this only
+        // records which way they went. GLRenderer reads it for a normal map
+        // drawn without vertex tangents, whose frame it builds along the
+        // surface's +v (see GLMaterials).
+        bool flipY = true;
+
         Mapping mapping = DEFAULT_MAPPING;
 
         TextureWrapping wrapS{TextureWrapping::ClampToEdge};

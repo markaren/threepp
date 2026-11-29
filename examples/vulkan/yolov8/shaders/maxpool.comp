@@ -1,10 +1,12 @@
 #version 450
-// MaxPool2D. Bindings: 0 input, 1 output.
+// MaxPool2D 5x5, stride 1, pad 2 (SPPF), of a [C, H, W] block of channels that
+// starts inOff floats into the input, to one at outOff in the output (which may
+// be the same buffer). Bindings: 0 input, 1 output.
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
 
 layout(push_constant, std430) uniform PC {
-    uint channels, in_h, in_w, out_h;
-    uint out_w, k, stride, pad;
+    uint channels, height, width, inOff;
+    uint outOff;
 } p;
 
 layout(std430, binding = 0) readonly buffer Inp { float inp[]; };
@@ -14,15 +16,13 @@ void main() {
     uint ox = gl_GlobalInvocationID.x;
     uint oy = gl_GlobalInvocationID.y;
     uint c  = gl_GlobalInvocationID.z;
-    if (ox >= p.out_w || oy >= p.out_h || c >= p.channels) return;
+    if (ox >= p.width || oy >= p.height || c >= p.channels) return;
+    uint plane = p.inOff + c * p.height * p.width;
     float mx = -1.0e38;
-    for (uint ky = 0u; ky < p.k; ky++) {
-        for (uint kx = 0u; kx < p.k; kx++) {
-            int iy = int(oy * p.stride + ky) - int(p.pad);
-            int ix = int(ox * p.stride + kx) - int(p.pad);
-            if (iy >= 0 && iy < int(p.in_h) && ix >= 0 && ix < int(p.in_w))
-                mx = max(mx, inp[c * p.in_h * p.in_w + uint(iy) * p.in_w + uint(ix)]);
+    for (uint y = max(oy, 2u) - 2u; y <= min(oy + 2u, p.height - 1u); y++) {
+        for (uint x = max(ox, 2u) - 2u; x <= min(ox + 2u, p.width - 1u); x++) {
+            mx = max(mx, inp[plane + y * p.width + x]);
         }
     }
-    outp[c * p.out_h * p.out_w + oy * p.out_w + ox] = mx;
+    outp[p.outOff + c * p.height * p.width + oy * p.width + ox] = mx;
 }

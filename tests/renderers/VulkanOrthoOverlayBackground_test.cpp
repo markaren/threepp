@@ -149,6 +149,31 @@ int main() {
               "the HUD's screen-space sprite is 20 px in from the top-left " + str(pixel(im, 20, 20)));
     }
 
+    // A perspective camera: only that second render() is routed to a pane. An
+    // ortho HUD render() draws over the whole frame whatever the scissor says.
+    std::printf("a second perspective render() into a scissored pane, the bottom-right quadrant\n");
+    for (int i = 0; i < 4; ++i) {
+        canvas.animateOnce([&] {
+            r.render(world, persp);
+            r.setScissorTest(true);
+            r.setViewport(kW / 2, 0, kW / 2, kH / 2);
+            r.setScissor(kW / 2, 0, kW / 2, kH / 2);
+            r.render(hud, persp);// the sprite 20 px in from the pane's top-left
+            r.setScissorTest(false);
+            r.setViewport(0, 0, kW, kH);
+        });
+    }
+    {
+        const auto im = r.readRGBPixels();
+        const int cx = kW / 2 + 20, cy = kH / 2 + 20;// image rows, from the top
+        check(near(pixel(im, cx, cy), 255, 0, 0, 8),
+              "the pane's sprite is 20 px in from the pane's top-left " + str(pixel(im, cx, cy)));
+        check(near(pixel(im, cx + 6, cy + 6), 255, 0, 0, 8),
+              "it is 16 px wide and high, not scaled to the pane " + str(pixel(im, cx + 6, cy + 6)));
+        check(!near(pixel(im, cx + 11, cy), 255, 0, 0, 8),
+              "and no wider " + str(pixel(im, cx + 11, cy)));
+    }
+
     std::printf("%s (%d failure%s)\n", failures ? "FAILED" : "PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

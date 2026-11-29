@@ -803,8 +803,11 @@ struct GLRenderer::Impl {
     // always sit visually on top of 3D content regardless of what's in
     // the depth buffer.
     void renderScreenSpaceSprites(Object3D* scene) {
-        const float w = static_cast<float>(_size.width());
-        const float h = static_cast<float>(_size.height());
+        // On screen, the pixels of the viewport this call draws into (a
+        // split-screen pane). A render target keeps the canvas size, which is
+        // what keeps a composer's sprites the same size on a HiDPI display.
+        const float w = _currentRenderTarget ? static_cast<float>(_size.width()) : _viewport.z;
+        const float h = _currentRenderTarget ? static_cast<float>(_size.height()) : _viewport.w;
         if (w <= 0.f || h <= 0.f) return;
 
         if (!screenSpaceCam_) {

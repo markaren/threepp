@@ -115,6 +115,7 @@ namespace threepp::gltf {
             // would inflate peak memory on texture-heavy scenes).
             tex = Texture::create(std::vector<Image>{std::move(*image)});
             tex->colorSpace = cs;
+            tex->flipY = false;// decoded top-down above
             // The bytes this came in as, for a texture the .glb keeps inside
             // itself and that therefore has no sourceFile. Carries the same
             // flipY the decode above used (see Texture::encodedSource).

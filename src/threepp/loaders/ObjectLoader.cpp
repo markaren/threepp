@@ -1126,6 +1126,41 @@ namespace {
         });
     }
 
+    // A directional or spot light's `target` names another node of the document,
+    // as three.js writes it. A uuid that is not in the document leaves the
+    // default target, silently: three.js writes one for every target that was
+    // never added to the scene.
+    void bindLightTargets(Object3D& root, const json& objectJson) {
+
+        std::unordered_map<std::string, std::string> lightToTarget;
+
+        const std::function<void(const json&)> collect = [&](const json& j) {
+            if (j.contains("target") && j["target"].is_string() && j.contains("uuid")) {
+                lightToTarget[j["uuid"].get<std::string>()] = j["target"].get<std::string>();
+            }
+            if (j.contains("children")) {
+                for (const auto& child : j["children"]) collect(child);
+            }
+        };
+        collect(objectJson);
+
+        if (lightToTarget.empty()) return;
+
+        std::unordered_map<std::string, Object3D*> byUuid;
+        root.traverse([&](Object3D& o) { byUuid.emplace(o.uuid, &o); });
+
+        root.traverse([&](Object3D& o) {
+            auto* light = dynamic_cast<LightWithTarget*>(&o);
+            if (!light) return;
+
+            const auto it = lightToTarget.find(o.uuid);
+            if (it == lightToTarget.end()) return;
+
+            const auto target = byUuid.find(it->second);
+            if (target != byUuid.end()) light->setTarget(*target->second);
+        });
+    }
+
 }// namespace
 
 void ObjectLoader::setResourcePath(const std::filesystem::path& path) {
@@ -1175,6 +1210,7 @@ std::shared_ptr<Object3D> ObjectLoader::parse(const std::string& jsonText) {
     if (object) {
         const auto skeletons = parseSkeletons(j.contains("skeletons") ? j["skeletons"] : json(), *object, warnings);
         bindSkeletons(*object, skeletons, j["object"], warnings);
+        bindLightTargets(*object, j["object"]);
     }
 
     warnings_ = std::move(warnings.messages);

@@ -119,6 +119,14 @@ namespace {
         return s;
     }
 
+    // The triangles a BLAS over a deforming mesh is built from: the draw range's
+    // prefix, as the first build takes it (the hit fetches index the buffer from
+    // its base, so a range's start cannot be skipped).
+    uint32_t drawnPrimitives(const threepp::BufferGeometry& geom, uint32_t totalElems) {
+        const DrawSpan span = drawSpanOf(geom, totalElems);
+        return (span.first + span.elems) / 3u;
+    }
+
 }// namespace
 
 namespace threepp {
@@ -1863,6 +1871,9 @@ void VulkanRenderer::Impl::destroyLodLandingBatches() {
 
 void VulkanRenderer::Impl::refreshSkinnedBlas(SkinnedMesh& sm, SkinnedMeshState& st) {
             if (!st.blas || !sm.skeleton || st.boneCount == 0) return;
+            if (const auto geom = sm.geometry()) {
+                st.primitiveCount = drawnPrimitives(*geom, st.indexed ? st.blas->indexCount : st.vertexCount);
+            }
 
             // Flatten the pose first. The per-frame deformer scan already calls
             // update() for every skinned mesh it has a state for, but
@@ -1949,6 +1960,9 @@ void VulkanRenderer::Impl::refreshSkinnedBlas(SkinnedMesh& sm, SkinnedMeshState&
 
 void VulkanRenderer::Impl::refreshTetBlas(Mesh& m, TetMeshState& st) {
             if (!st.blas) return;
+            if (const auto geom = m.geometry()) {
+                st.primitiveCount = drawnPrimitives(*geom, st.indexed ? st.blas->indexCount : st.vertexCount);
+            }
             // Zero-copy interop: the registered CUDA device→device copy writes the
             // deformed tet positions straight into the exported binding-6 buffer —
             // no host readback, no DataTexture, no map/memcpy. The external buffer
@@ -5604,7 +5618,7 @@ VulkanRenderer::Impl::DisplacedMeshState* VulkanRenderer::Impl::ensureDisplacedS
             // side, with the last grid line always kept so the proxy spans the
             // whole sheet. Same vertex buffer, same winding as PlaneGeometry:
             // (a, b, d), (b, c, d) per cell. The raster draws the full grid.
-            // Measured on the Nørvasundet twin (RTX 4070, 1024 x 1024 grid,
+            // Measured on a large coastal scene (RTX 4070, 1024 x 1024 grid,
             // 2.09 M triangles): the per-frame MODE_UPDATE refit of the full
             // grid costs 5.0 ms, a 512-cell grid's 0.36 ms — the cost is not
             // linear in the triangle count, the full grid sits past a cliff.

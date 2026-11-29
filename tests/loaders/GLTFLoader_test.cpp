@@ -368,6 +368,62 @@ TEST_CASE("GLTFLoader maps a NEAREST sampler to Filter::Nearest") {
     CHECK(mat->map->generateMipmaps == false);
 }
 
+// glTF's UV origin is the top-left corner, so its images are decoded top-down,
+// and every texture the loader makes says so (Texture::flipY false): GLRenderer
+// builds a normal map's frame along +v without vertex tangents, and needs to
+// know that +v runs down these pictures. The copy KHR_texture_transform makes
+// keeps the flag too.
+TEST_CASE("GLTFLoader marks its textures decoded top-down") {
+    Bin bin;
+    size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+    size_t uvOff = bin.put<float>({0.f, 0.f, 1.f, 0.f, 0.f, 1.f});
+    size_t idxOff = bin.put<uint16_t>({0, 1, 2});
+    size_t pngOff = bin.putBytes(kPng2x2);
+
+    std::string json = R"({
+      "asset":{"version":"2.0"},
+      "extensionsUsed":["KHR_texture_transform"],
+      "buffers":[{"byteLength":)" + std::to_string(bin.data.size()) + R"(}],
+      "bufferViews":[
+        {"buffer":0,"byteOffset":)" + std::to_string(posOff) + R"(,"byteLength":36},
+        {"buffer":0,"byteOffset":)" + std::to_string(uvOff) + R"(,"byteLength":24},
+        {"buffer":0,"byteOffset":)" + std::to_string(idxOff) + R"(,"byteLength":6},
+        {"buffer":0,"byteOffset":)" + std::to_string(pngOff) + R"(,"byteLength":)" + std::to_string(kPng2x2.size()) + R"(}],
+      "accessors":[
+        {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+        {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"},
+        {"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}],
+      "images":[{"bufferView":3,"mimeType":"image/png"}],
+      "textures":[{"source":0}],
+      "materials":[{
+        "pbrMetallicRoughness":{"baseColorTexture":{"index":0}},
+        "normalTexture":{"index":0,"scale":0.5,
+                         "extensions":{"KHR_texture_transform":{"scale":[2,2]}}}}],
+      "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]}],
+      "nodes":[{"mesh":0}],
+      "scenes":[{"nodes":[0]}]
+    })";
+
+    GLTFLoader loader;
+    auto res = loader.load(makeGlb(json, bin.data));
+
+    REQUIRE(res);
+    auto* mesh = firstMesh(res->scene.get());
+    REQUIRE(mesh);
+    auto mat = std::dynamic_pointer_cast<MeshStandardMaterial>(mesh->material());
+    REQUIRE(mat);
+    REQUIRE(mat->map);
+    REQUIRE(mat->normalMap);
+    CHECK_FALSE(mat->map->flipY);
+    CHECK_FALSE(mat->normalMap->flipY);
+    CHECK(mat->normalMap != mat->map);// the transformed copy
+    CHECK_THAT(mat->normalMap->repeat.x, Catch::Matchers::WithinAbs(2.f, 1e-6));
+    // The scale is the document's, both axes: the renderer, not the
+    // material, accounts for the row order.
+    CHECK_THAT(mat->normalScale.x, Catch::Matchers::WithinAbs(0.5f, 1e-6));
+    CHECK_THAT(mat->normalScale.y, Catch::Matchers::WithinAbs(0.5f, 1e-6));
+}
+
 // MSFT_texture_dds: the DDS stays block-compressed, and its rows keep the
 // top-down order the file stores them in (glTF's UV origin is the top-left),
 // where DDSLoader on its own flips them for the bottom-up convention.
@@ -433,6 +489,7 @@ TEST_CASE("GLTFLoader reads a block-compressed image from MSFT_texture_dds") {
     CHECK(mat->map->colorSpace == ColorSpace::sRGB);
     // A mipmap filter must not ask for mips the compressed blocks cannot make.
     CHECK(mat->map->generateMipmaps == false);
+    CHECK_FALSE(mat->map->flipY);
 }
 
 // EXT_texture_webp keeps the image index INSIDE the extension, and an asset that

@@ -138,20 +138,44 @@ def orthonormal(R):
     return u @ vt
 
 
+_I3 = np.eye(3)
+
+
+def turned(R, wx, wy, wz):
+    """orthonormal(R @ rodrigues(w)), w = (wx, wy, wz): the rotation R turned by w, kept a rotation. To rounding
+    the same, in a fraction of the time: the product of two rotations is one to rounding, and so close one Newton
+    step of the polar factor is the SVD's."""
+    th = math.sqrt(wx * wx + wy * wy + wz * wz)
+    if th >= 1e-12:
+        kx, ky, kz = wx / th, wy / th, wz / th
+        s, c = math.sin(th), 1.0 - math.cos(th)
+        R = R @ np.array(((1.0 - c * (ky * ky + kz * kz), c * kx * ky - s * kz, c * kx * kz + s * ky),
+                          (c * kx * ky + s * kz, 1.0 - c * (kx * kx + kz * kz), c * ky * kz - s * kx),
+                          (c * kx * kz - s * ky, c * ky * kz + s * kx, 1.0 - c * (kx * kx + ky * ky))))
+    G = R.T @ R - _I3
+    (g00, g01, g02), (_, g11, g12), (_, _, g22) = G.tolist()
+    if max(abs(g00), abs(g01), abs(g02), abs(g11), abs(g12), abs(g22)) > 1e-6:      # set from outside: far from one
+        return orthonormal(R)
+    return R - 0.5 * (R @ G)
+
+
 def quat_of(R):
-    """(x, y, z, w) of a rotation matrix."""
-    t = R[0, 0] + R[1, 1] + R[2, 2]
+    """(x, y, z, w) of a rotation matrix: a 3x3 array, or its three rows."""
+    # on plain floats: nine reads of a numpy element cost more than the formula
+    M = R.tolist() if isinstance(R, np.ndarray) else R
+    (r00, r01, r02), (r10, r11, r12), (r20, r21, r22) = M
+    t = r00 + r11 + r22
     if t > 0.0:
         s = math.sqrt(t + 1.0) * 2.0
-        return ((R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s, 0.25 * s)
-    i = int(np.argmax([R[0, 0], R[1, 1], R[2, 2]]))
+        return ((r21 - r12) / s, (r02 - r20) / s, (r10 - r01) / s, 0.25 * s)
+    i = max(range(3), key=lambda n: M[n][n])
     j, k = (i + 1) % 3, (i + 2) % 3
-    s = math.sqrt(1.0 + R[i, i] - R[j, j] - R[k, k]) * 2.0
+    s = math.sqrt(1.0 + M[i][i] - M[j][j] - M[k][k]) * 2.0
     q = [0.0, 0.0, 0.0, 0.0]
     q[i] = 0.25 * s
-    q[j] = (R[j, i] + R[i, j]) / s
-    q[k] = (R[k, i] + R[i, k]) / s
-    q[3] = (R[k, j] - R[j, k]) / s
+    q[j] = (M[j][i] + M[i][j]) / s
+    q[k] = (M[k][i] + M[i][k]) / s
+    q[3] = (M[k][j] - M[j][k]) / s
     return tuple(q)
 
 
@@ -281,15 +305,23 @@ class StripHull:
         self.psi = 0.0                         # heading, rad clockwise from north (NED)
 
     # ---- the sea under her
+    presampled = False                         # sample_hulls() has read the water for the next advance()
+
     def probe_points(self):
         """World XZ under each half-section's probe, at the CoG's height."""
-        rel = np.stack([self.sx - self.cog[0], np.zeros(len(self.sx)), self.side * self.probe_z - self.cog[2]], axis=1)
+        rel = np.zeros((len(self.sx), 3))
+        rel[:, 0] = self.sx - self.cog[0]
+        rel[:, 2] = self.side * self.probe_z - self.cog[2]
         return self.p + rel @ self.R.T
 
     def sample_water(self):
-        self.pts = pts = self.probe_points()
-        self.water = sea_heights(self.ocean, pts[:, 0], pts[:, 2], self.mask)
+        pts = self.probe_points()
+        self.take_water(pts, sea_heights(self.ocean, pts[:, 0], pts[:, 2], self.mask))
         return pts
+
+    def take_water(self, pts, water):
+        """The sea's heights at pts, her probe points (a subclass's own reading of them goes here)."""
+        self.pts, self.water = pts, water
 
     def seat(self, x, z, heading):
         """Drop her on her design waterline and trim at (x, z), heading, at rest."""
@@ -310,40 +342,50 @@ class StripHull:
     def dp_loads(self, vb):
         """Vessel-frame force and moment of the DP: a horizontal PD toward the target (world),
         the target's velocity and acceleration fed forward, and the heave, roll and pitch damping."""
-        R, v, w = self.R, self.v, self.w
+        (r00, r01, r02), (_, _, _), (r20, r21, r22) = self.R.tolist()
+        (vx, _, vz), (w0, w1, w2), (px, _, pz) = self.v.tolist(), self.w.tolist(), self.p.tolist()
         tx, tz, th = self.target
         tvx, tvz, trate = self.target_v
         wn, ze = self.wn_xy, self.zeta
-        acc = np.array([self.target_a[0] + wn * wn * (tx - self.p[0]) + 2 * ze * wn * (tvx - v[0]), 0.0,
-                        self.target_a[1] + wn * wn * (tz - self.p[2]) + 2 * ze * wn * (tvz - v[2])])
-        F_dp = self.mass * 1.3 * acc
-        hd = attitude(R)[0]
+        k = self.mass * 1.3
+        ax = k * (self.target_a[0] + wn * wn * (tx - px) + 2 * ze * wn * (tvx - vx))       # the DP's force, world
+        az = k * (self.target_a[1] + wn * wn * (tz - pz) + 2 * ze * wn * (tvz - vz))
+        hd = math.atan2(-r20, r00)             # attitude(R)[0]
         wy = self.wn_yaw
-        M_yaw = self.i_eff[1] * (wy * wy * wrap(th - hd) + 2 * ze * wy * (trate - w[1]))
-        Fb = np.array([0.0, -self.c_heave * vb[1], 0.0]) + R.T @ F_dp
-        Mb = np.array([-self.c_roll * w[0], M_yaw, -self.c_pitch * w[2]])
+        M_yaw = self.i_eff[1] * (wy * wy * wrap(th - hd) + 2 * ze * wy * (trate - w1))
+        # that force in the vessel's frame (R^T F), and the heave damping
+        Fb = np.array((r00 * ax + r20 * az, -self.c_heave * vb[1] + (r01 * ax + r21 * az), r02 * ax + r22 * az))
+        Mb = np.array((-self.c_roll * w0, M_yaw, -self.c_pitch * w2))
         return Fb, Mb
 
     def buoyancy(self):
         """The strips' buoyancy less the weight, world frame: (force, moment about the CoG, each
         half-section's immersed area). Sets self.buoy."""
-        R = self.R
-        cog, sx, side = self.cog, self.sx, self.side
+        (r00, r01, r02), (r10, r11, r12), (r20, r21, r22) = self.R.tolist()
+        cx, cy, cz = self.cog.tolist()
+        side = self.side
         # buoyancy: each half-section at its own water level, in vessel y
-        rx, rz = sx - cog[0], side * self.probe_z - cog[2]
-        yb = cog[1] + (self.water - self.p[1] - R[1, 0] * rx - R[1, 2] * rz) / max(R[1, 1], 0.3)
-        t = np.clip((yb - self.h0) / self.dh, 0.0, self.nh - 1.001)
+        rx, rz = self.sx - cx, side * self.probe_z - cz
+        yb = cy + (self.water - self.p[1] - r10 * rx - r12 * rz) / max(r11, 0.3)
+        t = np.minimum(np.maximum((yb - self.h0) / self.dh, 0.0), self.nh - 1.001)      # np.clip, without its cost a call
         i = t.astype(np.intp)
         f = t - i
-        row = self.row
-        area = self.tab_a[row, i] + (self.tab_a[row, i + 1] - self.tab_a[row, i]) * f
-        zc = self.tab_z[row, i] + (self.tab_z[row, i + 1] - self.tab_z[row, i]) * f
-        yc = self.tab_y[row, i] + (self.tab_y[row, i + 1] - self.tab_y[row, i]) * f
+        k = self.row * self.tab_a.shape[1] + i      # the tables read flat: each half-section's row, then its height
+        tab = self.tab_a.ravel()
+        lo = tab.take(k)
+        area = lo + (tab.take(k + 1) - lo) * f
+        tab = self.tab_z.ravel()
+        lo = tab.take(k)
+        zc = lo + (tab.take(k + 1) - lo) * f
+        tab = self.tab_y.ravel()
+        lo = tab.take(k)
+        yc = lo + (tab.take(k + 1) - lo) * f
         fb = self.rho * self.g * self.dx * area
-        arm = np.stack([sx - cog[0], yc - cog[1], side * zc - cog[2]], axis=1) @ R.T
-        F = np.array([0.0, float(fb.sum()) - self.mass * self.g, 0.0])
-        tau = np.array([-float(arm[:, 2] @ fb), 0.0, float(arm[:, 0] @ fb)])     # sum r x (0, fb, 0)
-        self.buoy = float(fb.sum())
+        ay, az = yc - cy, side * zc - cz       # each part's arm from the CoG (rx ahead), turned to the world's x and z
+        total = float(fb.sum())
+        F = np.array((0.0, total - self.mass * self.g, 0.0))
+        tau = np.array((-float((r20 * rx + r21 * ay + r22 * az) @ fb), 0.0, float((r00 * rx + r01 * ay + r02 * az) @ fb)))     # sum r x (0, fb, 0)
+        self.buoy = total
         return F, tau, area
 
     def step(self, dt):
@@ -352,20 +394,35 @@ class StripHull:
             return self.step_manoeuvring(dt)
         R, v, w = self.R, self.v, self.w
         F, tau, area = self.buoyancy()
+        # on plain floats from here: numpy's cost a call on three numbers would be most of a substep
+        (r00, r01, r02), (r10, r11, r12), (r20, r21, r22) = R.tolist()
+        vx, vy, vz = v.tolist()
         # vessel-frame loads from everything but buoyancy and gravity, damping included
-        vb = R.T @ v
+        vb = np.array((r00 * vx + r10 * vy + r20 * vz, r01 * vx + r11 * vy + r21 * vz, r02 * vx + r12 * vy + r22 * vz))
         self.u = vb[0]
         Fb, Mb = self.dp_loads(vb) if self.drive is None else self.drive.loads(vb, w, area)
         # integrate: forces in the vessel frame against the per-axis added mass
-        tb = R.T @ tau
-        Fv = R.T @ F + Fb
-        tv = tb + Mb
-        self.balance = (vb, w, tb, Mb)
-        self.v = v + (R @ (Fv / self.m_eff)) * dt
-        self.p = self.p + self.v * dt
-        Iw = self.i_eff * w
-        self.w = w + (tv - np.cross(w, Iw)) / self.i_eff * dt
-        self.R = orthonormal(R @ rodrigues(self.w * dt))
+        (qx, qy, qz), (Fx, Fy, Fz) = tau.tolist(), F.tolist()
+        tb = (r00 * qx + r10 * qy + r20 * qz, r01 * qx + r11 * qy + r21 * qz, r02 * qx + r12 * qy + r22 * qz)
+        fb0, fb1, fb2 = np.asarray(Fb, float).tolist()
+        mb0, mb1, mb2 = np.asarray(Mb, float).tolist()
+        m0, m1, m2 = self.m_eff.tolist()
+        a0 = (r00 * Fx + r10 * Fy + r20 * Fz + fb0) / m0
+        a1 = (r01 * Fx + r11 * Fy + r21 * Fz + fb1) / m1
+        a2 = (r02 * Fx + r12 * Fy + r22 * Fz + fb2) / m2
+        self.balance = (vb, w, np.array(tb), Mb)
+        vx += (r00 * a0 + r01 * a1 + r02 * a2) * dt
+        vy += (r10 * a0 + r11 * a1 + r12 * a2) * dt
+        vz += (r20 * a0 + r21 * a1 + r22 * a2) * dt
+        self.v = np.array((vx, vy, vz))
+        px, py, pz = self.p.tolist()
+        self.p = np.array((px + vx * dt, py + vy * dt, pz + vz * dt))
+        (w0, w1, w2), (i0, i1, i2) = w.tolist(), self.i_eff.tolist()
+        h0, h1, h2 = i0 * w0, i1 * w1, i2 * w2                   # the angular momentum, vessel frame
+        w0, w1, w2 = (w0 + (tb[0] + mb0 - (w1 * h2 - w2 * h1)) / i0 * dt, w1 + (tb[1] + mb1 - (w2 * h0 - w0 * h2)) / i1 * dt,
+                      w2 + (tb[2] + mb2 - (w0 * h1 - w1 * h0)) / i2 * dt)
+        self.w = np.array((w0, w1, w2))
+        self.R = turned(R, w0 * dt, w1 * dt, w2 * dt)
 
     # ---- MANOEUVRING (opt-in)
     def mass_3dof(self):
@@ -425,8 +482,11 @@ class StripHull:
         self.psi = psi
 
     def advance(self, dt, substeps=1):
-        """Sample the (already rendered) sea, then step. Logs draft, trim, roll."""
-        self.sample_water()
+        """Sample the (already rendered) sea (unless sample_hulls() just has), then step. Logs draft, trim, roll."""
+        if self.presampled:
+            self.presampled = False
+        else:
+            self.sample_water()
         for _ in range(substeps):
             self.step(dt / substeps)
         r = self.readout()
@@ -434,8 +494,7 @@ class StripHull:
 
     # ---- scene
     def place(self, obj):
-        o = self.p - self.R @ self.cog
-        obj.position.set(float(o[0]), float(o[1]), float(o[2]))
+        obj.position.set(*(self.p - self.R @ self.cog).tolist())
         obj.quaternion.set(*quat_of(self.R))
 
     def to_world(self, pv):
@@ -447,23 +506,35 @@ class StripHull:
         under her, least squares over the points the water was last read at. on=False takes the
         footprint away. Returns its centre (world) and the ocean's heading for her."""
         hl, hb, xc = self.excl
-        fwd = self.R[:, 0]
-        yaw_ex = math.atan2(fwd[0], fwd[2])          # the ocean's heading: forward = (sin, cos)
-        s_ex = np.array([math.cos(yaw_ex), -math.sin(yaw_ex)])
+        fx, fy, fz = self.R[:, 0].tolist()
+        yaw_ex = math.atan2(fx, fz)                  # the ocean's heading: forward = (sin, cos)
         c = self.to_world([xc, 0.0, 0.0])
         pts = self.pts if self.pts is not None else self.probe_points()
-        A = np.stack([np.ones(len(pts)), pts[:, 0] - c[0], pts[:, 2] - c[2]], axis=1)
-        h0, gx, gz = np.linalg.lstsq(A, self.water, rcond=None)[0]
+        # the plane h0 + gx dx + gz dz about the footprint's centre, by the normal equations taken about the
+        # points' own mean: numpy's lstsq costs several times as much as all of this
+        dx, dz = pts[:, 0] - c[0], pts[:, 2] - c[2]
+        n = len(pts)
+        mx, mz, mh = float(dx.sum()) / n, float(dz.sum()) / n, float(self.water.sum()) / n
+        ex, ez, eh = dx - mx, dz - mz, self.water - mh
+        sxx, sxz, szz = float(ex @ ex), float(ex @ ez), float(ez @ ez)
+        det = sxx * szz - sxz * sxz
+        if det > 1e-9 * sxx * szz:
+            sxh, szh = float(ex @ eh), float(ez @ eh)
+            gx, gz = (szz * sxh - sxz * szh) / det, (sxx * szh - sxz * sxh) / det
+            h0 = mh - gx * mx - gz * mz
+        else:                                        # the points on one line: lstsq's smallest solution
+            h0, gx, gz = np.linalg.lstsq(np.stack([np.ones(len(pts)), dx, dz], axis=1), self.water, rcond=None)[0]
         target.hull_exclusion.set_pose(float(c[0]), float(c[2]), float(h0), yaw=yaw_ex,
-                                       pitch=math.atan(gx * fwd[0] + gz * fwd[2]),
-                                       roll=math.atan(gx * s_ex[0] + gz * s_ex[1]),
+                                       pitch=math.atan(gx * fx + gz * fz),
+                                       roll=math.atan(gx * math.cos(yaw_ex) - gz * math.sin(yaw_ex)),
                                        half_length=hl if on else 0.0, half_beam=hb)
         return c, yaw_ex
 
     def readout(self):
         hd, pitch, roll = attitude(self.R)
-        wl = float(np.mean(self.water))
-        low = float(self.to_world([0.0, self.lowest, 0.0])[1])
+        wl = float(self.water.sum()) / len(self.water)
+        (r10, r11, r12), (cx, cy, cz) = self.R[1].tolist(), self.cog.tolist()
+        low = float(self.p[1]) - r10 * cx + r11 * (self.lowest - cy) - r12 * cz      # to_world of her lowest point
         return {"heading": math.degrees(hd), "trim": math.degrees(pitch), "roll": math.degrees(roll),
                 "draft": wl - low}
 
@@ -472,6 +543,26 @@ class StripHull:
         return (f"{self.boat}: {self.mass:.0f} kg, draft {a[:, 0].mean():.3f} m (range {a[:, 0].min():.3f}"
                 f"..{a[:, 0].max():.3f}), trim {a[:, 1].min():+.2f}..{a[:, 1].max():+.2f} deg, "
                 f"roll {a[:, 2].min():+.2f}..{a[:, 2].max():+.2f} deg")
+
+
+def sample_hulls(hulls):
+    """Every hull's sample_water() with one call on each sea (and cascade mask) for all their points, before each
+    one's advance(): a call a hull spends more in waking the sea's threads than in the sampling. A hull with a
+    sample_water or an advance of its own is left to read for itself."""
+    batches = {}
+    for h in hulls:
+        if (isinstance(h, StripHull) and type(h).sample_water is StripHull.sample_water and type(h).advance is StripHull.advance
+                and not {"sample_water", "advance"} & vars(h).keys()):
+            batches.setdefault((id(h.ocean), h.mask), []).append((h, h.probe_points()))
+    for batch in batches.values():
+        ocean, mask = batch[0][0].ocean, batch[0][0].mask
+        pts = np.concatenate([p for _, p in batch])
+        water = sea_heights(ocean, pts[:, 0], pts[:, 2], mask)
+        end = 0
+        for h, p in batch:
+            start, end = end, end + len(p)
+            h.take_water(p, water[start:end])
+            h.presampled = True
 
 
 # --------------------------------------------------------------------------- #
@@ -1481,43 +1572,55 @@ class Wash:
             self.clear()
             return
         h = self.hull
-        fwd = np.array([h.R[0, 0], h.R[2, 0]])
-        fwd /= max(float(np.linalg.norm(fwd)), 1e-9)
+        # her state as plain floats: this runs for every boat every frame, and on two or three numbers numpy's
+        # cost a call would be most of it
+        (r00, r01, r02), (r10, r11, r12), (r20, r21, r22) = h.R.tolist()
+        px, py, pz = h.p.tolist()
+        vx, vy, vz = h.v.tolist()
+        gx, gy, gz = h.cog.tolist()
+
+        def world(a):                          # h.to_world
+            x, y, z = float(a[0]) - gx, float(a[1]) - gy, float(a[2]) - gz
+            return px + r00 * x + r01 * y + r02 * z, py + r10 * x + r11 * y + r12 * z, pz + r20 * x + r21 * y + r22 * z
+
+        n = max(math.hypot(r00, r20), 1e-9)
+        fx, fz = r00 / n, r20 / n              # her heading on the water
         loa = h.spec["principal"]["loa"]
         # she sits a length inside its leading edge; the rest of it lies astern
-        c = h.p[[0, 2]] - fwd * (0.5 * self.size - 0.08 * self.size - loa)
-        self.patch.set(float(c[0]), float(c[1]), float(self.size))
+        back = 0.5 * self.size - 0.08 * self.size - loa
+        self.patch.set(px - fx * back, pz - fz * back, float(self.size))
         texel = self.size / max(self.ocean.wake_field.resolution, 1)
         self.ripples = getattr(self.ocean.wake_field, "ripple_resolution", 0) > 0
         if self.ripples:                       # her waves' window: she sits a fifth of it inside its leading edge
-            cr = h.p[[0, 2]] - fwd * (0.3 * self.ripple_size)
-            self.patch.set_ripples(float(cr[0]), float(cr[1]), float(self.ripple_size))
+            back = 0.3 * self.ripple_size
+            self.patch.set_ripples(px - fx * back, pz - fz * back, float(self.ripple_size))
         self.t += dt
         for name in [n for n in self.last if n.startswith("put:") and n not in self.put_names]:
             del self.last[name]                # it was not put last frame: its trail has ended
         self.put_names = set()
-        u = float(h.R[:, 0] @ h.v)
-        vb = h.v[[0, 2]]
+        u = r00 * vx + r10 * vy + r20 * vz
         widest = 0.0
 
         for k, (name, at, force, r0, jet) in enumerate(self.drive.thrusts(u) if self.drive is not None else ()):
-            t = float(np.linalg.norm(force))
+            ax, ay, az = float(force[0]), float(force[1]), float(force[2])
+            t = math.sqrt(ax * ax + ay * ay + az * az)
             if t < 1e-3:
                 self.last.pop(name, None)
                 self.last.pop(name + "_disc", None)
                 self.last.pop(name + "_film", None)
                 continue
-            line = -(h.R @ (np.asarray(force, float) / t))       # the race runs against the force (world)
-            d = line[[0, 2]]
-            d /= max(float(np.linalg.norm(d)), 1e-9)
-            q = h.to_world(at)
-            depth = float(self.ocean.sample_height(float(q[0]), float(q[2]), h.mask)) - float(q[1])
+            dx = -(r00 * ax + r01 * ay + r02 * az) / t           # the race runs against the force (world)
+            dz = -(r20 * ax + r21 * ay + r22 * az) / t
+            n = max(math.hypot(dx, dz), 1e-9)
+            dx, dz = dx / n, dz / n
+            qx, qy, qz = world(at)
+            depth = float(self.ocean.sample_height(qx, qz, h.mask)) - qy
             if depth < -r0:                                      # out of the water: it draws air and makes no race
                 self.last.pop(name, None)
                 self.last.pop(name + "_disc", None)
                 self.last.pop(name + "_film", None)
                 continue
-            w = race(t, -float(vb @ d), math.pi * r0 * r0, jet)
+            w = race(t, -(vx * dx + vz * dz), math.pi * r0 * r0, jet)
             if w < 0.02:
                 self.last.pop(name, None)
                 self.last.pop(name + "_disc", None)
@@ -1528,9 +1631,10 @@ class Wash:
             rs = r0 + self.SPREAD * run
             ws = w * r0 / rs                                     # momentum kept, spread over the wider race
             ts = run / max(0.5 * (w + ws), 1e-3)
-            p = q[[0, 2]] - vb * ts + d * run                    # where that water is when it gets there
             a, b = 1.7 * self.t + 2.4 * k, 3.1 * self.t + 4.1 * k
-            p = p + np.array([-d[1], d[0]]) * (self.WANDER * rs * (math.sin(a) + 0.6 * math.sin(b)) / 1.6)
+            stray = self.WANDER * rs * (math.sin(a) + 0.6 * math.sin(b)) / 1.6
+            # where that water is when it gets there
+            p = (qx - vx * ts + dx * run - dz * stray, qz - vz * ts + dz * run + dx * stray)
             fr = self.air * w * w / (self.G * max(cover, 0.02))
             aer = 1.0 - math.exp(-(fr / 2.5) ** 2)
             foam = 1.0 - math.exp(-max(fr - 1.5, 0.0) ** 2 / 20.0)
@@ -1542,15 +1646,15 @@ class Wash:
                 aer = self.JET_AIR * x
                 foam = self.JET_FILM * x * x                     # the film comes up where the cloud is dense
                 widest = max(widest, self.JET_WIDEN * rs)
-                self._put(name + "_film", p, d * ws, max(rs, 1.25 * texel), foam, 0.0, 0.0, 0.0)
-                self._put(name, p, d * ws, max(self.JET_WIDEN * rs, 1.25 * texel), 0.0, aer, turb, min(turb / 0.05, 1.0))
+                self._put(name + "_film", p, (dx * ws, dz * ws), max(rs, 1.25 * texel), foam, 0.0, 0.0, 0.0)
+                self._put(name, p, (dx * ws, dz * ws), max(self.JET_WIDEN * rs, 1.25 * texel), 0.0, aer, turb, min(turb / 0.05, 1.0))
                 if os.environ.get("JET_WAKE_DEBUG") and int(self.t / 2.0) != int((self.t - dt) / 2.0):
                     print(f"[jetwake] {h.boat} t {self.t:.1f} u {u:.2f} race {w:.2f} cover {cover:.3f} fr {fr:.1f} "
                           f"rs {rs:.3f} air {aer:.3f} film {foam:.3f}", flush=True)
             else:
-                self._put(name, p, d * ws, max(rs, 1.25 * texel), foam, aer, turb, min(turb / 0.05, 1.0))
+                self._put(name, p, (dx * ws, dz * ws), max(rs, 1.25 * texel), foam, aer, turb, min(turb / 0.05, 1.0))
             if run > 2.0 * r0:                                   # over the disc: its air, through the water above it
-                self._put(name + "_disc", q[[0, 2]], d * (0.4 * w), max(1.3 * r0, 1.25 * texel), 0.0,
+                self._put(name + "_disc", (qx, qz), (dx * (0.4 * w), dz * (0.4 * w)), max(1.3 * r0, 1.25 * texel), 0.0,
                           0.6 * aer * math.exp(-1.2 * cover), 0.0, 0.0)
             else:
                 self.last.pop(name + "_disc", None)
@@ -1575,8 +1679,8 @@ class Wash:
             turb = 0.07 * abs(u)
             if self.transom and u > 0.0:                         # TR_*: on her transom's own Froude number instead
                 Lh = self.lines
-                q = h.to_world([Lh["x_transom"], Lh["keel_transom"], 0.0])
-                tt = max(float(self.ocean.sample_height(float(q[0]), float(q[2]), h.mask)) - float(q[1]), 0.02)
+                qx, qy, qz = world((Lh["x_transom"], Lh["keel_transom"], 0.0))
+                tt = max(float(self.ocean.sample_height(qx, qz, h.mask)) - qy, 0.02)
                 ft = u / math.sqrt(self.G * tt)
                 dry = smoothstep(self.TR_DRY[0], self.TR_DRY[1], ft)
                 eddy = smoothstep(self.TR_EDDY[0], self.TR_EDDY[1], ft) * (1.0 - dry)
@@ -1585,8 +1689,8 @@ class Wash:
                 turb = max(turb, 0.15 * u * eddy)                # the eddy churns at a share of her speed (assumed)
                 self.report["transom"] = {"T": tt, "F_T": ft, "dry": dry, "eddy": eddy}
             for k, z in enumerate((-zs, zs) if zs > 0.0 else (0.0,)):
-                q = h.to_world([xc - math.copysign(hl, u), h.design["waterline_y_at_x0"], z])
-                self._put(f"hull_{k}", q[[0, 2]], 0.15 * vb, max(rh, 1.25 * texel), foam, air, turb, lane)
+                qx, _, qz = world((xc - math.copysign(hl, u), h.design["waterline_y_at_x0"], z))
+                self._put(f"hull_{k}", (qx, qz), (0.15 * vx, 0.15 * vz), max(rh, 1.25 * texel), foam, air, turb, lane)
         else:
             for k in range(2):
                 self.last.pop(f"hull_{k}", None)
@@ -1612,13 +1716,13 @@ class Wash:
                 for j, z in enumerate(zs):
                     q = h.to_world([x, wl, z])
                     self._put(f"thick_{k}_{j}", q[[0, 2]], (0.0, 0.0), r, 0.0, 0.0, 0.0, 0.0,
-                              axis=fwd * half, draft=d, flux=-u * dA / len(zs))
+                              axis=(fx * half, fz * half), draft=d, flux=-u * dA / len(zs))
             if tr is not None:                 # what her transom leaves open, closed over U^2 / g behind it (ASSUMED)
                 l = max(u * u / self.G, tr[3])
                 for j, z in enumerate(zs):
                     q = h.to_world([tr[0] - 0.5 * l, wl, z])
                     self._put(f"thick_close_{j}", q[[0, 2]], (0.0, 0.0), 0.5 * tr[3], 0.0, 0.0, 0.0, 0.0,
-                              axis=fwd * (0.5 * l), draft=tr[2], flux=-u * tr[1] / len(zs))
+                              axis=(fx * (0.5 * l), fz * (0.5 * l)), draft=tr[2], flux=-u * tr[1] / len(zs))
 
         # her weight on the water, laid out along her hulls: what makes her waves
         elif self.ripples:
@@ -1629,7 +1733,8 @@ class Wash:
                 # (1 - e^(-kT)) / kT, which the wake field applies to each strip's push at its own draft.
                 self.drafts = self.strip_drafts() if self.waves_draft else [0.0] * len(self.strips)
             wl = h.design["waterline_y_at_x0"]
+            weight = h.mass * self.G
             for k, (x, z, share, r, half) in enumerate(self.strips):
-                q = h.to_world([x, wl, z])
-                self._put(f"weight_{k}", q[[0, 2]], (0.0, 0.0), r, 0.0, 0.0, 0.0, 0.0,
-                          push=h.mass * self.G * share, axis=fwd * half, draft=self.drafts[k])
+                qx, _, qz = world((x, wl, z))
+                self._put(f"weight_{k}", (qx, qz), (0.0, 0.0), r, 0.0, 0.0, 0.0, 0.0,
+                          push=weight * share, axis=(fx * half, fz * half), draft=self.drafts[k])

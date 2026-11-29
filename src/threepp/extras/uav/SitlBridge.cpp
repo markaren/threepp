@@ -177,9 +177,18 @@ namespace threepp::uav {
     void SitlBridge::sendState(const FdmState& s) {
         if (impl_->sock == invalidSocket || !impl_->connected) return;
 
-        char json[512];
-        int len = std::snprintf(
-                json, sizeof json,
+        // %.9f of a double runs to some 320 characters, and a diverged
+        // simulation sends exactly such values: the buffer holds every field at
+        // that length, and a reply that still does not fit is dropped rather
+        // than written past the end.
+        char json[8192];
+        std::size_t len = 0;
+        const auto append = [&](const char* format, auto... values) {
+            if (len >= sizeof json) return;
+            const int n = std::snprintf(json + len, sizeof json - len, format, values...);
+            len = n < 0 ? sizeof json : len + static_cast<std::size_t>(n);
+        };
+        append(
                 "{\"timestamp\":%.9f,"
                 "\"imu\":{\"gyro\":[%.9f,%.9f,%.9f],\"accel_body\":[%.9f,%.9f,%.9f]},"
                 "\"position\":[%.9f,%.9f,%.9f],"
@@ -192,24 +201,22 @@ namespace threepp::uav {
                 s.velocityNed[0], s.velocityNed[1], s.velocityNed[2],
                 s.attitudeRpy[0], s.attitudeRpy[1], s.attitudeRpy[2]);
         if (!std::isnan(s.rangefinderM)) {
-            len += std::snprintf(json + len, sizeof json - len, ",\"rng_1\":%.3f", s.rangefinderM);
+            append(",\"rng_1\":%.3f", s.rangefinderM);
         }
         if (!std::isnan(s.airspeed)) {
-            len += std::snprintf(json + len, sizeof json - len, ",\"airspeed\":%.3f", s.airspeed);
+            append(",\"airspeed\":%.3f", s.airspeed);
         }
         if (!std::isnan(s.windNed[0])) {
-            len += std::snprintf(json + len, sizeof json - len,
-                                 ",\"velocity_wind\":[%.3f,%.3f,%.3f]",
-                                 s.windNed[0], s.windNed[1], s.windNed[2]);
+            append(",\"velocity_wind\":[%.3f,%.3f,%.3f]", s.windNed[0], s.windNed[1], s.windNed[2]);
         }
         if (!std::isnan(s.batteryV)) {
-            len += std::snprintf(json + len, sizeof json - len,
-                                 ",\"battery\":{\"voltage\":%.2f,\"current\":%.2f}",
-                                 s.batteryV, std::isnan(s.batteryA) ? 0.0 : s.batteryA);
+            append(",\"battery\":{\"voltage\":%.2f,\"current\":%.2f}",
+                   s.batteryV, std::isnan(s.batteryA) ? 0.0 : s.batteryA);
         }
-        len += std::snprintf(json + len, sizeof json - len, "}\n");
+        append("%s", "}\n");
+        if (len >= sizeof json) return;
 
-        ::sendto(impl_->sock, json, len, 0,
+        ::sendto(impl_->sock, json, static_cast<int>(len), 0,
                  reinterpret_cast<const sockaddr*>(&impl_->peer), sizeof impl_->peer);
     }
 

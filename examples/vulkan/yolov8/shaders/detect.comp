@@ -35,14 +35,6 @@ void main() {
     uint hw         = p.grid_h * p.grid_w;
     uint anchor_idx = gy * p.grid_w + gx;
 
-    float dl = dfl_side(anchor_idx, hw, 0u);
-    float dt = dfl_side(anchor_idx, hw, 1u);
-    float dr = dfl_side(anchor_idx, hw, 2u);
-    float db = dfl_side(anchor_idx, hw, 3u);
-
-    float cx = (float(gx) + 0.5) * p.stride;
-    float cy = (float(gy) + 0.5) * p.stride;
-
     float max_cls = -1.0e38;
     uint  cls_id  = 0u;
     for (uint i = 0u; i < p.num_classes; i++) {
@@ -55,6 +47,15 @@ void main() {
 
     uint slot = atomicAdd(counter, 1u);
     if (slot >= p.max_dets) return;
+
+    // The box, only for an anchor that is kept.
+    float dl = dfl_side(anchor_idx, hw, 0u);
+    float dt = dfl_side(anchor_idx, hw, 1u);
+    float dr = dfl_side(anchor_idx, hw, 2u);
+    float db = dfl_side(anchor_idx, hw, 3u);
+
+    float cx = (float(gx) + 0.5) * p.stride;
+    float cy = (float(gy) + 0.5) * p.stride;
 
     uint base = slot * 6u;
     dets[base + 0u] = cx - dl * p.stride;

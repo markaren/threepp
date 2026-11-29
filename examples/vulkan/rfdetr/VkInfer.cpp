@@ -1,8 +1,11 @@
 #include "VkInfer.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -19,8 +22,52 @@ namespace {
 
 }// namespace
 
-VkInfer::VkInfer(VkDevice device, VkPhysicalDevice phys, VkQueue queue, uint32_t queueFamily)
+VkInfer::VkInfer(VkInstance instance, VkDevice device, VkPhysicalDevice phys, VkQueue queue, uint32_t queueFamily)
     : device_(device), phys_(phys), queue_(queue), queueFamily_(queueFamily) {
+
+    detectCoopMat_(instance);
+
+    {
+        VkPhysicalDeviceSubgroupProperties sg{};
+        sg.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+        VkPhysicalDeviceProperties2 p2{};
+        p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        p2.pNext = &sg;
+        vkGetPhysicalDeviceProperties2(phys_, &p2);
+        subgroupClustered_ = (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0 &&
+                             (sg.supportedOperations & VK_SUBGROUP_FEATURE_CLUSTERED_BIT) != 0 &&
+                             sg.subgroupSize >= 8;// the fused attention reduces over clusters of 8
+    }
+    {
+        // The SM / CU count, from the vendor extension that reports it (queried, not enabled).
+        uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> exts(n);
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &n, exts.data());
+        auto has = [&](const char* name) {
+            return std::any_of(exts.begin(), exts.end(),
+                               [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, name) == 0; });
+        };
+        uint32_t sms = 0;
+        if (has(VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME)) {
+            VkPhysicalDeviceShaderSMBuiltinsPropertiesNV sm{};
+            sm.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV;
+            VkPhysicalDeviceProperties2 p2{};
+            p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            p2.pNext = &sm;
+            vkGetPhysicalDeviceProperties2(phys_, &p2);
+            sms = sm.shaderSMCount;
+        } else if (has(VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME)) {
+            VkPhysicalDeviceShaderCorePropertiesAMD cp{};
+            cp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CORE_PROPERTIES_AMD;
+            VkPhysicalDeviceProperties2 p2{};
+            p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            p2.pNext = &cp;
+            vkGetPhysicalDeviceProperties2(phys_, &p2);
+            sms = cp.shaderEngineCount * cp.shaderArraysPerEngineCount * cp.computeUnitsPerShaderArray;
+        }
+        if (sms > 0) smCount_ = sms;
+    }
 
     VkCommandPoolCreateInfo cpci{};
     cpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -31,8 +78,6 @@ VkInfer::VkInfer(VkDevice device, VkPhysicalDevice phys, VkQueue queue, uint32_t
     // the frame command buffer (which may be mid-recording when an upload runs).
     vkCheck(vkCreateCommandPool(device_, &cpci, nullptr, &oneShotPool_), "create one-shot command pool");
 
-    // One descriptor set per dispatch in a frame; a YOLOv8n pass is a few
-    // hundred dispatches. Reset per beginFrame().
     // Descriptor sets are cached and reused across inferences (not reset per frame),
     // so the pool must hold every unique (pipeline, buffers) set for the whole run.
     VkDescriptorPoolSize ps{};
@@ -50,7 +95,13 @@ VkInfer::VkInfer(VkDevice device, VkPhysicalDevice phys, VkQueue queue, uint32_t
                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     zero(dummy_.buffer);
 
-    tsEnabled_ = std::getenv("RTDETR_PROFILE") != nullptr;
+    // endFrame() waits on this, not on the whole queue: the queue is the
+    // renderer's, and its frames in flight are none of the inference's business.
+    VkFenceCreateInfo fci{};
+    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    vkCheck(vkCreateFence(device_, &fci, nullptr, &frameFence_), "create frame fence");
+
+    tsEnabled_ = std::getenv("RFDETR_PROFILE") != nullptr;
     if (tsEnabled_) {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(phys_, &props);
@@ -58,23 +109,75 @@ VkInfer::VkInfer(VkDevice device, VkPhysicalDevice phys, VkQueue queue, uint32_t
         VkQueryPoolCreateInfo qpci{};
         qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
         qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        qpci.queryCount = 64;
+        qpci.queryCount = kMaxTimestamps;
         if (vkCreateQueryPool(device_, &qpci, nullptr, &tsPool_) != VK_SUCCESS) tsPool_ = VK_NULL_HANDLE;
     }
 }
 
 VkInfer::~VkInfer() {
     arenaSlots_.clear();// free pooled buffers before pools/device teardown
+    if (frameFence_) vkDestroyFence(device_, frameFence_, nullptr);
     if (tsPool_) vkDestroyQueryPool(device_, tsPool_, nullptr);
     if (descPool_) vkDestroyDescriptorPool(device_, descPool_, nullptr);
     if (oneShotPool_) vkDestroyCommandPool(device_, oneShotPool_, nullptr);
     if (cmdPool_) vkDestroyCommandPool(device_, cmdPool_, nullptr);
 }
 
+void VkInfer::detectCoopMat_(VkInstance instance) {
+    uint32_t n = 0;
+    vkEnumerateDeviceExtensionProperties(phys_, nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> exts(n);
+    vkEnumerateDeviceExtensionProperties(phys_, nullptr, &n, exts.data());
+    if (std::none_of(exts.begin(), exts.end(), [](const VkExtensionProperties& e) {
+            return std::strcmp(e.extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0;
+        }))
+        return;
+
+    // The features VulkanContext enables together with the extension when the device has them all.
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR cm{};
+    cm.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+    VkPhysicalDeviceVulkan12Features f12{};
+    f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    f12.pNext = &cm;
+    VkPhysicalDeviceVulkan11Features f11{};
+    f11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+    f11.pNext = &f12;
+    VkPhysicalDeviceFeatures2 f2{};
+    f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    f2.pNext = &f11;
+    vkGetPhysicalDeviceFeatures2(phys_, &f2);
+    if (!cm.cooperativeMatrix || !f12.vulkanMemoryModel || !f12.shaderFloat16 || !f11.storageBuffer16BitAccess) return;
+
+    // The tensor-core kernels tile a workgroup as 32-wide subgroups.
+    VkPhysicalDeviceSubgroupProperties sg{};
+    sg.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+    VkPhysicalDeviceProperties2 p2{};
+    p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    p2.pNext = &sg;
+    vkGetPhysicalDeviceProperties2(phys_, &p2);
+    if (sg.subgroupSize != 32) return;
+
+    auto shapesOf = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
+            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
+    if (!shapesOf) return;
+    uint32_t count = 0;
+    shapesOf(phys_, &count, nullptr);
+    std::vector<VkCooperativeMatrixPropertiesKHR> shapes(count);
+    for (auto& s : shapes) s.sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
+    shapesOf(phys_, &count, shapes.data());
+    coopMatF16_ = std::any_of(shapes.begin(), shapes.end(), [](const VkCooperativeMatrixPropertiesKHR& s) {
+        return s.MSize == 16 && s.NSize == 16 && s.KSize == 16 && s.AType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
+               s.BType == VK_COMPONENT_TYPE_FLOAT16_KHR && s.CType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
+               s.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR && s.scope == VK_SCOPE_SUBGROUP_KHR &&
+               !s.saturatingAccumulation;
+    });
+}
+
 void VkInfer::markTimestamp(const char* label) {
-    if (!tsEnabled_ || !tsPool_ || !recording_ || tsCount_ >= 64) return;
+    if (!tsEnabled_ || !tsPool_ || !recording_ || tsCount_ >= kMaxTimestamps) return;
     vkCmdWriteTimestamp(frameCb_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsPool_, tsCount_);
     tsLabels_.push_back(label);
+    tsIsDispatch_.push_back(false);
     ++tsCount_;
 }
 
@@ -145,9 +248,11 @@ VkBuffer VkInfer::acquireArena(VkDeviceSize bytes) {
     if (arenaCursor_ >= arenaSlots_.size()) {
         // First time this slot is needed: allocate it (once, ever).
         arenaSlots_.push_back(allocBuffer(bytes, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT));
+        ++layoutGen_;
     } else if (arenaSlots_[arenaCursor_].capacity < bytes) {
         // Slot exists but is too small (only happens if a shape grows): regrow.
         arenaSlots_[arenaCursor_] = allocBuffer(bytes, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        ++layoutGen_;
     }
     return arenaSlots_[arenaCursor_++].buffer;
 }
@@ -257,7 +362,7 @@ void VkInfer::ensureReadbackStaging(VkDeviceSize bytes) {
     }
 }
 
-void VkInfer::readback(VkBuffer src, void* dst, VkDeviceSize bytes) {
+void VkInfer::readback(VkBuffer src, void* dst, VkDeviceSize bytes, VkDeviceSize srcOffset) {
     ensureReadbackStaging(bytes);
     oneShot([&](VkCommandBuffer cb) {
         // Make the producing compute writes available to the copy.
@@ -268,6 +373,7 @@ void VkInfer::readback(VkBuffer src, void* dst, VkDeviceSize bytes) {
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 1, &mb, 0, nullptr, 0, nullptr);
         VkBufferCopy region{};
+        region.srcOffset = srcOffset;
         region.size = bytes;
         vkCmdCopyBuffer(cb, src, readbackStaging_.buffer, 1, &region);
     });
@@ -302,6 +408,88 @@ void VkInfer::recordCopy(VkBuffer dst, VkBuffer src, VkDeviceSize bytes) {
     vkCmdCopyBuffer(frameCb_, src, dst, 1, &region);
 }
 
+void VkInfer::reserveFrameIO(VkDeviceSize uploadBytes, VkDeviceSize readbackBytes) {
+    if (recording_) throw std::runtime_error("VkInfer::reserveFrameIO inside beginFrame()/endFrame()");
+    // Growing frees the old buffer, which is safe here: the last frame that used
+    // it has been waited on. Freeing a mapped allocation unmaps it.
+    uploadBytes += 256;
+    readbackBytes += 256;
+    if (frameUpload_.capacity < uploadBytes) {
+        ++layoutGen_;
+        frameUpload_ = allocBuffer(uploadBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        vkCheck(vkMapMemory(device_, frameUpload_.memory, 0, VK_WHOLE_SIZE, 0, &frameUploadMapped_),
+                "map frame upload staging");
+    }
+    if (frameReadback_.capacity < readbackBytes) {
+        ++layoutGen_;
+        // HOST_CACHED for the same reason as the one-shot readback staging.
+        try {
+            frameReadback_ = allocBuffer(readbackBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                                                 VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        } catch (const std::runtime_error&) {
+            frameReadback_ = allocBuffer(readbackBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        }
+        vkCheck(vkMapMemory(device_, frameReadback_.memory, 0, VK_WHOLE_SIZE, 0, &frameReadbackMapped_),
+                "map frame readback staging");
+    }
+}
+
+VkDeviceSize VkInfer::recordUpload(VkBuffer dst, const void* data, VkDeviceSize bytes) {
+    if (!recording_) throw std::runtime_error("VkInfer::recordUpload outside beginFrame()/endFrame()");
+    const VkDeviceSize off = (frameUploadCursor_ + 15) & ~VkDeviceSize(15);
+    if (off + bytes > frameUpload_.capacity)
+        throw std::runtime_error("VkInfer::recordUpload: more than reserveFrameIO() reserved");
+    // Host writes to coherent memory before the submit are visible to it.
+    std::memcpy(static_cast<char*>(frameUploadMapped_) + off, data, size_t(bytes));
+    frameUploadCursor_ = off + bytes;
+
+    // dst may still be read by earlier work in this frame: order the copy after it.
+    VkMemoryBarrier mb{};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(frameCb_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 1, &mb, 0, nullptr, 0, nullptr);
+    VkBufferCopy region{};
+    region.srcOffset = off;
+    region.size = bytes;
+    vkCmdCopyBuffer(frameCb_, frameUpload_.buffer, dst, 1, &region);
+    // The next dispatch's leading barrier makes the copy visible to its reads.
+    return off;
+}
+
+void* VkInfer::frameUploadData(VkDeviceSize offset) {
+    return static_cast<char*>(frameUploadMapped_) + offset;
+}
+
+VkDeviceSize VkInfer::recordReadback(VkBuffer src, VkDeviceSize bytes) {
+    if (!recording_) throw std::runtime_error("VkInfer::recordReadback outside beginFrame()/endFrame()");
+    const VkDeviceSize off = (frameReadbackCursor_ + 15) & ~VkDeviceSize(15);
+    if (off + bytes > frameReadback_.capacity)
+        throw std::runtime_error("VkInfer::recordReadback: more than reserveFrameIO() reserved");
+    frameReadbackCursor_ = off + bytes;
+
+    VkMemoryBarrier mb{};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(frameCb_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 1, &mb, 0, nullptr, 0, nullptr);
+    VkBufferCopy region{};
+    region.dstOffset = off;
+    region.size = bytes;
+    vkCmdCopyBuffer(frameCb_, src, frameReadback_.buffer, 1, &region);
+    frameHasReadback_ = true;// endFrame() adds the transfer -> host barrier
+    return off;
+}
+
+const void* VkInfer::frameReadback(VkDeviceSize offset) const {
+    return static_cast<const char*>(frameReadbackMapped_) + offset;
+}
+
 void VkInfer::readback2(VkBuffer srcA, void* dstA, VkDeviceSize bytesA,
                         VkBuffer srcB, void* dstB, VkDeviceSize bytesB) {
     VkDeviceSize total = bytesA + bytesB;
@@ -328,10 +516,12 @@ void VkInfer::readback2(VkBuffer srcA, void* dstA, VkDeviceSize bytesA,
     vkUnmapMemory(device_, readbackStaging_.memory);
 }
 
-VkPipe VkInfer::createPipe(const uint32_t* spv, size_t spvByteCount, uint32_t nSSBO, uint32_t pushBytes) {
+VkPipe VkInfer::createPipe(const uint32_t* spv, size_t spvByteCount, uint32_t nSSBO, uint32_t pushBytes,
+                           const char* name) {
     VkPipe p;
     p.nSSBO = nSSBO;
     p.pushBytes = pushBytes;
+    p.name = name;
 
     VkShaderModuleCreateInfo smci{};
     smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
@@ -389,12 +579,19 @@ void VkInfer::destroyPipe(VkPipe& p) {
 
 void VkInfer::resetDescriptorCache() {
     // Free all cached sets — their bound buffers are about to become stale.
+    ++layoutGen_;
     dsCache_.clear();
     vkResetDescriptorPool(device_, descPool_, 0);
 }
 
-void VkInfer::beginFrame() {
+void VkInfer::beginFrame(uint64_t replayKey) {
+    if (tsEnabled_) hostBegin_ = std::chrono::steady_clock::now();
+    replayKey_ = 0;// the frame command buffer is re-recorded
+    recordKey_ = replayKey;
     arenaCursor_ = 0;// rewind the activation pool for this inference
+    frameUploadCursor_ = 0;
+    frameReadbackCursor_ = 0;
+    frameHasReadback_ = false;
     // NOTE: the descriptor pool is intentionally NOT reset — sets are cached and
     // reused across inferences (see dispatch()/dsCache_).
     if (frameCb_ == VK_NULL_HANDLE) {
@@ -408,13 +605,14 @@ void VkInfer::beginFrame() {
     vkCheck(vkResetCommandBuffer(frameCb_, 0), "reset frame cmd buffer");
     VkCommandBufferBeginInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    bi.flags = replayKey ? 0u : VkCommandBufferUsageFlags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
     vkCheck(vkBeginCommandBuffer(frameCb_, &bi), "begin frame cmd buffer");
     recording_ = true;
     if (tsEnabled_ && tsPool_) {
-        vkCmdResetQueryPool(frameCb_, tsPool_, 0, 64);
+        vkCmdResetQueryPool(frameCb_, tsPool_, 0, kMaxTimestamps);
         tsCount_ = 0;
         tsLabels_.clear();
+        tsIsDispatch_.clear();
         markTimestamp("begin");
     }
 }
@@ -475,32 +673,89 @@ void VkInfer::dispatch(const VkPipe& pipe, const std::vector<VkBuffer>& ssbos,
     if (pushBytes > 0 && push)
         vkCmdPushConstants(frameCb_, pipe.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBytes, push);
     vkCmdDispatch(frameCb_, gx, gy, gz);
+    if (tsEnabled_ && tsPool_ && tsCount_ < kMaxTimestamps) {
+        vkCmdWriteTimestamp(frameCb_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsPool_, tsCount_);
+        tsLabels_.push_back(pipe.name);
+        tsIsDispatch_.push_back(true);
+        ++tsCount_;
+    }
 }
 
 void VkInfer::endFrame() {
     if (!recording_) return;
     const bool prof = tsEnabled_ && tsPool_ && tsCount_ > 0;
     if (prof) markTimestamp("end");
+    if (frameHasReadback_) {
+        // Make the readback copies visible to the host reads after the wait.
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(frameCb_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                             0, 1, &mb, 0, nullptr, 0, nullptr);
+    }
     vkCheck(vkEndCommandBuffer(frameCb_), "end frame cmd buffer");
+    recording_ = false;
+    if (recordKey_) {
+        replayKey_ = recordKey_;
+        replayGen_ = layoutGen_;
+        recordKey_ = 0;
+    }
+    submitAndWait_();
+}
+
+void VkInfer::replayFrame() {
+    if (recording_ || !replayable(replayKey_)) throw std::runtime_error("VkInfer::replayFrame: no replayable frame");
+    if (tsEnabled_) hostBegin_ = std::chrono::steady_clock::now();
+    submitAndWait_();
+}
+
+void VkInfer::submitAndWait_() {
+    const bool prof = tsEnabled_ && tsPool_ && tsCount_ > 0;
     VkSubmitInfo si{};
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &frameCb_;
-    vkCheck(vkQueueSubmit(queue_, 1, &si, VK_NULL_HANDLE), "submit frame");
-    vkCheck(vkQueueWaitIdle(queue_), "wait frame");
-    recording_ = false;
+    const auto hostSubmit = std::chrono::steady_clock::now();
+    vkCheck(vkQueueSubmit(queue_, 1, &si, frameFence_), "submit frame");
+    vkCheck(vkWaitForFences(device_, 1, &frameFence_, VK_TRUE, UINT64_MAX), "wait frame");
+    vkCheck(vkResetFences(device_, 1, &frameFence_), "reset frame fence");
+    if (tsEnabled_) {
+        const auto hostDone = std::chrono::steady_clock::now();
+        using msd = std::chrono::duration<double, std::milli>;
+        std::cerr << "    [host] begin to submit " << msd(hostSubmit - hostBegin_).count() << " ms, submit to done "
+                  << msd(hostDone - hostSubmit).count() << " ms\n";
+    }
 
     if (prof) {
         std::vector<uint64_t> ts(tsCount_);
         if (vkGetQueryPoolResults(device_, tsPool_, 0, tsCount_, tsCount_ * sizeof(uint64_t),
                                   ts.data(), sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
-            double total = double(ts[tsCount_ - 1] - ts[0]) * double(tsPeriodNs_) / 1e6;
-            std::cerr << "    [gpu] frame total: " << total << " ms\n";
+            auto ms = [&](uint32_t a, uint32_t b) { return double(ts[b] - ts[a]) * double(tsPeriodNs_) / 1e6; };
+            std::cerr << "    [gpu] frame total: " << ms(0, tsCount_ - 1) << " ms\n";
+            // Marks: the time since the previous mark.
+            uint32_t lastMark = 0;
             for (uint32_t i = 1; i < tsCount_; ++i) {
-                double ms = double(ts[i] - ts[i - 1]) * double(tsPeriodNs_) / 1e6;
-                if (ms > 0.30) std::cerr << "    [gpu]   " << tsLabels_[i] << ": " << ms << " ms\n";
+                if (tsIsDispatch_[i]) continue;
+                const double d = ms(lastMark, i);
+                if (d > 0.05) std::cerr << "    [gpu]   " << tsLabels_[i] << ": " << d << " ms\n";
+                lastMark = i;
             }
+            // Kernels: a dispatch owns the time since the timestamp before it
+            // (its leading barrier included), summed per kernel, largest first.
+            std::map<std::string, std::pair<int, double>> kernels;
+            for (uint32_t i = 1; i < tsCount_; ++i) {
+                if (!tsIsDispatch_[i]) continue;
+                auto& k = kernels[tsLabels_[i]];
+                ++k.first;
+                k.second += ms(i - 1, i);
+            }
+            std::vector<std::pair<std::string, std::pair<int, double>>> byTime(kernels.begin(), kernels.end());
+            std::sort(byTime.begin(), byTime.end(),
+                      [](const auto& a, const auto& b) { return a.second.second > b.second.second; });
+            for (const auto& [name, k] : byTime)
+                std::cerr << "    [gpu] kernel " << name << " x" << k.first << ": " << k.second << " ms\n";
         }
     }
 }
