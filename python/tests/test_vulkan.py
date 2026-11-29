@@ -1884,6 +1884,31 @@ def test_pathtraced_lidar_sensor(vk_renderer):
     assert np.array_equal(raw["position"], raw2["position"])
 
 
+def test_scan_lidar_returns_the_clean_leg_of_a_paired_trace(vk_renderer):
+    """scan_lidar promises the dict PathTracedLidarSensor.scan() returns, and that dict carries
+    the clean leg of a paired trace under 'clean'. It used to pay for the second trace and
+    leave the leg out, so ['clean'] was a KeyError."""
+    skip_without_ray_tracing(vk_renderer)
+    scene, cam = make_scene()                             # unit box at the origin
+    vk_renderer.render(scene, cam)                        # build the TLAS
+    org = np.zeros((64, 3), np.float32)
+    org[:, 2] = 3.0
+    org[:, 0] = np.linspace(-0.3, 0.3, 64)
+    dirs = np.tile(np.float32([0, 0, -1]), (64, 1))
+
+    plain = vk_renderer.scan_lidar(org, dirs, tp.LidarParams())
+    assert "clean" not in plain                           # only a paired trace has one
+
+    params = tp.LidarParams()
+    params.paired_clean_trace = True
+    paired = vk_renderer.scan_lidar(org, dirs, params)
+    assert set(paired) == set(plain) | {"clean"}
+    assert set(paired["clean"]) == set(plain)             # the same dict layout, row for row
+    for key, column in paired["clean"].items():
+        assert column.shape == paired[key].shape
+    assert (paired["clean"]["return_no"] > 0).sum() > 32  # the clean leg hit the box too
+
+
 def test_resident_mesh_shown_before_its_hidden_admission_lands_draws(vk_renderer):
     """A mesh that arrives hidden (resident) is admitted over the frames after
     it; shown by its own visible flag before that has landed (a staged terrain

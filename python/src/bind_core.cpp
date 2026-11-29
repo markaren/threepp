@@ -32,11 +32,19 @@ namespace threepp_py {
     // safe cast for any further-derived type) and letting the C++ compiler do
     // the virtual up-cast. Non-virtual Object3D subclasses (Group, Scene,
     // cameras, lights, Sprite) convert directly.
-    std::shared_ptr<Object3D> as_object3d(const py::handle& h) {
+    std::shared_ptr<Object3D> as_object3d_or_null(const py::handle& h) {
         if (py::isinstance<Mesh>(h)) return h.cast<std::shared_ptr<Mesh>>();
         if (py::isinstance<Points>(h)) return h.cast<std::shared_ptr<Points>>();
         if (py::isinstance<Line>(h)) return h.cast<std::shared_ptr<Line>>();
         return h.cast<std::shared_ptr<Object3D>>();
+    }
+
+    // The cast above turns None into an empty pointer, and nearly every caller
+    // dereferences the result.
+    std::shared_ptr<Object3D> as_object3d(const py::handle& h) {
+        auto object = as_object3d_or_null(h);
+        if (!object) throw py::type_error("expected an Object3D, got None");
+        return object;
     }
 
     NamedObject<Object3D> node_to_py(Object3D* node, Object3D& self) {
@@ -141,8 +149,9 @@ namespace threepp_py {
                 .def_property_readonly("parent", [](Object3D& o) { return o.parent; }, py::return_value_policy::reference)
                 .def_property_readonly("children", [](Object3D& o) { return o.children; }, py::return_value_policy::reference)
                 // add(child) / add(a, b, c) — takes shared ownership of each child.
+                // A None child is Object3D::add's to ignore (it logs a warning).
                 .def("add", [](Object3D& self, const py::args& children) {
-                    for (const auto& c : children) self.add(as_object3d(c));
+                    for (const auto& c : children) self.add(as_object3d_or_null(c));
                 })
                 .def("remove", [](Object3D& self, const py::handle& child) { self.remove(*as_object3d(child)); }, py::arg("object"))
                 // NB: Object3D methods are bound as lambdas taking `Object3D&`

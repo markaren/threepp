@@ -53,8 +53,12 @@ namespace threepp_py {
 
     // Same idea for objects: convert a Python Object3D-derived value to
     // shared_ptr<Object3D> across threepp's `virtual Object3D` base without
-    // tripping pybind11's broken pointer adjustment. Defined in bind_core.cpp.
+    // tripping pybind11's broken pointer adjustment. None raises TypeError, so
+    // a caller may dereference the result. Defined in bind_core.cpp.
     std::shared_ptr<threepp::Object3D> as_object3d(const py::handle& h);
+
+    // as_object3d for a caller that gives None a meaning: None is an empty pointer.
+    std::shared_ptr<threepp::Object3D> as_object3d_or_null(const py::handle& h);
 
     // A py::object the type stubs name `T`, for a def that builds its return
     // value by hand and should still read like one that returned a T*

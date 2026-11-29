@@ -45,16 +45,19 @@ namespace threepp_py {
     // Tightly packed bottom-up RGB (what the renderer reads back) as an (H, W, 3)
     // numpy array; flip=True puts the top row first, the usual image orientation.
     static py::array_t<uint8_t> rgb_to_array(const std::vector<unsigned char>& buf, int w, int h, bool flip) {
-        py::array_t<uint8_t> arr({static_cast<py::ssize_t>(h), static_cast<py::ssize_t>(w), static_cast<py::ssize_t>(3)});
         const size_t rowBytes = static_cast<size_t>(w) * 3;
+        // A short readback would otherwise come back as a black frame that looks like
+        // a real one.
+        if (buf.size() < rowBytes * static_cast<size_t>(h)) {
+            throw std::runtime_error("GLRenderer.read_pixels: the readback returned " + std::to_string(buf.size()) +
+                                     " bytes for a " + std::to_string(w) + "x" + std::to_string(h) + " frame (" +
+                                     std::to_string(rowBytes * static_cast<size_t>(h)) + " expected)");
+        }
+        py::array_t<uint8_t> arr({static_cast<py::ssize_t>(h), static_cast<py::ssize_t>(w), static_cast<py::ssize_t>(3)});
         auto* dst = arr.mutable_data();
-        if (buf.size() >= rowBytes * static_cast<size_t>(h)) {
-            for (int row = 0; row < h; ++row) {
-                const auto srcRow = static_cast<size_t>(flip ? (h - 1 - row) : row);
-                std::memcpy(dst + static_cast<size_t>(row) * rowBytes, buf.data() + srcRow * rowBytes, rowBytes);
-            }
-        } else {
-            std::memset(dst, 0, rowBytes * static_cast<size_t>(h));
+        for (int row = 0; row < h; ++row) {
+            const auto srcRow = static_cast<size_t>(flip ? (h - 1 - row) : row);
+            std::memcpy(dst + static_cast<size_t>(row) * rowBytes, buf.data() + srcRow * rowBytes, rowBytes);
         }
         return arr;
     }
@@ -75,6 +78,23 @@ namespace threepp_py {
     // keyFromName lives in the library (threepp/input/KeyFromName.hpp) - one
     // mapping shared with the player's keyboard provider, so the names a script
     // was written against mean the same key on every surface.
+
+    // Runs `call`, a call into a Python callback, for a Canvas event, with the GIL
+    // held for the whole of it, the catch included. The callable from the
+    // functional caster takes the GIL only for the call itself, and
+    // discard_as_unraisable, which restores and writes the error, needs it too.
+    // Canvas::animateOnce polls the window events, and the Vulkan renderer's frame
+    // drive calls it with the GIL released. An error is reported as unraisable and
+    // dispatch continues: it must never unwind through GLFW's C callback stack.
+    template<class F>
+    static void call_canvas_callback(const char* what, F&& call) {
+        py::gil_scoped_acquire gil;
+        try {
+            call();
+        } catch (py::error_already_set& err) {
+            err.discard_as_unraisable(what);
+        }
+    }
 
     void init_render(py::module_& m) {
 
@@ -659,11 +679,8 @@ namespace threepp_py {
                               "request is recorded and nothing is shown.")
                 .def("on_window_resize", [](Canvas& c, const std::function<void(int, int)>& cb) {
                     c.onWindowResize([cb](WindowSize s) {
-                        try {
-                            cb(s.width(), s.height());
-                        } catch (py::error_already_set& e) {
-                            e.discard_as_unraisable("Canvas.on_window_resize callback");
-                        }
+                        call_canvas_callback("Canvas.on_window_resize callback",
+                                             [&] { cb(s.width(), s.height()); });
                     });
                 }, py::arg("callback"),
                    "Register callback(width, height), called when the window is resized. Use it to "
@@ -673,16 +690,15 @@ namespace threepp_py {
                      "Poll whether a key is currently held — e.g. 'W','A','S','D','SPACE','UP','LEFT'. "
                      "Query per-frame for continuous controls (WASD driving); never sticks.")
                 // ---- input events --------------------------------------------
-                // Callbacks run inside animate/animate_once (GIL held). An exception
-                // raised in one is reported as unraisable and dispatch continues: it
-                // must never unwind through GLFW's C callback stack.
+                // Callbacks run inside animate/animate_once, which the Vulkan renderer's
+                // frame drive calls with the GIL released: each takes it itself, for its
+                // whole body (call_canvas_callback). An exception raised in one is
+                // reported as unraisable and dispatch continues: it must never unwind
+                // through GLFW's C callback stack.
                 .def("on_key_pressed", [](Canvas& c, const std::function<void(std::string, int)>& cb) {
                     return c.onKeyPressed([cb](KeyEvent e) {
-                        try {
-                            cb(keyName(e.key), e.mods);
-                        } catch (py::error_already_set& err) {
-                            err.discard_as_unraisable("Canvas.on_key_pressed callback");
-                        }
+                        call_canvas_callback("Canvas.on_key_pressed callback",
+                                             [&] { cb(keyName(e.key), e.mods); });
                     });
                 }, py::arg("callback"),
                    "Register callback(key, mods), called once when a key goes down. key is the name "
@@ -691,22 +707,16 @@ namespace threepp_py {
                    "remove_key_listener.")
                 .def("on_key_released", [](Canvas& c, const std::function<void(std::string, int)>& cb) {
                     return c.onKeyReleased([cb](KeyEvent e) {
-                        try {
-                            cb(keyName(e.key), e.mods);
-                        } catch (py::error_already_set& err) {
-                            err.discard_as_unraisable("Canvas.on_key_released callback");
-                        }
+                        call_canvas_callback("Canvas.on_key_released callback",
+                                             [&] { cb(keyName(e.key), e.mods); });
                     });
                 }, py::arg("callback"),
                    "Register callback(key, mods), called when a key is released. Same key names and "
                    "mods bitmask as on_key_pressed. Returns an id for remove_key_listener.")
                 .def("on_key_repeat", [](Canvas& c, const std::function<void(std::string, int)>& cb) {
                     return c.onKeyRepeat([cb](KeyEvent e) {
-                        try {
-                            cb(keyName(e.key), e.mods);
-                        } catch (py::error_already_set& err) {
-                            err.discard_as_unraisable("Canvas.on_key_repeat callback");
-                        }
+                        call_canvas_callback("Canvas.on_key_repeat callback",
+                                             [&] { cb(keyName(e.key), e.mods); });
                     });
                 }, py::arg("callback"),
                    "Register callback(key, mods), called on the OS key auto-repeat while a key is held. "
@@ -716,11 +726,8 @@ namespace threepp_py {
                      "Remove a key callback by the id its on_key_* call returned; an unknown id is ignored.")
                 .def("on_mouse_down", [](Canvas& c, const std::function<void(int, float, float)>& cb) {
                     return c.onMouseDown([cb](int button, Vector2 p) {
-                        try {
-                            cb(button, p.x, p.y);
-                        } catch (py::error_already_set& err) {
-                            err.discard_as_unraisable("Canvas.on_mouse_down callback");
-                        }
+                        call_canvas_callback("Canvas.on_mouse_down callback",
+                                             [&] { cb(button, p.x, p.y); });
                     });
                 }, py::arg("callback"),
                    "Register callback(button, x, y), called when a mouse button goes down (0 left, "
@@ -729,11 +736,8 @@ namespace threepp_py {
                    "id for remove_mouse_listener.")
                 .def("on_mouse_up", [](Canvas& c, const std::function<void(int, float, float)>& cb) {
                     return c.onMouseUp([cb](int button, Vector2 p) {
-                        try {
-                            cb(button, p.x, p.y);
-                        } catch (py::error_already_set& err) {
-                            err.discard_as_unraisable("Canvas.on_mouse_up callback");
-                        }
+                        call_canvas_callback("Canvas.on_mouse_up callback",
+                                             [&] { cb(button, p.x, p.y); });
                     });
                 }, py::arg("callback"),
                    "Register callback(button, x, y), called when a mouse button is released. Same "
@@ -741,11 +745,7 @@ namespace threepp_py {
                    "remove_mouse_listener.")
                 .def("on_mouse_move", [](Canvas& c, const std::function<void(float, float)>& cb) {
                     return c.onMouseMove([cb](Vector2 p) {
-                        try {
-                            cb(p.x, p.y);
-                        } catch (py::error_already_set& err) {
-                            err.discard_as_unraisable("Canvas.on_mouse_move callback");
-                        }
+                        call_canvas_callback("Canvas.on_mouse_move callback", [&] { cb(p.x, p.y); });
                     });
                 }, py::arg("callback"),
                    "Register callback(x, y), called when the cursor moves over the window. x, y are "
@@ -753,11 +753,7 @@ namespace threepp_py {
                    "an id for remove_mouse_listener.")
                 .def("on_mouse_wheel", [](Canvas& c, const std::function<void(float, float)>& cb) {
                     return c.onMouseWheel([cb](Vector2 d) {
-                        try {
-                            cb(d.x, d.y);
-                        } catch (py::error_already_set& err) {
-                            err.discard_as_unraisable("Canvas.on_mouse_wheel callback");
-                        }
+                        call_canvas_callback("Canvas.on_mouse_wheel callback", [&] { cb(d.x, d.y); });
                     });
                 }, py::arg("callback"),
                    "Register callback(dx, dy), called on scroll; dy > 0 scrolls up/away, in wheel "

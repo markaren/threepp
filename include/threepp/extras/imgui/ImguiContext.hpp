@@ -146,7 +146,21 @@ public:
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
-        onRender();
+        try {
+            onRender();
+        } catch (...) {
+            // The UI code threw partway through the frame. Close the frame without drawing it, so
+            // the next render() opens a clean one, and leave nothing for the Vulkan overlay to
+            // replay. ImGui closes a window the throw left open; with its asserts off, because
+            // this is an exception passing through, not a call it should flag.
+            ImGuiIO& io = ImGui::GetIO();
+            const bool assertOnError = io.ConfigErrorRecoveryEnableAssert;
+            io.ConfigErrorRecoveryEnableAssert = false;
+            ImGui::EndFrame();
+            io.ConfigErrorRecoveryEnableAssert = assertOnError;
+            pendingDrawData_ = nullptr;
+            throw;
+        }
 
         ImGui::Render();
 

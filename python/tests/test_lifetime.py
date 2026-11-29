@@ -10,6 +10,8 @@ opponent cars never died (about 80 MB of GPU memory and 250 MB of RAM per race o
 import gc
 import weakref
 
+import pytest
+
 import threepp as tp
 
 
@@ -97,3 +99,110 @@ def test_a_light_target_lookup_keeps_only_what_it_must():
     assert default_target.position.y == 2.0
     del default_target
     assert _alive({"light": ref}) == []
+
+
+# --- PhysX handles. An articulation, a link or a body is a thin handle on raw PhysX pointers
+# that the world owns, so it must keep its world alive. A tuple or a list is no weakref nurse
+# for pybind11's keep_alive: load_articulation, add_static_trimesh_tree, add_instanced and
+# Articulation.links returned handles that nothing tied to the world, and a helper that
+# returned only the articulation let the world be collected under it.
+#
+# A leak is just as visible: PhysX allows one world per process, so one that is never
+# collected makes the next tp.PhysxWorld() refuse to construct.
+
+needs_physx = pytest.mark.skipif(not tp.HAS_PHYSX, reason="built without the PhysX backend")
+
+ARM_URDF = """<?xml version="1.0"?>
+<robot name="arm">
+  <link name="base">
+    <inertial><mass value="1"/><inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/></inertial>
+    <visual><geometry><box size="0.2 0.2 0.2"/></geometry></visual>
+    <collision><geometry><box size="0.2 0.2 0.2"/></geometry></collision>
+  </link>
+  <link name="upper">
+    <inertial><mass value="1"/><inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/></inertial>
+    <visual><origin xyz="0 0 0.25"/><geometry><box size="0.1 0.1 0.5"/></geometry></visual>
+    <collision><origin xyz="0 0 0.25"/><geometry><box size="0.1 0.1 0.5"/></geometry></collision>
+  </link>
+  <joint name="shoulder" type="revolute">
+    <parent link="base"/>
+    <child link="upper"/>
+    <origin xyz="0 0 0.1"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5" upper="1.5" effort="100" velocity="5"/>
+  </joint>
+</robot>
+"""
+
+
+def _a_box():
+    return tp.Mesh(tp.BoxGeometry(0.5, 0.5, 0.5), tp.MeshStandardMaterial())
+
+
+def _a_world_is_gone_and_a_new_one_can_be_made(world_ref):
+    assert _alive({"world": world_ref}) == [], "the world outlived every handle on it"
+    tp.PhysxWorld()  # raises while another world is alive
+
+
+@needs_physx
+def test_a_loaded_articulation_keeps_its_world_alive(tmp_path):
+    path = tmp_path / "arm.urdf"
+    path.write_text(ARM_URDF)
+
+    def load():
+        world = tp.PhysxWorld(gravity=tp.Vector3(0, 0, 0))
+        articulation, meshes, _ = world.load_articulation(str(path), fixed_base=True)
+        return weakref.ref(world), articulation, meshes  # a helper: no word of the world
+
+    world_ref, articulation, meshes = load()
+    assert _alive({"world": world_ref}) == ["world"], "the world was collected under its articulation"
+    assert len(articulation.joint_positions()) == 1  # and the articulation still stands on live PhysX
+    assert articulation.link("upper").position.distance_to(articulation.link("base").position) > 0.05
+    del articulation
+    _a_world_is_gone_and_a_new_one_can_be_made(world_ref)
+    assert len(meshes) == 2  # the Python side's meshes were never the world's to keep
+
+
+@needs_physx
+def test_the_links_of_an_articulation_keep_it_and_its_world_alive():
+    def build():
+        world = tp.PhysxWorld(gravity=tp.Vector3(0, 0, 0))
+        articulation = world.create_articulation(fixed_base=True)
+        base = articulation.add_link(_a_box())
+        articulation.add_link(_a_box(), parent=base, axis=(0, 0, 1), anchor=(0, 0, 0))
+        articulation.finalize()
+        return weakref.ref(world), weakref.ref(articulation), articulation.links
+
+    world_ref, articulation_ref, links = build()  # only the list of links leaves build()
+    assert _alive({"world": world_ref, "articulation": articulation_ref}) == ["world", "articulation"]
+    assert links[0].is_root and not links[1].is_root
+    assert isinstance(links[1].joint_position, float)  # a read through live PhysX memory
+    del links
+    assert _alive({"articulation": articulation_ref}) == []
+    _a_world_is_gone_and_a_new_one_can_be_made(world_ref)
+
+
+@needs_physx
+def test_bodies_added_in_bulk_keep_the_world_alive():
+    def build():
+        world = tp.PhysxWorld()
+        instanced = tp.InstancedMesh(tp.BoxGeometry(), tp.MeshStandardMaterial(), 3)
+        for i in range(3):
+            matrix = tp.Matrix4()
+            matrix.set_position(i * 2.0, 5.0, 0.0)
+            instanced.set_matrix_at(i, matrix)
+        instanced.instance_matrix_needs_update()
+        tree = tp.Group()
+        tree.add(_a_box(), _a_box())
+        return weakref.ref(world), world.add_instanced(instanced, density=50), \
+            world.add_static_trimesh_tree(tree), (instanced, tree)
+
+    world_ref, instances, statics, owners = build()
+    assert _alive({"world": world_ref}) == ["world"], "the world was collected under its bodies"
+    assert len(instances) == 3 and len(statics) == 2
+    assert instances[2].position.x == 4.0 and statics[0].is_dynamic is False  # live PhysX reads
+    del instances
+    assert _alive({"world": world_ref}) == ["world"], "the static bodies still need it"
+    del statics
+    _a_world_is_gone_and_a_new_one_can_be_made(world_ref)
+    assert owners  # the meshes outlive the world: the world only borrows them

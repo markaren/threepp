@@ -1022,7 +1022,7 @@ namespace threepp_py {
 
         sub.def(
                 "rigid_body_from_object", [](const py::handle& h) -> py::object {
-                    auto object = as_object3d(h);
+                    auto object = as_object3d_or_null(h);
                     auto* session = playing();
                     if (!object || !session) return py::none();
                     // The session's own registry, not PhysxWorld's binding list:
@@ -1045,7 +1045,7 @@ namespace threepp_py {
                     (void) h;
                     return py::none();
 #else
-                    auto object = as_object3d(h);
+                    auto object = as_object3d_or_null(h);
                     auto* session = playing();
                     if (!object || !session) return py::none();
                     auto* body = session->world()->findSoftBody(object.get());
@@ -1060,7 +1060,7 @@ namespace threepp_py {
 
         sub.def(
                 "articulation_from_object", [](const py::handle& h) -> py::object {
-                    auto object = as_object3d(h);
+                    auto object = as_object3d_or_null(h);
                     auto* session = playing();
                     if (!object || !session) return py::none();
                     const auto* played = session->findArticulation(object.get());
@@ -1080,7 +1080,7 @@ namespace threepp_py {
 
         sub.def(
                 "joint_from_object", [](const py::handle& h) -> py::object {
-                    auto object = as_object3d(h);
+                    auto object = as_object3d_or_null(h);
                     auto* session = playing();
                     if (!object || !session) return py::none();
                     const auto* played = session->findJoint(object.get());
@@ -1114,7 +1114,7 @@ namespace threepp_py {
                     // an authored joint's handle carries the node it was
                     // authored on, and the nearest thing a runtime joint has
                     // is the thing it was hung off.
-                    auto object = as_object3d(bodyA);
+                    auto object = as_object3d_or_null(bodyA);
                     return py::cast(std::make_shared<JointHandle>(
                             std::move(object), std::move(joint), Lifetime{session->lifetime()}));
                 },
@@ -1141,7 +1141,7 @@ namespace threepp_py {
 
         sub.def(
                 "vehicle_from_object", [](const py::handle& h) -> py::object {
-                    auto object = as_object3d(h);
+                    auto object = as_object3d_or_null(h);
                     auto* session = playing();
                     if (!object || !session) return py::none();
                     const auto* played = session->findVehicle(object.get());

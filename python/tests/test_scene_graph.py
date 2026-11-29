@@ -273,3 +273,36 @@ def test_skinned_mesh_is_a_mesh_with_a_skeleton():
     group = tp.Group()
     group.add(mesh)
     assert isinstance(group.children[0], tp.SkinnedMesh)
+
+
+# None where an Object3D is needed. as_object3d used to turn None into an empty pointer
+# that its callers dereferenced: an access violation, not an exception.
+_NONE_WHERE_AN_OBJECT_IS_NEEDED = {
+    "Object3D.copy": lambda: tp.Group().copy(None),
+    "Object3D.remove": lambda: tp.Group().remove(None),
+    "Mesh.remove": lambda: tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial()).remove(None),
+    "BoxHelper": lambda: tp.BoxHelper(None),
+    "BoxHelper.set_from_object": lambda: tp.BoxHelper(tp.Group()).set_from_object(None),
+    "SkeletonHelper": lambda: tp.SkeletonHelper(None),
+    "Box3.set_from_object": lambda: tp.Box3().set_from_object(None),
+    "AnimationMixer": lambda: tp.AnimationMixer(None),
+    "Raycaster.intersect_object": lambda: tp.Raycaster().intersect_object(None),
+    "Raycaster.intersect_objects": lambda: tp.Raycaster().intersect_objects([None]),
+}
+
+
+@pytest.mark.parametrize("name", list(_NONE_WHERE_AN_OBJECT_IS_NEEDED))
+def test_none_where_an_object_is_needed_raises_type_error(name):
+    with pytest.raises(TypeError, match="Object3D"):
+        _NONE_WHERE_AN_OBJECT_IS_NEEDED[name]()
+
+
+@pytest.mark.parametrize("make", [tp.Group, lambda: tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial())],
+                         ids=["Group", "Mesh"])
+def test_adding_none_is_still_ignored(make):
+    # Object3D::add logs a warning for a null child and ignores it; as_object3d's TypeError is
+    # for the callers that would dereference it.
+    parent = make()
+    child = tp.Group()
+    parent.add(None, child)
+    assert len(parent.children) == 1
