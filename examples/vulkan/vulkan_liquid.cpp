@@ -25,6 +25,9 @@
 //   glass a carafe lifted off a table, pouring into a tumbler and set down again (GridLiquid::Vessel, the carafe
 //         one moved and tipped), at 1.5 mm cells, where surface tension (on by default, water's) is stronger than
 //         gravity at a cell's scale. The pour takes 8 s; in a --shot or --film the camera moves with it.
+//   prop  a propeller on a pod drive in a small glass tank on the glass scene's table, spun up to --rpm from 0.3 s:
+//         the propeller a body that turns (GridLiquid::Body::angularVelocity), the pod and its strut capsules, at
+//         2 mm cells.
 //
 // Whitewater (spray, foam, bubbles) is on; --no-white turns it off. Its sizes are the tanks'; in the glass only its
 // bubbles are drawn, as bubbles of air in the water's mesh (Whitewater::bubblesInSurface).
@@ -37,6 +40,7 @@
 //            --step S    the solver's step, seconds (default 1/240)
 //            --corr C    the density correction (default 0.3)
 //            --bare      the glass scene without its drawn glass
+//            --rpm R     the prop scene's propeller, turns a minute (default 600)
 //            --pt N      path trace each --shot / --film frame at N samples a pixel, the water held where the frame's
 //                        solve left it (water seen through a glass: the frame's own shade leaves it noisy)
 
@@ -300,6 +304,95 @@ namespace {
         return n;
     }
 
+    // A ship's propeller in its own frame, its shaft along x and its disc's centre at the origin, `radius` to its tips:
+    // `blades` blades round a hub of `hubRadius`, each a lens-shaped section (its trailing edge the thinner) wrapped on
+    // the cylinder at each radius along the pitch's helix (`pitchRatio` diameters a turn), widest a little past half way
+    // out, skewed back 20 degrees at the tip, its root a millimetre and a half into the hub. The hub runs forward of
+    // the blades (+x, where a pod meets it) and tapers aft to a point. Each part is closed and wound counter-clockwise
+    // seen from outside (by its signed volume), so the same triangles are the water's body and the drawn propeller.
+    // Turned about +x (its blades' leading edges ahead), it drives the water toward -x. No blade is thinner than
+    // `minThick` mid-chord: the grid takes a cell as the solid's only where no water is in it, so a blade thinner than
+    // a cell, with water on both sides, is no wall to the solve and turns through the water without driving it.
+    ParticleField::GridLiquid::Body propeller(float radius, float hubRadius, int blades, float pitchRatio, float minThick) {
+        ParticleField::GridLiquid::Body b;
+        auto&                           P = b.positions;
+        auto&                           I = b.indices;
+        // A part's triangles from `first` on, turned round if its volume came out negative (wound inward).
+        const auto outward = [&](std::size_t first) {
+            double v = 0.0;
+            for (std::size_t k = first; k < I.size(); k += 3) v += double(P[I[k]].dot(P[I[k + 1]].clone().cross(P[I[k + 2]])));
+            if (v < 0.0)
+                for (std::size_t k = first; k < I.size(); k += 3) std::swap(I[k + 1], I[k + 2]);
+        };
+        // `rings` rings of `n` points from `base` (ring r's point i at base + r n + i) joined in quads, the first
+        // closed to the point `start` and the last to `end`.
+        const auto stitch = [&](std::uint32_t base, int rings, int n, std::uint32_t start, std::uint32_t end) {
+            const auto at = [&](int r, int i) { return base + std::uint32_t(r * n + i % n); };
+            for (int r = 0; r + 1 < rings; ++r)
+                for (int i = 0; i < n; ++i)
+                    I.insert(I.end(), {at(r, i), at(r, i + 1), at(r + 1, i + 1), at(r, i), at(r + 1, i + 1), at(r + 1, i)});
+            for (int i = 0; i < n; ++i) {
+                I.insert(I.end(), {start, at(0, i + 1), at(0, i)});
+                I.insert(I.end(), {end, at(rings - 1, i), at(rings - 1, i + 1)});
+            }
+        };
+        // The hub: a solid of revolution about x through this outline (x in radii, its radius in the hub's).
+        {
+            const std::vector<Vector2> outline{{0.4f, 0.f}, {0.4f, 1.f}, {-0.3f, 1.f}, {-0.48f, 0.82f}, {-0.6f, 0.5f}, {-0.66f, 0.f}};
+            constexpr int              kAround = 48;
+            const std::size_t          first   = I.size();
+            const auto                 start   = std::uint32_t(P.size());
+            P.emplace_back(outline.front().x * radius, 0.f, 0.f);
+            const auto base = std::uint32_t(P.size());
+            for (std::size_t k = 1; k + 1 < outline.size(); ++k)
+                for (int i = 0; i < kAround; ++i) {
+                    const float a = 2.f * math::PI * float(i) / float(kAround), rr = outline[k].y * hubRadius;
+                    P.emplace_back(outline[k].x * radius, rr * std::cos(a), rr * std::sin(a));
+                }
+            const auto end = std::uint32_t(P.size());
+            P.emplace_back(outline.back().x * radius, 0.f, 0.f);
+            stitch(base, int(outline.size()) - 2, kAround, start, end);
+            outward(first);
+        }
+        // The blades.
+        const float   pitch = pitchRatio * 2.f * radius, s0 = -0.0015f / (radius - hubRadius);
+        constexpr int kSections = 22, kAround = 28;
+        for (int k = 0; k < blades; ++k) {
+            const float blade = 2.f * math::PI * float(k) / float(blades);
+            // A point of the section at fraction s of the way out from the hub: u along its chord (+ toward its
+            // leading edge), v across it, on the cylinder at its radius.
+            const auto at = [&](float s, float u, float v) {
+                const float r    = hubRadius + s * (radius - hubRadius);
+                const float beta = std::atan2(pitch, 2.f * math::PI * r);// the helix's angle to the disc
+                const float xi = u * std::cos(beta) - v * std::sin(beta), zeta = u * std::sin(beta) + v * std::cos(beta);
+                const float sk = std::max(s, 0.f);
+                const float a  = blade - math::degToRad(20.f) * sk * sk + xi / r;
+                return Vector3(zeta, r * std::cos(a), r * std::sin(a));
+            };
+            const auto chord = [&](float s) {
+                const float q = std::clamp(s, 0.f, 1.f);
+                return 0.926f * radius * std::sqrt(std::max(0.f, 1.f - std::pow(q, 2.5f))) * (0.62f + 0.55f * q);
+            };
+            const auto        thick = [&](float s) { return std::max(radius * (0.12f - 0.07f * std::clamp(s, 0.f, 1.f)), minThick); };
+            const std::size_t first = I.size();
+            const auto        start = std::uint32_t(P.size());
+            P.push_back(at(s0, 0.f, 0.f));
+            const auto base = std::uint32_t(P.size());
+            for (int j = 0; j < kSections; ++j) {
+                const float s = s0 + (0.985f - s0) * float(j) / float(kSections - 1), c = chord(s), t = thick(s);
+                for (int i = 0; i < kAround; ++i) {
+                    const float f = 2.f * math::PI * float(i) / float(kAround);
+                    P.push_back(at(s, 0.5f * c * std::cos(f), 0.5f * t * std::sin(f) * (0.85f + 0.15f * std::cos(f))));
+                }
+            }
+            const auto end = std::uint32_t(P.size());
+            P.push_back(at(1.f, 0.f, 0.f));
+            stitch(base, kSections, kAround, start, end);
+            outward(first);
+        }
+        return b;
+    }
+
 }// namespace
 
 int main(int argc, char** argv) {
@@ -322,6 +415,7 @@ int main(int argc, char** argv) {
     bool        bare     = false;// --bare: the glass scene without its drawn glass (to see the particles)
     int         ptSamples = 0;   // --pt N: --shot / --film frames path traced at N samples a pixel
     std::string woodDir;         // --wood DIR: the glass scene's table, a Poly Haven rough_wood set (diff, nor_gl, arm)
+    float       rpm = 600.f;     // --rpm R: the prop scene's propeller
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--shot" && i + 1 < argc) shotPath = argv[++i];
@@ -346,6 +440,7 @@ int main(int argc, char** argv) {
         else if (a == "--bare") bare = true;
         else if (a == "--pt" && i + 1 < argc) ptSamples = std::atoi(argv[++i]);
         else if (a == "--wood" && i + 1 < argc) woodDir = argv[++i];
+        else if (a == "--rpm" && i + 1 < argc) rpm = float(std::atof(argv[++i]));
     }
     if (seconds < 0.f) seconds = sceneName == "glass" ? 8.f : 6.f;
     const capture::Args cap      = capture::parseArgs(argc, argv);
@@ -355,13 +450,13 @@ int main(int argc, char** argv) {
                   {{"size", std::pair<int, int>{1600, 900}}, {"vsync", false}, {"headless", headless}});
     VulkanRenderer renderer(canvas);
     renderer.toneMapping         = ToneMapping::ACESFilmic;
-    renderer.toneMappingExposure = exposure >= 0.f ? exposure : sceneName == "glass" ? 0.7f : 0.8f;
+    renderer.toneMappingExposure = exposure >= 0.f ? exposure : sceneName == "glass" || sceneName == "prop" ? 0.7f : 0.8f;
     renderer.setAutoExposure(false);
     renderer.setDeferredStarfield(0.f);
 
     Scene scene;
     RGBELoader rgbe;
-    const bool glassSet = sceneName == "glass";
+    const bool glassSet = sceneName == "glass" || sceneName == "prop";// the glass scene's room, sun and table
     if (auto env = glassSet ? studioRoom() : rgbe.load(std::string(DATA_FOLDER) + "/textures/env/autumn_field_puresky_2k.hdr")) {
         scene.background  = env;
         scene.environment = env;
@@ -380,12 +475,23 @@ int main(int argc, char** argv) {
     // the sea is under the ocean's margin.
     const bool oceanScene = sceneName == "ocean";
     const bool glassScene = sceneName == "glass";
+    const bool propScene  = sceneName == "prop";
     // The glass's box: the glass and the carafe pouring into it as it swings, 31.5 x 32 x 13 cm over the table, 1.5 mm
     // cells at the default resolution (213 along its height).
-    const Vector3 boxCenter = oceanScene ? Vector3(0.f, 0.2f, 0.f) : glassScene ? Vector3(0.0925f, 0.16f, 0.f) : kTankCenter;
-    const Vector3 boxHalf   = oceanScene ? Vector3(3.f, 1.4f, 3.f) : glassScene ? Vector3(0.1575f, 0.16f, 0.065f) : kTankHalf;
+    // The prop scene's: the tank's inside, 16 x 12 x 9 cm and 1.5 mm into each of its 4 mm panes and into the board
+    // it stands on, 2 mm cells at the default resolution (80 along its length).
+    constexpr float kPane = 0.004f, kPaneInto = 0.0015f;
+    const Vector3   boxCenter = oceanScene   ? Vector3(0.f, 0.2f, 0.f)
+                                : glassScene ? Vector3(0.0925f, 0.16f, 0.f)
+                                : propScene  ? Vector3(0.f, 0.06f - kPaneInto, 0.f)
+                                             : kTankCenter;
+    const Vector3 boxHalf = oceanScene   ? Vector3(3.f, 1.4f, 3.f)
+                            : glassScene ? Vector3(0.1575f, 0.16f, 0.065f)
+                            : propScene  ? Vector3(0.08f, 0.06f, 0.045f)
+                                         : kTankHalf;
     if (oceanScene && !resGiven) res = 96;
     if (glassScene && !resGiven) res = 213;
+    if (propScene && !resGiven) res = 80;
     std::shared_ptr<Ocean> ocean;
     const Vector3 rockAt(0.4f, 0.f, 0.2f);
     const float   rockR = 0.7f;
@@ -514,6 +620,52 @@ int main(int argc, char** argv) {
                             48.0 * ease((u - 2.9) / 0.7);
         return Pose{footAbout(tilt), tilt};
     };
+    // The glass scene's table (the prop scene's too).
+    const auto addTable = [&] {
+        // The table: weathered boards 12 cm wide running across the view, 3 cm thick, a few millimetres apart, the
+        // glass on the middle one. The wood's grain runs along each board, each board a different stretch of it.
+        if (!woodDir.empty()) {
+            TextureLoader tl;
+            auto diff = tl.load(woodDir + "/rough_wood_diff_2k.jpg", ColorSpace::sRGB);
+            auto nor  = tl.load(woodDir + "/rough_wood_nor_gl_2k.jpg", ColorSpace::NoColorSpace);
+            auto arm  = tl.load(woodDir + "/rough_wood_arm_2k.jpg", ColorSpace::NoColorSpace);
+            for (auto& t : {diff, nor, arm})
+                if (t) t->wrapS = t->wrapT = TextureWrapping::Repeat;
+            auto woodMat = MeshStandardMaterial::create(MeshStandardMaterial::Params{}
+                                                                .map(diff)
+                                                                .normalMap(nor)
+                                                                .roughnessMap(arm)
+                                                                .color(Color(0.62f, 0.47f, 0.36f))
+                                                                .roughness(1.f)
+                                                                .metalness(0.f));
+            const float boardW = 0.122f, gap = 0.0025f, boardT = 0.03f, boardL = 1.6f, tile = 0.45f;
+            for (int b = -3; b <= 3; ++b) {
+                auto  geo = BoxGeometry::create(boardL, boardT, boardW - gap);
+                auto& pos = geo->getAttribute<float>("position")->array();
+                auto& uv  = geo->getAttribute<float>("uv")->array();
+                const float off = 0.37f * float(b + 3);// a different stretch of the wood for each board
+                for (std::size_t v = 0; 3 * v + 2 < pos.size(); ++v) {
+                    uv[2 * v]     = (pos[3 * v + 2] + pos[3 * v + 1]) / tile + off;
+                    uv[2 * v + 1] = pos[3 * v] / tile;
+                }
+                auto board = Mesh::create(geo, woodMat);
+                // Their top a hair (25 um) under the glasses' feet: at the feet' own height it is the same plane
+                // as each glass's bottom face, and the trace through the glass picks one or the other pixel by
+                // pixel (an empty glass's floor drew as grain). A hair under, the glass's face is met first and
+                // the ray out of it starts in the board, as both renderers have it with the glass standing on
+                // the board: the dark under the water in the glass. 0.2 mm under, they see the wood there and the
+                // poured water reads paler.
+                board->position.set(0.f, -0.5f * boardT - 0.000025f, float(b) * boardW);
+                scene.add(board);
+            }
+        } else {
+            auto table = Mesh::create(PlaneGeometry::create(3.f, 3.f, 1, 1),
+                                      MeshStandardMaterial::create(MeshStandardMaterial::Params{}.color(Color(0.42f, 0.30f, 0.21f)).roughness(0.6f)));
+            table->rotateX(-math::PI / 2.f);
+            table->position.y = -0.0002f;
+            scene.add(table);
+        }
+    };
     std::shared_ptr<Mesh>      carafe;// drawn, posed by the clock's tick with the vessel
     if (glassScene) {
         // A vessel's wall as drawn: the outline of `profile` (up the middle of the wall) at `wall` thick, out along
@@ -562,49 +714,7 @@ int main(int argc, char** argv) {
         auto glass    = Mesh::create(glassGeo, glassMat);
         if (!bare) scene.add(glass);
 
-        // The table: weathered boards 12 cm wide running across the view, 3 cm thick, a few millimetres apart, the
-        // glass on the middle one. The wood's grain runs along each board, each board a different stretch of it.
-        if (!woodDir.empty()) {
-            TextureLoader tl;
-            auto diff = tl.load(woodDir + "/rough_wood_diff_2k.jpg", ColorSpace::sRGB);
-            auto nor  = tl.load(woodDir + "/rough_wood_nor_gl_2k.jpg", ColorSpace::NoColorSpace);
-            auto arm  = tl.load(woodDir + "/rough_wood_arm_2k.jpg", ColorSpace::NoColorSpace);
-            for (auto& t : {diff, nor, arm})
-                if (t) t->wrapS = t->wrapT = TextureWrapping::Repeat;
-            auto woodMat = MeshStandardMaterial::create(MeshStandardMaterial::Params{}
-                                                                .map(diff)
-                                                                .normalMap(nor)
-                                                                .roughnessMap(arm)
-                                                                .color(Color(0.62f, 0.47f, 0.36f))
-                                                                .roughness(1.f)
-                                                                .metalness(0.f));
-            const float boardW = 0.122f, gap = 0.0025f, boardT = 0.03f, boardL = 1.6f, tile = 0.45f;
-            for (int b = -3; b <= 3; ++b) {
-                auto  geo = BoxGeometry::create(boardL, boardT, boardW - gap);
-                auto& pos = geo->getAttribute<float>("position")->array();
-                auto& uv  = geo->getAttribute<float>("uv")->array();
-                const float off = 0.37f * float(b + 3);// a different stretch of the wood for each board
-                for (std::size_t v = 0; 3 * v + 2 < pos.size(); ++v) {
-                    uv[2 * v]     = (pos[3 * v + 2] + pos[3 * v + 1]) / tile + off;
-                    uv[2 * v + 1] = pos[3 * v] / tile;
-                }
-                auto board = Mesh::create(geo, woodMat);
-                // Their top a hair (25 um) under the glasses' feet: at the feet' own height it is the same plane
-                // as each glass's bottom face, and the trace through the glass picks one or the other pixel by
-                // pixel (an empty glass's floor drew as grain). A hair under, the glass's face is met first and
-                // the ray out of it starts in the board, as both renderers have it with the glass standing on
-                // the board: the dark under the water in the glass. 0.2 mm under, they see the wood there and the
-                // poured water reads paler.
-                board->position.set(0.f, -0.5f * boardT - 0.000025f, float(b) * boardW);
-                scene.add(board);
-            }
-        } else {
-            auto table = Mesh::create(PlaneGeometry::create(3.f, 3.f, 1, 1),
-                                      MeshStandardMaterial::create(MeshStandardMaterial::Params{}.color(Color(0.42f, 0.30f, 0.21f)).roughness(0.6f)));
-            table->rotateX(-math::PI / 2.f);
-            table->position.y = -0.0002f;
-            scene.add(table);
-        }
+        addTable();
 
         // A second glass behind, two thirds full and still, out of focus: its water a little into its wall, as the
         // poured water is (the path tracer and the deferred glass meet them as glass to water).
@@ -641,9 +751,88 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ── the prop scene: a propeller on a pod drive in a glass tank ─────────
+    // The propeller 4.4 cm across, three bronze blades of a diameter's pitch, on the aft end of a pod 1.3 cm thick hung
+    // from a strut down through the water's top, the top of its disc 1.2 cm under the water. The pod and the strut
+    // stand still (capsules to the water as they are drawn); the propeller turns about the pod's axis (x), driving the
+    // water toward -x, from rest at 0.3 s up to --rpm over 0.7 s. The tank is four panes of 4 mm glass standing on the
+    // middle board, their edges green with the glass's iron, a dark trim round the foot; the solver's box reaches
+    // 1.5 mm into the panes and the board, so the water's faces against them lie in the glass (a ray goes from glass
+    // to water there, as through the tumbler's wall) and in the wood. With a gap of air between water and glass the
+    // ends were mirrors, and a glass floor with air under it was one, white, seen this low.
+    const float   propR = 0.022f, podR = 0.0065f, strutR = 0.004f;
+    const Vector3 propAt(0.015f, 0.048f - kPaneInto, 0.f);// the disc's centre
+    const Vector3 podAft(propAt.x + 0.4f * propR + 0.001f, propAt.y, 0.f), podFore(podAft.x + 0.04f, propAt.y, 0.f);
+    const Vector3 strutLow(podAft.x + 0.024f, propAt.y, 0.f), strutHigh(strutLow.x, 0.3f, 0.f);
+    const ParticleField::GridLiquid::Body propLocal = propeller(propR, 0.27f * propR, 3, 1.f, 1.5f * 2.f * boxHalf.x / float(res));
+    const float                           propOmega = rpm * 2.f * math::PI / 60.f;
+    const double                          kSpinFrom = 0.3, kSpinUp = 0.7;
+    const auto                            propSpin  = [&](double t) {// rad/s, eased up from rest
+        const double u = std::clamp((t - kSpinFrom) / kSpinUp, 0.0, 1.0);
+        return float(double(propOmega) * u * u * (3.0 - 2.0 * u));
+    };
+    const auto propAngle = [&](double t) {// the turn so far: the spin-up's integral, then the full speed's
+        const double u = std::clamp((t - kSpinFrom) / kSpinUp, 0.0, 1.0);
+        return float(double(propOmega) * (kSpinUp * (u * u * u - 0.5 * u * u * u * u) + std::max(t - kSpinFrom - kSpinUp, 0.0)));
+    };
+    std::shared_ptr<Mesh> prop;// drawn, turned by the clock's tick with the body
+    if (propScene) {
+        addTable();
+        auto paneMat = MeshPhysicalMaterial::create(MeshPhysicalMaterial::Params{}
+                                                            .color(Color(0xffffff))
+                                                            .roughness(0.f)
+                                                            .metalness(0.f)
+                                                            .transmission(1.f)
+                                                            .ior(1.5f)
+                                                            .thickness(kPane)
+                                                            .attenuationColor(Color(0xb8e8d8))
+                                                            .attenuationDistance(0.25f));
+        // The ends between the front and the back, 0.1 mm short of them: no two panes share a face.
+        const float ix = boxHalf.x - kPaneInto, iz = boxHalf.z - kPaneInto, tall = 0.13f;
+        const auto  pane = [&](float sx, float sy, float sz, float px, float py, float pz) {
+            auto m = Mesh::create(BoxGeometry::create(sx, sy, sz), paneMat);
+            m->position.set(boxCenter.x + px, py, boxCenter.z + pz);
+            scene.add(m);
+        };
+        for (float sd : {-1.f, 1.f}) {
+            pane(2.f * (ix + kPane), tall, kPane, 0.f, 0.5f * tall, sd * (iz + 0.5f * kPane));
+            pane(kPane, tall, 2.f * iz - 0.0002f, sd * (ix + 0.5f * kPane), 0.5f * tall, 0.f);
+        }
+        auto trim = MeshStandardMaterial::create(MeshStandardMaterial::Params{}.color(Color(0.012f, 0.012f, 0.013f)).roughness(0.38f).metalness(0.f));
+        const float ox = ix + kPane, oz = iz + kPane, tt = 0.003f, th = 0.012f;
+        for (float sd : {-1.f, 1.f}) {
+            auto a = Mesh::create(BoxGeometry::create(2.f * (ox + tt), th, tt), trim);
+            a->position.set(boxCenter.x, 0.5f * th, boxCenter.z + sd * (oz + 0.5f * tt + 0.0002f));
+            scene.add(a);
+            auto b = Mesh::create(BoxGeometry::create(tt, th, 2.f * oz), trim);
+            b->position.set(boxCenter.x + sd * (ox + 0.5f * tt + 0.0002f), 0.5f * th, boxCenter.z);
+            scene.add(b);
+        }
+
+        auto paint = MeshStandardMaterial::create(MeshStandardMaterial::Params{}.color(Color(0.13f, 0.15f, 0.18f)).roughness(0.45f).metalness(0.f));
+        auto pod   = Mesh::create(CapsuleGeometry::create(podR, podFore.x - podAft.x, 16, 48), paint);
+        pod->rotation.z = -math::PI / 2.f;// its length (y) along x
+        pod->position.copy((podAft + podFore) * 0.5f);
+        scene.add(pod);
+        auto strut = Mesh::create(CapsuleGeometry::create(strutR, strutHigh.y - strutLow.y, 16, 32), paint);
+        strut->position.copy((strutLow + strutHigh) * 0.5f);
+        scene.add(strut);
+
+        // The propeller drawn with the body's own triangles.
+        auto               geo = BufferGeometry::create();
+        std::vector<float> pos;
+        for (const auto& p : propLocal.positions) pos.insert(pos.end(), {p.x, p.y, p.z});
+        geo->setAttribute("position", FloatBufferAttribute::create(pos, 3));
+        geo->setIndex(std::vector<unsigned int>(propLocal.indices.begin(), propLocal.indices.end()));
+        geo->computeVertexNormals();
+        prop = Mesh::create(geo, MeshStandardMaterial::create(MeshStandardMaterial::Params{}.color(Color(0.80f, 0.56f, 0.30f)).roughness(0.3f).metalness(1.f)));
+        prop->position.copy(propAt);
+        scene.add(prop);
+    }
+
     // ── the water ───────────────────────────────────────────────────────────
     auto  field = ParticleField::createGridLiquid(boxCenter, boxHalf, static_cast<std::uint32_t>(res),
-                                                  glassScene ? 65'536u : 1'000'000u);
+                                                  glassSet ? 65'536u : 1'000'000u);
     auto& gl    = field->gridLiquid();
     gl.pressureIterations = static_cast<std::uint32_t>(iters);
     if (tension >= 0.f) gl.surfaceTension = tension;
@@ -654,8 +843,8 @@ int main(int argc, char** argv) {
     // clean water's bubbles burst as they reach its top, and the stream throws up next to no spray. Made from slower
     // water than a tank's (the stream meets the water at 1.4 m/s).
     gl.whitewater.enabled          = white;
-    field->billboardRepr().enabled = white && !glassScene;
-    if (glassScene) {
+    field->billboardRepr().enabled = white && !glassSet;
+    if (glassSet) {
         auto& ww            = gl.whitewater;
         ww.bubblesInSurface = true;
         ww.bubbleRadius     = 0.0006f;
@@ -708,8 +897,20 @@ int main(int argc, char** argv) {
         gl.vessels.push_back(c);
         gl.fills.push_back(Fill{Vector3(carafeRest.x - 0.049f, 0.002f, -0.049f),
                                 Vector3(carafeRest.x + 0.049f, 0.054f, 0.049f), Vector3(), 1});
+    } else if (propScene) {
+        // The water 8 cm deep, the pod and its strut, and the propeller (posed every frame by the tick).
+        gl.fills.push_back(Fill{Vector3(x0, y0, z0), Vector3(x1, y0 + 0.08f, z1), Vector3()});
+        gl.colliders.resize(2);
+        gl.colliders[0].a      = podAft;
+        gl.colliders[0].b      = podFore;
+        gl.colliders[0].radius = podR;
+        gl.colliders[1].a      = strutLow;
+        gl.colliders[1].b      = strutHigh;
+        gl.colliders[1].radius = strutR;
+        gl.bodies.push_back(propLocal);
+        gl.surfaceSmoothing = 6;
     } else {
-        std::fprintf(stderr, "unknown --scene %s (dam, ball, jet, still, waves, ocean, glass)\n", sceneName.c_str());
+        std::fprintf(stderr, "unknown --scene %s (dam, ball, jet, still, waves, ocean, glass, prop)\n", sceneName.c_str());
         return 2;
     }
     if (ballScene) gl.colliders.resize(1);
@@ -776,14 +977,14 @@ int main(int argc, char** argv) {
     waterGeo->setAttribute("normal", FloatBufferAttribute::create(std::vector<float>(kCapVerts * 3, 0.f), 3));
     waterGeo->setDrawRange(0, 0);
     auto waterMat = MeshPhysicalMaterial::create(MeshPhysicalMaterial::Params{}
-                                                          .color(glassScene ? Color(0xf4fbfc) : Color(0xd4f0f4))
-                                                          .roughness(glassScene ? 0.f : 0.03f)
+                                                          .color(glassSet ? Color(0xf4fbfc) : Color(0xd4f0f4))
+                                                          .roughness(glassSet ? 0.f : 0.03f)
                                                           .metalness(0.f)
                                                           .transmission(1.f)
                                                           .ior(1.333f)
                                                           .thickness(0.5f)
                                                           .attenuationColor(Color(0x2a8c9e))
-                                                          .attenuationDistance(glassScene ? 6.f : 1.6f));
+                                                          .attenuationDistance(glassSet ? 6.f : 1.6f));
     // The tanks' surface is meshed on the device into a mesh of its own; the ocean's is read back and meshed here.
     const bool gpuSurface = !oceanScene && !points;
     auto       water      = gpuSurface ? field->createGridLiquidSurface(waterMat, 1'000'000)
@@ -883,6 +1084,19 @@ int main(int argc, char** argv) {
                 carafe->rotation.z = tilt;
                 carafe->position.copy(pose.foot);
             }
+        }
+        if (propScene) {
+            // The propeller turned as far as it has by t, drawn and as the water's body, at the speed it turns then
+            // (the solver carries it round its axis from the last frame's pose).
+            const float ang = propAngle(t), c = std::cos(ang), s = std::sin(ang);
+            auto&       b   = gl.bodies.front();
+            for (std::size_t k = 0; k < propLocal.positions.size(); ++k) {
+                const Vector3& q = propLocal.positions[k];
+                b.positions[k]   = propAt + Vector3(q.x, c * q.y - s * q.z, s * q.y + c * q.z);
+            }
+            b.angularVelocity.set(propSpin(t), 0.f, 0.f);
+            b.pivot = propAt;
+            if (prop) prop->rotation.x = ang;
         }
         gl.time = t;
         renderer.setSimTime(t);
@@ -1011,19 +1225,27 @@ int main(int argc, char** argv) {
         return true;
     };
 
-    PerspectiveCamera camera(glassScene ? 30.f : 40.f, canvas.aspect(), glassScene ? 0.01f : 0.05f, oceanScene ? 4000.f : 200.f);
+    PerspectiveCamera camera(glassSet ? 30.f : 40.f, canvas.aspect(), glassSet ? 0.01f : 0.05f, oceanScene ? 4000.f : 200.f);
     camera.position.set(0.15f, 1.75f, 2.75f);
     if (oceanScene) camera.position.set(4.8f, 1.7f, 7.2f);
     if (glassScene) camera.position.set(-0.12f, 0.2f, 0.57f);
+    if (propScene) camera.position.set(0.03f, 0.115f, 0.34f);
     if (cap.camPos) camera.position.copy(*cap.camPos);
     const Vector3 target = cap.camTarget.value_or(oceanScene   ? Vector3(0.2f, 0.f, 0.f)
                                                   : glassScene ? Vector3(0.062f, 0.12f, 0.f)
+                                                  : propScene  ? Vector3(0.f, 0.06f, 0.f)
                                                                : Vector3(0.f, 0.3f, 0.f));
     camera.lookAt(target);
     if (glassScene) {
         // A photographer's depth of field: f/2.8 focused on the glass, the glass behind and the room soft.
         renderer.setCameraExposure(2.8f, 1.f / 100.f, 100.f);
         renderer.setFocusDistance(camera.position.distanceTo(Vector3(0.f, 0.07f, 0.f)));
+        renderer.setDepthOfField(true);
+    }
+    if (propScene) {
+        // Focused on the propeller at f/5.6: the tank sharp through, the room soft.
+        renderer.setCameraExposure(5.6f, 1.f / 100.f, 100.f);
+        renderer.setFocusDistance(camera.position.distanceTo(propAt));
         renderer.setDepthOfField(true);
     }
     canvas.onWindowResize([&](WindowSize s) {
@@ -1142,6 +1364,31 @@ int main(int argc, char** argv) {
                             "the glass's water |v| %.4f m/s, its top %.4f m +- %.5f\n",
                             t, pose.tilt, inGlass, inCarafe, out, inGlass ? glassSpeed / double(inGlass) : 0.0, hm, hsd);
                 continue;
+            }
+            if (propScene) {
+                // The water the propeller drives, within its disc's radius of the axis: in the disc itself (a
+                // centimetre either way, out from the hub) and 2 to 5 cm behind it, its mean speed along x (the jet's
+                // way is -x) and its turn about the axis.
+                double      sx[2] = {0.0, 0.0}, sw[2] = {0.0, 0.0};
+                std::size_t sn[2] = {0, 0};
+                for (std::uint32_t k = 0; k < state.particles; ++k) {
+                    const float* p = &state.positions[k * 4];
+                    if (p[3] < 0.f) continue;
+                    const float dx = p[0] - propAt.x, dy = p[1] - propAt.y, dz = p[2] - propAt.z, r2 = dy * dy + dz * dz;
+                    if (r2 > propR * propR) continue;
+                    const int at = std::abs(dx) < 0.01f && r2 > 0.36f * propR * propR ? 0 : dx > -0.05f && dx < -0.02f ? 1 : -1;
+                    if (at < 0) continue;
+                    const float* v = &state.velocities[k * 3];
+                    sx[at] += v[0];
+                    if (r2 > 1e-6f) sw[at] += (dy * v[2] - dz * v[1]) / r2;
+                    ++sn[at];
+                }
+                const double t  = double(i) * kFrame;
+                const auto   mx = [&](int a) { return sn[a] ? sx[a] / double(sn[a]) : 0.0; };
+                const auto   mw = [&](int a) { return sn[a] ? sw[a] / double(sn[a]) : 0.0; };
+                std::printf("[probe] t=%.3f propeller at %.0f rpm: the water in its disc moves %+.3f m/s along x and turns at "
+                            "%+.1f rad/s; 2-5 cm behind it %+.3f m/s and %+.1f rad/s\n",
+                            t, double(propSpin(t)) * 60.0 / (2.0 * math::PI), mx(0), mw(0), mx(1), mw(1));
             }
             const int    rx = state.resolution[0], ry = state.resolution[1], rz = state.resolution[2];
             std::size_t  water = 0, live = 0;
