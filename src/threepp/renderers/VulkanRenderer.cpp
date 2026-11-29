@@ -512,8 +512,13 @@ namespace threepp {
         // frame; the present is deferred to the canvas frame-end callback
         // so all draws land on the same swapchain image. See
         // Impl::endFrame() for the submit+present body.
-        canvas.setFrameEndCallback([this] {
-            if (!pimpl_) return;
+        canvas.setFrameEndCallback([this, link = std::weak_ptr<void>(pimpl_->frameEndLink)] {
+            // The canvas can go on animating after this renderer is gone, and
+            // `this` with it: nothing of it is touched once the link is dead.
+            // Not cleared from the canvas instead: a renderer made on the same
+            // canvas since has replaced this callback with its own, and its
+            // destructor would take that one out.
+            if (link.expired() || !pimpl_) return;
             pimpl_->endFrame();
             pimpl_->frameEndedByReadback_ = false;
             // An iteration of the canvas loop that rendered nothing: the

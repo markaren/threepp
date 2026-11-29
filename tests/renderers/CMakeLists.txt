@@ -391,6 +391,20 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # goes with it although its geometry lives on in the template.
     add_vulkan_test(VulkanFreedMesh_test)
 
+    # A renderer destroyed (or disposed) while its canvas goes on animating: the
+    # canvas's frame-end callback no longer reaches it, and a renderer made on
+    # the same canvas afterwards presents through a callback of its own.
+    add_vulkan_test(VulkanRendererLifetime_test)
+
+    # The GPU event camera's stream and visualisation readbacks, from the first
+    # frames after it is switched on, regrown or resized: no events and no
+    # overflow where the GPU has written nothing yet.
+    add_vulkan_test(VulkanEventCamera_test)
+
+    # A SkinnedMesh with no skeleton is plain geometry to the TLAS on every
+    # frame (the structural build and the lean fill agree on its instance).
+    add_vulkan_test(VulkanSkinnedNoSkeleton_test)
+
     # The screenshot path's sizing. writeFramebuffer used to take w/h from the
     # canvas's requested window size while the pixels came from the swapchain;
     # a window the platform clamped (Windows work-area clamp) then over-read

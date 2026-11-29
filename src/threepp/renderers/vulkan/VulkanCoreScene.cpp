@@ -119,6 +119,14 @@ namespace {
         return k;
     }
 
+    // A SkinnedMesh with bones has a posed BLAS of its own. One without a
+    // skeleton, or with a skeleton of no bones, is built and traced as a plain
+    // mesh, and every place that tells the two apart asks this: the structural
+    // build and the TLAS fill must agree on which instances there are.
+    bool hasSkeletonBones(const SkinnedMesh& sm) {
+        return sm.skeleton && !sm.skeleton->bones.empty();
+    }
+
 }// namespace
 
 // The displacement a plain static mesh's material asks for, or nothing:
@@ -1843,6 +1851,34 @@ void VulkanRenderer::Impl::prepareSceneBuild(SceneBuildFrame& sb, Object3D& scen
             pendingDisplacedDeforms_.clear();// dirty every frame
             pendingGrassDeforms_.clear();
             grassPlacedThisFrame_.clear();
+            // The graduated geometries' refits and prevVertex resyncs go the same
+            // way, or this build would queue a record a second time (two builds of
+            // one BLAS with one scratch in one command buffer), and one freed by
+            // the rebuild below would be named by a dead pointer. Neither is
+            // found again by itself, so each is armed again, on what is still
+            // alive (the queues' pointers are not read). An edit was found
+            // against the fingerprint, which now holds its version: the rows of
+            // that geometry are made to differ, and the next build finds it (an
+            // interop mesh queues every frame anyway). A resync's flag was
+            // cleared when it was queued, and is raised again.
+            if (!pendingDynamicGeomRefits_.empty()) {
+                std::unordered_set<const void*> edited;
+                for (const GeomRefreshOp& op : pendingDynamicGeomRefits_) edited.insert(op.geom);
+                for (MeshFingerprint& fp : prevSceneFingerprint)
+                    if (edited.count(fp.geom)) fp.geomVersion -= 1u;
+                pendingDynamicGeomRefits_.clear();
+            }
+            if (!pendingDynamicPrevResyncs_.empty()) {
+                const auto dropped = [this](const BlasRecord* r) {
+                    return std::find(pendingDynamicPrevResyncs_.begin(), pendingDynamicPrevResyncs_.end(), r) !=
+                           pendingDynamicPrevResyncs_.end();
+                };
+                for (auto& [_, rec] : blasCache)
+                    if (dropped(rec.get())) rec->dynPrevResyncPending = true;
+                for (auto& [_, st] : skinnedMeshStates)
+                    if (st->blas && dropped(st->blas.get())) st->prevResyncPending = true;
+            }
+            pendingDynamicPrevResyncs_.clear();
             // force=false (matching GLRenderer): with
             // updateMatrix()'s change-detection early-out, only subtrees whose
             // transforms actually moved pay the world-matrix multiplies — a
@@ -2972,7 +3008,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                 if (!entries[sp.first].isSkinned) continue;
                 for (size_t i = sp.first; i < size_t(sp.first) + sp.count; ++i) {
                 auto* sm = static_cast<SkinnedMesh*>(entries[i].mesh);
-                if (!sm->skeleton || sm->skeleton->bones.empty()) continue;
+                if (!hasSkeletonBones(*sm)) continue;
                 auto stIt = skinnedMeshStates.find(sm);
                 if (stIt == skinnedMeshStates.end()) {
                     entryBonesDirty[i] = true;
@@ -4237,8 +4273,8 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                     // Same visibility-group rule as the full rebuild,
                     // from the span's first entry.
                     const uint8_t spanMask = tlasRayMask(e0, cmd, sp.hidden);
-                    const bool isDeformer = e0.isSkinned || e0.isDisplaced ||
-                                            e0.isGrass || e0.isTet || e0.isMorphed;
+                    const bool isDeformer = (e0.isSkinned && hasSkeletonBones(static_cast<const SkinnedMesh&>(*e0.mesh))) ||
+                                            e0.isDisplaced || e0.isGrass || e0.isTet || e0.isMorphed;
                     BlasRecord* rec = nullptr;
                     bool perEntryLod = false;
                     LodGeomSel lodSel0{};
@@ -4386,9 +4422,8 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                         }
                         const MeshEntry& en = entries[i];
                         VkDeviceAddress blasAddr = 0;
-                        if (en.isSkinned) {
+                        if (en.isSkinned && hasSkeletonBones(static_cast<const SkinnedMesh&>(*en.mesh))) {
                             auto* sm = static_cast<SkinnedMesh*>(en.mesh);
-                            if (!sm->skeleton || sm->skeleton->bones.empty()) continue;
                             auto smIt = skinnedMeshStates.find(sm);
                             if (smIt == skinnedMeshStates.end()) continue;
                             blasAddr = smIt->second->blas->address;
@@ -4631,6 +4666,15 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                 for (auto it = blasCache.begin(); it != blasCache.end(); ) {
                     if (it->second->liveCheck.expired()) {
                         auto& rec = it->second;
+                        // The dynamic-geometry queues name records by pointer
+                        // until their frame is recorded (as pruneFreedAssets).
+                        pendingDynamicGeomRefits_.erase(
+                                std::remove_if(pendingDynamicGeomRefits_.begin(), pendingDynamicGeomRefits_.end(),
+                                               [r = rec.get()](const GeomRefreshOp& op) { return op.rec == r; }),
+                                pendingDynamicGeomRefits_.end());
+                        pendingDynamicPrevResyncs_.erase(
+                                std::remove(pendingDynamicPrevResyncs_.begin(), pendingDynamicPrevResyncs_.end(), rec.get()),
+                                pendingDynamicPrevResyncs_.end());
                         // destroyBlasRecord, not a hand-rolled subset — this copy
                         // had already drifted (it missed dynStaging) and would
                         // have leaked the interop exports too. The LOD chain is
@@ -4955,7 +4999,7 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                 // buffer).
                 BlasRecord* recPtr = nullptr;
                 auto* sm = en.isSkinned ? static_cast<SkinnedMesh*>(m) : nullptr;
-                if (sm && sm->skeleton && !sm->skeleton->bones.empty()) {
+                if (sm && hasSkeletonBones(*sm)) {
                     auto* st = ensureSkinnedBlas(*sm);
                     if (!st) continue;
                     recPtr = st->blas.get();
@@ -5353,13 +5397,13 @@ void VulkanRenderer::Impl::remapEntryHistory(SceneBuildFrame& sb) {
                     // and not an ambiguous match.
                     if (slotTombstone_ && p.mesh == slotTombstone_.get()) continue;
                     identityOk = oldIdx.try_emplace(
-                            EntryKey{static_cast<const Mesh*>(p.mesh), p.instanceIndex}, i).second;
+                            EntryKey{static_cast<const Mesh*>(p.mesh), p.meshId, p.instanceIndex}, i).second;
                 }
                 if (identityOk) {
                     std::vector<uint32_t> remappedSticky(currFp.size(), 0u);
                     for (size_t i = 0; i < currFp.size(); ++i) {
                         const auto it = oldIdx.find(
-                                EntryKey{static_cast<const Mesh*>(currFp[i].mesh), currFp[i].instanceIndex});
+                                EntryKey{static_cast<const Mesh*>(currFp[i].mesh), currFp[i].meshId, currFp[i].instanceIndex});
                         if (it == oldIdx.end()) continue;// new entry — no history
                         if (it->second < meshMovedSticky_.size())
                             remappedSticky[i] = meshMovedSticky_[it->second];

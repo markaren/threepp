@@ -350,6 +350,54 @@ void ParticleFieldPass::destroyState(State& st) {
     destroyImage2D(ctx_.allocator(), ctx_.device(), st.densityLin);
 }
 
+void ParticleFieldPass::retireState(State& st, std::uint64_t serial) {
+
+    for (auto& b : st.positions) retire(b);
+    retire(st.devPositions);
+    retire(st.devPrevPositions);
+    for (auto& b : st.counts) retire(b);
+    for (auto& b : st.indirect) retire(b);
+    for (auto& b : st.bbIndirect) retire(b);
+    for (auto& b : st.heights) retire(b);
+    retire(st.orientations);
+    for (auto& b : st.attributes) retire(b);
+    // The exported allocation cannot go through the renderer's retire
+    // queue (that takes Buffers; this one is outside VMA), so it takes
+    // the same rule by hand. The application's CUDA import of it is the
+    // application's to release — dropping a field whose handle is still
+    // imported is its bug, not one this sweep can fix.
+    if (st.posExt.handle != VK_NULL_HANDLE) {
+        extRetire_.push_back({st.posExt, serial});
+        st.posExt = vulkan::ExternalBuffer{};
+    }
+    if (st.attrExt.handle != VK_NULL_HANDLE) {
+        extRetire_.push_back({st.attrExt, serial});
+        st.attrExt = vulkan::ExternalBuffer{};
+    }
+    // The set goes back to the pool by hand — the pool is exactly
+    // kMaxDensityFields deep, so leaking a set would cap the scene at
+    // four dust fields for the life of the process rather than four at
+    // a time. Safe here for the same reason the buffers are: the state
+    // is only swept once no in-flight frame can still name it.
+    if (st.densitySet != VK_NULL_HANDLE) {
+        densitySetRetire_.push_back({st.densitySet, serial});
+        st.densitySet = VK_NULL_HANDLE;
+    }
+    if (st.convertSet != VK_NULL_HANDLE) {
+        densitySetRetire_.push_back({st.convertSet, serial});
+        st.convertSet = VK_NULL_HANDLE;
+    }
+    // R8's set comes out of the same pool and goes back by the same
+    // rule; leaking it would cap the process at four marching fields.
+    if (st.marchSet != VK_NULL_HANDLE) {
+        densitySetRetire_.push_back({st.marchSet, serial});
+        st.marchSet = VK_NULL_HANDLE;
+    }
+    if (st.smoke) smokeRetire_.push_back({std::move(st.smoke), serial});
+    retire(st.density);
+    retire(st.densityLin);
+}
+
 // The emitter pipeline: one compute stage, zero descriptor sets, one 128 B
 // push range. With no descriptor set there is no set to allocate, no pool to
 // size, no handle to go stale and nothing that could ever be written while a
@@ -689,9 +737,18 @@ bool ParticleFieldPass::ensureDensityVolume(State& st, const ParticleField& fiel
 ParticleFieldPass::State& ParticleFieldPass::ensureState(const ParticleField& field) {
 
     auto it = states_.find(&field);
-    if (it != states_.end()) return *it->second;
+    if (it != states_.end()) {
+        if (it->second->ownerId == field.id) return *it->second;
+        // The field this state was built for is gone and another stands at its
+        // address: the old buffers are sized, and the old serials kept, for a
+        // different field. Retired as the sweep would have, at the last frame
+        // that named them, then built anew below.
+        retireState(*it->second, it->second->lastSeenSerial);
+        states_.erase(it);
+    }
 
     auto st = std::make_unique<State>();
+    st->ownerId  = field.id;
     st->capacity = field.capacity();
     // weak_from_this() is empty for a stack-allocated field; the sweep below
     // falls back to retire-on-absence in that case. Fields built the documented
@@ -2011,50 +2068,7 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
         const bool absent = st.lastSeenSerial != serial;
         const bool dead = st.ownerTracked ? st.owner.expired() : absent;
         if (absent && dead) {
-            for (auto& b : st.positions) retire(b);
-            retire(st.devPositions);
-            retire(st.devPrevPositions);
-            for (auto& b : st.counts) retire(b);
-            for (auto& b : st.indirect) retire(b);
-            for (auto& b : st.bbIndirect) retire(b);
-            for (auto& b : st.heights) retire(b);
-            retire(st.orientations);
-            for (auto& b : st.attributes) retire(b);
-            // The exported allocation cannot go through the renderer's retire
-            // queue (that takes Buffers; this one is outside VMA), so it takes
-            // the same rule by hand. The application's CUDA import of it is the
-            // application's to release — dropping a field whose handle is still
-            // imported is its bug, not one this sweep can fix.
-            if (st.posExt.handle != VK_NULL_HANDLE) {
-                extRetire_.push_back({st.posExt, serial});
-                st.posExt = vulkan::ExternalBuffer{};
-            }
-            if (st.attrExt.handle != VK_NULL_HANDLE) {
-                extRetire_.push_back({st.attrExt, serial});
-                st.attrExt = vulkan::ExternalBuffer{};
-            }
-            // The set goes back to the pool by hand — the pool is exactly
-            // kMaxDensityFields deep, so leaking a set would cap the scene at
-            // four dust fields for the life of the process rather than four at
-            // a time. Safe here for the same reason the buffers are: the state
-            // is only swept once no in-flight frame can still name it.
-            if (st.densitySet != VK_NULL_HANDLE) {
-                densitySetRetire_.push_back({st.densitySet, serial});
-                st.densitySet = VK_NULL_HANDLE;
-            }
-            if (st.convertSet != VK_NULL_HANDLE) {
-                densitySetRetire_.push_back({st.convertSet, serial});
-                st.convertSet = VK_NULL_HANDLE;
-            }
-            // R8's set comes out of the same pool and goes back by the same
-            // rule; leaking it would cap the process at four marching fields.
-            if (st.marchSet != VK_NULL_HANDLE) {
-                densitySetRetire_.push_back({st.marchSet, serial});
-                st.marchSet = VK_NULL_HANDLE;
-            }
-            if (st.smoke) smokeRetire_.push_back({std::move(st.smoke), serial});
-            retire(st.density);
-            retire(st.densityLin);
+            retireState(st, serial);
             it = states_.erase(it);
         } else {
             ++it;

@@ -830,6 +830,11 @@ namespace threepp::vulkan {
             // created the documented way (ParticleField::create → make_shared).
             std::weak_ptr<Object3D> owner;
             bool          ownerTracked = false;
+            // Object3D::id of the field this state was built for. The map is keyed
+            // by address, and a field freed and another made at its address before
+            // the next frame is another field, with its own capacity and ownership;
+            // ensureState tells them apart by this, stack-allocated ones included.
+            unsigned int  ownerId      = 0;
             std::uint32_t capacity     = 0;
             bool          rendererOwned = false;
             // ── F6: Ownership::Interop ──────────────────────────────────────
@@ -1241,6 +1246,9 @@ namespace threepp::vulkan {
         // is what every caller checks before recording a traversal.
         bool   ensureTlasSet();
         void   destroyState(State& st);
+        // Hands everything the state holds to the retire queues, to go once no
+        // frame up to `serial` can still name it. The state is left empty.
+        void   retireState(State& st, std::uint64_t serial);
         void   retire(Buffer& b);
         void   retire(Image2D& img);
         void   ensureEmitPipeline();

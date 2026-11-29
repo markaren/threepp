@@ -13,6 +13,10 @@ namespace threepp::vulkan::impl {
 
     struct CoreState {
         Canvas& canvas;
+        // The canvas keeps the frame-end callback the VulkanRenderer constructor gives it for as long as it
+        // lives, and the callback names the renderer. It holds this weakly: once the Impl is gone (dispose(),
+        // the destructor) the link has expired and the callback does nothing.
+        std::shared_ptr<void> frameEndLink = std::make_shared<char>();
         WindowSize size;
         // Canvas size render() last responded to. The resize predicate compares
         // against THIS, not `size`: `size` is pinned to the swapchain extent,

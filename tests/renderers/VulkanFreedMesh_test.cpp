@@ -30,6 +30,10 @@
 //   4. skinned   four skinned meshes sharing one geometry with a fifth that
 //                stays: the four freed, the GPU allocation must come back down
 //                to what it was before they were added.
+//   5. unowned   a stack mesh attached with addRef, which goes out of scope
+//                with no remove(): the scene's structure version moves with it
+//                (Object3D's destructor), so the renderer drops it from its
+//                entries and the picture.
 //
 // After each: the doomed allocation really was freed (the poison count moved:
 // nothing kept the mesh alive, so the round tested what it says), three more
@@ -281,6 +285,49 @@ int main(int argc, char** argv) {
         }
         check(frameIsDrawn(), "the next frames render");
         (void) stayRig;
+    }
+
+    if (only < 0 || only == 5) {
+        std::printf("round 5: attached with addRef, freed without a remove\n");
+        // A mesh nobody owns: it lives on this stack and the scene only lists
+        // it. It goes out of scope with no remove(), and a renderer that skips
+        // its scene walk while the root's structure version holds must not
+        // keep it: no read of it afterwards, and none of it in the picture.
+        // It hangs in the sky (above the floor's far edge from the camera), so
+        // the pixels behind it are the background.
+        const Vector3 where(0.f, 2.6f, 0.f);
+        const auto patch = [&] {
+            Vector3 p = where;
+            p.project(camera);
+            const auto fb = renderer.framebufferSize();
+            const int cx  = int((p.x * 0.5f + 0.5f) * float(fb.width()));
+            const int cy  = int((1.f - (p.y * 0.5f + 0.5f)) * float(fb.height()));
+            const auto px = renderer.readRGBPixels();
+            unsigned best = 0;
+            for (int y = cy - 3; y <= cy + 3; ++y) {
+                for (int x = cx - 3; x <= cx + 3; ++x) {
+                    if (x < 0 || y < 0 || x >= fb.width() || y >= fb.height()) continue;
+                    const std::size_t o = (std::size_t(y) * std::size_t(fb.width()) + std::size_t(x)) * 3u;
+                    if (o + 2 >= px.size()) continue;
+                    for (int c = 0; c < 3; ++c) best = px[o + std::size_t(c)] > best ? px[o + std::size_t(c)] : best;
+                }
+            }
+            return best;
+        };
+
+        unsigned lit = 0;
+        {
+            Mesh unowned(SphereGeometry::create(0.4f, 24, 16), emissiveMaterial(Color(0.2f, 0.6f, 1.f)));
+            unowned.position = where;
+            scene.addRef(unowned);
+            for (int i = 0; i < 5; ++i) frame();
+            lit = patch();
+        }
+        for (int i = 0; i < 5; ++i) frame();
+        const unsigned gone = patch();
+        std::printf("  [info] brightest pixel at the mesh: %u while it was there, %u after\n", lit, gone);
+        check(lit > 150u, "the unowned mesh is drawn while it lives");
+        check(gone < 100u && gone + 80u < lit, "the unowned mesh is gone from the picture once it died");
     }
 
     const std::uint32_t errors = vulkan::validationErrorCount() - errorsBefore;

@@ -4232,11 +4232,12 @@ void VulkanRenderer::Impl::recordDisplacedBlasRebuild(VkCommandBuffer cb, Displa
             // Persistent scratch (lazy, sized to buildScratchSize which always
             // covers updateScratchSize) — same pattern as refreshGrassBlas. A
             // per-call transient scratch would be freed while the batched frame
-            // command buffer still references it.
+            // command buffer still references it. So would a scratch that
+            // grows (more patches selected): the previous frame may still be
+            // building with the old one, so it is retired, not destroyed.
             if (st.blas->blasScratch.handle == VK_NULL_HANDLE ||
                 st.blas->blasScratchSize < sizes.buildScratchSize) {
-                if (st.blas->blasScratch.handle != VK_NULL_HANDLE)
-                    destroyBuffer(ctx->allocator(), st.blas->blasScratch);
+                retire(std::move(st.blas->blasScratch));
                 st.blas->blasScratch = createAsScratchBuffer(
                         ctx->allocator(), ctx->device(), sizes.buildScratchSize);
                 st.blas->blasScratchSize = sizes.buildScratchSize;
@@ -4739,10 +4740,11 @@ void VulkanRenderer::Impl::recordGrassDeform(VkCommandBuffer cb, GrassMesh& gm, 
                     &build, &primCount, &sizes);
 
             // Persistent scratch (sized once; buildScratchSize ≥ updateScratchSize).
+            // A larger one retires the old: the previous frame may still be
+            // building with it.
             if (st.blas->blasScratch.handle == VK_NULL_HANDLE ||
                 st.blas->blasScratchSize < sizes.buildScratchSize) {
-                if (st.blas->blasScratch.handle != VK_NULL_HANDLE)
-                    destroyBuffer(ctx->allocator(), st.blas->blasScratch);
+                retire(std::move(st.blas->blasScratch));
                 st.blas->blasScratch = createAsScratchBuffer(
                         ctx->allocator(), ctx->device(), sizes.buildScratchSize);
                 st.blas->blasScratchSize = sizes.buildScratchSize;
