@@ -710,6 +710,14 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             {nonneg(ww.sprayRadius), nonneg(ww.foamRadius), nonneg(ww.bubbleRadius), nonneg(ww.bubbleBuoyancy)},
             {nonneg(ww.bubbleDrag), nonneg(ww.sprayDrag), ww.bubblesInSurface ? 1.f : 0.f, 0.f}};
     std::memcpy(G.white, w, sizeof(w));
+    // An air stone: its bubbles a second shared among the water particles in its ball (8 a cell).
+    {
+        const auto& bb  = ww.bubbler;
+        const float br  = std::max(nonneg(bb.radius), 0.25f * cell_);
+        const float per = nonneg(bb.rate) * cell_ * cell_ * cell_ / (8.f * (4.f / 3.f) * math::PI * br * br * br);
+        const float b[2][4] = {{bb.position.x, bb.position.y, bb.position.z, br}, {per, 0.f, 0.f, 0.f}};
+        std::memcpy(G.bubbler, b, sizeof(b));
+    }
     G.whiteState  = whiteState_.address;
     G.whiteCount  = whiteCount_.address;
     G.whiteOffset = whiteOffset_.address;

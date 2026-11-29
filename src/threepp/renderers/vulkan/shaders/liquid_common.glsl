@@ -209,6 +209,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     uint64_t bodyWind; // int per voxel: the surface's crossings of the voxel's column just above it, out minus in
     uint64_t bodyField;// vec4 per voxel: x the signed distance (m, within the band), yzw the surface's velocity there
     vec4     head3;    // x bodies, y the frame's dt the bodies move over from bodyWas to bodyNow (s; 0: still)
+    vec4     bubbler[2];// Whitewater::Bubbler: xyz its middle, w its radius; x each water particle's bubbles a second in it
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer Vec4Buf { vec4 v[]; };

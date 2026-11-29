@@ -115,6 +115,7 @@ namespace threepp::vulkan {
         } body[kLiquidMaxBodies];
         std::uint64_t bodyNow, bodyWas, bodyTri, bodyKey, bodyWind, bodyField;
         float         head3[4];
+        float         bubbler[2][4];// Whitewater::Bubbler: xyz its middle, w its radius; x each particle's bubbles a second in it
     };
     static_assert(offsetof(LiquidGpuGlobals, particles) == 240, "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, col) == 432, "LiquidGpuGlobals layout drift");
@@ -127,7 +128,7 @@ namespace threepp::vulkan {
                                                               8 * kLiquidMaxVesselPoints + 16 + 64,
                   "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, body) % 16 == 0, "LiquidGpuGlobals layout drift");
-    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, body) + 96 * kLiquidMaxBodies + 48 + 16,
+    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, body) + 96 * kLiquidMaxBodies + 48 + 16 + 32,
                   "LiquidGpuGlobals layout drift");
 
     // One frame of one field, resolved on the host so recording reads no field.

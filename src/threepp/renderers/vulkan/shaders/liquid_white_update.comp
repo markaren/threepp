@@ -12,6 +12,28 @@
 
 layout(local_size_x = 256) in;
 
+// The gradient of the water's pressure as the solve holds it (times the step over the water's density, so per metre:
+// m/s) at xc (in cells), from the eight cells round it, all of them water (else false: near the surface or a solid).
+bool waterPressureGradient(vec3 xc, out vec3 g) {
+    g              = vec3(0.0);
+    const ivec3 c0 = ivec3(floor(xc - 0.5));
+    const vec3  f  = xc - 0.5 - vec3(c0);
+    UintBuf     C  = UintBuf(G.cells);
+    FloatBuf    P  = FloatBuf(G.pressure);
+    float       p[8];
+    for (int k = 0; k < 8; ++k) {
+        const ivec3 c = c0 + ivec3(k & 1, (k >> 1) & 1, k >> 2);
+        if (!inCells(c) || C.v[cellIdx(c)] != 1u) return false;
+        p[k] = P.v[cellIdx(c)];
+    }
+    // The trilinear interpolant's slopes.
+    g.x = mix(mix(p[1] - p[0], p[3] - p[2], f.y), mix(p[5] - p[4], p[7] - p[6], f.y), f.z);
+    g.y = mix(mix(p[2] - p[0], p[3] - p[1], f.x), mix(p[6] - p[4], p[7] - p[5], f.x), f.z);
+    g.z = mix(mix(p[4] - p[0], p[5] - p[1], f.x), mix(p[6] - p[2], p[7] - p[3], f.x), f.y);
+    g /= gH;
+    return true;
+}
+
 void main() {
     setup();
     const uint id  = gl_GlobalInvocationID.x;
@@ -44,6 +66,11 @@ void main() {
         } else if (phi < -1.5 * gH) {
             kind = 3;
             v = u + (v - u) * exp(-G.white4.x * dt) - G.white3.w * gGravity * dt;
+            // Pushed toward lower pressure as the water is, twice as hard: a bubble weighs next to nothing and moves
+            // the water round it as if half its own volume of water. Still water's part of that is its buoyancy,
+            // given above; what is left draws it into a vortex's core, where the water's spin lowers the pressure.
+            vec3 gp;
+            if (waterPressureGradient(xc, gp)) v -= 2.0 * (gp / gDt - gGravity) * dt;
         } else {
             kind = 2;
             v = u;

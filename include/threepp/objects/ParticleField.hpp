@@ -882,7 +882,12 @@ namespace threepp {
         // whitewater particle is spray, foam or a bubble by where it is: above
         // the surface it flies (gravity, a little air drag), on it it rides the
         // water and fades out over `foamLifetime`, under it it rises toward the
-        // surface. The whitewater is THE FIELD'S OWN PARTICLES: the solver
+        // surface, pushed toward lower pressure as the water is but twice as
+        // hard (it weighs next to nothing and moves the water round it as if
+        // half its own volume of water): into the core of a vortex, where the
+        // water's spin lowers the pressure, as bubbles in real water show a
+        // propeller's tip vortices. An air stone (`bubbler`) lets bubbles out
+        // deep in the water. The whitewater is THE FIELD'S OWN PARTICLES: the solver
         // writes them into the field's positions (w the radius, < 0 a free
         // slot), so the field's BillboardRepr draws them (createGridLiquid turns
         // on white, lit, alpha-over sprites) and its DensityRepr, when enabled,
@@ -929,6 +934,13 @@ namespace threepp {
                 // for water seen close, a glass poured, where a bubble is seen as one (its radius bubbleRadius times
                 // 0.5 to 1.5). The sprites are for water seen whole, a tank or the sea, whose bubbles read as a cloud.
                 bool bubblesInSurface = false;
+                // An air stone, as in an aquarium: bubbles let out at `rate` a second from the water in a ball of
+                // `radius` round `position` (world), however deep. 0: none.
+                struct Bubbler {
+                    Vector3 position{0.f, 0.f, 0.f};
+                    float   radius = 0.005f;// m
+                    float   rate   = 0.f;   // bubbles a second
+                } bubbler;
             };
 
             struct Fill {// a block of water at the start

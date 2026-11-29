@@ -11,7 +11,8 @@
 // gradient's spin): where the water folds over itself and traps air. The crest is the surface's curvature (the
 // signed distance's Laplacian over its gradient) where the particle moves out of the surface. The expected count
 // this frame is rounded up or down by a hash of the particle and the frame, so a run is the same every time.
-// Water near an open side makes none (nearOpenSide).
+// Water near an open side makes none (nearOpenSide). The water in an air stone's ball (Whitewater::Bubbler) lets out
+// its share of the stone's bubbles too, however deep and however still.
 
 layout(local_size_x = 256) in;
 
@@ -23,6 +24,7 @@ void main() {
     const int  pb = pBase(id);
     const vec4 p0 = P.v[pb];
     uint       n  = 0u;
+    float      expected = 0.0;
     if (p0.w >= 0.0) {
         const vec3  v     = P.v[pb + 1].xyz;
         const float speed = length(v);
@@ -50,9 +52,12 @@ void main() {
                 const float kappa = lap / max(gl, 0.1);
                 iwc = clamp((kappa - G.white1.z) / max(G.white1.w - G.white1.z, 1e-4), 0.0, 1.0);
             }
-            const float expected = ik * (G.white0.x * ita + G.white0.y * iwc) * G.white2.w;
-            const float r        = hash3(uvec3(id, pc.serial, 0x5bd1e995u)).x;
-            n                    = min(uint(floor(expected + r)), uint(G.white0.z));
+            expected = ik * (G.white0.x * ita + G.white0.y * iwc) * G.white2.w;
+        }
+        if (G.bubbler[1].x > 0.0 && distance(p0.xyz, G.bubbler[0].xyz) < G.bubbler[0].w) expected += G.bubbler[1].x * G.white2.w;
+        if (expected > 0.0) {
+            const float r = hash3(uvec3(id, pc.serial, 0x5bd1e995u)).x;
+            n             = min(uint(floor(expected + r)), uint(G.white0.z));
         }
     }
     UintBuf(G.whiteCount).v[id] = n;
