@@ -423,7 +423,7 @@ divided out; single-dispatch timestamps can't be trusted, see below):
 - 64x64 with 4x4 per invocation and prefetch wins where the big tile makes too few
   workgroups (the 2308x384x384 attention out-projection: 25 µs against 87 unsplit on the
   big tile; the decoder's 1700-2304-row GEMMs, split in two to four).
-`RfDetrVk::gemm_` estimates each tile and split of 1, 2, 4 or 8 as the busiest SM's whole
+`GemmKernels::record` (`Gemm.cpp`) estimates each tile and split of 1, 2, 4 or 8 as the busiest SM's whole
 workgroups at the tile's measured rate (215 and 170 FMA/ns per SM) plus the split's reduce
 traffic, among the candidates that give each SM at least 1.7 workgroups; on the twenty-odd
 shapes measured it predicts within a few µs and picks the measured best or within ~3 % of it.
@@ -508,11 +508,13 @@ split, on Keypoint's shapes:
 | keypoint FFN down 1700 x 256 x 1024 | 44.8 µs (split 4) | 16.0 µs (split 4) |
 | value projections, enc_output 2304 x 256 x 256 | 20.6 µs (split 2) | 8.4 µs (split 2) |
 
-That is 2.1–3.1× per shape. `RfDetrVk::gemm_` sends every GEMM with an fp16 weight copy to this
-tile, with the smallest split of 1, 2, 4 or 8 that gives at least three workgroups per SM;
+That is 2.1–3.1× per shape. `GemmKernels::record` sends every GEMM with an fp16 weight copy to
+this tile, with the smallest split of 1, 2, 4 or 8 that gives at least three workgroups per SM;
 that rule picks the measured best split on every shape above. The other tiles tried (64x128
 with and without register prefetch, 128x64) were slower on all of them but one, where 64x128
-without prefetch won by 3 %.
+without prefetch won by 3 %. Since 2026-11-29 YOLOv8n shares these kernels (`Gemm.hpp`, with
+a SiLU epilogue); its convolutions take a 64x32 tile, which on this port made Medium and
+Keypoint about 2 % slower, so RF-DETR keeps 64x64 (`INFERENCE_PORTS.md`).
 
 **Attention (`attn_vit_flash_cm.comp`).** §10's flash attention with both products on tensor
 cores. A workgroup is four subgroups and 64 queries of one head; a subgroup keeps its 16

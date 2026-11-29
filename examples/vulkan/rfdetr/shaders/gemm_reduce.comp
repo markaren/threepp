@@ -11,7 +11,7 @@ layout(push_constant, std430) uniform PC {
     uint biasOff, _p0, _p1, _p2;
 } p;
 
-const uint F_BIAS = 1u, F_RES = 2u, F_GAMMA = 4u, F_BIASROW = 16u;// act = (flags >> 8) & 15: 1 GELU, 2 ReLU
+const uint F_BIAS = 1u, F_RES = 2u, F_GAMMA = 4u, F_BIASROW = 16u;// act = (flags >> 8) & 15: 1 GELU, 2 ReLU, 3 SiLU
 
 layout(std430, binding = 0) readonly buffer P { float part[]; };
 layout(std430, binding = 1) readonly buffer Bias { float bias[]; };
@@ -42,6 +42,7 @@ void main() {
     else if ((p.flags & F_BIASROW) != 0u) x += bias[p.biasOff + m];
     if (act == 1u) x = 0.5 * x * (1.0 + erf_approx(x * 0.7071067811865475));
     else if (act == 2u) x = max(x, 0.0);
+    else if (act == 3u) x = x / (1.0 + exp(-x));
     if ((p.flags & F_RES) != 0u)
         x = res[p.rOff + m * p.ldr + n] + ((p.flags & F_GAMMA) != 0u ? gam[n] : 1.0) * x;
     y[p.cOff + m * p.ldc + n] = x;

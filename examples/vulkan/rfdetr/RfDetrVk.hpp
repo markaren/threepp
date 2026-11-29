@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Gemm.hpp"
 #include "VkInfer.hpp"
 
 #include "threepp/renderers/VulkanRenderer.hpp"
@@ -124,13 +125,8 @@ namespace rfdetr {
         VkInfer vk_;
         RfDetrConfig cfg_;
         bool tensorCores_ = false;
-        // gemm.comp's builds, [B layout (GemmB)][tile: 128x64, 64x64], and its split-K
-        // reduction.
-        std::array<std::array<VkPipe, 2>, 3> gemmPipe_{};
-        // gemm_cm.comp's tensor-core builds, [B layout (GemmB)] (created when
-        // VkInfer::coopMatF16()).
-        std::array<VkPipe, 3> gemmCmPipe_{};
-        VkPipe gemmReducePipe_;
+        // Every linear layer and convolution (Gemm.hpp).
+        GemmKernels gemms_;
         VkPipe layerNormPipe_, softmaxPipe_;
         VkPipe attnScoresPipe_, attnApplyPipe_, addPipe_;
         VkPipe buildEmbeddingsPipe_;
@@ -154,11 +150,6 @@ namespace rfdetr {
         int kpClass_ = -1;
         int kpSchemaClasses_ = 0;
 
-        // Scratch for split-K partial sums [splitK, M, N], reused by every split
-        // GEMM (serialized by VkInfer's per-dispatch barriers).
-        VkTensor splitKPartials_;
-        uint64_t splitKPartialFloats_ = 0;// capacity of splitKPartials_ in floats
-
         // Deformable-attention spatial_shapes [grid,grid] + level_start [0], constant
         // for the single-scale P4 decoder — uploaded once (ctor), not per layer.
         // msShapeBuf_ doubles as the offset preprocess's level shape.
@@ -171,31 +162,6 @@ namespace rfdetr {
         std::unordered_map<std::string, VkTensor> weights_;
         // fp16 copies of the 2D weights for the tensor-core GEMMs (when VkInfer::coopMatF16()).
         std::unordered_map<std::string, VkTensor> weights16_;
-
-        // ── GEMM ──
-        // gemm.comp's B operand: an nn.Linear weight [N,K], a 1x1 conv's CHW input
-        // [K,N], or a kxk conv's implicit im2col.
-        enum class GemmB { NK = 0, KN = 1, Conv = 2 };
-        // Y = epi(A·B): A [M,K] row-major; epi = act(· + bias), then res + gamma ⊙ that
-        // when res is set (gamma optional). Strides and offsets are in floats.
-        struct Gemm {
-            GemmB layout = GemmB::NK;
-            VkBuffer a = VK_NULL_HANDLE, b = VK_NULL_HANDLE, y = VK_NULL_HANDLE;
-            VkBuffer b16 = VK_NULL_HANDLE;// fp16 copy of an NK weight: allows the tensor-core GEMM
-            VkBuffer a16 = VK_NULL_HANDLE;// fp16 copy of a conv weight (A of KN / Conv): the same
-            uint32_t M = 0, N = 0, K = 0;
-            uint32_t lda = 0, ldb = 0, ldc = 0;
-            uint32_t aOff = 0, bOff = 0, cOff = 0;
-            VkBuffer bias = VK_NULL_HANDLE;
-            uint32_t biasOff = 0;
-            bool biasPerRow = false;// bias[m] (a conv's output channel) instead of bias[n]
-            uint32_t act = 0;// 1 = GELU, 2 = ReLU
-            VkBuffer res = VK_NULL_HANDLE, gamma = VK_NULL_HANDLE;
-            uint32_t ldr = 0, rOff = 0;
-            uint32_t inH = 0, inW = 0, outW = 0, kh = 1, kw = 1, stride = 1, pad = 0;// GemmB::Conv
-        };
-        // Records g, choosing the tile and the K split for its shape.
-        void gemm_(const Gemm& g);
 
         // ── ops ──
         // conv (bias optional, no groups) as one GEMM over x's channels from inOff

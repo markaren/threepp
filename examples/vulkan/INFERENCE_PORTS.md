@@ -7,9 +7,10 @@ was deleted on 2026-11-27 because RF-DETR (Nano to Medium) covers its range; git
 history keeps it.
 
 Numbers are end-to-end (preprocess + forward + postprocess) with a lean pre/post (not the
-framework convenience API), `cudnn.benchmark` on for baselines. YOLOv8n: NVIDIA RTX 4070, fp32
-(May 2026). RF-DETR: NVIDIA RTX 5080 (2026-11-28), the Vulkan port on fp16 tensor cores and in
-fp32, against PyTorch's fastest config and TensorRT at the same two precisions.
+framework convenience API), `cudnn.benchmark` on for baselines. Both ports run on fp16 tensor
+cores or in fp32. RF-DETR: NVIDIA RTX 5080 (2026-11-28), against PyTorch's fastest config and
+TensorRT at the same two precisions. YOLOv8n: RTX 5080 (2026-11-29) against its own earlier
+kernels only; its comparison with PyTorch is from an RTX 4070 in fp32 (May 2026).
 
 ---
 
@@ -34,7 +35,8 @@ fp32, against PyTorch's fastest config and TensorRT at the same two precisions.
 
 > Across detectors spanning the CNN (YOLOv8n) and transformer (RF-DETR)
 > families, the hand-written Vulkan path matches or beats optimized PyTorch end-to-end
-> on desktop NVIDIA GPUs at equal precision: at parity for the CNN in fp32, and
+> on desktop NVIDIA GPUs at equal precision: at parity for the CNN in fp32 (measured with
+> its first kernels, since replaced by about 3× faster ones that have not been compared), and
 > 1.1–1.5× faster for the transformer both in fp32 and with half-precision tensor-core
 > matrix products (through `VK_KHR_cooperative_matrix`), against PyTorch's
 > corresponding path replayed as a CUDA graph. NVIDIA's TensorRT remains faster: its
@@ -54,7 +56,8 @@ than the Vulkan path. Triton was not available.)
 
 | model | GPU | Vulkan fp32 | Vulkan fp16 tensor cores | PyTorch fp32 (fastest) | PyTorch fp16 (fastest) | TensorRT fp32 | TensorRT fp16 | read |
 |---|---|---|---|---|---|---|---|---|
-| YOLOv8n @640 | RTX 4070 | 7.9 ms | (not built) | 8.2 ms (TorchScript) | (not measured) | (not measured) | (not measured) | fp32 **parity** with PyTorch (within noise) |
+| YOLOv8n @640 | RTX 5080 | 1.73 ms | 1.17 ms | (not measured) | (not measured) | (not measured) | (not measured) | 3.3× / 4.9× over its May kernels on the same card (5.7 ms at best) |
+| YOLOv8n @640, May kernels | RTX 4070 | 7.9 ms | (not built) | 8.2 ms (TorchScript) | (not measured) | (not measured) | (not measured) | fp32 **parity** with PyTorch (within noise) |
 | RF-DETR-Nano @384 | RTX 5080 | 3.70 ms | 2.01 ms | 4.78 ms | 2.37 ms | 3.33 ms | 1.85 ms | Vulkan beats PyTorch 1.29× / 1.18×; TensorRT fp16 1.09× faster than Vulkan |
 | RF-DETR-Medium @576 | RTX 5080 | 6.48 ms | 3.02 ms | 7.47 ms | 3.36 ms | 5.18 ms | 2.31 ms | Vulkan beats PyTorch 1.15× / 1.11×; TensorRT fp16 1.31× faster than Vulkan |
 | RF-DETR Keypoint @576 | RTX 5080 | 10.97 ms | 5.45 ms | 16.92 ms | 8.19 ms | 12.71 ms | 5.59 ms | Vulkan beats PyTorch 1.54× / 1.50× and TensorRT 1.03× (postprocess, see below) |
@@ -99,9 +102,30 @@ convolutions as implicit GEMMs, attention's QKᵀ and PV) on tensor cores throug
 
 ### YOLOv8n (CNN; the first port)
 - Pure-CNN backbone + detect head; NMS on the host. 640×640 letterbox.
-- The simplest port and the one that reaches parity with optimized PyTorch e2e.
-- Optimization sensitivity: **fp16 helps** (convs are compute-bound → tensor cores);
-  TorchScript barely helps (few big conv ops, already cuDNN-dispatched).
+- The simplest port. Its first kernels reached parity with optimized PyTorch e2e (RTX 4070,
+  May).
+- Since 2026-11-29 it runs on the RF-DETR port's harness and matrix kernels
+  (`rfdetr/VkInfer`, `rfdetr/Gemm`): every convolution is one GEMM with bias, SiLU and the
+  bottleneck residual in its epilogue, concatenations are written in place by whatever feeds
+  them, and one frame (upload, letterbox, network, detection pre-filter, readback) is
+  recorded once and then replayed. RTX 5080, bus.jpg, medians of 200, interleaved: the May
+  kernels 5.7 ms at best (up to 8.4 ms between runs, with three submits per frame), `--fp32`
+  1.73 ms, fp16 tensor cores (default where the GPU has them) 1.17 ms.
+- Tensor-core convolutions take 64×32 tiles instead of RF-DETR's 64×64 (1.47 → 1.17 ms);
+  the narrow tile made RF-DETR Medium and Keypoint about 2 % slower, so RF-DETR keeps 64×64.
+  The K split matters most: with 64×64 tiles the frame took 3.25 ms without one. Also tried:
+  32×64 tiles (no clear gain), 32×128 (slower), 32×32 with more splits (1.28 ms at best) and
+  a split reduction four outputs wide (under 2 %, not kept).
+- Checked on bus.jpg against a PyTorch fp32 forward of the same weights on the same
+  preprocessed input (a layer-by-layer PyTorch rewrite of the network, not Ultralytics):
+  `--fp32`'s six head outputs agree to 8×10⁻⁵ max abs (relative L1 7.5×10⁻⁷); on tensor
+  cores the worst relative L1 is 1.3×10⁻³, confidences are within
+  0.0041 over the 57 anchors above 0.05, and the five detections are within 0.0001 and
+  0.04 px of `--fp32`'s. The May kernels truncated the weights to fp16, which moved
+  confidences by up to 0.0032.
+- Left: activations stay fp32 in memory, and the detect head's six independent branches run
+  one after another. The fp32 path now needs the matrix kernels' 26 KB of workgroup memory
+  (Vulkan guarantees 16 KB), as RF-DETR's does.
 - Baseline: `scripts/yolo_benchmark.py` (eager / TorchScript / fp16 / TensorRT-if-present;
   `--legacy` reproduces the old unfair per-run-decode benchmark).
 
@@ -162,9 +186,12 @@ convolutions as implicit GEMMs, attention's QKᵀ and PV) on tensor cores throug
 
 ## Reproducibility
 - Weights/refs: `scripts/export_*_weights.py`, `scripts/capture_*_activations.py`.
-- Validation (RF-DETR; YOLO has none): `vulkan_rfdetr_inference --validate <weights> <ref.bin>`
-  (per-layer element-wise diff, then the detections against PyTorch's; `--fp32` for the
-  exact fp32 path).
+- Validation (RF-DETR; YOLO has no `--validate`): `vulkan_rfdetr_inference --validate
+  <weights> <ref.bin>` (per-layer element-wise diff, then the detections against PyTorch's;
+  `--fp32` for the exact fp32 path).
+- Timing: `vulkan_yolov8_inference <image> yolov8n.bin [--fp32] --bench N` and
+  `vulkan_rfdetr_inference --variant <v> [--fp32] <image> <weights> --bench N` (hidden
+  window, 2 s warm-up, median / p10 / p90).
 - Detection: `<exe> <image> <weights>`; pose: `vulkan_rfdetr_inference --variant keypoint
   <image> rfdetr-keypoint.weights` (export with `--variant keypoint --checkpoint <pth>`).
 - PyTorch and TensorRT baselines: `scripts/bench_rfdetr_pytorch.py --variant

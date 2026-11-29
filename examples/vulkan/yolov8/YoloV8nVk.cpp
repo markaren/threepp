@@ -1,26 +1,19 @@
 #include "YoloV8nVk.hpp"
 
-#include "WeightLoader.hpp"
+#include "rfdetr/WeightLoader.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iostream>
+#include <stdexcept>
 #include <string>
 
 // SPIR-V blobs generated from the .comp sources by compile_vulkan_shader.
-#include "threepp/renderers/vulkan/shaders/conv2d.comp.spv.h"
-#include "threepp/renderers/vulkan/shaders/conv1x1.comp.spv.h"
-#include "threepp/renderers/vulkan/shaders/conv3x3s1.comp.spv.h"
-#include "threepp/renderers/vulkan/shaders/conv3x3s2.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/preprocess.comp.spv.h"
-#include "threepp/renderers/vulkan/shaders/bn_silu.comp.spv.h"
-#include "threepp/renderers/vulkan/shaders/add.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/maxpool.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/upsample.comp.spv.h"
-#include "threepp/renderers/vulkan/shaders/concat.comp.spv.h"
-#include "threepp/renderers/vulkan/shaders/slice.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/detect.comp.spv.h"
-#include "threepp/renderers/vulkan/shaders/detect_fused.comp.spv.h"
 
 using threepp::VulkanRenderer;
 
@@ -30,18 +23,8 @@ namespace {
 
     // Push-constant param structs — byte layout matches the GLSL push_constant
     // blocks (all 4-byte scalars, tightly packed under std430).
-    struct ConvParams {
-        uint32_t in_c, out_c, in_h, in_w;
-        uint32_t out_h, out_w, k_h, k_w;
-        uint32_t stride_h, stride_w, pad_h, pad_w;
-        uint32_t has_bias, has_silu, has_residual, _p2;
-    };
-    struct BnParams { uint32_t channels, height, width; float eps; };
-    struct AddParams { uint32_t count, _p0, _p1, _p2; };
-    struct PoolParams { uint32_t channels, in_h, in_w, out_h, out_w, k, stride, pad; };
-    struct UpParams { uint32_t channels, in_h, in_w, _p; };
-    struct CatParams { uint32_t c_a, c_b, height, width; };
-    struct SliceParams { uint32_t c_in, c_out, offset_c, height, width, dst_offset_c, _p1, _p2; };
+    struct PoolParams { uint32_t channels, height, width, inOff, outOff; };
+    struct UpParams { uint32_t channels, inH, inW, inOff, outOff; };
     struct DetectParams {
         uint32_t grid_h, grid_w, reg_max, num_classes;
         float stride, conf_thresh, _p1, _p2;
@@ -53,6 +36,15 @@ namespace {
         uint32_t _p2;
     };
 
+    // The aspect-preserving resize into the square model input, centred.
+    struct Letterbox {
+        float scale, padX, padY;
+    };
+    Letterbox letterbox(int width, int height, int size) {
+        const float scale = std::min(float(size) / float(width), float(size) / float(height));
+        return {scale, (float(size) - float(width) * scale) * 0.5f, (float(size) - float(height) * scale) * 0.5f};
+    }
+
     uint32_t divCeil(uint32_t n, uint32_t d) { return (n + d - 1) / d; }
 
     // Ultralytics sets every BatchNorm2d's eps to 1e-3 (initialize_weights in
@@ -61,341 +53,246 @@ namespace {
     // up to 38 % in model.0.
     constexpr float kBnEps = 1e-3f;
 
-    uint16_t f32_to_f16(float f) {
-        uint32_t x;
-        std::memcpy(&x, &f, 4);
-        uint32_t sign = (x >> 16) & 0x8000u;
-        int32_t  exp  = int32_t((x >> 23) & 0xFFu) - 127;
-        uint32_t mant = x & 0x7FFFFFu;
-        if (exp == 128) return uint16_t(sign | 0x7C00u | (mant ? 0x200u : 0u));
-        if (exp > 15) return uint16_t(sign | 0x7C00u);
-        if (exp < -14) return uint16_t(sign);
-        uint32_t he = uint32_t(exp + 15) & 0x1Fu;
-        uint32_t hm = mant >> 13;
-        return uint16_t(sign | (he << 10) | hm);
-    }
+    // Room for the matrix kernels' split-K partial planes [splitK, M, N].
+    constexpr uint64_t kSplitKFloats = 4ull * 1024ull * 1024ull;
 
 }// namespace
 
 // ============================================================
 //  Construction
 // ============================================================
-YoloV8nVk::YoloV8nVk(VulkanRenderer& r)
-    : vk_(static_cast<VkDevice>(r.nativeDevice()),
+YoloV8nVk::YoloV8nVk(VulkanRenderer& r, bool tensorCores)
+    : vk_(static_cast<VkInstance>(r.nativeInstance()),
+          static_cast<VkDevice>(r.nativeDevice()),
           static_cast<VkPhysicalDevice>(r.nativePhysicalDevice()),
           static_cast<VkQueue>(r.nativeGraphicsQueue()),
-          r.graphicsQueueFamily()) {
+          r.graphicsQueueFamily()),
+      tensorCores_(tensorCores && vk_.coopMatF16()),
+      gemms_(vk_, tensorCores_, kSplitKFloats, /*narrowConvTiles=*/true) {
 
-    convPipe_        = vk_.createPipe(kConv2dSpv,      sizeof(kConv2dSpv),      4, sizeof(ConvParams));
-    conv3x3s1Pipe_   = vk_.createPipe(kConv3x3s1Spv,   sizeof(kConv3x3s1Spv),   5, sizeof(ConvParams));
-    conv3x3s2Pipe_   = vk_.createPipe(kConv3x3s2Spv,   sizeof(kConv3x3s2Spv),   4, sizeof(ConvParams));
-    conv1x1Pipe_     = vk_.createPipe(kConv1x1Spv,     sizeof(kConv1x1Spv),     4, sizeof(ConvParams));
-    bnSiluPipe_      = vk_.createPipe(kBnSiluSpv,      sizeof(kBnSiluSpv),      6, sizeof(BnParams));
-    addPipe_         = vk_.createPipe(kAddSpv,         sizeof(kAddSpv),         3, sizeof(AddParams));
-    maxpoolPipe_     = vk_.createPipe(kMaxpoolSpv,     sizeof(kMaxpoolSpv),     2, sizeof(PoolParams));
-    upsamplePipe_    = vk_.createPipe(kUpsampleSpv,    sizeof(kUpsampleSpv),    2, sizeof(UpParams));
-    concatPipe_      = vk_.createPipe(kConcatSpv,      sizeof(kConcatSpv),      3, sizeof(CatParams));
-    slicePipe_       = vk_.createPipe(kSliceSpv,       sizeof(kSliceSpv),       2, sizeof(SliceParams));
-    detectPipe_      = vk_.createPipe(kDetectSpv,      sizeof(kDetectSpv),      4, sizeof(DetectParams));
-    detectFusedPipe_ = vk_.createPipe(kDetectFusedSpv, sizeof(kDetectFusedSpv), 7, sizeof(DetectParams));
-    preprocessPipe_  = vk_.createPipe(kPreprocessSpv,  sizeof(kPreprocessSpv),  2, sizeof(PrepParams));
+    preprocessPipe_ = vk_.createPipe(kPreprocessSpv, sizeof(kPreprocessSpv), 2, sizeof(PrepParams), "preprocess");
+    maxpoolPipe_    = vk_.createPipe(kMaxpoolSpv, sizeof(kMaxpoolSpv), 2, sizeof(PoolParams), "maxpool");
+    upsamplePipe_   = vk_.createPipe(kUpsampleSpv, sizeof(kUpsampleSpv), 2, sizeof(UpParams), "upsample");
+    detectPipe_     = vk_.createPipe(kDetectSpv, sizeof(kDetectSpv), 4, sizeof(DetectParams), "detect");
 
     detCounter_ = vk_.createOwnedRaw(sizeof(uint32_t));
     detDets_    = vk_.createOwnedRaw(MAX_DETS * 6 * sizeof(float));
+    std::cout << "YoloV8nVk: convolutions "
+              << (tensorCores_ ? "on tensor cores (fp16 products, fp32 sums)" : "in fp32") << "\n";
 }
 
 YoloV8nVk::~YoloV8nVk() {
-    vk_.destroyPipe(convPipe_);
-    vk_.destroyPipe(conv3x3s1Pipe_);
-    vk_.destroyPipe(conv3x3s2Pipe_);
-    vk_.destroyPipe(conv1x1Pipe_);
-    vk_.destroyPipe(bnSiluPipe_);
-    vk_.destroyPipe(addPipe_);
+    vk_.destroyPipe(preprocessPipe_);
     vk_.destroyPipe(maxpoolPipe_);
     vk_.destroyPipe(upsamplePipe_);
-    vk_.destroyPipe(concatPipe_);
-    vk_.destroyPipe(slicePipe_);
     vk_.destroyPipe(detectPipe_);
-    vk_.destroyPipe(detectFusedPipe_);
-    vk_.destroyPipe(preprocessPipe_);
 }
 
 // ============================================================
-//  Weight loading (offline BN-fold + f16 packing)
+//  Weight loading (offline BN-fold)
 // ============================================================
 void YoloV8nVk::loadWeights(const std::string& path) {
-    auto w = parseWeightBinary(path);
+    const auto w = rfdetr::parseWeightBinary(path);
+    vk_.resetDescriptorCache();// cached sets reference the previous weight buffers
+    convs_.clear();
 
-    std::vector<std::string> convKeys;
-    for (auto& kv : w.data)
-        if (kv.first.size() > 12 && kv.first.compare(kv.first.size() - 12, 12, ".conv.weight") == 0)
-            convKeys.push_back(kv.first);
+    auto upload = [&](const std::vector<float>& data) {
+        rfdetr::VkTensor t = vk_.createOwned({uint32_t(data.size())});
+        vk_.upload(t.buffer, data.data(), data.size() * sizeof(float));
+        return t;
+    };
 
-    for (auto& convKey : convKeys) {
-        std::string prefix = convKey.substr(0, convKey.size() - 12);
-        std::string bnW = prefix + ".bn.weight", bnB = prefix + ".bn.bias";
-        std::string bnM = prefix + ".bn.running_mean", bnV = prefix + ".bn.running_var";
-        if (!w.data.count(bnW) || !w.data.count(bnB) || !w.data.count(bnM) || !w.data.count(bnV)) continue;
+    for (const auto& [key, source] : w.data) {
+        // Every 4-D weight is a convolution: "<name>.conv.weight" with its
+        // BatchNorm, or "<name>.weight" with a bias of its own (the head's last
+        // layers). The head's DFL conv has neither: detect.comp computes it.
+        const auto& sh = w.shapes.at(key);
+        if (sh.size() != 4 || !key.ends_with(".weight")) continue;
+        std::string name = key.substr(0, key.size() - std::string(".weight").size());
+        const bool hasBn = name.ends_with(".conv") &&
+                           w.data.count(name.substr(0, name.size() - 5) + ".bn.running_var");
+        if (hasBn) name.resize(name.size() - 5);
+        else if (!w.data.count(name + ".bias"))
+            continue;
+        if (sh[2] != sh[3])
+            throw std::runtime_error("yolo::loadWeights: '" + key + "' has a non-square kernel");
 
-        const auto& wt    = w.data.at(convKey);
-        const auto& gamma = w.data.at(bnW);
-        const auto& beta  = w.data.at(bnB);
-        const auto& mean  = w.data.at(bnM);
-        const auto& var_  = w.data.at(bnV);
-        const auto& sh    = w.shapes.at(convKey);
-        uint32_t oc = sh[0];
-        uint32_t per = wt.size() / oc;
-        // The BatchNorm's own eps when the exporter wrote it, else Ultralytics'.
-        auto epsIt = w.data.find(prefix + ".bn.eps");
-        const float eps = (epsIt != w.data.end() && !epsIt->second.empty()) ? epsIt->second[0] : kBnEps;
+        Conv c;
+        c.outC = sh[0];
+        c.inC = sh[1];
+        c.k = sh[2];
+        const uint32_t K = c.inC * c.k * c.k;
+        c.lda = (K + 3u) & ~3u;
 
-        std::vector<float> fw(wt.size());
-        std::vector<float> fb(oc);
-        for (uint32_t c = 0; c < oc; ++c) {
-            float s = gamma[c] / std::sqrt(var_[c] + eps);
-            fb[c] = beta[c] - mean[c] * s;
-            for (uint32_t i = 0; i < per; ++i) fw[c * per + i] = wt[c * per + i] * s;
-        }
-        w.data[prefix + ".fused.weight"]   = std::move(fw);
-        w.shapes[prefix + ".fused.weight"] = sh;
-        w.data[prefix + ".fused.bias"]     = std::move(fb);
-        w.shapes[prefix + ".fused.bias"]   = {oc};
-    }
-
-    weights_.clear();
-    for (auto& [name, data] : w.data) {
-        if (name.size() >= 7 && name.compare(name.size() - 7, 7, ".bn.eps") == 0) continue;
-        auto& sh = w.shapes.at(name);
-        bool isConvWeight = (sh.size() == 4 && name.size() >= 7 &&
-                             name.compare(name.size() - 7, 7, ".weight") == 0);
-
-        if (isConvWeight && !data.empty() && (data.size() % 2) == 0) {
-            size_t n = data.size();
-            std::vector<uint32_t> packed(n / 2);
-            for (size_t i = 0; i < n; i += 2) {
-                uint16_t lo = f32_to_f16(data[i]);
-                uint16_t hi = f32_to_f16(data[i + 1]);
-                packed[i / 2] = uint32_t(lo) | (uint32_t(hi) << 16);
+        std::vector<float> weight = source, bias;
+        if (hasBn) {
+            const auto& gamma = w.data.at(name + ".bn.weight");
+            const auto& beta = w.data.at(name + ".bn.bias");
+            const auto& mean = w.data.at(name + ".bn.running_mean");
+            const auto& var = w.data.at(name + ".bn.running_var");
+            // The BatchNorm's own eps when the exporter wrote it, else Ultralytics'.
+            const auto epsIt = w.data.find(name + ".bn.eps");
+            const float eps = (epsIt != w.data.end() && !epsIt->second.empty()) ? epsIt->second[0] : kBnEps;
+            bias.resize(c.outC);
+            for (uint32_t o = 0; o < c.outC; ++o) {
+                const float s = gamma[o] / std::sqrt(var[o] + eps);
+                bias[o] = beta[o] - mean[o] * s;
+                for (uint32_t i = 0; i < K; ++i) weight[o * K + i] *= s;
             }
-            VkTensor t = vk_.createOwnedRaw(packed.size() * sizeof(uint32_t));
-            t.shape = sh;
-            vk_.upload(t.buffer, packed.data(), packed.size() * sizeof(uint32_t));
-            weights_.emplace(name, std::move(t));
+            c.act = rfdetr::kGemmSilu;
         } else {
-            VkTensor t = vk_.createOwned(sh);
-            vk_.upload(t.buffer, data.data(), data.size() * sizeof(float));
-            weights_.emplace(name, std::move(t));
+            bias = w.data.at(name + ".bias");
         }
+
+        std::vector<float> rows(size_t(c.outC) * c.lda, 0.f);
+        for (uint32_t o = 0; o < c.outC; ++o)
+            std::copy_n(weight.begin() + size_t(o) * K, K, rows.begin() + size_t(o) * c.lda);
+        c.weight = upload(rows);
+        c.bias = upload(bias);
+        if (tensorCores_) {
+            std::vector<uint16_t> half(rows.size());
+            std::transform(rows.begin(), rows.end(), half.begin(), rfdetr::toHalf);
+            c.weight16 = vk_.createOwnedRaw(half.size() * sizeof(uint16_t));
+            vk_.upload(c.weight16.buffer, half.data(), half.size() * sizeof(uint16_t));
+        }
+        convs_.emplace(std::move(name), std::move(c));
     }
+    std::cout << "YoloV8nVk::loadWeights: " << convs_.size() << " convolutions\n";
+}
+
+const YoloV8nVk::Conv& YoloV8nVk::conv(const std::string& name) const {
+    const auto it = convs_.find(name);
+    if (it == convs_.end())
+        throw std::runtime_error("yolo: the loaded weights have no convolution '" + name + "'");
+    return it->second;
 }
 
 // ============================================================
 //  Low-level GPU ops
 // ============================================================
-Tensor YoloV8nVk::conv_(const Tensor& x, const std::string& weightKey, const std::string& biasKey,
-                        int strideH, int strideW, bool silu, const Tensor* residual) {
-    auto& wt = weights_.at(weightKey);
-    uint32_t out_c = wt.shape[0], in_c = wt.shape[1], k_h = wt.shape[2], k_w = wt.shape[3];
-    uint32_t in_h = x.H(), in_w = x.W();
-    uint32_t pad_h = (k_h == 1) ? 0u : k_h / 2;
-    uint32_t pad_w = (k_w == 1) ? 0u : k_w / 2;
-    uint32_t out_h = (in_h + 2 * pad_h - k_h) / uint32_t(strideH) + 1;
-    uint32_t out_w = (in_w + 2 * pad_w - k_w) / uint32_t(strideW) + 1;
+YoloV8nVk::Feature YoloV8nVk::newFeature_(uint32_t C, uint32_t H, uint32_t W) {
+    const rfdetr::Tensor t = vk_.createTensorV({C, H, W});
+    return {t.buffer, 0u, C, H, W};
+}
 
-    bool hasBias = !biasKey.empty() && weights_.count(biasKey);
-    ConvParams cp{in_c, out_c, in_h, in_w, out_h, out_w, k_h, k_w,
-                  uint32_t(strideH), uint32_t(strideW), pad_h, pad_w,
-                  hasBias ? 1u : 0u, silu ? 1u : 0u, residual ? 1u : 0u, 0u};
+// One GEMM: Y[oc, pos] = act(W[oc, :] · im2col(x)[:, pos] + bias[oc]), plus the
+// residual. A 1x1 conv reads x as it is ([C, HW] is the B operand); a 3x3 is
+// gathered in the GEMM's B fetch.
+YoloV8nVk::Feature YoloV8nVk::conv_(const Feature& x, const std::string& name, uint32_t stride,
+                                    const Feature* out, const Feature* residual) {
+    const Conv& c = conv(name);
+    const uint32_t pad = c.k / 2;
+    const uint32_t outH = (x.H + 2u * pad - c.k) / stride + 1u;
+    const uint32_t outW = (x.W + 2u * pad - c.k) / stride + 1u;
+    auto fits = [&](const Feature* f) { return !f || (f->C == c.outC && f->H == outH && f->W == outW); };
+    if (x.C != c.inC || !fits(out) || !fits(residual))
+        throw std::runtime_error("yolo: '" + name + "' does not fit its input, output or residual");
+    const Feature y = out ? *out : newFeature_(c.outC, outH, outW);
 
-    Tensor out = vk_.createTensor({out_c, out_h, out_w});
-    VkBuffer biasBuf = hasBias ? weights_.at(biasKey).buffer : vk_.dummy();
-
-    const VkPipe* pipe;
-    uint32_t dx, dy, dz;
-    if (k_h == 3 && k_w == 3 && strideH == 1 && strideW == 1) {
-        pipe = &conv3x3s1Pipe_;
-        dx = divCeil(out_w, 16); dy = divCeil(out_h, 16); dz = divCeil(out_c, 4);
-    } else if (k_h == 3 && k_w == 3 && strideH == 2 && strideW == 2) {
-        pipe = &conv3x3s2Pipe_;
-        dx = divCeil(out_w, 8); dy = divCeil(out_h, 8); dz = divCeil(out_c, 4);
-    } else if (k_h == 1 && k_w == 1 && strideH == 1 && strideW == 1) {
-        pipe = &conv1x1Pipe_;
-        dx = divCeil(out_w, 8); dy = divCeil(out_h, 8); dz = divCeil(out_c, 4);
-    } else {
-        pipe = &convPipe_;
-        dx = divCeil(out_w, 8); dy = divCeil(out_h, 8); dz = divCeil(out_c, 4);
+    rfdetr::Gemm g;
+    g.a = c.weight.buffer;
+    g.a16 = c.weight16.buffer;// null without tensor cores
+    g.b = x.buffer;
+    g.y = y.buffer;
+    g.M = c.outC;
+    g.N = outH * outW;
+    g.K = c.inC * c.k * c.k;
+    g.lda = c.lda;
+    g.ldc = g.N;
+    g.bOff = x.offset();
+    g.cOff = y.offset();
+    g.bias = c.bias.buffer;
+    g.biasPerRow = true;// one per output channel
+    g.act = c.act;
+    if (residual) {
+        g.res = residual->buffer;
+        g.ldr = g.N;
+        g.rOff = residual->offset();
     }
-
-    std::vector<VkBuffer> ssbos = {x.buffer, wt.buffer, biasBuf, out.buffer};
-    if (pipe == &conv3x3s1Pipe_)
-        ssbos.push_back(residual ? residual->buffer : vk_.dummy());
-    vk_.dispatch(*pipe, ssbos, &cp, sizeof(cp), dx, dy, dz);
-    return out;
+    if (c.k == 1 && stride == 1) {
+        g.layout = rfdetr::GemmB::KN;
+        g.ldb = x.H * x.W;
+    } else {
+        g.layout = rfdetr::GemmB::Conv;
+        g.inH = x.H;
+        g.inW = x.W;
+        g.outW = outW;
+        g.kh = c.k;
+        g.kw = c.k;
+        g.stride = stride;
+        g.pad = pad;
+    }
+    gemms_.record(g);
+    return y;
 }
 
-Tensor YoloV8nVk::bnSilu_(const Tensor& x, const std::string& bnPrefix) {
-    uint32_t C = x.C(), H = x.H(), W = x.W();
-    BnParams bp{C, H, W, kBnEps};
-    Tensor out = vk_.createTensor({C, H, W});
-    std::vector<VkBuffer> ssbos = {
-        x.buffer,
-        weights_.at(bnPrefix + ".running_mean").buffer,
-        weights_.at(bnPrefix + ".running_var").buffer,
-        weights_.at(bnPrefix + ".weight").buffer,
-        weights_.at(bnPrefix + ".bias").buffer,
-        out.buffer};
-    vk_.dispatch(bnSiluPipe_, ssbos, &bp, sizeof(bp), divCeil(W, 8), divCeil(H, 8), divCeil(C, 4));
-    return out;
+void YoloV8nVk::maxpool5_(const Feature& x, const Feature& out) {
+    PoolParams pp{x.C, x.H, x.W, x.offset(), out.offset()};
+    vk_.dispatch(maxpoolPipe_, {x.buffer, out.buffer}, &pp, sizeof(pp),
+                 divCeil(x.W, 8), divCeil(x.H, 8), divCeil(x.C, 4));
 }
 
-Tensor YoloV8nVk::add_(const Tensor& a, const Tensor& b) {
-    uint32_t n = a.numel();
-    AddParams ap{n, 0, 0, 0};
-    Tensor out = vk_.createTensorV(a.shape);
-    std::vector<VkBuffer> ssbos = {a.buffer, b.buffer, out.buffer};
-    vk_.dispatch(addPipe_, ssbos, &ap, sizeof(ap), divCeil(n, 256), 1, 1);
-    return out;
-}
-
-Tensor YoloV8nVk::maxpool_(const Tensor& x, int k, int stride, int pad) {
-    uint32_t C = x.C(), H = x.H(), W = x.W();
-    uint32_t outH = (H + 2 * uint32_t(pad) - uint32_t(k)) / uint32_t(stride) + 1;
-    uint32_t outW = (W + 2 * uint32_t(pad) - uint32_t(k)) / uint32_t(stride) + 1;
-    PoolParams pp{C, H, W, outH, outW, uint32_t(k), uint32_t(stride), uint32_t(pad)};
-    Tensor out = vk_.createTensor({C, outH, outW});
-    std::vector<VkBuffer> ssbos = {x.buffer, out.buffer};
-    vk_.dispatch(maxpoolPipe_, ssbos, &pp, sizeof(pp), divCeil(outW, 8), divCeil(outH, 8), divCeil(C, 4));
-    return out;
-}
-
-Tensor YoloV8nVk::upsample2x_(const Tensor& x) {
-    uint32_t C = x.C(), H = x.H(), W = x.W();
-    UpParams up{C, H, W, 0};
-    Tensor out = vk_.createTensor({C, H * 2, W * 2});
-    std::vector<VkBuffer> ssbos = {x.buffer, out.buffer};
-    vk_.dispatch(upsamplePipe_, ssbos, &up, sizeof(up), divCeil(W * 2, 8), divCeil(H * 2, 8), divCeil(C, 4));
-    return out;
-}
-
-Tensor YoloV8nVk::concat_(const Tensor& a, const Tensor& b) {
-    uint32_t ca = a.C(), cb = b.C(), H = a.H(), W = a.W();
-    CatParams cp{ca, cb, H, W};
-    Tensor out = vk_.createTensor({ca + cb, H, W});
-    std::vector<VkBuffer> ssbos = {a.buffer, b.buffer, out.buffer};
-    vk_.dispatch(concatPipe_, ssbos, &cp, sizeof(cp), divCeil(W, 8), divCeil(H, 8), divCeil(ca + cb, 4));
-    return out;
-}
-
-Tensor YoloV8nVk::sliceChannels_(const Tensor& x, uint32_t offsetC, uint32_t countC) {
-    uint32_t H = x.H(), W = x.W();
-    SliceParams sp{x.C(), countC, offsetC, H, W, 0u, 0u, 0u};
-    Tensor out = vk_.createTensor({countC, H, W});
-    std::vector<VkBuffer> ssbos = {x.buffer, out.buffer};
-    vk_.dispatch(slicePipe_, ssbos, &sp, sizeof(sp), divCeil(W, 8), divCeil(H, 8), divCeil(countC, 4));
-    return out;
+void YoloV8nVk::upsample2x_(const Feature& x, const Feature& out) {
+    UpParams up{x.C, x.H, x.W, x.offset(), out.offset()};
+    vk_.dispatch(upsamplePipe_, {x.buffer, out.buffer}, &up, sizeof(up),
+                 divCeil(out.W, 8), divCeil(out.H, 8), divCeil(x.C, 4));
 }
 
 // ============================================================
 //  Compound blocks
 // ============================================================
-Tensor YoloV8nVk::convBnSilu_(const Tensor& x, const std::string& prefix, int stride, const Tensor* residual) {
-    return conv_(x, prefix + ".fused.weight", prefix + ".fused.bias", stride, stride, true, residual);
-}
+YoloV8nVk::Feature YoloV8nVk::c2f_(const Feature& x, const std::string& name, uint32_t n, bool shortcut,
+                                   const Feature* out) {
+    // cv2 reads [cv1's two halves, every bottleneck's output]: each is written
+    // straight into its channels.
+    const uint32_t half = conv(name + ".cv1").outC / 2;
+    const Feature cat = newFeature_((2u + n) * half, x.H, x.W);
+    const Feature split = cat.channels(0, 2u * half);
+    conv_(x, name + ".cv1", 1, &split);
 
-Tensor YoloV8nVk::plainConv_(const Tensor& x, const std::string& prefix) {
-    return conv_(x, prefix + ".weight", prefix + ".bias", 1, 1);
-}
-
-Tensor YoloV8nVk::concatMany_(std::vector<Tensor>& parts) {
-    uint32_t H = parts[0].H(), W = parts[0].W();
-    uint32_t totalC = 0;
-    for (auto& p : parts) totalC += p.C();
-    Tensor out = vk_.createTensor({totalC, H, W});
-
-    uint32_t dstOffset = 0;
-    for (auto& p : parts) {
-        SliceParams sp{p.C(), p.C(), 0u, H, W, dstOffset, 0u, 0u};
-        std::vector<VkBuffer> ssbos = {p.buffer, out.buffer};
-        vk_.dispatch(slicePipe_, ssbos, &sp, sizeof(sp), divCeil(W, 8), divCeil(H, 8), divCeil(p.C(), 4));
-        dstOffset += p.C();
+    Feature cur = cat.channels(half, half);// the second half feeds the bottleneck chain
+    for (uint32_t i = 0; i < n; ++i) {
+        const std::string m = name + ".m." + std::to_string(i);
+        const Feature mid = conv_(cur, m + ".cv1");
+        const Feature next = cat.channels((2u + i) * half, half);
+        conv_(mid, m + ".cv2", 1, &next, shortcut ? &cur : nullptr);
+        cur = next;
     }
-    return out;
+    return conv_(cat, name + ".cv2", 1, out);
 }
 
-Tensor YoloV8nVk::concatViews_(const std::vector<SourceView>& views, uint32_t H, uint32_t W) {
-    uint32_t totalC = 0;
-    for (auto& v : views) totalC += v.countC;
-    Tensor out = vk_.createTensor({totalC, H, W});
-
-    uint32_t dstOffset = 0;
-    for (auto& v : views) {
-        SliceParams sp{v.srcTotalC, v.countC, v.srcOffsetC, H, W, dstOffset, 0u, 0u};
-        std::vector<VkBuffer> ssbos = {v.buf, out.buffer};
-        vk_.dispatch(slicePipe_, ssbos, &sp, sizeof(sp), divCeil(W, 8), divCeil(H, 8), divCeil(v.countC, 4));
-        dstOffset += v.countC;
+YoloV8nVk::Feature YoloV8nVk::sppf_(const Feature& x, const std::string& name, const Feature* out) {
+    const uint32_t c = conv(name + ".cv1").outC;
+    const Feature cat = newFeature_(4u * c, x.H, x.W);
+    Feature prev = cat.channels(0, c);
+    conv_(x, name + ".cv1", 1, &prev);
+    for (uint32_t i = 1; i < 4; ++i) {
+        const Feature next = cat.channels(i * c, c);
+        maxpool5_(prev, next);
+        prev = next;
     }
-    return out;
-}
-
-Tensor YoloV8nVk::c2f_(const Tensor& x, const std::string& prefix, int n, bool shortcut) {
-    Tensor cv1out = convBnSilu_(x, prefix + ".cv1");
-    uint32_t cmid = cv1out.C() / 2;
-    uint32_t H = cv1out.H(), W = cv1out.W();
-
-    std::vector<Tensor> bottleneckOuts;
-    bottleneckOuts.reserve(size_t(n));
-    Tensor cur = sliceChannels_(cv1out, cmid, cmid);// second half feeds the bottleneck chain
-
-    for (int i = 0; i < n; ++i) {
-        std::string mi = prefix + ".m." + std::to_string(i);
-        Tensor y = convBnSilu_(cur, mi + ".cv1");
-        const Tensor* res = shortcut ? &cur : nullptr;
-        y = convBnSilu_(y, mi + ".cv2", 1, res);
-        bottleneckOuts.push_back(y);
-        cur = y;
-    }
-
-    std::vector<SourceView> views;
-    views.reserve(2 + bottleneckOuts.size());
-    views.push_back({cv1out.buffer, cv1out.C(), 0u, cmid});
-    views.push_back({cv1out.buffer, cv1out.C(), cmid, cmid});
-    for (auto& bo : bottleneckOuts) views.push_back({bo.buffer, bo.C(), 0u, bo.C()});
-
-    Tensor combined = concatViews_(views, H, W);
-    return convBnSilu_(combined, prefix + ".cv2");
-}
-
-Tensor YoloV8nVk::sppf_(const Tensor& x, const std::string& prefix) {
-    Tensor y  = convBnSilu_(x, prefix + ".cv1");
-    Tensor y1 = maxpool_(y, 5, 1, 2);
-    Tensor y2 = maxpool_(y1, 5, 1, 2);
-    Tensor y3 = maxpool_(y2, 5, 1, 2);
-    std::vector<Tensor> parts{y, y1, y2, y3};
-    Tensor combined = concatMany_(parts);
-    return convBnSilu_(combined, prefix + ".cv2");
+    return conv_(cat, name + ".cv2", 1, out);
 }
 
 // ============================================================
 //  Detect head + NMS
 // ============================================================
-void YoloV8nVk::decodeScaleGpu_(const Tensor& feat, int scaleIdx, float stride, float confThresh) {
-    std::string idx = std::to_string(scaleIdx);
-    std::string cv2pfx = "model.22.cv2." + idx;
-    std::string cv3pfx = "model.22.cv3." + idx;
+void YoloV8nVk::decodeScale_(const Feature& feat, int scale, float stride, float confThresh) {
+    const std::string idx = std::to_string(scale);
+    auto branch = [&](const std::string& name) {
+        Feature x = conv_(feat, name + ".0");
+        x = conv_(x, name + ".1");
+        return conv_(x, name + ".2");
+    };
+    const Feature box = branch("model.22.cv2." + idx);
+    const Feature cls = branch("model.22.cv3." + idx);
+    if (box.C != 4u * REG_MAX || cls.C != uint32_t(NUM_CLASSES))
+        throw std::runtime_error("yolo: the detect head is not YOLOv8's with 80 classes");
 
-    Tensor bx = convBnSilu_(feat, cv2pfx + ".0");
-    bx = convBnSilu_(bx, cv2pfx + ".1");
-    bx = plainConv_(bx, cv2pfx + ".2");
-
-    Tensor cx = convBnSilu_(feat, cv3pfx + ".0");
-    cx = convBnSilu_(cx, cv3pfx + ".1");
-    cx = plainConv_(cx, cv3pfx + ".2");
-
-    uint32_t gH = feat.H(), gW = feat.W();
-    DetectParams dp{gH, gW, uint32_t(REG_MAX), uint32_t(NUM_CLASSES),
+    DetectParams dp{feat.H, feat.W, uint32_t(REG_MAX), uint32_t(NUM_CLASSES),
                     stride, confThresh, 0.f, 0.f, 0u, 0u, MAX_DETS, 0u};
-    std::vector<VkBuffer> ssbos = {bx.buffer, cx.buffer, detCounter_.buffer, detDets_.buffer};
-    vk_.dispatch(detectPipe_, ssbos, &dp, sizeof(dp), divCeil(gW, 8), divCeil(gH, 8), 1);
+    vk_.dispatch(detectPipe_, {box.buffer, cls.buffer, detCounter_.buffer, detDets_.buffer}, &dp, sizeof(dp),
+                 divCeil(feat.W, 8), divCeil(feat.H, 8), 1);
 }
 
 std::vector<Detection> YoloV8nVk::nms_(std::vector<Detection>& dets, float iouThresh) {
@@ -424,80 +321,97 @@ std::vector<Detection> YoloV8nVk::nms_(std::vector<Detection>& dets, float iouTh
 }
 
 // ============================================================
-//  Preprocessing
+//  One inference = one frame
 // ============================================================
-Tensor YoloV8nVk::preprocess_(const unsigned char* rgba, int srcW, int srcH) {
-    const int dstW = INPUT_SIZE, dstH = INPUT_SIZE;
+void YoloV8nVk::recordFrame_(const unsigned char* rgba, int width, int height, float confThresh) {
+    constexpr uint32_t S = INPUT_SIZE;
 
-    size_t srcBytes = size_t(srcW) * size_t(srcH) * 4;
-    Tensor srcBuf = vk_.createRaw(srcBytes);
-    vk_.upload(srcBuf.buffer, rgba, srcBytes);
+    // ---- Preprocess: letterbox on the GPU ----
+    uploadOff_ = vk_.recordUpload(rgbaInput_.buffer, rgba, VkDeviceSize(width) * VkDeviceSize(height) * 4);
+    const Feature input = newFeature_(3, S, S);
+    const Letterbox lb = letterbox(width, height, INPUT_SIZE);
+    PrepParams pp{uint32_t(width), uint32_t(height), S, S, 1.0f / lb.scale, lb.padX, lb.padY, 0u};
+    vk_.dispatch(preprocessPipe_, {rgbaInput_.buffer, input.buffer}, &pp, sizeof(pp),
+                 divCeil(S, 16), divCeil(S, 16), 1);
+    vk_.markTimestamp("preprocess");
 
-    float scale = std::min(float(dstW) / float(srcW), float(dstH) / float(srcH));
-    float newW = float(srcW) * scale, newH = float(srcH) * scale;
-    float padX = (float(dstW) - newW) * 0.5f, padY = (float(dstH) - newH) * 0.5f;
-    lbScale_ = scale; lbPadX_ = padX; lbPadY_ = padY;
-
-    PrepParams pp{uint32_t(srcW), uint32_t(srcH), uint32_t(dstW), uint32_t(dstH),
-                  1.0f / scale, padX, padY, 0u};
-    Tensor out = vk_.createTensor({3u, uint32_t(dstH), uint32_t(dstW)});
-    std::vector<VkBuffer> ssbos = {srcBuf.buffer, out.buffer};
-    vk_.dispatch(preprocessPipe_, ssbos, &pp, sizeof(pp), divCeil(uint32_t(dstW), 16), divCeil(uint32_t(dstH), 16), 1);
-    return out;
-}
-
-// ============================================================
-//  Main inference
-// ============================================================
-std::vector<Detection> YoloV8nVk::infer(const unsigned char* rgba, int width, int height,
-                                        float confThresh, float iouThresh) {
-    vk_.beginFrame();
+    // The neck's four concatenations, allocated up front so that whatever feeds
+    // them writes its part in place.
+    const uint32_t c4 = conv("model.4.cv2").outC, c6 = conv("model.6.cv2").outC;
+    const uint32_t c9 = conv("model.9.cv2").outC, c12 = conv("model.12.cv2").outC;
+    const uint32_t c16 = conv("model.16").outC, c19 = conv("model.19").outC;
+    const Feature cat12 = newFeature_(c9 + c6, S / 16, S / 16);  // [up(feat5), feat4]
+    const Feature cat15 = newFeature_(c12 + c4, S / 8, S / 8);   // [up(n4), feat3]
+    const Feature cat18 = newFeature_(c16 + c12, S / 16, S / 16);// [down(h3), n4]
+    const Feature cat21 = newFeature_(c19 + c9, S / 32, S / 32); // [down(h4), feat5]
+    const Feature feat3 = cat15.channels(c12, c4), feat4 = cat12.channels(c9, c6);
+    const Feature n4 = cat18.channels(c16, c12), feat5 = cat21.channels(c19, c9);
 
     // ---- Backbone ----
-    Tensor x = preprocess_(rgba, width, height);// [3,640,640]
-    x = convBnSilu_(x, "model.0", 2);           // [16,320,320]
-    x = convBnSilu_(x, "model.1", 2);           // [32,160,160]
+    Feature x = conv_(input, "model.0", 2);// [16,320,320]
+    x = conv_(x, "model.1", 2);            // [32,160,160]
     x = c2f_(x, "model.2", 1, true);
-    x = convBnSilu_(x, "model.3", 2);           // [64,80,80]
-    Tensor feat3 = c2f_(x, "model.4", 2, true);
-    x = convBnSilu_(feat3, "model.5", 2);       // [128,40,40]
-    Tensor feat4 = c2f_(x, "model.6", 2, true);
-    x = convBnSilu_(feat4, "model.7", 2);       // [256,20,20]
+    x = conv_(x, "model.3", 2);// [64,80,80]
+    c2f_(x, "model.4", 2, true, &feat3);
+    x = conv_(feat3, "model.5", 2);// [128,40,40]
+    c2f_(x, "model.6", 2, true, &feat4);
+    x = conv_(feat4, "model.7", 2);// [256,20,20]
     x = c2f_(x, "model.8", 1, true);
-    Tensor feat5 = sppf_(x, "model.9");         // [256,20,20]
+    sppf_(x, "model.9", &feat5);// [256,20,20]
+    vk_.markTimestamp("backbone");
 
     // ---- Neck (PAN-FPN) — shortcut=false for all head C2f ----
-    x = upsample2x_(feat5);
-    x = concat_(x, feat4);
-    Tensor n4 = c2f_(x, "model.12", 1, false);
-
-    x = upsample2x_(n4);
-    x = concat_(x, feat3);
-    Tensor h3 = c2f_(x, "model.15", 1, false);
-
-    x = convBnSilu_(h3, "model.16", 2);
-    x = concat_(x, n4);
-    Tensor h4 = c2f_(x, "model.18", 1, false);
-
-    x = convBnSilu_(h4, "model.19", 2);
-    x = concat_(x, feat5);
-    Tensor h5 = c2f_(x, "model.21", 1, false);
+    upsample2x_(feat5, cat12.channels(0, c9));
+    c2f_(cat12, "model.12", 1, false, &n4);
+    upsample2x_(n4, cat15.channels(0, c12));
+    const Feature h3 = c2f_(cat15, "model.15", 1, false);
+    const Feature down3 = cat18.channels(0, c16);
+    conv_(h3, "model.16", 2, &down3);
+    const Feature h4 = c2f_(cat18, "model.18", 1, false);
+    const Feature down4 = cat21.channels(0, c19);
+    conv_(h4, "model.19", 2, &down4);
+    const Feature h5 = c2f_(cat21, "model.21", 1, false);
+    vk_.markTimestamp("neck");
 
     // ---- Detect head (model.22): GPU pre-filter ----
     vk_.recordFill(detCounter_.buffer, sizeof(uint32_t));// reset shared atomic counter (in-frame)
-    const Tensor* scales[3] = {&h3, &h4, &h5};
-    float strides[3] = {8.f, 16.f, 32.f};
-    for (int i = 0; i < 3; ++i)
-        decodeScaleGpu_(*scales[i], i, strides[i], confThresh);
+    decodeScale_(h3, 0, 8.f, confThresh);
+    decodeScale_(h4, 1, 16.f, confThresh);
+    decodeScale_(h5, 2, 32.f, confThresh);
+    vk_.markTimestamp("head");
 
-    vk_.endFrame();// single submit + wait for the whole forward pass
+    counterOff_ = vk_.recordReadback(detCounter_.buffer, sizeof(uint32_t));
+    detsOff_ = vk_.recordReadback(detDets_.buffer, MAX_DETS * 6 * sizeof(float));
+}
 
-    // ---- Readback (counter + dets in one GPU round-trip) + CPU NMS ----
+std::vector<Detection> YoloV8nVk::infer(const unsigned char* rgba, int width, int height,
+                                        float confThresh, float iouThresh) {
+    const VkDeviceSize rgbaBytes = VkDeviceSize(width) * VkDeviceSize(height) * 4;
+    if (rgbaInput_.capacity < rgbaBytes) {
+        // A new buffer handle: the descriptor sets cached for the old one go stale.
+        rgbaInput_ = vk_.createOwnedRaw(rgbaBytes);
+        vk_.resetDescriptorCache();
+    }
+    vk_.reserveFrameIO(rgbaBytes, sizeof(uint32_t) + MAX_DETS * 6 * sizeof(float));
+
+    // The frame is the same for every image of this size at this threshold: record
+    // it once, then only refill the image's staging and submit it again.
+    if (width == recorded_.width && height == recorded_.height && confThresh == recorded_.confThresh &&
+        vk_.replayable(recorded_.key)) {
+        std::memcpy(vk_.frameUploadData(uploadOff_), rgba, size_t(rgbaBytes));
+        vk_.replayFrame();
+    } else {
+        recorded_ = {width, height, confThresh, recorded_.key + 1};
+        vk_.beginFrame(recorded_.key);
+        recordFrame_(rgba, width, height, confThresh);
+        vk_.endFrame();// single submit + wait
+    }
+
+    // ---- Readback + CPU NMS ----
     uint32_t count = 0;
-    std::vector<float> raw(size_t(MAX_DETS) * 6, 0.f);
-    vk_.readback2(detCounter_.buffer, &count, sizeof(uint32_t),
-                  detDets_.buffer, raw.data(), size_t(MAX_DETS) * 6 * sizeof(float));
-    if (count > MAX_DETS) count = MAX_DETS;
+    std::memcpy(&count, vk_.frameReadback(counterOff_), sizeof(count));
+    count = std::min(count, MAX_DETS);
+    const auto* raw = static_cast<const float*>(vk_.frameReadback(detsOff_));
 
     std::vector<Detection> all;
     all.reserve(count);
@@ -511,12 +425,13 @@ std::vector<Detection> YoloV8nVk::infer(const unsigned char* rgba, int width, in
     }
     auto out = nms_(all, iouThresh);
 
-    const float invS = 1.0f / lbScale_;
+    const Letterbox lb = letterbox(width, height, INPUT_SIZE);
+    const float invS = 1.0f / lb.scale;
     for (auto& d : out) {
-        d.x1 = (d.x1 - lbPadX_) * invS;
-        d.y1 = (d.y1 - lbPadY_) * invS;
-        d.x2 = (d.x2 - lbPadX_) * invS;
-        d.y2 = (d.y2 - lbPadY_) * invS;
+        d.x1 = (d.x1 - lb.padX) * invS;
+        d.y1 = (d.y1 - lb.padY) * invS;
+        d.x2 = (d.x2 - lb.padX) * invS;
+        d.y2 = (d.y2 - lb.padY) * invS;
     }
 
     vk_.resetArena();// free this inference's intermediate activations

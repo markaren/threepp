@@ -50,40 +50,13 @@ if (THREEPP_WITH_INFERENCE)
     include(${PROJECT_SOURCE_DIR}/cmake/CompileVulkanShaders.cmake)
     find_package(Vulkan REQUIRED)
 
-    add_example(NAME "vulkan_yolov8_inference"
-            SOURCES vulkan_yolov8_inference.cpp
-            yolov8/YoloV8nVk.cpp
-            yolov8/VkInfer.cpp
-            yolov8/WeightLoader.cpp)
-
-    if (TARGET vulkan_yolov8_inference)
-        target_include_directories(vulkan_yolov8_inference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-        target_link_libraries(vulkan_yolov8_inference PRIVATE Vulkan::Vulkan)
-
-        set(_yolo_sh "${CMAKE_CURRENT_SOURCE_DIR}/yolov8/shaders")
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/conv2d.comp"       kConv2dSpv)
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/conv1x1.comp"      kConv1x1Spv)
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/conv3x3s1.comp"    kConv3x3s1Spv)
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/conv3x3s2.comp"    kConv3x3s2Spv)
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/preprocess.comp"   kPreprocessSpv)
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/bn_silu.comp"      kBnSiluSpv)
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/add.comp"          kAddSpv)
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/maxpool.comp"      kMaxpoolSpv)
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/upsample.comp"     kUpsampleSpv)
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/concat.comp"       kConcatSpv)
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/slice.comp"        kSliceSpv)
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/detect.comp"       kDetectSpv)
-        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/detect_fused.comp" kDetectFusedSpv)
-    endif ()
-
-    # The RF-DETR port's kernels, for each target that builds rfdetr/RfDetrVk.cpp.
-    # VARIANT_SUFFIX rfdetr keeps the generated headers from colliding with the
-    # YOLO kernels that share a basename (add/preprocess). gemm.comp is built once
-    # per B layout (nn.Linear weight, 1x1-conv input, implicit im2col) and tile.
-    function(rfdetr_shaders target)
+    # The matrix kernels shared by the detector ports (rfdetr/Gemm.cpp), for each
+    # target that builds it. gemm.comp is built once per B layout (nn.Linear
+    # weight, 1x1-conv input, implicit im2col) and tile.
+    function(gemm_shaders target)
         set(_rf_sh "${CMAKE_CURRENT_SOURCE_DIR}/rfdetr/shaders")
         # gemm.comp's tiles: 128x64 (8x8 per invocation, BK 32, no register prefetch)
-        # and 64x64 (4x4, BK 16, prefetch); RfDetrVk::gemm_ picks one per GEMM.
+        # and 64x64 (4x4, BK 16, prefetch); GemmKernels::record picks one per GEMM.
         foreach (_layout NK KN CONV)
             string(TOLOWER ${_layout} _l)
             compile_vulkan_shader(${target} "${_rf_sh}/gemm.comp" kRfGemm${_layout}128x64Spv
@@ -92,7 +65,8 @@ if (THREEPP_WITH_INFERENCE)
                     VARIANT_SUFFIX rfdetr_${_l}64x64 DEFINES B_${_layout} BM=64 BN=64 TM=4 TN=4)
         endforeach ()
         # gemm_cm.comp: the tensor-core GEMM (VK_KHR_cooperative_matrix, fp16 products,
-        # fp32 sums), 64x64 tiles, built per B layout like gemm.comp; used where the
+        # fp32 sums), 64x64 tiles, built per B layout like gemm.comp, and 64x32 for
+        # the convolution layouts (GemmKernels' narrowConvTiles); used where the
         # device has it.
         compile_vulkan_shader(${target} "${_rf_sh}/gemm_cm.comp" kRfGemmCm64x64Spv
                 VARIANT_SUFFIX rfdetr_cm64x64 DEFINES BM=64 BN=64)
@@ -100,7 +74,39 @@ if (THREEPP_WITH_INFERENCE)
                 VARIANT_SUFFIX rfdetr_cmkn DEFINES B_KN BM=64 BN=64)
         compile_vulkan_shader(${target} "${_rf_sh}/gemm_cm.comp" kRfGemmCmConvSpv
                 VARIANT_SUFFIX rfdetr_cmconv DEFINES B_CONV BM=64 BN=64)
-        compile_vulkan_shader(${target} "${_rf_sh}/gemm_reduce.comp"         kRfGemmReduceSpv    VARIANT_SUFFIX rfdetr)
+        compile_vulkan_shader(${target} "${_rf_sh}/gemm_cm.comp" kRfGemmCmKn64x32Spv
+                VARIANT_SUFFIX rfdetr_cmkn64x32 DEFINES B_KN BM=64 BN=32)
+        compile_vulkan_shader(${target} "${_rf_sh}/gemm_cm.comp" kRfGemmCmConv64x32Spv
+                VARIANT_SUFFIX rfdetr_cmconv64x32 DEFINES B_CONV BM=64 BN=32)
+        compile_vulkan_shader(${target} "${_rf_sh}/gemm_reduce.comp" kRfGemmReduceSpv VARIANT_SUFFIX rfdetr)
+    endfunction ()
+
+    # YOLOv8n runs on the RF-DETR port's harness, loader and matrix kernels.
+    add_example(NAME "vulkan_yolov8_inference"
+            SOURCES vulkan_yolov8_inference.cpp
+            yolov8/YoloV8nVk.cpp
+            rfdetr/Gemm.cpp
+            rfdetr/VkInfer.cpp
+            rfdetr/WeightLoader.cpp)
+
+    if (TARGET vulkan_yolov8_inference)
+        target_include_directories(vulkan_yolov8_inference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_link_libraries(vulkan_yolov8_inference PRIVATE Vulkan::Vulkan)
+
+        set(_yolo_sh "${CMAKE_CURRENT_SOURCE_DIR}/yolov8/shaders")
+        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/preprocess.comp" kPreprocessSpv)
+        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/maxpool.comp"    kMaxpoolSpv)
+        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/upsample.comp"   kUpsampleSpv)
+        compile_vulkan_shader(vulkan_yolov8_inference "${_yolo_sh}/detect.comp"     kDetectSpv)
+        gemm_shaders(vulkan_yolov8_inference)
+    endif ()
+
+    # The RF-DETR port's kernels, for each target that builds rfdetr/RfDetrVk.cpp.
+    # VARIANT_SUFFIX rfdetr keeps the generated headers from colliding with the
+    # YOLO kernels that share a basename (preprocess).
+    function(rfdetr_shaders target)
+        set(_rf_sh "${CMAKE_CURRENT_SOURCE_DIR}/rfdetr/shaders")
+        gemm_shaders(${target})
         compile_vulkan_shader(${target} "${_rf_sh}/layernorm.comp"           kRfLayerNormSpv     VARIANT_SUFFIX rfdetr)
         compile_vulkan_shader(${target} "${_rf_sh}/softmax.comp"             kRfSoftmaxSpv       VARIANT_SUFFIX rfdetr)
         compile_vulkan_shader(${target} "${_rf_sh}/attn_scores.comp"         kRfAttnScoresSpv    VARIANT_SUFFIX rfdetr)
@@ -139,6 +145,7 @@ if (THREEPP_WITH_INFERENCE)
     add_example(NAME "vulkan_synthetic_inference"
             SOURCES vulkan_synthetic_inference.cpp
             rfdetr/RfDetrVk.cpp
+            rfdetr/Gemm.cpp
             rfdetr/VkInfer.cpp
             rfdetr/WeightLoader.cpp)
 
@@ -152,6 +159,7 @@ if (THREEPP_WITH_INFERENCE)
     add_example(NAME "vulkan_rfdetr_inference"
             SOURCES vulkan_rfdetr_inference.cpp
             rfdetr/RfDetrVk.cpp
+            rfdetr/Gemm.cpp
             rfdetr/VkInfer.cpp
             rfdetr/WeightLoader.cpp)
 

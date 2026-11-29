@@ -22,7 +22,8 @@
 // PARTIAL flag it writes raw sums into plane z of Y ([splitK, M, N]) and
 // gemm_reduce.comp sums the planes and applies the epilogue.
 // The host guarantees float4 alignment: K, lda, aOff (and ldb, bOff for
-// B_NK / B_KN, N for B_KN) are multiples of 4.
+// B_NK / B_KN, N for B_KN) are multiples of 4. A B_CONV's K may be any size when
+// A's rows are zero-padded to a multiple of 4.
 // Bindings: 0 A, 1 B, 2 bias, 3 Y, 4 res, 5 gamma.
 
 #ifndef BM
@@ -58,7 +59,7 @@ layout(push_constant, std430) uniform PC {
     uint kw, cstride, pad, _p2;
 } p;
 
-const uint F_BIAS = 1u, F_RES = 2u, F_GAMMA = 4u, F_PARTIAL = 8u, F_BIASROW = 16u;// act = (flags >> 8) & 15: 1 GELU, 2 ReLU
+const uint F_BIAS = 1u, F_RES = 2u, F_GAMMA = 4u, F_PARTIAL = 8u, F_BIASROW = 16u;// act = (flags >> 8) & 15: 1 GELU, 2 ReLU, 3 SiLU
 
 layout(std430, binding = 0) readonly buffer A4 { vec4 a4[]; };
 #ifdef B_CONV
@@ -262,6 +263,7 @@ void epilogue() {
                 else if (hasBias) v += bv;
                 if (act == 1u) v = 0.5 * v * (1.0 + erf_approx(v * 0.7071067811865475));
                 else if (act == 2u) v = max(v, vec4(0.0));
+                else if (act == 3u) v = v / (1.0 + exp(-v));
                 if (hasRes) {
                     vec4 r;
                     if (vec) r = res4[(p.rOff + gmc * p.ldr + gn) >> 2u];
