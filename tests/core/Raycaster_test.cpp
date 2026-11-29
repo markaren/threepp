@@ -7,14 +7,17 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/core/Raycaster.hpp"
 #include "threepp/geometries/SphereGeometry.hpp"
+#include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/objects/Line.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/Points.hpp"
+#include "threepp/objects/Sprite.hpp"
 
 #include <cmath>
 #include <limits>
 
 using namespace threepp;
+using Catch::Matchers::WithinAbs;
 
 namespace {
 
@@ -67,6 +70,23 @@ namespace {
 
         const auto tolerance = std::numeric_limits<float>::epsilon();
         return std::abs(refVector.x - rayDirection.x) <= tolerance && std::abs(refVector.y - rayDirection.y) <= tolerance && std::abs(refVector.z - rayDirection.z) <= tolerance;
+    }
+
+    // One triangle in the z = -5 plane, in front of a ray down -Z from the origin.
+    std::shared_ptr<BufferGeometry> triangleAhead() {
+
+        auto geometry = BufferGeometry::create();
+        geometry->setAttribute("position", FloatBufferAttribute::create(std::vector<float>{-1, -1, -5, 1, -1, -5, 0, 1, -5}, 3));
+
+        return geometry;
+    }
+
+    std::shared_ptr<Material> doubleSided() {
+
+        auto material = MeshBasicMaterial::create();
+        material->side = Side::Double;
+
+        return material;
     }
 }// namespace
 
@@ -192,4 +212,145 @@ TEST_CASE("Points intersection threshold") {
 
     raycaster.params.pointsThreshold = 2.001f;
     CHECK(raycaster.intersectObject(*points).size() == 1);
+}
+
+TEST_CASE("Points intersection reports the closest point on the ray in world space") {
+    auto raycaster = getRaycaster();
+    std::vector coordinates{Vector3(-1, 0, -3)};
+    auto geometry = BufferGeometry::create();
+    geometry->setFromPoints(coordinates);
+    auto points = Points::create(geometry, nullptr);
+    points->position.set(0.5f, 0, -2);// the point is at (-0.5, 0, -5) in the world
+    points->updateMatrixWorld();
+
+    raycaster.params.pointsThreshold = 1.f;
+    const auto hits = raycaster.intersectObject(*points);
+
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].object == points.get());
+    CHECK(hits[0].index == 0);
+    // not the point itself, and not the origin: where the ray passes closest to it
+    CHECK_THAT(hits[0].point.x, WithinAbs(0.f, 1e-5f));
+    CHECK_THAT(hits[0].point.y, WithinAbs(0.f, 1e-5f));
+    CHECK_THAT(hits[0].point.z, WithinAbs(-5.f, 1e-5f));
+    CHECK_THAT(hits[0].distance, WithinAbs(5.f, 1e-5f));
+}
+
+TEST_CASE("a sprite is skipped when the raycaster has no camera") {
+    auto scene = Object3D::create();
+
+    auto sprite = Sprite::create();
+    sprite->position.set(0, 0, -3);
+    scene->add(sprite);
+
+    auto sphere = getSphere();
+    sphere->position.set(0, 0, -10);
+    scene->add(sphere);
+
+    scene->updateMatrixWorld();
+
+    // a ray from an origin and a direction has no camera
+    auto raycaster = getRaycaster();
+    REQUIRE(raycaster.camera == nullptr);
+
+    std::vector<Intersection> hits;
+    REQUIRE_NOTHROW(hits = raycaster.intersectObject(*scene, true));
+
+    // the sprite is left out; the rest of the scene is still picked
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].object == sphere.get());
+}
+
+TEST_CASE("a sprite is picked when the raycaster has a camera") {
+    PerspectiveCamera camera(90, 1, 0.1f, 100);
+    camera.updateMatrixWorld();
+
+    auto sprite = Sprite::create();
+    sprite->position.set(0, 0, -3);
+    sprite->updateMatrixWorld();
+
+    Raycaster raycaster;
+    raycaster.setFromCamera({0, 0}, camera);
+
+    const auto hits = raycaster.intersectObject(*sprite);
+
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].object == sprite.get());
+    CHECK_THAT(hits[0].distance, WithinAbs(3.f, 1e-3f));
+}
+
+TEST_CASE("a draw range that ends inside a triangle leaves that triangle out") {
+    // the same triangle twice; [0, 4) holds the first and one entry of the second
+    auto geometry = triangleAhead();
+    geometry->setIndex(std::vector<unsigned int>{0, 1, 2, 0, 1, 2});
+    geometry->setDrawRange(0, 4);
+
+    auto mesh = Mesh::create(geometry, doubleSided());
+    mesh->updateMatrixWorld();
+
+    auto raycaster = getRaycaster();
+    const auto hits = raycaster.intersectObject(*mesh);
+
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].faceIndex == 0);
+}
+
+TEST_CASE("an index count that is not a multiple of three leaves the stray entry out") {
+    auto geometry = triangleAhead();
+    geometry->setIndex(std::vector<unsigned int>{0, 1, 2, 0});
+
+    auto mesh = Mesh::create(geometry, doubleSided());
+    mesh->updateMatrixWorld();
+
+    auto raycaster = getRaycaster();
+    const auto hits = raycaster.intersectObject(*mesh);
+
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].faceIndex == 0);
+}
+
+TEST_CASE("a vertex count that is not a multiple of three leaves the stray vertices out") {
+    // one triangle and two more vertices
+    auto geometry = BufferGeometry::create();
+    geometry->setAttribute("position", FloatBufferAttribute::create(std::vector<float>{-1, -1, -5, 1, -1, -5, 0, 1, -5, 2, 2, -5, 3, 3, -5}, 3));
+
+    auto mesh = Mesh::create(geometry, doubleSided());
+    mesh->updateMatrixWorld();
+
+    auto raycaster = getRaycaster();
+    const auto hits = raycaster.intersectObject(*mesh);
+
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].faceIndex == 0);
+}
+
+TEST_CASE("a group that runs past the index is cut at the index") {
+    auto geometry = triangleAhead();
+    geometry->setIndex(std::vector<unsigned int>{0, 1, 2});
+    geometry->addGroup(0, 300, 1);
+
+    auto mesh = Mesh::create(geometry, std::vector<std::shared_ptr<Material>>{doubleSided(), doubleSided()});
+    mesh->updateMatrixWorld();
+
+    auto raycaster = getRaycaster();
+    const auto hits = raycaster.intersectObject(*mesh);
+
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].faceIndex == 0);
+    CHECK(hits[0].face->materialIndex == 1u);
+}
+
+TEST_CASE("an indexed mesh without a position attribute is skipped") {
+    auto geometry = BufferGeometry::create();
+    geometry->setIndex(std::vector<unsigned int>{0, 1, 2});
+
+    auto mesh = Mesh::create(geometry, doubleSided());
+    mesh->updateMatrixWorld();
+
+    // a geometry with no positions has an empty bounding sphere, which does not
+    // turn this ray away
+    auto raycaster = getRaycaster();
+    std::vector<Intersection> hits;
+    REQUIRE_NOTHROW(hits = raycaster.intersectObject(*mesh));
+    CHECK(hits.empty());
 }

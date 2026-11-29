@@ -5,6 +5,25 @@
 
 using namespace threepp;
 
+namespace {
+
+    // An event is delivered over a copy of the listeners, so a handler can add or
+    // remove listeners as it runs. One removed before its turn must not be
+    // called (it may be gone), which only the live list can say.
+    template<class T>
+    bool isRegistered(const std::vector<T*>& listeners, const T* listener) {
+
+        return std::ranges::find(listeners, listener) != listeners.end();
+    }
+
+    template<class Owned>
+    bool isRegistered(const std::vector<Owned>& owned, int id) {
+
+        return std::ranges::any_of(owned, [id](const Owned& l) { return l.id == id; });
+    }
+
+}// namespace
+
 void PeripheralsEventSource::setIOCapture(IOCapture* capture) {
     ioCapture_ = capture;
 }
@@ -98,6 +117,7 @@ void PeripheralsEventSource::onMousePressedEvent(int button, const Vector2& pos,
 
     auto listeners = mouseListeners_;//copy - IMPORTANT
     for (auto l : listeners) {
+        if (!isRegistered(mouseListeners_, l)) continue;
         switch (action) {
             case MouseAction::RELEASE: {
                 l->onMouseUp(button, pos);
@@ -115,7 +135,7 @@ void PeripheralsEventSource::onMousePressedEvent(int button, const Vector2& pos,
     const auto kind = action == MouseAction::PRESS ? MouseCallbackKind::DOWN : MouseCallbackKind::UP;
     auto owned = ownedMouseListeners_;
     for (const auto& l : owned) {
-        if (l.kind == kind) l.buttonCb(button, pos);
+        if (l.kind == kind && isRegistered(ownedMouseListeners_, l.id)) l.buttonCb(button, pos);
     }
 }
 
@@ -128,13 +148,14 @@ void PeripheralsEventSource::onMouseMoveEvent(const Vector2& pos) {
 
     auto listeners = mouseListeners_;//copy - IMPORTANT
     for (auto l : listeners) {
+        if (!isRegistered(mouseListeners_, l)) continue;
         l->onMouseMove(pos);
     }
 
     // Owning callbacks; copy first, see onMousePressedEvent.
     auto owned = ownedMouseListeners_;
     for (const auto& l : owned) {
-        if (l.kind == MouseCallbackKind::MOVE) l.vecCb(pos);
+        if (l.kind == MouseCallbackKind::MOVE && isRegistered(ownedMouseListeners_, l.id)) l.vecCb(pos);
     }
 }
 
@@ -144,13 +165,14 @@ void PeripheralsEventSource::onMouseWheelEvent(const Vector2& eventData) {
     auto listeners = mouseListeners_;//copy - IMPORTANT
     for (auto l : listeners) {
 
+        if (!isRegistered(mouseListeners_, l)) continue;
         l->onMouseWheel(eventData);
     }
 
     // Owning callbacks; copy first, see onMousePressedEvent.
     auto owned = ownedMouseListeners_;
     for (const auto& l : owned) {
-        if (l.kind == MouseCallbackKind::WHEEL) l.vecCb(eventData);
+        if (l.kind == MouseCallbackKind::WHEEL && isRegistered(ownedMouseListeners_, l.id)) l.vecCb(eventData);
     }
 }
 
@@ -164,6 +186,7 @@ void PeripheralsEventSource::onKeyEvent(KeyEvent evt, PeripheralsEventSource::Ke
 
     auto listeners = keyListeners_;//copy - IMPORTANT
     for (auto l : listeners) {
+        if (!isRegistered(keyListeners_, l)) continue;
         switch (action) {
             case KeyAction::PRESS: {
                 l->onKeyPressed(evt);
@@ -184,7 +207,7 @@ void PeripheralsEventSource::onKeyEvent(KeyEvent evt, PeripheralsEventSource::Ke
     // callback may add/remove listeners during dispatch without invalidating iterators.
     auto owned = ownedKeyListeners_;
     for (const auto& l : owned) {
-        if (l.action == action) l.cb(evt);
+        if (l.action == action && isRegistered(ownedKeyListeners_, l.id)) l.cb(evt);
     }
 }
 

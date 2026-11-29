@@ -8,10 +8,16 @@
 
 #include "threepp/math/Triangle.hpp"
 
+#include "threepp/utils/Log.hpp"
+
 #include <cmath>
 #include <memory>
 
 using namespace threepp;
+
+namespace {
+    constinit log::Category kLog{"core.raycaster"};
+}
 
 namespace {
 
@@ -108,7 +114,8 @@ void Sprite::raycast(const Raycaster& raycaster, std::vector<Intersection>& inte
 
     if (!raycaster.camera) {
 
-        throw std::runtime_error("THREE.Sprite: 'Raycaster.camera' needs to be set in order to raycast against sprites.");
+        THREEPP_LOG_ONCE(kLog, Warn) << "Sprite raycast: the raycaster has no camera (set one with setFromCamera); sprites are left out of its results";
+        return;
     }
 
     _worldScale.setFromMatrixScale(*this->matrixWorld);

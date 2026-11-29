@@ -162,3 +162,61 @@ TEST_CASE("moving the bone moves what can be picked", "[objects][skinning]") {
     REQUIRE_FALSE(moved.empty());
     CHECK(moved.front().object == rig.mesh.get());
 }
+
+// A skinned mesh that cannot be skinned yet is still a mesh: it is picked where
+// its geometry has it, rather than dereferencing a skeleton or skin attributes
+// that are not there.
+
+TEST_CASE("a skinned mesh that is not bound yet is picked in its rest pose", "[objects][skinning]") {
+
+    auto mesh = SkinnedMesh::create(BoxGeometry::create(1.f, 1.f, 1.f), MeshBasicMaterial::create());
+    mesh->geometry()->translate(0.f, 1.f, 0.f);
+    mesh->updateMatrixWorld(true);
+
+    const auto hits = shootAtChest(*mesh);
+
+    REQUIRE_FALSE(hits.empty());
+    CHECK(hits.front().object == mesh.get());
+    CHECK_THAT(hits.front().distance, WithinAbs(4.5f, 1e-3f));
+}
+
+TEST_CASE("a bound skinned mesh whose geometry has no skin is picked in its rest pose", "[objects][skinning]") {
+
+    auto rig = makeRig(1.f);
+    rig.mesh->geometry()->deleteAttribute("skinIndex");
+    rig.mesh->geometry()->deleteAttribute("skinWeight");
+    rig.root->updateMatrixWorld(true);
+
+    const auto hits = shootAtChest(*rig.root);
+
+    REQUIRE_FALSE(hits.empty());
+    CHECK(hits.front().object == rig.mesh.get());
+    CHECK_THAT(hits.front().distance, WithinAbs(4.5f, 1e-3f));
+}
+
+TEST_CASE("a skinned mesh with no bones is picked in its rest pose", "[objects][skinning]") {
+
+    auto rig = makeRig(1.f);
+    rig.mesh->skeleton->bones.clear();
+    rig.mesh->skeleton->boneInverses.clear();
+    rig.root->updateMatrixWorld(true);
+
+    const auto hits = shootAtChest(*rig.root);
+
+    REQUIRE_FALSE(hits.empty());
+    CHECK(hits.front().object == rig.mesh.get());
+    CHECK_THAT(hits.front().distance, WithinAbs(4.5f, 1e-3f));
+}
+
+TEST_CASE("an influence naming a bone the skeleton lacks does not read past the bones", "[objects][skinning]") {
+
+    auto rig = makeRig(1.f);
+
+    // every vertex weighted to bone 5 of a one-bone skeleton
+    const auto count = rig.mesh->geometry()->getAttribute<float>("position")->count();
+    rig.mesh->geometry()->setAttribute("skinIndex",
+                                       FloatBufferAttribute::create(std::vector<float>(count * 4, 5.f), 4));
+    rig.root->updateMatrixWorld(true);
+
+    REQUIRE_NOTHROW(shootAtChest(*rig.root));
+}

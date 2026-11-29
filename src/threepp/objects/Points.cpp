@@ -38,6 +38,7 @@ namespace {
 
             Intersection intersection;
             intersection.distance = distance;
+            intersection.point = intersectPoint;
             intersection.distanceToRay = std::sqrt(rayPointDistanceSq);
             intersection.index = index;
             intersection.object = object;

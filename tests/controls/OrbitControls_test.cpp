@@ -681,3 +681,34 @@ TEST_CASE("a camera under a transformed parent keeps aiming with lookAt") {
     camera->getWorldPosition(world);
     CHECK(cameraForward(*camera).dot((controls.target - world).normalize()) > 0.99999f);
 }
+
+TEST_CASE("controls destroyed while a button is held leave no listener behind") {
+
+    FakeEventSource source;
+    auto camera = makeCamera(false);
+    camera->position.set(3, 4, 5);
+
+    // The source goes on delivering to whatever is still registered.
+    int moves = 0;
+    MouseMoveListener probe([&](const Vector2&) { ++moves; });
+    source.addMouseListener(probe);
+
+    {
+        OrbitControls controls(*camera, source);
+        step(controls, *camera);
+
+        // A drag begins: the controls now listen for the moves and the release.
+        source.press(0, {300, 300});
+    }// destroyed with the button still down
+
+    const auto pose = poseOf(*camera);
+
+    source.move({420, 250});
+    source.release(0, {420, 250});
+    source.wheel(1);
+    source.move({300, 300});
+
+    CHECK(moves == 2);
+    CHECK(poseOf(*camera).position == pose.position);
+    CHECK(poseOf(*camera).quaternion == pose.quaternion);
+}

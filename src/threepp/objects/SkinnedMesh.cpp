@@ -169,10 +169,28 @@ void SkinnedMesh::boneTransform(size_t index, Vector3& target) {
     // FloatBufferAttribute), and the GL/Vulkan skinning paths both read it as
     // vec4<float>. Asking for <int> made the dynamic_cast fail and this line
     // dereference a null attribute.
-    geometry_->getAttribute<float>("skinIndex")->setFromBufferAttribute(_skinIndex, index);
-    geometry_->getAttribute<float>("skinWeight")->setFromBufferAttribute(_skinWeight, index);
+    const auto position = geometry_->getAttribute<float>("position");
+    const auto skinIndex = geometry_->getAttribute<float>("skinIndex");
+    const auto skinWeight = geometry_->getAttribute<float>("skinWeight");
 
-    geometry_->getAttribute<float>("position")->setFromBufferAttribute(_basePosition, index);
+    if (!position) {
+
+        target.set(0, 0, 0);
+        return;
+    }
+
+    // Not bound yet, or the geometry carries no skin: nothing moves the vertex,
+    // which stays where the geometry has it (as in computePosedBounds).
+    if (!skeleton || skeleton->bones.empty() || !skinIndex || !skinWeight) {
+
+        position->setFromBufferAttribute(target, index);
+        return;
+    }
+
+    skinIndex->setFromBufferAttribute(_skinIndex, index);
+    skinWeight->setFromBufferAttribute(_skinWeight, index);
+
+    position->setFromBufferAttribute(_basePosition, index);
     _basePosition.applyMatrix4(this->bindMatrix);
 
     target.set(0, 0, 0);
@@ -184,6 +202,10 @@ void SkinnedMesh::boneTransform(size_t index, Vector3& target) {
         if (weight != 0) {
 
             auto boneIndex = static_cast<int>(_skinIndex[i]);
+
+            // An influence naming a bone the skeleton lacks moves nothing.
+            if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= skeleton->bones.size() ||
+                static_cast<size_t>(boneIndex) >= skeleton->boneInverses.size()) continue;
 
             _matrix.multiplyMatrices(*skeleton->bones[boneIndex]->matrixWorld, skeleton->boneInverses[boneIndex]);
 
