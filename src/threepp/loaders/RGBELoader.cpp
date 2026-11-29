@@ -54,8 +54,10 @@ std::shared_ptr<Texture> RGBELoader::load(const std::filesystem::path& path, boo
 
     // stbi_loadf already decoded RGBE → linear floats, which is what
     // makeHdrTexture (shared with EXRLoader) tags the result as.
-    return detail::makeHdrTexture(std::move(data),
-                                  static_cast<unsigned int>(width),
-                                  static_cast<unsigned int>(height),
-                                  path.stem().string());
+    auto tex = detail::makeHdrTexture(std::move(data),
+                                      static_cast<unsigned int>(width),
+                                      static_cast<unsigned int>(height),
+                                      path.stem().string());
+    tex->flipY = flipY;
+    return tex;
 }

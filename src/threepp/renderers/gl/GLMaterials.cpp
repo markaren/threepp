@@ -29,6 +29,25 @@ namespace {
         if (it != uniforms.end()) it->second.value<Matrix3>().copy(map->matrix);
     }
 
+    // A normal map's scale as the shader is to apply it. The map's green
+    // channel points up the picture. Without vertex tangents the shader builds
+    // the map's frame from the surface's derivatives (perturbNormal2Arb), with
+    // the bitangent along +v, and +v runs up the picture only when the rows
+    // were stored bottom-up: a map kept top-down (Texture::flipY false, which
+    // is every glTF image) takes y negated, the flip three.js's GLTFLoader
+    // writes into normalScale itself. That stays out of the material because
+    // VulkanRenderer reads normalScale too, and its bitangent, cross(N, T),
+    // already points up the picture. Vertex tangents carry their own bitangent,
+    // cross(normal, tangent) * w, and get no flip. A back side turns both axes
+    // round, as in three.js.
+    void writeNormalScale(UniformMap& uniforms, const char* name, const Vector2& scale,
+                          const Texture& map, bool vertexTangents, Side side) {
+        auto& value = uniforms.at(name).value<Vector2>();
+        value.copy(scale);
+        if (!vertexTangents && !map.flipY) value.y = -value.y;
+        if (side == Side::Back) value.negate();
+    }
+
 }// namespace
 
 struct GLMaterials::Impl {
@@ -244,10 +263,8 @@ struct GLMaterials::Impl {
         if (material->normalMap) {
 
             uniforms.at("normalMap").setValue(material->normalMap.get());
-            uniforms.at("normalScale").value<Vector2>().copy(material->normalScale);
-            if (material->side == Side::Back) {
-                uniforms.at("normalScale").value<Vector2>().negate();
-            }
+            writeNormalScale(uniforms, "normalScale", material->normalScale, *material->normalMap,
+                             /*vertexTangents*/ false, material->side);
         }
 
         if (material->displacementMap) {
@@ -290,10 +307,8 @@ struct GLMaterials::Impl {
         if (material->normalMap) {
 
             uniforms.at("normalMap").setValue(material->normalMap.get());
-            uniforms.at("normalScale").value<Vector2>().copy(material->normalScale);
-            if (material->side == Side::Back) {
-                uniforms.at("normalScale").value<Vector2>().negate();
-            }
+            writeNormalScale(uniforms, "normalScale", material->normalScale, *material->normalMap,
+                             material->vertexTangents, material->side);
         }
 
         if (material->displacementMap) {
@@ -351,12 +366,9 @@ struct GLMaterials::Impl {
         }
 
         if (material->clearcoatNormalMap) {
-            uniforms.at("clearcoatNormalScale").value<Vector2>().copy(material->clearcoatNormalScale);
+            writeNormalScale(uniforms, "clearcoatNormalScale", material->clearcoatNormalScale,
+                             *material->clearcoatNormalMap, material->vertexTangents, material->side);
             uniforms.at("clearcoatNormalMap").setValue(material->clearcoatNormalMap.get());
-
-            if (material->side == Side::Back) {
-                uniforms.at("clearcoatNormalScale").value<Vector2>().negate();
-            }
         }
 
         uniforms.at("transmission").value<float>() = material->transmission;
@@ -407,10 +419,8 @@ struct GLMaterials::Impl {
         if (material->normalMap) {
 
             uniforms.at("normalMap").setValue(material->normalMap.get());
-            uniforms.at("normalScale").value<Vector2>().copy(material->normalScale);
-            if (material->side == Side::Back) {
-                uniforms.at("normalScale").value<Vector2>().negate();
-            }
+            writeNormalScale(uniforms, "normalScale", material->normalScale, *material->normalMap,
+                             /*vertexTangents*/ false, material->side);
         }
 
         if (material->displacementMap) {
@@ -473,10 +483,8 @@ struct GLMaterials::Impl {
         if (normalMap) {
 
             uniforms.at("normalMap").setValue(normalMap.get());
-            uniforms.at("normalScale").value<Vector2>().copy(material->normalScale);
-            if (material->side == Side::Back) {
-                uniforms.at("normalScale").value<Vector2>().negate();
-            }
+            writeNormalScale(uniforms, "normalScale", material->normalScale, *normalMap,
+                             /*vertexTangents*/ false, material->side);
         }
 
         auto& displacementMap = material->displacementMap;
@@ -509,10 +517,8 @@ struct GLMaterials::Impl {
         if (normalMap) {
 
             uniforms.at("normalMap").setValue(normalMap.get());
-            uniforms.at("normalScale").value<Vector2>().copy(material->normalScale);
-            if (material->side == Side::Back) {
-                uniforms.at("normalScale").value<Vector2>().negate();
-            }
+            writeNormalScale(uniforms, "normalScale", material->normalScale, *normalMap,
+                             /*vertexTangents*/ false, material->side);
         }
 
         auto& displacementMap = material->displacementMap;

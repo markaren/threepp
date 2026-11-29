@@ -62,6 +62,7 @@ std::shared_ptr<CubeTexture> CubeTextureLoader::load(const std::array<std::files
     }
 
     texture->colorSpace = colorSpace;
+    texture->flipY = false;// the faces were decoded top-down above
     texture->needsUpdate();
 
     return texture;

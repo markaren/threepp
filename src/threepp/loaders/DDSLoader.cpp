@@ -321,12 +321,17 @@ namespace threepp {
         }
 
         auto tex = parseDDS(data->data(), data->size(), flipY);
-        if (tex) tex->name = path.stem().string();
+        if (tex) {
+            tex->name = path.stem().string();
+            tex->flipY = flipY;
+        }
         return tex;
     }
 
     std::shared_ptr<Texture> DDSLoader::loadFromMemory(const std::vector<unsigned char>& data, bool flipY) {
-        return parseDDS(data.data(), data.size(), flipY);
+        auto tex = parseDDS(data.data(), data.size(), flipY);
+        if (tex) tex->flipY = flipY;
+        return tex;
     }
 
 }// namespace threepp

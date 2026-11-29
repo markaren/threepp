@@ -625,6 +625,7 @@ TEST_CASE("Texture round-trip with embedded images") {
     texture->center.set(0.5f, 0.5f);
     texture->rotation = 0.75f;
     texture->colorSpace = ColorSpace::sRGB;
+    texture->flipY = false;// as a glTF texture is decoded
 
     auto material = MeshStandardMaterial::create();
     material->map = texture;
@@ -653,6 +654,7 @@ TEST_CASE("Texture round-trip with embedded images") {
     CHECK(parsedTexture.anisotropy == 8);
     CHECK(parsedTexture.colorSpace == ColorSpace::sRGB);
     CHECK(parsedTexture.unpackAlignment == 1);
+    CHECK_FALSE(parsedTexture.flipY);
     CHECK_THAT(parsedTexture.repeat.x, WithinAbs(2.f, 1e-6));
     CHECK_THAT(parsedTexture.repeat.y, WithinAbs(3.f, 1e-6));
     CHECK_THAT(parsedTexture.offset.x, WithinAbs(0.25f, 1e-6));

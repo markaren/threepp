@@ -125,6 +125,7 @@ struct TextureLoader::Impl {
                     texture->unpackAlignment = 1;
                 }
                 texture->colorSpace = colorSpace;
+                texture->flipY = flipY;
                 texture->needsUpdate();
             }
         }
@@ -170,6 +171,7 @@ struct TextureLoader::Impl {
             texture->unpackAlignment = 1;
         }
         texture->colorSpace = colorSpace;
+        texture->flipY = flipY;
         texture->needsUpdate();
 
         // These pixels have no file of their own — that is what "from memory"

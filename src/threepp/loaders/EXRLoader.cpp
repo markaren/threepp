@@ -553,8 +553,10 @@ std::shared_ptr<Texture> EXRLoader::load(const std::filesystem::path& path, bool
         return nullptr;
     }
 
-    return detail::makeHdrTexture(std::move(decoded->rgba), decoded->width, decoded->height,
-                                  path.stem().string());
+    auto tex = detail::makeHdrTexture(std::move(decoded->rgba), decoded->width, decoded->height,
+                                      path.stem().string());
+    tex->flipY = flipY;
+    return tex;
 }
 
 std::shared_ptr<Texture> EXRLoader::loadFromMemory(const std::vector<unsigned char>& data,
@@ -563,5 +565,7 @@ std::shared_ptr<Texture> EXRLoader::loadFromMemory(const std::vector<unsigned ch
     auto decoded = decode(data.data(), data.size(), flipY);
     if (!decoded) return nullptr;
 
-    return detail::makeHdrTexture(std::move(decoded->rgba), decoded->width, decoded->height, name);
+    auto tex = detail::makeHdrTexture(std::move(decoded->rgba), decoded->width, decoded->height, name);
+    tex->flipY = flipY;
+    return tex;
 }

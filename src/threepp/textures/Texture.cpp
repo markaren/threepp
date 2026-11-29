@@ -128,6 +128,7 @@ Texture& Texture::copy(const Texture& source) {
 
     this->images_ = source.images_;
     this->mipmaps_ = source.mipmaps_;
+    this->flipY = source.flipY;
 
     this->mapping = source.mapping;
 

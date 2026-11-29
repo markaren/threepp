@@ -884,6 +884,8 @@ namespace threepp::objectjson {
 
             texture->unpackAlignment = value(entry, "unpackAlignment", 4);
             texture->generateMipmaps = value(entry, "generateMipmaps", true);
+            // Not three.js's `flipY` beside it, which is always false; see writeTexture.
+            texture->flipY = value(entry, "threeppFlipY", true);
 
             texture->needsUpdate();
 

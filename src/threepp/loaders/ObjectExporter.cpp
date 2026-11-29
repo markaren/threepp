@@ -638,8 +638,13 @@ namespace {
         entry["magFilter"] = as_integer(texture.magFilter);
         entry["anisotropy"] = texture.anisotropy;
 
-        // threepp has no flipY on Texture; loaders decide row order up-front.
+        // three.js's flipY asks for the rows to be flipped on upload. threepp's
+        // loaders flip while decoding, and the image entry stores the rows the
+        // texture holds, so a reader must take them as they are. The order they
+        // were decoded with (Texture::flipY: GL's normal-map frame depends on
+        // it) rides along under threepp's own name.
         entry["flipY"] = false;
+        entry["threeppFlipY"] = texture.flipY;
 
         entry["unpackAlignment"] = texture.unpackAlignment;
 
