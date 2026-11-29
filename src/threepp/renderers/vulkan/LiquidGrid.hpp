@@ -150,12 +150,12 @@ namespace threepp::vulkan {
         bool               ocean = false;
         std::vector<float> oceanHeights;
         // The surface as a mesh (GridLiquid::surface): its positions and normals by device address (float x 3 a
-        // vertex), its capacity and the triangles it is drawn with this frame, and the frame's slot of the count's
-        // ring. The addresses go into the globals.
+        // vertex), its capacity (triangles), and the frame's slot of the count's ring. The addresses go into the
+        // globals.
         struct Mesh {
             bool          on = false;
             std::uint64_t vertices = 0, normals = 0;
-            std::uint32_t capacity = 0, drawn = 0, slot = 0;
+            std::uint32_t capacity = 0, slot = 0;
         } mesh;
         // The bodies (GridLiquid::Body): built this frame (a frame with no step keeps the last one's), their vertices
         // now (4 floats each, all the bodies' in order) for bodyNow, and for bodyWas too on a start (still), their
@@ -233,11 +233,11 @@ namespace threepp::vulkan {
         // The triangles the surface made in the frame that last used ring slot `slot` (read once its fence has
         // been waited: the frame kFramesInFlight back); 0 before any.
         [[nodiscard]] std::uint32_t meshTriangles(std::uint32_t slot) const;
-        // Put the surface's mesh in a planned frame: its positions and normals by device address, its capacity and
-        // the triangles it is drawn with (both in triangles), and the frame's ring slot. False (nothing planned)
-        // when the mesh's buffers could not be made.
+        // Put the surface's mesh in a planned frame: its positions and normals by device address, its capacity (in
+        // triangles; the whole of it is drawn, the unmade rest written as NaN), and the frame's ring slot. False
+        // (nothing planned) when the mesh's buffers could not be made.
         bool planMesh(LiquidPlan& plan, std::uint64_t vertices, std::uint64_t normals, std::uint32_t capacity,
-                      std::uint32_t drawn, std::uint32_t slot);
+                      std::uint32_t slot);
 
         // TEST/AUDIT and the application's surface: the buffers the last recorded frame left. Valid to copy once
         // the device has drained (VulkanRenderer::readGridLiquid).
@@ -309,6 +309,8 @@ namespace threepp::vulkan {
         std::uint32_t  blocks_[4]{};// blocks of 8 x 4 x 4 cells per axis (over the faces), all of them
         bool           sparse_        = false;// this frame's grid passes run on the listed blocks
         bool           meshOnLast_    = false;// the last frame made the mesh
+        std::uint64_t  meshVertices_  = 0;    // the buffer it made it in, and its capacity
+        std::uint32_t  meshCapacity_  = 0;
         std::uint32_t  bins_[4]{};// blocks of kBin^3 cells per axis, all of them
         std::uint32_t* meshRingPtr_    = nullptr;// meshRing_ mapped
         bool           mcTriUploaded_ = false;

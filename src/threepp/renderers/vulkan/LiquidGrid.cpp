@@ -314,9 +314,10 @@ std::uint32_t LiquidGrid::meshTriangles(std::uint32_t slot) const {
 }
 
 bool LiquidGrid::planMesh(LiquidPlan& plan, std::uint64_t vertices, std::uint64_t normals, std::uint32_t capacity,
-                          std::uint32_t drawn, std::uint32_t slot) {
+                          std::uint32_t slot) {
     if (vertices == 0 || normals == 0 || capacity == 0 || slot >= 16 || !ensureMesh()) return false;
-    plan.mesh = {true, vertices, normals, capacity, std::min(drawn, capacity), slot};
+    const bool unknown = !meshOnLast_ || vertices != meshVertices_ || capacity != meshCapacity_;
+    plan.mesh          = {true, vertices, normals, capacity, slot};
     LiquidGpuGlobals& G = plan.globals;
     G.mcTri    = mcTri_.address;
     G.mcCount  = mcCount_.address;
@@ -326,7 +327,7 @@ bool LiquidGrid::planMesh(LiquidPlan& plan, std::uint64_t vertices, std::uint64_
     G.meshNrm  = normals;
     G.meshRing = meshRing_.address;
     G.mesh[0]  = capacity;
-    G.mesh[1]  = plan.mesh.drawn;
+    G.mesh[1]  = unknown ? 1u : 0u;
     G.mesh[2]  = slot;
     G.mesh[3]  = 0;
     return true;
@@ -381,16 +382,20 @@ void LiquidGrid::meshSurface(VkCommandBuffer cb, const LiquidPipelines& pl, cons
             computeBarrier(cb);
         }
     } else {
-        // No water: no triangles.
+        // No water: no triangles (the last frame's end, the fourth word, is kept for the tail).
         toTransfer(cb);
-        vkCmdFillBuffer(cb, mcBlocks_.handle, 0, 16, 0u);
+        vkCmdFillBuffer(cb, mcBlocks_.handle, 0, 12, 0u);
         fromTransfer(cb);
     }
-    // The drawn triangles past the made ones degenerate, and the count into the host's ring (thread 0: at least one
-    // group runs).
+    // What the mesh holds past the made triangles to nothing, the count into the host's ring (thread 0: at least one
+    // group runs), and this frame's end kept for the next.
     bind(pl.mcTail);
     push();
-    vkCmdDispatch(cb, groups(std::max(plan.mesh.drawn, 1u), kParticleGroup), 1, 1);
+    vkCmdDispatch(cb, groups(plan.mesh.capacity, kParticleGroup), 1, 1);
+    computeBarrier(cb);
+    pc.n = 1;
+    push();
+    vkCmdDispatch(cb, 1, 1, 1);
     barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
             VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
 }
@@ -1120,6 +1125,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
     if (mcCount_.handle != VK_NULL_HANDLE && plan.mesh.on && (plan.reset || !meshOnLast_))
         vkCmdFillBuffer(cb, mcCount_.handle, 0, VK_WHOLE_SIZE, 0u);
     meshOnLast_ = plan.mesh.on;
+    if (plan.mesh.on) meshVertices_ = plan.mesh.vertices, meshCapacity_ = plan.mesh.capacity;
     fromTransfer(cb);
 
     // The solids (capsules, boxes, vessels, bodies), rasterised once for all of this frame's steps: the bodies' lattices

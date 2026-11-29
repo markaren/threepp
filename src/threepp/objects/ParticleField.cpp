@@ -113,12 +113,12 @@ std::shared_ptr<Mesh> ParticleField::createGridLiquidSurface(std::shared_ptr<Mat
     if (gl.surface) return gl.surface;
     // Fixed capacity, written on the device (the renderer marks the mesh by its userData and keeps its geometry
     // unpacked, rebuilt every frame and world-static to the temporal passes: a marching-cubes soup has no
-    // per-vertex history). The host arrays only size it.
+    // per-vertex history). The host arrays only size it. The whole of it is drawn: the device writes the triangles
+    // it does not make as NaN, so no draw range ever lags behind a surface that grows.
     const std::size_t verts = std::size_t(std::max(maxTriangles, 1u)) * 3u;
     auto geo = BufferGeometry::create();
     geo->setAttribute("position", FloatBufferAttribute::create(std::vector<float>(verts * 3u, 0.f), 3));
     geo->setAttribute("normal", FloatBufferAttribute::create(std::vector<float>(verts * 3u, 0.f), 3));
-    geo->setDrawRange(0, 0);
     // The surface stays in the box, which grows to whole cells: two cells of slack.
     const Vector3 slack(2.f * gl.cellSize, 2.f * gl.cellSize, 2.f * gl.cellSize);
     const Vector3 lo = gl.center.clone().sub(gl.halfExtent).sub(slack);

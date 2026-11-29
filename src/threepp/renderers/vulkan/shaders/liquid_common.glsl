@@ -168,8 +168,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     uint64_t meshNrm;
     uint64_t meshRing;
     uint64_t densityRhs;// float per cell: its source, minus the share of the cell's excess density a step undoes
-    uvec4    mesh;// x the mesh's capacity (triangles), y the triangles it is drawn with this frame (past the count
-                  // they are made degenerate up to it), z the ring's slot
+    uvec4    mesh;// x the mesh's capacity (triangles), y 1 when its slots may hold anything (the first frame into
+                  // its buffers, or after one without the mesh), z the ring's slot
     // The live particles sorted by block of kBin^3 cells (liquid_bin.comp), for P2G and the surface's splat; and
     // the water cells of each colour, listed for the pressure's sweeps (liquid_diverge.comp).
     uint64_t binCount; // uint per block: its live particles

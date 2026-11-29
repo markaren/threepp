@@ -993,8 +993,9 @@ namespace threepp {
             Ocean ocean;
 
             // The surface as a mesh (createGridLiquidSurface): the renderer meshes the water into this mesh's
-            // geometry on the device every frame and keeps its draw range to the triangles in use, so the geometry
-            // is the renderer's (its contents on the host are never read). Null: no mesh, nothing meshed.
+            // geometry on the device every frame, the triangles it does not make written as NaN (nothing draws them
+            // and no ray meets them), so the geometry is the renderer's (its contents on the host are never read:
+            // leave its draw range whole). Null: no mesh, nothing meshed.
             std::shared_ptr<Mesh> surface;
         };
         struct TracedRepr {// procedural-AABB BLAS
@@ -1311,7 +1312,9 @@ namespace threepp {
         // The water's surface as a mesh the renderer fills on the device every frame (GridLiquid::surface): drawn
         // with `material`, closed (the water is inside it, for a transmissive material's refraction), holding at
         // most `maxTriangles` (3 vertices each, 24 bytes a vertex on the host and again on the device; a surface
-        // that needs more is cut). Add it to the scene. Made once: a second call returns the same mesh.
+        // that needs more is cut). All of it is drawn and built into the ray-tracing structure every frame, the
+        // unused part at a small cost, so size it to the water. Add it to the scene. Made once: a second call
+        // returns the same mesh.
         std::shared_ptr<Mesh> createGridLiquidSurface(std::shared_ptr<Material> material,
                                                       std::uint32_t maxTriangles = 1'000'000);
         // Throw the water away, seed the fills again and restart the clock at gridLiquid().time.

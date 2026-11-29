@@ -1,5 +1,6 @@
-// VulkanGridLiquid_test — what the grid liquid's bodies (ParticleField::GridLiquid::Body, shaders/liquid_body.comp) must
-// do, measured on the solver's own state (VulkanRenderer::readGridLiquid) against the shapes' exact distances.
+// VulkanGridLiquid_test — what the grid liquid's bodies (ParticleField::GridLiquid::Body, shaders/liquid_body.comp) and
+// its surface mesh (ParticleField::createGridLiquidSurface) must do. The bodies are measured on the solver's own state
+// (VulkanRenderer::readGridLiquid) against the shapes' exact distances, the surface on the pixels it covers.
 //
 //   A  still torus   a torus tilted under still water, its mesh closed and wound counter-clockwise from outside: no
 //                    particle lies inside its tube, the cells deep in the tube are the solid's, and the water fills
@@ -7,6 +8,8 @@
 //                    crosses the surface four times through a torus)
 //   B  moving ball   a ball driven through the water at a cell a step: after every frame no particle lies inside
 //                    it, and no particle is lost
+//   C  drawn surface the water restarted with several times the surface: its first render covers what a later one
+//                    does; restarted shallow again, nothing of the larger surface is left over it
 //
 // Every case prints its numbers before its verdict, so a failure says by how much. An argument runs only the cases
 // it names: `VulkanGridLiquid_test B`.
@@ -21,6 +24,7 @@
 #include "threepp/renderers/vulkan/ValidationReport.hpp"
 #include "vulkan_test_util.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -249,6 +253,85 @@ namespace {
         rig.render();
     }
 
+    void caseDrawnSurface(Rig& rig) {
+        std::printf("\nC  drawn surface\n");
+        auto  field = tank(rig, 64, 1.f / 240.f);
+        auto& gl    = field->gridLiquid();
+        // Unlit white water before black: a pixel is the water's or it is not.
+        auto material   = MeshBasicMaterial::create();
+        material->color = Color(1.f, 1.f, 1.f);
+        auto water      = field->createGridLiquidSurface(material, 300'000);
+        rig.scene.add(water);
+        const auto background = rig.scene.background;
+        const auto eye        = rig.camera.position;
+        rig.scene.background  = Color(0.f, 0.f, 0.f);
+        rig.camera.position.set(0.12f, 0.2f, 0.34f);
+        rig.camera.lookAt(Vector3(0.f, 0.07f, 0.f));
+
+        // A shallow pool, and a deeper one with twelve blocks of water hung over it: several times the surface.
+        using Fill = ParticleField::GridLiquid::Fill;
+        const std::vector<Fill> low{{Vector3(-0.1f, 0.f, -0.1f), Vector3(0.1f, 0.03f, 0.1f), Vector3()}};
+        std::vector<Fill>       many{{Vector3(-0.1f, 0.f, -0.1f), Vector3(0.1f, 0.05f, 0.1f), Vector3()}};
+        gl.fills = low;
+        for (int x = 0; x < 3; ++x)
+            for (int y = 0; y < 2; ++y)
+                for (int z = 0; z < 2; ++z) {
+                    const Vector3 c(-0.06f + 0.06f * float(x), 0.095f + 0.055f * float(y), -0.045f + 0.09f * float(z));
+                    many.push_back({c - Vector3(0.016f, 0.016f, 0.016f), c + Vector3(0.016f, 0.016f, 0.016f), Vector3()});
+                }
+
+        // The pixels the water covers after `held` renders on the same clock and then one more with no history.
+        const auto capture = [&](int held) {
+            for (int i = 0; i < held; ++i) rig.render();
+            rig.renderer.resetTemporalHistory();
+            rig.render();
+            const auto        rgb = rig.renderer.readRGBPixels();
+            std::vector<char> m(rgb.size() / 3);
+            for (std::size_t p = 0; p < m.size(); ++p) m[p] = rgb[3 * p] > 128;
+            return m;
+        };
+        const auto covered = [](const std::vector<char>& m) { return std::size_t(std::count(m.begin(), m.end(), char(1))); };
+        const auto differ  = [](const std::vector<char>& a, const std::vector<char>& b) {
+            std::size_t n = a.size() == b.size() ? 0 : std::max(a.size(), b.size());
+            for (std::size_t p = 0; p < std::min(a.size(), b.size()); ++p) n += a[p] != b[p];
+            return n;
+        };
+
+        gl.time = 0.0;
+        rig.render();
+        for (int f = 1; f <= 6; ++f) {
+            gl.time = f / 30.0;
+            rig.render();
+        }
+        const auto before = capture(0);
+
+        // The water restarted as the many blocks: the first render of it, and the same after three more.
+        gl.fills = many;
+        field->resetGridLiquid();
+        gl.time           = 1.0;
+        const auto first  = capture(0);
+        const auto later  = capture(3);
+        std::printf("  the shallow pool covers %zu pixels; the blocks %zu at their first render, %zu after three more, %zu "
+                    "differ\n", covered(before), covered(first), covered(later), differ(first, later));
+        check(covered(later) > covered(before) + covered(before) / 4, "C: the blocks of water are in view");
+        check(differ(first, later) <= covered(later) / 100, "C: the first render of a surface grown at once is whole");
+
+        // And back to the shallow pool: nothing of the larger surface is left over it.
+        gl.fills = low;
+        field->resetGridLiquid();
+        gl.time          = 2.0;
+        const auto again = capture(0);
+        std::printf("  the shallow pool again covers %zu pixels, %zu differ from before\n", covered(again), differ(again, before));
+        check(differ(again, before) <= covered(before) / 20, "C: a surface shrunk at once leaves nothing behind");
+
+        rig.scene.background = background;
+        rig.camera.position.copy(eye);
+        rig.camera.lookAt(Vector3(0.f, 0.1f, 0.f));
+        rig.scene.remove(*water);
+        rig.scene.remove(*field);
+        rig.render();
+    }
+
 }// namespace
 
 int main(int argc, char** argv) {
@@ -271,6 +354,7 @@ int main(int argc, char** argv) {
     const auto          want = [&](char c) { return only.empty() || only.find(c) != std::string::npos; };
     if (want('A')) caseStillTorus(rig);
     if (want('B')) caseMovingBall(rig);
+    if (want('C')) caseDrawnSurface(rig);
 
     std::printf("\n");
     if (vulkan::validationActive()) {

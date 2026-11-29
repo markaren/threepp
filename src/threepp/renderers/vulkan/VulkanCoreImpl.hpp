@@ -2476,11 +2476,6 @@ namespace threepp {
         // the TLAS + scene desc buffers, and rewrites bindings 0/3/4 across
         // every descriptor set without re-allocating from the pool.
         void ensureSceneBuilt(Object3D& scene, Camera& camera);
-        // The grid liquids' surface meshes take the draw ranges the last frame sized for them, before the scene
-        // build reads them (ParticleFieldPass::applySurfaceRanges).
-        void applyLiquidSurfaceRanges() {
-            if (particleFieldPass_) particleFieldPass_->applySurfaceRanges();
-        }
 
         // ── ensureSceneBuilt's phases (VulkanCoreScene.cpp), in call order ──
         // ensureSceneBuilt is a driver over these; each holds the code its phase

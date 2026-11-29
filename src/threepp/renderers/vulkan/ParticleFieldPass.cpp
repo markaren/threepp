@@ -1122,7 +1122,6 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
     densityDispatch_.clear();
     liquidDispatch_.clear();
     liquidWritesGeometry_ = false;
-    pendingRanges_.clear();// the last frame's were applied before this frame's scene build
     fireLights_.clear();// a field that is not drawn this frame lights nothing
     emitDispatch_.clear();
     interopCopies_.clear();
@@ -2176,36 +2175,17 @@ void ParticleFieldPass::planLiquidSurface(State& st, const ParticleField& field,
     std::uint32_t count = 0;
     if (!surfaceTarget_(*geo, vertices, normals, count) || count < 3u) return;
     const std::uint32_t capacity = count / 3u;
-    // This frame is drawn with the range the last one set (applySurfaceRanges, before this frame's scene build).
-    const std::uint32_t drawn =
-            std::min(capacity, static_cast<std::uint32_t>(std::max(geo->drawRange.count, 0)) / 3u);
-    if (!st.liquid->planMesh(plan, vertices, normals, capacity, drawn, frame)) return;
+    if (!st.liquid->planMesh(plan, vertices, normals, capacity, frame)) return;
     liquidWritesGeometry_ = true;
 
-    // The next frame's range, from what the frame that last used this slot made (its fence is behind us), with room
-    // for the water to grow over the frames until the next count comes back; the most made of late decays, so a
-    // splash's room is given back once it has settled. Until counts come back: the whole capacity.
-    std::uint32_t next = capacity;
-    if (st.surfaceFrames >= impl::kFramesInFlight) {
-        const std::uint32_t made = st.liquid->meshTriangles(frame);
-        if (made > capacity && !st.surfaceWarned) {
-            st.surfaceWarned = true;
-            THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: the surface made %u triangles, more than its mesh holds "
-                         "(%u): it is cut; give createGridLiquidSurface a larger maxTriangles", made, capacity);
-        }
-        st.surfaceHigh = std::max(static_cast<float>(made), st.surfaceHigh * 0.97f);
-        const double want = std::ceil((st.surfaceHigh * 1.3 + 4096.0) / 4096.0) * 4096.0;
-        next              = static_cast<std::uint32_t>(std::min<double>(capacity, want));
+    // The count of the frame that last used this slot (its fence is behind us; 0 before any): the whole mesh is
+    // drawn whatever it made, so only a surface larger than it is cut.
+    const std::uint32_t made = st.liquid->meshTriangles(frame);
+    if (made > capacity && !st.surfaceWarned) {
+        st.surfaceWarned = true;
+        THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: the surface made %u triangles, more than its mesh holds "
+                     "(%u): it is cut; give createGridLiquidSurface a larger maxTriangles", made, capacity);
     }
-    ++st.surfaceFrames;
-    pendingRanges_.push_back({mesh, static_cast<int>(next * 3u)});
-}
-
-void ParticleFieldPass::applySurfaceRanges() {
-    for (const PendingRange& p : pendingRanges_)
-        if (const auto m = p.mesh.lock())
-            if (const auto& g = m->geometry()) g->setDrawRange(0, p.vertices);
-    pendingRanges_.clear();
 }
 
 const LiquidGrid* ParticleFieldPass::liquidGridFor(const ParticleField& field) const {
