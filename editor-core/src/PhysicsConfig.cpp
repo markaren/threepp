@@ -143,7 +143,7 @@ std::optional<PhysicsConfig> PhysicsConfig::decode(const std::string& text) {
         } else if (key == "shape") {
             config.shape = shapeFrom(value, config.shape);
         } else if (key == "trigger") {
-            config.trigger = toInt(value, config.trigger ? 1 : 0) != 0;
+            config.trigger = toBool(value, config.trigger);
         } else if (key == "mass") {
             config.mass = toFloat(value, config.mass);
         } else if (key == "friction") {
@@ -159,7 +159,7 @@ std::optional<PhysicsConfig> PhysicsConfig::decode(const std::string& text) {
         } else if (key == "iterations") {
             config.solverIterations = toInt(value, config.solverIterations);
         } else if (key == "selfcollision") {
-            config.selfCollision = toInt(value, config.selfCollision ? 1 : 0) != 0;
+            config.selfCollision = toBool(value, config.selfCollision);
         } else if (key == "hulls") {
             config.hulls = toInt(value, config.hulls);
         } else if (key == "hullverts") {

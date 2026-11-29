@@ -55,9 +55,9 @@ namespace {
 }// namespace
 
 
-// Same contract as the other editor configs: locale-independent, trailing zeros
-// trimmed, byte-identical for an unchanged value so saved documents stay
-// diff-clean.
+// Same contract as the other editor configs: locale-independent, the shortest
+// text that reads back exactly, byte-identical for an unchanged value so saved
+// documents stay diff-clean.
 std::string RobotConfig::encodeJoints(const std::vector<float>& values) {
 
     std::string out;
@@ -78,13 +78,9 @@ std::vector<float> RobotConfig::decodeJoints(const std::string& text) {
         const auto end = text.find(',', start);
         const auto token = std::string_view(text).substr(
                 start, (end == std::string::npos ? text.size() : end) - start);
-        try {
-            values.push_back(std::stof(std::string(token)));
-        } catch (...) {
-            // A malformed entry reads as zero rather than shifting every
-            // joint after it onto the wrong axis.
-            values.push_back(0.f);
-        }
+        // A malformed entry reads as zero rather than shifting every joint
+        // after it onto the wrong axis.
+        values.push_back(toFloat(token, 0.f));
         if (end == std::string::npos) break;
         start = end + 1;
     }

@@ -5,6 +5,7 @@ reach it, None takes the file's value, and the result drives. Skips on a build w
 """
 import gc
 import math
+import weakref
 
 import numpy as np
 import pytest
@@ -267,6 +268,24 @@ def test_an_articulation_may_outlive_its_world(path):
     gc.collect()
     del articulation
     gc.collect()
+
+
+def test_a_loaded_articulation_keeps_its_world_alive(path):
+    # The binding returns a tuple, which is no weakref nurse for keep_alive: the articulation
+    # keeps the world alive itself, so a helper that returns only it does not free the world.
+    def load():
+        w = world()
+        articulation, *_ = w.load_usd_articulation(str(path))
+        return weakref.ref(w), articulation
+
+    world_ref, articulation = load()
+    gc.collect()
+    assert world_ref() is not None, "the world was collected under its articulation"
+    assert len(articulation.joint_positions()) == 1
+    del articulation
+    gc.collect()
+    assert world_ref() is None
+    world()  # raises while another world is alive
 
 
 def test_a_file_without_a_robot_raises(tmp_path):

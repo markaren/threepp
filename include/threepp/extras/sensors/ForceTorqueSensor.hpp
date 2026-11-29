@@ -90,9 +90,8 @@ namespace threepp {
                         "ForceTorqueSensor: the root link has no inbound joint, so no wrench is "
                         "transmitted through one. Measure a child link.");
             }
-            auto* raw = link.raw();
-            if (!raw) throw std::invalid_argument("ForceTorqueSensor: link has no PhysX link");
-            linkIndex_ = raw->getLinkIndex();
+            link_ = link.raw();
+            if (!link_) throw std::invalid_argument("ForceTorqueSensor: link has no PhysX link");
         }
 
         /**
@@ -128,6 +127,10 @@ namespace threepp {
             }
             if (!cache_) cache_ = art_->rawArt()->createCache();
             if (!cache_) throw std::runtime_error("ForceTorqueSensor: createCache failed");
+            // Only now: PhysX numbers the links when the articulation joins a
+            // scene, and a sensor made before finalize() would have read the
+            // invalid index of a link that is not in one.
+            linkIndex_ = link_->getLinkIndex();
             reset();
         }
 
@@ -209,8 +212,9 @@ namespace threepp {
         // Exactly one of these is set (see the two constructors): the
         // articulation + cache + link index, or the plain joint.
         Articulation* art_ = nullptr;
+        ::physx::PxArticulationLink* link_ = nullptr;
         ::physx::PxArticulationCache* cache_ = nullptr;
-        ::physx::PxU32 linkIndex_ = 0;
+        ::physx::PxU32 linkIndex_ = 0;// resolved by onRegister
         const Joint* joint_ = nullptr;
         // The one-shot break sample has been emitted (plain-joint form only).
         bool breakSampled_ = false;

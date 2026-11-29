@@ -109,7 +109,9 @@ namespace threepp::vulkan {
                                 pipelineLayout_, 0, 1, &ds, 0, nullptr);
         vkCmdPushConstants(cb, pipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(vertexCount), &vertexCount);
-        vkCmdDispatch(cb, (vertexCount + 63u) / 64u, 1u, 1u);
+        // One invocation per group of three vertices (64 to a workgroup), a short last group included.
+        const uint32_t groups = vertexCount / 3u + (vertexCount % 3u != 0u ? 1u : 0u);
+        vkCmdDispatch(cb, (groups + 63u) / 64u, 1u, 1u);
     }
 
 }// namespace threepp::vulkan

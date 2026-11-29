@@ -7195,9 +7195,7 @@ int EditorApp::runSelfTest() {
         authored.type = JointConfig::Type::Revolute;
         authored.body = "Post";
         authored.limited = true;
-        // ±30°, written as the codec-exact 4-decimal radians: the flat format
-        // stores 6 decimals, so a value that needs more (degToRad(30) does)
-        // would fail the exact struct compares below by a quantization step.
+        // ±30°, in radians.
         authored.lower = -0.5236f;
         authored.upper = 0.5236f;
         {

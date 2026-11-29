@@ -152,3 +152,52 @@ TEST_CASE("ThreadPool::shared is one pool") {
     ThreadPool::shared().parallelFor(0, 1000, [&](int i) { ++hits[i]; });
     for (int v : hits) REQUIRE(v == 1);
 }
+
+TEST_CASE("ThreadPool does not claim from a loop whose items are all taken") {
+
+    // A loop stays open while its caller is inside its last chunk, and every loop that opens wakes the workers,
+    // which look over all the open ones. A loop with no items left must not be claimed from again: each claim
+    // moved its counter on by a grain, and past INT_MAX the counter hands out indices below the range. The grain
+    // is large so that a few looks are enough; the four threads that can race for the last chunk cannot carry the
+    // counter that far among themselves.
+    constexpr int grain = 1 << 28;
+    constexpr int n = grain + 1;// the chunk [0, grain) and one item more
+
+    ThreadPool pool(3);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));// the workers asleep, so the caller takes the first chunk
+    std::atomic<bool> release{false};
+    std::atomic<bool> callerInside{false};
+    std::atomic<bool> workerRan{false};
+    std::atomic<bool> finished{false};
+    std::atomic<bool> outOfRange{false};
+
+    std::thread loop([&] {
+        const auto caller = std::this_thread::get_id();
+        pool.parallelFor(0, n, [&](int i) {
+            if (i < 0 || i >= n) outOfRange.store(true, std::memory_order_relaxed);
+            if (i != 0 && i != grain) return;// only the first item of a chunk matters
+            if (std::this_thread::get_id() != caller) {
+                workerRan.store(true);
+                return;
+            }
+            callerInside.store(true);// the caller holds its chunk, and the loop stays open, until released
+            while (!release.load()) std::this_thread::yield();
+        }, grain);
+        finished.store(true);
+    });
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!(callerInside.load() && workerRan.load()) && !finished.load() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+
+    // both chunks are taken, one by a worker and one by the caller, which has not finished it
+    const bool open = callerInside.load() && workerRan.load();
+    if (open) {
+        for (int round = 0; round < 50; ++round) pool.parallelFor(0, 16, [](int) {}, 1);
+    }
+    release.store(true);
+    loop.join();
+
+    CHECK_FALSE(outOfRange.load());
+    if (!open) WARN("the caller did not hold a chunk beside a worker's, so the loop was never left open");
+}

@@ -101,7 +101,7 @@ convolutions as implicit GEMMs, attention's QKᵀ and PV) on tensor cores throug
 ## Per-port summaries
 
 ### YOLOv8n (CNN; the first port)
-- Pure-CNN backbone + detect head; NMS on the host. 640×640 letterbox.
+- Pure-CNN backbone + detect head; per-class NMS on the host (as Ultralytics' default). 640×640 letterbox.
 - The simplest port. Its first kernels reached parity with optimized PyTorch e2e (RTX 4070,
   May).
 - Since 2026-11-29 it runs on the RF-DETR port's harness and matrix kernels

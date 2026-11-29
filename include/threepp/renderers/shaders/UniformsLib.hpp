@@ -136,10 +136,8 @@ namespace threepp::shaders {
         UniformsLib(const UniformsLib&) = delete;
         void operator=(const UniformsLib&) = delete;
 
-        static UniformsLib& instance() {
-            static UniformsLib instance;
-            return instance;
-        }
+        // Defined in the library, so that an application and the renderer share one.
+        static UniformsLib& instance();
 
     private:
         UniformsLib() = default;

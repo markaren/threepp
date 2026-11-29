@@ -661,3 +661,50 @@ TEST_CASE("point shadows land on all six cube faces with no seam between them") 
         CHECK(worst <= 6);
     }
 }
+
+// An alpha-cutout caster is drawn into the shadow map with a depth material of its own,
+// which carries the source's textures. That material belongs to the source: when the
+// source material is gone (a streamed-out tree, a regenerated card), so does it, and
+// the textures with it, while the renderer lives on.
+TEST_CASE("A cutout caster's depth material does not outlive its source material") {
+
+    // Its own canvas, as the tests above that follow one are: the shared one is not current any more.
+    Canvas canvas(Canvas::Parameters().size(64, 64).headless(true));
+    GLRenderer renderer(canvas);
+    renderer.shadowMap().enabled = true;
+    renderer.setClearColor(Color(0, 0, 0));
+
+    auto scene = Scene::create();
+    auto light = DirectionalLight::create(0xffffff, 3.f);
+    light->position.set(2, 6, 2);
+    light->castShadow = true;
+    scene->add(light);
+
+    auto camera = PerspectiveCamera::create(50, 1.f, 0.1f, 100.f);
+    camera->position.set(0, 7, 9);
+    camera->lookAt(Vector3{0, 0, 0});
+
+    std::weak_ptr<Texture> alphaMap;
+    {
+        auto texture = Texture::create(Image(std::vector<unsigned char>(4 * 4 * 4, 255), 4, 4));
+        alphaMap = texture;
+
+        auto material = MeshStandardMaterial::create();
+        material->alphaMap = texture;
+        material->alphaTest = 0.5f;
+
+        auto card = Mesh::create(PlaneGeometry::create(2, 2), material);
+        card->castShadow = true;
+        scene->add(card);
+
+        renderer.render(*scene, *camera);
+        REQUIRE_FALSE(alphaMap.expired());
+
+        scene->remove(*card);
+    }
+
+    // The source material, its mesh and the texture are all released; one more frame, and
+    // nothing of the shadow pass is left holding the texture.
+    renderer.render(*scene, *camera);
+    CHECK(alphaMap.expired());
+}

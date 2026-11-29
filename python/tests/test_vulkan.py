@@ -4,9 +4,14 @@ Skips entirely on a GL-only build (threepp.HAS_VULKAN is False). On a Vulkan
 build these require a Vulkan-capable GPU.
 """
 import importlib.util
+import json
 import math
 import os
+import subprocess
+import sys
+import textwrap
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -1884,6 +1889,31 @@ def test_pathtraced_lidar_sensor(vk_renderer):
     assert np.array_equal(raw["position"], raw2["position"])
 
 
+def test_scan_lidar_returns_the_clean_leg_of_a_paired_trace(vk_renderer):
+    """scan_lidar promises the dict PathTracedLidarSensor.scan() returns, and that dict carries
+    the clean leg of a paired trace under 'clean'. It used to pay for the second trace and
+    leave the leg out, so ['clean'] was a KeyError."""
+    skip_without_ray_tracing(vk_renderer)
+    scene, cam = make_scene()                             # unit box at the origin
+    vk_renderer.render(scene, cam)                        # build the TLAS
+    org = np.zeros((64, 3), np.float32)
+    org[:, 2] = 3.0
+    org[:, 0] = np.linspace(-0.3, 0.3, 64)
+    dirs = np.tile(np.float32([0, 0, -1]), (64, 1))
+
+    plain = vk_renderer.scan_lidar(org, dirs, tp.LidarParams())
+    assert "clean" not in plain                           # only a paired trace has one
+
+    params = tp.LidarParams()
+    params.paired_clean_trace = True
+    paired = vk_renderer.scan_lidar(org, dirs, params)
+    assert set(paired) == set(plain) | {"clean"}
+    assert set(paired["clean"]) == set(plain)             # the same dict layout, row for row
+    for key, column in paired["clean"].items():
+        assert column.shape == paired[key].shape
+    assert (paired["clean"]["return_no"] > 0).sum() > 32  # the clean leg hit the box too
+
+
 def test_resident_mesh_shown_before_its_hidden_admission_lands_draws(vk_renderer):
     """A mesh that arrives hidden (resident) is admitted over the frames after
     it; shown by its own visible flag before that has landed (a staged terrain
@@ -2615,3 +2645,85 @@ def test_scene_fog_is_air_under_an_explicit_height_fog(vk_renderer):
     finally:
         scene.clear_fog()
         r.disable_height_fog()
+
+
+_ZERO_NORMALS = textwrap.dedent("""
+    import json, math, os, sys
+    if not os.environ.get("THREEPP_TEST_INSTALLED"):
+        sys.path.insert(0, ROOT)
+    import numpy as np
+    import threepp as tp
+
+    W, H = 320, 240
+    canvas = tp.Canvas("vk-test-zero-normals", width=W, height=H, headless=True, vsync=False)
+    renderer = tp.VulkanRenderer(canvas)
+    scene = tp.Scene()
+    scene.background = 0x000000
+    cam = tp.PerspectiveCamera(40, W / H, 0.1, 100)
+    cam.position.set(0, 2.2, 8)
+    cam.look_at(0, -0.6, 0)
+    sun = tp.DirectionalLight(0xffffff, 3.0)
+    sun.position.set(0, 2.2, 8)                          # along the view: a normal facing the camera is lit
+    scene.add(sun)
+
+    FLOOR = -1.15
+    mirror = tp.MeshStandardMaterial()
+    mirror.color = 0xe6e6e6
+    mirror.roughness = 0.02
+    mirror.metalness = 1.0
+    floor = tp.Mesh(tp.PlaneGeometry(14, 14), mirror)
+    floor.rotation.x = -math.pi / 2
+    floor.position.y = FLOOR
+    scene.add(floor)
+
+    for x, zeroed in ((-1.6, True), (1.6, False)):
+        geometry = tp.SphereGeometry(1.0, 64, 32)
+        if zeroed:
+            geometry.set_attribute("normal", np.zeros_like(geometry.get_attribute("normal")))
+        chalk = tp.MeshStandardMaterial()
+        chalk.color = 0xcccccc
+        chalk.roughness = 1.0
+        ball = tp.Mesh(geometry, chalk)
+        ball.position.set(x, 0, 0)
+        scene.add(ball)
+
+    for _ in range(16):
+        renderer.render(scene, cam)
+    luma = renderer.read_pixels()[..., :3].astype(np.float64).mean(axis=2)
+    vp = cam.projection_matrix.to_numpy() @ cam.matrix_world_inverse.to_numpy()
+
+    def patch(x, y):
+        clip = vp @ np.array([x, y, 0.0, 1.0])
+        px = int((clip[0] / clip[3] * 0.5 + 0.5) * W)
+        py = int((0.5 - clip[1] / clip[3] * 0.5) * H)
+        return float(luma[py - 6:py + 7, px - 6:px + 7].mean())
+
+    print(json.dumps({"ray_tracing": renderer.ray_tracing,
+                      "seen": [patch(-1.6, 0.0), patch(1.6, 0.0)],
+                      "mirrored": [patch(-1.6, 2 * FLOOR), patch(1.6, 2 * FLOOR)]}))
+""")
+
+
+def test_a_vertex_normal_with_no_length_shades_from_the_triangle():
+    """A mesh whose vertex normals are all zero is shaded from its triangles' own normals, facing the
+    viewer, where the camera sees it (gbuffer.frag) and where a ray hits it (hit_fetch.glsl): a ball with
+    zeroed normals is lit like the ball beside it, and so is its image in a mirror floor. Without the
+    stand-in the normal is NaN and the ball is black; with its sign wrong the ball is unlit.
+
+    Run in a child process under THREEPP_NO_PACK=1, which is read once per process: a packed normal is an
+    octahedral pair, whose encoder turns a zero vector into +Z before a shader sees it. The float normals
+    a producer writes (interop, skinning) are the ones that arrive as they are."""
+    root = Path(__file__).resolve().parents[1]
+    run = subprocess.run([sys.executable, "-c", f"ROOT = {str(root)!r}\n" + _ZERO_NORMALS],
+                         capture_output=True, text=True, timeout=300,
+                         env={**os.environ, "THREEPP_NO_PACK": "1"})
+    assert run.returncode == 0, run.stderr
+    result = json.loads(run.stdout.splitlines()[-1])
+
+    zeroed, whole = result["seen"]
+    assert whole > 80.0, f"the untouched ball is not lit: {result}"
+    assert zeroed == pytest.approx(whole, rel=0.1), f"seen by the camera: {result}"
+    if result["ray_tracing"]:
+        zeroed, whole = result["mirrored"]
+        assert whole > 60.0, f"the mirror shows no ball: {result}"
+        assert zeroed == pytest.approx(whole, rel=0.1), f"seen in the mirror: {result}"

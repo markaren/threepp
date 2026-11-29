@@ -40,9 +40,9 @@ namespace threepp {
         float y;
         float z;
 
-        Vector3()
+        constexpr Vector3()
             : Vector3(0, 0, 0) {}
-        Vector3(float x, float y, float z)
+        constexpr Vector3(float x, float y, float z)
             : x(x), y(y), z(z) {}
 
         Vector3(const Vector3& other) = default;

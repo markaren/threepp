@@ -120,7 +120,7 @@ namespace threepp_py {
 
         sub.def(
                 "spline_from_object", [](const py::handle& h) -> py::object {
-                    auto object = as_object3d(h);
+                    auto object = as_object3d_or_null(h);
                     if (!object || !editor::SplineConfig::isSpline(*object)) return py::none();
                     auto path = std::make_shared<SplinePath>(std::move(object));
                     // A one-point spline is not followable; None now beats a

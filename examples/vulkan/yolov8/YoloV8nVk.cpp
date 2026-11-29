@@ -124,12 +124,21 @@ void YoloV8nVk::loadWeights(const std::string& path) {
         const uint32_t K = c.inC * c.k * c.k;
         c.lda = (K + 3u) & ~3u;
 
+        // The BatchNorm's vectors and the bias are indexed to outC below, so each must hold that many values.
+        auto perChannel = [&](const std::string& tensor) -> const std::vector<float>& {
+            const auto& v = w.data.at(tensor);
+            if (v.size() != c.outC)
+                throw std::runtime_error("yolo::loadWeights: '" + tensor + "' has " + std::to_string(v.size()) +
+                                         " values, '" + key + "' has " + std::to_string(c.outC) + " output channels");
+            return v;
+        };
+
         std::vector<float> weight = source, bias;
         if (hasBn) {
-            const auto& gamma = w.data.at(name + ".bn.weight");
-            const auto& beta = w.data.at(name + ".bn.bias");
-            const auto& mean = w.data.at(name + ".bn.running_mean");
-            const auto& var = w.data.at(name + ".bn.running_var");
+            const auto& gamma = perChannel(name + ".bn.weight");
+            const auto& beta = perChannel(name + ".bn.bias");
+            const auto& mean = perChannel(name + ".bn.running_mean");
+            const auto& var = perChannel(name + ".bn.running_var");
             // The BatchNorm's own eps when the exporter wrote it, else Ultralytics'.
             const auto epsIt = w.data.find(name + ".bn.eps");
             const float eps = (epsIt != w.data.end() && !epsIt->second.empty()) ? epsIt->second[0] : kBnEps;
@@ -141,7 +150,7 @@ void YoloV8nVk::loadWeights(const std::string& path) {
             }
             c.act = rfdetr::kGemmSilu;
         } else {
-            bias = w.data.at(name + ".bias");
+            bias = perChannel(name + ".bias");
         }
 
         std::vector<float> rows(size_t(c.outC) * c.lda, 0.f);
@@ -295,6 +304,8 @@ void YoloV8nVk::decodeScale_(const Feature& feat, int scale, float stride, float
                  divCeil(feat.W, 8), divCeil(feat.H, 8), 1);
 }
 
+// Within a class only, as Ultralytics does by default: a box never suppresses one of another class (a person
+// and the horse they sit on both stay).
 std::vector<Detection> YoloV8nVk::nms_(std::vector<Detection>& dets, float iouThresh) {
     std::sort(dets.begin(), dets.end(),
               [](const Detection& a, const Detection& b) { return a.conf > b.conf; });
@@ -306,7 +317,7 @@ std::vector<Detection> YoloV8nVk::nms_(std::vector<Detection>& dets, float iouTh
         const auto& di = dets[i];
         float area_i = (di.x2 - di.x1) * (di.y2 - di.y1);
         for (size_t j = i + 1; j < dets.size(); ++j) {
-            if (suppressed[j]) continue;
+            if (suppressed[j] || dets[j].cls_id != di.cls_id) continue;
             const auto& dj = dets[j];
             float ix1 = std::max(di.x1, dj.x1), iy1 = std::max(di.y1, dj.y1);
             float ix2 = std::min(di.x2, dj.x2), iy2 = std::min(di.y2, dj.y2);

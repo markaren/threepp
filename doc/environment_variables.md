@@ -61,8 +61,8 @@ Categories (`THREEPP_LOG=<category>:debug` shows a category's diagnostics):
 | `gl.shadow` | shadow map types and lights that cannot cast shadows |
 | `gl.renderer` | unknown draw modes, `writeFramebuffer` folders |
 | `gl.postprocessing` | post-processing passes |
-| `loader.gltf` | glTF: files that do not load, skipped primitives, unsupported material extensions; each light it loads hidden (debug) |
-| `loader.obj` | OBJ: lines it does not understand, dropped faces and uvs |
+| `loader.gltf` | glTF: files that do not load (a required extension it does not implement among them), skipped primitives, images that cannot be opened, unsupported material extensions; each light it loads hidden (debug) |
+| `loader.obj` | OBJ and its `.mtl`: lines it does not understand, dropped faces, uvs and normals, colours it cannot read |
 | `loader.stl` | STL |
 | `loader.collada` | Collada: no visual scene, skins whose joints are missing |
 | `loader.usd` | USD: loading, conversion, packages and fetched URLs |

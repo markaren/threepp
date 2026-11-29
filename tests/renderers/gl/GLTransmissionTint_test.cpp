@@ -93,3 +93,97 @@ TEST_CASE("GL transmission: alpha on a blended glass is coverage", "[transmissio
     INFO("black glass, alpha 0.25, not blended -> " << o << " (expected 0)");
     CHECK(o < 8.0);
 }
+
+namespace {
+
+    // A white wall behind a clear glass pane, drawn by one renderer for two frames: the
+    // transmission target belongs to the renderer, so what the second frame finds in it is
+    // what the first left there. `marker` is an opaque that sorts after everything else, and
+    // so decides which write masks are set when the transmission target is cleared.
+    struct TwoFrames {
+
+        std::shared_ptr<Scene> scene = Scene::create();
+        std::shared_ptr<MeshBasicMaterial> markerMaterial = MeshBasicMaterial::create();
+        std::shared_ptr<Mesh> wall;
+        std::shared_ptr<Mesh> marker;
+        std::shared_ptr<PerspectiveCamera> camera = PerspectiveCamera::create(45, 1.f, 0.1f, 100.f);
+        GLRenderer renderer{glCanvas()};
+
+        TwoFrames() {
+            scene->background = Color(0, 0, 0);
+
+            auto wallMaterial = MeshBasicMaterial::create();
+            wallMaterial->color = Color(1, 1, 1);
+            wall = Mesh::create(PlaneGeometry::create(20.f, 20.f), wallMaterial);
+            wall->position.z = -2.f;
+            scene->add(wall);
+
+            // Off the centre, in front of the wall: drawn into both targets, never over the
+            // pixel the tests read.
+            markerMaterial->color = Color(0, 0, 1);
+            marker = Mesh::create(PlaneGeometry::create(0.1f, 0.1f), markerMaterial);
+            marker->position.set(0.25f, 0.25f, -1.f);
+            marker->renderOrder = 1;
+            marker->visible = false;
+            scene->add(marker);
+
+            scene->add(Mesh::create(PlaneGeometry::create(1.f, 1.f), glassOf(1.f)));
+
+            camera->position.set(0, 0, 1.f);// the pane overfills the frame
+            camera->lookAt(Vector3{0, 0, 0});
+
+            renderer.outputColorSpace = ColorSpace::NoColorSpace;
+            renderer.toneMapping = ToneMapping::None;
+            renderer.setClearColor(Color(0, 0, 0));
+        }
+
+        // Red at the centre of the frame: what the pane shows there.
+        double throughPane() {
+            renderer.render(*scene, *camera);
+            return centerPixel(renderer.readRGBPixels(), RT_WIDTH, RT_HEIGHT).r;
+        }
+    };
+
+}// namespace
+
+// The transmission target is cleared with a bare glClear, and GL honours the colour and depth
+// write masks the last opaque draw set. A marker drawn last with depthWrite off therefore left
+// the target's depth from the frame before, and a wall that moved back failed against it.
+TEST_CASE("GL transmission: an opaque that does not write depth does not stop the refraction depth clear", "[transmission]") {
+
+    TwoFrames rig;
+
+    const double first = rig.throughPane();
+    INFO("frame 1: the wall through the pane -> " << first << " (expected 255)");
+    REQUIRE(std::abs(first - 255.0) < 6.0);
+
+    // Control: the marker writes everything, the wall moves back, and the refraction follows it.
+    rig.marker->visible = true;
+    rig.wall->position.z = -3.f;
+    const double control = rig.throughPane();
+    INFO("frame 2, marker writes depth, wall at z = -3 -> " << control << " (expected 255)");
+    REQUIRE(std::abs(control - 255.0) < 6.0);
+
+    rig.markerMaterial->depthWrite = false;
+    rig.wall->position.z = -4.f;
+    const double second = rig.throughPane();
+    INFO("frame 3, marker without depthWrite, wall at z = -4 -> " << second << " (expected 255)");
+    CHECK(std::abs(second - 255.0) < 6.0);
+}
+
+TEST_CASE("GL transmission: an opaque that does not write colour does not stop the refraction colour clear", "[transmission]") {
+
+    TwoFrames rig;
+
+    const double first = rig.throughPane();
+    INFO("frame 1: the wall through the pane -> " << first << " (expected 255)");
+    REQUIRE(std::abs(first - 255.0) < 6.0);
+
+    // The wall is gone: the refraction target has nothing to show but its clear colour.
+    rig.marker->visible = true;
+    rig.markerMaterial->colorWrite = false;
+    rig.wall->visible = false;
+    const double second = rig.throughPane();
+    INFO("frame 2, nothing behind the pane, marker without colorWrite -> " << second << " (expected 0)");
+    CHECK(second < 6.0);
+}

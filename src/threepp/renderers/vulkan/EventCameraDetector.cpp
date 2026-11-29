@@ -280,6 +280,9 @@ namespace threepp::vulkan {
         // (Re)allocate the readback ring at the new size.
         const VkDeviceSize readbackBytes =
                 static_cast<VkDeviceSize>(width) * height * 4;
+        // Zeroed: the oldest slot is what the host reads, and until the ring
+        // has gone round once the GPU has not written it.
+        const std::vector<unsigned char> blank(static_cast<size_t>(readbackBytes), 0);
         for (auto& b : readbackRing_) {
             destroyBuffer(ctx_.allocator(), b);
             b = createBuffer(
@@ -288,6 +291,7 @@ namespace threepp::vulkan {
                     VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                     VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
                             VMA_ALLOCATION_CREATE_MAPPED_BIT);
+            uploadHostVisible(ctx_.allocator(), b, blank.data(), readbackBytes);
         }
 
         // (Re)allocate the per-ring-slot event stream buffers, sized to the
@@ -545,6 +549,11 @@ namespace threepp::vulkan {
                     VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                     VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
                             VMA_ALLOCATION_CREATE_MAPPED_BIT);
+            // The host reads the OLDEST slot, which until the ring has gone
+            // round once is one the GPU never wrote: its header would be
+            // whatever the memory held. Zero reads as no events.
+            const EventStreamHeader none{};
+            uploadHostVisible(ctx_.allocator(), b, &none, sizeof(none));
         }
     }
 
@@ -604,7 +613,10 @@ namespace threepp::vulkan {
 
         const auto* hdr = static_cast<const EventStreamHeader*>(mapped);
         const uint32_t count    = hdr->count;
-        const uint32_t capacity = hdr->capacity;
+        // What the buffer really holds, not the header's word for it: the
+        // copy below must not run past the mapping whatever the GPU wrote.
+        const uint32_t capacity = static_cast<uint32_t>(std::min<VkDeviceSize>(
+                streamCapacity_, (src.size - hdrBytes) / sizeof(Event)));
         if (overflowed) *overflowed = (hdr->overflow != 0u);
         const uint32_t effective = std::min(count, capacity);
         const size_t toCopy = std::min(static_cast<size_t>(effective), cap);

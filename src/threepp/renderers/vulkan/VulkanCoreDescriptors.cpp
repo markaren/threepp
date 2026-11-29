@@ -138,11 +138,14 @@ void VulkanRenderer::Impl::ensureSplatTarget() {
             if (view().secondary && view().splats &&
                 view().splatTarget == vulkan::SplatPass::kNoTarget) {
                 view().splatTarget = splat_->acquireTarget();
-                if (view().splatTarget == vulkan::SplatPass::kNoTarget)
+                // Said once for the request, not at every view change and resize that asks again.
+                if (view().splatTarget == vulkan::SplatPass::kNoTarget && !view().splatRefused) {
+                    view().splatRefused = true;
                     THREEPP_LOG(vulkan::kLogSplat, Warn) << "setViewSplats: no free splat target ("
                                                          << vulkan::SplatPass::kMaxTargets - 1
                                                          << " secondary views already hold one); view "
                                                          << view().id << " renders without splats";
+                }
             }
             const uint32_t splatTarget = view().secondary ? view().splatTarget : 0u;
             if (splatTarget == vulkan::SplatPass::kNoTarget) return;

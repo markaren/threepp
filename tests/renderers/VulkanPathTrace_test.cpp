@@ -5,7 +5,7 @@
 //       environment comes back at its albedo, the sky at the environment,
 //       and the accumulation counts what it was asked for;
 //   [2] the session API: samples accumulate across render() calls and stop
-//       when told to;
+//       when told to; a picture no buffer can hold is refused at the call;
 //   [3] a lit scene: the trace and the deferred frame of the same scene
 //       agree on brightness and layout (a sanity gate, not a golden — the two
 //       are different estimators of the same light), and the trace is the
@@ -221,6 +221,42 @@ int main() {
         renderer.pathTraceBegin(p);
         renderer.render(scene, *camera);
         check(renderer.pathTraceSamples() == 2, "begin restarts the count");
+        renderer.pathTraceStop();
+    }
+
+    // A picture whose accumulator no buffer can be (both sides clamp to 65535: 68 GB) is refused at the call:
+    // no session, no allocation, no exception out of begin or out of the frames after it.
+    std::printf("\n[2b] a picture no buffer can hold is refused\n");
+    {
+        VulkanRenderer::PathTraceParams absurd;
+        absurd.width  = 1u << 30;
+        absurd.height = 1u << 30;
+        bool threw    = false;
+        try {
+            renderer.pathTraceBegin(absurd);
+        } catch (...) {
+            threw = true;
+        }
+        check(!threw, "pathTraceBegin does not throw for it");
+        check(!renderer.pathTraceActive(), "and starts no session");
+        bool frameThrew = false;
+        try {
+            renderer.render(scene, *camera);
+            renderer.render(scene, *camera);
+        } catch (...) {
+            frameThrew = true;
+        }
+        check(!frameThrew, "the frames after it record without an exception");
+        check(renderer.pathTraceSamples() == 0, "nothing was traced");
+        std::vector<float> rgb;
+        int w = 0, h = 0;
+        check(!renderer.pathTraceRead(rgb, w, h), "and nothing is there to read");
+        VulkanRenderer::PathTraceParams p;
+        p.samplesPerFrame = 2;
+        renderer.pathTraceBegin(p);
+        renderer.render(scene, *camera);
+        check(renderer.pathTraceActive() && renderer.pathTraceSamples() == 2,
+              "a session at the frame's extent starts after the refused one");
         renderer.pathTraceStop();
     }
 

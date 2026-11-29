@@ -94,7 +94,7 @@ namespace threepp_py {
                 .def_property_readonly("parent", [](T& o) { return o.parent; }, py::return_value_policy::reference)
                 .def_property_readonly("children", [](T& o) { return o.children; }, py::return_value_policy::reference)
                 .def("add", [](T& self, const py::args& children) {
-                    for (const auto& ch : children) self.add(as_object3d(ch));
+                    for (const auto& ch : children) self.add(as_object3d_or_null(ch));
                 })
                 .def("remove", [](T& self, const py::handle& child) { self.remove(*as_object3d(child)); }, py::arg("object"))
                 .def("remove_from_parent", [](T& o) { o.removeFromParent(); })

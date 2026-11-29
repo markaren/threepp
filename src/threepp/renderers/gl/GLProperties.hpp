@@ -123,6 +123,13 @@ namespace threepp::gl {
             return &properties_[key];
         }
 
+        // The entry for `key`, or null when it has none: get() makes one.
+        T* find(E* key) {
+
+            const auto it = properties_.find(key);
+            return it == properties_.end() ? nullptr : &it->second;
+        }
+
         void remove(E* key) {
 
             properties_.erase(key);
@@ -153,7 +160,9 @@ namespace threepp::gl {
             }
             auto materialPropertiesCopy = materialProperties.properties_;
             for (auto& [mat, _] : materialPropertiesCopy) {
-                mat->dispose();
+                // Disposing a source material releases the depth material the shadow
+                // pass built for it, which this copy may still list.
+                if (materialProperties.properties_.contains(mat)) mat->dispose();
             }
 
             auto renderTargetPropertiesCopy = renderTargetProperties.properties_;

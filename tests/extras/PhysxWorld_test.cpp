@@ -5,12 +5,14 @@
 // primitives entirely.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "threepp/extras/physx/PhysxWorld.hpp"
 
 #include "threepp/core/BufferAttribute.hpp"
 #include "threepp/core/BufferGeometry.hpp"
+#include "threepp/core/Object3D.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/geometries/CylinderGeometry.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
@@ -21,7 +23,9 @@
 
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 using namespace threepp;
@@ -449,4 +453,282 @@ TEST_CASE("addStaticHeightField(HeightFieldUp::Y) puts H[iz][ix] at world (x0+ix
         INFO("probe " << p.what << " at (x " << p.x << ", z " << p.y << ")");
         CHECK_THAT(got, WithinAbs(want, 0.02f));
     }
+}
+
+
+// -- Callbacks that change the list they were called from ---------------------
+//
+// A substep hook that removed itself destroyed the std::function it was running
+// in and cost the hook after it its turn; one that registered another could
+// reallocate the list under itself. A contact or trigger watch had the same two
+// hazards. Each of these says what a hook may do and what it must not cost.
+
+namespace {
+
+    constexpr float kTick = 1.f / 240.f;
+
+    // One substep per step(): the hook counts below are per substep.
+    PhysxWorld::Settings oneSubstep() {
+        PhysxWorld::Settings s;
+        s.fixedTimestep = kTick;
+        s.maxSubSteps = 1;
+        return s;
+    }
+
+}// namespace
+
+TEST_CASE("A substep hook that removes itself runs once, and the hooks after it still run", "[physx]") {
+
+    const bool pre = GENERATE(true, false);
+    CAPTURE(pre);
+
+    PhysxWorld world(oneSubstep());
+    const auto hook = [&](std::function<void(float)> fn) {
+        return pre ? world.onPreSubstep(std::move(fn)) : world.onPostSubstep(std::move(fn));
+    };
+
+    int a = 0, b = 0, c = 0;
+    PhysxWorld::SubstepHandle ha = 0;
+    ha = hook([&](float) {
+        ++a;
+        world.removeSubstepCallback(ha);
+    });
+    hook([&](float) { ++b; });
+    hook([&](float) { ++c; });
+
+    world.step(kTick);
+    CHECK(a == 1);
+    CHECK(b == 1);
+    CHECK(c == 1);
+
+    world.step(kTick);
+    CHECK(a == 1);
+    CHECK(b == 2);
+    CHECK(c == 2);
+}
+
+TEST_CASE("A substep hook that removes a later one keeps it from running in that very pass", "[physx]") {
+
+    const bool pre = GENERATE(true, false);
+    CAPTURE(pre);
+
+    PhysxWorld world(oneSubstep());
+    const auto hook = [&](std::function<void(float)> fn) {
+        return pre ? world.onPreSubstep(std::move(fn)) : world.onPostSubstep(std::move(fn));
+    };
+
+    int a = 0, b = 0;
+    PhysxWorld::SubstepHandle hb = 0;
+    hook([&](float) {
+        ++a;
+        world.removeSubstepCallback(hb);
+    });
+    hb = hook([&](float) { ++b; });
+
+    world.step(kTick);
+    CHECK(a == 1);
+    CHECK(b == 0);// gone before its turn in the very pass that removed it
+
+    world.step(kTick);
+    CHECK(a == 2);
+    CHECK(b == 0);
+}
+
+TEST_CASE("A substep hook that registers hooks keeps running, and they run from the next substep", "[physx]") {
+
+    const bool pre = GENERATE(true, false);
+    CAPTURE(pre);
+
+    PhysxWorld world(oneSubstep());
+    const auto hook = [&](std::function<void(float)> fn) {
+        return pre ? world.onPreSubstep(std::move(fn)) : world.onPostSubstep(std::move(fn));
+    };
+
+    // Enough of them to move the list. `hits` is what the running hook holds
+    // and uses after registering: it has to be the hook's own, still.
+    auto hits = std::make_shared<int>(0);
+    int late = 0;
+    bool grown = false;
+    hook([&, hits](float) {
+        if (!grown) {
+            grown = true;
+            for (int i = 0; i < 64; ++i) hook([&late](float) { ++late; });
+        }
+        ++*hits;
+    });
+
+    world.step(kTick);
+    CHECK(*hits == 1);
+    CHECK(late == 0);
+
+    world.step(kTick);
+    CHECK(*hits == 2);
+    CHECK(late == 64);
+}
+
+TEST_CASE("A hook removed outside a step is not called", "[physx]") {
+
+    PhysxWorld world(oneSubstep());
+    int a = 0;
+    const auto h = world.onPreSubstep([&](float) { ++a; });
+    world.step(kTick);
+    REQUIRE(a == 1);
+
+    world.removeSubstepCallback(h);
+    world.removeSubstepCallback(h);// stale handle: nothing
+    world.step(kTick);
+    CHECK(a == 1);
+}
+
+TEST_CASE("A contact watch may remove itself, or add watches to the dispatcher, from its own callback", "[physx]") {
+
+    using namespace ::physx;
+
+    PhysxWorld world(oneSubstep());
+    world.addStatic(PxBoxGeometry(5.f, 0.5f, 5.f), PxTransform(PxVec3(0.f, -0.5f, 0.f)));
+    // 5 cm over the ground: it lands within a few substeps and then keeps touching.
+    auto* box = world.addDynamic(PxBoxGeometry(0.5f, 0.5f, 0.5f), PxTransform(PxVec3(0.f, 0.55f, 0.f)), 1000.f);
+
+    int first = 0, second = 0, third = 0, added = 0;
+    PhysxWorld::ContactHandle h1 = 0;
+    h1 = world.watchContacts(box, [&](const ContactEvent&) {
+        ++first;
+        world.unwatchContacts(h1);
+    });
+    world.watchContacts(box, [&](const ContactEvent&) { ++second; });
+    bool grown = false;
+    world.watchContacts(box, [&](const ContactEvent&) {
+        ++third;
+        if (grown) return;
+        grown = true;
+        // The dispatcher's own add(): the box's reports are on already, and
+        // watchContacts would ask PhysX to re-filter in the middle of fetchResults.
+        for (int i = 0; i < 64; ++i) world.contactDispatcher().add(box, [&](const ContactEvent&) { ++added; });
+    });
+
+    for (int i = 0; i < 240; ++i) world.step(kTick);
+
+    INFO("deliveries to the second watch: " << second);
+    REQUIRE(second > 1);   // the touch, and the contact that goes on
+    CHECK(first == 1);     // it removed itself on its first delivery, and heard nothing after
+    CHECK(third == second);// the one after the remover lost nothing
+    CHECK(added == 64 * (second - 1));
+}
+
+TEST_CASE("A trigger watch may remove itself, or add watches, from its own callback", "[physx]") {
+
+    using namespace ::physx;
+
+    PhysxWorld world(oneSubstep());
+    // A trigger volume, and a ball that falls through it and out of its far side.
+    auto* volume = world.addStatic(PxBoxGeometry(2.f, 2.f, 2.f), PxTransform(PxVec3(0.f, 0.f, 0.f)));
+    REQUIRE(PhysxWorld::setTriggerShapes(*volume, true));
+    world.addDynamic(PxSphereGeometry(0.25f), PxTransform(PxVec3(0.f, 3.f, 0.f)), 1000.f);
+
+    int first = 0, second = 0, third = 0, added = 0;
+    PhysxWorld::TriggerHandle h1 = 0;
+    h1 = world.watchTriggers(volume, [&](const TriggerEvent&) {
+        ++first;
+        world.unwatchTriggers(h1);
+    });
+    world.watchTriggers(volume, [&](const TriggerEvent&) { ++second; });
+    bool grown = false;
+    world.watchTriggers(volume, [&](const TriggerEvent&) {
+        ++third;
+        if (grown) return;
+        grown = true;
+        for (int i = 0; i < 64; ++i) world.watchTriggers(volume, [&](const TriggerEvent&) { ++added; });
+    });
+
+    for (int i = 0; i < 480; ++i) world.step(kTick);// 2 s: in at about 0.45 s, out at about 1.1 s
+
+    REQUIRE(second == 2);// in, then out
+    CHECK(first == 1);
+    CHECK(third == second);
+    CHECK(added == 64);
+}
+
+// -- A sensor and its world do not need to die in order ------------------------
+//
+// PhysxWorld::substep ticks every registered sensor, so a sensor that was
+// destroyed while registered would be ticked after it was freed; and a sensor
+// that outlives its world must not call into it from its destructor.
+
+namespace {
+
+    // The least a Sensor can be: it counts what it is asked.
+    class CountingSensor: public Sensor {
+
+    public:
+        using Sensor::Sensor;
+
+        int samples = 0;
+        int registered = 0;
+        int unregistered = 0;
+
+        void sample(double, double) override { ++samples; }
+        void onRegister(PhysxWorld&) override { ++registered; }
+        void onUnregister() override { ++unregistered; }
+    };
+
+}// namespace
+
+TEST_CASE("A sensor destroyed while registered is not ticked again", "[physx][sensor]") {
+
+    PhysxWorld world(oneSubstep());
+    auto node = Object3D::create();
+
+    CountingSensor keeper(*node);
+    world.registerSensor(&keeper);
+    {
+        CountingSensor doomed(*node);
+        world.registerSensor(&doomed);
+        world.step(kTick);
+        CHECK(doomed.samples == 1);
+        CHECK(keeper.samples == 1);
+    }
+
+    world.step(kTick);
+    world.step(kTick);
+    CHECK(keeper.samples == 3);
+
+    // The survivor is still the world's, and goes through the world as before.
+    world.unregisterSensor(&keeper);
+    CHECK(keeper.unregistered == 1);
+    world.step(kTick);
+    CHECK(keeper.samples == 3);
+}
+
+TEST_CASE("A sensor registered again after its world was destroyed is the new world's", "[physx][sensor]") {
+
+    auto node = Object3D::create();
+    CountingSensor sensor(*node);
+
+    for (int run = 1; run <= 2; ++run) {
+        CAPTURE(run);
+        {
+            PhysxWorld world(oneSubstep());
+            world.registerSensor(&sensor);
+            world.step(kTick);
+            CHECK(sensor.samples == run);
+        }
+        // Let go by the world that died with it registered, as unregisterSensor does.
+        CHECK(sensor.unregistered == run);
+    }
+}
+
+TEST_CASE("A sensor unregistered and then destroyed leaves nothing behind", "[physx][sensor]") {
+
+    PhysxWorld world(oneSubstep());
+    auto node = Object3D::create();
+    CountingSensor keeper(*node);
+    world.registerSensor(&keeper);
+    {
+        CountingSensor gone(*node);
+        world.registerSensor(&gone);
+        world.unregisterSensor(&gone);
+        CHECK(gone.unregistered == 1);
+    }
+    world.step(kTick);
+    CHECK(keeper.samples == 1);
 }

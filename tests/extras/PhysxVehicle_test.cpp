@@ -465,3 +465,81 @@ TEST_CASE("A vehicle landing next to another does not launch it", "[physx][vehic
         CHECK(p->spin > 1.f);
     }
 }
+
+namespace {
+
+    // Dropped over empty space (nothing for a wheel's road query to find): the
+    // metres the chassis has fallen after `seconds`, and the world's own pull.
+    struct FreeFall {
+        float fell;
+        float speed;
+    };
+
+    FreeFall freeFall(const Vector3& gravity, float seconds, const Vector3* changeTo = nullptr,
+                      float changeAfter = 0.f) {
+
+        PhysxWorld::Settings ws;
+        ws.gravity = gravity;
+        PhysxWorld world(ws);
+
+        auto s = evoque();
+        s.spawnPosition = {0, 50.f, 0};
+        PhysxVehicle car(world, s);
+
+        const int n = static_cast<int>(std::lround(seconds / kDt));
+        const int at = static_cast<int>(std::lround(changeAfter / kDt));
+        for (int i = 0; i < n; ++i) {
+            if (changeTo && i == at) world.setGravity(*changeTo);
+            world.step(kDt);
+        }
+        return {50.f - car.chassisPose().p.y, -car.chassisActor()->getLinearVelocity().y};
+    }
+
+}// namespace
+
+TEST_CASE("A vehicle falls with the world's gravity", "[physx][vehicle]") {
+
+    // The chassis actor has PhysX gravity switched off and the vehicle integrates
+    // its own, so a world with another pull reaches it only if the vehicle asks.
+    constexpr float kT = 0.4f;
+    const auto expected = [](float g) { return 0.5f * g * kT * kT; };
+
+    SECTION("in a world with no gravity it does not fall") {
+        const auto r = freeFall({0, 0, 0}, kT);
+        INFO("fell " << r.fell << " m");
+        CHECK(std::abs(r.fell) < 0.01f);
+        CHECK(std::abs(r.speed) < 0.01f);
+    }
+
+    SECTION("in a world with twice the gravity it falls twice as far") {
+        const auto earth = freeFall({0, -9.81f, 0}, kT);
+        const auto twice = freeFall({0, -19.62f, 0}, kT);
+        INFO("fell " << earth.fell << " m at 9.81, " << twice.fell << " m at 19.62");
+        CHECK(std::abs(earth.fell - expected(9.81f)) < 0.1f * expected(9.81f));
+        CHECK(std::abs(twice.fell - expected(19.62f)) < 0.1f * expected(19.62f));
+    }
+
+    SECTION("a gravity that is not along -Y pulls it that way") {
+        PhysxWorld::Settings ws;
+        ws.gravity = Vector3(4.f, 0.f, 0.f);
+        PhysxWorld world(ws);
+        auto s = evoque();
+        s.spawnPosition = {0, 50.f, 0};
+        PhysxVehicle car(world, s);
+        for (int i = 0; i < static_cast<int>(std::lround(kT / kDt)); ++i) world.step(kDt);
+        const auto p = car.chassisPose().p;
+        INFO("chassis at " << p.x << ", " << p.y << ", " << p.z);
+        CHECK(std::abs(p.y - 50.f) < 0.05f);
+        CHECK(std::abs(p.x - 0.5f * 4.f * kT * kT) < 0.05f);
+    }
+
+    SECTION("a gravity changed after the vehicle was made is the one it falls with") {
+        // 0.2 s at 9.81, then none: the speed it had stays (less the chassis'
+        // damping) instead of going on to build up as it did under 9.81.
+        const Vector3 none(0, 0, 0);
+        const auto r = freeFall({0, -9.81f, 0}, 0.4f, &none, 0.2f);
+        INFO("speed " << r.speed << " m/s");
+        CHECK(r.speed > 1.7f);
+        CHECK(r.speed < 2.1f);// 9.81 for 0.4 s would be 3.9 m/s
+    }
+}

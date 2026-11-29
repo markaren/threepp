@@ -404,7 +404,12 @@ void main() {
     // from every ray that saw a sunlit floor or a bright sky, the probes' main
     // source in a room lit through windows. The probe's average over its rays and
     // frames carries a lone bright ray.
-    const vec3 L = probeRayRadiance(probePos, dir, (pc.flags & 1u) != 0u, seed, back, sealedDark, hitDist);
+    vec3 L = probeRayRadiance(probePos, dir, (pc.flags & 1u) != 0u, seed, back, sealedDark, hitDist);
+    // A ray that measured NaN or infinity would make the probe's radiance, its second moment and its running mean
+    // NaN through the blend below, and the blend keeps them NaN. It counts as a hit on a back face does: no
+    // light, the distance at 0.2x, flagged in sBack. A few such rays then leave the update as it is, and an
+    // update made mostly of them is not trusted (validity), where a miss would have read as open sky.
+    if (any(isnan(L)) || any(isinf(L))) { L = vec3(0.0); back = 1.0; hitDist *= 0.2; }
 
     s00[ri]   = L;
     sX[ri]    = L * dir.x;

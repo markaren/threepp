@@ -274,6 +274,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
 
     # RenderGraph barrier planning; CPU only (no device needed).
     add_test_executable(RenderGraph_test)
+    # The renderer's chunked parallel loop (vulkan::par::runIf): an exception
+    # from a chunk reaches the caller once the chunks have let go, where on a
+    # pool worker it ended the process; CPU only.
+    add_test_executable(CpuPar_test)
     # TransientPool placement (AliasPacker); CPU only.
     add_test_executable(TransientPool_test)
     # The displacementMap edge refinement (EdgeRefine): conforming, budgeted,
@@ -298,6 +302,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # field adds exactly one entry, and that its buffer plumbing provokes no
     # validation errors. Needs a device, hence the same skip code as the goldens.
     add_vulkan_test(VulkanParticleField_test SRC)
+
+    # A ninth density field, with one parked and so holding its sets, is refused
+    # once (one warning, no images made and destroyed every frame) and has its
+    # volume when a field is destroyed. 8^3 volumes: no memory to speak of.
+    add_vulkan_test(VulkanDensityPool_test ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
 
     # ParticleField::GridSmoke, measured on the solver's own state (readGridSmoke):
     # the projection leaves no divergence the solve did not, a sealed box keeps its
@@ -396,6 +405,26 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # goes with it although its geometry lives on in the template.
     add_vulkan_test(VulkanFreedMesh_test)
 
+    # A renderer destroyed (or disposed) while its canvas goes on animating: the
+    # canvas's frame-end callback no longer reaches it, and a renderer made on
+    # the same canvas afterwards presents through a callback of its own.
+    add_vulkan_test(VulkanRendererLifetime_test)
+
+    # The GPU event camera's stream and visualisation readbacks, from the first
+    # frames after it is switched on, regrown or resized: no events and no
+    # overflow where the GPU has written nothing yet.
+    add_vulkan_test(VulkanEventCamera_test)
+
+    # A SkinnedMesh with no skeleton is plain geometry to the TLAS on every
+    # frame (the structural build and the lean fill agree on its instance).
+    add_vulkan_test(VulkanSkinnedNoSkeleton_test)
+
+    # A float setter given NaN or an infinity (setRenderScale, the bloom,
+    # exposure, fog and cloud settings, ...) leaves its setting as it was, says
+    # so once, and the frames after it are fine (strict validation: a render
+    # extent of NaN used to reach an allocation).
+    add_vulkan_test(VulkanNonFiniteSetters_test ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
+
     # The screenshot path's sizing. writeFramebuffer used to take w/h from the
     # canvas's requested window size while the pixels came from the swapchain;
     # a window the platform clamped (Windows work-area clamp) then over-read
@@ -410,6 +439,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # splat sets must follow the grown tile-range buffer (headless). Only the
     # validation layer sees a set naming a destroyed buffer, so it runs strict.
     add_vulkan_test(VulkanSplatViewGrow_test ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
+
+    # setViewSplats asked again every frame costs nothing (no boundary work, so no
+    # device wait), a view refused a slot says so once, and takes the next one
+    # that is freed (headless).
+    add_vulkan_test(VulkanViewSplatsRepeat_test ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
 
     # A sprite texture freed and a new one made at its address draws the new
     # one; the world-sprite and HUD caches free dead textures' images and keep

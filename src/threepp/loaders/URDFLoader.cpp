@@ -53,8 +53,9 @@ namespace {
 
     void applyRotation(const std::shared_ptr<Object3D>& object, const Vector3& rotation) {
 
-        static Quaternion tempQuaternion;
-        static Euler tempEuler;
+        // Locals: two loads on two threads share nothing.
+        Quaternion tempQuaternion;
+        Euler tempEuler;
 
         object->rotation.set(0, 0, 0);
 
@@ -405,9 +406,11 @@ namespace {
     }
 
     // Walk the URDF link/joint tree (root first) into a flat articulation description.
+    // Joints that do not form a tree end the walk with an error, and an empty description.
     URDFArticulationDesc buildArticulationDesc(xacro::PackageResolver* packages, const pugi::xml_node& robotNode,
                                                const std::filesystem::path& path, Loader<Group>* loader,
-                                               bool loadVisuals, std::vector<std::string>& diagnostics) {
+                                               bool loadVisuals, std::vector<std::string>& diagnostics,
+                                               std::vector<std::string>& errors) {
         URDFArticulationDesc desc;
         std::map<std::string, pugi::xml_node> linkNodes;
         for (const auto link : robotNode.children("link"))
@@ -432,10 +435,22 @@ namespace {
         if (root.empty()) return desc;
 
         std::list<std::pair<std::string, int>> queue;// (link name, parent index in desc.links)
+        std::set<std::string> visited;
         queue.emplace_back(root, -1);
         while (!queue.empty()) {
             const auto [name, parentIdx] = queue.front();
             queue.pop_front();
+
+            // A joint cycle sends the walk round it for ever, one more link each time.
+            if (!visited.insert(name).second) {
+                const std::string text = "the joints of '" + path.string() + "' do not form a tree: link '" + name +
+                                         "' is reached twice (a joint cycle, or a link with two parent joints)";
+                THREEPP_LOG(kLog, Error) << text;
+                diagnostics.push_back(text);
+                errors.push_back(text);
+                return {};
+            }
+
             const auto& linkNode = linkNodes[name];
             URDFArticulationDesc::Link L;
             L.name = name;
@@ -592,14 +607,14 @@ struct URDFLoader::Impl {
                 fail("'" + path.string() + "' has no <robot> element");
                 return {};
             }
-            return buildArticulationDesc(&packages, robotNode, path, &cachingLoader, loadVisuals, diagnostics);
+            return buildArticulationDesc(&packages, robotNode, path, &cachingLoader, loadVisuals, diagnostics, errors);
         }
         const auto robotNode = doc.child("robot");
         if (!robotNode) {
             fail("'" + path.string() + "' has no <robot> element");
             return {};
         }
-        return buildArticulationDesc(&packages, robotNode, path, &cachingLoader, loadVisuals, diagnostics);
+        return buildArticulationDesc(&packages, robotNode, path, &cachingLoader, loadVisuals, diagnostics, errors);
     }
 
     std::shared_ptr<Robot> loadFromXml(const pugi::xml_document& doc, const std::filesystem::path& path) {

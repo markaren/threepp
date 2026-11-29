@@ -148,6 +148,7 @@ namespace threepp::vulkan {
             Buffer       index;
             uint32_t     indexCount = 0;
             unsigned int geomId     = 0;// BufferGeometry::id; detects pointer recycle
+            unsigned int version    = 0;// the attribute versions the buffers were filled at; an edit moves it
             uint64_t     lastTouch  = 0;// overlay-frame counter; for stale eviction
         };
 

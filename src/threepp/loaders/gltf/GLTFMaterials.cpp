@@ -6,7 +6,8 @@ namespace threepp::gltf {
 
     // The encoded bytes of an image, from a bufferView, a data: uri or a
     // file beside the document. `isEmbedded` says which: false only for
-    // the file.
+    // the file. A file that cannot be opened gives no bytes, and a warning
+    // that names it: the model loses that texture, not everything else.
     std::vector<uint8_t> GLTFParser::loadImageBytes(int imageIdx, bool& isEmbedded) {
         const auto& imgDef = gltf["images"][imageIdx];
         std::vector<uint8_t> raw;
@@ -26,7 +27,10 @@ namespace threepp::gltf {
             } else {
                 fs::path p = basePath / percentDecode(uri);
                 std::ifstream f(p, std::ios::binary);
-                if (!f) throw std::runtime_error("Cannot open image: " + p.string());
+                if (!f) {
+                    THREEPP_LOG(kLog, Warn) << "Cannot open image " << p.string() << ": its texture loads without an image";
+                    return {};
+                }
                 raw = readAllBytes(f, p);
                 isEmbedded = false;
             }
@@ -44,6 +48,7 @@ namespace threepp::gltf {
     std::optional<Image> GLTFParser::loadImageData(int imageIdx, std::vector<uint8_t>* embedded) {
         bool isEmbedded = true;
         auto raw = loadImageBytes(imageIdx, isEmbedded);
+        if (raw.empty()) return std::nullopt;
 
         ImageLoader loader;
         // flipY false: glTF's UV origin is the top-left corner, so the
@@ -97,6 +102,7 @@ namespace threepp::gltf {
         if (dds) {
             bool isEmbedded = true;
             const auto raw = loadImageBytes(imageIdx, isEmbedded);
+            if (raw.empty()) return nullptr;
             // flipY false, as for every glTF image: rows stay in the
             // top-down order the DDS stores them.
             tex = DDSLoader().loadFromMemory(raw, false);
@@ -225,7 +231,8 @@ namespace threepp::gltf {
 
     void GLTFParser::reportUnhandledMaterialExtensions() const {
         if (!gltf.contains("materials") || !gltf["materials"].is_array()) return;
-        // Keep in step with loadMaterial: every extension name it reads.
+        // Keep in step with loadMaterial: every extension name it reads, and with the
+        // list of supported extensions in requireSupportedExtensions (GLTFLoader.cpp).
         static const std::set<std::string> handled{
                 "KHR_materials_unlit",
                 "KHR_materials_transmission",

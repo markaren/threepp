@@ -73,7 +73,8 @@ void main() {
         // reflective neighbours' V taps will read this texel. V pass: leave
         // sceneHdr alone. (A matte zero STILL pulls same-surface neighbours'
         // blurs toward zero via their taps — same as the dense grid did.)
-        if (cid == 0u || nC.w < 0.0 || dot(cR.rgb, cR.rgb) < 1e-10) {
+        // A non-finite texel is one of those too: it has no reflection to blur or to add.
+        if (cid == 0u || nC.w < 0.0 || dot(cR.rgb, cR.rgb) < 1e-10 || any(isnan(cR)) || any(isinf(cR))) {
             if (!vert) imageStore(atrousB, px, vec4(0.0));
             return;
         }
@@ -301,6 +302,8 @@ void main() {
             const float wz = exp(-abs(dot(Pq - Pc, Nc)) * planeScale);
             const float ws = exp(-float(t * t) * inv2s2);
             const vec4  tap = vert ? imageLoad(atrousB, q) : imageLoad(reflectImage, q);
+            // A non-finite tap contributes nothing and takes no weight: one NaN would make the whole kernel NaN.
+            if (any(isnan(tap)) || any(isinf(tap))) continue;
             // MATERIAL edge stop. The ID + normal stops can't see a material
             // boundary INSIDE one instance on a smooth surface — a gold band
             // inset in a marble cylinder shares the instance id AND the exact

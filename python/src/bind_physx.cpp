@@ -21,6 +21,7 @@
 
 #ifdef THREEPP_PY_HAS_PHYSX
 
+#include <pybind11/functional.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
@@ -149,6 +150,29 @@ inline ::physx::PxCombineMode::Enum combineModeFromString(const std::string& s) 
         }
         ::physx::PxRigidActor* actor_;
     };
+
+// A handle on raw PhysX pointers is good only while the world that owns them lives. Where a
+// return value cannot carry keep_alive<0, 1> (a tuple or a list is no weakref nurse), this ties
+// the element itself to `world`, which is what keep_alive does for a single handle.
+inline void keepWorldAlive(const py::handle& handle, PhysxWorld& world) {
+    py::detail::keep_alive_impl(handle, py::cast(&world, py::return_value_policy::reference));
+}
+
+inline py::object rigidBodyOf(::physx::PxRigidActor* actor, PhysxWorld& world) {
+    py::object body = py::cast(RigidBody(actor));
+    keepWorldAlive(body, world);
+    return body;
+}
+
+// The batched joint setters take one value per DOF. The C++ side took as many as it had room
+// for and dropped the rest, so a short array left the last joints where they were.
+inline void requireDofCount(const char* what, py::ssize_t given, const Articulation& art) {
+    const auto expected = static_cast<py::ssize_t>(art.numDof());
+    if (given != expected) {
+        throw py::value_error(std::string("Articulation.") + what + ": expected " + std::to_string(expected) +
+                              " values, one per joint DOF, got " + std::to_string(given));
+    }
+}
 
 
 #if THREEPP_PHYSX_GPU
@@ -527,11 +551,14 @@ namespace threepp_py {
                      "(default upright/identity), zero velocity, and zero all joint positions/velocities.")
                 .def("set_joint_positions",
                      [](Articulation& a, py::array_t<float, py::array::c_style | py::array::forcecast> arr) {
+                         // Before finalize() the C++ call is the one that says so.
+                         if (a.finalized()) requireDofCount("set_joint_positions", arr.size(), a);
                          a.setJointPositions(arr.data(), static_cast<std::size_t>(arr.size()));
                      },
                      py::arg("positions"),
                      "Set all joint positions (DOF order) and zero velocities — e.g. place a cart-pole "
-                     "hanging straight down for a swing-up demo.")
+                     "hanging straight down for a swing-up demo. One value per DOF; any other length "
+                     "raises ValueError.")
                 .def("joint_positions",
                      [](const Articulation& a) {
                          const auto v = a.jointPositions();
@@ -546,11 +573,13 @@ namespace threepp_py {
                      "All revolute joint angular velocities (rad/s) as one numpy array.")
                 .def("set_drive_targets",
                      [](Articulation& a, py::array_t<float, py::array::c_style | py::array::forcecast> arr) {
+                         requireDofCount("set_drive_targets", arr.size(), a);
                          a.setDriveTargets(arr.data(), static_cast<std::size_t>(arr.size()));
                      },
                      py::arg("targets"),
                      "Set every joint's PD drive target from one numpy array — the batched hot path "
-                     "for vectorized stepping (one call instead of one per joint).")
+                     "for vectorized stepping (one call instead of one per joint). One value per DOF; "
+                     "any other length raises ValueError.")
                 .def("root_state",
                      [](const Articulation& a) {
                          const auto s = a.rootState();
@@ -587,15 +616,22 @@ namespace threepp_py {
                      "maps to the link it was welded into, so a tool frame like a hand TCP still "
                      "finds its body. Use it to add_force/add_impulse on one specific link (e.g. "
                      "load the tool link with a catch impulse for two-way coupling) or to read its "
-                     "pose. The handle keeps the articulation alive; the world must outlive both.")
+                     "pose. The handle keeps the articulation, and so its world, alive.")
                 .def_property_readonly("links",
-                     [](const Articulation& a) { return a.links(); },
-                     // No keep_alive: a Python list can't be a weakref nurse (same rule as
-                     // add_static_trimesh_tree) — hold the articulation/world yourself.
+                     [](const Articulation& a) {
+                         // A list is no weakref nurse, so each handle is tied to the articulation
+                         // itself, as link(key)'s keep_alive does for one.
+                         py::typing::List<ArticulationLink> out;
+                         const py::object self = py::cast(&a, py::return_value_policy::reference);
+                         for (const auto& link : a.links()) {
+                             py::object handle = py::cast(link);
+                             py::detail::keep_alive_impl(handle, self);
+                             out.append(std::move(handle));
+                         }
+                         return out;
+                     },
                      "Every link as a list of ArticulationLink, in add_link order (root first). "
-                     "Handles are valid only while the articulation and its world live — hold "
-                     "both; prefer link(key) for a single handle, which keeps the articulation "
-                     "alive itself.")
+                     "Each handle keeps the articulation, and so its world, alive.")
                 .def_property_readonly("link_names", &Articulation::linkNames,
                      "All names link(name) resolves, in registration order. Populated by "
                      "load_articulation with every URDF link name (root and fixed-collapsed "
@@ -606,7 +642,8 @@ namespace threepp_py {
                          return py::array_t<int>(static_cast<py::ssize_t>(v.size()), v.data());
                      },
                      "Per add-order joint, its low-level DOF slot in the direct-GPU joint buffers "
-                     "(PhysX cache order != add-order). Use to map a GPU-trained policy back to the "
+                     "(PhysX cache order != add-order); raises RuntimeError before finalize(), when "
+                     "PhysX has not numbered the links yet. Use to map a GPU-trained policy back to the "
                      "CPU getters: obs_gpu[dof_order[i]] = cpu[i]; cpu_target[i] = gpu_target[dof_order[i]].");
 
         // --- Tendons -----------------------------------------------------------
@@ -1228,35 +1265,38 @@ namespace threepp_py {
                 .def("add_static_trimesh_tree",
                      [](PhysxWorld& w, const py::handle& root) {
                          auto obj = as_object3d(root);
-                         std::vector<RigidBody> out;
-                         for (auto* a : w.addStaticTrimeshTree(*obj)) out.emplace_back(a);
+                         py::typing::List<RigidBody> out;
+                         for (auto* a : w.addStaticTrimeshTree(*obj)) out.append(rigidBodyOf(a, w));
                          return out;
                      },
                      py::arg("root"),
-                     // No keep_alive on the returned list (a Python list can't be a weakref
-                     // target); the caller is expected to hold the world for its lifetime.
+                     // The list is no weakref nurse: each body keeps the world alive itself.
                      "Add every Mesh under `root` as its own static trimesh collider — e.g. turn an "
                      "imported glTF environment straight into collision geometry. Returns a list.")
                 .def("add_instanced",
                      [](PhysxWorld& w, InstancedMesh& mesh, float density) {
-                         std::vector<RigidBody> out;
-                         for (auto* a : w.add(mesh, density)) out.emplace_back(a);
+                         py::typing::List<RigidBody> out;
+                         for (auto* a : w.add(mesh, density)) out.append(rigidBodyOf(a, w));
                          return out;
                      },
                      py::arg("mesh"), py::arg("density") = 1000.f, py::keep_alive<1, 2>(),
-                     // keep_alive<1,2> (world keeps the mesh) only; no keep_alive on the list
-                     // return — hold the world yourself while stepping.
+                     // keep_alive<1,2>: the world keeps the mesh. The list is no weakref nurse:
+                     // each body keeps the world alive itself.
                      "Add one dynamic body per instance of an InstancedMesh. Returns a list of RigidBody.")
+                // The std::function caster for both hooks, not a lambda holding a
+                // py::function: its callable takes the GIL to run and to be
+                // destroyed, and the world destroys a hook removed during a
+                // substep at the end of that pass, inside step(), without the GIL.
                 .def("on_pre_substep",
-                     [](PhysxWorld& w, py::function cb) {
-                         return w.onPreSubstep([cb](float dt) { py::gil_scoped_acquire g; cb(dt); });
+                     [](PhysxWorld& w, std::function<void(float)> cb) {
+                         return w.onPreSubstep(std::move(cb));
                      },
                      py::arg("callback"),
                      "Register callback(dt) fired before each fixed substep. Returns a "
                      "handle for remove_substep_callback().")
                 .def("on_post_substep",
-                     [](PhysxWorld& w, py::function cb) {
-                         return w.onPostSubstep([cb](float dt) { py::gil_scoped_acquire g; cb(dt); });
+                     [](PhysxWorld& w, std::function<void(float)> cb) {
+                         return w.onPostSubstep(std::move(cb));
                      },
                      py::arg("callback"),
                      "Register callback(dt) fired after each fixed substep. Returns a "
@@ -1320,7 +1360,10 @@ namespace threepp_py {
                              throw std::runtime_error("load_articulation: could not read '" + path +
                                                       "'" + (r.error.empty() ? "" : " - " + r.error));
                          }
-                         return std::make_tuple(std::move(r.articulation), std::move(r.meshes), std::move(r.jointNames));
+                         // The tuple is no weakref nurse: the articulation keeps the world alive itself.
+                         NamedObject<Articulation> articulation = py::cast(std::move(r.articulation));
+                         keepWorldAlive(articulation, w);
+                         return py::make_tuple(std::move(articulation), std::move(r.meshes), std::move(r.jointNames));
                      },
                      py::arg("path"), py::arg("fixed_base") = false,
                      py::arg("base_position") = std::array<float, 3>{0.f, 0.f, 0.f},
@@ -1330,8 +1373,6 @@ namespace threepp_py {
                      py::arg("scale") = 1.f,
                      py::arg("args") = std::map<std::string, std::string>{},
                      py::arg("drive_limits_are_forces") = false,
-                     // No keep_alive: the result is a tuple (can't be a weakref nurse). The returned
-                     // articulation holds a PhysxWorld& — the caller must keep the world alive (urdf.py does).
                      "Import a URDF/xacro as a finalized Articulation (one shared parser with the C++ "
                      "URDFLoader — xacro supported). Returns (articulation, meshes, joint_names): the "
                      "collider meshes are bound to the sim (add them to a scene to render), joint_names "
@@ -1381,8 +1422,11 @@ namespace threepp_py {
                              d["damping_ratio"] = m.dampingRatio;
                              mimics.append(std::move(d));
                          }
-                         return std::make_tuple(std::move(r.articulation), std::move(r.meshes), std::move(r.jointNames),
-                                                std::move(r.diagnostics), std::move(r.scene), std::move(mimics));
+                         // The tuple is no weakref nurse: the articulation keeps the world alive itself.
+                         NamedObject<Articulation> articulation = py::cast(std::move(r.articulation));
+                         keepWorldAlive(articulation, w);
+                         return py::make_tuple(std::move(articulation), std::move(r.meshes), std::move(r.jointNames),
+                                               std::move(r.diagnostics), std::move(r.scene), std::move(mimics));
                      },
                      py::arg("path"), py::arg("fixed_base") = py::none(), py::arg("self_collision") = py::none(),
                      py::arg("solver_position_iterations") = py::none(), py::arg("stiffness") = py::none(),
@@ -1391,7 +1435,6 @@ namespace threepp_py {
                      py::arg("base_rotation") = std::array<float, 4>{0.f, 0.f, 0.f, 1.f},
                      py::arg("default_density") = 1000.f, py::arg("render_visuals") = true,
                      py::arg("drive_limits_are_forces") = true,
-                     // No keep_alive, as for load_articulation: usd.py keeps the world alive.
                      "Import a USD robot as a finalized Articulation in the pose the file authors. Returns "
                      "(articulation, meshes, joint_names, diagnostics, scene, mimics): the meshes are bound to "
                      "the sim (add them to a scene to render), joint_names lists the actuated joints in "

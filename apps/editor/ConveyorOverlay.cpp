@@ -268,8 +268,11 @@ void EditorApp::syncConveyorOverlays() {
             it->line->visible = sampled.size() >= 2;
             if (sampled.size() >= 2) overlay::writeLinePoints(*it->line, it->capacity, sampled);
 
-            config.syncDerived(*owner);
-        } else if (!ConveyorConfig::derivedGroup(*owner)) {
+            // Never while playing: the play session spins the rollers and drums
+            // it found in these parts by pointer, and a script may move a
+            // waypoint under it. The edit scene is regenerated after Stop.
+            if (!isPlaying()) config.syncDerived(*owner);
+        } else if (!isPlaying() && !ConveyorConfig::derivedGroup(*owner)) {
             // The hash only covers what the content is BUILT from, so it says
             // nothing about whether the group is still there — a deleted
             // derived group lands here and comes back.

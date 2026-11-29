@@ -161,7 +161,7 @@ namespace threepp_py {
 
         sub.def(
                 "camera_from_object", [](const py::handle& h) -> py::object {
-                    const auto object = as_object3d(h);
+                    const auto object = as_object3d_or_null(h);
                     auto* session = Session::active();
                     if (!object || !session) return py::none();
                     const auto found =

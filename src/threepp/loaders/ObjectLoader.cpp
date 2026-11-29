@@ -1061,6 +1061,16 @@ namespace {
             if (auto* bone = o.as<Bone>()) bones[bone->uuid] = bone;
         });
 
+        // Co-owned with the tree, as GLTFLoader's skeletons own their bones. A
+        // skeleton that only pointed at them was left reading freed bones by a
+        // caller who kept the SkinnedMesh and dropped the root, or took a bone out
+        // of the tree. The loader builds every node on the heap; one that is not
+        // is referred to, not owned (as in restoreArticulation).
+        const auto share = [](Bone* bone) {
+            if (bone->weak_from_this().expired()) return std::shared_ptr<Bone>(bone, [](Bone*) {});
+            return std::shared_ptr<Bone>(bone->shared_from_this(), bone);
+        };
+
         for (const auto& entry : j) {
 
             std::vector<std::shared_ptr<Bone>> boneList;
@@ -1073,8 +1083,7 @@ namespace {
                         warnings.add("undefined bone '" + uuid.get<std::string>() + "'");
                         continue;
                     }
-                    // Non-owning: the bone is already owned by the object tree.
-                    boneList.emplace_back(it->second, [](Bone*) {});
+                    boneList.emplace_back(share(it->second));
                 }
             }
 
@@ -1193,34 +1202,61 @@ std::shared_ptr<Object3D> ObjectLoader::parse(const std::string& jsonText) {
         return nullptr;
     }
 
-    const DocumentSource source{resourcePath_, archive_.get()};
-    BufferCache buffers{source};
+    try {
 
-    const auto animations = parseAnimations(j.contains("animations") ? j["animations"] : json(), warnings);
-    const auto geometries = parseGeometries(j.contains("geometries") ? j["geometries"] : json(), buffers, warnings);
-    const auto images = parseImages(j.contains("images") ? j["images"] : json(), source, warnings);
-    const auto textures = parseTextures(j.contains("textures") ? j["textures"] : json(), images);
-    const auto materials = parseMaterials(j.contains("materials") ? j["materials"] : json(), textures, warnings);
+        const DocumentSource source{resourcePath_, archive_.get()};
+        BufferCache buffers{source};
 
-    const ParseContext ctx{geometries, materials, textures, animations, warnings,
-                           resourcePath_, archive_.get(), archivePath_};
+        const auto animations = parseAnimations(j.contains("animations") ? j["animations"] : json(), warnings);
+        const auto geometries = parseGeometries(j.contains("geometries") ? j["geometries"] : json(), buffers, warnings);
+        const auto images = parseImages(j.contains("images") ? j["images"] : json(), source, warnings);
+        const auto textures = parseTextures(j.contains("textures") ? j["textures"] : json(), images);
+        const auto materials = parseMaterials(j.contains("materials") ? j["materials"] : json(), textures, warnings);
 
-    auto object = parseObject(j["object"], ctx);
+        const ParseContext ctx{geometries, materials, textures, animations, warnings,
+                               resourcePath_, archive_.get(), archivePath_};
 
-    if (object) {
-        const auto skeletons = parseSkeletons(j.contains("skeletons") ? j["skeletons"] : json(), *object, warnings);
-        bindSkeletons(*object, skeletons, j["object"], warnings);
-        bindLightTargets(*object, j["object"]);
+        auto object = parseObject(j["object"], ctx);
+
+        if (object) {
+            const auto skeletons = parseSkeletons(j.contains("skeletons") ? j["skeletons"] : json(), *object, warnings);
+            bindSkeletons(*object, skeletons, j["object"], warnings);
+            bindLightTargets(*object, j["object"]);
+        }
+
+        warnings_ = std::move(warnings.messages);
+
+        return object;
+
+    } catch (const std::exception& e) {
+
+        // A field of the wrong type (a number where a uuid belongs) makes a bad
+        // document like any other: nullptr and a warning, not an exception out of
+        // a call whose callers do not expect one.
+        warnings.add(std::string("the document could not be read: ") + e.what());
+        warnings_ = std::move(warnings.messages);
+        return nullptr;
     }
-
-    warnings_ = std::move(warnings.messages);
-
-    return object;
 }
 
 std::shared_ptr<Object3D> ObjectLoader::load(const std::filesystem::path& path) {
 
     std::string text;
+
+    // However this call ends, the loader goes back to what the caller configured.
+    // The base directory is this document's only for the length of the call, and
+    // an archive left on the loader is read by the next document's urls (ModelLoader
+    // keeps one loader per thread, so the next document is any file it loads).
+    struct Restore {
+        ObjectLoader& loader;
+        std::filesystem::path resourcePath;
+
+        ~Restore() {
+            loader.resourcePath_ = std::move(resourcePath);
+            loader.archive_.reset();
+            loader.archivePath_.clear();
+        }
+    } restore{*this, resourcePath_};
 
     // Sniffed, not decided by the extension: a .tpz is a zip whatever it is
     // called, and a JSON document is not one however it is named.
@@ -1244,8 +1280,16 @@ std::shared_ptr<Object3D> ObjectLoader::load(const std::filesystem::path& path) 
             return nullptr;
         }
 
-        const auto bytes = archive_->read(objectjson::archiveDocument);
-        text.assign(bytes.begin(), bytes.end());
+        try {
+
+            const auto bytes = archive_->read(objectjson::archiveDocument);
+            text.assign(bytes.begin(), bytes.end());
+
+        } catch (const std::exception& e) {
+
+            THREEPP_LOG(kLogObject, Error) << "Cannot load " << path.string() << ": " << e.what();
+            return nullptr;
+        }
 
         // Absolute, because it goes into the assetSource mark of anything
         // re-imported out of it and that mark outlives this call.
@@ -1265,18 +1309,12 @@ std::shared_ptr<Object3D> ObjectLoader::load(const std::filesystem::path& path) 
     }
 
     // Default the base directory to this document's, without clobbering an
-    // explicit setResourcePath() or leaking into the next load(). An archive
-    // resolves its own urls, but the document may still point outside itself —
-    // at a linked asset, at an image it was saved before the archive existed —
-    // and those are relative to the archive's directory.
-    const auto configured = resourcePath_;
+    // explicit setResourcePath() or leaking into the next load() (the guard
+    // above puts it back). An archive resolves its own urls, but the document
+    // may still point outside itself — at a linked asset, at an image it was
+    // saved before the archive existed — and those are relative to the
+    // archive's directory.
     if (resourcePath_.empty()) resourcePath_ = path.parent_path();
 
-    auto object = parse(text);
-
-    resourcePath_ = configured;
-    archive_.reset();
-    archivePath_.clear();
-
-    return object;
+    return parse(text);
 }

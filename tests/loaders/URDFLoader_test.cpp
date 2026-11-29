@@ -2,15 +2,20 @@
 
 #include "threepp/loaders/URDFLoader.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/math/Euler.hpp"
+#include "threepp/math/Quaternion.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/Robot.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -490,4 +495,158 @@ TEST_CASE("scaleArticulationDesc leaves a unit or invalid scale alone") {
     CHECK(desc.links[0].collision.halfExtents.x == before.x);
 
     std::filesystem::remove_all(dir);
+}
+
+namespace {
+
+    std::filesystem::path writeUrdf(const std::string& dirName, const std::string& urdf) {
+        const auto dir = std::filesystem::temp_directory_path() / dirName;
+        std::filesystem::create_directories(dir);
+        std::ofstream out(dir / "robot.urdf", std::ios::trunc);
+        out << urdf;
+        return dir / "robot.urdf";
+    }
+
+    std::string fixedJoint(const std::string& name, const std::string& parent, const std::string& child) {
+        return "<joint name=\"" + name + "\" type=\"fixed\"><parent link=\"" + parent + "\"/><child link=\"" + child + "\"/></joint>";
+    }
+
+}// namespace
+
+// The walk down the links has no memory of where it has been: a joint cycle
+// reachable from the root sent it round the cycle for ever, one more entry in the
+// description every time round.
+TEST_CASE("parseArticulation returns an error for joints that do not form a tree") {
+
+    URDFLoader loader;
+
+    SECTION("a joint cycle below the root") {
+        const auto path = writeUrdf("threepp_urdf_cycle",
+                                    "<robot name=\"loop\"><link name=\"base\"/><link name=\"a\"/><link name=\"b\"/>" +
+                                            fixedJoint("j1", "base", "a") + fixedJoint("j2", "a", "b") + fixedJoint("j3", "b", "a") +
+                                            "</robot>");
+        const auto desc = loader.parseArticulation(path, false);
+        CHECK(desc.links.empty());
+        CHECK_FALSE(loader.lastError().empty());
+        CHECK(loader.lastError().find("'a'") != std::string::npos);
+        // the diagnostics say the same
+        CHECK_FALSE(loader.diagnostics().empty());
+        std::filesystem::remove_all(path.parent_path());
+    }
+
+    SECTION("a joint from a link to itself") {
+        const auto path = writeUrdf("threepp_urdf_self_cycle",
+                                    "<robot name=\"loop\"><link name=\"base\"/><link name=\"a\"/>" +
+                                            fixedJoint("j1", "base", "a") + fixedJoint("j2", "a", "a") + "</robot>");
+        const auto desc = loader.parseArticulation(path, false);
+        CHECK(desc.links.empty());
+        CHECK_FALSE(loader.lastError().empty());
+        std::filesystem::remove_all(path.parent_path());
+    }
+
+    SECTION("a link with two parent joints") {
+        const auto path = writeUrdf("threepp_urdf_two_parents",
+                                    "<robot name=\"diamond\"><link name=\"base\"/><link name=\"x\"/><link name=\"y\"/><link name=\"z\"/>" +
+                                            fixedJoint("j1", "base", "x") + fixedJoint("j2", "base", "y") +
+                                            fixedJoint("j3", "x", "z") + fixedJoint("j4", "y", "z") + "</robot>");
+        const auto desc = loader.parseArticulation(path, false);
+        CHECK(desc.links.empty());
+        CHECK(loader.lastError().find("'z'") != std::string::npos);
+        std::filesystem::remove_all(path.parent_path());
+    }
+
+    SECTION("a tree with branches still comes out whole, root first") {
+        const auto path = writeUrdf("threepp_urdf_branches",
+                                    "<robot name=\"tree\"><link name=\"base\"/><link name=\"x\"/><link name=\"y\"/><link name=\"z\"/>" +
+                                            fixedJoint("j1", "base", "x") + fixedJoint("j2", "base", "y") +
+                                            fixedJoint("j3", "x", "z") + "</robot>");
+        const auto desc = loader.parseArticulation(path, false);
+        REQUIRE(desc.links.size() == 4);
+        CHECK(loader.lastError().empty());
+        CHECK(desc.links[0].name == "base");
+        CHECK(desc.links[0].parent == -1);
+        for (size_t i = 1; i < desc.links.size(); ++i) {
+            CHECK(desc.links[i].parent >= 0);
+            CHECK(desc.links[i].parent < static_cast<int>(i));
+        }
+        std::filesystem::remove_all(path.parent_path());
+    }
+}
+
+TEST_CASE("URDFLoader::parse returns for joints that form a cycle") {
+
+    // The robot a plain load builds hangs its joints under links with addRef, which
+    // refuses an attachment that would make the hierarchy a loop. It has no walk of
+    // its own that could go round one.
+    const std::string urdf =
+            "<robot name=\"loop\"><link name=\"base\"/><link name=\"a\"/><link name=\"b\"/>" +
+            fixedJoint("j1", "base", "a") + fixedJoint("j2", "a", "b") + fixedJoint("j3", "b", "a") + "</robot>";
+
+    std::shared_ptr<Robot> robot;
+    REQUIRE_NOTHROW(robot = parseUrdf(urdf));
+    REQUIRE(robot);
+
+    // and what it built can be walked: the hierarchy has no loop
+    int nodes = 0;
+    robot->traverse([&nodes](Object3D&) { ++nodes; });
+    CHECK(nodes > 0);
+    CHECK(nodes < 100);
+}
+
+// applyRotation kept its Euler and its Quaternion in function statics, so two
+// threads loading a joint origin at once wrote into the same two objects.
+TEST_CASE("URDF loads on different threads do not share their rotation scratch") {
+
+    constexpr int kJoints = 60;
+    constexpr int kThreads = 4;
+    constexpr int kLoads = 40;
+
+    const auto urdfFor = [](float roll, float pitch, float yaw) {
+        const auto angles = std::to_string(roll) + " " + std::to_string(pitch) + " " + std::to_string(yaw);
+        std::string urdf = "<robot name=\"chain\"><link name=\"l0\"/>";
+        for (int i = 0; i < kJoints; ++i) {
+            const auto from = "l" + std::to_string(i), to = "l" + std::to_string(i + 1);
+            urdf += "<link name=\"" + to + "\"/><joint name=\"j" + std::to_string(i) + "\" type=\"fixed\">"
+                    "<origin xyz=\"0 0 0\" rpy=\"" + angles + "\"/><parent link=\"" + from + "\"/><child link=\"" + to + "\"/></joint>";
+        }
+        return urdf + "</robot>";
+    };
+
+    std::atomic<int> wrong{0};
+    std::atomic<int> missing{0};
+
+    const auto work = [&](int thread) {
+        const float roll = 0.1f + 0.3f * static_cast<float>(thread);
+        const float pitch = 0.2f - 0.1f * static_cast<float>(thread);
+        const float yaw = 0.5f + 0.2f * static_cast<float>(thread);
+
+        Quaternion expected;
+        expected.setFromEuler(Euler(roll, pitch, yaw, Euler::RotationOrders::ZYX));
+        const auto urdf = urdfFor(roll, pitch, yaw);
+
+        for (int load = 0; load < kLoads; ++load) {
+            URDFLoader loader;
+            const auto robot = loader.parse(std::filesystem::temp_directory_path(), urdf);
+            if (!robot || robot->jointNodes().size() != kJoints) {
+                ++missing;
+                continue;
+            }
+            for (const auto& joint : robot->jointNodes()) {
+                const auto& q = joint->quaternion;
+                for (unsigned c = 0; c < 4; ++c) {
+                    if (std::abs(q[c] - expected[c]) > 1e-5f) {
+                        ++wrong;
+                        break;
+                    }
+                }
+            }
+        }
+    };
+
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) threads.emplace_back(work, t);
+    for (auto& thread : threads) thread.join();
+
+    CHECK(missing == 0);
+    CHECK(wrong == 0);
 }

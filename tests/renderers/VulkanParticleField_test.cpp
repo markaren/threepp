@@ -69,6 +69,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <new>
 #include <random>
 #include <string>
 #include <unordered_set>
@@ -87,6 +88,11 @@ namespace {
     using vktest::check;
     using vktest::failures;
     using vktest::setEnv;
+
+    // Where the fields of the address-reuse case are built, so that the next
+    // one has the freed one's address for certain rather than when the heap
+    // feels like it.
+    alignas(ParticleField) unsigned char placedFieldStorage[sizeof(ParticleField)];
 
     // A deterministic slab of particles. Values matter only in that they are
     // finite and distinct — nothing shades them in phase 0 — but a fixed seed
@@ -523,6 +529,161 @@ int main(int argc, char** argv) {
     }
     check(baseEntries == 0 || entryTotal(renderer) == baseEntries + 1,
           "an un-parked field comes back as one entry");
+
+    // ── A field freed, and another made at its address ──────────────────────
+    //
+    // The pass keeps one state per field, keyed by the field's address. A field
+    // that lands where a dead one stood, before the next frame, must get a state
+    // of its own: capacity, ownership mode and upload serials are the dead
+    // field's otherwise (a Renderer field's positions taken for a HostRing's, or
+    // the reverse), and the buffers are the wrong size. The fields are built in
+    // fixed storage so that the address is the same for certain: once through a
+    // shared_ptr (the pass can follow its owner) and once bare, like a
+    // stack-allocated field (it cannot). The new one has another capacity and
+    // another ownership mode, and must draw all of its own particles.
+    {
+        ground->visible = false;
+        box->visible    = false;
+        small->visible  = false;
+        for (int i = 0; i < 4; ++i) frame();
+
+        struct Seen {
+            std::size_t   covered  = 0;
+            std::size_t   foreign  = 0;
+            std::uint32_t distinct = 0;
+            bool          ok       = false;
+        };
+        // The ids AOV: .x is the entry index + 1 (0 = sky), .w the particle index.
+        const auto look = [&] {
+            Seen s;
+            std::vector<std::uint8_t> raw;
+            int bw = 0, bh = 0, bpp = 0;
+            if (!renderer.readGBufferAOV(VulkanRenderer::GBufferAOV::Ids, raw, bw, bh, bpp)) return s;
+            std::vector<std::uint32_t> ids(std::size_t(bw) * std::size_t(bh) * 4u);
+            std::memcpy(ids.data(), raw.data(), ids.size() * sizeof(std::uint32_t));
+            std::unordered_set<std::uint32_t> particles;
+            std::uint32_t entryId = 0;
+            for (std::size_t p = 0; p * 4u + 3u < ids.size(); ++p) {
+                const std::uint32_t x = ids[p * 4u + 0u];
+                if (x == 0) continue;
+                ++s.covered;
+                if (entryId == 0) entryId = x;
+                if (x != entryId) ++s.foreign;
+                else particles.insert(ids[p * 4u + 3u]);
+            }
+            s.distinct = static_cast<std::uint32_t>(particles.size());
+            s.ok       = true;
+            return s;
+        };
+
+        constexpr std::uint32_t kEmitted = 16, kHosted = 36;
+        ParticleField::Config emitted;// Ownership::Renderer, the emitter writes the positions
+        emitted.capacity      = kEmitted;
+        emitted.ownership     = ParticleField::Ownership::Renderer;
+        emitted.wSemantic     = ParticleField::WSemantic::Radius;
+        emitted.uniformRadius = 0.12f;
+        ParticleField::Config hosted;// Ownership::HostRing, the host submits them
+        hosted.capacity      = kHosted;
+        hosted.uniformRadius = 0.12f;
+
+        const auto boxMat = [](float r, float g, float b) {
+            auto m = MeshStandardMaterial::create();
+            m->color = Color(r, g, b);
+            return m;
+        };
+        const auto emitterFor = [](ParticleField& f) {
+            ParticleField::EmitterParams ep;
+            ep.spawnCenter.set(0.f, 1.3f, 0.f);
+            ep.spawnHalfExtent.set(1.2f, 0.5f, 0.1f);
+            ep.velocity.set(0.f, 0.f, 0.f);
+            ep.lifetime  = 1000.f;
+            ep.dutyCycle = 1.f;
+            ep.size      = 0.12f;
+            ep.seed      = 99u;
+            f.setEmitter(ep);
+        };
+        std::vector<ParticlePos> gridPos(kHosted);
+        for (std::uint32_t i = 0; i < kHosted; ++i)
+            gridPos[i] = {(float(i % 6u) - 2.5f) * 0.5f, 0.6f + float(i / 6u) * 0.3f, 0.f, 1.f};
+
+        float emitterT = 2.f;
+        const auto settle = [&](ParticleField& f, bool emitter) {
+            for (int i = 0; i < 8; ++i) {
+                if (emitter) f.setEmitterTime(emitterT += 1.f / 60.f, 1.f / 60.f);
+                else f.submit(gridPos.data(), kHosted);
+                frame();
+            }
+        };
+
+        const std::uint32_t errorsBefore = vulkan::validationErrorCount();
+
+        // Through a shared_ptr: the pass follows the owner, and the owner is gone.
+        {
+            const auto place = [](const ParticleField::Config& c) {
+                return std::shared_ptr<ParticleField>(new (placedFieldStorage) ParticleField(c),
+                                                      [](ParticleField* f) { f->~ParticleField(); });
+            };
+            auto before = place(emitted);
+            before->setMeshRepr(BoxGeometry::create(0.2f, 0.2f, 0.2f), boxMat(0.15f, 0.85f, 0.35f));
+            emitterFor(*before);
+            scene.add(before);
+            settle(*before, true);
+            const Seen a = look();
+            check(a.ok && a.covered > 0 && a.foreign == 0, "the Renderer field draws before it is freed");
+            const ParticleField* where = before.get();
+            scene.remove(*before);
+            before.reset();
+
+            auto after = place(hosted);
+            check(after.get() == where, "the next field stands at the freed one's address");
+            after->setMeshRepr(BoxGeometry::create(0.2f, 0.2f, 0.2f), boxMat(0.9f, 0.2f, 0.15f));
+            scene.add(after);
+            settle(*after, false);
+            const Seen b = look();
+            std::printf("[info] reused address (shared_ptr): %zu pixels, %u of %u particles\n", b.covered,
+                        unsigned(b.distinct), unsigned(kHosted));
+            check(b.ok && b.foreign == 0 && b.distinct == kHosted,
+                  "a HostRing field at a freed Renderer field's address draws all of its own particles");
+            scene.remove(*after);
+            after.reset();
+            for (int i = 0; i < 4; ++i) frame();
+        }
+
+        // Bare, as a stack-allocated field would be: nothing to follow.
+        {
+            auto* before = new (placedFieldStorage) ParticleField(hosted);
+            before->setMeshRepr(BoxGeometry::create(0.2f, 0.2f, 0.2f), boxMat(0.9f, 0.2f, 0.15f));
+            scene.addRef(*before);
+            settle(*before, false);
+            const Seen a = look();
+            check(a.ok && a.foreign == 0 && a.distinct == kHosted, "the HostRing field draws before it is freed");
+            scene.remove(*before);
+            before->~ParticleField();
+
+            auto* after = new (placedFieldStorage) ParticleField(emitted);
+            check(after == before, "the next field stands at the freed one's address (not owned)");
+            after->setMeshRepr(BoxGeometry::create(0.2f, 0.2f, 0.2f), boxMat(0.15f, 0.85f, 0.35f));
+            emitterFor(*after);
+            scene.addRef(*after);
+            settle(*after, true);
+            const Seen b = look();
+            std::printf("[info] reused address (not owned): %zu pixels, %u particles\n", b.covered,
+                        unsigned(b.distinct));
+            check(b.ok && b.covered > 0 && b.foreign == 0,
+                  "a Renderer field at a freed HostRing field's address draws its emitted particles");
+            scene.remove(*after);
+            after->~ParticleField();
+            for (int i = 0; i < 4; ++i) frame();
+        }
+
+        check(vulkan::validationErrorCount() == errorsBefore,
+              "reusing a freed field's address provokes no validation errors");
+
+        small->visible  = true;
+        box->visible    = true;
+        ground->visible = true;
+        for (int i = 0; i < 4; ++i) frame();
+    }
 
     // ── (c) THE GATE ────────────────────────────────────────────────────────
     // Both fields are moved AND re-submitted every measured frame, so all three

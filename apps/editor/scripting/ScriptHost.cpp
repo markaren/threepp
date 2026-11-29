@@ -5,6 +5,7 @@
 
 #include "threepp/extras/editor/ScriptConfig.hpp"
 
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -15,6 +16,14 @@ using namespace threepp::editor;
 namespace {
 
     namespace py = pybind11;
+
+    // Python (and ImGui) read a std::string as UTF-8; path::string() is the ANSI
+    // code page on Windows, which is not, as soon as a name holds a non-ASCII letter.
+    std::string utf8(const std::filesystem::path& path) {
+
+        const auto text = path.u8string();
+        return std::string(text.begin(), text.end());
+    }
 
     // The loader and the discovery rules, in Python because that is where the
     // reflection is. Kept as one string so there is no file to find at runtime —
@@ -329,7 +338,7 @@ namespace threepp::editor::scripting {
 
     py::object loadScriptClass(const std::filesystem::path& path, std::string& className) {
 
-        auto cls = helpers().attr("load_class")(path.string());
+        auto cls = helpers().attr("load_class")(utf8(path));
         className = py::cast<std::string>(cls.attr("__name__"));
         return cls;
     }
@@ -438,7 +447,7 @@ namespace threepp::editor::scripting {
 
         std::error_code ec;
         if (!std::filesystem::exists(path, ec)) {
-            result.error = "file not found: " + path.string();
+            result.error = "file not found: " + utf8(path);
             return result;
         }
 

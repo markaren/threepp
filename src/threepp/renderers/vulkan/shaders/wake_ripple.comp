@@ -178,6 +178,7 @@ void main() {
         for (uint j = 0u; j < count; ++j) {
             const WakeSource sc = tb.sources[sl.index[first + j]];
             if ((sc.push == 0.0 && sc.flux == 0.0) || sc.owner != li) continue;
+            if (!wakeSourceFinite(sc)) continue;
             // nothing narrower than a texel and a half: the spectrum has to be gone at Nyquist
             const float r  = max(sc.radius, 1.5 * texel);
             float shape = exp(-0.25 * kl * kl * r * r);

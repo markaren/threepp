@@ -464,6 +464,8 @@ namespace threepp::vulkan::impl {
         // returned when the view is destroyed.
         bool     splats      = false;
         uint32_t splatTarget = 0xFFFFFFFFu;// == SplatPass::kNoTarget
+        // The table had no slot for this view's request and said so: once for the request, not per frame.
+        bool     splatRefused = false;
         // Zero means "this view's own size" — the copy path is a straight
         // vkCmdCopyImage then, with no filtering to argue about.
         int32_t dispW = 0, dispH = 0;

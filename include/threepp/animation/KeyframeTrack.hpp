@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "threepp/constants.hpp"
+#include "threepp/export.hpp"
 #include "threepp/math/Interpolant.hpp"
 #include "threepp/math/interpolants/CubicInterpolant.hpp"
 #include "threepp/math/interpolants/DiscreteInterpolant.hpp"
@@ -24,7 +25,7 @@ namespace threepp {
         using InterpolantFactory = std::function<std::unique_ptr<Interpolant>(const Sample&, const Sample&, int, Sample*)>;
 
     public:
-        static Interpolation defaultInterpolation;
+        static THREEPP_API Interpolation defaultInterpolation;
 
         [[nodiscard]] virtual std::string ValueTypeName() const = 0;
 

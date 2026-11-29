@@ -81,9 +81,9 @@ Texture* GLCubeMaps::get(Texture* texture) {
 
         if (mapping == Mapping::EquirectangularReflection || mapping == Mapping::EquirectangularRefraction) {
 
-            if (cubemaps.contains(texture)) {
+            if (const auto it = cubemaps.find(texture); it != cubemaps.end() && it->second.version == texture->version()) {
 
-                const auto cubemap = cubemaps.at(texture)->texture.get();
+                const auto cubemap = it->second.target->texture.get();
                 mapTextureMapping(*cubemap, texture->mapping);
                 return cubemap;
 
@@ -95,19 +95,22 @@ Texture* GLCubeMaps::get(Texture* texture) {
 
                     const auto& currentRenderTarget = renderer.getRenderTarget();
 
+                    const auto version = texture->version();
                     auto renderTarget = std::make_unique<GLCubeRenderTarget>(image.height() / 2);
                     renderTarget->fromEquirectangularTexture(renderer, *texture);
-                    cubemaps[texture] = std::move(renderTarget);
+                    // Replaces the entry of an earlier version, and frees what it held.
+                    cubemaps[texture] = CubemapEntry{std::move(renderTarget), version};
                     watch(texture);
 
                     renderer.setRenderTarget(currentRenderTarget);
 
-                    auto* cubemap = cubemaps[texture]->texture.get();
+                    auto* cubemap = cubemaps[texture].target->texture.get();
                     mapTextureMapping(*cubemap, texture->mapping);
                     return cubemap;
 
                 } else {
 
+                    cubemaps.erase(texture);
                     return nullptr;
                 }
             }
@@ -126,12 +129,15 @@ Texture* GLCubeMaps::getPMREM(Texture* texture) {
                             mapping == Mapping::EquirectangularRefraction;
     if (!isEquirect) return texture;
 
-    if (pmrems.contains(texture)) {
-        return pmrems.at(texture).target->texture.get();
+    if (const auto it = pmrems.find(texture); it != pmrems.end() && it->second.version == texture->version()) {
+        return it->second.target->texture.get();
     }
 
     const auto& image = texture->image();
-    if (image.height() == 0) return nullptr;
+    if (image.height() == 0) {
+        pmrems.erase(texture);
+        return nullptr;
+    }
 
     if (!pmremGenerator) {
         pmremGenerator = std::make_unique<GLPMREM>(renderer);
@@ -177,11 +183,13 @@ Texture* GLCubeMaps::getPMREM(Texture* texture) {
     }
 
     auto* currentRenderTarget = renderer.getRenderTarget();
+    const auto version = texture->version();
     auto pmrem = pmremGenerator->fromEquirectangular(*texture, sunClamped.get());
     renderer.setRenderTarget(currentRenderTarget);
 
     auto* result = pmrem->texture.get();
-    pmrems[texture] = PmremEntry{std::move(pmrem), sun};
+    // Replaces the entry of an earlier version, and frees what it held.
+    pmrems[texture] = PmremEntry{std::move(pmrem), sun, version};
     watch(texture);
     // The clamped copy is prefilter scratch — a second full-res RGBA32F upload
     // for the life of the env otherwise. Letting it die here disposes the GL
@@ -194,8 +202,8 @@ Texture* GLCubeMaps::getBackgroundPMREM(Texture* texture) {
     auto* cube = dynamic_cast<CubeTexture*>(texture);
     if (!cube) return getPMREM(texture);
 
-    if (const auto it = cubePmrems.find(texture); it != cubePmrems.end()) {
-        return it->second->texture.get();
+    if (const auto it = cubePmrems.find(texture); it != cubePmrems.end() && it->second.version == texture->version()) {
+        return it->second.target->texture.get();
     }
 
     if (!pmremGenerator) {
@@ -206,12 +214,13 @@ Texture* GLCubeMaps::getBackgroundPMREM(Texture* texture) {
     // prefilter is tuned for. The loaded-cube mirror is undone here, so the
     // atlas is in the same world frame as every other PMREM.
     auto* currentRenderTarget = renderer.getRenderTarget();
+    const auto version = texture->version();
     auto equirect = pmremGenerator->cubeToEquirect(*cube, 256, 0.f, cube->_needsFlipEnvMap);
     auto pmrem = pmremGenerator->fromEquirectangular(*equirect->texture);
     renderer.setRenderTarget(currentRenderTarget);
 
     auto* result = pmrem->texture.get();
-    cubePmrems[texture] = std::move(pmrem);
+    cubePmrems[texture] = CubePmremEntry{std::move(pmrem), version};
     watch(texture);
     return result;
 }

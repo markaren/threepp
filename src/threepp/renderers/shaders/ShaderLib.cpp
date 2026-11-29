@@ -263,3 +263,9 @@ ShaderLib::ShaderLib()
 
               ShaderChunk::instance().meshphysical_vert(),
               ShaderChunk::instance().meshphysical_frag()} {}
+
+ShaderLib& ShaderLib::instance() {
+
+    static ShaderLib instance;
+    return instance;
+}

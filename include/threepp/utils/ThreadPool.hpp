@@ -193,6 +193,10 @@ namespace threepp {
         static bool work(Job& job) {
             bool did = false;
             while (true) {
+                // a loop with nothing left is not claimed from: workers look at it on every wake-up until its caller
+                // closes it, and each claim moves `next` on by a grain, which in time would carry it past INT_MAX.
+                // The test after the claim stays, for the workers that get here together.
+                if (job.next.load(std::memory_order_relaxed) >= job.end) return did;
                 const int i0 = job.next.fetch_add(job.grain, std::memory_order_relaxed);
                 if (i0 >= job.end) return did;
                 job.run(job.ctx, i0, std::min(i0 + job.grain, job.end));

@@ -10,10 +10,16 @@
 #include "threepp/math/Matrix3.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/math/Vector3.hpp"
+#include "threepp/textures/Texture.hpp"
 
 #include "../equals_util.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
 
 using namespace threepp;
 
@@ -878,4 +884,300 @@ TEST_CASE("moving an object keeps each rotation tied to its own quaternion") {
     // and the source's still works: its callbacks were not taken from it
     source.rotation.set(0, 0, 0);
     CHECK(quatEquals(source.quaternion, Quaternion()));
+}
+
+// ---------------------------------------------------------------------------
+// structureVersion: what a renderer reads to know the graph is as it left it
+// ---------------------------------------------------------------------------
+
+TEST_CASE("an addRef'd child's destruction moves the structure version up the graph") {
+
+    auto root = Object3D::create();
+    auto mid = Object3D::create();
+    root->add(mid);
+
+    uint64_t rootRecorded = 0;
+    uint64_t midRecorded = 0;
+    {
+        Object3D child;
+        mid->addRef(child);
+
+        rootRecorded = root->structureVersion();
+        midRecorded = mid->structureVersion();
+    }// child dies here; mid never owned it
+
+    // A renderer holding this version would otherwise believe the child is still there.
+    CHECK(mid->structureVersion() != midRecorded);
+    CHECK(root->structureVersion() != rootRecorded);
+}
+
+TEST_CASE("moving an addRef-attached node moves the parent's structure version") {
+
+    auto root = Object3D::create();
+
+    Object3D a;
+    root->addRef(a);
+    const auto recorded = root->structureVersion();
+
+    Object3D b{std::move(a)};// b takes a's slot under root
+
+    CHECK(root->structureVersion() != recorded);
+}
+
+TEST_CASE("destroying a parent with owned and addRef'd children leaves nothing dangling") {
+
+    Object3D loose;
+
+    {
+        auto parent = Object3D::create();
+
+        auto owned = Object3D::create();
+        parent->add(owned);
+        owned->add(Object3D::create());
+
+        parent->addRef(loose);
+    }// the parent and everything it owned go; `loose` outlives them
+
+    CHECK(loose.parent == nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// Removing nodes while the graph is being walked
+// ---------------------------------------------------------------------------
+
+namespace {
+
+    // A root with one child per name. The returned list keeps every child alive:
+    // a child the parent solely owned would be destroyed the moment a callback
+    // removed it, and these tests are about the walk, not about that.
+    std::vector<std::shared_ptr<Object3D>> addChildren(Object3D& root, const std::vector<std::string>& names) {
+
+        std::vector<std::shared_ptr<Object3D>> children;
+        for (const auto& name : names) {
+
+            auto child = Object3D::create();
+            child->name = name;
+            root.add(child);
+            children.push_back(child);
+        }
+
+        return children;
+    }
+
+    bool isDropped(const Object3D& o) {
+
+        return o.name.starts_with("drop");
+    }
+
+}// namespace
+
+TEST_CASE("traverse completes when the callback removes the node it is visiting") {
+
+    auto root = Object3D::create();
+    root->name = "root";
+    const auto children = addChildren(*root, {"a", "drop1", "b", "drop2", "c", "drop3"});
+
+    std::vector<std::string> visited;
+    root->traverse([&](Object3D& o) {
+        visited.push_back(o.name);
+        if (isDropped(o)) {
+            auto kept = o.removeFromParent();
+        }
+    });
+
+    // every node once and in order, none passed over because of a removal next to it
+    CHECK(visited == std::vector<std::string>{"root", "a", "drop1", "b", "drop2", "c", "drop3"});
+
+    REQUIRE(root->children.size() == 3);
+    CHECK(root->children[0]->name == "a");
+    CHECK(root->children[1]->name == "b");
+    CHECK(root->children[2]->name == "c");
+}
+
+TEST_CASE("traverse visits each node that stays once when the callback removes other nodes") {
+
+    auto root = Object3D::create();
+    root->name = "root";
+    const auto children = addChildren(*root, {"a", "b", "drop1", "c", "d"});
+
+    // b takes drop1, a node it has not reached yet, out of the graph
+    std::vector<std::string> visited;
+    root->traverse([&](Object3D& o) {
+        visited.push_back(o.name);
+        if (o.name == "b") {
+            auto kept = children[2]->removeFromParent();
+        }
+    });
+
+    CHECK(visited == std::vector<std::string>{"root", "a", "b", "c", "d"});
+}
+
+TEST_CASE("traverse completes when a node with children removes itself") {
+
+    auto root = Object3D::create();
+    root->name = "root";
+    const auto children = addChildren(*root, {"a", "drop1", "b"});
+    addChildren(*children[0], {"a1", "a2"});
+    addChildren(*children[1], {"d1"});
+
+    std::vector<std::string> visited;
+    root->traverse([&](Object3D& o) {
+        visited.push_back(o.name);
+        if (isDropped(o)) {
+            auto kept = o.removeFromParent();
+        }
+    });
+
+    // what is still attached comes once; the node that left is not walked into
+    CHECK(std::count(visited.begin(), visited.end(), "a") == 1);
+    CHECK(std::count(visited.begin(), visited.end(), "a1") == 1);
+    CHECK(std::count(visited.begin(), visited.end(), "a2") == 1);
+    CHECK(std::count(visited.begin(), visited.end(), "b") == 1);
+    CHECK(std::count(visited.begin(), visited.end(), "drop1") == 1);
+    CHECK(root->children.size() == 2);
+}
+
+TEST_CASE("traverse survives a callback that drops the last reference to the node it visits") {
+
+    auto root = Object3D::create();
+    root->name = "root";
+
+    for (const auto* name : {"a", "drop1", "b", "drop2"}) {
+        auto child = Object3D::create();
+        child->name = name;
+        child->add(Object3D::create());
+        root->add(child);
+    }// the root owns every child alone
+
+    std::vector<std::string> visited;
+    root->traverse([&](Object3D& o) {
+        if (!o.name.empty()) visited.push_back(o.name);
+        if (isDropped(o)) o.removeFromParent();// destroys o
+    });
+
+    CHECK(visited == std::vector<std::string>{"root", "a", "drop1", "b", "drop2"});
+    CHECK(root->children.size() == 2);
+}
+
+TEST_CASE("traverseVisible completes when the callback removes nodes") {
+
+    auto root = Object3D::create();
+    root->name = "root";
+    const auto children = addChildren(*root, {"a", "hidden", "drop1", "b"});
+    children[1]->visible = false;
+
+    std::vector<std::string> visited;
+    root->traverseVisible([&](Object3D& o) {
+        visited.push_back(o.name);
+        if (isDropped(o)) {
+            auto kept = o.removeFromParent();
+        }
+    });
+
+    CHECK(visited == std::vector<std::string>{"root", "a", "drop1", "b"});
+    CHECK(root->children.size() == 3);
+}
+
+TEST_CASE("clear tells each child it was removed even when a listener takes another one out") {
+
+    auto parent = Object3D::create();
+    const auto children = addChildren(*parent, {"a", "b", "c"});
+
+    int removedEvents = 0;
+    LambdaEventListener counted([&](Event&) { ++removedEvents; });
+    // when a hears of its removal it pulls b out as well
+    LambdaEventListener pullsB([&](Event&) { auto kept = children[1]->removeFromParent(); });
+
+    children[0]->addEventListener("remove", pullsB);
+    children[1]->addEventListener("remove", counted);
+    children[2]->addEventListener("remove", counted);
+
+    parent->clear();
+
+    CHECK(parent->children.empty());
+    CHECK(children[0]->parent == nullptr);
+    CHECK(children[1]->parent == nullptr);
+    CHECK(children[2]->parent == nullptr);
+    CHECK(removedEvents == 2);// b and c, each once
+}
+
+TEST_CASE("clear leaves a child alone that a listener moved to another parent") {
+
+    auto parent = Object3D::create();
+    auto other = Object3D::create();
+    const auto children = addChildren(*parent, {"a", "b"});
+
+    LambdaEventListener movesB([&](Event&) { other->add(children[1]); });
+    children[0]->addEventListener("remove", movesB);
+
+    parent->clear();
+
+    CHECK(parent->children.empty());
+    CHECK(children[1]->parent == other.get());
+    REQUIRE(other->children.size() == 1);
+    CHECK(other->children.front() == children[1].get());
+}
+
+TEST_CASE("clear leaves a child alone that a listener put back") {
+
+    auto parent = Object3D::create();
+    const auto children = addChildren(*parent, {"a", "b"});
+
+    LambdaEventListener putsBBack([&](Event&) { parent->add(children[1]); });
+    children[0]->addEventListener("remove", putsBBack);
+
+    parent->clear();
+
+    CHECK(children[0]->parent == nullptr);
+    REQUIRE(parent->children.size() == 1);
+    CHECK(parent->children.front() == children[1].get());
+    CHECK(children[1]->parent == parent.get());
+}
+
+namespace {
+
+    // Puts the defaults an application may change back as they were, however a test leaves.
+    struct RestoreObject3DDefaults {
+
+        const Vector3 up = Object3D::defaultUp;
+        const bool matrixAutoUpdate = Object3D::defaultMatrixAutoUpdate;
+
+        ~RestoreObject3DDefaults() {
+
+            Object3D::defaultUp = up;
+            Object3D::defaultMatrixAutoUpdate = matrixAutoUpdate;
+        }
+    };
+
+    struct RestoreTextureMapping {
+
+        const Mapping mapping = Texture::DEFAULT_MAPPING;
+
+        ~RestoreTextureMapping() { Texture::DEFAULT_MAPPING = mapping; }
+    };
+
+}// namespace
+
+TEST_CASE("the defaults an application sets on Object3D reach the objects the library creates") {
+
+    // Object3D is built inside threepp: with a shared build the application's setting only counts if the
+    // application and the library read one and the same variable.
+    const RestoreObject3DDefaults restore;
+
+    Object3D::defaultUp.set(0, 0, 1);
+    Object3D::defaultMatrixAutoUpdate = false;
+
+    const auto object = Object3D::create();
+
+    CHECK(object->up == Vector3(0, 0, 1));
+    CHECK_FALSE(object->matrixAutoUpdate);
+}
+
+TEST_CASE("the mapping an application sets as the Texture default reaches the textures the library creates") {
+
+    const RestoreTextureMapping restore;
+
+    Texture::DEFAULT_MAPPING = Mapping::EquirectangularReflection;
+
+    CHECK(Texture::create()->mapping == Mapping::EquirectangularReflection);
 }

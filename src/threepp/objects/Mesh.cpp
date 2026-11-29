@@ -180,6 +180,13 @@ namespace {
         return intersection;
     }
 
+    // The end of the whole triangles in [start, end): one or two entries after
+    // the last would make a triangle read past the index, or the positions.
+    int wholeTriangles(int start, int end) {
+
+        return start + std::max(0, end - start) / 3 * 3;
+    }
+
 }// namespace
 
 
@@ -228,6 +235,7 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
 
     const auto index = geometry_->getIndex();
     const auto position = geometry_->getAttribute<float>("position");
+    if (!position) return;
     const auto morphPosition = geometry_->getMorphAttribute("position");
     const auto morphTargetsRelative = geometry_->morphTargetsRelative;
     // Views instead of typed pointers: uv/uv2 may be narrowed
@@ -254,9 +262,9 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
                 auto& groupMaterial = materials_[group.materialIndex];
 
                 const auto start = std::max(group.start, drawRange.start);
-                const auto end = std::min((group.start + group.count), (drawRange.start + drawRange.count));
+                const auto end = std::min(index->count(), std::min((group.start + group.count), (drawRange.start + drawRange.count)));
 
-                for (int j = start, jl = end; j < jl; j += 3) {
+                for (int j = start, jl = wholeTriangles(start, end); j < jl; j += 3) {
 
                     const auto a = index->getX(j);
                     const auto b = index->getX(j + 1);
@@ -280,7 +288,7 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
             const int start = std::max(0, drawRange.start);
             const int end = std::min(index->count(), (drawRange.start + drawRange.count));
 
-            for (int i = start, il = end; i < il; i += 3) {
+            for (int i = start, il = wholeTriangles(start, end); i < il; i += 3) {
 
                 const auto a = index->getX(i);
                 const auto b = index->getX(i + 1);
@@ -298,7 +306,7 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
             }
         }
 
-    } else if (position != nullptr) {
+    } else {
 
         // non-indexed buffer geometry
 
@@ -309,9 +317,9 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
                 auto& groupMaterial = materials_[group.materialIndex];
 
                 const auto start = std::max(group.start, drawRange.start);
-                const auto end = std::min((group.start + group.count), (drawRange.start + drawRange.count));
+                const auto end = std::min(position->count(), std::min((group.start + group.count), (drawRange.start + drawRange.count)));
 
-                for (int j = start, jl = end; j < jl; j += 3) {
+                for (int j = start, jl = wholeTriangles(start, end); j < jl; j += 3) {
 
                     const auto a = j;
                     const auto b = j + 1;
@@ -335,7 +343,7 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
             const int start = std::max(0, drawRange.start);
             const int end = std::min(position->count(), (drawRange.start + drawRange.count));
 
-            for (int i = start, il = end; i < il; i += 3) {
+            for (int i = start, il = wholeTriangles(start, end); i < il; i += 3) {
 
                 const int a = i;
                 const int b = i + 1;

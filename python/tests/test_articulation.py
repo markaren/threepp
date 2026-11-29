@@ -161,3 +161,54 @@ def test_free_floating_base_falls():
     for _ in range(60):
         world.step(1 / 60)
     assert base.position.y < y0 - 1.0, "free-floating articulation should fall"
+
+
+def _arm(finalize=True):
+    """(world, articulation): a fixed base and two driven hinges, so two DOF."""
+    world = tp.PhysxWorld(gravity=tp.Vector3(0, 0, 0))
+    art = world.create_articulation(fixed_base=True)
+    base = art.add_link(box(0.2, 0.2, 0.2, (0, 2, 0)))
+    link1 = art.add_link(box(1.0, 0.2, 0.2, (0.5, 2, 0)), parent=base,
+                         axis=(0, 0, 1), anchor=(0.0, 2, 0),
+                         lower=-1.6, upper=1.6, stiffness=2e4, damping=2e3, max_force=1e7)
+    art.add_link(box(1.0, 0.2, 0.2, (1.5, 2, 0)), parent=link1,
+                 axis=(0, 0, 1), anchor=(1.0, 2, 0),
+                 lower=-1.6, upper=1.6, stiffness=2e4, damping=2e3, max_force=1e7)
+    if finalize:
+        art.finalize()
+    return world, art
+
+
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_drive_targets_of_the_wrong_length_raise(count):
+    # The C++ side took as many values as it had joints and dropped the rest, so a target array
+    # one short left the last joint undriven and said nothing.
+    world, art = _arm()
+    with pytest.raises(ValueError, match=rf"set_drive_targets: expected 2 values.*got {count}"):
+        art.set_drive_targets([0.1] * count)
+    art.set_drive_targets([0.1, -0.2])  # one per DOF is what it takes
+
+
+@pytest.mark.parametrize("count", [0, 1, 3])
+def test_joint_positions_of_the_wrong_length_raise(count):
+    world, art = _arm()
+    with pytest.raises(ValueError, match=rf"set_joint_positions: expected 2 values.*got {count}"):
+        art.set_joint_positions([0.3] * count)
+    art.set_joint_positions([0.3, -0.4])
+    assert art.joint_positions() == pytest.approx([0.3, -0.4], abs=1e-4)
+
+
+def test_joint_positions_before_finalize_still_say_finalize_first():
+    world, art = _arm(finalize=False)
+    with pytest.raises(RuntimeError, match="finalize"):
+        art.set_joint_positions([0.0, 0.0])
+    art.finalize()
+
+
+def test_dof_order_needs_a_finalized_articulation():
+    # PhysX numbers the links once the articulation is in a scene; before that every rank was 0.
+    world, art = _arm(finalize=False)
+    with pytest.raises(RuntimeError, match="finalize"):
+        art.dof_order()
+    art.finalize()
+    assert art.dof_order().tolist() == [0, 1]

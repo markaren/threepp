@@ -180,7 +180,7 @@ vec4 reflSVGFTemporal(vec4 cur, ivec2 px, vec2 uv, vec3 N, float viewDist, bool 
         if (capStore < 1.5) valid = false;
     }
     const vec4 prevR = valid ? texture(reflectPrevTex, paneToPhys(reflectPrevTex, pUv)) : vec4(0.0);
-    if (valid && any(greaterThan(abs(prevR.rgb), vec3(1e6)))) valid = false;// garbage guard
+    if (valid && !all(lessThanEqual(abs(prevR.rgb), vec3(1e6)))) valid = false;// garbage guard (a NaN fails every comparison, so it is rejected too)
     if (hold && valid) {
         // Checkerboard SKIP frame: no new sample — carry the history through
         // UNCHANGED (no histLen increment, no blend, trend carried), the GI

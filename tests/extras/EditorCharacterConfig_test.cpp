@@ -124,11 +124,9 @@ TEST_CASE("CharacterConfig round trips through userData", "[editor][character]")
     const auto decoded = CharacterConfig::decode(config.encode());
     REQUIRE(decoded);
 
-    // Field by field with a tolerance, not operator==, and deliberately: the
-    // codec is fixed 6-decimal text (see ConfigCodec), so a value that is not
-    // representable in six decimals — an angle typed in degrees and stored in
-    // radians is the everyday case — comes back a few ulps off. That is the
-    // format's documented contract, not a bug to assert away.
+    // Field by field, each within a tolerance: what this pins is that every field
+    // is carried at all. That a float's text reads back exactly is the codec's
+    // contract, held in EditorConfigCodec_test.
     CHECK(decoded->facing == CharacterConfig::Facing::Movement);
     CHECK_FALSE(decoded->autoGeometry);
     CHECK_THAT(decoded->height, WithinAbs(1.62f, 1e-4f));
@@ -145,8 +143,8 @@ TEST_CASE("CharacterConfig round trips through userData", "[editor][character]")
     CHECK_THAT(decoded->accel, WithinAbs(11.f, 1e-4f));
     CHECK_THAT(decoded->blendTime, WithinAbs(0.22f, 1e-4f));
 
-    // And a value that IS representable round trips byte-identically, which is
-    // what keeps a saved document diff-clean.
+    // And re-encoding what was decoded gives the same bytes, which is what keeps
+    // a saved document diff-clean.
     config.slopeLimit = 0.875f;
     CHECK(config.encode() == CharacterConfig::decode(config.encode())->encode());
 }

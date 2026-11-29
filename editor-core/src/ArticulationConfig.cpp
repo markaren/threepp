@@ -45,7 +45,7 @@ std::optional<ArticulationConfig> ArticulationConfig::decode(const std::string& 
 
     codec::parsePairs(text, [&](std::string_view key, std::string_view value) {
         if (key == "fixedbase") {
-            config.fixedBase = toInt(value, config.fixedBase ? 1 : 0) != 0;
+            config.fixedBase = toBool(value, config.fixedBase);
         } else if (key == "stiffness") {
             config.stiffness = toFloat(value, config.stiffness);
         } else if (key == "damping") {
@@ -53,7 +53,7 @@ std::optional<ArticulationConfig> ArticulationConfig::decode(const std::string& 
         } else if (key == "maxforce") {
             config.maxForce = toFloat(value, config.maxForce);
         } else if (key == "selfcollision") {
-            config.selfCollision = toInt(value, config.selfCollision ? 1 : 0) != 0;
+            config.selfCollision = toBool(value, config.selfCollision);
         } else if (key == "iterations") {
             config.iterations = toInt(value, config.iterations);
         } else if (key == "density") {

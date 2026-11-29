@@ -540,3 +540,314 @@ TEST_CASE("MTLLoader tags colour maps sRGB and data maps linear") {
     std::filesystem::remove(mtl);
     std::filesystem::remove(png);
 }
+
+TEST_CASE("OBJLoader reads faces whose fields are separated by tabs") {
+
+    // `v` lines already take tabs; a face line used to be split on spaces only, so
+    // `f 1<TAB>2<TAB>3` was one token and the face was dropped without a word.
+    const std::string vertices =
+            "v 0 0 0\n"
+            "v 1 0 0\n"
+            "v 0 1 0\n"
+            "v 1 1 0\n";
+
+    SECTION("tabs between the fields") {
+        auto group = loadObj("threepp_obj_tab_faces.obj", vertices + "f\t1\t2\t3\n");
+        REQUIRE(group);
+        CHECK(positionCount(group) == 3);
+    }
+
+    SECTION("tabs and spaces mixed, with a quad") {
+        auto group = loadObj("threepp_obj_tab_space_faces.obj", vertices + "f 1 \t 3\t 4  2\n");
+        REQUIRE(group);
+        CHECK(positionCount(group) == 6);// two triangles
+    }
+
+    SECTION("tabs in vertex/uv/normal fields") {
+        auto group = loadObj("threepp_obj_tab_vt_faces.obj",
+                             vertices + "vt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\n"
+                                        "f\t1/1/1\t2/2/1\t3/3/1\n");
+        REQUIRE(group);
+        CHECK(positionCount(group) == 3);
+    }
+}
+
+TEST_CASE("OBJLoader gives an object a normal for every vertex or for none of the file's") {
+
+    // The first face names a normal and the second does not: a normal attribute
+    // of three entries beside a position attribute of six reads past its buffer.
+    const std::string obj =
+            "v 0 0 0\n"
+            "v 1 0 0\n"
+            "v 0 1 0\n"
+            "v 1 1 0\n"
+            "vn 0 1 0\n"
+            "f 1//1 2//1 3//1\n"
+            "f 1 3 4\n";
+
+    auto group = loadObj("threepp_obj_partial_normals.obj", obj);
+    REQUIRE(positionCount(group) == 6);
+    auto geometry = group->children.front()->as<Mesh>()->geometry();
+    auto* normal = geometry->getAttribute<float>("normal");
+    REQUIRE(normal);
+    CHECK(normal->count() == geometry->getAttribute<float>("position")->count());
+}
+
+TEST_CASE("OBJLoader computes normals for a file that has none") {
+
+    // A lit mesh with no normal attribute is lit as if every normal were zero. The
+    // triangle runs counter-clockwise in the xy plane, so its normal is +z.
+    const std::string obj =
+            "v 0 0 0\n"
+            "v 1 0 0\n"
+            "v 0 1 0\n"
+            "f 1 2 3\n";
+
+    auto group = loadObj("threepp_obj_no_normals.obj", obj);
+    REQUIRE(positionCount(group) == 3);
+    auto* normal = group->children.front()->as<Mesh>()->geometry()->getAttribute<float>("normal");
+    REQUIRE(normal);
+    REQUIRE(normal->count() == 3);
+    for (unsigned i = 0; i < 3; ++i) {
+        CHECK(normal->getX(i) == 0.f);
+        CHECK(normal->getY(i) == 0.f);
+        CHECK(normal->getZ(i) == 1.f);
+    }
+}
+
+TEST_CASE("OBJLoader keeps the normals a file gives and gives lines none") {
+
+    // The file's normal is not the face's own (+z): it is kept as written.
+    auto given = loadObj("threepp_obj_given_normals.obj",
+                         "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 1 0\n"
+                         "f 1//1 2//1 3//1\n");
+    REQUIRE(positionCount(given) == 3);
+    auto* normal = given->children.front()->as<Mesh>()->geometry()->getAttribute<float>("normal");
+    REQUIRE(normal);
+    REQUIRE(normal->count() == 3);
+    CHECK(normal->getY(0) == 1.f);
+    CHECK(normal->getZ(0) == 0.f);
+
+    // A line is not a surface, so there is nothing to compute.
+    auto lines = loadObj("threepp_obj_line_normals.obj", "v 0 0 0\nv 1 0 0\nl 1 2\n");
+    REQUIRE(lines);
+    REQUIRE(lines->children.size() == 1);
+    CHECK(lines->children.front()->as<LineSegments>()->geometry()->getAttribute<float>("normal") == nullptr);
+}
+
+TEST_CASE("MTLLoader keeps the file name after a texture's -s and -o options") {
+
+    // `-s u v` takes two numbers, and the loader removed the option and FOUR items:
+    // the file name went with them, and the material came up with no map.
+    const auto png = loadertest::writeTinyPng("threepp_mtl_texture_options.png");
+
+    const auto load = [](const std::string& mapStatement) {
+        const auto mtl = writeTempFile("threepp_mtl_texture_options.mtl",
+                                       "newmtl textured\n" + mapStatement + "\n");
+        auto creator = MTLLoader().load(mtl);
+        std::filesystem::remove(mtl);
+        REQUIRE(creator);
+        auto material = std::dynamic_pointer_cast<MeshPhongMaterial>(creator->create("textured"));
+        REQUIRE(material);
+        return material;
+    };
+
+    SECTION("-s u v") {
+        auto material = load("map_Kd -s 2 3 threepp_mtl_texture_options.png");
+        REQUIRE(material->map);
+        CHECK(material->map->repeat.x == 2.f);
+        CHECK(material->map->repeat.y == 3.f);
+    }
+
+    SECTION("-s u v w") {
+        auto material = load("map_Kd -s 2 3 1 threepp_mtl_texture_options.png");
+        REQUIRE(material->map);
+        CHECK(material->map->repeat.x == 2.f);
+        CHECK(material->map->repeat.y == 3.f);
+    }
+
+    SECTION("-o u v and -s u v together") {
+        auto material = load("map_Kd -o 0.5 0.25 -s 4 5 threepp_mtl_texture_options.png");
+        REQUIRE(material->map);
+        CHECK(material->map->offset.x == 0.5f);
+        CHECK(material->map->offset.y == 0.25f);
+        CHECK(material->map->repeat.x == 4.f);
+        CHECK(material->map->repeat.y == 5.f);
+    }
+
+    std::filesystem::remove(png);
+}
+
+TEST_CASE("MTLLoader reads a texture option that is cut short without reading past it") {
+
+    // `-s 2` has one number, and a bare `-s` or `-bm` ends the statement: the loader
+    // used to read the items after them whether there were any or not.
+    const auto png = loadertest::writeTinyPng("threepp_mtl_short_options.png");
+
+    const auto load = [](const std::string& statement) {
+        const auto mtl = writeTempFile("threepp_mtl_short_options.mtl", "newmtl m\n" + statement + "\n");
+        auto creator = MTLLoader().load(mtl);
+        std::filesystem::remove(mtl);
+        REQUIRE(creator);
+        auto material = std::dynamic_pointer_cast<MeshPhongMaterial>(creator->create("m"));
+        REQUIRE(material);
+        return material;
+    };
+
+    SECTION("-s u keeps v at 1") {
+        auto material = load("map_Kd -s 2 threepp_mtl_short_options.png");
+        REQUIRE(material->map);
+        CHECK(material->map->repeat.x == 2.f);
+        CHECK(material->map->repeat.y == 1.f);
+    }
+
+    SECTION("-o u keeps v at 0") {
+        auto material = load("map_Kd -o 0.5 threepp_mtl_short_options.png");
+        REQUIRE(material->map);
+        CHECK(material->map->offset.x == 0.5f);
+        CHECK(material->map->offset.y == 0.f);
+    }
+
+    SECTION("-bm sets the bump scale") {
+        auto material = load("map_Bump -bm 0.25 threepp_mtl_short_options.png");
+        REQUIRE(material->bumpMap);
+        CHECK(material->bumpScale == 0.25f);
+    }
+
+    SECTION("an option with nothing after it") {
+        CHECK_NOTHROW(load("map_Kd -s"));
+        CHECK_NOTHROW(load("map_Kd -o"));
+        CHECK_NOTHROW(load("map_Bump -bm"));
+        CHECK_NOTHROW(load("map_Kd -s 2 2"));
+    }
+
+    std::filesystem::remove(png);
+}
+
+TEST_CASE("MTLLoader ignores what comes before the first newmtl") {
+
+    // The first key of a file that starts with a UTF-8 byte order mark is
+    // "\xEF\xBB\xBFnewmtl", so the file's first material had no name and every
+    // statement after it went to a material that did not exist: a null dereference.
+    SECTION("a byte order mark") {
+        const auto mtl = writeTempFile("threepp_mtl_bom.mtl", "\xEF\xBB\xBF" "newmtl red\nKd 1 0 0\n");
+        auto creator = MTLLoader().load(mtl);
+        std::filesystem::remove(mtl);
+        REQUIRE(creator);
+        auto material = std::dynamic_pointer_cast<MeshPhongMaterial>(creator->create("red"));
+        REQUIRE(material);
+        CHECK(material->color.r == 1.f);
+        CHECK(material->color.g == 0.f);
+    }
+
+    SECTION("statements before any material") {
+        const auto mtl = writeTempFile("threepp_mtl_stray.mtl",
+                                       "Kd 0 0 1\nmap_Kd stray.png\nNs 10\n"
+                                       "newmtl green\nKd 0 1 0\n");
+        std::shared_ptr<MaterialCreator> creator;
+        REQUIRE_NOTHROW(creator = MTLLoader().load(mtl));
+        std::filesystem::remove(mtl);
+        REQUIRE(creator);
+        auto material = std::dynamic_pointer_cast<MeshPhongMaterial>(creator->create("green"));
+        REQUIRE(material);
+        // the stray Kd is not the next material's
+        CHECK(material->color.r == 0.f);
+        CHECK(material->color.g == 1.f);
+        CHECK(material->color.b == 0.f);
+    }
+
+    SECTION("through the .obj that names it") {
+        // OBJLoader loads the .mtl beside the .obj by itself.
+        const auto obj = writeTempFile("threepp_mtl_bom_obj.obj",
+                                       "mtllib threepp_mtl_bom_obj.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl blue\nf 1 2 3\n");
+        const auto mtl = writeTempFile("threepp_mtl_bom_obj.mtl",
+                                       "\xEF\xBB\xBF" "Ka 0.1 0.1 0.1\nnewmtl blue\nKd 0 0 1\n");
+        OBJLoader loader;
+        loader.useCache = false;
+        std::shared_ptr<Group> group;
+        REQUIRE_NOTHROW(group = loader.load(obj));
+        std::filesystem::remove(obj);
+        std::filesystem::remove(mtl);
+        REQUIRE(positionCount(group) == 3);
+        auto material = std::dynamic_pointer_cast<MeshPhongMaterial>(group->children.front()->as<Mesh>()->material());
+        REQUIRE(material);
+        CHECK(material->name == "blue");
+        CHECK(material->color.b == 1.f);
+        CHECK(material->color.r == 0.f);
+    }
+}
+
+TEST_CASE("MTLLoader reads a colour of one value as grey and skips one it cannot read") {
+
+    // `Kd 0.8` is legal and means 0.8 0.8 0.8; the loader read the second and the
+    // third value of a statement that has one.
+    const auto mtl = writeTempFile("threepp_mtl_grey.mtl",
+                                   "newmtl grey\nKd 0.5\nKs 0.25\nKe 0.125\nKa 0.75\n"
+                                   "newmtl three\nKd 0.25 0.5 0.75 1\n"
+                                   "newmtl two\nKd 0.25 0.5\n"
+                                   "newmtl named\nKd spectral file.rfl 1.0\nKs xyz 0.1 0.2 0.3\nKe\nNs 9\n");
+
+    std::shared_ptr<MaterialCreator> creator;
+    REQUIRE_NOTHROW(creator = MTLLoader().load(mtl));
+    std::filesystem::remove(mtl);
+    REQUIRE(creator);
+
+    const auto create = [&](const std::string& name) {
+        auto material = std::dynamic_pointer_cast<MeshPhongMaterial>(creator->create(name));
+        REQUIRE(material);
+        return material;
+    };
+
+    const auto grey = create("grey");
+    CHECK(grey->color.r == 0.5f);
+    CHECK(grey->color.g == 0.5f);
+    CHECK(grey->color.b == 0.5f);
+    CHECK(grey->specular.r == 0.25f);
+    CHECK(grey->specular.b == 0.25f);
+    CHECK(grey->emissive.g == 0.125f);
+
+    // a fourth number is not a colour
+    const auto three = create("three");
+    CHECK(three->color.r == 0.25f);
+    CHECK(three->color.g == 0.5f);
+    CHECK(three->color.b == 0.75f);
+
+    // two values and the spectral and xyz forms are not r g b: the default stays
+    const auto defaults = MeshPhongMaterial::create();
+    const auto two = create("two");
+    CHECK(two->color.getHex() == defaults->color.getHex());
+    const auto named = create("named");
+    CHECK(named->color.getHex() == defaults->color.getHex());
+    CHECK(named->specular.getHex() == defaults->specular.getHex());
+    CHECK(named->shininess == 9.f);
+}
+
+TEST_CASE("OBJLoader reads an s line with no value") {
+
+    // `result[1]` was read on the one token of a bare `s`.
+    const std::string body =
+            "v 0 0 0\n"
+            "v 1 0 0\n"
+            "v 0 1 0\n"
+            "usemtl surface\n";
+
+    const auto flatShading = [](const std::shared_ptr<Group>& group) {
+        REQUIRE(positionCount(group) == 3);
+        auto material = std::dynamic_pointer_cast<MeshPhongMaterial>(group->children.front()->as<Mesh>()->material());
+        REQUIRE(material);
+        return material->flatShading;
+    };
+
+    SECTION("a bare s") {
+        CHECK_FALSE(flatShading(loadObj("threepp_obj_bare_s.obj", body + "s\nf 1 2 3\n")));
+    }
+
+    SECTION("a bare s turns smoothing back on") {
+        CHECK_FALSE(flatShading(loadObj("threepp_obj_bare_s_on.obj", body + "s off\ns\nf 1 2 3\n")));
+    }
+
+    SECTION("s off and s 1 still say what they say") {
+        CHECK(flatShading(loadObj("threepp_obj_s_off.obj", body + "s off\nf 1 2 3\n")));
+        CHECK_FALSE(flatShading(loadObj("threepp_obj_s_one.obj", body + "s 1\nf 1 2 3\n")));
+    }
+}

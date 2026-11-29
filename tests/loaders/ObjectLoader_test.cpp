@@ -36,8 +36,11 @@
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/textures/Texture.hpp"
 #include "threepp/utils/BufferGeometryUtils.hpp"
+#include "threepp/utils/ZipWriter.hpp"
 
 #include "external/nlohmann/nlohmann/json.hpp"
+
+#include "tiny_png.hpp"
 
 #include <any>
 #include <array>
@@ -45,6 +48,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -1706,4 +1710,143 @@ TEST_CASE("directional and spot light targets survive the round-trip") {
     auto* unaimed = dynamic_cast<DirectionalLight*>(dangling->getObjectByName("sun"));
     REQUIRE(unaimed);
     CHECK(unaimed->target().parent == nullptr);
+}
+
+namespace {
+
+    const std::string kIdentityMatrix = "[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]";
+
+    // A one-node document whose uuid is whatever JSON text `uuid` is.
+    std::string groupDocument(const std::string& uuid, const std::string& images = "") {
+
+        return R"({"metadata":{"version":4.5,"type":"Object"},)" + images +
+               R"("object":{"uuid":)" + uuid + R"(,"type":"Group","layers":1,"matrix":)" + kIdentityMatrix + "}}";
+    }
+
+}// namespace
+
+TEST_CASE("A document with a field of the wrong type is reported and not thrown") {
+
+    ObjectLoader loader;
+
+    // A number where the uuid string belongs: nlohmann's type error used to
+    // leave parse() for a caller whose API otherwise answers nullptr + warnings().
+    std::shared_ptr<Object3D> parsed;
+    REQUIRE_NOTHROW(parsed = loader.parse(groupDocument("12345")));
+    CHECK(parsed == nullptr);
+    REQUIRE_FALSE(loader.warnings().empty());
+
+    // the same loader still reads a good document, and its warnings are its own
+    REQUIRE_NOTHROW(parsed = loader.parse(groupDocument(R"("GOOD")")));
+    REQUIRE(parsed != nullptr);
+    CHECK(parsed->uuid == "GOOD");
+    CHECK(loader.warnings().empty());
+}
+
+TEST_CASE("load() leaves the loader as it found it when a document cannot be read") {
+
+    // load() points the loader at the document's own directory, and at the archive
+    // it opened, for the length of the call. A document whose parse threw skipped
+    // the lines that put them back, and the next document's relative image urls
+    // were read from that directory, or from that archive.
+    const auto dir = std::filesystem::temp_directory_path() / "threepp_objectloader_restore";
+    std::filesystem::create_directories(dir);
+    const struct Cleanup {
+        std::filesystem::path dir;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    } cleanup{dir};
+    const auto png = loadertest::writeTinyPng("threepp_objectloader_restore/threepp_restore_picture.png");
+
+    ObjectLoader loader;
+    std::shared_ptr<Object3D> loaded;
+
+    // A document naming a picture, and the warning a picture that is not found gets.
+    const auto namingPicture = [&](const std::string& url) {
+        loaded = loader.parse(groupDocument(R"("PICTURE")", R"("images":[{"uuid":"IMG","url":")" + url + R"("}],)"));
+        REQUIRE(loaded != nullptr);
+        REQUIRE(loader.warnings().size() == 1);
+        CHECK(loader.warnings().front().find("could not decode image 'IMG'") != std::string::npos);
+    };
+
+    SECTION("a document beside a picture") {
+        const auto bad = dir / "bad.json";
+        {
+            std::ofstream out(bad, std::ios::binary | std::ios::trunc);
+            out << groupDocument("12345");
+        }
+        REQUIRE_NOTHROW(loaded = loader.load(bad));
+        CHECK(loaded == nullptr);
+        CHECK_FALSE(loader.warnings().empty());
+
+        // The picture sits beside the bad document, not in the working directory.
+        namingPicture("threepp_restore_picture.png");
+    }
+
+    SECTION("an archive holding a picture") {
+        std::vector<unsigned char> pngBytes;
+        {
+            std::ifstream in(png, std::ios::binary);
+            pngBytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        REQUIRE_FALSE(pngBytes.empty());
+
+        ZipWriter zip;
+        zip.add("scene.json", groupDocument("12345"));
+        zip.add("images/threepp_restore_picture.png", pngBytes);
+        const auto bad = dir / "bad.tpz";
+        zip.writeTo(bad);
+
+        REQUIRE_NOTHROW(loaded = loader.load(bad));
+        CHECK(loaded == nullptr);
+        CHECK_FALSE(loader.warnings().empty());
+
+        // The picture is in the archive that was opened, and not anywhere the next document looks.
+        namingPicture("images/threepp_restore_picture.png");
+    }
+}
+
+TEST_CASE("A parsed skeleton keeps its bones alive") {
+
+    // The bones sit under an armature of their own, beside the mesh. A caller who
+    // keeps the SkinnedMesh and lets the document root go takes the armature with
+    // it, and the skeleton used to hold the bones without owning them.
+    auto root = Group::create();
+    auto armature = Group::create();
+    armature->name = "armature";
+    auto boneA = Bone::create();
+    boneA->name = "boneA";
+    auto boneB = Bone::create();
+    boneB->name = "boneB";
+    boneB->position.set(0, 1, 0);
+    boneA->add(boneB);
+    armature->add(boneA);
+    root->add(armature);
+
+    auto skinned = SkinnedMesh::create(makeDataGeometry(), MeshStandardMaterial::create());
+    skinned->name = "skinned";
+    root->add(skinned);
+    skinned->bind(Skeleton::create({boneA, boneB}));
+
+    const auto text = ObjectExporter().toJson(*root);
+
+    ObjectLoader loader;
+    auto parsed = loader.parse(text);
+    REQUIRE(parsed != nullptr);
+    auto* parsedSkinned = dynamic_cast<SkinnedMesh*>(parsed->getObjectByName("skinned"));
+    REQUIRE(parsedSkinned != nullptr);
+    REQUIRE(parsedSkinned->skeleton != nullptr);
+    REQUIRE(parsedSkinned->skeleton->bones.size() == 2);
+
+    const std::shared_ptr<Object3D> keptMesh = parsedSkinned->shared_from_this();
+    const std::weak_ptr<Object3D> firstBone = parsedSkinned->skeleton->bones[0]->weak_from_this();
+    const std::weak_ptr<Object3D> secondBone = parsedSkinned->skeleton->bones[1]->weak_from_this();
+
+    parsed.reset();// the root, and the armature with it
+
+    CHECK_FALSE(firstBone.expired());
+    CHECK_FALSE(secondBone.expired());
+    if (const auto bone = firstBone.lock()) CHECK(bone->name == "boneA");
 }

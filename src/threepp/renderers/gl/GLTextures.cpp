@@ -92,6 +92,28 @@ namespace {
         return internalFormat;
     }
 
+    // The row alignment GL should assume for a CPU buffer. A buffer of exactly
+    // width x height x channels x bytes is tightly packed, whatever alignment the
+    // texture asks for (4 by default): GL would step every row by the padded
+    // stride, skewing the rows and reading past the end of the vector. A buffer
+    // of any other size keeps the texture's alignment.
+    GLint unpackAlignmentFor(const Image& image, Format format, GLuint glType, GLint alignment) {
+
+        size_t bytesPerChannel = 0;
+        switch (glType) {
+            case GL_UNSIGNED_BYTE: bytesPerChannel = 1; break;
+            case GL_HALF_FLOAT: bytesPerChannel = 2; break;
+            case GL_FLOAT: bytesPerChannel = 4; break;
+            default: return alignment;
+        }
+
+        const size_t rowBytes = static_cast<size_t>(image.width()) * gl::numChannels(format) * bytesPerChannel;
+        const size_t slices = image.depth() > 0 ? image.depth() : 1;
+        const bool tightlyPacked = rowBytes * image.height() * slices == image.byteSize();
+
+        return (tightlyPacked && alignment > 1 && rowBytes % static_cast<size_t>(alignment) != 0) ? 1 : alignment;
+    }
+
     // Sized internal format for a depth (or depth-stencil) attachment, given
     // whether it carries a stencil and the depth texture's type (none for a
     // plain depth buffer).
@@ -228,7 +250,11 @@ void gl::GLTextures::setTextureParameters(GLuint textureType, Texture& texture) 
 
 void gl::GLTextures::uploadTexture(TextureProperties* textureProperties, Texture& texture, GLuint slot) {
 
-    if (texture.images().empty()) return;
+    if (texture.images().empty()) {
+
+        watchTexture(texture);
+        return;
+    }
 
     GLint textureType = GL_TEXTURE_2D;
 
@@ -255,6 +281,16 @@ void gl::GLTextures::uploadTexture(TextureProperties* textureProperties, Texture
 
     auto& mipmaps = texture.mipmaps();
 
+    // What GL_UNPACK_ALIGNMENT holds for the buffer being uploaded: the texture's, unless that buffer is packed tighter.
+    GLint unpackAlignment = texture.unpackAlignment;
+    const auto alignFor = [&](const Image& buffer) {
+        const auto wanted = unpackAlignmentFor(buffer, texture.format, glType, texture.unpackAlignment);
+        if (wanted != unpackAlignment) {
+            glPixelStorei(GL_UNPACK_ALIGNMENT, wanted);
+            unpackAlignment = wanted;
+        }
+    };
+
     if (dynamic_cast<DepthTexture*>(&texture)) {
 
         // the same format as the renderbuffers a multisampled target resolves from
@@ -266,6 +302,7 @@ void gl::GLTextures::uploadTexture(TextureProperties* textureProperties, Texture
 
     } else if (dataTexture3D) {
 
+        alignFor(image);
         state->texImage3D(GL_TEXTURE_3D, 0, glInternalFormat,
                           static_cast<int>(image.width()),
                           static_cast<int>(image.height()),
@@ -304,6 +341,7 @@ void gl::GLTextures::uploadTexture(TextureProperties* textureProperties, Texture
             for (unsigned i = 0; i < mipmaps.size(); ++i) {
 
                 auto& mipmap = mipmaps[i];
+                alignFor(mipmap);
                 state->texImage2D(GL_TEXTURE_2D, i, glInternalFormat,
                                   static_cast<int>(mipmap.width()), static_cast<int>(mipmap.height()),
                                   glFormat, glType, mipmap.data().data());
@@ -314,6 +352,7 @@ void gl::GLTextures::uploadTexture(TextureProperties* textureProperties, Texture
 
         } else {
 
+            alignFor(image);
             if (glType == GL_UNSIGNED_BYTE) {
                 state->texImage2D(GL_TEXTURE_2D, 0, glInternalFormat,
                                   static_cast<int>(image.width()), static_cast<int>(image.height()),
@@ -338,6 +377,11 @@ void gl::GLTextures::uploadTexture(TextureProperties* textureProperties, Texture
         }
     }
 
+    if (unpackAlignment != texture.unpackAlignment) {
+
+        glPixelStorei(GL_UNPACK_ALIGNMENT, texture.unpackAlignment);
+    }
+
     if (textureNeedsGenerateMipmaps(texture)) {
 
         generateMipmap(textureType, texture, image.width(), image.height());
@@ -352,7 +396,7 @@ void gl::GLTextures::initTexture(TextureProperties* textureProperties, Texture& 
 
         textureProperties->glInit = true;
 
-        texture.addEventListener("dispose", onTextureDispose_);
+        watchTexture(texture);
 
         GLuint glTexture;
         glGenTextures(1, &glTexture);
@@ -362,21 +406,35 @@ void gl::GLTextures::initTexture(TextureProperties* textureProperties, Texture& 
     }
 }
 
+// A texture's properties entry has to go when the texture does, also when the
+// texture never got as far as an upload (it has no image): GLProperties::dispose()
+// calls dispose() on every key it still holds.
+void gl::GLTextures::watchTexture(Texture& texture) {
+
+    if (!texture.hasEventListener("dispose", onTextureDispose_)) {
+
+        texture.addEventListener("dispose", onTextureDispose_);
+    }
+}
+
 void gl::GLTextures::deallocateTexture(Texture* texture) {
 
     if (!properties) return;
 
     auto textureProperties = properties->textureProperties.get(texture);
 
-    if (!textureProperties->glInit) return;
+    if (textureProperties->glInit) {
 
-    const auto glTexture = textureProperties->glTexture.value();
+        const auto glTexture = textureProperties->glTexture.value();
 
-    glDeleteTextures(1, &textureProperties->glTexture.value());
+        glDeleteTextures(1, &textureProperties->glTexture.value());
 
-    // The name is free for reuse the moment it is deleted — drop it from the
-    // bind cache or the next texture to be handed the same name is skipped.
-    state->purgeTexture(static_cast<int>(glTexture));
+        // The name is free for reuse the moment it is deleted — drop it from the
+        // bind cache or the next texture to be handed the same name is skipped.
+        state->purgeTexture(static_cast<int>(glTexture));
+
+        --info->memory.textures;
+    }
 
     properties->textureProperties.remove(texture);
 }
@@ -464,7 +522,8 @@ void gl::GLTextures::setTexture2D(Texture& texture, GLuint slot) {
 
         if (image.empty()) {
 
-            THREEPP_LOG(gl::kLogTexture, Warn) << "Texture '" << texture.name << "' needs an update but has no image; it is not uploaded";
+            watchTexture(texture);
+            THREEPP_LOG_ONCE(gl::kLogTexture, Warn) << "Texture '" << texture.name << "' needs an update but has no image; it is not uploaded";
 
         } else {
 
@@ -908,9 +967,10 @@ void gl::GLTextures::updateRenderTargetMipmap(GLRenderTarget* renderTarget) {
 
 std::optional<unsigned int> gl::GLTextures::getGlTexture(Texture& texture) const {
 
-    const auto textureProperties = properties->textureProperties.get(&texture);
+    // Not get(): a texture that was never drawn has no entry, and one made here would have no listener.
+    const auto textureProperties = properties->textureProperties.find(&texture);
 
-    return textureProperties->glTexture;
+    return textureProperties ? textureProperties->glTexture : std::nullopt;
 }
 
 void gl::GLTextures::TextureEventListener::onEvent(Event& event) {
@@ -920,8 +980,6 @@ void gl::GLTextures::TextureEventListener::onEvent(Event& event) {
     texture->removeEventListener("dispose", *this);
 
     scope_->deallocateTexture(texture);
-
-    --scope_->info->memory.textures;
 }
 
 void gl::GLTextures::RenderTargetEventListener::onEvent(Event& event) {

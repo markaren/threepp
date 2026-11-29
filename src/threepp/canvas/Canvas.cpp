@@ -450,7 +450,8 @@ struct Canvas::Impl {
     std::vector<std::function<void(WindowSize)>> resizeListener;
     std::vector<std::function<void(int monitor)>> monitorChangesListener;
     std::function<void()> frameEndCallback_;
-    bool insideAnimateLoop_{false};
+    // Frame functions running: animateOnce() can be entered from inside one.
+    int animateDepth_{0};
     // Content-area position and size (x, y, w, h) when setFullscreen(true)
     // left the windowed state, restored by setFullscreen(false).
     std::optional<std::array<int, 4>> windowedRect_;
@@ -821,9 +822,17 @@ struct Canvas::Impl {
             return false;
         }
 
-        insideAnimateLoop_ = true;
-        f();
-        insideAnimateLoop_ = false;
+        {
+            // Left on every way out of f(), a throw included: the flag decides
+            // how a renderer treats the next frame.
+            struct Inside {
+                int& depth;
+                explicit Inside(int& depth): depth(depth) { ++depth; }
+                ~Inside() { --depth; }
+            } inside{animateDepth_};
+
+            f();
+        }
 
         if (params_.graphicsApi_ == GraphicsAPI::OpenGL) {
             glfwSwapBuffers(window);
@@ -1134,7 +1143,7 @@ void Canvas::showWindow() {
 }
 
 bool Canvas::isInsideAnimateLoop() const {
-    return pimpl_->insideAnimateLoop_;
+    return pimpl_->animateDepth_ > 0;
 }
 
 Canvas::~Canvas() = default;

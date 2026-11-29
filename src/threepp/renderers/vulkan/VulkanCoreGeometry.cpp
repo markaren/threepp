@@ -3129,8 +3129,10 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                 ranges.resize(N);
                 rangePtrs.clear();
                 rangePtrs.resize(N);
-                for (uint32_t kk = 0; kk < N; ++kk) {
-                    auto& rec = *pendingDynamicGeomRefits_[asOps[kk]].rec;
+                // The next slot of the build arrays: an op dropped below takes none.
+                uint32_t kk = 0;
+                for (uint32_t i = 0; i < N; ++i) {
+                    auto& rec = *pendingDynamicGeomRefits_[asOps[i]].rec;
                     // Never a compacted record: ensureSceneBuilt moves a record
                     // to updatable storage when it enqueues its first edit
                     // (moveToUpdatableBlasStorage); interop records are never
@@ -3140,7 +3142,7 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                     // Only [0, drawRange start+count) is built — same clamp
                     // and same no-offset rationale as buildBlasFor.
                     const DrawSpan span = drawSpanOf(
-                            *pendingDynamicGeomRefits_[asOps[kk]].geom,
+                            *pendingDynamicGeomRefits_[asOps[i]].geom,
                             indexed ? rec.indexCount : rec.vertexCount);
                     const uint32_t primitiveCount = (span.first + span.elems) / 3u;
 
@@ -3249,13 +3251,8 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                     // cost 0.4 ms; the picture is the same, byte for byte.
                     const bool fullRebuild = primitiveCount != rec.blasBuiltPrims ||
                             wantFlags != rec.blasBuiltFlags || blasRebuildThisFrame_ ||
-                            indexChanged[asOps[kk]] != 0u || rec.interopWorldStatic ||
+                            indexChanged[asOps[i]] != 0u || rec.interopWorldStatic ||
                             rec.blasRefitCounter >= BlasRecord::kBlasFullRebuildInterval;
-                    rec.blasRefitCounter = fullRebuild ? 0u : (rec.blasRefitCounter + 1u);
-                    rec.blasBuiltPrims = primitiveCount;
-                    rec.blasBuiltFlags = wantFlags;
-                    ++dynGeomStats_.refitsRecorded;
-                    if (fullRebuild) ++dynGeomStats_.fullRebuilds;
 
                     blasBuilds[kk].sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
                     blasBuilds[kk].type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
@@ -3279,14 +3276,29 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                     // TLAS fill read its address (moveToUpdatableBlasStorage).
                     // A build past the end of the structure is memory
                     // corruption only the validation layers would name, so a
-                    // record that slipped through fails here instead.
+                    // record that slipped through is dropped here, as the
+                    // TLAS refit drops a build that does not fit: its old
+                    // structure stays, nothing is built for it, and its
+                    // version is left stale so the next frame takes the
+                    // geometry up again (and a structural rebuild after it).
+                    // Not an exception: this runs while the frame is being
+                    // recorded.
                     if (blasSizes.accelerationStructureSize > rec.storage.size) {
-                        throw std::runtime_error(
-                                "[VulkanRenderer] BLAS refit: the structure was created with " +
-                                std::to_string(rec.storage.size) + " bytes of storage, but " +
-                                std::to_string(primitiveCount) + " primitives (the live draw range) need " +
-                                std::to_string(blasSizes.accelerationStructureSize));
+                        THREEPP_LOG_ONCE(vulkan::kLogGeometry, Warn)
+                                << "a deforming geometry keeps its old acceleration structure: it was created with "
+                                << rec.storage.size << " bytes of storage, but " << primitiveCount
+                                << " primitives (the live draw range) need " << blasSizes.accelerationStructureSize;
+                        rec.geomVersion = ~rec.geomVersion;
+                        triDatas[kk]    = {};
+                        blasGeoms[kk]   = {};
+                        blasBuilds[kk]  = {};
+                        continue;
                     }
+                    rec.blasRefitCounter = fullRebuild ? 0u : (rec.blasRefitCounter + 1u);
+                    rec.blasBuiltPrims = primitiveCount;
+                    rec.blasBuiltFlags = wantFlags;
+                    ++dynGeomStats_.refitsRecorded;
+                    if (fullRebuild) ++dynGeomStats_.fullRebuilds;
                     // Scratch grows via retire(), never destroyBuffer: a still-
                     // in-flight frame's refit may be reading the old one. Cold
                     // path: a record's first edit sizes it for good.
@@ -3301,8 +3313,11 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
 
                     ranges[kk].primitiveCount = primitiveCount;
                     rangePtrs[kk] = &ranges[kk];
+                    ++kk;
                 }
-                ctx->rt().cmdBuildAccelerationStructures(cb, N, blasBuilds.data(), rangePtrs.data());
+                if (kk > 0) {
+                    ctx->rt().cmdBuildAccelerationStructures(cb, kk, blasBuilds.data(), rangePtrs.data());
+                }
                 // The TLAS refit consumes these BLASes this same frame; the
                 // frame graph orders it (both passes declare kSceneGeometry).
             }
@@ -4324,11 +4339,12 @@ void VulkanRenderer::Impl::recordDisplacedBlasRebuild(VkCommandBuffer cb, Displa
             // Persistent scratch (lazy, sized to buildScratchSize which always
             // covers updateScratchSize) — same pattern as refreshGrassBlas. A
             // per-call transient scratch would be freed while the batched frame
-            // command buffer still references it.
+            // command buffer still references it. So would a scratch that
+            // grows (more patches selected): the previous frame may still be
+            // building with the old one, so it is retired, not destroyed.
             if (st.blas->blasScratch.handle == VK_NULL_HANDLE ||
                 st.blas->blasScratchSize < sizes.buildScratchSize) {
-                if (st.blas->blasScratch.handle != VK_NULL_HANDLE)
-                    destroyBuffer(ctx->allocator(), st.blas->blasScratch);
+                retire(std::move(st.blas->blasScratch));
                 st.blas->blasScratch = createAsScratchBuffer(
                         ctx->allocator(), ctx->device(), sizes.buildScratchSize);
                 st.blas->blasScratchSize = sizes.buildScratchSize;
@@ -4831,10 +4847,11 @@ void VulkanRenderer::Impl::recordGrassDeform(VkCommandBuffer cb, GrassMesh& gm, 
                     &build, &primCount, &sizes);
 
             // Persistent scratch (sized once; buildScratchSize ≥ updateScratchSize).
+            // A larger one retires the old: the previous frame may still be
+            // building with it.
             if (st.blas->blasScratch.handle == VK_NULL_HANDLE ||
                 st.blas->blasScratchSize < sizes.buildScratchSize) {
-                if (st.blas->blasScratch.handle != VK_NULL_HANDLE)
-                    destroyBuffer(ctx->allocator(), st.blas->blasScratch);
+                retire(std::move(st.blas->blasScratch));
                 st.blas->blasScratch = createAsScratchBuffer(
                         ctx->allocator(), ctx->device(), sizes.buildScratchSize);
                 st.blas->blasScratchSize = sizes.buildScratchSize;

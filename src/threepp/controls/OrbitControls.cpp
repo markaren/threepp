@@ -479,6 +479,10 @@ struct OrbitControls::Impl {
 
     ~Impl() {
 
+        // The move and up listeners are registered for as long as a drag lasts.
+        auto& listener = static_cast<MyMouseListener&>(*mouseListener);
+        canvas.removeMouseListener(listener.mouseMoveListener);
+        canvas.removeMouseListener(listener.mouseUpListener);
         canvas.removeMouseListener(*mouseListener);
         canvas.removeKeyListener(*keyListener);
     }

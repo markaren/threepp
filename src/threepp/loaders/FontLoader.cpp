@@ -23,30 +23,33 @@ namespace {
 
     Font toFont(const nlohmann::json& json) {
 
+        // at(), not operator[]: on a const json a missing key is undefined
+        // behaviour, and a typeface file that lacks one is only a bad file.
         Font data;
-        data.familyName = json["familyName"];
-        data.resolution = json["resolution"];
-        data.lineHeight = json["lineHeight"];
+        data.familyName = json.at("familyName");
+        data.resolution = json.at("resolution");
+        data.lineHeight = json.at("lineHeight");
         data.ascender = json.value("ascender", 0);
         data.descender = json.value("descender", 0);
+        const auto& box = json.at("boundingBox");
         data.boundingBox = Font::BoundingBox{
-                json["boundingBox"]["xMin"].get<float>(),
-                json["boundingBox"]["xMax"].get<float>(),
-                json["boundingBox"]["yMin"].get<float>(),
-                json["boundingBox"]["yMax"].get<float>(),
+                box.at("xMin").get<float>(),
+                box.at("xMax").get<float>(),
+                box.at("yMin").get<float>(),
+                box.at("yMax").get<float>(),
         };
 
         auto& glyphs = data.glyphs;
-        for (auto& [str_key, value] : json["glyphs"].items()) {
+        for (auto& [str_key, value] : json.at("glyphs").items()) {
             const auto codepoints = utils::decodeUtf8(str_key);
             if (codepoints.empty()) continue;
             const char32_t key = codepoints[0];
             glyphs[key] = Font::Glyph{
-                    .x_min = value["x_min"].get<float>(),
-                    .x_max = value["x_max"].get<float>(),
-                    .ha = value["ha"]};
+                    .x_min = value.at("x_min").get<float>(),
+                    .x_max = value.at("x_max").get<float>(),
+                    .ha = value.at("ha")};
             if (value.contains("o")) {
-                std::string o = value["o"].get<std::string>();
+                std::string o = value.at("o").get<std::string>();
                 glyphs[key].o = utils::split(o, ' ');
             }
         }
@@ -78,8 +81,11 @@ namespace {
         Font font;
         font.familyName = ttfFile.stem().string();
         font.resolution = ttUSHORT(info.data + info.head + 18);
-        stbtt_GetFontVMetrics(&info, &font.lineHeight, nullptr, nullptr);
-        stbtt_GetFontVMetrics(&info, &font.ascender, &font.descender, nullptr);
+        int lineGap = 0;
+        stbtt_GetFontVMetrics(&info, &font.ascender, &font.descender, &lineGap);
+        // From one baseline to the next: ascender to descender, and the gap the
+        // font asks for between lines. Font.cpp moves the lines of a TTF by this.
+        font.lineHeight = font.ascender - font.descender + lineGap;
 
         int width, height, xOffset, yOffset;
         float scale = stbtt_ScaleForPixelHeight(&info, 16);
@@ -148,13 +154,20 @@ std::optional<Font> FontLoader::load(const std::filesystem::path& path) {
     }
 
     std::ifstream file(path);
-    const auto json = nlohmann::json::parse(file);
-
-    return toFont(json);
+    try {
+        return toFont(nlohmann::json::parse(file));
+    } catch (const nlohmann::json::exception& e) {
+        THREEPP_LOG(kLog, Error) << "Cannot load " << path.string() << ": " << e.what();
+        return std::nullopt;
+    }
 }
 
 std::optional<Font> FontLoader::load(const std::vector<unsigned char>& data) {
-    const auto json = nlohmann::json::parse(data);
 
-    return toFont(json);
+    try {
+        return toFont(nlohmann::json::parse(data));
+    } catch (const nlohmann::json::exception& e) {
+        THREEPP_LOG(kLog, Error) << "Cannot load the typeface data: " << e.what();
+        return std::nullopt;
+    }
 }

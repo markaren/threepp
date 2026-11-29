@@ -1204,7 +1204,7 @@ void EditorApp::drawUi() {
     }
 
     // Unsaved-changes guard for New / Open / Quit.
-    if (pendingAction_ != PendingAction::None && document_.dirty()) {
+    if (pendingAction_ != PendingAction::None && document_.dirty() && !discardConfirmed_) {
         ImGui::OpenPopup("Unsaved changes");
     } else if (pendingAction_ != PendingAction::None) {
         const auto action = pendingAction_;
@@ -1223,6 +1223,10 @@ void EditorApp::drawUi() {
             case PendingAction::None: break;
         }
     }
+    // A discard answers for one action only. Once it has run, or the file dialog
+    // Open is waiting on has closed without a file, it is spent: the document is
+    // still dirty if nothing replaced it, and the next action asks again.
+    if (pendingAction_ == PendingAction::None && !fileBrowser_.isOpen()) discardConfirmed_ = false;
 
     if (ImGui::BeginPopupModal("Unsaved changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("The scene has unsaved changes.");
@@ -1233,7 +1237,8 @@ void EditorApp::drawUi() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Discard", {110 * contentScale_, 0})) {
-            document_.setDirty(false);
+            // The document stays dirty until the action really replaces it.
+            discardConfirmed_ = true;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();

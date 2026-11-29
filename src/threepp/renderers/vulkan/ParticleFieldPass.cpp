@@ -353,6 +353,55 @@ void ParticleFieldPass::destroyState(State& st) {
     destroyImage2D(ctx_.allocator(), ctx_.device(), st.densityLin);
 }
 
+void ParticleFieldPass::retireState(State& st, std::uint64_t serial) {
+
+    for (auto& b : st.positions) retire(b);
+    retire(st.devPositions);
+    retire(st.devPrevPositions);
+    for (auto& b : st.counts) retire(b);
+    for (auto& b : st.indirect) retire(b);
+    for (auto& b : st.bbIndirect) retire(b);
+    for (auto& b : st.heights) retire(b);
+    retire(st.orientations);
+    for (auto& b : st.attributes) retire(b);
+    // The exported allocation cannot go through the renderer's retire
+    // queue (that takes Buffers; this one is outside VMA), so it takes
+    // the same rule by hand. The application's CUDA import of it is the
+    // application's to release — dropping a field whose handle is still
+    // imported is its bug, not one this sweep can fix.
+    if (st.posExt.handle != VK_NULL_HANDLE) {
+        extRetire_.push_back({st.posExt, serial});
+        st.posExt = vulkan::ExternalBuffer{};
+    }
+    if (st.attrExt.handle != VK_NULL_HANDLE) {
+        extRetire_.push_back({st.attrExt, serial});
+        st.attrExt = vulkan::ExternalBuffer{};
+    }
+    // The set goes back to the pool by hand — the pool is exactly
+    // kMaxDensityFields deep, so leaking a set would cap the scene at
+    // four dust fields for the life of the process rather than four at
+    // a time. Safe here for the same reason the buffers are: the state
+    // is only swept once no in-flight frame can still name it.
+    if (st.densitySet != VK_NULL_HANDLE) {
+        densitySetRetire_.push_back({st.densitySet, serial});
+        st.densitySet = VK_NULL_HANDLE;
+    }
+    if (st.convertSet != VK_NULL_HANDLE) {
+        densitySetRetire_.push_back({st.convertSet, serial});
+        st.convertSet = VK_NULL_HANDLE;
+    }
+    // R8's set comes out of the same pool and goes back by the same
+    // rule; leaking it would cap the process at four marching fields.
+    if (st.marchSet != VK_NULL_HANDLE) {
+        densitySetRetire_.push_back({st.marchSet, serial});
+        st.marchSet = VK_NULL_HANDLE;
+    }
+    if (st.smoke) smokeRetire_.push_back({std::move(st.smoke), serial});
+    if (st.liquid) liquidRetire_.push_back({std::move(st.liquid), serial});
+    retire(st.density);
+    retire(st.densityLin);
+}
+
 // The emitter pipeline: one compute stage, zero descriptor sets, one 128 B
 // push range. With no descriptor set there is no set to allocate, no pool to
 // size, no handle to go stale and nothing that could ever be written while a
@@ -612,6 +661,9 @@ bool ParticleFieldPass::ensureDensityVolume(State& st, const ParticleField& fiel
 
     if (st.density.image != VK_NULL_HANDLE) return true;
     if (!createImage3DFn_) return false;
+    // Refused before, and nothing has gone back to the pool since: not another pair of images made and
+    // destroyed every frame the field is visible.
+    if (st.densityFailed) return false;
 
     // The resolution is LATCHED here and never revisited: the image is named by
     // the deferred descriptor sets of every view, so growing it is a structural
@@ -628,6 +680,9 @@ bool ParticleFieldPass::ensureDensityVolume(State& st, const ParticleField& fiel
         destroyImage2D(ctx_.allocator(), ctx_.device(), st.density);
         destroyImage2D(ctx_.allocator(), ctx_.device(), st.densityLin);
         st.density = st.densityLin = Image2D{};
+        st.densityFailed = true;
+        THREEPP_LOGF(kLogParticles, Warn, "density volume: the %u^3 images could not be allocated; this field "
+                     "draws no density until a field is destroyed", res);
         return false;
     }
     st.densityRes = res;
@@ -640,14 +695,19 @@ bool ParticleFieldPass::ensureDensityVolume(State& st, const ParticleField& fiel
     ai.descriptorSetCount = 2;
     ai.pSetLayouts        = layouts;
     if (vkAllocateDescriptorSets(ctx_.device(), &ai, sets) != VK_SUCCESS) {
-        // The pool is exactly kMaxDensityFields deep, and prepareFrame refuses
-        // to create a volume past that, so this is unreachable rather than a
-        // silent cap. Undo the images so the field simply has no density.
+        // The pool is exactly kMaxDensityFields deep and prepareFrame admits as many volumes as that a
+        // frame, but a parked field keeps its sets, so a field past that many in existence finds none.
+        // Undo the images so the field simply has no density, and do not try again until some field's
+        // sets have gone back (the sweep in prepareFrame clears the latch).
         destroyImage2D(ctx_.allocator(), ctx_.device(), st.density);
         destroyImage2D(ctx_.allocator(), ctx_.device(), st.densityLin);
         st.density = st.densityLin = Image2D{};
         st.densityRes = 0;
         st.densitySet = st.convertSet = VK_NULL_HANDLE;
+        st.densityFailed = true;
+        THREEPP_LOGF(kLogParticles, Warn, "density volume: the pool holds sets for %u fields and every one is "
+                     "taken (a hidden field keeps its pair); this field draws no density until a field is destroyed",
+                     static_cast<unsigned>(kMaxDensityFields));
         return false;
     }
     st.densitySet = sets[0];
@@ -692,9 +752,18 @@ bool ParticleFieldPass::ensureDensityVolume(State& st, const ParticleField& fiel
 ParticleFieldPass::State& ParticleFieldPass::ensureState(const ParticleField& field) {
 
     auto it = states_.find(&field);
-    if (it != states_.end()) return *it->second;
+    if (it != states_.end()) {
+        if (it->second->ownerId == field.id) return *it->second;
+        // The field this state was built for is gone and another stands at its
+        // address: the old buffers are sized, and the old serials kept, for a
+        // different field. Retired as the sweep would have, at the last frame
+        // that named them, then built anew below.
+        retireState(*it->second, it->second->lastSeenSerial);
+        states_.erase(it);
+    }
 
     auto st = std::make_unique<State>();
+    st->ownerId  = field.id;
     st->capacity = field.capacity();
     // weak_from_this() is empty for a stack-allocated field; the sweep below
     // falls back to retire-on-absence in that case. Fields built the documented
@@ -1168,15 +1237,20 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
                         liquidRetire_.end());
 
     if (!densitySetRetire_.empty() && densityPool_ != VK_NULL_HANDLE) {
+        bool freed = false;
         auto it = densitySetRetire_.begin();
         while (it != densitySetRetire_.end()) {
             if (it->serial + impl::kFramesInFlight <= serial) {
                 vkFreeDescriptorSets(ctx_.device(), densityPool_, 1, &it->set);
                 it = densitySetRetire_.erase(it);
+                freed = true;
             } else {
                 ++it;
             }
         }
+        // Sets are back in the pool, and a field that was refused its pair may be given it now.
+        if (freed)
+            for (auto& entry : states_) entry.second->densityFailed = false;
     }
 
     for (const Rec& r : fields) {
@@ -2055,51 +2129,7 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
         const bool absent = st.lastSeenSerial != serial;
         const bool dead = st.ownerTracked ? st.owner.expired() : absent;
         if (absent && dead) {
-            for (auto& b : st.positions) retire(b);
-            retire(st.devPositions);
-            retire(st.devPrevPositions);
-            for (auto& b : st.counts) retire(b);
-            for (auto& b : st.indirect) retire(b);
-            for (auto& b : st.bbIndirect) retire(b);
-            for (auto& b : st.heights) retire(b);
-            retire(st.orientations);
-            for (auto& b : st.attributes) retire(b);
-            // The exported allocation cannot go through the renderer's retire
-            // queue (that takes Buffers; this one is outside VMA), so it takes
-            // the same rule by hand. The application's CUDA import of it is the
-            // application's to release — dropping a field whose handle is still
-            // imported is its bug, not one this sweep can fix.
-            if (st.posExt.handle != VK_NULL_HANDLE) {
-                extRetire_.push_back({st.posExt, serial});
-                st.posExt = vulkan::ExternalBuffer{};
-            }
-            if (st.attrExt.handle != VK_NULL_HANDLE) {
-                extRetire_.push_back({st.attrExt, serial});
-                st.attrExt = vulkan::ExternalBuffer{};
-            }
-            // The set goes back to the pool by hand — the pool is exactly
-            // kMaxDensityFields deep, so leaking a set would cap the scene at
-            // four dust fields for the life of the process rather than four at
-            // a time. Safe here for the same reason the buffers are: the state
-            // is only swept once no in-flight frame can still name it.
-            if (st.densitySet != VK_NULL_HANDLE) {
-                densitySetRetire_.push_back({st.densitySet, serial});
-                st.densitySet = VK_NULL_HANDLE;
-            }
-            if (st.convertSet != VK_NULL_HANDLE) {
-                densitySetRetire_.push_back({st.convertSet, serial});
-                st.convertSet = VK_NULL_HANDLE;
-            }
-            // R8's set comes out of the same pool and goes back by the same
-            // rule; leaking it would cap the process at four marching fields.
-            if (st.marchSet != VK_NULL_HANDLE) {
-                densitySetRetire_.push_back({st.marchSet, serial});
-                st.marchSet = VK_NULL_HANDLE;
-            }
-            if (st.smoke) smokeRetire_.push_back({std::move(st.smoke), serial});
-            if (st.liquid) liquidRetire_.push_back({std::move(st.liquid), serial});
-            retire(st.density);
-            retire(st.densityLin);
+            retireState(st, serial);
             it = states_.erase(it);
         } else {
             ++it;

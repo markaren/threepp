@@ -71,6 +71,23 @@ TEST_CASE("ConveyorConfig encodes and decodes every field") {
     CHECK(partial->smooth);// untouched default
 }
 
+TEST_CASE("a hand-written conveyor config reads its booleans the way every Config does") {
+
+    // `true` and `false` as well as `1` and `0`.
+    const auto spelled = ConveyorConfig::decode("reverse=true;smooth=false;separator=1;frame=0");
+    REQUIRE(spelled.has_value());
+    CHECK(spelled->reverse);
+    CHECK_FALSE(spelled->smooth);
+    CHECK(spelled->separator);
+    CHECK_FALSE(spelled->frame);
+
+    // Anything else is unreadable and leaves the field's default, which for
+    // `smooth` and `frame` is ON.
+    const auto garbled = ConveyorConfig::decode("reverse=maybe;smooth=maybe;separator=maybe;frame=maybe");
+    REQUIRE(garbled.has_value());
+    CHECK(*garbled == ConveyorConfig{});
+}
+
 TEST_CASE("per-waypoint config lives on the waypoint node and defaults to absent") {
 
     Scene scene;

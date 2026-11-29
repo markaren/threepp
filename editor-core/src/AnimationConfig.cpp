@@ -58,9 +58,9 @@ std::optional<AnimationConfig> AnimationConfig::decode(const std::string& text) 
 
     codec::parsePairs(text, [&](std::string_view key, std::string_view value) {
         if (key == "autoplay") {
-            config.autoplay = value != "0";
+            config.autoplay = toBool(value, config.autoplay);
         } else if (key == "loop") {
-            config.loop = value != "0";
+            config.loop = toBool(value, config.loop);
         } else if (key == "speed") {
             config.speed = toFloat(value, config.speed);
         } else if (key == "clip") {

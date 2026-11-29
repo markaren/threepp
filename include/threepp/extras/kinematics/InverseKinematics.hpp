@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -234,6 +236,14 @@ namespace threepp {
             IkResult result;
             const size_t n = dofs_.size();
             if (n == 0) return result;
+
+            // q is indexed by global DOF and written at every solved one.
+            const size_t needed = *std::ranges::max_element(dofs_) + 1;
+            if (q.size() < needed) {
+                throw std::invalid_argument(
+                        "IkSolver::solve: the joint vector has " + std::to_string(q.size()) +
+                        " entries, and the chain reaches DOF " + std::to_string(needed - 1));
+            }
 
             const std::vector<float> q0 = q;
             const float w = options_.orientationWeight;

@@ -9,6 +9,7 @@
 
 using namespace threepp;
 
+Mapping Texture::DEFAULT_MAPPING = Mapping::UV;
 
 Texture::EncodedImage Texture::EncodedImage::from(std::vector<unsigned char> bytes, bool flipY) {
 

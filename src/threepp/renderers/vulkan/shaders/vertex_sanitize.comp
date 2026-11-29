@@ -16,16 +16,26 @@
 //
 // Repair, not rejection: dropping the geometry is not available here (the
 // renderer has no clean previous frame to fall back to when the producer owns
-// the memory), so a bad vertex is COLLAPSED to the first component of its own
-// triangle — a zero-area degenerate, which a BLAS build handles fine and which
-// keeps neighbouring triangles intact. If that anchor is itself non-finite the
-// whole triangle collapses to the origin. A degenerate triangle is invisible;
+// the memory), so a bad vertex is COLLAPSED onto the first finite vertex of its
+// group of three. In a triangle soup the group is the triangle, so the result
+// is a zero-area degenerate, which a BLAS build handles fine and which keeps
+// neighbouring triangles intact. If none of the three is finite, all of them
+// go to the origin: a degenerate too. A degenerate triangle is invisible;
 // a NaN is a device reset. Note this repairs a `0/0` in a marching-cubes
 // gradient into a hole, it does not hide it — the intent is that a bad frame
 // looks wrong rather than killing the process.
 //
-// One thread per VERTEX (not per triangle): the anchor is recomputed per lane
-// from the triangle base so there is no cross-lane dependency and no barrier.
+// An indexed mesh is where this makes no degenerate: three consecutive
+// vertices need not form a triangle there, so the repaired vertex becomes a
+// finite point of the same object that the triangles using it were not drawn
+// to, and they are stretched toward it. That looks wrong, and builds safely,
+// which is all the pass promises.
+//
+// One thread per GROUP of three vertices, reading and writing that group alone,
+// so no thread depends on what another has rewritten in the same dispatch (a
+// lane per vertex read its neighbours' vertices while they were rewriting them,
+// and a vertex half rewritten, some components new and some old, can read as
+// finite). There is no barrier.
 
 layout(local_size_x = 64) in;
 
@@ -40,33 +50,45 @@ layout(push_constant) uniform Pc {
     uint vertexCount;
 } pc;
 
+// isnan/isinf and not `x == x`: the compiler is free to assume finiteness
+// under fast-math and fold the self-comparison away. These two are the
+// spelling the SPIR-V validator keeps.
+bool finite3(float x, float y, float z) {
+    return !isnan(x) && !isnan(y) && !isnan(z) &&
+           !isinf(x) && !isinf(y) && !isinf(z);
+}
+
 void main() {
-    const uint i = gl_GlobalInvocationID.x;
-    if (i >= pc.vertexCount) return;
+    // The group's first vertex. A soup's last group may be short: only the live
+    // vertices are read or written.
+    const uint v0 = gl_GlobalInvocationID.x * 3u;
+    if (v0 >= pc.vertexCount) return;
+    const uint n = min(3u, pc.vertexCount - v0);
 
-    const uint b = i * 3u;
-    const float x = posBuf.v[b + 0u];
-    const float y = posBuf.v[b + 1u];
-    const float z = posBuf.v[b + 2u];
+    // The first finite vertex of the group, and whether any is not.
+    uint first = 3u;
+    bool bad   = false;
+    for (uint k = 0u; k < n; ++k) {
+        const uint b = (v0 + k) * 3u;
+        if (finite3(posBuf.v[b + 0u], posBuf.v[b + 1u], posBuf.v[b + 2u])) {
+            if (first == 3u) first = k;
+        } else {
+            bad = true;
+        }
+    }
+    if (!bad) return;
 
-    // isnan/isinf and not `x == x`: the compiler is free to assume finiteness
-    // under fast-math and fold the self-comparison away. These two are the
-    // spelling the SPIR-V validator keeps.
-    if (!isnan(x) && !isnan(y) && !isnan(z) &&
-        !isinf(x) && !isinf(y) && !isinf(z)) return;
-
-    // Anchor = vertex 0 of this vertex's triangle. Non-indexed soup and indexed
-    // geometry alike: the worst case for an indexed mesh is that the anchor is
-    // some other triangle's first vertex, which is still a finite point in the
-    // same object, and the resulting degenerate is still zero-area.
-    const uint tri = (i / 3u) * 3u * 3u;
-    const float ax = posBuf.v[tri + 0u];
-    const float ay = posBuf.v[tri + 1u];
-    const float az = posBuf.v[tri + 2u];
-    const bool anchorOk = !isnan(ax) && !isnan(ay) && !isnan(az) &&
-                          !isinf(ax) && !isinf(ay) && !isinf(az);
-
-    posBuf.v[b + 0u] = anchorOk ? ax : 0.0;
-    posBuf.v[b + 1u] = anchorOk ? ay : 0.0;
-    posBuf.v[b + 2u] = anchorOk ? az : 0.0;
+    // Where the bad ones go: onto that vertex, or the origin when there is none.
+    vec3 anchor = vec3(0.0);
+    if (first < 3u) {
+        const uint b = (v0 + first) * 3u;
+        anchor = vec3(posBuf.v[b + 0u], posBuf.v[b + 1u], posBuf.v[b + 2u]);
+    }
+    for (uint k = 0u; k < n; ++k) {
+        const uint b = (v0 + k) * 3u;
+        if (finite3(posBuf.v[b + 0u], posBuf.v[b + 1u], posBuf.v[b + 2u])) continue;
+        posBuf.v[b + 0u] = anchor.x;
+        posBuf.v[b + 1u] = anchor.y;
+        posBuf.v[b + 2u] = anchor.z;
+    }
 }

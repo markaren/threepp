@@ -136,8 +136,18 @@ namespace threepp::uav {
 
         /// One SITL frame: latch throttle commands, run exactly one substep,
         /// and report the resulting state (NED / FRD, per the JSON protocol).
+        /// A frame with the same frame_count as the last one is SITL asking
+        /// again (it re-sends a frame that has had no answer): it gets the last
+        /// state back and the world stays where it is. The frame_rate it
+        /// declares is not compared with the one this was built at: SITL follows
+        /// the timestamps of the replies, which count this rate's substeps.
         void step(const ServoInput& in, FdmState& out) {
             using namespace ::physx;
+
+            if (haveFrame_ && in.frameCount == lastFrame_) {
+                out = lastState_;
+                return;
+            }
 
             const float maxThrustPerMotor =
                     params_.thrustToWeight * params_.mass * 9.80665f / 4.f;
@@ -185,6 +195,10 @@ namespace threepp::uav {
             out.rangefinderM = raycastAgl(pose);
             out.batteryV = params_.batteryVolts;
             out.batteryA = 4.0 * (throttle_[0] + throttle_[1] + throttle_[2] + throttle_[3]);
+
+            lastFrame_ = in.frameCount;
+            lastState_ = out;
+            haveFrame_ = true;
         }
 
         /// Steady wind (threepp world frame) + gustiness [0..1]. Gusts modulate
@@ -212,6 +226,7 @@ namespace threepp::uav {
             for (auto& c : cmd_) c = 0.f;
             imu_.reset();
             frames_ = 0;
+            haveFrame_ = false;// the new run's first frame is new, whatever its count
         }
 
         /// Filtered throttle 0..1 of one motor (visual rotor spin + HUD).
@@ -287,6 +302,10 @@ namespace threepp::uav {
         float yawSign_[4] = {};
         ::physx::PxVec3 motorPosLocal_[4];
         std::uint64_t frames_ = 0;
+        // The last frame answered, and the answer: what a repeat of it gets.
+        bool haveFrame_ = false;
+        std::uint32_t lastFrame_ = 0;
+        FdmState lastState_{};
     };
 
 }// namespace threepp::uav

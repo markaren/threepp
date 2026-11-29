@@ -473,17 +473,21 @@ namespace threepp::vulkan::impl {
         DrawFacts drawFacts;
     };
 
+    // An entry across two builds. The mesh's id is part of it: a mesh freed and
+    // another allocated at its address in between is another entry, and must
+    // not take over the dead one's motion history.
     struct EntryKey {
-        const Mesh* mesh;
-        uint32_t    instanceIndex;
+        const Mesh*  mesh;
+        unsigned int meshId;
+        uint32_t     instanceIndex;
         bool operator==(const EntryKey& o) const noexcept {
-            return mesh == o.mesh && instanceIndex == o.instanceIndex;
+            return mesh == o.mesh && meshId == o.meshId && instanceIndex == o.instanceIndex;
         }
     };
     struct EntryKeyHash {
         size_t operator()(const EntryKey& k) const noexcept {
             const auto h1 = std::hash<const void*>{}(k.mesh);
-            const auto h2 = std::hash<uint32_t>{}(k.instanceIndex);
+            const auto h2 = std::hash<uint64_t>{}((uint64_t(k.meshId) << 32) | k.instanceIndex);
             return h1 ^ (h2 + 0x9e3779b9u + (h1 << 6) + (h1 >> 2));
         }
     };

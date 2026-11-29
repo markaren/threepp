@@ -22,11 +22,13 @@
 #include "threepp/renderers/gl/GLCapabilities.hpp"
 #include "threepp/renderers/gl/GLObjects.hpp"
 #include "threepp/renderers/gl/GLTextures.hpp"
+#include "threepp/renderers/gl/GLUtils.hpp"
 
 #include "threepp/textures/CubeDepthTexture.hpp"
 
 
 #include <cmath>
+#include <unordered_set>
 #include "threepp/renderers/gl/GLLog.hpp"
 
 using namespace threepp;
@@ -82,6 +84,31 @@ struct GLShadowMap::Impl {
     // Depth materials for alpha-cutout casters, one per SOURCE material.
     std::unordered_map<std::string, std::shared_ptr<MeshDepthMaterial>> _cutoutDepthMaterials;
 
+    // The source materials the two caches above are keyed on. An entry goes when
+    // its source is disposed: the cutout depth material carries the source's map
+    // and alphaMap, and would hold them, its program and its slot for as long as
+    // the renderer lives. The listener holds a raw `this`, and a source material
+    // can outlive the renderer, so ~Impl drops every subscription.
+    struct SourceMaterialListener: EventListener {
+
+        explicit SourceMaterialListener(Impl* scope): scope_(scope) {}
+
+        void onEvent(Event& event) override {
+
+            const auto material = std::any_cast<Material*>(event.target);
+
+            material->removeEventListener("dispose", *this);
+
+            scope_->forgetSource(material);
+        }
+
+    private:
+        Impl* scope_;
+    };
+
+    SourceMaterialListener onSourceDispose_{this};
+    std::unordered_set<Material*> _watchedSources;
+
     int _maxTextureSize;
 
     std::shared_ptr<Mesh> fullScreenMesh;
@@ -106,6 +133,36 @@ struct GLShadowMap::Impl {
         fullScreenTri->setAttribute("position", FloatBufferAttribute::create({-1, -1, 0.5, 3, -1, 0.5, -1, 3, 0.5}, 3));
 
         fullScreenMesh = Mesh::create(fullScreenTri, shadowMaterialVertical);
+    }
+
+    ~Impl() {
+
+        for (auto* material : _watchedSources) {
+            material->removeEventListener("dispose", onSourceDispose_);
+        }
+    }
+
+    void watchSource(Material* material) {
+
+        if (_watchedSources.insert(material).second) {
+            material->addEventListener("dispose", onSourceDispose_);
+        }
+    }
+
+    void forgetSource(Material* material) {
+
+        const std::string uuid = material->uuid();
+
+        if (const auto it = _cutoutDepthMaterials.find(uuid); it != _cutoutDepthMaterials.end()) {
+            _materialCache.erase(it->second->uuid());
+            _cutoutDepthMaterials.erase(it);
+        }
+
+        for (auto& [variant, perSource] : _materialCache) {
+            perSource.erase(uuid);
+        }
+
+        _watchedSources.erase(material);
     }
 
     void VSMPass(GLRenderer& _renderer, LightShadow* shadow, Camera* camera) {
@@ -182,6 +239,7 @@ struct GLShadowMap::Impl {
         if (!cached) {
             cached = MeshDepthMaterial::create();
             cached->depthPacking = DepthPacking::RGBA;
+            watchSource(material);
         }
         // Only touch (and re-version) the material when something really moved —
         // the source's map can be swapped at runtime, e.g. a regenerated tree.
@@ -229,6 +287,7 @@ struct GLShadowMap::Impl {
 
                 cachedMaterial = result->clone();
                 materialsForVariant[keyB] = cachedMaterial;
+                watchSource(material);
             }
 
             result = cachedMaterial.get();
@@ -626,8 +685,8 @@ private:
         shadowMaterialVertical->vertexShader = shaders::ShaderChunk::instance().get("vsm_vert");
         shadowMaterialVertical->fragmentShader = shaders::ShaderChunk::instance().get("vsm_frag");
 
-        shadowMaterialVertical->defines["SAMPLE_RATE"] = std::to_string(2.f / 8.f);
-        shadowMaterialVertical->defines["HALF_SAMPLE_RATE"] = std::to_string(1.f / 8.f);
+        shadowMaterialVertical->defines["SAMPLE_RATE"] = floatToString(2.f / 8.f);
+        shadowMaterialVertical->defines["HALF_SAMPLE_RATE"] = floatToString(1.f / 8.f);
 
         shadowMaterialVertical->uniforms = {
                 {"shadow_pass", Uniform()},

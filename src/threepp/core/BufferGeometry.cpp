@@ -1,6 +1,7 @@
 
 #include "threepp/core/BufferGeometry.hpp"
 
+#include "threepp/core/AttributeView.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Matrix3.hpp"
 #include "threepp/math/Matrix4.hpp"
@@ -18,34 +19,62 @@ namespace {
 
 namespace {
 
-    std::unique_ptr<BufferAttribute> convertBufferAttribute(BufferAttribute& _attribute, const std::vector<unsigned int>& indices) {
+    // The attribute's elements in index order, in the attribute's own scalar
+    // type: a narrow attribute stays narrow, and `normalized` goes with it.
+    template<class T>
+    std::unique_ptr<BufferAttribute> convertTyped(TypedBufferAttribute<T>& attribute, const std::vector<unsigned int>& indices) {
 
-        if (_attribute.typed<float>()) {
+        const auto& array = attribute.array();
+        const auto itemSize = attribute.itemSize();
+        const auto normalized = attribute.normalized();
 
-            auto attribute = _attribute.typed<float>();
+        auto array2 = std::vector<T>(indices.size() * itemSize);
 
-            const auto& array = attribute->array();
-            const auto itemSize = attribute->itemSize();
-            const auto normalized = attribute->normalized();
+        unsigned index = 0, index2 = 0;
 
-            auto array2 = std::vector<float>(indices.size() * itemSize);
+        for (unsigned i = 0, l = indices.size(); i < l; i++) {
 
-            unsigned index = 0, index2 = 0;
+            index = indices[i] * itemSize;
 
-            for (unsigned i = 0, l = indices.size(); i < l; i++) {
+            for (auto j = 0; j < itemSize; j++) {
 
-                index = indices[i] * itemSize;
-
-                for (auto j = 0; j < itemSize; j++) {
-
-                    array2[index2++] = array[index++];
-                }
+                array2[index2++] = array[index++];
             }
-
-            return FloatBufferAttribute::create(array2, itemSize, normalized);
         }
 
+        return TypedBufferAttribute<T>::create(std::move(array2), itemSize, normalized);
+    }
+
+    std::unique_ptr<BufferAttribute> convertBufferAttribute(BufferAttribute& _attribute, const std::vector<unsigned int>& indices) {
+
+        if (auto attribute = _attribute.typed<float>()) return convertTyped(*attribute, indices);
+        if (auto attribute = _attribute.typed<unsigned int>()) return convertTyped(*attribute, indices);
+        if (auto attribute = _attribute.typed<std::uint16_t>()) return convertTyped(*attribute, indices);
+        if (auto attribute = _attribute.typed<std::int16_t>()) return convertTyped(*attribute, indices);
+        if (auto attribute = _attribute.typed<std::uint8_t>()) return convertTyped(*attribute, indices);
+        if (auto attribute = _attribute.typed<std::int8_t>()) return convertTyped(*attribute, indices);
+
         throw std::runtime_error("Unsupported operation");
+    }
+
+    // The attribute `name` as a float attribute a transform can run on. A narrow
+    // one (normal and tangent after compressAttributes) holds raw integers, so
+    // transforming it in place would store a unit vector back as 0 and 1; it is
+    // widened to float, and the float copy takes its place in the geometry.
+    TypedBufferAttribute<float>* transformable(BufferGeometry& geometry, const std::string& name) {
+
+        auto* attribute = geometry.getAttribute(name);
+
+        if (auto* typed = attribute->typed<float>()) return typed;
+
+        const FloatAttributeView view(attribute);
+        auto widened = FloatBufferAttribute::create(std::vector<float>(view.data(), view.data() + view.size()), attribute->itemSize());
+        widened->setUsage(attribute->getUsage());
+
+        auto* result = widened.get();
+        geometry.setAttribute(name, std::move(widened));
+
+        return result;
     }
 
 }// namespace
@@ -157,7 +186,7 @@ BufferGeometry& BufferGeometry::applyMatrix4(const Matrix4& matrix) {
 
     if (hasAttribute("position")) {
 
-        auto position = dynamic_cast<TypedBufferAttribute<float>*>(this->attributes_.at("position").get());
+        auto position = transformable(*this, "position");
 
         position->applyMatrix4(matrix);
 
@@ -167,7 +196,7 @@ BufferGeometry& BufferGeometry::applyMatrix4(const Matrix4& matrix) {
 
     if (hasAttribute("normal")) {
 
-        auto normal = dynamic_cast<TypedBufferAttribute<float>*>(this->attributes_.at("normal").get());
+        auto normal = transformable(*this, "normal");
 
         auto normalMatrix = Matrix3().getNormalMatrix(matrix);
 
@@ -179,7 +208,7 @@ BufferGeometry& BufferGeometry::applyMatrix4(const Matrix4& matrix) {
 
     if (hasAttribute("tangent")) {
 
-        auto tangent = dynamic_cast<TypedBufferAttribute<float>*>(this->attributes_.at("tangent").get());
+        auto tangent = transformable(*this, "tangent");
 
         tangent->transformDirection(matrix);
 
@@ -475,6 +504,8 @@ void BufferGeometry::copy(const BufferGeometry& source) {
 
     this->index_ = nullptr;
     this->attributes_.clear();
+    this->morphAttributes_.clear();
+    ++this->attributesVersion_;// the whole set is replaced, even when the source has nothing to put back
     this->groups.clear();
     this->boundingBox = std::nullopt;
     this->boundingSphere = std::nullopt;
@@ -504,6 +535,19 @@ void BufferGeometry::copy(const BufferGeometry& source) {
         this->setAttribute(name, attribute->cloneUntyped());
     }
 
+    // morph attributes
+
+    for (const auto& [name, morphAttribute] : source.morphAttributes_) {
+
+        auto& morphs = this->morphAttributes_[name];
+
+        for (const auto& attribute : morphAttribute) {
+
+            morphs.emplace_back(attribute->cloneUntyped());
+        }
+    }
+
+    this->morphTargetsRelative = source.morphTargetsRelative;
 
     // groups
 

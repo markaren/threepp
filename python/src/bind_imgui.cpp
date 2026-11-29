@@ -45,9 +45,13 @@ namespace {
         PyImgui(const Canvas& canvas, Renderer& renderer) : ImguiContext(canvas, renderer) { setup(); }
 
         void render_with(const std::function<void()>& draw) {
+            // `draw` dies with this call, whether render() returns or the draw raised.
+            struct Clear {
+                const std::function<void()>*& slot;
+                ~Clear() { slot = nullptr; }
+            } clear{current_};
             current_ = &draw;
             ImguiContext::render();
-            current_ = nullptr;
         }
 
         [[nodiscard]] bool want_capture_mouse() const { return ImGui::GetIO().WantCaptureMouse; }

@@ -88,6 +88,46 @@ def test_material_after_disposed_program_and_imgui_frame_draws(gl):
 
     assert tuple(int(v) for v in renderer.read_pixels()[H // 2, W // 2]) == (255, 0, 0)
 
+
+def test_a_draw_that_raises_reaches_the_caller_and_the_next_frame_is_whole(gl):
+    """A draw callback that raises partway through a window must close the ImGui frame it
+    opened, and the exception must still reach the caller. Left open, the frame made the
+    next NewFrame() assert (a debug ImGui) and a Vulkan overlay replay stale draw data."""
+    _, renderer, ui = gl
+    scene = tp.Scene()
+    cam = tp.PerspectiveCamera(60, W / H, 0.1, 100)
+    cam.position.z = 5
+
+    def broken():
+        tp.imgui.begin("Half")  # the raise comes before end(): the window is left open
+        tp.imgui.text("half a frame")
+        raise ValueError("ui bug")
+
+    renderer.render(scene, cam)
+    with pytest.raises(ValueError, match="ui bug"):
+        ui.render(broken)
+
+    captured = {}
+
+    def draw():
+        tp.imgui.set_next_window_pos(8, 8)
+        tp.imgui.set_next_window_size(180, 130)
+        tp.imgui.begin("Panel")
+        tp.imgui.text("hello")
+        captured["button"] = tp.imgui.button("go")
+        tp.imgui.end()
+
+    renderer.render(scene, cam)
+    ui.render(draw)
+    assert captured == {"button": False}
+    panel = renderer.read_pixels()[8:138, 8:188]
+    assert int(panel.max()) - int(panel.min()) > 40  # the panel drew
+
+    for _ in range(3):  # and it stays usable, a raise and a good frame at a time
+        with pytest.raises(ValueError, match="ui bug"):
+            ui.render(broken)
+        ui.render(draw)
+
 # NOTE: the Vulkan ImGui tests live in test_vulkan.py — a GL and a Vulkan ImGui
 # context must not be alive at the same time (two live ImGui contexts crash), and
 # this module's GL `gl` fixture is torn down before test_vulkan.py runs.

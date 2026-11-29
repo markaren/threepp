@@ -7,6 +7,7 @@ add_test_executable(EditorAnimation_test)
 add_test_executable(EditorArticulationConfig_test)
 add_test_executable(EditorCharacterConfig_test)
 add_test_executable(EditorCommands_test)
+add_test_executable(EditorConfigCodec_test)
 add_test_executable(EditorConveyorConfig_test)
 add_test_executable(EditorFlockConfig_test)
 add_test_executable(EditorDocument_test)
@@ -72,7 +73,7 @@ endif ()
 threepp_fix_physx_static_link_order()
 
 if (TARGET unofficial::omniverse-physx-sdk::sdk)
-    foreach (name Imu_test JointEncoder_test ContactSensor_test ForceTorqueSensor_test EditorPhysicsPlay_test EditorArticulationPlay_test EditorJointPlay_test EditorVehiclePlay_test EditorSensorPlay_test SoftBody_test EditorConveyor_test EditorGranular_test PhysxWorld_test PhysxVehicle_test PbdParticles_test)
+    foreach (name Imu_test JointEncoder_test ContactSensor_test ForceTorqueSensor_test QuadSim_test EditorPhysicsPlay_test EditorArticulationPlay_test EditorJointPlay_test EditorVehiclePlay_test EditorSensorPlay_test SoftBody_test EditorConveyor_test EditorGranular_test PhysxWorld_test PhysxVehicle_test PbdParticles_test)
         add_test_executable(${name})
         target_link_libraries(${name} PRIVATE unofficial::omniverse-physx-sdk::sdk)
     endforeach ()
@@ -200,7 +201,7 @@ endif ()
 # and CMake dedups, but a direct include keeps a direct link here.
 foreach (name
         EditorAnimation_test EditorArticulationConfig_test EditorArticulationPlay_test
-        EditorCharacterConfig_test EditorCommands_test EditorConvexDecomp_test
+        EditorCharacterConfig_test EditorCommands_test EditorConfigCodec_test EditorConvexDecomp_test
         EditorConveyorConfig_test EditorConveyor_test EditorDocument_test
         EditorExampleScene_test EditorFlockConfig_test EditorGranular_test
         EditorJointConfig_test EditorJointPlay_test EditorOrthoClipFit_test

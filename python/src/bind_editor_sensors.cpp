@@ -410,7 +410,7 @@ namespace threepp_py {
 
         sub.def(
                 "imu_from_object", [](const py::handle& h) -> py::object {
-                    const auto object = as_object3d(h);
+                    const auto object = as_object3d_or_null(h);
                     const auto* entry = soleSensor(object.get(), editor::SensorConfig::Type::Imu);
                     if (!entry) return py::none();
                     return handleFor<ImuHandle>(entry);
@@ -422,7 +422,7 @@ namespace threepp_py {
 
         sub.def(
                 "contact_from_object", [](const py::handle& h) -> py::object {
-                    const auto object = as_object3d(h);
+                    const auto object = as_object3d_or_null(h);
                     const auto* entry = soleSensor(object.get(), editor::SensorConfig::Type::Contact);
                     if (!entry) return py::none();
                     return handleFor<ContactHandle>(entry);
@@ -433,7 +433,7 @@ namespace threepp_py {
 
         sub.def(
                 "force_torque_from_object", [](const py::handle& h) -> py::object {
-                    const auto object = as_object3d(h);
+                    const auto object = as_object3d_or_null(h);
                     const auto* entry =
                             soleSensor(object.get(), editor::SensorConfig::Type::ForceTorque);
                     if (!entry) return py::none();
@@ -447,7 +447,7 @@ namespace threepp_py {
         sub.def(
                 "encoder_from_object",
                 [](const py::handle& h, const std::optional<std::string>& joint) -> py::object {
-                    const auto object = as_object3d(h);
+                    const auto object = as_object3d_or_null(h);
                     auto* session = playing();
                     if (!object || !session) return py::none();
                     const auto found =
@@ -493,7 +493,7 @@ namespace threepp_py {
         sub.def(
                 "encoders_from_object", [](const py::handle& h) -> std::vector<py::object> {
                     std::vector<py::object> out;
-                    const auto object = as_object3d(h);
+                    const auto object = as_object3d_or_null(h);
                     auto* session = playing();
                     if (!object || !session) return out;
                     for (const auto* entry :

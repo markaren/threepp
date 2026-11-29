@@ -2,6 +2,7 @@
 #include "threepp/renderers/gl/ProgramParameters.hpp"
 
 #include "threepp/renderers/Renderer.hpp"
+#include "threepp/renderers/gl/GLUtils.hpp"
 #include "threepp/renderers/shaders/ShaderLib.hpp"
 
 #include "threepp/materials/RawShaderMaterial.hpp"
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <sstream>
+#include <stdexcept>
 
 using namespace threepp;
 using namespace threepp::gl;
@@ -77,6 +79,11 @@ ProgramParameters::ProgramParameters(
         fShader = shader.fragmentShader;
 
     } else {
+
+        if (!shaderMaterial) {
+            throw std::runtime_error("GLRenderer cannot draw a material of type '" + material->type() +
+                                     "': it is neither one of the built-in materials nor a ShaderMaterial");
+        }
 
         vShader = shaderMaterial->vertexShader;
         fShader = shaderMaterial->fragmentShader;
@@ -394,12 +401,14 @@ std::string ProgramParameters::hash() const {
 
     s << std::to_string(premultipliedAlpha) << '\n';
 
-    s << std::to_string(alphaTest) << '\n';
+    s << floatToString(alphaTest) << '\n';
     s << std::to_string(alphaHash) << std::to_string(alphaToCoverage) << std::to_string(opaque) << '\n';
     s << std::to_string(doubleSided) << '\n';
     s << std::to_string(flipSided) << '\n';
 
     s << std::to_string(depthPacking) << '\n';
+
+    s << (index0AttributeName.has_value() ? *index0AttributeName : std::string("undefined")) << '\n';
 
     return s.str();
 }

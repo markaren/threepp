@@ -285,15 +285,19 @@ namespace {
                 py::gil_scoped_release release;// vkDeviceWaitIdle + staging copy
                 px = renderer_.readViewRGBPixels(handle);
             }
+            const size_t want = static_cast<size_t>(w) * h * 3;
+            // The renderer returns nothing for a view it cannot read; zeros would pass for
+            // a black frame.
+            if (px.size() < want) {
+                throw std::runtime_error(
+                        "VulkanRenderer.read_view_rgb_pixels: the readback returned " + std::to_string(px.size()) +
+                        " bytes for a " + std::to_string(w) + "x" + std::to_string(h) + " view (" +
+                        std::to_string(want) + " expected)");
+            }
             py::array_t<uint8_t> arr({static_cast<py::ssize_t>(h),
                                       static_cast<py::ssize_t>(w),
                                       static_cast<py::ssize_t>(3)});
-            const size_t want = static_cast<size_t>(w) * h * 3;
-            if (px.size() >= want) {
-                std::memcpy(arr.mutable_data(), px.data(), want);
-            } else {
-                std::memset(arr.mutable_data(), 0, want);
-            }
+            std::memcpy(arr.mutable_data(), px.data(), want);
             return arr;
         }
 
@@ -797,6 +801,36 @@ namespace threepp_py {
                 .value("Ids", VulkanRenderer::FrameChannel::Ids)
                 .value("Albedo", VulkanRenderer::FrameChannel::Albedo)
                 .value("SplatDepth", VulkanRenderer::FrameChannel::SplatDepth);
+
+        // Lidar returns as a dict of numpy arrays rather than a list of LidarReturn
+        // objects: a 100k-beam scan as 100k Python objects is unusable. One layout
+        // for VulkanRenderer.scan_lidar, the sensors' scan() and the sonars' last_returns().
+        auto returns_to_dict = [](const std::vector<LidarReturn>& rs) {
+            const auto n = static_cast<py::ssize_t>(rs.size());
+            py::array_t<float>   pos({n, static_cast<py::ssize_t>(3)});
+            py::array_t<float>   nrm({n, static_cast<py::ssize_t>(3)});
+            py::array_t<float>   dist(n);
+            py::array_t<float>   inten(n);
+            py::array_t<int32_t> inst(n);
+            py::array_t<int32_t> rno(n);
+            py::array_t<int32_t> rkind(n);
+            auto *pp = pos.mutable_data(), *pn = nrm.mutable_data();
+            auto *pd = dist.mutable_data(), *pi = inten.mutable_data();
+            auto *pinst = inst.mutable_data(), *prno = rno.mutable_data(),
+                 *pkind = rkind.mutable_data();
+            for (py::ssize_t i = 0; i < n; ++i) {
+                const auto& r = rs[static_cast<size_t>(i)];
+                pp[i * 3 + 0] = r.position.x; pp[i * 3 + 1] = r.position.y; pp[i * 3 + 2] = r.position.z;
+                pn[i * 3 + 0] = r.normal.x;   pn[i * 3 + 1] = r.normal.y;   pn[i * 3 + 2] = r.normal.z;
+                pd[i] = r.distance; pi[i] = r.intensity;
+                pinst[i] = r.hitInstanceId; prno[i] = r.returnNo; pkind[i] = r.returnKind;
+            }
+            py::dict d;
+            d["position"] = pos; d["normal"] = nrm; d["distance"] = dist;
+            d["intensity"] = inten; d["instance_id"] = inst;
+            d["return_no"] = rno; d["return_kind"] = rkind;
+            return d;
+        };
 
         py::class_<PyVulkanRenderer>(m, "VulkanRenderer")
                 .def(py::init([](Canvas& c, int flush) {
@@ -2703,7 +2737,7 @@ namespace threepp_py {
                 // readback (~30% GPU); the same 48k beams as one table is one
                 // trace. The sensor class remains the ergonomic path when the
                 // beams follow a pose.
-                .def("scan_lidar", [](PyVulkanRenderer& r,
+                .def("scan_lidar", [returns_to_dict](PyVulkanRenderer& r,
                                       py::array_t<float, py::array::c_style | py::array::forcecast> origins,
                                       py::array_t<float, py::array::c_style | py::array::forcecast> directions,
                                       const LidarParams& params) {
@@ -2727,36 +2761,17 @@ namespace threepp_py {
                         r.native().scanLidar(beams, out, params,
                                              params.pairedCleanTrace ? &clean : nullptr);
                     }
-                    const auto n_ = static_cast<py::ssize_t>(out.size());
-                    py::array_t<float>   pos({n_, static_cast<py::ssize_t>(3)});
-                    py::array_t<float>   nrm({n_, static_cast<py::ssize_t>(3)});
-                    py::array_t<float>   dist(n_);
-                    py::array_t<float>   inten(n_);
-                    py::array_t<int32_t> inst(n_);
-                    py::array_t<int32_t> rno(n_);
-                    py::array_t<int32_t> rkind(n_);
-                    auto *pp = pos.mutable_data(), *pn = nrm.mutable_data();
-                    auto *pdi = dist.mutable_data(), *pi = inten.mutable_data();
-                    auto *pinst = inst.mutable_data(), *prno = rno.mutable_data(),
-                         *pkind = rkind.mutable_data();
-                    for (py::ssize_t i = 0; i < n_; ++i) {
-                        const auto& q = out[static_cast<size_t>(i)];
-                        pp[i * 3 + 0] = q.position.x; pp[i * 3 + 1] = q.position.y; pp[i * 3 + 2] = q.position.z;
-                        pn[i * 3 + 0] = q.normal.x;   pn[i * 3 + 1] = q.normal.y;   pn[i * 3 + 2] = q.normal.z;
-                        pdi[i] = q.distance; pi[i] = q.intensity;
-                        pinst[i] = q.hitInstanceId; prno[i] = q.returnNo; pkind[i] = q.returnKind;
-                    }
-                    py::dict d;
-                    d["position"] = pos; d["normal"] = nrm; d["distance"] = dist;
-                    d["intensity"] = inten; d["instance_id"] = inst;
-                    d["return_no"] = rno; d["return_kind"] = rkind;
+                    py::dict d = returns_to_dict(out);
+                    // The clean leg of a paired trace, as PathTracedLidarSensor.scan() adds it.
+                    if (params.pairedCleanTrace) d["clean"] = returns_to_dict(clean);
                     return d;
                 }, py::arg("origins"), py::arg("directions"), py::arg("params") = LidarParams{},
                    "Trace an arbitrary beam table in ONE dispatch: origins (N,3) + unit "
                    "directions (N,3) -> the same dict of numpy arrays as "
                    "PathTracedLidarSensor.scan(), row i belonging to beam i (x "
                    "samples_per_beam x max_returns when those are raised; return_no > 0 is "
-                   "the real-return predicate). render() the scene once first. Use this "
+                   "the real-return predicate), with the key 'clean' too when "
+                   "params.paired_clean_trace is set. render() the scene once first. Use this "
                    "when the beams do not follow a single pose - e.g. scoring an object "
                    "from a ring of viewpoints in one round trip.");
 
@@ -2766,34 +2781,7 @@ namespace threepp_py {
         // types since the start, but nothing on the Python side could fire
         // them — DepthSensor was the only scanner, and it cannot set fog,
         // detector threshold, laser power or reference range. Returns come
-        // back as a dict of numpy arrays rather than a list of LidarReturn
-        // objects: a 100k-beam scan as 100k Python objects is unusable.
-        auto returns_to_dict = [](const std::vector<LidarReturn>& rs) {
-            const auto n = static_cast<py::ssize_t>(rs.size());
-            py::array_t<float>   pos({n, static_cast<py::ssize_t>(3)});
-            py::array_t<float>   nrm({n, static_cast<py::ssize_t>(3)});
-            py::array_t<float>   dist(n);
-            py::array_t<float>   inten(n);
-            py::array_t<int32_t> inst(n);
-            py::array_t<int32_t> rno(n);
-            py::array_t<int32_t> rkind(n);
-            auto *pp = pos.mutable_data(), *pn = nrm.mutable_data();
-            auto *pd = dist.mutable_data(), *pi = inten.mutable_data();
-            auto *pinst = inst.mutable_data(), *prno = rno.mutable_data(),
-                 *pkind = rkind.mutable_data();
-            for (py::ssize_t i = 0; i < n; ++i) {
-                const auto& r = rs[static_cast<size_t>(i)];
-                pp[i * 3 + 0] = r.position.x; pp[i * 3 + 1] = r.position.y; pp[i * 3 + 2] = r.position.z;
-                pn[i * 3 + 0] = r.normal.x;   pn[i * 3 + 1] = r.normal.y;   pn[i * 3 + 2] = r.normal.z;
-                pd[i] = r.distance; pi[i] = r.intensity;
-                pinst[i] = r.hitInstanceId; prno[i] = r.returnNo; pkind[i] = r.returnKind;
-            }
-            py::dict d;
-            d["position"] = pos; d["normal"] = nrm; d["distance"] = dist;
-            d["intensity"] = inten; d["instance_id"] = inst;
-            d["return_no"] = rno; d["return_kind"] = rkind;
-            return d;
-        };
+        // back as a dict of numpy arrays (returns_to_dict, above).
         py::class_<PathTracedLidarSensor, Object3D, Sensor,
                    std::shared_ptr<PathTracedLidarSensor>>(
                 m, "PathTracedLidarSensor",

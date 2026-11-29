@@ -119,6 +119,8 @@ void main() {
     }
 
     vec4  cC   = readSrc(px);
+    // A non-finite centre reads as no light: its luminance weighs every tap below, so a NaN here would void them all.
+    if (any(isnan(cC)) || any(isinf(cC))) cC = vec4(0.0);
     float lumC = dot(cC.rgb, LUMA);
 
     // DESPECKLE (sparse-outlier clamp) — pass 0 only, short history only.
@@ -141,6 +143,7 @@ void main() {
                 const ivec2 q = clamp(px + ivec2(dx, dy), ivec2(0), mx);
                 if (texelFetch(gbufIdsTex, q, 0).x != cid) continue;// same surface only
                 const vec3  c = imageLoad(indirectImage, q).rgb;
+                if (any(isnan(c)) || any(isinf(c))) continue;// a non-finite texel is no neighbour
                 cs += c; const float l = dot(c, LUMA); s += l; s2 += l * l; n += 1.0;
             }
             const vec3  mc = cs / max(n, 1.0);                     // neighbourhood mean colour
@@ -174,6 +177,7 @@ void main() {
                 const ivec2 q = clamp(px + ivec2(dx, dy), ivec2(0), mx);
                 if (texelFetch(gbufIdsTex, q, 0).x == 0u) continue;
                 const float l = dot(imageLoad(indirectImage, q).rgb, LUMA);
+                if (isnan(l) || isinf(l)) continue;// a non-finite texel is no sample
                 s += l; s2 += l * l; n += 1.0;
             }
             const float m = s / max(n, 1.0);
@@ -281,6 +285,8 @@ void main() {
         const float hk = atrousH(abs(dx)) * atrousH(abs(dy));     // à-trous wavelet weight
         // Center tap uses the despeckled cC (readSrc would re-read the raw outlier).
         const vec4  sq = (dx == 0 && dy == 0) ? cC : readSrc(q);
+        // A non-finite tap contributes nothing and takes no weight: its NaN luminance would make every sum below NaN.
+        if (any(isnan(sq)) || any(isinf(sq))) continue;
         const float lumQ = dot(sq.rgb, LUMA);
         const float wl = exp(-abs(lumC - lumQ) / lumPhi);// variance-guided luminance edge stop
         const float w  = wn * wz * hk * wl;

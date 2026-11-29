@@ -45,7 +45,38 @@ namespace {
         return true;
     }
 
+    // Pre-order walk below `node`: each child, then what is below it. The
+    // callback may detach nodes, so no iterator is held across it - the child
+    // list is read by index against its live size, and a child is walked into
+    // and stepped past only while it is still the child in its slot. One that
+    // left (and may be gone: removeFromParent() gives up the parent's reference)
+    // is not touched again, and the sibling that slid into its slot is next.
+    void walkBelow(Object3D& node, bool onlyVisible, const std::function<void(Object3D&)>& callback) {
+
+        for (size_t i = 0; i < node.children.size();) {
+
+            Object3D* const child = node.children[i];
+
+            if (!onlyVisible || child->visible) {
+
+                callback(*child);
+
+                if (i < node.children.size() && node.children[i] == child) {
+
+                    walkBelow(*child, onlyVisible, callback);
+                }
+            }
+
+            if (i < node.children.size() && node.children[i] == child) ++i;
+        }
+    }
+
 }// namespace
+
+// Constant-initialized: an Object3D built during another file's static
+// initialization reads these too, and must not find them unset.
+constinit Vector3 Object3D::defaultUp{0, 1, 0};
+constinit bool Object3D::defaultMatrixAutoUpdate{true};
 
 Object3D::Object3D()
     : uuid(math::generateUUID()) {
@@ -375,15 +406,24 @@ void Object3D::clear() {
 
     if (!this->children.empty()) structureChanged();
 
-    for (auto& object : this->children) {
+    // Both lists are emptied before any listener runs: a "remove" listener finds
+    // this node consistent and may add or remove children, and the owned ones
+    // stay alive until every listener has had its turn.
+    const auto removed = std::move(this->children);
+    const auto owned = std::move(this->children_);
+    this->children.clear();
+    this->children_.clear();
+
+    for (auto* object : removed) {
+
+        // A listener may have moved this child to another parent, or put it back here.
+        if (object->parent != this) continue;
+        if (!children.empty() && std::ranges::find(children, object) != children.end()) continue;
 
         object->parent = nullptr;
 
         object->dispatchEvent("remove");
     }
-
-    this->children.clear();
-    this->children_.clear();
 }
 
 void Object3D::getWorldPosition(Vector3& target) {
@@ -426,10 +466,7 @@ void Object3D::traverse(const std::function<void(Object3D&)>& callback) {
 
     callback(*this);
 
-    for (auto& c : children) {
-
-        c->traverse(callback);
-    }
+    walkBelow(*this, false, callback);
 }
 
 void Object3D::traverseVisible(const std::function<void(Object3D&)>& callback) {
@@ -438,10 +475,7 @@ void Object3D::traverseVisible(const std::function<void(Object3D&)>& callback) {
 
     callback(*this);
 
-    for (auto& c : children) {
-
-        c->traverseVisible(callback);
-    }
+    walkBelow(*this, true, callback);
 }
 
 void Object3D::traverseAncestors(const std::function<void(Object3D&)>& callback) {
@@ -636,6 +670,7 @@ Object3D::Object3D(Object3D&& source) noexcept: Object3D() {
             this->parent = p;
             source.parent = nullptr;
             std::ranges::replace(p->children, &source, this);
+            p->structureChanged();
         }
     }
 
@@ -714,10 +749,14 @@ Object3D::~Object3D() {
     //     scene->traverse(...);                     // read of freed memory
     //
     // Detaching in the destructor makes that safe without changing addRef()'s
-    // non-owning contract.
+    // non-owning contract. The parent's structure version moves too: a renderer
+    // that skips its walk while the version is unchanged would keep this node.
+    // The parent is alive here: its own destructor clears this pointer, for every
+    // child it lists, before the children it owns are destroyed.
     if (parent) {
         auto& siblings = parent->children;
         siblings.erase(std::remove(siblings.begin(), siblings.end(), this), siblings.end());
+        parent->structureChanged();
         parent = nullptr;
     }
 
