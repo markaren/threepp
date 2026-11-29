@@ -139,19 +139,22 @@ def orthonormal(R):
 
 
 def quat_of(R):
-    """(x, y, z, w) of a rotation matrix."""
-    t = R[0, 0] + R[1, 1] + R[2, 2]
+    """(x, y, z, w) of a rotation matrix: a 3x3 array, or its three rows."""
+    # on plain floats: nine reads of a numpy element cost more than the formula
+    M = R.tolist() if isinstance(R, np.ndarray) else R
+    (r00, r01, r02), (r10, r11, r12), (r20, r21, r22) = M
+    t = r00 + r11 + r22
     if t > 0.0:
         s = math.sqrt(t + 1.0) * 2.0
-        return ((R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s, 0.25 * s)
-    i = int(np.argmax([R[0, 0], R[1, 1], R[2, 2]]))
+        return ((r21 - r12) / s, (r02 - r20) / s, (r10 - r01) / s, 0.25 * s)
+    i = max(range(3), key=lambda n: M[n][n])
     j, k = (i + 1) % 3, (i + 2) % 3
-    s = math.sqrt(1.0 + R[i, i] - R[j, j] - R[k, k]) * 2.0
+    s = math.sqrt(1.0 + M[i][i] - M[j][j] - M[k][k]) * 2.0
     q = [0.0, 0.0, 0.0, 0.0]
     q[i] = 0.25 * s
-    q[j] = (R[j, i] + R[i, j]) / s
-    q[k] = (R[k, i] + R[i, k]) / s
-    q[3] = (R[k, j] - R[j, k]) / s
+    q[j] = (M[j][i] + M[i][j]) / s
+    q[k] = (M[k][i] + M[i][k]) / s
+    q[3] = (M[k][j] - M[j][k]) / s
     return tuple(q)
 
 
@@ -434,8 +437,7 @@ class StripHull:
 
     # ---- scene
     def place(self, obj):
-        o = self.p - self.R @ self.cog
-        obj.position.set(float(o[0]), float(o[1]), float(o[2]))
+        obj.position.set(*(self.p - self.R @ self.cog).tolist())
         obj.quaternion.set(*quat_of(self.R))
 
     def to_world(self, pv):
@@ -447,16 +449,27 @@ class StripHull:
         under her, least squares over the points the water was last read at. on=False takes the
         footprint away. Returns its centre (world) and the ocean's heading for her."""
         hl, hb, xc = self.excl
-        fwd = self.R[:, 0]
-        yaw_ex = math.atan2(fwd[0], fwd[2])          # the ocean's heading: forward = (sin, cos)
-        s_ex = np.array([math.cos(yaw_ex), -math.sin(yaw_ex)])
+        fx, fy, fz = self.R[:, 0].tolist()
+        yaw_ex = math.atan2(fx, fz)                  # the ocean's heading: forward = (sin, cos)
         c = self.to_world([xc, 0.0, 0.0])
         pts = self.pts if self.pts is not None else self.probe_points()
-        A = np.stack([np.ones(len(pts)), pts[:, 0] - c[0], pts[:, 2] - c[2]], axis=1)
-        h0, gx, gz = np.linalg.lstsq(A, self.water, rcond=None)[0]
+        # the plane h0 + gx dx + gz dz about the footprint's centre, by the normal equations taken about the
+        # points' own mean: numpy's lstsq costs several times as much as all of this
+        dx, dz = pts[:, 0] - c[0], pts[:, 2] - c[2]
+        n = len(pts)
+        mx, mz, mh = float(dx.sum()) / n, float(dz.sum()) / n, float(self.water.sum()) / n
+        ex, ez, eh = dx - mx, dz - mz, self.water - mh
+        sxx, sxz, szz = float(ex @ ex), float(ex @ ez), float(ez @ ez)
+        det = sxx * szz - sxz * sxz
+        if det > 1e-9 * sxx * szz:
+            sxh, szh = float(ex @ eh), float(ez @ eh)
+            gx, gz = (szz * sxh - sxz * szh) / det, (sxx * szh - sxz * sxh) / det
+            h0 = mh - gx * mx - gz * mz
+        else:                                        # the points on one line: lstsq's smallest solution
+            h0, gx, gz = np.linalg.lstsq(np.stack([np.ones(len(pts)), dx, dz], axis=1), self.water, rcond=None)[0]
         target.hull_exclusion.set_pose(float(c[0]), float(c[2]), float(h0), yaw=yaw_ex,
-                                       pitch=math.atan(gx * fwd[0] + gz * fwd[2]),
-                                       roll=math.atan(gx * s_ex[0] + gz * s_ex[1]),
+                                       pitch=math.atan(gx * fx + gz * fz),
+                                       roll=math.atan(gx * math.cos(yaw_ex) - gz * math.sin(yaw_ex)),
                                        half_length=hl if on else 0.0, half_beam=hb)
         return c, yaw_ex
 
@@ -1481,43 +1494,55 @@ class Wash:
             self.clear()
             return
         h = self.hull
-        fwd = np.array([h.R[0, 0], h.R[2, 0]])
-        fwd /= max(float(np.linalg.norm(fwd)), 1e-9)
+        # her state as plain floats: this runs for every boat every frame, and on two or three numbers numpy's
+        # cost a call would be most of it
+        (r00, r01, r02), (r10, r11, r12), (r20, r21, r22) = h.R.tolist()
+        px, py, pz = h.p.tolist()
+        vx, vy, vz = h.v.tolist()
+        gx, gy, gz = h.cog.tolist()
+
+        def world(a):                          # h.to_world
+            x, y, z = float(a[0]) - gx, float(a[1]) - gy, float(a[2]) - gz
+            return px + r00 * x + r01 * y + r02 * z, py + r10 * x + r11 * y + r12 * z, pz + r20 * x + r21 * y + r22 * z
+
+        n = max(math.hypot(r00, r20), 1e-9)
+        fx, fz = r00 / n, r20 / n              # her heading on the water
         loa = h.spec["principal"]["loa"]
         # she sits a length inside its leading edge; the rest of it lies astern
-        c = h.p[[0, 2]] - fwd * (0.5 * self.size - 0.08 * self.size - loa)
-        self.patch.set(float(c[0]), float(c[1]), float(self.size))
+        back = 0.5 * self.size - 0.08 * self.size - loa
+        self.patch.set(px - fx * back, pz - fz * back, float(self.size))
         texel = self.size / max(self.ocean.wake_field.resolution, 1)
         self.ripples = getattr(self.ocean.wake_field, "ripple_resolution", 0) > 0
         if self.ripples:                       # her waves' window: she sits a fifth of it inside its leading edge
-            cr = h.p[[0, 2]] - fwd * (0.3 * self.ripple_size)
-            self.patch.set_ripples(float(cr[0]), float(cr[1]), float(self.ripple_size))
+            back = 0.3 * self.ripple_size
+            self.patch.set_ripples(px - fx * back, pz - fz * back, float(self.ripple_size))
         self.t += dt
         for name in [n for n in self.last if n.startswith("put:") and n not in self.put_names]:
             del self.last[name]                # it was not put last frame: its trail has ended
         self.put_names = set()
-        u = float(h.R[:, 0] @ h.v)
-        vb = h.v[[0, 2]]
+        u = r00 * vx + r10 * vy + r20 * vz
         widest = 0.0
 
         for k, (name, at, force, r0, jet) in enumerate(self.drive.thrusts(u) if self.drive is not None else ()):
-            t = float(np.linalg.norm(force))
+            ax, ay, az = float(force[0]), float(force[1]), float(force[2])
+            t = math.sqrt(ax * ax + ay * ay + az * az)
             if t < 1e-3:
                 self.last.pop(name, None)
                 self.last.pop(name + "_disc", None)
                 self.last.pop(name + "_film", None)
                 continue
-            line = -(h.R @ (np.asarray(force, float) / t))       # the race runs against the force (world)
-            d = line[[0, 2]]
-            d /= max(float(np.linalg.norm(d)), 1e-9)
-            q = h.to_world(at)
-            depth = float(self.ocean.sample_height(float(q[0]), float(q[2]), h.mask)) - float(q[1])
+            dx = -(r00 * ax + r01 * ay + r02 * az) / t           # the race runs against the force (world)
+            dz = -(r20 * ax + r21 * ay + r22 * az) / t
+            n = max(math.hypot(dx, dz), 1e-9)
+            dx, dz = dx / n, dz / n
+            qx, qy, qz = world(at)
+            depth = float(self.ocean.sample_height(qx, qz, h.mask)) - qy
             if depth < -r0:                                      # out of the water: it draws air and makes no race
                 self.last.pop(name, None)
                 self.last.pop(name + "_disc", None)
                 self.last.pop(name + "_film", None)
                 continue
-            w = race(t, -float(vb @ d), math.pi * r0 * r0, jet)
+            w = race(t, -(vx * dx + vz * dz), math.pi * r0 * r0, jet)
             if w < 0.02:
                 self.last.pop(name, None)
                 self.last.pop(name + "_disc", None)
@@ -1528,9 +1553,10 @@ class Wash:
             rs = r0 + self.SPREAD * run
             ws = w * r0 / rs                                     # momentum kept, spread over the wider race
             ts = run / max(0.5 * (w + ws), 1e-3)
-            p = q[[0, 2]] - vb * ts + d * run                    # where that water is when it gets there
             a, b = 1.7 * self.t + 2.4 * k, 3.1 * self.t + 4.1 * k
-            p = p + np.array([-d[1], d[0]]) * (self.WANDER * rs * (math.sin(a) + 0.6 * math.sin(b)) / 1.6)
+            stray = self.WANDER * rs * (math.sin(a) + 0.6 * math.sin(b)) / 1.6
+            # where that water is when it gets there
+            p = (qx - vx * ts + dx * run - dz * stray, qz - vz * ts + dz * run + dx * stray)
             fr = self.air * w * w / (self.G * max(cover, 0.02))
             aer = 1.0 - math.exp(-(fr / 2.5) ** 2)
             foam = 1.0 - math.exp(-max(fr - 1.5, 0.0) ** 2 / 20.0)
@@ -1542,15 +1568,15 @@ class Wash:
                 aer = self.JET_AIR * x
                 foam = self.JET_FILM * x * x                     # the film comes up where the cloud is dense
                 widest = max(widest, self.JET_WIDEN * rs)
-                self._put(name + "_film", p, d * ws, max(rs, 1.25 * texel), foam, 0.0, 0.0, 0.0)
-                self._put(name, p, d * ws, max(self.JET_WIDEN * rs, 1.25 * texel), 0.0, aer, turb, min(turb / 0.05, 1.0))
+                self._put(name + "_film", p, (dx * ws, dz * ws), max(rs, 1.25 * texel), foam, 0.0, 0.0, 0.0)
+                self._put(name, p, (dx * ws, dz * ws), max(self.JET_WIDEN * rs, 1.25 * texel), 0.0, aer, turb, min(turb / 0.05, 1.0))
                 if os.environ.get("JET_WAKE_DEBUG") and int(self.t / 2.0) != int((self.t - dt) / 2.0):
                     print(f"[jetwake] {h.boat} t {self.t:.1f} u {u:.2f} race {w:.2f} cover {cover:.3f} fr {fr:.1f} "
                           f"rs {rs:.3f} air {aer:.3f} film {foam:.3f}", flush=True)
             else:
-                self._put(name, p, d * ws, max(rs, 1.25 * texel), foam, aer, turb, min(turb / 0.05, 1.0))
+                self._put(name, p, (dx * ws, dz * ws), max(rs, 1.25 * texel), foam, aer, turb, min(turb / 0.05, 1.0))
             if run > 2.0 * r0:                                   # over the disc: its air, through the water above it
-                self._put(name + "_disc", q[[0, 2]], d * (0.4 * w), max(1.3 * r0, 1.25 * texel), 0.0,
+                self._put(name + "_disc", (qx, qz), (dx * (0.4 * w), dz * (0.4 * w)), max(1.3 * r0, 1.25 * texel), 0.0,
                           0.6 * aer * math.exp(-1.2 * cover), 0.0, 0.0)
             else:
                 self.last.pop(name + "_disc", None)
@@ -1575,8 +1601,8 @@ class Wash:
             turb = 0.07 * abs(u)
             if self.transom and u > 0.0:                         # TR_*: on her transom's own Froude number instead
                 Lh = self.lines
-                q = h.to_world([Lh["x_transom"], Lh["keel_transom"], 0.0])
-                tt = max(float(self.ocean.sample_height(float(q[0]), float(q[2]), h.mask)) - float(q[1]), 0.02)
+                qx, qy, qz = world((Lh["x_transom"], Lh["keel_transom"], 0.0))
+                tt = max(float(self.ocean.sample_height(qx, qz, h.mask)) - qy, 0.02)
                 ft = u / math.sqrt(self.G * tt)
                 dry = smoothstep(self.TR_DRY[0], self.TR_DRY[1], ft)
                 eddy = smoothstep(self.TR_EDDY[0], self.TR_EDDY[1], ft) * (1.0 - dry)
@@ -1585,8 +1611,8 @@ class Wash:
                 turb = max(turb, 0.15 * u * eddy)                # the eddy churns at a share of her speed (assumed)
                 self.report["transom"] = {"T": tt, "F_T": ft, "dry": dry, "eddy": eddy}
             for k, z in enumerate((-zs, zs) if zs > 0.0 else (0.0,)):
-                q = h.to_world([xc - math.copysign(hl, u), h.design["waterline_y_at_x0"], z])
-                self._put(f"hull_{k}", q[[0, 2]], 0.15 * vb, max(rh, 1.25 * texel), foam, air, turb, lane)
+                qx, _, qz = world((xc - math.copysign(hl, u), h.design["waterline_y_at_x0"], z))
+                self._put(f"hull_{k}", (qx, qz), (0.15 * vx, 0.15 * vz), max(rh, 1.25 * texel), foam, air, turb, lane)
         else:
             for k in range(2):
                 self.last.pop(f"hull_{k}", None)
@@ -1612,13 +1638,13 @@ class Wash:
                 for j, z in enumerate(zs):
                     q = h.to_world([x, wl, z])
                     self._put(f"thick_{k}_{j}", q[[0, 2]], (0.0, 0.0), r, 0.0, 0.0, 0.0, 0.0,
-                              axis=fwd * half, draft=d, flux=-u * dA / len(zs))
+                              axis=(fx * half, fz * half), draft=d, flux=-u * dA / len(zs))
             if tr is not None:                 # what her transom leaves open, closed over U^2 / g behind it (ASSUMED)
                 l = max(u * u / self.G, tr[3])
                 for j, z in enumerate(zs):
                     q = h.to_world([tr[0] - 0.5 * l, wl, z])
                     self._put(f"thick_close_{j}", q[[0, 2]], (0.0, 0.0), 0.5 * tr[3], 0.0, 0.0, 0.0, 0.0,
-                              axis=fwd * (0.5 * l), draft=tr[2], flux=-u * tr[1] / len(zs))
+                              axis=(fx * (0.5 * l), fz * (0.5 * l)), draft=tr[2], flux=-u * tr[1] / len(zs))
 
         # her weight on the water, laid out along her hulls: what makes her waves
         elif self.ripples:
@@ -1629,7 +1655,8 @@ class Wash:
                 # (1 - e^(-kT)) / kT, which the wake field applies to each strip's push at its own draft.
                 self.drafts = self.strip_drafts() if self.waves_draft else [0.0] * len(self.strips)
             wl = h.design["waterline_y_at_x0"]
+            weight = h.mass * self.G
             for k, (x, z, share, r, half) in enumerate(self.strips):
-                q = h.to_world([x, wl, z])
-                self._put(f"weight_{k}", q[[0, 2]], (0.0, 0.0), r, 0.0, 0.0, 0.0, 0.0,
-                          push=h.mass * self.G * share, axis=fwd * half, draft=self.drafts[k])
+                qx, _, qz = world((x, wl, z))
+                self._put(f"weight_{k}", (qx, qz), (0.0, 0.0), r, 0.0, 0.0, 0.0, 0.0,
+                          push=weight * share, axis=(fx * half, fz * half), draft=self.drafts[k])
