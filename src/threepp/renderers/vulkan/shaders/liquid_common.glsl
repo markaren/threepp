@@ -396,21 +396,6 @@ vec3 bodyVertex(LBody B, uint k) {
     const vec3 off = was - B.pivot.xyz - bodyTurned(B, r, -fdt);// what of the last pose the turn leaves out
     return B.pivot.xyz + bodyTurned(B, r, gStepT) - off * (gStepT / fdt);
 }
-vec3 bodyVertexVelocity(LBody B, uint k) {
-    if (bodyFree(B)) {
-        Vec4Buf S = Vec4Buf(G.bodyState);
-        const uint s = bodySlot(B);
-        return S.v[s + 2u].xyz + cross(S.v[s + 3u].xyz, quatRotate(S.v[s + 1u], bodyLocalVertex(B, k)));
-    }
-    const uint  i   = B.mesh.x + k;
-    const float fdt = G.head3.y;
-    if (fdt <= 0.0) return vec3(0.0);
-    const vec3 now = Vec4Buf(G.bodyNow).v[i].xyz, was = Vec4Buf(G.bodyWas).v[i].xyz;
-    if (dot(B.spin.xyz, B.spin.xyz) <= 0.0) return (now - was) / fdt;
-    const vec3 r   = now - B.pivot.xyz;
-    const vec3 off = was - B.pivot.xyz - bodyTurned(B, r, -fdt);
-    return cross(B.spin.xyz, bodyTurned(B, r, gStepT)) - off / fdt;
-}
 // The part of vertex k's velocity its body's turn gives it (zero for a body that does not turn).
 vec3 bodyVertexTurn(LBody B, uint k) {
     if (bodyFree(B)) {

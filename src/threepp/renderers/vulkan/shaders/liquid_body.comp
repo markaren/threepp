@@ -133,6 +133,30 @@ vec3 latticeVertex(LBody B, uint k) {
     return bodyFree(B) ? bodyLocalVertex(B, k) : bodyPosed(B) ? bodyLocalVertex(B, k) - B.pivot.xyz : bodyVertex(B, k);
 }
 
+// Vertex k's velocity. It and the weighted sum of it below are precise: without that they came out a last bit apart
+// from one run to the next, the inputs the same to the bit, and two runs of one splash parted. Here and not in
+// liquid_common.glsl: from there the compiler carried the qualifier into other shaders.
+vec3 bodyVertexVelocity(LBody B, uint k) {
+    if (bodyFree(B)) {
+        Vec4Buf S = Vec4Buf(G.bodyState);
+        const uint s = bodySlot(B);
+        return S.v[s + 2u].xyz + cross(S.v[s + 3u].xyz, quatRotate(S.v[s + 1u], bodyLocalVertex(B, k)));
+    }
+    const uint  i   = B.mesh.x + k;
+    const float fdt = G.head3.y;
+    if (fdt <= 0.0) return vec3(0.0);
+    const vec3 now = Vec4Buf(G.bodyNow).v[i].xyz, was = Vec4Buf(G.bodyWas).v[i].xyz;
+    precise vec3 v;
+    if (dot(B.spin.xyz, B.spin.xyz) <= 0.0) {
+        v = (now - was) / fdt;
+    } else {
+        const vec3 r   = now - B.pivot.xyz;
+        const vec3 off = was - B.pivot.xyz - bodyTurned(B, r, -fdt);
+        v              = cross(B.spin.xyz, bodyTurned(B, r, gStepT)) - off / fdt;
+    }
+    return v;
+}
+
 // A thread's place in a pass of one thread an element, its workgroups in rows of at most 65535 (LiquidGrid's
 // bodyGroups).
 uint flatId() { return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x; }
@@ -166,7 +190,7 @@ void main() {
             const uint key = K.v[vi];
             float      d   = band;
             const bool free = bodyFree(B), posed = !free && bodyPosed(B);
-            vec3       vel  = free || posed ? vec3(0.0) : B.vel.xyz;
+            precise vec3 vel = free || posed ? vec3(0.0) : B.vel.xyz;
             if (key != 0xFFFFFFFFu) {
                 const uint t  = key & 0xFFFFFu;
                 const uint i0 = T.v[3u * (B.mesh.z + t)], i1 = T.v[3u * (B.mesh.z + t) + 1u], i2 = T.v[3u * (B.mesh.z + t) + 2u];
