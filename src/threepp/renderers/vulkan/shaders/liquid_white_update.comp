@@ -56,28 +56,45 @@ void main() {
     float       life  = s1.w;
     const float dt    = G.white2.w;
     if (dt > 0.0) {
-        const vec3  xc  = (x - gBox) / gH;
-        const float phi = sampleCells(FloatBuf(G.surface), xc);
-        const vec3  u   = sampleFaces(Vec4Buf(pc.parity == 0u ? G.vel0 : G.vel1), xc);
+        // One made this frame was made at some moment in it (liquid_white_spawn.comp makes a frame's all at once): it
+        // moves for the part of the frame after that, so an air stone lets out a stream, not a burst a frame.
+        const float span = fresh ? dt * hash3(uvec3(id, pc.serial, 101u)).x : dt;
+        const vec3  xc   = (x - gBox) / gH;
+        const float phi  = sampleCells(FloatBuf(G.surface), xc);
+        const vec3  u    = sampleFaces(Vec4Buf(pc.parity == 0u ? G.vel0 : G.vel1), xc);
         if (phi > 0.5 * gH) {
             kind = 1;
-            v += gGravity * dt;
-            v *= exp(-G.white4.y * dt);
+            v += gGravity * span;
+            v *= exp(-G.white4.y * span);
+            x += v * span;
         } else if (phi < -1.5 * gH) {
             kind = 3;
-            v = u + (v - u) * exp(-G.white4.x * dt) - G.white3.w * gGravity * dt;
-            // Pushed toward lower pressure as the water is, twice as hard: a bubble weighs next to nothing and moves
-            // the water round it as if half its own volume of water. Still water's part of that is its buoyancy,
-            // given above; what is left draws it into a vortex's core, where the water's spin lowers the pressure.
-            vec3 gp;
-            if (waterPressureGradient(xc, gp)) v -= 2.0 * (gp / gDt - gGravity) * dt;
+            // In steps no longer than the solver's, each with the water's velocity and pressure where the last left
+            // it. The frame's push taken at once was a kick the size of the frame: near a propeller's blades metres
+            // a second, which at 30 frames a second threw an air stone's bubbles about the tank and down onto its
+            // floor, where at 240 they rose into the propeller.
+            Vec4Buf     V = Vec4Buf(pc.parity == 0u ? G.vel0 : G.vel1);
+            const int   n = clamp(int(ceil(span / gDt - 1e-3)), 1, 32);
+            const float h = span / float(n);
+            for (int k = 0; k < n; ++k) {
+                const vec3 xk = (x - gBox) / gH;
+                const vec3 uk = k == 0 ? u : sampleFaces(V, xk);
+                v             = uk + (v - uk) * exp(-G.white4.x * h) - G.white3.w * gGravity * h;
+                // Pushed toward lower pressure as the water is, twice as hard: a bubble weighs next to nothing and
+                // moves the water round it as if half its own volume of water. Still water's part of that is its
+                // buoyancy, given above; what is left draws it into a vortex's core, where the water's spin lowers
+                // the pressure.
+                vec3 gp;
+                if (waterPressureGradient(xk, gp)) v -= 2.0 * (gp / gDt - gGravity) * h;
+                x += v * h;
+            }
         } else {
             kind = 2;
             v = u;
             if (nearOpenSide(x)) life = min(life, 0.4);// fades out near an open side
-            life -= dt;
+            life -= span;
+            x += v * span;
         }
-        x += v * dt;
     }
     // The walls and the floor hold whitewater 0.6 of a cell inside them, behind the water's own face against them
     // (meshed about 0.3 of a cell in), so a bubble against a wall stays under the water instead of drawing on its
