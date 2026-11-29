@@ -4,16 +4,57 @@
 #include "threepp/loaders/TextureLoader.hpp"
 #include "threepp/materials/Material.hpp"
 #include "threepp/materials/MeshPhongMaterial.hpp"
+#include "threepp/utils/Log.hpp"
 #include "threepp/utils/StringUtils.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <cstddef>
 #include <fstream>
+#include <system_error>
 #include <functional>
 #include <utility>
+
+namespace {
+    constinit threepp::log::Category kLog{"loader.obj"};
+}
 
 using namespace threepp;
 
 namespace {
+
+    // The whole token is a number. No exception, whatever the token is, and no
+    // locale: a '.' is the decimal point wherever the program runs.
+    bool parseNumber(const std::string& token, float& number) {
+
+        const char* first = token.data();
+        const char* const last = first + token.size();
+        if (first != last && *first == '+') ++first;// from_chars takes no plus sign
+
+        const auto [end, error] = std::from_chars(first, last, number);
+        return error == std::errc() && end == last && first != last;
+    }
+
+    // The value of a Ka, Kd, Ks or Ke statement: `r g b`, or `r` alone, which the
+    // format defines as r r r. Empty for anything else, such as the `spectral` and
+    // `xyz` forms, which name a file or a colour space instead of three numbers.
+    std::vector<float> parseColor(const std::string& value) {
+
+        std::vector<float> numbers;
+        for (const auto& token : utils::split(value, ' ')) {
+            if (token.empty()) continue;
+
+            float number;
+            if (!parseNumber(token, number)) return {};
+            numbers.push_back(number);
+        }
+
+        if (numbers.size() == 1) return {numbers[0], numbers[0], numbers[0]};
+        if (numbers.size() < 3) return {};
+
+        numbers.resize(3);
+        return numbers;
+    }
 
     struct TexParams {
         Vector2 scale;
@@ -59,32 +100,52 @@ namespace {
         }
     }
 
+    // Removes `option` and the numbers that follow it from `items`, and returns
+    // them: at most `most`, and at least none, because the format makes v and w of
+    // `-s u v w` optional. The last item is the file name and is never taken.
+    std::vector<float> takeOption(std::vector<std::string>& items, const std::string& option, size_t most) {
+
+        const auto found = std::ranges::find(items, option);
+        if (found == items.end()) return {};
+
+        const auto first = static_cast<size_t>(found - items.begin());
+        size_t next = first + 1;
+        std::vector<float> numbers;
+        while (numbers.size() < most && next + 1 < items.size()) {
+
+            float number;
+            if (items[next].empty()) {// a run of spaces
+                ++next;
+            } else if (parseNumber(items[next], number)) {
+                numbers.push_back(number);
+                ++next;
+            } else {
+                break;
+            }
+        }
+
+        items.erase(items.begin() + static_cast<std::ptrdiff_t>(first), items.begin() + static_cast<std::ptrdiff_t>(next));
+        return numbers;
+    }
+
     TexParams getTextureParams(const std::string& value, MeshPhongMaterial& params) {
         TexParams texParams{.scale = Vector2(1, 1), .offset = Vector2(0, 0), .url = {}};
 
         auto items = utils::split(value, ' ');
-        auto pos = std::ranges::find(items, "-bm");
 
-        if (pos != items.end()) {
+        if (const auto bump = takeOption(items, "-bm", 1); !bump.empty()) {
 
-            params.bumpScale = utils::parseFloat(*(pos + 1));
-            items.erase(pos, pos + 2);
+            params.bumpScale = bump[0];
         }
 
-        pos = std::ranges::find(items, "-s");
+        if (const auto scale = takeOption(items, "-s", 3); !scale.empty()) {
 
-        if (pos != items.end()) {
-
-            texParams.scale.set(utils::parseFloat(*(pos + 1)), utils::parseFloat(*(pos + 2)));
-            items.erase(pos, pos + 4);
+            texParams.scale.set(scale[0], scale.size() > 1 ? scale[1] : 1.f);
         }
 
-        pos = std::ranges::find(items, "-o");
+        if (const auto offset = takeOption(items, "-o", 3); !offset.empty()) {
 
-        if (pos != items.end()) {
-
-            texParams.offset.set(utils::parseFloat(*(pos + 1)), utils::parseFloat(*(pos + 2)));
-            items.erase(pos, pos + 4);
+            texParams.offset.set(offset[0], offset.size() > 1 ? offset[1] : 0.f);
         }
 
         texParams.url = utils::trim(utils::join(items, ' '));
@@ -99,9 +160,17 @@ std::shared_ptr<MaterialCreator> MTLLoader::load(const std::filesystem::path& pa
 
     std::unordered_map<std::string, MatVariant>* info = nullptr;
     MaterialsInfo materialsInfo;
+    size_t strayStatements = 0;
 
     std::string line;
+    bool firstLine = true;
     while (std::getline(in, line)) {
+
+        // A UTF-8 byte order mark would be part of the first key ("\xEF\xBB\xBFnewmtl").
+        if (firstLine) {
+            firstLine = false;
+            if (line.starts_with("\xEF\xBB\xBF")) line.erase(0, 3);
+        }
 
         utils::trimInplace(line);
 
@@ -122,18 +191,33 @@ std::shared_ptr<MaterialCreator> MTLLoader::load(const std::filesystem::path& pa
             materialsInfo[value] = std::unordered_map<std::string, MatVariant>{{"name", value}};
             info = &materialsInfo[value];
 
+        } else if (!info) {
+
+            // Before the first newmtl there is no material for it to describe.
+            ++strayStatements;
+
         } else {
 
             if (key == "ka" || key == "kd" || key == "ks" || key == "ke") {
 
-                auto ss = utils::split(value, ' ');
-                (*info)[key] = std::vector<float>{utils::parseFloat(ss[0]), utils::parseFloat(ss[1]), utils::parseFloat(ss[2])};
+                auto rgb = parseColor(value);
+                if (rgb.empty()) {
+                    THREEPP_LOG(kLog, Warn) << path.string() << ": '" << line
+                                            << "' is not a colour of one or three numbers and is skipped";
+                } else {
+                    (*info)[key] = std::move(rgb);
+                }
 
             } else {
 
                 (*info)[key] = value;
             }
         }
+    }
+
+    if (strayStatements > 0) {
+        THREEPP_LOG(kLog, Warn) << path.string() << ": " << strayStatements
+                                << " statements come before the first newmtl and are skipped";
     }
 
     auto materialCreator = std::make_shared<MaterialCreator>(resourcePath_ ? *resourcePath_ : path.parent_path(), materialOptions);

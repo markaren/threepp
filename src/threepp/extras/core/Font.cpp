@@ -75,10 +75,19 @@ namespace {
         return FontPath{static_cast<float>(glyph.ha) * scale, path};
     }
 
+    // How far a '\n' moves the next line down, in font units: the bounding box and
+    // the underline, which is how three.js lays out a typeface.json. A font that has
+    // no bounding box (one read from a TTF) moves by its line height instead.
+    float lineAdvance(const Font& font) {
+
+        const auto box = font.boundingBox.yMax - font.boundingBox.yMin + static_cast<float>(font.underlineThickness);
+        return box > 0.f ? box : static_cast<float>(font.lineHeight);
+    }
+
     std::vector<ShapePath> createPaths(const std::string& text, float size, const Font& data) {
 
         const auto scale = size / static_cast<float>(data.resolution);
-        const auto line_height = (data.boundingBox.yMax - data.boundingBox.yMin + static_cast<float>(data.underlineThickness)) * scale;
+        const auto line_height = lineAdvance(data) * scale;
 
         std::vector<ShapePath> paths;
 
@@ -209,7 +218,7 @@ Image Font::rasterize(const std::string& text, float pixelHeight, const Color& c
         // to descender, and as far again as createPaths moved down per '\n'.
         const float unit = size / static_cast<float>(resolution);
         const auto newlines = static_cast<float>(std::ranges::count(text, '\n'));
-        originY = lineBottom * unit - newlines * bboxSpan * unit;
+        originY = lineBottom * unit - newlines * lineAdvance(*this) * unit;
         padY = 0;
         const float rows = (lineTop * unit - originY) / static_cast<float>(ss);
         hiH = ss * std::max(1, static_cast<int>(std::lround(rows)));

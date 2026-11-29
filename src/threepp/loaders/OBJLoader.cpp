@@ -490,7 +490,13 @@ struct OBJLoader::Impl {
 
                 std::string lineData{line.begin() + 1, line.end()};
                 utils::trimInplace(lineData);
-                auto vertexData = utils::split(lineData, ' ');
+                // As for `v`: fields are separated by any run of spaces or tabs.
+                std::vector<std::string> vertexData;
+                for (size_t begin = 0; begin < lineData.size();) {
+                    const auto end = std::min(lineData.find_first_of(" \t", begin), lineData.size());
+                    if (end > begin) vertexData.emplace_back(lineData, begin, end - begin);
+                    begin = end + 1;
+                }
                 std::vector<std::vector<std::string>> faceVertices;
 
                 for (const auto& vertex : vertexData) {
@@ -551,7 +557,7 @@ struct OBJLoader::Impl {
 
                 auto result = utils::split(line, ' ');
 
-                if (!result.empty()) {
+                if (result.size() > 1) {
 
                     auto value = utils::trim(result[1]);
                     utils::toLowerInplace(value);
@@ -618,13 +624,22 @@ struct OBJLoader::Impl {
 
             bufferGeometry->setAttribute("position", FloatBufferAttribute::create(geometry.vertices, 3));
 
+            if (!geometry.normals.empty() && geometry.normals.size() != geometry.vertices.size()) {
+                // Some of the object's faces named a normal and some did not. A
+                // normal attribute shorter than position reads past its buffer.
+                THREEPP_LOG(kLog, Warn) << "Object '" << object->name
+                                        << "' has normals on only some of its faces; its normals are dropped";
+                geometry.normals.clear();
+            }
+
             if (!geometry.normals.empty()) {
 
                 bufferGeometry->setAttribute("normal", FloatBufferAttribute::create(geometry.normals, 3));
 
-            } else {
+            } else if (!isLine && !isPoints) {
 
-                //TODO
+                // The triangles are not indexed, so these are per-face normals.
+                bufferGeometry->computeVertexNormals();
             }
 
             bool hasVertexColors = false;

@@ -452,10 +452,78 @@ namespace threepp::gltf {
         return skel;
     }
 
+    namespace {
+
+        // A document lists under extensionsRequired the extensions it cannot be
+        // read without; a reader that skips one builds something else than the
+        // asset (a Draco primitive keeps its data in the extension, and its
+        // accessors have none, so it loads as zeros). Every extension the loader
+        // implements is named here, as the code that reads it names it: keep this
+        // in step with the extension names in gltf/ and in this file.
+        // KHR_mesh_quantization has no code of its own: the integer attribute
+        // types are decoded by decodeComponentFloat, and the transforms that
+        // dequantize are ordinary node and texture transforms.
+        void requireSupportedExtensions(const json& gltf) {
+
+            static const std::set<std::string> supported{
+                    "EXT_mesh_gpu_instancing",
+                    "EXT_meshopt_compression",
+                    "EXT_texture_webp",
+                    "KHR_animation_pointer",
+                    "KHR_lights_punctual",
+                    "KHR_materials_clearcoat",
+                    "KHR_materials_dispersion",
+                    "KHR_materials_emissive_strength",
+                    "KHR_materials_ior",
+                    "KHR_materials_iridescence",
+                    "KHR_materials_sheen",
+                    "KHR_materials_specular",
+                    "KHR_materials_transmission",
+                    "KHR_materials_unlit",
+                    "KHR_materials_variants",
+                    "KHR_materials_volume",
+                    "KHR_mesh_quantization",
+                    "KHR_meshopt_compression",
+                    "KHR_texture_transform",
+                    "MSFT_texture_dds",
+            };
+
+            const auto required = gltf.find("extensionsRequired");
+            if (required == gltf.end() || !required->is_array()) return;
+
+            // A material or texture extension that is missing costs a look, not
+            // the asset: the material falls back to the core model and the
+            // texture is absent, which is a model worth having (old exports
+            // require KHR_materials_pbrSpecularGlossiness). Anything else may
+            // hold the geometry itself, and the load fails.
+            std::string missing, degraded;
+            for (const auto& entry : *required) {
+                if (!entry.is_string()) continue;
+                const auto name = entry.get<std::string>();
+                if (supported.count(name)) continue;
+                const bool look = name.starts_with("KHR_materials_") || name.find("_texture_") != std::string::npos;
+                auto& list = look ? degraded : missing;
+                if (!list.empty()) list += ", ";
+                list += name;
+            }
+
+            if (!missing.empty())
+                throw std::runtime_error("glTF requires extensions this loader does not implement: " + missing);
+
+            if (!degraded.empty()) {
+                THREEPP_LOG(kLog, Warn) << "glTF requires extensions this loader does not implement: " << degraded
+                                        << "; it loads without what they describe";
+            }
+        }
+
+    }// namespace
+
     // Shared driver: assumes `gltf` is parsed and `buffers` is sized.
     // Both entry points funnel here so the scene/animation/variant
     // assembly lives in one place.
     GLTFResult GLTFParser::buildResult() {
+        requireSupportedExtensions(gltf);
+
         // Parse top-level KHR_materials_variants names
         if (gltf.contains("extensions") &&
             gltf["extensions"].contains("KHR_materials_variants")) {

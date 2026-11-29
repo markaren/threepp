@@ -4,8 +4,12 @@
 #include "threepp/extras/core/Shape.hpp"
 #include "threepp/loaders/FontLoader.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -191,4 +195,143 @@ TEST_CASE("A line-box raster has one height and one baseline for every string") 
     const auto two = json->rasterize("H\nH", px, Color::white, 4, TextBox::Line);
     CHECK(two.height() > one.height() + 48);
     CHECK(two.height() - inkRows(two).second == one.height() - inkRows(one).second);
+}
+
+
+namespace {
+
+    // The lowest and the highest y over every outline of a laid-out string.
+    std::pair<float, float> yRange(const std::vector<Shape>& shapes) {
+        float lo = std::numeric_limits<float>::max(), hi = std::numeric_limits<float>::lowest();
+        for (const auto& shape : shapes) {
+            for (const auto& p : shape.extractPoints(8).shape) {
+                lo = std::min(lo, p.y);
+                hi = std::max(hi, p.y);
+            }
+        }
+        return {lo, hi};
+    }
+
+}// namespace
+
+TEST_CASE("A second line of text from a TTF is a line height below the first") {
+
+    // The TTF's lineHeight held its ascent only, and the layout of a font with no
+    // bounding box moved down by nothing: every line sat on the one before it.
+    auto ttf = roboto();
+    auto json = FontLoader().load(std::string(DATA_FOLDER) + "/fonts/typeface/optimer_regular.typeface.json");
+    REQUIRE(ttf);
+    REQUIRE(json);
+
+    // from one baseline to the next: ascender to descender, and the font's line gap
+    CHECK(ttf->lineHeight >= ttf->ascender - ttf->descender);
+    CHECK(ttf->lineHeight > ttf->ascender);
+
+    // How far below the first line's baseline the second one's is, for an H.
+    const float size = 100.f;
+    const auto linesApart = [size](const Font& font) {
+        const auto one = yRange(font.generateShapes("H", size));
+        const auto two = yRange(font.generateShapes("H\nH", size));
+        CHECK(two.second == one.second);// the first line is where it was
+        return one.first - two.first;
+    };
+
+    const float ttfScale = size / static_cast<float>(ttf->resolution);
+    CHECK_THAT(linesApart(*ttf), Catch::Matchers::WithinAbs(static_cast<float>(ttf->lineHeight) * ttfScale, 0.05));
+
+    // A typeface.json keeps its own line: the bounding box and the underline, as in three.js.
+    const float jsonScale = size / static_cast<float>(json->resolution);
+    const float jsonLine = json->boundingBox.yMax - json->boundingBox.yMin + static_cast<float>(json->underlineThickness);
+    CHECK_THAT(linesApart(*json), Catch::Matchers::WithinAbs(jsonLine * jsonScale, 0.05));
+
+    // and the raster of a second line is a line taller
+    const float px = 96;
+    const auto one = ttf->rasterize("H", px, Color::white, 4, TextBox::Line);
+    const auto two = ttf->rasterize("H\nH", px, Color::white, 4, TextBox::Line);
+    CHECK(two.height() > one.height() + 48);
+}
+
+TEST_CASE("A typeface file that cannot be read returns nothing instead of throwing") {
+
+    FontLoader loader;
+    const auto bytes = [](const std::string& text) { return std::vector<unsigned char>(text.begin(), text.end()); };
+
+    SECTION("text that is not JSON") {
+        std::optional<Font> font;
+        CHECK_NOTHROW(font = loader.load(bytes("{ this is not json")));
+        CHECK_FALSE(font.has_value());
+    }
+
+    SECTION("a file that is not JSON") {
+        const auto path = std::filesystem::temp_directory_path() / "threepp_font_not_json.json";
+        {
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            out << "{ this is not json";
+        }
+        std::optional<Font> font;
+        CHECK_NOTHROW(font = loader.load(path));
+        CHECK_FALSE(font.has_value());
+        std::filesystem::remove(path);
+    }
+
+    // The smallest typeface document, with one thing taken away or spoiled.
+    const auto typeface = [](const std::string& without, const std::string& spoilt = "") {
+        std::string fields[][2] = {
+                {"familyName", R"("Test")"},
+                {"resolution", "1000"},
+                {"lineHeight", "1200"},
+                {"boundingBox", R"({"xMin":0,"xMax":10,"yMin":-2,"yMax":8})"},
+                {"glyphs", R"({"a":{"x_min":0,"x_max":5,"ha":6,"o":"m 0 0 l 5 0 l 5 5"}})"},
+        };
+        std::string text = "{";
+        for (const auto& [key, value] : fields) {
+            if (key == without) continue;
+            if (text.size() > 1) text += ",";
+            text += "\"" + key + "\":" + (key == spoilt ? "\"not what it should be\"" : value);
+        }
+        return text + "}";
+    };
+
+    SECTION("the document itself loads") {
+        auto font = loader.load(bytes(typeface("")));
+        REQUIRE(font);
+        CHECK(font->familyName == "Test");
+        CHECK(font->glyphs.size() == 1);
+    }
+
+    SECTION("a key it needs is missing") {
+        // On a const json, operator[] on a missing key is undefined behaviour.
+        for (const char* key : {"familyName", "resolution", "lineHeight", "boundingBox", "glyphs"}) {
+            INFO(key);
+            std::optional<Font> font;
+            CHECK_NOTHROW(font = loader.load(bytes(typeface(key))));
+            CHECK_FALSE(font.has_value());
+        }
+    }
+
+    SECTION("a key of the wrong type") {
+        for (const char* key : {"resolution", "boundingBox"}) {
+            INFO(key);
+            std::optional<Font> font;
+            CHECK_NOTHROW(font = loader.load(bytes(typeface("", key))));
+            CHECK_FALSE(font.has_value());
+        }
+    }
+
+    SECTION("a glyph without its metrics") {
+        const std::string text = R"({"familyName":"Test","resolution":1000,"lineHeight":1200,
+                                     "boundingBox":{"xMin":0,"xMax":10,"yMin":-2,"yMax":8},
+                                     "glyphs":{"a":{"x_min":0,"x_max":5}}})";
+        std::optional<Font> font;
+        CHECK_NOTHROW(font = loader.load(bytes(text)));
+        CHECK_FALSE(font.has_value());
+    }
+
+    SECTION("a bounding box that lacks a side") {
+        const std::string text = R"({"familyName":"Test","resolution":1000,"lineHeight":1200,
+                                     "boundingBox":{"xMin":0,"xMax":10,"yMin":-2},"glyphs":{}})";
+        std::optional<Font> font;
+        CHECK_NOTHROW(font = loader.load(bytes(text)));
+        CHECK_FALSE(font.has_value());
+    }
 }

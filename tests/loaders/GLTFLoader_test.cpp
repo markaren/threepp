@@ -8,6 +8,7 @@
 #include "threepp/loaders/GLTFLoader.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/Mesh.hpp"
+#include "threepp/utils/Log.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -1124,4 +1125,133 @@ TEST_CASE("GLTFLoader checks index values against the vertex count") {
         CHECK(mesh->geometry()->getIndex()->array().size() == 3);
         CHECK(mesh->geometry()->getAttribute<float>("normal"));
     }
+}
+
+namespace {
+
+    // What the loader tells its user while this object lives: the warnings and
+    // errors it logs, as text.
+    struct LogCapture {
+        std::vector<std::string> messages;
+
+        LogCapture() {
+            log::setSink([this](const log::Record& record) {
+                if (record.level >= log::Level::Warn) messages.emplace_back(record.message);
+            });
+        }
+        ~LogCapture() { log::setSink({}); }
+
+        [[nodiscard]] bool mentions(const std::string& text) const {
+            for (const auto& message : messages)
+                if (message.find(text) != std::string::npos) return true;
+            return false;
+        }
+    };
+
+}// namespace
+
+// A primitive that is Draco-compressed keeps its attributes in the extension and
+// gives its accessors no bufferView, so a reader that ignores the extension builds
+// zero-filled geometry and says nothing. A file lists what it cannot be read
+// without under extensionsRequired.
+TEST_CASE("GLTFLoader refuses a file that requires an extension it does not implement") {
+    TriangleDoc doc({0, 1, 2});
+    GLTFLoader loader;
+
+    SECTION("an extension the loader does not implement") {
+        LogCapture log;
+        const auto json = doc.json(doc.goodPosView(), R"("extensionsUsed":["KHR_draco_mesh_compression"],
+                                                         "extensionsRequired":["KHR_draco_mesh_compression"],)");
+        auto res = loader.load(makeGlb(json, doc.bin.data));
+        CHECK_FALSE(res.has_value());
+        CHECK(log.mentions("KHR_draco_mesh_compression"));
+    }
+
+    SECTION("only the ones it does not implement are named") {
+        LogCapture log;
+        const auto json = doc.json(doc.goodPosView(), R"("extensionsRequired":["KHR_texture_transform","KHR_draco_mesh_compression"],)");
+        auto res = loader.load(makeGlb(json, doc.bin.data));
+        CHECK_FALSE(res.has_value());
+        CHECK(log.mentions("KHR_draco_mesh_compression"));
+        CHECK_FALSE(log.mentions("KHR_texture_transform"));
+    }
+
+    // A missing material or texture extension costs a look, not the model.
+    SECTION("a material or texture extension it does not implement is named and the file loads") {
+        LogCapture log;
+        const auto json = doc.json(doc.goodPosView(), R"("extensionsRequired":["KHR_materials_pbrSpecularGlossiness","KHR_texture_basisu"],)");
+        auto res = loader.load(makeGlb(json, doc.bin.data));
+        CHECK(res.has_value());
+        CHECK(log.mentions("KHR_materials_pbrSpecularGlossiness"));
+        CHECK(log.mentions("KHR_texture_basisu"));
+    }
+
+    SECTION("an extension that is only used, not required, still loads") {
+        const auto json = doc.json(doc.goodPosView(), R"("extensionsUsed":["EXT_something_unknown"],)");
+        auto res = loader.load(makeGlb(json, doc.bin.data));
+        CHECK(res.has_value());
+    }
+
+    SECTION("extensions it implements may be required") {
+        const auto json = doc.json(doc.goodPosView(),
+                                   R"("extensionsRequired":["KHR_texture_transform","KHR_mesh_quantization",
+                                                            "KHR_materials_unlit","EXT_meshopt_compression",
+                                                            "KHR_lights_punctual","EXT_texture_webp"],)");
+        auto res = loader.load(makeGlb(json, doc.bin.data));
+        CHECK(res.has_value());
+    }
+}
+
+// One image file that is not there used to take the whole model with it: the
+// exception went to the top of the load, which returned nothing.
+TEST_CASE("GLTFLoader loads a model whose external image is missing without that texture") {
+    Bin bin;
+    size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+    size_t uvOff = bin.put<float>({0.f, 0.f, 1.f, 0.f, 0.f, 1.f});
+    size_t idxOff = bin.put<uint16_t>({0, 1, 2});
+    size_t pngOff = bin.putBytes(kPng2x2);
+
+    // Material 0 names a file that does not exist, material 1 an image inside the
+    // file: the second must still come up textured.
+    std::string json = R"({
+      "asset":{"version":"2.0"},
+      "buffers":[{"byteLength":)" + std::to_string(bin.data.size()) + R"(}],
+      "bufferViews":[
+        {"buffer":0,"byteOffset":)" + std::to_string(posOff) + R"(,"byteLength":36},
+        {"buffer":0,"byteOffset":)" + std::to_string(uvOff) + R"(,"byteLength":24},
+        {"buffer":0,"byteOffset":)" + std::to_string(idxOff) + R"(,"byteLength":6},
+        {"buffer":0,"byteOffset":)" + std::to_string(pngOff) + R"(,"byteLength":)" + std::to_string(kPng2x2.size()) + R"(}],
+      "accessors":[
+        {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+        {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"},
+        {"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}],
+      "images":[{"uri":"threepp_gltf_no_such_image.png"},{"bufferView":3,"mimeType":"image/png"}],
+      "textures":[{"source":0},{"source":1}],
+      "materials":[
+        {"name":"missing","pbrMetallicRoughness":{"baseColorTexture":{"index":0}}},
+        {"name":"present","pbrMetallicRoughness":{"baseColorTexture":{"index":1}}}],
+      "meshes":[
+        {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]},
+        {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":1}]}],
+      "nodes":[{"mesh":0},{"mesh":1}],
+      "scenes":[{"nodes":[0,1]}]
+    })";
+
+    LogCapture log;
+    GLTFLoader loader;
+    auto res = loader.load(makeGlb(json, bin.data), fs::temp_directory_path());
+
+    REQUIRE(res);
+    std::vector<Mesh*> meshes;
+    collectMeshes(res->scene.get(), meshes);
+    REQUIRE(meshes.size() == 2);
+
+    auto missing = std::dynamic_pointer_cast<MeshStandardMaterial>(meshes[0]->material());
+    auto present = std::dynamic_pointer_cast<MeshStandardMaterial>(meshes[1]->material());
+    REQUIRE(missing);
+    REQUIRE(present);
+    CHECK(missing->map == nullptr);
+    CHECK(present->map != nullptr);
+    // the user is told which file it was
+    CHECK(log.mentions("threepp_gltf_no_such_image.png"));
 }
