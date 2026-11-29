@@ -10,6 +10,12 @@
 layout(local_size_x = 256) in;
 
 const float kSkin = 0.1;// cells: how close to a wall or a solid a particle may come
+// A BODY'S GRIP (GridLiquid::Body; no other solid's: a glass's water slips along it): the water a body pushes is dragged
+// along the body as well, by up to kGrip times the push, toward the body's whole velocity there (its turn's along its
+// surface too). The grid's faces move water only across a body's surface (a blade drives what it meets face on), and
+// with nothing else a propeller half out of the water threw none: water that slips off a blade is not carried up by it.
+// A surface that only slides along itself (a hub turning about its own axis) pushes none and grips none.
+const float kGrip = 4.0;
 
 void main() {
     setup();
@@ -91,7 +97,8 @@ void main() {
     }
     if (gSolids) {
         vec3  sv;
-        float d = solidSdf(x, sv);
+        vec4  gr;
+        float d = solidSdfGrip(x, sv, gr);
         // A thin wall (a glass's, a few cells) is crossed in a step by fast water, and pushed out from past its middle
         // the water would land on its far side. So a move longer than half a cell that could reach a solid is walked
         // in half-cell steps from where it began, and stops at the first point near one: the water stays on its side.
@@ -101,14 +108,14 @@ void main() {
             const int n = int(ceil(len / (0.5 * gH)));
             for (int k = 1; k < n; ++k) {
                 const vec3  q  = from + step * (float(k) / float(n));
-                const float dq = solidSdf(q, sv);
+                const float dq = solidSdfGrip(q, sv, gr);
                 if (dq < kSkin * gH) {
                     x = q;
                     d = dq;
                     break;
                 }
             }
-            if (d >= kSkin * gH) d = solidSdf(x, sv);// the whole move was clear: the end's own solid and velocity
+            if (d >= kSkin * gH) d = solidSdfGrip(x, sv, gr);// the whole move was clear: the end's own solid and velocity
         }
         // Out along the solid's normal, again from where that leaves it: in a concave corner (a glass's base and
         // wall) the first push lands it near the other surface, and a particle pushed back and forth there settled
@@ -117,8 +124,16 @@ void main() {
             const vec3 nrm = solidNormal(x);
             x += (kSkin * gH - d) * nrm;
             const float vn = dot(v - sv, nrm);
-            if (vn < 0.0) v -= vn * nrm;
-            d = solidSdf(x, sv);
+            if (vn < 0.0) {
+                v -= vn * nrm;
+                if (gr.w > 0.0) {// a body's grip (kGrip)
+                    const vec3  rel = v - gr.xyz;
+                    const vec3  vt  = rel - dot(rel, nrm) * nrm;
+                    const float lt  = length(vt);
+                    if (lt > 1e-6) v -= vt * min(1.0, kGrip * -vn / lt);
+                }
+            }
+            d = solidSdfGrip(x, sv, gr);
         }
     }
     const float sp = length(v);

@@ -426,7 +426,9 @@ vec3 bodyVertexTurn(LBody B, uint k) {
 // plus the way to the lattice: a lower bound, as far as any solid's reader looks), and its surface's velocity there.
 // One the water moves is looked up in its own frame, where its lattice is built, and its surface moves by its state:
 // its velocity, and its turn along the surface's normal there (as a turning body's: liquid_body.comp's pass 2).
-float bodySdf(int i, vec3 w, out vec3 vel) {
+// `full` is its surface's whole velocity there, its turn's along the surface too (a rigid one's: one the water moves
+// or one posed rigidly; any other's as `vel`), for its grip on the water (liquid_g2p.comp).
+float bodySdfFull(int i, vec3 w, out vec3 vel, out vec3 full) {
     const LBody B     = G.bodies[i];
     const bool  free  = bodyFree(B);
     const bool  posed = !free && bodyPosed(B);
@@ -449,6 +451,7 @@ float bodySdf(int i, vec3 w, out vec3 vel) {
     const vec3 hi     = B.lo.xyz + vec3(B.n.xyz) * B.lo.w;
     const vec3 beyond = max(max(B.lo.xyz - p, p - hi), vec3(0.0));
     vel               = free || posed ? v0 : B.vel.xyz;
+    full              = vel;
     if (beyond.x + beyond.y + beyond.z > 0.0) return B.vel.w + length(beyond);
     const vec3  q  = clamp((p - B.lo.xyz) / B.lo.w - 0.5, vec3(0.0), vec3(B.n.xyz - 1));
     const ivec3 b0 = min(ivec3(floor(q)), max(B.n.xyz - 2, ivec3(0)));
@@ -465,18 +468,27 @@ float bodySdf(int i, vec3 w, out vec3 vel) {
         const vec3  n = quatRotate(q0, s.yzw);
         const float l = length(n);
         vel           = v0 + (l > 1e-6 ? dot(cross(w0, w - x0), n / l) * (n / l) : vec3(0.0));
+        full          = v0 + cross(w0, w - x0);
     } else if (posed) {
-        vel = v0 + (spins ? bodyTurned(B, s.yzw, gStepT) : s.yzw);
+        vel  = v0 + (spins ? bodyTurned(B, s.yzw, gStepT) : s.yzw);
+        full = v0 + (spins ? cross(B.spin.xyz, w - x0) : vec3(0.0));
     } else {
-        vel = s.yzw;
+        vel  = s.yzw;
+        full = vel;
     }
     return s.x;
 }
+float bodySdf(int i, vec3 w, out vec3 vel) {
+    vec3 full;
+    return bodySdfFull(i, w, vel, full);
+}
 
-// Signed distance to the nearest solid (negative inside) and that solid's surface velocity.
-float solidSdf(vec3 w, out vec3 vel) {
+// Signed distance to the nearest solid (negative inside) and that solid's surface velocity. `grip`: a body's
+// (GridLiquid::Body) its surface's whole velocity there and w 1 (bodySdfFull), any other solid's velocity and w 0.
+float solidSdfGrip(vec3 w, out vec3 vel, out vec4 grip) {
     float best = 1e9;
     vel        = vec3(0.0);
+    grip       = vec4(0.0);
     const int n = int(G.head.x);
     for (int i = 0; i < n; ++i) {
         const vec3  a  = G.col[i].a.xyz;
@@ -486,6 +498,7 @@ float solidSdf(vec3 w, out vec3 vel) {
         if (d < best) {
             best = d;
             vel  = G.col[i].vel.xyz;
+            grip = vec4(vel, 0.0);
         }
     }
     const int nb = int(G.head.y);
@@ -497,6 +510,7 @@ float solidSdf(vec3 w, out vec3 vel) {
         if (d < best) {
             best = d;
             vel  = G.boxes[i].vel.xyz;
+            grip = vec4(vel, 0.0);
         }
     }
     const int nv = int(G.head2.x);
@@ -505,18 +519,24 @@ float solidSdf(vec3 w, out vec3 vel) {
         if (d < best) {
             best = d;
             vel  = vesselVelocity(G.vessels[i], w);
+            grip = vec4(vel, 0.0);
         }
     }
     const int nbo = int(G.head3.x);
     for (int i = 0; i < nbo; ++i) {
-        vec3        bv;
-        const float d = bodySdf(i, w, bv);
+        vec3        bv, bf;
+        const float d = bodySdfFull(i, w, bv, bf);
         if (d < best) {
             best = d;
             vel  = bv;
+            grip = vec4(bf, 1.0);
         }
     }
     return best;
+}
+float solidSdf(vec3 w, out vec3 vel) {
+    vec4 grip;
+    return solidSdfGrip(w, vel, grip);
 }
 
 // The outward normal of the solids at w, by central differences of their distance.

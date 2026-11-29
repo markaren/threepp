@@ -817,9 +817,11 @@ namespace threepp {
         // along its arc from where the frame poses it, and by whatever else
         // moved it since the last frame (the axis carried by a hull, a bend)
         // in a straight line. Its turn moves the water along its surface's
-        // normal only, as water that slips along a smooth surface: a blade
-        // drives the water it meets face on, and a hub turning about its own
-        // axis stirs none (the grid's cells would grip it like a gear). In
+        // normal, as water that slips along a smooth surface: a blade drives
+        // the water it meets face on, and a hub turning about its own axis
+        // stirs none (the grid's cells would grip it like a gear). Where any
+        // body pushes the water it drags it along as well, by up to four times
+        // the push (its grip): a blade coming out of the water lifts some. In
         // straight lines alone a propeller turned a third of a turn a frame
         // would cut across its own circle, its blades half as long midway. A
         // turning body holds the step to one in which its fastest point moves
