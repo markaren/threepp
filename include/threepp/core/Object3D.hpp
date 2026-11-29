@@ -15,6 +15,8 @@
 
 #include "threepp/core/misc.hpp"
 
+#include "threepp/export.hpp"
+
 #include <any>
 #include <array>
 #include <atomic>
@@ -50,8 +52,9 @@ namespace threepp {
     class Object3D: public EventDispatcher, public std::enable_shared_from_this<Object3D> {
 
     public:
-        inline static Vector3 defaultUp{0, 1, 0};
-        inline static bool defaultMatrixAutoUpdate{true};
+        // Defined in Object3D.cpp and exported: a shared threepp keeps one copy, the one its own constructor reads.
+        static THREEPP_API Vector3 defaultUp;
+        static THREEPP_API bool defaultMatrixAutoUpdate;
 
         // Unique number for this object instance.
         // Atomic: loaders run on a worker thread (loadAsync detaches one), so

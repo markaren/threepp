@@ -76,10 +76,8 @@ namespace threepp::shaders {
             }
         }
 
-        static ShaderLib& instance() {
-            static ShaderLib instance;
-            return instance;
-        }
+        // Defined in the library, so that an application and the renderer share one.
+        static ShaderLib& instance();
 
     private:
         ShaderLib();

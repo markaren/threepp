@@ -10,6 +10,7 @@
 #include "threepp/math/Matrix3.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/math/Vector3.hpp"
+#include "threepp/textures/Texture.hpp"
 
 #include "../equals_util.hpp"
 
@@ -1131,4 +1132,52 @@ TEST_CASE("clear leaves a child alone that a listener put back") {
     REQUIRE(parent->children.size() == 1);
     CHECK(parent->children.front() == children[1].get());
     CHECK(children[1]->parent == parent.get());
+}
+
+namespace {
+
+    // Puts the defaults an application may change back as they were, however a test leaves.
+    struct RestoreObject3DDefaults {
+
+        const Vector3 up = Object3D::defaultUp;
+        const bool matrixAutoUpdate = Object3D::defaultMatrixAutoUpdate;
+
+        ~RestoreObject3DDefaults() {
+
+            Object3D::defaultUp = up;
+            Object3D::defaultMatrixAutoUpdate = matrixAutoUpdate;
+        }
+    };
+
+    struct RestoreTextureMapping {
+
+        const Mapping mapping = Texture::DEFAULT_MAPPING;
+
+        ~RestoreTextureMapping() { Texture::DEFAULT_MAPPING = mapping; }
+    };
+
+}// namespace
+
+TEST_CASE("the defaults an application sets on Object3D reach the objects the library creates") {
+
+    // Object3D is built inside threepp: with a shared build the application's setting only counts if the
+    // application and the library read one and the same variable.
+    const RestoreObject3DDefaults restore;
+
+    Object3D::defaultUp.set(0, 0, 1);
+    Object3D::defaultMatrixAutoUpdate = false;
+
+    const auto object = Object3D::create();
+
+    CHECK(object->up == Vector3(0, 0, 1));
+    CHECK_FALSE(object->matrixAutoUpdate);
+}
+
+TEST_CASE("the mapping an application sets as the Texture default reaches the textures the library creates") {
+
+    const RestoreTextureMapping restore;
+
+    Texture::DEFAULT_MAPPING = Mapping::EquirectangularReflection;
+
+    CHECK(Texture::create()->mapping == Mapping::EquirectangularReflection);
 }

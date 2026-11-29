@@ -544,10 +544,8 @@ namespace threepp::shaders {
             return data_.at(key);
         }
 
-        static ShaderChunk& instance() {
-            static ShaderChunk instance;
-            return instance;
-        }
+        // Defined in the library, so that an application and the renderer share one.
+        static ShaderChunk& instance();
 
     private:
         std::unordered_map<std::string, std::string> data_;

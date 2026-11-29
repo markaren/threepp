@@ -763,6 +763,7 @@ set(sources
         "threepp/renderers/gl/PMREMGenerator.cpp"
 
         "threepp/renderers/shaders/ShaderLib.cpp"
+        "threepp/renderers/shaders/UniformsLib.cpp"
 
 )
 

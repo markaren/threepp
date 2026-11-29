@@ -7,6 +7,8 @@
 
 #include "threepp/core/EventDispatcher.hpp"
 
+#include "threepp/export.hpp"
+
 #include "threepp/math/Matrix3.hpp"
 #include "threepp/math/Vector2.hpp"
 
@@ -22,7 +24,8 @@ namespace threepp {
     class Texture: public EventDispatcher {
 
     public:
-        inline static Mapping DEFAULT_MAPPING = Mapping::UV;
+        // Defined in Texture.cpp and exported: a shared threepp keeps one copy, the one its own constructor reads.
+        static THREEPP_API Mapping DEFAULT_MAPPING;
 
         // Atomic — see Object3D::id. Textures are the most exposed of the four:
         // a model load creates them on the worker thread via TextureLoader, and

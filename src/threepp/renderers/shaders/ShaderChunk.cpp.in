@@ -13,3 +13,9 @@ ShaderChunk::ShaderChunk() {
 
 }
 // clang-format on
+
+ShaderChunk& ShaderChunk::instance() {
+
+    static ShaderChunk instance;
+    return instance;
+}

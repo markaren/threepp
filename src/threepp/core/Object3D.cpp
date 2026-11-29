@@ -73,6 +73,11 @@ namespace {
 
 }// namespace
 
+// Constant-initialized: an Object3D built during another file's static
+// initialization reads these too, and must not find them unset.
+constinit Vector3 Object3D::defaultUp{0, 1, 0};
+constinit bool Object3D::defaultMatrixAutoUpdate{true};
+
 Object3D::Object3D()
     : uuid(math::generateUUID()) {
 
