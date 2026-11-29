@@ -97,7 +97,7 @@ std::optional<JointConfig> JointConfig::decode(const std::string& text) {
         if (key == "type") {
             config.type = typeFrom(value, config.type);
         } else if (key == "limited") {
-            config.limited = toInt(value, config.limited ? 1 : 0) != 0;
+            config.limited = toBool(value, config.limited);
         } else if (key == "lower") {
             config.lower = toFloat(value, config.lower);
         } else if (key == "upper") {
@@ -121,7 +121,7 @@ std::optional<JointConfig> JointConfig::decode(const std::string& text) {
         } else if (key == "breaktorque") {
             config.breakTorque = toFloat(value, config.breakTorque);
         } else if (key == "collide") {
-            config.collide = toInt(value, config.collide ? 1 : 0) != 0;
+            config.collide = toBool(value, config.collide);
         }
         // Unknown keys ignored on purpose: a document written by a newer
         // editor still loads here.

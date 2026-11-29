@@ -120,6 +120,39 @@ class Discovered:
     CHECK(inspection.fields[3].defaultValue == "hello");
 }
 
+TEST_CASE("a script in a folder with non-ASCII letters is inspected and played", "[editor][scripting]") {
+
+    // Python reads the path it is handed as UTF-8. On Windows the narrow
+    // spelling of a path is the ANSI code page, which is not UTF-8 as soon as
+    // the folder name holds a letter outside ASCII.
+    const auto folder = scriptDir() / std::filesystem::path(u8"skript_æøå");
+    std::filesystem::create_directories(folder);
+    const auto path = folder / "spinner.py";
+    {
+        std::ofstream out(path, std::ios::trunc);
+        out << kSpinner;
+    }
+    REQUIRE(std::filesystem::exists(path));
+
+    const auto inspection = scripting::inspect(path);
+    INFO(inspection.error);
+    CHECK(inspection.error.empty());
+    CHECK(inspection.className == "Spinner");
+
+    auto scene = Scene::create();
+    auto group = attach(*scene, path);
+
+    ScriptPlaySession session;
+    session.start(*scene);
+    CHECK(session.errorCount() == 0);
+    CHECK(session.instanceCount() == 1);
+
+    for (int i = 0; i < 10; ++i) session.update(0.1f);
+    CHECK(group->rotation.y > 1.4f);
+
+    session.stop();
+}
+
 TEST_CASE("the class is found by file name, then by update()", "[editor][scripting]") {
 
     // Named after the file, even with other classes around.

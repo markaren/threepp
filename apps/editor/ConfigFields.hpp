@@ -94,6 +94,9 @@ namespace threepp::editor {
 
         float edited = *value;
         const bool changed = ImGui::DragFloat(label, &edited, speed, min, max);
+        // Ctrl+click types any number, past the drag's limits; the document gets
+        // the bounded one. As in ConfigFields::dragFloat, min >= max means no bound.
+        if (min < max) edited = std::clamp(edited, min, max);
         committed(commands, changed, [&] {
             commands.execute(makeProperty<float>(label, std::move(mergeKey), std::move(setter),
                                                  *value, edited));

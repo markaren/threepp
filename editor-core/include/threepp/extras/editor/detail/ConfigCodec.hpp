@@ -5,10 +5,14 @@
 // copy-pasted into ~10 Config translation units (and had already begun to
 // drift cosmetically); this header is the single source.
 //
-// Format stability matters: number() is fixed 6-decimals with trailing zeros
-// trimmed — stable across platforms (no locale) and byte-identical for an
-// unchanged value, which keeps saved documents diff-clean. Do not change the
-// emitted text without considering every saved scene.
+// Format stability matters: number() writes the SHORTEST text that reads back as
+// the same float, so a value survives a save exactly (a 24-bit encoder
+// resolution, a gyro random walk) and re-encoding a decoded value gives the same
+// bytes, which keeps saved documents diff-clean. A whole number below a billion
+// prints as plain digits, with no decimal point or exponent, as it always has;
+// other values may take the exponent form ("1.9e-05"). No locale is consulted,
+// writing or reading. Do not change the emitted text without considering every
+// saved scene.
 
 #ifndef THREEPP_EXTRAS_EDITOR_DETAIL_CONFIGCODEC_HPP
 #define THREEPP_EXTRAS_EDITOR_DETAIL_CONFIGCODEC_HPP
@@ -16,32 +20,53 @@
 #include "threepp/core/Object3D.hpp"
 
 #include <any>
-#include <cstdio>
+#include <charconv>
+#include <cmath>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace threepp::editor::codec {
 
-    // Fixed 6 decimals with trailing zeros trimmed (see header note).
+    // The shortest text that reads back as the same float (see header note).
     inline std::string number(float value) {
 
+        // Whole numbers keep plain digits: to_chars alone would write 1e6 as "1e+06".
+        const bool whole = std::fabs(value) < 1e9f && value == std::trunc(value);
+
+        // The longest text either call can write is 15 characters; to_chars stops
+        // at the end of the buffer rather than past it.
         char buffer[32];
-        const int n = std::snprintf(buffer, sizeof(buffer), "%.6f", static_cast<double>(value));
-        std::string out(buffer, buffer + (n > 0 ? n : 0));
-        if (out.find('.') == std::string::npos) return out;
-        while (!out.empty() && out.back() == '0') out.pop_back();
-        if (!out.empty() && out.back() == '.') out.pop_back();
-        return out.empty() ? "0" : out;
+        const auto result = whole ? std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed)
+                                  : std::to_chars(buffer, buffer + sizeof(buffer), value);
+        return result.ec == std::errc{} ? std::string(buffer, result.ptr) : std::string("0");
     }
 
+    // Finite or the fallback: std::stof also takes "nan" and "inf", which pass
+    // every std::max and std::clamp that guards a field on its way to the physics
+    // engine. Locale-free, unlike std::stof; like it, a leading blank, a leading
+    // '+' and trailing text after the number are accepted.
     inline float toFloat(std::string_view text, float fallback) {
 
-        try {
-            return std::stof(std::string(text));
-        } catch (...) {
-            return fallback;
+        while (!text.empty() && (text.front() == ' ' || (text.front() >= '\t' && text.front() <= '\r'))) {
+            text.remove_prefix(1);
         }
+        if (text.size() > 1 && text.front() == '+' && text[1] != '-') text.remove_prefix(1);// from_chars takes no plus sign
+
+        float value = 0.f;
+#if defined(__cpp_lib_to_chars)
+        if (std::from_chars(text.data(), text.data() + text.size(), value).ec != std::errc{}) return fallback;
+#else
+        // libc++ without floating-point from_chars (see ColladaLoader.cpp): strtof
+        // needs a terminator, and the view is a substring, so copy first.
+        const std::string copy(text);
+        char* end = nullptr;
+        value = std::strtof(copy.c_str(), &end);
+        if (end == copy.c_str()) return fallback;
+#endif
+        return std::isfinite(value) ? value : fallback;
     }
 
     inline int toInt(std::string_view text, int fallback) {

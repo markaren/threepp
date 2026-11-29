@@ -146,8 +146,8 @@ TEST_CASE("delimiters are stripped from encoded fields", "[editor]") {
 
 TEST_CASE("field values encode and parse back", "[editor]") {
 
-    // Locale-independent, trailing zeros trimmed: an unchanged value has to
-    // encode byte-identically or documents stop diffing cleanly.
+    // Locale-independent, the shortest text that reads back: an unchanged value
+    // has to encode byte-identically or documents stop diffing cleanly.
     CHECK(ScriptConfig::toText(1.5f) == "1.5");
     CHECK(ScriptConfig::toText(2.f) == "2");
     CHECK(ScriptConfig::toText(0.f) == "0");

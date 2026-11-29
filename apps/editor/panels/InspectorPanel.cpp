@@ -30,6 +30,7 @@
 #include "threepp/extras/editor/TextConfig.hpp"
 #include "threepp/extras/editor/TreeConfig.hpp"
 #include "threepp/extras/editor/VehicleConfig.hpp"
+#include "threepp/extras/editor/detail/ConfigCodec.hpp"
 
 #include "threepp/extras/curves/CatmullRomCurve3.hpp"
 #include "threepp/objects/Robot.hpp"
@@ -79,6 +80,10 @@ namespace {
     // toSrgbFloats / fromSrgbFloats live in ConfigFields.hpp — the color field
     // there needs them too, and one copy of a color-space conversion is the
     // only safe number of copies.
+
+    // A camera's near and far stay at least this far apart: the projection
+    // divides by their difference, so a near at or past the far has none.
+    constexpr float kMinDepthRange = 0.001f;
 
     // --- texture thumbnails --------------------------------------------------
     // Drawn as a mosaic of filled rects sampled from the texture's CPU-side
@@ -1575,12 +1580,8 @@ void EditorApp::drawLightShadowSection(Object3D& object) {
     const auto cameraField = [&](const char* label, const std::string& key, float* value,
                                  float speed, float min, float max,
                                  const std::function<void(const float&)>& setter) {
-        float edited = *value;
-        const bool changed = ImGui::DragFloat(label, &edited, speed, min, max);
-        committed(commands_, changed, [&] {
-            commands_.execute(makeProperty<float>(label, key + object.uuid, setter, *value, edited));
-            document_.setDirty(true);
-        });
+        dragProperty(commands_, label, key + object.uuid, value, speed, min, max, setter,
+                     [this] { document_.setDirty(true); });
     };
 
     // One extent rather than four edges: a square shadow camera is what keeps
@@ -1588,6 +1589,8 @@ void EditorApp::drawLightShadowSection(Object3D& object) {
     // swims as the light turns.
     float extent = camera->right;
     const bool extentChanged = ImGui::DragFloat("Extent", &extent, 0.25f, 0.1f, 5000.f);
+    // Ctrl+click types past the drag's limits, and an extent of 0 has no projection.
+    extent = std::clamp(extent, 0.1f, 5000.f);
     committed(commands_, extentChanged, [&] {
         commands_.execute(makeProperty<float>(
                 "Shadow Extent", "shadowextent:" + object.uuid,
@@ -1602,9 +1605,12 @@ void EditorApp::drawLightShadowSection(Object3D& object) {
         document_.setDirty(true);
     });
 
-    cameraField("Near", "shadownear:", &camera->nearPlane, 0.05f, 0.01f, 1000.f,
+    // Each plane's bound follows the other, so near stays short of far.
+    cameraField("Near", "shadownear:", &camera->nearPlane, 0.05f, 0.01f,
+                std::min(1000.f, camera->farPlane - kMinDepthRange),
                 [camera](const float& v) { camera->nearPlane = v; camera->updateProjectionMatrix(); });
-    cameraField("Far", "shadowfar:", &camera->farPlane, 0.5f, 0.1f, 10000.f,
+    cameraField("Far", "shadowfar:", &camera->farPlane, 0.5f,
+                std::max(0.1f, camera->nearPlane + kMinDepthRange), 10000.f,
                 [camera](const float& v) { camera->farPlane = v; camera->updateProjectionMatrix(); });
 
     // Neither of these is something a fit could decide for you.
@@ -1658,12 +1664,15 @@ void EditorApp::drawCameraSection(Object3D& object) {
                    camera->fov = v;
                    camera->updateProjectionMatrix();
                });
-    floatField("Near", "near:", &camera->nearPlane, 0.005f, 0.001f, 1000.f,
+    // Each plane's bound follows the other, so near stays short of far.
+    floatField("Near", "near:", &camera->nearPlane, 0.005f, 0.001f,
+               std::min(1000.f, camera->farPlane - kMinDepthRange),
                [camera](const float& v) {
                    camera->nearPlane = v;
                    camera->updateProjectionMatrix();
                });
-    floatField("Far", "far:", &camera->farPlane, 1.f, 0.01f, 100000.f,
+    floatField("Far", "far:", &camera->farPlane, 1.f,
+               std::max(0.01f, camera->nearPlane + kMinDepthRange), 100000.f,
                [camera](const float& v) {
                    camera->farPlane = v;
                    camera->updateProjectionMatrix();
@@ -4781,8 +4790,13 @@ void EditorApp::drawSensorSection(Object3D& object) {
         config.fovY = hostCamera->fov;
         config.nearPlane = hostCamera->nearPlane;
         config.farPlane = hostCamera->farPlane;
-        config.write(object);
-        document_.setDirty(true);
+        // Only a change to the saved entry is a change to the document: a value
+        // the entry cannot hold (a NaN frustum reads back as the default) would
+        // otherwise be rewritten, and the document dirtied, on every frame.
+        if (config.encode() != codec::readString(object, SensorConfig::userDataKey)) {
+            config.write(object);
+            document_.setDirty(true);
+        }
     }
     using Config = SensorConfig;
 

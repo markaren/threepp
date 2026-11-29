@@ -111,7 +111,7 @@ std::optional<SplineConfig> SplineConfig::decode(const std::string& text) {
         if (key == "type") {
             config.type = typeFrom(value, config.type);
         } else if (key == "closed") {
-            config.closed = value == "1" || value == "true";
+            config.closed = toBool(value, config.closed);
         } else if (key == "tension") {
             config.tension = toFloat(value, config.tension);
         } else if (key == "samples") {

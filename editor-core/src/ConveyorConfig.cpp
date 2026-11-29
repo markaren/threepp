@@ -198,11 +198,11 @@ std::optional<ConveyorConfig> ConveyorConfig::decode(const std::string& text) {
         } else if (key == "speed") {
             config.speed = toFloat(value, config.speed);
         } else if (key == "reverse") {
-            config.reverse = value == "1" || value == "true";
+            config.reverse = toBool(value, config.reverse);
         } else if (key == "smooth") {
-            config.smooth = value == "1" || value == "true";
+            config.smooth = toBool(value, config.smooth);
         } else if (key == "separator") {
-            config.separator = value == "1" || value == "true";
+            config.separator = toBool(value, config.separator);
         } else if (key == "wallHeight") {
             config.wallHeight = toFloat(value, config.wallHeight);
         } else if (key == "rollerRadius") {
@@ -214,7 +214,7 @@ std::optional<ConveyorConfig> ConveyorConfig::decode(const std::string& text) {
         } else if (key == "samples") {
             config.samples = toInt(value, config.samples);
         } else if (key == "frame") {
-            config.frame = value == "1" || value == "true";
+            config.frame = toBool(value, config.frame);
         }
         // Unknown keys ignored on purpose: a document written by a newer
         // editor still loads here.

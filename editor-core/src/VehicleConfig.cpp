@@ -191,7 +191,7 @@ std::optional<VehicleConfig> VehicleConfig::decode(const std::string& text) {
         } else if (key == "driven") {
             config.driven = drivenFrom(value, config.driven);
         } else if (key == "auto") {
-            config.autoGeometry = toInt(value, config.autoGeometry ? 1 : 0) != 0;
+            config.autoGeometry = toBool(value, config.autoGeometry);
         } else if (key == "chassiswidth") {
             config.chassisWidth = toFloat(value, config.chassisWidth);
         } else if (key == "chassisheight") {

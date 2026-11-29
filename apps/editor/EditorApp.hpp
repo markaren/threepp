@@ -1535,6 +1535,9 @@ namespace threepp::editor {
             Restart
         };
         PendingAction pendingAction_ = PendingAction::None;
+        // "Discard" was answered for the pending action. The document is still
+        // dirty: the action (or the file dialog Open puts up) may yet not happen.
+        bool discardConfirmed_ = false;
         // Which backend that Restart is for.
         bool pendingRestartVulkan_ = false;
         std::filesystem::path pendingPath_;
