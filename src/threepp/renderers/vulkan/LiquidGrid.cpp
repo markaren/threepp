@@ -494,7 +494,7 @@ void LiquidGrid::buildBodies(VkCommandBuffer cb, const LiquidPipelines& pl, cons
     for (std::uint32_t pass = 0; pass < 3; ++pass) {
         for (std::uint32_t i = 0; i < nb; ++i) {
             const auto& b = G.body[i];
-            if (!withFree && b.rigid[0] > 0.f) continue;// in its own frame: built once a frame
+            if (!withFree && (b.rigid[0] > 0.f || b.spin[3] > 0.5f)) continue;// in its own frame: built once a frame
             const std::uint32_t voxels = std::uint32_t(b.n[0]) * std::uint32_t(b.n[1]) * std::uint32_t(b.n[2]);
             const std::uint32_t columns = std::uint32_t(b.n[0]) * std::uint32_t(b.n[2]);
             pc.parity = i;
@@ -897,14 +897,14 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
         }
         const bool still = out.reset || counts != lastBodyCounts_ || lastBodyPos_.size() != now.size() || frameDt_ <= 0.f;
         struct Span {
-            float lo[3], hi[3], mean[3];
-            bool  moved;
+            float lo[3], hi[3], mean[3], spin[3];
+            bool  moved, posed;
         };
         std::vector<Span> spans(use.size());
         for (std::size_t i = 0, v = 0; i < use.size(); ++i) {
             Span& s = spans[i];
-            for (int a = 0; a < 3; ++a) s.lo[a] = 1e30f, s.hi[a] = -1e30f, s.mean[a] = 0.f;
-            s.moved = false;
+            for (int a = 0; a < 3; ++a) s.lo[a] = 1e30f, s.hi[a] = -1e30f, s.mean[a] = 0.f, s.spin[a] = 0.f;
+            s.moved = s.posed = false;
             if (waterMoves(*use[i])) {// its lattice in its own frame, round its vertices there
                 for (std::size_t k = 0; k < counts[i]; ++k, ++v)
                     for (int a = 0; a < 3; ++a) {
@@ -924,6 +924,43 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             const float    w     = spin.length();
             const bool     turns = !still && w > 0.f && std::isfinite(w);
             const Vector3  ax    = turns ? spin.clone().divideScalar(w) : Vector3();
+            // The turn the two poses show round the axis (least squares, the vertices round their middles), for the
+            // test below: the solver's frame is whole steps and the host's clock is not, so its spin times the
+            // frame's time misses the poses by up to a step's turn (a propeller's three in a thousand, a tenth of a
+            // voxel at its tips), and by more while it speeds up.
+            float fitBack = 0.f;
+            if (turns) {
+                Vector3 mp, mq;
+                for (std::size_t k = 0, u = v; k < counts[i]; ++k, ++u) {
+                    mp += Vector3(now[4 * u], now[4 * u + 1], now[4 * u + 2]);
+                    mq += Vector3(lastBodyPos_[4 * u], lastBodyPos_[4 * u + 1], lastBodyPos_[4 * u + 2]);
+                }
+                mp.divideScalar(static_cast<float>(counts[i]));
+                mq.divideScalar(static_cast<float>(counts[i]));
+                double sn = 0.0, cs = 0.0;
+                for (std::size_t k = 0, u = v; k < counts[i]; ++k, ++u) {
+                    Vector3 pa = Vector3(now[4 * u], now[4 * u + 1], now[4 * u + 2]) - mp;
+                    Vector3 qa = Vector3(lastBodyPos_[4 * u], lastBodyPos_[4 * u + 1], lastBodyPos_[4 * u + 2]) - mq;
+                    pa -= ax * ax.dot(pa);
+                    qa -= ax * ax.dot(qa);
+                    sn += double(ax.dot(qa.clone().cross(pa)));
+                    cs += double(qa.dot(pa));
+                }
+                const double spun = double(w) * double(frameDt_), turn = std::atan2(sn, cs);
+                fitBack = -static_cast<float>(turn + 2.0 * math::PI * std::round((spun - turn) / (2.0 * math::PI)));
+            }
+            const float fitC = std::cos(fitBack), fitS = std::sin(fitBack);
+            // What of each vertex's move its turn leaves out (all of it for one that does not turn), and the vertices
+            // round the pivot as they stand: one moved rigidly leaves out the same for every vertex.
+            float offLo[3] = {1e30f, 1e30f, 1e30f}, offHi[3] = {-1e30f, -1e30f, -1e30f}, offSum[3] = {0.f, 0.f, 0.f};
+            float ownLo[3] = {1e30f, 1e30f, 1e30f}, ownHi[3] = {-1e30f, -1e30f, -1e30f};
+            const auto rigid = [&](const float p[3], const float off[3]) {
+                for (int a = 0; a < 3; ++a) {
+                    offLo[a] = std::min(offLo[a], off[a]), offHi[a] = std::max(offHi[a], off[a]), offSum[a] += off[a];
+                    const float r = p[a] - (a == 0 ? o.x : a == 1 ? o.y : o.z);
+                    ownLo[a] = std::min(ownLo[a], r), ownHi[a] = std::max(ownHi[a], r);
+                }
+            };
             for (std::size_t k = 0; k < counts[i]; ++k, ++v) {
                 if (turns) {
                     const Vector3 p(now[4 * v], now[4 * v + 1], now[4 * v + 2]);
@@ -948,18 +985,39 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
                         }
                         s.mean[a] += mv[a];
                     }
+                    const Vector3 fit = q - o - (r * fitC + ax.clone().cross(r) * fitS + ax * (ax.dot(r) * (1.f - fitC)));
+                    const float   fv[3] = {fit.x, fit.y, fit.z};
+                    rigid(pv, fv);
                     s.moved = true;
                     continue;
                 }
+                float pv[3], ov[3];
                 for (int a = 0; a < 3; ++a) {
                     const float p = now[4 * v + a], q = still ? p : lastBodyPos_[4 * v + a];
                     s.lo[a] = std::min(s.lo[a], std::min(p, q));
                     s.hi[a] = std::max(s.hi[a], std::max(p, q));
                     s.mean[a] += p - q;
                     s.moved |= p != q;
+                    pv[a] = p, ov[a] = q - p;
                 }
+                rigid(pv, ov);
             }
             for (int a = 0; a < 3; ++a) s.mean[a] /= static_cast<float>(counts[i]) * (still ? 1.f : frameDt_);
+            // Moved rigidly (what the turn leaves out the same for every vertex within a hundredth of a voxel): built
+            // like one the water moves, once a frame in its own frame, its vertices round its pivot as the frame poses
+            // them; the steps turn it back by its spin and move it back along what is left, its velocity
+            // (bodyPosed in liquid_common.glsl). A propeller built again every step was a fifth of its frame.
+            s.posed = !still && counts[i] > 0;
+            for (int a = 0; a < 3 && s.posed; ++a) s.posed = offHi[a] - offLo[a] <= 0.01f * vox;
+            const float spinNow[3] = {turns ? spin.x : 0.f, turns ? spin.y : 0.f, turns ? spin.z : 0.f},
+                        axv3[3]    = {ax.x, ax.y, ax.z};
+            for (int a = 0; a < 3; ++a) {
+                s.spin[a] = s.posed ? -fitBack / frameDt_ * axv3[a] : spinNow[a];
+                if (!s.posed) continue;
+                s.lo[a]   = ownLo[a];
+                s.hi[a]   = ownHi[a];
+                s.mean[a] = -offSum[a] / (static_cast<float>(counts[i]) * frameDt_);
+            }
         }
         const auto lattice = [&](const Span& s, float v, std::int32_t n[3], float lo[3]) {
             const float margin = band + v;
@@ -1005,7 +1063,7 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             std::vector<std::uint32_t> triangles;
             triangles.reserve(tris * 3);
             std::uint32_t firstVertex = 0, firstTriangle = 0, firstVoxel = 0;
-            bool          moving      = false;
+            bool          moving = false, rebuild = false;
             for (std::size_t i = 0; i < use.size(); ++i) {
                 const auto& b  = *use[i];
                 const auto  nt = static_cast<std::uint32_t>(b.indices.size() / 3);
@@ -1024,7 +1082,9 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
                 std::memcpy(g.vel, gv, sizeof(gv));
                 const Vector3& w     = b.angularVelocity;
                 const bool     turns = std::isfinite(w.x) && std::isfinite(w.y) && std::isfinite(w.z);
-                const float    gs[4] = {turns ? w.x : 0.f, turns ? w.y : 0.f, turns ? w.z : 0.f, 0.f};
+                const float    gs[4] = {spans[i].posed ? spans[i].spin[0] : turns ? w.x : 0.f,
+                                        spans[i].posed ? spans[i].spin[1] : turns ? w.y : 0.f,
+                                        spans[i].posed ? spans[i].spin[2] : turns ? w.z : 0.f, spans[i].posed ? 1.f : 0.f};
                 const float    gp[4] = {b.pivot.x, b.pivot.y, b.pivot.z, 0.f};
                 std::memcpy(g.spin, gs, sizeof(gs));
                 std::memcpy(g.pivot, gp, sizeof(gp));
@@ -1060,6 +1120,7 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
                 firstTriangle += nt;
                 firstVoxel += static_cast<std::uint32_t>(std::size_t(n[0]) * std::size_t(n[1]) * std::size_t(n[2]));
                 moving |= (spans[i].moved && !still) || waterMoves(b);
+                rebuild |= spans[i].moved && !still && !spans[i].posed && !waterMoves(b);
             }
             // On a start every body's state from rest: its centre of mass at its pivot, unturned.
             Bp.state.clear();
@@ -1072,7 +1133,8 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             bodyCur_  = still ? bodyCur_ : 1 - bodyCur_;
             Bp.build  = true;
             Bp.still  = still;
-            Bp.moving = moving;
+            Bp.moving  = moving;
+            Bp.rebuild = rebuild;
             Bp.target = bodyCur_;
             Bp.now    = now;
             if (triangles != bodyTriUploaded_) {
@@ -1325,7 +1387,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
     for (std::uint32_t s = 0; s < plan.steps; ++s) step(cb, pl, plan, s, count);
     // A moving body's lattices, which the last step built where it stood, back at the frame's pose for the surface and
     // the whitewater (and drawn there).
-    if (plan.bodies.moving && plan.steps > 0) buildBodies(cb, pl, plan, 0.f, false);
+    if (plan.bodies.rebuild && plan.steps > 0) buildBodies(cb, pl, plan, 0.f, false);
 
     // The band: the sea's water above its surface freed, what is missing below it topped up.
     if (plan.ocean && plan.steps > 0) band(cb, pl, plan, false);
@@ -1481,7 +1543,7 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
                  v.spin[2] != 0.f;
     }
     // A moving body's lattices where it stands in the step, for the step's mask and every solid the step reads.
-    if (plan.bodies.moving) buildBodies(cb, pl, plan, stepT, false);
+    if (plan.bodies.rebuild) buildBodies(cb, pl, plan, stepT, false);
 
     // P2G into cleared sums, by block of kBin^3 cells. The sweeps' list counts are cleared with them. With surface
     // tension the surface (and its curvature) comes first, from where the particles start the step, sorted the same.

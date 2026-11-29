@@ -803,8 +803,8 @@ namespace threepp {
         // BODIES are solids of any shape: each a closed mesh of triangles in
         // world space, posed for every frame's `time` (a soft body's skin, a
         // character, a hull). The water meets the body's own surface, not a
-        // stand-in for it: each step the solver builds the body's signed
-        // distance on a lattice of voxels half a cell across round it (the
+        // stand-in for it: the solver builds the body's signed distance on
+        // a lattice of voxels half a cell across round it (the
         // distance to its nearest triangle out to three cells from its skin;
         // in or out by how many times its surface winds round the voxel, counted
         // down each column of voxels), and its surface carries the water at the
@@ -825,7 +825,13 @@ namespace threepp {
         // turning body holds the step to one in which its fastest point moves
         // a cell, and a blade must be a cell thick or more, as any wall: the
         // grid takes a cell as the solid's only where no water is in it, so a
-        // thinner blade turns through the water without driving it. THE
+        // thinner blade turns through the water without driving it. A body
+        // that moved rigidly since the last frame (all of it turned round its
+        // axis by one angle and moved by one offset: a propeller, a hull
+        // carried along) is built once a frame, in its own frame, and carried
+        // through the steps by the turn and the move its two poses show; one
+        // that bends (a soft body, a character) is built again every step,
+        // where it stands in it. THE
         // WATER'S PUSH on each body, its pressure over the body's surface, is
         // summed every step and given as means over the frame by
         // VulkanRenderer::readGridLiquid (GridLiquidState::bodyForce, and

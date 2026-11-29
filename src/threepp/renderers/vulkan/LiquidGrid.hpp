@@ -112,7 +112,7 @@ namespace threepp::vulkan {
             std::int32_t  n[4];
             std::uint32_t mesh[4];
             float         vel[4];
-            float         spin[4];
+            float         spin[4];   // w 1: posed rigidly, its lattice in its own frame (bodyPosed in liquid_common.glsl)
             float         pivot[4];
             float         rigid[4];  // x mass (0: the host poses it), y the stand-in mass, z the inertia's share, w its slot
             float         inertia[4];// xyz along its own axes
@@ -172,7 +172,7 @@ namespace threepp::vulkan {
         // triangles when they changed (else none), and whether any moved since the last frame (each step builds them
         // again where it stands).
         struct Bodies {
-            bool                       build = false, still = true, moving = false;
+            bool                       build = false, still = true, moving = false, rebuild = false;
             int                        target = 0;// the bodyPos_ the vertices now go into
             std::vector<float>         now;
             std::vector<std::uint32_t> triangles;

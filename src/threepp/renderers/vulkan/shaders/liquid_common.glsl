@@ -105,8 +105,9 @@ struct LBody {// GridLiquid::Body: a closed mesh, and the lattice its distance i
     vec4  lo;  // xyz the lattice's world minimum, w its voxel's side (m)
     ivec4 n;   // xyz voxels per axis (x fastest, then y), w its first voxel in bodyKey, bodyWind and bodyField
     uvec4 mesh;// x its first vertex in bodyNow and bodyWas, y its vertices, z its first triangle in bodyTri, w its triangles
-    vec4  vel; // xyz its mean velocity (m/s), w the band its distance is made out to (m)
-    vec4  spin;// xyz its angular velocity (rad/s, world; zero: it does not turn)
+    vec4  vel; // xyz its mean velocity (m/s; posed rigidly, its move's velocity besides its turn), w the band its
+               // distance is made out to (m)
+    vec4  spin;// xyz its angular velocity (rad/s, world; zero: it does not turn), w 1: posed rigidly (bodyPosed)
     vec4  pivot;// xyz a point on its axis at the frame's time
     vec4  rigid;  // one the water moves (Body::mass): x its mass (0: the host poses it), y the stand-in for the water it
                   // drags, z that water's share of its inertia, w its slot in bodyState
@@ -373,6 +374,10 @@ vec3 bodyTurned(LBody B, vec3 r, float t) {// r turned by the body's spin over t
 // holding its vertices in its own frame, round its centre of mass.
 bool bodyFree(LBody B) { return B.rigid.x > 0.0; }
 uint bodySlot(LBody B) { return 8u * uint(B.rigid.w + 0.5); }
+// One the host poses that moved rigidly over the frame (LiquidGrid's plan checks its vertices) is built like one the
+// water moves, once a frame in its own frame: its vertices round its pivot as the frame poses them. At the step's time
+// it stands turned back round its pivot by its spin and moved back along its velocity (B.vel).
+bool bodyPosed(LBody B) { return B.spin.w > 0.5; }
 vec3 bodyLocalVertex(LBody B, uint k) { return Vec4Buf(G.bodyNow).v[B.mesh.x + k].xyz; }
 vec3 bodyVertex(LBody B, uint k) {
     if (bodyFree(B)) {
@@ -420,10 +425,12 @@ vec3 bodyVertexTurn(LBody B, uint k) {
 // One the water moves is looked up in its own frame, where its lattice is built, and its surface moves by its state:
 // its velocity, and its turn along the surface's normal there (as a turning body's: liquid_body.comp's pass 2).
 float bodySdf(int i, vec3 w, out vec3 vel) {
-    const LBody B    = G.bodies[i];
-    const bool  free = bodyFree(B);
-    vec3        p    = w, x0 = vec3(0.0), v0 = vec3(0.0), w0 = vec3(0.0);
-    vec4        q0   = vec4(0.0, 0.0, 0.0, 1.0);
+    const LBody B     = G.bodies[i];
+    const bool  free  = bodyFree(B);
+    const bool  posed = !free && bodyPosed(B);
+    const bool  spins = dot(B.spin.xyz, B.spin.xyz) > 0.0;
+    vec3        p     = w, x0 = vec3(0.0), v0 = vec3(0.0), w0 = vec3(0.0);
+    vec4        q0    = vec4(0.0, 0.0, 0.0, 1.0);
     if (free) {
         Vec4Buf S    = Vec4Buf(G.bodyState);
         const uint s = bodySlot(B);
@@ -432,10 +439,14 @@ float bodySdf(int i, vec3 w, out vec3 vel) {
         v0           = S.v[s + 2u].xyz;
         w0           = S.v[s + 3u].xyz;
         p            = quatRotate(vec4(-q0.xyz, q0.w), w - x0);
+    } else if (posed) {
+        x0 = B.pivot.xyz + B.vel.xyz * gStepT;
+        v0 = B.vel.xyz;
+        p  = spins ? bodyTurned(B, w - x0, -gStepT) : w - x0;
     }
     const vec3 hi     = B.lo.xyz + vec3(B.n.xyz) * B.lo.w;
     const vec3 beyond = max(max(B.lo.xyz - p, p - hi), vec3(0.0));
-    vel               = free ? v0 : B.vel.xyz;
+    vel               = free || posed ? v0 : B.vel.xyz;
     if (beyond.x + beyond.y + beyond.z > 0.0) return B.vel.w + length(beyond);
     const vec3  q  = clamp((p - B.lo.xyz) / B.lo.w - 0.5, vec3(0.0), vec3(B.n.xyz - 1));
     const ivec3 b0 = min(ivec3(floor(q)), max(B.n.xyz - 2, ivec3(0)));
@@ -452,6 +463,8 @@ float bodySdf(int i, vec3 w, out vec3 vel) {
         const vec3  n = quatRotate(q0, s.yzw);
         const float l = length(n);
         vel           = v0 + (l > 1e-6 ? dot(cross(w0, w - x0), n / l) * (n / l) : vec3(0.0));
+    } else if (posed) {
+        vel = v0 + (spins ? bodyTurned(B, s.yzw, gStepT) : s.yzw);
     } else {
         vel = s.yzw;
     }

@@ -37,7 +37,8 @@
 //
 // A body the water moves is built in its own frame (its vertices round its centre of mass, bodyLocalVertex): it is
 // rigid, so its lattice holds wherever it goes and is built once a frame, never a step, and the field keeps its
-// outward normal for bodySdf to turn into its surface's velocity where it stands.
+// outward normal for bodySdf to turn into its surface's velocity where it stands. So is one the host poses that moved
+// rigidly over the frame (bodyPosed: a propeller), round its pivot as the frame poses it.
 
 layout(local_size_x = 64) in;
 
@@ -126,8 +127,11 @@ bool ownsEdge(ivec2 u, ivec2 v) {
 
 uint voxelIdx(LBody B, ivec3 c) { return uint(B.n.w + c.x + B.n.x * (c.y + B.n.y * c.z)); }
 
-// A vertex as the lattice is built from it: a body the water moves in its own frame, any other where it stands.
-vec3 latticeVertex(LBody B, uint k) { return bodyFree(B) ? bodyLocalVertex(B, k) : bodyVertex(B, k); }
+// A vertex as the lattice is built from it: a body the water moves in its own frame, one posed rigidly round its pivot
+// as the frame poses it, any other where it stands at the step's time.
+vec3 latticeVertex(LBody B, uint k) {
+    return bodyFree(B) ? bodyLocalVertex(B, k) : bodyPosed(B) ? bodyLocalVertex(B, k) - B.pivot.xyz : bodyVertex(B, k);
+}
 
 // A thread's place in a pass of one thread an element, its workgroups in rows of at most 65535 (LiquidGrid's
 // bodyGroups).
@@ -161,7 +165,8 @@ void main() {
             wind += W.v[vi];
             const uint key = K.v[vi];
             float      d   = band;
-            vec3       vel = bodyFree(B) ? vec3(0.0) : B.vel.xyz;
+            const bool free = bodyFree(B), posed = !free && bodyPosed(B);
+            vec3       vel  = free || posed ? vec3(0.0) : B.vel.xyz;
             if (key != 0xFFFFFFFFu) {
                 const uint t  = key & 0xFFFFFu;
                 const uint i0 = T.v[3u * (B.mesh.z + t)], i1 = T.v[3u * (B.mesh.z + t) + 1u], i2 = T.v[3u * (B.mesh.z + t) + 2u];
@@ -169,11 +174,22 @@ void main() {
                 const vec3 p = B.lo.xyz + (vec3(x, y, z) + 0.5) * vox;
                 const vec3 l = nearestOnTriangle(p, a, b, c);
                 d            = min(length(p - (l.x * a + l.y * b + l.z * c)), band);
-                if (bodyFree(B)) {
+                if (free) {
                     // Its outward normal (the way from the nearest point, turned outward inside it).
                     vec3 n = p - (l.x * a + l.y * b + l.z * c);
                     if (dot(n, n) < 1e-14) n = cross(b - a, c - a);
                     F.v[vi] = vec4(wind > 0 ? -d : d, normalize(n) * (wind > 0 ? -1.0 : 1.0));
+                    continue;
+                }
+                if (posed) {
+                    // Its turn's part along the way from the nearest point, as below, in its own frame round its pivot
+                    // (bodySdf turns it to the step's time and adds its move). Not its normal, blended there: across a
+                    // blade a few voxels thick the normals of its two faces cancel, and it drove the water less.
+                    const vec3 q = l.x * a + l.y * b + l.z * c;
+                    vec3       n = p - q;
+                    if (dot(n, n) < 1e-14) n = cross(b - a, c - a);
+                    n       = normalize(n);
+                    F.v[vi] = vec4(wind > 0 ? -d : d, dot(cross(B.spin.xyz, q), n) * n);
                     continue;
                 }
                 vel = l.x * bodyVertexVelocity(B, i0) + l.y * bodyVertexVelocity(B, i1) + l.z * bodyVertexVelocity(B, i2);
