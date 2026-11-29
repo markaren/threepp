@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstddef>
+#include <cstdlib>
 #include <fstream>
 #include <system_error>
 #include <functional>
@@ -30,9 +31,18 @@ namespace {
         const char* first = token.data();
         const char* const last = first + token.size();
         if (first != last && *first == '+') ++first;// from_chars takes no plus sign
+        if (first == last) return false;
 
+#if defined(__cpp_lib_to_chars)
         const auto [end, error] = std::from_chars(first, last, number);
-        return error == std::errc() && end == last && first != last;
+        return error == std::errc() && end == last;
+#else
+        // libc++ without float from_chars (see ColladaLoader.cpp): strtof stops at
+        // the token's terminating null. It reads the C locale's decimal point.
+        char* end = nullptr;
+        number = std::strtof(first, &end);
+        return end == last;
+#endif
     }
 
     // The value of a Ka, Kd, Ks or Ke statement: `r g b`, or `r` alone, which the
