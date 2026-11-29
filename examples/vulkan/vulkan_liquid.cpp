@@ -1021,6 +1021,11 @@ int main(int argc, char** argv) {
         gl.bodies.push_back(propLocal);
         gl.bodies.emplace_back();// the block (posed every frame by the tick)
         block.pose(gl.bodies.back());
+        // An air stone 1 cm off the floor under the propeller's disc: its bubbles rise into the propeller and gather in
+        // the water's vortices (Whitewater::Bubbler).
+        gl.whitewater.bubbler.position.set(propAt.x + 0.004f, y0 + 0.01f, 0.f);
+        gl.whitewater.bubbler.radius = 0.003f;
+        gl.whitewater.bubbler.rate   = 1500.f;
         gl.surfaceSmoothing = 6;
     } else {
         std::fprintf(stderr, "unknown --scene %s (dam, ball, jet, still, waves, ocean, glass, prop)\n", sceneName.c_str());
