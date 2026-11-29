@@ -10,6 +10,8 @@
 //                    it, and no particle is lost
 //   C  drawn surface the water restarted with several times the surface: its first render covers what a later one
 //                    does; restarted shallow again, nothing of the larger surface is left over it
+//   D  turning paddle a flat blade turned 150 degrees a frame under still water (Body::angularVelocity): after every
+//                    frame no particle lies inside it and none is lost, and the water round it turns its way
 //
 // Every case prints its numbers before its verdict, so a failure says by how much. An argument runs only the cases
 // it names: `VulkanGridLiquid_test B`.
@@ -25,6 +27,7 @@
 #include "vulkan_test_util.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -84,6 +87,24 @@ namespace {
             for (int i = 0; i < nu; ++i) {
                 tri(north, id(i, 0), id(i + 1, 0));
                 tri(south, id(i, rows - 1), id(i + 1, rows - 1));
+            }
+        }
+        return b;
+    }
+
+    // A box, its half-extents `half` about the origin: 8 corners, 12 triangles, wound counter-clockwise from outside.
+    Body boxBody(const Vector3& half) {
+        Body b;
+        for (int k = 0; k < 8; ++k)
+            b.positions.emplace_back(k & 1 ? half.x : -half.x, k & 2 ? half.y : -half.y, k & 4 ? half.z : -half.z);
+        const int faces[6][4] = {{0, 2, 6, 4}, {1, 5, 7, 3}, {0, 4, 5, 1}, {2, 3, 7, 6}, {0, 1, 3, 2}, {4, 6, 7, 5}};
+        for (const auto& f : faces) {
+            const std::uint32_t q[4] = {std::uint32_t(f[0]), std::uint32_t(f[1]), std::uint32_t(f[2]), std::uint32_t(f[3])};
+            for (const auto& t : {std::array<std::uint32_t, 3>{q[0], q[1], q[2]}, std::array<std::uint32_t, 3>{q[0], q[2], q[3]}}) {
+                const Vector3 &pa = b.positions[t[0]], &pc = b.positions[t[1]], &pd = b.positions[t[2]];
+                const Vector3  n  = Vector3().subVectors(pc, pa).cross(Vector3().subVectors(pd, pa));
+                if (n.dot(pa + pc + pd) >= 0.f) b.indices.insert(b.indices.end(), {t[0], t[1], t[2]});
+                else b.indices.insert(b.indices.end(), {t[0], t[2], t[1]});
             }
         }
         return b;
@@ -332,6 +353,92 @@ namespace {
         rig.render();
     }
 
+    void caseTurningPaddle(Rig& rig) {
+        std::printf("\nD  turning paddle\n");
+        constexpr std::uint32_t kRes = 64;
+        const float             h     = 0.2f / float(kRes);
+        auto                    field = tank(rig, kRes, 1.f / 240.f);
+        auto&                   gl    = field->gridLiquid();
+        // A flat blade 8 cm long, 2.4 cm tall and 6 mm thick (two cells), 7 cm up, turned about the upright through its
+        // middle at 12.5 turns a second from 0.1 s: 150 degrees a frame at 30 fps, its tips at 3.1 m/s. In straight
+        // lines from frame to frame its tips would pass a quarter of its length from the axis midway, moving more
+        // across their circle than round it: on the same steps the water in its reach then turned at 10 to 15 rad/s,
+        // against 31 to 45 carried round its arcs.
+        const Vector3 centre(0.f, 0.07f, 0.f), half(0.04f, 0.012f, 0.003f);
+        const float   rate = 12.5f * 2.f * math::PI;
+        const Body    unit = boxBody(half);
+        const auto    angleAt = [&](double t) { return float(double(rate) * std::max(t - 0.1, 0.0)); };
+        const auto    pose    = [&](double t) {
+            const float a = angleAt(t), c = std::cos(a), s = std::sin(a);// about +y: x to -z
+            auto&       b = gl.bodies.front();
+            for (std::size_t k = 0; k < unit.positions.size(); ++k) {
+                const Vector3& q = unit.positions[k];
+                b.positions[k]   = centre + Vector3(c * q.x + s * q.z, q.y, -s * q.x + c * q.z);
+            }
+            b.angularVelocity.set(0.f, t > 0.1 ? rate : 0.f, 0.f);
+            b.pivot = centre;
+        };
+        // The blade's own distance at the angle it stands at.
+        const auto sdf = [&](const Vector3& w, float a) {
+            const Vector3 p = w - centre;
+            const float   c = std::cos(a), s = std::sin(a);
+            const Vector3 q(c * p.x - s * p.z, p.y, s * p.x + c * p.z);
+            const Vector3 d(std::abs(q.x) - half.x, std::abs(q.y) - half.y, std::abs(q.z) - half.z);
+            const Vector3 o(std::max(d.x, 0.f), std::max(d.y, 0.f), std::max(d.z, 0.f));
+            return o.length() + std::min(std::max(d.x, std::max(d.y, d.z)), 0.f);
+        };
+        gl.bodies.push_back(unit);
+        pose(0.0);
+        gl.time = 0.0;
+        rig.render();
+        std::size_t first = 0, worst = 0;
+        double      deepest = 0.0, turn = 0.0;
+        bool        read    = true;
+        // Still for 0.1 s, then turning for 0.3 s: three and three quarter turns.
+        for (int f = 1; f <= 12; ++f) {
+            const double t = f / 30.0;
+            pose(t);
+            gl.time = t;
+            rig.render();
+            State s;
+            if (!rig.renderer.readGridLiquid(*field, s, true, false)) {
+                read = false;
+                break;
+            }
+            const float a  = angleAt(t);
+            const Tally tl = tally(s, [&](const Vector3& w) { return sdf(w, a); }, 0.5f * h);
+            if (f == 1) first = tl.live;
+            worst   = std::max(worst, tl.inside);
+            deepest = std::max(deepest, tl.deepest);
+            // The water within the blade's reach, its mean turn about the axis (rad/s, +y the blade's way).
+            double      sum = 0.0;
+            std::size_t n   = 0;
+            for (std::uint32_t k = 0; k < s.particles; ++k) {
+                if (s.positions[4 * k + 3] < 0.f) continue;
+                const float x = s.positions[4 * k] - centre.x, y = s.positions[4 * k + 1] - centre.y,
+                            z = s.positions[4 * k + 2] - centre.z;
+                const float r2 = x * x + z * z;
+                if (r2 > half.x * half.x || r2 < 1e-6f || std::abs(y) > half.y) continue;
+                sum += double(z * s.velocities[3 * k] - x * s.velocities[3 * k + 2]) / double(r2);
+                ++n;
+            }
+            turn = n ? sum / double(n) : 0.0;
+            std::printf("  t %.3f s, blade at %4.0f deg: %zu live, %zu more than half a cell inside (deepest %.2f mm); the "
+                        "water in its reach turns at %.1f rad/s\n",
+                        t, double(math::radToDeg(std::fmod(a, 2.f * math::PI))), tl.live, tl.inside, tl.deepest * 1000.0, turn);
+            if (tl.live != first) {
+                check(false, "D: no particle is lost (" + std::to_string(tl.live) + " live, " + std::to_string(first) + " at first)");
+                read = false;
+                break;
+            }
+        }
+        check(read, "D: the solver's state was read every frame and no particle was lost");
+        check(worst == 0, "D: after every frame no particle lies inside the turning blade");
+        check(turn > 0.25 * double(rate), "D: the water in the blade's reach turns its way, at a quarter of its rate or more");
+        rig.scene.remove(*field);
+        rig.render();
+    }
+
 }// namespace
 
 int main(int argc, char** argv) {
@@ -355,6 +462,7 @@ int main(int argc, char** argv) {
     if (want('A')) caseStillTorus(rig);
     if (want('B')) caseMovingBall(rig);
     if (want('C')) caseDrawnSurface(rig);
+    if (want('D')) caseTurningPaddle(rig);
 
     std::printf("\n");
     if (vulkan::validationActive()) {

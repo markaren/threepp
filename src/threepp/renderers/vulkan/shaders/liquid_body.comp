@@ -107,6 +107,20 @@ void main() {
                 const vec3 l = nearestOnTriangle(p, a, b, c);
                 d            = min(length(p - (l.x * a + l.y * b + l.z * c)), band);
                 vel = l.x * bodyVertexVelocity(B, i0) + l.y * bodyVertexVelocity(B, i1) + l.z * bodyVertexVelocity(B, i2);
+                // A body's turn moves the water only along its surface's normal there (the way from the nearest point
+                // to the voxel, or the triangle's own on it). The grid's cells give a solid's face the solid's whole
+                // velocity along the face's axis, and round a turning surface those faces are a staircase: a hub
+                // turning about its own axis gripped the water like a gear, spun it and flung it out behind (a
+                // propeller's jet stopped two centimetres aft, the water on its axis drawn back to it), and a blade
+                // dragged the water along itself where it should only push what it meets face on.
+                const vec3 turn = l.x * bodyVertexTurn(B, i0) + l.y * bodyVertexTurn(B, i1) + l.z * bodyVertexTurn(B, i2);
+                if (dot(turn, turn) > 0.0) {
+                    const vec3 q = l.x * a + l.y * b + l.z * c;
+                    vec3       n = p - q;
+                    if (dot(n, n) < 1e-14) n = cross(b - a, c - a);
+                    n = normalize(n);
+                    vel += dot(turn, n) * n - turn;
+                }
             }
             F.v[vi] = vec4(wind > 0 ? -d : d, vel);
         }

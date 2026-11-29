@@ -106,6 +106,8 @@ struct LBody {// GridLiquid::Body: a closed mesh, and the lattice its distance i
     ivec4 n;   // xyz voxels per axis (x fastest, then y), w its first voxel in bodyKey, bodyWind and bodyField
     uvec4 mesh;// x its first vertex in bodyNow and bodyWas, y its vertices, z its first triangle in bodyTri, w its triangles
     vec4  vel; // xyz its mean velocity (m/s), w the band its distance is made out to (m)
+    vec4  spin;// xyz its angular velocity (rad/s, world; zero: it does not turn)
+    vec4  pivot;// xyz a point on its axis at the frame's time
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Globals {
@@ -345,19 +347,41 @@ bool inVessel(int i, vec3 w) {
     return inside && vesselSdf(i, w, 1e9) > 0.0;
 }
 
-// A body's vertex k (its own numbering) at the step's time: back from the frame's pose along the straight line from
-// where the last frame that stepped left it (gStepT, like a vessel's foot).
+// A body's vertex k (its own numbering) at the step's time: back from the frame's pose to where the last frame that
+// stepped left it (gStepT, like a vessel's foot), along the straight line between them. A body that turns goes back
+// round its axis by its turn since then, and along the straight line only by what of the last pose that turn leaves
+// out (the axis moved, a bend), so the two ends are the poses either way: a propeller turned a third of a turn a
+// frame keeps its blades' length through the frame, which straight lines would halve midway.
+vec3 bodyTurned(LBody B, vec3 r, float t) {// r turned by the body's spin over time t (Rodrigues; t < 0: back)
+    const float s = length(B.spin.xyz), a = s * t;
+    const vec3  k = B.spin.xyz / s;
+    return r * cos(a) + cross(k, r) * sin(a) + k * (dot(k, r) * (1.0 - cos(a)));
+}
 vec3 bodyVertex(LBody B, uint k) {
     const uint  i   = B.mesh.x + k;
     const vec3  now = Vec4Buf(G.bodyNow).v[i].xyz;
     const float fdt = G.head3.y;
     if (fdt <= 0.0) return now;
-    return now + (now - Vec4Buf(G.bodyWas).v[i].xyz) * (gStepT / fdt);
+    const vec3 was = Vec4Buf(G.bodyWas).v[i].xyz;
+    if (dot(B.spin.xyz, B.spin.xyz) <= 0.0) return now + (now - was) * (gStepT / fdt);
+    const vec3 r   = now - B.pivot.xyz;
+    const vec3 off = was - B.pivot.xyz - bodyTurned(B, r, -fdt);// what of the last pose the turn leaves out
+    return B.pivot.xyz + bodyTurned(B, r, gStepT) - off * (gStepT / fdt);
 }
 vec3 bodyVertexVelocity(LBody B, uint k) {
     const uint  i   = B.mesh.x + k;
     const float fdt = G.head3.y;
-    return fdt > 0.0 ? (Vec4Buf(G.bodyNow).v[i].xyz - Vec4Buf(G.bodyWas).v[i].xyz) / fdt : vec3(0.0);
+    if (fdt <= 0.0) return vec3(0.0);
+    const vec3 now = Vec4Buf(G.bodyNow).v[i].xyz, was = Vec4Buf(G.bodyWas).v[i].xyz;
+    if (dot(B.spin.xyz, B.spin.xyz) <= 0.0) return (now - was) / fdt;
+    const vec3 r   = now - B.pivot.xyz;
+    const vec3 off = was - B.pivot.xyz - bodyTurned(B, r, -fdt);
+    return cross(B.spin.xyz, bodyTurned(B, r, gStepT)) - off / fdt;
+}
+// The part of vertex k's velocity its body's turn gives it (zero for a body that does not turn).
+vec3 bodyVertexTurn(LBody B, uint k) {
+    if (G.head3.y <= 0.0 || dot(B.spin.xyz, B.spin.xyz) <= 0.0) return vec3(0.0);
+    return cross(B.spin.xyz, bodyTurned(B, Vec4Buf(G.bodyNow).v[B.mesh.x + k].xyz - B.pivot.xyz, gStepT));
 }
 
 // Body i's signed distance at world point w, trilinear over its lattice's voxel centres (beyond the lattice, the band

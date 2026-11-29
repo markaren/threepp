@@ -102,13 +102,16 @@ namespace threepp::vulkan {
         std::uint32_t blocks[4];
         // The bodies (liquid_body.comp): each one's lattice (its world minimum and voxel's side; its voxels per axis
         // and its first voxel), its mesh (first vertex, vertices, first triangle, triangles), its mean velocity and the
-        // band its distance is made out to. Their vertices now and before, their triangles, the lattices' nearest
-        // triangles, crossings and fields; x the bodies, y the frame's dt they move over.
+        // band its distance is made out to, its turn (Body::angularVelocity) and a point on its axis (Body::pivot).
+        // Their vertices now and before, their triangles, the lattices' nearest triangles, crossings and fields; x the
+        // bodies, y the frame's dt they move over.
         struct Body {
             float         lo[4];
             std::int32_t  n[4];
             std::uint32_t mesh[4];
             float         vel[4];
+            float         spin[4];
+            float         pivot[4];
         } body[kLiquidMaxBodies];
         std::uint64_t bodyNow, bodyWas, bodyTri, bodyKey, bodyWind, bodyField;
         float         head3[4];
@@ -124,7 +127,7 @@ namespace threepp::vulkan {
                                                               8 * kLiquidMaxVesselPoints + 16 + 64,
                   "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, body) % 16 == 0, "LiquidGpuGlobals layout drift");
-    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, body) + 64 * kLiquidMaxBodies + 48 + 16,
+    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, body) + 96 * kLiquidMaxBodies + 48 + 16,
                   "LiquidGpuGlobals layout drift");
 
     // One frame of one field, resolved on the host so recording reads no field.

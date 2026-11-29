@@ -788,7 +788,8 @@ namespace threepp {
         // the whole steps owed since the last frame, at most `maxStepsPerFrame`
         // of them. A step must not move the water more than about a cell: at
         // 1 cm cells and the default step that is 2.4 m/s, so a fast splash
-        // wants a smaller step (or bigger cells).
+        // wants a smaller step (or bigger cells). A body that turns shortens
+        // the step itself (BODIES below).
         //
         // FILLS are the water at the start, and again after resetGridLiquid():
         // each seeds the cells whose centres it holds, 8 particles a cell, with
@@ -809,7 +810,22 @@ namespace threepp {
         // speed each vertex moves at. A body posed somewhere new is carried from
         // the last frame's pose to this one through the frame's steps, every
         // vertex in a straight line, so a fast fall moves it a step at a time,
-        // not a frame. Give the same triangles every frame and move only the
+        // not a frame. A body that TURNS (a propeller, a paddle) gives its
+        // `angularVelocity` and a point on its axis, `pivot`, at the frame's
+        // time: every vertex is then carried round that axis instead, back
+        // along its arc from where the frame poses it, and by whatever else
+        // moved it since the last frame (the axis carried by a hull, a bend)
+        // in a straight line. Its turn moves the water along its surface's
+        // normal only, as water that slips along a smooth surface: a blade
+        // drives the water it meets face on, and a hub turning about its own
+        // axis stirs none (the grid's cells would grip it like a gear). In
+        // straight lines alone a propeller turned a third of a turn a frame
+        // would cut across its own circle, its blades half as long midway. A
+        // turning body holds the step to one in which its fastest point moves
+        // a cell, and a blade must be a cell thick or more, as any wall: the
+        // grid takes a cell as the solid's only where no water is in it, so a
+        // thinner blade turns through the water without driving it. Give the
+        // same triangles every frame and move only the
         // positions: a frame whose vertex count changed, and the first after a
         // reset, start it still. The mesh must be closed (every edge in two
         // triangles) and wound counter-clockwise seen from outside, or a hole
@@ -927,10 +943,14 @@ namespace threepp {
                 float                thickness = 0.003f;// m
                 Quaternion           quaternion;// its turn from upright, about its foot: a carafe tipped to pour
             };
-            // A solid of any shape (BODIES above): a fish dropped in a tank, a hand in a basin.
+            // A solid of any shape (BODIES above): a fish dropped in a tank, a hand in a basin, a propeller.
             struct Body {
                 std::vector<Vector3>       positions;// world: each vertex where it is at the frame's `time`
                 std::vector<std::uint32_t> indices;  // three a triangle into `positions`, counter-clockwise from outside
+                // A body that turns (BODIES above): its angular velocity (rad/s, world; zero: it does not) and a point
+                // on its axis at the frame's `time`.
+                Vector3 angularVelocity{0.f, 0.f, 0.f};
+                Vector3 pivot{0.f, 0.f, 0.f};
             };
             bool          enabled = false;
             double        time    = 0.0;// the solver's clock, seconds

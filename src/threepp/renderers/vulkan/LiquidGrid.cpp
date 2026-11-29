@@ -601,6 +601,23 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
     if (sigma > 0.f)
         dt = std::min(dt, (stepRounds >= 2u ? 1.2f : 1.f) *
                                   std::sqrt(1000.f * cell_ * cell_ * cell_ / (2.f * math::PI * sigma)));
+    // A body that turns (Body::angularVelocity) holds the step to one in which its fastest point, the farthest from its
+    // axis, moves a cell: its distance is built where it stands each step, and a blade that went further would pass
+    // the water in front of it instead of pushing it.
+    for (std::size_t i = 0, used = 0; i < gl.bodies.size() && used < kLiquidMaxBodies; ++i) {
+        const auto& b = gl.bodies[i];
+        if (b.positions.empty() || b.indices.size() < 3) continue;
+        ++used;
+        const float w = b.angularVelocity.length();
+        if (!(w > 0.f) || !std::isfinite(w)) continue;
+        const Vector3 ax    = b.angularVelocity.clone().divideScalar(w);
+        float         reach = 0.f;
+        for (const auto& p : b.positions) {
+            const Vector3 r = p - b.pivot;
+            reach           = std::max(reach, (r - ax * r.dot(ax)).length());
+        }
+        if (reach > 0.f) dt = std::min(dt, std::max(cell_ / (w * reach), 1e-5f));
+    }
     if (!std::isfinite(gl.time)) {
         // A clock that is not a number runs no steps.
     } else if (!clockStarted_ || field.gridLiquidResets() != seenResets_) {
@@ -834,7 +851,35 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             Span& s = spans[i];
             for (int a = 0; a < 3; ++a) s.lo[a] = 1e30f, s.hi[a] = -1e30f, s.mean[a] = 0.f;
             s.moved = false;
+            // A body that turns sweeps each vertex's circle round its axis (the whole of it: a frame's turn may be most
+            // of one), shifted over the frame by what the turn leaves out of the last pose (bodyVertex in
+            // liquid_common.glsl); its velocity there is the turn's and that shift's.
+            const Vector3& spin  = use[i]->angularVelocity;
+            const Vector3& o     = use[i]->pivot;
+            const float    w     = spin.length();
+            const bool     turns = !still && w > 0.f && std::isfinite(w);
+            const Vector3  ax    = turns ? spin.clone().divideScalar(w) : Vector3();
             for (std::size_t k = 0; k < counts[i]; ++k, ++v) {
+                if (turns) {
+                    const Vector3 p(now[4 * v], now[4 * v + 1], now[4 * v + 2]);
+                    const Vector3 q(lastBodyPos_[4 * v], lastBodyPos_[4 * v + 1], lastBodyPos_[4 * v + 2]);
+                    const Vector3 r = p - o, c = o + ax * r.dot(ax);
+                    const float   rho = (p - c).length(), back = -w * frameDt_;
+                    const Vector3 was = r * std::cos(back) + ax.clone().cross(r) * std::sin(back) +
+                                        ax * (ax.dot(r) * (1.f - std::cos(back)));
+                    const Vector3 off   = q - o - was;
+                    const Vector3 moved = spin.clone().cross(r) * frameDt_ - off;// its velocity, times frameDt_
+                    const float   axv[3] = {ax.x, ax.y, ax.z}, cv[3] = {c.x, c.y, c.z}, ov[3] = {off.x, off.y, off.z},
+                                mv[3]  = {moved.x, moved.y, moved.z};
+                    for (int a = 0; a < 3; ++a) {
+                        const float e = rho * std::sqrt(std::max(0.f, 1.f - axv[a] * axv[a]));
+                        s.lo[a]       = std::min(s.lo[a], cv[a] - e + std::min(ov[a], 0.f));
+                        s.hi[a]       = std::max(s.hi[a], cv[a] + e + std::max(ov[a], 0.f));
+                        s.mean[a] += mv[a];
+                    }
+                    s.moved = true;
+                    continue;
+                }
                 for (int a = 0; a < 3; ++a) {
                     const float p = now[4 * v + a], q = still ? p : lastBodyPos_[4 * v + a];
                     s.lo[a] = std::min(s.lo[a], std::min(p, q));
@@ -906,6 +951,12 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
                 std::memcpy(g.n, gn, sizeof(gn));
                 std::memcpy(g.mesh, gm, sizeof(gm));
                 std::memcpy(g.vel, gv, sizeof(gv));
+                const Vector3& w     = b.angularVelocity;
+                const bool     turns = std::isfinite(w.x) && std::isfinite(w.y) && std::isfinite(w.z);
+                const float    gs[4] = {turns ? w.x : 0.f, turns ? w.y : 0.f, turns ? w.z : 0.f, 0.f};
+                const float    gp[4] = {b.pivot.x, b.pivot.y, b.pivot.z, 0.f};
+                std::memcpy(g.spin, gs, sizeof(gs));
+                std::memcpy(g.pivot, gp, sizeof(gp));
                 firstVertex += static_cast<std::uint32_t>(counts[i]);
                 firstTriangle += nt;
                 firstVoxel += static_cast<std::uint32_t>(std::size_t(n[0]) * std::size_t(n[1]) * std::size_t(n[2]));
