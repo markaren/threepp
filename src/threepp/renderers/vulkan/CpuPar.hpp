@@ -131,7 +131,11 @@ namespace threepp::vulkan::par {
     }
 
     // Runs fn(chunk) for chunk in [0, chunks): in parallel when `parallel`
-    // and there is more than one chunk, else in order on this thread.
+    // and there is more than one chunk, else in order on this thread. The
+    // first exception a chunk throws is rethrown here once every chunk has
+    // returned or been skipped (the chunks after it do not start): the pool
+    // ends the process on one that reaches a worker, and a chunk body that
+    // calls check() throws on a Vulkan error.
     template<class Fn>
     void runIf(bool parallel, unsigned chunks, Fn&& fn) {
         if (chunks <= 1u || !parallel) {
@@ -141,11 +145,27 @@ namespace threepp::vulkan::par {
         thread_local std::vector<unsigned> ids;
         ids.resize(chunks);
         std::iota(ids.begin(), ids.end(), 0u);
-        void* const context = threadContext();
+        void* const        context = threadContext();
+        std::atomic<bool>  failed{false};
+        std::mutex         errorLock;
+        std::exception_ptr error;
         threepp::parallelForEach(ids.begin(), ids.end(), [&](unsigned c) {
+            if (failed.load(std::memory_order_relaxed)) return;
             ContextScope scope(context);
-            fn(c);
+            try {
+                fn(c);
+            } catch (...) {
+                const std::lock_guard lock(errorLock);
+                if (!error) error = std::current_exception();
+                failed.store(true, std::memory_order_relaxed);
+            }
         });
+        std::exception_ptr thrown;
+        {
+            const std::lock_guard lock(errorLock);
+            thrown = error;
+        }
+        if (thrown) std::rethrow_exception(thrown);
     }
 
     // runIf under THREEPP_VK_CPU_PAR.

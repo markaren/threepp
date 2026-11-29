@@ -960,6 +960,9 @@ namespace threepp::vulkan {
             // The solver's images could not be made (out of device memory): said once, and not
             // tried again every frame for the life of the field.
             bool smokeFailed = false;
+            // The density volume could not be had (its images, or a pair of sets from the pool, which parked
+            // fields keep theirs of): said once, and not tried again until a field's sets go back to the pool.
+            bool densityFailed = false;
             // The fire's light: the glow sum this frame read back (valid when one came back), which octants
             // became lights, and the lights themselves, made on first use and kept with the field, so a light
             // keeps its id (a shadow-map slot is held by id) and nothing is allocated per frame.

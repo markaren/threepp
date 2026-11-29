@@ -2746,12 +2746,29 @@ bool VulkanRenderer::Impl::setViewSplatsImpl(uint32_t handle, bool enabled) {
             // The primary always draws splats, so there is nothing to grant on
             // handle 0: refuse rather than pretend.
             if (!v || !v->secondary) return false;
+            // A call that repeats the value costs nothing: applications set it every frame.
+            const bool changed = v->splats != enabled;
             v->splats = enabled;
+            if (!changed) return true;
+            v->splatRefused = false;
             // Claiming a target slot resizes a shared buffer and writes
             // descriptor sets, so it happens where addView's own resources do —
-            // next frame boundary, post-fence, device drained.
-            if (enabled && v->splatTarget == vulkan::SplatPass::kNoTarget)
-                pendingViewChanges_ = true;
+            // next frame boundary, post-fence, device drained (a device wait,
+            // so only asked for when a slot is there to claim).
+            if (enabled && v->splatTarget == vulkan::SplatPass::kNoTarget) {
+                uint32_t held = 0;
+                for (const auto& other : views_)
+                    if (other->secondary && other->splatTarget != vulkan::SplatPass::kNoTarget) ++held;
+                if (held < vulkan::SplatPass::kMaxTargets - 1u) {
+                    pendingViewChanges_ = true;
+                } else {
+                    v->splatRefused = true;
+                    THREEPP_LOG(vulkan::kLogSplat, Warn) << "setViewSplats: no free splat target ("
+                                                         << vulkan::SplatPass::kMaxTargets - 1
+                                                         << " secondary views already hold one); view "
+                                                         << v->id << " renders without splats";
+                }
+            }
             return true;
         }
 

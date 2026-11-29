@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 
 namespace threepp::vulkan {
 
@@ -116,6 +117,14 @@ namespace threepp::vulkan {
                 ctx.dumpPipelineStats(pipe, what);
             }
             return pipe;
+        }
+
+        // The accumulator is ONE storage buffer of 16 bytes a pixel, bound whole: the device's storage range
+        // bounds the picture.
+        bool accumulatorFits(VulkanContext& ctx, uint32_t width, uint32_t height) {
+            VkPhysicalDeviceProperties props{};
+            vkGetPhysicalDeviceProperties(ctx.physicalDevice(), &props);
+            return uint64_t(width) * height * 16u <= props.limits.maxStorageBufferRange;
         }
 
     }// namespace
@@ -517,8 +526,23 @@ namespace threepp::vulkan {
         params_                 = params;
         params_.samplesPerFrame = std::max(1u, params_.samplesPerFrame);
         params_.maxBounces      = std::min(params_.maxBounces, 64u);
+        params_.width           = std::min(params_.width, 65535u);
         params_.height          = std::min(params_.height, 65535u);
         params_.domePort        = std::max(params_.domePort, 0.f);
+        // A picture of its own extent whose accumulator no buffer can be is refused here, at the call, and not
+        // met by an allocation that throws in the middle of a frame.
+        if (params_.width > 0 && params_.height > 0 && !accumulatorFits(ctx_, params_.width, params_.height)) {
+            THREEPP_LOG(kLogPathTracer, Error) << "path trace: a " << params_.width << "x" << params_.height
+                                               << " picture needs " << uint64_t(params_.width) * params_.height * 16u
+                                               << " bytes of accumulator, more than a storage buffer of this device "
+                                                  "holds; no session is started";
+            // Nothing of the session before it is left to read as this one's picture.
+            params_    = Params{};
+            active_    = false;
+            samples_   = 0;
+            rowCursor_ = 0;
+            return;
+        }
         ensureGuide();
         guideFresh_   = true;
         active_       = true;
@@ -544,9 +568,23 @@ namespace threepp::vulkan {
             if (accum_.handle != VK_NULL_HANDLE) retire_(std::move(accum_));
             accum_ = Buffer{};
             const VkDeviceSize bytes = VkDeviceSize(width) * height * 16;
-            accum_ = createBuffer(ctx_.allocator(), ctx_.device(), bytes,
-                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                                  VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+            // The session ends here, with a log, where the buffer cannot be had (the render extent past the
+            // device's range, or no memory left): the frame in progress records nothing for it.
+            try {
+                if (!accumulatorFits(ctx_, width, height)) throw std::runtime_error("more than a storage buffer holds");
+                accum_ = createBuffer(ctx_.allocator(), ctx_.device(), bytes,
+                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                      VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+            } catch (const std::exception& e) {
+                THREEPP_LOG(kLogPathTracer, Error) << "path trace: the " << width << "x" << height << " accumulator ("
+                                                   << bytes << " bytes) cannot be had (" << e.what()
+                                                   << "); the session is stopped";
+                width_  = height_ = 0;
+                samples_ = 0;
+                rowCursor_ = 0;
+                active_ = false;
+                return;
+            }
             width_  = width;
             height_ = height;
             ++accumSerial_;

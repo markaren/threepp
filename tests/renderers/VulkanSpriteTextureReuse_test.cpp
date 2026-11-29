@@ -18,6 +18,7 @@
 // "Skipped") when no Vulkan GPU is available. Headless: no window opens.
 
 #include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/core/InterleavedBufferAttribute.hpp"
 #include "threepp/materials/SpriteMaterial.hpp"
 #include "threepp/math/Color.hpp"
 #include "threepp/objects/Sprite.hpp"
@@ -60,6 +61,20 @@ namespace {
 
     std::shared_ptr<Texture> solidTexture(unsigned char r, unsigned char g, unsigned char b) {
         auto tex = Texture::create(solidImage(r, g, b));
+        setUp(*tex);
+        return tex;
+    }
+
+    // Eight texels in a row: four red, then four blue.
+    std::shared_ptr<Texture> sheetTexture() {
+        std::vector<unsigned char> px(8 * 4);
+        for (size_t t = 0; t < 8; ++t) {
+            px[t * 4 + 0] = t < 4 ? 255 : 0;
+            px[t * 4 + 1] = 0;
+            px[t * 4 + 2] = t < 4 ? 0 : 255;
+            px[t * 4 + 3] = 255;
+        }
+        auto tex = Texture::create(Image{std::move(px), 8u, 1u});
         setUp(*tex);
         return tex;
     }
@@ -178,6 +193,32 @@ int main() {
     scene.add(worldSprite);
     frames(4);
     check(isBlue(world()), "back, and blue " + str(world()));
+
+    // A screen-space sprite's quad is kept by its geometry; an edit of its uv after it was drawn (a sprite
+    // sheet stepped through) is uploaded again when the buffer's version moves.
+    std::printf("a screen-space sprite's uv edited after it was drawn\n");
+    scene.remove(*hudSprite);
+    auto sheet   = sheetTexture();
+    auto stepped = makeSprite(sheet, true);
+    const auto setU = [&](float u) {
+        auto* position = dynamic_cast<InterleavedBufferAttribute*>(stepped->geometry()->getAttribute<float>("position"));
+        auto& quad     = position->data->array();// x y z u v, four corners
+        for (int corner = 0; corner < 4; ++corner) {
+            quad[corner * 5 + 3] = u;
+            quad[corner * 5 + 4] = 0.5f;
+        }
+        position->data->needsUpdate();
+    };
+    setU(0.25f);
+    scene.add(stepped);
+    frames(6);
+    check(isRed(hud()), "the sheet's left half shows red " + str(hud()));
+    setU(0.75f);
+    frames(4);
+    check(isBlue(hud()), "after the uv edit, its right half shows blue " + str(hud()));
+    setU(0.25f);
+    frames(4);
+    check(isRed(hud()), "and back to red on the next edit " + str(hud()));
 
     std::printf("%s (%d failure%s)\n", failures ? "FAILED" : "PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

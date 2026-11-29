@@ -1236,10 +1236,29 @@ OverlayPass::ensureSpriteAtlasTexture(const std::shared_ptr<Texture>& texSp,
 const OverlayPass::SpriteGeomRec*
 OverlayPass::ensureSpriteGeometryUploaded(const BufferGeometry* geom) {
     if (!geom) return nullptr;
+    // Sprite's geometry uses one InterleavedBuffer (5 floats /
+    // vertex: pos.xyz at 0..2, uv.xy at 3..4). Pull the underlying
+    // shared array via the interleaved attribute, not the position
+    // attribute's stride-aware accessor, so we upload the full
+    // interleaved 5-float layout the pipeline's vertex input
+    // expects.
+    auto* posAttr = geom->getAttribute<float>("position");
+    const auto* idxAttr = geom->getIndex();
+    const auto* posIB = posAttr ? dynamic_cast<const InterleavedBufferAttribute*>(posAttr) : nullptr;
+    // What an edit moves: the shared buffer's version, or the position's, the uv's or the index's own
+    // (a uv animation calls needsUpdate() on whichever of them it wrote through).
+    unsigned int version = 0;
+    if (posIB && idxAttr) {
+        version = posIB->version + posIB->data->version + idxAttr->version;
+        if (const auto* uvAttr = geom->getAttribute<float>("uv")) version += uvAttr->version;
+    }
     auto it = spriteGeomCache_.find(geom);
-    if (it != spriteGeomCache_.end() && it->second.geomId != geom->id) {
+    if (it != spriteGeomCache_.end() && (it->second.geomId != geom->id || it->second.version != version)) {
         // Recycled pointer: this address was a DIFFERENT geometry whose
         // buffers we still hold (same hazard the line cache guards against).
+        // Or the same geometry, edited since it was uploaded: its frames in
+        // flight still read these buffers, so they are retired and the
+        // geometry uploaded again below.
         retireBuffer(it->second.vertex);
         retireBuffer(it->second.index);
         spriteGeomCache_.erase(it);
@@ -1250,17 +1269,7 @@ OverlayPass::ensureSpriteGeometryUploaded(const BufferGeometry* geom) {
         return &it->second;
     }
 
-    // Sprite's geometry uses one InterleavedBuffer (5 floats /
-    // vertex: pos.xyz at 0..2, uv.xy at 3..4). Pull the underlying
-    // shared array via the interleaved attribute, not the position
-    // attribute's stride-aware accessor, so we upload the full
-    // interleaved 5-float layout the pipeline's vertex input
-    // expects.
-    auto* posAttr = geom->getAttribute<float>("position");
-    const auto* idxAttr = geom->getIndex();
-    if (!posAttr || !idxAttr) return nullptr;
-    const auto* posIB = dynamic_cast<const InterleavedBufferAttribute*>(posAttr);
-    if (!posIB) return nullptr;
+    if (!posIB || !idxAttr) return nullptr;
     const auto& packed = posIB->data->array();
     if (packed.empty()) return nullptr;
 
@@ -1287,6 +1296,7 @@ OverlayPass::ensureSpriteGeometryUploaded(const BufferGeometry* geom) {
     uploadHostVisible(ctx_.allocator(), rec.index, idx32.data(), ibSize);
     rec.indexCount = static_cast<uint32_t>(idx32.size());
     rec.geomId     = geom->id;
+    rec.version    = version;
     rec.lastTouch  = overlayFrameCounter_;
 
     auto [ins, _] = spriteGeomCache_.emplace(geom, std::move(rec));

@@ -21,6 +21,7 @@
 // public setters below.
 #include "vulkan/VulkanCoreImpl.hpp"
 
+#include "vulkan/FiniteOr.hpp"
 #include "vulkan/VulkanCpuPhaseProf.hpp"
 #include "vulkan/VulkanLog.hpp"
 
@@ -748,13 +749,13 @@ namespace threepp {
                 << "setPixelRatio is ignored: the swapchain is native-pixel; use setRenderScale for resolution scaling";
     }
 
-    void VulkanRenderer::setViewport(const Vector4& v) { core()->viewport = v; }
+    void VulkanRenderer::setViewport(const Vector4& v) { core()->viewport = vulkan::finiteOr(v, core()->viewport, "setViewport"); }
     void VulkanRenderer::setViewport(int x, int y, int w, int h) {
         core()->viewport.set(static_cast<float>(x), static_cast<float>(y),
                              static_cast<float>(w), static_cast<float>(h));
     }
 
-    void VulkanRenderer::setScissor(const Vector4& v) { core()->scissor = v; }
+    void VulkanRenderer::setScissor(const Vector4& v) { core()->scissor = vulkan::finiteOr(v, core()->scissor, "setScissor"); }
     void VulkanRenderer::setScissor(int x, int y, int w, int h) {
         core()->scissor.set(static_cast<float>(x), static_cast<float>(y),
                             static_cast<float>(w), static_cast<float>(h));
@@ -762,12 +763,12 @@ namespace threepp {
     void VulkanRenderer::setScissorTest(bool b) { core()->scissorTest = b; }
 
     void VulkanRenderer::setClearColor(const Color& c, float a) {
-        core()->clearColor = c;
-        core()->clearAlpha = a;
+        core()->clearColor = vulkan::finiteOr(c, core()->clearColor, "setClearColor");
+        core()->clearAlpha = vulkan::finiteOr(a, core()->clearAlpha, "setClearColor");
     }
     void VulkanRenderer::getClearColor(Color& target) const { target = core()->clearColor; }
     float VulkanRenderer::getClearAlpha() const { return core()->clearAlpha; }
-    void VulkanRenderer::setClearAlpha(float a) { core()->clearAlpha = a; }
+    void VulkanRenderer::setClearAlpha(float a) { core()->clearAlpha = vulkan::finiteOr(a, core()->clearAlpha, "setClearAlpha"); }
 
     void VulkanRenderer::clear(bool, bool, bool) {
         THREEPP_LOG_ONCE(vulkan::kLogRenderer, Warn)
@@ -2010,9 +2011,9 @@ namespace threepp {
 
     void VulkanRenderer::setEventCameraParams(const EventCameraParams& p) {
         auto& impl = *core();
-        impl.eventCamParams_.threshold         = p.threshold;
-        impl.eventCamParams_.decay             = p.decay;
-        impl.eventCamParams_.minLuma           = p.minLuma;
+        impl.eventCamParams_.threshold         = vulkan::finiteOr(p.threshold, impl.eventCamParams_.threshold, "setEventCameraParams");
+        impl.eventCamParams_.decay             = vulkan::finiteOr(p.decay, impl.eventCamParams_.decay, "setEventCameraParams");
+        impl.eventCamParams_.minLuma           = vulkan::finiteOr(p.minLuma, impl.eventCamParams_.minLuma, "setEventCameraParams");
         impl.eventCamParams_.maxEventsPerPixel = p.maxEventsPerPixel;
         impl.eventCamParams_.frameTimeUs       = p.frameTimeUs;
         // A larger per-pixel cap needs a larger stream ring (the ring is
@@ -2137,6 +2138,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setFogAnisotropy(float g) {
+        g = vulkan::finiteOr(g, core()->fogAnisotropy_, "setFogAnisotropy");
         g = std::max(-0.95f, std::min(g, 0.95f));
         if (g != core()->fogAnisotropy_) {
             core()->fogAnisotropy_ = g;
@@ -2148,25 +2150,35 @@ namespace threepp {
     }
 
     void VulkanRenderer::setFogWaterSurfaceY(float y) {
-        core()->fogWaterSurfaceY_ = y;
+        core()->fogWaterSurfaceY_ = vulkan::finiteOr(y, core()->fogWaterSurfaceY_, "setFogWaterSurfaceY");
     }
 
     void VulkanRenderer::setUnderwaterMurk(float density, const Color& color) {
-        core()->murkDensity_  = density < 0.f ? 0.f : density;
-        core()->murkSigma_[0] = core()->murkSigma_[1] = core()->murkSigma_[2] = core()->murkDensity_;
-        core()->murkColor_[0] = color.r;
-        core()->murkColor_[1] = color.g;
-        core()->murkColor_[2] = color.b;
+        // A density that is not finite leaves the medium as it was (per channel, whichever form set it);
+        // the tint is its own setting.
+        if (vulkan::finiteOrWarn(density, "setUnderwaterMurk")) {
+            core()->murkDensity_  = density < 0.f ? 0.f : density;
+            core()->murkSigma_[0] = core()->murkSigma_[1] = core()->murkSigma_[2] = core()->murkDensity_;
+        }
+        const Color tint = vulkan::finiteOr(color, Color(core()->murkColor_[0], core()->murkColor_[1], core()->murkColor_[2]),
+                                            "setUnderwaterMurk");
+        core()->murkColor_[0] = tint.r;
+        core()->murkColor_[1] = tint.g;
+        core()->murkColor_[2] = tint.b;
     }
 
     void VulkanRenderer::setUnderwaterMurk(const Vector3& extinction, const Color& color) {
-        const float s[3] = {std::max(extinction.x, 0.f), std::max(extinction.y, 0.f), std::max(extinction.z, 0.f)};
+        const Vector3 now(core()->murkSigma_[0], core()->murkSigma_[1], core()->murkSigma_[2]);
+        const Vector3 e = vulkan::finiteOr(extinction, now, "setUnderwaterMurk");
+        const float s[3] = {std::max(e.x, 0.f), std::max(e.y, 0.f), std::max(e.z, 0.f)};
         // The scalar every gate and optical-depth budget reads: the clearest channel.
         core()->murkDensity_ = std::min(s[0], std::min(s[1], s[2]));
         for (int i = 0; i < 3; ++i) core()->murkSigma_[i] = core()->murkDensity_ > 0.f ? s[i] : 0.f;
-        core()->murkColor_[0] = color.r;
-        core()->murkColor_[1] = color.g;
-        core()->murkColor_[2] = color.b;
+        const Color tint = vulkan::finiteOr(color, Color(core()->murkColor_[0], core()->murkColor_[1], core()->murkColor_[2]),
+                                            "setUnderwaterMurk");
+        core()->murkColor_[0] = tint.r;
+        core()->murkColor_[1] = tint.g;
+        core()->murkColor_[2] = tint.b;
     }
 
     std::pair<float, Color> VulkanRenderer::underwaterMurk() const {
@@ -2190,6 +2202,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setUnderwaterAmbientFalloff(float falloff) {
+        falloff = vulkan::finiteOr(falloff, core()->murkAmbientFalloff_, "setUnderwaterAmbientFalloff");
         core()->murkAmbientFalloff_ = falloff < 0.f ? 0.f : falloff;
     }
 
@@ -2206,7 +2219,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setRenderScale(float scale) {
-        core()->setRenderScale(scale);
+        core()->setRenderScale(vulkan::finiteOr(scale, core()->renderScale_, "setRenderScale"));
     }
 
     float VulkanRenderer::renderScale() const {
@@ -2274,7 +2287,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setTextureAnisotropy(float aniso) {
-        core()->setTextureAnisotropy(aniso);
+        core()->setTextureAnisotropy(vulkan::finiteOr(aniso, core()->textureAnisoOverride_, "setTextureAnisotropy"));
     }
 
     float VulkanRenderer::textureAnisotropy() const {
@@ -2613,7 +2626,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setSimTime(double seconds) {
-        core()->simTimeSec_ = seconds;
+        core()->simTimeSec_ = vulkan::finiteOr(seconds, core()->simTimeSec_, "setSimTime");
     }
 
     void VulkanRenderer::resetTemporalHistory() {
@@ -2669,6 +2682,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setBloomIntensity(float intensity) {
+        intensity = vulkan::finiteOr(intensity, core()->bloomIntensity_, "setBloomIntensity");
         core()->bloomIntensity_ = intensity < 0.f ? 0.f : intensity;
     }
 
@@ -2881,6 +2895,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setBloomThreshold(float threshold) {
+        threshold = vulkan::finiteOr(threshold, core()->bloomThreshold_, "setBloomThreshold");
         core()->bloomThreshold_ = threshold < 0.f ? 0.f : threshold;
     }
 
@@ -2889,6 +2904,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setBloomClamp(float clampMax) {
+        clampMax = vulkan::finiteOr(clampMax, core()->bloomClamp_, "setBloomClamp");
         core()->bloomClamp_ = clampMax < 0.f ? 0.f : clampMax;
     }
 
@@ -2897,6 +2913,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setSharpenStrength(float amount) {
+        amount = vulkan::finiteOr(amount, core()->sharpenStrength_, "setSharpenStrength");
         core()->sharpenStrength_ = amount < 0.f ? 0.f : amount;
     }
 
@@ -2906,7 +2923,7 @@ namespace threepp {
 
     void VulkanRenderer::setMotionBlur(float shutterFraction) {
         auto* c = core();
-        const float clamped = std::clamp(shutterFraction, 0.f, 1.f);
+        const float clamped = std::clamp(vulkan::finiteOr(shutterFraction, c->motionBlurAmount_, "setMotionBlur"), 0.f, 1.f);
         if (c->motionBlurAmount_ == clamped) return;
         c->motionBlurAmount_ = clamped;
     }
@@ -2924,6 +2941,9 @@ namespace threepp {
     }
 
     void VulkanRenderer::setCameraExposure(float aperture, float shutterSeconds, float iso) {
+        aperture       = vulkan::finiteOr(aperture, core()->camAperture_, "setCameraExposure");
+        shutterSeconds = vulkan::finiteOr(shutterSeconds, core()->camShutter_, "setCameraExposure");
+        iso            = vulkan::finiteOr(iso, core()->camIso_, "setCameraExposure");
         core()->camAperture_ = std::max(aperture, 0.1f);
         core()->camShutter_  = std::max(shutterSeconds, 1e-6f);
         core()->camIso_      = std::max(iso, 1.f);
@@ -2934,7 +2954,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setExposureCompensation(float ev) {
-        core()->camEvComp_ = std::clamp(ev, -20.f, 20.f);
+        core()->camEvComp_ = std::clamp(vulkan::finiteOr(ev, core()->camEvComp_, "setExposureCompensation"), -20.f, 20.f);
     }
 
     float VulkanRenderer::exposureCompensation() const {
@@ -2969,7 +2989,15 @@ namespace threepp {
     }
 
     void VulkanRenderer::setLensDistortion(const LensDistortion& distortion) {
-        core()->lens_ = distortion;
+        auto* c = core();
+        LensDistortion d = distortion;
+        d.k1 = vulkan::finiteOr(d.k1, c->lens_.k1, "setLensDistortion");
+        d.k2 = vulkan::finiteOr(d.k2, c->lens_.k2, "setLensDistortion");
+        d.k3 = vulkan::finiteOr(d.k3, c->lens_.k3, "setLensDistortion");
+        d.k4 = vulkan::finiteOr(d.k4, c->lens_.k4, "setLensDistortion");
+        d.p1 = vulkan::finiteOr(d.p1, c->lens_.p1, "setLensDistortion");
+        d.p2 = vulkan::finiteOr(d.p2, c->lens_.p2, "setLensDistortion");
+        c->lens_ = d;
     }
 
     LensDistortion VulkanRenderer::lensDistortion() const {
@@ -2979,15 +3007,20 @@ namespace threepp {
     void VulkanRenderer::setLensOverscan(float factor) {
         // Below 1 would CROP the rendered field, which no lens does and which
         // would silently discard geometry the user asked to see.
-        core()->lensOverscan_ = std::clamp(factor, 1.f, 4.f);
+        core()->lensOverscan_ = std::clamp(vulkan::finiteOr(factor, core()->lensOverscan_, "setLensOverscan"), 1.f, 4.f);
     }
 
     float VulkanRenderer::lensOverscan() const {
         return core()->lensOverscan_;
     }
 
-    void VulkanRenderer::setSensorNoise(const SensorNoise& noise) {
+    void VulkanRenderer::setSensorNoise(const SensorNoise& requested) {
         auto* c = core();
+        SensorNoise noise = requested;
+        noise.fullWellElectrons          = vulkan::finiteOr(noise.fullWellElectrons, c->sensorNoise_.fullWellElectrons, "setSensorNoise");
+        noise.readNoiseElectrons         = vulkan::finiteOr(noise.readNoiseElectrons, c->sensorNoise_.readNoiseElectrons, "setSensorNoise");
+        noise.darkCurrentElectronsPerSec = vulkan::finiteOr(noise.darkCurrentElectronsPerSec, c->sensorNoise_.darkCurrentElectronsPerSec, "setSensorNoise");
+        noise.prnuPercent                = vulkan::finiteOr(noise.prnuPercent, c->sensorNoise_.prnuPercent, "setSensorNoise");
         // Re-seeding restarts the sequence; changing the sigmas alone must NOT
         // (an interactive slider would otherwise replay frame 0 forever). Same
         // convention as VisionSensor's RangeNoiseModel.
@@ -3020,6 +3053,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setFocusDistance(float meters) {
+        meters = vulkan::finiteOr(meters, core()->focusDistance_, "setFocusDistance");
         core()->focusDistance_ = std::max(meters, 0.01f);
     }
 
@@ -3042,6 +3076,8 @@ namespace threepp {
     }
 
     void VulkanRenderer::setWhiteBalance(float temperatureK, float tint) {
+        temperatureK = vulkan::finiteOr(temperatureK, core()->wbTemperatureK_, "setWhiteBalance");
+        tint         = vulkan::finiteOr(tint, core()->wbTint_, "setWhiteBalance");
         core()->wbTemperatureK_ = temperatureK;
         core()->wbTint_ = tint;
         if (core()->primaryView().post_) core()->primaryView().post_->setWhiteBalance(temperatureK, tint);
@@ -3053,16 +3089,23 @@ namespace threepp {
 
     void VulkanRenderer::setColorGrade(const ColorGrade& grade) {
         if (!core()->primaryView().post_) return;
+        // The grade is baked into a lookup table at once and kept nowhere else: a member that is not finite
+        // takes its identity value.
+        const char* const who = "setColorGrade";
+        const Vector3 lift  = vulkan::finiteOr(grade.lift, Vector3(0.f, 0.f, 0.f), who);
+        const Vector3 gamma = vulkan::finiteOr(grade.gamma, Vector3(1.f, 1.f, 1.f), who);
+        const Vector3 gain  = vulkan::finiteOr(grade.gain, Vector3(1.f, 1.f, 1.f), who);
         vulkan::PostComposite::ColorGrade g;
-        g.lift[0]  = grade.lift.x;  g.lift[1]  = grade.lift.y;  g.lift[2]  = grade.lift.z;
-        g.gamma[0] = grade.gamma.x; g.gamma[1] = grade.gamma.y; g.gamma[2] = grade.gamma.z;
-        g.gain[0]  = grade.gain.x;  g.gain[1]  = grade.gain.y;  g.gain[2]  = grade.gain.z;
-        g.saturation = grade.saturation;
-        g.contrast   = grade.contrast;
+        g.lift[0]  = lift.x;  g.lift[1]  = lift.y;  g.lift[2]  = lift.z;
+        g.gamma[0] = gamma.x; g.gamma[1] = gamma.y; g.gamma[2] = gamma.z;
+        g.gain[0]  = gain.x;  g.gain[1]  = gain.y;  g.gain[2]  = gain.z;
+        g.saturation = vulkan::finiteOr(grade.saturation, 1.f, who);
+        g.contrast   = vulkan::finiteOr(grade.contrast, 1.f, who);
         core()->primaryView().post_->setColorGrade(g);
     }
 
     void VulkanRenderer::setFireflyClamp(float cap) {
+        cap = vulkan::finiteOr(cap, core()->fireflyClamp_, "setFireflyClamp");
         core()->fireflyClamp_ = (cap <= 0.0f) ? 1e30f : cap;
     }
 
@@ -3072,6 +3115,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setSunAngularRadius(float degrees) {
+        degrees = vulkan::finiteOr(degrees, core()->sunAngularRadiusDeg_, "setSunAngularRadius");
         core()->sunAngularRadiusDeg_ = std::max(0.f, degrees);
     }
 
@@ -3124,6 +3168,8 @@ namespace threepp {
     }
 
     void VulkanRenderer::setDeferredVolumetrics(float density, float anisotropy) {
+        density     = vulkan::finiteOr(density, pimpl_->deferredVolDensity_, "setDeferredVolumetrics");
+        anisotropy  = vulkan::finiteOr(anisotropy, pimpl_->deferredVolAniso_, "setDeferredVolumetrics");
         pimpl_->deferredVolDensity_ = std::max(density, 0.f);
         pimpl_->deferredVolAniso_   = std::clamp(anisotropy, -0.95f, 0.95f);
     }
@@ -3134,11 +3180,15 @@ namespace threepp {
 
     void VulkanRenderer::setClouds(const std::optional<CloudSettings>& settings) {
         if (settings) {
-            const float coverage = std::clamp(settings->coverage, 0.f, 1.f);
-            const float density  = std::max(settings->density, 0.f);
-            const float bottomY  = settings->bottomY;
-            const float topY     = std::max(settings->topY, settings->bottomY + 1.f);
-            const float evolve   = std::max(settings->evolveSpeed, 0.f);
+            // A member that is not finite keeps the value the clouds have (the defaults before they were set).
+            const char* const who = "setClouds";
+            const float coverage = std::clamp(vulkan::finiteOr(settings->coverage, pimpl_->cloudCoverage_, who), 0.f, 1.f);
+            const float density  = std::max(vulkan::finiteOr(settings->density, pimpl_->cloudDensity_, who), 0.f);
+            const float bottomY  = vulkan::finiteOr(settings->bottomY, pimpl_->cloudBottomY_, who);
+            const float topY     = std::max(vulkan::finiteOr(settings->topY, pimpl_->cloudTopY_, who), bottomY + 1.f);
+            const float evolve   = std::max(vulkan::finiteOr(settings->evolveSpeed, pimpl_->cloudEvolveSpeed_, who), 0.f);
+            const Vector3 wind   = vulkan::finiteOr(settings->wind,
+                                                   Vector3(pimpl_->cloudWind_[0], pimpl_->cloudWind_[1], pimpl_->cloudWind_[2]), who);
             // History epoch: bump ONLY on enable or a material change — the
             // cloud march drops its temporal history at an epoch boundary
             // (first-enable undefined contents, reconfigured decks must not
@@ -3161,9 +3211,9 @@ namespace threepp {
             pimpl_->cloudBottomY_     = bottomY;
             pimpl_->cloudTopY_        = topY;
             pimpl_->cloudEvolveSpeed_ = evolve;
-            pimpl_->cloudWind_[0]     = settings->wind.x;
-            pimpl_->cloudWind_[1]     = settings->wind.y;
-            pimpl_->cloudWind_[2]     = settings->wind.z;
+            pimpl_->cloudWind_[0]     = wind.x;
+            pimpl_->cloudWind_[1]     = wind.y;
+            pimpl_->cloudWind_[2]     = wind.z;
         } else {
             pimpl_->cloudsEnabled_ = false;
         }
@@ -3183,14 +3233,16 @@ namespace threepp {
 
     void VulkanRenderer::setHeightFog(const std::optional<HeightFogSettings>& settings) {
         if (settings) {
+            // A member that is not finite keeps the value the fog has (the defaults before it was set).
+            const char* const who = "setHeightFog";
             pimpl_->heightFogEnabled_     = true;
-            pimpl_->heightFogDensity_     = std::max(settings->density, 0.f);
-            pimpl_->heightFogBaseY_       = settings->baseY;
-            pimpl_->heightFogFalloff_     = std::max(settings->falloff, 1.f);
-            pimpl_->heightFogNoiseAmount_ = std::clamp(settings->noiseAmount, 0.f, 1.f);
-            pimpl_->heightFogTopNoise_      = std::max(settings->topNoise, 0.f);
-            pimpl_->heightFogTopNoiseScale_ = std::max(settings->topNoiseScale, 1.f);
-            pimpl_->heightFogTopNoiseSpeed_ = settings->topNoiseSpeed;
+            pimpl_->heightFogDensity_     = std::max(vulkan::finiteOr(settings->density, pimpl_->heightFogDensity_, who), 0.f);
+            pimpl_->heightFogBaseY_       = vulkan::finiteOr(settings->baseY, pimpl_->heightFogBaseY_, who);
+            pimpl_->heightFogFalloff_     = std::max(vulkan::finiteOr(settings->falloff, pimpl_->heightFogFalloff_, who), 1.f);
+            pimpl_->heightFogNoiseAmount_ = std::clamp(vulkan::finiteOr(settings->noiseAmount, pimpl_->heightFogNoiseAmount_, who), 0.f, 1.f);
+            pimpl_->heightFogTopNoise_      = std::max(vulkan::finiteOr(settings->topNoise, pimpl_->heightFogTopNoise_, who), 0.f);
+            pimpl_->heightFogTopNoiseScale_ = std::max(vulkan::finiteOr(settings->topNoiseScale, pimpl_->heightFogTopNoiseScale_, who), 1.f);
+            pimpl_->heightFogTopNoiseSpeed_ = vulkan::finiteOr(settings->topNoiseSpeed, pimpl_->heightFogTopNoiseSpeed_, who);
         } else {
             pimpl_->heightFogEnabled_ = false;
         }
@@ -3210,6 +3262,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setDeferredStarfield(float intensity) {
+        intensity = vulkan::finiteOr(intensity, pimpl_->deferredStarIntensity_, "setDeferredStarfield");
         pimpl_->deferredStarIntensity_ = std::max(intensity, 0.f);
     }
 
@@ -3234,6 +3287,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setShadowDistance(float metres) {
+        metres = vulkan::finiteOr(metres, pimpl_->shadowDistance_, "setShadowDistance");
         pimpl_->shadowDistance_ = std::max(metres, 0.f);
     }
 
@@ -3258,8 +3312,8 @@ namespace threepp {
     }
 
     void VulkanRenderer::setDisplacementDetail(float pixelEdge, float minEdge) {
-        pixelEdge = std::max(pixelEdge, 0.f);
-        minEdge   = std::max(minEdge, 1e-4f);
+        pixelEdge = std::max(vulkan::finiteOr(pixelEdge, pimpl_->dispPixelEdge_, "setDisplacementDetail"), 0.f);
+        minEdge   = std::max(vulkan::finiteOr(minEdge, pimpl_->dispMinEdge_, "setDisplacementDetail"), 1e-4f);
         if (pixelEdge == pimpl_->dispPixelEdge_ && minEdge == pimpl_->dispMinEdge_) return;
         pimpl_->dispPixelEdge_ = pixelEdge;
         pimpl_->dispMinEdge_   = minEdge;
@@ -3363,6 +3417,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setAutoExposureSpeed(float evPerSecond) {
+        evPerSecond = vulkan::finiteOr(evPerSecond, pimpl_->autoExpSpeed_, "setAutoExposureSpeed");
         pimpl_->autoExpSpeed_ = std::max(evPerSecond, 0.01f);
         if (pimpl_->autoExposure_) pimpl_->autoExposure_->adaptSpeed = pimpl_->autoExpSpeed_;
     }
@@ -3372,6 +3427,8 @@ namespace threepp {
     }
 
     void VulkanRenderer::setAutoExposureRange(float minEV, float maxEV) {
+        minEV = vulkan::finiteOr(minEV, pimpl_->autoExpMinEV_, "setAutoExposureRange");
+        maxEV = vulkan::finiteOr(maxEV, pimpl_->autoExpMaxEV_, "setAutoExposureRange");
         pimpl_->autoExpMinEV_ = minEV;
         pimpl_->autoExpMaxEV_ = maxEV;
         if (pimpl_->autoExposure_) {
@@ -3449,7 +3506,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setAutoLodError(float px) {
-        core()->lodErrorPx_ = std::clamp(px, 0.1f, 8.f);
+        core()->lodErrorPx_ = std::clamp(vulkan::finiteOr(px, core()->lodErrorPx_, "setAutoLodError"), 0.1f, 8.f);
     }
 
     float VulkanRenderer::autoLodError() const {
@@ -3457,6 +3514,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setCutoutRayDistance(float metres) {
+        metres = vulkan::finiteOr(metres, core()->cutoutRayDistance_, "setCutoutRayDistance");
         core()->cutoutRayDistance_ = std::max(0.f, metres);
     }
 
@@ -3466,7 +3524,8 @@ namespace threepp {
 
     void VulkanRenderer::setCutoutRayCap(unsigned int texels, float fromDistance) {
         core()->cutoutRayCap_     = std::min(texels, 15u);
-        core()->cutoutRayCapFrom_ = std::clamp(fromDistance, 0.f, 1020.f);
+        core()->cutoutRayCapFrom_ = std::clamp(vulkan::finiteOr(fromDistance, core()->cutoutRayCapFrom_, "setCutoutRayCap"),
+                                               0.f, 1020.f);
     }
 
     float VulkanRenderer::cutoutRayCapFrom() const {
@@ -3478,6 +3537,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setSunSoftDistance(float metres) {
+        metres = vulkan::finiteOr(metres, core()->sunSoftDistance_, "setSunSoftDistance");
         core()->sunSoftDistance_ = std::max(0.f, metres);
     }
 
@@ -3502,6 +3562,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::setFogMarchRtRange(float metres) {
+        metres = vulkan::finiteOr(metres, core()->fogMarchRtRange_, "setFogMarchRtRange");
         core()->fogMarchRtRange_ = std::max(0.f, metres);
     }
 
@@ -3618,10 +3679,11 @@ namespace threepp {
         vulkan::PathTracer::Params p;
         p.samplesPerFrame = params.samplesPerFrame;
         p.maxBounces      = params.maxBounces;
-        p.fireflyClamp    = params.fireflyClamp;
+        // A session keeps no setting to fall back to: a value that is not finite takes the default (off).
+        p.fireflyClamp    = vulkan::finiteOr(params.fireflyClamp, 0.f, "pathTraceBegin");
         p.width           = params.width;
         p.height          = params.height;
-        p.domePort        = params.domePort;
+        p.domePort        = vulkan::finiteOr(params.domePort, 0.f, "pathTraceBegin");
         pt->begin(p);
     }
 

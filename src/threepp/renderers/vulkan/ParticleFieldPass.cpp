@@ -657,6 +657,9 @@ bool ParticleFieldPass::ensureDensityVolume(State& st, const ParticleField& fiel
 
     if (st.density.image != VK_NULL_HANDLE) return true;
     if (!createImage3DFn_) return false;
+    // Refused before, and nothing has gone back to the pool since: not another pair of images made and
+    // destroyed every frame the field is visible.
+    if (st.densityFailed) return false;
 
     // The resolution is LATCHED here and never revisited: the image is named by
     // the deferred descriptor sets of every view, so growing it is a structural
@@ -673,6 +676,9 @@ bool ParticleFieldPass::ensureDensityVolume(State& st, const ParticleField& fiel
         destroyImage2D(ctx_.allocator(), ctx_.device(), st.density);
         destroyImage2D(ctx_.allocator(), ctx_.device(), st.densityLin);
         st.density = st.densityLin = Image2D{};
+        st.densityFailed = true;
+        THREEPP_LOGF(kLogParticles, Warn, "density volume: the %u^3 images could not be allocated; this field "
+                     "draws no density until a field is destroyed", res);
         return false;
     }
     st.densityRes = res;
@@ -685,14 +691,19 @@ bool ParticleFieldPass::ensureDensityVolume(State& st, const ParticleField& fiel
     ai.descriptorSetCount = 2;
     ai.pSetLayouts        = layouts;
     if (vkAllocateDescriptorSets(ctx_.device(), &ai, sets) != VK_SUCCESS) {
-        // The pool is exactly kMaxDensityFields deep, and prepareFrame refuses
-        // to create a volume past that, so this is unreachable rather than a
-        // silent cap. Undo the images so the field simply has no density.
+        // The pool is exactly kMaxDensityFields deep and prepareFrame admits as many volumes as that a
+        // frame, but a parked field keeps its sets, so a field past that many in existence finds none.
+        // Undo the images so the field simply has no density, and do not try again until some field's
+        // sets have gone back (the sweep in prepareFrame clears the latch).
         destroyImage2D(ctx_.allocator(), ctx_.device(), st.density);
         destroyImage2D(ctx_.allocator(), ctx_.device(), st.densityLin);
         st.density = st.densityLin = Image2D{};
         st.densityRes = 0;
         st.densitySet = st.convertSet = VK_NULL_HANDLE;
+        st.densityFailed = true;
+        THREEPP_LOGF(kLogParticles, Warn, "density volume: the pool holds sets for %u fields and every one is "
+                     "taken (a hidden field keeps its pair); this field draws no density until a field is destroyed",
+                     static_cast<unsigned>(kMaxDensityFields));
         return false;
     }
     st.densitySet = sets[0];
@@ -1217,15 +1228,20 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
                        smokeRetire_.end());
 
     if (!densitySetRetire_.empty() && densityPool_ != VK_NULL_HANDLE) {
+        bool freed = false;
         auto it = densitySetRetire_.begin();
         while (it != densitySetRetire_.end()) {
             if (it->serial + impl::kFramesInFlight <= serial) {
                 vkFreeDescriptorSets(ctx_.device(), densityPool_, 1, &it->set);
                 it = densitySetRetire_.erase(it);
+                freed = true;
             } else {
                 ++it;
             }
         }
+        // Sets are back in the pool, and a field that was refused its pair may be given it now.
+        if (freed)
+            for (auto& entry : states_) entry.second->densityFailed = false;
     }
 
     for (const Rec& r : fields) {
