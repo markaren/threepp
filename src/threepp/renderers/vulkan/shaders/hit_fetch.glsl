@@ -39,6 +39,16 @@ void fetchHit(int instIdx, int primId, vec2 bary, mat4x3 worldToObj,
     const vec3 n2 = gfetchNormal(g, idx.z);
     const vec3 nObj = normalize(w * n0 + bary.x * n1 + bary.y * n2);
     Nworld = normalize(transpose(mat3(worldToObj)) * nObj);
+    // A vertex normal with no length, or a NaN in it, normalizes to NaN (one bad vertex of a skinned or dynamic
+    // mesh reaches every triangle that shares it), and so does everything shaded with it: the triangle's own
+    // normal stands in. A normal that normalizes properly is not touched.
+    if (!(dot(Nworld, Nworld) > 0.5)) {
+        PosBuf      pb = PosBuf(g.vertexAddress);
+        const vec3  p0 = vec3(pb.p[idx.x * 3u], pb.p[idx.x * 3u + 1u], pb.p[idx.x * 3u + 2u]);
+        const vec3  p1 = vec3(pb.p[idx.y * 3u], pb.p[idx.y * 3u + 1u], pb.p[idx.y * 3u + 2u]);
+        const vec3  p2 = vec3(pb.p[idx.z * 3u], pb.p[idx.z * 3u + 1u], pb.p[idx.z * 3u + 2u]);
+        Nworld = normalize(transpose(mat3(worldToObj)) * cross(p1 - p0, p2 - p0));
+    }
 
     uvOut = vec2(0.0);
     if (g.uvAddress != 0ul) {

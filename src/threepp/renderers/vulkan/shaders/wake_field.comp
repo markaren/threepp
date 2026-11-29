@@ -142,6 +142,7 @@ vec2 wakeHullFlow(WakeTable tb, vec2 x) {
         const float rho2 = off * off + hn * hn;
         const float reach = a + 12.0 * T;
         if (rho2 > reach * reach) continue;
+        if (!wakeSourceFinite(sc)) continue;// (the test above is false for a NaN)
         const float r  = max(sc.radius, 0.1);
         const float h  = sqrt(hn * hn + r * r);
         const float s  = sc.flux / (2.0 * max(a, 0.05) * T);
@@ -367,6 +368,7 @@ void main() {
         const float d2   = dot(dv, dv);
         const float r2   = sc.radius * sc.radius;
         if (d2 > 24.0 * r2) continue;
+        if (!wakeSourceFinite(sc)) continue;// (the test above is false for a NaN: it would stamp the whole patch)
         const float w  = exp(-d2 / r2);
         const float wl = exp(-d2 / (2.56 * r2));// the lane reaches 1.6 radii
         // Air is taken down in gulps and the race comes in puffs, not as a

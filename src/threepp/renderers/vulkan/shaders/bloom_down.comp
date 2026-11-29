@@ -39,6 +39,9 @@ float karis(vec3 c) { return pc.firstLevel != 0u ? 1.0 / (1.0 + luma(c)) : 1.0; 
 // full HDR value as the footprint shifts. <= 0 disables (legacy behaviour).
 vec3 tap(vec2 uv) {
     vec3 c = texture(srcTex, uv).rgb;
+    // A non-finite sample is dropped before the clamp: the clamp scales an infinite one by 0 into NaN, and a NaN
+    // would spread through the taps of this level and of every level after it.
+    if (any(isnan(c)) || any(isinf(c))) return vec3(0.0);
     if (pc.clampMax > 0.0) {
         const float br = max(c.r, max(c.g, c.b));
         if (br > pc.clampMax) c *= pc.clampMax / br;

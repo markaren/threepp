@@ -1180,6 +1180,9 @@ void main() {
             if (rh > mc) r *= mc / rh;
         }
         r += rEnv;
+        // A non-finite sample is dropped: the clamps scale an infinite one by 0 (inf * 0 is NaN), which would go on
+        // into the reflection's history.
+        if (any(isnan(r)) || any(isinf(r))) r = vec3(0.0);
         const float rl = max(max(r.r, r.g), r.b);
         if (rl > pc.fireflyClamp) r *= pc.fireflyClamp / rl;
         reflOut = r * envSpecularWeight(F0, ab) * (reflBlend * lobeScale);

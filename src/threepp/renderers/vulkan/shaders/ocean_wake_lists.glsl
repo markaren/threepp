@@ -38,4 +38,17 @@ WakeSourceLists oceanWakeLists(uint64_t tableAddr) {
     return WakeSourceLists(tableAddr + uint64_t(OCEAN_WAKE_LISTS_OFFSET));
 }
 
+// Whether every field of a source is finite. The lists keep a source whose pose went NaN or infinite (the CPU
+// cannot say where it reaches), and the loops over them skip it: one NaN would run through every wavenumber of a
+// patch's ripples, or over the whole of its flow, and stay until the patch restarts.
+bool wakeSourceFinite(WakeSource sc) {
+    const vec4 a = vec4(sc.p0, sc.p1);
+    const vec4 b = vec4(sc.vel, sc.radius, sc.foam);
+    const vec4 c = vec4(sc.aeration, sc.turbulence, sc.lane, sc.push);
+    const vec4 d = vec4(sc.axis, sc.taper, sc.draft);
+    return !(any(isnan(a)) || any(isinf(a)) || any(isnan(b)) || any(isinf(b)) ||
+             any(isnan(c)) || any(isinf(c)) || any(isnan(d)) || any(isinf(d)) ||
+             isnan(sc.flux) || isinf(sc.flux));
+}
+
 #endif// THREEPP_OCEAN_WAKE_LISTS_GLSL

@@ -364,6 +364,14 @@ void main() {
     // correctly-oriented surface.
     if (!gl_FrontFacing) N = -N;
 
+    // A vertex normal with no length, or a NaN in it (it reaches every triangle that shares the vertex), makes N
+    // NaN, and the detail layers and the G-buffer go with it: the triangle's own normal stands in, from the
+    // screen-space derivatives of the world position (taken here, in uniform control flow). The window's y runs
+    // down, so this order of the cross product points at the viewer, where the flip above leaves a good normal.
+    // An N that normalized properly is not touched.
+    const vec3 Nface = cross(dFdy(vWorldPos), dFdx(vWorldPos));
+    if (!(dot(N, N) > 0.5)) N = normalize(Nface);
+
     // Geometric (pre-normal-map) normal — drives the detail triplanar weights
     // below (the world-XZ detail projection stretches into vertical streaks on
     // near-vertical faces; triplanar blends world-plane projections by |Ngeo|).
