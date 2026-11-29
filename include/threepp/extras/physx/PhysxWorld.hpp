@@ -136,6 +136,63 @@ namespace threepp {
         Vector3 torque;
     };
 
+    namespace physx_detail {
+
+        // The callbacks a PhysxWorld runs from inside a step. One may add to the
+        // list it was called from and remove from it, itself included, so a pass
+        // runs over the entries there were when it began, skips any removed
+        // since, and nothing is erased or moved until the outermost pass is over:
+        // the std::function that is running stays where it is. Entry carries a
+        // `bool removed`.
+        template<class Entry>
+        class CallbackList {
+
+        public:
+            void add(Entry entry) {
+                entries_.push_back(std::make_unique<Entry>(std::move(entry)));
+                ++live_;
+            }
+
+            template<class Pred>
+            void remove(Pred pred) {
+                for (auto& e: entries_) {
+                    if (e->removed || !pred(*e)) continue;
+                    e->removed = true;
+                    --live_;
+                }
+                if (running_ == 0) prune();
+            }
+
+            template<class Fn>
+            void forEach(Fn&& fn) {
+                const std::size_t count = entries_.size();
+                ++running_;
+                struct Leave {
+                    CallbackList& list;
+                    ~Leave() {
+                        if (--list.running_ == 0) list.prune();
+                    }
+                } leave{*this};
+                for (std::size_t i = 0; i < count; ++i) {
+                    Entry& e = *entries_[i];
+                    if (!e.removed) fn(e);
+                }
+            }
+
+            [[nodiscard]] bool empty() const { return live_ == 0; }
+
+        private:
+            void prune() {
+                std::erase_if(entries_, [](const auto& e) { return e->removed; });
+            }
+
+            std::vector<std::unique_ptr<Entry>> entries_;
+            std::size_t live_ = 0;
+            int running_ = 0;
+        };
+
+    }// namespace physx_detail
+
     /**
      * Routes PhysX contact notifications to per-actor callbacks.
      *
@@ -161,28 +218,28 @@ namespace threepp {
         // beyond this are counted but not individually reported.
         static constexpr ::physx::PxU32 maxPointsPerPair = 16;
 
+        // Every watch list below may be added to and removed from by the
+        // callbacks it is delivering to, their own watch included (see
+        // physx_detail::CallbackList): a removed watch hears nothing more, not
+        // even later in the delivery that is running.
         Handle add(::physx::PxRigidActor* watch, std::function<void(const ContactEvent&)> fn) {
             const Handle h = next_++;
-            entries_.push_back({h, watch, std::move(fn)});
+            entries_.add({h, watch, std::move(fn)});
             return h;
         }
 
         void remove(Handle handle) {
-            entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
-                                          [handle](const Entry& e) { return e.handle == handle; }),
-                           entries_.end());
+            entries_.remove([handle](const Entry& e) { return e.handle == handle; });
         }
 
         Handle addTrigger(::physx::PxRigidActor* watch, std::function<void(const TriggerEvent&)> fn) {
             const Handle h = next_++;
-            triggers_.push_back({h, watch, std::move(fn)});
+            triggers_.add({h, watch, std::move(fn)});
             return h;
         }
 
         void removeTrigger(Handle handle) {
-            triggers_.erase(std::remove_if(triggers_.begin(), triggers_.end(),
-                                           [handle](const TriggerEntry& e) { return e.handle == handle; }),
-                            triggers_.end());
+            triggers_.remove([handle](const TriggerEntry& e) { return e.handle == handle; });
         }
 
         // Constraint breaks have no per-actor key: a subscriber hears about
@@ -191,26 +248,20 @@ namespace threepp {
         // scene nodes), so filtering here would buy nothing.
         Handle addBreak(std::function<void(const ConstraintBreakEvent&)> fn) {
             const Handle h = next_++;
-            breaks_.push_back({h, std::move(fn)});
+            breaks_.add({h, std::move(fn)});
             return h;
         }
 
         void removeBreak(Handle handle) {
-            breaks_.erase(std::remove_if(breaks_.begin(), breaks_.end(),
-                                         [handle](const BreakEntry& e) { return e.handle == handle; }),
-                          breaks_.end());
+            breaks_.remove([handle](const BreakEntry& e) { return e.handle == handle; });
         }
 
         // Drop every watcher of `actor` — called when the actor is released, so
         // a stale watch entry cannot match a recycled pointer later. Both kinds:
         // one released actor invalidates every entry naming it.
         void forget(const ::physx::PxRigidActor* actor) {
-            entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
-                                          [actor](const Entry& e) { return e.watch == actor; }),
-                           entries_.end());
-            triggers_.erase(std::remove_if(triggers_.begin(), triggers_.end(),
-                                           [actor](const TriggerEntry& e) { return e.watch == actor; }),
-                            triggers_.end());
+            entries_.remove([actor](const Entry& e) { return e.watch == actor; });
+            triggers_.remove([actor](const TriggerEntry& e) { return e.watch == actor; });
         }
 
         [[nodiscard]] bool empty() const {
@@ -247,9 +298,9 @@ namespace threepp {
                 // A lost touch has no manifold left to extract.
                 const PxU32 n = lost ? 0u : cp.extractContacts(pointBuf_, maxPointsPerPair);
 
-                for (const auto& e: entries_) {
+                entries_.forEach([&](Entry& e) {
                     const bool isFirst = (e.watch == a0);
-                    if (!isFirst && e.watch != a1) continue;
+                    if (!isFirst && e.watch != a1) return;
                     ContactEvent ev;
                     ev.self = e.watch;
                     ev.other = isFirst ? a1 : a0;
@@ -259,7 +310,7 @@ namespace threepp {
                     ev.touchFound = found;
                     ev.touchLost = lost;
                     e.fn(ev);
-                }
+                });
             }
         }
 
@@ -292,9 +343,9 @@ namespace threepp {
                 // BOTH sides are dispatched. The volume wants to know who walked
                 // in; whoever walked in is not itself a trigger and would
                 // otherwise never hear about it.
-                for (const auto& e: triggers_) {
+                triggers_.forEach([&](TriggerEntry& e) {
                     const bool isTrigger = (e.watch == trigger);
-                    if (!isTrigger && e.watch != other) continue;
+                    if (!isTrigger && e.watch != other) return;
                     TriggerEvent ev;
                     ev.self = e.watch;
                     ev.other = isTrigger ? other : trigger;
@@ -302,7 +353,7 @@ namespace threepp {
                     ev.touchFound = found;
                     ev.touchLost = lost;
                     e.fn(ev);
-                }
+                });
             }
         }
 
@@ -329,7 +380,7 @@ namespace threepp {
                     ev.force.set(f.x, f.y, f.z);
                     ev.torque.set(t.x, t.y, t.z);
                 }
-                for (const auto& e : breaks_) e.fn(ev);
+                breaks_.forEach([&](BreakEntry& e) { e.fn(ev); });
             }
         }
 
@@ -344,19 +395,22 @@ namespace threepp {
             Handle handle;
             ::physx::PxRigidActor* watch;
             std::function<void(const ContactEvent&)> fn;
+            bool removed = false;
         };
         struct TriggerEntry {
             Handle handle;
             ::physx::PxRigidActor* watch;
             std::function<void(const TriggerEvent&)> fn;
+            bool removed = false;
         };
         struct BreakEntry {
             Handle handle;
             std::function<void(const ConstraintBreakEvent&)> fn;
+            bool removed = false;
         };
-        std::vector<Entry> entries_;
-        std::vector<TriggerEntry> triggers_;
-        std::vector<BreakEntry> breaks_;
+        physx_detail::CallbackList<Entry> entries_;
+        physx_detail::CallbackList<TriggerEntry> triggers_;
+        physx_detail::CallbackList<BreakEntry> breaks_;
         // Shared by both lists, so a handle names exactly one entry whichever
         // kind it is and unwatch cannot cross the streams.
         Handle next_ = 1;// 0 reserved as "no handle"
@@ -810,7 +864,10 @@ namespace threepp {
             // onUnregister hooks touch are still alive. Without this, the
             // sensor's own destructor calls into freed memory (detach →
             // unwatchContacts).
-            for (auto* s: sensors_) s->onUnregister();
+            for (auto* s: sensors_) {
+                s->onUnregister();
+                s->host_ = nullptr;// the sensor may outlive this world: nothing for its destructor to call
+            }
             sensors_.clear();
 #if THREEPP_PHYSX_GPU
             // Soft bodies must be released BEFORE the scene/physics/cuda context;
@@ -877,27 +934,25 @@ namespace threepp {
 
         SubstepHandle onPreSubstep(std::function<void(float)> cb) {
             const auto h = nextSubstepHandle_++;
-            preSubstep_.push_back({h, std::move(cb)});
+            preSubstep_.add({h, std::move(cb)});
             return h;
         }
 
         SubstepHandle onPostSubstep(std::function<void(float)> cb) {
             const auto h = nextSubstepHandle_++;
-            postSubstep_.push_back({h, std::move(cb)});
+            postSubstep_.add({h, std::move(cb)});
             return h;
         }
 
         // Unregister a pre/post substep callback. Safe to call with a stale or
         // already-removed handle (no-op), and safe to call from inside a
-        // callback — the step loop iterates by index over a snapshot.
+        // callback, its own included: the pass that is running goes on over the
+        // callbacks it began with, minus the removed one, which is not called
+        // again. A callback registered meanwhile first runs on the next substep.
         void removeSubstepCallback(SubstepHandle handle) {
-            const auto drop = [handle](std::vector<SubstepEntry>& v) {
-                v.erase(std::remove_if(v.begin(), v.end(),
-                                       [handle](const SubstepEntry& e) { return e.handle == handle; }),
-                        v.end());
-            };
-            drop(preSubstep_);
-            drop(postSubstep_);
+            const auto byHandle = [handle](const SubstepEntry& e) { return e.handle == handle; };
+            preSubstep_.remove(byHandle);
+            postSubstep_.remove(byHandle);
         }
 
         // --- Proprioceptive sensors -------------------------------------------
@@ -907,21 +962,30 @@ namespace threepp {
         // IMU resolves its rigid body and may throw on a bad attachment), so
         // register AFTER the body the sensor rides has been add()-ed.
         //
-        // The sensor is a non-owning pointer: it must outlive its registration
-        // (unregister it, or keep it alive, before it is destroyed). NOTE: sensors
-        // are only driven by the interpolated step() path; the direct-GPU
-        // simulateRaw() path does not sample them.
+        // The sensor is a non-owning pointer. A sensor destroyed while registered
+        // leaves the world by itself (without its onUnregister: the derived part
+        // is gone by then, so what that hook undoes is the sensor's own
+        // destructor's to undo), and a world destroyed first lets go of its
+        // sensors the way unregisterSensor does. NOTE: sensors are only driven
+        // by the interpolated step() path; the direct-GPU simulateRaw() path
+        // does not sample them.
         void registerSensor(Sensor* sensor) {
             if (!sensor) return;
             if (std::find(sensors_.begin(), sensors_.end(), sensor) != sensors_.end()) return;
             sensor->onRegister(*this);// may throw (invalid attachment) — do this before storing
             sensors_.push_back(sensor);
+            sensor->host_ = this;
+            sensor->leaveHost_ = [](PhysxWorld& world, Sensor& s) {
+                world.sensors_.erase(std::remove(world.sensors_.begin(), world.sensors_.end(), &s),
+                                     world.sensors_.end());
+            };
         }
 
         void unregisterSensor(Sensor* sensor) {
             auto it = std::find(sensors_.begin(), sensors_.end(), sensor);
             if (it == sensors_.end()) return;
             sensors_.erase(it);
+            sensor->host_ = nullptr;
             sensor->onUnregister();
         }
 
@@ -1147,6 +1211,16 @@ namespace threepp {
                     std::remove_if(instBindings_.begin(), instBindings_.end(),
                                    [&](const InstBinding& b) { return b.mesh == &mesh; }),
                     instBindings_.end());
+        }
+
+        // Drop the bindings that mirror `actor`, for an actor released by someone
+        // other than removeActor (the links of an articulation that is destroyed
+        // before it is finalized).
+        void unbind(::physx::PxRigidActor& actor) {
+            objBindings_.erase(
+                    std::remove_if(objBindings_.begin(), objBindings_.end(),
+                                   [&](const ObjBinding& b) { return b.actor == &actor; }),
+                    objBindings_.end());
         }
 
         // Remove a body (static or dynamic) from the world: drop any mesh binding that mirrors it, take it
@@ -1799,13 +1873,12 @@ namespace threepp {
         };
 
         void substep(float dt) {
-            // Iterate by index, re-reading size each time: a callback is allowed
-            // to register or remove a substep callback (a vehicle tearing itself
-            // down mid-step), which would invalidate a range-for's iterators.
-            for (size_t i = 0; i < preSubstep_.size(); ++i) preSubstep_[i].fn(dt);
+            // A callback is allowed to register or remove a substep callback (a
+            // vehicle tearing itself down mid-step): see CallbackList.
+            preSubstep_.forEach([dt](SubstepEntry& e) { e.fn(dt); });
             scene_->simulate(dt);
             scene_->fetchResults(true);
-            for (size_t i = 0; i < postSubstep_.size(); ++i) postSubstep_[i].fn(dt);
+            postSubstep_.forEach([dt](SubstepEntry& e) { e.fn(dt); });
             // Body states are fresh here (post fetchResults). Advance the sim clock
             // and drive any registered sensors — appended after existing hooks so
             // the dt / stepping path above is untouched.
@@ -1928,9 +2001,10 @@ namespace threepp {
         struct SubstepEntry {
             SubstepHandle handle;
             std::function<void(float)> fn;
+            bool removed = false;
         };
-        std::vector<SubstepEntry> preSubstep_;
-        std::vector<SubstepEntry> postSubstep_;
+        physx_detail::CallbackList<SubstepEntry> preSubstep_;
+        physx_detail::CallbackList<SubstepEntry> postSubstep_;
         SubstepHandle nextSubstepHandle_ = 1;// 0 reserved as "no handle"
         std::vector<Sensor*> sensors_;// non-owning; sampled each substep
         // Installed as the scene's simulation event callback at construction. The

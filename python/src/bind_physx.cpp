@@ -21,6 +21,7 @@
 
 #ifdef THREEPP_PY_HAS_PHYSX
 
+#include <pybind11/functional.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
@@ -1247,16 +1248,20 @@ namespace threepp_py {
                      // keep_alive<1,2> (world keeps the mesh) only; no keep_alive on the list
                      // return — hold the world yourself while stepping.
                      "Add one dynamic body per instance of an InstancedMesh. Returns a list of RigidBody.")
+                // The std::function caster for both hooks, not a lambda holding a
+                // py::function: its callable takes the GIL to run and to be
+                // destroyed, and the world destroys a hook removed during a
+                // substep at the end of that pass, inside step(), without the GIL.
                 .def("on_pre_substep",
-                     [](PhysxWorld& w, py::function cb) {
-                         return w.onPreSubstep([cb](float dt) { py::gil_scoped_acquire g; cb(dt); });
+                     [](PhysxWorld& w, std::function<void(float)> cb) {
+                         return w.onPreSubstep(std::move(cb));
                      },
                      py::arg("callback"),
                      "Register callback(dt) fired before each fixed substep. Returns a "
                      "handle for remove_substep_callback().")
                 .def("on_post_substep",
-                     [](PhysxWorld& w, py::function cb) {
-                         return w.onPostSubstep([cb](float dt) { py::gil_scoped_acquire g; cb(dt); });
+                     [](PhysxWorld& w, std::function<void(float)> cb) {
+                         return w.onPostSubstep(std::move(cb));
                      },
                      py::arg("callback"),
                      "Register callback(dt) fired after each fixed substep. Returns a "

@@ -22,6 +22,7 @@
 
 #include <cmath>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 using namespace threepp;
@@ -59,7 +60,7 @@ namespace {
     };
 
     Cantilever makeCantilever(PhysxWorld& world, float armLen = 1.f, float size = 0.2f,
-                              float density = 1000.f) {
+                              float density = 1000.f, bool finalize = true) {
         Cantilever c;
         c.arm = armLen;
         c.mass = size * size * size * density;
@@ -78,7 +79,7 @@ namespace {
                                 /*limited*/ true, 0.f, 0.f,
                                 /*stiffness*/ 0.f, /*damping*/ 0.f, /*maxForce*/ 0.f,
                                 /*driveTarget*/ 0.f, "revolute", 0.f, nullptr);
-        c.art->finalize();
+        if (finalize) c.art->finalize();
         return c;
     }
 
@@ -175,6 +176,110 @@ TEST_CASE("A weightless world puts no load on the joint") {
     CHECK_THAT(sample->torque.length(), WithinAbs(0.f, 1.f));
 
     world.unregisterSensor(&ft);
+}
+
+TEST_CASE("A sensor made before finalize() reads the same as one made after") {
+
+    // PhysX numbers an articulation's links when it joins a scene. A sensor made
+    // earlier has no index to hold yet, and the one it took then (the invalid one)
+    // read far outside the state cache on every sample.
+    PhysxWorld world(fixedStep());
+    auto c = makeCantilever(world, 1.f, 0.2f, 1000.f, /*finalize*/ false);
+
+    ForceTorqueSensor early(*c.armMesh, *c.art, c.link);
+    c.art->finalize();
+    ForceTorqueSensor late(*c.armMesh, *c.art, c.link);
+
+    world.registerSensor(&early);
+    world.registerSensor(&late);
+    stepFor(world, 240);
+
+    const auto a = early.latest();
+    const auto b = late.latest();
+    REQUIRE(a.has_value());
+    REQUIRE(b.has_value());
+
+    const float weight = c.mass * kG;
+    INFO("|F| " << a->force.length() << " (early) " << b->force.length() << " (late), weight " << weight);
+    CHECK_THAT(a->force.length(), WithinRel(weight, 0.1f));
+    CHECK(a->force.x == b->force.x);
+    CHECK(a->force.y == b->force.y);
+    CHECK(a->force.z == b->force.z);
+    CHECK(a->torque.x == b->torque.x);
+    CHECK(a->torque.y == b->torque.y);
+    CHECK(a->torque.z == b->torque.z);
+
+    world.unregisterSensor(&early);
+    world.unregisterSensor(&late);
+}
+
+TEST_CASE("An F/T sensor destroyed while registered is not sampled again") {
+
+    PhysxWorld world(fixedStep());
+    auto c = makeCantilever(world);
+    {
+        ForceTorqueSensor ft(*c.armMesh, *c.art, c.link);
+        world.registerSensor(&ft);
+        stepFor(world, 4);
+        REQUIRE(ft.latest().has_value());
+    }
+    stepFor(world, 4);// a world that still listed it would sample the freed state cache
+    SUCCEED();
+}
+
+TEST_CASE("An articulation destroyed before finalize() leaves nothing for the world to drive") {
+
+    // A hull that fails to cook half way through a build does exactly this: the
+    // links made so far are released with the articulation, and the world's
+    // bindings of their meshes must go with them (each step reads every bound
+    // link's pose).
+    PhysxWorld world(fixedStep());
+    std::shared_ptr<Mesh> rootMesh, armMesh;
+    {
+        auto c = makeCantilever(world, 1.f, 0.2f, 1000.f, /*finalize*/ false);
+        rootMesh = c.rootMesh;
+        armMesh = c.armMesh;
+    }
+
+    // A place only the world's pose write-back could take them from.
+    rootMesh->position.set(5.f, 6.f, 7.f);
+    armMesh->position.set(5.f, 6.f, 7.f);
+    stepFor(world, 10);
+    CHECK(rootMesh->position.x == 5.f);
+    CHECK(rootMesh->position.y == 6.f);
+    CHECK(armMesh->position.x == 5.f);
+    CHECK(armMesh->position.y == 6.f);
+}
+
+TEST_CASE("A finalized articulation's links stay bound when the Articulation object is gone") {
+
+    // The scene owns a finalized articulation, so its links outlive the object
+    // that built them, and so does what drives their meshes.
+    PhysxWorld world(fixedStep());
+    std::shared_ptr<Mesh> rootMesh, armMesh;// the world goes on driving both
+    {
+        auto c = makeCantilever(world);
+        rootMesh = c.rootMesh;
+        armMesh = c.armMesh;
+    }
+    armMesh->position.set(5.f, 6.f, 7.f);
+    stepFor(world, 10);
+    CHECK_THAT(armMesh->position.x, WithinAbs(1.f, 0.05f));// back where the link holds it
+    CHECK_THAT(armMesh->position.y, WithinAbs(0.f, 0.05f));
+}
+
+TEST_CASE("dofOrder() has no answer before finalize()") {
+
+    // Before the articulation is in a scene PhysX gives every link the same
+    // invalid index, and every rank came out 0.
+    PhysxWorld world(fixedStep());
+    auto c = makeCantilever(world, 1.f, 0.2f, 1000.f, /*finalize*/ false);
+    CHECK_THROWS_AS(c.art->dofOrder(), std::runtime_error);
+
+    c.art->finalize();
+    const auto order = c.art->dofOrder();
+    REQUIRE(order.size() == 1);
+    CHECK(order[0] == 0);
 }
 
 TEST_CASE("Wrench readings are stamped and buffered like every other sensor") {

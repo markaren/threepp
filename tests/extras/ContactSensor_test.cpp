@@ -508,3 +508,22 @@ TEST_CASE("Registering a contact sensor with no rigid body throws") {
     CHECK_THROWS_AS(world.registerSensor(&sensor), std::invalid_argument);
     CHECK_FALSE(sensor.attached());
 }
+
+TEST_CASE("A contact sensor destroyed while registered leaves the world quietly") {
+
+    // The sensor takes its contact watch down in its own destructor and the
+    // world's list entry with the base's: after that the box lands in here and
+    // the world ticks on, with no sensor for either to reach.
+    PhysxWorld world(fixedStep());
+    addGround(world);
+
+    auto mesh = box(0.4f, 0.f, 0.6f, 0.f);
+    world.add(*mesh, 1000.f);
+    {
+        ContactSensor sensor(*mesh);
+        world.registerSensor(&sensor);
+        stepFor(world, 2);
+    }
+    stepFor(world, 240);
+    SUCCEED();
+}

@@ -259,15 +259,24 @@ namespace threepp {
      *
      * Ownership: the sensor holds a NON-owning pointer to its attachment node;
      * that node must outlive the sensor. Register the sensor with a PhysxWorld
-     * (world.registerSensor(&s)) and it is sampled from the world's step loop;
-     * unregister (or destroy the world) before the sensor dies.
+     * (world.registerSensor(&s)) and it is sampled from the world's step loop.
+     * Either may die first: a sensor destroyed while registered leaves the
+     * world's list itself, and a world destroyed with sensors registered lets
+     * them go.
      */
     class Sensor {
     public:
         explicit Sensor(Object3D& node, double rateHz = 0.0)
             : node_(&node), rateHz_(rateHz) {}
 
-        virtual ~Sensor() = default;
+        virtual ~Sensor() {
+            // Still registered: leave the world's list, or its next substep
+            // ticks a sensor that is gone. The derived part is destroyed by now,
+            // so onUnregister() cannot be called from here (it would reach this
+            // class's empty one); a concrete sensor's own destructor undoes
+            // what its onRegister did, as ContactSensor's does.
+            if (host_) leaveHost_(*host_, *this);
+        }
 
         Sensor(const Sensor&) = delete;
         Sensor& operator=(const Sensor&) = delete;
@@ -366,6 +375,15 @@ namespace threepp {
         }
 
     private:
+        friend class PhysxWorld;
+
+        // The world that ticks this sensor, while one does, and how to leave its
+        // list. PhysxWorld fills both in when it registers the sensor and clears
+        // them when it lets it go; this header cannot name PhysX, so the way out
+        // comes from the world.
+        PhysxWorld* host_ = nullptr;
+        void (*leaveHost_)(PhysxWorld&, Sensor&) = nullptr;
+
         Object3D* node_;
         double rateHz_;
         double simTime_ = 0.0;// see the sim-clock block above

@@ -621,7 +621,7 @@ namespace threepp {
                 tireForceParams_[i].latStiffY = settings_.lateralStiffness;
                 tireForceParams_[i].longStiff = settings_.longitudinalStiffness;
                 tireForceParams_[i].camberStiff = 0.f;
-                tireForceParams_[i].restLoad = settings_.chassisMass * 0.25f * 9.81f;
+                tireForceParams_[i].restLoad = tireRestLoad(world_->scene().getGravity());
 
                 // friction vs slip: flat unit profile across slip range (linear ramp 0->1, plateau, linear).
                 tireForceParams_[i].frictionVsSlip[0][0] = 0.f;
@@ -648,6 +648,13 @@ namespace threepp {
             }
         }
 
+        // What a tire carries standing still: its share of the weight under
+        // `gravity`. PhysX wants it above zero, which a world without gravity
+        // would not give.
+        float tireRestLoad(const ::physx::PxVec3& gravity) const {
+            return settings_.chassisMass * 0.25f * std::max(gravity.magnitude(), 1e-3f);
+        }
+
         void buildSimContext() {
             using namespace ::physx;
             using namespace ::physx::vehicle2;
@@ -656,7 +663,7 @@ namespace threepp {
             simContext_.frame.latAxis = PxVehicleAxes::ePosX;
             simContext_.frame.vrtAxis = PxVehicleAxes::ePosY;
             simContext_.scale.scale = 1.f;
-            simContext_.gravity = PxVec3(0, -9.81f, 0);
+            simContext_.gravity = world_->scene().getGravity();
             simContext_.physxScene = &world_->scene();
             simContext_.physxUnitCylinderSweepMesh = nullptr;// raycast mode -> not needed
             simContext_.physxActorUpdateMode = ::physx::vehicle2::PxVehiclePhysXActorUpdateMode::eAPPLY_VELOCITY;
@@ -882,6 +889,12 @@ namespace threepp {
             componentSequence_.setSubsteps(substepGroupHandle_,
                                            static_cast<::physx::PxU8>(std::max(1u, nSub)));
             updateStickyDamping();
+            // The chassis actor has PhysX gravity off and the sequence integrates
+            // its own, so it takes the world's gravity as it is NOW (setGravity
+            // may have changed it since the vehicle was made).
+            const ::physx::PxVec3 gravity = world_->scene().getGravity();
+            simContext_.gravity = gravity;
+            for (auto& tire : tireForceParams_) tire.restLoad = tireRestLoad(gravity);
             componentSequence_.update(dt, simContext_);
             // PxVehicle's component sequence updates wheelLocalPoses_ but doesn't
             // push them onto the chassis-attached wheel shapes — debug visualization

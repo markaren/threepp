@@ -212,8 +212,12 @@ namespace threepp {
             if (worldLifetime_.expired()) return;
             if (cache_) cache_->release();
             // If it was never added to a scene we still own it; once finalized the
-            // scene owns it and releases it on world teardown.
-            if (art_ && !finalized_) art_->release();
+            // scene owns it and releases it on world teardown. The links go with
+            // it, and the world's bindings still name them (addLink made them).
+            if (art_ && !finalized_) {
+                for (const auto& l: links_) world_.unbind(*l.raw());
+                art_->release();
+            }
         }
         Articulation(const Articulation&) = delete;
         Articulation& operator=(const Articulation&) = delete;
@@ -510,6 +514,9 @@ namespace threepp {
         // obs_gpu[dof_order[i]] = cpu_value[i];  cpu_target[i] = gpu_target[dof_order[i]].
         [[nodiscard]] std::vector<int> dofOrder() const {
             using namespace ::physx;
+            // PhysX numbers the links once the articulation is in a scene; before
+            // that every link reports the same invalid index and every rank is 0.
+            if (!finalized_) throw std::runtime_error("Articulation.dof_order: finalize() first");
             const std::size_t n = joints_.size();
             // GPU/cache DOF order follows ascending low-level link index, one DOF per
             // revolute link. So a joint's GPU slot = the rank of its child link's index.

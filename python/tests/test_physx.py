@@ -111,6 +111,28 @@ def test_substep_callback_fires():
     assert calls["n"] == 10, "pre-substep callback should fire once per fixed substep"
 
 
+def test_substep_callback_removes_itself():
+    # A hook may take itself out while it runs. The world lets go of it at the
+    # end of that pass, inside step(), which runs without the GIL.
+    world = tp.PhysxWorld()
+    b = box()
+    b.position.set(0, 5, 0)
+    world.add(b, density=10)
+    calls = {"once": 0, "always": 0}
+    handle = {}
+
+    def once(dt):
+        calls["once"] += 1
+        world.remove_substep_callback(handle["h"])
+
+    handle["h"] = world.on_pre_substep(once)
+    world.on_pre_substep(lambda dt: calls.__setitem__("always", calls["always"] + 1))
+    for _ in range(5):
+        world.step(1 / 60)
+    assert calls["once"] == 1, "a hook that removed itself must not run again"
+    assert calls["always"] == 5, "the hook after it must still run on every substep"
+
+
 def test_instanced_bodies():
     world = tp.PhysxWorld()
     im = tp.InstancedMesh(tp.BoxGeometry(1, 1, 1), tp.MeshStandardMaterial(), 8)

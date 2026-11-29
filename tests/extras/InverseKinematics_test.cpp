@@ -15,6 +15,7 @@
 #include "threepp/objects/Robot.hpp"
 
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -367,4 +368,51 @@ TEST_CASE("A locked DOF stays where it is while the others reach") {
     CHECK(r.converged);
     CHECK(q[0] == base);
     CHECK_THAT(r.positionError, WithinAbs(0.f, 1e-4));
+}
+
+TEST_CASE("A joint vector that does not reach the chain's DOFs is an error") {
+
+    // The solver reads and writes q at every DOF it solves. A shorter vector
+    // used to be written past its end.
+    auto robot = planarArm();
+    REQUIRE(robot);
+
+    IkOptions opts;
+    opts.task = IkTask::Position;
+    opts.maxIterations = 200;
+    const IkSolver solver(*robot, opts);
+
+    const Vector3 target = positionOf(solver.toolTransform({0.4f, -0.6f, 0.3f}));
+
+    std::vector<float> none;
+    std::vector<float> two{0.f, 0.f};
+    CHECK_THROWS_AS(solver.solve(none, target), std::invalid_argument);
+    CHECK_THROWS_AS(solver.solve(two, target), std::invalid_argument);
+    CHECK(two.size() == 2);// and it was not grown to fit
+
+    std::vector<float> three{0.f, 0.f, 0.f};
+    CHECK(solver.solve(three, target).converged);
+}
+
+TEST_CASE("The leading arm DOFs are all a gripper robot's vector needs") {
+
+    // Robot reads a joint value past the end of a vector as zero, and the
+    // fingers are not on the path to the tool, so the arm's three are enough.
+    auto robot = armWithHand();
+    REQUIRE(robot);
+
+    IkOptions opts;
+    opts.task = IkTask::Position;
+    opts.maxIterations = 200;
+    const IkSolver solver(*robot, opts);
+    REQUIRE(solver.solvedDofs().size() == 3);
+
+    const Vector3 target = positionOf(solver.toolTransform({0.3f, 0.5f, -0.4f}));
+
+    std::vector<float> q{0.f, 0.f, 0.f};
+    CHECK(solver.solve(q, target).converged);
+    CHECK(q.size() == 3);
+
+    std::vector<float> short2{0.f, 0.f};
+    CHECK_THROWS_AS(solver.solve(short2, target), std::invalid_argument);
 }
