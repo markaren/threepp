@@ -55,11 +55,25 @@ namespace threepp {
             void dispose();
 
         private:
+            // Every entry remembers the version of the source it was built from:
+            // a source edited in place and marked with needsUpdate() (a
+            // procedural sky) is built again, not served from its first upload.
+            struct CubemapEntry {
+                std::unique_ptr<GLCubeRenderTarget> target;
+                unsigned int version{};
+            };
+
             // The atlas plus what the detector found in the source it was built
             // from — one lookup, so a frame never re-runs the CPU detector.
             struct PmremEntry {
                 std::unique_ptr<RenderTarget> target;
                 EnvSunExtract sun;
+                unsigned int version{};
+            };
+
+            struct CubePmremEntry {
+                std::unique_ptr<RenderTarget> target;
+                unsigned int version{};
             };
 
             // Both maps are keyed on a RAW Texture*, so an entry has to go when
@@ -87,9 +101,9 @@ namespace threepp {
             void forget(Texture* texture);
 
             GLRenderer& renderer;
-            std::unordered_map<Texture*, std::unique_ptr<GLCubeRenderTarget>> cubemaps;
+            std::unordered_map<Texture*, CubemapEntry> cubemaps;
             std::unordered_map<Texture*, PmremEntry> pmrems;
-            std::unordered_map<Texture*, std::unique_ptr<RenderTarget>> cubePmrems;
+            std::unordered_map<Texture*, CubePmremEntry> cubePmrems;
             std::unordered_set<Texture*> watched_;
             SourceTextureEventListener onSourceDispose_;
             std::unique_ptr<GLPMREM> pmremGenerator;

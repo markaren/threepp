@@ -11,7 +11,22 @@
 
 #include "threepp/constants.hpp"
 
+#include <iomanip>
+#include <locale>
+#include <sstream>
+#include <string>
+
 namespace threepp::gl {
+
+    // std::to_string(float), but always with a decimal point: to_string follows LC_NUMERIC, and a host that
+    // switches to a comma-decimal locale would write `#define ALPHATEST 0,500000` into a shader.
+    inline std::string floatToString(float value) {
+
+        std::ostringstream ss;
+        ss.imbue(std::locale::classic());
+        ss << std::fixed << std::setprecision(6) << value;
+        return ss.str();
+    }
 
     inline GLint glGetParameteri(GLenum id) {
         GLint result;

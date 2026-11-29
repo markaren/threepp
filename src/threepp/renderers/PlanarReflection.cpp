@@ -12,9 +12,11 @@
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/math/Sphere.hpp"
+#include "threepp/objects/InstancedMesh.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 using namespace threepp;
 
@@ -26,16 +28,25 @@ namespace {
     // plane alone cannot do it: an oblique near plane skews it). An object
     // that straddles the limit, the terrain first of all, stays. World
     // matrices are taken as they are: a frame-old matrix on a moving boat
-    // is well within the margin.
+    // is well within the margin. The sphere is the one frustum culling uses
+    // (an instanced mesh's covers all its instances), and an object that opted
+    // out of frustum culling is never left out: its bounds are not to be trusted.
     void hideBeyond(Object3D& object, const Vector3& eye, float far, std::vector<Object3D*>& hidden) {
 
         if (!object.visible) return;
 
-        if (const auto geometry = object.geometry()) {
+        if (const auto geometry = object.geometry(); geometry && object.frustumCulled) {
 
-            if (!geometry->boundingSphere) geometry->computeBoundingSphere();
-            if (geometry->boundingSphere) {
-                Sphere sphere = *geometry->boundingSphere;
+            std::optional<Sphere> bounds;
+            if (auto* instanced = object.as<InstancedMesh>()) {
+                if (!instanced->boundingSphere) instanced->computeBoundingSphere();
+                bounds = instanced->boundingSphere;
+            } else {
+                if (!geometry->boundingSphere) geometry->computeBoundingSphere();
+                bounds = geometry->boundingSphere;
+            }
+            if (bounds) {
+                Sphere sphere = *bounds;
                 sphere.applyMatrix4(*object.matrixWorld);
                 if (sphere.center.distanceTo(eye) - 1.1f * sphere.radius > far) {
                     object.visible = false;

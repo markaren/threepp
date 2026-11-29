@@ -102,6 +102,8 @@ namespace threepp::gl {
             GLTextures* scope_;
         };
 
+        void watchTexture(Texture& texture);
+
         GLInfo* info;
         GLState* state;
         GLProperties* properties;

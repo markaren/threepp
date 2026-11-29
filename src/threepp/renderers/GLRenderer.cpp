@@ -784,6 +784,9 @@ struct GLRenderer::Impl {
 
         auto currentRenderTarget = _currentRenderTarget;
         setRenderTarget(_transmissionRenderTarget.get(), 0, 0);
+        // The last opaque draw left its write masks set, and a clear honours them.
+        state.depthBuffer.setMask(true);
+        state.colorBuffer.setMask(true);
         scope.clear(true, true, true);
 
         renderObjects(opaqueObjects, scene, camera);

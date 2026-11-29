@@ -20,6 +20,7 @@
 
 #include "gl_test_helpers.hpp"
 #include "threepp/textures/DataTexture.hpp"
+#include "threepp/utils/Log.hpp"
 
 #include <memory>
 #include <vector>
@@ -120,4 +121,86 @@ TEST_CASE("GL: texture created after a dispose is bound, not skipped by the bind
     CHECK(allPixelsMatch(pixels, 0, 255, 0, 2));
 
     renderer.dispose();
+}
+
+namespace {
+
+    // How many times the renderer says, while this lives, that a texture has no image.
+    struct NoImageWarnings {
+
+        int count = 0;
+
+        NoImageWarnings() {
+            log::setSink([this](const log::Record& record) {
+                if (record.message.find("has no image") != std::string_view::npos) ++count;
+            });
+        }
+
+        NoImageWarnings(const NoImageWarnings&) = delete;
+        NoImageWarnings& operator=(const NoImageWarnings&) = delete;
+
+        ~NoImageWarnings() { log::setSink({}); }
+    };
+
+}// namespace
+
+// A texture without an image is a valid thing to hand a material (one still being loaded, one
+// whose image was released). It is not uploaded, and it is said so, once: the warning came
+// back on every draw of every frame.
+TEST_CASE("GL: a texture with no image is reported once and not on every draw") {
+
+    // Outlives the renderer: the renderer disposes what it still knows at the end.
+    auto blank = Texture::create();
+    blank->name = "blank";
+
+    GLRenderer renderer(glCanvas());
+    renderer.setClearColor(Color(0.0f, 0.0f, 1.0f));
+
+    auto scene = Scene::create();
+    auto camera = OrthographicCamera::create(-1, 1, 1, -1, 0.1f, 10);
+    camera->position.z = 1;
+
+    auto material = MeshBasicMaterial::create();
+    material->map = blank;
+    scene->add(Mesh::create(PlaneGeometry::create(2, 2), material));
+
+    NoImageWarnings warnings;
+    for (int frame = 0; frame < 3; ++frame) renderer.render(*scene, *camera);
+
+    INFO("warnings in three frames: " << warnings.count);
+    CHECK(warnings.count <= 1);
+
+    scene->clear();
+    renderer.dispose();
+}
+
+// A texture without an image gets a properties entry the first time a material draws it, and
+// no upload. The entry goes with the texture: the renderer disposes every texture it holds an
+// entry for when it is torn down, and one that died before that is no longer there to dispose.
+TEST_CASE("GL: a texture with no image can die before the renderer does") {
+
+    auto scene = Scene::create();
+    auto camera = OrthographicCamera::create(-1, 1, 1, -1, 0.1f, 10);
+    camera->position.z = 1;
+
+    auto material = MeshBasicMaterial::create();
+    material->map = Texture::create();
+    scene->add(Mesh::create(PlaneGeometry::create(2, 2), material));
+
+    {
+        GLRenderer renderer(glCanvas());
+        renderer.setClearColor(Color(0.0f, 0.0f, 1.0f));
+
+        renderer.render(*scene, *camera);
+
+        // The material held the only reference.
+        material->map = nullptr;
+        material->needsUpdate();
+        renderer.render(*scene, *camera);
+
+        // A texture that was never uploaded was never counted, nor is it counted out.
+        CHECK(renderer.info().memory.textures == 0);
+    }// the renderer goes with nothing of the dead texture left to dispose
+
+    SUCCEED();
 }

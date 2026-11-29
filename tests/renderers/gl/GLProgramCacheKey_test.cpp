@@ -47,7 +47,6 @@ namespace {
             "isRawShaderMaterial",  // implied by the shader text itself
             "precision",            // constant in practice; changing it needs a full reload
             "maxBones",             // derived from skinning + capabilities
-            "index0AttributeName",  // an attribute-binding detail, not a variant
             "uniforms",             // a pointer to live uniform storage, not a variant
     };
 
