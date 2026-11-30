@@ -43,8 +43,8 @@ namespace threepp {
     // Skinned and instanced meshes outline in their posed / instanced shape:
     // the mask shader runs the skinning and instancing chunks, like three.js.
     // Morph targets do not: threepp enables them per material, and the pass's
-    // own material has no morph flag, so a morphed mesh outlines its base
-    // shape.
+    // own materials leave the flag off (the mask shader has none), so a
+    // morphed mesh outlines its base shape.
     //
     // The composer's targets are linear, so the edge colours are linear-light
     // values added to the image; a pure white edge at edgeStrength 3 is 3.0

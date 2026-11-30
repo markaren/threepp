@@ -930,6 +930,74 @@ TEST_CASE("GLTFLoader skips primitives with out-of-range accessors") {
     CHECK(geom->getIndex()->array().size() == 3);
 }
 
+// Morph support is a material switch here, as in three.js r129, so the loader
+// turns it on for the materials of the primitives that have targets, their
+// variant materials included.
+TEST_CASE("GLTFLoader turns morph targets on for the materials of primitives that have them") {
+    Bin bin;
+    size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+    size_t movedOff = bin.put<float>({0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f});
+    size_t turnedOff = bin.put<float>({0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f});
+
+    std::string json = R"({
+      "asset":{"version":"2.0"},
+      "extensionsUsed":["KHR_materials_variants"],
+      "extensions":{"KHR_materials_variants":{"variants":[{"name":"other"}]}},
+      "buffers":[{"byteLength":)" + std::to_string(bin.data.size()) + R"(}],
+      "bufferViews":[
+        {"buffer":0,"byteOffset":)" + std::to_string(posOff) + R"(,"byteLength":36},
+        {"buffer":0,"byteOffset":)" + std::to_string(movedOff) + R"(,"byteLength":36},
+        {"buffer":0,"byteOffset":)" + std::to_string(turnedOff) + R"(,"byteLength":36}],
+      "accessors":[
+        {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+        {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},
+        {"bufferView":2,"componentType":5126,"count":3,"type":"VEC3"}],
+      "materials":[{"name":"both"},{"name":"still"},{"name":"positions"},{"name":"variant"}],
+      "meshes":[
+        {"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":1,"NORMAL":2}],"material":0,
+          "extensions":{"KHR_materials_variants":{"mappings":[{"material":3,"variants":[0]}]}}}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":1}]},
+        {"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":1}],"material":2}]},
+        {"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":1}]}]}],
+      "nodes":[{"mesh":0},{"mesh":1},{"mesh":2},{"mesh":3}],
+      "scenes":[{"nodes":[0,1,2,3]}]
+    })";
+
+    auto path = writeTempGlb(makeGlb(json, bin.data));
+    GLTFLoader loader;
+    auto res = loader.load(path);
+    fs::remove(path);
+
+    REQUIRE(res);
+    std::vector<Mesh*> meshes;
+    collectMeshes(res->scene.get(), meshes);
+    REQUIRE(meshes.size() == 4);
+
+    const auto morphs = [](const std::shared_ptr<Material>& material) {
+        auto* m = material->as<MaterialWithMorphTargets>();
+        return m && m->morphTargets;
+    };
+    const auto morphsNormals = [](const std::shared_ptr<Material>& material) {
+        auto* m = material->as<MaterialWithMorphTargets>();
+        return m && m->morphNormals;
+    };
+
+    CHECK(morphs(meshes[0]->material()));
+    CHECK(morphsNormals(meshes[0]->material()));
+    CHECK_FALSE(morphs(meshes[1]->material()));
+    CHECK_FALSE(morphsNormals(meshes[1]->material()));
+    CHECK(morphs(meshes[2]->material()));
+    CHECK_FALSE(morphsNormals(meshes[2]->material()));
+    CHECK(morphs(meshes[3]->material()));// the default material
+
+    REQUIRE(res->variants.table.contains("other"));
+    const auto& variant = res->variants.table.at("other");
+    REQUIRE(variant.size() == 1);
+    REQUIRE(variant[0].material->name == "variant");
+    CHECK(morphs(variant[0].material));
+    CHECK(morphsNormals(variant[0].material));
+}
+
 TEST_CASE("GLTFLoader loads from memory") {
     Bin bin;
     bin.put<float>({0.f, 0.f, 0.f, 2.f, 0.f, 0.f, 0.f, 3.f, 0.f});

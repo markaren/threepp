@@ -754,6 +754,7 @@ set(sources
         "threepp/renderers/gl/GLProgram.cpp"
         "threepp/renderers/gl/GLPrograms.cpp"
         "threepp/renderers/gl/GLMaterials.cpp"
+        "threepp/renderers/gl/GLMorphTargets.cpp"
         "threepp/renderers/gl/GLRenderLists.cpp"
         "threepp/renderers/gl/GLShadowMap.cpp"
         "threepp/renderers/gl/GLState.cpp"

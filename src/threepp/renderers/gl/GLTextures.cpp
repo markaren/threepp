@@ -176,6 +176,20 @@ Texture& gl::GLTextures::emptyTexture2D() {
     return *emptyTexture2D_;
 }
 
+Texture& gl::GLTextures::emptyTexture2DArray() {
+
+    if (!emptyTexture2DArray_) {
+        emptyTexture2DArray_ = Texture::create();
+        emptyTexture2DArray_->name = "emptyArrayTexture";
+    }
+    // no image to upload it from again after a dispose, so ask each time
+    if (!properties->textureProperties.get(emptyTexture2DArray_.get())->glInit) {
+        const float black[4]{};
+        uploadDataArray(*emptyTexture2DArray_, 1, 1, 1, black);
+    }
+    return *emptyTexture2DArray_;
+}
+
 Texture& gl::GLTextures::emptyTexture3D() {
 
     if (!emptyTexture3D_) {
@@ -387,6 +401,30 @@ void gl::GLTextures::uploadTexture(TextureProperties* textureProperties, Texture
         generateMipmap(textureType, texture, image.width(), image.height());
     }
 
+    textureProperties->version = texture.version();
+}
+
+void gl::GLTextures::uploadDataArray(Texture& texture, int width, int height, int layers, const float* rgba) {
+
+    auto textureProperties = properties->textureProperties.get(&texture);
+
+    initTexture(textureProperties, texture);
+
+    // the scratch unit: the units materials sample keep their bindings
+    state->activeTexture();
+    state->bindTexture(GL_TEXTURE_2D_ARRAY, textureProperties->glTexture);
+
+    // Float texels without a mip chain: with any other filter the texture
+    // would be incomplete, and read as zero.
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    state->texImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA32F, width, height, layers, GL_RGBA, GL_FLOAT, rgba);
+
+    textureProperties->maxMipLevel = 0;
     textureProperties->version = texture.version();
 }
 

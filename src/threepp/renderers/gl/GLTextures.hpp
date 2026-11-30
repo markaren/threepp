@@ -31,6 +31,11 @@ namespace threepp::gl {
 
         void uploadCubeTexture(TextureProperties* textureProperties, Texture& texture, unsigned int slot);
 
+        // Fills `texture` as a float RGBA 2D array texture, for texelFetch. The
+        // data lives on the GPU only: `texture` is a handle without images,
+        // binding it uploads nothing, and disposing it frees the GL texture.
+        void uploadDataArray(Texture& texture, int width, int height, int layers, const float* rgba);
+
         void deallocateTexture(Texture* texture);
 
         void deallocateRenderTarget(GLRenderTarget* renderTarget);
@@ -49,10 +54,12 @@ namespace threepp::gl {
 
         // What a sampler uniform binds when its value is null: a 1x1 black
         // texture of the sampler's kind (three.js's emptyTexture,
-        // emptyTexture3d and emptyCubeTexture), so the shader reads black
-        // rather than whatever the unit held last. Owned here, per renderer,
-        // so they are uploaded and freed with its other textures.
+        // emptyArrayTexture, emptyTexture3d and emptyCubeTexture), so the
+        // shader reads black rather than whatever the unit held last. Owned
+        // here, per renderer, so they are uploaded and freed with its other
+        // textures.
         Texture& emptyTexture2D();
+        Texture& emptyTexture2DArray();
         Texture& emptyTexture3D();
         Texture& emptyTextureCube();
 
@@ -112,6 +119,7 @@ namespace threepp::gl {
         RenderTargetEventListener onRenderTargetDispose_;
 
         std::shared_ptr<Texture> emptyTexture2D_;
+        std::shared_ptr<Texture> emptyTexture2DArray_;
         std::shared_ptr<Texture> emptyTexture3D_;
         std::shared_ptr<Texture> emptyTextureCube_;
 

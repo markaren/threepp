@@ -20,6 +20,8 @@ namespace threepp {
 
     namespace gl {
 
+        struct MorphLayout;
+
         struct ProgramParameters {
 
             std::optional<std::string> shaderID;
@@ -115,6 +117,8 @@ namespace threepp {
 
             bool morphTargets{};
             bool morphNormals{};
+            int morphTargetsCount{};
+            int morphTextureStride{};
 
             size_t numDirLights{};
             size_t numPointLights{};
@@ -170,7 +174,10 @@ namespace threepp {
                     // caller for the same reason: the renderer's operator when
                     // drawing to the screen (or a display target), None into
                     // an ordinary render target. See GLRenderer.
-                    ToneMapping toneMapping);
+                    ToneMapping toneMapping,
+                    // The morphing of the geometry being drawn, which need not
+                    // be the object's own.
+                    const MorphLayout& morph);
 
             [[nodiscard]] std::string hash() const;
         };

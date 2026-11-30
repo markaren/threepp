@@ -202,6 +202,7 @@ struct GLRenderer::Impl {
           textures(state, properties, _info),
           materials(properties),
           objects(geometries, attributes, _info),
+          morphTargets(textures),
           programCache(state, bindingStates, clipping),
           cubemaps(scope),
           background(scope, cubemaps, state, objects, parameters.premultipliedAlpha),
@@ -493,7 +494,7 @@ struct GLRenderer::Impl {
         bool isMesh = object->is<Mesh>();
         const auto frontFaceCW = (isMesh && object->matrixWorld->determinant() < 0);
 
-        auto program = setProgram(camera, scene, material, object);
+        auto program = setProgram(camera, scene, geometry, material, object);
 
         state.setMaterial(material, frontFaceCW);
 
@@ -524,12 +525,6 @@ struct GLRenderer::Impl {
 
             index = geometries.getWireframeAttribute(geometry);
             rangeFactor = 2;
-        }
-
-        if (auto m = material->as<MaterialWithMorphTargets>()) {
-            if (m->morphTargets || m->morphNormals) {
-                morphTargets.update(object, geometry, material, program);
-            }
         }
 
         bindingStates.setup(object, material, program, geometry, index);
@@ -936,7 +931,7 @@ struct GLRenderer::Impl {
         return scope.toneMapping;
     }
 
-    gl::GLProgram* getProgram(Material* material, Object3D* _scene, Object3D* object) {
+    gl::GLProgram* getProgram(Material* material, Object3D* _scene, Object3D* object, const gl::MorphLayout& morph) {
 
         auto* scene = _scene->as<Scene>();
         if (!scene) scene = _emptyScene.get();// scene could be a Mesh, Line, Points, ...
@@ -972,7 +967,7 @@ struct GLRenderer::Impl {
             materialProperties->envMap = cubemaps.getPMREM(materialProperties->environment);
         }
 
-        auto parameters = gl::GLPrograms::getParameters(scope, shadowCfg, caps, clipping, material, lights.state, shadowsArray.size(), scene, object, materialProperties->envMap, currentOutputColorSpace(), currentToneMapping(material));
+        auto parameters = gl::GLPrograms::getParameters(scope, shadowCfg, caps, clipping, material, lights.state, shadowsArray.size(), scene, object, materialProperties->envMap, currentOutputColorSpace(), currentToneMapping(material), morph);
         auto programCacheKey = gl::GLPrograms::getProgramCacheKey(scope, parameters);
 
         auto& programs = materialProperties->programs;
@@ -1095,13 +1090,14 @@ struct GLRenderer::Impl {
         materialProperties->numClippingPlanes = parameters.numClippingPlanes;
         materialProperties->numIntersection = parameters.numClipIntersection;
         materialProperties->vertexAlphas = parameters.vertexAlphas;
+        materialProperties->morph = {parameters.morphTargetsCount, parameters.morphTextureStride, parameters.morphNormals};
         materialProperties->shadowMapEnabled = parameters.shadowMapEnabled;
         materialProperties->shadowMapType = parameters.shadowMapType;
         materialProperties->toneMapping = parameters.toneMapping;
         materialProperties->useLegacyLights = parameters.useLegacyLights;
     }
 
-    gl::GLProgram* setProgram(Camera* camera, Object3D* _scene, Material* material, Object3D* object) {
+    gl::GLProgram* setProgram(Camera* camera, Object3D* _scene, BufferGeometry* geometry, Material* material, Object3D* object) {
 
         auto* scene = _scene->as<Scene>();
         if (!scene) scene = _emptyScene.get();// scene could be a Mesh, Line, Points, ...
@@ -1155,14 +1151,16 @@ struct GLRenderer::Impl {
         //
 
         bool needsProgramChange = false;
-        // Only the output target (colour space, tone mapping) differs from the
-        // current program's: a switch between two programs the material has
-        // already been drawn with, served from MaterialProperties::variants.
-        bool targetChanged = false;
+        // Only the output target (colour space, tone mapping) or the
+        // geometry's morph targets differ from the current program's: a switch
+        // between two programs the material has already been drawn with, served
+        // from MaterialProperties::variants.
+        bool variantChanged = false;
         const auto& objectType = object->type();
         bool isInstancedMesh = objectType == "InstancedMesh";
         bool isSkinnedMesh = objectType == "SkinnedMesh";
         const auto toneMapping = currentToneMapping(material);
+        const auto morph = gl::MorphLayout::of(*material, *geometry);
 
         if (material->version() == materialProperties->version) {
 
@@ -1241,16 +1239,18 @@ struct GLRenderer::Impl {
 
                 needsProgramChange = true;
 
-            } else if (materialProperties->outputEncoding != encoding || materialProperties->toneMapping != toneMapping) {
+            } else if (materialProperties->outputEncoding != encoding || materialProperties->toneMapping != toneMapping ||
+                       materialProperties->morph != morph) {
 
                 // The output colour space, TONE_MAPPING and the operator are
                 // compiled into the program, and they depend on what is bound
                 // (see currentOutputColorSpace / currentToneMapping): a material
                 // drawn into a target and then to the screen in one frame
-                // switches between two cached programs here. Checked last, so
-                // that it is the ONLY difference when the switch is served
-                // from the target cache below.
-                targetChanged = true;
+                // switches between two cached programs here. So does one shared
+                // by geometries with different morph targets. Checked last, so
+                // that these are the ONLY differences when the switch is served
+                // from the variant cache below.
+                variantChanged = true;
             }
 
         } else {
@@ -1263,23 +1263,23 @@ struct GLRenderer::Impl {
 
         gl::GLProgram* program = materialProperties->currentProgram;
         const bool sideChanged = materialProperties->currentSide != material->side;
-        const auto variantKey = gl::MaterialProperties::variantKey(material->side, encoding, toneMapping);
+        const auto variantKey = gl::MaterialProperties::variantKey(material->side, encoding, toneMapping, morph);
 
         if (needsProgramChange) {
 
             // whatever changed, changed the program of every variant
             materialProperties->variants.clear();
 
-        } else if (sideChanged || targetChanged) {
+        } else if (sideChanged || variantChanged) {
 
-            // Only the side and/or the output target changed (the two-pass draw
-            // of a transparent double-sided material changes the side twice an
-            // object; a frame that draws into a target and then to the screen
-            // changes the target once a material a pass): the program and the
-            // uniforms list already resolved for this variant, or a resolve if
-            // there is none yet. The lights, environment, fog, clipping and
-            // shadow state are those of the current program, since nothing
-            // else differs.
+            // Only the side, the output target and/or the morph targets changed
+            // (the two-pass draw of a transparent double-sided material changes
+            // the side twice an object; a frame that draws into a target and
+            // then to the screen changes the target once a material a pass):
+            // the program and the uniforms list already resolved for this
+            // variant, or a resolve if there is none yet. The lights,
+            // environment, fog, clipping and shadow state are those of the
+            // current program, since nothing else differs.
             const auto cached = materialProperties->variants.find(variantKey);
             if (cached != materialProperties->variants.end()) {
 
@@ -1288,6 +1288,7 @@ struct GLRenderer::Impl {
                 materialProperties->uniformsList = cached->second.uniformsList;
                 materialProperties->outputEncoding = encoding;
                 materialProperties->toneMapping = toneMapping;
+                materialProperties->morph = morph;
 
             } else {
 
@@ -1297,7 +1298,7 @@ struct GLRenderer::Impl {
 
         if (needsProgramChange) {
 
-            program = getProgram(material, scene, object);
+            program = getProgram(material, scene, object, morph);
             materialProperties->variants[variantKey] = {program, materialProperties->uniformsList};
         }
 
@@ -1431,6 +1432,12 @@ struct GLRenderer::Impl {
         if (material->tetSkinning && material->tetTexture) {
             p_uniforms->setValue("tetTexture", material->tetTexture.get(), &textures);
             p_uniforms->setValue("tetTextureSize", material->tetTextureSize);
+        }
+
+        // Morph targets too: their texture takes its unit here, before the
+        // material's textures.
+        if (morph.count > 0) {
+            morphTargets.update(*object, *geometry, morph, *program);
         }
 
         if (refreshMaterial || materialProperties->receiveShadow != object->receiveShadow) {
@@ -1921,6 +1928,7 @@ struct GLRenderer::Impl {
         // on to call dispose() on freed memory. Emptied first, the cache has
         // already unsubscribed and its targets are already gone from the keys.
         cubemaps.dispose();
+        morphTargets.dispose();
         properties.dispose();
         objects.dispose();
         bindingStates.dispose();

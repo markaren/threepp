@@ -27,6 +27,7 @@
 #include "threepp/textures/CubeDepthTexture.hpp"
 
 
+#include <array>
 #include <cmath>
 #include <unordered_set>
 #include "threepp/renderers/gl/GLLog.hpp"
@@ -77,7 +78,8 @@ struct GLShadowMap::Impl {
 
     Vector4 _viewport;
 
-    std::vector<std::shared_ptr<MeshDepthMaterial>> _depthMaterials;
+    // The shared depth materials: [1] is for casters that morph.
+    std::array<std::shared_ptr<MeshDepthMaterial>, 2> _depthMaterials;
 
     std::unordered_map<std::string, std::unordered_map<std::string, std::shared_ptr<Material>>> _materialCache;
 
@@ -198,19 +200,17 @@ struct GLShadowMap::Impl {
     }
 
     MeshDepthMaterial* getDepthMaterialVariant(bool useMorphing) {
-        unsigned index = useMorphing << 0;
 
-        if (index >= _depthMaterials.size()) {
+        auto& material = _depthMaterials[useMorphing ? 1 : 0];
 
-            auto material = MeshDepthMaterial::create();
+        if (!material) {
+
+            material = MeshDepthMaterial::create();
             material->depthPacking = DepthPacking::RGBA;
-
-            _depthMaterials.emplace_back(material);
-
-            return material.get();
+            material->morphTargets = useMorphing;
         }
 
-        return _depthMaterials[index].get();
+        return material.get();
     }
 
     // Alpha-cutout casters (foliage cards, fences, grates) need their SILHOUETTE
@@ -263,13 +263,16 @@ struct GLShadowMap::Impl {
 
         Material* result;
 
+        const auto* morphMaterial = material->as<MaterialWithMorphTargets>();
+        const bool morphing = morphMaterial && morphMaterial->morphTargets;
+
         if (auto* cutout = getCutoutDepthMaterial(material)) {
 
             result = cutout;
 
         } else {
 
-            result = getDepthMaterialVariant(false);
+            result = getDepthMaterialVariant(morphing);
         }
 
         if (_renderer.localClippingEnabled && material->clipShadows && !material->clippingPlanes.empty()) {
@@ -294,6 +297,13 @@ struct GLShadowMap::Impl {
         }
 
         result->visible = material->visible;
+
+        // A caster casts the shape it is drawn in. The shared variants say so
+        // already; a cutout or clipping copy follows its source here.
+        if (auto* resultWithMorph = result->as<MaterialWithMorphTargets>()) {
+            resultWithMorph->morphTargets = morphing;
+        }
+
         auto resultWithWireframe = result->as<MaterialWithWireframe>();
         auto materialWithWireframe = material->as<MaterialWithWireframe>();
         if (resultWithWireframe && materialWithWireframe) {

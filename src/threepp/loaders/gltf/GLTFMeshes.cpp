@@ -159,6 +159,15 @@ namespace threepp::gltf {
         return true;
     }
 
+    void GLTFParser::enableMorphTargets(Material& material, const BufferGeometry& geometry) {
+        auto* morphMaterial = material.as<MaterialWithMorphTargets>();
+        if (!morphMaterial) return;
+
+        const auto& morphs = geometry.getMorphAttributes();
+        if (morphs.contains("position")) morphMaterial->morphTargets = true;
+        if (morphs.contains("normal")) morphMaterial->morphNormals = true;
+    }
+
     std::shared_ptr<Object3D> GLTFParser::loadMesh(int meshIdx, bool hasSkin) {
         const auto& meshDef = gltf["meshes"][meshIdx];
         const auto& primitives = meshDef["primitives"];
@@ -220,6 +229,8 @@ namespace threepp::gltf {
                 }
                 mat = variant;
             }
+
+            enableMorphTargets(*mat, *geometry);
 
             std::shared_ptr<Mesh> mesh;
             if (hasSkin && attrs.contains("JOINTS_0"))

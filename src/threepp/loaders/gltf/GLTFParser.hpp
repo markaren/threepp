@@ -517,6 +517,12 @@ namespace threepp::gltf {
 
         std::shared_ptr<Object3D> loadMesh(int meshIdx, bool hasSkin = false);
 
+        // Turns morphing on in the material of a primitive whose geometry has
+        // morph targets, as three.js r129's GLTFLoader does. A material other
+        // primitives share keeps it harmlessly: a geometry without targets
+        // does not morph.
+        static void enableMorphTargets(Material& material, const BufferGeometry& geometry);
+
         // -----------------------------------------------------------------------
         //  Node / Scene hierarchy
         // -----------------------------------------------------------------------

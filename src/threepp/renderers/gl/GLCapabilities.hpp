@@ -24,6 +24,7 @@ namespace threepp::gl {
         const int maxVertexTextures;
         const int maxTextureSize;
         const int maxCubemapSize;
+        const int maxArrayTextureLayers;
 
         const int maxAttributes;
         const int maxVertexUniforms;
@@ -46,6 +47,7 @@ namespace threepp::gl {
                << " maxVertexTextures: " << v.maxVertexTextures << "\n"
                << " maxTextureSize: " << v.maxTextureSize << "\n"
                << " maxCubemapSize: " << v.maxCubemapSize << "\n"
+               << " maxArrayTextureLayers: " << v.maxArrayTextureLayers << "\n"
                << " maxAttributes: " << v.maxAttributes << "\n"
                << " maxVertexUniforms: " << v.maxVertexUniforms << "\n"
                << " maxVaryings: " << v.maxVaryings << "\n"
@@ -69,6 +71,7 @@ namespace threepp::gl {
               maxVertexTextures(glGetParameteri(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS)),
               maxTextureSize(glGetParameteri(GL_MAX_TEXTURE_SIZE)),
               maxCubemapSize(glGetParameteri(GL_MAX_CUBE_MAP_TEXTURE_SIZE)),
+              maxArrayTextureLayers(glGetParameteri(GL_MAX_ARRAY_TEXTURE_LAYERS)),
 
               maxAttributes(glGetParameteri(GL_MAX_VERTEX_ATTRIBS)),
               maxVertexUniforms(glGetParameteri(GL_MAX_VERTEX_UNIFORM_VECTORS)),

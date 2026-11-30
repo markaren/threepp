@@ -17,7 +17,8 @@ namespace threepp {
           public MaterialWithAlphaMap,
           public MaterialWithDisplacementMap,
           public MaterialWithWireframe,
-          public MaterialWithDepthPacking {
+          public MaterialWithDepthPacking,
+          public MaterialWithMorphTargets {
 
     public:
         // Typed, order-free, compiler-checked alternative to the stringly-typed
@@ -81,6 +82,9 @@ namespace threepp {
 
             m->wireframe = wireframe;
             m->wireframeLinewidth = wireframeLinewidth;
+
+            m->morphTargets = morphTargets;
+            m->morphNormals = morphNormals;
         }
 
         static std::shared_ptr<MeshDepthMaterial> create() {

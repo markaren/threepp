@@ -917,6 +917,7 @@ namespace threepp::gltf {
                     }
                     mat = copy;
                 }
+                if (const auto geometry = obj.geometry(); geometry && mat) enableMorphTargets(*mat, *geometry);
                 for (int vi : pvm.variantIndices) {
                     if (vi < 0 || vi >= static_cast<int>(variantNames.size())) continue;
                     result.variants.table[variantNames[vi]].push_back({obj.uuid, mat});

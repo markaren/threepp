@@ -91,6 +91,9 @@ namespace {
                 case 0x8b62:// SAMPLER_2D_SHADOW
                     return [&](const UniformValue& value, GLTextures* textures) { setValueT1(value, textures); };
 
+                case 0x8dc1:// SAMPLER_2D_ARRAY
+                    return [&](const UniformValue& value, GLTextures* textures) { setValueT2DArray1(value, textures); };
+
                 case 0x8b5f:// SAMPLER_3D
                 case 0x8dcb:// INT_SAMPLER_3D
                 case 0x8dd3:// UNSIGNED_INT_SAMPLER_3D
@@ -114,7 +117,7 @@ namespace {
             }
         }
 
-        // Single texture (2D / 3D / Cube). A null value binds the empty texture
+        // Single texture (2D / 2D array / 3D / Cube). A null value binds the empty texture
         // of the sampler's kind, as three.js does (`v || emptyTexture`): a pass
         // whose input is assigned after its first render reads black, rather
         // than dereferencing null.
@@ -124,6 +127,13 @@ namespace {
             glUniform1i(addr, unit);
             auto tex = std::get<Texture*>(value);
             textures->setTexture2D(tex ? *tex : textures->emptyTexture2D(), unit);
+        }
+
+        void setValueT2DArray1(const UniformValue& value, GLTextures* textures) const {
+            const auto unit = textures->allocateTextureUnit();
+            glUniform1i(addr, unit);
+            auto tex = std::get<Texture*>(value);
+            textures->setTexture2DArray(tex ? *tex : textures->emptyTexture2DArray(), unit);
         }
 
         void setValueT3D1(const UniformValue& value, GLTextures* textures) const {
