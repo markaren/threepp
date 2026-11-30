@@ -1256,10 +1256,27 @@ void main() {
         if (behindReq.want) {
             gSeenThroughHits = true;
             if (behindReq.along) gTraceAlongView = true;
+            // Along the view, what leaves the scene shows what the eye would see
+            // past the surface: the background with the sky's haze, as beside it,
+            // not the environment that lights the scene (the path tracer's camera
+            // chain does the same). So that escape is handed back and shaded
+            // here. Under water it stays the traced one.
+            gTraceDeferMiss = behindReq.along && !camUnderwater();
             behind = traceRadiance(behindReq.orig, behindReq.dir, shadowsOn, maxLod, behindReq.missLod, seed,
                                    /*cheapHits=*/false,// transmitted content is sharp
                                    /*probeHitFill=*/false,// transmitted content: lit where it stands (gSeenThroughHits)
                                    /*envInt=*/1.0);// TRANSMITTED content, not this surface's IBL
+            if (gTraceDeferMiss && any(greaterThan(gTraceMissTput, vec3(0.0)))) {
+                // Sharp past a blend and a clear sheet (no facet drawn: the
+                // threshold of shadeGlassReflect); a rough sheet keeps its blur.
+                const bool  rough   = realGlass && glassRough(roughMat, max(pm.ior, 1.0)) > 0.05;
+                const float pastLod = rough ? behindReq.missLod : 0.0;
+                const vec3  past    = sampleBackground(behindReq.dir, pastLod) + proceduralStars(behindReq.dir);
+                // The haze from the surface on: the haze in front of it is put on
+                // this pixel with the surface's own, below.
+                behind += gTraceMissTput * applySkyFog(past, behindReq.dir, behindReq.orig.y);
+            }
+            gTraceDeferMiss  = false;
             gSeenThroughHits = false;
             if (behindReq.along) gTraceAlongView = false;
         }

@@ -998,28 +998,26 @@ vec3 murkAmbient(vec3 amb, vec3 P, vec3 dir) {
 // the zenith — aerial perspective / a horizon haze band. Density drives overall
 // strength so thin fog barely tints the sky and thick fog closes it off. The
 // volumetric sun glow is added AFTER this, so it still blooms through the haze.
-// Closed-form height-fog optical depth of an INFINITE view ray from the camera
-// toward `dir` — the sky's aerial-perspective haze band (the surface path's
-// finite heightFogOpticalDepth taken to t→∞). World-Y profile, matching the
+// Closed-form height-fog optical depth of an INFINITE view ray from height
+// `fromY` toward `dir` — the sky's aerial-perspective haze band (the surface
+// path's finite heightFogOpticalDepth taken to t→∞). World-Y profile, matching the
 // surface path so a distant valley wall and the sky behind it converge to the
 // SAME haze at the horizon. The ray geometry itself horizon-weights it (a short
 // column at the zenith → clear for thin mist; a long grazing column near the
 // horizon → closed). Near-horizontal / downward rays never leave the layer, so
 // the elevation is floored (else OD→∞).
-float heightFogSkyOpticalDepth(vec3 dir) {
+float heightFogSkyOpticalDepth(vec3 dir, float fromY) {
     if (clouds.hfDensity <= 0.0) return 0.0;
     const float H    = max(clouds.hfFalloff, 1e-3);
-    // Height of the ray's START above the fog base. Under a parallel projection
-    // that is this pixel's own near-plane point, not the shared eye — a top-down
-    // ortho view would otherwise integrate every column from the same altitude.
-    const float hCam = gPrimaryOrigin.y - clouds.hfBaseY;
+    // Height of the ray's START above the fog base.
+    const float hCam = fromY - clouds.hfBaseY;
     const float m    = max(dir.y, 0.02);                     // elevation; floor the horizon
     // ∫₀^∞ σ0·e^(−max(hCam+m·t,0)/H) dt. Above base: a pure decaying column;
     // below base: a constant-σ0 slab (−hCam/m long) precedes the decaying part.
     return (hCam >= 0.0) ? clouds.hfDensity * H / m * exp(-hCam / H)
                          : clouds.hfDensity / m * (H - hCam);
 }
-vec3 applySkyFog(vec3 sky, vec3 dir) {
+vec3 applySkyFog(vec3 sky, vec3 dir, float fromY) {
     // Phase 2: ONE air medium. Its density is hfDensity when the froxels are
     // active (scene.fog OR setHeightFog both feed it now), else the homogeneous
     // scene-fog σ (a vestigial path — the air medium is always hetero when fog is
@@ -1041,7 +1039,7 @@ vec3 applySkyFog(vec3 sky, vec3 dir) {
     // finite leg) does the horizon closure, exactly as the homogeneous march did.
     float T;
     if (hetero && clouds.hfFalloff < 4000.0) {
-        T = exp(-min(heightFogSkyOpticalDepth(dir), 80.0));// saturate: no Inf into exp
+        T = exp(-min(heightFogSkyOpticalDepth(dir, fromY), 80.0));// saturate: no Inf into exp
         // The uniform air under the layer (hfAir): its column to infinity is
         // infinite, so it takes the bounded horizon band a uniform scene fog
         // gets below, and the distant surfaces' closed-form haze closes the
@@ -1055,6 +1053,12 @@ vec3 applySkyFog(vec3 sky, vec3 dir) {
     const vec3 fogLight = lights.ambient + hazeSkyLight(dir);
     const vec3 hazeCol  = (fog.enabled > 0.5) ? fog.color : vec3(1.0);
     return mix(sky, hazeCol * fogLight, 1.0 - T);
+}
+// The eye's own view of the sky. Under a parallel projection the ray starts at
+// this pixel's own near-plane point, not at the shared eye — a top-down ortho
+// view would otherwise integrate every column from the same altitude.
+vec3 applySkyFog(vec3 sky, vec3 dir) {
+    return applySkyFog(sky, dir, gPrimaryOrigin.y);
 }
 // ── Procedural star field (sky pixels) ───────────────────────────────────────
 // Hash-based stars evaluated in DIRECTION space — resolution-independent and

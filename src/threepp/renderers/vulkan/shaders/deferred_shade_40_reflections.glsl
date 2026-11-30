@@ -233,10 +233,11 @@ int gScoutWHits = 0;
 // Escape before any reflective bounce, handed back instead of shaded. When the
 // caller sets gTraceDeferMiss, a ray that leaves the scene with b == 0 adds
 // NOTHING for the environment and leaves its throughput in gTraceMissTput
-// (zero = it hit something, or never escaped), so the caller can put in a
-// lower-variance estimate of that environment term (envLobeGGX, which says
-// why). Pass-throughs (glass, cutouts) keep b == 0 and the ray's direction,
-// so a ray that escapes through a glass bowl is handed back too, tinted.
+// (zero = it hit something, or never escaped), so the caller can put in its
+// own: a lower-variance estimate of that environment term (envLobeGGX, which
+// says why), or, for a view through a surface, the background. Pass-throughs
+// (glass, cutouts) keep b == 0 and the ray's direction, so a ray that escapes
+// through a glass bowl is handed back too, tinted.
 bool gTraceDeferMiss = false;
 vec3 gTraceMissTput  = vec3(0.0);
 

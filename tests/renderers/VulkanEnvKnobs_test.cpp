@@ -6,7 +6,9 @@
 //      contribution away (it goes black; the background stays);
 //   2. backgroundIntensity = 0.5 halves the LINEAR background;
 //   3. environmentRotation = 180 deg about Y moves a bright env feature from
-//      one side of a mirror sphere to the other.
+//      one side of a mirror sphere to the other;
+//   4. a clear thin pane shows what lies past it: the background at its own
+//      intensity, as beside the pane, not the environment that lights it.
 //
 // Plain exit-code program like VulkanGolden_test; exits 42 (CTest "Skipped")
 // without a Vulkan/RT GPU. The environment is synthetic (a dim grey equirect
@@ -15,6 +17,7 @@
 
 #include "threepp/threepp.hpp"
 
+#include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "vulkan_test_util.hpp"
@@ -133,6 +136,16 @@ int main() {
     mirror->roughness = 0.f;
     scene.add(Mesh::create(SphereGeometry::create(1.f, 96, 64), mirror));
 
+    // A clear sheet across the whole view, ior 1 so that it reflects nothing.
+    auto glass = MeshPhysicalMaterial::create();
+    glass->color = Color(1, 1, 1);
+    glass->metalness = 0.f;
+    glass->roughness = 0.f;
+    glass->transmission = 1.f;
+    glass->setIor(1.0f);
+    auto pane = Mesh::create(PlaneGeometry::create(4.f, 4.f), glass);
+    pane->position.z = 2.f;
+
     PerspectiveCamera camera(45.f, 1.f, 0.1f, 100.f);
     camera.position.set(0, 0, 3.2f);
     camera.lookAt(Vector3{0, 0, 0});
@@ -148,6 +161,12 @@ int main() {
             {"environmentIntensity=0", [](Scene& s) { s.environmentIntensity = 0.f; }, {}},
             {"backgroundIntensity=0.5", [](Scene& s) { s.backgroundIntensity = 0.5f; }, {}},
             {"environmentRotation.y=180", [](Scene& s) { s.environmentRotation.set(0, math::PI, 0); }, {}},
+            {"backgroundIntensity=0.5 through a pane",
+             [&](Scene& s) {
+                 s.backgroundIntensity = 0.5f;
+                 s.add(pane);
+             },
+             {}},
     };
 
     size_t idx = 0;
@@ -180,6 +199,7 @@ int main() {
         const auto& env0 = cases[1].reading;
         const auto& bgHalf = cases[2].reading;
         const auto& rot = cases[3].reading;
+        const auto& through = cases[4].reading;
         char line[256];
         std::snprintf(line, sizeof line, "environmentIntensity 0: sphere %.4f < 2%% of %.4f", env0.sphere, base.sphere);
         check(env0.sphere < 0.02 * base.sphere && std::abs(env0.background - base.background) < 0.02 * base.background, line);
@@ -191,6 +211,9 @@ int main() {
         check(base.redRight > 2 * std::max(base.redLeft, 1e-3) && rot.redLeft > 2 * std::max(rot.redRight, 1e-3) &&
                       std::abs(rot.redLeft - base.redRight) < 0.25 * base.redRight,
               line);
+        std::snprintf(line, sizeof line, "through a clear pane: background ratio %.3f in [0.45, 0.55]",
+                      through.background / base.background);
+        check(std::abs(through.background / base.background - 0.5) < 0.05, line);
         std::printf("env knobs: %d failed\n", failures);
         std::exit(failures == 0 ? 0 : 1);
     });

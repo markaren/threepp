@@ -409,14 +409,18 @@ vec3 sampleEnvDiffuse(vec3 n) {
 // chain at roughness = blurriness (the LOD the specular IBL uses for that
 // roughness). GLRenderer's cube_frag does the same. Not scaled by
 // environmentIntensity, which is a lighting knob. Defaults: LOD 0, x1.
-vec3 sampleBackground(vec3 dir) {
+// `minLod`: the least LOD read, for a view blurred on its way (a rough pane).
+vec3 sampleBackground(vec3 dir, float minLod) {
     // a colour background is that colour, whatever environment lights the scene
     if (lights.bgSolid.a > 0.5) return lights.bgSolid.rgb;
     if ((lights.envKnobFlags & 2u) != 0u) dir = mat3(lights.bgRotC0, lights.bgRotC1, lights.bgRotC2) * dir;
     const float u   = 0.5 + atan(dir.z, dir.x) / TWO_PI;
     const float v   = 0.5 + asin(clamp(dir.y, -1.0, 1.0)) / PI;
-    const float lod = lights.bgBlurriness * float(max(pc.envMipCount, 1u) - 1u);
+    const float lod = max(lights.bgBlurriness * float(max(pc.envMipCount, 1u) - 1u), minLod);
     return textureLod(envTex, vec2(u, v), lod).rgb * lights.bgIntensity;
+}
+vec3 sampleBackground(vec3 dir) {
+    return sampleBackground(dir, 0.0);
 }
 
 // HemisphereLight surface term — the zero-mean directional remainder of
