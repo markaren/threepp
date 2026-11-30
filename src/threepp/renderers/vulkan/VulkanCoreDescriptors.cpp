@@ -32,7 +32,6 @@ void VulkanRenderer::Impl::rewriteTaaDescriptors() {
         }
 
 void VulkanRenderer::Impl::rewriteBloomDescriptors() {
-            view().bloom_->rewriteDescriptors();
             // PostComposite's display-extent HDR output scratch (hdrOut_) is
             // VRAM-costing and only needed when an external upscaler (FSR 3.1 /
             // DLSS) is active — allocate it lazily, here, BEFORE the view-
@@ -65,6 +64,8 @@ void VulkanRenderer::Impl::rewriteBloomDescriptors() {
                 // history write slot).
                 hdrSceneViews[f] = view().taa_->historyView(vulkan::TaaResolve::writeSlotFor(f));
             }
+            // The same views feed the bloom's source pass on that path.
+            view().bloom_->rewriteDescriptors(hdrSceneViews.data());
             vulkan::PostComposite::DescriptorWriteInputs in{};
             in.sceneHdrPerFrame  = sceneViews.data();
             in.bloomPerFrame     = bloomViews.data();

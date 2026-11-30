@@ -1288,6 +1288,9 @@ if (THREEPP_WITH_VULKAN)
     # HDR path (vulkan/PostComposite.{hpp,cpp}).
     compile_vulkan_shader(threepp "${_vk_shaders}/bloom_down.comp" kBloomDownCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/bloom_up.comp" kBloomUpCompSpv)
+    # Under DLSS / FSR the pyramid is built from the upscaled picture,
+    # area-averaged back onto the render grid.
+    compile_vulkan_shader(threepp "${_vk_shaders}/bloom_source.comp" kBloomSourceCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/post_composite.comp" kPostCompositeCompSpv)
     # Camera image formation: lens distortion + sensor noise on the FINISHED
     # frame, after the overlay pass so it covers everything the camera sees.

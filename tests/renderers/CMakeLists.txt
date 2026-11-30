@@ -122,6 +122,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # Twice: ray traced where the GPU can, and in the no-ray-tracing mode.
     add_vulkan_test(VulkanGlowShadow_test NORT)
 
+    # Under DLSS or FSR the bloom is built from the upscaled picture: a small
+    # highlight glows steadily instead of pulsing with the camera jitter. Skips
+    # without an upscaler.
+    add_vulkan_test(VulkanUpscaledBloom_test)
+
     # An OrthographicCamera declared a 3D view takes the deferred path: the
     # nearest standard-material surface wins and the background shows, as
     # under a PerspectiveCamera. Same shape and skip code.

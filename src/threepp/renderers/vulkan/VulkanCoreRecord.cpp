@@ -1605,7 +1605,8 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     bloomIntensity_ / static_cast<float>(std::max(view().bloom_->levels(), 1u));
 
             // ── The post segment as a render graph ───────────────────────────────
-            // DoF → bloom → (DLSS | FSR | built-in TAA) → post composite → finalize.
+            // DoF → (DLSS | FSR → bloom → post composite → finalize
+            //        | bloom → post composite → built-in TAA).
             // Each pass declares what it reads and writes; the graph records the
             // barriers between them (the passes record only their internal ones).
             // Images are imported in the layouts they rest in between frame stages
@@ -1668,6 +1669,19 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                                                  bloomIntensity_, bloomThreshold_, bloomClamp_);
                 });
                 view().bloom_->declare(g, pass, f, sceneHdr);
+            };
+
+            // The upscaler path's bloom, added after the upscaler: built from
+            // the UPSCALED picture, which the source pass writes into sceneHdr
+            // (the upscaler has discarded it by then) at render extent, so the
+            // pyramid keeps the levels and reach it has on the TAA path.
+            const auto addUpscaledBloom = [&](rg::ImageHandle history) {
+                if (bloomIntensity_ <= 0.0f) return;
+                auto pass = g.addPass("bloom.source", [this, f](VkCommandBuffer c) {
+                    view().bloom_->recordSource(c, f, regionSwapExt_, regionRenderExt_);
+                });
+                view().bloom_->declareSource(pass, history, sceneHdr);
+                addBloom();
             };
 
             // Tonemap at DISPLAY res, reading the upscaler output (history slot
@@ -1764,8 +1778,9 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             // Outranks FSR (useFsr() is false while DLSS runs). Identical seam:
             // linear-HDR sceneHdr (render extent) + reversed-Z depth + NDC-delta
             // motion → upscaled linear HDR into TaaResolve's history WRITE slot
-            // (display extent) → PostComposite adds bloom + tonemaps at display
-            // res → recordPostFinalize (RCAS) → swapchain. See DlssUpscaler.{hpp,cpp}.
+            // (display extent) → the bloom pyramid from it (addUpscaledBloom) →
+            // PostComposite adds bloom + tonemaps at display res →
+            // recordPostFinalize (RCAS) → swapchain. See DlssUpscaler.{hpp,cpp}.
             // The view's own DLSS: the primary's, or a fisheye side view's
             // (its pixels are the primary's picture, resolved alike).
             vulkan::DlssUpscaler* viewDlss = !secondary ? dlss_.get()
@@ -1775,7 +1790,6 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             if (!resolved && useDlss() && viewDlss && viewDlss->valid() && !viewDlss->failing() &&
                 upscalerFullFrame) {
                 resolved = true;
-                addBloom();
 
                 const uint32_t writeSlot = vulkan::TaaResolve::writeSlotFor(f);
                 const auto history = g.importImage("taa.history", view().taa_->historyImage(writeSlot),
@@ -1863,6 +1877,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                             .use(g.importImage("rr.normalRough", gb[f].rrNormalRough.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.hitDist", gb[f].rrHitDist.image, kColor, 1, kGeneral), discard);
                 }
+                addUpscaledBloom(history);
                 addHdrPostAndFinalize(history);
             }
 #endif
@@ -1873,13 +1888,12 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             // linear-HDR sceneHdr (render extent) + reversed-Z depth + NDC-delta
             // motion and writes the upscaled linear HDR into TaaResolve's history
             // WRITE slot (display extent) — PostComposite's HDR-mode binding 6
-            // already reads that slot. PostComposite then adds bloom + tonemaps
-            // at display res (FSR, unlike the TAA HDR path, does NOT fold bloom
-            // in), and recordPostFinalize sends hdrOut_ to the swapchain via
+            // already reads that slot. The bloom pyramid is built from it
+            // (addUpscaledBloom), PostComposite adds bloom + tonemaps at display
+            // res, and recordPostFinalize sends hdrOut_ to the swapchain via
             // RCAS/copy. See FsrUpscaler.{hpp,cpp}.
             if (!secondary && !resolved && useFsr() && fsr_ && fsr_->valid() && upscalerFullFrame) {
                 resolved = true;
-                addBloom();
 
                 const uint32_t writeSlot = vulkan::TaaResolve::writeSlotFor(f);
                 const auto history = g.importImage("taa.history", view().taa_->historyImage(writeSlot),
@@ -1942,6 +1956,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     gpuTimings_->end(c, TP_TAA, f);
                 });
                 declareUpscaler(pass, history);
+                addUpscaledBloom(history);
                 addHdrPostAndFinalize(history);
             }
 #endif

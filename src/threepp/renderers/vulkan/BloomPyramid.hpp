@@ -13,6 +13,10 @@
 // one upsample descriptor set per level and frame in flight. The owner keeps
 // the images, whose usage and transient-pool placement differ between the two,
 // and the render-graph declarations that name them.
+//
+// An owner whose input can come from elsewhere also asks for the source pass
+// (bloom_source.comp): one image area-averaged into the chain's input, with one
+// descriptor set per frame in flight.
 
 #ifndef THREEPP_VULKAN_BLOOM_PYRAMID_HPP
 #define THREEPP_VULKAN_BLOOM_PYRAMID_HPP
@@ -33,8 +37,9 @@ namespace threepp::vulkan {
 
     public:
         // `label` names the pipelines and the pool in the errors a failed
-        // create throws ("bloom", "bbglow").
-        BloomPyramid(VulkanContext& ctx, uint32_t framesInFlight, uint32_t maxLevels, const char* label);
+        // create throws ("bloom", "bbglow"). `withSource` adds the source pass.
+        BloomPyramid(VulkanContext& ctx, uint32_t framesInFlight, uint32_t maxLevels, const char* label,
+                     bool withSource = false);
         ~BloomPyramid();
         BloomPyramid(const BloomPyramid&) = delete;
         BloomPyramid& operator=(const BloomPyramid&) = delete;
@@ -69,7 +74,16 @@ namespace threepp::vulkan {
         // the input's producer and level 0's consumer are the caller's.
         void record(VkCommandBuffer cb, uint32_t frame, const Chain& chain) const;
 
+        // The source pass (withSource): `from` sampled, `to` written, both in
+        // GENERAL. recordSource averages the region fromExtent of `from` onto
+        // the region toExtent of `to`; the barriers on both are the caller's.
+        void writeSourceSet(uint32_t frame, VkImageView from, VkImageView to);
+        void recordSource(VkCommandBuffer cb, uint32_t frame, VkExtent2D fromExtent, VkExtent2D toExtent) const;
+
     private:
+        // Binding 0 samples `sampled`, binding 1 stores into `storage`.
+        void writePair(VkDescriptorSet set, VkImageView sampled, VkImageView storage) const;
+
         VulkanContext& ctx_;
         uint32_t       framesInFlight_;
         uint32_t       maxLevels_;
@@ -80,12 +94,14 @@ namespace threepp::vulkan {
         VkPipelineLayout      pipeLayout_ = VK_NULL_HANDLE;
         VkPipeline            downPipe_   = VK_NULL_HANDLE;
         VkPipeline            upPipe_     = VK_NULL_HANDLE;
+        VkPipeline            sourcePipe_ = VK_NULL_HANDLE;// withSource only
 
         // Allocated once for maxLevels whatever the runtime chain depth (the
         // pool exists before the extent is known); only levels-1 up sets are used.
         VkDescriptorPool             descPool_ = VK_NULL_HANDLE;
         std::vector<VkDescriptorSet> downSets_;// [frame × maxLevels + level]
         std::vector<VkDescriptorSet> upSets_;  // [frame × maxLevels + level]
+        std::vector<VkDescriptorSet> sourceSets_;// [frame], withSource only
     };
 
 }// namespace threepp::vulkan

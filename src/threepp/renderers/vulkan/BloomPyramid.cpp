@@ -3,6 +3,7 @@
 #include "threepp/renderers/vulkan/VulkanContext.hpp"
 
 #include "threepp/renderers/vulkan/shaders/bloom_down.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/bloom_source.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/bloom_up.comp.spv.h"
 
 #include <algorithm>
@@ -11,8 +12,8 @@ namespace threepp::vulkan {
 
     namespace {
 
-        // bloom_down.comp / bloom_up.comp's push block (the upsample reads the
-        // four extents only).
+        // bloom_down.comp / bloom_up.comp's push block (the upsample and the
+        // source pass read the four extents only).
         struct BloomPc {
             uint32_t srcW, srcH, dstW, dstH;
             float    threshold, clampMax;
@@ -22,7 +23,8 @@ namespace threepp::vulkan {
 
     }// namespace
 
-    BloomPyramid::BloomPyramid(VulkanContext& ctx, uint32_t framesInFlight, uint32_t maxLevels, const char* label)
+    BloomPyramid::BloomPyramid(VulkanContext& ctx, uint32_t framesInFlight, uint32_t maxLevels, const char* label,
+                               bool withSource)
         : ctx_(ctx), framesInFlight_(framesInFlight), maxLevels_(maxLevels), label_(label) {
         const VkDevice d = ctx_.device();
         const auto what = [&](const char* call) { return std::string(call) + "(" + label_ + ")"; };
@@ -72,15 +74,20 @@ namespace threepp::vulkan {
         upPipe_   = createComputePipeline(d, ctx_.pipelineCache(), pipeLayout_, kBloomUpCompSpv,
                                           sizeof(kBloomUpCompSpv), (label_ + "_up").c_str());
 
-        const uint32_t perChain = framesInFlight_ * maxLevels_;
+        if (withSource)
+            sourcePipe_ = createComputePipeline(d, ctx_.pipelineCache(), pipeLayout_, kBloomSourceCompSpv,
+                                                sizeof(kBloomSourceCompSpv), (label_ + "_source").c_str());
+
+        const uint32_t perChain   = framesInFlight_ * maxLevels_;
+        const uint32_t sourceSets = withSource ? framesInFlight_ : 0u;
         VkDescriptorPoolSize sizes[2]{};
         sizes[0].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        sizes[0].descriptorCount = 2 * perChain;
+        sizes[0].descriptorCount = 2 * perChain + sourceSets;
         sizes[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        sizes[1].descriptorCount = 2 * perChain;
+        sizes[1].descriptorCount = 2 * perChain + sourceSets;
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        dpci.maxSets       = 2 * perChain;
+        dpci.maxSets       = 2 * perChain + sourceSets;
         dpci.poolSizeCount = 2;
         dpci.pPoolSizes    = sizes;
         check(vkCreateDescriptorPool(d, &dpci, nullptr, &descPool_), what("vkCreateDescriptorPool").c_str());
@@ -95,12 +102,22 @@ namespace threepp::vulkan {
             sets->resize(perChain);
             check(vkAllocateDescriptorSets(d, &ai, sets->data()), what("vkAllocateDescriptorSets").c_str());
         }
+        if (withSource) {
+            VkDescriptorSetAllocateInfo ai{};
+            ai.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            ai.descriptorPool     = descPool_;
+            ai.descriptorSetCount = sourceSets;
+            ai.pSetLayouts        = layouts.data();// perChain >= sourceSets of them
+            sourceSets_.resize(sourceSets);
+            check(vkAllocateDescriptorSets(d, &ai, sourceSets_.data()), what("vkAllocateDescriptorSets").c_str());
+        }
     }
 
     BloomPyramid::~BloomPyramid() {
         const VkDevice d = ctx_.device();
         if (downPipe_)   vkDestroyPipeline(d, downPipe_, nullptr);
         if (upPipe_)     vkDestroyPipeline(d, upPipe_, nullptr);
+        if (sourcePipe_) vkDestroyPipeline(d, sourcePipe_, nullptr);
         if (pipeLayout_) vkDestroyPipelineLayout(d, pipeLayout_, nullptr);
         if (setLayout_)  vkDestroyDescriptorSetLayout(d, setLayout_, nullptr);
         if (descPool_)   vkDestroyDescriptorPool(d, descPool_, nullptr);
@@ -117,48 +134,48 @@ namespace threepp::vulkan {
         return {std::max(w >> (l + 1u), 1u), std::max(h >> (l + 1u), 1u)};
     }
 
-    void BloomPyramid::writeSets(uint32_t frame, VkImageView input, const Image2D* level0, uint32_t levels) {
-        const auto sampled = [&](VkImageView v) {
-            VkDescriptorImageInfo i{};
-            i.sampler     = sampler_;
-            i.imageView   = v;
-            i.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-            return i;
-        };
-        const auto storage = [&](VkImageView v) {
-            VkDescriptorImageInfo i{};
-            i.imageView   = v;
-            i.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-            return i;
-        };
-        const auto writePair = [&](VkDescriptorSet ds, const VkDescriptorImageInfo* src,
-                                   const VkDescriptorImageInfo* dst) {
-            VkWriteDescriptorSet w[2]{};
-            for (int n = 0; n < 2; ++n) {
-                w[n].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                w[n].dstSet          = ds;
-                w[n].dstBinding      = static_cast<uint32_t>(n);
-                w[n].descriptorCount = 1;
-            }
-            w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            w[0].pImageInfo     = src;
-            w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            w[1].pImageInfo     = dst;
-            vulkan::updateDescriptorSets(ctx_.device(), 2, w, 0, nullptr);
-        };
+    void BloomPyramid::writePair(VkDescriptorSet set, VkImageView sampled, VkImageView storage) const {
+        VkDescriptorImageInfo src{};
+        src.sampler     = sampler_;
+        src.imageView   = sampled;
+        src.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        VkDescriptorImageInfo dst{};
+        dst.imageView   = storage;
+        dst.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        VkWriteDescriptorSet w[2]{};
+        for (int n = 0; n < 2; ++n) {
+            w[n].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[n].dstSet          = set;
+            w[n].dstBinding      = static_cast<uint32_t>(n);
+            w[n].descriptorCount = 1;
+        }
+        w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w[0].pImageInfo     = &src;
+        w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        w[1].pImageInfo     = &dst;
+        vulkan::updateDescriptorSets(ctx_.device(), 2, w, 0, nullptr);
+    }
 
+    void BloomPyramid::writeSets(uint32_t frame, VkImageView input, const Image2D* level0, uint32_t levels) {
         // Down chain: input -> level 0, then level l-1 -> level l.
         // Up chain: level l+1 (tent-sampled) accumulates into level l.
         for (uint32_t l = 0; l < levels; ++l) {
-            const VkDescriptorImageInfo dIn  = sampled(l == 0 ? input : level0[l - 1].view);
-            const VkDescriptorImageInfo dOut = storage(level0[l].view);
-            writePair(downSets_[frame * maxLevels_ + l], &dIn, &dOut);
-            if (l + 1 < levels) {
-                const VkDescriptorImageInfo uIn  = sampled(level0[l + 1].view);
-                const VkDescriptorImageInfo uOut = storage(level0[l].view);
-                writePair(upSets_[frame * maxLevels_ + l], &uIn, &uOut);
-            }
+            writePair(downSets_[frame * maxLevels_ + l], l == 0 ? input : level0[l - 1].view, level0[l].view);
+            if (l + 1 < levels) writePair(upSets_[frame * maxLevels_ + l], level0[l + 1].view, level0[l].view);
         }
+    }
+
+    void BloomPyramid::writeSourceSet(uint32_t frame, VkImageView from, VkImageView to) {
+        writePair(sourceSets_[frame], from, to);
+    }
+
+    void BloomPyramid::recordSource(VkCommandBuffer cb, uint32_t frame, VkExtent2D fromExtent,
+                                    VkExtent2D toExtent) const {
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sourcePipe_);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLayout_, 0, 1, &sourceSets_[frame], 0, nullptr);
+        const BloomPc pc{fromExtent.width, fromExtent.height, toExtent.width, toExtent.height, 0.f, 0.f, 0u};
+        vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cb, (toExtent.width + 7u) / 8u, (toExtent.height + 7u) / 8u, 1);
     }
 
     void BloomPyramid::record(VkCommandBuffer cb, uint32_t frame, const Chain& chain) const {

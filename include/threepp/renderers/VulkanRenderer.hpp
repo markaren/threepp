@@ -572,7 +572,10 @@ namespace threepp {
         // the render extent), BEFORE bloom and the post composite touch it.
         // taa.input diverging while sceneHdr is exact indicts bloom/post;
         // sceneHdr diverging under --no-denoise indicts the shade dispatch
-        // itself. Full device sync per call — audit instrument, not capture.
+        // itself. With DLSS or FSR drawing and bloom on, the image holds the
+        // bloom's input after a frame instead: the upscaled picture, taken
+        // down to this extent. Full device sync per call — audit instrument,
+        // not capture.
         // sceneHdr shares its memory with images live outside the shade → post
         // stretch of the frame (the tail's scratch, the other frame-in-flight
         // slot's sceneHdr) and holds nothing after a frame: this returns false
