@@ -7,6 +7,8 @@
 
 #include <pybind11/pybind11.h>
 
+#include "scene_caster.hpp"// Object3D and its subclasses: constant-time loads
+
 #include <memory>
 #include <string>
 
