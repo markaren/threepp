@@ -1281,8 +1281,10 @@ namespace threepp {
     void VulkanRenderer::Impl::updateLightsUbo(uint32_t frame, Object3D& scene, Camera& camera) {
         // No scene.updateMatrixWorld() here: ensureSceneBuilt brought the graph
         // current earlier in this render(), and a second walk visits every node
-        // even when nothing moved. A light's position is read through
-        // getWorldPosition, which brings its own chain up to date.
+        // even when nothing moved. A census light is in that graph, so its
+        // position is read off its world matrix; what may be outside it (the
+        // fire lights, a light's target) is read through getWorldPosition,
+        // which brings its own chain up to date.
 
         GpuLightsUbo ubo{};
         // Dir light 0's shadow settings for the shadow maps (shadowSun_).
@@ -1294,10 +1296,10 @@ namespace threepp {
         // falloff drops below ~0.5% of the peak (range 0 = infinite in
         // three.js — a literal infinity would put every light in every
         // cell). Zero-power lights get cullRadius 0 → in no cell.
-        std::vector<GpuClusterLight> clusterCollect;
-        clusterCollect.reserve(16);
-        std::vector<Light*> clusterSrc;// each record's light (the shadow-map lamp slots)
-        clusterSrc.reserve(16);
+        auto& clusterCollect = clusterCollect_;
+        clusterCollect.clear();
+        auto& clusterSrc = clusterSrc_;// each record's light (the shadow-map lamp slots)
+        clusterSrc.clear();
         const auto clusterCullRadius = [](const GpuClusterLight& r) {
             if (r.range > 0.f) return r.range;
             const float L = std::max({r.color[0], r.color[1], r.color[2]});
@@ -1317,7 +1319,7 @@ namespace threepp {
         const float spotUnitScale  = physicalLightUnits_ ? 1.f / math::PI : 1.f;
 
         // The census's lights: a hidden parent prunes its child lights too.
-        // (A LightProbe is one and falls through the chain unhandled.)
+        // (A LightProbe is one and has no case in the switch.)
         // An AmbientLight's or HemisphereLight's colour x intensity is IRRADIANCE (three.js
         // r155+, GLRenderer): a white surface under a white 1.0 reflects 1/pi. The shading
         // here adds lights.ambient to the environment's RADIANCE, so it carries E/pi. With
@@ -1325,12 +1327,15 @@ namespace threepp {
         // as it is.
         const float ambientScale = useLegacyLights_ ? 1.f : 1.f / math::PI;
         // A point light into the uncapped list; `unitScale` turns its intensity into the one the falloff math expects.
-        const auto gatherPoint = [&](PointLight& pl, float unitScale) {
+        // `inGraph`: the light is a census light, its world matrix current (else it is read through getWorldPosition).
+        const auto gatherPoint = [&](PointLight& pl, float unitScale, bool inGraph) {
             // Point/spot lights are COLLECTED (uncapped) for the
             // clustered path; the UBO's 8-per-type slots are filled
             // from the power-sorted list after the traverse.
             GpuClusterLight rec{};
-            Vector3 wp; pl.getWorldPosition(wp);
+            Vector3 wp;
+            if (inGraph) wp.setFromMatrixPosition(*pl.matrixWorld);
+            else pl.getWorldPosition(wp);
             rec.position[0] = wp.x; rec.position[1] = wp.y; rec.position[2] = wp.z;
             rec.range = pl.distance;
             rec.color[0] = pl.color.r * pl.intensity * unitScale;
@@ -1347,12 +1352,17 @@ namespace threepp {
             clusterCollect.push_back(rec);
             clusterSrc.push_back(&pl);
         };
-        const auto gatherLight = [&](Object3D& o) {
-            if (auto* a = dynamic_cast<AmbientLight*>(&o)) {
+        const auto gatherLight = [&](Light& o, CensusLightKind kind) {
+            switch (kind) {
+            case CensusLightKind::Ambient: {
+                auto* a = static_cast<AmbientLight*>(&o);
                 ubo.ambient[0] += a->color.r * a->intensity * ambientScale;
                 ubo.ambient[1] += a->color.g * a->intensity * ambientScale;
                 ubo.ambient[2] += a->color.b * a->intensity * ambientScale;
-            } else if (auto* hl = dynamic_cast<HemisphereLight*>(&o)) {
+                break;
+            }
+            case CensusLightKind::Hemisphere: {
+                auto* hl = static_cast<HemisphereLight*>(&o);
                 // GL parity (Lights.cpp / lights_pars_begin.glsl): irradiance
                 // = mix(ground, sky, 0.5*dot(N,up)+0.5), up = the light's
                 // world position direction (three.js puts a hemi at (0,1,0)
@@ -1377,7 +1387,10 @@ namespace threepp {
                     ubo.hemiDeltaG[c] += 0.5f * (sky[1] - gnd[1]) * upv[c];
                     ubo.hemiDeltaB[c] += 0.5f * (sky[2] - gnd[2]) * upv[c];
                 }
-            } else if (auto* dl = dynamic_cast<DirectionalLight*>(&o)) {
+                break;
+            }
+            case CensusLightKind::Directional: {
+                auto* dl = static_cast<DirectionalLight*>(&o);
                 if (ubo.dirCount >= kMaxDirLights) return;
                 Vector3 lp, tp;
                 dl->getWorldPosition(lp);
@@ -1397,11 +1410,15 @@ namespace threepp {
                 g.color[0] = dl->color.r * dl->intensity;
                 g.color[1] = dl->color.g * dl->intensity;
                 g.color[2] = dl->color.b * dl->intensity;
-            } else if (auto* pl = dynamic_cast<PointLight*>(&o)) {
-                gatherPoint(*pl, pointUnitScale);
-            } else if (auto* sl = dynamic_cast<SpotLight*>(&o)) {
+                break;
+            }
+            case CensusLightKind::Point:
+                gatherPoint(*static_cast<PointLight*>(&o), pointUnitScale, true);
+                break;
+            case CensusLightKind::Spot: {
+                auto* sl = static_cast<SpotLight*>(&o);
                 Vector3 lp, tp;
-                sl->getWorldPosition(lp);
+                lp.setFromMatrixPosition(*sl->matrixWorld);
                 const_cast<Object3D&>(sl->target()).getWorldPosition(tp);
                 Vector3 emDir = tp - lp;
                 if (emDir.lengthSq() < 1e-12f) emDir.set(0.f, -1.f, 0.f);
@@ -1422,7 +1439,10 @@ namespace threepp {
                 rec.shadowSlot = -1.f;
                 clusterCollect.push_back(rec);
                 clusterSrc.push_back(sl);
-            } else if (auto* rl = dynamic_cast<RectAreaLight*>(&o)) {
+                break;
+            }
+            case CensusLightKind::RectArea: {
+                auto* rl = static_cast<RectAreaLight*>(&o);
                 if (ubo.rectCount >= kMaxRectLights) return;
                 Vector3 wp; rl->getWorldPosition(wp);
                 const auto& el = rl->matrixWorld->elements;
@@ -1441,9 +1461,13 @@ namespace threepp {
                 g.color[0] = rl->color.r * rl->intensity;
                 g.color[1] = rl->color.g * rl->intensity;
                 g.color[2] = rl->color.b * rl->intensity;
+                break;
+            }
+            case CensusLightKind::Other:
+                break;
             }
         };
-        for (Light* light : sceneCensus(scene).lights) gatherLight(*light);
+        for (const auto& census : sceneCensus(scene).lights) gatherLight(*census.light, census.kind);
         // The burning grid smokes' own light (ParticleField::GridSmoke::lightScale): the point lights the particle
         // pass made this frame from each fire's summed glow, which from here on take the path a scene PointLight
         // does (the power sort, the clusters, the UBO's eight, the shadow slots). Their intensity is the radiant
@@ -1451,7 +1475,7 @@ namespace threepp {
         // its paths pick the fire's emission up on every bounce (dustLeg), so the fire lights the scene there by
         // itself, and its lights would count that light twice.
         if (particleFieldPass_ && !(pathTracer_ && pathTracer_->active()))
-            for (PointLight* fire : particleFieldPass_->fireLights()) gatherPoint(*fire, 1.f);
+            for (PointLight* fire : particleFieldPass_->fireLights()) gatherPoint(*fire, 1.f, false);
 
         // Power-sort the point/spot list (strongest first) so BOTH the
         // UBO's 8-per-type slots (the volumetric beams, the denoiser-off
@@ -1463,15 +1487,24 @@ namespace threepp {
             return 0.2126f * r.color[0] + 0.7152f * r.color[1] + 0.0722f * r.color[2];
         };
         // Sorted through an index so each record's light comes along (the
-        // same stable order a sort of the records gives).
+        // same stable order a sort of the records gives), by a luminance
+        // worked out once per record.
         {
-            std::vector<uint32_t> order(clusterCollect.size());
-            for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
+            auto& order = clusterOrder_;
+            auto& lum   = clusterLum_;
+            order.resize(clusterCollect.size());
+            lum.resize(clusterCollect.size());
+            for (uint32_t i = 0; i < order.size(); ++i) {
+                order[i] = i;
+                lum[i]   = lightLum(clusterCollect[i]);
+            }
             std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
-                return lightLum(clusterCollect[a]) > lightLum(clusterCollect[b]);
+                return lum[a] > lum[b];
             });
-            std::vector<GpuClusterLight> recs;
-            std::vector<Light*>          srcs;
+            auto& recs = clusterSortedRecs_;
+            auto& srcs = clusterSortedSrcs_;
+            recs.clear();
+            srcs.clear();
             recs.reserve(order.size());
             srcs.reserve(order.size());
             for (const uint32_t i : order) {
