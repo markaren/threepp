@@ -492,6 +492,7 @@ VulkanRenderer::Impl::~Impl() {
             // Grass-wind pipeline; per-mesh buffers freed in the grassStates
             // loop above.
             grassWind_.reset();
+            swayPass_.reset();// InstancedMesh::sway's pipeline and buffers
             // Vertex-interop sanitize pipeline (lazy — null unless a mesh armed
             // interop). Its descriptor sets live in BlasRecords, all of which the
             // blasCache/state teardown above has already destroyed, so the pool

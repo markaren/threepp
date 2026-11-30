@@ -2667,6 +2667,8 @@ namespace threepp {
         // chain's structure and its rebuild cadence depend on how many frames
         // preceded this call. Rebuild them once, from this frame's vertices.
         impl.forceBlasRebuild_ = true;
+        // The swaying meshes' last frame: none, so no motion from before.
+        impl.resetSwayHistory();
     }
 
     double VulkanRenderer::simTime() const {
@@ -2892,6 +2894,11 @@ namespace threepp {
     bool VulkanRenderer::tlasGenCheck(TlasGenCheck& out) {
         out = {};
         return core()->verifyTlasGen(out);
+    }
+
+    bool VulkanRenderer::instanceSwayCheck(InstanceSwayCheck& out) {
+        out = {};
+        return core()->verifyInstanceSway(out);
     }
 
     void VulkanRenderer::setBloomThreshold(float threshold) {

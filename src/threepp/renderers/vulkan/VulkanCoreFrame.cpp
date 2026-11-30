@@ -1043,6 +1043,13 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // slot's ranges now (the other slot flushes when its frame comes
             // around, which is why the pending set is PER SLOT).
             flushMaterialDescsIfDirty(currentFrame);
+            // Swaying instanced meshes (VulkanCoreSway.cpp): ahead of the
+            // moved stamp below, which counts a leaning instance as moving
+            // while the wind moves, and of the culls, which read their widened
+            // bounds; the upload and the TLAS refit it stages come before the
+            // frame's descriptor writes and prepareTlasGen.
+            syncSway(scene);
+            prepareSway(currentFrame);
             // Stamp per-entry MOVED state (meshMovedBits_, finalized in
             // ensureSceneBuilt) into GeometryDesc._pad so the reflection/GI ray-hit
             // handler can tell when it reflects a MOVING object and reset its
@@ -1068,7 +1075,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 // countdowns, every sticky value stays 0 and every flag bit
                 // stays as-is — the walk is a no-op. Settled scenes (the
                 // common case) pay one word-scan instead of O(entries).
-                bool anyMoved = false;
+                bool anyMoved = swayMoving_ || swayPoseChanged_;
                 for (const uint32_t w : meshMovedBits_)
                     if (w != 0u) { anyMoved = true; break; }
                 if (anyMoved || stickyActiveCount_ > 0u) {
@@ -1085,7 +1092,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                     for (size_t i = 0; i < geomDescsCached_.size(); ++i) {
                         const uint32_t w = static_cast<uint32_t>(i) >> 5u;
                         const uint32_t bit = 1u << (static_cast<uint32_t>(i) & 31u);
-                        bool movedNow = w < meshMovedBits_.size() && (meshMovedBits_[w] & bit);
+                        bool movedNow = (w < meshMovedBits_.size() && (meshMovedBits_[w] & bit)) || swayEntryMoving(i);
                         // A placed row (its slot handed to another object) is
                         // that object's first frame there, not a move: it is
                         // not moving, whatever the slot's last owner was doing.

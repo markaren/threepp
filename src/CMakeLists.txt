@@ -949,6 +949,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/VulkanCoreGeometry.cpp"
             "threepp/renderers/vulkan/VulkanCoreScene.cpp"
             "threepp/renderers/vulkan/VulkanCoreSlots.cpp"
+            "threepp/renderers/vulkan/VulkanCoreSway.cpp"
             "threepp/renderers/vulkan/VulkanCoreUploads.cpp"
             "threepp/renderers/vulkan/VulkanCoreIndirect.cpp"
             "threepp/renderers/vulkan/VulkanCorePipelines.cpp"
@@ -986,6 +987,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/InstanceExpand.cpp"
             "threepp/renderers/vulkan/DrawGen.cpp"
             "threepp/renderers/vulkan/TlasGen.cpp"
+            "threepp/renderers/vulkan/SwayPass.cpp"
             "threepp/renderers/vulkan/ParticleFieldPass.cpp"
             "threepp/renderers/vulkan/SmokeGrid.cpp"
             "threepp/renderers/vulkan/WaterDisplacePipeline.cpp"
@@ -1391,6 +1393,8 @@ if (THREEPP_WITH_VULKAN)
     # The TLAS instance descriptors of eligible instanced spans (stage 5;
     # TlasGen.{hpp,cpp}).
     compile_vulkan_shader(threepp "${_vk_shaders}/tlas_gen.comp" kTlasGenCompSpv)
+    # InstancedMesh::sway: the swaying instances' shear and the TLAS patch (SwayPass.{hpp,cpp}).
+    compile_vulkan_shader(threepp "${_vk_shaders}/instance_sway.comp" kInstanceSwayCompSpv)
     # ParticleField density representation (plans/particle-field.md §3.3): one
     # thread per particle slot splats fixed-point sigma_t into a world-anchored
     # r32ui volume that every view's froxel pass then samples. See

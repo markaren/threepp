@@ -272,6 +272,33 @@ namespace threepp_py {
         py::class_<Group, Object3D, std::shared_ptr<Group>>(m, "Group")
                 .def(py::init(&Group::create));
 
+        // ---- InstanceSway (InstancedMesh.sway, Scene.wind) --------------------
+        const auto vector3Of = [](const py::object& v) {
+            if (py::isinstance<Vector3>(v)) return v.cast<Vector3>();
+            const auto s = v.cast<std::array<float, 3>>();
+            return Vector3(s[0], s[1], s[2]);
+        };
+        py::class_<InstanceSway>(m, "InstanceSway",
+                                 "How an InstancedMesh's instances lean with scene.wind (Vulkan renderer): a shear "
+                                 "about each instance's foot, so the foot stays put and the rest moves in proportion "
+                                 "to its height. Applied on the GPU to the picture and the rays alike; the instance "
+                                 "matrices keep the rest pose.")
+                .def(py::init([vector3Of](float lean, float flutter, float flutterHz, const py::object& pivot) {
+                         InstanceSway s{lean, flutter, flutterHz, {}};
+                         if (!pivot.is_none()) s.pivot = vector3Of(pivot);
+                         return s;
+                     }),
+                     py::arg("lean") = 0.f, py::arg("flutter") = 0.f, py::arg("flutter_hz") = 1.f,
+                     py::arg("pivot") = py::none())
+                .def_readwrite("lean", &InstanceSway::lean,
+                               "Sideways travel per metre of height above the foot, in a gust.")
+                .def_readwrite("flutter", &InstanceSway::flutter, "Each instance's own quiver, per metre of height.")
+                .def_readwrite("flutter_hz", &InstanceSway::flutterHz, "The quiver's rate; each instance draws its own near it.")
+                .def_property("pivot", [](InstanceSway& s) -> Vector3& { return s.pivot; },
+                              [vector3Of](InstanceSway& s, const py::object& v) { s.pivot = vector3Of(v); },
+                              py::return_value_policy::reference_internal,
+                              "The foot in the geometry's frame. Parts of one plant given the same foot sway as one.");
+
         // ---- InstancedMesh ---------------------------------------------------
         // InstancedMesh inherits Mesh's concrete Object3D API (Mesh is a
         // non-virtual base of InstancedMesh, so that access is safe).
@@ -280,6 +307,11 @@ namespace threepp_py {
                     return InstancedMesh::create(std::move(g), as_material(mat), count);
                 }),
                  py::arg("geometry"), py::arg("material"), py::arg("count"))
+                .def_property("sway",
+                              [](InstancedMesh& im) -> InstanceSway* { return im.sway ? &*im.sway : nullptr; },
+                              [](InstancedMesh& im, const std::optional<InstanceSway>& s) { im.sway = s; },
+                              py::return_value_policy::reference_internal,
+                              "An InstanceSway to make the instances lean with scene.wind, or None (the default).")
                 .def_property_readonly("count", &InstancedMesh::count)
                 .def("set_count", &InstancedMesh::setCount, py::arg("count"),
                      "Draw the first `count` instances. Within the capacity the mesh was created with (Vulkan) "
@@ -602,9 +634,35 @@ namespace threepp_py {
                 .def_readwrite("color",   &FogExp2::color)
                 .def_readwrite("density", &FogExp2::density);
 
+        // ---- SceneWind (scene.wind) ------------------------------------------
+        const auto vector2Of = [](const py::object& v) {
+            if (py::isinstance<Vector2>(v)) return v.cast<Vector2>();
+            const auto s = v.cast<std::array<float, 2>>();
+            return Vector2(s[0], s[1]);
+        };
+        py::class_<SceneWind>(m, "SceneWind",
+                              "The wind that swaying instanced meshes lean with (InstancedMesh.sway): gusts "
+                              "travelling downwind, a breath and a wandering direction. `time` is the caller's "
+                              "clock in seconds: held, the plants stand still.")
+                .def(py::init([vector2Of](const py::object& toward, float strength, float time) {
+                         SceneWind w;
+                         if (!toward.is_none()) w.toward = vector2Of(toward);
+                         w.strength = strength;
+                         w.time     = time;
+                         return w;
+                     }),
+                     py::arg("toward") = py::none(), py::arg("strength") = 0.f, py::arg("time") = 0.f)
+                .def_property("toward", [](SceneWind& w) -> Vector2& { return w.toward; },
+                              [vector2Of](SceneWind& w, const py::object& v) { w.toward = vector2Of(v); },
+                              py::return_value_policy::reference_internal,
+                              "The way the air moves, in world x and z.")
+                .def_readwrite("strength", &SceneWind::strength, "1: lean and flutter as set on each mesh; 0: calm.")
+                .def_readwrite("time", &SceneWind::time, "The wind's clock, s.");
+
         // ---- Scene -----------------------------------------------------------
         py::class_<Scene, Object3D, std::shared_ptr<Scene>>(m, "Scene")
                 .def(py::init(&Scene::create))
+                .def_readwrite("wind", &Scene::wind, "The scene's SceneWind (InstancedMesh.sway).")
                 // Accepts a hex int / Color (solid color) or a Texture (e.g. an
                 // equirect HDR from RGBELoader) for an image backdrop.
                 .def_property("background",

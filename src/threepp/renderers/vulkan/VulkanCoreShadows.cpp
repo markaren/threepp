@@ -1045,7 +1045,8 @@ namespace threepp {
             const uint8_t snap = snapAt ? *snapAt : 0u;
             uint64_t   mask[2] = {allMask[0], allMask[1]};
             if (si.bounded) {
-                const auto ws = vulkan::impl::worldSphere(en.worldMatrix.data(), sp.localCenter, sp.localRadius);
+                const auto ws = vulkan::impl::worldSphere(en.worldMatrix.data(), sp.localCenter,
+                                                          sp.localRadius + sp.swayPad);
                 reachMask(ws.center, ws.radius, dynamic, snap, mask);
             } else if (snapAt && !dynamic) {
                 mask[0] &= ~uint64_t(snap & cachedCasc);// unbounded: what its bit already holds
@@ -1229,7 +1230,7 @@ namespace threepp {
             fillMaterialTextureInfos(*tex);
         }
         smp.writeRasterMaterials(frame, materialDescsBuffers[frame].handle, geometryDescsBuffers[frame].handle,
-                                 texNeeded ? tex->data() : nullptr, kMaxMaterialTextures);
+                                 swayRowsBuffer(frame), texNeeded ? tex->data() : nullptr, kMaxMaterialTextures);
         view().shadowMatTexValid_[frame] = 1;
     }
 

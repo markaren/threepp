@@ -431,6 +431,10 @@ namespace threepp::vulkan::impl {
         float localCenter[3]{}, localHalf[3]{};
         float localRadius = 0.f;
         bool  localBoundsValid = false;
+        // A swaying span (InstancedMesh::sway, VulkanCoreSway.cpp): how far,
+        // in object units, its geometry can lean past those bounds. Every cull
+        // widens them by it; set and kept by syncSway, 0 on a span that stands.
+        float swayPad = 0.f;
         // Object3D::rayShadowDistance / rayShadowFrom as the mesh resolves them
         // (its own, else its nearest ancestor's; classifyRayShadow).
         float  rayShadowDist = 0.f;

@@ -2703,6 +2703,20 @@ namespace threepp {
         };
         bool tlasGenCheck(TlasGenCheck& out);
 
+        // Test/debug, for InstancedMesh::sway: the GPU's shear rows of the last
+        // frame against the CPU reference of the same formula, and the TLAS
+        // instances the sway patched against the entries' rest transforms
+        // sheared by those rows. Finalizes the frame and drains the device.
+        // False when no mesh sways.
+        struct InstanceSwayCheck {
+            std::size_t entries          = 0;// swaying entries compared
+            std::size_t instances        = 0;// their TLAS instances compared (0 without ray query)
+            float       maxShearDiff     = 0.f;// shear per metre above the foot
+            float       maxShear         = 0.f;// the largest shear compared against
+            float       maxTransformDiff = 0.f;// TLAS transform elements (m)
+        };
+        bool instanceSwayCheck(InstanceSwayCheck& out);
+
     private:
         // The one implementation struct, defined in vulkan/VulkanCoreImpl.hpp
         // and opaque to callers of this header.

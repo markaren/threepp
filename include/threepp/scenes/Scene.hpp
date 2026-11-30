@@ -5,6 +5,7 @@
 
 #include "threepp/core/Object3D.hpp"
 #include "threepp/math/Euler.hpp"
+#include "threepp/math/Vector2.hpp"
 
 #include "threepp/scenes/Fog.hpp"
 #include "threepp/scenes/FogExp2.hpp"
@@ -17,6 +18,18 @@ namespace threepp {
     class Texture;
     class CubeTexture;
     typedef std::variant<Fog, FogExp2> FogVariant;
+
+    // The wind that swaying instanced meshes lean with (InstancedMesh::sway,
+    // Vulkan renderer): gusts travelling downwind over the scene, a breath that
+    // freshens and falls off over some seconds and a direction that wanders a
+    // little. `time` is the caller's clock in seconds, as
+    // GrassMesh::Params::time: held, the plants stand still, so films and path
+    // traces repeat.
+    struct SceneWind {
+        Vector2 toward{1.f, 0.f};// the way the air moves, in world x and z
+        float strength = 0.f;    // 1: lean and flutter as each mesh sets them; 0: dead calm
+        float time     = 0.f;
+    };
 
     class Background {
 
@@ -77,6 +90,8 @@ namespace threepp {
         Euler environmentRotation;
 
         std::shared_ptr<Material> overrideMaterial;
+
+        SceneWind wind;
 
         bool autoUpdate = true;
 
