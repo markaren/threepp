@@ -318,8 +318,8 @@ namespace threepp {
         // a material that none of them can reject each one confirms
         // unconditionally — so FORCE_OPAQUE hands the RT core the same answer
         // without the round trip. "None can reject" is exactly: not an
-        // emitter (the emitter loops skip emissive >= 0.05; shadowOccludes
-        // skips >= 1), not transmissive, not a blend (alphaCutoff < 0), and no
+        // emitter (the emitter loops skip emissive >= 0.05), not
+        // transmissive, not a blend (alphaCutoff < 0), and no
         // live cutout (alphaCutoff > 0 with an albedo texture). KEEP IN SYNC
         // with shadowOccludes (deferred_shade_10_lighting_utils.glsl,
         // probe_update.comp) and the emitter-skip tests. Rays that already
@@ -3878,8 +3878,8 @@ namespace threepp {
         // none), as fitShadowMaps allocates them.
         [[nodiscard]] vulkan::ShadowMapPass::Sizes shadowMapSizes() const;
         // The caster list of the current view's maps: every entry a shadow
-        // ray could hit (shadowOccludes' set: no blend, no transmission, no
-        // strong emitter, no viewmodel), kept when its world sphere meets a
+        // ray could hit (shadowOccludes' set: no blend, no transmission,
+        // no viewmodel), kept when its world sphere meets a
         // cascade's box or a slotted lamp's range. Same DrawInfo records as
         // the G-buffer's.
         // One volume per layer of ShadowMapPass::layers, in the same order:

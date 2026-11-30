@@ -1702,6 +1702,7 @@ lamp_mat = standard_material(0x120e08, 1.0, emissive=0xffc978, emissive_intensit
 LAMP_DAY, LAMP_NIGHT = 62.0, 26.0
 lamp = tp.Mesh(tp.CylinderGeometry(0.34, 0.34, 0.66, 18, 1), lamp_mat)
 lamp.position.set(0.0, 15.45, 0.0)
+lamp.ray_cast_shadow = False    # the two beams leave from inside it
 light_house.add(lamp)
 
 # ---- the boat -------------------------------------------------------------- #
@@ -2136,6 +2137,7 @@ def _soup_mesh(v, mat):
     g.set_attribute("normal", np.ascontiguousarray(np.repeat(n, 3, axis=0), np.float32))
     m = tp.Mesh(g, mat)
     m.cast_shadow = False              # a light source does not cast a shadow
+    m.ray_cast_shadow = False          # nor a ray one: the flash lamps stand among the bolts
     m.receive_shadow = False
     m.frustum_culled = False
     return m

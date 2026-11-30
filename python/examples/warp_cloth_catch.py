@@ -2158,6 +2158,7 @@ flash_mat = standard_material(0x100a04, 0.4, 0.0,
 flash = tp.Mesh(tp.CylinderGeometry(0.235, 0.030, 0.34, 18), flash_mat)
 flash.position.set(0.0, BARREL_L + 0.14, 0.0)
 flash.visible = False
+flash.ray_cast_shadow = False          # the point light below sits inside it
 barrel_pivot.add(flash)
 flash_light = tp.PointLight(0xffb066, 0.0, 4.0, 2.0)
 scene.add(flash_light)

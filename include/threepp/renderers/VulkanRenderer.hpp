@@ -461,6 +461,11 @@ namespace threepp {
         // but nothing samples it as a light. Keyed by Object3D::id like the
         // ids above, so it may be called before the object is added; takes
         // effect on the next render. castsLight = true restores the default.
+        //
+        // Shadows are separate: an emissive surface casts ray shadows like any
+        // other, whatever this flag says. A lamp placed inside its own glowing
+        // housing (a bulb, a lantern) needs Object3D::setRayCastShadow(false)
+        // on the housing to shine out of it.
         void setEmissiveCastsLight(const Object3D& obj, bool castsLight);
 
         // ── GPU event camera (DVS) detector ───────────────────────────────

@@ -624,23 +624,19 @@ vec3 glassFresnel(float r0, float c, float iridescence, float iridescenceIOR, fl
 }
 
 // Does a shadow-ray candidate hit actually OCCLUDE? (path_trace.comp's
-// shadowOccludes keeps the same policy, without the emitter rule):
+// shadowOccludes keeps the same policy):
 //   transmission > 0 (glass / alpha-blend transparency / additive) → never blocks
 //   cutoff < 0 (blend)  → never blocks (e.g. textured decals — light passes through)
 //   cutoff > 0 (cutout) → occludes iff alpha ≥ cutoff (foliage, grids)
 //   opaque              → occludes
+// A glow has no say: a surface that emits blocks light like any other, the
+// sun's too. A lamp inside its own glowing housing says so on the housing
+// (Object3D::setRayCastShadow(false), which takes it out of these rays' mask).
 // cutoutMiss: the candidate was a cutout's transparent texel (the one kind of
 // pass-through shadowVis counts against the cutout ray cap).
 bool shadowOccludes(int instIdx, int primId, vec2 bary, out bool cutoutMiss) {
     cutoutMiss = false;
     const MaterialDesc m = entryMat(instIdx);
-    // STRONG emitters never occlude — an analytic light that sits INSIDE its
-    // own glowing housing (a lighthouse lamp room) must shine through it. Same
-    // "a light never shadows itself" rule emissiveNEE/restirOccluded apply to
-    // emissive-triangle lights; threshold 1.0 keeps faintly-emissive props
-    // (glowing screens etc.) casting normal shadows.
-    const vec3 em = m.emissive * m.emissiveIntensity;
-    if (max(max(em.r, em.g), em.b) >= 1.0) return false;
     // Transmissive surfaces — glass, alpha-blend transparency (host encodes
     // opacity<1 as transmission=1-opacity, ior=1) and additive blends
     // (transmission>1) — do NOT cast a solid shadow: these candidate hits are

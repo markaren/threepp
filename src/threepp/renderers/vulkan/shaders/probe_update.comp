@@ -143,8 +143,6 @@ vec3 sampleEnvLod(vec3 dir, float lod) {
 // ── Shadow test (verbatim from deferred_shade.comp) ─────────────────────────
 bool shadowOccludes(int instIdx, int primId, vec2 bary) {
     const MaterialDesc m = entryMat(instIdx);
-    const vec3 em = m.emissive * m.emissiveIntensity;
-    if (max(max(em.r, em.g), em.b) >= 1.0) return false;
     if (m.transmission > 0.0) return false;
     if (m.alphaCutoff < 0.0) return false;
     if (m.albedoTexIndex < 0 || m.alphaCutoff == 0.0) return true;// opaque

@@ -77,6 +77,7 @@ int main() {
     lampBulbMat->emissiveIntensity = 0.f;// nits; lit only at night
     auto lampBulb = Mesh::create(SphereGeometry::create(0.12f, 24, 16), lampBulbMat);
     lampBulb->position.copy(lamp->position);
+    lampBulb->setRayCastShadow(false);// the lamp sits at its centre
     scene.add(lampBulb);
 
     // A 2,000-nit "phone display" panel — barely readable at noon, glaring at

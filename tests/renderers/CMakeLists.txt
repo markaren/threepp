@@ -117,6 +117,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # exit-code shape and skip code as the golden test.
     add_vulkan_test(VulkanEnvKnobs_test)
 
+    # A glowing surface casts a shadow like any other (the sun's, and a lamp's
+    # it encloses); setRayCastShadow(false) is how a housing lets its lamp out.
+    # Twice: ray traced where the GPU can, and in the no-ray-tracing mode.
+    add_vulkan_test(VulkanGlowShadow_test NORT)
+
     # An OrthographicCamera declared a 3D view takes the deferred path: the
     # nearest standard-material surface wins and the background shows, as
     # under a PerspectiveCamera. Same shape and skip code.

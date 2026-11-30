@@ -84,9 +84,10 @@ namespace threepp {
     }
 
     // The static caster set as a number: every span's hidden flag and every
-    // entry's static/dynamic bit, FNV-1a over the entry walk. A frozen cascade
-    // box is valid for one value of it: a mesh that starts or stops moving, is
-    // hidden or shown, or a scene rebuild, changes it and redraws the cache.
+    // entry's static/dynamic and casts-off bits, FNV-1a over the entry walk. A
+    // frozen cascade box is valid for one value of it: a mesh that starts or
+    // stops moving or casting, is hidden or shown, or a scene rebuild, changes
+    // it and redraws the cache.
     uint64_t VulkanRenderer::Impl::shadowStaticHash() {
         uint64_t h = 1469598103934665603ull;
         const auto mix = [&](uint64_t v) {
@@ -108,7 +109,8 @@ namespace threepp {
             for (uint32_t j = 0; j < sp.count; ++j) {
                 const uint32_t i   = sp.first + j;
                 const bool     dyn = shadowCasterDynamic(i);
-                mix(static_cast<uint64_t>(i) * 2ull + (dyn ? 1ull : 0ull));
+                const bool     off = (lastVisibleEntries_[i].rayShadowState & vulkan::impl::kRayCastOff) != 0;
+                mix(static_cast<uint64_t>(i) * 4ull + (off ? 2ull : 0ull) + (dyn ? 1ull : 0ull));
                 if (i < spanOf.size()) {
                     spanOf[i] = static_cast<uint32_t>(s);
                     if (dyn) dynamicIdx.push_back(i);
@@ -152,7 +154,8 @@ namespace threepp {
                 if (i >= n) break;
                 uint8_t&   s     = smp.casterSnap[i];
                 const bool dyn   = shadowCasterDynamic(i);
-                const bool casts = !sp.hidden && (i >= entryLodFade_.size() || lodFadeCasts(entryLodFade_[i]));
+                const bool casts = !sp.hidden && !(lastVisibleEntries_[i].rayShadowState & vulkan::impl::kRayCastOff) &&
+                                   (i >= entryLodFade_.size() || lodFadeCasts(entryLodFade_[i]));
                 if (s != 0u && (dyn || !casts)) {
                     leave(s);
                     s = 0u;
@@ -1024,15 +1027,17 @@ namespace threepp {
         const auto emit = [&](const EntrySpan& sp, const SpanInfo& si, uint32_t i, ShadowChunk& ch) {
             const MeshEntry& en = entries[i];
             if (en.camAttached) return;
+            // Object3D::setRayCastShadow(false) keeps a mesh out of the maps
+            // as out of the shadow rays: a lamp's own housing.
+            if (en.rayShadowState & vulkan::impl::kRayCastOff) return;
             if (en.sensorOnly && !(sensorOnlySurfaces_ && view().secondary && view().sensorSurfaces)) return;
             // One side of a LOD crossfade casts, the same one the rays see.
             if (i < entryLodFade_.size() && !lodFadeCasts(entryLodFade_[i])) return;
             if (i >= geomDescsCached_.size()) return;
             // shadowOccludes' policy (deferred_shade_10): transmission and
-            // blend never block, strong emitters never block.
+            // blend never block.
             const auto& md = entryMat(i);
             if (md.transmission > 0.f || md.alphaCutoff < 0.f) return;
-            if (std::max({md.emissive[0], md.emissive[1], md.emissive[2]}) * md.emissiveIntensity >= 1.f) return;
             // Moving casters go to every layer's `dyn` list (a cached cascade
             // draws only those); static ones to `stat`.
             const bool dynamic = shadowCasterDynamic(i);
