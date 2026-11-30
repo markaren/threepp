@@ -1265,7 +1265,8 @@ namespace threepp {
         for (auto& b : clusterGridBuffers) {
             b = createBuffer(
                     ctx->allocator(), ctx->device(),
-                    sizeof(uint32_t) * kClusterCells * (kClusterMaxPerCell + 1),
+                    sizeof(uint32_t) * (kClusterCells * (kClusterMaxPerCell + 1) + kLampGridHeaderWords +
+                                        kLampGridCellCount * kLampGridStride),
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                     VMA_MEMORY_USAGE_AUTO,
                     0);// device-local: GPU write (cull) → GPU read (shade)
@@ -1453,10 +1454,11 @@ namespace threepp {
             for (PointLight* fire : particleFieldPass_->fireLights()) gatherPoint(*fire, 1.f);
 
         // Power-sort the point/spot list (strongest first) so BOTH the
-        // UBO's 8-per-type slots (legacy paths: PT, reflection/GI hits,
-        // volumetric beams, probes) and an overflowing cluster cell keep
-        // the most important lights. Then mirror the top 8 of each type
-        // into the UBO exactly as the pre-cluster path did.
+        // UBO's 8-per-type slots (the volumetric beams, the denoiser-off
+        // shade, and every traced hit while no lit lamp is left out of them:
+        // hit_lamps.glsl) and an overflowing cluster cell keep the most
+        // important lights. Then mirror the top 8 of each type into the UBO
+        // exactly as the pre-cluster path did.
         const auto lightLum = [](const GpuClusterLight& r) {
             return 0.2126f * r.color[0] + 0.7152f * r.color[1] + 0.0722f * r.color[2];
         };
@@ -1484,9 +1486,13 @@ namespace threepp {
             clusterSrc.resize(kMaxClusterLights);
         }
         assignShadowSlots(clusterCollect, clusterSrc, camera);
+        bool litLampPastUbo = false;// a lit lamp the UBO's lists have no room for
         for (const auto& rec : clusterCollect) {
             if (rec.type < 0.5f) {
-                if (ubo.pointCount >= kMaxPointLights) continue;
+                if (ubo.pointCount >= kMaxPointLights) {
+                    litLampPastUbo = litLampPastUbo || lightLum(rec) > 0.f;
+                    continue;
+                }
                 auto& g = ubo.pointLights[ubo.pointCount++];
                 std::memcpy(g.position, rec.position, sizeof(g.position));
                 g.range = rec.range;
@@ -1495,7 +1501,10 @@ namespace threepp {
                 g.radius = rec.radius;
                 g.shadowSlot = rec.shadowSlot;
             } else {
-                if (ubo.spotCount >= kMaxSpotLights) continue;
+                if (ubo.spotCount >= kMaxSpotLights) {
+                    litLampPastUbo = litLampPastUbo || lightLum(rec) > 0.f;
+                    continue;
+                }
                 auto& g = ubo.spotLights[ubo.spotCount++];
                 std::memcpy(g.position, rec.position, sizeof(g.position));
                 g.range = rec.range;
@@ -1509,6 +1518,17 @@ namespace threepp {
             }
         }
         clusterLightCountThisFrame_ = static_cast<uint32_t>(clusterCollect.size());
+        ubo.lampCount = clusterLightCountThisFrame_;
+        // THREEPP_VK_HIT_LAMPS: the lamps a traced hit (a reflection, a GI bounce, a probe
+        // ray, a path vertex) is lit by when the scene has lit lamps past the UBO's lists.
+        // 0 (the default): a selection out of all of them (hit_lamps.glsl). 1: the UBO's
+        // eight strongest of each type, as before. 2: every lamp, one shadow ray each, the
+        // exact sum the selection is judged against. A judge switch for the branch: it
+        // goes when the selection is approved or dropped.
+        static const uint32_t hitLampMode =
+                static_cast<uint32_t>(std::clamp(vulkan::env::integer("THREEPP_VK_HIT_LAMPS").value_or(0), 0ll, 2ll));
+        ubo.hitLampInfo = hitLampMode | (litLampPastUbo ? 0x100u : 0u);
+        lampGridThisFrame_ = litLampPastUbo;
         if (!clusterCollect.empty()) {
             uploadHostVisible(ctx->allocator(), clusterLightsBuffers[frame],
                               clusterCollect.data(),

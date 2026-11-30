@@ -50,16 +50,25 @@ namespace threepp::vulkan::impl {
         // exponential-Z grid; deferred_shade's analytic split loops only its
         // own cell.
         // KEEP IN SYNC with the ClusterLight structs in cluster_build.comp +
-        // deferred_shade.comp (scalar layout, 64 bytes).
-        static constexpr uint32_t kMaxClusterLights   = 256;
+        // deferred_shade.comp (scalar layout, 68 bytes).
+        static constexpr uint32_t kMaxClusterLights   = 1024;
         static constexpr uint32_t kClusterCells       = 16 * 8 * 24;
         static constexpr uint32_t kClusterMaxPerCell  = 24;
+        // The lamp grid that follows the screen cells in the grid buffer: a
+        // header, then five levels of 16 x 8 x 16 world cells, each a count
+        // word and up to 47 lamp indices (cluster_lights.glsl, kLampGrid*).
+        static constexpr uint32_t kLampGridHeaderWords = 32;
+        static constexpr uint32_t kLampGridCellCount   = 5 * 16 * 8 * 16;
+        static constexpr uint32_t kLampGridStride      = 48;
         // Layout moved to VulkanGpuLayouts.hpp.
         using GpuClusterLight = vulkan::impl::GpuClusterLight;
         using GpuShadowMapsUbo = vulkan::impl::GpuShadowMapsUbo;
         std::array<Buffer, kFramesInFlight> clusterLightsBuffers{};// host-visible mapped (CPU fills per frame)
         std::array<Buffer, kFramesInFlight> clusterGridBuffers{};  // device-local (cluster_build writes)
         uint32_t clusterLightCountThisFrame_ = 0;
+        // A lit lamp is left out of the lights UBO's lists this frame: traced hits read the
+        // lamp grid, so the cluster build fills it (GpuLightsUbo::hitLampInfo bit 8).
+        bool lampGridThisFrame_ = false;
 
         // Frame counter driving Halton jitter + blue-noise offset for the
         // deferred shade's stochastic GI / soft-shadow sampling. Genuinely

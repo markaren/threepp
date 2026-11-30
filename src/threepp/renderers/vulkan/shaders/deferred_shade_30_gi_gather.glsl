@@ -157,6 +157,9 @@ float rectFormFactor(vec3 N, vec3 P, vec3 c0, vec3 c1, vec3 c2, vec3 c3) {
 
 // distFalloff, lightPickWeight, pickAnalyticLight and giHitDirect (the GI
 // bounce's direct light), shared with probe_update.comp.
+// (and hit_lamps.glsl through it; this shader binds the cluster grid, so a
+// hit's lamps are its lamp-grid cell's.)
+#define GI_BOUNCE_LAMP_GRID
 #include "gi_bounce.glsl"
 
 // Emissive + direct analytic lights (optionally shadowed) + approximate
@@ -175,16 +178,16 @@ bool gSkipAnalyticDirect = false;
 // The cluster cell (clusterCellBase) of the point being shaded, or
 // kNoClusterCell. With a cell, the point and spot lights are the cell's list:
 // every lamp of the scene that reaches it, as the primary shade has them.
-// Without one they are the lights UBO's eight strongest of each type.
+// Without one they are the lights UBO's eight strongest of each type, or, at
+// a traced hit in a scene with lit lamps past those, the lamps of the hit's
+// place in the world (gShadingHit below, hit_lamps.glsl).
 //
 // Set by traceRadiance for the first-leg hits of a trace that runs ALONG THIS
 // PIXEL'S VIEW RAY (gTraceAlongView: a thin pane's straight-through leg, the
 // blend behind-views). Such a hit stands inside the frustum the grid is built
 // over, in this pixel's own column of cells, so the cell at its depth is as
 // right for it as the pane's cell is for the pane. A reflected hit can stand
-// anywhere and keeps the UBO's lists: cells for the ones that happen to be on
-// screen would light one half of a mirrored quay by all its lamps and the
-// half past the picture's edge by eight.
+// anywhere, on screen or past the picture's edge, and has no screen cell.
 //
 // The case: the twin at night from the driver's seat. The scene has far more
 // than eight spot lights and the car's own head lamps are not among the eight
@@ -192,6 +195,10 @@ bool gSkipAnalyticDirect = false;
 // taken out and gone with it in.
 const uint kNoClusterCell = 0xFFFFFFFFu;
 uint gHitClusterCell = kNoClusterCell;
+// The point being shaded is a traced hit (traceRadiance sets it around its
+// shade), not a primary surface: with lamps past the UBO's lists and no
+// cluster cell, its lamps come from the lamp grid (pickHitLights).
+bool gShadingHit = false;
 
 vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                         float metalness, vec3 emissive, bool doShadows, vec3 diffuseIndirect,
@@ -233,14 +240,33 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     // exhaustive eval the primary path already runs. Keep the 1-pick only when
     // there are many lights, where looping all would be the real cost.
     const uint nLights = lights.dirCount + lights.pointCount + lights.spotCount;
-    const bool pickOne = cheapHit && (nLights > 8u);
-    if (pickOne) pickIdx = pickAnalyticLight(P, seed, wPick);
+    const bool pickUbo = cheapHit && (nLights > 8u);
     // The cell's lights in place of the UBO's point and spot lists (see
     // gHitClusterCell). Never with the one-light pick: that picks in the UBO.
-    const bool cellLights = gHitClusterCell != kNoClusterCell && !pickOne && !gSkipAnalyticDirect;
+    const bool cellLights = gHitClusterCell != kNoClusterCell && !pickUbo && !gSkipAnalyticDirect;
+    // A hit with no cell, in a scene with lamps past the UBO's lists, takes
+    // its lights from the cluster buffer, all of them (hit_lamps.glsl). A cheap
+    // hit takes a selection of them. A sharp one (what real glass reflects,
+    // what shows through water) is shaded as a primary is, every light one by
+    // one, and nothing after it averages a sample: it loops the lamps of its
+    // lamp-grid cell. The judge switch (hitLampsLooped) loops the whole buffer
+    // at both.
+    const bool allLamps  = gShadingHit && !cellLights && lampsPastUbo();
+    const bool loopLamps = allLamps && hitLampsLooped();
+    const bool selLamps  = allLamps && !loopLamps && cheapHit;
+    const bool gridLamps = allLamps && !loopLamps && !cheapHit;
+    const bool pickOne   = pickUbo && !allLamps;
+    if (pickOne) pickIdx = pickAnalyticLight(P, seed, wPick);
+    HitLights sel = noHitLights();
+    if (selLamps) sel = pickHitLights(P, N, false, kReflHitLampExact, seed);
 
     for (uint i = 0u; !gSkipAnalyticDirect && i < lights.dirCount; ++i) {
         if (pickOne && i != pickIdx) continue;
+        float wDir = wPick;
+        if (selLamps) {
+            wDir = hitLightComp(sel, i);
+            if (wDir <= 0.0) continue;
+        }
         vec3 L = normalize(lights.dirLights[i].direction);
         const float caus = murkSunCaustic(P, L);// walks back along the ORIGINAL L
         const vec3  leg  = murkSunLeg(P, L);     // submerged: refracted, attenuated
@@ -253,7 +279,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                 ? smSunVis(P, N, vec2(gl_GlobalInvocationID.xy)) : -1.0;
         const float vis = (smV >= 0.0 ? smV
                 : doShadows ? sunShadowVis(shadowOrig, L, pc.sunTanHalfAngle, cheapHit)
-                : 1.0) * wPick;
+                : 1.0) * wDir;
         if (vis <= 0.0) continue;
         // The dapple, on the INLINE path (denoise off, dispatch B, glass/sheen)
         // and at every reflection/GI hit — the same multiplier analyticDirectSplit
@@ -264,7 +290,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         lit += evalLight(N, V, L, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
                * lights.dirLights[i].color * (vis * caus * leg);
     }
-    for (uint i = 0u; !gSkipAnalyticDirect && !cellLights && i < lights.pointCount; ++i) {
+    for (uint i = 0u; !gSkipAnalyticDirect && !cellLights && !allLamps && i < lights.pointCount; ++i) {
         if (pickOne && (lights.dirCount + i) != pickIdx) continue;
         vec3        toL  = lights.pointLights[i].position - P;
         const float dist = length(toL);
@@ -292,7 +318,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
                * lights.pointLights[i].color * atten * vis;
     }
-    for (uint i = 0u; !gSkipAnalyticDirect && !cellLights && i < lights.spotCount; ++i) {
+    for (uint i = 0u; !gSkipAnalyticDirect && !cellLights && !allLamps && i < lights.spotCount; ++i) {
         if (pickOne && (lights.dirCount + lights.pointCount + i) != pickIdx) continue;
         vec3        toL  = lights.spotLights[i].position - P;
         const float dist = length(toL);
@@ -324,14 +350,33 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     }
     // The same two loops over the cell's unified records (a point light carries
     // the cone sentinel, its spotAtten is exactly 1). One shadow ray for a
-    // light that reaches the point, none for one that does not.
-    const uint cellCount = (cellLights && pc.clusterLightCount > 0u)
-                               ? min(clusterGrid[gHitClusterCell], kClusterMaxPerCell) : 0u;
+    // light that reaches the point, none for one that does not. The records
+    // are the cell's, or (allLamps) the lamps of the hit's selection out of
+    // the whole buffer, or the whole buffer under the judge switch.
+    // A sharp hit's lamp-grid record (kNoLampCell: the buffer itself is walked,
+    // as it is under the judge switch).
+    const uint lampCell  = gridLamps ? lampGridCell(P) : kNoLampCell;
+    const uint cellCount = selLamps ? 4u
+                         : pc.clusterLightCount == 0u ? 0u
+                         : cellLights ? min(clusterGrid[gHitClusterCell], kClusterMaxPerCell)
+                         : gridLamps ? lampListCount(lampCell)
+                         : loopLamps ? pc.clusterLightCount : 0u;
     for (uint ci = 0u; ci < cellCount; ++ci) {
-        const uint  li   = min(clusterGrid[gHitClusterCell + 1u + ci], pc.clusterLightCount - 1u);
+        uint  li    = ci;
+        float wLamp = 1.0;
+        if (selLamps) {
+            if (sel.comp[ci] <= 0.0 || sel.idx[ci] < lights.dirCount) continue;
+            li    = min(sel.idx[ci] - lights.dirCount, pc.clusterLightCount - 1u);
+            wLamp = sel.comp[ci];
+        } else if (cellLights) {
+            li = min(clusterGrid[gHitClusterCell + 1u + ci], pc.clusterLightCount - 1u);
+        } else if (gridLamps) {
+            li = lampListAt(lampCell, ci);
+        }
         vec3        toL  = clusterLights[li].position - P;
         const float dist = length(toL);
         if (dist < 1e-4) continue;
+        if (allLamps && lampPastReach(li, dist)) continue;// hit_lamps.glsl: where a lamp ends for a hit
         toL /= dist;
         if (dot(N, toL) <= 0.0) continue;
         const float spotAtten = smoothstep(clusterLights[li].cosAngleOuter, clusterLights[li].cosAngleInner,
@@ -349,7 +394,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         const float smV = (kSM && doShadows && !cheapHit)
                 ? smLampVis(clusterLights[li].shadowSlot, clusterLights[li].type > 0.5, P, N,
                             clusterLights[li].position, vec2(gl_GlobalInvocationID.xy)) : -1.0;
-        const float vis = smV >= 0.0 ? smV : doShadows ? lampShadowVis(shadowOrig, toL, dist - 1e-2, cheapHit) : 1.0;
+        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(shadowOrig, toL, dist - 1e-2, cheapHit) : 1.0) * wLamp;
         if (vis <= 0.0) continue;
         lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
                * clusterLights[li].color * atten * vis;

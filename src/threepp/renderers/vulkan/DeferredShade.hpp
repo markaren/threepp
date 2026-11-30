@@ -386,7 +386,7 @@ namespace threepp::vulkan {
         // when lightCount == 0 (the shade's cluster loop is count-gated).
         void recordClusterBuild(VkCommandBuffer cb, uint32_t frame,
                                 uint32_t lightCount,
-                                uint32_t width, uint32_t height);
+                                uint32_t width, uint32_t height, bool lampGrid);
 
         // Froxel volumetric lighting: inject (per-froxel in-scatter — RT sun
         // shafts + clustered lights, temporal EMA) + integrate (front-to-back

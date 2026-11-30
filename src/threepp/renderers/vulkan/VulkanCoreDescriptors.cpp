@@ -533,6 +533,7 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
                 pin.materialTex      = matTexInfos.data();
                 pin.materialTexCount = kMaxMaterialTextures;
                 pin.emissiveTriBuf   = emBufs.data();
+                pin.clusterLights    = clusterLightBufs.data();
                 probeGI_->rewriteDescriptors(pin, onlyFrame);
             }
             // The path tracer binds the same scene inputs plus the PRIMARY
@@ -553,6 +554,7 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
                 tin.materialTex      = matTexInfos.data();
                 tin.materialTexCount = kMaxMaterialTextures;
                 tin.emissiveTriBuf   = emBufs.data();
+                tin.clusterLights    = clusterLightBufs.data();
                 tin.fogUbo           = fogBufs.data();
                 tin.particleDensity     = pdViews.data();
                 tin.particleDensityLin  = pdLinViews.data();

@@ -51,6 +51,10 @@ const float TWO_PI = 6.28318530717959;
 float SHADOW_EPS   = 1e-3;// rescaled per hit from |worldPos| (see deferred_shade)
 
 #include "lights_ubo.glsl"
+// Every point and spot light of the scene, lights.lampCount records (the block
+// above holds the strongest eight of each), at the deferred set's binding 49.
+#include "cluster_lights.glsl"// ClusterLight
+layout(set = 0, binding = 49, scalar) readonly buffer ClusterLightsBuf { ClusterLight clusterLights[]; };
 
 layout(set = 0, binding = 2) uniform sampler2D envTex;// prefiltered PMREM mip chain
 layout(set = 0, binding = 3) uniform accelerationStructureEXT topAS;
@@ -217,6 +221,9 @@ vec3 giSunLeg(vec3 P, inout vec3 L) { return vec3(1.0); }
 
 // distFalloff, the analytic-light pick and giHitDirect, shared with
 // deferred_shade.comp's giRadiance.
+// A probe ray's hit weighs a bounded draw of the lamps when the scene has many
+// (hit_lamps.glsl): the store's average over frames takes the draw's noise.
+#define GI_BOUNCE_LAMP_STRATA 16
 #include "gi_bounce.glsl"
 
 // ── One probe ray (giRadiance's shading + the probe feedback tap) ───────────

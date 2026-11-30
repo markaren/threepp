@@ -503,14 +503,16 @@ float shadowRayVisTo(vec3 orig, vec3 P, uint gi, vec2 xi, uint cellBase) {
 // TOTAL regardless of how many lights the cell holds.
 // (Known Heitz-2018 approximation: differently-colored lights with different
 // shadowing share one scalar ratio — a slight tint in mixed penumbras.)
+bool lampsPastUbo();                           // hit_lamps.glsl
+uint lampGridCellOf(vec3 P, uint walkLevels);  // hit_lamps.glsl
 vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                          float metalness, vec3 F0, vec3 sheenColor, float sheenRoughness,
                          ivec2 px, float clusterDist, int nRays, out float visEst) {
     const vec3  LUM   = vec3(0.2126, 0.7152, 0.0722);
     const float NdotV = max(dot(N, V), 1e-4);
     const float k     = (roughness + 1.0) * (roughness + 1.0) / 8.0;
-    float lw[8u + kClusterMaxPerCell];// pick weights (lum of the unshadowed contribution)
-    float mv[8u + kClusterMaxPerCell];// kSM: each light's shadow-map visibility, -1 = no map
+    float lw[8u + kLampGridMaxPerCell];// pick weights (lum of the unshadowed contribution)
+    float mv[8u + kLampGridMaxPerCell];// kSM: each light's shadow-map visibility, -1 = no map
     uint  nL = 0u;
     vec3  U    = vec3(0.0);
     float wSum = 0.0;
@@ -537,10 +539,22 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     }
     // Cluster lights: unified point/spot records — a point light carries the
     // -1.1/-1.05 cone sentinel, so its spotAtten evaluates to exactly 1.
-    const uint cellBase = clusterCellBase(px, clusterDist);
+    // The pixel's lamps: its screen cell's, or, when more lamps touch that
+    // cell than its record holds (a far cell is long, and a lit street fills
+    // it), its world cell's in the lamp grid (cluster_lights.glsl), which is
+    // built in the frames lampsPastUbo() says so. The two records read alike.
+    uint cellBase = clusterCellBase(px, clusterDist);
+    uint cellCap  = kClusterMaxPerCell;
+    if (pc.clusterLightCount > 0u && (clusterGrid[cellBase] & kLampGridFull) != 0u && lampsPastUbo()) {
+        const uint lampCell = lampGridCellOf(P, 0u);
+        if (lampCell != kNoLampCell) {
+            cellBase = lampCell;
+            cellCap  = kLampGridMaxPerCell;
+        }
+    }
     const uint cCnt = (pc.clusterLightCount == 0u)
                           ? 0u
-                          : min(clusterGrid[cellBase], kClusterMaxPerCell);
+                          : min(clusterGrid[cellBase] & 0xFFu, cellCap);
     for (uint ci = 0u; ci < cCnt; ++ci) {
         const uint li = min(clusterGrid[cellBase + 1u + ci], pc.clusterLightCount - 1u);
         vec3 c = vec3(0.0);

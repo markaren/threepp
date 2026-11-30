@@ -175,6 +175,7 @@ namespace threepp::vulkan {
             const VkDescriptorImageInfo* materialTex = nullptr;// bindless array
             uint32_t        materialTexCount = 0;
             const VkBuffer* emissiveTriBuf = nullptr;// [framesInFlight] EmTri[]
+            const VkBuffer* clusterLights  = nullptr;// [framesInFlight] GpuClusterLight[]
         };
         // onlyFrame >= 0 rewrites just that frame-in-flight slot's set (kept in
         // lockstep with DeferredShade's per-FIF refresh); < 0 rewrites all slots.

@@ -466,6 +466,7 @@ bool marchWaterReflect(vec3 origin, vec3 dir, float missLod, float envInt, bool 
         shade = aTap.rgb;// unlit
     } else {
         const vec3 diffInd = murkAmbient(sampleEnvDiffuse(N) + lights.ambient + hemiAmbient(N), P, N);
+        gShadingHit = true;// a hit, not this pixel's own surface: its lamps are those of its place (hit_lamps.glsl)
         shade = shadeDiffuseDirect(P, N, V, aTap.rgb, clamp(nTap.w, 0.04, 1.0), clamp(aTap.a, 0.0, 1.0),
                                    hm.emissive * hm.emissiveIntensity, doShadows, diffInd,
                                    hm.sheenColor, hm.sheenRoughness,
@@ -473,6 +474,7 @@ bool marchWaterReflect(vec3 origin, vec3 dir, float missLod, float envInt, bool 
                                    hm.iridescence, hm.iridescenceIOR, hm.iridescenceThicknessNm, seed,
                                    /*addEmissive=*/true,
                                    /*cheapHit=*/false);// the sun through the shadow map, not a stub ray
+        gShadingHit = false;
     }
     // The screen's edge: into the environment over the last 8 % of it.
     const vec2  eb   = min(sH, 1.0 - sH);
@@ -1837,6 +1839,7 @@ void traceGlassInterior(vec3 origin, vec3 dir, float maxLod, bool doShadows, ino
                 if (dot(n, -dir) < 0.0) n = -n;
                 const vec3 alb     = hitTex(hm.albedoTexIndex, hm.uvTransform, uv, hm.albedo);
                 const vec3 diffInd = sampleEnvDiffuse(n) + lights.ambient + hemiAmbient(n);
+                gShadingHit = true;// a hit, not this pixel's own surface: its lamps are those of its place (hit_lamps.glsl)
                 over  += overT * a * shadeDiffuseDirect(hitP, n, -dir, alb,
                                                         clamp(hm.roughness, 0.04, 1.0), clamp(hm.metalness, 0.0, 1.0),
                                                         hm.emissive * hm.emissiveIntensity,
@@ -1845,6 +1848,7 @@ void traceGlassInterior(vec3 origin, vec3 dir, float maxLod, bool doShadows, ino
                                                         dielectricF0(hm.ior, hm.specularIntensity, hm.specularColor),
                                                         hm.iridescence, hm.iridescenceIOR, hm.iridescenceThicknessNm, seed,
                                                         /*addEmissive=*/true, /*cheapHit=*/true);
+                gShadingHit = false;
                 overT *= (1.0 - a);
                 if (overT < 0.02) {// effectively solid — nothing left to transmit
                     blocked = true;

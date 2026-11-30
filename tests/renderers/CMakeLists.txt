@@ -504,6 +504,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # a smoked pane took a tenth of a point lamp denoised and all of it without.
     add_vulkan_test(VulkanLampGlass_test SRC)
 
+    # What a ray hits is lit by every lamp of the scene, not only the eight
+    # strongest point and spot lights of the lights UBO: a wall under a ninth
+    # lamp shows in a mirror, bounces its light (per-pixel gather and probes)
+    # and is lit in a path trace. Needs ray tracing.
+    add_vulkan_test(VulkanHitLamps_test)
+
     # The indirect rays and alpha-tested cutouts (setIndirectOpaqueCutouts): a
     # half-open checkerboard roof over grey ground under a uniform sky, the
     # ground under it read with the GI, probe and AO rays taking the cards as

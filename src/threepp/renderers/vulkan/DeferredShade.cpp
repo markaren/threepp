@@ -1507,7 +1507,7 @@ namespace threepp::vulkan {
 
     void DeferredShade::recordClusterBuild(VkCommandBuffer cb, uint32_t frame,
                                            uint32_t lightCount,
-                                           uint32_t width, uint32_t height) {
+                                           uint32_t width, uint32_t height, bool lampGrid) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, clusterPipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 pipeLayout_, 0, 1, &sets_[frame], 0, nullptr);
@@ -1518,8 +1518,11 @@ namespace threepp::vulkan {
         push.height            = height;
         push.clusterLightCount = lightCount;
         vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-        // One thread per cluster cell (16×8×24 = 3072, local_size_x = 64).
-        vkCmdDispatch(cb, (16u * 8u * 24u + 63u) / 64u, 1, 1);
+        // One thread per cluster cell (16×8×24 = 3072, local_size_x = 64) and,
+        // in a frame whose hits read it, one per cell of the lamp grid after
+        // them (5 levels of 16×8×16 = 10240; cluster_lights.glsl's kLampGrid*).
+        constexpr uint32_t kScreenCells = 16u * 8u * 24u, kLampCells = 5u * 16u * 8u * 16u;
+        vkCmdDispatch(cb, (kScreenCells + (lampGrid ? kLampCells : 0u) + 63u) / 64u, 1, 1);
     }
 
     void DeferredShade::recordFroxels(VkCommandBuffer cb, uint32_t frame,

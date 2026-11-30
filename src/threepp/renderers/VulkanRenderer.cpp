@@ -249,7 +249,7 @@ namespace threepp {
         if (clusterLightCountThisFrame_ > 0) {
             auto pass = g.addPass("clusterBuild", [this, f](VkCommandBuffer c) {
                 view().deferredShade_->recordClusterBuild(c, f, clusterLightCountThisFrame_,
-                                                          regionRenderExt_.width, regionRenderExt_.height);
+                                                          regionRenderExt_.width, regionRenderExt_.height, lampGridThisFrame_);
             });
             shade.declare(g, pass, Stage::ClusterBuild, f);
         }

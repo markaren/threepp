@@ -17,6 +17,10 @@
 //
 // Shares the DeferredShade descriptor-set layout (bindings 0/48/49) and push
 // constants — only width/height/clusterLightCount are consumed here.
+//
+// The threads past the screen cells fill the LAMP GRID, the same lamps listed
+// by world cell for the hits that stand in no screen cell (cluster_lights.glsl
+// has its shape, buildLampGridCell below fills one cell).
 
 layout(local_size_x = 64) in;
 
@@ -43,10 +47,58 @@ vec3 cornerAtDist(vec2 ndc, float d) {
     return camViewPointAtDist(ndc, d);
 }
 
+// One cell of the lamp grid (cluster_lights.glsl): every lit lamp whose cull
+// sphere touches the cell's box and that can light some point of it. A cell
+// that more lamps touch than its record holds is marked full.
+void buildLampGridCell(uint wc) {
+    const uint  level = wc / kLampGridCellsPerLevel;
+    const uint  ci    = wc % kLampGridCellsPerLevel;
+    const uvec3 c     = uvec3(ci % kLampGridDim.x, (ci / kLampGridDim.x) % kLampGridDim.y,
+                              ci / (kLampGridDim.x * kLampGridDim.y));
+    const float cs    = lampGridCellSize(level);
+    // The level's box, snapped to its own cells so the lists hold still while
+    // the camera moves inside one cell.
+    const vec3 org = (floor(cam.viewInverse[3].xyz / cs) - vec3(kLampGridDim / 2u)) * cs;
+    if (ci == 0u) {
+        const uint h = kLampGridHeader + level * 4u;
+        clusterGrid[h]      = floatBitsToUint(org.x);
+        clusterGrid[h + 1u] = floatBitsToUint(org.y);
+        clusterGrid[h + 2u] = floatBitsToUint(org.z);
+        clusterGrid[h + 3u] = floatBitsToUint(cs);
+    }
+    const vec3 bbMin = org + vec3(c) * cs;
+    const vec3 bbMax = bbMin + cs;
+
+    const uint base  = kLampGridCellBase + wc * kLampGridStride;
+    uint       count = 0u;
+    bool       full  = false;
+    for (uint i = 0u; i < pc.clusterLightCount; ++i) {
+        const float r = clusterLights[i].cullRadius;
+        if (r <= 0.0) continue;
+        if (dot(clusterLights[i].color, vec3(0.2126, 0.7152, 0.0722)) <= 0.0) break;// power sorted: unlit from here on
+        const vec3  lp = clusterLights[i].position;
+        const vec3  d  = clamp(lp, bbMin, bbMax) - lp;
+        const float d2 = dot(d, d);
+        if (d2 > r * r) continue;
+        const float range = clusterLights[i].range;
+        if (range > 0.0 && d2 >= range * range) continue;// past its range window everywhere in the cell
+        if (count == kLampGridMaxPerCell) {
+            full = true;
+            break;
+        }
+        clusterGrid[base + 1u + count++] = i;
+    }
+    clusterGrid[base] = count | (full ? kLampGridFull : 0u);
+}
+
 void main() {
     const uint nCells = kClusterX * kClusterY * kClusterZ;
     const uint cell   = gl_GlobalInvocationID.x;
-    if (cell >= nCells) return;
+    if (cell >= nCells) {
+        // Past the screen cells: the lamp grid's (the same dispatch, one thread per cell).
+        if (cell - nCells < kLampGridLevels * kLampGridCellsPerLevel) buildLampGridCell(cell - nCells);
+        return;
+    }
     const uint cx = cell % kClusterX;
     const uint cy = (cell / kClusterX) % kClusterY;
     const uint cz = cell / (kClusterX * kClusterY);
@@ -78,12 +130,23 @@ void main() {
     // cell that overflows kClusterMaxPerCell keeps the STRONGEST lights.
     const uint base  = cell * (kClusterMaxPerCell + 1u);
     uint       count = 0u;
-    for (uint i = 0u; i < pc.clusterLightCount && count < kClusterMaxPerCell; ++i) {
+    // A cell more lamps touch than its record holds is marked full
+    // (kLampGridFull; readers that clamp the word to the record's size still
+    // read the count): the denoised primary shade then takes the lamps of its
+    // world cell in the lamp grid.
+    bool full = false;
+    for (uint i = 0u; i < pc.clusterLightCount; ++i) {
         const float r = clusterLights[i].cullRadius;
         if (r <= 0.0) continue;// zero-power light (uploaded regardless — see the UBO pick-weight note)
+        if (dot(clusterLights[i].color, vec3(0.2126, 0.7152, 0.0722)) <= 0.0) break;// power sorted: unlit from here on
         const vec3 pv = R * (clusterLights[i].position - camPos);
         const vec3 d  = clamp(pv, bbMin, bbMax) - pv;
-        if (dot(d, d) <= r * r) clusterGrid[base + 1u + count++] = i;
+        if (dot(d, d) > r * r) continue;
+        if (count == kClusterMaxPerCell) {
+            full = true;
+            break;
+        }
+        clusterGrid[base + 1u + count++] = i;
     }
-    clusterGrid[base] = count;
+    clusterGrid[base] = count | (full ? kLampGridFull : 0u);
 }

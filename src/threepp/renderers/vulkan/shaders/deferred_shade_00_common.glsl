@@ -416,9 +416,11 @@ layout(set = 0, binding = 77, rgba16f) uniform writeonly image2D demodColorImage
 // ALL scene point/spot lights (power-sorted, no 8-per-type cap) + per-cell
 // index lists over a 16×8×24 screen-tile × exponential-view-Z grid. The
 // analytic direct split below loops its own cell's lights instead of the UBO
-// arrays — the UBO's 8-per-type slots (the STRONGEST 8, same sort) remain the
-// source for every other consumer (reflection hits, GI rays, volumetric
-// beams, probes), where screen-space clusters can't apply.
+// arrays. The UBO's 8-per-type slots (the STRONGEST 8, same sort) remain the
+// source for the volumetric beams and the denoiser-off shade, and for traced
+// hits (reflections, GI rays) while no lit lamp is left out of them; past
+// that a hit reads its lamps from the buffer through the lamp grid, the same
+// lamps listed by world cell after the screen cells (hit_lamps.glsl).
 #include "cluster_lights.glsl"// ClusterLight, the grid shape, the Z ladder
 layout(set = 0, binding = 48, scalar) readonly buffer ClusterGridBuf { uint clusterGrid[]; };
 layout(set = 0, binding = 49, scalar) readonly buffer ClusterLightsBuf { ClusterLight clusterLights[]; };

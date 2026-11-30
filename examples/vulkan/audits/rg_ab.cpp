@@ -46,6 +46,21 @@
 //                    G-buffer MSAA 2 unless --msaa is given (--msaa 1 = off).
 //                    The edges in front of the pane are the MSAA complex
 //                    pixels whose dominant sample is glass
+//   lamps            a closed hall 48 m long lit by 36 point and 12 spot lights
+//                    and nothing else: the eight strongest of each type stand at
+//                    the far end, the camera at the near end among the weaker
+//                    ones, beside a mirror panel, three spheres (mirror, gold,
+//                    glazed) and a glossy floor. What the mirror shows, and the
+//                    light the near walls bounce, comes from lamps that are not
+//                    among the lights UBO's eight per type
+//   lamps_long       the lamps hall made 312 m long with the same spacing: 228
+//                    point and 12 spot lights (240 of the cluster buffer's 256),
+//                    the same view. For the cost of a hit against the number of
+//                    lamps in the scene: what the camera sees is lit as in
+//                    `lamps`, by the lamps near it
+//   lamps_dense      the lamps hall with every weak lamp reaching 40 m in place
+//                    of 9: all 48 lamps reach every point of it, one more than
+//                    a lamp-grid cell's record holds, so every cell is full
 // Unless noted, DLSS and FSR are off. Assets: DATA_FOLDER/textures/three.png,
 // models/gltf/Soldier.glb, models/gltf/AnimatedMorphSphere.
 //
@@ -79,6 +94,8 @@
 //   --noviews 1      skip addView (the primary alone)
 //   --static 1       knot does not rotate
 //   --frames N, --w W, --h H, --autolod 1, --autoexp 0,
+//   --pt N           after the run, path trace the same view with N samples a
+//                    pixel and write <out>/pt.png (never part of a baseline)
 //   --restir 0|1, --ao 0|1, --denoise 0|1
 //   --rr 1           DLSS Ray Reconstruction on (where the scene runs DLSS:
 //                    room_fx, room_dlss, or any scene with --dlss 1); never a
@@ -497,6 +514,91 @@ namespace {
         scene.add(card);
     }
 
+    // rows: the rows of four weak point lamps (7 in `lamps`). More rows make
+    // the hall longer behind the far end, 5.5 m a row; the near end, the
+    // camera's, stays where it is. reach: how far a weak lamp's light goes (m).
+    void buildLamps(Scene& scene, int rows = 7, float reach = 9.f) {
+        scene.background = Color::black;
+        constexpr float W = 12.f, H = 6.f;
+        const float extra = static_cast<float>(rows - 7) * 5.5f;// added behind the far end
+        const float L = 48.f + extra;                             // x in +-6, y in 0..6, z in -24-extra..24
+        const float zMid = -extra / 2.f;
+        auto white = stdMat(Color(0.73f, 0.73f, 0.73f), 0.95f);
+        auto floor = Mesh::create(PlaneGeometry::create(W, L), stdMat(Color(0.45f, 0.45f, 0.47f), 0.12f));
+        floor->rotation.x = -math::PI / 2.f;
+        floor->position.z = zMid;
+        scene.add(floor);
+        auto ceiling = Mesh::create(PlaneGeometry::create(W, L), white);
+        ceiling->rotation.x = math::PI / 2.f;
+        ceiling->position.set(0.f, H, zMid);
+        scene.add(ceiling);
+        auto right = Mesh::create(PlaneGeometry::create(L, H), white);
+        right->rotation.y = -math::PI / 2.f;
+        right->position.set(W / 2.f, H / 2.f, zMid);
+        scene.add(right);
+        for (const float z : {zMid - L / 2.f, zMid + L / 2.f}) {
+            auto end = Mesh::create(PlaneGeometry::create(W, H), white);
+            if (z > zMid) end->rotation.y = math::PI;
+            end->position.set(0.f, H / 2.f, z);
+            scene.add(end);
+        }
+        // The left wall in eight coloured bays, so the bounce off each has a colour.
+        const Color bays[4] = {Color(0.65f, 0.06f, 0.05f), Color(0.10f, 0.42f, 0.14f), Color(0.08f, 0.16f, 0.60f),
+                               Color(0.70f, 0.55f, 0.08f)};
+        const int bayCount = static_cast<int>(L / 6.f + 0.5f);// 6 m a bay, counted from the near end
+        for (int i = 0; i < bayCount; ++i) {
+            auto bay = Mesh::create(PlaneGeometry::create(L / static_cast<float>(bayCount), H), stdMat(bays[((7 - (bayCount - 1 - i)) % 4 + 4) % 4], 0.95f));
+            bay->rotation.y = math::PI / 2.f;
+            bay->position.set(-W / 2.f, H / 2.f, zMid - L / 2.f + (static_cast<float>(i) + 0.5f) * L / static_cast<float>(bayCount));
+            scene.add(bay);
+        }
+
+        // A mirror panel on the right wall near the camera, and three spheres.
+        auto mirror = Mesh::create(PlaneGeometry::create(8.f, 4.f), stdMat(Color(0.95f, 0.95f, 0.95f), 0.02f, 1.f));
+        mirror->rotation.y = -math::PI / 2.f;
+        mirror->position.set(W / 2.f - 0.02f, 2.5f, 13.f);
+        scene.add(mirror);
+        auto sphere = SphereGeometry::create(0.8f, 48, 32);
+        const std::shared_ptr<Material> sphereMats[3] = {
+                stdMat(Color(0.97f, 0.97f, 0.97f), 0.02f, 1.f), stdMat(Color(1.f, 0.78f, 0.32f), 0.25f, 1.f),
+                MeshPhysicalMaterial::create(MeshPhysicalMaterial::Params{}.color(Color(0.8f, 0.8f, 0.8f)).roughness(0.5f).clearcoat(1.f).clearcoatRoughness(0.03f))};
+        for (int i = 0; i < 3; ++i) {
+            auto m = Mesh::create(sphere, sphereMats[i]);
+            m->position.set(-1.5f + static_cast<float>(i) * 2.2f, 0.8f, 14.f - static_cast<float>(i) * 1.2f);
+            scene.add(m);
+        }
+
+        // 36 point lights. Eight strong ones at the far end; 28 weaker ones,
+        // four abreast down the rest of the hall, each reaching 9 m.
+        for (int i = 0; i < 8; ++i) {
+            auto lamp = PointLight::create(Color(1.f, 0.85f, 0.7f), 60.f, 10.f, 2.f);
+            lamp->position.set(-4.5f + static_cast<float>(i % 4) * 3.f, 4.6f, (i < 4 ? -21.5f : -17.5f) - extra);
+            scene.add(lamp);
+        }
+        for (int row = 0; row < rows; ++row) {
+            for (int col = 0; col < 4; ++col) {
+                const float tint = static_cast<float>((((6 - row) % 5 + 5) * 4 + col) % 5) * 0.06f;
+                auto lamp = PointLight::create(Color(1.f, 0.82f + tint * 0.5f, 0.62f + tint), 8.f, reach, 2.f);
+                lamp->position.set(-4.5f + static_cast<float>(col) * 3.f, 4.6f, 22.f - static_cast<float>(row) * 5.5f);
+                scene.add(lamp);
+            }
+        }
+        // 12 spot lights straight down: eight strong at the far end, four
+        // weaker pools on the floor near the camera.
+        for (int i = 0; i < 12; ++i) {
+            const bool strong = i < 8;
+            auto spot = SpotLight::create(strong ? Color(0.6f, 0.75f, 1.f) : Color(1.f, 0.55f, 0.9f), strong ? 150.f : 30.f, 14.f,
+                                          math::PI / 6.f, 0.4f, 2.f);
+            if (strong) spot->position.set(-3.f + static_cast<float>(i % 2) * 6.f, 5.8f, -22.f - extra + static_cast<float>(i / 2) * 2.f);
+            else spot->position.set(-3.f + static_cast<float>(i % 2) * 6.f, 5.8f, 7.f + static_cast<float>((i - 8) / 2) * 9.f);
+            auto aim = Object3D::create();
+            aim->position.set(spot->position.x, 0.f, spot->position.z);
+            scene.add(aim);
+            spot->setTarget(*aim);
+            scene.add(spot);
+        }
+    }
+
     void buildOverlays(Scene& scene) {
         buildRoom(scene);
         // Lines, points, wireframe and a transparent unlit mesh: the overlay pass.
@@ -552,11 +654,13 @@ int main(int argc, char** argv) {
     std::string auditPath;
     int staticScene = 0;
     int frames = 48, W = 640, H = 400;
+    int ptSpp = 0;// --pt N: also path trace the view, N samples a pixel, to <out>/pt.png
     for (int i = 1; i < argc; ++i) {
         auto val = [&](const char* f) -> const char* { return (std::strcmp(argv[i], f) == 0 && i + 1 < argc) ? argv[++i] : nullptr; };
         if (const char* s = val("--scene")) sceneName = s;
         else if (const char* s = val("--out")) outDir = s;
         else if (const char* s = val("--frames")) frames = std::atoi(s);
+        else if (const char* s = val("--pt")) ptSpp = std::atoi(s);
         else if (const char* s = val("--w")) W = std::atoi(s);
         else if (const char* s = val("--h")) H = std::atoi(s);
         else if (const char* s = val("--autolod")) autoLod = std::atoi(s);
@@ -631,6 +735,11 @@ int main(int argc, char** argv) {
         camera.position.set(0.1f, 1.15f, 1.5f);
         camera.lookAt(Vector3{0.f, 1.1f, 0.f});
         if (msaa == 0) msaa = 2;
+    }
+    else if (sceneName == "lamps" || sceneName == "lamps_long" || sceneName == "lamps_dense") {
+        buildLamps(scene, sceneName == "lamps_long" ? 55 : 7, sceneName == "lamps_dense" ? 40.f : 9.f);
+        camera.position.set(-3.6f, 2.2f, 22.5f);
+        camera.lookAt(Vector3{3.4f, 1.7f, 9.f});
     }
     else { std::printf("unknown scene %s\n", sceneName.c_str()); return 2; }
 
@@ -823,6 +932,10 @@ int main(int argc, char** argv) {
     const fs::path out(outDir);
     const auto rgb = renderer.readRGBPixels();
     writeFile(out / "final.rgb", rgb.data(), rgb.size());
+    if (ptSpp > 0) {
+        const bool ok = renderer.pathTraceToFile(scene, camera, out / "pt.png", static_cast<uint32_t>(ptSpp));
+        std::printf("%s: path traced %d spp to pt.png: %s\n", sceneName.c_str(), ptSpp, ok ? "ok" : "FAILED");
+    }
     std::vector<uint8_t> hdr;
     int hw = 0, hh = 0;
     if (renderer.readSceneHdrDebug(hdr, hw, hh)) writeFile(out / "scene_hdr.bin", hdr.data(), hdr.size());

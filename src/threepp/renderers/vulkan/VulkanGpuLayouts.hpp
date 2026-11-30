@@ -89,7 +89,10 @@ namespace threepp::vulkan::impl {
         // three.js light nothing with scene.background) but still lights the air, which
         // Vulkan shades as a lit medium where GL blends to a fixed fog colour.
         float    airEnvIntensity;
-        float    envKnobPad;
+        // The records in the cluster-light buffer this frame (GpuClusterLight[]: the scene's
+        // point and spot lights, strongest first), 0 when there is none. The deferred shade's
+        // ShadePush::clusterLightCount, here for the passes that bind the buffer without it.
+        uint32_t lampCount;
         // The deferred shade's ray budget, appended LAST (lights_ubo.glsl):
         // sunSoftDistance (m, setSunSoftDistance; 0 = full refinement
         // everywhere), fogMarchSteps (setFogMarchSteps), fogMarchRtRange (m,
@@ -98,7 +101,10 @@ namespace threepp::vulkan::impl {
         float    sunSoftDistance;
         uint32_t fogMarchSteps;
         float    fogMarchRtRange;
-        float    rayBudgetPad;
+        // Lamps at traced hits (hit_lamps.glsl). Bit 8: a lit point or spot light was left
+        // out of pointLights/spotLights above, so hits take their lamps from the
+        // cluster-light buffer. Bits 0-1: the judge switch THREEPP_VK_HIT_LAMPS.
+        uint32_t hitLampInfo;
         uint64_t rayCountAddr;
         uint64_t rayCountPad;
         // The background when it is a colour (bgSolid_): rgb = the colour, a = 1; a = 0 for a
