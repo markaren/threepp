@@ -103,7 +103,7 @@ namespace threepp::vulkan::impl {
         float    fogMarchRtRange;
         // Lamps at traced hits (hit_lamps.glsl). Bit 8: a lit point or spot light was left
         // out of pointLights/spotLights above, so hits take their lamps from the
-        // cluster-light buffer. Bits 0-1: the judge switch THREEPP_VK_HIT_LAMPS.
+        // cluster-light buffer and the lamp grid is built.
         uint32_t hitLampInfo;
         uint64_t rayCountAddr;
         uint64_t rayCountPad;

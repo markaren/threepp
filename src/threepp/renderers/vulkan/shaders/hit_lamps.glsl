@@ -40,8 +40,7 @@
 // and past the grid, every lit lamp of the buffer. There a lamp also weighs
 // nothing past its cullRadius (lampPastReach), where the screen grid gives
 // the primary shade none of it, so a surface and its reflection end a lamp at
-// the same place; a hit that loops lamps (hitLampsLooped) stops there too, so
-// the loop and the selection are estimates of one sum.
+// the same place.
 // Without the grid (the probe rays, the path tracer) the buffer itself is
 // walked and no lamp is cut short. With GI_BOUNCE_LAMP_STRATA defined as well
 // (the probe rays, whose store averages over many frames) a buffer of more
@@ -54,14 +53,10 @@
 const int kReflHitLampExact = 3;
 const int kGiHitLampExact   = 0;
 
-// lights.hitLampInfo (VulkanGpuLayouts.hpp): bit 8 = a lit lamp was left out
-// of the UBO's lists; bits 0-1 = the judge switch THREEPP_VK_HIT_LAMPS (0 = the
-// selection, 1 = hold every hit to the UBO's lists, 2 = loop every lamp, the
-// exact sum the selection is judged against).
-bool lampsPastUbo() {
-    return (lights.hitLampInfo & 0x100u) != 0u && (lights.hitLampInfo & 3u) != 1u;
-}
-bool hitLampsLooped() { return (lights.hitLampInfo & 3u) == 2u; }
+// A lit lamp was left out of the UBO's lists (lights.hitLampInfo bit 8,
+// VulkanGpuLayouts.hpp): hits read the cluster-light buffer, and the lamp
+// grid is built this frame.
+bool lampsPastUbo() { return (lights.hitLampInfo & 0x100u) != 0u; }
 
 // Where a lamp ends for a hit of this shader: at its cullRadius where the
 // lamp grid is read (as the screen grid ends it for a primary), nowhere

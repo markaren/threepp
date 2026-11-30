@@ -1064,10 +1064,9 @@ vec3 analyticNee(const Surf s, vec3 V, inout uint seed, bool sunByPhotons) {
     vec3 lit = vec3(0.0);
     const uint nLights = lights.dirCount + lights.pointCount + lights.spotCount;
     if (nLights == 0u) return lit;
-    const bool allLamps  = lampsPastUbo();
-    const bool loopLamps = allLamps && hitLampsLooped();
-    const bool selLamps  = allLamps && !loopLamps;
-    const bool pickOne   = !allLamps && nLights > 8u;
+    const bool allLamps = lampsPastUbo();
+    const bool selLamps = allLamps;
+    const bool pickOne  = !allLamps && nLights > 8u;
     float wL = 1.0;
     const uint pick = pickOne ? pickAnalyticLight(s.P, seed, wL) : 0xFFFFFFFFu;
     if (pickOne && pick == 0xFFFFFFFFu) return lit;
@@ -1097,9 +1096,9 @@ vec3 analyticNee(const Surf s, vec3 V, inout uint seed, bool sunByPhotons) {
                         * cloudSunTransmittance(s.P, L) * pdSurfaceLightTransmittance(s.P, L);
         lit += fc * col * (vis * wDir);
     }
-    // The selection's lamp, or every lamp: the spot loop below on the cluster
-    // record (a point light's cone term is exactly 1).
-    const uint lampCount = selLamps ? 4u : loopLamps ? lights.lampCount : 0u;
+    // The selection's lamp: the spot loop below on the cluster record (a point
+    // light's cone term is exactly 1).
+    const uint lampCount = selLamps ? 4u : 0u;
     for (uint ci = 0u; ci < lampCount; ++ci) {
         uint  li    = ci;
         float wLamp = 1.0;

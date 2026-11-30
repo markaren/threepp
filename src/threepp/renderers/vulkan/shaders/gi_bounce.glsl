@@ -141,13 +141,11 @@ uint pickAnalyticLight(vec3 P, inout uint seed, out float wPick) {
 vec3 giHitDirect(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool doShadows, inout uint seed) {
     vec3 lit = vec3(0.0);
     const uint nLights = lights.dirCount + lights.pointCount + lights.spotCount;
-    // With lamps past the UBO's lists the hit's lights are the cluster buffer's,
-    // all of them (hit_lamps.glsl): a selection, or every one looped under the
-    // judge switch.
-    const bool allLamps  = lampsPastUbo();
-    const bool loopLamps = allLamps && hitLampsLooped();
-    const bool selLamps  = allLamps && !loopLamps;
-    const bool pickOne   = !allLamps && nLights > 8u;
+    // With lamps past the UBO's lists the hit's lights are a selection out of
+    // the cluster buffer's, all of them (hit_lamps.glsl).
+    const bool allLamps = lampsPastUbo();
+    const bool selLamps = allLamps;
+    const bool pickOne  = !allLamps && nLights > 8u;
     float wL = 1.0;
     const uint pick = pickOne ? pickAnalyticLight(hitP, seed, wL) : 0xFFFFFFFFu;
     HitLights sel = noHitLights();
@@ -167,9 +165,9 @@ vec3 giHitDirect(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool doShadow
         const float vis = doShadows ? shadowVis(shadowOrig, L, 1e30) : 1.0;
         lit += diff * ndl * lights.dirLights[i].color * (vis * wDir * leg);
     }
-    // The selection's lamps, or every lamp: the spot loop below on the cluster
-    // record (a point light's cone term is exactly 1).
-    const uint lampCount = selLamps ? 4u : loopLamps ? lights.lampCount : 0u;
+    // The selection's lamps: the spot loop below on the cluster record (a point
+    // light's cone term is exactly 1).
+    const uint lampCount = selLamps ? 4u : 0u;
     for (uint ci = 0u; ci < lampCount; ++ci) {
         uint  li    = ci;
         float wLamp = 1.0;

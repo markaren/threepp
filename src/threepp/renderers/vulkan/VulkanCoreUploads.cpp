@@ -1519,15 +1519,7 @@ namespace threepp {
         }
         clusterLightCountThisFrame_ = static_cast<uint32_t>(clusterCollect.size());
         ubo.lampCount = clusterLightCountThisFrame_;
-        // THREEPP_VK_HIT_LAMPS: the lamps a traced hit (a reflection, a GI bounce, a probe
-        // ray, a path vertex) is lit by when the scene has lit lamps past the UBO's lists.
-        // 0 (the default): a selection out of all of them (hit_lamps.glsl). 1: the UBO's
-        // eight strongest of each type, as before. 2: every lamp, one shadow ray each, the
-        // exact sum the selection is judged against. A judge switch for the branch: it
-        // goes when the selection is approved or dropped.
-        static const uint32_t hitLampMode =
-                static_cast<uint32_t>(std::clamp(vulkan::env::integer("THREEPP_VK_HIT_LAMPS").value_or(0), 0ll, 2ll));
-        ubo.hitLampInfo = hitLampMode | (litLampPastUbo ? 0x100u : 0u);
+        ubo.hitLampInfo = litLampPastUbo ? 0x100u : 0u;
         lampGridThisFrame_ = litLampPastUbo;
         if (!clusterCollect.empty()) {
             uploadHostVisible(ctx->allocator(), clusterLightsBuffers[frame],

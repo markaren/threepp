@@ -249,12 +249,10 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     // hit takes a selection of them. A sharp one (what real glass reflects,
     // what shows through water) is shaded as a primary is, every light one by
     // one, and nothing after it averages a sample: it loops the lamps of its
-    // lamp-grid cell. The judge switch (hitLampsLooped) loops the whole buffer
-    // at both.
+    // lamp-grid cell.
     const bool allLamps  = gShadingHit && !cellLights && lampsPastUbo();
-    const bool loopLamps = allLamps && hitLampsLooped();
-    const bool selLamps  = allLamps && !loopLamps && cheapHit;
-    const bool gridLamps = allLamps && !loopLamps && !cheapHit;
+    const bool selLamps  = allLamps && cheapHit;
+    const bool gridLamps = allLamps && !cheapHit;
     const bool pickOne   = pickUbo && !allLamps;
     if (pickOne) pickIdx = pickAnalyticLight(P, seed, wPick);
     HitLights sel = noHitLights();
@@ -351,16 +349,14 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     // The same two loops over the cell's unified records (a point light carries
     // the cone sentinel, its spotAtten is exactly 1). One shadow ray for a
     // light that reaches the point, none for one that does not. The records
-    // are the cell's, or (allLamps) the lamps of the hit's selection out of
-    // the whole buffer, or the whole buffer under the judge switch.
-    // A sharp hit's lamp-grid record (kNoLampCell: the buffer itself is walked,
-    // as it is under the judge switch).
+    // are a screen cell's, or (allLamps) the lamps of the hit's selection, or
+    // a sharp hit's lamp-grid record (kNoLampCell: the buffer itself is
+    // walked).
     const uint lampCell  = gridLamps ? lampGridCell(P) : kNoLampCell;
     const uint cellCount = selLamps ? 4u
                          : pc.clusterLightCount == 0u ? 0u
                          : cellLights ? min(clusterGrid[gHitClusterCell], kClusterMaxPerCell)
-                         : gridLamps ? lampListCount(lampCell)
-                         : loopLamps ? pc.clusterLightCount : 0u;
+                         : gridLamps ? lampListCount(lampCell) : 0u;
     for (uint ci = 0u; ci < cellCount; ++ci) {
         uint  li    = ci;
         float wLamp = 1.0;
