@@ -9,6 +9,7 @@
 
 #include <pybind11/numpy.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -83,13 +84,18 @@ namespace threepp_py {
                          if (c != 3 && c != 4)
                              throw std::runtime_error("update_float: channels must be 3 (RGB) or 4 (RGBA)");
                          auto& dst = img.data<float>();
-                         dst.assign(static_cast<size_t>(w) * h * 4, 1.f);
+                         const size_t texels = static_cast<size_t>(w) * h;
+                         if (dst.size() != texels * 4) dst.resize(texels * 4);
                          const float* src = data.data();
-                         for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) {
-                             dst[i * 4 + 0] = src[i * c + 0];
-                             dst[i * 4 + 1] = src[i * c + 1];
-                             dst[i * 4 + 2] = src[i * c + 2];
-                             if (c == 4) dst[i * 4 + 3] = src[i * c + 3];
+                         if (c == 4) {
+                             std::copy_n(src, texels * 4, dst.data());
+                         } else {
+                             for (size_t i = 0; i < texels; ++i) {
+                                 dst[i * 4 + 0] = src[i * 3 + 0];
+                                 dst[i * 4 + 1] = src[i * 3 + 1];
+                                 dst[i * 4 + 2] = src[i * 3 + 2];
+                                 dst[i * 4 + 3] = 1.f;
+                             }
                          }
                          t.needsUpdate();
                      },
@@ -115,13 +121,18 @@ namespace threepp_py {
                          if (c != 3 && c != 4)
                              throw std::runtime_error("update_data: channels must be 3 (RGB) or 4 (RGBA)");
                          auto& dst = img.data<unsigned char>();
-                         dst.assign(static_cast<size_t>(w) * h * 4, 255);
+                         const size_t texels = static_cast<size_t>(w) * h;
+                         if (dst.size() != texels * 4) dst.resize(texels * 4);
                          const std::uint8_t* src = data.data();
-                         for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) {
-                             dst[i * 4 + 0] = src[i * c + 0];
-                             dst[i * 4 + 1] = src[i * c + 1];
-                             dst[i * 4 + 2] = src[i * c + 2];
-                             if (c == 4) dst[i * 4 + 3] = src[i * c + 3];
+                         if (c == 4) {
+                             std::copy_n(src, texels * 4, dst.data());
+                         } else {
+                             for (size_t i = 0; i < texels; ++i) {
+                                 dst[i * 4 + 0] = src[i * 3 + 0];
+                                 dst[i * 4 + 1] = src[i * 3 + 1];
+                                 dst[i * 4 + 2] = src[i * 3 + 2];
+                                 dst[i * 4 + 3] = 255;
+                             }
                          }
                          t.needsUpdate();
                      },
