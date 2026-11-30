@@ -5,6 +5,7 @@
 #include "VulkanCpuPhaseProf.hpp"
 
 #include "threepp/core/Assert.hpp"
+#include "threepp/lights/HemisphereLight.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 
 #include <algorithm>
@@ -5937,9 +5938,28 @@ const VulkanRenderer::Impl::SceneCensus& VulkanRenderer::Impl::sceneCensus(Objec
             c.lights.clear();
             c.sprites.clear();
             c.splats.clear();
+            // A light's kind, by the casts updateLightsUbo's gather asked of it, in that order: a
+            // cast's answer is the dynamic type's, so it is made once per type, as nodeKind does.
+            const auto lightKind = [](Light& l) -> CensusLightKind {
+                static thread_local std::unordered_map<std::type_index, CensusLightKind> kinds;
+                const std::type_index t(typeid(l));
+                if (auto it = kinds.find(t); it != kinds.end()) return it->second;
+                CensusLightKind k = CensusLightKind::Other;
+                if (dynamic_cast<AmbientLight*>(&l)) k = CensusLightKind::Ambient;
+                else if (dynamic_cast<HemisphereLight*>(&l)) k = CensusLightKind::Hemisphere;
+                else if (dynamic_cast<DirectionalLight*>(&l)) k = CensusLightKind::Directional;
+                else if (dynamic_cast<PointLight*>(&l)) k = CensusLightKind::Point;
+                else if (dynamic_cast<SpotLight*>(&l)) k = CensusLightKind::Spot;
+                else if (dynamic_cast<RectAreaLight*>(&l)) k = CensusLightKind::RectArea;
+                kinds.emplace(t, k);
+                return k;
+            };
             auto visit = [&](Object3D& o, bool vis, bool) {
                 const uint32_t kind = nodeKind(o);
-                if (vis && (kind & kNodeLight)) c.lights.push_back(dynamic_cast<Light*>(&o));
+                if (vis && (kind & kNodeLight)) {
+                    Light* const light = dynamic_cast<Light*>(&o);
+                    c.lights.push_back({light, lightKind(*light)});
+                }
                 if (vis && (kind & kNodeSprite)) c.sprites.push_back(dynamic_cast<Sprite*>(&o));
                 if (kind & kNodeSplat) c.splats.push_back(dynamic_cast<SplatCloud*>(&o));
                 return false;

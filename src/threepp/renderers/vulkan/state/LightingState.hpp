@@ -66,6 +66,16 @@ namespace threepp::vulkan::impl {
         std::array<Buffer, kFramesInFlight> clusterLightsBuffers{};// host-visible mapped (CPU fills per frame)
         std::array<Buffer, kFramesInFlight> clusterGridBuffers{};  // device-local (cluster_build writes)
         uint32_t clusterLightCountThisFrame_ = 0;
+        // updateLightsUbo's scratch, cleared where each frame starts it so the lamp list allocates nothing once it
+        // has grown: the point/spot records and each one's light, their sort's index order and luminance key,
+        // and the sorted copies the two lists swap with. updateLightsUbo runs once a frame, on the frame
+        // thread (beginDeferredFrame), and nothing else reads them.
+        std::vector<GpuClusterLight> clusterCollect_;
+        std::vector<Light*>          clusterSrc_;
+        std::vector<uint32_t>        clusterOrder_;
+        std::vector<float>           clusterLum_;
+        std::vector<GpuClusterLight> clusterSortedRecs_;
+        std::vector<Light*>          clusterSortedSrcs_;
         // A lit lamp is left out of the lights UBO's lists this frame: traced hits read the
         // lamp grid, so the cluster build fills it (GpuLightsUbo::hitLampInfo bit 8).
         bool lampGridThisFrame_ = false;
