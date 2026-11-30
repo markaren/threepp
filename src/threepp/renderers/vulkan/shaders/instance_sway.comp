@@ -1,0 +1,112 @@
+#version 450
+// instance_sway.comp — the swaying instances' shear (InstancedMesh::sway,
+// Scene::wind), in two passes over one set:
+//
+//   mode 0, one item an entry: the entry's shear now and at the last frame,
+//           written to the rows the vertex shaders read (sway_rows.glsl).
+//   mode 1, one item a TLAS instance: where the instance's entry sways, its
+//           transform is written anew as that shear applied to the entry's rest
+//           transform. Everything else of the instance stays as the CPU's TLAS
+//           fill (or tlas_gen.comp) wrote it. Recorded after them and before the
+//           TLAS build.
+//
+// The CPU reference of the shear is vulkan::sway::shearAt (SwayMotion.hpp);
+// VulkanRenderer::instanceSwayCheck compares them.
+
+layout(local_size_x = 64) in;
+
+struct SwayInstant {
+    float gustSin[4];
+    float gustCos[4];
+    vec2  dir;
+    float push;
+    float quiver;
+    float strength;
+    float pad0;
+    float pad1;
+    float pad2;
+};
+
+layout(std430, binding = 0) readonly buffer Globals {
+    SwayInstant now;
+    SwayInstant prev;
+    vec4        wave[4];
+} wind;
+
+struct SwayInput {
+    vec4 r0;  // rest world transform, rows
+    vec4 r1;
+    vec4 r2;
+    vec4 foot;// xyz world, w: 1 sways
+    vec4 own; // lean, flutter, rate (rad/s), phase
+};
+layout(std430, binding = 1) readonly buffer Inputs { SwayInput inputs[]; };
+
+struct SwayRow {
+    vec4 foot; // w: 1 sheared
+    vec4 shear;// now (x, z), last frame (x, z)
+};
+layout(std430, binding = 2) buffer Rows { SwayRow rows[]; };
+
+// VkAccelerationStructureInstanceKHR: the transform's rows, then
+// instanceCustomIndex (24 bits) | mask, the SBT offset | flags and the BLAS.
+struct TlasInstance {
+    vec4  r0;
+    vec4  r1;
+    vec4  r2;
+    uvec4 tail;
+};
+layout(std430, binding = 3) buffer Instances { TlasInstance instances[]; };
+
+layout(push_constant) uniform Pc {
+    uint mode;
+    uint count;  // entries (mode 0) or instances (mode 1)
+    uint entries;// rows and inputs there are
+} pc;
+
+float quantized(float rate) {// whole turns an hour: the clock wraps without a jump
+    return floor(rate * 572.957795 + 0.5) / 572.957795;
+}
+
+vec2 shearAt(SwayInstant w, vec2 foot, vec4 own) {
+    float push = 0.55;
+    for (int j = 0; j < 4; ++j) {
+        const float phase = wind.wave[j].x * foot.x + wind.wave[j].y * foot.y + wind.wave[j].z;
+        push += w.gustSin[j] * sin(phase) + w.gustCos[j] * cos(phase);
+    }
+    push *= own.x * w.push;
+    const float a = sin(quantized(own.z) * w.quiver + own.w);
+    const float b = sin(quantized(1.73 * own.z) * w.quiver + 2.73 * own.w);
+    const float c = sin(quantized(1.31 * own.z) * w.quiver + 3.41 * own.w);
+    push += (0.62 * a + 0.38 * b) * own.y * w.strength;
+    const float side = c * own.y * 0.65 * w.strength;
+    return vec2(push * w.dir.x - side * w.dir.y, push * w.dir.y + side * w.dir.x);
+}
+
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+
+    if (pc.mode == 0u) {
+        if (inputs[i].foot.w == 0.0) {
+            rows[i].foot  = vec4(0.0);
+            rows[i].shear = vec4(0.0);
+            return;
+        }
+        const vec4 own  = inputs[i].own;
+        const vec2 foot = inputs[i].foot.xz;
+        rows[i].foot    = vec4(inputs[i].foot.xyz, 1.0);
+        rows[i].shear   = vec4(shearAt(wind.now, foot, own), shearAt(wind.prev, foot, own));
+        return;
+    }
+
+    const uint e = instances[i].tail.x & 0xFFFFFFu;
+    if (e >= pc.entries || inputs[e].foot.w == 0.0) return;
+    const vec2 k  = rows[e].shear.xy;
+    const vec4 r1 = inputs[e].r1;
+    // x' = x + k.x (y - footY), z' = z + k.y (y - footY), on the rest transform.
+    const vec4 dy = vec4(r1.xyz, r1.w - inputs[e].foot.y);
+    instances[i].r0 = inputs[e].r0 + k.x * dy;
+    instances[i].r1 = r1;
+    instances[i].r2 = inputs[e].r2 + k.y * dy;
+}

@@ -86,12 +86,12 @@ namespace threepp::vulkan {
         : ctx_(ctx), transient_(pool), view_(view), retireImage_(std::move(retireImage)), slots_(framesInFlight) {
         // The raster set's shape (VulkanCorePipelines: camera UBO, motion
         // matrices, materials, the bindless albedo maps, DrawInfo, the
-        // GeometryDescs); the shadow shaders read 2, 3, 4 and 5.
+        // GeometryDescs, the sway rows); the shadow shaders read 2 to 6.
         VkDescriptorPoolSize sizes[3]{};
         sizes[0].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         sizes[0].descriptorCount = framesInFlight;
         sizes[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        sizes[1].descriptorCount = framesInFlight * 4u;
+        sizes[1].descriptorCount = framesInFlight * 5u;
         sizes[2].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         sizes[2].descriptorCount = framesInFlight * kMaxMaterialTextures;
         VkDescriptorPoolCreateInfo dpci{};
@@ -234,7 +234,8 @@ namespace threepp::vulkan {
     }
 
     void ShadowMapPass::writeRasterMaterials(uint32_t frame, VkBuffer materials, VkBuffer geometryDescs,
-                                             const VkDescriptorImageInfo* matTex, uint32_t matTexCount) {
+                                             VkBuffer swayRows, const VkDescriptorImageInfo* matTex,
+                                             uint32_t matTexCount) {
         Slot&                  s = slots_[frame];
         VkDescriptorBufferInfo mats{};
         mats.buffer = materials;
@@ -242,7 +243,10 @@ namespace threepp::vulkan {
         VkDescriptorBufferInfo geoms{};
         geoms.buffer = geometryDescs;
         geoms.range  = VK_WHOLE_SIZE;
-        VkWriteDescriptorSet w[3]{};
+        VkDescriptorBufferInfo sway{};
+        sway.buffer = swayRows;
+        sway.range  = VK_WHOLE_SIZE;
+        VkWriteDescriptorSet w[4]{};
         w[0].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[0].dstSet          = s.rasterSet;
         w[0].dstBinding      = 2;
@@ -255,15 +259,21 @@ namespace threepp::vulkan {
         w[1].descriptorCount = 1;
         w[1].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         w[1].pBufferInfo     = &geoms;
-        uint32_t n           = 2;
+        w[2].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[2].dstSet          = s.rasterSet;
+        w[2].dstBinding      = 6;
+        w[2].descriptorCount = 1;
+        w[2].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w[2].pBufferInfo     = &sway;
+        uint32_t n           = 3;
         if (matTex) {
-            w[2].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            w[2].dstSet          = s.rasterSet;
-            w[2].dstBinding      = 3;
-            w[2].descriptorCount = matTexCount;
-            w[2].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            w[2].pImageInfo      = matTex;
-            n                    = 3;
+            w[3].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[3].dstSet          = s.rasterSet;
+            w[3].dstBinding      = 3;
+            w[3].descriptorCount = matTexCount;
+            w[3].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w[3].pImageInfo      = matTex;
+            n                    = 4;
             s.matTexWritten      = true;
         }
         updateDescriptorSets(ctx_.device(), n, w, 0, nullptr);

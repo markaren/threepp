@@ -32,6 +32,7 @@
 #include "state/OcclusionState.hpp"
 #include "state/ParticleState.hpp"
 #include "state/GpuDrivenState.hpp"
+#include "state/SwayState.hpp"
 #include "state/DebugState.hpp"
 #include "state/OverlayState.hpp"
 #include "state/FrameLoopState.hpp"
@@ -211,7 +212,8 @@ namespace threepp {
                                   vulkan::impl::MaterialState,
                                   vulkan::impl::ExposureState,
                                   vulkan::impl::ShadowState,
-                                  vulkan::impl::RenderGraphState {
+                                  vulkan::impl::RenderGraphState,
+                                  vulkan::impl::SwayState {
 
         [[nodiscard]] float physicalExposure() const {
             const float ev100 = std::log2(camAperture_ * camAperture_ / camShutter_ *
@@ -1310,6 +1312,32 @@ namespace threepp {
         VkBuffer uploadLodLevels(uint32_t frame);
         void recordTlasGen(VkCommandBuffer cb, uint32_t frame);
         bool verifyTlasGen(VulkanRenderer::TlasGenCheck& out);
+        // InstancedMesh::sway (VulkanCoreSway.cpp). syncSway: after the scene
+        // build and before the moved-sticky stamp: which spans sway, their
+        // entries' inputs, their bounds' pad and the frame's wind. prepareSway:
+        // post-fence and before prepareTlasGen: this slot's uploads, and the
+        // TLAS refit the sheared transforms need, staged when the CPU staged
+        // none.
+        void syncSway(Object3D& scene);
+        void prepareSway(uint32_t frame);
+        void recordSway(VkCommandBuffer cb, uint32_t frame);
+        void resetSwayHistory() { swayHaveLast_ = false; }
+        // Entry i stands otherwise than last frame by the sway: it leans and the
+        // wind moved, or its rows were written anew in a blowing wind.
+        [[nodiscard]] bool swayEntryMoving(size_t i) const {
+            const auto bit = [i](const std::vector<uint32_t>& bits) {
+                return (i >> 5u) < bits.size() && ((bits[i >> 5u] >> (i & 31u)) & 1u) != 0u;
+            };
+            return (swayMoving_ && bit(swayBits_)) || (swayPoseChanged_ && bit(swayPoseBits_));
+        }
+        [[nodiscard]] float swayPadOf(const Mesh& mesh) const {
+            if (swaySpans_.empty()) return 0.f;
+            const auto it = swaySpans_.find(mesh.id);
+            return it != swaySpans_.end() ? it->second.pad : 0.f;
+        }
+        // The rows the raster set of this slot reads (the dummy row without sway).
+        [[nodiscard]] VkBuffer swayRowsBuffer(uint32_t frame);
+        bool verifyInstanceSway(VulkanRenderer::InstanceSwayCheck& out);
         // The span's record when draw_gen.comp may write its draws (the
         // primary view's eligibility, minus the per-frame conditions), else
         // null. One predicate for buildIndirectDrawData and the frustum cull.

@@ -8,14 +8,36 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace threepp {
+
+    // How the instances of a mesh lean with the scene's wind (Scene::wind): a
+    // shear about each instance's foot, the foot staying put and the rest moving
+    // in proportion to its height above it, by the gust passing where it stands
+    // and a quicker flutter of its own. The Vulkan renderer applies it on the
+    // GPU to what it draws and to what its rays hit alike. The instance matrices
+    // keep the pose at rest: picking, bounds and level of detail see the plant
+    // standing still. Other renderers draw it still.
+    struct InstanceSway {
+        float lean    = 0.f;// sideways travel per metre of height above the foot, in a gust
+        float flutter = 0.f;// the instance's own quiver, per metre of height
+        float flutterHz = 1.f;// its rate; each instance draws its own near it
+        // The foot, in the geometry's frame: the plant's base, which the shear
+        // leaves where it is. Parts of one plant (trunk and crown meshes) given
+        // the same foot sway as one.
+        Vector3 pivot;
+    };
 
     class InstancedMesh: public Mesh {
 
     public:
         std::optional<Sphere> boundingSphere;
         std::optional<Box3> boundingBox;
+
+        // Set to make the instances sway with Scene::wind (Vulkan renderer).
+        // Read every frame, so it can be changed at any time.
+        std::optional<InstanceSway> sway;
 
         InstancedMesh(
                 std::shared_ptr<BufferGeometry> geometry,

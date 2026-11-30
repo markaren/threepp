@@ -1436,9 +1436,9 @@ bool VulkanRenderer::Impl::refreshSpanCullBounds(EntrySpan& sp) {
                             const float s2 = M[8]*M[8] + M[9]*M[9] + M[10]*M[10];
                             const float sMax = std::max(s0, std::max(s1, s2));
                             maxScaleSq = std::max(maxScaleSq, sMax);
-                            sp.cullSpheres[j] = {cx, cy, cz, sp.localRadius * std::sqrt(sMax)};
+                            sp.cullSpheres[j] = {cx, cy, cz, (sp.localRadius + sp.swayPad) * std::sqrt(sMax)};
                         }
-                        const float r = sp.localRadius * std::sqrt(maxScaleSq);
+                        const float r = (sp.localRadius + sp.swayPad) * std::sqrt(maxScaleSq);
                         auto& bb = sp.blockAabbs[bk];
                         for (int k = 0; k < 3; ++k) {
                             bb[k]     = mn[k] - r;
@@ -1476,9 +1476,11 @@ bool VulkanRenderer::Impl::refreshSpanCullBounds(EntrySpan& sp) {
                     const float cx = M[0]*lc[0] + M[4]*lc[1] + M[8]*lc[2] + M[12];
                     const float cy = M[1]*lc[0] + M[5]*lc[1] + M[9]*lc[2] + M[13];
                     const float cz = M[2]*lc[0] + M[6]*lc[1] + M[10]*lc[2] + M[14];
-                    const float hx = std::abs(M[0])*sp.localHalf[0] + std::abs(M[4])*sp.localHalf[1] + std::abs(M[8])*sp.localHalf[2];
-                    const float hy = std::abs(M[1])*sp.localHalf[0] + std::abs(M[5])*sp.localHalf[1] + std::abs(M[9])*sp.localHalf[2];
-                    const float hz = std::abs(M[2])*sp.localHalf[0] + std::abs(M[6])*sp.localHalf[1] + std::abs(M[10])*sp.localHalf[2];
+                    const float ex = sp.localHalf[0] + sp.swayPad, ey = sp.localHalf[1] + sp.swayPad,
+                                ez = sp.localHalf[2] + sp.swayPad;
+                    const float hx = std::abs(M[0])*ex + std::abs(M[4])*ey + std::abs(M[8])*ez;
+                    const float hy = std::abs(M[1])*ex + std::abs(M[5])*ey + std::abs(M[9])*ez;
+                    const float hz = std::abs(M[2])*ex + std::abs(M[6])*ey + std::abs(M[10])*ez;
                     sp.aabbMin[0] = cx - hx; sp.aabbMin[1] = cy - hy; sp.aabbMin[2] = cz - hz;
                     sp.aabbMax[0] = cx + hx; sp.aabbMax[1] = cy + hy; sp.aabbMax[2] = cz + hz;
                 } else {
@@ -1514,9 +1516,9 @@ bool VulkanRenderer::Impl::refreshSpanCullBounds(EntrySpan& sp) {
                             const float s2 = M[8]*M[8] + M[9]*M[9] + M[10]*M[10];
                             const float sMax = std::max(s0, std::max(s1, s2));
                             maxScaleSq = std::max(maxScaleSq, sMax);
-                            sp.cullSpheres[j] = {cx, cy, cz, sp.localRadius * std::sqrt(sMax)};
+                            sp.cullSpheres[j] = {cx, cy, cz, (sp.localRadius + sp.swayPad) * std::sqrt(sMax)};
                         }
-                        const float r = sp.localRadius * std::sqrt(maxScaleSq);
+                        const float r = (sp.localRadius + sp.swayPad) * std::sqrt(maxScaleSq);
                         auto& bb = sp.blockAabbs[bk];
                         auto& cb = sp.chunkAabbs[bk * kCullBlock / kCullChunk];
                         for (int k = 0; k < 3; ++k) {
@@ -5293,6 +5295,10 @@ void VulkanRenderer::Impl::buildRebuildTlas(SceneBuildFrame& sb) {
             rbFlush.stop();
             THREEPP_CPUPROF_NAMED(rbTlas, "scene.R3_buildTlas");
             buildTlas(instances);
+            // The refit's instance array is the TLAS's from here on too: the
+            // sway stages refits on frames the lean fill does not run
+            // (prepareSway), before its first fill after this build.
+            pendingTlasInstances_ = instances;
             rbTlas.stop();
         }
 

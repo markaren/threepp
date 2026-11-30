@@ -72,6 +72,7 @@ layout(location = 9) flat out uint vParticleId;
 layout(location = 10) out vec2 vUv2;
 
 #include "vertex_fetch.glsl"// fetchNormal / fetchUv / fetchColor by device address, kPacked*
+#include "sway_rows.glsl"   // the swaying instances' shear, by entry
 
 void main() {
     const DrawInfo d = draws[gl_InstanceIndex];
@@ -98,13 +99,23 @@ void main() {
     // their own prev-pose buffer captured at the end of the previous frame.
     const vec3 inPrevPos = fetchVec3(d.prevPosAddr != 0ul ? d.prevPosAddr : d.posAddr, vid);
 
-    const vec4 worldPos     = d.model * vec4(inPos,     1.0);
-    const vec4 prevWorldPos = motionMat[d.instanceCustomIndex] * d.model * vec4(inPrevPos, 1.0);
+    vec4 worldPos     = d.model * vec4(inPos,     1.0);
+    vec4 prevWorldPos = motionMat[d.instanceCustomIndex] * d.model * vec4(inPrevPos, 1.0);
 
     // Cofactor = det·(inverse-transpose): correct normals under non-uniform
     // scale, normalize-safe, no per-vertex inverse.
     const mat3 nm = mat3(d.model);
     vWorldNormal = mat3(cross(nm[1], nm[2]), cross(nm[2], nm[0]), cross(nm[0], nm[1])) * inNormal;
+
+    // A swaying instance leans about its foot, now and as it did last frame;
+    // the last frame's foot is the base's motion applied to this one.
+    SwayRow sway;
+    if (swayOf(d.instanceCustomIndex, sway)) {
+        worldPos.xyz = swayPoint(worldPos.xyz, sway.foot.y, sway.shear.xy);
+        const float prevFootY = (motionMat[d.instanceCustomIndex] * vec4(sway.foot.xyz, 1.0)).y;
+        prevWorldPos.xyz = swayPoint(prevWorldPos.xyz, prevFootY, sway.shear.zw);
+        vWorldNormal = swayNormal(vWorldNormal, sway.shear.xy);
+    }
 
     vCurrClipUnjit = cam.currVPunjittered * worldPos;
     vPrevClip      = cam.prevVP           * prevWorldPos;

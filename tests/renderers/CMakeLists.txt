@@ -349,6 +349,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # sways (TAA and the upscalers reproject the grass through them).
     add_vulkan_test(VulkanGrassMotion_test)
 
+    # InstancedMesh::sway on the GPU is the picture of the same shear written
+    # into the instance matrices (raster, traced or mapped shadows, motion
+    # vectors, secondary view, overlay prepass, GPU producers); calm is the
+    # scene at rest, byte for byte.
+    add_vulkan_test(VulkanInstanceSway_test SRC NORT)
+
     # The shared-memory ocean IFFT equals the butterfly path it replaces (to
     # 1e-5 relative RMS) and the transform both have always computed, at every
     # ocean and ripple resolution. Drives water::IFFT directly on its own

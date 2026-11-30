@@ -223,6 +223,13 @@ void VulkanRenderer::Impl::addDeformAndTlasPasses(rg::RenderGraph& g) {
                  }).use(geom, deform);
             }
 
+            // The swaying instances' rows and, for a refit, their transforms
+            // (VulkanCoreSway.cpp), after the CPU's fill and tlas_gen.comp.
+            if (swayRowDispatch_ > 0u || swayTlasPatch_ > 0u) {
+                auto pass = g.addPass("sway", [this](VkCommandBuffer c) { recordSway(c, currentFrame); });
+                swayPass_->declare(g, pass, currentFrame);
+            }
+
             // ── Per-frame TLAS refit ────────────────────────────────────────
             // Recorded here (after every deformable BLAS rebuild above) instead
             // of a mid-frame one-shot drain in ensureSceneBuilt — this is what
@@ -242,8 +249,9 @@ void VulkanRenderer::Impl::addDeformAndTlasPasses(rg::RenderGraph& g) {
                          rg::Access{ctx->asBuildStage2(),
                                     ctx->asReadAccess2(),
                                     VK_IMAGE_LAYOUT_UNDEFINED, false});
-                // The instance buffer, when tlas_gen.comp wrote part of it.
-                if (tlasGenActive_) {
+                // The instance buffer, when tlas_gen.comp or the sway patch
+                // wrote part of it.
+                if (tlasGenActive_ || swayTlasPatch_ > 0u) {
                     pass.use(g.importBuffer("tlas.instances", tlasInstancesBuffers[currentFrame].handle),
                              rg::Access{ctx->asBuildStage2(), VK_ACCESS_2_SHADER_READ_BIT | ctx->asReadAccess2(),
                                         VK_IMAGE_LAYOUT_UNDEFINED, false});
@@ -1087,6 +1095,14 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                                          VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
                                                  VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                                          VK_IMAGE_LAYOUT_UNDEFINED, false};
+            // The swaying instances' rows, which the "sway" pass writes and the
+            // vertex stage reads (sway_rows.glsl).
+            const auto useSwayRows = [&](rg::PassBuilder& pass) {
+                if (swaySpans_.empty() || !swayPass_ || swayPass_->rows(f).handle == VK_NULL_HANDLE) return;
+                pass.use(g.importBuffer("sway.rows", swayPass_->rows(f).handle),
+                         rg::Access{VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                                    VK_IMAGE_LAYOUT_UNDEFINED, false});
+            };
             // ── Shadow maps (ShadowMode::ShadowMaps) ───────────────────────────
             // Every cascade and lamp map of this view, before the G-buffer.
             // The maps are dead between frames (imported UNDEFINED, cleared by
@@ -1128,6 +1144,7 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                          rg::Access{VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
                                     VK_IMAGE_LAYOUT_UNDEFINED, false});
                 pass.use(g.importMemory(kSceneGeometry), kVertexRead);
+                useSwayRows(pass);
             }
             {
                 auto pass = g.addPass("gbuffer", [this](VkCommandBuffer c) { recordGbufferRaster(c); });
@@ -1158,6 +1175,7 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                 // The ParticleField draws: device-written instance counts and
                 // positions pulled by address (recordParticleFieldDraws).
                 useParticleFields(g, pass, true);
+                useSwayRows(pass);
             }
 
             // ── MSAA dominant-sample resolve (setGbufferMsaa 2|4) ──────────
@@ -1208,6 +1226,7 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                              rg::sampled(kDepthRO, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT));
                 } else {
                     pass.use(g.importMemory(kSceneGeometry), kVertexRead);
+                    useSwayRows(pass);
                 }
             }
 }

@@ -110,8 +110,9 @@ namespace threepp::vulkan {
         // Bindings 2 (the material table), 5 (the GeometryDescs, whose flags
         // word names an entry's record) and, when matTex is given, 3
         // (the bindless albedo maps) of the slot's raster set: the shadow
-        // fragment shader's alpha test reads them.
-        void writeRasterMaterials(uint32_t frame, VkBuffer materials, VkBuffer geometryDescs,
+        // fragment shader's alpha test reads them. Binding 6: the sway rows,
+        // for the vertex shader.
+        void writeRasterMaterials(uint32_t frame, VkBuffer materials, VkBuffer geometryDescs, VkBuffer swayRows,
                                   const VkDescriptorImageInfo* matTex, uint32_t matTexCount);
 
         // This frame's layers, in record order: the cascades, then the spots,

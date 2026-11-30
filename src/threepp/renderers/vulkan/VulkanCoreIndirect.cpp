@@ -396,7 +396,7 @@ namespace threepp {
                 d.localCenter[0] = sp.localCenter[0];
                 d.localCenter[1] = sp.localCenter[1];
                 d.localCenter[2] = sp.localCenter[2];
-                d.localRadius    = sp.localRadius;
+                d.localRadius    = sp.localRadius + sp.swayPad;
                 gpuPlans.push_back(gp);
             }
         }
@@ -524,7 +524,7 @@ namespace threepp {
                     const Vector3 c = box.getCenter();
                     const Vector3 h = box.getSize() * 0.5f;
                     center[0] = c.x; center[1] = c.y; center[2] = c.z;
-                    half[0]   = h.x; half[1]   = h.y; half[2]   = h.z;
+                    half[0] = h.x + sp.swayPad; half[1] = h.y + sp.swayPad; half[2] = h.z + sp.swayPad;
                     boundsValid = true;
                 }
                 const auto& dr = geom->drawRange;
@@ -878,6 +878,9 @@ namespace threepp {
                 memoBoundsValid = f->boundsValid;
                 std::copy(f->center, f->center + 3, memoCenter);
                 std::copy(f->half, f->half + 3, memoHalf);
+                // A swaying mesh leans past its box (the occlusion cull's boxes).
+                if (const float pad = swayPadOf(*en.mesh); pad > 0.f)
+                    for (float& h : memoHalf) h += pad;
                 memoDrawStart   = f->drawStart;
                 memoDrawCount   = f->drawCount;
                 memoWantCull    = f->wantCull;
