@@ -199,12 +199,13 @@ namespace threepp::vulkan {
                    oceanSpawn = VK_NULL_HANDLE, mcCount = VK_NULL_HANDLE, mcEmit = VK_NULL_HANDLE,
                    mcTail = VK_NULL_HANDLE, mcBubbles = VK_NULL_HANDLE, bin = VK_NULL_HANDLE, pressureArgs = VK_NULL_HANDLE,
                    curvature = VK_NULL_HANDLE, densityProject = VK_NULL_HANDLE, surfaceRedistance = VK_NULL_HANDLE,
-                   surfaceLevel = VK_NULL_HANDLE, blocks = VK_NULL_HANDLE, body = VK_NULL_HANDLE;
+                   surfaceLevel = VK_NULL_HANDLE, blocks = VK_NULL_HANDLE, body = VK_NULL_HANDLE, push = VK_NULL_HANDLE,
+                   g2pBodies = VK_NULL_HANDLE;
         [[nodiscard]] bool ok() const {
             return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE && mcBubbles != VK_NULL_HANDLE && bin != VK_NULL_HANDLE &&
                    pressureArgs != VK_NULL_HANDLE && curvature != VK_NULL_HANDLE && densityProject != VK_NULL_HANDLE &&
                    surfaceRedistance != VK_NULL_HANDLE && surfaceLevel != VK_NULL_HANDLE && blocks != VK_NULL_HANDLE &&
-                   body != VK_NULL_HANDLE;
+                   body != VK_NULL_HANDLE && push != VK_NULL_HANDLE && g2pBodies != VK_NULL_HANDLE;
         }
 
     private:
@@ -259,10 +260,11 @@ namespace threepp::vulkan {
             VkBuffer divergence = VK_NULL_HANDLE;// before the projection
             VkBuffer cells     = VK_NULL_HANDLE;
             VkBuffer surface   = VK_NULL_HANDLE;
-            // Two vec4 a body (kLiquidMaxBodies): the water's impulse on it over the last frame that stepped and that
-            // frame's seconds (w), its angular impulse about the body's pivot. Null before the first frame with one.
+            // Two vec4 a body (kLiquidMaxBodies), then two for the box's walls and every other solid: the water's impulse
+            // on it over the last frame that stepped and that frame's seconds (w), its angular impulse about the body's
+            // pivot (the box's middle for the rest). Null before the first frame with a body.
             VkBuffer bodyPush  = VK_NULL_HANDLE;
-            // Eight vec4 a body: the pose and motion of one the water moves (liquid_body.comp's pass 5).
+            // Eight vec4 a body: the pose and motion of one the water moves (liquid_body.comp's pass 4).
             VkBuffer bodyState = VK_NULL_HANDLE;
         };
         [[nodiscard]] Buffers latest() const {
@@ -297,9 +299,9 @@ namespace threepp::vulkan {
         void gridDispatch(VkCommandBuffer cb, std::uint32_t x, std::uint32_t y, std::uint32_t z) const;
         // The bodies' lattices for time `stepT` from the frame's (liquid_body.comp's three passes, body by body).
         void buildBodies(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT, bool withFree);
-        // The water's push on each body in the step that has just solved its pressure, added to the frame's
-        // (liquid_body.comp's passes 3 and 4).
-        void pushOfWater(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT);
+        // The step's push on the bodies (summed by liquid_push.comp and liquid_g2p.comp) added to the frame's, and the
+        // bodies the water moves moved by it (liquid_body.comp's passes 3 and 4).
+        void pushOfWater(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan);
         // The bodies' buffers for this many vertices, triangles and voxels, made at the first frame that has a body,
         // with room to spare (they are never made again: a frame that needs more drops bodies or coarsens voxels).
         bool ensureBodies(std::size_t vertices, std::size_t triangles, std::size_t voxels);
@@ -315,7 +317,8 @@ namespace threepp::vulkan {
                 mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{}, binCount_{}, binOffset_{}, binBlocks_{}, binRank_{},
                 binSorted_{}, pList_{}, pArgs_{}, curvature_{}, densityQ_{}, densityRhs_{}, columns_{}, blockFlags_{},
                 blockList_{}, resetList_{}, blockArgs_{}, surfTmp_{}, mcPhi_{}, bodyPos_[2]{}, bodyTri_{}, bodyKey_{},
-                bodyWind_{}, bodyField_{}, bodyPart_{}, bodyPush_{}, bodyState_{};
+                bodyWind_{}, bodyField_{}, bodyPush_{}, bodyState_{},
+                bodyImpulse_{};
         // The bodies: the room their buffers were made with, which of bodyPos_ holds the vertices now (the other the
         // last frame's), the triangles bodyTri_ holds, the vertices the last frame that stepped gave (4 floats
         // each), the lattices that frame built (a frame with no step reads them), and whether the buffers failed.

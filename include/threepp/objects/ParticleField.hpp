@@ -821,7 +821,8 @@ namespace threepp {
         // the water it meets face on, and a hub turning about its own axis
         // stirs none (the grid's cells would grip it like a gear). Where any
         // body pushes the water it drags it along as well, by up to four times
-        // the push (its grip): a blade coming out of the water lifts some. In
+        // the push (its grip, felt by the body too): a blade coming out of the
+        // water lifts some. In
         // straight lines alone a propeller turned a third of a turn a frame
         // would cut across its own circle, its blades half as long midway. A
         // turning body holds the step to one in which its fastest point moves
@@ -834,11 +835,20 @@ namespace threepp {
         // through the steps by the turn and the move its two poses show; one
         // that bends (a soft body, a character) is built again every step,
         // where it stands in it. THE
-        // WATER'S PUSH on each body, its pressure over the body's surface, is
-        // summed every step and given as means over the frame by
-        // VulkanRenderer::readGridLiquid (GridLiquidState::bodyForce, and
-        // bodyTorque about its `pivot`): a still body's buoyancy, a
-        // propeller's thrust and the torque against its turn. A body with a
+        // WATER'S PUSH on each body is taken where the water receives it, so
+        // that what the water gains the body loses: what the grid's faces
+        // within a cell of it give up (the pressure there and beyond, the
+        // velocity the body puts on them) and what the particles it turns
+        // back give up, its grip included. It is summed every step and given
+        // as means over the frame by VulkanRenderer::readGridLiquid
+        // (GridLiquidState::bodyForce and bodyTorque about its `pivot`, and
+        // for the box's walls and the other solids wallForce): a still body's
+        // buoyancy (within 1.5 % for a ball 13 cells across and plates 2 and
+        // 3 cells thick, the weight of the water beside a solid taken by the
+        // space it fills), a propeller's thrust and the torque against its
+        // turn. Along the level a closed tank's momentum balances against
+        // these sums but for the water's own errors, at its free surface and
+        // within half a cell of the walls. A body with a
         // MASS is the water's to move: from where its positions put it at its
         // start (a reset, its first frame, a frame whose vertex count
         // changed), its centre of mass at `pivot` and at rest, the solver

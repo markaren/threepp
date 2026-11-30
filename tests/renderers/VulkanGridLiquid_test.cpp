@@ -12,10 +12,13 @@
 //                    does; restarted shallow again, nothing of the larger surface is left over it
 //   D  turning paddle a flat blade turned 150 degrees a frame under still water (Body::angularVelocity): after every
 //                    frame no particle lies inside it and none is lost, and the water round it turns its way
-//   E  water's push  a ball held under still water and a box held half in it (GridLiquidState::bodyForce): each is
-//                    pushed up by the weight of the water it puts aside (Archimedes), and not sideways or round
+//   E  water's push  a ball held under still water, a box held half in it and two thin plates under it
+//                    (GridLiquidState::bodyForce): each is pushed up by the weight of the water it puts aside
+//                    (Archimedes), the ball and the box not sideways or round
 //   F  floating board a pine board let go too high on still water, the water's to move (Body::mass), read at 30
 //                    frames a second: it settles level with the share of it under the water its density gives
+//   G  momentum      a plate rowed in a closed tank, under water and through the surface: the water gains what the
+//                    solids' pushes (bodyForce, wallForce) and gravity give it, to a few percent of the plate's push
 //
 // Every case prints its numbers before its verdict, so a failure says by how much. An argument runs only the cases
 // it names: `VulkanGridLiquid_test B`.
@@ -462,6 +465,15 @@ namespace {
         box.pivot = boxAt;
         gl.bodies.push_back(ball);
         gl.bodies.push_back(box);
+        // Two thin plates held under water beside them, 3.2 and 2 cells thick, 4 x 5 cm.
+        const float   thin[2]{0.01f, 0.00625f};
+        const Vector3 thinAt[2]{{0.005f, 0.07f, 0.f}, {-0.012f, 0.07f, 0.055f}};
+        for (int k = 0; k < 2; ++k) {
+            Body plate = boxBody(Vector3(0.5f * thin[k], 0.02f, 0.025f));
+            for (auto& q : plate.positions) q += thinAt[k];
+            plate.pivot = thinAt[k];
+            gl.bodies.push_back(plate);
+        }
         // The ball's volume, from its own triangles.
         double vBall = 0.0;
         for (std::size_t k = 0; k + 2 < ball.indices.size(); k += 3) {
@@ -476,8 +488,8 @@ namespace {
             rig.render();
         }
         State s;
-        if (!rig.renderer.readGridLiquid(*field, s) || s.bodyForce.size() != 2) {
-            check(false, "E: the water's push on both bodies could be read");
+        if (!rig.renderer.readGridLiquid(*field, s) || s.bodyForce.size() != 4) {
+            check(false, "E: the water's push on the bodies could be read");
             rig.scene.remove(*field);
             return;
         }
@@ -511,6 +523,12 @@ namespace {
         check(std::abs(fx.y - boxUp) < 0.05 * boxUp, "E: the box half in the water is pushed up by the water it puts aside (5 %)");
         check(std::hypot(fb.x, fb.z) < 0.03 * ballUp && std::hypot(fx.x, fx.z) < 0.03 * boxUp, "E: neither is pushed sideways");
         check(tb.length() < 0.02 * ballUp * rad && tx.length() < 0.02 * boxUp * side, "E: neither is turned");
+        for (int k = 0; k < 2; ++k) {
+            const double up = rhoG * double(thin[k]) * 0.04 * 0.05, got = double(s.bodyForce[2 + k].y);
+            std::printf("  a plate %.1f cells thick: pushed up %.4f N, the weight of the water it puts aside %.4f N\n",
+                        double(thin[k] / s.cellSize), got, up);
+            check(std::abs(got - up) < 0.04 * up, "E: a thin plate is pushed up by the weight of the water it puts aside (4 %)");
+        }
         rig.scene.remove(*field);
         rig.render();
     }
@@ -601,6 +619,78 @@ namespace {
         rig.render();
     }
 
+    // G: a closed tank's momentum against what gravity gave it and what its solids took from it (bodyForce and
+    // wallForce), with a plate rowed to and fro in it: whatever is left over along the tank came from nowhere.
+    void caseMomentum(Rig& rig) {
+        std::printf("\nG  momentum balance\n");
+        const double  kDt = 4.0 * double(1.f / 240.f);// a frame: four whole steps of the solver's
+        constexpr int kSettle = 30, kFrames = 120;
+        struct Run {
+            const char* name;
+            float       y;
+            double      most;// the momentum left over, at most this share of the push along x
+        };
+        for (const Run& run : {Run{"under water", 0.07f, 0.015}, Run{"through the surface", 0.15f, 0.03}}) {
+            auto  field = tank(rig, 40, 1.f / 240.f);// 5 mm cells
+            auto& gl    = field->gridLiquid();
+            gl.surfaceTension = 0.f;// the surface's own pull is on no solid
+            // A plate 1 x 4 x 5 cm, from x = -4 cm to +4 cm and back every second after half a second's rest.
+            const Vector3 half(0.005f, 0.02f, 0.025f), at(-0.04f, run.y, 0.f);
+            Body          plate = boxBody(half);
+            for (auto& p : plate.positions) p += at;
+            plate.pivot = at;
+            gl.bodies.push_back(plate);
+            const double t0 = kSettle * kDt;
+            gl.time         = 0.0;
+            rig.render();
+            Vector3 p0, taken;
+            double  given = 0.0, worstX = 0.0, worstZ = 0.0;
+            int     first = -1;
+            bool    read  = true;
+            for (int f = 1; f <= kSettle + kFrames; ++f) {
+                const double t  = f * kDt + 1e-9;
+                const float  dx = t > t0 ? 0.04f * float(1.0 - std::cos(2.0 * math::PI * (t - t0))) : 0.f;
+                for (std::size_t k = 0; k < plate.positions.size(); ++k)
+                    gl.bodies[0].positions[k] = plate.positions[k] + Vector3(dx, 0.f, 0.f);
+                gl.bodies[0].pivot = at + Vector3(dx, 0.f, 0.f);
+                gl.time            = t;
+                rig.render();
+                if (f < kSettle) continue;
+                State s;
+                if (!rig.renderer.readGridLiquid(*field, s, true, false) || s.bodyForce.size() != 1) {
+                    read = false;
+                    break;
+                }
+                const double m = 1000.0 * std::pow(double(s.cellSize), 3) / 8.0;// a particle's mass
+                double       px = 0.0, pz = 0.0;
+                for (std::size_t i = 0; i < s.particles; ++i) {
+                    if (s.positions[4 * i + 3] < 0.f) continue;
+                    px += s.velocities[3 * i];
+                    pz += s.velocities[3 * i + 2];
+                }
+                const Vector3 p(float(px * m), 0.f, float(pz * m));
+                if (first < 0) {
+                    first = f;
+                    p0    = p;
+                    continue;
+                }
+                taken.addScaledVector(s.bodyForce[0] + s.wallForce, float(kDt));
+                given += std::abs(double(s.bodyForce[0].x)) * kDt;
+                worstX = std::max(worstX, std::abs(double(p.x - p0.x + taken.x)));
+                worstZ = std::max(worstZ, std::abs(double(p.z - p0.z + taken.z)));
+            }
+            std::printf("  a plate rowed %s: %.4f N s of push along x; left over at worst x %.5f, z %.5f N s (%.1f %% and "
+                        "%.1f %% of it)\n",
+                        run.name, given, worstX, worstZ, 100.0 * worstX / std::max(given, 1e-9),
+                        100.0 * worstZ / std::max(given, 1e-9));
+            check(read && given > 0.05, std::string("G: a plate rowed ") + run.name + " pushes the water, read every frame");
+            check(std::max(worstX, worstZ) < run.most * given,
+                  std::string("G: rowed ") + run.name + ", the water's momentum and the solids' push balance");
+            rig.scene.remove(*field);
+            rig.render();
+        }
+    }
+
 }// namespace
 
 int main(int argc, char** argv) {
@@ -627,6 +717,7 @@ int main(int argc, char** argv) {
     if (want('D')) caseTurningPaddle(rig);
     if (want('E')) caseWaterPush(rig);
     if (want('F')) caseFloatingBoard(rig);
+    if (want('G')) caseMomentum(rig);
 
     std::printf("\n");
     if (vulkan::validationActive()) {

@@ -333,9 +333,13 @@ namespace threepp {
             std::vector<float>     divergence;   // 1 per cell (with readGrid): 1/s, before the last projection
             std::vector<float>     velocity;     // 4 per face texel (with readGrid), m/s
             // The water's push on each body the last frame that stepped used (the first of GridLiquid::bodies, in
-            // order), as means over that frame's steps: the force (N) and its torque about the body's `pivot` (N m).
-            // A still body's buoyancy, a propeller's thrust and the torque against its turn.
+            // order), as means over that frame's steps: the force (N) and its torque about the body's `pivot` (N m),
+            // what the water beside the body gave up to it (GridLiquid's BODIES). A still body's buoyancy, a
+            // propeller's thrust and the torque against its turn.
             std::vector<Vector3>   bodyForce, bodyTorque;
+            // The water's push, over the same steps, on everything that is not a body (the box's walls and the other
+            // solids): zero without a body in the box.
+            Vector3                wallForce;
             // Where each body the water moves (GridLiquid::Body::mass) is at the end of the last frame that stepped:
             // its centre of mass, its turn from its start, its velocity and angular velocity (for a body the host
             // poses: its pivot at its start, unturned, still).

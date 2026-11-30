@@ -1,6 +1,7 @@
 #version 460
 #extension GL_GOOGLE_include_directive : enable
 #include "liquid_common.glsl"
+#include "liquid_impulse.glsl"
 
 // THE BODIES (GridLiquid::Body): body pc.parity's signed distance and its surface's velocity on its lattice, for the
 // step's time (gStepT: its vertices back along their frame's move), in three passes.
@@ -18,19 +19,12 @@
 //           round it: above 0 inside), its distance and velocity from its nearest triangle (the closest point on it,
 //           its vertices' velocities by their weights there), or beyond the band of every triangle the band and the
 //           body's mean velocity.
-//   pc.n 3  THE WATER'S PUSH on the body, a workgroup a triangle at the step's pose: the water's pressure on it
-//           (sampled a cell out along its normal, from the cells round there that are water or air, and carried back
-//           to the triangle by the water's weight over that cell, so a still body has exactly its buoyancy) times its
-//           area, against its normal, and that force's torque about the body's pivot, as impulses over the step; the
-//           triangle's sums into pc.a0. A triangle wider than a cell is taken in as many equal pieces as make each of
-//           them a cell or less across (at most 24 a side), shared among the workgroup's threads: a box's face is two
-//           triangles, and the pressure at their two middles put a third of the turn a tilted floor of water gives
-//           into a board, too little to right it (and one thread a triangle walking all of a board's pieces kept the
-//           step waiting on it).
-//   pc.n 4  one workgroup: the step's sums added up, always in the same order, into the frame's (pc.a1, the body's
-//           two vec4: impulse and seconds, angular impulse), and for a body the water moves into its state as the
-//           step's.
-//   pc.n 5  one thread, a body the water moves (Body::mass): moved over the step by the step's push and its weight
+//   pc.n 3  one thread, THE WATER'S PUSH on slot pc.parity (a body, or past them the box's walls and every other solid)
+//           over the step: its sums (liquid_impulse.glsl: what the water beside it gave up, from the grid's faces,
+//           liquid_push.comp, and from the particles it turned back, liquid_g2p.comp) added into the frame's (pc.a1,
+//           two vec4 a slot: impulse and seconds, angular impulse) and cleared; for a body the water moves into its
+//           state as the step's too.
+//   pc.n 4  one thread, a body the water moves (Body::mass): moved over the step by the step's push and its weight
 //           (semi-implicit Euler; a stand-in for the water it drags, half the water it could put aside and that water's
 //           share of its inertia, given its own last acceleration back, so the push a step late on it does not feed a
 //           light body's bob or roll), and kept a cell inside the box's walls by its bounds' corners.
@@ -41,46 +35,6 @@
 // rigidly over the frame (bodyPosed: a propeller), round its pivot as the frame poses it.
 
 layout(local_size_x = 64) in;
-
-shared vec4 sPush[64], sTurn[64];
-
-// The water's pressure as the solve holds it (times the step over the water's density) at world point w: over the cell
-// centres round it, the water's cells and the air's (at zero), not the solids' (which hold none); `wet` the share of
-// those weights that is water.
-float pressureAt(vec3 w, out float wet) {
-    const vec3  g  = (w - gBox) / gH - 0.5;
-    const ivec3 c0 = ivec3(floor(g));
-    const vec3  f  = g - vec3(c0);
-    UintBuf     C  = UintBuf(G.cells);
-    FloatBuf    P  = FloatBuf(G.pressure);
-    float       sum = 0.0, all = 0.0, water = 0.0;
-    for (int k = 0; k < 8; ++k) {
-        const ivec3 o = ivec3(k & 1, (k >> 1) & 1, k >> 2), c = c0 + o;
-        if (!inCells(c)) continue;
-        const uint kind = C.v[cellIdx(c)];
-        if (kind == 2u) continue;
-        const vec3  t  = mix(1.0 - f, f, vec3(o));
-        const float wk = t.x * t.y * t.z;
-        all += wk;
-        if (kind == 1u) {
-            sum += wk * P.v[cellIdx(c)];
-            water += wk;
-        }
-    }
-    wet = all > 0.0 ? water / all : 0.0;
-    return all > 0.0 ? sum / all : 0.0;
-}
-
-// The workgroup's sPush and sTurn summed into their first entries (a tree, the same order every time).
-void sumShared() {
-    for (uint s = 32u; s > 0u; s >>= 1u) {
-        if (gl_LocalInvocationIndex < s) {
-            sPush[gl_LocalInvocationIndex] += sPush[gl_LocalInvocationIndex + s];
-            sTurn[gl_LocalInvocationIndex] += sTurn[gl_LocalInvocationIndex + s];
-        }
-        barrier();
-    }
-}
 
 // The point of triangle abc nearest p, as weights of a, b and c (Ericson, Real-Time Collision Detection 5.1.5).
 vec3 nearestOnTriangle(vec3 p, vec3 a, vec3 b, vec3 c) {
@@ -163,6 +117,28 @@ uint flatId() { return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_Nu
 
 void main() {
     setup();
+    if (pc.n == 3u) {// slot pc.parity's push over the step
+        if (gl_LocalInvocationIndex != 0u) return;
+        const int   slot = int(pc.parity);
+        const float unit = 125.0 * gH * gH * gH;// one particle's mass, kg
+        vec3        J, T;
+        for (int k = 0; k < 3; ++k) {
+            J[k] = impRead(pc.a0, 6 * slot + k) * unit;
+            T[k] = impRead(pc.a0, 6 * slot + 3 + k) * unit;
+        }
+        ImpBuf Q = ImpBuf(pc.a0);
+        for (int k = 0; k < 12; ++k) Q.w[12 * slot + k] = 0u;
+        Vec4Buf A = Vec4Buf(pc.a1);
+        A.v[2u * pc.parity]      += vec4(J, gDt);
+        A.v[2u * pc.parity + 1u] += vec4(T, 0.0);
+        if (slot < kImpStatic && bodyFree(G.bodies[slot])) {
+            Vec4Buf    S = Vec4Buf(G.bodyState);
+            const uint s = bodySlot(G.bodies[slot]);
+            S.v[s + 6u]  = vec4(J, gDt);
+            S.v[s + 7u]  = vec4(T, 0.0);
+        }
+        return;
+    }
     const LBody B = G.bodies[pc.parity];
     UintBuf     K = UintBuf(G.bodyKey);
     IntBuf      W = IntBuf(G.bodyWind);
@@ -237,76 +213,7 @@ void main() {
         return;
     }
 
-    if (pc.n == 3u) {
-        const uint t    = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-        vec3       push = vec3(0.0), turn = vec3(0.0);
-        const vec3 pivot = bodyFree(B) ? Vec4Buf(G.bodyState).v[bodySlot(B)].xyz : B.pivot.xyz;
-        if (t < B.mesh.w) {
-            const uint  base = 3u * (B.mesh.z + t);
-            const vec3  a = bodyVertex(B, T.v[base]), b = bodyVertex(B, T.v[base + 1u]), c = bodyVertex(B, T.v[base + 2u]);
-            const vec3  cr = cross(b - a, c - a);
-            const float l  = length(cr);
-            if (l > 0.0) {
-                const vec3  n    = cr / l;
-                const float edge = max(length(b - a), max(length(c - b), length(a - c)));
-                const int   k    = clamp(int(ceil(edge / gH)), 1, 24);
-                // Each piece's share of the step's impulse, p dt A = (p dt / rho) rho A, against the normal.
-                const vec3 dA = -1000.0 * (0.5 * l / float(k * k)) * n;
-                // The k^2 equal pieces, the threads taking the k x k (i, j) in turn: (i, j) pointing one way where
-                // i + j < k, and the one between pointing the other where i + j < k - 1, each sampled at its middle.
-                for (int q = int(gl_LocalInvocationIndex); q < k * k; q += 64) {
-                    const int i = q / k, j = q % k;
-                    for (int h = 0; h < 2; ++h) {
-                        if (i + j >= k - h) break;
-                        const vec2  uv = (vec2(i, j) + (h == 0 ? 1.0 / 3.0 : 2.0 / 3.0)) / float(k);
-                        const vec3  x  = a + (b - a) * uv.x + (c - a) * uv.y;
-                        float       wet;
-                        const float pOut = pressureAt(x + n * gH, wet);
-                        // Back to the piece by the water's weight over the cell between (p grows by rho g along -g):
-                        // the pressure there in still water.
-                        const vec3 p = max(pOut - gDt * dot(gGravity, n) * gH * wet, 0.0) * dA;
-                        push += p;
-                        turn += cross(x - pivot, p);
-                    }
-                }
-            }
-        }
-        sPush[gl_LocalInvocationIndex] = vec4(push, 0.0);
-        sTurn[gl_LocalInvocationIndex] = vec4(turn, 0.0);
-        barrier();
-        sumShared();
-        if (gl_LocalInvocationIndex == 0u && t < B.mesh.w) {// past the triangles: a row's spare workgroups
-            Vec4Buf Q        = Vec4Buf(pc.a0);
-            Q.v[2u * t]      = sPush[0];
-            Q.v[2u * t + 1u] = sTurn[0];
-        }
-        return;
-    }
     if (pc.n == 4u) {
-        const uint parts = B.mesh.w;
-        Vec4Buf    Q     = Vec4Buf(pc.a0);
-        vec4       push = vec4(0.0), turn = vec4(0.0);
-        for (uint k = gl_LocalInvocationIndex; k < parts; k += 64u) {
-            push += Q.v[2u * k];
-            turn += Q.v[2u * k + 1u];
-        }
-        sPush[gl_LocalInvocationIndex] = push;
-        sTurn[gl_LocalInvocationIndex] = turn;
-        barrier();
-        sumShared();
-        if (gl_LocalInvocationIndex == 0u) {
-            Vec4Buf A           = Vec4Buf(pc.a1);
-            A.v[2u * pc.parity]      += vec4(sPush[0].xyz, gDt);
-            A.v[2u * pc.parity + 1u] += vec4(sTurn[0].xyz, 0.0);
-            if (bodyFree(B)) {
-                Vec4Buf S                = Vec4Buf(G.bodyState);
-                S.v[bodySlot(B) + 6u]    = vec4(sPush[0].xyz, gDt);
-                S.v[bodySlot(B) + 7u]    = vec4(sTurn[0].xyz, 0.0);
-            }
-        }
-        return;
-    }
-    if (pc.n == 5u) {
         if (gl_LocalInvocationIndex != 0u || !bodyFree(B)) return;
         Vec4Buf    S  = Vec4Buf(G.bodyState);
         const uint s0 = bodySlot(B);

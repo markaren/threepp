@@ -37,6 +37,8 @@
 #include "threepp/renderers/vulkan/shaders/liquid_surface_redistance.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_surface_level.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_body.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_g2p.comp.bodies.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_push.comp.spv.h"
 
 #include "threepp/extras/pointcloud/MarchingCubes.hpp"
 #include "threepp/math/MathUtils.hpp"
@@ -141,6 +143,8 @@ LiquidPipelines::LiquidPipelines(VulkanContext& ctx) : ctx_(ctx) {
             make(kLiquidSurfaceRedistanceCompSpv, sizeof(kLiquidSurfaceRedistanceCompSpv), "liquid_surface_redistance");
     surfaceLevel = make(kLiquidSurfaceLevelCompSpv, sizeof(kLiquidSurfaceLevelCompSpv), "liquid_surface_level");
     body         = make(kLiquidBodyCompSpv, sizeof(kLiquidBodyCompSpv), "liquid_body");
+    push         = make(kLiquidPushCompSpv, sizeof(kLiquidPushCompSpv), "liquid_push");
+    g2pBodies    = make(kLiquidG2pBodiesCompSpv, sizeof(kLiquidG2pBodiesCompSpv), "liquid_g2p_bodies");
 }
 
 LiquidPipelines::~LiquidPipelines() {
@@ -148,7 +152,7 @@ LiquidPipelines::~LiquidPipelines() {
     for (VkPipeline p : {solid, seed, emit, p2g, grid, diverge, pressure, project, extrapolate, g2p, surfaceSplat,
                          surfaceResolve, surfaceSmooth, whiteCount, scan, whiteSpawn, whiteUpdate, oceanMark, oceanFree,
                          oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail, mcBubbles, bin, pressureArgs, curvature, densityProject,
-                         surfaceRedistance, surfaceLevel, blocks, body})
+                         surfaceRedistance, surfaceLevel, blocks, body, push, g2pBodies})
         if (p) vkDestroyPipeline(d, p, nullptr);
     if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
 }
@@ -241,7 +245,7 @@ LiquidGrid::~LiquidGrid() {
                       &mcOffset_, &mcBlocks_, &meshRing_, &binCount_, &binOffset_, &binBlocks_, &binRank_, &binSorted_,
                       &pList_, &pArgs_, &curvature_, &densityQ_, &densityRhs_, &columns_, &blockFlags_, &blockList_,
                       &resetList_, &blockArgs_, &surfTmp_, &mcPhi_, &bodyPos_[0], &bodyPos_[1], &bodyTri_, &bodyKey_,
-                      &bodyWind_, &bodyField_, &bodyPart_, &bodyPush_, &bodyState_})
+                      &bodyWind_, &bodyField_, &bodyPush_, &bodyState_, &bodyImpulse_})
         destroyBuffer(ctx_.allocator(), *b);
 }
 
@@ -264,15 +268,16 @@ bool LiquidGrid::ensureBodies(std::size_t vertices, std::size_t triangles, std::
     mk(bodyKey_, VkDeviceSize(bodyVoxCap_) * 4);
     mk(bodyWind_, VkDeviceSize(bodyVoxCap_) * 4);
     mk(bodyField_, VkDeviceSize(bodyVoxCap_) * 16);
-    mk(bodyPart_, VkDeviceSize(bodyTriCap_) * 32);// pushOfWater: a triangle's sums, two vec4
-    bodyPush_ = createBuffer(ctx_.allocator(), ctx_.device(), VkDeviceSize(kLiquidMaxBodies) * 32,
+    bodyPush_ = createBuffer(ctx_.allocator(), ctx_.device(), VkDeviceSize(kLiquidMaxBodies + 1) * 32,
                              kUsage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
     ok = ok && bodyPush_.handle != VK_NULL_HANDLE && bodyPush_.address != 0;
+    mk(bodyImpulse_, VkDeviceSize(kLiquidMaxBodies + 1) * 48);// liquid_impulse.glsl: 6 sums of two words a slot
     bodyState_ = createBuffer(ctx_.allocator(), ctx_.device(), VkDeviceSize(kLiquidMaxBodies) * 128,
                               kUsage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
     ok = ok && bodyState_.handle != VK_NULL_HANDLE && bodyState_.address != 0;
     if (!ok) {
-        for (Buffer* b : {&bodyPos_[0], &bodyPos_[1], &bodyTri_, &bodyKey_, &bodyWind_, &bodyField_, &bodyPart_, &bodyPush_, &bodyState_})
+        for (Buffer* b : {&bodyPos_[0], &bodyPos_[1], &bodyTri_, &bodyKey_, &bodyWind_, &bodyField_, &bodyPush_,
+                          &bodyState_, &bodyImpulse_})
             destroyBuffer(ctx_.allocator(), *b);
         bodiesFailed_ = true;
         THREEPP_LOGF(kLogParticles, Warn, "GridLiquid: the bodies' buffers (%zu vertices, %zu triangles, %zu voxels) "
@@ -508,36 +513,31 @@ void LiquidGrid::buildBodies(VkCommandBuffer cb, const LiquidPipelines& pl, cons
     }
 }
 
-void LiquidGrid::pushOfWater(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan, float stepT) {
+void LiquidGrid::pushOfWater(VkCommandBuffer cb, const LiquidPipelines& pl, const LiquidPlan& plan) {
     const LiquidGpuGlobals& G  = plan.globals;
     const auto              nb = static_cast<std::uint32_t>(G.head3[0]);
     if (nb == 0 || bodyPush_.handle == VK_NULL_HANDLE) return;
     LiquidPc pc{};
     pc.globals = globals_.address;
-    pc.a0      = bodyPart_.address;
+    pc.a0      = bodyImpulse_.address;
     pc.a1      = bodyPush_.address;
-    std::memcpy(&pc.stepT, &stepT, sizeof(float));
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl.body);
-    // Body by body: its triangles' sums (a workgroup a triangle, in rows of at most 65535), then their total; the
-    // next body's sums go where this one's were.
-    for (std::uint32_t i = 0; i < nb; ++i) {
-        const std::uint32_t parts = G.body[i].mesh[3];
-        pc.parity                 = i;
-        pc.n                      = 3;
+    // The step's sums into the frame's: a body's each, and past them everything else's (the walls and other solids).
+    pc.n = 3;
+    for (std::uint32_t i = 0; i <= nb; ++i) {
+        pc.parity = i < nb ? i : kLiquidMaxBodies;
         vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-        vkCmdDispatch(cb, std::max(std::min(parts, 65535u), 1u), (parts + 65534u) / 65535u, 1);
-        computeBarrier(cb);
-        pc.n = 4;
+        vkCmdDispatch(cb, 1, 1, 1);
+    }
+    computeBarrier(cb);
+    // The bodies the water moves, moved over the step by their push (pass 4).
+    pc.n = 4;
+    for (std::uint32_t i = 0; i < nb; ++i) {
+        if (!(G.body[i].rigid[0] > 0.f)) continue;
+        pc.parity = i;
         vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
         vkCmdDispatch(cb, 1, 1, 1);
         computeBarrier(cb);
-        // A body the water moves, moved over the step by that push (pass 5).
-        if (G.body[i].rigid[0] > 0.f) {
-            pc.n = 5;
-            vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-            vkCmdDispatch(cb, 1, 1, 1);
-            computeBarrier(cb);
-        }
     }
 }
 
@@ -1387,6 +1387,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
     if ((plan.steps > 0 || plan.reset) && plan.globals.head3[0] > 0.5f && bodyPush_.handle != VK_NULL_HANDLE) {
         toTransfer(cb);
         vkCmdFillBuffer(cb, bodyPush_.handle, 0, VK_WHOLE_SIZE, 0u);
+        vkCmdFillBuffer(cb, bodyImpulse_.handle, 0, VK_WHOLE_SIZE, 0u);
         fromTransfer(cb);
     }
     for (std::uint32_t s = 0; s < plan.steps; ++s) step(cb, pl, plan, s, count);
@@ -1618,8 +1619,17 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
         par ^= 1u;
     }
     velFinal_ = static_cast<int>(par);
-    // The water's push on the bodies, from this step's pressure.
-    pushOfWater(cb, pl, plan, stepT);
+    // What the water gave the solids this step, from the faces beside them (the particles' share in G2P below).
+    const bool bodies = plan.globals.head3[0] > 0.5f && bodyImpulse_.handle != VK_NULL_HANDLE;
+    if (bodies) {
+        bind(pl.push);
+        pc.parity = par;
+        pc.a0     = bodyImpulse_.address;
+        push();
+        gridDispatch(cb, fx, fy, fz);
+        computeBarrier(cb);
+        pc.a0 = 0;
+    }
 
     // THE DENSITY'S PROJECTION (Kugelstadt et al. 2019): the potential whose laplacian is the cells' excess density
     // (liquid_diverge.comp), solved on the sweeps' lists like the pressure (air and the sea at 0, the solids walls),
@@ -1647,10 +1657,14 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
     }
 
     // G2P and the move.
-    bind(pl.g2p);
+    bind(bodies ? pl.g2pBodies : pl.g2p);
     pc.parity = par;
     pc.a0     = density ? vel_[1 - par].address : 0;
+    pc.a1     = bodies ? bodyImpulse_.address : 0;
     push();
     vkCmdDispatch(cb, groups(count, kParticleGroup), 1, 1);
     computeBarrier(cb);
+
+    // The step's push on the bodies into the frame's, and the bodies the water moves moved by it.
+    pushOfWater(cb, pl, plan);
 }

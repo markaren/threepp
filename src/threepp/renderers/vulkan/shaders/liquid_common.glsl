@@ -372,7 +372,7 @@ vec3 bodyTurned(LBody B, vec3 r, float t) {// r turned by the body's spin over t
     const vec3  k = B.spin.xyz / s;
     return r * cos(a) + cross(k, r) * sin(a) + k * (dot(k, r) * (1.0 - cos(a)));
 }
-// A body the water moves (Body::mass) is where its state puts it (bodyState, liquid_body.comp's pass 5), bodyNow
+// A body the water moves (Body::mass) is where its state puts it (bodyState, liquid_body.comp's pass 4), bodyNow
 // holding its vertices in its own frame, round its centre of mass.
 bool bodyFree(LBody B) { return B.rigid.x > 0.0; }
 uint bodySlot(LBody B) { return 8u * uint(B.rigid.w + 0.5); }

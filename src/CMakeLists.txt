@@ -1433,6 +1433,10 @@ if (THREEPP_WITH_VULKAN)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_project.comp" kLiquidProjectCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_extrapolate.comp" kLiquidExtrapolateCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_g2p.comp" kLiquidG2pCompSpv)
+    # The same with bodies in the box: what the solids take from the particles is summed (liquid_impulse.glsl).
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_g2p.comp" kLiquidG2pBodiesCompSpv
+            VARIANT_SUFFIX bodies DEFINES BODY_IMPULSE)
+    compile_vulkan_shader(threepp "${_vk_shaders}/liquid_push.comp" kLiquidPushCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_surface_splat.comp" kLiquidSurfaceSplatCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_surface_resolve.comp" kLiquidSurfaceResolveCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_surface_smooth.comp" kLiquidSurfaceSmoothCompSpv)
