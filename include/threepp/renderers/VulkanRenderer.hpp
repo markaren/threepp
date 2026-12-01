@@ -326,6 +326,8 @@ namespace threepp {
             Vector3                boxMin;
             uint32_t               particles = 0;// particle slots in use (dead ones included)
             std::vector<float>     surface;      // 1 per cell centre
+            // The particles in their slots. The solver moves particles between slots as it runs, so slot i is not the
+            // same particle in two reads.
             std::vector<float>     positions;    // 4 per particle (with readParticles): xyz, w < 0 for a dead one
             std::vector<float>     velocities;   // 3 per particle (with readParticles)
             std::vector<uint32_t>  cells;        // 1 per cell (with readGrid): 0 air, 1 water, 2 solid

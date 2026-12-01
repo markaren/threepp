@@ -1,0 +1,75 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// THE PARTICLES MOVED INTO THEIR BLOCKS' ORDER (LiquidGrid::sortParticles, every kSortEvery steps), after
+// liquid_bin.comp has listed them. P2G and the splat read a block's particles together and G2P the grid round each in
+// turn, and stirred water scatters neighbours through the buffer: a dam break of four million solved a quarter faster
+// 20 s in once they were put back together. The new order is block by block, and within a block by the slot each had,
+// so it owes nothing to whose atomic came first in the listing: two runs move their particles alike, and what draws
+// from a particle's slot (the whitewater) repeats.
+//   pc.parity 0  a workgroup a block: its slots sorted (a bitonic network in shared memory) into binRank, which the
+//                listing is done with
+//   pc.parity 1  each new slot takes its particle, into pc.a0 (the other particle buffer, which the solver reads from
+//                here on); the slots past the live particles are left dead, and binSorted lists the new slots
+
+layout(local_size_x = 256) in;
+
+const uint kRoom = 2048u;// the most particles of a block sorted in shared memory (32 a cell, where a fill puts 8)
+shared uint sSlot[kRoom];
+
+void main() {
+    setup();
+    UintBuf Order = UintBuf(G.binRank);
+    if (pc.parity == 0u) {
+        const uint b = blockIdx(ivec3(gl_WorkGroupID));
+        const uint n = UintBuf(G.binCount).v[b];
+        if (n == 0u) return;// the whole workgroup: no water in this block
+        const uint lid = gl_LocalInvocationIndex, start = binStart(b);
+        UintBuf    S   = UintBuf(G.binSorted);
+        if (n > kRoom) {// a block too full for the table: each of its slots counts the ones below it
+            for (uint j = lid; j < n; j += 256u) {
+                const uint slot  = S.v[start + j];
+                uint       below = 0u;
+                for (uint i = 0u; i < n; ++i) below += uint(S.v[start + i] < slot);
+                Order.v[start + below] = slot;
+            }
+            return;
+        }
+        const uint size = 1u << uint(findMSB(max(n, 2u) - 1u) + 1);// the power of two that holds them
+        for (uint i = lid; i < size; i += 256u) sSlot[i] = i < n ? S.v[start + i] : 0xffffffffu;
+        memoryBarrierShared();
+        barrier();
+        // Runs of 2, 4, ... size sorted in turn: a run first compared mirrored (its i with its run - 1 - i), then in
+        // halves down to neighbours. Every compare leaves the lower slot first.
+        for (uint run = 2u; run <= size; run *= 2u) {
+            for (uint span = run; span >= 2u; span /= 2u) {
+                const uint reach = span / 2u;
+                for (uint p = lid; p < size / 2u; p += 256u) {
+                    const uint at = p % reach, first = (p / reach) * span;
+                    const uint i  = first + at, j = span == run ? first + span - 1u - at : i + reach;
+                    const uint u  = sSlot[i], v = sSlot[j];
+                    sSlot[i]      = min(u, v);
+                    sSlot[j]      = max(u, v);
+                }
+                memoryBarrierShared();
+                barrier();
+            }
+        }
+        for (uint i = lid; i < n; i += 256u) Order.v[start + i] = sSlot[i];
+        return;
+    }
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.count) return;
+    const uint live = binStart(G.bins.w - 1u) + UintBuf(G.binCount).v[G.bins.w - 1u];
+    Vec4Buf    P = Vec4Buf(G.particles), Q = Vec4Buf(pc.a0);
+    const int  to = pBase(id);
+    if (id >= live) {
+        Q.v[to] = vec4(0.0, 0.0, 0.0, -1.0);
+        for (int v = 1; v < 5; ++v) Q.v[to + v] = vec4(0.0);
+        return;
+    }
+    const int from = pBase(Order.v[id]);
+    for (int v = 0; v < 5; ++v) Q.v[to + v] = P.v[from + v];
+    UintBuf(G.binSorted).v[id] = id;
+}

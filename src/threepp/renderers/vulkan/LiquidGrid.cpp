@@ -18,6 +18,7 @@
 #include "threepp/renderers/vulkan/shaders/liquid_surface_smooth.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_surface_splat.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_surface_band.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_sort.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_scan.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_white_count.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_white_spawn.comp.spv.h"
@@ -56,6 +57,7 @@ namespace {
     constexpr std::uint32_t kParticleGroup = 256;// local_size_x of the particle passes
     constexpr std::int32_t  kBin           = 4;  // cells a block's side (kBin in liquid_common.glsl)
     constexpr VkDeviceSize  kParticleBytes = 5 * 16;
+    constexpr std::uint32_t kSortEvery     = 24; // steps between sortings of the particles (LiquidGrid::sortParticles)
 
     void barrier(VkCommandBuffer cb, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
                  VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
@@ -147,6 +149,7 @@ LiquidPipelines::LiquidPipelines(VulkanContext& ctx) : ctx_(ctx) {
     body         = make(kLiquidBodyCompSpv, sizeof(kLiquidBodyCompSpv), "liquid_body");
     push         = make(kLiquidPushCompSpv, sizeof(kLiquidPushCompSpv), "liquid_push");
     g2pBodies    = make(kLiquidG2pBodiesCompSpv, sizeof(kLiquidG2pBodiesCompSpv), "liquid_g2p_bodies");
+    sort         = make(kLiquidSortCompSpv, sizeof(kLiquidSortCompSpv), "liquid_sort");
 }
 
 LiquidPipelines::~LiquidPipelines() {
@@ -154,7 +157,7 @@ LiquidPipelines::~LiquidPipelines() {
     for (VkPipeline p : {solid, seed, emit, p2g, grid, diverge, pressure, project, extrapolate, g2p, surfaceSplat,
                          surfaceResolve, surfaceSmooth, whiteCount, scan, whiteSpawn, whiteUpdate, oceanMark, oceanFree,
                          oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail, mcBubbles, bin, pressureArgs, curvature, densityProject,
-                         surfaceRedistance, surfaceLevel, blocks, body, push, g2pBodies, surfaceBand})
+                         surfaceRedistance, surfaceLevel, blocks, body, push, g2pBodies, surfaceBand, sort})
         if (p) vkDestroyPipeline(d, p, nullptr);
     if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
 }
@@ -184,7 +187,7 @@ std::unique_ptr<LiquidGrid> LiquidGrid::create(VulkanContext& ctx, const std::in
         ok = ok && b.handle != VK_NULL_HANDLE && b.address != 0;
     };
     mk(g->globals_, sizeof(LiquidGpuGlobals));
-    mk(g->particles_, VkDeviceSize(g->maxParticles_) * kParticleBytes);
+    for (Buffer& b : g->particles_) mk(b, VkDeviceSize(g->maxParticles_) * kParticleBytes);// two: sortParticles
     mk(g->accum_, faces * 32);
     mk(g->vel_[0], faces * 16);
     mk(g->vel_[1], faces * 16);
@@ -243,7 +246,7 @@ std::unique_ptr<LiquidGrid> LiquidGrid::create(VulkanContext& ctx, const std::in
 }
 
 LiquidGrid::~LiquidGrid() {
-    for (Buffer* b : {&globals_, &particles_, &accum_, &vel_[0], &vel_[1], &pressure_, &divergence_, &cells_, &solid_, &solidNode_,
+    for (Buffer* b : {&globals_, &particles_[0], &particles_[1], &accum_, &vel_[0], &vel_[1], &pressure_, &divergence_, &cells_, &solid_, &solidNode_,
                       &surfAcc_, &surface_, &whiteState_, &whiteCount_, &whiteOffset_, &whiteBlocks_, &oceanHeights_,
                       &freeList_, &deadBlocks_, &cellNeed_, &needOffset_, &needBlocks_, &bandStats_, &mcTri_, &mcCount_,
                       &mcOffset_, &mcBlocks_, &meshRing_, &binCount_, &binOffset_, &binBlocks_, &binRank_, &binSorted_,
@@ -415,6 +418,28 @@ void LiquidGrid::meshSurface(VkCommandBuffer cb, const LiquidPipelines& pl, cons
     vkCmdDispatch(cb, 1, 1, 1);
     barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
             VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+}
+
+void LiquidGrid::sortParticles(VkCommandBuffer cb, const LiquidPipelines& pl, std::uint32_t count) {
+
+    const Buffer& to = particles_[1 - particlesAt_];
+    LiquidPc      pc{};
+    pc.globals = globals_.address;
+    pc.a0      = to.address;
+    pc.count   = count;
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl.sort);
+    vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    vkCmdDispatch(cb, bins_[0], bins_[1], bins_[2]);// each block's slots in order
+    computeBarrier(cb);
+    pc.parity = 1;
+    vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    vkCmdDispatch(cb, groups(count, kParticleGroup), 1, 1);
+    computeBarrier(cb);
+    // The water is in the other buffer now: every pass from here on reads that one.
+    particlesAt_ = 1 - particlesAt_;
+    toTransfer(cb);
+    vkCmdUpdateBuffer(cb, globals_.handle, offsetof(LiquidGpuGlobals, particles), sizeof(to.address), &to.address);
+    fromTransfer(cb);
 }
 
 void LiquidGrid::binParticles(VkCommandBuffer cb, const LiquidPipelines& pl, std::uint32_t count) {
@@ -785,7 +810,7 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
                   out.oceanHeights.begin() + static_cast<std::ptrdiff_t>(points));
         lastHeights_.assign(oc.height.begin(), oc.height.begin() + static_cast<std::ptrdiff_t>(points));
     }
-    G.particles  = particles_.address;
+    G.particles  = particles_[particlesAt_].address;
     G.accum      = accum_.address;
     G.vel0       = vel_[0].address;
     G.vel1       = vel_[1].address;
@@ -1393,6 +1418,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
     }
     sparse_ = plan.sparse;
     if (plan.reset) {
+        sinceSort_ = 0;// the fills seed their particles in order
         for (Buffer* b : {&vel_[0], &vel_[1], &pressure_, &solid_, &cells_, &surface_, &whiteState_, &whiteBlocks_,
                           &accum_, &bandStats_, &densityQ_})
             vkCmdFillBuffer(cb, b->handle, 0, VK_WHOLE_SIZE, 0u);
@@ -1407,7 +1433,7 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
         const std::uint32_t none[8] = {0u, 1u, 1u, 0u, 0u, 1u, 1u, 0u};
         vkCmdUpdateBuffer(cb, blockArgs_.handle, 0, sizeof(none), none);
         // A piece of the sea starts with every slot free: -1 everywhere, so every particle's w says dead.
-        if (plan.ocean) vkCmdFillBuffer(cb, particles_.handle, 0, VK_WHOLE_SIZE, 0xBF800000u);
+        if (plan.ocean) vkCmdFillBuffer(cb, particles_[particlesAt_].handle, 0, VK_WHOLE_SIZE, 0xBF800000u);
     }
     // A frame on the whole grid (a sea round the box) leaves water's state in every block: the next listing puts
     // every block it does not list back to air.
@@ -1626,6 +1652,11 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
     if (tension && !sparse_) vkCmdFillBuffer(cb, surfAcc_.handle, 0, VK_WHOLE_SIZE, 0u);
     fromTransfer(cb);
     binParticles(cb, pl, count);
+    // Stirred water scatters neighbours through the particle buffer, so now and then they are moved back together.
+    if (++sinceSort_ == kSortEvery) {
+        sortParticles(cb, pl, count);
+        sinceSort_ = 0;
+    }
     if (moving) {
         bind(pl.solid);
         pc.n = 1;// near the water only: this step's listed blocks (no step reads the rest)

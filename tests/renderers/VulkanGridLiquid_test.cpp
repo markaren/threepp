@@ -21,6 +21,8 @@
 //                    solids' pushes (bodyForce, wallForce) and gravity give it, to a few percent of the plate's push
 //   H  carried paddle  blades carried by a floating raft (Body::carrier) and rowed: it goes the way the stroke drives
 //                    it, stays when the blades stay in the air, and the momentum of water, raft and walls balances
+//   I  sorted twice  a dam of water run for a second, the solver moving its particles into their blocks' order on
+//                    the way: run again, every slot holds the same particle bit for bit, and none is lost
 //
 // Every case prints its numbers before its verdict, so a failure says by how much. An argument runs only the cases
 // it names: `VulkanGridLiquid_test B`.
@@ -39,6 +41,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -793,6 +796,44 @@ namespace {
         check(std::max(off[kForward], off[kBackward]) < 0.1, "H: its momentum is what pushed it and its blades (10 %)");
     }
 
+    // I: a dam of water run for a second, its particles moved between slots every few steps (the solver sorts them by
+    // block): the order they are moved into owes nothing to the device's threads, so a second run leaves every slot the
+    // same particle.
+    void caseSortedTwice(Rig& rig) {
+        std::printf("\nI  sorted twice\n");
+        State       end[2];
+        std::size_t start = 0;
+        bool        read  = true;
+        const auto  live  = [](const State& s) { return tally(s, [](const Vector3&) { return 1.f; }, 0.f).live; };
+        for (int run = 0; run < 2 && read; ++run) {
+            auto  field = tank(rig, 64, 1.f / 240.f);
+            auto& gl    = field->gridLiquid();
+            // The water banked against one end, so that it runs to the other and back.
+            gl.fills.back() = {Vector3(-0.1f, 0.f, -0.1f), Vector3(-0.02f, 0.16f, 0.1f), Vector3()};
+            for (int f = 0; f <= 60 && read; ++f) {
+                gl.time = f / 60.0;
+                rig.render();
+                if (f == 0 && run == 0) {
+                    State s;
+                    read  = rig.renderer.readGridLiquid(*field, s, true, false);
+                    start = read ? live(s) : 0;
+                }
+            }
+            read = read && rig.renderer.readGridLiquid(*field, end[run], true, false);
+            rig.scene.remove(*field);
+            rig.render();
+        }
+        const auto alike = [](const std::vector<float>& a, const std::vector<float>& b) {
+            return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+        };
+        const std::size_t after = read ? live(end[0]) : 0;
+        const bool        same  = read && alike(end[0].positions, end[1].positions) && alike(end[0].velocities, end[1].velocities);
+        std::printf("  %zu particles live at the start, %zu after 1 s; the two runs' slots %s\n", start, after,
+                    same ? "alike" : "differ");
+        check(read && start > 0 && after == start, "I: no particle is lost");
+        check(same, "I: run again, every slot holds the same particle");
+    }
+
 }// namespace
 
 int main(int argc, char** argv) {
@@ -821,6 +862,7 @@ int main(int argc, char** argv) {
     if (want('F')) caseFloatingBoard(rig);
     if (want('G')) caseMomentum(rig);
     if (want('H')) caseCarriedPaddle(rig);
+    if (want('I')) caseSortedTwice(rig);
 
     std::printf("\n");
     if (vulkan::validationActive()) {

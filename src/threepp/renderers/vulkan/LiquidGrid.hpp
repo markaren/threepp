@@ -203,12 +203,12 @@ namespace threepp::vulkan {
                    mcTail = VK_NULL_HANDLE, mcBubbles = VK_NULL_HANDLE, bin = VK_NULL_HANDLE, pressureArgs = VK_NULL_HANDLE,
                    curvature = VK_NULL_HANDLE, densityProject = VK_NULL_HANDLE, surfaceRedistance = VK_NULL_HANDLE,
                    surfaceLevel = VK_NULL_HANDLE, blocks = VK_NULL_HANDLE, body = VK_NULL_HANDLE, push = VK_NULL_HANDLE,
-                   g2pBodies = VK_NULL_HANDLE, surfaceBand = VK_NULL_HANDLE;
+                   g2pBodies = VK_NULL_HANDLE, surfaceBand = VK_NULL_HANDLE, sort = VK_NULL_HANDLE;
         [[nodiscard]] bool ok() const {
             return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE && mcBubbles != VK_NULL_HANDLE && bin != VK_NULL_HANDLE &&
                    pressureArgs != VK_NULL_HANDLE && curvature != VK_NULL_HANDLE && densityProject != VK_NULL_HANDLE &&
                    surfaceRedistance != VK_NULL_HANDLE && surfaceLevel != VK_NULL_HANDLE && blocks != VK_NULL_HANDLE &&
-                   body != VK_NULL_HANDLE && push != VK_NULL_HANDLE && g2pBodies != VK_NULL_HANDLE;
+                   body != VK_NULL_HANDLE && push != VK_NULL_HANDLE && g2pBodies != VK_NULL_HANDLE && sort != VK_NULL_HANDLE;
         }
 
     private:
@@ -257,7 +257,7 @@ namespace threepp::vulkan {
         // TEST/AUDIT and the application's surface: the buffers the last recorded frame left. Valid to copy once
         // the device has drained (VulkanRenderer::readGridLiquid).
         struct Buffers {
-            VkBuffer particles = VK_NULL_HANDLE;// 5 vec4 per particle
+            VkBuffer particles = VK_NULL_HANDLE;// 5 vec4 per particle slot (sortParticles moves particles between slots)
             VkBuffer velocity  = VK_NULL_HANDLE;// vec4 per face texel, the last step's final velocity
             VkBuffer pressure  = VK_NULL_HANDLE;
             VkBuffer divergence = VK_NULL_HANDLE;// before the projection
@@ -271,7 +271,7 @@ namespace threepp::vulkan {
             VkBuffer bodyState = VK_NULL_HANDLE;
         };
         [[nodiscard]] Buffers latest() const {
-            return {particles_.handle, vel_[velFinal_].handle, pressure_.handle, divergence_.handle, cells_.handle,
+            return {particles_[particlesAt_].handle, vel_[velFinal_].handle, pressure_.handle, divergence_.handle, cells_.handle,
                     surface_.handle, bodyPush_.handle, bodyState_.handle};
         }
         // The bodies the last frame that stepped used (the first of GridLiquid::bodies, in order).
@@ -290,6 +290,10 @@ namespace threepp::vulkan {
         // where they are now, and with the active blocks the blocks near them listed (listBlocks); binCount must have
         // been cleared.
         void binParticles(VkCommandBuffer cb, const LiquidPipelines& pl, std::uint32_t count);
+        // The live particles among the first `count` slots moved into the order binParticles has just listed them in,
+        // block by block, into the other particle buffer, which every later pass reads (liquid_sort.comp): binSorted
+        // then lists their new slots, and the slots past them are dead.
+        void sortParticles(VkCommandBuffer cb, const LiquidPipelines& pl, std::uint32_t count);
         // The surface from the particles as they are sorted now (the splat by block, the distance, its smoothing;
         // surfAcc must have been cleared, or with the active blocks the listed blocks' by listBlocks), and with
         // `curvature` its curvature too.
@@ -314,7 +318,7 @@ namespace threepp::vulkan {
         float          cell_ = 0.f;
         float          box_[3]{};
         std::uint32_t  maxParticles_ = 0;
-        Buffer         globals_{}, particles_{}, accum_{}, vel_[2]{}, pressure_{}, divergence_{}, cells_{}, solid_{}, solidNode_{},
+        Buffer         globals_{}, particles_[2]{}, accum_{}, vel_[2]{}, pressure_{}, divergence_{}, cells_{}, solid_{}, solidNode_{},
                 surfAcc_{}, surface_{}, whiteState_{}, whiteCount_{}, whiteOffset_{}, whiteBlocks_{}, oceanHeights_{},
                 freeList_{}, deadBlocks_{}, cellNeed_{}, needOffset_{}, needBlocks_{}, bandStats_{}, mcTri_{},
                 mcCount_{}, mcOffset_{}, mcBlocks_{}, meshRing_{}, binCount_{}, binOffset_{}, binBlocks_{}, binRank_{},
@@ -322,6 +326,8 @@ namespace threepp::vulkan {
                 blockList_{}, resetList_{}, blockArgs_{}, surfTmp_{}, mcPhi_{}, bodyPos_[2]{}, bodyTri_{}, bodyKey_{},
                 bodyWind_{}, bodyField_{}, bodyPush_{}, bodyState_{},
                 bodyImpulse_{}, blockAir_{}, blockBand_{};
+        int            particlesAt_ = 0;// which of particles_ holds the water: sortParticles moves it to the other
+        std::uint32_t  sinceSort_   = 0;// the steps since sortParticles
         // The bodies: the room their buffers were made with, which of bodyPos_ holds the vertices now (the other the
         // last frame's), the triangles bodyTri_ holds, the vertices the last frame that stepped gave (4 floats
         // each), the lattices that frame built (a frame with no step reads them), and whether the buffers failed.
