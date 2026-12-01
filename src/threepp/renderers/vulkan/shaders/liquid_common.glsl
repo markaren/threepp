@@ -208,6 +208,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     uint64_t blockArgs; // uint[8]: [0..2] the listed blocks' dispatch, [3] their count; [4..6], [7] the put-back ones'
     uint64_t surfTmp;   // float per cell: the surface's scratch (its distance's and its smoothing's rounds)
     uint64_t mcPhiCache;// float per cell: the distance the mesh's cubes cut (mcPhiOf at corner c + 1), once a frame
+    uint64_t blockAir;  // uint per block: 1 while it may hold air (liquid_grid.comp; 1 for one off the list)
+    uint64_t blockBand; // uint per block: where the step's surface is made (liquid_surface_band.comp)
     uvec4    blocks;    // xyz blocks per axis, w 1: the grid's passes run on the list (0: on every block)
     // THE BODIES (GridLiquid::Body, liquid_body.comp): each one's mesh and lattice, their vertices now and the frame
     // before, their triangles, and over the lattices' voxels the nearest triangle, the surface's crossings and the field
@@ -272,6 +274,12 @@ void setup() {
 }
 
 int  cellIdx(ivec3 c) { return c.x + gRes.x * (c.y + gRes.y * c.z); }
+const ivec3 kGridBlock = ivec3(8, 4, 4);// cells a side of the grid's blocks (the active blocks)
+// The block of cell (or face) c, as the active blocks number them.
+uint gridBlockIdx(ivec3 c) {
+    const uvec3 b = uvec3(c / kGridBlock);
+    return b.x + G.blocks.x * (b.y + G.blocks.y * b.z);
+}
 // The cell (face, cube) a grid pass's thread takes: its place in the grid, or with the active blocks (G.blocks.w)
 // its place in its workgroup's listed block.
 ivec3 gridThread() {

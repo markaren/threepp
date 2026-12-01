@@ -98,7 +98,7 @@ namespace threepp::vulkan {
         // The active blocks (liquid_blocks.comp): their flags, the list, the ones put back to air, the two lists'
         // dispatches, the surface's scratch, the mesh's distance at each cell (mcPhi, made once a frame); the
         // blocks per axis and w 1 when the grid's passes run on the list.
-        std::uint64_t blockFlags, blockList, resetList, blockArgs, surfTmp, mcPhiCache;
+        std::uint64_t blockFlags, blockList, resetList, blockArgs, surfTmp, mcPhiCache, blockAir, blockBand;
         std::uint32_t blocks[4];
         // The bodies (liquid_body.comp): each one's lattice (its world minimum and voxel's side; its voxels per axis
         // and its first voxel), its mesh (first vertex, vertices, first triangle, triangles), its mean velocity and the
@@ -134,7 +134,7 @@ namespace threepp::vulkan {
     static_assert(offsetof(LiquidGpuGlobals, binCount) == offsetof(LiquidGpuGlobals, mcTri) + 80, "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, vessel) == offsetof(LiquidGpuGlobals, mcTri) + 160, "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, body) == offsetof(LiquidGpuGlobals, mcTri) + 160 + 80 * kLiquidMaxVessels +
-                                                              8 * kLiquidMaxVesselPoints + 16 + 64,
+                                                              8 * kLiquidMaxVesselPoints + 16 + 80,
                   "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, body) % 16 == 0, "LiquidGpuGlobals layout drift");
     static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, body) + 224 * kLiquidMaxBodies + 64 + 16 + 32,
@@ -203,7 +203,7 @@ namespace threepp::vulkan {
                    mcTail = VK_NULL_HANDLE, mcBubbles = VK_NULL_HANDLE, bin = VK_NULL_HANDLE, pressureArgs = VK_NULL_HANDLE,
                    curvature = VK_NULL_HANDLE, densityProject = VK_NULL_HANDLE, surfaceRedistance = VK_NULL_HANDLE,
                    surfaceLevel = VK_NULL_HANDLE, blocks = VK_NULL_HANDLE, body = VK_NULL_HANDLE, push = VK_NULL_HANDLE,
-                   g2pBodies = VK_NULL_HANDLE;
+                   g2pBodies = VK_NULL_HANDLE, surfaceBand = VK_NULL_HANDLE;
         [[nodiscard]] bool ok() const {
             return oceanSpawn != VK_NULL_HANDLE && mcTail != VK_NULL_HANDLE && mcBubbles != VK_NULL_HANDLE && bin != VK_NULL_HANDLE &&
                    pressureArgs != VK_NULL_HANDLE && curvature != VK_NULL_HANDLE && densityProject != VK_NULL_HANDLE &&
@@ -321,7 +321,7 @@ namespace threepp::vulkan {
                 binSorted_{}, pList_{}, pArgs_{}, curvature_{}, densityQ_{}, densityRhs_{}, columns_{}, blockFlags_{},
                 blockList_{}, resetList_{}, blockArgs_{}, surfTmp_{}, mcPhi_{}, bodyPos_[2]{}, bodyTri_{}, bodyKey_{},
                 bodyWind_{}, bodyField_{}, bodyPush_{}, bodyState_{},
-                bodyImpulse_{};
+                bodyImpulse_{}, blockAir_{}, blockBand_{};
         // The bodies: the room their buffers were made with, which of bodyPos_ holds the vertices now (the other the
         // last frame's), the triangles bodyTri_ holds, the vertices the last frame that stepped gave (4 floats
         // each), the lattices that frame built (a frame with no step reads them), and whether the buffers failed.

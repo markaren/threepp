@@ -13,10 +13,24 @@
 
 layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
 
+shared uint sAir;// 1: a cell of this block is air
+
+void faceAndCell(ivec3 t);
+
 void main() {
     setup();
     const ivec3 t = gridThread();
-    if (!inFaces(t)) return;
+    if (gl_LocalInvocationIndex == 0u) sAir = 0u;
+    memoryBarrierShared();
+    barrier();
+    if (inFaces(t)) faceAndCell(t);
+    memoryBarrierShared();
+    barrier();
+    // Whether the block holds air now, for the next step's surface (liquid_surface_band.comp).
+    if (gl_LocalInvocationIndex == 0u && inFaces(t)) UintBuf(G.blockAir).v[gridBlockIdx(t)] = sAir;
+}
+
+void faceAndCell(ivec3 t) {
     IntBuf      A  = IntBuf(G.accum);
     const int   fi = faceIdx(t) * 8;
     const float cap = G.misc.x;
@@ -49,6 +63,7 @@ void main() {
         const int  ci   = cellIdx(t);
         const uint type = A.v[fi + 3] > 0 ? 1u : (solidEmpty(t, sv) ? 2u : 0u);
         UintBuf(G.cells).v[ci] = type;
+        if (type == 0u) atomicOr(sAir, 1u);
         if (type != 1u) {
             FloatBuf(G.pressure).v[ci] = 0.0;
             FloatBuf(G.densityQ).v[ci] = 0.0;

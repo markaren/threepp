@@ -17,6 +17,7 @@
 #include "threepp/renderers/vulkan/shaders/liquid_surface_resolve.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_surface_smooth.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_surface_splat.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/liquid_surface_band.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_scan.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_white_count.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/liquid_white_spawn.comp.spv.h"
@@ -120,6 +121,7 @@ LiquidPipelines::LiquidPipelines(VulkanContext& ctx) : ctx_(ctx) {
     extrapolate    = make(kLiquidExtrapolateCompSpv, sizeof(kLiquidExtrapolateCompSpv), "liquid_extrapolate");
     g2p            = make(kLiquidG2pCompSpv, sizeof(kLiquidG2pCompSpv), "liquid_g2p");
     surfaceSplat   = make(kLiquidSurfaceSplatCompSpv, sizeof(kLiquidSurfaceSplatCompSpv), "liquid_surface_splat");
+    surfaceBand    = make(kLiquidSurfaceBandCompSpv, sizeof(kLiquidSurfaceBandCompSpv), "liquid_surface_band");
     surfaceResolve = make(kLiquidSurfaceResolveCompSpv, sizeof(kLiquidSurfaceResolveCompSpv), "liquid_surface_resolve");
     surfaceSmooth  = make(kLiquidSurfaceSmoothCompSpv, sizeof(kLiquidSurfaceSmoothCompSpv), "liquid_surface_smooth");
     whiteCount     = make(kLiquidWhiteCountCompSpv, sizeof(kLiquidWhiteCountCompSpv), "liquid_white_count");
@@ -152,7 +154,7 @@ LiquidPipelines::~LiquidPipelines() {
     for (VkPipeline p : {solid, seed, emit, p2g, grid, diverge, pressure, project, extrapolate, g2p, surfaceSplat,
                          surfaceResolve, surfaceSmooth, whiteCount, scan, whiteSpawn, whiteUpdate, oceanMark, oceanFree,
                          oceanNeed, oceanSpawn, mcCount, mcEmit, mcTail, mcBubbles, bin, pressureArgs, curvature, densityProject,
-                         surfaceRedistance, surfaceLevel, blocks, body, push, g2pBodies})
+                         surfaceRedistance, surfaceLevel, blocks, body, push, g2pBodies, surfaceBand})
         if (p) vkDestroyPipeline(d, p, nullptr);
     if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
 }
@@ -229,6 +231,8 @@ std::unique_ptr<LiquidGrid> LiquidGrid::create(VulkanContext& ctx, const std::in
     mk(g->blockFlags_, VkDeviceSize(g->blocks_[3]) * 4);
     mk(g->blockList_, VkDeviceSize(g->blocks_[3]) * 4);
     mk(g->resetList_, VkDeviceSize(g->blocks_[3]) * 4);
+    mk(g->blockAir_, VkDeviceSize(g->blocks_[3]) * 4);
+    mk(g->blockBand_, VkDeviceSize(g->blocks_[3]) * 4);
     mk(g->surfTmp_, cells * 4);
     mk(g->mcPhi_, cells * 4);
     g->blockArgs_ = createBuffer(ctx.allocator(), ctx.device(), 32, kUsage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
@@ -245,7 +249,7 @@ LiquidGrid::~LiquidGrid() {
                       &mcOffset_, &mcBlocks_, &meshRing_, &binCount_, &binOffset_, &binBlocks_, &binRank_, &binSorted_,
                       &pList_, &pArgs_, &curvature_, &densityQ_, &densityRhs_, &columns_, &blockFlags_, &blockList_,
                       &resetList_, &blockArgs_, &surfTmp_, &mcPhi_, &bodyPos_[0], &bodyPos_[1], &bodyTri_, &bodyKey_,
-                      &bodyWind_, &bodyField_, &bodyPush_, &bodyState_, &bodyImpulse_})
+                      &bodyWind_, &bodyField_, &bodyPush_, &bodyState_, &bodyImpulse_, &blockAir_, &blockBand_})
         destroyBuffer(ctx_.allocator(), *b);
 }
 
@@ -550,6 +554,15 @@ void LiquidGrid::makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, cons
     const auto bind     = [&](VkPipeline p) { vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p); };
     const auto push     = [&] { vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc); };
     const std::uint32_t cx = groups(res_[0], 8), cy = groups(res_[1], 4), cz = groups(res_[2], 4);
+    // The step's surface (curvature) only near the air, where the solve reads it (liquid_surface_band.comp); the
+    // frame's everywhere.
+    if (curvature) {
+        bind(pl.surfaceBand);
+        push();
+        vkCmdDispatch(cb, groups(blocks_[3], 64), 1, 1);
+        computeBarrier(cb);
+    }
+    pc.parity = curvature ? 1u : 0u;
     // The cells round a block a particle's kernel reaches: R past its cell's centre, half a cell from its edge.
     pc.n = std::min(static_cast<std::uint32_t>(std::ceil(plan.globals.misc[2] + 0.5f)), 4u);
     bind(pl.surfaceSplat);
@@ -561,6 +574,7 @@ void LiquidGrid::makeSurface(VkCommandBuffer cb, const LiquidPipelines& pl, cons
     push();
     gridDispatch(cb, cx, cy, cz);
     computeBarrier(cb);
+    pc.parity = 0;
     // Made a distance on both sides (liquid_surface_redistance.comp): surface -> scratch, then three rounds (a layer of
     // cells each, past the band the smoothing touches) ending in the surface.
     const auto redistance = [&] {
@@ -798,6 +812,8 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
     G.blockArgs  = blockArgs_.address;
     G.surfTmp    = surfTmp_.address;
     G.mcPhiCache = mcPhi_.address;
+    G.blockAir   = blockAir_.address;
+    G.blockBand  = blockBand_.address;
     // With a sea round the box (open sides) the water fills it, and its band's passes take the whole grid.
     out.sparse  = !out.ocean;
     G.blocks[0] = blocks_[0];
@@ -1385,6 +1401,8 @@ void LiquidGrid::record(VkCommandBuffer cb, const LiquidPipelines& pl, const Liq
         // Every block as if it held the water's state: the first listing puts every block away from the water back
         // to air (liquid_blocks.comp).
         vkCmdFillBuffer(cb, blockFlags_.handle, 0, VK_WHOLE_SIZE, 1u);
+        // Every block may hold air until the grid pass says otherwise.
+        vkCmdFillBuffer(cb, blockAir_.handle, 0, VK_WHOLE_SIZE, 1u);
         // No blocks listed yet: a step's raster before the first listing dispatches none.
         const std::uint32_t none[8] = {0u, 1u, 1u, 0u, 0u, 1u, 1u, 0u};
         vkCmdUpdateBuffer(cb, blockArgs_.handle, 0, sizeof(none), none);

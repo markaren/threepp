@@ -17,6 +17,12 @@ void main() {
     setup();
     const ivec3 c = gridThread();
     if (!inCells(c)) return;
+    // The step's surface (pc.parity 1) deep under the air is deep (liquid_surface_band.comp): as deep as the
+    // redistancing makes any cell away from the surface.
+    if (pc.parity == 1u && (UintBuf(G.blockBand).v[gridBlockIdx(c)] & 1u) == 0u) {
+        FloatBuf(G.surface).v[cellIdx(c)] = -3.0 * gH;
+        return;
+    }
     IntBuf      S  = IntBuf(G.surfAcc);
     const int   ni = cellIdx(c) * 4;
     const float w  = float(S.v[ni]) / kFixed;

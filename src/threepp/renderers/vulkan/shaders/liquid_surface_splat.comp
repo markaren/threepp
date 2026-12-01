@@ -19,6 +19,8 @@ void main() {
     const uint  b   = blockIdx(blk);
     const uint  n   = UintBuf(G.binCount).v[b];
     if (n == 0u) return;// the whole workgroup: no water in this block
+    // The step's surface (pc.parity 1) only near the air (liquid_surface_band.comp).
+    if (pc.parity == 1u && (UintBuf(G.blockBand).v[gridBlockIdx(blk * kBin)] & 2u) == 0u) return;
     const uint  lid = gl_LocalInvocationIndex;
     const int   D   = kBin + 2 * int(pc.n);// the tile's side
     const ivec3 c0  = blk * kBin - int(pc.n);

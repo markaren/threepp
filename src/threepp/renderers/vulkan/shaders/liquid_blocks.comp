@@ -89,6 +89,7 @@ void main() {
     }
 
     // Back to air.
+    if (gl_LocalInvocationIndex == 0u) UintBuf(G.blockAir).v[b] = 1u;
     if (face) {
         const int f = faceIdx(t);
         Vec4Buf(G.vel0).v[f] = vec4(0.0);

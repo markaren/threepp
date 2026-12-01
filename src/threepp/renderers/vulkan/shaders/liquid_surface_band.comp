@@ -1,0 +1,31 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// Where the step's surface is made (LiquidGrid::makeSurface): near the air. The solve reads it at the water cells
+// beside air and the air cells beside water (surfaceTheta, the curvature), whose values follow from the particles a few
+// cells round them; deeper water is deeper than any of that reaches, whatever its particles are. So the grid's blocks
+// are marked from the last step's air (liquid_grid.comp wrote which blocks hold any): bit 0 for a block within one
+// block of such a block, whose cells' distances are made from the particles (liquid_surface_resolve.comp), bit 1
+// within two, whose particles are splatted (liquid_surface_splat.comp: a particle reaches less than a block).
+
+layout(local_size_x = 64) in;
+
+void main() {
+    setup();
+    const uvec3 nb = G.blocks.xyz;
+    const uint  b  = gl_GlobalInvocationID.x;
+    if (b >= nb.x * nb.y * nb.z) return;
+    const ivec3 o    = ivec3(int(b % nb.x), int((b / nb.x) % nb.y), int(b / (nb.x * nb.y)));
+    const ivec3 last = min(ivec3(nb) - 1, (gRes - 1) / kGridBlock);// the last block with cells (the faces have more)
+    UintBuf     A    = UintBuf(G.blockAir);
+    uint        mark = 0u;
+    for (int z = max(o.z - 2, 0); z <= min(o.z + 2, last.z) && (mark & 1u) == 0u; ++z)
+        for (int y = max(o.y - 2, 0); y <= min(o.y + 2, last.y) && (mark & 1u) == 0u; ++y)
+            for (int x = max(o.x - 2, 0); x <= min(o.x + 2, last.x) && (mark & 1u) == 0u; ++x) {
+                if (A.v[uint(x) + nb.x * (uint(y) + nb.y * uint(z))] == 0u) continue;
+                const ivec3 d = abs(ivec3(x, y, z) - o);
+                mark |= max(d.x, max(d.y, d.z)) <= 1 ? 3u : 2u;
+            }
+    UintBuf(G.blockBand).v[b] = mark;
+}
