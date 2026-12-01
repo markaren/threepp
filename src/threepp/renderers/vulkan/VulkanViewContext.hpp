@@ -720,7 +720,8 @@ namespace threepp::vulkan::impl {
                                   // from the unjittered VPs — a (prev−curr) jitter delta
                                   // was tested and rejected there); .xy is kept for the
                                   // deferred shade's hybrid reproject tap correction.
-                                  // .z smuggles the normal-map Toksvig toggle.
+                                  // .z the G-buffer's switches (bit 0: the stochastic
+                                  // tiling's exact hash), .w the alpha-hash frame counter.
         uint32_t downwash[4];     // .xy = this frame's DownwashGpu address (lo, hi),
                                   // .z = its source count; all 0 = no downwash
                                   // (gbuffer.frag's rings, MeshStandardMaterial::ripples)

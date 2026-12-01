@@ -178,7 +178,6 @@ RenderConfig RenderConfig::capture(const Renderer& renderer) {
     }
 
     config.occlusionCulling = vk->occlusionCulling();
-    config.normalMapToksvig = vk->normalMapToksvig();
 #endif
 
     return config;
@@ -293,7 +292,6 @@ void RenderConfig::apply(Renderer& renderer) const {
     }
 
     if (occlusionCulling != now.occlusionCulling) vk->setOcclusionCulling(occlusionCulling);
-    if (normalMapToksvig != now.normalMapToksvig) vk->setNormalMapToksvig(normalMapToksvig);
 #endif
 }
 
@@ -367,7 +365,6 @@ std::string RenderConfig::encode(const RenderConfig& base) const {
     putFloat("cloudevolve", cloudEvolve, base.cloudEvolve);
 
     putBool("occlusion", occlusionCulling, base.occlusionCulling);
-    putBool("toksvig", normalMapToksvig, base.normalMapToksvig);
 
     return out;
 }
@@ -480,8 +477,6 @@ RenderConfig RenderConfig::decode(const std::string& text, const RenderConfig& b
 
         } else if (key == "occlusion") {
             config.occlusionCulling = toBool(value, config.occlusionCulling);
-        } else if (key == "toksvig") {
-            config.normalMapToksvig = toBool(value, config.normalMapToksvig);
         }
         // Unknown keys ignored on purpose: a document written by a newer
         // editor still loads here.

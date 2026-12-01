@@ -2950,10 +2950,6 @@ int main(int argc, char** argv) {
         air.falloff = 300.f;
         air.noiseAmount = 0.f;
         vk->setHeightFog(air);
-        // The snow's relief and prints are normal-map detail seen at grazing angles; the
-        // Toksvig damping that keeps glossy normal maps from shimmering erases them past a
-        // few metres, and rough snow has no highlight to shimmer.
-        vk->setNormalMapToksvig(false);
 #endif
         // the snow's traced bounce light, and the haze over the sky, add what GL leaves out
         renderer.toneMappingExposure = 0.9f;

@@ -714,11 +714,6 @@ private:
             vk_->setHybridDebugView(view);
         }
 
-        bool toksvig = vk_->normalMapToksvig();
-        if (ImGui::Checkbox("Normal-map spec AA (Toksvig)", &toksvig)) {
-            vk_->setNormalMapToksvig(toksvig);
-        }
-
         int overlay = vk_->overlayLayer();
         if (ImGui::InputInt("Overlay layer (-1 off)", &overlay)) {
             vk_->setOverlayLayer(overlay < -1 ? -1 : overlay);

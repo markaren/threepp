@@ -14624,14 +14624,6 @@ class VulkanRenderer:
     def motion_blur(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def normal_map_toksvig(self) -> bool:
-        """
-        Normal-map specular AA (vMF/Toksvig): a minified normal-map tap's shortened length widens the G-buffer roughness and damps the tap's tilt, so a fine normal map does not shimmer at a distance, at the cost of flattening its relief there. No-op at full resolution and without a normal map. On by default.
-        """
-    @normal_map_toksvig.setter
-    def normal_map_toksvig(self, arg1: bool) -> None:
-        ...
-    @property
     def occlusion_culling(self) -> bool:
         """
         Two-phase GPU occlusion culling: hidden objects stop paying raster cost (phase-2 same-frame recovery, no popping). Works with gbuffer_msaa. Wins scale with occlusion (interiors, city blocks). Default off.

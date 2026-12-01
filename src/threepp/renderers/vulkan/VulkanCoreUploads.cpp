@@ -1058,17 +1058,16 @@ namespace threepp {
         // static surfaces is exactly zero (no spurious offset on cold start).
         ubo.prevJitter[0] = view().rasterPrevJitterValid_ ? view().rasterPrevJitter_[0] : jClipX;
         ubo.prevJitter[1] = view().rasterPrevJitterValid_ ? view().rasterPrevJitter_[1] : jClipY;
-        // .z: normal-map Toksvig spec-AA toggle (gbuffer.frag), packed here
-        // because prevJitter.zw was otherwise unread by any gbuffer shader —
-        // see normalMapToksvig_. .w: frame counter for the alpha-blend
+        // .z: the G-buffer's switches (gbuffer.frag), packed here because
+        // prevJitter.zw was otherwise unread by any gbuffer shader. Bit 0: the
+        // stochastic tiling's exact lattice hash (setStochasticTilingIntegerHash);
+        // off leaves .z 0. .w: frame counter for the alpha-blend
         // screen-door's per-frame decorrelation (alphaHash). The hash used to
         // fold cam.jitter alone, but rasterJitterOn above zeroes the jitter in
         // exactly the msaa>1 non-upscaler case — the dither froze bit-identical
         // every frame and the screen-door never converged under TAA. Wrapped at
         // 1024 so the float is always exact.
-        // Bit 1: the stochastic tiling's exact lattice hash (gbuffer.frag,
-        // setStochasticTilingIntegerHash); off leaves .z exactly as before.
-        ubo.prevJitter[2] = (normalMapToksvig_ ? 1.f : 0.f) + (stochasticTilingIntegerHash_ ? 2.f : 0.f);
+        ubo.prevJitter[2] = stochasticTilingIntegerHash_ ? 1.f : 0.f;
         ubo.prevJitter[3] = static_cast<float>(view().haltonFrame_ & 1023u);
         // The rotor downwash (uploadDownwash, earlier this frame): the
         // G-buffer's rings on a `ripples` material read it by address.

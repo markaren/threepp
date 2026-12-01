@@ -111,7 +111,6 @@ TEST_CASE("every field survives the round trip", "[render]") {
     config.cloudWindZ = -4.f;
     config.cloudEvolve = 0.5f;
     config.occlusionCulling = true;
-    config.normalMapToksvig = false;
 
     // Encoded against the defaults, decoded against them: the whole struct is
     // in the string, so nothing silently fails to travel.

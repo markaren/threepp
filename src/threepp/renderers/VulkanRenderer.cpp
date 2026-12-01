@@ -3464,14 +3464,6 @@ namespace threepp {
         return core()->restirDIEnabled_;
     }
 
-    void VulkanRenderer::setNormalMapToksvig(bool enabled) {
-        core()->normalMapToksvig_ = enabled;
-    }
-
-    bool VulkanRenderer::normalMapToksvig() const {
-        return core()->normalMapToksvig_;
-    }
-
     void VulkanRenderer::setStochasticTilingIntegerHash(bool enabled) {
         core()->stochasticTilingIntegerHash_ = enabled;
     }

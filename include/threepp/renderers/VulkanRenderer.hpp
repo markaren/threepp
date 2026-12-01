@@ -902,18 +902,6 @@ namespace threepp {
         void setRestirDIEnabled(bool enabled);
         [[nodiscard]] bool restirDIEnabled() const;
 
-        // Normal-map vMF/Toksvig specular AA (deferred G-buffer raster path).
-        // Recovers the normal-map minification variance already baked into a filtered
-        // (mip/trilinear) tap's shortened vector length and folds it into the
-        // G-buffer roughness BEFORE the geometric spec-AA pass reads it, so
-        // a high-frequency normal map shading a rough dielectric doesn't
-        // moire/shimmer under TAA jitter at a distance. No-op at mip 0
-        // (nLen ~= 1) and inert on materials without a normal map. ON by
-        // default (strictly-better, no-op-when-unused); setter is a manual
-        // override / debug escape.
-        void setNormalMapToksvig(bool enabled);
-        [[nodiscard]] bool normalMapToksvig() const;
-
         // Stochastic tiling of the detail and terrain-band layers
         // (MaterialWithDetailMap, MaterialWithTerrainMaps): give each lattice
         // vertex its random offset from an exact integer hash. The default float

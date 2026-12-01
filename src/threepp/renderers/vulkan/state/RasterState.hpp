@@ -12,15 +12,6 @@
 namespace threepp::vulkan::impl {
 
     struct RasterState {
-        // Normal-map vMF/Toksvig specular-AA toggle (deferred G-buffer raster
-        // path only — see setNormalMapToksvig). Threaded to gbuffer.frag via
-        // the raster CameraUbo's prevJitter.z, which is otherwise dead (only
-        // prevJitter.xy is read, by nothing in gbuffer.frag/.vert — see
-        // uploadRasterCameraUbo) so no descriptor/PC layout change is needed.
-        // ON by default: it is a no-op on materials without a normal map and at
-        // mip 0 (nLen ~= 1), and strictly reduces normal-map minification
-        // shimmer otherwise.
-        bool     normalMapToksvig_ = true;
         bool     stochasticTilingIntegerHash_ = false;// setStochasticTilingIntegerHash
 
         // MSAA G-buffer dominant-sample resolve — see vulkan/GbufResolve.

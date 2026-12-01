@@ -35,9 +35,8 @@ layout(set = RASTER_CAM_SET, binding = RASTER_CAM_BINDING) uniform RasterCameraU
                           // a (prev - curr) delta was tested there and rejected); .xy is
                           // kept for the deferred shade's hybrid reproject tap correction.
                           // .z = G-buffer switches as a small whole number: bit 0
-                          // the normal-map Toksvig toggle, bit 1 the stochastic
-                          // tiling's exact lattice hash. .w = frame counter
-                          // (alpha-hash decorrelation).
+                          // the stochastic tiling's exact lattice hash. .w = frame
+                          // counter (alpha-hash decorrelation).
     uvec4 downwash;       // .xy = this frame's DownwashGpu address (lo, hi), .z = its
                           // source count; all 0 = no downwash (gbuffer.frag)
     vec4 eye;             // .xyz = the camera's world position (gbuffer.frag: the
