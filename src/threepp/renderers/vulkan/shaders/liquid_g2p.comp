@@ -13,13 +13,11 @@
 layout(local_size_x = 256) in;
 
 const float kSkin = 0.1;// cells: how close to a wall or a solid a particle may come
-// A BODY'S GRIP (GridLiquid::Body; no other solid's: a glass's water slips along it): the water a body pushes is dragged
-// along the body as well, by up to kGrip times the push, toward the body's whole velocity there (its turn's along its
-// surface too). The grid's faces move water only across a body's surface (a blade drives what it meets face on), and
+// A BODY'S GRIP (GridLiquid::Body::grip; no other solid's: a glass's water slips along it): the water a body pushes is
+// dragged along the body as well, by up to its grip times the push, toward the body's whole velocity there (its turn's
+// along its surface too). The grid's faces move water only across a body's surface (a blade drives what it meets face on), and
 // with nothing else a propeller half out of the water threw none: water that slips off a blade is not carried up by it.
 // A surface that only slides along itself (a hub turning about its own axis) pushes none and grips none.
-const float kGrip = 4.0;
-
 #ifdef BODY_IMPULSE
 // The slot of the solid a particle at x, d from the nearest, touches: that body, or the walls and the other solids.
 int contactSlot(vec3 x, float d) {
@@ -156,12 +154,14 @@ void main() {
             const float vn = dot(v - sv, nrm);
             if (vn < 0.0) {
                 v -= vn * nrm;
-                if (gr.w > 0.0) {// a body's grip (kGrip)
+#ifdef BODY_IMPULSE
+                if (gr.w > 0.0 && slot < kImpStatic) {// a body's grip (only bodies grip, and only with bodies this runs)
                     const vec3  rel = v - gr.xyz;
                     const vec3  vt  = rel - dot(rel, nrm) * nrm;
                     const float lt  = length(vt);
-                    if (lt > 1e-6) v -= vt * min(1.0, kGrip * -vn / lt);
+                    if (lt > 1e-6) v -= vt * min(1.0, G.bodies[slot].carry.y * -vn / lt);
                 }
+#endif
             }
 #ifdef BODY_IMPULSE
             if (v != was) impSolid(pc.a1, slot, was - v, x);// what the solid took from the particle (its grip too)

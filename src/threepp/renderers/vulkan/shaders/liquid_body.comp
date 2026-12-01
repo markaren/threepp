@@ -24,10 +24,11 @@
 //           liquid_push.comp, and from the particles it turned back, liquid_g2p.comp) added into the frame's (pc.a1,
 //           two vec4 a slot: impulse and seconds, angular impulse) and cleared; for a body the water moves into its
 //           state as the step's too.
-//   pc.n 4  one thread, a body the water moves (Body::mass): moved over the step by the step's push and its weight
-//           (semi-implicit Euler; a stand-in for the water it drags, half the water it could put aside and that water's
-//           share of its inertia, given its own last acceleration back, so the push a step late on it does not feed a
-//           light body's bob or roll), and kept a cell inside the box's walls by its bounds' corners.
+//   pc.n 4  one thread, a body the water moves (Body::mass): moved over the step by the step's push, with its carried
+//           bodies' (Body::carrier), and its weight (semi-implicit Euler; a stand-in for the water it and they drag,
+//           half the water it could put aside, that water's share of its inertia and their Body::addedMass, given the
+//           acceleration its last two steps lead to back, so the push a step late on it does not feed a light body's
+//           bob or roll), and kept a cell inside the box's walls by its bounds' corners.
 //
 // A body the water moves is built in its own frame (its vertices round its centre of mass, bodyLocalVertex): it is
 // rigid, so its lattice holds wherever it goes and is built once a frame, never a step, and the field keeps its
@@ -131,7 +132,7 @@ void main() {
         Vec4Buf A = Vec4Buf(pc.a1);
         A.v[2u * pc.parity]      += vec4(J, gDt);
         A.v[2u * pc.parity + 1u] += vec4(T, 0.0);
-        if (slot < kImpStatic && bodyFree(G.bodies[slot])) {
+        if (slot < kImpStatic && (bodyFree(G.bodies[slot]) || bodyCarried(G.bodies[slot]))) {// pass 4 reads it
             Vec4Buf    S = Vec4Buf(G.bodyState);
             const uint s = bodySlot(G.bodies[slot]);
             S.v[s + 6u]  = vec4(J, gDt);
@@ -219,24 +220,34 @@ void main() {
         const uint s0 = bodySlot(B);
         vec3       x = S.v[s0].xyz, v = S.v[s0 + 2u].xyz, w = S.v[s0 + 3u].xyz;
         vec4       q = S.v[s0 + 1u];
+        // The stand-in is given the acceleration the last two steps lead to (not the last one: a step late, a stand-in
+        // larger than the body, as under a paddle's drag, pumped up its roll).
         const vec3 aLast = S.v[s0 + 4u].xyz, alphaLast = S.v[s0 + 5u].xyz;
+        const vec3 aRef = 2.0 * aLast - S.v[s0 + 8u].xyz, alphaRef = 2.0 * alphaLast - S.v[s0 + 9u].xyz;
         const float dt = gDt;
-        const vec3  F = S.v[s0 + 6u].xyz / dt, tau = S.v[s0 + 7u].xyz / dt;
-        const float m = B.rigid.x, ma = B.rigid.y;
-        const vec3  a = (F + gGravity * m + aLast * ma) / (m + ma);
+        vec3        J = S.v[s0 + 6u].xyz, T = S.v[s0 + 7u].xyz;
+        for (int j = 0; j < int(G.head3.x); ++j) {// the bodies it carries: their push is its push
+            const LBody C = G.bodies[j];
+            if (!bodyCarried(C) || carrierSlot(C) != s0) continue;
+            J += S.v[bodySlot(C) + 6u].xyz;
+            T += S.v[bodySlot(C) + 7u].xyz;
+        }
+        const vec3  F = J / dt, tau = T / dt;
+        const float m = B.rigid.x, ma = B.rigid.y + B.dragged.x;
+        const vec3  a = (F + gGravity * m + aRef * ma) / (m + ma);
         v += a * dt;
         x += v * dt;
         // Turned about its centre of mass, in its own frame (its inertia along its own axes).
         const vec4 back = vec4(-q.xyz, q.w);
-        const vec3 wb = quatRotate(back, w), tb = quatRotate(back, tau), lb = quatRotate(back, alphaLast);
-        const vec3 I = B.inertia.xyz, Ia = B.inertia.xyz * B.rigid.z;
+        const vec3 wb = quatRotate(back, w), tb = quatRotate(back, tau), lb = quatRotate(back, alphaRef);
+        const vec3 I = B.inertia.xyz, Ia = B.inertia.xyz * B.rigid.z + B.dragged.yzw;
         const vec3 alpha = quatRotate(q, (tb - cross(wb, I * wb) + Ia * lb) / (I + Ia));
         w += alpha * dt;
         const float turn = length(w) * dt;
         if (turn > 0.0) q = normalize(quatMul(vec4(normalize(w) * sin(0.5 * turn), cos(0.5 * turn)), q));
         // A cell inside the box's walls: a corner of its bounds past one puts it back, its speed into the wall back
         // out at a third.
-        const vec3 lo = gBox + gH, hi = gBox + vec3(gRes) * gH - gH;
+        const vec3 lo = max(gBox + gH, B.keepLo.xyz), hi = min(gBox + vec3(gRes) * gH - gH, B.keepHi.xyz);// and its guard
         for (int ax = 0; ax < 3; ++ax) {
             float under = 0.0, over = 0.0;
             for (int c = 0; c < 8; ++c) {
@@ -258,6 +269,8 @@ void main() {
         S.v[s0 + 1u] = q;
         S.v[s0 + 2u] = vec4(v, 0.0);
         S.v[s0 + 3u] = vec4(w, 0.0);
+        S.v[s0 + 8u] = vec4(aLast, 0.0);
+        S.v[s0 + 9u] = vec4(alphaLast, 0.0);
         S.v[s0 + 4u] = vec4(a, 0.0);
         S.v[s0 + 5u] = vec4(alpha, 0.0);
         return;

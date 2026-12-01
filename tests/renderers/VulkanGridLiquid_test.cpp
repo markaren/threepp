@@ -19,6 +19,8 @@
 //                    frames a second: it settles level with the share of it under the water its density gives
 //   G  momentum      a plate rowed in a closed tank, under water and through the surface: the water gains what the
 //                    solids' pushes (bodyForce, wallForce) and gravity give it, to a few percent of the plate's push
+//   H  carried paddle  blades carried by a floating raft (Body::carrier) and rowed: it goes the way the stroke drives
+//                    it, stays when the blades stay in the air, and the momentum of water, raft and walls balances
 //
 // Every case prints its numbers before its verdict, so a failure says by how much. An argument runs only the cases
 // it names: `VulkanGridLiquid_test B`.
@@ -691,6 +693,106 @@ namespace {
         }
     }
 
+    // H: two paddle blades carried by a raft (Body::carrier), rowed back through the water and forward through the air:
+    // the raft goes forward, backward when the stroke is reversed, nowhere when the blades stay in the air; it stays
+    // upright; and its momentum is what the water pushed it and its blades.
+    void caseCarriedPaddle(Rig& rig) {
+        std::printf("\nH  carried paddle\n");
+        const double  kDt = 4.0 * double(1.f / 240.f);// a frame: four whole steps of the solver's
+        constexpr int kSettle = 18, kFrames = 96;
+        constexpr int kForward = 0, kBackward = 1, kInAir = 2;
+        double        moved[3]{}, lean[3]{}, off[3]{};
+        bool          read = true;
+        for (int run : {kForward, kBackward, kInAir}) {
+            auto  field = tank(rig, 40, 1.f / 240.f);// 5 mm cells, the water 15 cm deep
+            auto& gl    = field->gridLiquid();
+            gl.surfaceTension = 0.f;
+            // The raft, 8 x 2 x 5 cm, half under (500 kg/m^3), and a blade each side of it, 0.6 x 2 x 2 cm, given in
+            // the raft's frame.
+            const Vector3 half(0.04f, 0.01f, 0.025f), start(run == kBackward ? 0.04f : -0.04f, 0.15f, 0.f);
+            Body          raft = boxBody(half);
+            for (auto& p : raft.positions) p += start;
+            raft.pivot = start;
+            raft.mass  = 500.f * 8.f * half.x * half.y * half.z;
+            raft.grip  = 0.f;
+            Body blades;
+            for (float side : {-0.045f, 0.045f}) {
+                Body       one  = boxBody(Vector3(0.003f, 0.01f, 0.01f));
+                const auto base = static_cast<std::uint32_t>(blades.positions.size());
+                for (const auto& p : one.positions) blades.positions.push_back(p + Vector3(0.f, 0.f, side));
+                for (const auto i : one.indices) blades.indices.push_back(base + i);
+            }
+            blades.carrier   = 0;
+            blades.addedMass = 0.0126f;// 1000 pi/4 b^2 a for each
+            blades.grip      = 0.f;
+            // A stroke every 0.6 s: along the raft 1.2 cm either way, low in the water while it goes one way (the way
+            // that drives the raft this run's way), high above it while it comes back.
+            const auto pose = [&](double t) {
+                const double w = 2.0 * math::PI / 0.6, u = std::max(t, 0.0);
+                const float  x   = 0.012f * float(std::cos(w * u));
+                const float  dip = std::tanh(4.f * float(std::sin(w * u))) * (run == kBackward ? -1.f : 1.f);
+                return Vector3(x, run == kInAir ? 0.045f : 0.01f - 0.025f * dip, 0.f);
+            };
+            const std::vector<Vector3> rest  = blades.positions;
+            const auto                 place = [&](double t) {
+                const Vector3 at = pose(t);
+                for (std::size_t k = 0; k < rest.size(); ++k) gl.bodies[1].positions[k] = rest[k] + at;
+                gl.bodies[1].pivot = at;
+            };
+            gl.bodies.push_back(raft);
+            gl.bodies.push_back(blades);
+            const double t0 = kSettle * kDt;
+            place(0.0);
+            gl.time = 0.0;
+            rig.render();
+            double  x0 = 0.0, given = 0.0, taken = 0.0, vx0 = 0.0;
+            int     first = -1;
+            State   s;
+            for (int f = 1; f <= kSettle + kFrames; ++f) {
+                const double t = f * kDt + 1e-9;
+                place(t - t0);
+                gl.time = t;
+                rig.render();
+                if (f < kSettle) continue;
+                if (!rig.renderer.readGridLiquid(*field, s) || s.bodyForce.size() != 2 || s.bodyPosition.size() != 2) {
+                    read = false;
+                    break;
+                }
+                const Vector3 up = Vector3(0.f, 1.f, 0.f).applyQuaternion(s.bodyQuaternion[0]);
+                lean[run]        = std::max(lean[run], double(math::radToDeg(std::acos(std::clamp(up.y, -1.f, 1.f)))));
+                if (first < 0) {
+                    first = f;
+                    x0    = s.bodyPosition[0].x;
+                    vx0   = s.bodyVelocity[0].x;
+                    continue;
+                }
+                const double push = double(s.bodyForce[0].x + s.bodyForce[1].x) * kDt;
+                taken += push;
+                given += std::abs(double(s.bodyForce[1].x)) * kDt;
+                off[run] = std::max(off[run], std::abs(double(raft.mass) * (s.bodyVelocity[0].x - vx0) - taken));
+                if ((f - kSettle) % 24 == 0)
+                    std::printf("    %s t %.2f s: raft at x %+.4f going %+.4f m/s, leaning %.1f deg; blades' push x %+.4f N\n",
+                                run == kForward ? "forward " : run == kBackward ? "backward" : "in air  ", t - t0,
+                                double(s.bodyPosition[0].x), double(s.bodyVelocity[0].x), lean[run], double(s.bodyForce[1].x));
+            }
+            moved[run] = read ? double(s.bodyPosition[0].x) - x0 : 0.0;
+            off[run] /= std::max(given, 1e-9);// of all the blades pushed
+            rig.scene.remove(*field);
+            rig.render();
+        }
+        std::printf("  the raft moved %+.1f mm stroking forward, %+.1f mm reversed, %+.1f mm with the blades in the air; "
+                    "leaning at most %.1f, %.1f, %.1f deg; its momentum off its pushes by at most %.1f, %.1f %% of the "
+                    "blades' push\n",
+                    moved[kForward] * 1000.0, moved[kBackward] * 1000.0, moved[kInAir] * 1000.0, lean[0], lean[1], lean[2],
+                    100.0 * off[kForward], 100.0 * off[kBackward]);
+        check(read, "H: the raft was read every frame");
+        check(moved[kForward] > 0.01, "H: stroking, the raft goes forward (more than 1 cm)");
+        check(moved[kBackward] < -0.01, "H: the stroke reversed, it goes backward");
+        check(std::abs(moved[kInAir]) < 0.1 * std::abs(moved[kForward]), "H: blades in the air, it stays (under a tenth of that)");
+        check(std::max({lean[0], lean[1], lean[2]}) < 15.0, "H: it stays upright (never leaning 15 degrees)");
+        check(std::max(off[kForward], off[kBackward]) < 0.1, "H: its momentum is what pushed it and its blades (10 %)");
+    }
+
 }// namespace
 
 int main(int argc, char** argv) {
@@ -718,6 +820,7 @@ int main(int argc, char** argv) {
     if (want('E')) caseWaterPush(rig);
     if (want('F')) caseFloatingBoard(rig);
     if (want('G')) caseMomentum(rig);
+    if (want('H')) caseCarriedPaddle(rig);
 
     std::printf("\n");
     if (vulkan::validationActive()) {

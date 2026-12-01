@@ -27,12 +27,13 @@ float impRead(uint64_t sums, int at) {
     return float(packInt2x32(ivec2(int(S.w[2 * at]), int(S.w[2 * at + 1])))) / kImpFixed;
 }
 
-// The point slot's turn is taken about: a body's pivot (its centre of mass for one the water moves), the box's middle
-// for the rest.
+// The point slot's turn is taken about: a body's pivot (its centre of mass for one the water moves, its carrier's for
+// one it carries), the box's middle for the rest.
 vec3 impPivot(int slot) {
     if (slot >= kImpStatic) return gBox + 0.5 * vec3(gRes) * gH;
     const LBody B = G.bodies[slot];
-    return bodyFree(B) ? Vec4Buf(G.bodyState).v[bodySlot(B)].xyz : B.pivot.xyz;
+    if (bodyFree(B)) return Vec4Buf(G.bodyState).v[bodySlot(B)].xyz;
+    return bodyCarried(B) ? Vec4Buf(G.bodyState).v[carrierSlot(B)].xyz : B.pivot.xyz;
 }
 
 // Impulse J into slot's solid at world point x.

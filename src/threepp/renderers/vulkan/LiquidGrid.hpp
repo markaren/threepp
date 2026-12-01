@@ -118,6 +118,9 @@ namespace threepp::vulkan {
             float         inertia[4];// xyz along its own axes
             float         boxLo[4];  // xyz its vertices' bounds round its centre of mass, in its own frame
             float         boxHi[4];
+            float         carry[4];  // x its carrier's index + 1 (0: none), y its grip
+            float         dragged[4];// one the water moves: x the stand-in mass its carried bodies add, yzw the inertia
+            float         keepLo[4], keepHi[4];// one the water moves: the box (world) it stays in besides the tank
         } body[kLiquidMaxBodies];
         std::uint64_t bodyNow, bodyWas, bodyTri, bodyKey, bodyWind, bodyField, bodyState, solidNode;
         float         head3[4];
@@ -134,7 +137,7 @@ namespace threepp::vulkan {
                                                               8 * kLiquidMaxVesselPoints + 16 + 64,
                   "LiquidGpuGlobals layout drift");
     static_assert(offsetof(LiquidGpuGlobals, body) % 16 == 0, "LiquidGpuGlobals layout drift");
-    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, body) + 160 * kLiquidMaxBodies + 64 + 16 + 32,
+    static_assert(sizeof(LiquidGpuGlobals) == offsetof(LiquidGpuGlobals, body) + 224 * kLiquidMaxBodies + 64 + 16 + 32,
                   "LiquidGpuGlobals layout drift");
 
     // One frame of one field, resolved on the host so recording reads no field.
@@ -264,7 +267,7 @@ namespace threepp::vulkan {
             // on it over the last frame that stepped and that frame's seconds (w), its angular impulse about the body's
             // pivot (the box's middle for the rest). Null before the first frame with a body.
             VkBuffer bodyPush  = VK_NULL_HANDLE;
-            // Eight vec4 a body: the pose and motion of one the water moves (liquid_body.comp's pass 4).
+            // Ten vec4 a body: the pose and motion of one the water moves (liquid_body.comp's pass 4).
             VkBuffer bodyState = VK_NULL_HANDLE;
         };
         [[nodiscard]] Buffers latest() const {

@@ -114,6 +114,10 @@ struct LBody {// GridLiquid::Body: a closed mesh, and the lattice its distance i
     vec4  inertia;// xyz its moments of inertia along its own axes
     vec4  boxLo;  // xyz its vertices' bounds round its centre of mass, in its own frame
     vec4  boxHi;
+    vec4  carry;  // x its carrier's index + 1 (0: none; Body::carrier), y its grip
+    vec4  dragged;// one the water moves: x the stand-in mass its carried bodies add, yzw the inertia they add
+    vec4  keepLo; // one the water moves: xyz the box (world) it stays in besides the tank (Body::keepWithin)
+    vec4  keepHi;
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Globals {
@@ -216,7 +220,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Gl
     uint64_t bodyWind; // int per voxel: the surface's crossings of the voxel's column just above it, out minus in
     uint64_t bodyField;// vec4 per voxel: x the signed distance (m, within the band), yzw the surface's velocity there
                        // (for a body the water moves, built in its own frame: its outward normal there)
-    uint64_t bodyState;// 8 vec4 per body the water moves: its centre of mass, its turn (a quaternion), its velocity and
+    uint64_t bodyState;// 10 vec4 per body the water moves: its centre of mass, its turn (a quaternion), its velocity and
                        // angular velocity, its last acceleration and angular acceleration, the step's push (impulse,
                        // w the step) and its torque (angular impulse)
     uint64_t solidNode;// float per grid node (a cell's min corner, numbered as the faces): the solids' signed
@@ -375,11 +379,15 @@ vec3 bodyTurned(LBody B, vec3 r, float t) {// r turned by the body's spin over t
 // A body the water moves (Body::mass) is where its state puts it (bodyState, liquid_body.comp's pass 4), bodyNow
 // holding its vertices in its own frame, round its centre of mass.
 bool bodyFree(LBody B) { return B.rigid.x > 0.0; }
-uint bodySlot(LBody B) { return 8u * uint(B.rigid.w + 0.5); }
+uint bodySlot(LBody B) { return 10u * uint(B.rigid.w + 0.5); }
 // One the host poses that moved rigidly over the frame (LiquidGrid's plan checks its vertices) is built like one the
 // water moves, once a frame in its own frame: its vertices round its pivot as the frame poses them. At the step's time
 // it stands turned back round its pivot by its spin and moved back along its velocity (B.vel).
 bool bodyPosed(LBody B) { return B.spin.w > 0.5; }
+// One carried by a body the water moves (Body::carrier) is posed in that body's frame, and rides where its state puts
+// it: its carrier's slot in bodyState.
+bool bodyCarried(LBody B) { return B.carry.x > 0.5; }
+uint carrierSlot(LBody B) { return 10u * uint(B.carry.x - 0.5); }
 vec3 bodyLocalVertex(LBody B, uint k) { return Vec4Buf(G.bodyNow).v[B.mesh.x + k].xyz; }
 vec3 bodyVertex(LBody B, uint k) {
     if (bodyFree(B)) {
@@ -420,6 +428,19 @@ float bodySdfFull(int i, vec3 w, out vec3 vel, out vec3 full) {
     const bool  spins = dot(B.spin.xyz, B.spin.xyz) > 0.0;
     vec3        p     = w, x0 = vec3(0.0), v0 = vec3(0.0), w0 = vec3(0.0);
     vec4        q0    = vec4(0.0, 0.0, 0.0, 1.0);
+    // A carried body is looked up in its carrier's frame (`u`, posed there), and rides with it.
+    const bool carried = bodyCarried(B);
+    vec3       u = w, cx = vec3(0.0), cv = vec3(0.0), cw = vec3(0.0);
+    vec4       cq = vec4(0.0, 0.0, 0.0, 1.0);
+    if (carried) {
+        Vec4Buf    S = Vec4Buf(G.bodyState);
+        const uint c = carrierSlot(B);
+        cx           = S.v[c].xyz;
+        cq           = S.v[c + 1u];
+        cv           = S.v[c + 2u].xyz;
+        cw           = S.v[c + 3u].xyz;
+        u            = quatRotate(vec4(-cq.xyz, cq.w), w - cx);
+    }
     if (free) {
         Vec4Buf S    = Vec4Buf(G.bodyState);
         const uint s = bodySlot(B);
@@ -431,13 +452,17 @@ float bodySdfFull(int i, vec3 w, out vec3 vel, out vec3 full) {
     } else if (posed) {
         x0 = B.pivot.xyz + B.vel.xyz * gStepT;
         v0 = B.vel.xyz;
-        p  = spins ? bodyTurned(B, w - x0, -gStepT) : w - x0;
+        p  = spins ? bodyTurned(B, u - x0, -gStepT) : u - x0;
     }
     const vec3 hi     = B.lo.xyz + vec3(B.n.xyz) * B.lo.w;
     const vec3 beyond = max(max(B.lo.xyz - p, p - hi), vec3(0.0));
     vel               = free || posed ? v0 : B.vel.xyz;
     full              = vel;
-    if (beyond.x + beyond.y + beyond.z > 0.0) return B.vel.w + length(beyond);
+    const vec3 ride   = carried ? cv + cross(cw, w - cx) : vec3(0.0);// the carrier's velocity at w
+    if (beyond.x + beyond.y + beyond.z > 0.0) {
+        if (carried) full = vel = ride + quatRotate(cq, vel);
+        return B.vel.w + length(beyond);
+    }
     const vec3  q  = clamp((p - B.lo.xyz) / B.lo.w - 0.5, vec3(0.0), vec3(B.n.xyz - 1));
     const ivec3 b0 = min(ivec3(floor(q)), max(B.n.xyz - 2, ivec3(0)));
     const vec3  f  = q - vec3(b0);
@@ -456,10 +481,14 @@ float bodySdfFull(int i, vec3 w, out vec3 vel, out vec3 full) {
         full          = v0 + cross(w0, w - x0);
     } else if (posed) {
         vel  = v0 + (spins ? bodyTurned(B, s.yzw, gStepT) : s.yzw);
-        full = v0 + (spins ? cross(B.spin.xyz, w - x0) : vec3(0.0));
+        full = v0 + (spins ? cross(B.spin.xyz, u - x0) : vec3(0.0));
     } else {
         vel  = s.yzw;
         full = vel;
+    }
+    if (carried) {
+        vel  = ride + quatRotate(cq, vel);
+        full = ride + quatRotate(cq, full);
     }
     return s.x;
 }

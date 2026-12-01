@@ -272,7 +272,7 @@ bool LiquidGrid::ensureBodies(std::size_t vertices, std::size_t triangles, std::
                              kUsage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
     ok = ok && bodyPush_.handle != VK_NULL_HANDLE && bodyPush_.address != 0;
     mk(bodyImpulse_, VkDeviceSize(kLiquidMaxBodies + 1) * 48);// liquid_impulse.glsl: 6 sums of two words a slot
-    bodyState_ = createBuffer(ctx_.allocator(), ctx_.device(), VkDeviceSize(kLiquidMaxBodies) * 128,
+    bodyState_ = createBuffer(ctx_.allocator(), ctx_.device(), VkDeviceSize(kLiquidMaxBodies) * 160,
                               kUsage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
     ok = ok && bodyState_.handle != VK_NULL_HANDLE && bodyState_.address != 0;
     if (!ok) {
@@ -885,6 +885,18 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             verts += b.positions.size();
             tris += nt;
         }
+        // The body each one rides on (Body::carrier): one in the list that the water moves, for one it does not; or -1.
+        const auto carriers = [&] {
+            std::vector<int> of(use.size(), -1);
+            for (std::size_t i = 0; i < use.size(); ++i) {
+                const int c = use[i]->carrier;
+                if (c < 0 || use[i]->mass > 0.f || static_cast<std::size_t>(c) >= gl.bodies.size()) continue;
+                for (std::size_t j = 0; j < use.size(); ++j)
+                    if (use[j] == &gl.bodies[static_cast<std::size_t>(c)] && use[j]->mass > 0.f) of[i] = static_cast<int>(j);
+            }
+            return of;
+        };
+        std::vector<int> carrierOf = carriers();
         const float band = 3.f * cell_;// the distance's reach: as far as the solids' readers look (the curvature's 3 cells)
         float       vox  = 0.5f * cell_;
         // Each body's bounds over the frame's move (its vertices now and as the last frame that stepped left them).
@@ -1013,6 +1025,17 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             for (int a = 0; a < 3 && s.posed; ++a) s.posed = offHi[a] - offLo[a] <= 0.01f * vox;
             const float spinNow[3] = {turns ? spin.x : 0.f, turns ? spin.y : 0.f, turns ? spin.z : 0.f},
                         axv3[3]    = {ax.x, ax.y, ax.z};
+            // A carried body is always posed so, in its carrier's frame (its positions are given in it).
+            if (carrierOf[i] >= 0) {
+                s.posed = true;
+                for (int a = 0; a < 3; ++a) {
+                    s.spin[a] = turns ? -fitBack / frameDt_ * axv3[a] : 0.f;
+                    s.lo[a]   = ownLo[a];
+                    s.hi[a]   = ownHi[a];
+                    s.mean[a] = still ? 0.f : -offSum[a] / (static_cast<float>(counts[i]) * frameDt_);
+                }
+                continue;
+            }
             for (int a = 0; a < 3; ++a) {
                 s.spin[a] = s.posed ? -fitBack / frameDt_ * axv3[a] : spinNow[a];
                 if (!s.posed) continue;
@@ -1051,7 +1074,8 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             }
             for (int k = 0; k < 16 && voxelsAt(vox) > bodyVoxCap_; ++k)
                 vox *= 1.02f * std::cbrt(static_cast<float>(voxelsAt(vox)) / static_cast<float>(bodyVoxCap_));
-            ok = !use.empty();
+            ok        = !use.empty();
+            carrierOf = carriers();// the carriers among those left
         }
         if (!warnedBodies_ && (use.size() < gl.bodies.size() || vox > 0.5f * cell_)) {
             warnedBodies_ = true;
@@ -1112,6 +1136,29 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
                     ine[1] = given ? b.inertia.y : b.mass / 12.f * (ex * ex + ez * ez);
                     ine[2] = given ? b.inertia.z : b.mass / 12.f * (ex * ex + ey * ey);
                 }
+                // Its carrier and grip; and for one the water moves, the stand-in its carried bodies add: the water
+                // each drags (Body::addedMass), at its vertices' mean distance from each of the carrier's axes.
+                const float car[4]  = {static_cast<float>(carrierOf[i] + 1), std::max(b.grip, 0.f), 0.f, 0.f};
+                float       drag[4] = {0.f, 0.f, 0.f, 0.f};
+                for (std::size_t j = 0; j < use.size(); ++j) {
+                    if (carrierOf[j] != static_cast<int>(i)) continue;
+                    const float ma = std::max(use[j]->addedMass, 0.f);
+                    double      r2[3] = {0.0, 0.0, 0.0};
+                    for (const auto& p : use[j]->positions)
+                        r2[0] += double(p.y * p.y + p.z * p.z), r2[1] += double(p.x * p.x + p.z * p.z),
+                                r2[2] += double(p.x * p.x + p.y * p.y);
+                    drag[0] += ma;
+                    for (int a = 0; a < 3; ++a) drag[a + 1] += static_cast<float>(ma * r2[a] / double(use[j]->positions.size()));
+                }
+                const bool  kept    = !b.keepWithin.isEmpty();
+                const float klo[4]  = {kept ? b.keepWithin.min().x : -1e30f, kept ? b.keepWithin.min().y : -1e30f,
+                                       kept ? b.keepWithin.min().z : -1e30f, 0.f},
+                            khi[4]  = {kept ? b.keepWithin.max().x : 1e30f, kept ? b.keepWithin.max().y : 1e30f,
+                                       kept ? b.keepWithin.max().z : 1e30f, 0.f};
+                std::memcpy(g.keepLo, klo, sizeof(klo));
+                std::memcpy(g.keepHi, khi, sizeof(khi));
+                std::memcpy(g.carry, car, sizeof(car));
+                std::memcpy(g.dragged, drag, sizeof(drag));
                 const float blo[4] = {spans[i].lo[0], spans[i].lo[1], spans[i].lo[2], 0.f},
                             bhi[4] = {spans[i].hi[0], spans[i].hi[1], spans[i].hi[2], 0.f};
                 std::memcpy(g.rigid, rig, sizeof(rig));
@@ -1127,10 +1174,10 @@ LiquidPlan LiquidGrid::plan(const ParticleField& field, std::uint64_t fieldPos, 
             // On a start every body's state from rest: its centre of mass at its pivot, unturned.
             Bp.state.clear();
             if (still)
-                for (const auto* b : use)
-                    Bp.state.insert(Bp.state.end(), {b->pivot.x, b->pivot.y, b->pivot.z, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f,
-                                                     0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f,
-                                                     0.f, 0.f, 0.f, 0.f});
+                for (const auto* b : use) {
+                    const float st[40] = {b->pivot.x, b->pivot.y, b->pivot.z, 0.f, 0.f, 0.f, 0.f, 1.f};// its x and turn
+                    Bp.state.insert(Bp.state.end(), std::begin(st), std::end(st));
+                }
             // The vertices now go into the buffer the last frame's do not hold; on a start into both.
             bodyCur_  = still ? bodyCur_ : 1 - bodyCur_;
             Bp.build  = true;

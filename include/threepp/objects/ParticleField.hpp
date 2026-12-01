@@ -97,6 +97,7 @@
 #define THREEPP_PARTICLEFIELD_HPP
 
 #include "threepp/constants.hpp"
+#include "threepp/math/Box3.hpp"
 #include "threepp/math/Color.hpp"
 #include "threepp/math/Vector2.hpp"
 #include "threepp/math/Quaternion.hpp"
@@ -820,9 +821,9 @@ namespace threepp {
         // normal, as water that slips along a smooth surface: a blade drives
         // the water it meets face on, and a hub turning about its own axis
         // stirs none (the grid's cells would grip it like a gear). Where any
-        // body pushes the water it drags it along as well, by up to four times
-        // the push (its grip, felt by the body too): a blade coming out of the
-        // water lifts some. In
+        // body pushes the water it drags it along as well, by up to Body::grip
+        // times the push (4 unless set; felt by the body too): a blade coming
+        // out of the water lifts some. In
         // straight lines alone a propeller turned a third of a turn a frame
         // would cut across its own circle, its blades half as long midway. A
         // turning body holds the step to one in which its fastest point moves
@@ -848,12 +849,16 @@ namespace threepp {
         // space it fills), a propeller's thrust and the torque against its
         // turn. Along the level a closed tank's momentum balances against
         // these sums but for the water's own errors, at its free surface and
-        // within half a cell of the walls. A body with a
+        // within half a cell of the walls. A body may be CARRIED by one the
+        // water moves (Body::carrier: a paddle in a kayak's hands): the host
+        // poses it in the carrier's frame each frame, rigidly, it rides on the
+        // carrier every step, and the water's push on it moves the carrier in
+        // the same step. A body with a
         // MASS is the water's to move: from where its positions put it at its
         // start (a reset, its first frame, a frame whose vertex count
         // changed), its centre of mass at `pivot` and at rest, the solver
         // carries it every step by that push and its weight (a stand-in for
-        // the water it drags, given its own last acceleration back, steadies
+        // the water it drags, given its own recent acceleration back, steadies
         // a light one), keeps it a cell inside the box's walls, and reads no
         // more of its positions; readGridLiquid says where it is and how it
         // moves (GridLiquidState::bodyPosition, bodyQuaternion: its turn from
@@ -999,6 +1004,17 @@ namespace threepp {
                 // on its axis at the frame's `time`.
                 Vector3 angularVelocity{0.f, 0.f, 0.f};
                 Vector3 pivot{0.f, 0.f, 0.f};
+                // A body carried by one the water moves (BODIES above): that body's index in `bodies`, or -1. Its
+                // positions, pivot and angularVelocity are then in that body's own frame (from its centre of mass,
+                // along the axes its positions were given in). `addedMass` estimates (kg) the water it drags, which
+                // steadies its carrier (cancelling once the motion is steady); its own mass belongs in the carrier's.
+                int   carrier   = -1;
+                float addedMass = 0.f;
+                // How hard the body drags along it the water it pushes (BODIES above), times the push; 0: not at all.
+                float grip = 4.f;
+                // For one the water moves: a box (world) its bounds stay in besides the tank, a guard it bumps against as
+                // against a wall (empty: none). The water does not feel it.
+                Box3 keepWithin;
                 // A body the water moves (BODIES above): its mass (kg; 0, the host poses it), and its moments of
                 // inertia about its centre of mass (`pivot`) along the axes its positions are given in (kg m^2).
                 float   mass = 0.f;
