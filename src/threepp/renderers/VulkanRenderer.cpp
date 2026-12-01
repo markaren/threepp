@@ -3496,30 +3496,6 @@ namespace threepp {
         return core()->overlayDepthFromGbuffer_;
     }
 
-    void VulkanRenderer::setAutoLod(bool enabled) {
-        core()->autoLod_ = enabled;
-    }
-
-    bool VulkanRenderer::autoLod() const {
-        return core()->autoLod_;
-    }
-
-    void VulkanRenderer::setReplayableLodSchedule(bool enabled) {
-        core()->lodReplayableSchedule_ = enabled;
-    }
-
-    bool VulkanRenderer::replayableLodSchedule() const {
-        return core()->lodReplayableSchedule_;
-    }
-
-    void VulkanRenderer::setAutoLodError(float px) {
-        core()->lodErrorPx_ = std::clamp(vulkan::finiteOr(px, core()->lodErrorPx_, "setAutoLodError"), 0.1f, 8.f);
-    }
-
-    float VulkanRenderer::autoLodError() const {
-        return core()->lodErrorPx_;
-    }
-
     void VulkanRenderer::setCutoutRayDistance(float metres) {
         metres = vulkan::finiteOr(metres, core()->cutoutRayDistance_, "setCutoutRayDistance");
         core()->cutoutRayDistance_ = std::max(0.f, metres);
@@ -3585,12 +3561,6 @@ namespace threepp {
         return core()->countRays_;
     }
 
-    VulkanRenderer::AutoLodStats VulkanRenderer::autoLodStats() const {
-        auto stats        = core()->autoLodStats_;
-        stats.drainWaitMs = core()->lodDrainWaitMs_;
-        return stats;
-    }
-
     VulkanRenderer::DynamicGeomStats VulkanRenderer::dynamicGeomStats() const {
         return core()->dynGeomStats_;
     }
@@ -3604,6 +3574,10 @@ namespace threepp {
         stats.spriteTextures = static_cast<uint32_t>(core()->particleTexCache_.size());
         stats.screenSpriteAtlases = core()->overlayPass_ ? core()->overlayPass_->spriteAtlasCount() : 0u;
         stats.slotCapacity = core()->slotCapacity_;
+        for (const auto& sp : core()->entrySpans_) {
+            const auto& e0 = core()->lastVisibleEntries_[sp.first];
+            if (!e0.isOverlay && !e0.isParticle) stats.entries += sp.count;
+        }
         stats.movingEntries = core()->stickyActiveCount_;
         return stats;
     }

@@ -262,22 +262,6 @@ namespace {
 
 VulkanRenderer::Impl::~Impl() {
             ExitTimer et;
-            // Stop the auto-LOD background worker first — it's pure CPU (no
-            // Vulkan handles touched), so this is safe even when ctx is
-            // null. Must happen before the blasCache teardown below, which
-            // destroys the same records' lodLevels AS/buffers the worker
-            // could otherwise still be racing to enqueue results against
-            // (drainLodResults only ever runs from ensureSceneBuilt, which
-            // can't run concurrently with this destructor, but the queue
-            // itself is shared state the worker thread still owns until
-            // joined).
-            {
-                std::lock_guard<std::mutex> lk(lodJobMutex_);
-                lodWorkerStop_ = true;
-            }
-            lodJobCv_.notify_all();
-            if (lodWorker_.joinable()) lodWorker_.join();
-            et.mark("lod worker join");
 
             if (!ctx) return;
             VkDevice d = ctx->device();
@@ -328,7 +312,6 @@ VulkanRenderer::Impl::~Impl() {
             // The two density handles the renderer (not the pass) owns.
             for (auto& b : particleDensityUbos_) destroyBuffer(ctx->allocator(), b);
             for (auto& b : lodFadeBuffers_) destroyBuffer(ctx->allocator(), b);
-            for (auto& b : lodLevelBuffers_) destroyBuffer(ctx->allocator(), b);
             destroyImage2D(ctx->allocator(), d, particleDensityDummy_);
             destroyImage2D(ctx->allocator(), d, particleDensityLinDummy_);
             // The splat reflection table's two renderer-owned handles, beside
@@ -360,12 +343,10 @@ VulkanRenderer::Impl::~Impl() {
             if (debugResolveDsLayout_)       vkDestroyDescriptorSetLayout(d, debugResolveDsLayout_, nullptr);
 
             for (auto& [_, rec] : blasCache) {
-                destroyBlasLodLevels(*rec);
                 destroyBlasRecord(*rec);
             }
             blasCache.clear();
             destroyBlasCompactionResources();
-            destroyLodLandingBatches();
             et.mark("blas cache");
 
             for (auto& [_, st] : skinnedMeshStates) {

@@ -831,9 +831,6 @@ int main(int argc, char** argv) {
     int   waterResX = 0, waterResZ = 0;// --waterres X Z: override the water grid (scout: geometric-aliasing tests)
     int   winW = 0, winH = 0;   // --size W H: window/render size (default 960x600)
     int   debugView = 0;        // --debugview N: blit a G-buffer channel (1=normal 2=motion 3=id 4=albedo)
-    int   optLod = -1;          // --lod 0|1: auto mesh LOD (the vegetation A/B — the shot
-                                // line already prints lod=[...]; this is the OFF leg, so a
-                                // foliage artefact can be pinned on the simplifier or cleared)
     float tile2Override = -1.f; // --tile2 F: cascade-2 tile (0 disables the fine cascade)
     // --cam x,y,z / --look x,y,z: free camera override for shot mode —
     // (--cam is the capture_util convention every Vulkan demo shares; the
@@ -915,7 +912,6 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--bench") == 0 && i + 1 < argc) benchFrames = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--simdt") == 0 && i + 1 < argc) simDt = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--debugview") == 0 && i + 1 < argc) debugView = std::atoi(argv[++i]);
-        else if (std::strcmp(argv[i], "--lod") == 0 && i + 1 < argc) optLod = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--tile2") == 0 && i + 1 < argc) tile2Override = static_cast<float>(std::atof(argv[++i]));
         else if (std::strcmp(argv[i], "--cam") == 0 && i + 1 < argc) hasCamPos = parseVec3(argv[++i], camPos);
         else if (std::strcmp(argv[i], "--campos") == 0 && i + 1 < argc) hasCamPos = parseVec3(argv[++i], camPos);// legacy alias
@@ -939,7 +935,6 @@ int main(int argc, char** argv) {
     renderer.toneMapping = ToneMapping::ACESFilmic;
     renderer.setAutoExposure(!noAutoExposure);
     if (debugView > 0) renderer.setHybridDebugView(debugView);
-    if (optLod >= 0) renderer.setAutoLod(optLod != 0);
     // Cap the upper end well below the default +3 EV: the eye should NOT
     // re-expose midnight back to daylight — night must stay dark.
     renderer.setAutoExposureRange(-2.5f, 1.5f);
@@ -2268,7 +2263,7 @@ int main(int argc, char** argv) {
     float fps = 0.f, fpsAccum = 0.f;
     int fpsFrames = 0;
 
-    // Generic renderer settings (render scale, auto LOD, frame timings, ...)
+    // Generic renderer settings (render scale, frame timings, ...)
     // come from the shared panel; the demo-specific weather/time widgets live
     // in the extra lambda. Interactive runs only — the headless capture path
     // must not draw UI into the measured frames.
@@ -2595,7 +2590,6 @@ int main(int argc, char** argv) {
             const auto path = capture::shotOutputPath(shotPath);
             renderer.writeFramebuffer(path);
             const auto t = renderer.lastFrameTimings();
-            const auto ls = renderer.autoLodStats();
             if (!benchWall.empty()) {
                 auto pct = [](std::vector<float> v, float q) {
                     std::sort(v.begin(), v.end());
@@ -2621,10 +2615,7 @@ int main(int argc, char** argv) {
                       << "  cpuEnsure " << t.cpuEnsureSceneMs << "  cpuRecord " << t.cpuRecordMs
                       << "  cpuFrame " << t.cpuFrameMs
                       << "  tiles " << tiles->activeTiles()
-                      << "  lod=[" << ls.entriesPerLevel[0] << "," << ls.entriesPerLevel[1] << ","
-                      << ls.entriesPerLevel[2] << "," << ls.entriesPerLevel[3] << ","
-                      << ls.entriesPerLevel[4] << "," << ls.entriesPerLevel[5] << "]"
-                      << " chains=" << ls.chainsReady << std::endl;
+                      << std::endl;
             std::exit(0);
         }
     });

@@ -1129,11 +1129,10 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 }
             }
             // Same fence guarantee covers geometryDescsBuffers[currentFrame]:
-            // an auto-LOD level switch patched geomDescsCached_ + marked
-            // geomDescsDirty_ in ensureSceneBuilt; landing the flush here —
-            // post-fence, pre-record — keeps this frame's GeometryDescs
-            // consistent with this frame's TLAS (which references the newly
-            // selected level BLASes) without any device stall.
+            // a lean patch of geomDescsCached_ marked geomDescsDirty_ in
+            // ensureSceneBuilt; landing the flush here — post-fence,
+            // pre-record — keeps this frame's GeometryDescs consistent with
+            // this frame's TLAS without any device stall.
             flushGeometryDescsIfDirty(currentFrame);
             // Hybrid raster prepass: lazy-create resources on first use,
             // refresh attachments on resize. Must run after
@@ -3335,12 +3334,6 @@ void VulkanRenderer::Impl::dumpMemoryStats(const char* tag) const {
                 add(g + ".blas", r.storage);
                 add(g + ".blasScratch", r.blasScratch);
                 add(g + ".dynStaging", r.dynStaging);
-                for (const auto* levels : {&r.lodLevels, &r.lodLanding}) {
-                    for (const auto& l : *levels) {
-                        add(g + ".lodIndex", l.index);
-                        add(g + ".lodBlas", l.storage);
-                    }
-                }
             };
             for (const auto& [geom, rec] : blasCache) {
                 if (!rec) continue;

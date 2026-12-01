@@ -1,6 +1,6 @@
 """Kilometre flight over a GeoScene region pack: the streaming yardstick.
 
-A scripted drone flight, headless at 1080p (auto-LOD on, ray query on where the GPU has it), around a closed
+A scripted drone flight, headless at 1080p (ray query on where the GPU has it), around a closed
 loop over a geodata region pack, the same loop flown `--laps` times. GeoScene streams its content around the
 camera (CellStreamer cells for the forest and the parked cars, the tile quadtree, the grass scatter): cells
 are built, removed, and re-attached from its cache on the next lap. Every frame records the wall time of
@@ -15,8 +15,7 @@ Not collected by pytest. Run it with the package on sys.path:
     THREEPP_VULKAN_NO_SLOTS=1 python python/tests/bench_geo_flight.py --pack <geodata>/aalesund --tag slots_off
 
 The pack: `python scripts/geodata/fetch_norway_terrain.py` (see geodata/README.md); --pack defaults to the
-repository's geodata/aalesund. The clock is pinned (sim_time = frame / 60) with replayable_lod_schedule off,
-the way a game runs; --replayable-lod turns the replay schedule back on.
+repository's geodata/aalesund. The clock is pinned (sim_time = frame / 60), the way a game runs.
 """
 import argparse
 import json
@@ -47,7 +46,6 @@ def parse_args(argv=None):
     ap.add_argument("--altitude", type=float, default=90.0, help="metres above the highest ground near the path")
     ap.add_argument("--warm", type=int, default=120, help="frames held at the start before the clock runs")
     ap.add_argument("--stills", default="20,75,95,170,225,245", help="sim seconds to save a still at")
-    ap.add_argument("--replayable-lod", action="store_true", help="keep the pinned clock's replayable LOD schedule")
     ap.add_argument("--urban-forest-cap", type=int, default=80000, help="GeoScene urban_forest_cap")
     ap.add_argument("--stream-budget", type=int, default=2, help="GeoScene stream_budget (cell builds per update)")
     ap.add_argument("--tile-stage", type=int, default=0,
@@ -122,7 +120,6 @@ def main(argv=None):
 
     canvas = tp.Canvas("geo-flight", width=w, height=h, headless=True, vsync=False)
     renderer = tp.VulkanRenderer(canvas, flush_frames=1)
-    renderer.replayable_lod_schedule = bool(args.replayable_lod)
     t0 = time.perf_counter()
     geo = tp.GeoScene(args.pack, urban_forest_cap=args.urban_forest_cap, stream_budget=args.stream_budget,
                       stream_prefetch=args.prefetch, tile_stage_frames=args.tile_stage)
@@ -139,7 +136,7 @@ def main(argv=None):
     print(f"geo-flight {args.tag}: pack {os.path.basename(os.path.normpath(args.pack))} loaded in {load_s:.1f} s, "
           f"loop {2 * math.pi * math.sqrt((a * a + b * b) / 2) / 1000:.1f} km, {loop.over_land * 100:.0f} % over land, "
           f"{period:.0f} s a lap, NO_SLOTS={os.environ.get('THREEPP_VULKAN_NO_SLOTS', '')}, "
-          f"replayable_lod={renderer.replayable_lod_schedule}, prefetch={args.prefetch:g} m, tile_stage={args.tile_stage}", flush=True)
+          f"prefetch={args.prefetch:g} m, tile_stage={args.tile_stage}", flush=True)
 
     def place(t):
         x, y, z = loop.at(t)
@@ -200,7 +197,7 @@ def main(argv=None):
         summary[key] = int(ts1.get(key, 0)) - int(ts0.get(key, 0))
     summary.update({"tag": args.tag, "pack": os.path.basename(os.path.normpath(args.pack)),
                     "no_slots": os.environ.get("THREEPP_VULKAN_NO_SLOTS", ""),
-                    "replayable_lod": bool(args.replayable_lod), "prefetch": args.prefetch, "tile_stage": args.tile_stage, "size": [w, h],
+                    "prefetch": args.prefetch, "tile_stage": args.tile_stage, "size": [w, h],
                     "load_s": round(load_s, 1),
                     "first_frame_ms": round(first_ms, 1), "loop_over_land": round(loop.over_land, 3),
                     "ray_tracing": bool(getattr(renderer, "ray_tracing", True))})

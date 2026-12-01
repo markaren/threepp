@@ -200,13 +200,11 @@ namespace threepp {
         if (!vc.secondary) {
             drawGenActive_ = false;
             drawGenSpans_.clear();
-            drawGenLodRows_.clear();
             drawGenWork_ = 0;
         }
         for (auto& g : out.indirectGroups) { g.offset = 0; g.count = 0; }
         out.indirectTotalDraws = 0;
         out.particleDrawSlots.clear();
-        if (!vc.secondary) autoLodStats_.trianglesDrawn = 0;
 
         if (lastVisibleEntries_.empty()) return;
 
@@ -255,10 +253,7 @@ namespace threepp {
         if (particleFields_.empty() && vc.indirectBuiltSig[frame] == buildSig) {
             out.indirectGroups     = vc.cachedIndirectGroups;
             out.indirectTotalDraws = vc.cachedIndirectTotal;
-            if (!vc.secondary) {
-                occlActiveThisFrame_ = vc.cachedOcclActive;
-                autoLodStats_.trianglesDrawn = vc.cachedIndirectTriangles;
-            }
+            if (!vc.secondary) occlActiveThisFrame_ = vc.cachedOcclActive;
             if (vc.cachedOcclActive && out.indirectTotalDraws > 0u) {
                 // Descriptor upkeep only: the records and the meta are the
                 // ones this slot already holds (so no meta to make room for).
@@ -305,7 +300,6 @@ namespace threepp {
             int      bucket = 0;
             uint32_t bucketPos = 0;
             uint32_t visible = 0;
-            uint64_t triangles = 0;// AutoLodStats::trianglesDrawn of its visible entries
             size_t   expectedBase = 0;
             vulkan::DrawGen::SpanDesc desc{};
         };
@@ -338,8 +332,8 @@ namespace threepp {
                     drawStart = dr.start > 0 ? static_cast<uint32_t>(dr.start) : 0u;
                     drawCount = dr.count > 0 ? static_cast<uint32_t>(dr.count) : 0u;
                 }
-                const LodGeomSel sel = selectLodGeom(*rec, 0);
-                uint32_t vcount = sel.indexed ? sel.indexCount : rec->vertexCount;
+                const bool indexed = rec->index.handle != VK_NULL_HANDLE;
+                uint32_t vcount = indexed ? rec->indexCount : rec->vertexCount;
                 const uint32_t vfirst = std::min(drawStart, vcount);
                 vcount = std::min(vcount - vfirst, drawCount);
                 if (vcount == 0u) continue;// the loop draws nothing of it either
@@ -352,43 +346,21 @@ namespace threepp {
                 gp.count  = sp.count;
                 gp.bucket = isDecal ? 3 : bucketOf(wantCull);
                 auto& d = gp.desc;
-                // An auto-LOD chain: a row per level (and the fallback past it),
-                // each selectLodGeom(rec, k) as the loop draws it, unclamped.
-                d.lodRowBase  = static_cast<uint32_t>(drawGenLodRows_.size());
-                d.lodRowCount = 0u;
-                if (!rec->lodLevels.empty()) {
-                    const auto levels = static_cast<uint32_t>(rec->lodLevels.size());
-                    for (uint32_t k = 1; k <= levels + 1u; ++k) {
-                        const LodGeomSel s = selectLodGeom(*rec, static_cast<uint8_t>(k));
-                        drawGenLodRows_.push_back({s.indexed ? s.indexAddress : 0ull,
-                                                   s.indexed ? s.indexCount : rec->vertexCount, s.indexed ? 1u : 0u});
-                    }
-                    d.lodRowCount = levels + 1u;
-                }
-                for (uint32_t j = 0; j < sp.count; ++j) {
-                    const size_t e = size_t(sp.first) + j;
-                    if (!inView(e)) continue;
-                    ++gp.visible;
-                    uint32_t vc = vcount;
-                    if (d.lodRowCount > 0u) {
-                        const uint32_t row = std::min<uint32_t>(lastVisibleEntries_[e].lodLevel, d.lodRowCount);
-                        if (row > 0u) vc = drawGenLodRows_[d.lodRowBase + row - 1u].vertexCount;
-                    }
-                    gp.triangles += vc / 3u;
-                }
+                for (uint32_t j = 0; j < sp.count; ++j)
+                    if (inView(size_t(sp.first) + j)) ++gp.visible;
                 d.posAddr     = rec->vertex.address;
                 d.nrmAddr     = rec->normal.address;
                 d.uvAddr      = (rec->uv.handle != VK_NULL_HANDLE) ? rec->uv.address : 0ull;
                 d.prevPosAddr = (rec->prevVertex.handle != VK_NULL_HANDLE && !rec->interopWorldStatic)
                                         ? rec->prevVertex.address
                                         : rec->vertex.address;
-                d.indexAddr   = sel.indexed ? sel.indexAddress : 0ull;
+                d.indexAddr   = indexed ? rec->index.address : 0ull;
                 d.colorAddr   = (rec->color.handle != VK_NULL_HANDLE && vtxColor) ? rec->color.address : 0ull;
                 d.uv2Addr     = (rec->uv2.handle != VK_NULL_HANDLE) ? rec->uv2.address : 0ull;
                 d.firstEntry  = sp.first;
                 d.count       = sp.count;
                 d.flagsBase   = matFlags;// | class id, at the reservation (entry order)
-                d.indexed     = sel.indexed ? 1u : 0u;
+                d.indexed     = indexed ? 1u : 0u;
                 d.packedAttrs = rec->packedMask;
                 d.polygonOffset = polyOff;
                 d.vertexCount = vcount;
@@ -437,12 +409,10 @@ namespace threepp {
         uint32_t          memoMatFlags = 0u;// double-sided / tex-anim bits
         bool              memoVtxColor = false;
         float             memoPolyOff  = 0.f;
-        bool              memoLodStatic = false;// record has no LOD chain
-        LodGeomSel        memoLodSel0{};
         // Object-space bounds for the occl-meta Arvo transform.
         bool              memoBoundsValid = false;
         float             memoCenter[3]{}, memoHalf[3]{};
-        // BufferGeometry::drawRange, raw (clamped against the selected LOD's
+        // BufferGeometry::drawRange, raw (clamped against the record's
         // element total per entry below). Changes are folded into the skip
         // signature by the drawRange compare in ensureSceneBuilt's enqueue
         // loop, which bumps drawInputsVersion_ — new DrawInfo inputs always
@@ -451,7 +421,6 @@ namespace threepp {
         uint32_t          memoDrawCount = 0xFFFFFFFFu;
         VkCullModeFlags   memoWantCull  = VK_CULL_MODE_BACK_BIT;
         bool              memoIsDecal   = false;
-        uint64_t          drawnTriangles = 0;// AutoLodStats::trianglesDrawn
 
         // ── Large plain instanced spans: the per-span draw cache ────────────
         // (SpanDrawCache). Their records are the per-entry loop's, byte for
@@ -495,13 +464,13 @@ namespace threepp {
         spanEmits.clear();
         spanRuns.clear();
         // One span through its cache. False: not cacheable after all (no
-        // record, a LOD chain), and the per-entry loop takes it.
+        // record), and the per-entry loop takes it.
         const auto emitCachedSpan = [&](const SpanDrawPlan& cp) -> bool {
             THREEPP_CPUPROF("frame.D1_cachedSpans");
             const EntrySpan& sp = entrySpans_[cp.span];
             const MeshEntry& e0 = lastVisibleEntries_[cp.first];
             const BlasRecord* rec = resolveBlasForEntry(e0);
-            if (!rec || rec->vertex.handle == VK_NULL_HANDLE || !rec->lodLevels.empty()) return false;
+            if (!rec || rec->vertex.handle == VK_NULL_HANDLE) return false;
             // The per-mesh facts, as the loop's memo derives them.
             const auto matSp = e0.mesh->material();
             const Material* sm = matSp.get();
@@ -514,7 +483,7 @@ namespace threepp {
                 const float uf = sm->polygonOffsetUnits + sm->polygonOffsetFactor;
                 polyOff = (uf != 0.f) ? (-uf * 1.0e-6f) : 4.0e-6f;
             }
-            const LodGeomSel sel = selectLodGeom(*rec, 0);
+            const bool indexed = rec->index.handle != VK_NULL_HANDLE;
             uint32_t drawStart = 0u, drawCount = 0xFFFFFFFFu;
             bool boundsValid = false;
             float center[3]{}, half[3]{};
@@ -531,7 +500,7 @@ namespace threepp {
                 drawStart = dr.start > 0 ? static_cast<uint32_t>(dr.start) : 0u;
                 drawCount = dr.count > 0 ? static_cast<uint32_t>(dr.count) : 0u;
             }
-            uint32_t vcount = sel.indexed ? sel.indexCount : rec->vertexCount;
+            uint32_t vcount = indexed ? rec->indexCount : rec->vertexCount;
             const uint32_t vfirst = std::min(drawStart, vcount);
             vcount = std::min(vcount - vfirst, drawCount);
             if (vcount == 0u) return true;// the loop draws none of its rows either
@@ -673,9 +642,9 @@ namespace threepp {
             tmpl.prevPosAddr = (rec->prevVertex.handle != VK_NULL_HANDLE && !rec->interopWorldStatic)
                                        ? rec->prevVertex.address
                                        : rec->vertex.address;
-            tmpl.indexAddr   = sel.indexed ? sel.indexAddress : 0ull;
+            tmpl.indexAddr   = indexed ? rec->index.address : 0ull;
             tmpl.colorAddr   = (rec->color.handle != VK_NULL_HANDLE && vtxColor) ? rec->color.address : 0ull;
-            tmpl.indexed     = sel.indexed ? 1u : 0u;
+            tmpl.indexed     = indexed ? 1u : 0u;
             tmpl.packedAttrs = rec->packedMask;
             tmpl.polygonOffset = polyOff;
             bool idsValid = false;
@@ -733,10 +702,7 @@ namespace threepp {
                     const uint16_t classId = classIdForObject(*e0.mesh);
                     tmpl.stableId = stableIdForObject(*e0.mesh);
                     tmpl.flags    = matFlags | ((static_cast<uint32_t>(classId) & 0xFFu) << 8);
-                    for (uint32_t r = e.runBegin; r < e.runEnd; ++r) {
-                        drawnTriangles += uint64_t(spanRuns[r].count) * (vcount / 3u);
-                        stats.cachedDrawn += spanRuns[r].count;
-                    }
+                    for (uint32_t r = e.runBegin; r < e.runEnd; ++r) stats.cachedDrawn += spanRuns[r].count;
                 }
                 e.tmpl = tmpl;
                 return true;
@@ -754,7 +720,6 @@ namespace threepp {
                     tmpl.flags    = matFlags | ((static_cast<uint32_t>(classId) & 0xFFu) << 8);
                     idsValid = true;
                 }
-                drawnTriangles += vcount / 3u;
                 ++stats.cachedDrawn;
                 DrawInfoGpu& di = draws[b].emplace_back(tmpl);
                 std::memcpy(di.model, c.models[j].data(), 64);
@@ -794,7 +759,6 @@ namespace threepp {
                     gpuSinkPlan = gpuNext;
                     ++gpuNext;
                 } else {
-                    drawnTriangles += gp.triangles;
                     ++gpuNext;
                     i += gp.count - 1u;
                     continue;
@@ -885,42 +849,18 @@ namespace threepp {
                 memoDrawCount   = f->drawCount;
                 memoWantCull    = f->wantCull;
                 memoIsDecal     = f->isDecal;
-                memoLodStatic   = memoRec && memoRec->lodLevels.empty();
-                if (memoRec) memoLodSel0 = selectLodGeom(*memoRec, 0);
             }
             const BlasRecord* rec = memoRec;
             if (!rec || rec->vertex.handle == VK_NULL_HANDLE) continue;
 
-            // Auto-LOD: en.lodLevel==0 for every non-eligible entry (the
-            // selection pass in ensureSceneBuilt only sets it >0 on plain
-            // static geometry), so this passthrough is a no-op everywhere
-            // else. Must resolve identically to the TLAS instance fill in
-            // ensureSceneBuilt — both read en.lodLevel verbatim. Indexed-ness
-            // is PER SELECTION, not per record: a level of a non-indexed soup
-            // record is an indexed draw (welded canonical indices) against
-            // the same soup vertex buffer. Chain-less records (the common
-            // case) resolve once per run via the memo.
-            // ParticleField: LOD level 0, always. en.lodLevel was selected
-            // against the field's PLACEHOLDER geometry, and rec here is the
-            // MeshRepr proxy — two different geometries, so the level index
-            // does not carry across. prepareParticleFields resolves the proxy's
-            // vertex count the same way, and the two must agree.
-            const auto lodSel = (memoLodStatic || en.isParticleField)
-                                        ? memoLodSel0
-                                        : selectLodGeom(*rec, en.lodLevel);
-            const bool indexed = lodSel.indexed;
-            uint32_t vcount = indexed ? lodSel.indexCount : rec->vertexCount;
-            uint32_t vfirst = 0u;
-            // BufferGeometry::drawRange, base level only — a simplified LOD
-            // level's index set has no correspondence with the range's units.
-            // Same clamp shape as the overlay path and GLRenderer: elements are
-            // indices when indexed, vertices otherwise.
-            if (en.lodLevel == 0 || memoLodStatic) {
-                vfirst = std::min(memoDrawStart, vcount);
-                vcount = std::min(vcount - vfirst, memoDrawCount);
-            }
+            const bool indexed = rec->index.handle != VK_NULL_HANDLE;
+            uint32_t vcount = indexed ? rec->indexCount : rec->vertexCount;
+            // BufferGeometry::drawRange, the same clamp shape as the overlay
+            // path and GLRenderer: elements are indices when indexed, vertices
+            // otherwise.
+            const uint32_t vfirst = std::min(memoDrawStart, vcount);
+            vcount = std::min(vcount - vfirst, memoDrawCount);
             if (vcount == 0u) continue;
-            drawnTriangles += vcount / 3u;
 
             const VkCullModeFlags wantCull = memoWantCull;
             // Blend decals (alphaCutoff == -2 sentinel from materialFromMesh)
@@ -950,7 +890,7 @@ namespace threepp {
             di.prevPosAddr = (rec->prevVertex.handle != VK_NULL_HANDLE && !warpReproject)
                                      ? rec->prevVertex.address
                                      : rec->vertex.address;
-            di.indexAddr   = indexed ? lodSel.indexAddress : 0ull;
+            di.indexAddr   = indexed ? rec->index.address : 0ull;
             // Per-vertex color: only when the material opts in (vertexColors)
             // and the geometry uploaded a color buffer — matches the
             // GeometryDesc's kGeomFlagVertexColor. gbuffer.frag multiplies albedo
@@ -1122,11 +1062,7 @@ namespace threepp {
         // function later in the same frame (wantOcclMeta forced false above)
         // and must not stomp the flag the primary's frame body branched on.
         const bool occlThisBuild = wantOcclMeta && globalIdx > 0u;
-        if (!vc.secondary) {
-            occlActiveThisFrame_ = occlThisBuild;
-            autoLodStats_.trianglesDrawn = drawnTriangles;
-        }
-        vc.cachedIndirectTriangles = drawnTriangles;
+        if (!vc.secondary) occlActiveThisFrame_ = occlThisBuild;
         if (!vc.secondary) {
             drawStats_.entries += lastVisibleEntries_.size();
             drawStats_.spans += entrySpans_.size();

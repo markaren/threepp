@@ -163,7 +163,7 @@ namespace threepp::vulkan::impl {
         // before it reads an object), so inside a frame every MeshEntry::mesh
         // is live. Code that runs between frames (setEmissiveCastsLight,
         // setStableCorrespondence, enableVertexInterop) must only COMPARE
-        // entries, by EntrySpan::meshId or MeshEntry::lodGeomKey, and never
+        // entries, by EntrySpan::meshId or MeshEntry::geomKey, and never
         // follow the pointer.
         std::vector<MeshEntry> lastVisibleEntries_;
         // Per-mesh spans over lastVisibleEntries_ (see EntrySpan). Rebuilt at

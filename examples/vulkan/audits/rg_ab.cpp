@@ -2,8 +2,7 @@
 // "Verification method").
 //
 // Renders one of a fixed set of scenes headless, 640x400, 48 frames, with
-// setSimTime pinned to frame/60 and auto-LOD off (its background simplification
-// jobs land at a timing-dependent frame), then writes raw readbacks into
+// setSimTime pinned to frame/60, then writes raw readbacks into
 // --out <dir>. A change that only moves barriers, passes or memory placement
 // must leave every byte equal to a build without it. The scene definitions
 // below are the baseline contract: changing one invalidates every baseline
@@ -93,7 +92,7 @@
 //   --aa N           overlay pass sample count (the Canvas antialiasing; default 4)
 //   --noviews 1      skip addView (the primary alone)
 //   --static 1       knot does not rotate
-//   --frames N, --w W, --h H, --autolod 1, --autoexp 0,
+//   --frames N, --w W, --h H, --autoexp 0,
 //   --pt N           after the run, path trace the same view with N samples a
 //                    pixel and write <out>/pt.png (never part of a baseline)
 //   --restir 0|1, --ao 0|1, --denoise 0|1
@@ -646,7 +645,7 @@ namespace {
 
 int main(int argc, char** argv) {
     std::string sceneName = "room", outDir, cmpA, cmpB;
-    int autoLod = 0, autoExp = 1, timeFrames = 0, aa = -1;
+    int autoExp = 1, timeFrames = 0, aa = -1;
     bool noViews = false;// --noviews 1: skip addView (the primary alone)
     bool selfCheck = false;
     int probe = -1, restir = -1, ao = -1, denoise = -1;// -1 = renderer default
@@ -663,7 +662,6 @@ int main(int argc, char** argv) {
         else if (const char* s = val("--pt")) ptSpp = std::atoi(s);
         else if (const char* s = val("--w")) W = std::atoi(s);
         else if (const char* s = val("--h")) H = std::atoi(s);
-        else if (const char* s = val("--autolod")) autoLod = std::atoi(s);
         else if (const char* s = val("--autoexp")) autoExp = std::atoi(s);
         else if (const char* s = val("--probe")) probe = std::atoi(s);
         else if (const char* s = val("--restir")) restir = std::atoi(s);
@@ -827,7 +825,6 @@ int main(int argc, char** argv) {
         renderer.setDlss(false);
         renderer.setFsr(false);
     }
-    renderer.setAutoLod(autoLod != 0);
     if (denoise >= 0) renderer.setDenoise(denoise != 0);
     if (dlss >= 0) renderer.setDlss(dlss != 0);
     renderer.setDlssRayReconstruction(rayRecon != 0);// off unless --rr 1; the renderer's default is on

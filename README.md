@@ -38,7 +38,7 @@ controls, material fixes, the newer post-processing passes).
 **Rendering beyond three.js**
 
 * A deferred Vulkan renderer: raster G-buffer, ray-traced shadows (or cascaded shadow maps), reflections,
-  AO and probe GI, volumetric fog, denoising and TAA, DLSS and FSR 3.1 upscaling, automatic mesh LOD,
+  AO and probe GI, volumetric fog, denoising and TAA, DLSS and FSR 3.1 upscaling,
   GPU occlusion culling, and a path tracer that renders the same scene as a reference still
 * `Ocean` (Vulkan): three-cascade FFT water with foam, wind, JONSWAP fetch and an underwater view
 * `ParticleField` (Vulkan): GPU particles for fire, smoke, snow, rain and physics-coupled grains,

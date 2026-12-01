@@ -80,7 +80,7 @@ namespace threepp::vulkan {
             VkDeviceSize       fogRange   = 0;
             VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;// shared scene TLAS (shadow + reflection rays)
             const VkBuffer*    materialBuf = nullptr;// [framesInFlight] MaterialDesc[] (emissive)
-            const VkBuffer*    geomDescBuf = nullptr;// [framesInFlight] GeometryDesc[] (reflection-hit normals/UVs; ringed for auto-LOD level switches)
+            const VkBuffer*    geomDescBuf = nullptr;// [framesInFlight] GeometryDesc[] (reflection-hit normals/UVs; ringed for lean patches)
             const VkDescriptorImageInfo* materialTex = nullptr;// bindless array (reflection-hit textures)
             uint32_t           materialTexCount = 0;          // == kMaxMaterialTextures
             const VkBuffer*    emissiveTriBuf = nullptr;// [framesInFlight] EmTri[] (emissive NEE)

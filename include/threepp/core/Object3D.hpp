@@ -132,13 +132,6 @@ namespace threepp {
         // When this is set, it checks every frame if the object is in the frustum of the camera before rendering the object.
         // If set to false the object gets rendered every frame even if it is not in the frustum of the camera. Default is true.
         bool frustumCulled = true;
-        // Opt-out for the renderer's automatic mesh LOD (Vulkan setAutoLod).
-        // Set false on meshes that manage their own level of detail (e.g.
-        // TileTerrain quadtree tiles) — stacking automatic simplification on
-        // top of system-managed LOD flattens shading against neighbours at
-        // other levels for little performance return. Default is true
-        // (checked on the mesh itself, not inherited).
-        bool autoLod = true;
         // Renderer hint (Vulkan) for a mesh that waits hidden to be shown: a
         // brake light, a muzzle flash. A mesh that has been drawn keeps its
         // renderer entries while hidden, so hiding and showing it again costs

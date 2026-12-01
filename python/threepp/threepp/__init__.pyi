@@ -5883,14 +5883,6 @@ class Line(Object3D):
     def world_to_local(self, vector: Vector3) -> Vector3:
         ...
     @property
-    def auto_lod(self) -> bool:
-        """
-        Opt-out of the Vulkan renderer's automatic mesh LOD (renderer.auto_lod). False: the mesh is drawn at full detail and no simplification job is queued for its geometry on its account (a geometry another mesh draws with auto_lod on still gets one). For meshes that manage their own level of detail (terrain tiles, a streamed world's per-cell content that already picks its own LOD), where an automatic chain only adds jobs and flattens shading against neighbours at other levels. Set it before the mesh is first rendered. True by default; checked on the mesh itself, not inherited (set it on the InstancedMesh or Mesh, not on a parent Group).
-        """
-    @auto_lod.setter
-    def auto_lod(self, arg0: bool) -> None:
-        ...
-    @property
     def children(self) -> list[Object3D]:
         ...
     @property
@@ -6678,14 +6670,6 @@ class Mesh(Object3D):
     def update_matrix_world(self, force: bool = False) -> None:
         ...
     def world_to_local(self, vector: Vector3) -> Vector3:
-        ...
-    @property
-    def auto_lod(self) -> bool:
-        """
-        Opt-out of the Vulkan renderer's automatic mesh LOD (renderer.auto_lod). False: the mesh is drawn at full detail and no simplification job is queued for its geometry on its account (a geometry another mesh draws with auto_lod on still gets one). For meshes that manage their own level of detail (terrain tiles, a streamed world's per-cell content that already picks its own LOD), where an automatic chain only adds jobs and flattens shading against neighbours at other levels. Set it before the mesh is first rendered. True by default; checked on the mesh itself, not inherited (set it on the InstancedMesh or Mesh, not on a parent Group).
-        """
-    @auto_lod.setter
-    def auto_lod(self, arg0: bool) -> None:
         ...
     @property
     def children(self) -> list[Object3D]:
@@ -8055,14 +8039,6 @@ class Object3D:
     def update_matrix_world(self, force: bool = False) -> None:
         ...
     def world_to_local(self, vector: Vector3) -> Vector3:
-        ...
-    @property
-    def auto_lod(self) -> bool:
-        """
-        Opt-out of the Vulkan renderer's automatic mesh LOD (renderer.auto_lod). False: the mesh is drawn at full detail and no simplification job is queued for its geometry on its account (a geometry another mesh draws with auto_lod on still gets one). For meshes that manage their own level of detail (terrain tiles, a streamed world's per-cell content that already picks its own LOD), where an automatic chain only adds jobs and flattens shading against neighbours at other levels. Set it before the mesh is first rendered. True by default; checked on the mesh itself, not inherited (set it on the InstancedMesh or Mesh, not on a parent Group).
-        """
-    @auto_lod.setter
-    def auto_lod(self, arg0: bool) -> None:
         ...
     @property
     def children(self) -> list[Object3D]:
@@ -10255,14 +10231,6 @@ class Points(Object3D):
     def update_matrix_world(self, force: bool = False) -> None:
         ...
     def world_to_local(self, vector: Vector3) -> Vector3:
-        ...
-    @property
-    def auto_lod(self) -> bool:
-        """
-        Opt-out of the Vulkan renderer's automatic mesh LOD (renderer.auto_lod). False: the mesh is drawn at full detail and no simplification job is queued for its geometry on its account (a geometry another mesh draws with auto_lod on still gets one). For meshes that manage their own level of detail (terrain tiles, a streamed world's per-cell content that already picks its own LOD), where an automatic chain only adds jobs and flattens shading against neighbours at other levels. Set it before the mesh is first rendered. True by default; checked on the mesh itself, not inherited (set it on the InstancedMesh or Mesh, not on a parent Group).
-        """
-    @auto_lod.setter
-    def auto_lod(self, arg0: bool) -> None:
         ...
     @property
     def children(self) -> list[Object3D]:
@@ -14015,7 +13983,7 @@ class VulkanRenderer:
         """
     def path_trace_begin(self, samples_per_frame: typing.SupportsInt | typing.SupportsIndex = 8, max_bounces: typing.SupportsInt | typing.SupportsIndex = 6, firefly_clamp: typing.SupportsFloat | typing.SupportsIndex = 0.0, width: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsInt | typing.SupportsIndex = 0, dome_port: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
-        Start (or restart) a progressive path trace of the primary view over the scene the frame renders: every frame drawn while the session is active adds samples_per_frame camera paths per pixel (this render() draws flush_frames frames per call, 3 by default), read back with path_trace_read(). width, height: the picture's own extent (0 = the render extent), which may be larger than the window or the screen; a picture of another shape keeps the camera's vertical field. A frame traces a band of rows no larger than the frame, so path_trace_samples counts whole passes and path_trace_progress the rows of the pass in progress too. dome_port: a dome port's radius about the lens (m, 0 = none): every camera ray starts where it leaves the dome, so a camera at the waterline traces the over-under picture. The frame on screen is untouched. Converges over a still scene only (pin the sim time, auto_lod off); stepping the scene between frames averages over what it does (motion blur). A renderer's first session compiles the trace's pipeline: about 10 s where the driver has not cached it, a fraction of a second afterwards. Raises RuntimeError without ray_tracing.
+        Start (or restart) a progressive path trace of the primary view over the scene the frame renders: every frame drawn while the session is active adds samples_per_frame camera paths per pixel (this render() draws flush_frames frames per call, 3 by default), read back with path_trace_read(). width, height: the picture's own extent (0 = the render extent), which may be larger than the window or the screen; a picture of another shape keeps the camera's vertical field. A frame traces a band of rows no larger than the frame, so path_trace_samples counts whole passes and path_trace_progress the rows of the pass in progress too. dome_port: a dome port's radius about the lens (m, 0 = none): every camera ray starts where it leaves the dome, so a camera at the waterline traces the over-under picture. The frame on screen is untouched. Converges over a still scene only (pin the sim time); stepping the scene between frames averages over what it does (motion blur). A renderer's first session compiles the trace's pipeline: about 10 s where the driver has not cached it, a fraction of a second afterwards. Raises RuntimeError without ray_tracing.
         """
     def path_trace_read(self) -> numpy.typing.NDArray[numpy.float32]:
         """
@@ -14312,19 +14280,6 @@ class VulkanRenderer:
     @auto_exposure.setter
     def auto_exposure(self, arg1: bool) -> None:
         ...
-    @property
-    def auto_lod(self) -> bool:
-        """
-        Toggle automatic mesh LOD (background-simplified chains chosen by projected screen-space error). Default ON; False pins every mesh to full detail.
-        """
-    @auto_lod.setter
-    def auto_lod(self, arg1: bool) -> None:
-        ...
-    @property
-    def auto_lod_stats(self) -> dict:
-        """
-        Auto-LOD counters: resident index/BLAS bytes, chains ready/queued, the per-level entry histogram, and drain_wait_ms (ms render() has waited for the chain worker, cumulative; see replayable_lod_schedule).
-        """
     @property
     def bloom_clamp(self) -> float:
         """
@@ -14770,26 +14725,6 @@ class VulkanRenderer:
         """
     @render_scale.setter
     def render_scale(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
-        ...
-    @property
-    def replayable_lod_schedule(self) -> bool:
-        """
-        With sim_time pinned, render() waits for each auto-LOD chain the
-        background worker owes, so a chain lands on the same frame in every
-        run (default True). Headless films, image comparisons and replayed
-        captures leave it on: without it a level switch moves by a frame with
-        machine load, and every stochastically shaded pixel near that mesh
-        differs from then on. The cost is each chain's generation time inside
-        render() on the frames the scene's chains land. A window game that pins
-        sim_time for its TAA and animation timing pays it as hitches: the dune
-        buggy's race start had 33 of its first 60 frames over 16.7 ms and one
-        of ~600 ms, against 2-3 and 11 ms with the wait off. False lands chains
-        as the wall clock does, when the worker has them; nothing else sim_time
-        pins changes. No effect while sim_time is None. The time spent waiting
-        is auto_lod_stats['drain_wait_ms'].
-        """
-    @replayable_lod_schedule.setter
-    def replayable_lod_schedule(self, arg1: bool) -> None:
         ...
     @property
     def restir_di(self) -> bool:

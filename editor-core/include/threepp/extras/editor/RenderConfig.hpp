@@ -128,8 +128,6 @@ namespace threepp::editor {
 
         // --- Vulkan: performance ---------------------------------------------
         bool occlusionCulling = false;
-        bool autoLod = true;
-        float autoLodError = 0.75f;
         bool normalMapToksvig = true;
 
         static constexpr const char* userDataKey = "render";

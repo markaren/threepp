@@ -472,9 +472,6 @@ namespace threepp::road {
                 auto mesh = Mesh::create(geo, mat);
                 mesh->name = "road_" + (r.spec.id.empty() ? std::string("?") : r.spec.id);
                 mesh->receiveShadow = true;
-                // The ribbon IS its own thin strip — the renderer's auto-LOD
-                // chain simplifies it into flickering slivers, so pin it off.
-                mesh->autoLod = false;
                 group->add(mesh);
             }
             return group;
@@ -1082,7 +1079,6 @@ namespace threepp::road {
             mesh->name = "roadpatch_" + (spec.id.empty() ? std::string("?") : spec.id) + "_" +
                          std::to_string(idx);
             mesh->receiveShadow = true;
-            mesh->autoLod = false;
             return mesh;
         }
 
@@ -1144,7 +1140,6 @@ namespace threepp::road {
                          (r.spec.id.empty() ? std::string("?") : r.spec.id) +
                          "_" + std::to_string(idx);
             mesh->receiveShadow = true;
-            mesh->autoLod = false;// thin strip — LOD would sliver it (see buildMeshes)
             // GROUND chunks only. A bridge deck is a structure, not a stretch of
             // pavement that has been dug up and refilled — patching one reads as
             // a mistake, and the deck's own piece indices would collide with the

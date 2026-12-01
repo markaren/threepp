@@ -274,7 +274,6 @@ namespace {
         }
         auto m = Mesh::create(geom, mat);
         m->rotation.x = -math::PI / 2.f;
-        m->autoLod = false;// the reference is the full-resolution relief
         return m;
     }
 
@@ -290,7 +289,6 @@ namespace {
         auto mat = matte(Color(0.62f, 0.6f, 0.56f), 0.85f);
         auto m = Mesh::create(geom, mat);
         m->rotation.x = -math::PI / 2.f;
-        m->autoLod = false;
         if (!onCpu) {
             mat->displacementMap = tex;
             mat->displacementScale = kDispScale;
@@ -331,7 +329,6 @@ namespace {
         out->setIndex(std::vector<unsigned int>(idx.begin(), idx.end()));
         auto r = Mesh::create(out, mat);
         r->rotation.x = -math::PI / 2.f;
-        r->autoLod = false;
         return r;
     }
 

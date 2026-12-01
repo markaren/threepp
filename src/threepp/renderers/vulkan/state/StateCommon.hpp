@@ -106,7 +106,6 @@
 #include "threepp/textures/Texture.hpp"
 #include "threepp/renderers/common/BC7Encode.hpp"
 #include "threepp/renderers/common/BCnDecode.hpp"
-#include "threepp/utils/GeometryLod.hpp"
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <array>

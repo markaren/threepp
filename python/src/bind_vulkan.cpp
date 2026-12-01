@@ -1201,7 +1201,7 @@ namespace threepp_py {
                      "dome_port: a dome port's radius about the lens (m, 0 = none): every camera ray starts where it "
                      "leaves the dome, so a camera at the waterline traces the over-under picture. "
                      "The frame on screen is untouched. Converges over a still scene only (pin the "
-                     "sim time, auto_lod off); stepping the scene between frames averages over what it does "
+                     "sim time); stepping the scene between frames averages over what it does "
                      "(motion blur). A renderer's first session compiles the trace's pipeline: about 10 s "
                      "where the driver has not cached it, a fraction of a second afterwards. "
                      "Raises RuntimeError without ray_tracing.")
@@ -2266,33 +2266,6 @@ namespace threepp_py {
                 // stop being "lit with no light" (ungated ambient/env-specular) and
                 // receive only what actually bounces in through openings. Default ON;
                 // converges over a few dozen frames after enable/scene load.
-                // Automatic mesh LOD: background-simplified index/BLAS chains
-                // selected per entry by projected screen-space error. Default ON.
-                // Exposed so a script can A/B it — chain finalization does GPU
-                // work in the frame it lands, so it is the first thing to rule
-                // out when hunting periodic hitches.
-                .def_property("auto_lod",
-                              [](PyVulkanRenderer& r) { return r.native().autoLod(); },
-                              [](PyVulkanRenderer& r, bool v) { r.native().setAutoLod(v); },
-                              "Toggle automatic mesh LOD (background-simplified chains chosen "
-                              "by projected screen-space error). Default ON; False pins every "
-                              "mesh to full detail.")
-                .def_property("replayable_lod_schedule",
-                              [](PyVulkanRenderer& r) { return r.native().replayableLodSchedule(); },
-                              [](PyVulkanRenderer& r, bool v) { r.native().setReplayableLodSchedule(v); },
-                              "With sim_time pinned, render() waits for each auto-LOD chain the\n"
-                              "background worker owes, so a chain lands on the same frame in every\n"
-                              "run (default True). Headless films, image comparisons and replayed\n"
-                              "captures leave it on: without it a level switch moves by a frame with\n"
-                              "machine load, and every stochastically shaded pixel near that mesh\n"
-                              "differs from then on. The cost is each chain's generation time inside\n"
-                              "render() on the frames the scene's chains land. A window game that pins\n"
-                              "sim_time for its TAA and animation timing pays it as hitches: the dune\n"
-                              "buggy's race start had 33 of its first 60 frames over 16.7 ms and one\n"
-                              "of ~600 ms, against 2-3 and 11 ms with the wait off. False lands chains\n"
-                              "as the wall clock does, when the worker has them; nothing else sim_time\n"
-                              "pins changes. No effect while sim_time is None. The time spent waiting\n"
-                              "is auto_lod_stats['drain_wait_ms'].")
                 // The GPU-driven instance producers (plans/gpu-driven-instances.md
                 // stages 1, 2, 4 and 5) as one switch: the expansion feeds the
                 // other two, and an A/B on real content wants all of them.
@@ -2358,24 +2331,6 @@ namespace threepp_py {
                               "rays_gi, rays_reflections, rays_other, rays_total) and the alpha-cutout tests "
                               "their shadow rays paid (shadow_alpha_tests). Off by default; off costs nothing, "
                               "on adds one atomic per subgroup per query.")
-                .def_property_readonly("auto_lod_stats",
-                                       [](PyVulkanRenderer& r) {
-                                           const auto s = r.native().autoLodStats();
-                                           py::dict d;
-                                           d["index_bytes"]   = s.indexBytes;
-                                           d["blas_bytes"]    = s.blasBytes;
-                                           d["chains_ready"]  = s.chainsReady;
-                                           d["chains_queued"] = s.chainsQueued;
-                                           d["drain_wait_ms"] = s.drainWaitMs;
-                                           py::list per;
-                                           for (unsigned i = 0; i < 6; ++i) per.append(s.entriesPerLevel[i]);
-                                           d["entries_per_level"] = per;
-                                           return d;
-                                       },
-                                       "Auto-LOD counters: resident index/BLAS bytes, chains "
-                                       "ready/queued, the per-level entry histogram, and drain_wait_ms "
-                                       "(ms render() has waited for the chain worker, cumulative; see "
-                                       "replayable_lod_schedule).")
                 // ReSTIR DI master toggle. ON by default because it is what makes
                 // many-light and emissive-geometry scenes converge at 1 spp, and it
                 // is the path the renderer is tuned and golden-tested against. A

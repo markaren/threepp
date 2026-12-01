@@ -142,10 +142,7 @@ namespace {
     }
 
     std::uint32_t entryTotal(const VulkanRenderer& r) {
-        const auto s = r.autoLodStats();
-        std::uint32_t n = 0;
-        for (std::uint32_t v : s.entriesPerLevel) n += v;
-        return n;
+        return r.tlasStats().entries;
     }
 
     // ── Cross-process determinism harness (phase 2, checkpoint c) ───────────
@@ -1011,7 +1008,7 @@ int main(int argc, char** argv) {
     {
         ground->visible = false;
         box->visible    = false;
-        // Settle the entry list BEFORE the baseline is read: autoLodStats
+        // Settle the entry list BEFORE the baseline is read: tlasStats().entries
         // reports the last RENDERED frame, so hiding two meshes and reading the
         // count in the same breath compares two different scenes.
         for (int i = 0; i < 4; ++i) frame();

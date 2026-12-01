@@ -1799,9 +1799,6 @@ float snowRelief( vec2 p, float detail ) {
             for (const auto* rings : {&inner, &outer}) {
                 auto mesh = Mesh::create(ringGeometry(*rings, 0, S, true), plainMat);
                 mesh->receiveShadow = true;
-                // spaced for distance already: Vulkan's auto-LOD spent seconds simplifying
-                // these rings at start-up and gained nothing per frame
-                mesh->autoLod = false;
                 root->add(mesh);
             }
 
@@ -1820,8 +1817,6 @@ float snowRelief( vec2 p, float detail ) {
                 auto mesh = Mesh::create(sc.geo, m);
                 mesh->receiveShadow = true;
                 mesh->castShadow = true;// the rims shade the prints
-                // Vulkan's automatic LOD would simplify the walls of the prints into teeth
-                mesh->autoLod = false;
                 root->add(mesh);
                 sc.s0 = 0, sc.s1 = TW - 1, sc.t0 = 0, sc.t1 = TH - 1;
             }
@@ -3024,7 +3019,6 @@ int main(int argc, char** argv) {
     ranges.sunDirection = sunDir;
     if (vk) ranges.shading = terrain::MountainBackdropOptions::Shading::Textured;// Vulkan's fog is the haze
     auto mountains = terrain::MountainBackdrop::create(ranges);
-    mountains->mesh()->autoLod = false;// as the plain snow: rings spaced for distance already
     scene->add(mountains);
 
     // reflections: the same sky, the ranges and the glacier, lit by the same lights (Vulkan

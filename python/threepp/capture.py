@@ -436,7 +436,7 @@ def path_trace(scene, camera, *, samples: int = 1024, backend: Union[str, Any] =
     calls it took.
 
     backend: ``"vulkan"`` or a Vulkan renderer you already have. The scene must hold still
-        while it accumulates: pin the sim time and turn auto-LOD off on a renderer you pass in.
+        while it accumulates: pin the sim time on a renderer you pass in.
     before_frame: ``before_frame(i)`` is called before frame i, for a scene that must step
         between frames (then the picture averages over what it did -- motion blur).
     trace_size: ``(width, height)`` of the picture when it is not the canvas's -- larger than
@@ -454,8 +454,6 @@ def path_trace(scene, camera, *, samples: int = 1024, backend: Union[str, Any] =
     if hasattr(camera, "aspect") and w > 0 and h > 0 and abs(float(camera.aspect) - w / h) > 1e-3:
         camera.aspect = w / h
         camera.update_projection_matrix()
-    if isinstance(backend, str):
-        renderer.auto_lod = False
     samples = max(1, int(samples))
     tw, th = (int(trace_size[0]), int(trace_size[1])) if trace_size is not None else (0, 0)
     renderer.path_trace_begin(samples_per_frame=max(1, int(samples_per_frame)),

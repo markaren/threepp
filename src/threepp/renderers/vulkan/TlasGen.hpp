@@ -28,26 +28,24 @@ namespace threepp::vulkan {
 
     class TlasGen {
     public:
-        // Matches tlas_gen.comp's TlasSpan (scalar, 64 B).
+        // Matches tlas_gen.comp's TlasSpan (scalar, 56 B).
         struct SpanDesc {
-            uint64_t blasAddress;// level 0's
+            uint64_t blasAddress;
             uint32_t firstEntry;
             uint32_t count;
             uint32_t instBase;
             uint32_t workBase;
             uint32_t maskWord; // mask << 24
             uint32_t flagsWord;// instance flags << 24
-            uint32_t lodRowBase; // its first level BLAS address, when lodRowCount > 0
-            uint32_t lodRowCount;// an auto-LOD chain's levels 1..n and the fallback; 0: no chain
             // Ray shadow LOD (EntrySpan::rayShadowDist / rayShadowFrom, 0 = off)
             // and the object-space bounding sphere the distances are taken to
-            // (MeshEntry::lodCenter / lodRadius, one per mesh).
+            // (MeshEntry::boundsCenter / boundsRadius, one per mesh).
             float    rayShadowDist;
             float    rayShadowFrom;
             float    center[3];
             float    radius;
         };
-        static_assert(sizeof(SpanDesc) == 64, "tlas_gen SpanDesc drift");
+        static_assert(sizeof(SpanDesc) == 56, "tlas_gen SpanDesc drift");
 
         struct Pc {
             uint32_t spanCount;
@@ -62,13 +60,10 @@ namespace threepp::vulkan {
 
         // Grow this frame's span pool and point this frame's set at the world
         // buffer and the frame's instance buffer. Post-fence, pre-record.
-        // rows: the level BLAS addresses the spans' lodRowBase index (level k
-        // >= 1: selectLodGeom(rec, k).asAddress). lodLevels: a byte per entry.
-        void prepareFrame(uint32_t frame, uint32_t spanCount, uint32_t rowCount, VkBuffer world,
-                          VkBuffer instances, VkBuffer lodFades, VkBuffer lodLevels);
+        void prepareFrame(uint32_t frame, uint32_t spanCount, VkBuffer world,
+                          VkBuffer instances, VkBuffer lodFades);
         [[nodiscard]] SpanDesc* spanPtr(uint32_t frame) { return spanPtrs_[frame]; }
-        [[nodiscard]] uint64_t* rowPtr(uint32_t frame) { return rowPtrs_[frame]; }
-        void flushSpans(uint32_t frame, uint32_t spanCount, uint32_t rowCount);
+        void flushSpans(uint32_t frame, uint32_t spanCount);
 
         void record(VkCommandBuffer cb, uint32_t frame, const Pc& pc);
         void declare(rg::RenderGraph& g, rg::PassBuilder& pass, uint32_t frame) const;
@@ -78,8 +73,6 @@ namespace threepp::vulkan {
         uint32_t       framesInFlight_;
         std::vector<Buffer>    spanBufs_;
         std::vector<SpanDesc*> spanPtrs_;
-        std::vector<Buffer>    rowBufs_;
-        std::vector<uint64_t*> rowPtrs_;
         VkDescriptorSetLayout dsLayout_   = VK_NULL_HANDLE;
         VkPipelineLayout      pipeLayout_ = VK_NULL_HANDLE;
         VkPipeline            pipe_       = VK_NULL_HANDLE;

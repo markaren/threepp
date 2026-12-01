@@ -142,9 +142,6 @@ namespace {
             knotMat->emissiveIntensity = emissiveIntensity;
             knot = Mesh::create(knotGeometry, knotMat);
             knot->position.set(0, 1.1f, 0);
-            // Its own geometry at every distance: a simplified level would be a
-            // second thing that changes under the readbacks.
-            knot->autoLod = false;
             scene.add(knot);
         }
     };

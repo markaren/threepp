@@ -1051,9 +1051,9 @@ void main() {
         // the bounce-continuation guard inside traceRadiance.
         if (dot(Rd, N) <= 0.0) Rd = R;
         // ...and below the SURFACE itself: the launch takes the depth's geometric
-        // normal, as the GI gather does (gatherEnv). An auto-LOD level keeps LOD0's
-        // vertex normals on its coarser triangles, so N can lean far off the facet
-        // the ray actually leaves: on bathroom2's tub (a glazed coat, roughness
+        // normal, as the GI gather does (gatherEnv). A coarse mesh with smooth vertex
+        // normals lets N lean far off the facet
+        // the ray actually leaves: on a simplified level of bathroom2's tub (a glazed coat, roughness
         // 0.03) the mirror ray, launched off N, dived under the coarse facet into
         // the tub's own shell and the back wall went black and speckled, with LOD
         // off clean. The origin steps off along Ng, and a direction under Ng is

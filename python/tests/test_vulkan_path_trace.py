@@ -23,7 +23,6 @@ def vk_canvas():
 @pytest.fixture(scope="module")
 def vk_renderer(vk_canvas):
     r = tp.VulkanRenderer(vk_canvas)
-    r.auto_lod = False
     r.auto_exposure = False
     r.tone_mapping = tp.ToneMapping.NoToneMapping
     r.tone_mapping_exposure = 1.0

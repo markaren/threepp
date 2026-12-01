@@ -32,9 +32,9 @@ float giBlueNoiseRR(uvec2 px, uint frame, uint salt) {
 // Ng = the GEOMETRIC normal of the surface the rays leave (depth_normal.glsl),
 // facing the viewer. The hemisphere is sampled around the shading normal N, but
 // the rays start off Ng and a direction under Ng's plane is mirrored back above
-// it: N can lean far from the triangle the rays actually leave. Auto-LOD levels
-// keep the full mesh's vertex normals on their coarse triangles, so on a
-// simplified level of a curved, thin shell (bathroom2's tub at its rim) N points
+// it: N can lean far from the triangle the rays actually leave. A coarse
+// mesh keeps smooth vertex normals on its large triangles, so on a
+// simplified curved, thin shell (bathroom2's tub at its rim) N points
 // a share of the hemisphere straight into the shell, those rays met its own
 // inside and came back unlit, and once the gather lit the visible surface
 // (the probe final gather) that was a black band along the rim. Normal maps and

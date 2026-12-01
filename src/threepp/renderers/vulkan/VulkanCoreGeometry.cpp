@@ -1268,572 +1268,6 @@ void VulkanRenderer::Impl::destroyBlasCompactionResources() {
             blasCompactPools_.clear();
         }
 
-// Creates one auto-LOD chain level's resources: a new index buffer + a
-// static BLAS built against `rec`'s EXISTING vertex buffer (positions are
-// never touched by simplification — every index in `level.indices` still
-// refers into rec->vertex, same as LOD0; for welded soup the canonical
-// index VALUES are original vertex ids, so the same holds). Subset of
-// buildBlasFor's shape restricted to index-only geometry input; no normal/
-// uv/color buffers (those are shared with LOD0 via the same vertexAddress-
-// keyed lookup the shaders already do). The build itself is DEFERRED into
-// `pending` — drainLodResults batches a whole frame's builds into one
-// one-shot submit via submitLodLevelBuilds. A record without a structure
-// (no ray query on the device, or a geometry only overlay meshes draw) gets
-// levels without one too: the index buffer the raster draws, `as` and
-// `address` null, the shape buildBlasFor(traced = false) gives the record.
-bool VulkanRenderer::Impl::buildLodLevelFor(BlasRecord& rec,
-                                                     const geometrylod::Level& level,
-                                                     BlasRecord::LodLevel& out,
-                                                     std::vector<LodPendingBuild>& pending) {
-            if (level.indices.empty()) return false;
-            if (rec.vertex.handle == VK_NULL_HANDLE || rec.vertexCount == 0) return false;
-            const uint32_t primitiveCount = static_cast<uint32_t>(level.indices.size() / 3);
-            if (primitiveCount == 0) return false;
-
-            // Traced exactly when the record is: a level BLAS reads the
-            // record's vertex buffer, which carries the build-input usage only
-            // when the record has a structure of its own.
-            const bool traced = ctx->rayQuerySupported() && rec.as != VK_NULL_HANDLE;
-            const VkBufferUsageFlags idxUsage =
-                    (traced ? VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR : 0u) |
-                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-                    VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-
-            // Levels pack to uint16 exactly when the base record does (bit 3):
-            // every level index refers into rec->vertex, so base-fits implies
-            // level-fits. GeometryDesc/DrawInfo carry the same bit per record,
-            // and a LOD switch only repoints indexAddress — the flag holds.
-            // The level's index buffer is device-local (written once, read by
-            // every draw and hit of the level); its bytes go to a staging
-            // buffer that submitLodLevelBuilds copies ahead of the build and
-            // the batch frees once its fence has signalled.
-            const bool packIdx = (rec.packedMask & kPackedIndex16) != 0u;
-            std::vector<uint16_t> idx16;
-            const void* ibSrc = level.indices.data();
-            VkDeviceSize ibBytes = level.indices.size() * sizeof(uint32_t);
-            if (packIdx) {
-                idx16.assign(level.indices.size() + (level.indices.size() & 1u), 0);
-                for (size_t k = 0; k < level.indices.size(); ++k) {
-                    idx16[k] = static_cast<uint16_t>(level.indices[k]);
-                }
-                ibSrc = idx16.data();
-                ibBytes = idx16.size() * sizeof(uint16_t);
-            }
-            out.index = createGeomBuffer(ibBytes, idxUsage, /*deviceLocal=*/true);
-            Buffer ibStaging;
-            if (hostMappable(out.index)) {
-                uploadHostVisible(ctx->allocator(), out.index, ibSrc, ibBytes);
-            } else {
-                ibStaging = createBuffer(ctx->allocator(), ctx->device(), ibBytes,
-                                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO,
-                                         VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
-                uploadHostVisible(ctx->allocator(), ibStaging, ibSrc, ibBytes);
-            }
-
-            LodPendingBuild build{};
-            build.indexStaging = ibStaging;
-            build.indexBuffer = out.index.handle;
-            out.indexCount  = static_cast<uint32_t>(level.indices.size());
-            out.errorBound  = level.error;
-            if (!traced) {
-                // Only the index copy rides the batch; the level lands with it.
-                pending.push_back(build);
-                return true;
-            }
-
-            // Size query needs a fully-specified build info; a LOCAL struct is
-            // fine here (only the final batched cmdBuildAccelerationStructures
-            // needs pointer-stable storage — recordLodLevelBuilds rebuilds it).
-            VkAccelerationStructureGeometryTrianglesDataKHR triData{};
-            triData.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-            triData.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-            triData.vertexData.deviceAddress = rec.vertex.address;
-            triData.vertexStride = 3 * sizeof(float);
-            triData.maxVertex = rec.vertexCount - 1;
-            triData.indexType = packIdx ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-            triData.indexData.deviceAddress = out.index.address;
-
-            VkAccelerationStructureGeometryKHR blasGeom{};
-            blasGeom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-            blasGeom.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-            blasGeom.geometry.triangles = triData;
-            // Same flags as LOD0 (0, not OPAQUE) — a simplified level of an
-            // alpha-tested surface must still get the shadow rays' candidate
-            // alpha test, not just its opaque triangles.
-            blasGeom.flags = 0;
-
-            VkAccelerationStructureBuildGeometryInfoKHR blasBuild{};
-            blasBuild.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-            blasBuild.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-            // No ALLOW_UPDATE: LOD levels are never refit (their vertex source
-            // never refits in place — a geometry-version bump instead destroys
-            // the whole chain, see the geomVersion-changed rebuild path in
-            // VulkanCoreScene.cpp). Compacted like a static record, by
-            // landLodBatches once the build's batch has landed.
-            blasBuild.flags = staticBlasBuildFlags();
-            blasBuild.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-            blasBuild.geometryCount = 1;
-            blasBuild.pGeometries = &blasGeom;
-
-            VkAccelerationStructureBuildSizesInfoKHR blasSizes{};
-            blasSizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
-            ctx->rt().getAccelerationStructureBuildSizes(
-                    ctx->device(),
-                    VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-                    &blasBuild, &primitiveCount, &blasSizes);
-
-            out.storage = createBuffer(
-                    ctx->allocator(), ctx->device(), blasSizes.accelerationStructureSize,
-                    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
-                            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                    VMA_MEMORY_USAGE_AUTO);
-
-            VkAccelerationStructureCreateInfoKHR blasCreate{};
-            blasCreate.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
-            blasCreate.buffer = out.storage.handle;
-            blasCreate.size = blasSizes.accelerationStructureSize;
-            blasCreate.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-            check(ctx->rt().createAccelerationStructure(ctx->device(), &blasCreate, nullptr, &out.as),
-                  "vkCreateAccelerationStructureKHR(LOD level BLAS)");
-            vulkan::registerAccelerationStructure(out.as, blasCreate.buffer);
-
-            // The AS device address is a property of the storage binding —
-            // valid immediately at creation, before the build executes.
-            VkAccelerationStructureDeviceAddressInfoKHR addrInfo{};
-            addrInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
-            addrInfo.accelerationStructure = out.as;
-            out.address = ctx->rt().getAccelerationStructureDeviceAddress(ctx->device(), &addrInfo);
-
-            build.as = out.as;
-            build.vertexAddress = rec.vertex.address;
-            build.indexAddress = out.index.address;
-            build.maxVertex = rec.vertexCount - 1;
-            build.primitiveCount = primitiveCount;
-            build.packedIdx = packIdx;
-            // Per-build scratch — concurrent builds recorded into one command
-            // buffer must not alias scratch memory (same rule as
-            // refreshGeomBlasBatch's per-record persistent scratch).
-            build.scratch = createAsScratchBuffer(ctx->allocator(), ctx->device(), blasSizes.buildScratchSize);
-            // The caller appends `out` to rec.lodLanding right after this
-            // returns, and sets `level` to its index there.
-            pending.push_back(build);
-            return true;
-        }
-
-void VulkanRenderer::Impl::recordLodLevelBuilds(VkCommandBuffer cb, std::vector<LodPendingBuild>& pending) {
-            // Levels of a record without a structure have no build here.
-            std::vector<const LodPendingBuild*> traced;
-            for (const auto& p : pending) {
-                if (p.as != VK_NULL_HANDLE) traced.push_back(&p);
-            }
-            const uint32_t N = static_cast<uint32_t>(traced.size());
-            if (N == 0) return;
-            // The build-info structs must stay pointer-stable for the record
-            // call (pGeometries / rangePtrs), so they live in N-sized vectors —
-            // same shape as refreshGeomBlasBatch's Phase D.
-            std::vector<VkAccelerationStructureGeometryTrianglesDataKHR> triDatas(N);
-            std::vector<VkAccelerationStructureGeometryKHR>              blasGeoms(N);
-            std::vector<VkAccelerationStructureBuildGeometryInfoKHR>     blasBuilds(N);
-            std::vector<VkAccelerationStructureBuildRangeInfoKHR>        ranges(N);
-            std::vector<const VkAccelerationStructureBuildRangeInfoKHR*> rangePtrs(N);
-            for (uint32_t k = 0; k < N; ++k) {
-                const auto& b = *traced[k];
-                triDatas[k].sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-                triDatas[k].vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-                triDatas[k].vertexData.deviceAddress = b.vertexAddress;
-                triDatas[k].vertexStride = 3 * sizeof(float);
-                triDatas[k].maxVertex = b.maxVertex;
-                triDatas[k].indexType = b.packedIdx ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
-                triDatas[k].indexData.deviceAddress = b.indexAddress;
-
-                blasGeoms[k].sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-                blasGeoms[k].geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-                blasGeoms[k].geometry.triangles = triDatas[k];
-                blasGeoms[k].flags = 0;
-
-                blasBuilds[k].sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-                blasBuilds[k].type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-                blasBuilds[k].flags = staticBlasBuildFlags();// = buildLodLevelFor's size query
-                blasBuilds[k].mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-                blasBuilds[k].geometryCount = 1;
-                blasBuilds[k].pGeometries = &blasGeoms[k];
-                blasBuilds[k].dstAccelerationStructure = b.as;
-                blasBuilds[k].scratchData.deviceAddress = b.scratch.address;
-
-                ranges[k].primitiveCount = b.primitiveCount;
-                rangePtrs[k] = &ranges[k];
-            }
-            ctx->rt().cmdBuildAccelerationStructures(cb, N, blasBuilds.data(), rangePtrs.data());
-        }
-
-// Drains finished chains up to the per-frame budget (16 geometries OR 8 MiB
-// of new level resources, whichever hits first — see the declaration) and
-// turns them into GPU resources. All of the frame's level BLAS builds are
-// recorded into ONE one-shot submit at the end. Discards stale results: the
-// record may have been evicted (geometry destroyed) or its geomVersion may
-// have moved on (the user mutated vertices in place after the job was
-// snapshotted) since the job was enqueued — either way the simplified data
-// no longer matches anything live, so it's dropped; lodState resets to None
-// so a fresh job gets queued next time the (now-different) geometry is seen
-// as eligible. Stale/failed results don't count against the budget — they
-// create no resources.
-void VulkanRenderer::Impl::drainLodResults() {
-            // Per-frame finalize budget. Deliberately small. It was sized when
-            // every drain that built anything ended in a one-shot submit that
-            // WAITED on the graphics queue, so the budget was the size of a
-            // stall landing inside render(): at 16 geoms / 8 MiB a scene that
-            // brings a lot of geometry into view at once (spot_slam's 46
-            // vegetation chains) paid ~40 ms hitches every time a batch landed.
-            // The submit is now fenced and lands drains later (landLodBatches),
-            // so the budget bounds the CPU work of a drain and the GPU build
-            // burst it queues, not a stall.
-            constexpr uint32_t kMaxGeomsPerFrame = 2;
-            constexpr uint64_t kMaxNewBytesPerFrame = 1ull * 1024ull * 1024ull;
-
-            // Pinned clock (setSimTime): the caller is asking for a run that
-            // replays, and the frame a chain lands on is otherwise a wall-clock
-            // race between the worker and the frame loop. On an idle machine the
-            // worker stays ahead of the budget above, so the schedule is the
-            // budget's and repeats; under CPU load, or with frames coming
-            // faster, it falls behind, a level switch moves by a frame, and
-            // every stochastically shaded pixel near that mesh takes a
-            // different path from then on (usv_ocean --cam abeam: ~11,000 px
-            // of the boat, her reflection and her wake, in every later frame).
-            // So wait for the worker rather than take only what is ready.
-            // Results come back in job order (one worker), jobs are queued on
-            // frames counted by frameSerial_, and the budget is a function of
-            // the results, so the whole schedule is then a function of the
-            // scene. The wait is the chain's own generation time, once per
-            // geometry. On the wall clock nothing waits, nor on a pinned clock
-            // whose caller turned the replayable schedule off: a game pins
-            // the clock for its TAA and animation timing, and pays the wait as
-            // hitches while its scene's chains are made (the dune buggy: one
-            // ~600 ms frame and 33 of its first 60 over 16.7 ms).
-            const bool waitForWorker = simTimeSec_ >= 0.0 && lodReplayableSchedule_;
-
-            // Fenced path: the chains submitted kLodLandDrains drains ago land
-            // first (their levels become selectable this frame), then this
-            // drain's builds go out unwaited. Both steps count drains, not
-            // time, so the pinned-clock schedule above still replays.
-            landLodBatches();
-
-            uint32_t finalizedGeoms = 0;
-            uint64_t newBytes = 0;
-            std::vector<LodPendingBuild> pending;
-            std::vector<const BufferGeometry*> pendingGeoms;// per pending build
-            std::vector<const BufferGeometry*> chainGeoms;  // per landing chain
-
-            while (finalizedGeoms < kMaxGeomsPerFrame && newBytes < kMaxNewBytesPerFrame) {
-                LodResult result;
-                {
-                    std::unique_lock<std::mutex> lk(lodResultMutex_);
-                    if (lodResultQueue_.empty()) {
-                        // lodChainsQueuedCount_ counts the jobs whose result
-                        // has not been taken here yet: nonzero with an empty
-                        // queue means the worker still owes one.
-                        if (!waitForWorker || lodChainsQueuedCount_ == 0) break;
-                        const auto waitStart = std::chrono::steady_clock::now();
-                        lodResultCv_.wait(lk, [this] { return !lodResultQueue_.empty(); });
-                        lodDrainWaitMs_ += std::chrono::duration<double, std::milli>(
-                                                   std::chrono::steady_clock::now() - waitStart)
-                                                   .count();
-                    }
-                    result = std::move(lodResultQueue_.front());
-                    lodResultQueue_.pop_front();
-                }
-                --lodChainsQueuedCount_;
-
-                auto it = blasCache.find(result.geom);
-                if (it == blasCache.end()) continue;// record evicted while the job was in flight
-                BlasRecord& rec = *it->second;
-                // A new geometry at a dead one's address (its record pruned
-                // while the job ran): not this result's.
-                if (const auto live = rec.liveCheck.lock(); !live || live->id != result.geomId) continue;
-                if (rec.geomVersion != result.geomVersion) {
-                    // Stale — drop WITHOUT touching lodState. Every version-
-                    // advance path already reset it (refreshGeomBlasBatch's
-                    // destroyBlasLodLevels, record eviction), and a job for
-                    // the CURRENT version may be Queued right now — resetting
-                    // to None here would let selection enqueue a duplicate,
-                    // whose result would then append a second copy of every
-                    // level onto the Ready chain.
-                    continue;
-                }
-                if (rec.lodState != BlasRecord::LodState::Queued || !rec.lodLanding.empty()) {
-                    // Version matches but no job is outstanding for it —
-                    // this is the second result of a double-enqueue (or the
-                    // state moved on some other way). Appending would
-                    // duplicate the chain's levels and double-count stats.
-                    continue;
-                }
-                if (result.levels.empty()) {
-                    rec.lodState = BlasRecord::LodState::Failed;
-                    continue;
-                }
-
-                // The levels sit in lodLanding until their batch lands.
-                auto& dst = rec.lodLanding;
-                dst.reserve(result.levels.size());
-                for (const auto& lvl : result.levels) {
-                    // HARD budget enforcement at allocation time. The enqueue
-                    // gate only sees RESIDENT bytes — a burst of jobs queued
-                    // while still under budget would otherwise finalize far
-                    // past the cap once their results return. Stopping
-                    // mid-chain keeps the FINER levels already built (a valid,
-                    // conservative chain — errors stay monotonic); levels that
-                    // didn't fit are simply never selectable.
-                    if (lodIndexBytes_ + lodBlasBytes_ >= kLodByteBudget) {
-                        if (!lodBudgetWarned_) {
-                            THREEPP_LOG(vulkan::kLogGeometry, Warn) << "auto-LOD: the 256 MiB budget is reached; chains are "
-                                                                       "truncated and no further levels are built this session";
-                            lodBudgetWarned_ = true;
-                        }
-                        break;
-                    }
-                    BlasRecord::LodLevel out{};
-                    if (!buildLodLevelFor(rec, lvl, out, pending)) continue;
-                    pending.back().level = static_cast<uint32_t>(dst.size());
-                    pendingGeoms.push_back(result.geom);
-                    lodIndexBytes_ += out.index.size;
-                    lodBlasBytes_  += out.storage.size;
-                    newBytes       += out.index.size + out.storage.size;
-                    dst.push_back(out);
-                }
-                if (dst.empty()) {
-                    // Includes the over-budget-before-first-level case: Failed
-                    // (not None) so selection doesn't spin re-enqueuing while
-                    // the cap holds. Deliberately never retried this session.
-                    rec.lodState = BlasRecord::LodState::Failed;
-                } else {
-                    // Stays Queued (selection neither uses nor re-enqueues it)
-                    // until landLodBatches moves lodLanding into lodLevels.
-                    chainGeoms.push_back(result.geom);
-                    ++finalizedGeoms;
-                }
-            }
-
-            submitLodLevelBuilds(pending, pendingGeoms, chainGeoms);
-            ++lodDrainSerial_;
-        }
-
-void VulkanRenderer::Impl::submitLodBatch(LodLandingBatch&& b, VkCommandBuffer cb,
-                                          std::vector<LodLandingBatch>& into) {
-            check(vkEndCommandBuffer(cb), "end auto-LOD batch cb");
-            VkFenceCreateInfo fci{};
-            fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-            check(vkCreateFence(ctx->device(), &fci, nullptr, &b.fence), "vkCreateFence(auto-LOD batch)");
-            VkSubmitInfo si{};
-            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            si.commandBufferCount = 1;
-            si.pCommandBuffers = &cb;
-            check(vkQueueSubmit(ctx->graphicsQueue(), 1, &si, b.fence), "submit auto-LOD batch");
-            b.cb = cb;
-            b.landAt = lodDrainSerial_ + kLodLandDrains;
-            into.push_back(std::move(b));
-        }
-
-void VulkanRenderer::Impl::submitLodLevelBuilds(std::vector<LodPendingBuild>& pending,
-                                                const std::vector<const BufferGeometry*>& pendingGeoms,
-                                                const std::vector<const BufferGeometry*>& chainGeoms) {
-            if (pending.empty()) return;
-            const uint32_t N = static_cast<uint32_t>(pending.size());
-            LodLandingBatch b;
-            b.id = ++lodBatchSerial_;
-            b.geoms = chainGeoms;
-            for (const BufferGeometry* g : chainGeoms) blasCache.at(g)->lodLandingBatch = b.id;
-
-            assert(!oneShotBatch_);
-            VkCommandBuffer cb = beginOneShot();
-            // The levels' index bytes into their device-local buffers first,
-            // visible to the builds below and to every later frame.
-            bool anyIndexCopy = false;
-            for (const auto& p : pending) {
-                if (p.indexStaging.handle == VK_NULL_HANDLE) continue;
-                VkBufferCopy region{};
-                region.size = p.indexStaging.size;
-                vkCmdCopyBuffer(cb, p.indexStaging.handle, p.indexBuffer, 1, &region);
-                anyIndexCopy = true;
-            }
-            if (anyIndexCopy) {
-                VkMemoryBarrier mb{};
-                mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-                mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
-                vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                                     0, 1, &mb, 0, nullptr, 0, nullptr);
-            }
-            recordLodLevelBuilds(cb, pending);
-            uint32_t tracedN = 0;
-            for (const auto& p : pending) tracedN += p.as != VK_NULL_HANDLE ? 1u : 0u;
-            if (blasCompact_ && tracedN > 0) {
-                // A pool of the batch's own: its results are read drains later,
-                // and the shared blasCompactPools_ are reused by every
-                // synchronous compaction in between.
-                VkQueryPoolCreateInfo qpci{};
-                qpci.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
-                qpci.queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR;
-                qpci.queryCount = tracedN;
-                check(vkCreateQueryPool(ctx->device(), &qpci, nullptr, &b.queries),
-                      "vkCreateQueryPool(auto-LOD compaction)");
-                vkCmdResetQueryPool(cb, b.queries, 0, tracedN);
-                VkMemoryBarrier mb{};
-                mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-                mb.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
-                mb.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-                vkCmdPipelineBarrier(cb,
-                                     VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                                     VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                                     0, 1, &mb, 0, nullptr, 0, nullptr);
-                std::vector<VkAccelerationStructureKHR> ases;
-                for (uint32_t k = 0; k < N; ++k) {
-                    if (pending[k].as == VK_NULL_HANDLE) continue;
-                    ases.push_back(pending[k].as);
-                    b.queryLevels.emplace_back(pendingGeoms[k], pending[k].level);
-                }
-                ctx->rt().cmdWriteAccelerationStructuresProperties(
-                        cb, tracedN, ases.data(), VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR,
-                        b.queries, 0);
-            }
-            for (auto& p : pending) {
-                if (p.scratch.handle != VK_NULL_HANDLE) b.garbage.push_back(p.scratch);
-                if (p.indexStaging.handle != VK_NULL_HANDLE) b.garbage.push_back(p.indexStaging);
-            }
-            pending.clear();
-            submitLodBatch(std::move(b), cb, lodLanding_);
-        }
-
-void VulkanRenderer::Impl::landLodBatches() {
-            // The record a batch carries, if it is still the one the batch
-            // built for: an eviction or version bump in between ran
-            // destroyBlasLodLevels, which freed the landing levels and zeroed
-            // lodLandingBatch (ids are never reused).
-            auto carried = [this](const BufferGeometry* g, uint64_t id) -> BlasRecord* {
-                auto it = blasCache.find(g);
-                if (it == blasCache.end()) return nullptr;
-                BlasRecord* rec = it->second.get();
-                if (rec->lodLandingBatch != id || rec->lodLanding.empty() ||
-                    rec->lodState != BlasRecord::LodState::Queued) return nullptr;
-                return rec;
-            };
-            std::vector<LodLandingBatch> next;// compaction batches submitted here
-            size_t keep = 0;
-            for (size_t i = 0; i < lodLanding_.size(); ++i) {
-                LodLandingBatch& b = lodLanding_[i];
-                if (b.landAt > lodDrainSerial_) {
-                    if (keep != i) lodLanding_[keep] = std::move(b);
-                    ++keep;
-                    continue;
-                }
-                // Normally signalled long ago: kLodLandDrains frames' fences
-                // have been waited since the submit. Under a pinned clock this
-                // is also what keeps the schedule fixed when frames run ahead.
-                {
-                    THREEPP_CPUPROF("scene.4b_lodLandWait");
-                    check(vkWaitForFences(ctx->device(), 1, &b.fence, VK_TRUE, UINT64_MAX),
-                          "wait auto-LOD batch");
-                }
-                vkDestroyFence(ctx->device(), b.fence, nullptr);
-                vkFreeCommandBuffers(ctx->device(), cmdPool, 1, &b.cb);
-                for (auto& buf : b.garbage) destroyBuffer(ctx->allocator(), buf);
-                for (VkAccelerationStructureKHR as : b.garbageAs)
-                    ctx->rt().destroyAccelerationStructure(ctx->device(), as, nullptr);
-
-                bool landNow = true;
-                if (b.queries != VK_NULL_HANDLE) {
-                    // Build stage done: compact every level still carried, all
-                    // copies in one more fenced submit. Nothing references a
-                    // landing level, so the build-size pair is simply freed
-                    // when that submit lands (no remap, unlike static records).
-                    const uint32_t n = static_cast<uint32_t>(b.queryLevels.size());
-                    std::vector<VkDeviceSize> sizes(n, 0);
-                    check(vkGetQueryPoolResults(ctx->device(), b.queries, 0, n, n * sizeof(VkDeviceSize),
-                                                sizes.data(), sizeof(VkDeviceSize),
-                                                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT),
-                          "vkGetQueryPoolResults(auto-LOD compacted size)");
-                    vkDestroyQueryPool(ctx->device(), b.queries, nullptr);
-                    b.queries = VK_NULL_HANDLE;
-                    LodLandingBatch c;
-                    c.id = ++lodBatchSerial_;
-                    VkCommandBuffer cb = VK_NULL_HANDLE;
-                    for (uint32_t k = 0; k < n; ++k) {
-                        BlasRecord* rec = carried(b.queryLevels[k].first, b.id);
-                        if (!rec) continue;
-                        BlasRecord::LodLevel& lvl = rec->lodLanding[b.queryLevels[k].second];
-                        const VkDeviceSize sz = sizes[k];
-                        if (sz == 0 || sz >= lvl.storage.size) continue;// same rule as compactBlases
-                        Buffer storage = createBuffer(
-                                ctx->allocator(), ctx->device(), sz,
-                                VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
-                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                                VMA_MEMORY_USAGE_AUTO);
-                        VkAccelerationStructureCreateInfoKHR ci{};
-                        ci.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
-                        ci.buffer = storage.handle;
-                        ci.size = sz;
-                        ci.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-                        VkAccelerationStructureKHR as = VK_NULL_HANDLE;
-                        check(ctx->rt().createAccelerationStructure(ctx->device(), &ci, nullptr, &as),
-                              "vkCreateAccelerationStructureKHR(compacted LOD level)");
-                        vulkan::registerAccelerationStructure(as, ci.buffer);
-                        if (cb == VK_NULL_HANDLE) cb = beginOneShot();
-                        VkCopyAccelerationStructureInfoKHR copy{};
-                        copy.sType = VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR;
-                        copy.src = lvl.as;
-                        copy.dst = as;
-                        copy.mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR;
-                        ctx->rt().cmdCopyAccelerationStructure(cb, &copy);
-                        lodBlasBytes_ -= std::min<uint64_t>(lodBlasBytes_, lvl.storage.size - sz);
-                        c.garbage.push_back(lvl.storage);
-                        c.garbageAs.push_back(lvl.as);
-                        lvl.storage = storage;
-                        lvl.as = as;
-                        VkAccelerationStructureDeviceAddressInfoKHR ai{};
-                        ai.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
-                        ai.accelerationStructure = as;
-                        lvl.address = ctx->rt().getAccelerationStructureDeviceAddress(ctx->device(), &ai);
-                    }
-                    if (cb != VK_NULL_HANDLE) {
-                        // The chains ride on to the compaction batch.
-                        for (const BufferGeometry* g : b.geoms) {
-                            if (BlasRecord* rec = carried(g, b.id)) {
-                                rec->lodLandingBatch = c.id;
-                                c.geoms.push_back(g);
-                            }
-                        }
-                        submitLodBatch(std::move(c), cb, next);
-                        landNow = false;
-                    }
-                }
-                if (landNow) {
-                    for (const BufferGeometry* g : b.geoms) {
-                        BlasRecord* rec = carried(g, b.id);
-                        if (!rec) continue;
-                        rec->lodLevels = std::move(rec->lodLanding);
-                        rec->lodLanding.clear();
-                        rec->lodLandingBatch = 0;
-                        rec->lodState = BlasRecord::LodState::Ready;
-                        ++lodChainsReadyCount_;
-                    }
-                }
-            }
-            lodLanding_.resize(keep);
-            for (auto& c : next) lodLanding_.push_back(std::move(c));
-        }
-
-void VulkanRenderer::Impl::destroyLodLandingBatches() {
-            // Device idle (teardown). The command buffers went with cmdPool.
-            for (auto& b : lodLanding_) {
-                if (b.fence) vkDestroyFence(ctx->device(), b.fence, nullptr);
-                if (b.queries) vkDestroyQueryPool(ctx->device(), b.queries, nullptr);
-                for (auto& buf : b.garbage) destroyBuffer(ctx->allocator(), buf);
-                for (VkAccelerationStructureKHR as : b.garbageAs)
-                    ctx->rt().destroyAccelerationStructure(ctx->device(), as, nullptr);
-            }
-            lodLanding_.clear();
-        }
-
 void VulkanRenderer::Impl::refreshSkinnedBlas(SkinnedMesh& sm, SkinnedMeshState& st) {
             if (!st.blas || !sm.skeleton || st.boneCount == 0) return;
             if (const auto geom = sm.geometry()) {
@@ -2069,7 +1503,7 @@ VulkanRenderer::Impl::enableVertexInterop(const Mesh& mesh, std::function<void()
             //
             // The drain retires every in-flight reader of the old buffers; the
             // stale ADDRESSES that outlive them live only in host-side arrays
-            // (geomDescs / drawInfos / TLAS instances). lodChangedThisFrame_ plus
+            // (geomDescs / drawInfos / TLAS instances). blasRefsChanged_ plus
             // the interop record's own unconditional per-frame enqueue (which sets
             // the TLAS-refit gate) republish all three through the ordinary
             // machinery before the next submit, so nothing here hand-rolls a
@@ -2102,22 +1536,16 @@ VulkanRenderer::Impl::enableVertexInterop(const Mesh& mesh, std::function<void()
                 fresh->liveCheck = geomSp;
                 auto cIt = blasCache.find(geomSp.get());
                 if (cIt == blasCache.end()) return {};// cannot happen: rec came from here
-                // The LOD chain simplified the PACKED record's data and its level
-                // BLASes reference buffers about to die. destroyBlasLodLevels, not
-                // a hand-rolled free — it keeps the lodBlasBytes_ accounting.
-                destroyBlasLodLevels(*cIt->second);
                 destroyBlasRecord(*cIt->second);
                 cIt->second = std::move(fresh);
-                lodChangedThisFrame_ = true;// the effective LOD level just became 0
+                blasRefsChanged_ = true;
                 recPtr = cIt->second.get();
 
                 // The swap just freed every buffer the entries-indexed
                 // GeometryDesc mirror names for this geometry, and the ordinary
                 // machinery does NOT republish those slots: the TLAS instance
                 // fill and the indirect DrawInfo build re-read the record, but
-                // geomDescsCached_ is only ever patched per-entry on a LOD
-                // switch — indexAddress alone, and only for a record that HAS
-                // a chain, which this one no longer does. Left stale, every RT
+                // nothing re-reads it into geomDescsCached_. Left stale, every RT
                 // hit on this mesh (shadow/GI/reflection/probe/lidar) fetches
                 // indices and vertices through the freed device addresses.
                 // That reads as last frame's data for as long as the allocator
@@ -2128,17 +1556,16 @@ VulkanRenderer::Impl::enableVertexInterop(const Mesh& mesh, std::function<void()
                 // Rewrite the slots in place, exactly as the full rebuild
                 // fills them, and stage the change for every frame in flight.
                 // This runs between frames: the entries are matched by
-                // lodGeomKey and never followed (see lastVisibleEntries_), so a
+                // geomKey and never followed (see lastVisibleEntries_), so a
                 // mesh freed since the last frame is not read.
-                const auto lodSel0 = selectLodGeom(*recPtr, 0);
                 for (size_t i = 0; i < lastVisibleEntries_.size(); ++i) {
                     const MeshEntry& en = lastVisibleEntries_[i];
-                    if (en.isOverlay || en.lodGeomKey != geomSp.get()) continue;
+                    if (en.isOverlay || en.geomKey != geomSp.get()) continue;
                     if (i >= geomDescsCached_.size()) continue;
                     auto& gd = geomDescsCached_[i];
                     gd.vertexAddress = recPtr->vertex.address;
                     gd.normalAddress = recPtr->normal.address;
-                    gd.indexAddress  = lodSel0.indexAddress;
+                    gd.indexAddress  = recPtr->index.address;
                     gd.uvAddress     = recPtr->uv.address;
                     gd.foamAddress   = recPtr->isOceanSurface
                                                ? (recPtr->oceanWakeTable ? recPtr->oceanWakeTable : 1ull)
@@ -2150,7 +1577,7 @@ VulkanRenderer::Impl::enableVertexInterop(const Mesh& mesh, std::function<void()
                     setGeomFlag(gd, kGeomFlagVertexColor,
                                 geomFlag(gd, kGeomFlagVertexColor) && recPtr->color.handle != VK_NULL_HANDLE);
                     gd.colorAddress = geomFlag(gd, kGeomFlagVertexColor) ? recPtr->color.address : 0ull;
-                    setGeomFlag(gd, kGeomFlagIndexed, lodSel0.indexed);
+                    setGeomFlag(gd, kGeomFlagIndexed, recPtr->index.handle != VK_NULL_HANDLE);
                     // Only the packed bits change: the fresh record is unpacked,
                     // so they clear. kGeomFlagMoved, kGeomFlagRtProxy and
                     // kGeomFlagGlowOnly stay.
@@ -2417,7 +1844,7 @@ bool VulkanRenderer::Impl::moveToUpdatableBlasStorage(BlasRecord& rec, VkDeviceS
             rec.address = ctx->rt().getAccelerationStructureDeviceAddress(ctx->device(), &ai);
             rec.compacted = false;
             // The instances of this frame's TLAS must carry the new address.
-            lodChangedThisFrame_ = true;
+            blasRefsChanged_ = true;
             rec.blasRefitCounter = 0;
             return true;
         }
@@ -2650,7 +2077,7 @@ void VulkanRenderer::Impl::refreshGeomBlasBatch(const std::vector<VulkanRenderer
                 // Safe to free the old pair: the only caller drains the device
                 // before this batch, and the old structure is referenced only by
                 // the previous TLAS, whose instances this frame refills from
-                // rec.address (lodChangedThisFrame_ forces that refill).
+                // rec.address (blasRefsChanged_ forces that refill).
                 if (moveToUpdatableBlasStorage(rec, blasSizes.accelerationStructureSize, /*retireOld=*/false)) {
                     // A fresh structure has nothing to update from.
                     blasBuilds[kk].mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
@@ -5040,120 +4467,6 @@ void VulkanRenderer::Impl::recordTlasRefit(VkCommandBuffer cb,
         }
 
 
-void VulkanRenderer::Impl::lodWorkerMain() {
-            for (;;) {
-                LodJob job;
-                {
-                    std::unique_lock<std::mutex> lk(lodJobMutex_);
-                    lodJobCv_.wait(lk, [this] { return lodWorkerStop_ || !lodJobQueue_.empty(); });
-                    // Exit immediately on stop, even with jobs still queued —
-                    // shutdown must be bounded; nothing will ever drain their
-                    // results after this. A job already popped and mid-
-                    // simplify (the loop body below, no lock held) still
-                    // runs to completion — can't interrupt meshopt mid-call,
-                    // and its result is simply never drained.
-                    if (lodWorkerStop_) return;
-                    job = std::move(lodJobQueue_.front());
-                    lodJobQueue_.pop_front();
-                }
-                const size_t vertexCount = job.positions.size() / 3;
-                // Soup input: weld first (identical-attribute duplicates →
-                // canonical indices over the ORIGINAL vertex ids), then
-                // simplify those. An empty weld result flows through as an
-                // empty chain ⇒ LodState::Failed at drain, same as any other
-                // degenerate geometry.
-                std::vector<uint32_t> canonical;
-                const uint32_t* idxData = job.indices.data();
-                size_t idxCount = job.indices.size();
-                if (job.indices.empty()) {
-                    canonical = geometrylod::buildCanonicalIndices(
-                            job.positions.data(),
-                            job.normals.empty() ? nullptr : job.normals.data(),
-                            job.uvs.empty() ? nullptr : job.uvs.data(),
-                            vertexCount);
-                    idxData = canonical.data();
-                    idxCount = canonical.size();
-                }
-                // sparse=true for welded soup: the canonical indices reference
-                // only ~1/6 of the soup vertex buffer (the representatives),
-                // and meshopt needs SimplifySparse to keep the unreferenced
-                // duplicates out of its wedge/seam analysis — see the
-                // parameter doc in GeometryLod.hpp.
-                auto levels = geometrylod::generateChain(
-                        job.positions.data(), vertexCount, idxData, idxCount,
-                        /*sparse=*/job.indices.empty(),
-                        job.normals.empty() ? nullptr : job.normals.data(),
-                        job.normalWeight);
-                {
-                    std::lock_guard<std::mutex> lk(lodResultMutex_);
-                    lodResultQueue_.push_back({job.geom, job.geomVersion, job.geomId, std::move(levels)});
-                }
-                lodResultCv_.notify_one();// a pinned-clock drain may be waiting
-            }
-        }
-
-void VulkanRenderer::Impl::destroyBlasLodLevels(BlasRecord& rec) {
-            // A landing chain's levels too: every caller runs after a device
-            // wait, so its in-flight build or compaction has finished; the
-            // batch then finds lodLandingBatch zeroed and only frees its own.
-            for (auto* levels : {&rec.lodLevels, &rec.lodLanding}) {
-                for (auto& lvl : *levels) {
-                    if (lvl.as) ctx->rt().destroyAccelerationStructure(ctx->device(), lvl.as, nullptr);
-                    lodBlasBytes_  -= std::min<uint64_t>(lodBlasBytes_,  lvl.storage.size);
-                    lodIndexBytes_ -= std::min<uint64_t>(lodIndexBytes_, lvl.index.size);
-                    destroyBuffer(ctx->allocator(), lvl.storage);
-                    destroyBuffer(ctx->allocator(), lvl.index);
-                }
-            }
-            if (rec.lodState == BlasRecord::LodState::Ready && !rec.lodLevels.empty()) {
-                lodChainsReadyCount_ = lodChainsReadyCount_ > 0 ? lodChainsReadyCount_ - 1 : 0;
-            }
-            rec.lodLanding.clear();
-            rec.lodLandingBatch = 0;
-            rec.lodLevels.clear();
-            rec.lodState = BlasRecord::LodState::None;
-        }
-
-bool VulkanRenderer::Impl::detachLandingLod(BlasRecord& rec) {
-            // The batch still building (or compacting) this chain frees its
-            // own garbage once its fence has signalled (landLodBatches), and a
-            // landing level is referenced by no TLAS: handing it the levels
-            // frees them without a device wait. The batch then finds
-            // lodLandingBatch zeroed and lands nothing for this record.
-            if (rec.lodLandingBatch == 0 || rec.lodLanding.empty()) return false;
-            for (auto& b : lodLanding_) {
-                if (b.id != rec.lodLandingBatch) continue;
-                for (auto& lvl : rec.lodLanding) {
-                    lodBlasBytes_  -= std::min<uint64_t>(lodBlasBytes_,  lvl.storage.size);
-                    lodIndexBytes_ -= std::min<uint64_t>(lodIndexBytes_, lvl.index.size);
-                    if (lvl.as) b.garbageAs.push_back(lvl.as);
-                    b.garbage.push_back(lvl.storage);
-                    b.garbage.push_back(lvl.index);
-                }
-                rec.lodLanding.clear();
-                rec.lodLandingBatch = 0;
-                rec.lodState = BlasRecord::LodState::None;
-                return true;
-            }
-            return false;
-        }
-
-void VulkanRenderer::Impl::retireBlasLodLevels(BlasRecord& rec) {
-            for (auto& lvl : rec.lodLevels) {
-                lodBlasBytes_  -= std::min<uint64_t>(lodBlasBytes_,  lvl.storage.size);
-                lodIndexBytes_ -= std::min<uint64_t>(lodIndexBytes_, lvl.index.size);
-                retireAS(lvl.as);
-                lvl.as = VK_NULL_HANDLE;
-                retire(std::move(lvl.storage));
-                retire(std::move(lvl.index));
-            }
-            if (rec.lodState == BlasRecord::LodState::Ready && !rec.lodLevels.empty()) {
-                lodChainsReadyCount_ = lodChainsReadyCount_ > 0 ? lodChainsReadyCount_ - 1 : 0;
-            }
-            rec.lodLevels.clear();
-            rec.lodState = BlasRecord::LodState::None;
-        }
-
 VulkanRenderer::Impl::SkinnedMeshState* VulkanRenderer::Impl::ensureSkinnedBlas(SkinnedMesh& sm) {
             auto it = skinnedMeshStates.find(&sm);
             if (it != skinnedMeshStates.end()) return it->second.get();
@@ -6365,52 +5678,6 @@ void VulkanRenderer::Impl::sweepGrassPreps(bool all) {
                 if (auto d = it->second.job.get()) discardGrassPrep(*d);
                 it = grassPreps_.erase(it);
             }
-        }
-
-bool VulkanRenderer::Impl::enqueueLodJob(const BufferGeometry* geomPtr, unsigned int geomVersion, BufferGeometry& geom,
-                           float normalWeight) {
-            // Without ray query a level is its index buffer alone (see
-            // buildLodLevelFor): the raster draws it all the same.
-            auto* posAttr = geom.getAttribute<float>("position");
-            if (!posAttr) return false;
-            LodJob job;
-            job.geom = geomPtr;
-            job.geomVersion = geomVersion;
-            job.geomId = geom.id;
-            job.normalWeight = normalWeight;
-            const auto& pos = posAttr->array();
-            job.positions.assign(pos.begin(), pos.end());
-            const auto vtxCount = posAttr->count();
-            // Normals feed the simplifier's ATTRIBUTE metric on every path
-            // (indexed and soup) — without them the position-only quadric
-            // flattens smooth glossy surfaces' shading for free (the
-            // CarConcept regression; see generateChain's header doc). On the
-            // soup path they additionally drive the weld's seam preservation.
-            if (FloatAttributeView nrm{geom.getAttribute("normal")};
-                nrm && nrm.count() == vtxCount &&
-                nrm.size() == static_cast<size_t>(vtxCount) * 3) {
-                job.normals.assign(nrm.data(), nrm.data() + nrm.size());
-            }
-            if (const auto* idxAttr = geom.getIndex()) {
-                const auto& idx = idxAttr->array();
-                job.indices.assign(idx.begin(), idx.end());
-            } else {
-                // Soup weld only: UVs join the binary-equality test so
-                // genuine UV seams stay split.
-                if (FloatAttributeView uv{geom.getAttribute("uv")};
-                    uv && uv.count() == vtxCount &&
-                    uv.size() == static_cast<size_t>(vtxCount) * 2) {
-                    job.uvs.assign(uv.data(), uv.data() + uv.size());
-                }
-            }
-            ensureLodWorkerStarted();
-            {
-                std::lock_guard<std::mutex> lk(lodJobMutex_);
-                lodJobQueue_.push_back(std::move(job));
-            }
-            lodJobCv_.notify_one();
-            ++lodChainsQueuedCount_;
-            return true;
         }
 
 void VulkanRenderer::Impl::cpuMorphBlend(Mesh& mesh,

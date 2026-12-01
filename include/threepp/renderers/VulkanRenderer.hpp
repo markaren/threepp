@@ -530,11 +530,6 @@ namespace threepp {
         // the rendered output replayable bit-for-bit across runs (raster AOVs
         // already are; the beauty frame additionally needs this because its
         // temporal-blend weights are otherwise functions of real frame time).
-        // While pinned, auto-LOD also waits for its background chains instead
-        // of taking whichever have finished, so a level switch lands on the
-        // same frame however busy the machine is; the wait is each chain's
-        // generation time, once per geometry (see setAutoLod and
-        // setReplayableLodSchedule, which turns that wait off).
         // Negative disables and returns to the wall clock (the default).
         // Sensor pipelines should drive this with the same sim clock that
         // stamps their measurements (see extras/sensors/Sensor.hpp).
@@ -961,63 +956,6 @@ namespace threepp {
         void setOverlayDepthFromGbuffer(bool enabled);
         [[nodiscard]] bool overlayDepthFromGbuffer() const;
 
-        // ── Automatic mesh LOD (ON by default) ────────────────────────────
-        // Per-geometry chains of simplified INDEX buffers (vertex positions/
-        // normals/UVs untouched — index-only), generated in the background
-        // with meshoptimizer and selected per-entry per-frame by projected
-        // screen-space error (sub-pixel at the switch, so transitions are
-        // invisible). Consumed identically by the raster G-buffer and the
-        // ray-tracing TLAS. This is a PERFORMANCE feature for geometry-bound
-        // scenes (measured: fjord flythrough +32% FPS, per-pixel-bound
-        // Bistro neutral) — measurement showed it does NOT meaningfully
-        // reduce TAA edge shimmer (that is sub-pixel coverage + the 1-spp
-        // shading floor, not triangle density).
-        // Exempt (always LOD0): skinned/displaced/grass/morphed/tet meshes,
-        // overlay/particle entries, emissive materials, meshes with
-        // Object3D::autoLod == false (self-managed LOD — TileTerrain sets it
-        // on its quadtree tiles), and anything under a manual threepp::LOD
-        // node (its levels are hand-authored already).
-        // setAutoLod(false) is the manual override / debug escape. Toggle
-        // semantics: takes effect at the next render() (every entry snaps
-        // back to full detail on disable); generated chains and in-flight
-        // background jobs are KEPT across a disable/enable cycle (results are
-        // geometry-version-guarded, so nothing stale is ever consumed), and
-        // autoLodStats() reflects the most recent render, not the setter.
-        // On the wall clock a chain becomes selectable whenever its job
-        // finishes, so the frame it lands on varies with machine load; with
-        // the clock pinned (setSimTime) the frame loop waits for the job and
-        // that frame is fixed.
-        void setAutoLod(bool enabled);
-        [[nodiscard]] bool autoLod() const;
-
-        // The replayable auto-LOD schedule; on by default. With the clock
-        // pinned (setSimTime) the frame loop waits for each chain job it has
-        // queued, up to its per-frame budget, so the frame a chain lands on
-        // is a function of the scene and a replayed run switches level on
-        // the same frame (films, image comparisons and the golden tests rely
-        // on it). The cost is each chain's generation time, paid inside
-        // render() on the frames the chains land: a game that pins the clock
-        // for its TAA and animation timing gets it as hitches while the
-        // scene's chains are made (the dune buggy's race start: 33 of its
-        // first 60 frames over 16.7 ms, one of ~600 ms). Off, a pinned clock
-        // lands chains as the wall clock does, whenever the worker has them:
-        // nothing waits, and the frame a level switch lands on varies with
-        // machine load. Everything else setSimTime pins is unchanged. No
-        // effect on the wall clock, which never waits. Takes effect at the
-        // next render().
-        void setReplayableLodSchedule(bool enabled);
-        [[nodiscard]] bool replayableLodSchedule() const;
-
-        // Auto-LOD screen-space error budget τ, in RENDER-scale pixels.
-        // Selection picks the coarsest level whose projected simplification
-        // error stays under τ (hysteresis raises a level only under 0.8·τ).
-        // Default 0.75 px — validated visually lossless under TAA. Raising
-        // it is the perf lever: 1.5-2 px trades (mostly sub-animation-noise)
-        // silhouette error for triangle throughput in geometry-bound scenes.
-        // Clamped to [0.1, 8]; takes effect at the next render().
-        void setAutoLodError(float px);
-        [[nodiscard]] float autoLodError() const;
-
         // Cutout ray distance, in world units; 0 (the default) is off.
         // A shadow ray that crosses an alpha-cutout surface (a leaf card, a
         // grid) alpha-tests it in the shader, one round trip per surface
@@ -1084,27 +1022,6 @@ namespace threepp {
         void setCountRays(bool on);
         [[nodiscard]] bool countRays() const;
 
-        // Debug/harness stats snapshot from the last render()'s LOD
-        // selection pass. entriesPerLevel[0] is LOD0 (unsimplified); [1..4]
-        // are the generated chain levels; [5] is a defensive catch-all
-        // beyond the 4-level cap (should always read 0).
-        struct AutoLodStats {
-            uint32_t entriesPerLevel[6] = {};
-            uint64_t indexBytes = 0;// resident LOD index-buffer bytes (all levels, all geometries)
-            uint64_t blasBytes  = 0;// resident LOD BLAS storage bytes
-            uint32_t chainsReady  = 0;// unique geometries with a finalized chain
-            uint32_t chainsQueued = 0;// unique geometries with a chain job in flight
-            // Triangles the primary view's G-buffer draw list submitted last
-            // frame, each entry at the level selected for it (before GPU
-            // occlusion culling): what a chain saves the raster.
-            uint64_t trianglesDrawn = 0;
-            // Wall time render() has spent waiting for the chain worker, in
-            // ms, cumulative since construction: the replayable schedule's
-            // cost (setReplayableLodSchedule). Always 0 on the wall clock.
-            double drainWaitMs = 0.0;
-        };
-        [[nodiscard]] AutoLodStats autoLodStats() const;
-
         // Debug/harness stats for the graduated per-frame dynamic-geometry
         // path (a plain mesh whose attributes are rewritten + needsUpdate()ed
         // every frame graduates to a frame-cb BLAS refit after a short dirty
@@ -1116,8 +1033,8 @@ namespace threepp {
             uint64_t refitsRecorded = 0;// BLAS ops recorded into frame command buffers
             uint64_t fullRebuilds = 0;  // of those, periodic MODE_BUILD rebalances
             // Device-wide waits the in-place refresh took: only an edit of a
-            // record with an auto-LOD chain (and its prevVertex settle) still
-            // drains; every other edit records into the frame command buffer.
+            // record without normals (and its prevVertex settle) drains;
+            // every other edit records into the frame command buffer.
             uint64_t drains = 0;
             // GrassMesh wind deforms (with their BLAS refits) recorded: one per
             // shown field per frame within its distance gate; a hidden field
@@ -1185,6 +1102,10 @@ namespace threepp {
             uint64_t slotPoolGrowths = 0;
             // The entries the slot pool holds now (see reserveEntrySlots).
             uint32_t slotCapacity = 0;
+            // The rows of the scene's entry list now (one per mesh, one per
+            // InstancedMesh instance, free slots included), overlay meshes and
+            // particle sprites aside.
+            uint32_t entries = 0;
             // Records of geometries and images of textures that died, retired
             // by a slot edit (the structural rebuild prunes its own): what a
             // streamed world frees as it drops content.
@@ -2008,9 +1929,8 @@ namespace threepp {
         // under the OS's GPU timeout (about 2 s on Windows), so raise the
         // per-frame count with the extent in mind: 32 at 1080p is ~0.3 s.
         //
-        // The picture converges only over a still scene: pin the sim time,
-        // keep the camera and the lights where they are, and turn auto-LOD
-        // off (a level switch mid-session changes what the rays hit). A
+        // The picture converges only over a still scene: pin the sim time and
+        // keep the camera and the lights where they are. A
         // change of the render extent restarts the accumulation (with no
         // extent of the session's own). The samples average over whatever
         // the scene does between render() calls, so motion blur is the
@@ -2658,9 +2578,8 @@ namespace threepp {
         // meshes from the world matrices the expansion above produced, instead
         // of the CPU writing one per visible instance every frame the camera or
         // the instances move. Stage 2 of plans/gpu-driven-instances.md. Takes
-        // the primary view's static InstancedMeshes (LOD crossfades and auto-LOD
-        // chains included: each instance draws the level the CPU selected for
-        // it), on frames without occlusion culling; the rest stays on the CPU.
+        // the primary view's static InstancedMeshes (LOD crossfades included),
+        // on frames without occlusion culling; the rest stays on the CPU.
         // OFF by default; needs setGpuInstanceExpansion(true).
         void setGpuDrawGeneration(bool enabled);
         [[nodiscard]] bool gpuDrawGeneration() const;
@@ -2673,7 +2592,6 @@ namespace threepp {
         void setGpuDrawGenerationCheck(bool keep);
         struct DrawGenCheck {
             std::size_t spans              = 0;// instanced spans written by compute
-            std::size_t lodSpans           = 0;// ... of them with an auto-LOD chain
             std::size_t records            = 0;// their records
             std::size_t drawInfoMismatches = 0;// visible instances whose DrawInfo differs
             std::size_t cmdMismatches      = 0;// commands that differ (vertex range, instance, record)
@@ -2686,8 +2604,8 @@ namespace threepp {
         // descriptors of instanced meshes from the expansion's world matrices,
         // instead of the CPU refilling one per instance every frame anything in
         // the scene moves. Stage 5 of plans/gpu-driven-instances.md. Takes
-        // static InstancedMeshes without a cutout ray distance (crossfades and
-        // auto-LOD chains included). OFF by default; needs
+        // static InstancedMeshes without a cutout ray distance (crossfades
+        // included). OFF by default; needs
         // setGpuInstanceExpansion.
         void setGpuTlasInstances(bool enabled);
         [[nodiscard]] bool gpuTlasInstances() const;
@@ -2697,7 +2615,6 @@ namespace threepp {
         // device. False when no instance was generated.
         struct TlasGenCheck {
             std::size_t spans      = 0;
-            std::size_t lodSpans   = 0;// ... of them with an auto-LOD chain
             std::size_t instances  = 0;
             std::size_t mismatches = 0;// instances whose 64 bytes differ
         };

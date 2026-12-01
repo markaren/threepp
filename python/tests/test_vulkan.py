@@ -38,8 +38,8 @@ def vk_renderer(vk_canvas):
 
 
 def skip_without_ray_tracing(renderer):
-    """For a test of something that traces rays (lidar, depth sensor, BLAS,
-    auto-LOD levels): skipped on a device without ray tracing, or under
+    """For a test of something that traces rays (lidar, depth sensor, BLAS):
+    skipped on a device without ray tracing, or under
     THREEPP_VULKAN_NO_RT=1, so the file also runs in that mode."""
     if not renderer.ray_tracing:
         pytest.skip("needs ray tracing (ray query + acceleration structures)")
@@ -678,75 +678,6 @@ def test_sample_height_mirror_is_pacing_independent():
         renderer.sim_time = None
 
 
-def test_auto_lod_chain_lands_on_a_fixed_frame_under_a_pinned_clock():
-    """Auto-LOD simplifies each eligible geometry on a background thread, and the
-    frame loop takes the chain when it is done. On the wall clock that is whenever
-    the thread finished. With sim_time pinned it has to be a function of the scene:
-    otherwise a replayed run switches level on a different frame whenever the
-    machine is busy, and every stochastically shaded pixel near the mesh diverges
-    from there (usv_ocean --cam abeam under CPU load, 2026-10-01: ~11,000 px of
-    the still, boat, reflection and wake). So a pinned frame waits for the chains
-    queued before it, and no render() ends with a job still in the worker. The
-    sphere's ~295k triangles take many frames' worth of wall time to simplify;
-    without the wait chains_queued read 1 for all of them."""
-    canvas = tp.Canvas("vk-test-lod-pinned", width=W, height=H, headless=True, vsync=False)
-    renderer = tp.VulkanRenderer(canvas, flush_frames=1)
-    skip_without_ray_tracing(renderer)                    # its levels are BLAS builds
-    scene, cam = make_scene()
-    ball = tp.Mesh(tp.SphereGeometry(0.5, 384, 384), tp.MeshStandardMaterial())
-    ball.position.set(-1.2, 0.0, 0.0)
-    scene.add(ball)
-    try:
-        ready_at = None
-        for i in range(40):
-            renderer.sim_time = i / 60.0
-            renderer.render(scene, cam)
-            stats = renderer.auto_lod_stats
-            assert stats["chains_queued"] == 0, f"frame {i} ended with a chain still in the worker"
-            if ready_at is None and stats["chains_ready"] == 1:
-                ready_at = i
-        assert ready_at is not None, "the sphere never got a chain"
-    finally:
-        renderer.sim_time = None
-
-
-def test_auto_lod_opt_out_queues_no_chain():
-    """Object3D.auto_lod = False opts a mesh out of the automatic LOD: it draws at
-    full detail and no chain is simplified for its geometry on its account. A
-    streamed world whose cells pick their own detail (the pine forest's floor
-    plants, InstancedMeshes) must not pay the worker for chains it never draws;
-    until 2026-10-20 the flag had no binding. Three dense geometries of their
-    own: a plain mesh (gets its chain), the same opted out and an InstancedMesh
-    opted out (neither does). The pinned clock makes every queued chain land
-    inside the frames rendered, so chains_ready counts every one queued."""
-    canvas = tp.Canvas("vk-test-lod-optout", width=W, height=H, headless=True, vsync=False)
-    renderer = tp.VulkanRenderer(canvas, flush_frames=1)
-    skip_without_ray_tracing(renderer)                    # its levels are BLAS builds
-    scene, cam = make_scene()
-    on = tp.Mesh(tp.SphereGeometry(0.4, 384, 384), tp.MeshStandardMaterial())
-    on.position.set(-1.2, 0.0, 0.0)
-    assert on.auto_lod, "auto_lod is on by default"
-    off = tp.Mesh(tp.SphereGeometry(0.4, 384, 383), tp.MeshStandardMaterial())
-    off.auto_lod = False
-    inst = tp.InstancedMesh(tp.SphereGeometry(0.2, 300, 300), tp.MeshStandardMaterial(), 3)
-    for i in range(3):
-        inst.set_matrix_at(i, tp.Matrix4().make_translation(0.9 + 0.45 * i, 0.0, 0.0))
-    inst.instance_matrix_needs_update()
-    inst.auto_lod = False
-    assert not off.auto_lod and not inst.auto_lod
-    for m in (on, off, inst):
-        scene.add(m)
-    try:
-        for i in range(40):
-            renderer.sim_time = i / 60.0
-            renderer.render(scene, cam)
-        stats = renderer.auto_lod_stats
-        assert stats["chains_queued"] == 0
-        assert stats["chains_ready"] == 1, f"{stats['chains_ready']} chains: the opted-out meshes got one too"
-    finally:
-        renderer.sim_time = None
-
-
 def test_admitted_says_when_a_hidden_mesh_can_be_shown_for_free(vk_renderer):
     """renderer.admitted(mesh): whether a mesh's admission has landed, so that a
     streamed world can show a prefetched cell once it costs nothing to show. A
@@ -897,58 +828,6 @@ def test_domain_randomisation_swaps_are_slot_edits(vk_renderer):
     assert s1["structural_rebuilds"] == s0["structural_rebuilds"], "a reset rebuilt the scene"
     assert s1["swap_edits"] - s0["swap_edits"] >= 100 * 50
     assert s1["textures_pruned"] - s0["textures_pruned"] >= 98 * 50, "the replaced textures were not freed"
-
-
-def test_auto_lod_chain_lands_without_a_wait_when_the_replayable_schedule_is_off():
-    """The same sphere under the same pinned clock with replayable_lod_schedule
-    off: what a window game wants, which pins sim_time for its TAA and animation
-    timing and would otherwise pay each chain's generation time inside render()
-    (the dune buggy's race start: one ~600 ms frame). Nothing waits, so frames
-    end with the job still in the worker, and the chain lands when the worker is
-    done, as on the wall clock. drain_wait_ms (the time render() spent waiting
-    for the worker) stays 0. The control: a second sphere with the schedule back
-    on waits, and no frame ends with its job outstanding."""
-    canvas = tp.Canvas("vk-test-lod-unscheduled", width=W, height=H, headless=True, vsync=False)
-    renderer = tp.VulkanRenderer(canvas, flush_frames=1)
-    skip_without_ray_tracing(renderer)
-    assert renderer.replayable_lod_schedule is True       # the default replays
-    scene, cam = make_scene()
-    ball = tp.Mesh(tp.SphereGeometry(0.5, 384, 384), tp.MeshStandardMaterial())
-    ball.position.set(-1.2, 0.0, 0.0)
-    scene.add(ball)
-    frame = 0
-
-    def step():
-        nonlocal frame
-        renderer.sim_time = frame / 60.0
-        renderer.render(scene, cam)
-        frame += 1
-        return renderer.auto_lod_stats
-
-    try:
-        renderer.replayable_lod_schedule = False
-        assert renderer.replayable_lod_schedule is False
-        outstanding = 0
-        t0 = time.perf_counter()
-        stats = step()
-        while stats["chains_ready"] < 1 and time.perf_counter() - t0 < 60.0:
-            outstanding += stats["chains_queued"] > 0
-            stats = step()
-        assert stats["chains_ready"] == 1, "the sphere's chain never landed"
-        assert outstanding > 0, "every frame ended with the job taken: nothing showed the wait was gone"
-        assert stats["drain_wait_ms"] == 0.0
-
-        renderer.replayable_lod_schedule = True
-        ball2 = tp.Mesh(tp.SphereGeometry(0.5, 384, 384), tp.MeshStandardMaterial())
-        ball2.position.set(1.2, 0.0, 0.0)
-        scene.add(ball2)
-        for _ in range(40):
-            stats = step()
-            assert stats["chains_queued"] == 0, f"frame {frame - 1} ended with a chain still in the worker"
-        assert stats["chains_ready"] == 2, "the second sphere never got a chain"
-        assert stats["drain_wait_ms"] > 0.0
-    finally:
-        renderer.sim_time = None
 
 
 def test_aov_shapes(vk_renderer):

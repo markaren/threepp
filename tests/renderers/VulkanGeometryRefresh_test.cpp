@@ -21,10 +21,9 @@
 //       drain the device and rebuild the BLAS on every write (10 to 17 ms in
 //       the dune-buggy); it now records into the frame command buffer: no
 //       drain at all, no graduation, and the quad ends up 80 cm along.
-//   ball  a blue 4096-triangle sphere that sits still until its auto-LOD chain
-//       has landed, then is moved up once: an edit of a record with a chain
-//       used to drain to free the chain (a rut chunk reused from a pool);
-//       the chain is retired instead.
+//   ball  a blue 4096-triangle sphere that sits still for a long stretch, then
+//       is moved up once: a late edit of a settled record records into the
+//       frame command buffer, with no drain.
 //   strip a row of twelve green quads along the top, one triangle soup
 //       preallocated at capacity and drawn one quad long, that admits one more
 //       quad on every third frame, eleven times: the live triangle count the
@@ -320,14 +319,10 @@ int main() {
             const bool last = frame == kFramesPerPhase + 7;
             setColors(*quads[1]->geometry(), last ? 0.f : 1.f, 0.f, last ? 1.f : 0.f);
         }
-        // The ball moves once, alone in its frame: quad[3]'s edit at phase 1
-        // re-admits every dirty record through a structural rebuild, which
-        // would hide the case. By now its chain has landed again.
+        // The ball moves once, long after it was built and alone in its frame:
+        // quad[3]'s edit at phase 1 re-admits every dirty record through a
+        // structural rebuild, which would hide the case.
         if (frame == kBallEditFrame) {
-            const auto lod = renderer.autoLodStats();
-            std::printf("  auto-LOD before the ball's edit: %u chain(s) ready, %u queued\n",
-                        lod.chainsReady, lod.chainsQueued);
-            check("the ball's auto-LOD chain landed (the case under test)", lod.chainsReady >= 1u);
             auto* pos = ball->geometry()->getAttribute<float>("position");
             for (int k = 0; k < pos->count(); ++k) pos->setY(k, pos->getY(k) + kBallLift);
             pos->needsUpdate();
@@ -382,7 +377,7 @@ int main() {
                         static_cast<unsigned long long>(st.refitsRecorded),
                         static_cast<unsigned long long>(st.drains));
             check("quad[1] graduated, quad[4] (every third frame) did not", st.graduated == 1u);
-            check("no in-place edit drained the device (the ball's chain included)", st.drains == 0u);
+            check("no in-place edit drained the device (the ball's included)", st.drains == 0u);
             check("ball moved up by one edit", dominant(samplePoint(px, kBallX, kBallY + 0.55f)) == 2);
             check("strip grew to twelve quads, its BLAS storage with it",
                   dominant(samplePoint(px, stripCenterX(0), kStripY)) == 1 &&

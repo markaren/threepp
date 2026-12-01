@@ -182,7 +182,6 @@ int main(int argc, char** argv) {
         air.falloff = 150.f;
         air.noiseAmount = 0.f;
         vk->setHeightFog(air);
-        if (ptSamples > 0) vk->setAutoLod(false);
 #endif
     }
 
@@ -352,7 +351,6 @@ int main(int argc, char** argv) {
         r.sunDirection = look.sun;
         if (vk) r.shading = terrain::MountainBackdropOptions::Shading::Textured;// Vulkan's air is the haze
         auto mountains = terrain::MountainBackdrop::create(r);
-        mountains->mesh()->autoLod = false;// its rings are spaced for distance already
         scene->add(mountains);
     }
 

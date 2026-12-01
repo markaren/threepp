@@ -979,14 +979,12 @@ namespace threepp {
             }
         };
 
-        // One span's constants (its record, bounds, cull bucket, LOD, draw
+        // One span's constants (its record, bounds, cull bucket, draw
         // range), then one of its entries' record and commands.
         struct SpanInfo {
             const BlasRecord* rec       = nullptr;
             bool              bounded   = false;
-            bool              lodStatic = false;
             int               bucket    = 2;
-            LodGeomSel        sel0{};
             uint32_t          drawStart = 0u, drawCount = 0xFFFFFFFFu;
         };
         const auto spanInfo = [&](const EntrySpan& sp, SpanInfo& si) -> bool {
@@ -1013,8 +1011,6 @@ namespace threepp {
             if (mat && mat->shadowSide) {
                 si.bucket = *mat->shadowSide == Side::Front ? 0 : *mat->shadowSide == Side::Back ? 1 : 2;
             }
-            si.lodStatic = si.rec->lodLevels.empty();
-            si.sel0      = selectLodGeom(*si.rec, 0);
             si.drawStart = 0u;
             si.drawCount = 0xFFFFFFFFu;
             if (auto geom = e0.mesh->geometry()) {
@@ -1067,14 +1063,11 @@ namespace threepp {
                         ch.staleMask |= static_cast<uint8_t>(1u << c);
             }
             if ((mask[0] | mask[1]) == 0u) return;
-            const BlasRecord* rec    = si.rec;
-            const auto        sel    = si.lodStatic ? si.sel0 : selectLodGeom(*rec, en.lodLevel);
-            uint32_t          vcount = sel.indexed ? sel.indexCount : rec->vertexCount;
-            uint32_t          vfirst = 0u;
-            if (en.lodLevel == 0 || si.lodStatic) {
-                vfirst = std::min(si.drawStart, vcount);
-                vcount = std::min(vcount - vfirst, si.drawCount);
-            }
+            const BlasRecord* rec     = si.rec;
+            const bool        indexed = rec->index.handle != VK_NULL_HANDLE;
+            uint32_t          vcount  = indexed ? rec->indexCount : rec->vertexCount;
+            const uint32_t    vfirst  = std::min(si.drawStart, vcount);
+            vcount = std::min(vcount - vfirst, si.drawCount);
             if (vcount == 0u) return;
             // shadow_depth.frag's alpha test, for a cutout within the cutout
             // ray distance (setCutoutRayDistance) of this view's camera. Beyond
@@ -1090,9 +1083,9 @@ namespace threepp {
             di.nrmAddr             = rec->normal.address;
             di.uvAddr              = rec->uv.handle != VK_NULL_HANDLE ? rec->uv.address : 0ull;
             di.prevPosAddr         = rec->vertex.address;
-            di.indexAddr           = sel.indexed ? sel.indexAddress : 0ull;
+            di.indexAddr           = indexed ? rec->index.address : 0ull;
             di.instanceCustomIndex = i;
-            di.indexed             = sel.indexed ? 1u : 0u;
+            di.indexed             = indexed ? 1u : 0u;
             di.packedAttrs         = rec->packedMask;
             VkDrawIndirectCommand cmd{};
             cmd.vertexCount   = vcount;

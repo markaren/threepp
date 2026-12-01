@@ -170,8 +170,6 @@ int main() {
              [](const VulkanRenderer& v) { return v.underwaterAmbientFalloff(); }, 0.7f, 0.7f},
             {"setDeferredStarfield", [](VulkanRenderer& v, float x) { v.setDeferredStarfield(x); },
              [](const VulkanRenderer& v) { return v.deferredStarfield(); }, 0.5f, 0.5f},
-            {"setAutoLodError", [](VulkanRenderer& v, float x) { v.setAutoLodError(x); },
-             [](const VulkanRenderer& v) { return v.autoLodError(); }, 20.f, 8.f},
             {"setCutoutRayDistance", [](VulkanRenderer& v, float x) { v.setCutoutRayDistance(x); },
              [](const VulkanRenderer& v) { return v.cutoutRayDistance(); }, 50.f, 50.f},
             {"setSunSoftDistance", [](VulkanRenderer& v, float x) { v.setSunSoftDistance(x); },

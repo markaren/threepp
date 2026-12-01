@@ -16,7 +16,7 @@
 #include "state/TlasState.hpp"
 #include "state/EnvironmentState.hpp"
 #include "state/OceanState.hpp"
-#include "state/LodState.hpp"
+#include "state/LodFadeState.hpp"
 #include "state/SceneState.hpp"
 #include "state/SensorState.hpp"
 #include "state/RasterState.hpp"
@@ -117,9 +117,7 @@ namespace threepp {
     //   OceanState.hpp            the ocean surface bindings the shade reads: fine height and foam
     //                             fields, crest foam, climate, wake and ripple views, and the foam
     //                             detail and crest-pattern images
-    //   LodState.hpp              auto-LOD: the background worker thread and its job and result queues,
-    //                             the level budget, the landing batches, and the per-entry LOD fade and
-    //                             level buffers
+    //   LodFadeState.hpp          the per-entry LOD crossfade words and their buffers
     //   SceneState.hpp            the scene walk's snapshot and delta, and the entry list it produces:
     //                             spans, slots, admission, per-entry moved/placed bits, motion matrices
     //                             and stable ids
@@ -188,7 +186,7 @@ namespace threepp {
                                   vulkan::impl::TlasState,
                                   vulkan::impl::EnvironmentState,
                                   vulkan::impl::OceanState,
-                                  vulkan::impl::LodState,
+                                  vulkan::impl::LodFadeState,
                                   vulkan::impl::SceneState,
                                   vulkan::impl::SensorState,
                                   vulkan::impl::RasterState,
@@ -228,21 +226,6 @@ namespace threepp {
         // un-bake the right slot's exposure.
         [[nodiscard]] float preExposure() const {
             return physicalCamera_ ? currentExposure() : 1.f;
-        }
-
-        // Definition moved to VulkanGeometryState.hpp.
-        using LodGeomSel = vulkan::impl::LodGeomSel;
-        static LodGeomSel selectLodGeom(const BlasRecord& rec, uint8_t lodLevel) {
-            if (lodLevel > 0 && static_cast<size_t>(lodLevel - 1) < rec.lodLevels.size()) {
-                const auto& lvl = rec.lodLevels[lodLevel - 1];
-                // asAddress is 0 for a level without a structure (its record
-                // has none either, so no TLAS instance reads it).
-                if (lvl.index.handle != VK_NULL_HANDLE) {
-                    return {lvl.address, lvl.index.address, lvl.indexCount, true};
-                }
-            }
-            return {rec.address, rec.index.address, rec.indexCount,
-                    rec.index.handle != VK_NULL_HANDLE};
         }
 
         // The displacement m's material asks for (false: none, or not for a
@@ -351,10 +334,10 @@ namespace threepp {
                    m.alphaCutoff > 0.0f && m.albedoTexIndex >= 0;
         }
         // Is the whole of an entry's bounding sphere farther from `cam` than
-        // `dist`? Unknown bounds (lodRadius 0) are never far.
+        // `dist`? Unknown bounds (boundsRadius 0) are never far.
         [[nodiscard]] static bool entryBeyond(const vulkan::impl::MeshEntry& en, const float cam[3], float dist) {
-            if (en.lodRadius <= 0.f) return false;
-            const auto  ws    = vulkan::impl::worldSphere(en.worldMatrix.data(), en.lodCenter, en.lodRadius);
+            if (en.boundsRadius <= 0.f) return false;
+            const auto  ws    = vulkan::impl::worldSphere(en.worldMatrix.data(), en.boundsCenter, en.boundsRadius);
             const float reach = dist + ws.radius;
             const float dx = cam[0] - ws.center[0], dy = cam[1] - ws.center[1], dz = cam[2] - ws.center[2];
             return dx * dx + dy * dy + dz * dz > reach * reach;
@@ -617,14 +600,10 @@ namespace threepp {
         // derived. True when any entry's state changed (a TLAS refill and
         // full build). Needs no materials, so it runs before either fill.
         bool classifyRayShadow(const float camPos[3]);
-        // An in-place edit of a record whose auto-LOD chain is still landing:
-        // the chain goes to its batch's garbage (freed after that batch's
-        // fence) instead of costing a device-wide wait. False: no such batch.
-        bool detachLandingLod(BlasRecord& rec);
         // The lean TLAS fill's per-span signature (EntrySpan::tlasSig).
         [[nodiscard]] uint64_t spanTlasSig(const vulkan::impl::EntrySpan& sp, uint8_t mask,
                                            VkGeometryInstanceFlagsKHR flags, bool cutout, const BlasRecord* rec,
-                                           VkDeviceAddress blas0, bool perEntryLod) const;
+                                           VkDeviceAddress blas0) const;
         // Where the build running on this thread counts.
         DrawStats& drawStatsOut() {
             ViewContext& v = view();
@@ -654,105 +633,10 @@ namespace threepp {
         void recordRayCountClear(VkCommandBuffer cb);
         void recordRayCountCopy(VkCommandBuffer cb);
 
-        void ensureLodWorkerStarted() {
-            if (lodWorker_.joinable()) return;
-            lodWorker_ = std::thread([this] { lodWorkerMain(); });
-        }
-        void lodWorkerMain();
-        // Snapshots geom's position/index (or, for non-indexed soup, its
-        // position/normal/uv) arrays and hands them to the worker. Called
-        // from the selection pass the first time an eligible entry
-        // references a record whose lodState is None (never attempted, or
-        // reset after a stale-result discard in drainLodResults). Returns
-        // false when nothing was enqueued (no position attribute) so the
-        // caller never strands the record in Queued with no result coming.
-        // Simplifier normal-weight from the enqueueing mesh's material:
-        // w = 0.5·glossiness² (glossiness = 1−roughness). Matte foliage
-        // (r≈0.85 → w≈0.01) simplifies essentially position-only — the far-
-        // vegetation LOD win depends on it; glossy paint (r≈0.25 → w≈0.28)
-        // weights normals enough that panels never flatten visibly.
-        // Unlit renders no shading at all → 0.
-        // Unknown/absent material stays conservative at 0.5. dynamic_cast is
-        // fine here: once per geometry lifetime, not per frame.
-        // A clearcoat is the glossier of the two lobes when it is on: bathroom2's
-        // tub is matte ceramic (roughness 1, w = 0) under a 0.03 mirror coat, so it
-        // simplified position-only, its rolled rim became one coarse bevel, and the
-        // bevel's interpolated normals mirrored the wall above in a cream band
-        // along the tub's back wall.
-        static float lodNormalWeightFor(const Mesh& mesh) {
-            auto mat = mesh.material();
-            if (!mat) return 0.5f;
-            if (dynamic_cast<MeshBasicMaterial*>(mat.get())) return 0.f;
-            if (auto* r = dynamic_cast<MaterialWithRoughness*>(mat.get())) {
-                float rough = r->roughness;
-                if (auto* cc = dynamic_cast<MaterialWithClearcoat*>(mat.get()); cc && cc->clearcoat > 0.f)
-                    rough = std::min(rough, cc->clearcoatRoughness);
-                const float gloss = 1.f - std::clamp(rough, 0.f, 1.f);
-                return 0.5f * gloss * gloss;
-            }
-            return 0.5f;
-        }
-
-        bool enqueueLodJob(const BufferGeometry* geomPtr, unsigned int geomVersion, BufferGeometry& geom,
-                           float normalWeight);
-        // Per-frame chain-finalization budget (drainLodResults, called once
-        // per frame from ensureSceneBuilt): up to 2 geometries OR 1 MiB of
-        // new level resources (index buffers + BLAS storage), whichever hits
-        // first. On the wall clock it takes what the worker has finished; on
-        // a pinned clock (setSimTime) it waits for the worker until the
-        // budget is spent or no job is outstanding, so the frame each chain
-        // lands on is the same in every run, unless setReplayableLodSchedule
-        // turned that wait off.
-        // All of a frame's level BLAS builds are recorded into ONE
-        // one-shot submit (fenced and unwaited, see LodLandingBatch below) —
-        // a submit per level (or even per geometry) at Bistro-scale entry
-        // counts costs more in queue round-trips than the batching saves.
-        // Stale results (record
-        // evicted / geomVersion moved on) and failed chains are processed
-        // outside the budget — they create no resources and cost only a
-        // hash lookup + state write each.
-        void drainLodResults();
-        // Definition moved to VulkanGeometryState.hpp.
-        using LodPendingBuild = vulkan::impl::LodPendingBuild;
-        // Creates one level's index buffer + AS handle/storage/address
-        // (PREFER_FAST_TRACE, no ALLOW_UPDATE — LOD levels are immutable
-        // once built) against `rec`'s EXISTING vertex buffer, and appends
-        // the deferred build to `pending`. Mirrors buildBlasFor's BLAS-build
-        // shape for the subset that differs (index-only geometry input; the
-        // AS device address is queried at creation — it's a property of the
-        // storage binding, valid before the build executes). Returns false
-        // (leaves `out` default, appends nothing) on a degenerate/zero-
-        // primitive level.
-        bool buildLodLevelFor(BlasRecord& rec, const geometrylod::Level& level,
-                              BlasRecord::LodLevel& out, std::vector<LodPendingBuild>& pending);
-        // The level builds of one drain as cmdBuildAccelerationStructures
-        // into `cb`.
-        void recordLodLevelBuilds(VkCommandBuffer cb, std::vector<LodPendingBuild>& pending);
-        void submitLodLevelBuilds(std::vector<LodPendingBuild>& pending,
-                                  const std::vector<const BufferGeometry*>& pendingGeoms,
-                                  const std::vector<const BufferGeometry*>& chainGeoms);
-        void landLodBatches();
-        // Submits `cb` (ended here) with a fresh fence and files the batch.
-        void submitLodBatch(LodLandingBatch&& b, VkCommandBuffer cb, std::vector<LodLandingBatch>& into);
-        void destroyLodLandingBatches();// teardown, device idle
-        // Destroys every level's AS/storage/index and decrements the running
-        // byte totals — called from every blasCache erase site (destructor,
-        // eviction prune, geomVersion-changed rebuild) so a record's LOD
-        // resources never outlive the record itself.
-        void destroyBlasLodLevels(BlasRecord& rec);
-        // The same for a record with no chain still landing (lodLanding
-        // empty), without a device wait: the level BLASes and index buffers
-        // go to the retire queue, since only earlier frames still in flight
-        // reference them. The in-place refresh's frame-cb route uses it.
-        void retireBlasLodLevels(BlasRecord& rec);
-
         // Free every GPU resource a BlasRecord owns. One shared helper for all
         // six BlasRecord holders (blasCache, skinned / tet / displaced / grass
         // / morphed states), so adding a Buffer to BlasRecord can only ever be
         // missed in one place.
-        // NB: LOD levels are NOT freed here — blasCache is the only owner of a
-        // LOD chain and calls destroyBlasLodLevels() itself, which also keeps
-        // the lodBlasBytes_ accounting straight.
         void destroyBlasRecord(BlasRecord& rec) {
             if (!blasCompactPending_.empty()) {
                 blasCompactPending_.erase(
@@ -840,9 +724,9 @@ namespace threepp {
         // admitted to the bindless array. One function for the structural
         // rebuild, the material patch and the slot path.
         MaterialDesc buildMaterialDesc(Mesh& m);
-        // An entry's GeometryDesc for the selected BLAS level, as the
-        // structural rebuild and the slot path both write it.
-        GeometryDesc buildGeometryDesc(const MeshEntry& en, const BlasRecord& rec, const LodGeomSel& lodSel) const;
+        // An entry's GeometryDesc, as the structural rebuild and the slot path
+        // both write it.
+        GeometryDesc buildGeometryDesc(const MeshEntry& en, const BlasRecord& rec) const;
 
         // The source the frame actually runs. Final needs a final frame
         // (eventsOnlyMode skips producing one) and a device that can imageLoad
@@ -1309,7 +1193,6 @@ namespace threepp {
             for (auto& d : lodFadeDirty_) d.markWhole();
         }
         VkBuffer uploadLodFades(uint32_t frame);
-        VkBuffer uploadLodLevels(uint32_t frame);
         void recordTlasGen(VkCommandBuffer cb, uint32_t frame);
         bool verifyTlasGen(VulkanRenderer::TlasGenCheck& out);
         // InstancedMesh::sway (VulkanCoreSway.cpp). syncSway: after the scene
@@ -1669,7 +1552,7 @@ namespace threepp {
         // and every temporal history stay. VulkanCoreSlots.cpp.
         void growSlotPool(uint32_t capacity);
 
-        // The flags a static record, and an auto-LOD level, is built with.
+        // The flags a static record is built with.
         VkBuildAccelerationStructureFlagsKHR staticBlasBuildFlags() const {
             VkBuildAccelerationStructureFlagsKHR f = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
             if (blasCompact_) f |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR;
@@ -1690,7 +1573,7 @@ namespace threepp {
             VkAccelerationStructureKHR* as = nullptr;
             Buffer* storage = nullptr;
             VkDeviceAddress* address = nullptr;
-            bool* compacted = nullptr;// may be null (auto-LOD levels)
+            bool* compacted = nullptr;// may be null
         };
         std::vector<VkDeviceSize> compactBlases(const std::vector<BlasCompactJob>& jobs, bool retire);
         // Rewrites TLAS instance references built from batch-compacted records
@@ -1961,7 +1844,7 @@ namespace threepp {
         void refreshGeomBlasBatch(const std::vector<GeomRefreshOp>& ops);
 
         // Frame-cb twin of refreshGeomBlasBatch, for every in-place edit of a
-        // record with no auto-LOD chain: graduated records
+        // record with normals: graduated records
         // (BlasRecord::perFrameDynamic) CPU-pack new positions/normals into
         // this frame's slot of their staging ring, the others (an occasional
         // edit) into one staging buffer retired with the frame, honouring
@@ -1983,7 +1866,7 @@ namespace threepp {
         // A static record turning dynamic lives in storage sized for its static
         // build or its compacted copy: too small for the updatable lineage.
         // Moves it to new storage of `asSize` (no-op, false, when it already
-        // fits) and flags the TLAS instance refill (lodChangedThisFrame_). The
+        // fits) and flags the TLAS instance refill (blasRefsChanged_). The
         // old pair is retired (`retireOld`: an earlier frame still in flight
         // may trace it) or freed at once (the caller drained the device). The
         // new structure is empty: the caller's next build must be MODE_BUILD.
@@ -2222,8 +2105,8 @@ namespace threepp {
         // retired, so the memcpy races nothing. Replaces the old shared-buffer
         // path that called vkDeviceWaitIdle on every animated-pbr update.
         void flushMaterialDescsIfDirty(uint32_t frame);
-        // Same fence-gated ring flush for GeometryDescs (auto-LOD level
-        // switches repoint indexAddress/indexed — see geomDescsCached_).
+        // Same fence-gated ring flush for GeometryDescs (see
+        // geomDescsCached_).
         void flushGeometryDescsIfDirty(uint32_t frame);
 
         // Per-frame frustum cull: tag every entry with `inFrustum` so raster
@@ -2506,7 +2389,6 @@ namespace threepp {
         void refreshSceneEntries(SceneBuildFrame& sb, Object3D& scene, Camera& camera);
         void expandSceneEntries(Object3D& scene, Camera& camera);
         void settleLeanEntries(SceneBuildFrame& sb);
-        void selectAutoLodLevels(Camera& camera);
         void captureRayCamera(SceneBuildFrame& sb, Camera& camera);
         void diffLeanEntries(SceneBuildFrame& sb);
         void fingerprintEntries(SceneBuildFrame& sb);

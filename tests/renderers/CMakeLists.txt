@@ -238,10 +238,6 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # packed attribute edited out of its packed range is rebuilt, not clamped.
     add_vulkan_test(VulkanGeometryRefresh_test)
 
-    # An auto-LOD chain lands with ray query and without it (a level is then
-    # its index buffer alone), and the raster draws fewer triangles at distance.
-    add_vulkan_test(VulkanAutoLod_test)
-
     # A geometry only overlay meshes draw (wireframe, overlay layer) gets no
     # acceleration structure: it still draws, no ray meets it, its edits record
     # no BLAS refit, and a solid mesh that comes to share it is traced.

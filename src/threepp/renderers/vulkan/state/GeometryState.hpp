@@ -12,8 +12,8 @@
 namespace threepp::vulkan::impl {
 
     struct GeometryState {
-        // Per-mesh GPU state + the auto-LOD job types moved to
-        // VulkanGeometryState.hpp (their doc comments travel with them).
+        // Per-mesh GPU state moved to VulkanGeometryState.hpp (its doc
+        // comments travel with it).
         using BlasRecord = vulkan::impl::BlasRecord;
         using AttrVersions = vulkan::impl::AttrVersions;
         using GeomAttrRefs = vulkan::impl::GeomAttrRefs;

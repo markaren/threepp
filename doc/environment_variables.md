@@ -88,7 +88,7 @@ Categories (`THREEPP_LOG=<category>:debug` shows a category's diagnostics):
 | `vulkan.shade` | deferred shade variants and their compile times |
 | `vulkan.rendergraph` | render graph diagnostics; each graph's passes when it changes (trace) |
 | `vulkan.memory` | `THREEPP_VK_MEMDUMP` reports, transient pools |
-| `vulkan.geometry` | BLAS and TLAS builds, auto-LOD, skinning, deforming geometry |
+| `vulkan.geometry` | BLAS and TLAS builds, skinning, deforming geometry |
 | `vulkan.displacement` | displacementMap refinement; each refined geometry's time (debug) |
 | `vulkan.interop` | vertex and frame interop |
 | `vulkan.texture` | textures and environment maps |

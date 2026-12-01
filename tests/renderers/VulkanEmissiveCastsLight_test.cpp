@@ -136,15 +136,11 @@ int main() {
     paint->roughness = 0.6f;
 
     // 49 x 25 = 1225 vertices: uint16 indices. 301 x 301 = 90601: uint32.
-    // Their own geometry at every distance: a simplified level would be a
-    // second thing that changes under the readbacks.
     auto small = Mesh::create(SphereGeometry::create(1.f, 48, 24), paint);
     small->position.set(-2.f, 0, 6.f);// the image's left: its mirror image keeps its x
-    small->autoLod = false;
     scene.add(small);
     auto big = Mesh::create(SphereGeometry::create(1.f, 300, 300), paint);
     big->position.set(2.f, 0, 6.f);
-    big->autoLod = false;
     scene.add(big);
 
     auto sun = DirectionalLight::create(0xffffff, 2.5f);
