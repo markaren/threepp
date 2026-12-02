@@ -160,6 +160,8 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
             // Thin-lens DoF (images/descriptors fitted in rewriteBloomDescriptors).
             dof_ = std::make_unique<vulkan::DofPass>(*ctx, cmdPool, kFramesInFlight);
             dof_->setTransientPool(transientPool_.get(), 0);
+            dofUpscaled_ = std::make_unique<vulkan::DofPass>(*ctx, cmdPool, kFramesInFlight);
+            dofUpscaled_->setTransientPool(transientPool_.get(), 0);
             vulkan::startupMark("dof");
             // Gaussian splats (images/descriptors fitted in rewriteBloomDescriptors,
             // like DoF; buffers only appear once a scene actually has a cloud).

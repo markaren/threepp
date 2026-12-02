@@ -115,6 +115,14 @@ void VulkanRenderer::Impl::rewriteBloomDescriptors() {
                 din.depthPerFrame    = depthViews.data();
                 din.sceneHdrPerFrame = sceneViews.data();
                 dof_->resize(renderExtent().width, renderExtent().height, din);
+                // The ray-reconstruction lens defocuses what the upscaler
+                // wrote: the history slot this frame-in-flight writes, at its
+                // own (display) extent.
+                if (dofUpscaled_) {
+                    const auto& hist = view().taa_->historyImage2D(vulkan::TaaResolve::writeSlotFor(0));
+                    din.sceneHdrPerFrame = hdrSceneViews.data();
+                    dofUpscaled_->resize(hist.width, hist.height, din);
+                }
             }
 
             // Splats: this view's own target slot, pointed at this view's

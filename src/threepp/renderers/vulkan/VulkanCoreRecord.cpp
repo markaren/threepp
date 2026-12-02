@@ -1665,20 +1665,63 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             // confusion — every point projects sharp by construction. The CoC
             // derivation below would read a tan(fov/2) the projection never
             // carried and defocus the frame by an arbitrary amount.
-            if (!secondary && dofEnabled_ && !view().orthoFrame_ && dof_ && dof_->valid()) {
-                const float     kSensorH  = prepOut().filmHeightM;// sensor height (m)
-                constexpr float kMaxCocPx = 32.f;        // full-res radius clamp
+            //
+            // A frame DLSS ray reconstruction resolves takes its defocus after
+            // the evaluate instead (dofUpscaled_, below): ray reconstruction
+            // denoises the raw shade against sharp guides, and a picture
+            // defocused before it kept the defocused noise as specks and
+            // crawling grain. The other upscalers and the TAA get a denoised
+            // picture, which defocuses cleanly here.
+            const bool dofOn = !secondary && dofEnabled_ && !view().orthoFrame_;
+            // The defocus of `colour` (colourExt) from the render-extent depth:
+            // the CoC in the colour's pixels, its clamp the same share of the
+            // picture height at either extent (32 px of the render extent).
+            // `unjittered`: the colour has no jitter (the upscaler's output)
+            // and the depth has this frame's, which moved its content by
+            // (-jx, +jy) render pixels, y down (VulkanCoreUploads.cpp: the
+            // projection shift lands as -jClip in NDC, NDC y up).
+            const auto addDof = [&](vulkan::DofPass& dof, rg::ImageHandle colour, VkExtent2D colourExt,
+                                    bool unjittered, const char* name) {
+                // (Measured on two film shots: the other three sign pairs left
+                // 1.7 to 5 times as many flickering edge pixels as this one.)
+                const float shiftX = unjittered ? -view().taaJitterTexels_[0] : 0.f;
+                const float shiftY = unjittered ? view().taaJitterTexels_[1] : 0.f;
+                const float kSensorH = prepOut().filmHeightM;// sensor height (m)
+                const float pxScale  = static_cast<float>(colourExt.height) /
+                                      static_cast<float>(std::max(regionRenderExt_.height, 1u));
+                const float maxCocPx = 32.f * pxScale;
                 const float fl = (kSensorH * 0.5f) / std::max(prepOut().tanHalfFovY, 1e-3f);
                 const float S  = std::max(focusDistance_, fl * 2.f);
                 const float cocScale = fl * fl / (std::max(camAperture_, 0.1f) * (S - fl)) *
-                                       (static_cast<float>(regionRenderExt_.height) / kSensorH) * 0.5f;
-                auto pass = g.addPass("dof", [this, f, cocScale, S, kMaxCocPx](VkCommandBuffer c) {
+                                       (static_cast<float>(colourExt.height) / kSensorH) * 0.5f;
+                vulkan::DofPass* const dp = &dof;
+                auto pass = g.addPass(name, [this, f, dp, colourExt, cocScale, S, maxCocPx, shiftX, shiftY](VkCommandBuffer c) {
                     gpuTimings_->begin(c, TP_Dof, f);
-                    dof_->record(c, f, regionRenderExt_.width, regionRenderExt_.height,
-                                 cocScale, S, kMaxCocPx);
+                    dp->record(c, f, colourExt.width, colourExt.height, cocScale, S, maxCocPx,
+                               regionRenderExt_.width, regionRenderExt_.height, shiftX, shiftY);
                     gpuTimings_->end(c, TP_Dof, f);
                 });
-                dof_->declare(g, pass, depth, sceneHdr);
+                dof.declare(g, pass, depth, colour);
+            };
+#if defined(THREEPP_WITH_DLSS) || defined(THREEPP_WITH_FSR)
+            // External upscalers (DLSS/FSR) run full-frame only — split-screen
+            // falls through to the TAA path.
+            const bool upscalerFullFrame =
+                    regionDstX_ == 0 && regionDstY_ == 0 &&
+                    regionRenderExt_.width == ptExt.width &&
+                    regionRenderExt_.height == ptExt.height &&
+                    regionSwapExt_.width == ext.width &&
+                    regionSwapExt_.height == ext.height;
+#endif
+            // The primary's DLSS resolves this frame with ray reconstruction
+            // (the same verdict as the DLSS path below).
+            bool dofAfterUpscale = false;
+#if defined(THREEPP_WITH_DLSS)
+            dofAfterUpscale = dofOn && rrShadeActive() && useDlss() && dlss_ && dlss_->valid() &&
+                              !dlss_->failing() && upscalerFullFrame && dofUpscaled_ && dofUpscaled_->valid();
+#endif
+            if (dofOn && !dofAfterUpscale && dof_ && dof_->valid()) {
+                addDof(*dof_, sceneHdr, regionRenderExt_, /*unjittered=*/false, "dof");
             }
 
             const auto addBloom = [&] {
@@ -1782,16 +1825,6 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             };
 
             bool resolved = false;
-#if defined(THREEPP_WITH_DLSS) || defined(THREEPP_WITH_FSR)
-            // External upscalers (DLSS/FSR) run full-frame only — split-screen
-            // falls through to the TAA path.
-            const bool upscalerFullFrame =
-                    regionDstX_ == 0 && regionDstY_ == 0 &&
-                    regionRenderExt_.width == ptExt.width &&
-                    regionRenderExt_.height == ptExt.height &&
-                    regionSwapExt_.width == ext.width &&
-                    regionSwapExt_.height == ext.height;
-#endif
 #if defined(THREEPP_WITH_DLSS)
             // ── DLSS SUPER RESOLUTION PATH ─────────────────────────────────────
             // Outranks FSR (useFsr() is false while DLSS runs). Identical seam:
@@ -1895,6 +1928,12 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                             .use(g.importImage("rr.specularAlbedo", gb[f].rrSpecularAlbedo.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.normalRough", gb[f].rrNormalRough.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.hitDist", gb[f].rrHitDist.image, kColor, 1, kGeneral), discard);
+                }
+                // The lens on the resolved picture (see dofOn above), before
+                // the bloom is built from it. The upscaler hands the depth back
+                // intact (DlssUpscaler::restoreInputs).
+                if (dofAfterUpscale && dlssRr && !secondary) {
+                    addDof(*dofUpscaled_, history, regionSwapExt_, /*unjittered=*/true, "dof.upscaled");
                 }
                 addUpscaledBloom(history);
                 addHdrPostAndFinalize(history);

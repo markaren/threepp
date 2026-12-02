@@ -159,10 +159,10 @@ namespace threepp::vulkan {
         constexpr auto S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         constexpr auto I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         constexpr auto U = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        makeLayout({U, S, S, I},    32, cocLayout_, cocPipeLayout_);        // cam, depth, scene → half
+        makeLayout({U, S, S, I},    48, cocLayout_, cocPipeLayout_);        // cam, depth, scene → half
         makeLayout({S, I},          20, tileLayout_, tilePipeLayout_);      // src → dst
         makeLayout({S, S, I, I},    16, gatherLayout_, gatherPipeLayout_);  // half, tiles → far, near
-        makeLayout({U, S, S, S, I}, 32, combineLayout_, combinePipeLayout_);// cam, depth, far, near → scene
+        makeLayout({U, S, S, S, I}, 48, combineLayout_, combinePipeLayout_);// cam, depth, far, near → scene
 
         cocPipe_     = createComputePipeline(d, ctx_.pipelineCache(), cocPipeLayout_, kDofCocCompSpv,
                                              sizeof(kDofCocCompSpv), "dof_coc");
@@ -321,7 +321,13 @@ namespace threepp::vulkan {
 
     void DofPass::record(VkCommandBuffer cb, uint32_t frame,
                          uint32_t width, uint32_t height,
-                         float cocScale, float focusDist, float maxCocPx) {
+                         float cocScale, float focusDist, float maxCocPx,
+                         uint32_t depthWidth, uint32_t depthHeight,
+                         float depthShiftX, float depthShiftY) {
+        if (depthWidth == 0 || depthHeight == 0) {
+            depthWidth  = width;
+            depthHeight = height;
+        }
         const uint32_t hw = std::max(width / 2u, 1u);
         const uint32_t hh = std::max(height / 2u, 1u);
         const uint32_t tw = (hw + 7u) / 8u;
@@ -354,13 +360,18 @@ namespace threepp::vulkan {
         struct CocPc {
             uint32_t fullW, fullH, halfW, halfH;
             float cocScale, focusDist, maxCoc, pad;
+            uint32_t depthW, depthH;
+            float depthShiftX, depthShiftY;
         };
+        static_assert(sizeof(CocPc) == 48, "dof_coc / dof_combine push constants");
+        const CocPc pcs{width, height, hw, hh, cocScale, focusDist, maxCocPx, 0.f,
+                        depthWidth, depthHeight, depthShiftX, depthShiftY};
 
         // 1. CoC + prefilter → half.
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cocPipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cocPipeLayout_,
                                 0, 1, &cocSets_[frame], 0, nullptr);
-        const CocPc cpc{width, height, hw, hh, cocScale, focusDist, maxCocPx, 0.f};
+        const CocPc& cpc = pcs;
         vkCmdPushConstants(cb, cocPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
         vkCmdDispatch(cb, (hw + 7u) / 8u, (hh + 7u) / 8u, 1);
 
@@ -394,7 +405,7 @@ namespace threepp::vulkan {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, combinePipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, combinePipeLayout_,
                                 0, 1, &combineSets_[frame], 0, nullptr);
-        const CocPc mpc{width, height, hw, hh, cocScale, focusDist, maxCocPx, 0.f};
+        const CocPc& mpc = pcs;
         vkCmdPushConstants(cb, combinePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(mpc), &mpc);
         vkCmdDispatch(cb, (width + 7u) / 8u, (height + 7u) / 8u, 1);
     }

@@ -4,7 +4,8 @@
 // DoF pass 4/4 — full-res combine (see vulkan/DofPass.{hpp,cpp}).
 //
 // Re-evaluates the exact per-pixel CoC from full-res depth (the half-res
-// chain can't provide a crisp focus edge), then layers:
+// chain can't provide a crisp focus edge; on the upscaled picture, from the
+// render-extent depth round the pixel, dof_depth.glsl), then layers:
 //   1. sharp → far field, blended in as the pixel's own FAR CoC exceeds a
 //      pixel (smoothstep 0.5..2.0 px — in-focus geometry stays untouched),
 //   2. near field over the result by the gather's coverage alpha (the
@@ -17,7 +18,7 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 
 #include "camera_ubo.glsl"// cam + viewDepth()
-layout(set = 0, binding = 1) uniform sampler2D depthTex;// full res, reversed-Z
+layout(set = 0, binding = 1) uniform sampler2D depthTex;// depth extent, reversed-Z
 layout(set = 0, binding = 2) uniform sampler2D farTex;  // half res, bilinear
 layout(set = 0, binding = 3) uniform sampler2D nearTex; // half res, bilinear (premultiplied rgb + coverage)
 layout(set = 0, binding = 4, rgba16f) uniform image2D sceneImg;// RMW
@@ -28,22 +29,23 @@ layout(push_constant) uniform Pc {
     float focusDist;
     float maxCoc;// FULL-res px radius
     float _pad;
+    uint  depthW, depthH;          // the depth's extent (dof_depth.glsl)
+    float depthShiftX, depthShiftY;// where this frame's jitter moved it
 } pc;
+
+#include "dof_depth.glsl"
 
 void main() {
     const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= int(pc.fullW) || px.y >= int(pc.fullH)) return;
 
-    const float d   = viewDepth(texelFetch(depthTex, px, 0).x);
-    const float coc = clamp(pc.cocScale * (d - pc.focusDist) / max(d, 1e-4),
-                            -pc.maxCoc, pc.maxCoc);
-
     const vec2 uv    = (vec2(px) + 0.5) / vec2(float(pc.fullW), float(pc.fullH));
     const vec4 nearC = texture(nearTex, uv);
 
     vec3 outC = imageLoad(sceneImg, px).rgb;
-    // Far field: only where this pixel itself is behind the focus plane.
-    const float fb = smoothstep(0.5, 2.0, max(coc, 0.0));
+    // Far field: only where this pixel itself is behind the focus plane
+    // (dof_depth.glsl: on the upscaled picture, the mean over its depth samples).
+    const float fb = dofFarBlendAt(px, pc.cocScale, pc.focusDist, pc.maxCoc);
     if (fb > 0.0) outC = mix(outC, texture(farTex, uv).rgb, fb);
     // Near field on top — coverage is nonzero wherever a defocused
     // foreground's skirt reaches, including over in-focus background. The

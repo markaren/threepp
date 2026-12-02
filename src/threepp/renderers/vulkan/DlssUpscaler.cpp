@@ -480,10 +480,12 @@ namespace threepp::vulkan {
 
     void DlssUpscaler::restoreInputs(const DispatchInputs& in) {
         // Restore the borrowed inputs to their steady-state layouts. UNDEFINED
-        // old layout: their contents aren't needed after the upscale.
+        // old layout for the colour and motion: their contents aren't needed
+        // after the upscale. The depth keeps its contents: the depth of field
+        // after ray reconstruction reads it (VulkanCoreRecord.cpp, dofUpscaled_).
         broadTransition(in.cmd, in.colorImage, VK_IMAGE_LAYOUT_UNDEFINED,
                         in.colorLayout, VK_IMAGE_ASPECT_COLOR_BIT);
-        broadTransition(in.cmd, in.depthImage, VK_IMAGE_LAYOUT_UNDEFINED,
+        broadTransition(in.cmd, in.depthImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         in.depthLayout, VK_IMAGE_ASPECT_DEPTH_BIT);
         if (in.motionLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
             broadTransition(in.cmd, in.motionImage, VK_IMAGE_LAYOUT_UNDEFINED,
