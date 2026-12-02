@@ -20,13 +20,11 @@
 // dimension reads it TRANSPOSED: two translations of one tile still lined up on
 // the odd frame (offsets 28,28 apart dipped the whole frame once, frames 506 and
 // 710 of a still kitchen and lamp alike), a tile and its transpose do not. Blue
-// noise in space, no period and no coupling in time.
+// noise in space, no period and no coupling in time. blueNoiseAnim
+// (deferred_shade_20_restir_di.glsl) is that lookup; salts 0 and 1 read the
+// tile as is and transposed.
 float giBlueNoiseRR(uvec2 px, uint frame, uint salt) {
-    const uint  h   = pcgHash(frame * 2654435761u ^ (salt * 0x9E3779B9u + 0x7F4A7C15u));
-    const ivec2 off = ivec2(int(h & 63u), int((h >> 8u) & 63u));
-    const ivec2 q   = ((salt & 1u) != 0u) ? ivec2(px.yx) : ivec2(px);
-    const vec2  uv  = (vec2((q + off) & 63) + 0.5) / 64.0;
-    return texture(blueNoiseTex, uv).r;
+    return blueNoiseAnim(px, frame, salt);
 }
 
 // Ng = the GEOMETRIC normal of the surface the rays leave (depth_normal.glsl),

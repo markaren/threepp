@@ -213,6 +213,24 @@ float blueNoiseDef(uvec2 px, uint frame, uint salt) {
     const vec2  uv   = (vec2(cell & 63) + 0.5) / 64.0;
     return texture(blueNoiseTex, uv).r;
 }
+// The same tile for numbers that change every frame. blueNoiseDef's fixed steps
+// put every salt back on the same texel when the frame is a multiple of 64, so
+// the numbers one sample draws from it (a lamp's pick and the point on its
+// disc) were all equal at every pixel on those frames: the soft lamp shadows of
+// that frame came out biased, and the picture stepped and then faded back,
+// 64, 128, 192 frames after a temporal reset (the sample index restarts there).
+// Here every frame and salt take their own hashed offset, and the salt turns
+// the tile (as is, transposed, a quarter turn), so two numbers of one sample
+// never read one tile in the same orientation. Salts 0 and 1 are the GI
+// gather's giBlueNoiseRR, unchanged.
+float blueNoiseAnim(uvec2 px, uint frame, uint salt) {
+    const uint  h   = pcgHash(frame * 2654435761u ^ (salt * 0x9E3779B9u + 0x7F4A7C15u));
+    const ivec2 off = ivec2(int(h & 63u), int((h >> 8u) & 63u));
+    const uint  o   = salt % 3u;
+    const ivec2 q   = o == 1u ? ivec2(px.yx) : o == 2u ? ivec2(int(px.y), -int(px.x)) : ivec2(px);
+    const vec2  uv  = (vec2((q + off) & 63) + 0.5) / 64.0;
+    return texture(blueNoiseTex, uv).r;
+}
 // radicalInverse2, the Hammersley second dimension, shared with rtao.comp.
 #include "radical_inverse.glsl"
 
@@ -334,9 +352,9 @@ float sunShadowVisOpaque(vec3 orig, vec3 L, float tanR, bool cheapHit) {
             rayCatWas = rayCatSet(kRayCatSoftSun);
         } else {
             const uvec2 px = uvec2(gl_GlobalInvocationID.xy);
-            const uint  fr = cheapHit ? pc.frame : 0u;// static at primaries, animated at cheapHit
-            const float bnRot = blueNoiseDef(px, fr, 0u);
-            bnRad = blueNoiseDef(px, fr, 1u);
+            // static at primaries, animated at cheapHit
+            const float bnRot = cheapHit ? blueNoiseAnim(px, pc.frame, 0u) : blueNoiseDef(px, 0u, 0u);
+            bnRad = cheapHit ? blueNoiseAnim(px, pc.frame, 1u) : blueNoiseDef(px, 0u, 1u);
             rot   = TWO_PI * bnRot;
             if (cheapHit) {
                 mode = kSunCheap;
@@ -625,9 +643,10 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     for (int s = 0; s < nRays; ++s) {
         // Distinct blue-noise salts per ray + dimension (GI uses 0/1, the
         // inline sun path 0/1 static — these are frame-animated and distinct).
-        const float xiPick = blueNoiseDef(uvec2(px), pc.frame, uint(2 + s * 3));
-        const vec2  xiDisc = vec2(blueNoiseDef(uvec2(px), pc.frame, uint(3 + s * 3)),
-                                  blueNoiseDef(uvec2(px), pc.frame, uint(4 + s * 3)));
+        // Three consecutive salts take the tile's three orientations.
+        const float xiPick = blueNoiseAnim(uvec2(px), pc.frame, uint(2 + s * 3));
+        const vec2  xiDisc = vec2(blueNoiseAnim(uvec2(px), pc.frame, uint(3 + s * 3)),
+                                  blueNoiseAnim(uvec2(px), pc.frame, uint(4 + s * 3)));
         const float xi = xiPick * smRest;
         float acc = 0.0;
         uint  pick = 0xFFFFFFFFu;
