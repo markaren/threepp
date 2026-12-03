@@ -431,6 +431,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # when only the weights change and when only the bones do.
     add_vulkan_test(VulkanSkinnedMorph_test)
 
+    # A SkinnedMesh posed before its first frame and then held still is where
+    # the ray tracer looks for it (the TLAS is refit once after its first skin),
+    # not where its bind pose stood.
+    add_vulkan_test(VulkanSkinnedStillPose_test)
+
     # A float setter given NaN or an infinity (setRenderScale, the bloom,
     # exposure, fog and cloud settings, ...) leaves its setting as it was, says
     # so once, and the frames after it are fine (strict validation: a render
