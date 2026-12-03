@@ -1323,3 +1323,50 @@ TEST_CASE("GLTFLoader loads a model whose external image is missing without that
     // the user is told which file it was
     CHECK(log.mentions("threepp_gltf_no_such_image.png"));
 }
+
+// A hair-card material (MaterialWithHair) says so in its extras: "threepp_hair",
+// 0..1, what Blender's exporter writes from a custom property of that name. A
+// value past 1 is clamped, a material without it is not hair, and a clone keeps it.
+TEST_CASE("GLTFLoader reads a material's threepp_hair extra") {
+    Bin bin;
+    size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+
+    std::string json = R"({
+      "asset":{"version":"2.0"},
+      "buffers":[{"byteLength":)" + std::to_string(bin.data.size()) + R"(}],
+      "bufferViews":[{"buffer":0,"byteOffset":)" + std::to_string(posOff) + R"(,"byteLength":36}],
+      "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+      "materials":[
+        {"name":"hair","extras":{"threepp_hair":1.0}},
+        {"name":"over","extras":{"threepp_hair":2.5,"note":"x"}},
+        {"name":"skin","extras":{"note":"x"}}],
+      "meshes":[
+        {"primitives":[{"attributes":{"POSITION":0},"material":0}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":1}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":2}]}],
+      "nodes":[{"mesh":0},{"mesh":1},{"mesh":2}],
+      "scenes":[{"nodes":[0,1,2]}]
+    })";
+
+    auto path = writeTempGlb(makeGlb(json, bin.data));
+    GLTFLoader loader;
+    auto res = loader.load(path);
+    fs::remove(path);
+
+    REQUIRE(res);
+    std::vector<Mesh*> meshes;
+    collectMeshes(res->scene.get(), meshes);
+    REQUIRE(meshes.size() == 3);
+    auto* hair = meshes[0]->material()->as<MeshStandardMaterial>();
+    auto* over = meshes[1]->material()->as<MeshStandardMaterial>();
+    auto* skin = meshes[2]->material()->as<MeshStandardMaterial>();
+    REQUIRE(hair);
+    REQUIRE(over);
+    REQUIRE(skin);
+    CHECK(hair->hair == 1.f);
+    CHECK(over->hair == 1.f);
+    CHECK(skin->hair == 0.f);
+    auto copy = hair->clone();
+    REQUIRE(copy->as<MeshStandardMaterial>());
+    CHECK(copy->as<MeshStandardMaterial>()->hair == 1.f);
+}

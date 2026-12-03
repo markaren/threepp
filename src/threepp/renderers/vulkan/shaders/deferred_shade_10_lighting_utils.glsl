@@ -634,9 +634,10 @@ vec3 glassFresnel(float r0, float c, float iridescence, float iridescenceIOR, fl
 // (Object3D::setRayCastShadow(false), which takes it out of these rays' mask).
 // cutoutMiss: the candidate was a cutout's transparent texel (the one kind of
 // pass-through shadowVis counts against the cutout ray cap).
-bool shadowOccludes(int instIdx, int primId, vec2 bary, out bool cutoutMiss) {
+bool shadowOccludes(int instIdx, int primId, vec2 bary, out bool cutoutMiss, out float hair) {
     cutoutMiss = false;
     const MaterialDesc m = entryMat(instIdx);
+    hair = m.hair;
     // Transmissive surfaces — glass, alpha-blend transparency (host encodes
     // opacity<1 as transmission=1-opacity, ior=1) and additive blends
     // (transmission>1) — do NOT cast a solid shadow: these candidate hits are
@@ -656,6 +657,10 @@ bool shadowOccludes(int instIdx, int primId, vec2 bary, out bool cutoutMiss) {
     const float a  = textureLod(albedoMaps[nonuniformEXT(ti)], (m.uvTransform * vec3(uv, 1.0)).xy, 0.0).a;
     cutoutMiss = a < m.alphaCutoff;
     return !cutoutMiss;
+}
+bool shadowOccludes(int instIdx, int primId, vec2 bary, out bool cutoutMiss) {
+    float hair;
+    return shadowOccludes(instIdx, primId, bary, cutoutMiss, hair);
 }
 bool shadowOccludes(int instIdx, int primId, vec2 bary) {
     bool cutoutMiss;
@@ -687,7 +692,42 @@ bool cutoutTexelMiss(int instIdx, int primId, vec2 bary) {
 // An indirect ray's traversal, to its committed hit: force-opaque as before,
 // or with the cutout test above when the bit is set. extraFlags adds
 // gl_RayFlagsTerminateOnFirstHitEXT for a visibility ray.
+// HAIR GATHER (main() sets gHairGather around a hair pixel's gatherEnv): a hair
+// card's bounce rays start among the cards round it, and each ended on the next card
+// a few millimetres off, dark with the same crowding, so the hair went dark in
+// patches a lock wide. Its rays pass the solid texels of hair cards nearer the
+// origin than kHairGatherPass and count them (gHairCrossed); gatherEnv takes what
+// comes back from behind n of them as hairGatherScale(n) of it (the light that
+// reaches through, plus a share standing in for what the strands scatter on), and
+// cutouts' transparent texels are passed as the cutout test does.
+bool  gHairGather  = false;
+uint  gHairCrossed = 0u;
+const float kHairGatherPass = 0.06;// m
+const float kHairGatherTau  = 0.25;// what one card lets through
+const float kHairGatherPsi  = 0.40;// of the rest, what the strands' scattering brings back
+float hairGatherScale(uint n) {
+    const float t = pow(kHairGatherTau, float(n));
+    return t + kHairGatherPsi * (1.0 - t);
+}
 void traceIndirect(rayQueryEXT rq, uint extraFlags, uint mask, vec3 origin, float tMin, vec3 dir, float tMax) {
+    gHairCrossed = 0u;
+    if (gHairGather) {
+        rayQueryInitializeEXT(rq, topAS, extraFlags, mask, origin, tMin, dir, tMax);
+        uint passed = 0u;
+        while (rayQueryProceedEXT(rq)) {
+            if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+            const int  inst = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
+            const bool miss = cutoutTexelMiss(inst, rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
+                                              rayQueryGetIntersectionBarycentricsEXT(rq, false));
+            if (miss && ++passed < kIndirectCutoutPassMax) continue;
+            if (!miss && rayQueryGetIntersectionTEXT(rq, false) < kHairGatherPass && entryMat(inst).hair > 0.0) {
+                ++gHairCrossed;
+                continue;
+            }
+            rayQueryConfirmIntersectionEXT(rq);
+        }
+        return;
+    }
     if (!indirectCutoutTest()) {
         rayQueryInitializeEXT(rq, topAS, extraFlags | gl_RayFlagsOpaqueEXT, mask, origin, tMin, dir, tMax);
         while (rayQueryProceedEXT(rq)) {}
@@ -725,6 +765,8 @@ void traceIndirect(rayQueryEXT rq, uint extraFlags, uint mask, vec3 origin, floa
 // order, not by distance, which a count does not mind.
 // Without ray query (ray_query_stub.glsl) every ray below misses: both return
 // 1. That variant's shadows come from the shadow maps (shadow_maps.glsl).
+const float kHairShadowT     = 0.5; // what one hair card lets through
+const float kHairShadowFloor = 0.03;// under this a ray through hair is blocked
 float shadowVis(vec3 origin, vec3 dir, float tMax) {
     rayQueryEXT rq;
     rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT,
@@ -738,19 +780,31 @@ float shadowVis(vec3 origin, vec3 dir, float tMax) {
         const vec3  eyeToOrigin = origin - gPrimaryOrigin;
         if (dot(eyeToOrigin, eyeToOrigin) < from * from) cutoutCap = 0u;
     }
-    uint cutoutMisses = 0u;
+    uint  cutoutMisses = 0u;
+    // HAIR (MaterialDesc.hair > 0): a card's solid texel is a clump of strands that
+    // lets part of the light through, so it dims the ray (kHairShadowT a card) and
+    // the ray goes on; under kHairShadowFloor it is taken as blocked. Hair shadowed
+    // by itself and by the hair in front of it as by sheets, black under the top
+    // layer, and the face under a fringe in a solid shadow.
+    float hairT = 1.0;
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-            bool cutoutMiss;
+            bool  cutoutMiss;
+            float hair;
             if (shadowOccludes(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false),
                                rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
-                               rayQueryGetIntersectionBarycentricsEXT(rq, false), cutoutMiss) ||
-                (cutoutMiss && cutoutCap != 0u && ++cutoutMisses >= cutoutCap))
+                               rayQueryGetIntersectionBarycentricsEXT(rq, false), cutoutMiss, hair)) {
+                if (hair > 0.0) {
+                    hairT *= 1.0 - hair * (1.0 - kHairShadowT);
+                    if (hairT > kHairShadowFloor) continue;
+                }
+                rayQueryConfirmIntersectionEXT(rq);
+            } else if (cutoutMiss && cutoutCap != 0u && ++cutoutMisses >= cutoutCap)
                 rayQueryConfirmIntersectionEXT(rq);
         }
     }
     if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT)
-        return 1.0;
+        return hairT;
     // MOVING OCCLUDER flag for the denoised shadow channel: this shadow lands on
     // the receiver from a mesh that is currently moving (kGeomFlagMoved),
     // so the shadow SWEEPS the receiver and its history must stay short — the
@@ -870,11 +924,47 @@ float gCoatW     = 0.0;
 float gCoatRough = 0.03;
 float gCoatBase  = 1.0;
 
+// HAIR (MaterialDesc.hair > 0) of the PRIMARY surface, set by main() beside the coat
+// and cleared with it: gHair the hair shading's share, gHairT the strand (root to
+// tip, unit, from the G-buffer: hair_strand.glsl). Ray hits shade as before.
+#include "hair_strand.glsl"
+float gHair  = 0.0;
+vec3  gHairT = vec3(0.0);
+// The lobes round the strand (Kajiya and Kay's, with Scheuermann's shifts along the
+// normal): R, the light the fibre's surface reflects, white, tilted toward the root;
+// TRT, the light that goes in and comes back out, in the hair's colour, toward the
+// tip. Each is normalised as a Phong lobe of its exponent. Both are BROAD and weak, a
+// sheen over the hair rather than a highlight: on cards a lobe lights each card on its
+// own, and a narrow one (exponent 36-60) lit the short sparse cards of a nape, seen
+// against the light, card by card, white chips like fairy lights.
+const float kHairShiftR   = -0.08;
+const float kHairShiftTRT =  0.12;
+const float kHairExpR     = 10.0;
+const float kHairExpTRT   = 6.0;
+const float kHairSpecR    = 0.012;
+const float kHairSpecTRT  = 0.10;
+// One light on a hair card: Lambert on the card's normal (the scalp's, as the rest of
+// the hair's light has it) and the two lobes, all times N.L so the side of the head
+// away from the light stays dark (its light comes through the translucency term).
+vec3 hairLight(vec3 N, vec3 V, vec3 L, vec3 T, vec3 albedo) {
+    const float NdotL = max(dot(N, L), 0.0);
+    if (NdotL <= 0.0) return vec3(0.0);
+    const vec3  H   = normalize(V + L);
+    const vec3  T1  = normalize(T + kHairShiftR * N);
+    const vec3  T2  = normalize(T + kHairShiftTRT * N);
+    const float th1 = dot(T1, H), th2 = dot(T2, H);
+    const float s1  = sqrt(max(1.0 - th1 * th1, 0.0));
+    const float s2  = sqrt(max(1.0 - th2 * th2, 0.0));
+    const float r   = kHairSpecR * (kHairExpR + 2.0) / TWO_PI * pow(s1, kHairExpR);
+    const vec3  trt = albedo * (kHairSpecTRT * (kHairExpTRT + 2.0) / TWO_PI * pow(s2, kHairExpTRT));
+    return (albedo / PI + vec3(r) + trt) * NdotL;
+}
+
 // Cook-Torrance specular + Lambert diffuse for one analytic light direction L,
 // plus the primary surface's clearcoat lobe while gCoatW > 0.
-vec3 evalLight(vec3 N, vec3 V, vec3 L, float NdotV, vec3 F0, vec3 albedo,
-               float roughness, float metalness, float k,
-               vec3 sheenColor, float sheenRoughness) {
+vec3 evalLightBase(vec3 N, vec3 V, vec3 L, float NdotV, vec3 F0, vec3 albedo,
+                   float roughness, float metalness, float k,
+                   vec3 sheenColor, float sheenRoughness) {
     const float NdotL = max(dot(N, L), 0.0);
     if (NdotL <= 0.0) return vec3(0.0);
     const vec3  H     = normalize(V + L);
@@ -913,6 +1003,19 @@ vec3 evalLight(vec3 N, vec3 V, vec3 L, float NdotV, vec3 F0, vec3 albedo,
         return ((diff + spec * gCoatBase) * baseShare + sheen + vec3(coat)) * NdotL;
     }
     return ((diff + spec) * baseShare + sheen) * NdotL;
+}
+
+// One analytic light on the shaded surface: evalLightBase, or on a hair card
+// (gHair > 0, the primary only) the hair's lobes (hairLight), blended by its share.
+vec3 evalLight(vec3 N, vec3 V, vec3 L, float NdotV, vec3 F0, vec3 albedo,
+               float roughness, float metalness, float k,
+               vec3 sheenColor, float sheenRoughness) {
+    if (gHair <= 0.0)
+        return evalLightBase(N, V, L, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness);
+    const vec3 h = hairLight(N, V, L, gHairT, albedo);
+    if (gHair >= 1.0) return h;
+    return mix(evalLightBase(N, V, L, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness),
+               h, gHair);
 }
 
 // ── RT ambient occlusion / env GI (the RNG is pcg_rng.glsl) ─────────────────────────────────────

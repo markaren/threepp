@@ -79,6 +79,7 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, ivec2 px, uint frame, bool doShadows, bo
             if (dg < 0.0) dir -= (2.0 * dg) * Ng;// under the traced surface: mirror above it
             bool missed;
             vec3 gi = giRadiance(orig, Ng, dir, doShadows, maxLod, seed, missed, envInt);// cheap 1-bounce; cosine pdf cancels
+            if (gHairGather) gi *= hairGatherScale(gHairCrossed);// a hair pixel's ray past the cards round it
             if (missed) missN += 1.0;
             // No cap on the ray: giRadiance shades a hit's diffuse lobe only and its
             // emitter samples carry their own clamp, so what comes back is bounded by
@@ -122,12 +123,13 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, ivec2 px, uint frame, bool doShadows, bo
         // with 0xFF + force-opaque, a transparent text quad on a hull painted
         // a dark env-occlusion rectangle onto the surface behind it.
         traceIndirect(rq, gl_RayFlagsNoneEXT, kRayMaskOpaque, orig, 1e-3, dir, SKY_DIST);
+        const float hs = gHairGather ? hairGatherScale(gHairCrossed) : 1.0;// a hair pixel's ray past the cards round it
         if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-            acc  += sampleEnvDiffuse(dir) * envInt;
+            acc  += sampleEnvDiffuse(dir) * (envInt * hs);
             open += 1.0;
         } else {
             const float t = rayQueryGetIntersectionTEXT(rq, true);
-            hitHack += clamp(t / AO_RADIUS, 0.0, 1.0) * sampleEnvDiffuse(dir) * envInt;
+            hitHack += clamp(t / AO_RADIUS, 0.0, 1.0) * sampleEnvDiffuse(dir) * (envInt * hs);
         }
     }
     openness = open / float(GI_RAYS);

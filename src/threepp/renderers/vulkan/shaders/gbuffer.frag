@@ -37,6 +37,7 @@
 #include "raster_camera_ubo.glsl"
 #include "downwash.glsl"
 #include "motion_prev_depth.glsl"// motionPackPrevDepth: outMotion.ba
+#include "hair_strand.glsl"// hairEncodeStrand: a hair card's strand in outUv.a
 
 layout(set = 0, binding = 2, scalar) readonly buffer GbufMatBuf {
     MaterialDesc gbufMats[];
@@ -382,6 +383,10 @@ void main() {
     // because dFdx/dFdy must be called from non-divergent control flow.
     const vec2 duvx = dFdx(vUv);
     const vec2 duvy = dFdy(vUv);
+    // A hair card's strand (hair_strand.glsl) is dP/dv, from these and the
+    // position's derivatives, taken here for the same reason.
+    const vec3 hairDpx = dFdx(vWorldPos);
+    const vec3 hairDpy = dFdy(vWorldPos);
 
     // Normal map perturbation. TBN derived from screen-space derivatives:
     // (dpx, dpy) = world-space partial derivatives of position
@@ -946,6 +951,16 @@ void main() {
     const float fp2 = max(dot(duvx, duvx), dot(duvy, duvy));
     const float lodBias = 0.5 * log2(max(fp2, 1e-32));
 
+    // Hair cards: the strand in .a instead of the occlusion (hair_strand.glsl).
+    // dpx = Pu dux + Pv dvx and dpy = Pu duy + Pv dvy give
+    // Pv = (dpx duy - dpy dux) / (dvx duy - dvy dux); the strand runs from the
+    // root (high v) to the tip, -Pv, laid in the plane of the shading normal.
+    if (m.hair > 0.0) {
+        const float hDet   = duvx.y * duvy.x - duvy.y * duvx.x;
+        vec3        strand = (hairDpx * duvy.x - hairDpy * duvx.x) * (abs(hDet) > 1e-20 ? -1.0 / hDet : 0.0);
+        strand -= N * dot(strand, N);
+        occlusion = dot(strand, strand) > 1e-24 ? hairEncodeStrand(N, normalize(strand)) : 0.0;
+    }
     outUv = vec4(vUv, lodBias, occlusion);
     // Running water: the deferred shade reads its foam coverage here (the material has no uv-mapped texture the
     // shade would sample with it)

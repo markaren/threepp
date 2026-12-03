@@ -496,6 +496,14 @@ namespace threepp::gltf {
             }
         }
 
+        // Hair cards (MaterialWithHair): the material's extras {"threepp_hair": 0..1}, which Blender's
+        // glTF exporter writes from a custom property of that name on the material (export extras on).
+        if (const auto ex = matDef.find("extras"); ex != matDef.end() && ex->is_object()) {
+            if (const auto h = ex->find("threepp_hair"); h != ex->end() && h->is_number()) {
+                mat->hair = std::clamp(h->get<float>(), 0.f, 1.f);
+            }
+        }
+
         materialCache[matIdx] = mat;
         return mat;
     }

@@ -26,6 +26,10 @@ namespace threepp {
 
 namespace {
 
+    // A hair material's (MaterialWithHair) foliage translucency when it sets none:
+    // light through the hair, a glow at its back-lit edges (times its hair share).
+    constexpr float kHairTranslucency = 0.25f;
+
     // Pre-order walk over the scene graph, as Object3D::traverseVisible, but a
     // hidden node's subtree is entered too, a LOD's hidden levels included: a
     // mesh hidden at run time keeps its entries (MeshEntry::hidden), and the
@@ -5908,6 +5912,7 @@ VulkanRenderer::Impl::MaterialViews VulkanRenderer::Impl::materialViewsOf(const 
             v.terrain = dynamic_cast<const MaterialWithTerrainMaps*>(&mat);
             v.spec = dynamic_cast<const MaterialWithPbrSpecular*>(&mat);
             v.transl = dynamic_cast<const MaterialWithTranslucency*>(&mat);
+            v.hair = dynamic_cast<const MaterialWithHair*>(&mat);
             v.sheen = dynamic_cast<const MaterialWithSheen*>(&mat);
             v.irid = dynamic_cast<const MaterialWithIridescence*>(&mat);
             v.disp = dynamic_cast<const MaterialWithDisplacementMap*>(&mat);
@@ -5992,6 +5997,7 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 d.terrainFarInvRange = 0.f;// no far tint
                 d.translucency = 0.f;             // off by default; deferred sun/ambient translucency term is skipped when 0
                 d.translucencyColor[0] = d.translucencyColor[1] = d.translucencyColor[2] = 1.0f;
+                d.hair = 0.f;                     // not hair: every hair branch in the shaders is skipped
                 static constexpr float kIdent[9] = {1,0,0, 0,1,0, 0,0,1};
                 std::copy(kIdent, kIdent+9, d.uvTransform);
                 std::copy(kIdent, kIdent+9, d.uvTransformNormal);
@@ -6212,6 +6218,12 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 d.translucencyColor[1] = tl->translucencyColor.g;
                 d.translucencyColor[2] = tl->translucencyColor.b;
             }
+            if (auto* hr = v.hair; hr && hr->hair > 0.f) {
+                d.hair = std::clamp(hr->hair, 0.f, 1.f);
+                // Hair lets light through: back-lit, it glows at its edges. Unless the
+                // material sets its own, it takes the foliage translucency term at this share.
+                if (d.translucency <= 0.f) d.translucency = kHairTranslucency * d.hair;
+            }
             if (auto* sh = v.sheen) {
                 d.sheenColor[0]  = sh->sheenColor.r;
                 d.sheenColor[1]  = sh->sheenColor.g;
@@ -6239,7 +6251,7 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
 namespace {
 
     // Whether two byte ranges differ, n a multiple of 4: a word at a time and
-    // with no early exit, so the loop vectorises (the poll compares a 696-byte
+    // with no early exit, so the loop vectorises (the poll compares a 700-byte
     // record per material per frame; memcmp calls were most of its cost).
     bool bytesDiffer(const void* a, const void* b, size_t n) {
         const auto* pa = static_cast<const unsigned char*>(a);

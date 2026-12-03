@@ -223,6 +223,9 @@ namespace threepp_py {
                 .def_readwrite("emissive_intensity", &MeshStandardMaterial::emissiveIntensity)
                 .def_readwrite("translucency", &MeshStandardMaterial::translucency)
                 .def_readwrite("translucency_color", &MeshStandardMaterial::translucencyColor)
+                .def_readwrite("hair", &MeshStandardMaterial::hair,
+                               "0..1: shade the mesh as hair cards (Vulkan deferred): a sheen along the "
+                               "strand (the card's v), light through the hair, softer self-shadow. 0 = off.")
                 .def_readwrite("flat_shading", &MeshStandardMaterial::flatShading)
                 .def_readwrite("wireframe", &MeshStandardMaterial::wireframe)
                 .def_readwrite("wireframe_linewidth", &MeshStandardMaterial::wireframeLinewidth)

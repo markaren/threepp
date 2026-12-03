@@ -400,12 +400,16 @@ namespace threepp::vulkan_pt {
         float flowTime;
         float flowFoam;
         float flowFoamAlbedo;
+        // Hair cards (MaterialWithHair): 0 = not hair; 0..1 the share of the hair
+        // shading (gbuffer.frag stores the strand's direction, deferred_shade's
+        // evalLight, shadowVis and the GI gather read it).
+        float hair;
     };
 
     // Catches silent layout drift: if any field is added/removed/reordered
     // above, the size changes and this fires. Update the GLSL `MaterialDesc`
     // mirror below to match before bumping the expected size.
-    static_assert(sizeof(MaterialDesc) == 696,
+    static_assert(sizeof(MaterialDesc) == 700,
                   "MaterialDesc size changed - update the GLSL mirror in this file too.");
 }
 
@@ -485,6 +489,7 @@ struct MaterialDesc {
     float flowTime;             // the clock (s)
     float flowFoam;             // share of the transmission full foam takes
     float flowFoamAlbedo;       // the foam's albedo (linear grey)
+    float hair;                 // hair cards: 0 = not hair, 0..1 the hair shading's share
 };
 
 // The ground's far tint: the multiply on a terrain material's albedo `dist`

@@ -275,6 +275,20 @@ namespace threepp {
         Color translucencyColor{1, 1, 1}; // tint applied to the transmitted light
     };
 
+    // Hair cards: alpha-tested strips that each carry a clump of strands, the
+    // strands running along the card's v (the texture's root at high v). The
+    // Vulkan deferred renderer shades them as hair: a sheen that runs along the
+    // strand (a white lobe and one in the hair's colour, both broad and weak: a
+    // narrow one glints off single cards), light through the hair (a little MaterialWithTranslucency is added when
+    // none is set), shadow rays that a card dims instead of stopping, and
+    // bounce light that sees past the cards next to it. The GL renderer and
+    // the ray-hit shading paths shade the cards as before. A glTF material
+    // says it with extras {"threepp_hair": <0..1>}. 0 = off.
+    struct MaterialWithHair: virtual Material {
+
+        float hair = 0.f;// 0..1: how much of the hair shading (0 = a plain surface)
+    };
+
     struct MaterialWithMatCap: virtual Material {
 
         std::shared_ptr<Texture> matcap;

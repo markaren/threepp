@@ -578,8 +578,10 @@ void main() {
                     float openness;
                     gGiMovFrac = 0.0;
                     rayCatSet(kRayCatGi);
+                    gHairGather = pm.hair > 0.0;// a hair card's rays pass the cards round it
                     fallE = gatherEnv(worldPos, N, Ng, px, pc.frame, shadowsOn, true, giSpp,
                                       pm.envMapIntensity, openness);
+                    gHairGather = false;
                     rayCatSet(kRayCatOther);
                     // The moving-hit dwell cut applies to the share the gather supplies.
                     gGiMovFrac *= (1.0 - conf) * gatherW;
@@ -611,7 +613,9 @@ void main() {
         rayCatSet(kRayCatGi);
         // Under RR the inline pixels (glass, blends) take the stochastic gather
         // too, one ray, in place of the deterministic 64: RR denoises them.
+        gHairGather = pm.hair > 0.0;// a hair card's rays pass the cards round it
         diffInd = gatherEnv(worldPos, N, Ng, px, pc.frame, shadowsOn, demodIndirect || kRR, giSpp, pm.envMapIntensity, openness) + (lights.ambient + hemiAmbient(N)) * rtAo;
+        gHairGather = false;
         rayCatSet(kRayCatOther);
     } else {
         diffInd = sampleEnvDiffuse(N) + lights.ambient + hemiAmbient(N);
@@ -687,6 +691,7 @@ void main() {
     // The coat lobe for THIS surface's direct lights (evalLight), cleared below
     // before anything is traced: ray hits shade with one lobe, as before.
     gCoatW = ccW; gCoatRough = ccRough; gCoatBase = ccBase;
+    gHair = pm.hair; gHairT = hairStrand;// a hair card's lobes (evalLight), cleared with the coat
     if (shadowChannel) {
         // Cluster slice by view-space -z (matches cluster_build's AABB axis).
         const float clusterDist = max(-(viewH.z / viewH.w), 0.0);
@@ -713,6 +718,7 @@ void main() {
                                   /*cheapHit=*/false);// primary: exhaustive lights + full NEE
     gSkipAnalyticDirect = false;// reflection/GI/glass hits below keep inline lights
     gCoatW = 0.0; gCoatBase = 1.0;// hits below shade without this surface's coat
+    gHair = 0.0;// ... and without the hair's lobes
     rayCatSet(kRayCatOther);
 
     // ── Foliage translucency (MaterialWithTranslucency) — RASTER PRIMARY ONLY ──
