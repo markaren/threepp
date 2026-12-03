@@ -3346,6 +3346,7 @@ void VulkanRenderer::Impl::dumpMemoryStats(const char* tag) const {
                 add("deform.inputs", st->baseNormal);
                 add("deform.inputs", st->skinIndex);
                 add("deform.inputs", st->skinWeight);
+                add("deform.inputs", st->morphDelta);
             }
             for (const auto& [m, st] : tetMeshStates) {
                 if (st && st->blas) addRecord("deform", *st->blas);

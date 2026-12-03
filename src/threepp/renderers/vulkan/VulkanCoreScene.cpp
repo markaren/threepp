@@ -2727,6 +2727,17 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                     std::memcmp(bm.data(), stIt->second->prevBoneMats.data(),
                                 bm.size() * sizeof(float)) != 0) {
                     entryBonesDirty[i] = true;
+                    continue;
+                }
+                // A face that talks while the body stands still: its morph
+                // weights alone re-skin it (skinning.comp blends them first).
+                if (!stIt->second->morphRanges.empty()) {
+                    const auto& inf  = sm->morphTargetInfluences();
+                    const auto& prev = stIt->second->prevInfluences;
+                    if (inf.size() != prev.size() ||
+                        std::memcmp(inf.data(), prev.data(), inf.size() * sizeof(float)) != 0) {
+                        entryBonesDirty[i] = true;
+                    }
                 }
                 }
             }
@@ -2779,20 +2790,15 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
 
             // Morphed meshes — dirty when morphTargetInfluences changed.
             // Skinned meshes that also carry morph targets are handled by the
-            // bone path above (GPU-skinned BLAS rebuild) so we skip them
-            // here. Both predicates come from the cached fingerprint flags;
-            // the getMorphAttributes hash lookup + SkinnedMesh dynamic_cast
-            // used to run for every entry every frame.
+            // bone path above (skinning.comp blends the targets before the
+            // skin, and the scan there compares their weights too) so we skip
+            // them here. Both predicates come from the cached fingerprint
+            // flags; the getMorphAttributes hash lookup + SkinnedMesh
+            // dynamic_cast used to run for every entry every frame.
             entryMorphDirty.assign(entries.size(), false);
             {
             THREEPP_CPUPROF("scene.6_deformerScans");
             for (const auto& sp : entrySpans_) {
-                if (entries[sp.first].isMorphed && entries[sp.first].isSkinned) {
-                    // skinning.comp reads no morph deltas, so the bone path
-                    // drops the targets: say so rather than render bind shape.
-                    THREEPP_LOG_ONCE(vulkan::kLogScene, Warn) << "morph targets on a skinned mesh are not applied "
-                                                                 "by the Vulkan renderer (skinning only)";
-                }
                 if (!entries[sp.first].isMorphed || entries[sp.first].isSkinned) continue;
                 for (size_t i = sp.first; i < size_t(sp.first) + sp.count; ++i) {
                 Mesh* m = entries[i].mesh;
@@ -4231,7 +4237,11 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                         destroyBuffer(ctx->allocator(), it->second->baseNormal);
                         destroyBuffer(ctx->allocator(), it->second->skinIndex);
                         destroyBuffer(ctx->allocator(), it->second->skinWeight);
+                        destroyBuffer(ctx->allocator(), it->second->morphDelta);
                         for (auto& slot : it->second->boneMatrices) {
+                            destroyBuffer(ctx->allocator(), slot);
+                        }
+                        for (auto& slot : it->second->morphActive) {
                             destroyBuffer(ctx->allocator(), slot);
                         }
                         destroyBuffer(ctx->allocator(), it->second->blasScratch);

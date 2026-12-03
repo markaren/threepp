@@ -54,6 +54,93 @@ namespace {
         return true;
     }
 
+    // A skinned mesh's morph targets in the layout skinning.comp reads (see
+    // SkinnedMeshState::morphDelta): per target, the relative position and
+    // normal deltas over the vertex range [lo, hi) it touches, six floats per
+    // vertex, appended to `deltas`; `ranges` gets one entry per position
+    // target. The same sources as VulkanRenderer::Impl::cpuMorphBlend: a
+    // target whose attribute is not float or has the wrong count moves
+    // nothing, and an absolute target (morphTargetsRelative false) is stored
+    // as its difference from the base.
+    //
+    // A vertex counts as touched when its position delta is non-zero, or its
+    // normal delta is longer than 1e-6. Below that a normal delta is float
+    // rounding of a unit vector (Blender's glTF export writes such noise on
+    // most vertices of every face shape: on a Character Creator body's 148
+    // targets, 87 % of the per-vertex entries carry a non-zero delta and 14 %
+    // a movement), and the range would otherwise run over the whole mesh for
+    // every target. Only the ends of a
+    // range are trimmed this way; the deltas inside it are kept exactly.
+    void buildSkinMorphDeltas(const threepp::BufferGeometry& geom,
+                              std::vector<float>& deltas,
+                              std::vector<threepp::vulkan::impl::SkinnedMeshState::MorphRange>& ranges) {
+        using threepp::TypedBufferAttribute;
+        deltas.clear();
+        ranges.clear();
+        const auto* posAttr = geom.getAttribute<float>("position");
+        const auto* nrmAttr = geom.getAttribute<float>("normal");
+        if (!posAttr) return;
+        const auto& morphs = geom.getMorphAttributes();
+        const auto posIt   = morphs.find("position");
+        if (posIt == morphs.end()) return;
+        const auto nrmIt = morphs.find("normal");
+        const std::vector<std::shared_ptr<threepp::BufferAttribute>>* morphNrm =
+                nrmIt != morphs.end() ? &nrmIt->second : nullptr;
+
+        const bool relative = geom.morphTargetsRelative;
+        const auto vtxCount = static_cast<uint32_t>(posAttr->count());
+        const auto& basePos = posAttr->array();
+        const std::vector<float>* baseNrm = nrmAttr ? &nrmAttr->array() : nullptr;
+        constexpr float kNormalNoise2 = 1e-12f;// (1e-6)^2
+
+        std::vector<float> dp, dn;
+        ranges.resize(posIt->second.size());
+        for (size_t t = 0; t < posIt->second.size(); ++t) {
+            const auto* pAttr = dynamic_cast<const TypedBufferAttribute<float>*>(posIt->second[t].get());
+            if (!pAttr || static_cast<uint32_t>(pAttr->count()) != vtxCount) continue;
+            const TypedBufferAttribute<float>* nAttr = nullptr;
+            if (morphNrm && t < morphNrm->size()) {
+                nAttr = dynamic_cast<const TypedBufferAttribute<float>*>((*morphNrm)[t].get());
+                if (nAttr && static_cast<uint32_t>(nAttr->count()) != vtxCount) nAttr = nullptr;
+                // An absolute normal target has nothing to be relative to without base normals.
+                if (nAttr && !relative && !baseNrm) nAttr = nullptr;
+            }
+            dp.assign(pAttr->array().begin(), pAttr->array().end());
+            if (!relative) {
+                for (size_t k = 0; k < dp.size(); ++k) dp[k] -= basePos[k];
+            }
+            if (nAttr) {
+                dn.assign(nAttr->array().begin(), nAttr->array().end());
+                if (!relative) {
+                    for (size_t k = 0; k < dn.size(); ++k) dn[k] -= (*baseNrm)[k];
+                }
+            } else {
+                dn.assign(dp.size(), 0.f);
+            }
+            const auto touched = [&](uint32_t v) {
+                const float* p = &dp[size_t(v) * 3u];
+                const float* n = &dn[size_t(v) * 3u];
+                return p[0] != 0.f || p[1] != 0.f || p[2] != 0.f ||
+                       n[0] * n[0] + n[1] * n[1] + n[2] * n[2] > kNormalNoise2;
+            };
+            uint32_t lo = 0;
+            while (lo < vtxCount && !touched(lo)) ++lo;
+            if (lo == vtxCount) continue;// moves nothing: never listed
+            uint32_t hi = vtxCount;
+            while (hi > lo && !touched(hi - 1u)) --hi;
+
+            auto& r = ranges[t];
+            r.base  = static_cast<uint32_t>(deltas.size() / 6u);
+            r.lo    = lo;
+            r.hi    = hi;
+            for (uint32_t v = lo; v < hi; ++v) {
+                const size_t o = size_t(v) * 3u;
+                deltas.insert(deltas.end(), {dp[o], dp[o + 1], dp[o + 2], dn[o], dn[o + 1], dn[o + 2]});
+            }
+        }
+        if (deltas.empty()) ranges.clear();// not one target moves a vertex
+    }
+
     // Vertex-range of an attribute's pending edit, honouring
     // BufferAttribute::updateRange (offset/count in SCALAR elements,
     // count == -1 ⇒ whole array: the same contract GLAttributes has
@@ -1347,6 +1434,34 @@ void VulkanRenderer::Impl::refreshSkinnedBlas(SkinnedMesh& sm, SkinnedMeshState&
                 std::memcpy(st.prevBoneMats.data(), bm.data(), bm.size() * sizeof(float));
             } else {
                 st.prevBoneMats = bm;
+            }
+
+            // The morph targets in use this frame, into the same ring slot:
+            // only those with a non-zero weight that move something, so the
+            // dispatch loops over a handful of a face's ~150 shapes.
+            st.morphActiveCount = 0;
+            if (!st.morphRanges.empty()) {
+                const auto& inf = sm.morphTargetInfluences();
+                auto& active    = st.morphActive[st.boneSlot];
+                void* am        = nullptr;
+                check(vmaMapMemory(ctx->allocator(), active.alloc, &am), "vmaMapMemory(skin morph targets)");
+                auto* out = static_cast<uint32_t*>(am);
+                const size_t n = std::min(inf.size(), st.morphRanges.size());
+                for (size_t t = 0; t < n; ++t) {
+                    const float w = inf[t];
+                    const auto& r = st.morphRanges[t];
+                    if (w == 0.f || r.lo == r.hi) continue;
+                    uint32_t wBits = 0;
+                    std::memcpy(&wBits, &w, sizeof(wBits));
+                    out[st.morphActiveCount * 4u + 0u] = r.base;
+                    out[st.morphActiveCount * 4u + 1u] = r.lo;
+                    out[st.morphActiveCount * 4u + 2u] = r.hi;
+                    out[st.morphActiveCount * 4u + 3u] = wBits;
+                    ++st.morphActiveCount;
+                }
+                flushHostWrites(ctx->allocator(), active.alloc);
+                vmaUnmapMemory(ctx->allocator(), active.alloc);
+                st.prevInfluences.assign(inf.begin(), inf.end());
             }
 
             // Queue for per-frame skinning compute + BLAS rebuild. The actual
@@ -4541,6 +4656,16 @@ VulkanRenderer::Impl::SkinnedMeshState* VulkanRenderer::Impl::ensureSkinnedBlas(
                            vertexCount * 4 * sizeof(float));
             allocAndUpload(state->skinWeight, skinWAttr->array().data(),
                            vertexCount * 4 * sizeof(float));
+            // Morph targets: blended before the skin (skinning.comp). The
+            // deltas go up once; the per-frame list of the targets in use
+            // goes to a host-visible ring below, beside the bone matrices.
+            {
+                std::vector<float> deltas;
+                buildSkinMorphDeltas(*sm.geometry(), deltas, state->morphRanges);
+                if (!deltas.empty()) {
+                    allocAndUpload(state->morphDelta, deltas.data(), deltas.size() * sizeof(float));
+                }
+            }
             submitStagedUploads(inputs, "ensureSkinnedBlas (inputs)");
             noteDeformPlacement(state->blas->vertex);
             noteDeformPlacement(state->blas->normal);
@@ -4579,21 +4704,38 @@ VulkanRenderer::Impl::SkinnedMeshState* VulkanRenderer::Impl::ensureSkinnedBlas(
                 flushHostWrites(ctx->allocator(), slot.alloc);
                 vmaUnmapMemory(ctx->allocator(), slot.alloc);
             }
+            // The active-target list, one uvec4 per target at most; a ring
+            // like the bone matrices, for the same reason. Nothing to seed:
+            // no dispatch reads more than the morphActiveCount entries
+            // refreshSkinnedBlas wrote for it.
+            if (!state->morphRanges.empty()) {
+                const VkDeviceSize activeBytes = state->morphRanges.size() * 4u * sizeof(uint32_t);
+                for (auto& slot : state->morphActive) {
+                    slot = createBuffer(ctx->allocator(), ctx->device(), activeBytes,
+                                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO,
+                                        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+                }
+            }
 
             // Descriptor sets — one per ring slot, identical except for
-            // binding 4 (the bone matrices).
-            std::array<VkDescriptorBufferInfo, 7> bi{};
-            std::array<VkWriteDescriptorSet, 7> wr{};
+            // binding 4 (the bone matrices) and 8 (the active morph targets).
+            constexpr uint32_t kBindings = vulkan::SkinningPipeline::kBindingCount;
+            std::array<VkDescriptorBufferInfo, kBindings> bi{};
+            std::array<VkWriteDescriptorSet, kBindings> wr{};
+            const bool morphed = state->morphDelta.handle != VK_NULL_HANDLE;
+            const Buffer& placeholder = skinning_->placeholderBuffer();
             for (uint32_t s = 0; s < SkinnedMeshState::kBoneSlots; ++s) {
                 state->skinDescSet[s] = skinning_->allocateMeshDescriptorSet();
 
-                const Buffer* bufs[7] = {
+                const Buffer* bufs[kBindings] = {
                         &state->baseVertex, &state->baseNormal,
                         &state->skinIndex,  &state->skinWeight,
                         &state->boneMatrices[s],
                         &state->blas->vertex, &state->blas->normal,
+                        morphed ? &state->morphDelta : &placeholder,
+                        morphed ? &state->morphActive[s] : &placeholder,
                 };
-                for (uint32_t i = 0; i < 7; ++i) {
+                for (uint32_t i = 0; i < kBindings; ++i) {
                     bi[i].buffer        = bufs[i]->handle;
                     bi[i].offset        = 0;
                     bi[i].range         = VK_WHOLE_SIZE;

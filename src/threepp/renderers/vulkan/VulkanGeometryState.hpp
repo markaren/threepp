@@ -373,12 +373,13 @@ namespace threepp::vulkan::impl {
 
     // Per-SkinnedMesh deformed-geometry BLAS. Unlike static meshes, skinned
     // meshes can't share BLAS even when they share BufferGeometry — each
-    // instance has its own pose. Vertex/normal buffers are host-mapped and
-    // overwritten with CPU-skinned positions/normals each frame the bones
-    // change; the BLAS is then rebuilt in-place against the same AS handle
-    // (and storage) so its address — and the TLAS reference to it — remain
-    // valid. prevBoneMats is the dirty-detection key (memcmp against the
-    // current Skeleton::boneMatrices).
+    // instance has its own pose. Vertex/normal buffers are overwritten with
+    // GPU-skinned (and morphed) positions/normals each frame the bones or the
+    // morph weights change; the BLAS is then rebuilt in-place against the
+    // same AS handle (and storage) so its address — and the TLAS reference
+    // to it — remain valid. prevBoneMats and prevInfluences are the
+    // dirty-detection keys (memcmp against the current
+    // Skeleton::boneMatrices and morphTargetInfluences).
     struct SkinnedMeshState {
         std::unique_ptr<BlasRecord> blas;
         std::vector<float> prevBoneMats;
@@ -413,6 +414,31 @@ namespace threepp::vulkan::impl {
                       "bone-matrix ring must cover all in-flight frames plus the one being recorded");
         std::array<Buffer, kBoneSlots> boneMatrices {};
         uint32_t boneSlot = 0;// slot written this frame (advanced by refreshSkinnedBlas)
+
+        // Morph targets, blended before the skin in bind space (skinning.comp,
+        // three.js's order). Empty for a mesh without them: its sets then
+        // name SkinningPipeline::placeholderBuffer and every dispatch pushes
+        // morphActiveCount = 0.
+        //
+        // morphDelta: each target's relative deltas over the vertex range it
+        // touches, six floats per vertex (position xyz, normal xyz),
+        // device-local, uploaded once. morphRanges[t] places target t in it
+        // (`base` in units of six floats; lo == hi for a target that moves
+        // nothing, which is never listed).
+        struct MorphRange {
+            uint32_t base = 0, lo = 0, hi = 0;
+        };
+        Buffer morphDelta {};
+        std::vector<MorphRange> morphRanges;
+        // The targets whose weight is non-zero this frame, one uvec4 each
+        // (base, lo, hi, weight bits), written by refreshSkinnedBlas into the
+        // slot the bone matrices go to, for the same reason the bone matrices
+        // are a ring. morphActiveCount is what it wrote there.
+        std::array<Buffer, kBoneSlots> morphActive {};
+        uint32_t morphActiveCount = 0;
+        // The dirty-detection key for the weights (memcmp against the mesh's
+        // morphTargetInfluences), as prevBoneMats is for the pose.
+        std::vector<float> prevInfluences;
         // Set by refreshSkinnedBlas. recordSkinnedDeforms snapshots
         // vertex -> prevVertex only on frames the pose changed, so on the
         // first still frame prevVertex still holds the pose before the last

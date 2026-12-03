@@ -266,9 +266,10 @@ void VulkanRenderer::Impl::addDeformAndTlasPasses(rg::RenderGraph& g) {
 
 // ── Skinned-mesh GPU pipeline ───────────────────────────────────────────────
 // ensureSceneBuilt populated pendingSkinnedRebuilds_ with the states whose
-// bones changed this frame and uploaded the new bone matrices to each state's
-// host-visible boneMatrices buffer. Recorded: prevVertex snapshot → barrier →
-// one skinning dispatch per state → barrier → one BLAS rebuild per state. The
+// bones or morph weights changed this frame and uploaded the new bone matrices
+// (and active morph targets) to each state's host-visible ring slot.
+// Recorded: prevVertex snapshot → barrier → one skinning dispatch per state
+// (morph, then skin) → barrier → one BLAS rebuild per state. The
 // BLAS rebuild reads the deformed vertex/normal buffers the dispatch just
 // wrote; the graph orders the TLAS refit and the frame's readers after it.
 void VulkanRenderer::Impl::recordSkinnedDeforms(VkCommandBuffer cb) {
@@ -309,7 +310,7 @@ void VulkanRenderer::Impl::recordSkinnedDeforms(VkCommandBuffer cb) {
             for (auto* st : pendingSkinnedRebuilds_) {
                 // The set for the slot refreshSkinnedBlas wrote this frame.
                 skinning_->recordDispatch(cb, st->skinDescSet[st->boneSlot],
-                                          st->vertexCount);
+                                          st->vertexCount, st->morphActiveCount);
             }
 
             // Compute write → AS build read + vertex attribute read +

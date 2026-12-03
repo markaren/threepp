@@ -426,6 +426,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # frame (the structural build and the lean fill agree on its instance).
     add_vulkan_test(VulkanSkinnedNoSkeleton_test)
 
+    # A SkinnedMesh's morph targets move its vertices, blended in bind space
+    # before the skin (three.js's order), in the BLAS and the raster alike,
+    # when only the weights change and when only the bones do.
+    add_vulkan_test(VulkanSkinnedMorph_test)
+
     # A float setter given NaN or an infinity (setRenderScale, the bloom,
     # exposure, fog and cloud settings, ...) leaves its setting as it was, says
     # so once, and the frames after it are fine (strict validation: a render
