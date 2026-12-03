@@ -404,12 +404,18 @@ namespace threepp::vulkan_pt {
         // shading (gbuffer.frag stores the strand's direction, deferred_shade's
         // evalLight, shadowVis and the GI gather read it).
         float hair;
+        // Skin (MaterialWithSkin): 0 = not skin; 0..1 the share of the skin
+        // shading (gbuffer.frag stores the curvature in the albedo's .a, where
+        // the metalness was; deferred_shade's evalLight and the back-lit term
+        // read it). skinScatter scales the profile's distances (1 = human skin).
+        float skin;
+        float skinScatter;
     };
 
     // Catches silent layout drift: if any field is added/removed/reordered
     // above, the size changes and this fires. Update the GLSL `MaterialDesc`
     // mirror below to match before bumping the expected size.
-    static_assert(sizeof(MaterialDesc) == 700,
+    static_assert(sizeof(MaterialDesc) == 708,
                   "MaterialDesc size changed - update the GLSL mirror in this file too.");
 }
 
@@ -490,6 +496,8 @@ struct MaterialDesc {
     float flowFoam;             // share of the transmission full foam takes
     float flowFoamAlbedo;       // the foam's albedo (linear grey)
     float hair;                 // hair cards: 0 = not hair, 0..1 the hair shading's share
+    float skin;                 // skin: 0 = not skin, 0..1 the skin shading's share
+    float skinScatter;          // skin: the profile's distances x this (1 = human skin)
 };
 
 // The ground's far tint: the multiply on a terrain material's albedo `dist`

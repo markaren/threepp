@@ -233,6 +233,7 @@ namespace threepp::vulkan::impl {
             const MaterialWithPbrSpecular* spec = nullptr;
             const MaterialWithTranslucency* transl = nullptr;
             const MaterialWithHair* hair = nullptr;
+            const MaterialWithSkin* skin = nullptr;
             const MaterialWithSheen* sheen = nullptr;
             const MaterialWithIridescence* irid = nullptr;
             const MaterialWithDisplacementMap* disp = nullptr;

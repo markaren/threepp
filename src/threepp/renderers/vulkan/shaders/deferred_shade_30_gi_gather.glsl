@@ -268,7 +268,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         vec3 L = normalize(lights.dirLights[i].direction);
         const float caus = murkSunCaustic(P, L);// walks back along the ORIGINAL L
         const vec3  leg  = murkSunLeg(P, L);     // submerged: refracted, attenuated
-        if (dot(N, L) <= 0.0) continue;
+        if (dot(N, L) <= 0.0 && !skinReaches(L)) continue;
         // Soft sun shadow: adaptive multi-ray disc visibility (see sunShadowVis;
         // pc.sunTanHalfAngle = 0 → exact hard single-ray shadow). The BRDF
         // response keeps the exact L — only the occlusion test softens.
@@ -276,7 +276,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         const float smV = (kSM && doShadows && !cheapHit && i == 0u)
                 ? smSunVis(P, N, vec2(gl_GlobalInvocationID.xy)) : -1.0;
         const float vis = (smV >= 0.0 ? smV
-                : doShadows ? sunShadowVis(shadowOrig, L, pc.sunTanHalfAngle, cheapHit)
+                : doShadows ? sunShadowVis(skinWrapOrigin(shadowOrig, L), L, pc.sunTanHalfAngle, cheapHit)
                 : 1.0) * wDir;
         if (vis <= 0.0) continue;
         // The dapple, on the INLINE path (denoise off, dispatch B, glass/sheen)
@@ -294,7 +294,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         const float dist = length(toL);
         if (dist < 1e-4) continue;
         toL /= dist;
-        if (dot(N, toL) <= 0.0) continue;
+        if (dot(N, toL) <= 0.0 && !skinReaches(toL)) continue;
         // Attenuation and the range window BEFORE the shadow ray, as the
         // cell-list loop below and giHitDirect do it: a lamp past its range
         // contributes exactly zero, so its ray is never traced.
@@ -311,7 +311,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         const float smV = (kSM && doShadows && !cheapHit)
                 ? smLampVis(lights.pointLights[i].shadowSlot, false, P, N, lights.pointLights[i].position,
                             vec2(gl_GlobalInvocationID.xy)) : -1.0;
-        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(shadowOrig, toL, dist - 1e-2, cheapHit) : 1.0) * wPick;
+        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(skinWrapOrigin(shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * wPick;
         if (vis <= 0.0) continue;
         lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
                * lights.pointLights[i].color * atten * vis;
@@ -322,7 +322,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         const float dist = length(toL);
         if (dist < 1e-4) continue;
         toL /= dist;
-        if (dot(N, toL) <= 0.0) continue;
+        if (dot(N, toL) <= 0.0 && !skinReaches(toL)) continue;
         const float spotCos   = dot(-toL, lights.spotLights[i].direction);
         const float spotAtten = smoothstep(lights.spotLights[i].cosAngleOuter,
                                            lights.spotLights[i].cosAngleInner, spotCos);
@@ -341,7 +341,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         const float smV = (kSM && doShadows && !cheapHit)
                 ? smLampVis(lights.spotLights[i].shadowSlot, true, P, N, lights.spotLights[i].position,
                             vec2(gl_GlobalInvocationID.xy)) : -1.0;
-        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(shadowOrig, toL, dist - 1e-2, cheapHit) : 1.0) * wPick;
+        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(skinWrapOrigin(shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * wPick;
         if (vis <= 0.0) continue;
         lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
                * lights.spotLights[i].color * atten * vis;
@@ -374,7 +374,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         if (dist < 1e-4) continue;
         if (allLamps && lampPastReach(li, dist)) continue;// hit_lamps.glsl: where a lamp ends for a hit
         toL /= dist;
-        if (dot(N, toL) <= 0.0) continue;
+        if (dot(N, toL) <= 0.0 && !skinReaches(toL)) continue;
         const float spotAtten = smoothstep(clusterLights[li].cosAngleOuter, clusterLights[li].cosAngleInner,
                                            dot(-toL, clusterLights[li].direction));
         if (spotAtten <= 0.0) continue;
@@ -390,7 +390,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         const float smV = (kSM && doShadows && !cheapHit)
                 ? smLampVis(clusterLights[li].shadowSlot, clusterLights[li].type > 0.5, P, N,
                             clusterLights[li].position, vec2(gl_GlobalInvocationID.xy)) : -1.0;
-        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(shadowOrig, toL, dist - 1e-2, cheapHit) : 1.0) * wLamp;
+        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(skinWrapOrigin(shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * wLamp;
         if (vis <= 0.0) continue;
         lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
                * clusterLights[li].color * atten * vis;

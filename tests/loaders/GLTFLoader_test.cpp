@@ -1370,3 +1370,67 @@ TEST_CASE("GLTFLoader reads a material's threepp_hair extra") {
     REQUIRE(copy->as<MeshStandardMaterial>());
     CHECK(copy->as<MeshStandardMaterial>()->hair == 1.f);
 }
+
+// A skin material (MaterialWithSkin) says so in its extras: "threepp_skin", 0..1,
+// and optionally "threepp_skin_scatter", the profile's scale. Values past the ends
+// are clamped, a material without them is not skin (scale 1), a clone keeps both,
+// and a material that is hair keeps its skin value (the Vulkan renderer shades it
+// as hair).
+TEST_CASE("GLTFLoader reads a material's threepp_skin extras") {
+    Bin bin;
+    size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+
+    std::string json = R"({
+      "asset":{"version":"2.0"},
+      "buffers":[{"byteLength":)" + std::to_string(bin.data.size()) + R"(}],
+      "bufferViews":[{"buffer":0,"byteOffset":)" + std::to_string(posOff) + R"(,"byteLength":36}],
+      "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+      "materials":[
+        {"name":"face","extras":{"threepp_skin":1.0}},
+        {"name":"wide","extras":{"threepp_skin":0.5,"threepp_skin_scatter":2.0}},
+        {"name":"over","extras":{"threepp_skin":3.0,"threepp_skin_scatter":50.0}},
+        {"name":"under","extras":{"threepp_skin":-1.0,"threepp_skin_scatter":0.0}},
+        {"name":"cloth","extras":{"note":"x"}},
+        {"name":"both","extras":{"threepp_skin":1.0,"threepp_hair":1.0}}],
+      "meshes":[
+        {"primitives":[{"attributes":{"POSITION":0},"material":0}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":1}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":2}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":3}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":4}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":5}]}],
+      "nodes":[{"mesh":0},{"mesh":1},{"mesh":2},{"mesh":3},{"mesh":4},{"mesh":5}],
+      "scenes":[{"nodes":[0,1,2,3,4,5]}]
+    })";
+
+    auto path = writeTempGlb(makeGlb(json, bin.data));
+    GLTFLoader loader;
+    auto res = loader.load(path);
+    fs::remove(path);
+
+    REQUIRE(res);
+    std::vector<Mesh*> meshes;
+    collectMeshes(res->scene.get(), meshes);
+    REQUIRE(meshes.size() == 6);
+    std::vector<MeshStandardMaterial*> m;
+    for (auto* mesh : meshes) {
+        m.push_back(mesh->material()->as<MeshStandardMaterial>());
+        REQUIRE(m.back());
+    }
+    CHECK(m[0]->skin == 1.f);
+    CHECK(m[0]->skinScatter == 1.f);
+    CHECK(m[1]->skin == 0.5f);
+    CHECK(m[1]->skinScatter == 2.f);
+    CHECK(m[2]->skin == 1.f);
+    CHECK(m[2]->skinScatter == 10.f);
+    CHECK(m[3]->skin == 0.f);
+    CHECK_THAT(m[3]->skinScatter, Catch::Matchers::WithinAbs(0.1f, 1e-6f));
+    CHECK(m[4]->skin == 0.f);
+    CHECK(m[4]->skinScatter == 1.f);
+    CHECK(m[5]->skin == 1.f);
+    CHECK(m[5]->hair == 1.f);
+    auto copy = m[1]->clone();
+    REQUIRE(copy->as<MeshStandardMaterial>());
+    CHECK(copy->as<MeshStandardMaterial>()->skin == 0.5f);
+    CHECK(copy->as<MeshStandardMaterial>()->skinScatter == 2.f);
+}

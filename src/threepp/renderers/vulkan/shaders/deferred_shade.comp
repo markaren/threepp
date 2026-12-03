@@ -68,6 +68,53 @@ void storeRawReflection(ivec2 px, vec4 cur, float hitT) {
     imageStore(reflAuxWrite, px, vec4(1.0, curLum * curLum, 0.0, hitT < 0.0 ? -1.0 : min(hitT, 1e4)));
 }
 
+// ── SKIN (MaterialDesc.skin > 0) ──────────────────────────────────────────
+// The G-buffer normal blurred over kSkinNormalBlurMm (x the profile's scale)
+// round this pixel, in world units: eight taps on a disc on the screen twice
+// that wide (a Vogel spiral, turned per pixel and per frame), weighted as a
+// Gaussian of that width, each a skin surface within the blur's reach of this
+// pixel's tangent plane. Under a pixel wide it is the pixel's own normal: the
+// normal map's mips have blurred the pores already. The skin's evalLight
+// (skinDiffuse) mixes it into the wide Gaussians' normals.
+vec3 skinBlurNormal(ivec2 px, vec2 ndc, float depth, vec3 viewP, vec3 P, vec3 N, float scatter) {
+    const vec4  h1      = cam.projInverse * vec4(ndc + vec2(2.0 / float(pc.width), 0.0), depth, 1.0);
+    const float pxWorld = length(h1.xyz / h1.w - viewP);// one pixel at this depth (m)
+    const float std     = kSkinNormalBlurMm * 1e-3 * scatter;
+    const float rPx     = 2.0 * std / max(pxWorld, 1e-9);
+    if (rPx < 1.0) return N;
+    const float R    = min(rPx, 24.0);
+    const float ang0 = TWO_PI * blueNoiseAnim(uvec2(px), pc.frame, 23u);
+    const ivec2 mx   = ivec2(int(pc.width), int(pc.height)) - 1;
+    const vec2  pxNdc = vec2(2.0 / float(pc.width), -2.0 / float(pc.height));
+    vec3 sum = N;// the centre, weight 1
+    for (int i = 0; i < 8; ++i) {
+        const float r = sqrt((float(i) + 0.5) * 0.125);
+        const float a = ang0 + float(i) * 2.39996323;// the golden angle
+        const ivec2 q = clamp(px + ivec2(round(vec2(cos(a), sin(a)) * (r * R))), ivec2(0), mx);
+        const uint  tid = texelFetch(gbufIdsTex, q, 0).x;
+        if (tid == 0u || mats[matIdxOf(tid - 1u)].skin <= 0.0) continue;
+        const vec4 qn = texelFetch(gbufNormalTex, q, 0);
+        if (qn.w <= 0.0) continue;
+        const vec4 qh = cam.projInverse * vec4(ndc + vec2(q - px) * pxNdc, texelFetch(gbufDepthTex, q, 0).x, 1.0);
+        const vec3 qP = (cam.viewInverse * vec4(qh.xyz / qh.w, 1.0)).xyz;
+        if (abs(dot(qP - P, N)) > 2.0 * std) continue;// another surface, in front or behind
+        sum += exp(-2.0 * r * r) * normalize(qn.xyz * 2.0 - 1.0);// a Gaussian of std R/2
+    }
+    return normalize(sum);
+}
+
+// How far a ray from just inside a skin surface goes before it meets a surface
+// (its way out of the skin, or into the next thing), or -1 when it meets none
+// within tMax. Every candidate counts as solid: hair or a lash card behind an
+// ear is the end of the ear as far as this goes.
+float skinExitDistance(vec3 origin, vec3 dir, float tMax) {
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, kRayMaskOpaque, origin, 0.0, dir, tMax);
+    while (rayQueryProceedEXT(rq)) {}
+    return rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT
+           ? -1.0 : rayQueryGetIntersectionTEXT(rq, true);
+}
+
 void main() {
 #include "deferred_shade_05_prologue_pixel.glsl"
 
@@ -692,6 +739,17 @@ void main() {
     // before anything is traced: ray hits shade with one lobe, as before.
     gCoatW = ccW; gCoatRough = ccRough; gCoatBase = ccBase;
     gHair = pm.hair; gHairT = hairStrand;// a hair card's lobes (evalLight), cleared with the coat
+    // A skin pixel's diffuse (evalLight's skinDiffuse), cleared with the coat too. The
+    // blurred normal stays for the back-lit term below.
+    vec3 skinNb = N;
+    if (pm.skin > 0.0 && !glassSkip) {
+        skinNb   = skinBlurNormal(px, ndc, depth, viewH.xyz / viewH.w, worldPos, N, pm.skinScatter);
+        gSkin    = pm.skin;
+        gSkinNb  = skinNb;
+        gSkinK   = skinKappa * pm.skinScatter * 1e-3;// radians per mm of the profile
+        gSkinCut = skinReachCos(gSkinK);
+        gSkinM   = 1e-3 * pm.skinScatter;
+    }
     if (shadowChannel) {
         // Cluster slice by view-space -z (matches cluster_build's AABB axis).
         const float clusterDist = max(-(viewH.z / viewH.w), 0.0);
@@ -719,6 +777,7 @@ void main() {
     gSkipAnalyticDirect = false;// reflection/GI/glass hits below keep inline lights
     gCoatW = 0.0; gCoatBase = 1.0;// hits below shade without this surface's coat
     gHair = 0.0;// ... and without the hair's lobes
+    gSkin = 0.0;// ... or the skin's
     rayCatSet(kRayCatOther);
 
     // ── Foliage translucency (MaterialWithTranslucency) — RASTER PRIMARY ONLY ──
@@ -768,6 +827,36 @@ void main() {
         // canopy interiors are dim, not dead black. Cheap env LOD tap (no rays).
         const vec3 backEnv = sampleEnvDiffuse(-N);
         lit += pm.translucency * tCol * (tSum + backEnv * kTransAmbient);
+    }
+
+    // ── Skin lit from behind (MaterialWithSkin) — RASTER PRIMARY ONLY ──────
+    // A thin part (an ear, a nostril's wing) lets the light from behind it
+    // through, red most. Per directional light behind the surface (by its
+    // blurred normal): a ray from just inside the surface toward the light
+    // measures the skin the light crosses (to the first surface it meets, at
+    // most where the profile lets nothing through), a second ray from that
+    // surface on whether the light reaches it at all (the head behind the
+    // ear, the eye behind a lid), and the profile's transmittance at that
+    // thickness (skinTransmittance) lets its share through, spread as diffuse
+    // light. A thick part has no way out within reach and pays one short ray.
+    // Paid only on skin; no shadows, no term (the rays are the shadows).
+    if (pm.skin > 0.0 && !glassSkip && shadowsOn && pc.shadeMode != 1u) {
+        rayCatSet(kRayCatTrans);
+        const float reach = 25.0 * 1e-3 * pm.skinScatter;// T(25 mm) ~ 1e-3 (red)
+        vec3 tSum = vec3(0.0);
+        for (uint i = 0u; i < lights.dirCount; ++i) {
+            const vec3  L    = normalize(lights.dirLights[i].direction);
+            const float back = -dot(skinNb, L);
+            if (back <= 0.0 || dot(Ng, L) >= 0.0) continue;// lit from the front: no way through
+            const vec3  o = worldPos - Ng * SHADOW_EPS;
+            const float d = skinExitDistance(o, L, reach);
+            if (d < 0.0) continue;
+            const vec3 T = skinTransmittance(d * 1e3 / pm.skinScatter);
+            if (max(T.r, max(T.g, T.b)) < 1e-5) continue;
+            const float vis = shadowVisOpaque(o + L * (d + SHADOW_EPS), L, 1e30);
+            tSum += lights.dirLights[i].color * T * (back * vis);
+        }
+        lit += (pm.skin * (1.0 - metalness) / PI) * albedo * tSum;
     }
 
 #include "deferred_shade_08_prologue_specular.glsl"

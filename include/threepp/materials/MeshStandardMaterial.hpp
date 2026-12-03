@@ -25,6 +25,7 @@ namespace threepp {
           public MaterialWithTerrainMaps,
           public MaterialWithTranslucency,
           public MaterialWithHair,
+          public MaterialWithSkin,
           public MaterialWithEmissive,
           public MaterialWithBumpMap,
           public MaterialWithAoMap,

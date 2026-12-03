@@ -38,6 +38,7 @@
 #include "downwash.glsl"
 #include "motion_prev_depth.glsl"// motionPackPrevDepth: outMotion.ba
 #include "hair_strand.glsl"// hairEncodeStrand: a hair card's strand in outUv.a
+#include "skin_profile.glsl"// skinPackOcclusionCurvature: a skin pixel's curvature in outUv.a
 
 layout(set = 0, binding = 2, scalar) readonly buffer GbufMatBuf {
     MaterialDesc gbufMats[];
@@ -102,7 +103,9 @@ layout(location = 2) out uvec4 outIds;
 // textureLod. Without this, ray-traced hits (reflection/GI bounces have no
 // implicit derivatives) would snap to mip 0 and per-frame texture shimmer
 // would survive TAA at the deferred pass's 1-2 spp/frame sample count.
-// .a = material occlusion, 1 - ao of the aoMap (0 = open; see main()).
+// .a = material occlusion, 1 - ao of the aoMap (0 = open; see main()). A hair
+// card keeps its strand there instead, a skin pixel its curvature beside the
+// occlusion (skin_profile.glsl).
 layout(location = 3) out vec4 outUv;
 
 // Attachment 4: albedo + metalness (rgba8 unorm). .rgb = linear base colour
@@ -387,6 +390,10 @@ void main() {
     // position's derivatives, taken here for the same reason.
     const vec3 hairDpx = dFdx(vWorldPos);
     const vec3 hairDpy = dFdy(vWorldPos);
+    // A skin surface's curvature (skin_profile.glsl) is how fast the vertex
+    // normal turns per unit of length: its derivatives over the position's.
+    const vec3 skinDnx = dFdx(vWorldNormal);
+    const vec3 skinDny = dFdy(vWorldNormal);
 
     // Normal map perturbation. TBN derived from screen-space derivatives:
     // (dpx, dpy) = world-space partial derivatives of position
@@ -960,6 +967,12 @@ void main() {
         vec3        strand = (hairDpx * duvy.x - hairDpy * duvx.x) * (abs(hDet) > 1e-20 ? -1.0 / hDet : 0.0);
         strand -= N * dot(strand, N);
         occlusion = dot(strand, strand) > 1e-24 ? hairEncodeStrand(N, normalize(strand)) : 0.0;
+    }
+    // Skin: the curvature beside the occlusion in .a (skin_profile.glsl).
+    if (m.skin > 0.0) {
+        const float kappa = sqrt((dot(skinDnx, skinDnx) + dot(skinDny, skinDny)) /
+                                 max(dot(hairDpx, hairDpx) + dot(hairDpy, hairDpy), 1e-30));
+        occlusion = skinPackOcclusionCurvature(occlusion, kappa);
     }
     outUv = vec4(vUv, lodBias, occlusion);
     // Running water: the deferred shade reads its foam coverage here (the material has no uv-mapped texture the

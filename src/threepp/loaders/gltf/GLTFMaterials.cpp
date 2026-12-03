@@ -502,6 +502,13 @@ namespace threepp::gltf {
             if (const auto h = ex->find("threepp_hair"); h != ex->end() && h->is_number()) {
                 mat->hair = std::clamp(h->get<float>(), 0.f, 1.f);
             }
+            // Skin (MaterialWithSkin): {"threepp_skin": 0..1, "threepp_skin_scatter": x}, the same way.
+            if (const auto sk = ex->find("threepp_skin"); sk != ex->end() && sk->is_number()) {
+                mat->skin = std::clamp(sk->get<float>(), 0.f, 1.f);
+            }
+            if (const auto sc = ex->find("threepp_skin_scatter"); sc != ex->end() && sc->is_number()) {
+                mat->skinScatter = std::clamp(sc->get<float>(), 0.1f, 10.f);
+            }
         }
 
         materialCache[matIdx] = mat;

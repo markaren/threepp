@@ -138,6 +138,8 @@ void MeshStandardMaterial::copyInto(Material& material) const {
     m->translucency = translucency;
     m->translucencyColor.copy(translucencyColor);
     m->hair = hair;
+    m->skin = skin;
+    m->skinScatter = skinScatter;
 
     m->ripples = ripples;
     m->flow = flow;

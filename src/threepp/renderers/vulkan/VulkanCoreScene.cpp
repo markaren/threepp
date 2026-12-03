@@ -5913,6 +5913,7 @@ VulkanRenderer::Impl::MaterialViews VulkanRenderer::Impl::materialViewsOf(const 
             v.spec = dynamic_cast<const MaterialWithPbrSpecular*>(&mat);
             v.transl = dynamic_cast<const MaterialWithTranslucency*>(&mat);
             v.hair = dynamic_cast<const MaterialWithHair*>(&mat);
+            v.skin = dynamic_cast<const MaterialWithSkin*>(&mat);
             v.sheen = dynamic_cast<const MaterialWithSheen*>(&mat);
             v.irid = dynamic_cast<const MaterialWithIridescence*>(&mat);
             v.disp = dynamic_cast<const MaterialWithDisplacementMap*>(&mat);
@@ -5998,6 +5999,8 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 d.translucency = 0.f;             // off by default; deferred sun/ambient translucency term is skipped when 0
                 d.translucencyColor[0] = d.translucencyColor[1] = d.translucencyColor[2] = 1.0f;
                 d.hair = 0.f;                     // not hair: every hair branch in the shaders is skipped
+                d.skin = 0.f;                     // not skin: every skin branch in the shaders is skipped
+                d.skinScatter = 1.f;
                 static constexpr float kIdent[9] = {1,0,0, 0,1,0, 0,0,1};
                 std::copy(kIdent, kIdent+9, d.uvTransform);
                 std::copy(kIdent, kIdent+9, d.uvTransformNormal);
@@ -6224,6 +6227,12 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 // material sets its own, it takes the foliage translucency term at this share.
                 if (d.translucency <= 0.f) d.translucency = kHairTranslucency * d.hair;
             }
+            // Skin; a material that is hair as well is shaded as hair (both keep their
+            // own data in the G-buffer uv's .a).
+            if (auto* sk = v.skin; sk && sk->skin > 0.f && d.hair <= 0.f) {
+                d.skin        = std::clamp(sk->skin, 0.f, 1.f);
+                d.skinScatter = std::clamp(sk->skinScatter, 0.1f, 10.f);
+            }
             if (auto* sh = v.sheen) {
                 d.sheenColor[0]  = sh->sheenColor.r;
                 d.sheenColor[1]  = sh->sheenColor.g;
@@ -6251,7 +6260,7 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
 namespace {
 
     // Whether two byte ranges differ, n a multiple of 4: a word at a time and
-    // with no early exit, so the loop vectorises (the poll compares a 700-byte
+    // with no early exit, so the loop vectorises (the poll compares a 708-byte
     // record per material per frame; memcmp calls were most of its cost).
     bool bytesDiffer(const void* a, const void* b, size_t n) {
         const auto* pa = static_cast<const unsigned char*>(a);

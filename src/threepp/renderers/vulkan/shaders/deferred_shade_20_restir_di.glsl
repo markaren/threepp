@@ -481,8 +481,9 @@ float shadowRayVisTo(vec3 orig, vec3 P, uint gi, vec2 xi, uint cellBase) {
             const float a = TWO_PI * xi.x;
             L = normalize(L + (t * cos(a) + b * sin(a)) * (sqrt(xi.y) * tanR));
         }
-        const float v = shadowVis(orig, L, 1e30);
-        return v > 0.0 ? v * glassTransmittance(orig, L, 1e30) : 0.0;// the glass the sun comes through
+        const vec3  o = skinWrapOrigin(orig, L);// skin past its edge between light and shadow: orig off skin
+        const float v = shadowVis(o, L, 1e30);
+        return v > 0.0 ? v * glassTransmittance(o, L, 1e30) : 0.0;// the glass the sun comes through
     }
     const uint li = min(clusterGrid[cellBase + 1u + (gi - lights.dirCount)],
                         pc.clusterLightCount - 1u);
@@ -503,8 +504,9 @@ float shadowRayVisTo(vec3 orig, vec3 P, uint gi, vec2 xi, uint cellBase) {
         if (dist < 1e-4) return 1.0;
         toL /= dist;
     }
-    const float v = shadowVis(orig, toL, dist - 1e-2);
-    return v > 0.0 ? v * glassTransmittance(orig, toL, dist - 1e-2) : 0.0;// the glass the lamp shines through
+    const vec3  o = skinWrapOrigin(orig, toL);// skin past its edge between light and shadow: orig off skin
+    const float v = shadowVis(o, toL, dist - 1e-2);
+    return v > 0.0 ? v * glassTransmittance(o, toL, dist - 1e-2) : 0.0;// the glass the lamp shines through
 }
 
 // Analytic/stochastic direct-light split (Heitz et al. 2018 ratio estimator).
@@ -548,7 +550,7 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         const float caus = murkSunCaustic(P, L);
         const vec3  leg  = murkSunLeg(P, L);
         vec3 c = vec3(0.0);
-        if (dot(N, L) > 0.0)
+        if (dot(N, L) > 0.0 || skinReaches(L))
             c = evalLight(N, V, L, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
               * lights.dirLights[i].color * (cloudShadow * pdSurfaceLightTransmittance(P, L) * caus * leg);
         U += c;
@@ -580,7 +582,7 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         const float dist = length(toL);
         if (dist >= 1e-4) {
             toL /= dist;
-            if (dot(N, toL) > 0.0) {
+            if (dot(N, toL) > 0.0 || skinReaches(toL)) {
                 const float spotCos   = dot(-toL, clusterLights[li].direction);
                 const float spotAtten = smoothstep(clusterLights[li].cosAngleOuter,
                                                    clusterLights[li].cosAngleInner, spotCos);
@@ -639,8 +641,18 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
             }
         }
     }
-    float vAcc = 0.0;
-    for (int s = 0; s < nRays; ++s) {
+    // SKIN: the rays start round the point (skinShadowOrigin). Under Ray
+    // Reconstruction, which denoises the colour, they go as far as the red light
+    // comes back, and one more ray as far as the green light does; the two ratios
+    // go into U per channel (below), so a cast shadow's edge turns red. The
+    // denoiser path filters ONE ratio for every channel: its rays go as far as the
+    // green light does (as good as sharp), and its shadows' edges stay as they
+    // were. (A red ratio there, narrowed for green and blue after the filter,
+    // washed out small shadows, the nose's on the lip, and ringed the rest red.)
+    const bool skinRR = kRR && !kSM && gSkin > 0.0;
+    const int  nAll   = nRays + (skinRR ? 1 : 0);
+    float vAcc = 0.0, vGreen = 1.0;
+    for (int s = 0; s < nAll; ++s) {
         // Distinct blue-noise salts per ray + dimension (GI uses 0/1, the
         // inline sun path 0/1 static — these are frame-animated and distinct).
         // Three consecutive salts take the tile's three orientations.
@@ -654,7 +666,17 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
             acc += lw[i];
             if (xi <= acc && lw[i] > 1e-8) { pick = i; break; }
         }
-        vAcc += (pick == 0xFFFFFFFFu) ? 1.0 : shadowRayVisTo(orig, P, pick, xiDisc, cellBase);
+        // Skin: each ray from round the point (skinShadowOrigin; orig itself off skin):
+        // by the red light's reach under Ray Reconstruction but its last, else the green's.
+        const vec3 rayOrig = (gSkin > 0.0 && !kSM)// shadow maps: their own edge, no skin's
+                ? skinShadowOrigin(orig, vec3(blueNoiseAnim(uvec2(px), pc.frame, uint(40 + s * 3)),
+                                              blueNoiseAnim(uvec2(px), pc.frame, uint(41 + s * 3)),
+                                              blueNoiseAnim(uvec2(px), pc.frame, uint(42 + s * 3))),
+                                   (skinRR && s < nRays) ? 0 : 1)
+                : orig;
+        const float v = (pick == 0xFFFFFFFFu) ? 1.0 : shadowRayVisTo(rayOrig, P, pick, xiDisc, cellBase);
+        if (s < nRays) vAcc += v;
+        else           vGreen = v;
     }
     visEst = kSM ? (smMapped + smRest * (vAcc / float(nRays))) / wSum : vAcc / float(nRays);
     // Every light answered by a map: the ratio is exact this frame, and the
@@ -718,10 +740,17 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         if (topUp) {
             vec3        Ls     = normalize(lights.dirLights[0].direction);
             murkSunLeg(orig, Ls);// submerged: refracted leg
-            const float sunVis = sunShadowVis(orig, Ls, pc.sunTanHalfAngle, /*cheapHit=*/false);
+            const float sunVis = sunShadowVis(skinWrapOrigin(orig, Ls), Ls, pc.sunTanHalfAngle, /*cheapHit=*/false);
             visEst = mix(visEst, sunVis, lw[0] / wSum);
             gShadowSunTopUp = true;
         }
+    }
+    // SKIN under Ray Reconstruction: the red light under the red ratio, the green
+    // and blue under the green one (the blue spreads less still, 0.16 mm against
+    // 0.26: as sharp as makes no odds), and the ratio left for the recombine is 1.
+    if (skinRR) {
+        U *= vec3(mix(vGreen, visEst, gSkin), vGreen, vGreen);
+        visEst = 1.0;
     }
     return U;
 }

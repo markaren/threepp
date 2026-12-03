@@ -1005,11 +1005,87 @@ vec3 evalLightBase(vec3 N, vec3 V, vec3 L, float NdotV, vec3 F0, vec3 albedo,
     return ((diff + spec) * baseShare + sheen) * NdotL;
 }
 
+// SKIN (MaterialDesc.skin > 0) of the PRIMARY surface, set by main() beside the hair
+// and cleared with it: gSkin the skin shading's share, gSkinNb the G-buffer normal
+// blurred over a millimetre or so (skinBlurNormal), gSkinK the curvature times the
+// profile's scale in radians per mm of the profile, gSkinCut how far below the
+// blurred normal's horizon a light still reaches the skin (a cosine). Ray hits
+// shade as before.
+#include "skin_profile.glsl"
+float gSkin    = 0.0;
+vec3  gSkinNb  = vec3(0.0, 0.0, 1.0);
+float gSkinK   = 0.0;
+float gSkinCut = 0.0;
+float gSkinM   = 1e-3;// metres per mm of the profile (its scale)
+// Whether a light the shading normal faces away from (N.L <= 0) still reaches the
+// skin: the skin takes light from beside the point, round its edge between light
+// and shadow. Always false off skin, so a caller's N.L test is the same as before.
+bool skinReaches(vec3 L) {
+    return gSkin > 0.0 && dot(gSkinNb, L) > -gSkinCut;
+}
+// Where a skin pixel's shadow ray toward a light past its edge between light and
+// shadow (the blurred normal faces away from it, or only just toward it) starts:
+// the skin takes that light from the surface beside it, toward the light, where
+// the surface does face it, so that surface's view of the light is what counts.
+// The point moved along the surface toward the light by the arc that turns the
+// normal to face it (the curvature's radius times the angle, at most three of the
+// widest Gaussian's widths), lifted by a fifth of that over a hollow; the ray goes
+// along the light's own direction, so a nose between the light and the skin still
+// shadows it. From the point itself the ray would start into the surface and find
+// the point's own back. orig off skin, and for a light the surface faces.
+vec3 skinWrapOrigin(vec3 orig, vec3 L) {
+    if (gSkin <= 0.0) return orig;
+    const float d = dot(gSkinNb, L);
+    if (d >= 0.05) return orig;
+    const vec3  t  = L - gSkinNb * d;
+    const float tl = length(t);
+    if (tl < 1e-4) return orig;
+    const float kappa = gSkinK / gSkinM;// the curvature, 1/m
+    const float reach = 3.0 * kSkinStd[5] * gSkinM;
+    const float s     = kappa > 0.0 ? min((0.05 - d) / kappa, reach) : reach;
+    return orig + t * (s / tl) + gSkinNb * (0.2 * s);
+}
+// The origin of a skin pixel's shadow ray in the denoised shadow channel: moved
+// along the surface by a draw from the profile of one channel's light (a Gaussian
+// picked by that channel's weight, then a point of it, at most three of its widths
+// out), and lifted off the surface by a fifth of that so a hollow does not swallow
+// it (a hollow of a radius over five times the step stays under; lifted higher,
+// the origins looked past the near occluders: the nose's shadow on the lip and the
+// ear's on the head went). The ratio those rays average to is the light of that
+// channel that reaches the skin round the point: a cast shadow's edge widens by
+// how far that light spreads, the red's 1.2 mm, the green's 0.26. xi: three
+// numbers in [0, 1); ch: 0 the red light's reach, 1 the green's. orig off skin.
+vec3 skinShadowOrigin(vec3 orig, vec3 xi, int ch) {
+    if (gSkin <= 0.0) return orig;
+    int   lobe = 5;
+    float acc  = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        acc += ch == 0 ? kSkinW[i].r : kSkinW[i].g;
+        if (xi.x < acc) { lobe = i; break; }
+    }
+    const float r = kSkinStd[lobe] * gSkinM * min(sqrt(-2.0 * log(max(1.0 - xi.y, 1e-6))), 3.0);
+    const float a = TWO_PI * xi.z;
+    vec3 t, b;
+    hairFrame(gSkinNb, t, b);
+    return orig + (t * cos(a) + b * sin(a)) * r + gSkinNb * (0.2 * r);
+}
+
 // One analytic light on the shaded surface: evalLightBase, or on a hair card
-// (gHair > 0, the primary only) the hair's lobes (hairLight), blended by its share.
+// (gHair > 0, the primary only) the hair's lobes (hairLight), blended by its share,
+// or on skin (gSkin > 0, the primary only) the skin's diffuse (skinDiffuse) in place
+// of Lambert's, under the same specular.
 vec3 evalLight(vec3 N, vec3 V, vec3 L, float NdotV, vec3 F0, vec3 albedo,
                float roughness, float metalness, float k,
                vec3 sheenColor, float sheenRoughness) {
+    if (gSkin > 0.0) {
+        // The specular (and sheen, coat) as ever: evalLightBase with no diffuse.
+        const vec3 spec = evalLightBase(N, V, L, NdotV, F0, vec3(0.0), roughness, metalness, k,
+                                        sheenColor, sheenRoughness);
+        const vec3 kd   = albedo * ((1.0 - metalness) / PI);
+        const vec3 skin = kd * skinDiffuse(N, gSkinNb, L, gSkinK);
+        if (gSkin >= 1.0) return spec + skin;
+        return spec + mix(kd * max(dot(N, L), 0.0), skin, gSkin);
+    }
     if (gHair <= 0.0)
         return evalLightBase(N, V, L, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness);
     const vec3 h = hairLight(N, V, L, gHairT, albedo);

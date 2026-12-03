@@ -226,6 +226,13 @@ namespace threepp_py {
                 .def_readwrite("hair", &MeshStandardMaterial::hair,
                                "0..1: shade the mesh as hair cards (Vulkan deferred): a sheen along the "
                                "strand (the card's v), light through the hair, softer self-shadow. 0 = off.")
+                .def_readwrite("skin", &MeshStandardMaterial::skin,
+                               "0..1: shade the surface as skin (Vulkan deferred): light spreads a few mm under "
+                               "it, red furthest (a softer, red edge between light and shadow, pores fade from "
+                               "the diffuse light), and thin parts glow when lit from behind. 0 = off.")
+                .def_readwrite("skin_scatter", &MeshStandardMaterial::skinScatter,
+                               "How far light spreads under a skin surface, as a multiple of human skin's "
+                               "(scene units in metres). 1 = human skin.")
                 .def_readwrite("flat_shading", &MeshStandardMaterial::flatShading)
                 .def_readwrite("wireframe", &MeshStandardMaterial::wireframe)
                 .def_readwrite("wireframe_linewidth", &MeshStandardMaterial::wireframeLinewidth)
