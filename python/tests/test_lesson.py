@@ -174,6 +174,33 @@ def test_film(tmp_path, monkeypatch):
     assert not (tmp_path / "b.mp4").exists() and not (tmp_path / "b.mp4.part.mp4").exists()
 
 
+def test_film_audio_delay(tmp_path):
+    """The sound starts `audio_delay` seconds into the film, as silence in the track itself."""
+    import subprocess
+    from threepp.lesson import media
+    exe = media.ffmpeg_exe()
+    if exe is None:
+        pytest.skip("no ffmpeg (imageio-ffmpeg or PATH)")
+    rate = 16000
+    tone = (0.5 * np.sin(2 * np.pi * 440 * np.arange(rate) / rate)).astype(np.float32)   # one second, loud from sample 0
+    wav = tmp_path / "tone.wav"
+    media.write_wav(str(wav), tone, rate)
+    frame = np.zeros((48, 64, 3), np.uint8)
+
+    def first_sound(delay):
+        out = tmp_path / f"d{int(delay * 1000)}.mp4"
+        with lesson.Film(str(out), 64, 48, fps=20, preset="ultrafast", audio=str(wav), audio_delay=delay) as film:
+            for _ in range(40):                                                # two seconds of picture
+                film.write(frame)
+        pcm = subprocess.run([exe, "-loglevel", "error", "-i", str(out), "-vn", "-ac", "1", "-ar", str(rate),
+                              "-af", "aresample=async=1:first_pts=0", "-f", "s16le", "-"], capture_output=True, check=True).stdout
+        x = np.abs(np.frombuffer(pcm, np.int16).astype(np.float32)) / 32768
+        return np.argmax(x > 0.1) / rate
+
+    assert first_sound(0.0) < 0.05
+    assert first_sound(0.6) == pytest.approx(0.6, abs=0.05)
+
+
 def test_media(tmp_path):
     rng = np.random.default_rng(3)
     img = rng.integers(0, 256, (7, 5, 3), dtype=np.uint8)
