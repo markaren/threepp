@@ -5,6 +5,7 @@
 #include <pybind11/functional.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 
 #include "threepp/cameras/Camera.hpp"
 #include "threepp/canvas/Canvas.hpp"
@@ -31,6 +32,8 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <sstream>
@@ -94,6 +97,20 @@ namespace threepp_py {
         } catch (py::error_already_set& err) {
             err.discard_as_unraisable(what);
         }
+    }
+
+    // A Canvas keeps its resize listeners for its whole life, so a Python one sits in a slot
+    // its listener reads, by the id on_window_resize returned: removing it empties the slot and
+    // lets go of the callable (often a closure over a renderer, which keeps the canvas alive).
+    // Read and written with the GIL held only.
+    using ResizeCallback = std::function<void(int, int)>;
+    struct ResizeSlot {
+        const Canvas* canvas;
+        std::weak_ptr<ResizeCallback> callback;
+    };
+    static std::unordered_map<int, ResizeSlot>& resizeSlots() {
+        static std::unordered_map<int, ResizeSlot> slots;
+        return slots;
     }
 
     void init_render(py::module_& m) {
@@ -677,14 +694,31 @@ namespace threepp_py {
                               "decorations, size and position it had. The display mode never changes, and "
                               "on_window_resize callbacks fire as for any resize. On a headless canvas the "
                               "request is recorded and nothing is shown.")
-                .def("on_window_resize", [](Canvas& c, const std::function<void(int, int)>& cb) {
-                    c.onWindowResize([cb](WindowSize s) {
-                        call_canvas_callback("Canvas.on_window_resize callback",
-                                             [&] { cb(s.width(), s.height()); });
+                .def("on_window_resize", [](Canvas& c, const ResizeCallback& cb) {
+                    static int nextId = 0;
+                    auto slot = std::make_shared<ResizeCallback>(cb);
+                    std::erase_if(resizeSlots(), [](const auto& e) { return e.second.callback.expired(); });
+                    const int id = ++nextId;
+                    resizeSlots()[id] = {&c, slot};
+                    c.onWindowResize([slot](WindowSize s) {
+                        call_canvas_callback("Canvas.on_window_resize callback", [&] {
+                            const auto callback = *slot;// a copy: the callback may remove itself
+                            if (callback) callback(s.width(), s.height());
+                        });
                     });
+                    return id;
                 }, py::arg("callback"),
                    "Register callback(width, height), called when the window is resized. Use it to "
-                   "update the camera aspect (+ update_projection_matrix) and the renderer size.")
+                   "update the camera aspect (+ update_projection_matrix) and the renderer size. "
+                   "Returns an id for remove_window_resize_listener.")
+                .def("remove_window_resize_listener", [](Canvas& c, int id) {
+                    const auto it = resizeSlots().find(id);
+                    if (it == resizeSlots().end() || it->second.canvas != &c) return;
+                    const auto slot = it->second.callback.lock();
+                    resizeSlots().erase(it);
+                    if (slot) *slot = nullptr;
+                }, py::arg("id"),
+                   "Remove a resize callback by the id on_window_resize returned; an unknown id is ignored.")
                 .def("is_key_down", [](const Canvas& c, const std::string& key) { return c.isKeyDown(keyFromName(key)); },
                      py::arg("key"),
                      "Poll whether a key is currently held — e.g. 'W','A','S','D','SPACE','UP','LEFT'. "
@@ -916,7 +950,7 @@ namespace threepp_py {
                     return PyPixels(rgb_to_array(px.rgb, px.width, px.height, flip));
                 }, py::arg("flip") = true,
                    "The frame a deferred read_pixels() still has queued, or None.")
-                .def("save_frame", [](GLRenderer& r, const std::string& path) { r.writeFramebuffer(path); }, py::arg("path"))
+                .def("save_frame", [](GLRenderer& r, const std::filesystem::path& path) { r.writeFramebuffer(path); }, py::arg("path"))
                 // GL buffer object id (GLuint) backing a geometry attribute, or None
                 // until the first render uploads it. Exists for zero-copy CUDA/GL
                 // interop: an external GPU simulation (e.g. NVIDIA Warp) registers

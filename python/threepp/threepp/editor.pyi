@@ -500,7 +500,7 @@ class Camera:
 
         A copy, so keeping it is safe - the sensor overwrites its own buffer on the next capture. This is the layout a ROS sensor_msgs/Image with encoding "rgb8" wants, with no conversion.
         """
-    def save(self, path: str) -> bool:
+    def save(self, path: os.PathLike | str | bytes) -> bool:
         """
         Write the newest frame to a .png/.jpg/.bmp, creating parent directories. False when there is no frame yet or the extension is not one of those.
         """

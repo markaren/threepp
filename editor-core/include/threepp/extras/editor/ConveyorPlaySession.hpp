@@ -71,6 +71,9 @@ namespace threepp::editor {
 
         void start(Scene& scene) override {
 
+            // A start that threw was never stopped: what it gathered points into
+            // the play copy that Play dropped.
+            release();
             conveyorCount_ = 0;
             scene_ = &scene;
 

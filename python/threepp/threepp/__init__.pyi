@@ -432,7 +432,7 @@ class ArticulationLink:
     def quaternion(self) -> Quaternion:
         ...
 class Audio:
-    def __init__(self, listener: AudioListener, file: str) -> None:
+    def __init__(self, listener: AudioListener, file: os.PathLike | str | bytes) -> None:
         ...
     def play(self) -> None:
         ...
@@ -1171,9 +1171,9 @@ class Canvas:
         """
         Register callback(dx, dy), called on scroll; dy > 0 scrolls up/away, in wheel notches (fractional on touchpads). Returns an id for remove_mouse_listener.
         """
-    def on_window_resize(self, callback: collections.abc.Callable[[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex], None]) -> None:
+    def on_window_resize(self, callback: collections.abc.Callable[[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex], None]) -> int:
         """
-        Register callback(width, height), called when the window is resized. Use it to update the camera aspect (+ update_projection_matrix) and the renderer size.
+        Register callback(width, height), called when the window is resized. Use it to update the camera aspect (+ update_projection_matrix) and the renderer size. Returns an id for remove_window_resize_listener.
         """
     def position(self) -> tuple[int, int]:
         ...
@@ -1184,6 +1184,10 @@ class Canvas:
     def remove_mouse_listener(self, id: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
         Remove a mouse callback by the id its on_mouse_* call returned; an unknown id is ignored.
+        """
+    def remove_window_resize_listener(self, id: typing.SupportsInt | typing.SupportsIndex) -> None:
+        """
+        Remove a resize callback by the id on_window_resize returned; an unknown id is ignored.
         """
     def set_cursor_mode(self, mode: str) -> None:
         """
@@ -3009,7 +3013,7 @@ class Downwash:
 class EXRLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str, flip_y: bool = True) -> Texture:
+    def load(self, path: os.PathLike | str | bytes, flip_y: bool = True) -> Texture:
         """
         Load an OpenEXR .exr equirectangular environment as a float Texture.
         """
@@ -3736,7 +3740,7 @@ class FontLoader:
         """
         The built-in embedded font (no file needed).
         """
-    def load(self, path: str) -> typing.Any:
+    def load(self, path: os.PathLike | str | bytes) -> typing.Any:
         """
         Load a typeface (.json) or TrueType (.ttf) font; None on failure.
         """
@@ -3878,7 +3882,7 @@ class GLRenderer:
         """
     def render(self, scene: Object3D, camera: Camera) -> None:
         ...
-    def save_frame(self, path: str) -> None:
+    def save_frame(self, path: os.PathLike | str | bytes) -> None:
         ...
     def set_clear_color(self, color: Color, alpha: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         ...
@@ -3926,7 +3930,7 @@ class GLRenderer:
 class GLTFLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str) -> GLTFResult:
+    def load(self, path: os.PathLike | str | bytes) -> GLTFResult:
         ...
 class GLTFResult:
     def __repr__(self) -> str:
@@ -7687,7 +7691,7 @@ class MeshStandardMaterial(Material):
 class ModelLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str) -> Group:
+    def load(self, path: os.PathLike | str | bytes) -> Group:
         """
         Load a model (.obj/.gltf/.glb/.stl/.dae/.json) as a Group. .json is a three.js scene document - what the threepp editor saves - with the document root adopted as the group's child, so a Scene root keeps its environment and userData and is reachable with group.children[0].
         """
@@ -7985,7 +7989,7 @@ class NumberKeyframeTrack(KeyframeTrack):
 class OBJLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str, try_load_mtl: bool = True) -> Group:
+    def load(self, path: os.PathLike | str | bytes, try_load_mtl: bool = True) -> Group:
         ...
 class Object3D:
     cast_shadow: bool
@@ -10016,6 +10020,10 @@ class PhysxWorld:
         """
         Add every Mesh under `root` as its own static trimesh collider — e.g. turn an imported glTF environment straight into collision geometry. Returns a list.
         """
+    def close(self) -> None:
+        """
+        Remove every substep callback registered from Python. A callback that captures a body (or anything holding one) ties the world to itself through C++, where the garbage collector cannot see it, and PhysX allows one world per process: close() breaks that tie, so the world is destroyed with the last reference to it and to its handles (bodies, articulations, joints). The world itself stays usable.
+        """
     def create_articulation(self, fixed_base: bool = False, solver_position_iterations: typing.SupportsInt | typing.SupportsIndex = 8, disable_self_collision: bool = False, drive_limits_are_forces: bool = False) -> Articulation:
         """
         Create a reduced-coordinate articulation (robot). fixed_base pins the root to the world (use for arms; leave false for free-floating bodies like a walking robot). drive_limits_are_forces makes every joint's max_force a torque cap instead of PhysX's per-substep impulse cap (default False keeps existing checkpoints' plant unchanged). Add links, then call finalize().
@@ -10028,11 +10036,11 @@ class PhysxWorld:
         """
         Create a deformable-volume material (Young's modulus Pa, Poisson's ratio, surface friction). Requires gpu_dynamics=True. Create ONE and share it across every add_soft_body that uses the same flesh — each call allocates a PxMaterial that lives until the world dies.
         """
-    def load_articulation(self, path: str, fixed_base: bool = False, base_position: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], default_density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, stiffness: typing.SupportsFloat | typing.SupportsIndex = 0.0, damping: typing.SupportsFloat | typing.SupportsIndex = 0.0, max_force: typing.SupportsFloat | typing.SupportsIndex = 1000000.0, self_collision: bool = False, solver_position_iterations: typing.SupportsInt | typing.SupportsIndex = 12, render_visuals: bool = True, scale: typing.SupportsFloat | typing.SupportsIndex = 1.0, args: collections.abc.Mapping[str, str] = {}, drive_limits_are_forces: bool = False) -> tuple[Articulation, list[Mesh], list[str]]:
+    def load_articulation(self, path: os.PathLike | str | bytes, fixed_base: bool = False, base_position: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], default_density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, stiffness: typing.SupportsFloat | typing.SupportsIndex = 0.0, damping: typing.SupportsFloat | typing.SupportsIndex = 0.0, max_force: typing.SupportsFloat | typing.SupportsIndex = 1000000.0, self_collision: bool = False, solver_position_iterations: typing.SupportsInt | typing.SupportsIndex = 12, render_visuals: bool = True, scale: typing.SupportsFloat | typing.SupportsIndex = 1.0, args: collections.abc.Mapping[str, str] = {}, drive_limits_are_forces: bool = False) -> tuple[Articulation, list[Mesh], list[str]]:
         """
         Import a URDF/xacro as a finalized Articulation (one shared parser with the C++ URDFLoader — xacro supported). Returns (articulation, meshes, joint_names): the collider meshes are bound to the sim (add them to a scene to render), joint_names lists the actuated joints in drive-target order. Per-link handles are on the articulation itself: articulation.link('tool_link_name') resolves every URDF link name to its ArticulationLink (for add_force on a tool link, per-link poses...). Collision is primitive/bbox, mass from <inertial> (else default_density x volume); fixed joints are collapsed. stiffness/damping/max_force set a PD drive on every joint. scale reinterprets the file's length units (a millimetre URDF in a metre world is 0.001) - shapes, joint frames and prismatic limits are built scaled, masses stay as authored, and a prismatic DOF then reads and drives in the SCALED units. `args` are xacro argument overrides, the same name:=value pairs the xacro CLI takes - a parameterised description built without them expands to the FILE's defaults, which for many robots names config paths that do not exist.
         """
-    def load_usd_articulation(self, path: str, fixed_base: bool | None = None, self_collision: bool | None = None, solver_position_iterations: typing.SupportsInt | typing.SupportsIndex | None = None, stiffness: typing.SupportsFloat | typing.SupportsIndex | None = None, damping: typing.SupportsFloat | typing.SupportsIndex | None = None, max_force: typing.SupportsFloat | typing.SupportsIndex | None = None, base_position: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], base_rotation: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(4)"] = [0.0, 0.0, 0.0, 1.0], default_density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, render_visuals: bool = True, drive_limits_are_forces: bool = True) -> tuple[Articulation, list[Mesh], list[str], list[str], Group, list]:
+    def load_usd_articulation(self, path: os.PathLike | str | bytes, fixed_base: bool | None = None, self_collision: bool | None = None, solver_position_iterations: typing.SupportsInt | typing.SupportsIndex | None = None, stiffness: typing.SupportsFloat | typing.SupportsIndex | None = None, damping: typing.SupportsFloat | typing.SupportsIndex | None = None, max_force: typing.SupportsFloat | typing.SupportsIndex | None = None, base_position: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], base_rotation: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(4)"] = [0.0, 0.0, 0.0, 1.0], default_density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, render_visuals: bool = True, drive_limits_are_forces: bool = True) -> tuple[Articulation, list[Mesh], list[str], list[str], Group, list]:
         """
         Import a USD robot as a finalized Articulation in the pose the file authors. Returns (articulation, meshes, joint_names, diagnostics, scene, mimics): the meshes are bound to the sim (add them to a scene to render), joint_names lists the actuated joints in drive-target order, diagnostics says what the file holds that could not be imported, scene holds what is outside the robot's bodies, and mimics lists each PhysxMimicJointAPI coupling built as a dict (joint, reference_joint, link and reference_link as indices into meshes, gearing, offset, natural_frequency, damping_ratio), holding q + gearing * q_ref + offset = 0 in radians and metres. articulation.link(name) takes a body's prim path or leaf name. An argument left None takes the file's value: fixed base from a fixed joint to the world, drive gains and effort limits, solver iterations and self-collision from a 'PhysX' variant, which is selected. stiffness, damping and max_force override every drive, in N·m/rad or N/m (USD authors angular gains per degree). base_rotation is x, y, z, w. Needs a build with THREEPP_WITH_USD (HAS_USD).
         """
@@ -10046,7 +10054,7 @@ class PhysxWorld:
         """
     def register_sensor(self, sensor: Sensor) -> None:
         """
-        Register a sensor (Imu, JointEncoder, ContactSensor, ...) to be sampled from the step loop once per fixed substep, the instant body states are fresh. Call AFTER adding the body the sensor is attached to; raises if the attachment has no managed rigid body. The world keeps the sensor alive.
+        Register a sensor (Imu, JointEncoder, ContactSensor, ...) to be sampled from the step loop once per fixed substep, the instant body states are fresh. Call AFTER adding the body the sensor is attached to; raises if the attachment has no managed rigid body. Keep a reference to the sensor: the world does not keep it alive, and a sensor that is collected stops being sampled.
         """
     def remove(self, body: RigidBody) -> None:
         """
@@ -10400,7 +10408,7 @@ class PolarGridHelper(LineSegments):
     def __init__(self, radius: typing.SupportsFloat | typing.SupportsIndex = 10.0, sectors: typing.SupportsInt | typing.SupportsIndex = 16, rings: typing.SupportsInt | typing.SupportsIndex = 8, divisions: typing.SupportsInt | typing.SupportsIndex = 64, color1: Color = ..., color2: Color = ...) -> None:
         ...
 class PositionalAudio(Object3D):
-    def __init__(self, listener: AudioListener, file: str) -> None:
+    def __init__(self, listener: AudioListener, file: os.PathLike | str | bytes) -> None:
         ...
     def play(self) -> None:
         ...
@@ -10523,7 +10531,7 @@ class QuaternionKeyframeTrack(KeyframeTrack):
 class RGBELoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str, flip_y: bool = True) -> Texture:
+    def load(self, path: os.PathLike | str | bytes, flip_y: bool = True) -> Texture:
         """
         Load a Radiance .hdr equirectangular environment as a float Texture.
         """
@@ -11099,12 +11107,12 @@ class RotationOrder:
 class STLLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str) -> BufferGeometry:
+    def load(self, path: os.PathLike | str | bytes) -> BufferGeometry:
         ...
 class SVGLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str, curve_segments: typing.SupportsInt | typing.SupportsIndex = 12) -> Group:
+    def load(self, path: os.PathLike | str | bytes, curve_segments: typing.SupportsInt | typing.SupportsIndex = 12) -> Group:
         """
         Load an .svg file as a Group of flat meshes: fills and strokes in document order (render_order), each named after its element's id. curve_segments: points per curve.
         """
@@ -13070,10 +13078,10 @@ class TextureLoader:
     def clear_cache(self) -> None:
         ...
     @typing.overload
-    def load(self, path: str, flip_y: bool = True) -> Texture:
+    def load(self, path: os.PathLike | str | bytes, flip_y: bool = True) -> Texture:
         ...
     @typing.overload
-    def load(self, path: str, color_space: ColorSpace, flip_y: bool = True) -> Texture:
+    def load(self, path: os.PathLike | str | bytes, color_space: ColorSpace, flip_y: bool = True) -> Texture:
         ...
 class TextureWrapping:
     """
@@ -13541,13 +13549,13 @@ class TubeGeometry(BufferGeometry):
 class URDFLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str) -> Robot:
+    def load(self, path: os.PathLike | str | bytes) -> Robot:
         """
         Load a .urdf/.xacro file into a Robot (meshes via ModelLoader).
         
         Raises RuntimeError carrying the parser's own explanation - the same text `last_error` holds, which for a xacro failure includes the file and LINE. Read `diagnostics` afterwards for the warnings too, which a load that SUCCEEDS can also produce.
         """
-    def parse(self, base_dir: str, xml: str) -> Robot:
+    def parse(self, base_dir: os.PathLike | str | bytes, xml: str) -> Robot:
         """
         Parse URDF XML from a string; base_dir resolves relative mesh paths.
         
@@ -14021,7 +14029,7 @@ class VulkanRenderer:
         """
         End the session; render() adds no more samples.
         """
-    def path_trace_to_file(self, scene: Object3D, camera: Camera, path: str, samples: typing.SupportsInt | typing.SupportsIndex = 1024, samples_per_frame: typing.SupportsInt | typing.SupportsIndex = 16, max_bounces: typing.SupportsInt | typing.SupportsIndex = 6, firefly_clamp: typing.SupportsFloat | typing.SupportsIndex = 0.0, width: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsInt | typing.SupportsIndex = 0, dome_port: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> bool:
+    def path_trace_to_file(self, scene: Object3D, camera: Camera, path: os.PathLike | str | bytes, samples: typing.SupportsInt | typing.SupportsIndex = 1024, samples_per_frame: typing.SupportsInt | typing.SupportsIndex = 16, max_bounces: typing.SupportsInt | typing.SupportsIndex = 6, firefly_clamp: typing.SupportsFloat | typing.SupportsIndex = 0.0, width: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsInt | typing.SupportsIndex = 0, dome_port: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> bool:
         """
         The one-liner: trace `samples` per pixel of the current view and write the picture (.png / .jpg / .bmp by extension) through the renderer's display transform, as save_frame would a frame. False when no frame added samples.
         """
@@ -14130,7 +14138,7 @@ class VulkanRenderer:
         """
         Restart every temporal accumulator on every view; takes effect on the next render(). After a streaming scene has settled: reset, skip one frame, then record replayable frames.
         """
-    def save_frame(self, scene: Object3D, camera: Camera, path: str) -> None:
+    def save_frame(self, scene: Object3D, camera: Camera, path: os.PathLike | str | bytes) -> None:
         """
         Render one frame of the scene as it is now and write it to path (.png, .jpg or .bmp).
         """
@@ -15254,7 +15262,7 @@ def vulkan_validation_error_count() -> int:
     """
     Validation-layer ERROR messages counted since process start. Always 0 unless the layer is active — check vulkan_validation_active() first, or a 'no errors' assertion passes vacuously.
     """
-def write_wav(path: str, samples: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], sample_rate: typing.SupportsInt | typing.SupportsIndex = 44100) -> None:
+def write_wav(path: os.PathLike | str | bytes, samples: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], sample_rate: typing.SupportsInt | typing.SupportsIndex = 44100) -> None:
     """
     Write a mono 16-bit PCM WAV file from normalised float samples in [-1, 1].
     """

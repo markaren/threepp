@@ -23,6 +23,8 @@
 
 #include "bindings.hpp"
 
+#include <pybind11/stl/filesystem.h>
+
 #include "threepp/core/Object3D.hpp"
 #include "threepp/extras/editor/SensorConfig.hpp"
 #include "threepp/extras/editor/SensorPlaySession.hpp"
@@ -90,9 +92,9 @@ namespace {
             return {reinterpret_cast<const char*>(pixels.data()), pixels.size()};
         }
 
-        [[nodiscard]] bool save(const std::string& path) const {
+        [[nodiscard]] bool save(const std::filesystem::path& path) const {
 
-            return sensor().writeImage(std::filesystem::path(path));
+            return sensor().writeImage(path);
         }
 
         [[nodiscard]] std::string repr() const {

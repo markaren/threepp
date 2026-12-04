@@ -34,6 +34,7 @@
 #include <pybind11/functional.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 
 #include "threepp/cameras/Camera.hpp"
 #include "threepp/canvas/Canvas.hpp"
@@ -674,7 +675,7 @@ namespace {
             return out;
         }
 
-        void save_frame(Object3D& scene, Camera& camera, const std::string& path) {
+        void save_frame(Object3D& scene, Camera& camera, const std::filesystem::path& path) {
             // Read back after the frame has ended, like every other capture
             // here: render() only records, and the pixels exist once the
             // frame-end callback has submitted it.
@@ -1253,7 +1254,7 @@ namespace threepp_py {
                      "not the bloom) as (H, W, 3) uint8, top row first, "
                      "as read_pixels() gives a frame; (0, 0, 3) before the first sample. Drains the device.")
                 .def("path_trace_to_file",
-                     [](PyVulkanRenderer& r, Object3D& scene, Camera& camera, const std::string& path,
+                     [](PyVulkanRenderer& r, Object3D& scene, Camera& camera, const std::filesystem::path& path,
                         uint32_t samples, uint32_t samples_per_frame, uint32_t max_bounces, float firefly_clamp,
                         uint32_t width, uint32_t height, float dome_port) {
                          VulkanRenderer::PathTraceParams p;
@@ -1264,7 +1265,7 @@ namespace threepp_py {
                          p.height          = height;
                          p.domePort        = dome_port;
                          py::gil_scoped_release release;
-                         return r.native().pathTraceToFile(scene, camera, std::filesystem::path(path), samples, p);
+                         return r.native().pathTraceToFile(scene, camera, path, samples, p);
                      },
                      py::arg("scene"), py::arg("camera"), py::arg("path"), py::arg("samples") = 1024,
                      py::arg("samples_per_frame") = 16, py::arg("max_bounces") = 6, py::arg("firefly_clamp") = 0.f,

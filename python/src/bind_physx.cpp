@@ -24,6 +24,7 @@
 #include <pybind11/functional.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 
 #include "threepp/core/Object3D.hpp"
 #include "threepp/extras/physx/Articulation.hpp"
@@ -50,10 +51,12 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 namespace py = pybind11;// the threepp_py::py alias isn't visible in the anon namespace
@@ -156,6 +159,23 @@ inline ::physx::PxCombineMode::Enum combineModeFromString(const std::string& s) 
 // the element itself to `world`, which is what keep_alive does for a single handle.
 inline void keepWorldAlive(const py::handle& handle, PhysxWorld& world) {
     py::detail::keep_alive_impl(handle, py::cast(&world, py::return_value_policy::reference));
+}
+
+// The substep callbacks a world was given from Python, for close() to remove. Each holds a
+// Python callable, typically a closure over a body that keeps the world alive (keep_alive):
+// a cycle through C++ that the garbage collector cannot see. An entry is matched to its world
+// by the world's lifetime token, so a new world at a dead one's address starts empty.
+std::vector<PhysxWorld::SubstepHandle>& pySubstepCallbacks(const PhysxWorld& world) {
+    struct Entry {
+        std::weak_ptr<void> world;
+        std::vector<PhysxWorld::SubstepHandle> handles;
+    };
+    static std::unordered_map<const PhysxWorld*, Entry> byWorld;// touched with the GIL held only
+    std::erase_if(byWorld, [](const auto& e) { return e.second.world.expired(); });
+    auto& entry = byWorld[&world];
+    const auto lifetime = world.lifetime();
+    if (entry.world.owner_before(lifetime) || lifetime.owner_before(entry.world)) entry = {lifetime, {}};
+    return entry.handles;
 }
 
 inline py::object rigidBodyOf(::physx::PxRigidActor* actor, PhysxWorld& world) {
@@ -1056,8 +1076,9 @@ namespace threepp_py {
                          if (::PxIsFoundationValid()) {
                              throw std::runtime_error(
                                      "PhysX allows one foundation per process, and another PhysxWorld is "
-                                     "still alive. del the old world and gc.collect() before creating a new "
-                                     "one, or restart the kernel.");
+                                     "still alive. Call close() on the old world, del it and every handle "
+                                     "on it (bodies, articulations, joints) and gc.collect() before creating "
+                                     "a new one, or restart the kernel.");
                          }
                          return std::make_unique<PhysxWorld>(s);
                      }),
@@ -1289,29 +1310,54 @@ namespace threepp_py {
                 // substep at the end of that pass, inside step(), without the GIL.
                 .def("on_pre_substep",
                      [](PhysxWorld& w, std::function<void(float)> cb) {
-                         return w.onPreSubstep(std::move(cb));
+                         const auto handle = w.onPreSubstep(std::move(cb));
+                         pySubstepCallbacks(w).push_back(handle);
+                         return handle;
                      },
                      py::arg("callback"),
                      "Register callback(dt) fired before each fixed substep. Returns a "
                      "handle for remove_substep_callback().")
                 .def("on_post_substep",
                      [](PhysxWorld& w, std::function<void(float)> cb) {
-                         return w.onPostSubstep(std::move(cb));
+                         const auto handle = w.onPostSubstep(std::move(cb));
+                         pySubstepCallbacks(w).push_back(handle);
+                         return handle;
                      },
                      py::arg("callback"),
                      "Register callback(dt) fired after each fixed substep. Returns a "
                      "handle for remove_substep_callback().")
-                .def("remove_substep_callback", &PhysxWorld::removeSubstepCallback,
+                .def("remove_substep_callback",
+                     [](PhysxWorld& w, PhysxWorld::SubstepHandle handle) {
+                         std::erase(pySubstepCallbacks(w), handle);
+                         w.removeSubstepCallback(handle);
+                     },
                      py::arg("handle"),
                      "Unregister a pre/post substep callback by its handle. A stale or "
                      "already-removed handle is a no-op.")
+                .def("close",
+                     [](PhysxWorld& w) {
+                         // Moved out first: dropping a callable can run Python (a captured
+                         // object's __del__) that registers or removes callbacks itself.
+                         auto handles = std::move(pySubstepCallbacks(w));
+                         pySubstepCallbacks(w).clear();
+                         for (const auto handle : handles) w.removeSubstepCallback(handle);
+                     },
+                     "Remove every substep callback registered from Python. A callback that captures "
+                     "a body (or anything holding one) ties the world to itself through C++, where the "
+                     "garbage collector cannot see it, and PhysX allows one world per process: close() "
+                     "breaks that tie, so the world is destroyed with the last reference to it and to "
+                     "its handles (bodies, articulations, joints). The world itself stays usable.")
+                // No keep_alive: a sensor that dies while registered leaves the world by itself,
+                // and the world keeping its sensors made world -> sensor -> articulation -> world
+                // a cycle the garbage collector cannot see.
                 .def("register_sensor",
                      [](PhysxWorld& w, Sensor& s) { w.registerSensor(&s); },
-                     py::arg("sensor"), py::keep_alive<1, 2>(),
+                     py::arg("sensor"),
                      "Register a sensor (Imu, JointEncoder, ContactSensor, ...) to be sampled from the step loop once per "
                      "fixed substep, the instant body states are fresh. Call AFTER adding the body "
                      "the sensor is attached to; raises if the attachment has no managed rigid body. "
-                     "The world keeps the sensor alive.")
+                     "Keep a reference to the sensor: the world does not keep it alive, and a sensor "
+                     "that is collected stops being sampled.")
                 .def("unregister_sensor",
                      [](PhysxWorld& w, Sensor& s) { w.unregisterSensor(&s); },
                      py::arg("sensor"), "Stop sampling a previously registered sensor.")
@@ -1333,7 +1379,7 @@ namespace threepp_py {
                      "per-substep impulse cap (default False keeps existing checkpoints' plant unchanged). "
                      "Add links, then call finalize().")
                 .def("load_articulation",
-                     [](PhysxWorld& w, const std::string& path, bool fixed_base,
+                     [](PhysxWorld& w, const std::filesystem::path& path, bool fixed_base,
                         const std::array<float, 3>& base_position, float default_density,
                         float stiffness, float damping, float max_force, bool self_collision,
                         int solver_position_iterations, bool render_visuals, float scale,
@@ -1351,13 +1397,14 @@ namespace threepp_py {
                          opts.solverPositionIterations = solver_position_iterations;
                          opts.renderVisuals = render_visuals;
                          opts.scale = scale;
-                         auto r = loadArticulation(w, std::filesystem::path(path), opts);
+                         auto r = loadArticulation(w, path, opts);
                          if (!r.articulation) {
                              // r.error is the URDFLoader's own account, copied out
                              // before the loader inside loadArticulation died with
                              // it. Without it this said only "could not read",
                              // about a file the parser could describe in detail.
-                             throw std::runtime_error("load_articulation: could not read '" + path +
+                             const auto u8 = path.u8string();
+                             throw std::runtime_error("load_articulation: could not read '" + std::string(u8.begin(), u8.end()) +
                                                       "'" + (r.error.empty() ? "" : " - " + r.error));
                          }
                          // The tuple is no weakref nurse: the articulation keeps the world alive itself.
@@ -1390,7 +1437,7 @@ namespace threepp_py {
                      "which for many robots names config paths that do not exist.")
 #ifdef THREEPP_PY_HAS_USD
                 .def("load_usd_articulation",
-                     [](PhysxWorld& w, const std::string& path, std::optional<bool> fixed_base,
+                     [](PhysxWorld& w, const std::filesystem::path& path, std::optional<bool> fixed_base,
                         std::optional<bool> self_collision, std::optional<int> solver_position_iterations,
                         std::optional<float> stiffness, std::optional<float> damping, std::optional<float> max_force,
                         const std::array<float, 3>& base_position, const std::array<float, 4>& base_rotation,
@@ -1407,7 +1454,7 @@ namespace threepp_py {
                          opts.defaultDensity = default_density;
                          opts.renderVisuals = render_visuals;
                          opts.driveLimitsAreForces = drive_limits_are_forces;
-                         auto r = loadUsdArticulation(w, std::filesystem::path(path), opts);
+                         auto r = loadUsdArticulation(w, path, opts);
                          if (!r.articulation) throw std::runtime_error("load_usd_articulation: " + r.error);
                          py::list mimics;
                          for (const auto& m : r.mimics) {

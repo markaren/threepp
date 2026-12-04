@@ -30,6 +30,10 @@ bool PlayController::play(SceneDocument& document, std::string* error) {
 
     if (!document.beginPlay(error)) return false;
 
+    document.scene().traverse([this](Object3D& object) {
+        if (auto owned = object.weak_from_this().lock()) pinned_.push_back(std::move(owned));
+    });
+
     elapsed_ = 0.f;
     state_ = State::Playing;
 
@@ -46,6 +50,7 @@ bool PlayController::play(SceneDocument& document, std::string* error) {
                 } catch (...) {
                 }
             }
+            pinned_.clear();
             state_ = State::Stopped;
             document.endPlay();
             return false;
@@ -81,6 +86,7 @@ void PlayController::stop(SceneDocument& document) {
     // Sessions first: they hold pointers into the play copy, which endPlay()
     // drops.
     stopSessions();
+    pinned_.clear();
     state_ = State::Stopped;
     elapsed_ = 0.f;
 

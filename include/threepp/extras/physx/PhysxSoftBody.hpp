@@ -1008,7 +1008,10 @@ namespace threepp {
         }
         bakedGeom->setAttribute("position", FloatBufferAttribute::create(bakedPos, 3));
         for (const auto& [name, attr] : geom->getAttributes()) {
-            if (name != "position") {
+            if (name == "normal") {
+                // Recomputed from this body's deformation every step: its own.
+                bakedGeom->setAttribute(name, attr->cloneUntyped());
+            } else if (name != "position") {
                 bakedGeom->setAttribute(name, attr);
             }
         }
@@ -1019,9 +1022,11 @@ namespace threepp {
             bakedGeom->groups = geom->groups;
         }
         mesh.setGeometry(bakedGeom);
-        mesh.position.set(0, 0, 0);
-        mesh.quaternion.set(0, 0, 0, 1);
-        mesh.scale.set(1, 1, 1);
+        // The geometry is world space from here on, so the mesh must draw with an
+        // identity world matrix: under a parent, its local transform undoes the parent's.
+        Matrix4 local;
+        if (mesh.parent) local.copy(*mesh.parent->matrixWorld).invert();
+        local.decompose(mesh.position, mesh.quaternion, mesh.scale);
 
         if (cacheKey.empty()) {
             SoftBody* raw = addSoftBody(bakedGeom, material, voxelResolution, solverIterations, selfCollision, mass);

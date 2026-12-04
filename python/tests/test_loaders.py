@@ -207,3 +207,25 @@ def test_gltf_variant_keeps_vertex_colors(tmp_path):
     assert gold.name == "leaf_gold" and gold.vertex_colors
     result.apply_variant("autumn")
     assert m.material.vertex_colors
+
+
+def test_loaders_take_non_ascii_and_pathlib_paths(tmp_path):
+    # A str path is UTF-8 and must reach the file system as such (not be read in the
+    # ANSI code page), and a pathlib.Path is a path like any other.
+    folder = tmp_path / "modèle-ø"
+    folder.mkdir()
+    obj = folder / "tri.obj"
+    obj.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nf 1//1 2//1 3//1\n")
+    gltf = _write_tri_gltf(folder, "tri.gltf")
+
+    def mesh_count(root):
+        meshes = []
+        root.traverse(lambda o: meshes.append(o) if isinstance(o, tp.Mesh) else None)
+        return len(meshes)
+
+    for path in (str(obj), obj):
+        model = tp.ModelLoader().load(path)
+        assert model is not None and mesh_count(model) == 1, f"ModelLoader could not load {path!r}"
+        assert mesh_count(tp.OBJLoader().load(path)) == 1
+    for path in (str(gltf), gltf):
+        assert mesh_count(tp.GLTFLoader().load(path).scene) == 1

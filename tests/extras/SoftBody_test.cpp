@@ -7,6 +7,7 @@
 #include "threepp/geometries/ConeGeometry.hpp"
 #include "threepp/geometries/SphereGeometry.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
+#include "threepp/objects/Group.hpp"
 #include "threepp/objects/Mesh.hpp"
 
 #ifdef THREEPP_PHYSX_CUDA_GL_INTEROP
@@ -17,6 +18,7 @@
 #include "threepp/scenes/Scene.hpp"
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -142,6 +144,57 @@ TEST_CASE("a soft body reproduces the mesh it was built from", "[physx][gpu]") {
     // This one cooks to exactly as many tet vertices as the sphere has (221),
     // which used to be taken as proof that the two correspond index-for-index.
     check("rotated sphere", SphereGeometry::create(0.5f, 16, 12), Euler(0.3f, 0.9f, 0.f), unit);
+}
+
+// Simulated positions are world space and are written straight into the mesh's
+// geometry, so the mesh must draw with an identity world matrix. Authored under a
+// moved and turned parent, it used to keep the parent's transform on top: drawn
+// in one place, simulated in another. And the normals each step recomputes are
+// the body's own, not an attribute shared with every body from the same source.
+TEST_CASE("a soft body under a transformed parent is drawn where it is simulated", "[physx][gpu]") {
+
+    auto world = gpuWorld();
+    if (!world) {
+        SKIP("no CUDA device - soft body placement not exercised");
+    }
+
+    // Drawn (through the world matrix) against simulated (the geometry itself).
+    const auto drawnOffSimulated = [](Mesh& mesh) {
+        const auto drawn = worldVertices(mesh);
+        const auto* positions = mesh.geometry()->getAttribute<float>("position");
+        float worst = 0.f;
+        for (unsigned i = 0; i < positions->count(); ++i) {
+            const Vector3 simulated(positions->getX(i), positions->getY(i), positions->getZ(i));
+            worst = std::max(worst, drawn[i].distanceTo(simulated));
+        }
+        return worst;
+    };
+
+    auto parent = Group::create();
+    parent->position.set(2.f, 3.f, -1.f);
+    parent->rotation.set(0.f, 0.7f, 0.3f);
+    const auto source = BoxGeometry::create();
+    auto mesh = Mesh::create(source, MeshBasicMaterial::create());
+    mesh->position.set(0.5f, 0.f, 0.f);
+    parent->add(mesh);
+    parent->updateMatrixWorld(true);
+    const auto authored = worldVertices(*mesh);
+
+    auto* body = world->addSoftBody(*mesh, nullptr, 6, 15, false, "", 1.f);
+    REQUIRE(body);
+    CHECK(restPoseError(*mesh, authored) < 1e-3f);// simulated where it was authored
+    CHECK(drawnOffSimulated(*mesh) < 1e-3f);      // and drawn there
+
+    for (int i = 0; i < 10; ++i) world->step(1.f / 60.f);
+    CHECK(drawnOffSimulated(*mesh) < 1e-3f);
+
+    auto other = Mesh::create(source, MeshBasicMaterial::create());
+    other->position.set(-3.f, 3.f, 0.f);
+    REQUIRE(world->addSoftBody(*other, nullptr, 6, 15, false, "", 1.f));
+    const auto* normals = mesh->geometry()->getAttribute<float>("normal");
+    REQUIRE(normals);
+    CHECK(normals != other->geometry()->getAttribute<float>("normal"));
+    CHECK(normals != source->getAttribute<float>("normal"));
 }
 
 #ifdef THREEPP_PHYSX_CUDA_GL_INTEROP

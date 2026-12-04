@@ -287,3 +287,36 @@ TEST_CASE("stopping without playing is harmless", "[editor]") {
     controller.update(0.1f);// no-op
     CHECK(document.scene().getObjectByName("Box") != nullptr);
 }
+
+TEST_CASE("a node deleted during play lives until stop, for the sessions that cached it", "[editor]") {
+
+    // Sessions keep raw node pointers from start() for the whole play, and a
+    // script (or another session) may delete any node of the play copy.
+    class Reaper: public PlaySession {
+
+    public:
+        std::weak_ptr<Object3D> doomed;
+
+        void start(Scene& scene) override { doomed = scene.getObjectByName("Doomed")->weak_from_this(); }
+        void update(float) override {
+            if (const auto node = doomed.lock()) node->removeFromParent();
+        }
+        void stop() override {}
+    };
+
+    SceneDocument document;
+    populate(document.scene());
+
+    auto reaper = std::make_shared<Reaper>();
+    PlayController controller;
+    controller.addSession(reaper);
+    REQUIRE(controller.play(document));
+
+    controller.update(0.1f);
+    CHECK(document.scene().getObjectByName("Doomed") == nullptr);
+    CHECK_FALSE(reaper->doomed.expired());
+
+    controller.stop(document);
+    CHECK(reaper->doomed.expired());
+    CHECK(document.scene().getObjectByName("Doomed") != nullptr);
+}

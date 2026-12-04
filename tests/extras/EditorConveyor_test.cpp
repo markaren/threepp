@@ -10,7 +10,9 @@
 
 #include "threepp/extras/conveyor/ConveyorPhysics.hpp"
 #include "threepp/extras/editor/ConveyorConfig.hpp"
+#include "threepp/extras/editor/ConveyorPlaySession.hpp"
 #include "threepp/extras/editor/ObjectFactory.hpp"
+#include "threepp/extras/editor/PhysicsPlaySession.hpp"
 #include "threepp/extras/editor/SceneDocument.hpp"
 
 #include "threepp/objects/Group.hpp"
@@ -247,4 +249,43 @@ TEST_CASE("tearing the belts down mid-run leaves a healthy world") {
     // simply falls, which is not the assertion — not crashing is).
     for (int i = 0; i < 60; ++i) world.step(1.f / 60.f);
     CHECK(cargo->getGlobalPose().p.y < 1.f);
+}
+
+TEST_CASE("a conveyor session started again without a stop starts clean") {
+
+    // The controller stops only the sessions that did start, so one whose own
+    // start() threw is started again on the next Play over what it left: rollers
+    // and drums in a play copy that is gone, cleat bars, scrolled belts.
+    SceneDocument document;
+    auto conveyorNode = ObjectFactory::createConveyor(document.scene());
+    document.scene().add(conveyorNode);
+    const auto waypoints = ConveyorConfig::waypointNodes(*conveyorNode);
+    REQUIRE_FALSE(waypoints.empty());
+    ConveyorWaypointConfig cleats;
+    cleats.segKind = conveyor::SegKind::Cleats;
+    cleats.write(*waypoints.front());
+    ConveyorConfig::read(*conveyorNode).value().syncDerived(*conveyorNode);
+
+    const auto playBars = [&] {
+        int count = 0;
+        document.scene().traverse([&](Object3D& object) { count += object.name == "Cleat (play)"; });
+        return count;
+    };
+
+    PhysicsPlaySession physics;
+    ConveyorPlaySession conveyors;
+    conveyors.setPhysics(&physics);
+    physics.start(document.scene());
+
+    conveyors.start(document.scene());
+    const int bars = playBars();
+    REQUIRE(bars > 0);
+
+    conveyors.start(document.scene());
+    CHECK(playBars() == bars);
+    CHECK(conveyors.conveyorCount() == 1);
+
+    conveyors.stop();
+    physics.stop();
+    CHECK(playBars() == 0);
 }
