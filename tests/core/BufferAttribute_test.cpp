@@ -236,14 +236,50 @@ TEST_CASE("InterleavedBufferAttribute clones to a de-interleaved attribute with 
     CHECK(position.getX(0) == 0);
 }
 
-TEST_CASE("packedData is the array of a plain attribute and null for an interleaved one") {
+TEST_CASE("items() strides through packed and interleaved storage alike") {
 
     auto plain = FloatBufferAttribute::create(std::vector<float>{0, 1, 2, 3, 4, 5}, 3);
-    CHECK(plain->packedData() == plain->array().data());
+    const auto p = plain->items();
+    CHECK(p.data == plain->array().data());
+    CHECK(p.stride == 3);
+    CHECK(p.count == 2);
+    CHECK(p.data[1 * p.stride + 2] == 5);
 
+    // Two vertices of (x, y, z, u, v), stride 5; the uv starts at 3.
     auto buffer = InterleavedBuffer::create(std::vector<float>{0, 1, 2, 10, 11, 3, 4, 5, 12, 13}, 5);
-    InterleavedBufferAttribute position(buffer, 3, 0, false);
-    CHECK(position.packedData() == nullptr);
+    InterleavedBufferAttribute uv(buffer, 2, 3, false);
+    const auto u = uv.items();
+    CHECK(u.data == buffer->array().data() + 3);
+    CHECK(u.stride == 5);
+    CHECK(u.count == 2);
+    CHECK(u.data[1 * u.stride + 0] == 12);
+    CHECK(u.data[1 * u.stride + 1] == 13);
+}
+
+TEST_CASE("items() stops where a shrunk array ends") {
+
+    auto attr = FloatBufferAttribute::create(std::vector<float>{0, 1, 2, 3, 4, 5, 6, 7, 8}, 3);
+    REQUIRE(attr->count() == 3);
+
+    // count() still says 3; only one whole item is left to loop over.
+    attr->array().resize(5);
+    CHECK(attr->items().count == 1);
+
+    attr->array().clear();
+    CHECK(attr->items().count == 0);
+    CHECK(attr->items().data == nullptr);
+}
+
+TEST_CASE("A transform leaves an attribute without z alone") {
+
+    auto uv = FloatBufferAttribute::create(std::vector<float>{0.25f, 0.5f, 0.75f, 1.f}, 2);
+
+    Matrix4 m;
+    m.makeTranslation(1, 2, 3);
+    uv->applyMatrix4(m);
+    uv->transformDirection(m);
+
+    CHECK(uv->array() == std::vector<float>{0.25f, 0.5f, 0.75f, 1.f});
 }
 
 // The transforms used to count with the private count_, which an interleaved
@@ -275,9 +311,9 @@ TEST_CASE("InterleavedBufferAttribute transforms stride through the shared buffe
     CHECK(raw[9] == 13);
 }
 
-// A packed attribute is transformed by a direct loop over its array, an
-// interleaved one through the accessors; both must give the same bits.
-TEST_CASE("Direct and accessor transforms agree exactly") {
+// The same items, packed and interleaved, must transform to the same bits,
+// and the interleaved one must leave the values between its items alone.
+TEST_CASE("Packed and interleaved attributes transform alike") {
 
     const std::vector<float> xyz{0.3f, -1.7f, 2.9f, 4.1f, 0.05f, -3.3f, -0.6f, 7.25f, 1.125f};
 
@@ -296,8 +332,7 @@ TEST_CASE("Direct and accessor transforms agree exactly") {
     auto plain = FloatBufferAttribute::create(xyz, 3);
     auto buffer = InterleavedBuffer::create(strided, 4);
     InterleavedBufferAttribute interleaved(buffer, 3, 0, false);
-    REQUIRE(plain->packedData() != nullptr);
-    REQUIRE(interleaved.packedData() == nullptr);
+    REQUIRE(interleaved.items().stride == 4);
 
     for (auto* a : {static_cast<FloatBufferAttribute*>(plain.get()), static_cast<FloatBufferAttribute*>(&interleaved)}) {
         a->applyMatrix4(m);

@@ -77,32 +77,17 @@ namespace {
         return result;
     }
 
-    // An attribute's items as a packed run of at least `minItemSize` floats
-    // each (see TypedBufferAttribute::packedData), or null: the loops below
-    // index it directly and fall back to the accessors on null.
-    const float* packedFloats(const FloatBufferAttribute& attribute, int minItemSize = 3) {
+    // An item's first three components (see TypedBufferAttribute::items).
+    void loadXYZ(const float* item, Vector3& v) {
 
-        return attribute.itemSize() >= minItemSize ? attribute.packedData() : nullptr;
+        v.set(item[0], item[1], item[2]);
     }
 
-    float* packedFloats(FloatBufferAttribute& attribute, int minItemSize = 3) {
+    void storeXYZ(float* item, const Vector3& v) {
 
-        return attribute.itemSize() >= minItemSize ? attribute.packedData() : nullptr;
-    }
-
-    // Marked inline: RelWithDebInfo builds with /Ob1, which inlines nothing else.
-    inline void loadXYZ(const float* base, size_t stride, size_t item, Vector3& v) {
-
-        const float* p = base + item * stride;
-        v.set(p[0], p[1], p[2]);
-    }
-
-    inline void storeXYZ(float* base, size_t stride, size_t item, const Vector3& v) {
-
-        float* p = base + item * stride;
-        p[0] = v.x;
-        p[1] = v.y;
-        p[2] = v.z;
+        item[0] = v.x;
+        item[1] = v.y;
+        item[2] = v.z;
     }
 
     // The box around `position` and the geometry's position morph targets:
@@ -145,40 +130,24 @@ namespace {
     float farthestSq(const Vector3& center, const FloatBufferAttribute& points,
                      const FloatBufferAttribute* offsets, float maxSq) {
 
+        if (points.itemSize() < 3 || (offsets && offsets->itemSize() < 3)) return maxSq;
+
+        const auto p = points.items();
+        const auto q = offsets ? offsets->items() : AttributeItems<const float>{};
+        const float* const pd = p.data;
+        const float* const qd = q.data;
+        const size_t ps = p.stride;
+        const size_t qs = q.stride;
+        const size_t n = offsets ? std::min(p.count, q.count) : p.count;
+
         Vector3 v, o;
-        const auto n = static_cast<unsigned>(points.count());
+        for (size_t i = 0; i < n; i++) {
 
-        const float* p = packedFloats(points);
-        const float* q = offsets && offsets->count() >= points.count() ? packedFloats(*offsets) : nullptr;
+            loadXYZ(pd + i * ps, v);
 
-        if (p && (!offsets || q)) {
+            if (qd) {
 
-            const size_t ps = points.itemSize();
-            const size_t qs = offsets ? offsets->itemSize() : 0;
-
-            for (unsigned i = 0; i < n; i++) {
-
-                loadXYZ(p, ps, i, v);
-
-                if (q) {
-
-                    loadXYZ(q, qs, i, o);
-                    v.add(o);
-                }
-
-                maxSq = std::max(maxSq, center.distanceToSquared(v));
-            }
-
-            return maxSq;
-        }
-
-        for (unsigned i = 0; i < n; i++) {
-
-            points.setFromBufferAttribute(v, i);
-
-            if (offsets) {
-
-                offsets->setFromBufferAttribute(o, i);
+                loadXYZ(qd + i * qs, o);
                 v.add(o);
             }
 
@@ -534,31 +503,20 @@ void BufferGeometry::normalizeNormals() {
 
     auto normals = getAttribute<float>("normal");
 
-    if (!normals) return;
+    if (!normals || normals->itemSize() < 3) return;
+
+    const auto items = normals->items();
+    float* const data = items.data;
+    const size_t stride = items.stride;
 
     Vector3 _vector{};
+    for (size_t i = 0, n = items.count; i < n; i++) {
 
-    if (float* n = packedFloats(*normals)) {
+        float* item = data + i * stride;
 
-        const size_t stride = normals->itemSize();
-
-        for (size_t i = 0, il = normals->count(); i < il; i++) {
-
-            loadXYZ(n, stride, i, _vector);
-            _vector.normalize();
-            storeXYZ(n, stride, i, _vector);
-        }
-
-        return;
-    }
-
-    for (int i = 0, il = normals->count(); i < il; i++) {
-
-        normals->setFromBufferAttribute(_vector, i);
-
+        loadXYZ(item, _vector);
         _vector.normalize();
-
-        normals->setXYZ(i, _vector.x, _vector.y, _vector.z);
+        storeXYZ(item, _vector);
     }
 }
 
@@ -713,123 +671,73 @@ void BufferGeometry::computeVertexNormals() {
             this->setAttribute("normal", FloatBufferAttribute::create(std::vector<float>(positionAttribute->count() * 3), 3));
             normalAttribute = this->getAttribute<float>("normal");
 
-        } else {
+        } else if (normalAttribute->itemSize() >= 3) {
 
             // reset existing normals to zero
 
-            if (float* n = packedFloats(*normalAttribute)) {
+            const auto normals = normalAttribute->items();
+            float* const data = normals.data;
+            const size_t stride = normals.stride;
+            const Vector3 zero;
 
-                const Vector3 zero;
-                const size_t stride = normalAttribute->itemSize();
+            for (size_t i = 0, n = normals.count; i < n; i++) {
 
-                for (size_t i = 0, il = normalAttribute->count(); i < il; i++) {
-
-                    storeXYZ(n, stride, i, zero);
-                }
-
-            } else {
-
-                for (unsigned i = 0, il = normalAttribute->count(); i < il; i++) {
-
-                    normalAttribute->setXYZ(i, 0, 0, 0);
-                }
+                storeXYZ(data + i * stride, zero);
             }
         }
+
+        // Positions and normals both need x, y and z.
+        if (positionAttribute->itemSize() < 3 || normalAttribute->itemSize() < 3) return;
+
+        const auto positions = positionAttribute->items();
+        const auto normals = normalAttribute->items();
+        const float* const P = positions.data;
+        float* const N = normals.data;
+        const size_t ps = positions.stride;
+        const size_t ns = normals.stride;
 
         Vector3 pA, pB, pC;
         Vector3 nA, nB, nC;
         Vector3 cb, ab;
 
-        // Direct loops over the arrays when all of them are packed; the
-        // accessor loops further down do the same arithmetic otherwise.
-        const float* P = packedFloats(*positionAttribute);
-        float* N = packedFloats(*normalAttribute);
-        const unsigned int* I = index && index->itemSize() == 1 ? index->packedData() : nullptr;
+        // indexed elements
 
-        if (P && N && (!index || I)) {
-
-            const size_t ps = positionAttribute->itemSize();
-            const size_t ns = normalAttribute->itemSize();
-
-            if (index) {
-
-                for (unsigned i = 0, il = index->count() - index->count() % 3; i < il; i += 3) {
-
-                    const auto vA = I[i + 0];
-                    const auto vB = I[i + 1];
-                    const auto vC = I[i + 2];
-
-                    loadXYZ(P, ps, vA, pA);
-                    loadXYZ(P, ps, vB, pB);
-                    loadXYZ(P, ps, vC, pC);
-
-                    cb.subVectors(pC, pB);
-                    ab.subVectors(pA, pB);
-                    cb.cross(ab);
-
-                    // All three read before any is written, as below: a
-                    // triangle that repeats a vertex adds to it once.
-                    loadXYZ(N, ns, vA, nA);
-                    loadXYZ(N, ns, vB, nB);
-                    loadXYZ(N, ns, vC, nC);
-
-                    nA.add(cb);
-                    nB.add(cb);
-                    nC.add(cb);
-
-                    storeXYZ(N, ns, vA, nA);
-                    storeXYZ(N, ns, vB, nB);
-                    storeXYZ(N, ns, vC, nC);
-                }
-
-            } else {
-
-                for (unsigned i = 0, il = positionAttribute->count() - positionAttribute->count() % 3; i < il; i += 3) {
-
-                    loadXYZ(P, ps, i + 0, pA);
-                    loadXYZ(P, ps, i + 1, pB);
-                    loadXYZ(P, ps, i + 2, pC);
-
-                    cb.subVectors(pC, pB);
-                    ab.subVectors(pA, pB);
-                    cb.cross(ab);
-
-                    storeXYZ(N, ns, i + 0, cb);
-                    storeXYZ(N, ns, i + 1, cb);
-                    storeXYZ(N, ns, i + 2, cb);
-                }
-            }
-
-        } else if (index) {
+        if (index) {
 
             // Whole triangles only, as in the non-indexed branch below: an
             // index count that is not a multiple of 3 would read one or two
             // entries past the end of the index.
-            for (unsigned i = 0, il = index->count() - index->count() % 3; i < il; i += 3) {
+            const auto indices = index->items();
+            const unsigned int* const I = indices.data;
+            const size_t is = indices.stride;
 
-                auto vA = index->getX(i + 0);
-                auto vB = index->getX(i + 1);
-                auto vC = index->getX(i + 2);
+            for (size_t i = 0, il = indices.count - indices.count % 3; i < il; i += 3) {
 
-                positionAttribute->setFromBufferAttribute(pA, vA);
-                positionAttribute->setFromBufferAttribute(pB, vB);
-                positionAttribute->setFromBufferAttribute(pC, vC);
+                const size_t vA = I[(i + 0) * is];
+                const size_t vB = I[(i + 1) * is];
+                const size_t vC = I[(i + 2) * is];
+
+                loadXYZ(P + vA * ps, pA);
+                loadXYZ(P + vB * ps, pB);
+                loadXYZ(P + vC * ps, pC);
 
                 cb.subVectors(pC, pB);
                 ab.subVectors(pA, pB);
                 cb.cross(ab);
 
-                normalAttribute->setFromBufferAttribute(nA, vA);
-                normalAttribute->setFromBufferAttribute(nB, vB);
-                normalAttribute->setFromBufferAttribute(nC, vC);
+                // All three read before any is written: a triangle that
+                // repeats a vertex adds to it once.
+                loadXYZ(N + vA * ns, nA);
+                loadXYZ(N + vB * ns, nB);
+                loadXYZ(N + vC * ns, nC);
 
                 nA.add(cb);
                 nB.add(cb);
                 nC.add(cb);
 
-                normalAttribute->setXYZ(vA, nA.x, nA.y, nA.z);
-                normalAttribute->setXYZ(vB, nB.x, nB.y, nB.z);
-                normalAttribute->setXYZ(vC, nC.x, nC.y, nC.z);
+                storeXYZ(N + vA * ns, nA);
+                storeXYZ(N + vB * ns, nB);
+                storeXYZ(N + vC * ns, nC);
             }
 
         } else {
@@ -839,20 +747,21 @@ void BufferGeometry::computeVertexNormals() {
             // triangle (e.g. a non-triangle-mode glTF primitive misread as
             // a triangle list) would otherwise read 1-2 vertices past the
             // end of positionAttribute.
+            const size_t vertices = std::min(positions.count, normals.count);
 
-            for (unsigned i = 0, il = positionAttribute->count() - positionAttribute->count() % 3; i < il; i += 3) {
+            for (size_t i = 0, il = vertices - vertices % 3; i < il; i += 3) {
 
-                positionAttribute->setFromBufferAttribute(pA, i + 0);
-                positionAttribute->setFromBufferAttribute(pB, i + 1);
-                positionAttribute->setFromBufferAttribute(pC, i + 2);
+                loadXYZ(P + (i + 0) * ps, pA);
+                loadXYZ(P + (i + 1) * ps, pB);
+                loadXYZ(P + (i + 2) * ps, pC);
 
                 cb.subVectors(pC, pB);
                 ab.subVectors(pA, pB);
                 cb.cross(ab);
 
-                normalAttribute->setXYZ(i + 0, cb.x, cb.y, cb.z);
-                normalAttribute->setXYZ(i + 1, cb.x, cb.y, cb.z);
-                normalAttribute->setXYZ(i + 2, cb.x, cb.y, cb.z);
+                storeXYZ(N + (i + 0) * ns, cb);
+                storeXYZ(N + (i + 1) * ns, cb);
+                storeXYZ(N + (i + 2) * ns, cb);
             }
         }
 
