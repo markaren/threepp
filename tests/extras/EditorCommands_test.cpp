@@ -533,6 +533,39 @@ TEST_CASE("lowering the byte limit prunes on the spot", "[editor]") {
     CHECK(first.use_count() == 1);
 }
 
+TEST_CASE("the bytes a command owns count against the budget", "[editor]") {
+
+    // A command holding copies the scene no longer has (a terrain edit keeps
+    // both generations of its heights and albedo) is charged for them.
+    struct OwnedCopy: Command {
+        explicit OwnedCopy(std::size_t bytes): bytes(bytes) {}
+        void redo() override {}
+        void undo() override {}
+        [[nodiscard]] std::string name() const override { return "Copy " + std::to_string(bytes); }
+        bool mergeWith(const Command&) override { return false; }
+        [[nodiscard]] std::size_t ownedBytes() const override { return bytes; }
+        std::size_t bytes;
+    };
+
+    CommandStack stack(CommandStack::defaultLimit, 250);
+    std::vector<std::string> prunedNames;
+    std::size_t prunedBytes = 0;
+    stack.onPrune([&](const std::vector<std::string>& dropped, std::size_t bytes) {
+        prunedNames.insert(prunedNames.end(), dropped.begin(), dropped.end());
+        prunedBytes += bytes;
+    });
+
+    stack.execute(std::make_unique<OwnedCopy>(100));
+    stack.execute(std::make_unique<OwnedCopy>(101));
+    CHECK(stack.retainedBytes() == 201);
+
+    stack.execute(std::make_unique<OwnedCopy>(102));
+    CHECK(prunedNames == std::vector<std::string>{"Copy 100"});
+    CHECK(prunedBytes == 100);
+    CHECK(stack.undoCount() == 2);
+    CHECK(stack.retainedBytes() == 203);
+}
+
 TEST_CASE("an ordinary editing session retains nothing", "[editor]") {
 
     auto scene = Scene::create();

@@ -40,7 +40,7 @@ void EditorApp::drawMenuBar() {
 
             if (ImGui::BeginMenu("Open Recent", editable && !settings_.recentFiles().empty())) {
                 for (const auto& recent : settings_.recentFiles()) {
-                    if (ImGui::MenuItem(recent.c_str())) {
+                    if (ImGui::MenuItem(toUtf8(std::filesystem::path(recent)).c_str())) {
                         if (document_.dirty()) {
                             pendingAction_ = PendingAction::OpenPath;
                             pendingPath_ = recent;
@@ -83,7 +83,7 @@ void EditorApp::drawMenuBar() {
                 // proposes .json first, an untitled one the archive.
                 fileBrowser_.open("Save Scene As", FileBrowser::Mode::Save,
                                   settings_.sceneDir, formats::scenesFor(document_.path()),
-                                  document_.hasPath() ? document_.path().filename().string()
+                                  document_.hasPath() ? toUtf8(document_.path().filename())
                                                       : untitledSceneFileName());
             }
 
@@ -93,7 +93,7 @@ void EditorApp::drawMenuBar() {
                 // unsaved-changes mark.
                 if (ImGui::MenuItem("three.js JSON...")) {
                     pendingDialog_ = PendingDialog::ExportJson;
-                    const auto stem = document_.hasPath() ? document_.path().stem().string()
+                    const auto stem = document_.hasPath() ? toUtf8(document_.path().stem())
                                                           : std::string("scene");
                     fileBrowser_.open("Export three.js JSON", FileBrowser::Mode::Save,
                                       settings_.sceneDir, {".json"}, stem + ".json");

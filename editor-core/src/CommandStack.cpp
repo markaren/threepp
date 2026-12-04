@@ -56,6 +56,11 @@ namespace {
                 if (isUndo) held[it->second].newestUndo = position;
                 else held[it->second].newestRedo = position;
             }
+
+            // A command's own copies are held by it alone: one entry each.
+            if (const auto bytes = command.ownedBytes(); bytes > 0) {
+                held.push_back(Held{bytes, isUndo ? position : kNoIndex, isUndo ? kNoIndex : position});
+            }
         };
 
         for (std::size_t i = 0; i < undo.size(); ++i) note(*undo[i], i, true);
@@ -359,12 +364,15 @@ void CommandStack::trim() {
     // pays one virtual call per erased entry and nothing else.
     std::vector<std::string> dropped;
     std::vector<Object3D*> roots;
+    bool ownsAnything = false;
     for (std::size_t i = 0; i < excess; ++i) {
 
         dropped.push_back(undo_[i]->name());
         undo_[i]->retainedRoots(roots);
+        ownsAnything = ownsAnything || undo_[i]->ownedBytes() > 0;
     }
-    const bool holdsAnything = std::any_of(roots.begin(), roots.end(),
+    const bool holdsAnything = ownsAnything ||
+                               std::any_of(roots.begin(), roots.end(),
                                            [](const Object3D* root) { return root && !root->parent; });
     const std::size_t before = holdsAnything ? retainedBytes() : 0;
 

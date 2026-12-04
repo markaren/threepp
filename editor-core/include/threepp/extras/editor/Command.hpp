@@ -66,6 +66,11 @@ namespace threepp::editor {
         // the stack counts once.
         virtual void retainedRoots(std::vector<Object3D*>& out) const {}
 
+        // Bytes this command keeps alive outside any scene subtree: a copy of
+        // data the scene no longer holds, such as a terrain's previous heights.
+        // Charged to the byte budget like a detached subtree, once per command.
+        [[nodiscard]] virtual std::size_t ownedBytes() const { return 0; }
+
         // The scene graph this command was recorded against has been swapped
         // for an equivalent one (play-stop snapshot restore) and every pointer
         // into the old graph is dangling. Re-resolve the targets by uuid
@@ -159,8 +164,9 @@ namespace threepp::editor {
 
         // Bytes the history is keeping alive right now: the sum over the DETACHED
         // subtrees its commands hold, each counted once (see retainedRoots and
-        // retainedSubtreeBytes). Zero for an ordinary editing session — a command
-        // that changed a value holds nothing.
+        // retainedSubtreeBytes), plus what each command owns (ownedBytes). Zero
+        // for an ordinary editing session — a command that changed a value holds
+        // nothing.
         [[nodiscard]] std::size_t retainedBytes() const;
 
         [[nodiscard]] std::size_t byteLimit() const { return byteLimit_; }

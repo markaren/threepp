@@ -182,6 +182,15 @@ else ()
     message(STATUS "editor scripting not built, skipping EditorScriptPlay_test..")
 endif ()
 
+# The editor's file dialog, compiled from its source: listing a folder needs no
+# ImGui frame, only its headers. Present when the editor is being built.
+if (TARGET threepp_editor)
+    add_test_executable(EditorFileBrowser_test)
+    target_sources(EditorFileBrowser_test PRIVATE "${PROJECT_SOURCE_DIR}/apps/editor/FileBrowser.cpp")
+    target_include_directories(EditorFileBrowser_test PRIVATE "${PROJECT_SOURCE_DIR}/apps/editor")
+    target_link_libraries(EditorFileBrowser_test PRIVATE imgui::imgui)
+endif ()
+
 # threepp_player's core — the play runtime with no window on it. Its own library
 # for exactly this reason (apps/player/CMakeLists.txt), so the test drives the
 # code the binary runs. Linking it carries the PhysX and Python gates it was

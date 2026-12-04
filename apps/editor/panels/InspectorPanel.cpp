@@ -3649,6 +3649,18 @@ void EditorApp::drawTextSection(Object3D& object) {
 
 namespace {
 
+    // Terrain attributes are all float.
+    std::size_t geometryBytes(const BufferGeometry* geometry) {
+
+        if (!geometry) return 0;
+        std::size_t bytes = 0;
+        for (const auto& [name, attribute] : geometry->getAttributes()) {
+            if (attribute) bytes += static_cast<std::size_t>(attribute->count()) * attribute->itemSize() * sizeof(float);
+        }
+        if (const auto* index = geometry->getIndex()) bytes += static_cast<std::size_t>(index->count()) * sizeof(int);
+        return bytes;
+    }
+
     // A terrain parameter edit, as ONE undo entry that restores the exact
     // heights it replaced.
     //
@@ -3682,6 +3694,13 @@ namespace {
         // drop the middle one's geometry on the floor. Slider DRAGS still
         // coalesce, because the inspector only commits on release.
         bool mergeWith(const Command&) override { return false; }
+
+        // Both albedo copies are this entry's alone. Of the two geometries only
+        // the replaced one is: the mesh, or the next edit, holds the other.
+        [[nodiscard]] std::size_t ownedBytes() const override {
+
+            return before_.albedo.size() + after_.albedo.size() + geometryBytes(before_.geometry.get());
+        }
 
         [[nodiscard]] bool rebind(Object3D& root) override {
 
@@ -3724,6 +3743,12 @@ namespace {
 
 }// namespace
 
+struct EditorApp::TerrainDrag {
+    std::string uuid;
+    std::string label;
+    TerrainEditCommand::Snapshot before;
+};
+
 void EditorApp::commitTerrain(Object3D& object, const TerrainConfig& before,
                               const TerrainConfig& after, const std::string& label) {
 
@@ -3762,6 +3787,44 @@ void EditorApp::drawTerrainSection(Object3D& object) {
         commitTerrain(*target, config, after, label);
     };
 
+    // A drag re-bakes on every changed frame but records ONE undo entry, from
+    // where it began, when it is let go: an entry holds whole snapshots of the
+    // heights and the albedo, and one per frame was megabytes a frame. Called
+    // right after its widget, whose item state it reads. A change with no drag
+    // seen starting commits at once, as any other edit.
+    const auto dragged = [&](bool changed, TerrainConfig after, const std::string& label) {
+        after.eroded = false;
+        const bool activated = ImGui::IsItemActivated() && !isPlaying();
+        const auto start = [&](const TerrainConfig& from) {
+            terrainDrag_ = std::make_shared<TerrainDrag>(
+                    TerrainDrag{target->uuid, label, snapshotTerrain(*target, from)});
+        };
+        const auto ours = [&] {
+            return terrainDrag_ && terrainDrag_->uuid == target->uuid && terrainDrag_->label == label;
+        };
+        if (activated && !ours()) start(config);
+        const bool dragging = ours();
+        if (changed) {
+            if (dragging) {
+                TerrainConfig::rebuild(*target, config, after);
+                document_.setDirty(true);
+            } else {
+                commit(std::move(after), label);
+            }
+        }
+        if (dragging && ImGui::IsItemDeactivated()) {
+            const auto drag = std::exchange(terrainDrag_, nullptr);
+            const auto now = TerrainConfig::read(*target).value_or(config);
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                commands_.push(std::make_unique<TerrainEditCommand>(
+                        *target, std::move(drag->before), snapshotTerrain(*target, now), label));
+            }
+            // A colour edit can hand over from one of its fields to the next
+            // within one frame: the next drag starts where this one ended.
+            if (activated) start(now);
+        }
+    };
+
     // Pointer-to-member widgets, TreeConfig's reason verbatim: the generator has
     // forty knobs and forty hand-inlined transaction dances is how one of them
     // ends up silently missing its beginTransaction.
@@ -3769,31 +3832,25 @@ void EditorApp::drawTerrainSection(Object3D& object) {
                                  float min, float max, const char* format = "%.2f") {
         float value = config.params.*field;
         const bool changed = ImGui::SliderFloat(label, &value, min, max, format);
-        committed(commands_, changed, [&] {
-            auto after = config;
-            after.params.*field = std::clamp(value, min, max);
-            commit(std::move(after), std::string("Terrain ") + label);
-        });
+        auto after = config;
+        after.params.*field = std::clamp(value, min, max);
+        dragged(changed, std::move(after), std::string("Terrain ") + label);
     };
 
     const auto sliderInt = [&](const char* label, int TerrainParams::* field, int min, int max) {
         int value = config.params.*field;
         const bool changed = ImGui::SliderInt(label, &value, min, max);
-        committed(commands_, changed, [&] {
-            auto after = config;
-            after.params.*field = std::clamp(value, min, max);
-            commit(std::move(after), std::string("Terrain ") + label);
-        });
+        auto after = config;
+        after.params.*field = std::clamp(value, min, max);
+        dragged(changed, std::move(after), std::string("Terrain ") + label);
     };
 
     const auto colorEdit = [&](const char* label, std::array<float, 3> TerrainParams::* field) {
         std::array<float, 3> value = config.params.*field;
         const bool changed = ImGui::ColorEdit3(label, value.data());
-        committed(commands_, changed, [&] {
-            auto after = config;
-            after.params.*field = value;
-            commit(std::move(after), std::string("Terrain ") + label);
-        });
+        auto after = config;
+        after.params.*field = value;
+        dragged(changed, std::move(after), std::string("Terrain ") + label);
     };
 
     ImGui::PushItemWidth(-110 * contentScale_);
