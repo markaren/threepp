@@ -233,6 +233,10 @@ bool PlanarReflection::render(Renderer& renderer, Object3D& scene, Camera& camer
     auto& impl = *pimpl_;
 
     camera.updateMatrixWorld();
+    // This pass's own: what an earlier one left out may have been hidden by its
+    // owner or destroyed since, and the restore below sets it visible.
+    impl.farHidden.clear();
+
     if (!impl.placeCamera(camera, options.farDistance)) return false;
 
     impl.ensureTarget(renderer, options.resolutionScale);
@@ -276,7 +280,6 @@ bool PlanarReflection::render(Renderer& renderer, Object3D& scene, Camera& camer
         object->visible = false;
     }
     if (options.farDistance > 0) {
-        impl.farHidden.clear();
         hideBeyond(scene, impl.virtualCamera.position, options.farDistance, impl.farHidden);
     }
 

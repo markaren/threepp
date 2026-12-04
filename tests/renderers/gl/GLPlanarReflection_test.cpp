@@ -65,6 +65,21 @@ TEST_CASE("PlanarReflection: a mesh that is not frustum culled is never left out
     CHECK(mirror.culled() == 0);
 }
 
+TEST_CASE("PlanarReflection: a pass without a far limit leaves what an earlier pass left out alone", "[reflection]") {
+
+    Mirror mirror;
+    auto far = boxAt(-500.f);
+    mirror.scene->add(far);
+    REQUIRE(mirror.culled() == 1);
+
+    // Its owner hides it after that pass. A pass with no far limit must not show it
+    // again: the object it would have touched may as well be gone by then.
+    far->visible = false;
+    mirror.reflection.options.farDistance = 0.f;
+    CHECK(mirror.culled() == 0);
+    CHECK_FALSE(far->visible);
+}
+
 TEST_CASE("PlanarReflection: an instanced mesh is judged by where its instances are", "[reflection]") {
 
     // The mesh's own origin is 200 m away; its one instance is moved back to the middle of the scene.
