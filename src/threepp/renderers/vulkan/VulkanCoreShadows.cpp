@@ -87,9 +87,14 @@ namespace threepp {
     // entry's static/dynamic and casts-off bits, FNV-1a over the entry walk. A
     // frozen cascade box is valid for one value of it: a mesh that starts or
     // stops moving or casting, is hidden or shown, or a scene rebuild, changes
-    // it and redraws the cache. The bits name no mesh, geometry or material,
-    // so the events that can swap those at equal bits are counted in: every
-    // structural rebuild and slot edit, and every instance class change.
+    // it and redraws the cache. The bits alone name no caster, so each shown
+    // entry's mesh, geometry and material ids and its material's class
+    // (opacity, cutout) go in too: a slot edit can put another caster at an
+    // unchanged index with unchanged bits, and a structural rebuild can lay
+    // out another scene the same way. Only what the maps draw counts: a hidden
+    // mesh admitted, a texture landing or a ray-only class flip changes no
+    // shown caster, and each redraw of the cached maps costs a frame its
+    // shadow pass.
     uint64_t VulkanRenderer::Impl::shadowStaticHash() {
         uint64_t h = 1469598103934665603ull;
         const auto mix = [&](uint64_t v) {
@@ -98,8 +103,6 @@ namespace threepp {
         };
         mix(static_cast<uint64_t>(lastVisibleEntries_.size()));
         mix(tlasStats_.structuralRebuilds);
-        mix(tlasStats_.slotEdits);
-        mix(shadowCasterClassEpoch_);
         // A crossfade handing the shadow to its other level changes the
         // static casters without moving anything.
         mix(static_cast<uint64_t>(lodFadeCastEpoch_));
@@ -111,6 +114,20 @@ namespace threepp {
             const auto& sp = entrySpans_[s];
             mix(sp.hidden ? 0x9e3779b97f4a7c15ull : 0x7f4a7c159e3779b9ull);
             if (sp.hidden) continue;
+            // Which caster the span draws, once per span: its entries are one
+            // mesh's (its instances), with one geometry and one material.
+            if (sp.count > 0u) {
+                const uint32_t i0 = sp.first;
+                if (i0 < prevSceneFingerprint.size()) {
+                    const auto& fp = prevSceneFingerprint[i0];
+                    mix((static_cast<uint64_t>(fp.meshId) << 32) | fp.geomId);
+                    mix(fp.matId);
+                }
+                if (i0 < geomDescsCached_.size()) {
+                    const MaterialDesc& md = entryMat(i0);
+                    mix((static_cast<uint64_t>(tlasInstanceFlags(md)) << 1) | (alphaMaskGroup(md) ? 1ull : 0ull));
+                }
+            }
             for (uint32_t j = 0; j < sp.count; ++j) {
                 const uint32_t i   = sp.first + j;
                 const bool     dyn = shadowCasterDynamic(i);

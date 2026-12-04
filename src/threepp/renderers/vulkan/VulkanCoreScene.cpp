@@ -3825,7 +3825,6 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
             if (classifyCutoutFar(rayCamPos)) instClassChanged = true;
             profCutout.stop();
             if (rayShadowChanged) instClassChanged = true;
-            if (instClassChanged) ++shadowCasterClassEpoch_;
             const bool tlasRowsStale = !matricesSame || bonesDirtyAny || displacedDirtyAny || grassDirtyAny || tetDirtyAny || geomDirtyAny || morphDirtyAny || interopDirtyAny || blasRefsChanged_ || instClassChanged;
             // No ray query: no TLAS, so no instances to fill.
             if (tlasRowsStale && ctx->rayQuerySupported()) {
