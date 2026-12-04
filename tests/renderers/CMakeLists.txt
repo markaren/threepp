@@ -417,6 +417,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # the same canvas afterwards presents through a callback of its own.
     add_vulkan_test(VulkanRendererLifetime_test)
 
+    # A renderer whose construction fails (a headless canvas larger than any
+    # storage image) throws, undoes the steps it had made, and a renderer made
+    # afterwards draws (headless, validation on).
+    add_vulkan_test(VulkanConstructFailure_test)
+
     # The GPU event camera's stream and visualisation readbacks, from the first
     # frames after it is switched on, regrown or resized: no events and no
     # overflow where the GPU has written nothing yet.
@@ -464,6 +469,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # splat sets must follow the grown tile-range buffer (headless). Only the
     # validation layer sees a set naming a destroyed buffer, so it runs strict.
     add_vulkan_test(VulkanSplatViewGrow_test ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
+
+    # A splat cloud over the tile-expansion budget, with a small cloud drawn
+    # after it, gets the budget grown and is drawn whole (headless).
+    add_vulkan_test(VulkanSplatTwoClouds_test)
 
     # setViewSplats asked again every frame costs nothing (no boundary work, so no
     # device wait), a view refused a slot says so once, and takes the next one

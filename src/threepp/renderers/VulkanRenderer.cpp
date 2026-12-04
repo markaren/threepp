@@ -521,7 +521,7 @@ namespace threepp {
             // destructor would take that one out.
             if (link.expired() || !pimpl_) return;
             pimpl_->endFrame();
-            pimpl_->frameEndedByReadback_ = false;
+            pimpl_->frameClosed_ = Impl::FrameClosed::No;
             // An iteration of the canvas loop that rendered nothing: the
             // loop is running all the same, so the window is not kept back.
             pimpl_->revealWindow();
@@ -553,24 +553,40 @@ namespace threepp {
         // none of the census's nodes any more.
         core()->sceneCensus_.root = nullptr;
 
+        // A minimised window: no swapchain image to draw into until it is
+        // restored. Drop the frame instead of waiting for the window, so the
+        // caller's own loop (physics, ROS, Python) runs on and a close while
+        // minimised reaches the canvas loop's should-close test. The dropped
+        // frame still takes about a frame's time, once per canvas iteration
+        // (events wake it at once): with no present to pace it, the loop would
+        // otherwise spin a core for as long as the window stays minimised.
+        if (core()->frameState_ == Impl::FrameState::Idle && core()->swapchainSuspended()) {
+            const bool inLoop = core()->canvas.isInsideAnimateLoop();
+            if (!inLoop || core()->frameClosed_ != Impl::FrameClosed::Dropped) glfwWaitEventsTimeout(1.0 / 60.0);
+            if (inLoop) core()->frameClosed_ = Impl::FrameClosed::Dropped;
+            return;
+        }
+
         // The upscaler this frame goes through exists before the scene build
         // reads which one it is (it is made at the first frame that wants it).
         core()->resolveUpscalers();
 
-        // A readback already finished this canvas iteration's frame (see
-        // readRGBPixels). An ortho HUD pass or a split-screen pane only ever
-        // extends an open frame; from Idle it would open one of its own, the
-        // HUD over a cleared image, presented right after the scene. Drop the
-        // pass instead: the frame on screen stays whole, and the caller is told
-        // which two lines to swap.
-        if (core()->frameEndedByReadback_ &&
+        // This canvas iteration's frame is already over: a readback finished
+        // it (see readRGBPixels), or it was dropped. An ortho HUD pass or a
+        // split-screen pane only ever extends an open frame; from Idle it would
+        // open one of its own, the HUD over a cleared image, presented right
+        // after the scene. Drop the pass instead: the frame on screen stays
+        // whole, and after a readback the caller is told which two lines to swap.
+        if (core()->frameClosed_ != Impl::FrameClosed::No &&
             (camera.is<OrthographicCamera>() ||
              (core()->scissorTest && core()->scissor.z >= 1.f && core()->scissor.w >= 1.f))) {
-            THREEPP_LOG_ONCE(vulkan::kLogOverlay, Warn)
-                    << "render() of an overlay pass (HUD camera or scissored pane) after "
-                       "readRGBPixels() / writeFramebuffer() in the same frame is skipped: the "
-                       "readback finished the frame, so there is nothing left to draw onto. "
-                       "Render it before the readback.";
+            if (core()->frameClosed_ == Impl::FrameClosed::ByReadback) {
+                THREEPP_LOG_ONCE(vulkan::kLogOverlay, Warn)
+                        << "render() of an overlay pass (HUD camera or scissored pane) after "
+                           "readRGBPixels() / writeFramebuffer() in the same frame is skipped: the "
+                           "readback finished the frame, so there is nothing left to draw onto. "
+                           "Render it before the readback.";
+            }
             return;
         }
 
@@ -873,7 +889,8 @@ namespace threepp {
             }
             impl.holdResizeForReadback_ = false;
             if (impl.needsResize) impl.resizeHeldByReadback_ = true;
-            impl.frameEndedByReadback_ = impl.canvas.isInsideAnimateLoop();
+            impl.frameClosed_ = impl.canvas.isInsideAnimateLoop() ? Impl::FrameClosed::ByReadback
+                                                                  : Impl::FrameClosed::No;
         }
 
     }// namespace

@@ -961,6 +961,16 @@ namespace threepp {
             windowRevealed_ = true;
             canvas.showWindow();// a headless canvas stays hidden
         }
+        // A minimised window: its framebuffer is 0x0, and no swapchain can be
+        // made at that extent. Frames are dropped while this holds (render())
+        // and the swapchain is recreated once it does not. An offscreen ring
+        // has no window to minimise.
+        [[nodiscard]] bool swapchainSuspended() const {
+            if (ctx->offscreen()) return false;
+            int w = 0, h = 0;
+            glfwGetFramebufferSize(static_cast<GLFWwindow*>(canvas.windowPtr()), &w, &h);
+            return w == 0 || h == 0;
+        }
         // An external upscaler (FSR/DLSS) compiled in AND created (available).
         // Gates the HDR-mode plumbing both reuse — hdrOut_ stays allocated
         // regardless of the runtime toggles, so setFsr/setDlss never need a
@@ -1492,6 +1502,10 @@ namespace threepp {
         void reportDeformPlacement();
 
         ~Impl();
+        // The destructor's whole teardown (null-safe throughout). Also run by a
+        // constructor that throws part way, before the members' own destructors
+        // take the context (allocator, device) down under what it had made.
+        void releaseDeviceObjects();
 
         void createCommandResources();
 

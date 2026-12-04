@@ -15,6 +15,18 @@ namespace threepp {
 
 
 VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
+            // A step below that throws leaves this object unconstructed, so
+            // ~Impl never runs, and the members' own destructors would take the
+            // context (allocator, device) down under every raw handle made
+            // before the throw. Release those first, as the destructor does.
+            struct Unwind {
+                Impl& self;
+                bool  armed = true;
+                ~Unwind() {
+                    if (armed) self.releaseDeviceObjects();
+                }
+            } unwind{*this};
+
             // The PRIMARY view. Created before anything else touches a
             // per-view resource, because view() dereferences curView_
             // unconditionally — every createXxx below allocates into it.
@@ -241,6 +253,7 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
             if (vulkan::env::flag("THREEPP_VK_MEMDUMP")) {
                 dumpMemoryStats("post-init");
             }
+            unwind.armed = false;
         }
 
 namespace {
@@ -263,6 +276,10 @@ namespace {
 }// namespace
 
 VulkanRenderer::Impl::~Impl() {
+            releaseDeviceObjects();
+        }
+
+void VulkanRenderer::Impl::releaseDeviceObjects() {
             ExitTimer et;
 
             if (!ctx) return;

@@ -754,6 +754,14 @@ void VulkanRenderer::Impl::reallocateRenderExtentResources() {
         }
 
 void VulkanRenderer::Impl::recreateSwapchainAndDescriptors() {
+            // A minimised window: no swapchain can be made at its 0x0 extent.
+            // Keep the old one and owe the recreate (needsResize): render()
+            // drops frames until the window is back, and the first present
+            // after that makes it.
+            if (swapchainSuspended()) {
+                needsResize = true;
+                return;
+            }
             // Logged because a recreate reallocates the render-extent resources
             // and with them every temporal history: a run that recreates and a
             // run that does not cannot agree on a frame afterwards. The present
@@ -1659,6 +1667,30 @@ void VulkanRenderer::Impl::endFrame() {
             acquireSemPending_[currentFrame] = false;// consumed by the submit above
             swapImagesHoldFrame_ = true;
 
+            // Advance serial + slot together, only on a SUBMITTED frame. A
+            // failed acquire returns before endFrame(), so serial never runs
+            // ahead of slot — keeping the retire queue's serial↔slot fence
+            // invariant exact (VulkanRetireQueue.hpp). Here, before the present
+            // and any swapchain recreate, not after: a present error or a
+            // recreate that throws must find this frame closed, or the next
+            // render() records into and resubmits a command buffer still pending.
+            ++frameSerial_;
+            // The scene-built dump runs before the first frame records, so the
+            // per-frame tables (draw info, indirect commands, motion matrices)
+            // do not exist yet: dump once more after a few frames.
+            if (frameSerial_ == 8) {
+                static const bool memDump = vulkan::env::flag("THREEPP_VK_MEMDUMP");
+                if (memDump) dumpMemoryStats("frame-8");
+            }
+            // Same cadence for the 3D-overlay line cache's lastTouch clock, so
+            // its stale sweep has a monotonic reference. It previously sat at 0
+            // forever, which made every entry look freshly touched and meant the
+            // cache only ever grew.
+            ++overlayFrameCounter_;
+            sweepLineGeomCache();
+            currentFrame  = (currentFrame + 1) % kFramesInFlight;
+            frameState_   = FrameState::Idle;
+
             if (suppressPresent) {
                 // Nothing to present to. The image stays app-owned in PRESENT_SRC
                 // (recordOverlayAndPresentTransition left it there, which is what
@@ -1709,28 +1741,8 @@ void VulkanRenderer::Impl::endFrame() {
             // causing the per-pixel FC=4096 running mean to slowly absorb the
             // single deterministic sample — image visibly resets from converged
             // toward biased noise. 16M ≈ 75 hours at 60 fps, no longer reachable.
+            // After the recreate above, which restarts the sequence at 0.
             if (sampleIndex < (1u << 24)) ++sampleIndex;
-
-            // Advance serial + slot together, only on a SUBMITTED frame. A
-            // failed acquire returns before endFrame(), so serial never runs
-            // ahead of slot — keeping the retire queue's serial↔slot fence
-            // invariant exact (VulkanRetireQueue.hpp).
-            ++frameSerial_;
-            // The scene-built dump runs before the first frame records, so the
-            // per-frame tables (draw info, indirect commands, motion matrices)
-            // do not exist yet: dump once more after a few frames.
-            if (frameSerial_ == 8) {
-                static const bool memDump = vulkan::env::flag("THREEPP_VK_MEMDUMP");
-                if (memDump) dumpMemoryStats("frame-8");
-            }
-            // Same cadence for the 3D-overlay line cache's lastTouch clock, so
-            // its stale sweep has a monotonic reference. It previously sat at 0
-            // forever, which made every entry look freshly touched and meant the
-            // cache only ever grew.
-            ++overlayFrameCounter_;
-            sweepLineGeomCache();
-            currentFrame  = (currentFrame + 1) % kFramesInFlight;
-            frameState_   = FrameState::Idle;
         }
 
 bool VulkanRenderer::Impl::dlssAvailableOrPending() {
@@ -1894,7 +1906,10 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
             if (frameState_ == FrameState::Idle) {
                 resolveUpscalers();
                 if (isOrtho) {
-                    if (!beginFrameOrthoOnly(scene)) return;
+                    if (!beginFrameOrthoOnly(scene)) {
+                        if (canvas.isInsideAnimateLoop()) frameClosed_ = FrameClosed::Dropped;
+                        return;
+                    }
                     frameState_ = FrameState::RecordingOrthoOnly;
                     // Standalone 2D render: draw the ortho overlay (Sprites +
                     // Line/LineSegments) now, so a single render(scene, orthoCam)
@@ -1955,7 +1970,13 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
                     // would only create a feature the funnel releases again.
                     if (!pendingRenderScaleRealloc_) syncDlssRayReconstruction();
 #endif
-                    if (!beginDeferredFrame(scene, camera)) return;
+                    if (!beginDeferredFrame(scene, camera)) {
+                        // Dropped at the acquire (out of date): a HUD or pane
+                        // render after this one in the iteration must not open
+                        // a frame of its own (see frameClosed_).
+                        if (canvas.isInsideAnimateLoop()) frameClosed_ = FrameClosed::Dropped;
+                        return;
+                    }
                     frameState_ = FrameState::RecordingPostShade;
                 }
                 return;

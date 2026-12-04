@@ -357,6 +357,33 @@ namespace threepp::vulkan {
         }
         rayTracingEnabled_ = enableRayTracing;
 
+        // A step below that throws leaves this object unconstructed, so the
+        // destructor never runs: release what the steps before it made, newest
+        // first, or a caller that catches the error (and falls back to another
+        // renderer) keeps an instance and a device alive for good. The
+        // destructor's order, without its pipeline-cache save (nothing was
+        // compiled) and without leaving the device to process exit (the
+        // process goes on).
+        struct Unwind {
+            VulkanContext& c;
+            bool armed = true;
+            ~Unwind() {
+                if (!armed) return;
+                if (c.device_ != VK_NULL_HANDLE) vkDeviceWaitIdle(c.device_);
+                c.destroySwapchainResources();
+                if (c.allocator_ != VK_NULL_HANDLE) vmaDestroyAllocator(c.allocator_);
+                if (c.pipelineCache_ != VK_NULL_HANDLE) vkDestroyPipelineCache(c.device_, c.pipelineCache_, nullptr);
+                if (c.device_ != VK_NULL_HANDLE) vkDestroyDevice(c.device_, nullptr);
+                if (c.surface_ != VK_NULL_HANDLE) vkDestroySurfaceKHR(c.instance_, c.surface_, nullptr);
+                if (c.debugMessenger_ != VK_NULL_HANDLE) {
+                    auto fn = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(
+                            c.instance_, "vkDestroyDebugUtilsMessengerEXT"));
+                    if (fn) fn(c.instance_, c.debugMessenger_, nullptr);
+                }
+                if (c.instance_ != VK_NULL_HANDLE) vkDestroyInstance(c.instance_, nullptr);
+            }
+        } unwind{*this};
+
         startupMark("context: begin");
         createInstance(enableValidation);
         startupMark("context: instance");
@@ -392,6 +419,7 @@ namespace threepp::vulkan {
         createSwapchain();
         createSwapchainImageViews();
         startupMark("context: swapchain");
+        unwind.armed = false;
     }
 
     VulkanContext::~VulkanContext() {
@@ -1682,15 +1710,21 @@ namespace threepp::vulkan {
     }
 
     void VulkanContext::recreateSwapchain() {
-        // Spin while minimised (a window's frames only: an offscreen ring has
-        // no window to minimise).
-        int w = 0, h = 0;
-        glfwGetFramebufferSize(window_, &w, &h);
-        while (!offscreen_ && (w == 0 || h == 0)) {
-            glfwGetFramebufferSize(window_, &w, &h);
-            glfwWaitEvents();
-        }
+        // First, on every path: the caller goes on to replace what the frames
+        // in flight use (semaphores, render-extent images).
         vkDeviceWaitIdle(device_);
+        // A minimised window's framebuffer is 0x0, and no swapchain can be made
+        // at that extent: keep the current one, and leave the recreate to a
+        // call made once the window is back (the renderer drops frames until
+        // then). Never wait here for the window: that held whatever loop
+        // called the renderer for as long as the window stayed minimised, and
+        // a close while minimised hung. (A window's frames only: an offscreen
+        // ring has no window to minimise.)
+        if (!offscreen_) {
+            int w = 0, h = 0;
+            glfwGetFramebufferSize(window_, &w, &h);
+            if (w == 0 || h == 0) return;
+        }
         destroySwapchainResources();
         createSwapchain();
         createSwapchainImageViews();

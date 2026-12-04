@@ -157,15 +157,19 @@ namespace threepp::vulkan::impl {
         enum class FrameState { Idle, RecordingPostShade, RecordingOrthoOnly };
         FrameState frameState_ = FrameState::Idle;
 
-        // A swapchain readback (readRGBPixels) finished this canvas iteration's
-        // frame early, to read the pixels render() had only recorded. A pass
+        // This canvas iteration's frame is over before the iteration is: a
+        // swapchain readback (readRGBPixels) finished it early, to read the
+        // pixels render() had only recorded, or it was dropped (the swapchain
+        // was out of date at the acquire, or the window is minimised). A pass
         // that can only EXTEND an open frame (the HUD's ortho render, a
-        // split-screen pane) has nothing to draw onto after that, and from
-        // Idle it would open a frame of its own. render() drops it while this
-        // is set. Set only inside the canvas animate body, cleared by the
-        // frame-end callback: a caller driving render() directly has no
-        // iteration to speak of, and its next render() is a new frame anyway.
-        bool frameEndedByReadback_ = false;
+        // split-screen pane) has nothing to draw onto then, and from Idle it
+        // would open a frame of its own: the HUD over the clear colour,
+        // presented. render() drops it while this is set. Set only inside the
+        // canvas animate body, cleared by the frame-end callback: a caller
+        // driving render() directly has no iteration to speak of, and its next
+        // render() is a new frame anyway.
+        enum class FrameClosed { No, ByReadback, Dropped };
+        FrameClosed frameClosed_ = FrameClosed::No;
 
         // setOrthographicSceneRendering: an ortho camera names a 3D VIEW, not a
         // 2D overlay, so a standalone render() with one takes the deferred path.
