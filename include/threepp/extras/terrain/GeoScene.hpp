@@ -2,9 +2,8 @@
 //
 // The geodata terrain stack (GeoTerrainPack → RoadNetwork → makeGeoProvider →
 // TileTerrain → band sets → CliffShell → CanopyForest) is nine headers and
-// ~300 lines of wiring, all of which examples/extras/terrain/norway_terrain.cpp
-// spells out by hand. Every other consumer — another demo, a Python script, a
-// sensor rig — needs the SAME wiring with the same defaults, and re-deriving it
+// ~300 lines of wiring. Every consumer — a demo, a Python script, a sensor
+// rig — needs the SAME wiring with the same defaults, and re-deriving it
 // is how two scenes end up looking like two different planets.
 //
 // GeoScene is that wiring, verbatim, behind one call:
@@ -19,10 +18,10 @@
 // provider's callbacks, so their lifetime has to be the object's, not the
 // caller's).
 //
-// ONE deliberate addition over the demo: SYNTHETIC BATHYMETRY. A Kartverket DTM
+// ONE deliberate addition: SYNTHETIC BATHYMETRY. A Kartverket DTM
 // stores water as a dead-flat sheet at exactly seaLevel — there are no
 // soundings — so a boat, a net pen or a ROV placed offshore hangs 15 cm above
-// the "seabed". norway_terrain sinks every sea cell by a constant 6 m, which is
+// the "seabed". Sinking every sea cell by a constant 6 m (flatSeaDepth) is
 // enough to stop the terrain poking through wave troughs but still reads as a
 // knee-deep pond and gives an underwater camera a flat grey floor. Here the
 // sink follows a DISTANCE-TO-SHORE profile instead: a fjord wall does not stop
@@ -203,10 +202,10 @@ namespace threepp::terrain {
         //     exists ("a pier line that runs up onto the quay is already
         //     ground (the apron raise gave it a surface)");
         //   * and the buildings stand with their walls in the fjord, which is
-        //     the symptom norway_terrain names at its own apron block.
-        // So the raise happens HERE, in the facade, on the same terms the demo
-        // does it. Gated on the pack carrying buildings or land use, like every
-        // other urban gate: a bare fjord pack takes none of it.
+        //     the symptom the apron fixes.
+        // So the raise happens HERE, in the facade, gated on the pack carrying
+        // buildings or land use like every other urban gate: a bare fjord
+        // pack takes none of it.
         bool quayApron = true;
 
         // Near-field instanced stones/tufts in the last ~55 m around the camera.
@@ -218,7 +217,7 @@ namespace threepp::terrain {
         bool bathymetry = true;
         float shoreSlope = 0.35f;// metres of depth per metre from shore
         float maxDepth = 180.f;  // open-water saturation depth
-        // Fallback when bathymetry is off: norway_terrain's flat sink, so wave
+        // Fallback when bathymetry is off: a flat sink, so wave
         // troughs still have water under them.
         float flatSeaDepth = 6.f;
 
@@ -334,8 +333,8 @@ namespace threepp::terrain {
         GeoScene() = default;
 
     public:
-        // Public so demos (norway_terrain NT_SEA_BATHY) can sink a pack
-        // grid with the same profile the facade uses; otherwise internal.
+        // Public so a caller can sink a pack grid with the same profile
+        // the facade uses; otherwise internal.
         // ── synthetic bathymetry ────────────────────────────────────────────
         //
         // depth(d) = maxDepth · (1 − exp(−shoreSlope · d · ease(d) / maxDepth))

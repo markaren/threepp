@@ -11,8 +11,8 @@ import sys
 
 import numpy as np
 
-# The packs live in the repo's (gitignored) geodata/ root -- the same place
-# examples/extras/terrain/norway_terrain.cpp reads as PROJECT_FOLDER/geodata.
+# The packs live in the repo's (gitignored) geodata/ root, where
+# vulkan_aov_audit --scene fjord --terrain geodata/<name> reads them.
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 

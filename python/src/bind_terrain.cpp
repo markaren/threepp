@@ -170,7 +170,7 @@ namespace threepp_py {
         // ── GeoScene ──────────────────────────────────────────────────────────
         // Real-world geodata terrain (Kartverket DTM region pack) as ONE Group:
         // tiles + LOD, band structure sets, cliff shell, canopy forest and
-        // synthetic bathymetry, all wired with the norway_terrain defaults.
+        // synthetic bathymetry, all wired with GeoScene's defaults.
         // Holder is shared_ptr and the base is Group, so it drops straight into
         // scene.add() and behaves like any other Object3D from Python.
         py::class_<GeoScene, Group, std::shared_ptr<GeoScene>>(m, "GeoScene")
