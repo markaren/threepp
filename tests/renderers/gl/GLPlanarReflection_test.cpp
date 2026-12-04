@@ -9,6 +9,8 @@
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/renderers/PlanarReflection.hpp"
 
+#include <stdexcept>
+
 using namespace gltest;
 
 namespace {
@@ -85,4 +87,45 @@ TEST_CASE("PlanarReflection: an instanced mesh is judged by where its instances 
         instanced->setMatrixAt(0, further);
         CHECK(mirror.culled() == 1);
     }
+}
+
+TEST_CASE("PlanarReflection: a throw from inside its render puts back what it set aside", "[reflection]") {
+
+    Mirror mirror;
+    auto water = boxAt(0.f);// the mesh that reads the mirror, hidden from it
+    mirror.reflection.hidden.push_back(water.get());
+    mirror.scene->add(water);
+    auto far = boxAt(-500.f);// left out by the far limit
+    mirror.scene->add(far);
+    mirror.scene->background = Color(0x336699);
+
+    auto failing = boxAt(-10.f);
+    bool armed = true;
+    failing->onBeforeRender = RenderCallback([&](void*, Object3D*, Camera*, BufferGeometry*, Material*, std::optional<GeometryGroup>) {
+        if (armed) {
+            armed = false;
+            throw std::runtime_error("onBeforeRender failed");
+        }
+    });
+    mirror.scene->add(failing);
+
+    mirror.renderer.setClearColor(Color(0x204060), 0.5f);
+    mirror.scene->updateMatrixWorld(true);
+    CHECK_THROWS(mirror.reflection.render(mirror.renderer, *mirror.scene, *mirror.camera));
+    CHECK_FALSE(armed);
+
+    CHECK(water->visible);
+    CHECK(far->visible);
+    CHECK(mirror.scene->background.isColor());
+    CHECK(mirror.renderer.getRenderTarget() == nullptr);
+    CHECK(mirror.renderer.shadowMap().autoUpdate);
+    Color clearColor;
+    mirror.renderer.getClearColor(clearColor);
+    CHECK(clearColor.equals(Color(0x204060)));
+    CHECK(mirror.renderer.getClearAlpha() == 0.5f);
+
+    // The next pass runs whole.
+    CHECK(mirror.culled() == 1);
+    CHECK(water->visible);
+    CHECK(far->visible);
 }

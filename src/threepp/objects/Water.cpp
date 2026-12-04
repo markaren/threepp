@@ -11,6 +11,7 @@
 #include "threepp/renderers/Renderer.hpp"
 #include "threepp/renderers/shaders/UniformsLib.hpp"
 #include "threepp/renderers/shaders/UniformsUtil.hpp"
+#include "threepp/utils/ScopeExit.hpp"
 
 
 using namespace threepp;
@@ -260,6 +261,12 @@ struct Water::Impl {
             const auto currentRenderTarget = _renderer->getRenderTarget();
             const auto currentShadowAutoUpdate = _renderer->shadowMap().autoUpdate;
             water_.visible = false;
+            // Put back on every way out of the mirror's render, a throw included.
+            utils::ScopeExit restore([&] {
+                water_.visible = true;
+                _renderer->shadowMap().autoUpdate = currentShadowAutoUpdate;
+                _renderer->setRenderTarget(currentRenderTarget);// Restore viewport
+            });
 
             _renderer->shadowMap().autoUpdate = false;// Avoid re-computing shadows
 
@@ -268,9 +275,6 @@ struct Water::Impl {
 
             if (!_renderer->autoClear) _renderer->clear();
             _renderer->render(*scene, *mirrorCamera);
-            water_.visible = true;
-            _renderer->shadowMap().autoUpdate = currentShadowAutoUpdate;
-            _renderer->setRenderTarget(currentRenderTarget);// Restore viewport
         });
 
         water_.materials_[0] = material;

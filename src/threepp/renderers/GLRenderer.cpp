@@ -46,6 +46,7 @@
 #include "threepp/objects/Sprite.hpp"
 
 #include "threepp/utils/ImageUtils.hpp"
+#include "threepp/utils/ScopeExit.hpp"
 
 #ifndef __EMSCRIPTEN__
 #include "threepp/utils/LoadGlad.hpp"
@@ -93,8 +94,8 @@ struct GLRenderer::Impl {
     gl::GLRenderList* currentRenderList = nullptr;
     RenderState* currentRenderState = nullptr;
 
-    // Screen-space sprite overlay queue. Collected during projectObject
-    // when a Sprite has screenSpace=true; drained after the regular
+    // Screen-space sprite overlay queue. Collected during the outermost
+    // render's projectObject when a Sprite has screenSpace=true; drained after the regular
     // opaque/transparent passes by renderScreenSpaceSprites. Empty list =
     // zero overhead for scenes without screen-space content.
     std::vector<Sprite*> screenSpaceSprites_;
@@ -358,6 +359,33 @@ struct GLRenderer::Impl {
         //
         //    if ( scene.isScene === true ) scene.onBeforeRender( _this, scene, camera, _currentRenderTarget );
 
+        // What a render leaves behind on every way out, a throw included (an
+        // onBeforeRender callback, a program that fails to build): the next
+        // frame must not start a level down the stacks, with depth or colour
+        // writes masked off, or with this frame's overlay queue.
+        const auto stateDepth = renderStateStack.size();
+        const auto listDepth = renderListStack.size();
+        utils::ScopeExit finish([this, stateDepth, listDepth] {
+            // Ensure depth buffer writing is enabled so it can be cleared on next render
+
+            state.depthBuffer.setTest(true);
+            state.depthBuffer.setMask(true);
+            state.colorBuffer.setMask(true);
+            //
+            state.setPolygonOffset(false);
+
+            _currentMaterialId = std::nullopt;
+            _currentCamera = nullptr;
+
+            renderStateStack.resize(stateDepth);
+            currentRenderState = renderStateStack.empty() ? nullptr : renderStateStack.back();
+
+            renderListStack.resize(listDepth);
+            currentRenderList = renderListStack.empty() ? nullptr : renderListStack.back();
+
+            if (renderListStack.empty()) screenSpaceSprites_.clear();
+        });
+
         currentRenderState = renderStates.get(scene, renderStateStack.size());
         currentRenderState->init();
 
@@ -422,9 +450,12 @@ struct GLRenderer::Impl {
 
         // Screen-space sprite overlay. Drained after the main passes so
         // these draws sit visually on top of all 3D content. List is
-        // populated during projectObject when a Sprite has screenSpace=true.
-        if (!screenSpaceSprites_.empty()) {
-            renderScreenSpaceSprites(scene);
+        // populated during projectObject when a Sprite has screenSpace=true,
+        // by the outermost render only. A pass that draws everything with one
+        // override material (a depth or normal pre-pass) leaves it out.
+        if (renderListStack.size() == 1 && !screenSpaceSprites_.empty()) {
+            const auto* asScene = scene->as<Scene>();
+            if (!asScene || !asScene->overrideMaterial) renderScreenSpaceSprites(scene);
             screenSpaceSprites_.clear();
         }
 
@@ -447,40 +478,7 @@ struct GLRenderer::Impl {
 
         //    if ( scene.isScene === true ) scene.onAfterRender( _this, scene, camera );
 
-        // Ensure depth buffer writing is enabled so it can be cleared on next render
-
-        state.depthBuffer.setTest(true);
-        state.depthBuffer.setMask(true);
-        state.colorBuffer.setMask(true);
-        //
-        state.setPolygonOffset(false);
-
-        // finish
-
-        _currentMaterialId = std::nullopt;
-        _currentCamera = nullptr;
-
-        renderStateStack.pop_back();
-
-        if (!renderStateStack.empty()) {
-
-            currentRenderState = renderStateStack.back();
-
-        } else {
-
-            currentRenderState = nullptr;
-        }
-
-        renderListStack.pop_back();
-
-        if (!renderListStack.empty()) {
-
-            currentRenderList = renderListStack.back();
-
-        } else {
-
-            currentRenderList = nullptr;
-        }
+        // finish: the state resets and stack pops are in `finish` above.
     }
 
     void renderBufferDirect(Camera* camera, Object3D* _scene, BufferGeometry* geometry, Material* material, Object3D* object, std::optional<GeometryGroup> group) {
@@ -653,9 +651,11 @@ struct GLRenderer::Impl {
                 // internal ortho camera, with their world matrix synthesised
                 // from screenAnchor + viewport + position at draw time. They
                 // don't need frustum culling or sort-by-depth since they're
-                // overlaid 2D.
+                // overlaid 2D. They belong to the outermost render only: one
+                // nested in it (a mirror's, started from an onBeforeRender)
+                // must neither draw them into its target nor drain them.
                 if (sprite->screenSpace) {
-                    if (sprite->material() && sprite->material()->visible) {
+                    if (renderListStack.size() == 1 && sprite->material() && sprite->material()->visible) {
                         screenSpaceSprites_.push_back(sprite);
                     }
                 } else if (!object->frustumCulled || _frustum.intersectsSprite(*sprite)) {
@@ -887,13 +887,14 @@ struct GLRenderer::Impl {
         // program resolve.
         if (material->transparent && material->side == Side::Double && !material->forceSinglePass) {
 
+            // Double again on every way out, a throw from either draw included.
+            utils::ScopeExit restoreSide([material] { material->side = Side::Double; });
+
             material->side = Side::Back;
             renderBufferDirect(camera, scene, geometry, material, object, group);
 
             material->side = Side::Front;
             renderBufferDirect(camera, scene, geometry, material, object, group);
-
-            material->side = Side::Double;
 
         } else {
 

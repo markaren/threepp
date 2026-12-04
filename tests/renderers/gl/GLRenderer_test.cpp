@@ -7,6 +7,7 @@
 
 #include <array>
 #include <iostream>
+#include <stdexcept>
 
 TEST_CASE("GL: clear color produces expected pixels") {
     GLRenderer renderer(glCanvas());
@@ -743,6 +744,70 @@ TEST_CASE("GL: a screen-space sprite is placed in pixels of the viewport it is d
 
     renderer.setScissorTest(false);
     renderer.setViewport(0, 0, RT_WIDTH, RT_HEIGHT);
+    renderer.dispose();
+}
+
+TEST_CASE("GL: a pass with an override material leaves screen-space sprites out") {
+    GLRenderer renderer(glCanvas());
+
+    auto material = SpriteMaterial::create();
+    material->color = Color(0xff0000);
+    auto sprite = Sprite::create(material);
+    sprite->screenSpace = true;
+    sprite->screenAnchor.set(0.5f, 0.5f);
+    sprite->scale.set(8.f, 8.f, 1.f);
+    auto scene = Scene::create();
+    scene->add(sprite);
+
+    auto camera = OrthographicCamera::create(-1.f, 1.f, 1.f, -1.f, 0.1f, 10.f);
+    camera->position.z = 1.f;
+
+    renderer.setClearColor(Color(0x000000));
+    const auto centreIsRed = [&] {
+        renderer.render(*scene, *camera);
+        return centerPixel(renderer.readRGBPixels(), RT_WIDTH, RT_HEIGHT).r > 200;
+    };
+
+    CHECK(centreIsRed());
+
+    // A depth or normal pre-pass: one material for everything, no overlay.
+    scene->overrideMaterial = MeshBasicMaterial::create();
+    CHECK_FALSE(centreIsRed());
+
+    renderer.dispose();
+}
+
+TEST_CASE("GL: a throw while a double-sided transparent material draws leaves it double-sided") {
+    GLRenderer renderer(glCanvas());
+
+    // Its back faces draw first, so its first program build fails while the
+    // renderer has the material set to back faces only.
+    auto material = MeshBasicMaterial::create();
+    material->color = Color(0xff0000);
+    material->transparent = true;
+    material->side = Side::Double;
+    bool armed = true;
+    material->onBeforeCompile = [&](auto&) {
+        if (armed) {
+            armed = false;
+            throw std::runtime_error("program build failed");
+        }
+    };
+    auto scene = Scene::create();
+    scene->add(Mesh::create(PlaneGeometry::create(2, 2), material));
+
+    auto camera = OrthographicCamera::create(-1.f, 1.f, 1.f, -1.f, 0.1f, 10.f);
+    camera->position.z = 1.f;
+
+    renderer.setClearColor(Color(0x000000));
+    CHECK_THROWS(renderer.render(*scene, *camera));
+    CHECK_FALSE(armed);
+    CHECK(material->side == Side::Double);
+
+    // The next frame draws it, its front face towards the camera.
+    renderer.render(*scene, *camera);
+    CHECK(centerPixel(renderer.readRGBPixels(), RT_WIDTH, RT_HEIGHT).r > 200);
+
     renderer.dispose();
 }
 

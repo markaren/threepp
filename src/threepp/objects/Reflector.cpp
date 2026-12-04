@@ -11,6 +11,7 @@
 #include "threepp/renderers/RenderTarget.hpp"
 #include "threepp/renderers/Renderer.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/utils/ScopeExit.hpp"
 
 using namespace threepp;
 
@@ -175,6 +176,13 @@ struct Reflector::Impl {
             reflector_.visible = false;
             const auto currentRenderTarget = _renderer->getRenderTarget();
             const auto currentShadowAutoUpdate = _renderer->shadowMap().autoUpdate;
+            // Put back on every way out of the mirror's render, a throw included.
+            utils::ScopeExit restore([&] {
+                _renderer->shadowMap().autoUpdate = currentShadowAutoUpdate;
+                _renderer->setRenderTarget(currentRenderTarget);// Restore viewport
+
+                reflector_.visible = true;
+            });
 
             _renderer->shadowMap().autoUpdate = false;// Avoid re-computing shadows
 
@@ -183,10 +191,6 @@ struct Reflector::Impl {
 
             if (!_renderer->autoClear) _renderer->clear();
             _renderer->render(*scene, reflectionCamera);
-            _renderer->shadowMap().autoUpdate = currentShadowAutoUpdate;
-            _renderer->setRenderTarget(currentRenderTarget);// Restore viewport
-
-            reflector_.visible = true;
         });
 
         reflector.materials_[0] = material;

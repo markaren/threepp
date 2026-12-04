@@ -9,8 +9,10 @@
 
 #include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/objects/Reflector.hpp"
+#include "threepp/objects/Water.hpp"
 
 #include <functional>
+#include <stdexcept>
 
 namespace {
 
@@ -110,4 +112,116 @@ TEST_CASE("Reflector: a second viewing camera gets a reflection camera of its ow
     INFO("first viewer " << firstSees.r << "," << firstSees.g << "," << firstSees.b);
     CHECK(isGrey(firstSees));
     CHECK(&s.mirror->getReflectionCamera(other) != &s.mirror->getReflectionCamera(s.camera));
+}
+
+namespace {
+
+    // A red 8 px screen-space sprite centred a quarter of the way in from the left.
+    std::shared_ptr<Sprite> addHud(Scene& scene) {
+
+        auto material = SpriteMaterial::create();
+        material->color = Color(0xff0000);
+        auto hud = Sprite::create(material);
+        hud->screenSpace = true;
+        hud->screenAnchor.set(0.25f, 0.5f);
+        hud->scale.set(8.f, 8.f, 1.f);
+        scene.add(hud);
+        return hud;
+    }
+
+    bool isRedAt(const std::vector<unsigned char>& pixels, int x, int y) {
+
+        const int i = (y * RT_WIDTH + x) * 3;
+        return pixels[i] > 200 && pixels[i + 1] < 50 && pixels[i + 2] < 50;
+    }
+
+    // Where the HUD is drawn, and where the mirror would show it if it were drawn into
+    // the mirror's target: the mirror facing the camera swaps left and right.
+    constexpr int kHudX = RT_WIDTH / 4, kGhostX = RT_WIDTH * 3 / 4, kHudY = RT_HEIGHT / 2;
+
+}// namespace
+
+TEST_CASE("Reflector: a screen-space sprite is drawn on the screen and not into the mirror", "[objects][sprite]") {
+
+    MirrorScene s;
+    s.camera.layers.disable(kPlateLayer);// the mirror shows nothing but the black background
+    addHud(*s.scene);
+
+    GLRenderer renderer(glCanvas());
+    renderer.setClearColor(Color(0, 0, 0));
+    renderer.render(*s.scene, s.camera);
+
+    const auto pixels = renderer.readRGBPixels();
+    REQUIRE(pixels.size() == DATA_SIZE);
+    CHECK(isRedAt(pixels, kHudX, kHudY));
+    CHECK_FALSE(isRedAt(pixels, kGhostX, kHudY));
+}
+
+TEST_CASE("Reflector: a throw from inside the mirror's render leaves the next frame whole", "[objects][sprite]") {
+
+    MirrorScene s;
+    addHud(*s.scene);
+
+    // The plate fails as the mirror's render draws it: only the reflection camera is not the viewer.
+    auto* plate = s.scene->children.front();
+    bool armed = true;
+    plate->onBeforeRender = RenderCallback([&](void*, Object3D*, Camera* camera, BufferGeometry*, Material*, std::optional<GeometryGroup>) {
+        if (armed && camera != &s.camera) {
+            armed = false;
+            throw std::runtime_error("onBeforeRender failed");
+        }
+    });
+
+    GLRenderer renderer(glCanvas());
+    renderer.setClearColor(Color(0, 0, 0));
+    CHECK_THROWS(renderer.render(*s.scene, s.camera));
+    CHECK_FALSE(armed);
+
+    // What the mirror set aside for its render is back.
+    CHECK(s.mirror->visible);
+    CHECK(renderer.getRenderTarget() == nullptr);
+    CHECK(renderer.shadowMap().autoUpdate);
+
+    // The next frame is whole: the mirror shows the plate, and the HUD, which only an
+    // outermost render draws, is there, so the renderer is back at the top level.
+    const auto mirrorCentre = s.mirrorCentre(renderer);
+    INFO("mirror " << mirrorCentre.r << "," << mirrorCentre.g << "," << mirrorCentre.b);
+    CHECK(isGrey(mirrorCentre));
+    CHECK(isRedAt(renderer.readRGBPixels(), kHudX, kHudY));
+}
+
+TEST_CASE("Water: a throw from inside its mirror's render puts back what it set aside", "[objects]") {
+
+    auto scene = Scene::create();
+    PerspectiveCamera camera{50, 1, 0.1f, 100};
+    camera.lookAt(Vector3(0, 0, -1));
+
+    Water::Options options;
+    options.waterNormals = makeUniformTexture(128, 128, 255);
+    options.textureWidth = RT_WIDTH;
+    options.textureHeight = RT_HEIGHT;
+    auto water = Water::create(PlaneGeometry::create(60, 60), options);
+    water->position.z = -5;
+    scene->add(water);
+
+    // Behind the viewer and in the water's mirror: it fails as the mirror's render draws it.
+    auto plate = Mesh::create(PlaneGeometry::create(80, 80), MeshBasicMaterial::create());
+    plate->position.z = 5;
+    bool armed = true;
+    plate->onBeforeRender = RenderCallback([&](void*, Object3D*, Camera* viewer, BufferGeometry*, Material*, std::optional<GeometryGroup>) {
+        if (armed && viewer != &camera) {
+            armed = false;
+            throw std::runtime_error("onBeforeRender failed");
+        }
+    });
+    scene->add(plate);
+
+    GLRenderer renderer(glCanvas());
+    CHECK_THROWS(renderer.render(*scene, camera));
+    CHECK_FALSE(armed);
+
+    CHECK(water->visible);
+    CHECK(renderer.getRenderTarget() == nullptr);
+    CHECK(renderer.shadowMap().autoUpdate);
+    CHECK_NOTHROW(renderer.render(*scene, camera));
 }
