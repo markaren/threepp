@@ -19,6 +19,7 @@
 #include "threepp/animation/tracks/VectorKeyframeTrack.hpp"
 #include "threepp/cameras/OrthographicCamera.hpp"
 #include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/extras/DataUtils.hpp"
 #include "threepp/geometries/geometries.hpp"
 #include "threepp/geometries/LatheGeometry.hpp"
 #include "threepp/geometries/OctahedronGeometry.hpp"
@@ -30,7 +31,11 @@
 #include "threepp/loaders/SplatLoader.hpp"
 #include "threepp/objects/SplatCloud.hpp"
 #include "threepp/splats/SplatLod.hpp"
+#include "threepp/loaders/DDSLoader.hpp"
+#include "threepp/loaders/EXRLoader.hpp"
+#include "threepp/loaders/HdrTexture.hpp"
 #include "threepp/loaders/ImageLoader.hpp"
+#include "threepp/loaders/RGBELoader.hpp"
 #include "threepp/loaders/ModelLoader.hpp"
 #include "threepp/loaders/URDFLoader.hpp"
 #include "threepp/loaders/Xacro.hpp"
@@ -60,6 +65,8 @@
 #include "threepp/utils/Base64.hpp"
 
 #include <cstring>
+#include <fstream>
+#include <string_view>
 
 using json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -128,6 +135,94 @@ namespace {
 
     // -------------------------------------------------------------- images
 
+    // A float .hdr or .exr and a compressed .dds go to their own loaders, chosen
+    // by the bytes' magic number (a data URI or an archive member has no name to
+    // trust): ImageLoader would make 8 bits of every one of them, under the
+    // float type the texture entry restores beside it.
+    enum class Encoding { Rgbe, Exr, Dds, Other };
+
+    Encoding encodingOf(const unsigned char* data, std::size_t size) {
+
+        const auto startsWith = [&](std::string_view magic) {
+            return size >= magic.size() && std::memcmp(data, magic.data(), magic.size()) == 0;
+        };
+        if (startsWith("#?RADIANCE") || startsWith("#?RGBE")) return Encoding::Rgbe;
+        if (startsWith("\x76\x2f\x31\x01")) return Encoding::Exr;
+        if (startsWith("DDS ")) return Encoding::Dds;
+        return Encoding::Other;
+    }
+
+    Encoding encodingOf(const fs::path& path) {
+
+        std::ifstream in(path, std::ios::binary);
+        char head[16]{};
+        in.read(head, sizeof(head));
+        return encodingOf(reinterpret_cast<const unsigned char*>(head), static_cast<std::size_t>(in.gcount()));
+    }
+
+    // The extension a data URI's bytes are kept under, for the formats a save
+    // writes into one; empty for any other.
+    std::string extensionOf(const std::vector<unsigned char>& bytes) {
+
+        static constexpr unsigned char png[] = {0x89, 'P', 'N', 'G'};
+        static constexpr unsigned char jpeg[] = {0xFF, 0xD8, 0xFF};
+        if (bytes.size() >= sizeof(png) && std::memcmp(bytes.data(), png, sizeof(png)) == 0) return ".png";
+        if (bytes.size() >= sizeof(jpeg) && std::memcmp(bytes.data(), jpeg, sizeof(jpeg)) == 0) return ".jpg";
+        switch (encodingOf(bytes.data(), bytes.size())) {
+            case Encoding::Rgbe: return ".hdr";
+            case Encoding::Exr: return ".exr";
+            case Encoding::Dds: return ".dds";
+            default: return {};
+        }
+    }
+
+    // The HDR loaders always hand back RGBA. An image saved with fewer
+    // channels (an EXR the exporter wrote for a one- to three-channel float
+    // texture) gets back the ones it had.
+    bool takeImages(DocumentImage& out, const std::shared_ptr<Texture>& texture, int channels) {
+
+        if (!texture || texture->images().empty()) return false;
+        for (auto& image : texture->images()) {
+            if (image.isFloat() && image.channels() == 4 && channels >= 1 && channels < 4) {
+                const auto& rgba = image.data<float>();
+                std::vector<float> kept;
+                kept.reserve(rgba.size() / 4 * static_cast<std::size_t>(channels));
+                for (std::size_t i = 0; i < rgba.size(); i += 4) kept.insert(kept.end(), rgba.begin() + i, rgba.begin() + i + channels);
+                image.setData(std::move(kept));
+            }
+            out.images.push_back(std::move(image));
+        }
+        for (auto& level : texture->mipmaps()) out.mipmaps.push_back(std::move(level));
+        return true;
+    }
+
+    bool takeImage(DocumentImage& out, std::optional<Image> image) {
+
+        if (!image) return false;
+        out.images.push_back(std::move(*image));
+        return true;
+    }
+
+    bool decodeBytes(DocumentImage& out, const std::vector<unsigned char>& bytes, int channels, bool flipY) {
+
+        switch (encodingOf(bytes.data(), bytes.size())) {
+            case Encoding::Rgbe: return takeImages(out, detail::loadRgbeFromMemory(bytes, flipY), channels);
+            case Encoding::Exr: return takeImages(out, EXRLoader().loadFromMemory(bytes, {}, flipY), channels);
+            case Encoding::Dds: return takeImages(out, DDSLoader().loadFromMemory(bytes, flipY), channels);
+            default: return takeImage(out, ImageLoader().load(bytes, channels, flipY));
+        }
+    }
+
+    bool decodeFile(DocumentImage& out, const fs::path& path, int channels, bool flipY) {
+
+        switch (encodingOf(path)) {
+            case Encoding::Rgbe: return takeImages(out, RGBELoader().load(path, flipY), channels);
+            case Encoding::Exr: return takeImages(out, EXRLoader().load(path, flipY), channels);
+            case Encoding::Dds: return takeImages(out, DDSLoader().load(path, flipY), channels);
+            default: return takeImage(out, ImageLoader().load(path, channels, flipY));
+        }
+    }
+
     // The two `url` forms are two different contracts, and they do not want the same row order.
     //
     //   data URI   ObjectExporter::writeImage emitted the texture's rows VERBATIM, and
@@ -148,42 +243,54 @@ namespace {
     // texture's source file is an import and takes the path default (true); one
     // the exporter had to re-encode carries flipY: false beside it, because
     // those rows went in verbatim.
-    std::vector<Image> decodeImage(const json& entry, const json& url, int channels,
-                                   const DocumentSource& source) {
+    DocumentImage decodeImage(const json& entry, const json& url, int channels,
+                              const DocumentSource& source) {
 
-        ImageLoader loader;
-        std::vector<Image> out;
+        DocumentImage out;
 
         const bool hasOverride = entry.contains("flipY") && entry["flipY"].is_boolean();
         const bool override = hasOverride && entry["flipY"].get<bool>();
 
-        const auto decodeOne = [&](const std::string& u) -> std::optional<Image> {
+        // Where a single image came from is kept with it, so the next save
+        // references the same file or stores the same bytes instead of a PNG
+        // re-encoded from the pixels. A cube map's six faces have no one source.
+        const bool single = url.is_string();
+
+        const auto decodeOne = [&](const std::string& u) {
             if (u.rfind("data:", 0) == 0) {
-                const auto bytes = utils::decodeDataUri(u);
-                if (!bytes) return std::nullopt;
-                return loader.load(*bytes, channels, hasOverride ? override : false);
+                auto bytes = utils::decodeDataUri(u);
+                if (!bytes) return;
+                const bool flipY = hasOverride ? override : false;
+                if (!decodeBytes(out, *bytes, channels, flipY) || !single) return;
+                if (auto extension = extensionOf(*bytes); !extension.empty()) {
+                    out.encodedSource = {std::make_shared<const std::vector<unsigned char>>(std::move(*bytes)),
+                                         std::move(extension), flipY};
+                }
+                return;
             }
             // Falls through to the path when the archive does not hold the
             // name: a document inside an archive may still reference a file
             // outside it, and that url means what it always meant.
             if (source.archive && source.archive->has(u)) {
                 auto bytes = source.read(u);
-                if (!bytes) return std::nullopt;
-                return loader.load(*bytes, channels, hasOverride ? override : true);
+                if (!bytes) return;
+                const bool flipY = hasOverride ? override : true;
+                if (!decodeBytes(out, *bytes, channels, flipY) || !single) return;
+                out.encodedSource = {std::make_shared<const std::vector<unsigned char>>(std::move(*bytes)),
+                                     fs::path(u).extension().generic_string(), flipY};
+                return;
             }
-            return loader.load(source.resourcePath.empty() ? fs::path(u) : source.resourcePath / u, channels,
-                               hasOverride ? override : true);
+            const auto path = source.resourcePath.empty() ? fs::path(u) : source.resourcePath / u;
+            if (decodeFile(out, path, channels, hasOverride ? override : true) && single) out.sourceFile = path;
         };
 
         if (url.is_array()) {
             for (const auto& entry : url) {
                 if (!entry.is_string()) continue;
-                auto image = decodeOne(entry.get<std::string>());
-                if (image) out.push_back(std::move(*image));
+                decodeOne(entry.get<std::string>());
             }
         } else if (url.is_string()) {
-            auto image = decodeOne(url.get<std::string>());
-            if (image) out.push_back(std::move(*image));
+            decodeOne(url.get<std::string>());
         }
 
         return out;
@@ -825,7 +932,7 @@ namespace threepp::objectjson {
             const auto channels = value(entry, "threeppChannels", 4);
             auto decoded = decodeImage(entry, entry["url"], channels, source);
 
-            if (decoded.empty()) {
+            if (decoded.images.empty()) {
                 warnings.add("could not decode image '" + entry["uuid"].get<std::string>() + "'");
                 continue;
             }
@@ -844,15 +951,23 @@ namespace threepp::objectjson {
         for (const auto& entry : j) {
             if (!entry.contains("uuid")) continue;
 
-            std::vector<Image> imageData;
+            const DocumentImage* image = nullptr;
             if (entry.contains("image")) {
                 const auto it = images.find(entry["image"].get<std::string>());
-                if (it != images.end()) imageData = it->second;
+                if (it != images.end()) image = &it->second;
             }
+            std::vector<Image> imageData;
+            if (image) imageData = image->images;
 
             std::shared_ptr<Texture> texture = imageData.size() == 6
                                                        ? std::static_pointer_cast<Texture>(CubeTexture::create(imageData))
                                                        : Texture::create(imageData);
+
+            if (image) {
+                texture->mipmaps() = image->mipmaps;
+                texture->sourceFile = image->sourceFile;
+                texture->encodedSource = image->encodedSource;
+            }
 
             texture->setUuid(entry["uuid"].get<std::string>());
             texture->name = value<std::string>(entry, "name", "");
@@ -871,6 +986,28 @@ namespace threepp::objectjson {
 
             if (entry.contains("format")) texture->format = formatFromJson(entry["format"].get<int>());
             if (entry.contains("type")) texture->type = static_cast<Type>(entry["type"].get<int>());
+            // The pixels decide between 8 bits and float: a document can tag a
+            // float texture whose image it holds only as an 8-bit PNG, and an
+            // upload of those bytes as floats reads past them. Floats under a
+            // HalfFloat tag go back to half floats (an EXR decodes to float).
+            if (!texture->images().empty()) {
+                const auto& first = texture->images().front();
+                if (first.isFloat() && texture->type == Type::HalfFloat) {
+                    for (auto& image : texture->images()) {
+                        if (!image.isFloat()) continue;
+                        const auto& floats = image.data<float>();
+                        std::vector<std::uint16_t> halves(floats.size());
+                        for (std::size_t i = 0; i < floats.size(); ++i) halves[i] = DataUtils::toHalfFloat(floats[i]);
+                        image.setData(std::move(halves));
+                    }
+                } else if (first.isFloat()) {
+                    texture->type = Type::Float;
+                } else if (first.isHalfFloat()) {
+                    texture->type = Type::HalfFloat;
+                } else if (texture->type == Type::Float || texture->type == Type::HalfFloat) {
+                    texture->type = Type::UnsignedByte;
+                }
+            }
 
             if (entry.contains("threeppColorSpace")) {
                 texture->colorSpace = static_cast<ColorSpace>(entry["threeppColorSpace"].get<int>());

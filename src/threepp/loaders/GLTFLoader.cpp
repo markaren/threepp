@@ -710,6 +710,11 @@ namespace threepp::gltf {
                 if (samplerIdx < 0 || samplerIdx >= static_cast<int>(samplers.size())) continue;
 
                 const auto& samplerDef = samplers[samplerIdx];
+                if (!samplerDef.contains("input") || !samplerDef.contains("output")) {
+                    THREEPP_LOG(kLog, Warn) << "Sampler " << samplerIdx << " of animation " << animIdx
+                                            << " has no input or no output: its channel is skipped";
+                    continue;
+                }
                 int inputAccIdx = samplerDef["input"].get<int>();
                 int outputAccIdx = samplerDef["output"].get<int>();
                 std::string interpolation = samplerDef.value("interpolation", "LINEAR");

@@ -450,6 +450,130 @@ TEST_CASE("OBJLoader does not carry one file's .mtl into the next load") {
     std::filesystem::remove(secondObj);
 }
 
+TEST_CASE("OBJLoader loads the material libraries a file names") {
+
+    // Only <stem>.mtl was tried, whatever the file's mtllib lines said. A
+    // material comes from the library named last before its usemtl.
+    const auto temp = std::filesystem::temp_directory_path();
+    std::filesystem::remove(temp / "threepp_obj_mtllib.mtl");
+    const auto obj = writeTempFile("threepp_obj_mtllib.obj",
+                                   "mtllib threepp_obj_mtllib_reds.mtl\n"
+                                   "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n"
+                                   "usemtl red\n"
+                                   "f 1 2 3\n"
+                                   "mtllib threepp_obj_mtllib_blues.mtl\n"
+                                   "usemtl blue\n"
+                                   "f 2 4 3\n");
+    const auto reds = writeTempFile("threepp_obj_mtllib_reds.mtl", "newmtl red\nKd 1 0 0\n");
+    const auto blues = writeTempFile("threepp_obj_mtllib_blues.mtl", "newmtl blue\nKd 0 0 1\n");
+
+    OBJLoader loader;
+    loader.useCache = false;
+    auto group = loader.load(obj);
+    REQUIRE(group);
+    REQUIRE(group->children.size() == 1);
+    const auto& materials = group->children.front()->as<Mesh>()->materials();
+    REQUIRE(materials.size() == 2);
+
+    auto red = std::dynamic_pointer_cast<MeshPhongMaterial>(materials[0]);
+    REQUIRE(red);
+    CHECK(red->name == "red");
+    CHECK(red->color.r == 1.0f);
+    CHECK(red->color.g == 0.0f);
+
+    auto blue = std::dynamic_pointer_cast<MeshPhongMaterial>(materials[1]);
+    REQUIRE(blue);
+    CHECK(blue->name == "blue");
+    CHECK(blue->color.r == 0.0f);
+    CHECK(blue->color.b == 1.0f);
+
+    std::filesystem::remove(obj);
+    std::filesystem::remove(reds);
+    std::filesystem::remove(blues);
+}
+
+TEST_CASE("OBJLoader uses the materials given with setMaterials when it does not look for an .mtl") {
+
+    const auto mtl = writeTempFile("threepp_obj_given_materials_lib.mtl", "newmtl red\nKd 1 0 0\n");
+    const auto obj = writeTempFile("threepp_obj_given_materials.obj",
+                                   "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                   "usemtl red\n"
+                                   "f 1 2 3\n");
+
+    OBJLoader loader;
+    loader.useCache = false;
+    loader.setMaterials(MTLLoader().load(mtl));
+
+    auto group = loader.load(obj, false);
+    REQUIRE(group);
+    REQUIRE(group->children.size() == 1);
+    auto material = std::dynamic_pointer_cast<MeshPhongMaterial>(group->children.front()->as<Mesh>()->material());
+    REQUIRE(material);
+    CHECK(material->name == "red");
+    CHECK(material->color.r == 1.0f);
+    CHECK(material->color.g == 0.0f);
+
+    std::filesystem::remove(obj);
+    std::filesystem::remove(mtl);
+}
+
+TEST_CASE("OBJLoader does not change a material it shares with other meshes") {
+
+    // A MaterialCreator hands every mesh that names a material the same
+    // instance, so one mesh's flat shading and vertex colours must not be
+    // written onto it: the meshes loaded before would take them too.
+    const auto temp = std::filesystem::temp_directory_path();
+    const auto mtl = writeTempFile("threepp_obj_shared_material_lib.mtl", "newmtl shared\nKd 0 1 0\n");
+    const auto flatObj = writeTempFile("threepp_obj_shared_flat.obj",
+                                       "v 0 0 0 1 0 0\nv 1 0 0 1 0 0\nv 0 1 0 1 0 0\n"
+                                       "usemtl shared\n"
+                                       "s off\n"
+                                       "f 1 2 3\n");
+    const auto smoothObj = writeTempFile("threepp_obj_shared_smooth.obj",
+                                         "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                         "usemtl shared\n"
+                                         "s 1\n"
+                                         "f 1 2 3\n");
+    std::filesystem::remove(temp / "threepp_obj_shared_flat.mtl");
+    std::filesystem::remove(temp / "threepp_obj_shared_smooth.mtl");
+
+    auto creator = MTLLoader().load(mtl);
+    creator->preload();
+
+    OBJLoader loader;
+    loader.useCache = false;
+    loader.setMaterials(creator);
+
+    auto flat = loader.load(flatObj);
+    auto smooth = loader.load(smoothObj);
+    REQUIRE(flat);
+    REQUIRE(smooth);
+    REQUIRE(flat->children.size() == 1);
+    REQUIRE(smooth->children.size() == 1);
+
+    auto flatMaterial = std::dynamic_pointer_cast<MeshPhongMaterial>(flat->children.front()->as<Mesh>()->material());
+    auto smoothMaterial = std::dynamic_pointer_cast<MeshPhongMaterial>(smooth->children.front()->as<Mesh>()->material());
+    REQUIRE(flatMaterial);
+    REQUIRE(smoothMaterial);
+
+    CHECK(flatMaterial->flatShading);
+    CHECK(flatMaterial->vertexColors);
+    CHECK(flatMaterial->color.g == 1.0f);
+    CHECK_FALSE(smoothMaterial->flatShading);
+    CHECK_FALSE(smoothMaterial->vertexColors);
+    CHECK(smoothMaterial->color.g == 1.0f);
+
+    // The creator's own material is still as the .mtl made it.
+    auto own = std::dynamic_pointer_cast<MeshPhongMaterial>(creator->create("shared"));
+    REQUIRE(own);
+    CHECK_FALSE(own->flatShading);
+    CHECK_FALSE(own->vertexColors);
+
+    std::filesystem::remove(flatObj);
+    std::filesystem::remove(smoothObj);
+    std::filesystem::remove(mtl);
+}
+
 TEST_CASE("MTLLoader gives a material name its file does not define a default material") {
 
     // MaterialCreator looked the name up with .at() and threw; three.js makes a

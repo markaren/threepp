@@ -14,6 +14,38 @@ namespace {
 
 using namespace threepp;
 
+namespace {
+
+    // stbi_loadf's RGB, padded to RGBA and put in the row order asked for.
+    std::shared_ptr<Texture> fromRgb(float* pixels, int width, int height, bool flipY, std::string name) {
+
+        const int nPixels = width * height;
+        std::vector<float> data(nPixels * 4);
+        for (int y = 0; y < height; ++y) {
+            const int srcY = flipY ? (height - 1 - y) : y;
+            for (int x = 0; x < width; ++x) {
+                const int dst = (y * width + x) * 4;
+                const int src = (srcY * width + x) * 3;
+                data[dst + 0] = pixels[src + 0];
+                data[dst + 1] = pixels[src + 1];
+                data[dst + 2] = pixels[src + 2];
+                data[dst + 3] = 1.0f;
+            }
+        }
+        stbi_image_free(pixels);
+
+        // stbi_loadf already decoded RGBE → linear floats, which is what
+        // makeHdrTexture (shared with EXRLoader) tags the result as.
+        auto tex = detail::makeHdrTexture(std::move(data),
+                                          static_cast<unsigned int>(width),
+                                          static_cast<unsigned int>(height),
+                                          std::move(name));
+        tex->flipY = flipY;
+        return tex;
+    }
+
+}// namespace
+
 std::shared_ptr<Texture> RGBELoader::load(const std::filesystem::path& path, bool flipY) {
 
     if (!std::filesystem::exists(path)) {
@@ -37,27 +69,18 @@ std::shared_ptr<Texture> RGBELoader::load(const std::filesystem::path& path, boo
         return nullptr;
     }
 
-    const int nPixels = width * height;
-    std::vector<float> data(nPixels * 4);
-    for (int y = 0; y < height; ++y) {
-        const int srcY = flipY ? (height - 1 - y) : y;
-        for (int x = 0; x < width; ++x) {
-            const int dst = (y * width + x) * 4;
-            const int src = (srcY * width + x) * 3;
-            data[dst + 0] = pixels[src + 0];
-            data[dst + 1] = pixels[src + 1];
-            data[dst + 2] = pixels[src + 2];
-            data[dst + 3] = 1.0f;
-        }
-    }
-    stbi_image_free(pixels);
+    return fromRgb(pixels, width, height, flipY, path.stem().string());
+}
 
-    // stbi_loadf already decoded RGBE → linear floats, which is what
-    // makeHdrTexture (shared with EXRLoader) tags the result as.
-    auto tex = detail::makeHdrTexture(std::move(data),
-                                      static_cast<unsigned int>(width),
-                                      static_cast<unsigned int>(height),
-                                      path.stem().string());
-    tex->flipY = flipY;
-    return tex;
+std::shared_ptr<Texture> detail::loadRgbeFromMemory(const std::vector<unsigned char>& bytes, bool flipY) {
+
+    int width{}, height{}, channels{};
+    float* pixels = stbi_loadf_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &channels, 3);
+
+    if (!pixels) {
+        THREEPP_LOG(kLog, Error) << "Cannot decode a Radiance HDR image: " << stbi_failure_reason();
+        return nullptr;
+    }
+
+    return fromRgb(pixels, width, height, flipY, {});
 }

@@ -6,6 +6,7 @@
 #include "threepp/lights/PointLight.hpp"
 #include "threepp/lights/SpotLight.hpp"
 #include "threepp/loaders/GLTFLoader.hpp"
+#include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/utils/Log.hpp"
@@ -1540,5 +1541,128 @@ TEST_CASE("GLTFLoader does not trust document indices") {
         auto res = load(doc.json(doc.goodPosView()));
         REQUIRE(res);
         CHECK(firstMesh(res->scene.get()));
+    }
+}
+
+TEST_CASE("GLTFLoader does not read past a missing key or a short array") {
+    TriangleDoc doc({0, 1, 2});
+    GLTFLoader loader;
+    const auto replace = [](std::string json, const std::string& from, const std::string& to) {
+        json.replace(json.find(from), from.size(), to);
+        return json;
+    };
+    const auto load = [&](const std::string& json) { return loader.load(makeGlb(json, doc.bin.data)); };
+    const auto withMaterial = [&](const std::string& materials) {
+        return load(doc.json(doc.goodPosView(), R"("materials":)" + materials + ",", R"(,"material":0)"));
+    };
+
+    SECTION("a mesh without primitives") {
+        LogCapture log;
+        auto res = load(replace(doc.json(doc.goodPosView()),
+                                R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}])",
+                                R"("meshes":[{"name":"empty"}])"));
+        REQUIRE(res);
+        CHECK(firstMesh(res->scene.get()) == nullptr);
+        CHECK(log.mentions("primitives"));
+    }
+
+    for (const std::string sampler : {R"({"output":0})", R"({"input":0})"}) {
+        DYNAMIC_SECTION("an animation sampler " << sampler) {
+            LogCapture log;
+            auto res = load(doc.json(doc.goodPosView(),
+                                     R"("animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],"samplers":[)" +
+                                             sampler + "]}],"));
+            REQUIRE(res);
+            CHECK(res->animations.empty());
+            CHECK(log.mentions("Sampler 0 of animation 0"));
+        }
+    }
+
+    SECTION("a node light without an index") {
+        LogCapture log;
+        auto res = load(replace(doc.json(doc.goodPosView(), R"("extensions":{"KHR_lights_punctual":{"lights":[{"type":"point"}]}},)"),
+                                R"("nodes":[{"mesh":0}])", R"("nodes":[{"mesh":0,"extensions":{"KHR_lights_punctual":{}}}])"));
+        REQUIRE(res);
+        int lights = 0;
+        res->scene->traverseType<Light>([&](Light&) { ++lights; });
+        CHECK(lights == 0);
+        CHECK(log.mentions("light"));
+    }
+
+    SECTION("a baseColorFactor of one number") {
+        LogCapture log;
+        auto res = withMaterial(R"([{"pbrMetallicRoughness":{"baseColorFactor":[0.5]}}])");
+        REQUIRE(res);
+        auto* mesh = firstMesh(res->scene.get());
+        REQUIRE(mesh);
+        auto* material = mesh->material()->as<MeshStandardMaterial>();
+        REQUIRE(material);
+        CHECK(material->color.r == 1.f);
+        CHECK(log.mentions("baseColorFactor"));
+    }
+
+    SECTION("an unlit material's baseColorFactor of two numbers") {
+        LogCapture log;
+        auto res = withMaterial(R"([{"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.5]},"extensions":{"KHR_materials_unlit":{}}}])");
+        REQUIRE(res);
+        auto* mesh = firstMesh(res->scene.get());
+        REQUIRE(mesh);
+        auto* material = mesh->material()->as<MeshBasicMaterial>();
+        REQUIRE(material);
+        CHECK(material->color.r == 1.f);
+        CHECK(log.mentions("baseColorFactor"));
+    }
+
+    SECTION("an emissiveFactor of one number") {
+        LogCapture log;
+        auto res = withMaterial(R"([{"emissiveFactor":[1]}])");
+        REQUIRE(res);
+        auto* mesh = firstMesh(res->scene.get());
+        REQUIRE(mesh);
+        auto* material = mesh->material()->as<MeshStandardMaterial>();
+        REQUIRE(material);
+        CHECK(material->emissive.r == 0.f);
+        CHECK(log.mentions("emissiveFactor"));
+    }
+
+    SECTION("a texture transform whose offset and scale have one number") {
+        Bin bin;
+        const size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+        const size_t uvOff = bin.put<float>({0.f, 0.f, 1.f, 0.f, 0.f, 1.f});
+        const size_t idxOff = bin.put<uint16_t>({0, 1, 2});
+        const size_t pngOff = bin.putBytes(kPng2x2);
+        const std::string json = R"({
+          "asset":{"version":"2.0"},
+          "buffers":[{"byteLength":)" + std::to_string(bin.data.size()) + R"(}],
+          "bufferViews":[
+            {"buffer":0,"byteOffset":)" + std::to_string(posOff) + R"(,"byteLength":36},
+            {"buffer":0,"byteOffset":)" + std::to_string(uvOff) + R"(,"byteLength":24},
+            {"buffer":0,"byteOffset":)" + std::to_string(idxOff) + R"(,"byteLength":6},
+            {"buffer":0,"byteOffset":)" + std::to_string(pngOff) + R"(,"byteLength":)" + std::to_string(kPng2x2.size()) + R"(}],
+          "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"},
+            {"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}],
+          "images":[{"bufferView":3,"mimeType":"image/png"}],
+          "textures":[{"source":0}],
+          "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,
+            "extensions":{"KHR_texture_transform":{"offset":[0.5],"scale":[2]}}}}}],
+          "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]}],
+          "nodes":[{"mesh":0}],
+          "scenes":[{"nodes":[0]}]
+        })";
+
+        LogCapture log;
+        auto res = loader.load(makeGlb(json, bin.data));
+        REQUIRE(res);
+        auto* mesh = firstMesh(res->scene.get());
+        REQUIRE(mesh);
+        auto* material = mesh->material()->as<MeshStandardMaterial>();
+        REQUIRE(material);
+        REQUIRE(material->map);
+        CHECK(material->map->offset.x == 0.f);
+        CHECK(material->map->repeat.x == 1.f);
+        CHECK(log.mentions("offset"));
+        CHECK(log.mentions("scale"));
     }
 }

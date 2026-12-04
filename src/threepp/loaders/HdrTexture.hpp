@@ -48,6 +48,10 @@ namespace threepp::detail {
         return texture;
     }
 
+    // A Radiance .hdr held in memory, decoded as RGBELoader decodes the file.
+    // Defined in RGBELoader.cpp. nullptr when the bytes are not one.
+    std::shared_ptr<Texture> loadRgbeFromMemory(const std::vector<unsigned char>& bytes, bool flipY);
+
 }// namespace threepp::detail
 
 #endif//THREEPP_HDRTEXTURE_HPP

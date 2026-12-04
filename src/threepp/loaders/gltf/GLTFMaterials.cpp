@@ -218,13 +218,24 @@ namespace threepp::gltf {
             texInfo["extensions"].contains("KHR_texture_transform")) {
             hasTransform = true;
             const auto& tt = texInfo["extensions"]["KHR_texture_transform"];
+            // Two numbers each; a shorter array is ignored rather than read past.
             if (tt.contains("offset")) {
-                offX = tt["offset"][0].get<float>();
-                offY = tt["offset"][1].get<float>();
+                if (const auto& offset = tt["offset"]; offset.is_array() && offset.size() >= 2) {
+                    offX = offset[0].get<float>();
+                    offY = offset[1].get<float>();
+                } else {
+                    THREEPP_LOG(kLog, Warn) << "A KHR_texture_transform offset of texture " << texIdx
+                                            << " is not two numbers and is ignored";
+                }
             }
             if (tt.contains("scale")) {
-                scX = tt["scale"][0].get<float>();
-                scY = tt["scale"][1].get<float>();
+                if (const auto& scale = tt["scale"]; scale.is_array() && scale.size() >= 2) {
+                    scX = scale[0].get<float>();
+                    scY = scale[1].get<float>();
+                } else {
+                    THREEPP_LOG(kLog, Warn) << "A KHR_texture_transform scale of texture " << texIdx
+                                            << " is not two numbers and is ignored";
+                }
             }
             rot = tt.value("rotation", 0.0f);
             texCoordVal = tt.value("texCoord", texCoordVal);
@@ -302,8 +313,13 @@ namespace threepp::gltf {
                 const auto& pbr = matDef["pbrMetallicRoughness"];
                 if (pbr.contains("baseColorFactor")) {
                     auto f = pbr["baseColorFactor"].get<std::vector<float>>();
-                    basicMat->color = Color(f[0], f[1], f[2]);
-                    if (f.size() > 3) basicMat->opacity = f[3];
+                    if (f.size() >= 3) {
+                        basicMat->color = Color(f[0], f[1], f[2]);
+                        if (f.size() > 3) basicMat->opacity = f[3];
+                    } else {
+                        THREEPP_LOG(kLog, Warn) << "The baseColorFactor of material " << matIdx
+                                                << " has fewer than 3 numbers and is ignored";
+                    }
                 }
                 if (pbr.contains("baseColorTexture")) {
                     int ti = pbr["baseColorTexture"]["index"].get<int>();
@@ -356,8 +372,13 @@ namespace threepp::gltf {
             // Base color factor
             if (pbr.contains("baseColorFactor")) {
                 auto f = pbr["baseColorFactor"].get<std::vector<float>>();
-                mat->color = Color(f[0], f[1], f[2]);
-                if (f.size() > 3) mat->opacity = f[3];
+                if (f.size() >= 3) {
+                    mat->color = Color(f[0], f[1], f[2]);
+                    if (f.size() > 3) mat->opacity = f[3];
+                } else {
+                    THREEPP_LOG(kLog, Warn) << "The baseColorFactor of material " << matIdx
+                                            << " has fewer than 3 numbers and is ignored";
+                }
             }
 
             // Base color texture
@@ -397,7 +418,12 @@ namespace threepp::gltf {
         // Emissive
         if (matDef.contains("emissiveFactor")) {
             auto e = matDef["emissiveFactor"].get<std::vector<float>>();
-            mat->emissive = Color(e[0], e[1], e[2]);
+            if (e.size() >= 3) {
+                mat->emissive = Color(e[0], e[1], e[2]);
+            } else {
+                THREEPP_LOG(kLog, Warn) << "The emissiveFactor of material " << matIdx
+                                        << " has fewer than 3 numbers and is ignored";
+            }
         }
         if (matDef.contains("emissiveTexture")) {
             int ti = matDef["emissiveTexture"]["index"].get<int>();

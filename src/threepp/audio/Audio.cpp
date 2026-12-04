@@ -200,48 +200,59 @@ namespace {
         return node;
     }
 
+    // The engine and the reverb bus every source feeds. Every Audio holds it
+    // as its listener does: miniaudio uninits a sound through the sound's
+    // engine, and an Audio can outlive the listener it was made from.
+    struct AudioEngine {
+
+        ma_engine engine{};
+        ma_engine_config engineConfig;
+
+        std::unique_ptr<ReverbNode> reverb;
+
+
+        AudioEngine(): engineConfig(ma_engine_config_init()) {
+
+#ifdef __EMSCRIPTEN__
+            // In a browser the mixing runs on the page's own thread, between the
+            // frames it draws (a ScriptProcessorNode). The default period comes
+            // out as 256 frames, 5 ms, and a frame takes three times that to
+            // draw, so every frame left a hole in the sound. 2048 frames (43 ms
+            // at 48 kHz) rides over a frame or two, for that much more delay.
+            engineConfig.periodSizeInFrames = 2048;
+#endif
+
+            ma_result result = ma_engine_init(&engineConfig, &engine);
+            if (result != MA_SUCCESS) {
+                throw std::runtime_error("[Audio] Failed to init engine");
+            }
+        }
+
+        AudioEngine(const AudioEngine&) = delete;
+        AudioEngine& operator=(const AudioEngine&) = delete;
+
+        // The bus is shared by every source, so whoever needs it first builds it.
+        ReverbNode* reverbNode() {
+
+            if (!reverb) reverb = createReverbNode(&engine);
+
+            return reverb.get();
+        }
+
+        ~AudioEngine() {
+
+            if (reverb) ma_node_uninit(&reverb->base, nullptr);
+
+            ma_engine_uninit(&engine);
+        }
+    };
+
 }// namespace
 
 
 struct AudioListener::Impl {
 
-    ma_engine engine{};
-    ma_engine_config engineConfig;
-
-    std::unique_ptr<ReverbNode> reverb;
-
-
-    Impl(): engineConfig(ma_engine_config_init()) {
-
-#ifdef __EMSCRIPTEN__
-        // In a browser the mixing runs on the page's own thread, between the
-        // frames it draws (a ScriptProcessorNode). The default period comes
-        // out as 256 frames, 5 ms, and a frame takes three times that to
-        // draw, so every frame left a hole in the sound. 2048 frames (43 ms
-        // at 48 kHz) rides over a frame or two, for that much more delay.
-        engineConfig.periodSizeInFrames = 2048;
-#endif
-
-        ma_result result = ma_engine_init(&engineConfig, &engine);
-        if (result != MA_SUCCESS) {
-            throw std::runtime_error("[Audio] Failed to init engine");
-        }
-    }
-
-    // The bus is shared by every source, so whoever needs it first builds it.
-    ReverbNode* reverbNode() {
-
-        if (!reverb) reverb = createReverbNode(&engine);
-
-        return reverb.get();
-    }
-
-    ~Impl() {
-
-        if (reverb) ma_node_uninit(&reverb->base, nullptr);
-
-        ma_engine_uninit(&engine);
-    }
+    std::shared_ptr<AudioEngine> shared = std::make_shared<AudioEngine>();
 };
 
 
@@ -251,20 +262,20 @@ AudioListener::AudioListener()
 float AudioListener::getMasterVolume() const {
 
     float volume{};
-    ma_device_get_master_volume(pimpl_->engine.pDevice, &volume);
+    ma_device_get_master_volume(pimpl_->shared->engine.pDevice, &volume);
 
     return volume;
 }
 void AudioListener::setMasterVolume(float volume) {
 
-    ma_device_set_master_volume(pimpl_->engine.pDevice, volume);
+    ma_device_set_master_volume(pimpl_->shared->engine.pDevice, volume);
 }
 
 void AudioListener::setReverb(float rt60, float wet) {
 
-    if (!pimpl_->reverb && (rt60 <= 0.f || wet <= 0.f)) return;
+    if (!pimpl_->shared->reverb && (rt60 <= 0.f || wet <= 0.f)) return;
 
-    auto* reverb = pimpl_->reverbNode();
+    auto* reverb = pimpl_->shared->reverbNode();
     if (!reverb) return;
 
     // rt60 0 -> 0.7 (a cupboard), ~1 s -> ~0.89, >= 3 s -> 0.98 (a cathedral).
@@ -282,8 +293,8 @@ void AudioListener::updateMatrixWorld(bool force) {
 
     _orientation.set(0, 0, -1).applyQuaternion(_quat);
 
-    ma_engine_listener_set_position(&pimpl_->engine, 0, _pos.x, _pos.y, _pos.z);
-    ma_engine_listener_set_direction(&pimpl_->engine, 0, _orientation.x, _orientation.y, _orientation.z);
+    ma_engine_listener_set_position(&pimpl_->shared->engine, 0, _pos.x, _pos.y, _pos.z);
+    ma_engine_listener_set_direction(&pimpl_->shared->engine, 0, _orientation.x, _orientation.y, _orientation.z);
 }
 
 AudioListener::~AudioListener() = default;
@@ -292,8 +303,8 @@ AudioListener::~AudioListener() = default;
 struct Audio::Impl {
 
     ma_sound sound_{};
+    std::shared_ptr<AudioEngine> shared_;
     ma_engine* engine_;
-    AudioListener* listener_;
 
     ma_lpf_node lpf_{};
     bool lpfActive_{false};
@@ -306,7 +317,7 @@ struct Audio::Impl {
     float occlusionGain_{1};
 
     Impl(AudioListener& ctx, const std::filesystem::path& file)
-        : engine_(&ctx.pimpl_->engine), listener_(&ctx) {
+        : shared_(ctx.pimpl_->shared), engine_(&shared_->engine) {
         ma_result result = ma_sound_init_from_file(engine_, file.string().c_str(), MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, nullptr, &sound_);
         if (result != MA_SUCCESS) {
             throw std::runtime_error("[Audio] Failed to load audio file");
@@ -332,7 +343,7 @@ struct Audio::Impl {
         if (splitterActive_) {
             ma_node_attach_output_bus(&splitter_, 0, endpoint, 0);
 
-            if (auto* reverb = listener_->pimpl_->reverb.get()) {
+            if (auto* reverb = shared_->reverb.get()) {
                 ma_node_attach_output_bus(&splitter_, 1, &reverb->base, 0);
             }
         }
@@ -346,7 +357,7 @@ struct Audio::Impl {
 
             // The reverb bus has to exist before the splitter can be pointed at
             // it, so callers never have to order the two calls themselves.
-            if (!listener_->pimpl_->reverbNode()) return;
+            if (!shared_->reverbNode()) return;
 
             auto config = ma_splitter_node_config_init(ma_engine_get_channels(engine_));
             if (ma_splitter_node_init(ma_engine_get_node_graph(engine_), &config, nullptr, &splitter_) != MA_SUCCESS) {

@@ -10,11 +10,13 @@
 #include "threepp/utils/StringUtils.hpp"
 
 #include <fstream>
+#include <map>
 #include "threepp/utils/Log.hpp"
 #include <optional>
 #include <regex>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -423,19 +425,6 @@ struct OBJLoader::Impl {
 
         std::ifstream in(path);
 
-        // This file's own .mtl, else the creator setMaterials gave. Local to the
-        // load: assigning the member let one file's materials outlive it, and the
-        // next .obj without an .mtl looked its names up in them (ModelLoader keeps
-        // one thread_local OBJLoader for every .obj it loads).
-        std::shared_ptr<MaterialCreator> creator = materials;
-        if (tryLoadMtl) {
-            std::filesystem::path mtlFile{path.parent_path() / (path.stem().string() + ".mtl")};
-            if (std::filesystem::exists(mtlFile)) {
-                creator = MTLLoader().load(absolute(mtlFile));
-                creator->preload();
-            }
-        }
-
         ParserState state;
         size_t shortLines = 0;
 
@@ -609,6 +598,46 @@ struct OBJLoader::Impl {
                                  << " faces or points have out-of-range indices and are dropped";
         }
 
+        // The libraries the file names with mtllib (beside the file), or its
+        // <stem>.mtl when it names none; else the creator setMaterials gave.
+        // Local to the load: assigning the member let one file's materials
+        // outlive it, and the next .obj without an .mtl looked its names up in
+        // them (ModelLoader keeps one thread_local OBJLoader for every .obj).
+        std::unordered_map<std::string, std::shared_ptr<MaterialCreator>> libraries;
+        std::shared_ptr<MaterialCreator> firstLibrary;
+        if (tryLoadMtl) {
+            auto loadLibrary = [](const std::filesystem::path& file) {
+                auto creator = MTLLoader().load(absolute(file));
+                creator->preload();
+                return creator;
+            };
+            for (const auto& name : state.materialLibraries) {
+                if (libraries.contains(name)) continue;
+                const auto file = path.parent_path() / name;
+                if (!std::filesystem::exists(file)) {
+                    THREEPP_LOG(kLog, Warn) << path.string() << ": the material library '" << name << "' does not exist";
+                    libraries[name] = nullptr;
+                    continue;
+                }
+                libraries[name] = loadLibrary(file);
+                if (!firstLibrary) firstLibrary = libraries[name];
+            }
+            if (state.materialLibraries.empty()) {
+                const auto mtlFile = path.parent_path() / (path.stem().string() + ".mtl");
+                if (std::filesystem::exists(mtlFile)) firstLibrary = loadLibrary(mtlFile);
+            }
+        }
+        // A material comes from the library named last before its usemtl.
+        const auto creatorFor = [&](const OBJMaterial& sourceMaterial) {
+            if (const auto it = libraries.find(sourceMaterial.mtlib); it != libraries.end() && it->second) {
+                return it->second;
+            }
+            return firstLibrary ? firstLibrary : materials;
+        };
+        // A creator hands every mesh that names a material the same instance, so
+        // a mesh's vertex colours and flat shading go on a copy, one per state.
+        std::map<std::tuple<const Material*, bool, bool>, std::shared_ptr<Material>> adjustedCopies;
+
         auto container = Group::create();
 
         for (const auto& object : state.objects) {
@@ -673,9 +702,11 @@ struct OBJLoader::Impl {
             for (auto& sourceMaterial : materials) {
 
                 std::shared_ptr<Material> material;
+                bool shared = false;
 
-                if (creator && tryLoadMtl) {
+                if (const auto creator = creatorFor(*sourceMaterial)) {
                     material = creator->create(sourceMaterial->name);
+                    shared = material != nullptr;
 
                     if (isLine && material && !material->is<LineBasicMaterial>()) {
 
@@ -684,6 +715,7 @@ struct OBJLoader::Impl {
                         lineMaterial->name = material->name;
                         if (const auto* c = material->as<MaterialWithColor>()) lineMaterial->color.copy(c->color);
                         material = lineMaterial;
+                        shared = false;
 
                     } else if (isPoints && material && !material->is<PointsMaterial>()) {
 
@@ -693,6 +725,7 @@ struct OBJLoader::Impl {
                         pointsMaterial->sizeAttenuation = false;
                         if (const auto* c = material->as<MaterialWithColor>()) pointsMaterial->color.copy(c->color);
                         material = pointsMaterial;
+                        shared = false;
                     }
                 }
 
@@ -712,9 +745,19 @@ struct OBJLoader::Impl {
                     material->name = sourceMaterial->name;
                 }
 
-                material->vertexColors = hasVertexColors;
-                if (material->is<MaterialWithFlatShading>()) {
-                    std::dynamic_pointer_cast<MaterialWithFlatShading>(material)->flatShading = !sourceMaterial->smooth;
+                const bool flatShading = !sourceMaterial->smooth;
+                const auto* withFlatShading = material->as<MaterialWithFlatShading>();
+                if (material->vertexColors != hasVertexColors ||
+                    (withFlatShading && withFlatShading->flatShading != flatShading)) {
+
+                    if (shared) {
+                        auto& copy = adjustedCopies[{material.get(), hasVertexColors, flatShading}];
+                        if (!copy) copy = material->clone();
+                        material = copy;
+                    }
+
+                    material->vertexColors = hasVertexColors;
+                    if (auto* f = material->as<MaterialWithFlatShading>()) f->flatShading = flatShading;
                 }
 
                 createdMaterials.emplace_back(material);

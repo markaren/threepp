@@ -177,6 +177,10 @@ namespace threepp::gltf {
             return Group::create();
         }
         const auto& meshDef = *meshEntry;
+        if (!meshDef.contains("primitives")) {
+            THREEPP_LOG(kLog, Warn) << "Mesh " << meshIdx << " has no primitives and is skipped";
+            return Group::create();
+        }
         const auto& primitives = meshDef["primitives"];
 
         const std::string meshName = meshDef.value("name", "");
@@ -508,7 +512,8 @@ namespace threepp::gltf {
         // KHR_lights_punctual: extract lights from glTF nodes
         if (nodeDef.contains("extensions") &&
             nodeDef["extensions"].contains("KHR_lights_punctual")) {
-            int lightIdx = nodeDef["extensions"]["KHR_lights_punctual"]["light"].get<int>();
+            // No light index reads as one that does not exist.
+            int lightIdx = nodeDef["extensions"]["KHR_lights_punctual"].value("light", -1);
             const json* lightEntry = nullptr;
             if (gltf.contains("extensions") && gltf["extensions"].contains("KHR_lights_punctual"))
                 lightEntry = element(gltf["extensions"]["KHR_lights_punctual"], "lights", lightIdx);
