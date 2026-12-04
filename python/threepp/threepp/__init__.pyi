@@ -317,7 +317,7 @@ class Articulation:
         """
     def dof_order(self) -> numpy.typing.NDArray[numpy.int32]:
         """
-        Per add-order joint, its low-level DOF slot in the direct-GPU joint buffers (PhysX cache order != add-order). Use to map a GPU-trained policy back to the CPU getters: obs_gpu[dof_order[i]] = cpu[i]; cpu_target[i] = gpu_target[dof_order[i]].
+        Per add-order joint, its low-level DOF slot in the direct-GPU joint buffers (PhysX cache order != add-order); raises RuntimeError before finalize(), when PhysX has not numbered the links yet. Use to map a GPU-trained policy back to the CPU getters: obs_gpu[dof_order[i]] = cpu[i]; cpu_target[i] = gpu_target[dof_order[i]].
         """
     def finalize(self) -> None:
         """
@@ -333,7 +333,7 @@ class Articulation:
         """
     def link(self, key: typing.Any) -> ArticulationLink:
         """
-        The ArticulationLink at add-order index `key` (int, 0 = root, negatives count from the end) or registered under name `key` (str). For a URDF-loaded articulation every URDF link name resolves — a link attached by a FIXED joint maps to the link it was welded into, so a tool frame like a hand TCP still finds its body. Use it to add_force/add_impulse on one specific link (e.g. load the tool link with a catch impulse for two-way coupling) or to read its pose. The handle keeps the articulation alive; the world must outlive both.
+        The ArticulationLink at add-order index `key` (int, 0 = root, negatives count from the end) or registered under name `key` (str). For a URDF-loaded articulation every URDF link name resolves — a link attached by a FIXED joint maps to the link it was welded into, so a tool frame like a hand TCP still finds its body. Use it to add_force/add_impulse on one specific link (e.g. load the tool link with a catch impulse for two-way coupling) or to read its pose. The handle keeps the articulation, and so its world, alive.
         """
     def reset(self, position: Vector3, quaternion: Quaternion = ...) -> None:
         """
@@ -349,11 +349,11 @@ class Articulation:
         """
     def set_drive_targets(self, targets: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
         """
-        Set every joint's PD drive target from one numpy array — the batched hot path for vectorized stepping (one call instead of one per joint).
+        Set every joint's PD drive target from one numpy array — the batched hot path for vectorized stepping (one call instead of one per joint). One value per DOF; any other length raises ValueError.
         """
     def set_joint_positions(self, positions: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
         """
-        Set all joint positions (DOF order) and zero velocities — e.g. place a cart-pole hanging straight down for a swing-up demo.
+        Set all joint positions (DOF order) and zero velocities — e.g. place a cart-pole hanging straight down for a swing-up demo. One value per DOF; any other length raises ValueError.
         """
     @property
     def drive_limits_are_forces(self) -> bool:
@@ -371,7 +371,7 @@ class Articulation:
     @property
     def links(self) -> list[ArticulationLink]:
         """
-        Every link as a list of ArticulationLink, in add_link order (root first). Handles are valid only while the articulation and its world live — hold both; prefer link(key) for a single handle, which keeps the articulation alive itself.
+        Every link as a list of ArticulationLink, in add_link order (root first). Each handle keeps the articulation, and so its world, alive.
         """
 class ArticulationLink:
     """
@@ -7529,6 +7529,14 @@ class MeshStandardMaterial(Material):
     def flow_time(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def hair(self) -> float:
+        """
+        0..1: shade the mesh as hair cards (Vulkan deferred): a sheen along the strand (the card's v), light through the hair, softer self-shadow. 0 = off.
+        """
+    @hair.setter
+    def hair(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
     def metalness(self) -> float:
         ...
     @metalness.setter
@@ -7565,6 +7573,22 @@ class MeshStandardMaterial(Material):
         ...
     @roughness.setter
     def roughness(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def skin(self) -> float:
+        """
+        0..1: shade the surface as skin (Vulkan deferred): light spreads a few mm under it, red furthest (a softer, red edge between light and shadow, pores fade from the diffuse light), and thin parts glow when lit from behind. 0 = off.
+        """
+    @skin.setter
+    def skin(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def skin_scatter(self) -> float:
+        """
+        How far light spreads under a skin surface, as a multiple of human skin's (scene units in metres). 1 = human skin.
+        """
+    @skin_scatter.setter
+    def skin_scatter(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def stencil_func_mask(self) -> int:
@@ -10012,11 +10036,11 @@ class PhysxWorld:
         """
         Import a USD robot as a finalized Articulation in the pose the file authors. Returns (articulation, meshes, joint_names, diagnostics, scene, mimics): the meshes are bound to the sim (add them to a scene to render), joint_names lists the actuated joints in drive-target order, diagnostics says what the file holds that could not be imported, scene holds what is outside the robot's bodies, and mimics lists each PhysxMimicJointAPI coupling built as a dict (joint, reference_joint, link and reference_link as indices into meshes, gearing, offset, natural_frequency, damping_ratio), holding q + gearing * q_ref + offset = 0 in radians and metres. articulation.link(name) takes a body's prim path or leaf name. An argument left None takes the file's value: fixed base from a fixed joint to the world, drive gains and effort limits, solver iterations and self-collision from a 'PhysX' variant, which is selected. stiffness, damping and max_force override every drive, in N·m/rad or N/m (USD authors angular gains per degree). base_rotation is x, y, z, w. Needs a build with THREEPP_WITH_USD (HAS_USD).
         """
-    def on_post_substep(self, callback: collections.abc.Callable) -> int:
+    def on_post_substep(self, callback: collections.abc.Callable[[typing.SupportsFloat | typing.SupportsIndex], None]) -> int:
         """
         Register callback(dt) fired after each fixed substep. Returns a handle for remove_substep_callback().
         """
-    def on_pre_substep(self, callback: collections.abc.Callable) -> int:
+    def on_pre_substep(self, callback: collections.abc.Callable[[typing.SupportsFloat | typing.SupportsIndex], None]) -> int:
         """
         Register callback(dt) fired before each fixed substep. Returns a handle for remove_substep_callback().
         """
@@ -14112,7 +14136,7 @@ class VulkanRenderer:
         """
     def scan_lidar(self, origins: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], directions: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], params: LidarParams = ...) -> dict:
         """
-        Trace an arbitrary beam table in ONE dispatch: origins (N,3) + unit directions (N,3) -> the same dict of numpy arrays as PathTracedLidarSensor.scan(), row i belonging to beam i (x samples_per_beam x max_returns when those are raised; return_no > 0 is the real-return predicate). render() the scene once first. Use this when the beams do not follow a single pose - e.g. scoring an object from a ring of viewpoints in one round trip.
+        Trace an arbitrary beam table in ONE dispatch: origins (N,3) + unit directions (N,3) -> the same dict of numpy arrays as PathTracedLidarSensor.scan(), row i belonging to beam i (x samples_per_beam x max_returns when those are raised; return_no > 0 is the real-return predicate), with the key 'clean' too when params.paired_clean_trace is set. render() the scene once first. Use this when the beams do not follow a single pose - e.g. scoring an object from a ring of viewpoints in one round trip.
         """
     def set_auto_exposure_range(self, min_ev: typing.SupportsFloat | typing.SupportsIndex, max_ev: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """
@@ -14721,8 +14745,9 @@ class VulkanRenderer:
     @property
     def restir_di(self) -> bool:
         """
-        ReSTIR DI (streaming RIS + temporal/spatial reuse at primary
-        surfaces) for the deferred shade's next-event estimation.
+        ReSTIR DI (resampled importance sampling of the emitters at
+        primary surfaces, no reuse across frames or pixels) for the
+        deferred shade's next-event estimation.
         Default on. Off falls back to the legacy per-light NEE loops:
         cheaper with a handful of lights, markedly noisier with many.
         """
