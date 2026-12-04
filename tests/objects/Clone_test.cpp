@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "threepp/animation/AnimationClip.hpp"
 #include "threepp/cameras/OrthographicCamera.hpp"
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
@@ -19,14 +20,17 @@
 #include "threepp/materials/LineBasicMaterial.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/objects/Bone.hpp"
+#include "threepp/objects/GrassMesh.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/LineLoop.hpp"
 #include "threepp/objects/LineSegments.hpp"
+#include "threepp/objects/LOD.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/objects/Skeleton.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
+#include "threepp/objects/Sky.hpp"
 #include "threepp/objects/Sprite.hpp"
 #include "threepp/scenes/Scene.hpp"
 
@@ -58,6 +62,8 @@ TEST_CASE("clone keeps the concrete type") {
             SpotLight::create(),
             RectAreaLight::create(),
             Scene::create(),
+            Sky::create(),
+            GrassMesh::create(geometry, MeshBasicMaterial::create()),
     };
 
     for (const auto& object : objects) {
@@ -321,4 +327,95 @@ TEST_CASE("a Scene clone keeps background and fog") {
     CHECK(std::get<Fog>(*clone->fog) == Fog(0x405060, 2, 80));
     CHECK_FALSE(clone->autoUpdate);
     CHECK(clone->children.size() == 1);
+}
+
+TEST_CASE("a GrassMesh clone keeps its wind and shares geometry and material") {
+
+    auto grass = GrassMesh::create(BoxGeometry::create(), MeshBasicMaterial::create());
+    grass->params.windStrength = 0.5f;
+    grass->params.windDir.set(0.f, 1.f);
+    grass->params.maxAnimDistance = 40.f;
+    grass->params.bladeHeight = 0.3f;
+
+    const auto clone = grass->clone<GrassMesh>();
+    REQUIRE(clone);
+    CHECK(clone->params.windStrength == 0.5f);
+    CHECK(clone->params.windDir.y == 1.f);
+    CHECK(clone->params.maxAnimDistance == 40.f);
+    CHECK(clone->params.bladeHeight == 0.3f);
+    CHECK(clone->geometry() == grass->geometry());
+    CHECK(clone->material() == grass->material());
+}
+
+TEST_CASE("a Sky clone shares the source's geometry and material") {
+
+    auto sky = Sky::create();
+    sky->scale.setScalar(450000.f);
+
+    const auto clone = sky->clone<Sky>();
+    REQUIRE(clone);
+    CHECK(clone->scale.x == 450000.f);
+    CHECK(clone->geometry() == sky->geometry());
+    CHECK(clone->material() == sky->material());
+}
+
+TEST_CASE("clone carries the animations") {
+
+    auto group = Group::create();
+    group->animations.push_back(std::make_shared<AnimationClip>("walk"));
+    group->add(Group::create());
+    group->children[0]->animations.push_back(std::make_shared<AnimationClip>("wave"));
+
+    const auto clone = group->clone();
+    REQUIRE(clone->animations.size() == 1);
+    CHECK(clone->animations[0] == group->animations[0]);
+    REQUIRE(clone->children.size() == 1);
+    REQUIRE(clone->children[0]->animations.size() == 1);
+    CHECK(clone->children[0]->animations[0]->name() == "wave");
+}
+
+TEST_CASE("removing a LOD level's object removes its level") {
+
+    auto lod = LOD::create();
+    auto near = Group::create();
+    auto mid = Group::create();
+    auto far = Group::create();
+    lod->addLevel(near, 0).addLevel(mid, 10).addLevel(far, 50);
+
+    lod->remove(*mid);
+    REQUIRE(lod->getLevels().size() == 2);
+    CHECK(lod->getLevels()[0].object == near.get());
+    CHECK(lod->getLevels()[1].object == far.get());
+
+    CHECK(lod->removeLevel(50));
+    CHECK_FALSE(lod->removeLevel(50));
+    REQUIRE(lod->getLevels().size() == 1);
+    CHECK(lod->children.size() == 1);
+    CHECK(far->parent == nullptr);
+
+    const auto clone = lod->clone<LOD>();
+    REQUIRE(clone);
+    CHECK(clone->getLevels().size() == 1);
+}
+
+TEST_CASE("a LOD level whose object left it another way is dropped, not used") {
+
+    auto lod = LOD::create();
+    lod->addLevel(Group::create(), 0);
+    lod->addLevel(Group::create(), 10);
+    lod->addLevel(Group::create(), 20);
+
+    // The LOD owned that object alone, so this frees it.
+    lod->children[1]->removeFromParent();
+
+    auto camera = PerspectiveCamera::create();
+    camera->position.z = 15;
+    camera->updateMatrixWorld();
+    lod->updateMatrixWorld();
+
+    CHECK(lod->clone<LOD>()->getLevels().size() == 2);
+
+    lod->update(*camera);
+    REQUIRE(lod->getLevels().size() == 2);
+    CHECK(lod->getLevels()[1].distance == 20.f);
 }

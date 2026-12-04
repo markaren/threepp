@@ -378,6 +378,7 @@ namespace threepp {
         std::shared_ptr<T> clone(bool recursive = true) {
 
             auto clone = createDefault();
+            checkCloneType(*this, *clone);
             clone->copy(*this, recursive);
 
             return std::dynamic_pointer_cast<T>(clone);
@@ -423,6 +424,9 @@ namespace threepp {
         }
 
     private:
+        // Warns when createDefault built another type than the source's.
+        static void checkCloneType(const Object3D& source, const Object3D& clone);
+
         inline static std::atomic<unsigned int> _object3Did{0};
         inline static std::atomic<uint64_t> structureCounter_{0};
         uint64_t structureVersion_ = 0;

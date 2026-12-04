@@ -169,7 +169,14 @@ namespace threepp::gltf {
     }
 
     std::shared_ptr<Object3D> GLTFParser::loadMesh(int meshIdx, bool hasSkin) {
-        const auto& meshDef = gltf["meshes"][meshIdx];
+        // A mesh index outside the document leaves the node without a mesh,
+        // as a mesh whose every primitive is skipped does.
+        const json* meshEntry = element(gltf, "meshes", meshIdx);
+        if (!meshEntry) {
+            THREEPP_LOG(kLog, Warn) << "Mesh " << meshIdx << " does not exist and is skipped";
+            return Group::create();
+        }
+        const auto& meshDef = *meshEntry;
         const auto& primitives = meshDef["primitives"];
 
         const std::string meshName = meshDef.value("name", "");
@@ -212,7 +219,8 @@ namespace threepp::gltf {
             std::shared_ptr<Material> mat;
             if (prim.contains("material") && gltf.contains("materials")) {
                 mat = loadMaterial(prim["material"].get<int>());
-            } else {
+            }
+            if (!mat) {
                 // Default: white MeshStandardMaterial
                 mat = MeshStandardMaterial::create();
             }
@@ -322,7 +330,7 @@ namespace threepp::gltf {
         size_t count = 0;
         for (const char* key : {"TRANSLATION", "ROTATION", "SCALE"}) {
             if (attrs.contains(key)) {
-                count = gltf["accessors"][attrs[key].get<int>()]["count"].get<size_t>();
+                count = requiredSizeField(requiredElement(gltf, "accessors", attrs[key].get<int>()), "count");
                 break;
             }
         }
@@ -390,10 +398,14 @@ namespace threepp::gltf {
     // applied). Caller decides whether to attach it as a child of the node's
     // wrapper (joint case) or replace the wrapper outright (collapse case).
     std::shared_ptr<Object3D> GLTFParser::buildMeshObjForNode(int nodeIdx) {
-        const auto& nodeDef = gltf["nodes"][nodeIdx];
+        const auto& nodeDef = requiredElement(gltf, "nodes", nodeIdx);
         int meshIdx = nodeDef["mesh"].get<int>();
         int skinIdx = nodeDef.value("skin", -1);
-        bool hasSkin = skinIdx >= 0 && gltf.contains("skins");
+        bool hasSkin = skinIdx >= 0 && element(gltf, "skins", skinIdx);
+        if (skinIdx >= 0 && !hasSkin) {
+            THREEPP_LOG(kLog, Warn) << "Node " << nodeIdx << " names skin " << skinIdx
+                                    << ", which does not exist: its mesh loads unskinned";
+        }
 
         auto meshObj = loadMesh(meshIdx, hasSkin);
 
@@ -428,7 +440,7 @@ namespace threepp::gltf {
     // wiring remains intact.
     void GLTFParser::tryCollapseMeshWrapper(int nodeIdx) {
         if (collapsedMeshNodes.count(nodeIdx)) return;
-        const auto& nodeDef = gltf["nodes"][nodeIdx];
+        const auto& nodeDef = requiredElement(gltf, "nodes", nodeIdx);
         if (!nodeDef.contains("mesh") || !gltf.contains("meshes")) return;
         if (jointNodeSet.count(nodeIdx)) return;
 
@@ -462,7 +474,7 @@ namespace threepp::gltf {
     // Build node hierarchy using pre-created node objects
     void GLTFParser::buildNode(int nodeIdx) {
         if (!builtNodes.insert(nodeIdx).second) return; // already built
-        const auto& nodeDef = gltf["nodes"][nodeIdx];
+        const auto& nodeDef = requiredElement(gltf, "nodes", nodeIdx);
         auto& obj = nodeObjects[nodeIdx];
 
         // Mesh attachment is only needed here for joints (Bones) that
@@ -497,10 +509,14 @@ namespace threepp::gltf {
         if (nodeDef.contains("extensions") &&
             nodeDef["extensions"].contains("KHR_lights_punctual")) {
             int lightIdx = nodeDef["extensions"]["KHR_lights_punctual"]["light"].get<int>();
-            if (gltf.contains("extensions") &&
-                gltf["extensions"].contains("KHR_lights_punctual") &&
-                gltf["extensions"]["KHR_lights_punctual"].contains("lights")) {
-                const auto& lightDef = gltf["extensions"]["KHR_lights_punctual"]["lights"][lightIdx];
+            const json* lightEntry = nullptr;
+            if (gltf.contains("extensions") && gltf["extensions"].contains("KHR_lights_punctual"))
+                lightEntry = element(gltf["extensions"]["KHR_lights_punctual"], "lights", lightIdx);
+            if (!lightEntry) {
+                THREEPP_LOG(kLog, Warn) << "Node " << nodeIdx << " names light " << lightIdx
+                                        << ", which does not exist: the node loads without it";
+            } else {
+                const auto& lightDef = *lightEntry;
                 std::string ltype = lightDef.value("type", "point");
                 float intensity = lightDef.value("intensity", 1.0f);
                 Color color(1.f, 1.f, 1.f);

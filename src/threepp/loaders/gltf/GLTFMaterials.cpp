@@ -9,9 +9,14 @@ namespace threepp::gltf {
     // the file. A file that cannot be opened gives no bytes, and a warning
     // that names it: the model loses that texture, not everything else.
     std::vector<uint8_t> GLTFParser::loadImageBytes(int imageIdx, bool& isEmbedded) {
-        const auto& imgDef = gltf["images"][imageIdx];
-        std::vector<uint8_t> raw;
         isEmbedded = true;
+        const json* image = element(gltf, "images", imageIdx);
+        if (!image) {
+            THREEPP_LOG(kLog, Warn) << "Image " << imageIdx << " does not exist: its texture loads without an image";
+            return {};
+        }
+        const auto& imgDef = *image;
+        std::vector<uint8_t> raw;
 
         if (imgDef.contains("bufferView")) {
             // Range-checked against the buffer: an image's byteLength is as
@@ -65,7 +70,12 @@ namespace threepp::gltf {
         if (auto it = textureCache.find(key); it != textureCache.end())
             return it->second;
 
-        const auto& texDef = gltf["textures"][texIdx];
+        const json* texture = element(gltf, "textures", texIdx);
+        if (!texture) {
+            THREEPP_LOG(kLog, Warn) << "Texture " << texIdx << " does not exist: a material loads without it";
+            return nullptr;
+        }
+        const auto& texDef = *texture;
         int imageIdx = texDef.value("source", -1);
         // EXT_texture_webp keeps the WebP image's index INSIDE the
         // extension. The top-level `source` beside it is the PNG/JPEG
@@ -136,8 +146,17 @@ namespace threepp::gltf {
         tex->wrapT = TextureWrapping::Repeat;
 
         // Apply sampler settings if present
-        if (texDef.contains("sampler") && gltf.contains("samplers")) {
-            const auto& samp = gltf["samplers"][texDef["sampler"].get<int>()];
+        const json* sampler = nullptr;
+        if (texDef.contains("sampler")) {
+            const int samplerIdx = texDef["sampler"].get<int>();
+            sampler = element(gltf, "samplers", samplerIdx);
+            if (!sampler) {
+                THREEPP_LOG(kLog, Warn) << "Sampler " << samplerIdx << " of texture " << texIdx
+                                        << " does not exist: the texture repeats and filters by default";
+            }
+        }
+        if (sampler) {
+            const auto& samp = *sampler;
             int wrapS = samp.value("wrapS", WRAP_REPEAT);
             int wrapT = samp.value("wrapT", WRAP_REPEAT);
             auto toWrap = [](int w) -> TextureWrapping {
@@ -266,7 +285,13 @@ namespace threepp::gltf {
         auto it = materialCache.find(matIdx);
         if (it != materialCache.end()) return it->second;
 
-        const auto& matDef = gltf["materials"][matIdx];
+        const json* material = element(gltf, "materials", matIdx);
+        if (!material) {
+            THREEPP_LOG(kLog, Warn) << "Material " << matIdx << " does not exist and is ignored";
+            materialCache[matIdx] = nullptr;// one warning per index
+            return nullptr;
+        }
+        const auto& matDef = *material;
 
         // KHR_materials_unlit → MeshBasicMaterial
         if (matDef.contains("extensions") &&

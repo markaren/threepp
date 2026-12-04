@@ -11,8 +11,10 @@
 #include "threepp/objects/Group.hpp"
 
 #include <chrono>
+#include <future>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <thread>
 
 using namespace threepp;
@@ -24,6 +26,20 @@ namespace {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     }
+
+    // A loader whose load waits for a go-ahead, so it runs after the caller
+    // has let go of the loader.
+    struct GatedLoader {
+        std::shared_future<void> go;
+        std::string prefix = "loaded ";
+
+        std::shared_ptr<Group> load(const std::string& name) {
+            go.wait();
+            auto group = Group::create();
+            group->name = prefix + name;
+            return group;
+        }
+    };
 
 }// namespace
 
@@ -86,4 +102,21 @@ TEST_CASE("AsyncGroup treats a loader that returns nothing as a failed load") {
 
     CHECK(group->hasFailed());
     CHECK_FALSE(group->isLoaded());
+}
+
+TEST_CASE("loadAsync keeps a temporary loader alive until the load has run") {
+
+    std::promise<void> go;
+    auto group = loadAsync(std::make_shared<GatedLoader>(GatedLoader{go.get_future().share()}), std::string("box"));
+    // The caller holds no reference to the loader any more; the load has not run yet.
+    go.set_value();
+
+    waitUntilSettled(*group);
+    REQUIRE_FALSE(group->isLoading());
+
+    group->updateMatrixWorld();
+
+    REQUIRE(group->isLoaded());
+    REQUIRE(group->children.size() == 1);
+    CHECK(group->children[0]->name == "loaded box");
 }

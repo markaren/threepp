@@ -1434,3 +1434,111 @@ TEST_CASE("GLTFLoader reads a material's threepp_skin extras") {
     CHECK(copy->as<MeshStandardMaterial>()->skin == 0.5f);
     CHECK(copy->as<MeshStandardMaterial>()->skinScatter == 2.f);
 }
+
+// Indices in a document are its word only: one outside its array (or negative)
+// must neither grow that array nor read past it. A bad mesh, material, texture,
+// image, skin or light reference is skipped with a warning; an accessor the
+// load cannot do without, or too few numbers where a fixed count is read, fails
+// the load or drops that property instead of reading out of bounds.
+TEST_CASE("GLTFLoader does not trust document indices") {
+    TriangleDoc doc({0, 1, 2});
+    GLTFLoader loader;
+    const auto withNodes = [](std::string json, const std::string& nodes) {
+        const std::string from = R"("nodes":[{"mesh":0}])";
+        json.replace(json.find(from), from.size(), nodes);
+        return json;
+    };
+    const auto load = [&](const std::string& json) { return loader.load(makeGlb(json, doc.bin.data)); };
+
+    for (const std::string idx : {"-1", "7"}) {
+        DYNAMIC_SECTION("mesh " << idx) {
+            LogCapture log;
+            auto res = load(withNodes(doc.json(doc.goodPosView()), R"("nodes":[{"mesh":)" + idx + "}]"));
+            REQUIRE(res);
+            CHECK(firstMesh(res->scene.get()) == nullptr);
+            CHECK(log.mentions("Mesh " + idx));
+        }
+        DYNAMIC_SECTION("material " << idx) {
+            LogCapture log;
+            auto res = load(doc.json(doc.goodPosView(), R"("materials":[{"name":"m"}],)", R"(,"material":)" + idx));
+            REQUIRE(res);
+            auto* mesh = firstMesh(res->scene.get());
+            REQUIRE(mesh);
+            auto* material = mesh->material()->as<MeshStandardMaterial>();
+            REQUIRE(material);
+            CHECK(material->name.empty());// the default material, not material 0
+            CHECK(log.mentions("Material " + idx));
+        }
+        DYNAMIC_SECTION("texture " << idx) {
+            LogCapture log;
+            auto res = load(doc.json(doc.goodPosView(),
+                                     R"("materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":)" + idx + "}}}],",
+                                     R"(,"material":0)"));
+            REQUIRE(res);
+            auto* mesh = firstMesh(res->scene.get());
+            REQUIRE(mesh);
+            CHECK(mesh->material()->as<MeshStandardMaterial>()->map == nullptr);
+            CHECK(log.mentions("Texture " + idx));
+        }
+        DYNAMIC_SECTION("accessor " << idx << " of an instancing attribute") {
+            auto res = load(withNodes(doc.json(doc.goodPosView()),
+                                      R"("nodes":[{"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":)" +
+                                              idx + "}}}}]"));
+            CHECK_FALSE(res.has_value());
+        }
+        DYNAMIC_SECTION("light " << idx) {
+            LogCapture log;
+            auto res = load(withNodes(doc.json(doc.goodPosView(), R"("extensions":{"KHR_lights_punctual":{"lights":[{"type":"point"}]}},)"),
+                                      R"("nodes":[{"mesh":0,"extensions":{"KHR_lights_punctual":{"light":)" + idx + "}}}]"));
+            REQUIRE(res);
+            int lights = 0;
+            res->scene->traverseType<Light>([&](Light&) { ++lights; });
+            CHECK(lights == 0);
+            CHECK(log.mentions("light " + idx));
+        }
+    }
+
+    SECTION("image past the end") {
+        LogCapture log;
+        auto res = load(doc.json(doc.goodPosView(),
+                                 R"("textures":[{"source":7}],"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],)",
+                                 R"(,"material":0)"));
+        REQUIRE(res);
+        auto* mesh = firstMesh(res->scene.get());
+        REQUIRE(mesh);
+        CHECK(mesh->material()->as<MeshStandardMaterial>()->map == nullptr);
+        CHECK(log.mentions("Image 7"));
+    }
+
+    SECTION("skin past the end") {
+        LogCapture log;
+        auto res = load(withNodes(doc.json(doc.goodPosView(), R"("skins":[{"joints":[1]}],)"),
+                                  R"("nodes":[{"mesh":0,"skin":5},{"name":"bone"}])"));
+        REQUIRE(res);
+        CHECK(firstMesh(res->scene.get()));
+        CHECK(log.mentions("skin 5"));
+    }
+
+    SECTION("a skin with fewer inverse bind matrices than joints") {
+        // accessor 0 holds 9 floats, not the 16 one joint needs
+        auto res = load(withNodes(doc.json(doc.goodPosView(), R"("skins":[{"joints":[1],"inverseBindMatrices":0}],)"),
+                                  R"("nodes":[{"mesh":0,"skin":0},{"name":"bone"}])"));
+        CHECK_FALSE(res.has_value());
+    }
+
+    SECTION("a node translation with too few numbers") {
+        LogCapture log;
+        auto res = load(withNodes(doc.json(doc.goodPosView()), R"("nodes":[{"mesh":0,"translation":[5]}])"));
+        REQUIRE(res);
+        auto* mesh = firstMesh(res->scene.get());
+        REQUIRE(mesh);
+        CHECK(mesh->position.x == 0.f);
+        CHECK(log.mentions("translation"));
+    }
+
+    SECTION("the well-formed document still loads") {
+        auto res = load(doc.json(doc.goodPosView()));
+        REQUIRE(res);
+        CHECK(firstMesh(res->scene.get()));
+    }
+}

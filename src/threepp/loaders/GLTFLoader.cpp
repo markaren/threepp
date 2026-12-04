@@ -24,7 +24,7 @@ namespace threepp::gltf {
             throw std::runtime_error("Buffer index " + std::to_string(idx) +
                                      " out of range [0, " + std::to_string(declared) + ")");
 
-        const auto& bufDef = gltf["buffers"][idx];
+        const auto& bufDef = requiredElement(gltf, "buffers", idx);
         std::string uri = bufDef.value("uri", "");
         if (uri.empty()) throw std::runtime_error("Buffer " + std::to_string(idx) + " has no URI");
 
@@ -42,11 +42,7 @@ namespace threepp::gltf {
     }
 
     const json& GLTFParser::bufferViewDef(int bvIdx) {
-        const size_t declared = gltf.contains("bufferViews") ? gltf["bufferViews"].size() : 0;
-        if (bvIdx < 0 || static_cast<size_t>(bvIdx) >= declared)
-            throw std::runtime_error("bufferView index " + std::to_string(bvIdx) +
-                                     " out of range [0, " + std::to_string(declared) + ")");
-        return gltf["bufferViews"][bvIdx];
+        return requiredElement(gltf, "bufferViews", bvIdx);
     }
 
     GLTFParser::ViewBytes GLTFParser::bufferViewBytes(int bvIdx) {
@@ -140,13 +136,8 @@ namespace threepp::gltf {
 
     GLTFParser::AccessorData GLTFParser::getAccessor(int accessorIdx) {
         // Every read helper funnels through here, so one range check
-        // turns a bad reference into a named error instead of a
-        // nlohmann type_error out of `gltf["accessors"][-1]`.
-        if (!accessorIndexValid(accessorIdx))
-            throw std::runtime_error("Accessor index " + std::to_string(accessorIdx) +
-                                     " out of range [0, " + std::to_string(accessorCount()) + ")");
-
-        const auto& acc = gltf["accessors"][accessorIdx];
+        // turns a bad reference into a named error.
+        const auto& acc = requiredElement(gltf, "accessors", accessorIdx);
         size_t accOff = sizeField(acc, "byteOffset", 0);
         size_t count = requiredSizeField(acc, "count");
         int ct = acc.at("componentType").get<int>();
@@ -221,7 +212,7 @@ namespace threepp::gltf {
             }
         }
 
-        const auto& acc = gltf["accessors"][accessorIdx];
+        const auto& acc = requiredElement(gltf, "accessors", accessorIdx);
         if (acc.contains("sparse")) {
             // Structured bindings can't be captured by a lambda pre-C++20
             // in a fully portable way; copy the ones the lambda needs.
@@ -253,7 +244,7 @@ namespace threepp::gltf {
             }
         }
 
-        const auto& acc = gltf["accessors"][accessorIdx];
+        const auto& acc = requiredElement(gltf, "accessors", accessorIdx);
         if (acc.contains("sparse")) {
             const int lct = ct;
             applySparse(acc["sparse"], ct, nc,
@@ -290,7 +281,7 @@ namespace threepp::gltf {
             }
         }
 
-        const auto& acc = gltf["accessors"][accessorIdx];
+        const auto& acc = requiredElement(gltf, "accessors", accessorIdx);
         if (acc.contains("sparse")) {
             const int lct = ct, lnc = nc;
             const size_t lcomp = compSize;
@@ -314,26 +305,35 @@ namespace threepp::gltf {
     }
 
     void GLTFParser::applyNodeTransform(const std::shared_ptr<Object3D>& obj, const json& nodeDef) {
+        // A property with fewer numbers than it needs is left out, with a
+        // warning, rather than read past its end.
+        const auto numbers = [&](const char* key, size_t needed) {
+            auto v = nodeDef[key].get<std::vector<float>>();
+            if (v.size() < needed) {
+                THREEPP_LOG(kLog, Warn) << "Node '" << obj->name << "': its " << key << " has " << v.size()
+                                        << " numbers, not " << needed << ", and is ignored";
+                v.clear();
+            }
+            return v;
+        };
         if (nodeDef.contains("matrix")) {
-            auto m = nodeDef["matrix"].get<std::vector<float>>();
-            Matrix4 mat4;
-            mat4.set(m[0], m[4], m[8],  m[12],
-                     m[1], m[5], m[9],  m[13],
-                     m[2], m[6], m[10], m[14],
-                     m[3], m[7], m[11], m[15]);
-            obj->applyMatrix4(mat4);
+            if (auto m = numbers("matrix", 16); !m.empty()) {
+                Matrix4 mat4;
+                mat4.set(m[0], m[4], m[8],  m[12],
+                         m[1], m[5], m[9],  m[13],
+                         m[2], m[6], m[10], m[14],
+                         m[3], m[7], m[11], m[15]);
+                obj->applyMatrix4(mat4);
+            }
         } else {
             if (nodeDef.contains("translation")) {
-                auto t = nodeDef["translation"].get<std::vector<float>>();
-                obj->position.set(t[0], t[1], t[2]);
+                if (auto t = numbers("translation", 3); !t.empty()) obj->position.set(t[0], t[1], t[2]);
             }
             if (nodeDef.contains("rotation")) {
-                auto r = nodeDef["rotation"].get<std::vector<float>>();
-                obj->quaternion.set(r[0], r[1], r[2], r[3]);
+                if (auto r = numbers("rotation", 4); !r.empty()) obj->quaternion.set(r[0], r[1], r[2], r[3]);
             }
             if (nodeDef.contains("scale")) {
-                auto s = nodeDef["scale"].get<std::vector<float>>();
-                obj->scale.set(s[0], s[1], s[2]);
+                if (auto s = numbers("scale", 3); !s.empty()) obj->scale.set(s[0], s[1], s[2]);
             }
         }
     }
@@ -420,8 +420,8 @@ namespace threepp::gltf {
         auto it = skinCache.find(skinIdx);
         if (it != skinCache.end()) return it->second;
 
-        const auto& skinDef = gltf["skins"][skinIdx];
-        auto jointIndices = skinDef["joints"].get<std::vector<int>>();
+        const auto& skinDef = requiredElement(gltf, "skins", skinIdx);
+        auto jointIndices = skinDef.at("joints").get<std::vector<int>>();
 
         std::vector<std::shared_ptr<Bone>> bones;
         for (int ji : jointIndices) {
@@ -435,6 +435,10 @@ namespace threepp::gltf {
         std::vector<Matrix4> ibms;
         if (skinDef.contains("inverseBindMatrices")) {
             auto floats = readFloats(skinDef["inverseBindMatrices"].get<int>());
+            if (floats.size() / 16 < bones.size())
+                throw std::runtime_error("glTF: skin " + std::to_string(skinIdx) + " has " +
+                                         std::to_string(floats.size() / 16) + " inverse bind matrices for " +
+                                         std::to_string(bones.size()) + " joints");
             for (size_t i = 0; i < bones.size(); ++i) {
                 const float* f = floats.data() + i * 16;
                 Matrix4 m;
@@ -909,6 +913,7 @@ namespace threepp::gltf {
             const bool colored = owm->material() && owm->material()->vertexColors;
             for (const auto& pvm : primIt->second) {
                 auto mat = loadMaterial(pvm.materialIdx);
+                if (!mat) continue;
                 if (colored && mat && !mat->vertexColors) {
                     auto& copy = vertexColorMaterialCache[pvm.materialIdx];
                     if (!copy) {

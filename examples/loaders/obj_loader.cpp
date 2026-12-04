@@ -32,8 +32,7 @@ int main() {
     auto camera = PerspectiveCamera::create(75, canvas.aspect(), 0.1f, 1000);
     camera->position.set(0, 100, 150);
 
-    OBJLoader loader;
-    auto obj1 = loadAsync(loader, std::string(DATA_FOLDER) + "/models/obj/female02/female02.obj");
+    auto obj1 = loadAsync(std::make_shared<OBJLoader>(), std::string(DATA_FOLDER) + "/models/obj/female02/female02.obj");
     obj1->position.x = -30;
     scene->add(obj1);
 

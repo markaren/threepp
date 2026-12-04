@@ -30,6 +30,12 @@ namespace threepp {
 
         LOD& addLevel(const std::shared_ptr<Object3D>& object, float distance = 0);
 
+        // Removes the level at `distance` and its object. False when there is none.
+        bool removeLevel(float distance);
+
+        // Removing a level's object removes its level.
+        void remove(Object3D& object) override;
+
         [[nodiscard]] size_t getCurrentLevel() const;
 
         [[nodiscard]] const std::vector<Level>& getLevels() const;

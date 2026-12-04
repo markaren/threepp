@@ -1,4 +1,5 @@
 
+#include <algorithm>
 #include <memory>
 
 #include "threepp/objects/LOD.hpp"
@@ -6,6 +7,17 @@
 #include "threepp/cameras/Camera.hpp"
 
 using namespace threepp;
+
+namespace {
+
+    // A level whose object has left the LOD some other way than remove() (its
+    // removeFromParent(), clear(), or an add() to another parent) may point at
+    // a freed object, so it is found by address alone and never dereferenced.
+    bool isChild(const Object3D& lod, const Object3D* object) {
+        return std::ranges::find(lod.children, object) != lod.children.end();
+    }
+
+}// namespace
 
 const std::string& LOD::type() const {
 
@@ -60,6 +72,27 @@ LOD& LOD::addLevel(const std::shared_ptr<Object3D>& object, float distance) {
     return *this;
 }
 
+bool LOD::removeLevel(float distance) {
+
+    distance = std::abs(distance);
+
+    const auto it = std::ranges::find_if(levels, [distance](const Level& level) { return level.distance == distance; });
+    if (it == levels.end()) return false;
+
+    Object3D* object = it->object;
+    levels.erase(it);
+    if (isChild(*this, object)) Object3D::remove(*object);
+
+    return true;
+}
+
+void LOD::remove(Object3D& object) {
+
+    std::erase_if(levels, [&object](const Level& level) { return level.object == &object; });
+
+    Object3D::remove(object);
+}
+
 size_t LOD::getCurrentLevel() const {
 
     return _currentLevel;
@@ -74,6 +107,8 @@ void LOD::update(Camera& camera) {
 
     static thread_local Vector3 _v1;
     static thread_local Vector3 _v2;
+
+    std::erase_if(levels, [this](const Level& level) { return !isChild(*this, level.object); });
 
     if (levels.size() > 1) {
 
@@ -114,6 +149,8 @@ void LOD::copy(const Object3D& source, bool /*recursive*/) {
     if (const auto l = source.as<LOD>()) {
 
         for (auto level : l->levels) {
+
+            if (!isChild(*l, level.object)) continue;
 
             this->addLevel(level.object->clone(), level.distance);
         }
