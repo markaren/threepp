@@ -107,7 +107,7 @@ def run(name, duration, setup, fps=60, speech=None, warn=None, argv=None):
     ap.add_argument("--sheet", action="store_true", help="contact sheet, one frame every --every seconds")
     ap.add_argument("--every", type=float, default=3.0)
     ap.add_argument("--srt", action="store_true", help=f"write the captions to <outdir>/{name}.srt")
-    ap.add_argument("--voice", default="af_heart", help="Kokoro voice for the narration (default af_heart)")
+    ap.add_argument("--voice", default="af_heart", help="voice for the narration: a Kokoro voice (default af_heart) or a cloned voice's profile name")
     ap.add_argument("--no-voice", dest="no_voice", action="store_true", help="no narration: a silent film")
     ap.add_argument("--preview", action="store_true", help="960x540 @ 30 fps")
     ap.add_argument("--from", dest="t_from", type=float, default=0.0)
