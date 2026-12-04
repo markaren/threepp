@@ -36,6 +36,10 @@ namespace threepp::vulkan::impl {
         // shadowStaticMutex_, as views can fit at once.
         uint64_t   shadowStaticHashPrev_ = 0, shadowStaticGen_ = 1;
         std::mutex shadowStaticMutex_;
+        // +1 on every in-place frame whose instance classes changed (an
+        // opacity, cutout or casts-shadow flip): mixed into the hash, as the
+        // casters the maps draw follow those classes.
+        uint64_t shadowCasterClassEpoch_ = 0;
         // THREEPP_LOG=vulkan.shadow:debug prints a line per generation step
         // (what flipped; this is the previous step's dynamic flags), and
         // vulkan.shadow:trace adds per frame layers cached / rebuilt / drawn / skipped.

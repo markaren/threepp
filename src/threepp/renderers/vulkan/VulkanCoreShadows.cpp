@@ -87,7 +87,9 @@ namespace threepp {
     // entry's static/dynamic and casts-off bits, FNV-1a over the entry walk. A
     // frozen cascade box is valid for one value of it: a mesh that starts or
     // stops moving or casting, is hidden or shown, or a scene rebuild, changes
-    // it and redraws the cache.
+    // it and redraws the cache. The bits name no mesh, geometry or material,
+    // so the events that can swap those at equal bits are counted in: every
+    // structural rebuild and slot edit, and every instance class change.
     uint64_t VulkanRenderer::Impl::shadowStaticHash() {
         uint64_t h = 1469598103934665603ull;
         const auto mix = [&](uint64_t v) {
@@ -95,6 +97,9 @@ namespace threepp {
             h *= 1099511628211ull;
         };
         mix(static_cast<uint64_t>(lastVisibleEntries_.size()));
+        mix(tlasStats_.structuralRebuilds);
+        mix(tlasStats_.slotEdits);
+        mix(shadowCasterClassEpoch_);
         // A crossfade handing the shadow to its other level changes the
         // static casters without moving anything.
         mix(static_cast<uint64_t>(lodFadeCastEpoch_));

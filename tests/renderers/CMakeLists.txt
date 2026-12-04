@@ -436,6 +436,14 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # not where its bind pose stood.
     add_vulkan_test(VulkanSkinnedStillPose_test)
 
+    # A morphed or skinned mesh handed a larger geometry, the old one still
+    # alive, draws and traces the new one (its deform state is built again).
+    add_vulkan_test(VulkanDeformerGeometrySwap_test)
+
+    # A geometry whose normals compressAttributes() narrowed takes a position
+    # edit, and an edit of those normals, like any other.
+    add_vulkan_test(VulkanCompressedPositionEdit_test)
+
     # A float setter given NaN or an infinity (setRenderScale, the bloom,
     # exposure, fog and cloud settings, ...) leaves its setting as it was, says
     # so once, and the frames after it are fine (strict validation: a render

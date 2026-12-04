@@ -1975,11 +1975,10 @@ void VulkanRenderer::Impl::refreshGeomBlasBatch(const std::vector<VulkanRenderer
             for (size_t k = 0; k < ops.size(); ++k) {
                 auto* posAttr = ops[k].geom->getAttribute<float>("position");
                 if (!posAttr) continue;
-                // Float-typed on purpose: this is the per-frame deforming
-                // refresh, and only float geometry ever reaches it (physics /
-                // morph / displacement all write float). Narrow attributes are
-                // a static-geometry feature — see buildBlasFor.
-                if (!ops[k].geom->getAttribute<float>("normal")) continue;
+                // Float positions (compressAttributes never narrows them). A
+                // normal that is not float (narrowed, or none) is not uploaded
+                // below: the caller sends an edit of a narrowed normal to the
+                // structural rebuild, which widens it.
                 bool ok = true;
                 const auto& p = posAttr->array();
                 for (size_t i = 0; i < p.size(); ++i) {
@@ -2057,7 +2056,9 @@ void VulkanRenderer::Impl::refreshGeomBlasBatch(const std::vector<VulkanRenderer
                 // A STATIC geometry whose attributes were edited (needsUpdate)
                 // also lands here, and its buffers may hold PACKED data — the
                 // re-upload must match the buffer's format or it overflows the
-                // smaller packed allocation.
+                // smaller packed allocation. A normal that is not float stays
+                // as it is (see Phase A).
+                if (nrmAttr) {
                 const auto [nFirst, nCount] = vertexRangeOf(*nrmAttr, 3u);
                 if (rec.packedMask & kPackedNormal) {
                     if (nCount > 0) {
@@ -2079,6 +2080,7 @@ void VulkanRenderer::Impl::refreshGeomBlasBatch(const std::vector<VulkanRenderer
                                 static_cast<VkDeviceSize>(nFirst) * 3u * sizeof(float));
                 }
                 const_cast<FloatBufferAttribute*>(nrmAttr)->updateRange.count = -1;
+                }
 
                 // uv, color and index: whole, and only those whose version moved.
                 // An index rewrite (same count) also rules out the refit below:

@@ -30,6 +30,21 @@ namespace {
     // light through the hair, a glow at its back-lit edges (times its hair share).
     constexpr float kHairTranslucency = 0.25f;
 
+    // Whether a per-mesh deform state still fits what its mesh draws: the same
+    // geometry, with the vertex and index counts its buffers and structure were
+    // sized from. A mesh given another geometry while the old one lives on
+    // elsewhere would otherwise keep the state, and its next refresh write the
+    // new vertices into the old buffers.
+    template<class State>
+    bool deformStateMatches(const State& st, const Mesh& mesh) {
+        const auto geom = mesh.geometry();
+        if (!geom || !st.blas || st.liveCheck.lock() != geom) return false;
+        const auto* pos = geom->template getAttribute<float>("position");
+        const auto* idx = geom->getIndex();
+        return pos && st.blas->vertexCount == static_cast<uint32_t>(pos->count()) &&
+               st.blas->indexCount == (idx ? static_cast<uint32_t>(idx->count()) : 0u);
+    }
+
     // Pre-order walk over the scene graph, as Object3D::traverseVisible, but a
     // hidden node's subtree is entered too, a LOD's hidden levels included: a
     // mesh hidden at run time keeps its entries (MeshEntry::hidden), and the
@@ -3103,6 +3118,10 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
                     auto* sm = static_cast<SkinnedMesh*>(entries[i].mesh);
                     auto stIt = skinnedMeshStates.find(sm);
                     if (stIt == skinnedMeshStates.end()) continue;
+                    // A state that no longer fits its mesh's geometry (here and
+                    // in the queues below) is left alone until a structural
+                    // rebuild's prune replaces it.
+                    if (!deformStateMatches(*stIt->second, *sm)) continue;
                     refreshSkinnedBlas(*sm, *stIt->second);
                 }
             }
@@ -3124,7 +3143,7 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
                     if (!entryDisplacedDirty[i]) continue;
                     auto* dm = static_cast<DisplacedMesh*>(entries[i].mesh);
                     auto stIt = displacedStates.find(dm);
-                    if (stIt == displacedStates.end()) continue;
+                    if (stIt == displacedStates.end() || !deformStateMatches(*stIt->second, *dm)) continue;
                     syncOceanChop(*dm, *stIt->second);
                     pendingDisplacedDeforms_.emplace_back(dm, stIt->second.get(), now);
                     ++dm->frameTick;
@@ -3153,7 +3172,7 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
                     Mesh* m = entries[i].mesh;
                     if (!refreshed.insert(m).second) continue;
                     auto mIt = morphedMeshStates.find(m);
-                    if (mIt == morphedMeshStates.end()) continue;
+                    if (mIt == morphedMeshStates.end() || !deformStateMatches(*mIt->second, *m)) continue;
                     refreshMorphedBlas(*m, *mIt->second);
                 }
             }
@@ -3176,7 +3195,7 @@ void VulkanRenderer::Impl::refreshTetMeshes(SceneBuildFrame& sb) {
                 for (size_t i = sp.first; i < size_t(sp.first) + sp.count; ++i) {
                     if (!tetRefreshed.insert(entries[i].mesh).second) continue;
                     auto tIt = tetMeshStates.find(entries[i].mesh);
-                    if (tIt == tetMeshStates.end()) continue;
+                    if (tIt == tetMeshStates.end() || !deformStateMatches(*tIt->second, *entries[i].mesh)) continue;
                     refreshTetBlas(*entries[i].mesh, *tIt->second);
                     tetDirtyAny = true;
                     const size_t w = i >> 5;
@@ -3407,13 +3426,19 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
 
                     const uint32_t curVtx = static_cast<uint32_t>(posAttr->count());
                     const uint32_t curIdx = idxAttr ? static_cast<uint32_t>(idxAttr->count()) : 0u;
+                    // A narrowed (compressAttributes) normal that changed: the
+                    // in-place refresh uploads float normals only, and the
+                    // rebuild widens it.
+                    const BufferGeometry& g = *entries[i].mesh->geometry();
+                    const bool narrowNormalEdited = g.hasAttribute("normal") && !g.getAttribute<float>("normal") &&
+                                                    attrVersionsOf(g).normal != rec.attrVersions.normal;
                     // A displacementMap record, or one that should now be:
                     // the in-place refits upload the geometry's own
                     // positions, so it is rebuilt whole (buildBlasFor
                     // displaces).
                     if (rec.dispSig != 0u || displacementSignatureOf(geomKey) != 0u ||
                         curVtx != rec.vertexCount || curIdx != rec.indexCount ||
-                        !refreshFitsPacking(rec, *entries[i].mesh->geometry())) {
+                        !refreshFitsPacking(rec, *entries[i].mesh->geometry()) || narrowNormalEdited) {
                         topologyChanged = true;
                         break;
                     }
@@ -3800,6 +3825,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
             if (classifyCutoutFar(rayCamPos)) instClassChanged = true;
             profCutout.stop();
             if (rayShadowChanged) instClassChanged = true;
+            if (instClassChanged) ++shadowCasterClassEpoch_;
             const bool tlasRowsStale = !matricesSame || bonesDirtyAny || displacedDirtyAny || grassDirtyAny || tetDirtyAny || geomDirtyAny || morphDirtyAny || interopDirtyAny || blasRefsChanged_ || instClassChanged;
             // No ray query: no TLAS, so no instances to fill.
             if (tlasRowsStale && ctx->rayQuerySupported()) {
@@ -4234,9 +4260,26 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                 // The per-mesh deform states go with their geometry OR their
                 // mesh (MeshOwner): a freed clone's state, keyed by an address
                 // the allocator may hand the next mesh, while the template
-                // keeps the shared geometry alive.
+                // keeps the shared geometry alive. So does one that no longer
+                // fits the mesh this build draws (deformStateMatches): the
+                // entry loop after this prune builds it again. A key is read
+                // only for a mesh drawn now: another may name a freed mesh.
+                std::unordered_set<const Mesh*> drawnDeformers;
+                for (const MeshEntry& e : lastVisibleEntries_)
+                    if (e.mesh && (e.isSkinned || e.isTet || e.isDisplaced || e.isMorphed)) drawnDeformers.insert(e.mesh);
+                const auto stale = [&](const Mesh* m, const auto& st) {
+                    return drawnDeformers.count(m) != 0u && !deformStateMatches(st, *m);
+                };
                 for (auto it = skinnedMeshStates.begin(); it != skinnedMeshStates.end(); ) {
-                    if (it->second->liveCheck.expired() || it->second->owner.gone()) {
+                    if (it->second->liveCheck.expired() || it->second->owner.gone() || stale(it->first, *it->second)) {
+                        // This frame's deform queues may name it (a rebuild
+                        // after the deformer scan queued its refresh).
+                        pendingSkinnedRebuilds_.erase(std::remove(pendingSkinnedRebuilds_.begin(), pendingSkinnedRebuilds_.end(),
+                                                                  it->second.get()),
+                                                      pendingSkinnedRebuilds_.end());
+                        pendingDynamicPrevResyncs_.erase(std::remove(pendingDynamicPrevResyncs_.begin(),
+                                                                     pendingDynamicPrevResyncs_.end(), it->second->blas.get()),
+                                                         pendingDynamicPrevResyncs_.end());
                         destroyBuffer(ctx->allocator(), it->second->baseVertex);
                         destroyBuffer(ctx->allocator(), it->second->baseNormal);
                         destroyBuffer(ctx->allocator(), it->second->skinIndex);
@@ -4267,7 +4310,10 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                     }
                 }
                 for (auto it = tetMeshStates.begin(); it != tetMeshStates.end(); ) {
-                    if (it->second->liveCheck.expired() || it->second->owner.gone()) {
+                    if (it->second->liveCheck.expired() || it->second->owner.gone() || stale(it->first, *it->second)) {
+                        pendingTetRebuilds_.erase(std::remove(pendingTetRebuilds_.begin(), pendingTetRebuilds_.end(),
+                                                              it->second.get()),
+                                                  pendingTetRebuilds_.end());
                         destroyBuffer(ctx->allocator(), it->second->tetIndex);
                         destroyBuffer(ctx->allocator(), it->second->tetWeight);
                         destroyBuffer(ctx->allocator(), it->second->baseNormal);
@@ -4291,8 +4337,12 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                     }
                 }
                 for (auto it = displacedStates.begin(); it != displacedStates.end(); ) {
-                    if (it->second->liveCheck.expired() || it->second->owner.gone()) {
+                    if (it->second->liveCheck.expired() || it->second->owner.gone() || stale(it->first, *it->second)) {
                         auto& st = it->second;
+                        pendingDisplacedDeforms_.erase(
+                                std::remove_if(pendingDisplacedDeforms_.begin(), pendingDisplacedDeforms_.end(),
+                                               [p = st.get()](const auto& d) { return std::get<1>(d) == p; }),
+                                pendingDisplacedDeforms_.end());
                         // The deferred-shade inputs (bindings 13/14) cache this
                         // state's fine-cascade height + foam views, set once in
                         // ensureDisplacedState. Those images die with the state,
@@ -4373,7 +4423,7 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                     }
                 }
                 for (auto it = morphedMeshStates.begin(); it != morphedMeshStates.end(); ) {
-                    if (it->second->liveCheck.expired() || it->second->owner.gone()) {
+                    if (it->second->liveCheck.expired() || it->second->owner.gone() || stale(it->first, *it->second)) {
                         if (auto& rec = it->second->blas) destroyBlasRecord(*rec);
                         it = morphedMeshStates.erase(it);
                     } else {
