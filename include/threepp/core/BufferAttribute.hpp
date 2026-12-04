@@ -218,6 +218,24 @@ namespace threepp {
             return array_;
         }
 
+        // The elements as one packed run of count() items, itemSize() values
+        // apart, or null when they are not stored that way: an
+        // InterleavedBufferAttribute leaves array_ empty and strides through a
+        // shared buffer instead. Whole-array loops index this directly. The
+        // element accessors are virtual (for that interleaved case), so a loop
+        // through them makes an indirect call per component that the compiler
+        // can neither inline nor vectorise (a bounding box over 240k vertices
+        // took 4.7 ms that way, ~15x what the direct loop takes).
+        [[nodiscard]] T* packedData() {
+
+            return isPacked() ? array_.data() : nullptr;
+        }
+
+        [[nodiscard]] const T* packedData() const {
+
+            return isPacked() ? array_.data() : nullptr;
+        }
+
         // The scratch vectors below are deliberately function-local. They used to
         // be shared `inline static` members, which made every one of these
         // transforms a data race when two threads processed different geometries
@@ -228,7 +246,23 @@ namespace threepp {
             if (this->itemSize_ == 2) {
 
                 Vector2 v;
-                for (unsigned i = 0, l = this->count_; i < l; i++) {
+
+                if (T* a = packedData()) {
+
+                    for (size_t i = 0, l = this->count_; i < l; i++, a += 2) {
+
+                        v.x = a[0];
+                        v.y = a[1];
+                        v.applyMatrix3(m);
+
+                        a[0] = static_cast<T>(v.x);
+                        a[1] = static_cast<T>(v.y);
+                    }
+
+                    return *this;
+                }
+
+                for (unsigned i = 0, l = count(); i < l; i++) {
 
                     setFromBufferAttribute(v, i);
                     v.applyMatrix3(m);
@@ -238,14 +272,7 @@ namespace threepp {
 
             } else if (this->itemSize_ == 3) {
 
-                Vector3 v;
-                for (unsigned i = 0, l = this->count_; i < l; i++) {
-
-                    setFromBufferAttribute(v, i);
-                    v.applyMatrix3(m);
-
-                    this->setXYZ(i, v.x, v.y, v.z);
-                }
+                transformXYZ([&m](Vector3& v) { v.applyMatrix3(m); });
             }
 
             return *this;
@@ -253,51 +280,21 @@ namespace threepp {
 
         TypedBufferAttribute<T>& applyMatrix4(const Matrix4& m) {
 
-            Vector3 v;
-            for (unsigned i = 0, l = this->count_; i < l; i++) {
-
-                v.x = this->getX(i);
-                v.y = this->getY(i);
-                v.z = this->getZ(i);
-
-                v.applyMatrix4(m);
-
-                this->setXYZ(i, v.x, v.y, v.z);
-            }
+            transformXYZ([&m](Vector3& v) { v.applyMatrix4(m); });
 
             return *this;
         }
 
         TypedBufferAttribute<T>& applyNormalMatrix(const Matrix3& m) {
 
-            Vector3 v;
-            for (unsigned i = 0, l = this->count_; i < l; i++) {
-
-                v.x = this->getX(i);
-                v.y = this->getY(i);
-                v.z = this->getZ(i);
-
-                v.applyNormalMatrix(m);
-
-                this->setXYZ(i, v.x, v.y, v.z);
-            }
+            transformXYZ([&m](Vector3& v) { v.applyNormalMatrix(m); });
 
             return *this;
         }
 
         TypedBufferAttribute<T>& transformDirection(const Matrix4& m) {
 
-            Vector3 v;
-            for (unsigned i = 0, l = this->count_; i < l; i++) {
-
-                v.x = this->getX(i);
-                v.y = this->getY(i);
-                v.z = this->getZ(i);
-
-                v.transformDirection(m);
-
-                this->setXYZ(i, v.x, v.y, v.z);
-            }
+            transformXYZ([&m](Vector3& v) { v.transformDirection(m); });
 
             return *this;
         }
@@ -425,12 +422,9 @@ namespace threepp {
             auto maxY = -Infinity<float>;
             auto maxZ = -Infinity<float>;
 
-            // The plain attribute: one strided pass over the array, not three
-            // virtual, bounds-checked reads a vertex (~15x faster: a streamed
-            // field's first bounds were 4.7 ms for 240k vertices).
-            if (typeid(*this) == typeid(TypedBufferAttribute<T>) && this->itemSize_ >= 3 &&
-                array_.size() >= static_cast<size_t>(count()) * this->itemSize_) {
-                const T* a = array_.data();
+            // One strided pass over the array, not three virtual reads a
+            // vertex (see packedData).
+            if (const T* a = packedData(); a && this->itemSize_ >= 3) {
                 const size_t s = this->itemSize_;
                 for (size_t i = 0, l = count(); i < l; i++, a += s) {
                     const auto x = a[0];
@@ -524,6 +518,54 @@ namespace threepp {
     private:
         std::vector<T> array_;
         int count_{};
+
+        // array() is overridden only where the elements live elsewhere
+        // (InterleavedBufferAttribute), and so are the accessors; the size
+        // test keeps a direct loop inside an array resized after creation.
+        [[nodiscard]] bool isPacked() const {
+
+            return &array() == &array_ && this->itemSize_ > 0 &&
+                   array_.size() >= static_cast<size_t>(count_) * static_cast<size_t>(this->itemSize_);
+        }
+
+        // Runs `f` on the first three components of every item and writes the
+        // result back. Counts with count(), not count_: an interleaved
+        // attribute's count_ is 0, which made every transform of one a no-op.
+        template<class F>
+        void transformXYZ(F&& f) {
+
+            Vector3 v;
+
+            if (T* a = packedData(); a && this->itemSize_ >= 3) {
+
+                const size_t s = this->itemSize_;
+                for (size_t i = 0, l = this->count_; i < l; i++, a += s) {
+
+                    v.x = a[0];
+                    v.y = a[1];
+                    v.z = a[2];
+
+                    f(v);
+
+                    a[0] = static_cast<T>(v.x);
+                    a[1] = static_cast<T>(v.y);
+                    a[2] = static_cast<T>(v.z);
+                }
+
+                return;
+            }
+
+            for (unsigned i = 0, l = count(); i < l; i++) {
+
+                v.x = this->getX(i);
+                v.y = this->getY(i);
+                v.z = this->getZ(i);
+
+                f(v);
+
+                this->setXYZ(i, v.x, v.y, v.z);
+            }
+        }
 
         // Guards the two ways an element accessor goes wrong: reading past the
         // end of the array (undefined behaviour), and asking for a component the

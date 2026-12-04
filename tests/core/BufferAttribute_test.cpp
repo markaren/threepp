@@ -6,6 +6,7 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/core/InterleavedBufferAttribute.hpp"
 #include "threepp/objects/Sprite.hpp"
+#include "threepp/math/Matrix3.hpp"
 #include "threepp/math/Matrix4.hpp"
 
 #include <atomic>
@@ -233,6 +234,84 @@ TEST_CASE("InterleavedBufferAttribute clones to a de-interleaved attribute with 
     // The clone owns its data: writing to it leaves the shared buffer alone.
     p->setX(0, 99.f);
     CHECK(position.getX(0) == 0);
+}
+
+TEST_CASE("packedData is the array of a plain attribute and null for an interleaved one") {
+
+    auto plain = FloatBufferAttribute::create(std::vector<float>{0, 1, 2, 3, 4, 5}, 3);
+    CHECK(plain->packedData() == plain->array().data());
+
+    auto buffer = InterleavedBuffer::create(std::vector<float>{0, 1, 2, 10, 11, 3, 4, 5, 12, 13}, 5);
+    InterleavedBufferAttribute position(buffer, 3, 0, false);
+    CHECK(position.packedData() == nullptr);
+}
+
+// The transforms used to count with the private count_, which an interleaved
+// attribute leaves at 0 (its elements live in the shared buffer), so every
+// transform of one did nothing.
+TEST_CASE("InterleavedBufferAttribute transforms stride through the shared buffer") {
+
+    // Two vertices of (x, y, z, u, v), stride 5.
+    auto buffer = InterleavedBuffer::create(std::vector<float>{0, 1, 2, 10, 11,
+                                                               3, 4, 5, 12, 13},
+                                            5);
+    InterleavedBufferAttribute position(buffer, 3, 0, false);
+
+    Matrix4 m;
+    m.makeTranslation(1, 2, 3);
+    position.applyMatrix4(m);
+
+    CHECK(position.getX(0) == 1);
+    CHECK(position.getY(0) == 3);
+    CHECK(position.getZ(0) == 5);
+    CHECK(position.getX(1) == 4);
+    CHECK(position.getZ(1) == 8);
+
+    // The uv between the positions is left alone.
+    const auto& raw = buffer->array();
+    CHECK(raw[3] == 10);
+    CHECK(raw[4] == 11);
+    CHECK(raw[8] == 12);
+    CHECK(raw[9] == 13);
+}
+
+// A packed attribute is transformed by a direct loop over its array, an
+// interleaved one through the accessors; both must give the same bits.
+TEST_CASE("Direct and accessor transforms agree exactly") {
+
+    const std::vector<float> xyz{0.3f, -1.7f, 2.9f, 4.1f, 0.05f, -3.3f, -0.6f, 7.25f, 1.125f};
+
+    std::vector<float> strided;
+    for (size_t i = 0; i < xyz.size(); i += 3) {
+        strided.insert(strided.end(), {xyz[i], xyz[i + 1], xyz[i + 2], -9.f});
+    }
+
+    Matrix4 m;
+    m.makeRotationAxis(Vector3(1, 2, 3).normalize(), 0.8f).scale(Vector3(1.5f, 0.5f, 2.f));
+    m.elements[12] = 0.75f;
+    m.elements[13] = -2.f;
+    Matrix3 normalMatrix;
+    normalMatrix.getNormalMatrix(m);
+
+    auto plain = FloatBufferAttribute::create(xyz, 3);
+    auto buffer = InterleavedBuffer::create(strided, 4);
+    InterleavedBufferAttribute interleaved(buffer, 3, 0, false);
+    REQUIRE(plain->packedData() != nullptr);
+    REQUIRE(interleaved.packedData() == nullptr);
+
+    for (auto* a : {static_cast<FloatBufferAttribute*>(plain.get()), static_cast<FloatBufferAttribute*>(&interleaved)}) {
+        a->applyMatrix4(m);
+        a->applyNormalMatrix(normalMatrix);
+        a->transformDirection(m);
+        a->applyMatrix3(normalMatrix);
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        CHECK(plain->getX(i) == interleaved.getX(i));
+        CHECK(plain->getY(i) == interleaved.getY(i));
+        CHECK(plain->getZ(i) == interleaved.getZ(i));
+        CHECK(buffer->array()[i * 4 + 3] == -9.f);
+    }
 }
 
 TEST_CASE("A cloned Sprite geometry keeps its corners") {

@@ -77,6 +77,147 @@ namespace {
         return result;
     }
 
+    // An attribute's items as a packed run of at least `minItemSize` floats
+    // each (see TypedBufferAttribute::packedData), or null: the loops below
+    // index it directly and fall back to the accessors on null.
+    const float* packedFloats(const FloatBufferAttribute& attribute, int minItemSize = 3) {
+
+        return attribute.itemSize() >= minItemSize ? attribute.packedData() : nullptr;
+    }
+
+    float* packedFloats(FloatBufferAttribute& attribute, int minItemSize = 3) {
+
+        return attribute.itemSize() >= minItemSize ? attribute.packedData() : nullptr;
+    }
+
+    // Marked inline: RelWithDebInfo builds with /Ob1, which inlines nothing else.
+    inline void loadXYZ(const float* base, size_t stride, size_t item, Vector3& v) {
+
+        const float* p = base + item * stride;
+        v.set(p[0], p[1], p[2]);
+    }
+
+    inline void storeXYZ(float* base, size_t stride, size_t item, const Vector3& v) {
+
+        float* p = base + item * stride;
+        p[0] = v.x;
+        p[1] = v.y;
+        p[2] = v.z;
+    }
+
+    // The box around `position` and the geometry's position morph targets:
+    // what computeBoundingBox stores, and where computeBoundingSphere centres
+    // its sphere.
+    void boxOfPositions(BufferGeometry& geometry, const FloatBufferAttribute& position, Box3& box) {
+
+        position.setFromBufferAttribute(box);
+
+        if (const auto morphs = geometry.getMorphAttribute("position")) {
+
+            Box3 morphBox;
+            Vector3 v;
+
+            for (const auto& morph : *morphs) {
+
+                morph->typed<float>()->setFromBufferAttribute(morphBox);
+
+                if (geometry.morphTargetsRelative) {
+
+                    v.addVectors(box.min(), morphBox.min());
+                    box.expandByPoint(v);
+
+                    v.addVectors(box.max(), morphBox.max());
+                    box.expandByPoint(v);
+
+                } else {
+
+                    box.expandByPoint(morphBox.min());
+                    box.expandByPoint(morphBox.max());
+                }
+            }
+        }
+    }
+
+    // The largest squared distance from `center` to a point of `points`, or
+    // `maxSq` if that is larger. With `offsets`, each point is first moved by
+    // the same-index point of it (a relative morph target holds displacements
+    // from the base positions).
+    float farthestSq(const Vector3& center, const FloatBufferAttribute& points,
+                     const FloatBufferAttribute* offsets, float maxSq) {
+
+        Vector3 v, o;
+        const auto n = static_cast<unsigned>(points.count());
+
+        const float* p = packedFloats(points);
+        const float* q = offsets && offsets->count() >= points.count() ? packedFloats(*offsets) : nullptr;
+
+        if (p && (!offsets || q)) {
+
+            const size_t ps = points.itemSize();
+            const size_t qs = offsets ? offsets->itemSize() : 0;
+
+            for (unsigned i = 0; i < n; i++) {
+
+                loadXYZ(p, ps, i, v);
+
+                if (q) {
+
+                    loadXYZ(q, qs, i, o);
+                    v.add(o);
+                }
+
+                maxSq = std::max(maxSq, center.distanceToSquared(v));
+            }
+
+            return maxSq;
+        }
+
+        for (unsigned i = 0; i < n; i++) {
+
+            points.setFromBufferAttribute(v, i);
+
+            if (offsets) {
+
+                offsets->setFromBufferAttribute(o, i);
+                v.add(o);
+            }
+
+            maxSq = std::max(maxSq, center.distanceToSquared(v));
+        }
+
+        return maxSq;
+    }
+
+    // Centres geometry.boundingSphere (which must exist) on `box`, the box
+    // around the positions and their morph targets, and gives it the
+    // smallest radius that holds every point: sqrt(3) smaller than the box's
+    // own sphere in the best case.
+    void sphereAround(BufferGeometry& geometry, const FloatBufferAttribute& position, const Box3& box) {
+
+        auto& sphere = *geometry.boundingSphere;
+
+        box.getCenter(sphere.center);
+
+        float maxRadiusSq = farthestSq(sphere.center, position, nullptr, 0);
+
+        if (const auto morphs = geometry.getMorphAttribute("position")) {
+
+            for (const auto& morph : *morphs) {
+
+                maxRadiusSq = farthestSq(sphere.center, *morph->typed<float>(),
+                                         geometry.morphTargetsRelative ? &position : nullptr, maxRadiusSq);
+            }
+        }
+
+        sphere.radius = std::sqrt(maxRadiusSq);
+
+        if (std::isnan(sphere.radius)) {
+
+            THREEPP_LOG(kLog, Warn) << "computeBoundingSphere: the radius is NaN; the 'position' attribute of geometry '" << geometry.name
+                                    << "' probably holds NaN values";
+        }
+    }
+
 }// namespace
 
 BufferGeometry::BufferGeometry()
@@ -109,23 +250,23 @@ const IntBufferAttribute* BufferGeometry::getIndex() const {
 
 BufferAttribute* BufferGeometry::getAttribute(const std::string& name) {
 
-    if (!hasAttribute(name)) return nullptr;
+    const auto it = attributes_.find(name);
 
-    return attributes_.at(name).get();
+    return it == attributes_.end() ? nullptr : it->second.get();
 }
 
 const BufferAttribute* BufferGeometry::getAttribute(const std::string& name) const {
 
-    if (!hasAttribute(name)) return nullptr;
+    const auto it = attributes_.find(name);
 
-    return attributes_.at(name).get();
+    return it == attributes_.end() ? nullptr : it->second.get();
 }
 
 std::vector<std::shared_ptr<BufferAttribute>>* BufferGeometry::getMorphAttribute(const std::string& name) {
 
-    if (!morphAttributes_.count(name)) return nullptr;
+    const auto it = morphAttributes_.find(name);
 
-    return &morphAttributes_.at(name);
+    return it == morphAttributes_.end() ? nullptr : &it->second;
 }
 
 std::vector<std::shared_ptr<BufferAttribute>>* BufferGeometry::getOrCreateMorphAttribute(const std::string& name) {
@@ -220,8 +361,15 @@ BufferGeometry& BufferGeometry::applyMatrix4(const Matrix4& matrix) {
     // which left every cached box exactly where the geometry used to be:
     // center() computes the box to find the offset, translates, and handed
     // out an outline (and a raycast gate) sitting beside the vertices.
+    // The sphere is centred on that same box, so the box is built once.
     this->computeBoundingBox();
-    this->computeBoundingSphere();
+
+    if (!this->boundingSphere) this->boundingSphere = Sphere();
+
+    if (const auto position = this->getAttribute<float>("position")) {
+
+        sphereAround(*this, *position, *this->boundingBox);
+    }
 
     return *this;
 }
@@ -352,33 +500,7 @@ void BufferGeometry::computeBoundingBox() {
 
     if (const auto position = this->getAttribute<float>("position")) {
 
-        position->setFromBufferAttribute(*this->boundingBox);
-
-        if (const auto morphAttributesPosition = this->getMorphAttribute("position")) {
-
-            Box3 _box;
-            Vector3 _vector;
-
-            for (unsigned i = 0, il = morphAttributesPosition->size(); i < il; i++) {
-
-                auto morphAttribute = morphAttributesPosition->at(i)->typed<float>();
-                morphAttribute->setFromBufferAttribute(_box);
-
-                if (morphTargetsRelative) {
-
-                    _vector.addVectors(this->boundingBox->min(), _box.min());
-                    this->boundingBox->expandByPoint(_vector);
-
-                    _vector.addVectors(this->boundingBox->max(), _box.max());
-                    this->boundingBox->expandByPoint(_vector);
-
-                } else {
-
-                    this->boundingBox->expandByPoint(_box.min());
-                    this->boundingBox->expandByPoint(_box.max());
-                }
-            }
-        }
+        boxOfPositions(*this, *position, *this->boundingBox);
 
     } else {
 
@@ -399,88 +521,12 @@ void BufferGeometry::computeBoundingSphere() {
         this->boundingSphere = Sphere();
     }
 
-    Vector3 _vector;
-
     if (const auto position = this->getAttribute<float>("position")) {
 
-        // first, find the center of the bounding sphere
+        Box3 box;
+        boxOfPositions(*this, *position, box);
 
-        auto& center = this->boundingSphere->center;
-
-        Box3 _box;
-        position->setFromBufferAttribute(_box);
-
-        // process morph attributes if present
-
-        if (const auto morphAttributesPosition = getMorphAttribute("position")) {
-
-            Box3 _boxMorphTargets;
-
-            for (unsigned i = 0, il = morphAttributesPosition->size(); i < il; i++) {
-
-                auto morphAttribute = morphAttributesPosition->at(i)->typed<float>();
-                morphAttribute->setFromBufferAttribute(_boxMorphTargets);
-
-                if (this->morphTargetsRelative) {
-                    _vector.addVectors(_box.min(), _boxMorphTargets.min());
-                    _box.expandByPoint(_vector);
-
-                    _vector.addVectors(_box.max(), _boxMorphTargets.max());
-                    _box.expandByPoint(_vector);
-                } else {
-
-                    _box.expandByPoint(_boxMorphTargets.min());
-                    _box.expandByPoint(_boxMorphTargets.max());
-                }
-            }
-        }
-
-        _box.getCenter(center);
-
-        // second, try to find a boundingSphere with a radius smaller than the
-        // boundingSphere of the boundingBox: sqrt(3) smaller in the best case
-
-        float maxRadiusSq = 0;
-
-        for (unsigned i = 0, il = position->count(); i < il; i++) {
-
-            position->setFromBufferAttribute(_vector, i);
-
-            maxRadiusSq = std::max(maxRadiusSq, center.distanceToSquared(_vector));
-        }
-
-        // process morph attributes if present
-
-        if (const auto morphAttributesPosition = getMorphAttribute("position")) {
-
-            Vector3 _offset;
-
-            for (unsigned i = 0, il = morphAttributesPosition->size(); i < il; i++) {
-
-                auto morphAttribute = morphAttributesPosition->at(i)->typed<float>();
-
-                for (unsigned j = 0, jl = morphAttribute->count(); j < jl; j++) {
-
-                    morphAttribute->setFromBufferAttribute(_vector, j);
-
-                    if (morphTargetsRelative) {
-
-                        position->setFromBufferAttribute(_offset, j);
-                        _vector.add(_offset);
-                    }
-
-                    maxRadiusSq = std::max(maxRadiusSq, center.distanceToSquared(_vector));
-                }
-            }
-        }
-
-        this->boundingSphere->radius = std::sqrt(maxRadiusSq);
-
-        if (std::isnan(this->boundingSphere->radius)) {
-
-            THREEPP_LOG(kLog, Warn) << "computeBoundingSphere: the radius is NaN; the 'position' attribute of geometry '" << this->name
-                                    << "' probably holds NaN values";
-        }
+        sphereAround(*this, *position, box);
     }
 }
 
@@ -488,7 +534,24 @@ void BufferGeometry::normalizeNormals() {
 
     auto normals = getAttribute<float>("normal");
 
+    if (!normals) return;
+
     Vector3 _vector{};
+
+    if (float* n = packedFloats(*normals)) {
+
+        const size_t stride = normals->itemSize();
+
+        for (size_t i = 0, il = normals->count(); i < il; i++) {
+
+            loadXYZ(n, stride, i, _vector);
+            _vector.normalize();
+            storeXYZ(n, stride, i, _vector);
+        }
+
+        return;
+    }
+
     for (int i = 0, il = normals->count(); i < il; i++) {
 
         normals->setFromBufferAttribute(_vector, i);
@@ -654,9 +717,22 @@ void BufferGeometry::computeVertexNormals() {
 
             // reset existing normals to zero
 
-            for (unsigned i = 0, il = normalAttribute->count(); i < il; i++) {
+            if (float* n = packedFloats(*normalAttribute)) {
 
-                normalAttribute->setXYZ(i, 0, 0, 0);
+                const Vector3 zero;
+                const size_t stride = normalAttribute->itemSize();
+
+                for (size_t i = 0, il = normalAttribute->count(); i < il; i++) {
+
+                    storeXYZ(n, stride, i, zero);
+                }
+
+            } else {
+
+                for (unsigned i = 0, il = normalAttribute->count(); i < il; i++) {
+
+                    normalAttribute->setXYZ(i, 0, 0, 0);
+                }
             }
         }
 
@@ -664,9 +740,67 @@ void BufferGeometry::computeVertexNormals() {
         Vector3 nA, nB, nC;
         Vector3 cb, ab;
 
-        // indexed elements
+        // Direct loops over the arrays when all of them are packed; the
+        // accessor loops further down do the same arithmetic otherwise.
+        const float* P = packedFloats(*positionAttribute);
+        float* N = packedFloats(*normalAttribute);
+        const unsigned int* I = index && index->itemSize() == 1 ? index->packedData() : nullptr;
 
-        if (index) {
+        if (P && N && (!index || I)) {
+
+            const size_t ps = positionAttribute->itemSize();
+            const size_t ns = normalAttribute->itemSize();
+
+            if (index) {
+
+                for (unsigned i = 0, il = index->count() - index->count() % 3; i < il; i += 3) {
+
+                    const auto vA = I[i + 0];
+                    const auto vB = I[i + 1];
+                    const auto vC = I[i + 2];
+
+                    loadXYZ(P, ps, vA, pA);
+                    loadXYZ(P, ps, vB, pB);
+                    loadXYZ(P, ps, vC, pC);
+
+                    cb.subVectors(pC, pB);
+                    ab.subVectors(pA, pB);
+                    cb.cross(ab);
+
+                    // All three read before any is written, as below: a
+                    // triangle that repeats a vertex adds to it once.
+                    loadXYZ(N, ns, vA, nA);
+                    loadXYZ(N, ns, vB, nB);
+                    loadXYZ(N, ns, vC, nC);
+
+                    nA.add(cb);
+                    nB.add(cb);
+                    nC.add(cb);
+
+                    storeXYZ(N, ns, vA, nA);
+                    storeXYZ(N, ns, vB, nB);
+                    storeXYZ(N, ns, vC, nC);
+                }
+
+            } else {
+
+                for (unsigned i = 0, il = positionAttribute->count() - positionAttribute->count() % 3; i < il; i += 3) {
+
+                    loadXYZ(P, ps, i + 0, pA);
+                    loadXYZ(P, ps, i + 1, pB);
+                    loadXYZ(P, ps, i + 2, pC);
+
+                    cb.subVectors(pC, pB);
+                    ab.subVectors(pA, pB);
+                    cb.cross(ab);
+
+                    storeXYZ(N, ns, i + 0, cb);
+                    storeXYZ(N, ns, i + 1, cb);
+                    storeXYZ(N, ns, i + 2, cb);
+                }
+            }
+
+        } else if (index) {
 
             // Whole triangles only, as in the non-indexed branch below: an
             // index count that is not a multiple of 3 would read one or two
