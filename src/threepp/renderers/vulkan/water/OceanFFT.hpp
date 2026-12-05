@@ -487,7 +487,17 @@ namespace threepp::water {
 
         // After the cascade's IFFTs, same command buffer. Leaves every level
         // in GENERAL, visible to compute sampled reads.
-        void record(VkCommandBuffer cb);
+        void record(VkCommandBuffer cb) {
+            FieldMips* self = this;
+            recordAll(cb, &self, 1u);
+        }
+
+        // Several chains at once (a mesh's cascades): every copy, then each
+        // level of every chain, with one barrier between the steps instead of
+        // one per image per level, so the transfer queue is drained ~12 times
+        // a frame instead of ~120. The copies and blits are record()'s own, so
+        // every level comes out bit for bit as it did one image at a time.
+        static void recordAll(VkCommandBuffer cb, FieldMips* const* chains, size_t count);
 
         VkImageView view(size_t i) const { return views_[i]; }// all levels of copy i
         VkSampler   sampler()      const { return sampler_; } // trilinear, repeat

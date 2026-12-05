@@ -3357,10 +3357,16 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
             }
             // Short waves as geometry: the middle cascade's mipped copies for
             // this frame's displace (which binds them only with the chop set).
-            if (st.chopOn && st.c1Mips) st.c1Mips->record(cb);
-            // The patch mesh reads cascades 0 and 2 at each vertex's spacing too.
-            if (st.chopOn && st.c0Mips) st.c0Mips->record(cb);
-            if (st.chopOn && st.c2Mips) st.c2Mips->record(cb);
+            // The patch mesh reads cascades 0 and 2 at each vertex's spacing
+            // too. All of them in one go: each level of every chain, then one
+            // barrier.
+            if (st.chopOn) {
+                std::array<water::FieldMips*, 3> chains{};
+                size_t chainCount = 0;
+                for (water::FieldMips* m : {st.c1Mips.get(), st.c0Mips.get(), st.c2Mips.get()})
+                    if (m) chains[chainCount++] = m;
+                water::FieldMips::recordAll(cb, chains.data(), chainCount);
+            }
             if (timed) gpuTimings_->end(cb, vulkan::TP_OceanFFT, currentFrame);
 
             // (3.5) Per-vertex motion: copy current vertex positions into

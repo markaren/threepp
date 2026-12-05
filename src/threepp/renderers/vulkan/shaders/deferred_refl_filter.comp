@@ -66,7 +66,9 @@ void main() {
         const uint cid = texelFetch(gbufIdsTex, px, 0).x;
         const vec4 nC = texelFetch(gbufNormalTex, px, 0);
         // H pass source = the sharp reflection; V pass source = the H-blurred scratch.
-        const vec4 cR = vert ? imageLoad(atrousB, px) : imageLoad(reflectImage, px);
+        // Lighting view 7 blurs nothing, so it runs no H pass: V reads the
+        // reflection itself, as H would have copied it.
+        const vec4 cR = (vert && pc.lightingView != 7u) ? imageLoad(atrousB, px) : imageLoad(reflectImage, px);
         // Sky / unlit / matte (most of the scene: reflBlend=0 → reflection=0 —
         // skipping the kernel there was/is the bulk of the deferred denoise win).
         // The H pass must still WRITE: the scratch holds stale GI-àtrous data and

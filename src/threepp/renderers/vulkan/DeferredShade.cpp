@@ -1739,8 +1739,12 @@ namespace threepp::vulkan {
         // (WAR). Barrier 2: H's scratch write → V's read.
         // Separate pipeline now (was channel 1 of the shared denoise module).
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, reflFilterPipe_);
+        // Lighting view 7 (ray reconstruction's input) adds each reflection
+        // unblurred: its H pass would only copy, so V alone runs, reading the
+        // reflection directly.
         const uint32_t rpcSep[2] = {0u /*H*/, 1u /*V*/};
         for (uint32_t s : rpcSep) {
+            if (s == 0u && lightingView == 7u) continue;
             vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
                                  1, &mb, 0, nullptr, 0, nullptr);

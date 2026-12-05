@@ -1809,10 +1809,10 @@ namespace threepp::water {
         check(vkCreateSampler(ctx_.device(), &sci, nullptr, &sampler_), "vkCreateSampler(fieldMips)");
     }
 
-    void FieldMips::record(VkCommandBuffer cb) {
-        auto barrier = [&](VkImage image, uint32_t baseMip, uint32_t mipCount, VkImageLayout oldLayout,
-                           VkAccessFlags src, VkAccessFlags dst,
-                           VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
+    void FieldMips::recordAll(VkCommandBuffer cb, FieldMips* const* chains, size_t count) {
+        std::vector<VkImageMemoryBarrier> bars;
+        auto add = [&](VkImage image, uint32_t baseMip, uint32_t mipCount, VkImageLayout oldLayout,
+                       VkAccessFlags src, VkAccessFlags dst) {
             VkImageMemoryBarrier b{};
             b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
             b.oldLayout           = oldLayout;
@@ -1823,51 +1823,86 @@ namespace threepp::water {
             b.subresourceRange    = {VK_IMAGE_ASPECT_COLOR_BIT, baseMip, mipCount, 0, 1};
             b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            vkCmdPipelineBarrier(cb, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
+            bars.push_back(b);
         };
-        for (size_t i = 0; i < sources_.size(); ++i) {
-            auto& c = copies_[i];
-            // The source: what the inverse FFT just wrote, to be copied from.
-            barrier(sources_[i], 0, 1, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-            if (c.currentLayout != VK_IMAGE_LAYOUT_GENERAL) {
-                barrier(c.image, 0, mipLevels_, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
-                        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-                c.currentLayout = VK_IMAGE_LAYOUT_GENERAL;
-            } else {
-                barrier(c.image, 0, mipLevels_, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT,
-                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        VK_PIPELINE_STAGE_TRANSFER_BIT);
+        auto flush = [&](VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
+            if (bars.empty()) return;
+            vkCmdPipelineBarrier(cb, srcStage, dstStage, 0, 0, nullptr, 0, nullptr,
+                                 static_cast<uint32_t>(bars.size()), bars.data());
+            bars.clear();
+        };
+
+        // The sources (what the inverse FFTs just wrote) to be copied from;
+        // the copies, every level, from last frame's compute readers (or, the
+        // first time, from nothing) to be written.
+        uint32_t maxLevels = 1;
+        for (size_t k = 0; k < count; ++k) {
+            FieldMips& m = *chains[k];
+            maxLevels = std::max(maxLevels, m.mipLevels_);
+            for (size_t i = 0; i < m.sources_.size(); ++i) {
+                auto& c = m.copies_[i];
+                add(m.sources_[i], 0, 1, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+                if (c.currentLayout != VK_IMAGE_LAYOUT_GENERAL) {
+                    add(c.image, 0, m.mipLevels_, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+                    c.currentLayout = VK_IMAGE_LAYOUT_GENERAL;
+                } else {
+                    add(c.image, 0, m.mipLevels_, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT,
+                        VK_ACCESS_TRANSFER_WRITE_BIT);
+                }
             }
-            VkImageCopy region{};
-            region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            region.extent         = {size_, size_, 1};
-            vkCmdCopyImage(cb, sources_[i], VK_IMAGE_LAYOUT_GENERAL, c.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
-            barrier(c.image, 0, 1, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-            int32_t w = static_cast<int32_t>(size_);
-            for (uint32_t level = 1; level < mipLevels_; ++level) {
-                const int32_t nw = std::max(w >> 1, 1);
-                VkImageBlit blit{};
-                blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 1};
-                blit.srcOffsets[1]  = {w, w, 1};
-                blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
-                blit.dstOffsets[1]  = {nw, nw, 1};
-                vkCmdBlitImage(cb, c.image, VK_IMAGE_LAYOUT_GENERAL, c.image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit,
-                               VK_FILTER_LINEAR);
-                barrier(c.image, level, 1, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT,
-                        VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-                w = nw;
-            }
-            barrier(c.image, 0, mipLevels_, VK_IMAGE_LAYOUT_GENERAL,
-                    VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-            // The source goes back to its compute readers (the crest foam pass, the moments).
-            barrier(sources_[i], 0, 1, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_READ_BIT,
-                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         }
+        flush(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+        // Level 0: each field as it is.
+        for (size_t k = 0; k < count; ++k) {
+            FieldMips& m = *chains[k];
+            for (size_t i = 0; i < m.sources_.size(); ++i) {
+                VkImageCopy region{};
+                region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                region.extent         = {m.size_, m.size_, 1};
+                vkCmdCopyImage(cb, m.sources_[i], VK_IMAGE_LAYOUT_GENERAL, m.copies_[i].image, VK_IMAGE_LAYOUT_GENERAL,
+                               1, &region);
+                add(m.copies_[i].image, 0, 1, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_ACCESS_TRANSFER_READ_BIT);
+            }
+        }
+        flush(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+        // Level L from level L - 1, every chain that has it, then one barrier.
+        for (uint32_t level = 1; level < maxLevels; ++level) {
+            for (size_t k = 0; k < count; ++k) {
+                FieldMips& m = *chains[k];
+                if (level >= m.mipLevels_) continue;
+                const int32_t w  = std::max(static_cast<int32_t>(m.size_ >> (level - 1u)), 1);
+                const int32_t nw = std::max(w >> 1, 1);
+                for (size_t i = 0; i < m.sources_.size(); ++i) {
+                    VkImageBlit blit{};
+                    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 1};
+                    blit.srcOffsets[1]  = {w, w, 1};
+                    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+                    blit.dstOffsets[1]  = {nw, nw, 1};
+                    vkCmdBlitImage(cb, m.copies_[i].image, VK_IMAGE_LAYOUT_GENERAL, m.copies_[i].image,
+                                   VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_LINEAR);
+                    add(m.copies_[i].image, level, 1, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK_ACCESS_TRANSFER_READ_BIT);
+                }
+            }
+            flush(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        }
+
+        // Every level to its compute readers; the sources back to theirs (the
+        // crest foam pass, the moments).
+        for (size_t k = 0; k < count; ++k) {
+            FieldMips& m = *chains[k];
+            for (size_t i = 0; i < m.sources_.size(); ++i) {
+                add(m.copies_[i].image, 0, m.mipLevels_, VK_IMAGE_LAYOUT_GENERAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT);
+                add(m.sources_[i], 0, 1, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_READ_BIT,
+                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+            }
+        }
+        flush(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
 
     FieldMips::~FieldMips() {
