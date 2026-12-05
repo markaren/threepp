@@ -150,7 +150,10 @@ int main(int argc, char** argv) {
     renderer.setClearColor(sky);
     scene.background = sky;
     scene.environment = uniformEnvironment(sky);// the sky lights the slopes and the fog, not only the backdrop
-    scene.fog = FogExp2(Color(0.82f, 0.87f, 0.91f), 0.03f);// the medium's colour; setHeightFog's density wins
+    // The medium's colour. Under an explicit height fog, scene.fog's density stays
+    // in the medium as uniform air at every height, so it is kept far below the
+    // layer's: the valley's fog is the height fog alone.
+    scene.fog = FogExp2(Color(0.82f, 0.87f, 0.91f), 1e-5f);
 
     scene.add(makeTerrain());
 
