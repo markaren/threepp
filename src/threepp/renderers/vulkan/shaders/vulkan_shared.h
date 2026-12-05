@@ -410,12 +410,21 @@ namespace threepp::vulkan_pt {
         // read it). skinScatter scales the profile's distances (1 = human skin).
         float skin;
         float skinScatter;
+        // Material::fog false: 1 = the air medium (scene.fog, setHeightFog) and
+        // the underwater murk leave this surface's own light alone (three.js's
+        // material.fog = false: a sky dome, a backdrop), 0 = fogged, as every
+        // record that never sets it is. What an additive or alpha blend lets
+        // through keeps its fog, and ParticleField volumes and the cloud layer
+        // in front still apply. The host leaves it 0 on real glass, whose shade
+        // cannot tell its own light from what it transmits (deferred_shade.comp,
+        // the surface fog).
+        float unfogged;
     };
 
     // Catches silent layout drift: if any field is added/removed/reordered
     // above, the size changes and this fires. Update the GLSL `MaterialDesc`
     // mirror below to match before bumping the expected size.
-    static_assert(sizeof(MaterialDesc) == 708,
+    static_assert(sizeof(MaterialDesc) == 712,
                   "MaterialDesc size changed - update the GLSL mirror in this file too.");
 }
 
@@ -498,6 +507,7 @@ struct MaterialDesc {
     float hair;                 // hair cards: 0 = not hair, 0..1 the hair shading's share
     float skin;                 // skin: 0 = not skin, 0..1 the skin shading's share
     float skinScatter;          // skin: the profile's distances x this (1 = human skin)
+    float unfogged;             // Material::fog false: 1 = the air and murk leave its own light alone, 0 = fogged
 };
 
 // The ground's far tint: the multiply on a terrain material's albedo `dist`

@@ -561,6 +561,15 @@ vec3 applyParticleFog(vec3 col, vec3 ro, vec3 rd, float tMax) {
 #endif
 }
 
+vec3 applySceneFog(vec3 col, vec3 ro, vec3 hit);
+vec3 applyMurk(vec3 col, vec3 ro, vec3 hit);
+// A surface's camera leg: the air medium (heterogeneous or the vestigial homogeneous
+// path) and then the underwater murk on its submerged part. Each is affine in col.
+vec3 surfaceLegFog(vec3 col, vec2 fuv, float dist, vec3 ro, vec3 hit) {
+    return applyMurk((clouds.heteroActive > 0.5) ? applyHeteroSurfaceFog(col, fuv, dist, ro, hit)
+                                                 : applySceneFog(col, ro, hit), ro, hit);
+}
+
 vec3 applySceneFog(vec3 col, vec3 ro, vec3 hit) {
     if (fog.enabled < 0.5) return col;
     const float d = fogPathLength(ro, hit);

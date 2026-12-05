@@ -506,6 +506,18 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # every reflection.
     add_vulkan_test(VulkanEmissiveCastsLight_test SRC)
 
+    # Material::fog = false keeps scene.fog / setHeightFog and the murk off a
+    # surface's own light (an additive sky layer 3 km out was fogged into one
+    # flat tint, and its emissive map blamed), what an additive layer lets
+    # through keeps the sky's own fog, and an additive emissive map is read per
+    # uv as an opaque one is (headless).
+    add_vulkan_test(VulkanUnfoggedMaterial_test)
+
+    # BillboardRepr::fog scales the camera leg's fog on a field's sprites: glow
+    # sprites 2 km out under a light haze keep ~2 % of their light at the default
+    # 1, ~70 % at 0.1, all of it at 0; with no fog the knob changes no byte.
+    add_vulkan_test(VulkanBillboardFog_test)
+
     # The wake field's sparse step (wake_tiles.comp) leaves what a step over
     # every texel leaves (THREEPP_WAKE_DENSE), texel for texel: a ship's
     # thickness, a boat that jumps, a kayak's paddles, an empty patch, breaking

@@ -156,6 +156,18 @@ vec3 fogTransmittance(vec3 a, vec3 b) {
     return T;
 }
 
+// The fog transmittance a recombine carries for texel q's surface: none for one
+// whose material is not fogged (MaterialDesc::unfogged, Material::fog false), as
+// the shade applied none to its own light; else fogTransmittance. With no medium
+// in the scene it is 1 without looking the material up.
+vec3 recombineFogTransmittance(ivec2 q, vec3 a, vec3 b) {
+    if (fog.hfDensity <= 0.0 && fog.enabled < 0.5 && fog.murkDensity <= 0.0) return vec3(1.0);
+    const uint id = texelFetch(gbufIdsTex, q, 0).x;
+    if (id != 0u && mats[geomWords[(id - 1u) * kGeomDescWords + kGeomDescFlagsWord] >> kGeomFlagMaterialShift].unfogged > 0.5)
+        return vec3(1.0);
+    return fogTransmittance(a, b);
+}
+
 // Coverage weight for the GI/reflection RECOMBINES at MSAA complex (edge) pixels.
 // indirectImage/reflectImage carry the DOMINANT sample's UNWEIGHTED values (they
 // are temporal accumulators — weighting must happen here, at consumption), but at

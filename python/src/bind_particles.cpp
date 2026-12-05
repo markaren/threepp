@@ -153,6 +153,11 @@ namespace threepp_py {
                                "Soft particles: fade the sprite toward the scene behind it over this "
                                "many metres of view depth, so a quad through the ground meets it as a "
                                "gradient instead of a hard line. 0 = off (the default). Vulkan only.")
+                .def_readwrite("fog", &ParticleField::BillboardRepr::fog,
+                               "Share of the camera leg's fog (scene.fog, set_height_fog, the underwater murk) "
+                               "that dims the sprites: exp(-fog x optical depth). 1 (default) = physical; 0 = "
+                               "unfogged, as material.fog = False; in between for sky-scale sprites km away, whose "
+                               "sky is fogged by a horizon band, not by its distance. Vulkan only.")
                 .def_readwrite("lod_near", &ParticleField::BillboardRepr::lodNear,
                                "Quads CLOSER than this collapse — MeshRepr.lod_far is the complementary "
                                "gate on the same field. 0 = off.")
@@ -310,6 +315,13 @@ namespace threepp_py {
                 .def_readwrite("step_dt", &GS::stepDt, "Fixed solver step (s).")
                 .def_readwrite("max_steps_per_frame", &GS::maxStepsPerFrame,
                                "Beyond this many steps owed in one frame the plume runs slow instead of stalling.")
+                .def_readwrite("paused", &GS::paused,
+                               "Hold the solver: no steps while True, and the time that passes is not owed when it "
+                               "resumes. What the field holds stays drawn, frozen; a paused field that holds no smoke "
+                               "costs nothing. A field with no source whose empty air cannot move sleeps by itself; "
+                               "one in eddies (turbulence > 0), or with a solid floor, collider or box in a wind, keeps "
+                               "stepping its empty air, so pause it until its smoke starts (the smoke then starts in "
+                               "the plain wind).")
                 .def_readwrite("pressure_iterations", &GS::pressureIterations)
                 .def_readwrite("buoyancy", &GS::buoyancy, "m/s^2 per unit temperature.")
                 .def_readwrite("weight", &GS::weight, "m/s^2 per unit density (sinks).")

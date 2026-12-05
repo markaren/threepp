@@ -8361,6 +8361,14 @@ class ParticleField(Mesh):
         def fade_power(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
             ...
         @property
+        def fog(self) -> float:
+            """
+            Share of the camera leg's fog (scene.fog, set_height_fog, the underwater murk) that dims the sprites: exp(-fog x optical depth). 1 (default) = physical; 0 = unfogged, as material.fog = False; in between for sky-scale sprites km away, whose sky is fogged by a horizon band, not by its distance. Vulkan only.
+            """
+        @fog.setter
+        def fog(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
         def glow(self) -> float:
             """
             > 0 gives this field its own bloom pyramid. 0 skips the whole chain (what weather wants — 300k rain streaks have nothing to bloom).
@@ -9157,6 +9165,14 @@ class ParticleField(Mesh):
             """
         @max_steps_per_frame.setter
         def max_steps_per_frame(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def paused(self) -> bool:
+            """
+            Hold the solver: no steps while True, and the time that passes is not owed when it resumes. What the field holds stays drawn, frozen; a paused field that holds no smoke costs nothing. A field with no source whose empty air cannot move sleeps by itself; one in eddies (turbulence > 0), or with a solid floor, collider or box in a wind, keeps stepping its empty air, so pause it until its smoke starts (the smoke then starts in the plain wind).
+            """
+        @paused.setter
+        def paused(self, arg0: bool) -> None:
             ...
         @property
         def oxygen_per_fuel(self) -> float:

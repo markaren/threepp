@@ -24,6 +24,10 @@
 //                   device and read back for its lights, matches the same sum
 //                   on the host from the solver's state; the light sits over
 //                   the burner; and a fire with no glow or no light adds none
+//   K  force        a source's push leaves the air with the momentum it was given
+//   L  sleep        an empty field in still air runs nothing and wakes on the
+//                   state it would have had, bit for bit; a field in eddies does
+//                   not sleep, a paused one holds still; a reset one sleeps again
 //
 // Every case prints its numbers before its verdict, so a failure says by how much.
 // An argument runs only the cases it names: `VulkanGridSmoke_test BD`.
@@ -1145,6 +1149,157 @@ namespace {
               "K: a rotor's thrust pushed on a ball of 1.7 R leaves at momentum theory's far-wake speed (to 10 %)");
     }
 
+    // ── L: an empty field sleeps, and wakes exactly ──────────────────────────
+    // A field with no source in still air runs no steps and binds no volume (SmokeGrid::plan, THE EMPTY FIELD
+    // SLEEPS): its solver never runs, so its state does not read back. Its clock runs on, so when its first source
+    // comes it takes the steps it would have taken, from the state it would have had. Its twin is kept awake by a
+    // source that never reaches the box, whose every step must leave the empty grid empty; then both get the same
+    // source and their states must agree bit for bit. Twice: a solid floor in still air (a campfire's field), and an
+    // open box in a wind (the lightning film's: the wind is outside air, nothing to the solver). A floor in a wind
+    // does not sleep (it drags the wind into a boundary layer, smoke or no smoke), nor does a field in eddies;
+    // paused, a field never runs, and its smoke holds still while it is paused; a reset field with no source
+    // sleeps again and wakes on its next source.
+    void caseSleep(Rig& rig) {
+        std::printf("\n== L  sleep: an empty field in still air runs nothing, and wakes as it would have, 48^3 ==\n");
+        const Vector3           c(0.f, 1.f, 0.f), h(1.f, 1.f, 1.f);
+        constexpr std::uint32_t res = 48;
+        const auto              plume = plumeSource(Vector3(0.f, 0.3f, 0.f), 0.2f);
+        const auto              density = [](const State& s) {
+            double sum = 0.0;
+            for (float x : s.density) sum += x;
+            return sum;
+        };
+        // What an empty grid does not hold: any scalar, and any velocity but the wind (a face the box does not have
+        // reads 0, the others the wind: the readback adds it to the stored air).
+        const auto held = [](const State& s, const Vector3& wind) {
+            double sum = 0.0;
+            for (const auto* v : {&s.density, &s.temperature, &s.fuel, &s.oxygenDeficit, &s.expansion, &s.pressure,
+                                  &s.divergence})
+                for (float x : *v) sum += std::abs(double(x));
+            for (size_t i = 0; i < s.velocity.size(); ++i) {
+                const float v = s.velocity[i], w = wind[int(i % 3u)];
+                if (v != 0.f && v != w) sum += std::abs(double(v) - double(w));
+            }
+            return sum;
+        };
+        struct Air {
+            const char* name;
+            bool        floor;
+            Vector3     wind;
+        };
+        for (const Air& air : {Air{"a solid floor in still air", true, Vector3()},
+                               Air{"an open box in a wind", false, Vector3(1.6f, 0.f, -0.4f)}}) {
+            std::printf("  -- %s\n", air.name);
+            Sim a(rig, c, h, res), b(rig, c, h, res);
+            for (Sim* s : {&a, &b}) {
+                s->gs().solidFloor = air.floor;
+                s->gs().wind       = air.wind;
+            }
+            b.gs().sources.push_back(plumeSource(Vector3(0.f, 50.f, 0.f), 0.2f));// far above the box
+            // Both clocks together: frame f is half a step past f * kStepsPerFrame steps.
+            int        f     = 0;
+            const auto frame = [&] {
+                a.gs().time = b.gs().time = (double(f * kStepsPerFrame) + 0.5) * kDt;
+                rig.canvas.animateOnce([&] { rig.renderer.render(rig.scene, rig.camera); });
+                ++f;
+            };
+            for (int i = 0; i < 6; ++i) frame();
+            State      sa, sb;
+            const bool aRan = a.read(sa), bRan = b.read(sb);
+            std::printf("  after %d steps empty: the sleeper %s, its twin holds %.3g\n", (f - 1) * kStepsPerFrame,
+                        aRan ? "RAN" : "never ran", bRan ? held(sb, air.wind) : -1.0);
+            check(!aRan, std::string("L: the empty field never ran its solver (") + air.name + ")");
+            check(bRan && held(sb, air.wind) == 0.0,
+                  std::string("L: the twin's steps keep its empty grid empty (") + air.name + ")");
+
+            a.gs().sources = {plume};
+            b.gs().sources = {plume};
+            for (int i = 0; i < 5; ++i) frame();
+            if (!a.read(sa) || !b.read(sb)) {
+                check(false, "L: both states read back once the source is on");
+                return;
+            }
+            size_t     differ = 0, n = 0;
+            const auto cmp    = [&](const std::vector<float>& x, const std::vector<float>& y) {
+                n += x.size();
+                if (x.size() != y.size()) {
+                    differ += std::max(x.size(), y.size());
+                    return;
+                }
+                for (size_t i = 0; i < x.size(); ++i) differ += x[i] != y[i] ? 1u : 0u;
+            };
+            cmp(sa.velocity, sb.velocity);
+            cmp(sa.density, sb.density);
+            cmp(sa.temperature, sb.temperature);
+            cmp(sa.fuel, sb.fuel);
+            cmp(sa.oxygenDeficit, sb.oxygenDeficit);
+            cmp(sa.expansion, sb.expansion);
+            cmp(sa.pressure, sb.pressure);
+            cmp(sa.divergence, sb.divergence);
+            std::printf("  %d steps after the source: smoke %.4f (twin %.4f), %zu of %zu values differ\n",
+                        4 * kStepsPerFrame, density(sa), density(sb), differ, n);
+            check(density(sa) > 0.0 && differ == 0,
+                  std::string("L: woken, its state is its awake twin's, bit for bit (") + air.name + ")");
+
+            // Reset with no source: it sleeps again (nothing reads back), and its next source wakes it.
+            a.gs().sources.clear();
+            a.field().resetGridSmoke();
+            frame();
+            frame();
+            const bool slept = !a.read(sa);
+            a.gs().sources = {plume};
+            frame();
+            frame();
+            const bool woke = a.read(sa) && density(sa) > 0.0;
+            std::printf("  reset with no source: %s; a source again: %s\n", slept ? "asleep" : "RAN", woke ? "smoke" : "NONE");
+            check(slept && woke, "L: a reset field with no source sleeps, and its next source wakes it");
+        }
+        for (const Air& air : {Air{"a solid floor in a wind", true, Vector3(1.6f, 0.f, -0.4f)},
+                               Air{"eddies", false, Vector3()}}) {
+            // The floor drags the wind (its boundary layer), eddies stir the air: the empty air moves, and the smoke
+            // will meet it, so no sleep.
+            Sim e(rig, c, h, res);
+            e.gs().solidFloor = air.floor;
+            e.gs().wind       = air.wind;
+            if (!air.floor) {
+                e.gs().turbulence      = 0.8f;
+                e.gs().turbulenceScale = 0.6f;
+            }
+            e.runTo(4 * kStepsPerFrame);
+            State        se;
+            const double moved = e.read(se) ? held(se, air.wind) : -1.0;
+            std::printf("  %s, empty: %s (%.3g)\n", air.name, moved > 0.0 ? "awake, its air moves" : "ASLEEP or still", moved);
+            check(moved > 0.0, std::string("L: an empty field does not sleep where its air moves (") + air.name + ")");
+        }
+        {
+            Sim p(rig, c, h, res);
+            p.gs().turbulence      = 0.8f;
+            p.gs().turbulenceScale = 0.6f;
+            p.gs().paused          = true;
+            p.runTo(4 * kStepsPerFrame);
+            State s0, s1, s2;
+            check(!p.read(s0), "L: paused, the empty field in eddies never runs");
+            p.gs().paused  = false;
+            p.gs().sources = {plume};
+            p.runTo(8 * kStepsPerFrame);
+            p.gs().sources.clear();
+            p.gs().paused = true;
+            const bool r0 = p.read(s0);
+            p.runTo(12 * kStepsPerFrame);
+            const bool r1 = p.read(s1);
+            p.gs().paused = false;
+            p.runTo(14 * kStepsPerFrame);
+            const bool r2 = p.read(s2);
+            const bool held = r0 && r1 && density(s0) > 0.0 && s0.velocity == s1.velocity && s0.density == s1.density &&
+                              s0.temperature == s1.temperature;
+            const bool moves = r2 && s2.density != s1.density;
+            std::printf("  paused with smoke %.4f over 4 frames: %s; resumed: %s\n", r0 ? density(s0) : -1.0,
+                        held ? "held" : "CHANGED", moves ? "moves" : "STILL");
+            check(held, "L: paused, the smoke holds still while the clock runs on");
+            check(moves, "L: resumed, it moves again");
+        }
+    }
+
 }// namespace
 
 int main(int argc, char** argv) {
@@ -1180,6 +1335,7 @@ int main(int argc, char** argv) {
     if (want('I')) caseExpansion(rig);
     if (want('J')) caseFireLight(rig);
     if (want('K')) caseForce(rig);
+    if (want('L')) caseSleep(rig);
 
     std::printf("\n");
     if (vulkan::validationActive()) {

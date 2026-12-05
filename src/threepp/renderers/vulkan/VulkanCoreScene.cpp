@@ -6050,6 +6050,7 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 d.hair = 0.f;                     // not hair: every hair branch in the shaders is skipped
                 d.skin = 0.f;                     // not skin: every skin branch in the shaders is skipped
                 d.skinScatter = 1.f;
+                d.unfogged = 0.f;                 // fogged, as Material::fog defaults to
                 static constexpr float kIdent[9] = {1,0,0, 0,1,0, 0,0,1};
                 std::copy(kIdent, kIdent+9, d.uvTransform);
                 std::copy(kIdent, kIdent+9, d.uvTransformNormal);
@@ -6303,13 +6304,19 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
             if (v.basic) {
                 d.roughness = -1.0f;
             }
+            // Material::fog = false: the air medium and the murk leave the surface's own light alone (the shade's
+            // surface fog, and the GI and reflection recombines). Not on real glass (a transmission with a real ior,
+            // neither blend marker): its shade mixes its own light with what it transmits in one value, so the
+            // setting cannot be honoured there and the glass stays fogged as a whole.
+            const bool realGlass = d.transmission > 0.0f && d.transmission <= 1.0f && d.ior >= 0.5f;
+            d.unfogged = (!mat->fog && !realGlass) ? 1.0f : 0.0f;
             return d;
         }
 
 namespace {
 
     // Whether two byte ranges differ, n a multiple of 4: a word at a time and
-    // with no early exit, so the loop vectorises (the poll compares a 708-byte
+    // with no early exit, so the loop vectorises (the poll compares a 712-byte
     // record per material per frame; memcmp calls were most of its cost).
     bool bytesDiffer(const void* a, const void* b, size_t n) {
         const auto* pa = static_cast<const unsigned char*>(a);

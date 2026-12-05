@@ -202,10 +202,13 @@ void main() {
         // same haze as everything else — no crisp unlit island in the mist. Then
         // the underwater murk on the below-surface leg portion (no-op above water).
         const float distU = length(wpU - camPos);
+        // Material::fog false: no air and no murk on it, nor their glow in front (below); dust still applies.
+        const bool unfoggedU = mats[matIdxOf(id - 1u)].unfogged > 0.5;
         vec3 outU = applyParticleFog(
-                            applyMurk((clouds.heteroActive > 0.5)
-                                      ? applyHeteroSurfaceFog(albedo, uv, distU, camPos, wpU)
-                                      : applySceneFog(albedo, camPos, wpU), camPos, wpU),
+                            unfoggedU ? albedo
+                                      : applyMurk((clouds.heteroActive > 0.5)
+                                                  ? applyHeteroSurfaceFog(albedo, uv, distU, camPos, wpU)
+                                                  : applySceneFog(albedo, camPos, wpU), camPos, wpU),
                             camPos, (wpU - camPos) / max(distU, 1e-6), distU) * domWeight;
         if (skyEdgeW > 0.0) outU += skyEdgeW * skyBackground(ndc, camPos);
         // setUnlitFogScatter (flags bit 28): the per-pixel view-ray integrals
@@ -217,16 +220,17 @@ void main() {
         if (flagOn(268435456u)) {
             const vec3 dirU = (wpU - camPos) / max(distU, 1e-6);
             outU = compositeClouds(outU, px, distU);
-            outU += froxelInscatter(uv, max(-(vhU.z / vhU.w), 0.0))
-                  + volumetricSpotScatter(camPos, dirU, distU, px)
-                  + fogDirPrimary(camPos, dirU, distU, px);
+            if (!unfoggedU)
+                outU += froxelInscatter(uv, max(-(vhU.z / vhU.w), 0.0))
+                      + volumetricSpotScatter(camPos, dirU, distU, px)
+                      + fogDirPrimary(camPos, dirU, distU, px);
         }
         // Murk sun shafts over the submerged part of this leg — a per-pixel
         // view-ray integral, so full weight, after the coverage scale. (This
         // path carries no other volumetric term; the murk march is added
         // wherever applyMurk is, or an unlit surface would sit in front of
         // shafts that stop at its silhouette.)
-        outU += murkSunScatter(camPos, (wpU - camPos) / max(distU, 1e-6), distU, px);
+        if (!unfoggedU) outU += murkSunScatter(camPos, (wpU - camPos) / max(distU, 1e-6), distU, px);
         imageStore(outImage, px, vec4(applyMeniscus(outU * uintBitsToFloat(pc.preExpBits),
                                                     uintBitsToFloat(pc.preExpBits)), 1.0));
         imageStore(indirectImage, px, vec4(0.0));
@@ -1327,6 +1331,21 @@ void main() {
     // reserved no weight for it (see geoMinW), so the dominant sample keeps
     // the whole pixel.
     if (pc.shadeMode == 1u && pm.transmission > 0.0) return;
+    // Material::fog false (pm.unfogged; never on real glass, the host sees to that): the air medium and the murk
+    // leave the surface's OWN light alone, as three.js leaves such a material's colour unmixed with the fog. That
+    // light is held apart in ownClear, and fogKeep is the share of the pixel that still takes the camera leg's
+    // fog: none for an opaque surface, all of what an additive blend lets through, 1 - opacity of what an alpha
+    // blend does. Particle dust and the cloud layer in front still apply to all of it. fogSkyShare is the share
+    // of what a blend lets through that is the sky (its behind ray's escape): that share is fogged as the sky
+    // is (behindSky), so the camera leg's haze goes only on the rest. Unset (every material that keeps its
+    // fog), ownClear and fogSkyShare stay 0 and fogKeep 1 and nothing below reads them.
+    vec3  ownClear    = vec3(0.0);
+    float fogKeep     = 1.0;
+    vec3  fogSkyShare = vec3(0.0);
+    if (pm.unfogged > 0.5 && pm.transmission <= 0.0) {
+        ownClear = lit;
+        fogKeep  = 0.0;
+    }
     if (pc.shadeMode != 1u) {
         // ADDITIVE blend (muzzle flashes, sparks, energy glows; transmission > 1),
         // CLEAN ALPHA blend (transparent, opacity < 1; host sets ior = 0,
@@ -1348,6 +1367,10 @@ void main() {
         // Real glass asked for its behind trace (behindReq) at its reflection,
         // in the traced lobe's block above.
         vec3 behind = vec3(0.0);
+        // An unfogged blend's sky: what the eye would see past it where its ray leaves the scene, fogged as the
+        // sky beside it is (from the eye), so a fog-free layer over the sky shows the sky as it was. In `behind`
+        // that escape would take the whole camera leg's surface fog, which a far layer turns into flat haze.
+        vec3 behindSky = vec3(0.0);
         if (behindReq.want) {
             gSeenThroughHits = true;
             if (behindReq.along) gTraceAlongView = true;
@@ -1367,9 +1390,14 @@ void main() {
                 const bool  rough   = realGlass && glassRough(roughMat, max(pm.ior, 1.0)) > 0.05;
                 const float pastLod = rough ? behindReq.missLod : 0.0;
                 const vec3  past    = sampleBackground(behindReq.dir, pastLod) + proceduralStars(behindReq.dir);
-                // The haze from the surface on: the haze in front of it is put on
-                // this pixel with the surface's own, below.
-                behind += gTraceMissTput * applySkyFog(past, behindReq.dir, behindReq.orig.y);
+                if (pm.unfogged > 0.5) {
+                    behindSky   = gTraceMissTput * applySkyFog(past, behindReq.dir);
+                    fogSkyShare = gTraceMissTput;
+                } else {
+                    // The haze from the surface on: the haze in front of it is put on
+                    // this pixel with the surface's own, below.
+                    behind += gTraceMissTput * applySkyFog(past, behindReq.dir, behindReq.orig.y);
+                }
             }
             gTraceDeferMiss  = false;
             gSeenThroughHits = false;
@@ -1381,13 +1409,24 @@ void main() {
                 // Host encodes strength = transmission-1 (transmission>1 is the
                 // additive marker).
                 const float strength = clamp(pm.transmission - 1.0, 0.0, 1.0);
-                lit = behind + lit * strength;
+                if (pm.unfogged > 0.5) {
+                    ownClear = lit * strength + behindSky;
+                    lit      = behind;
+                } else {
+                    lit = behind + lit * strength;
+                }
             } else {
                 // Blended by opacity: flat alpha, NO glass Fresnel/refraction
                 // darkening. (One transparent layer over opaque: the behind ray sees
                 // opaque geometry shaded as PBR; overlapping transparent isn't sorted.)
                 const float opacity = 1.0 - clamp(pm.transmission, 0.0, 1.0);
-                lit = mix(behind, lit, opacity);
+                if (pm.unfogged > 0.5) {
+                    ownClear = lit * opacity + behindSky * (1.0 - opacity);
+                    lit      = behind;
+                    fogKeep  = 1.0 - opacity;
+                } else {
+                    lit = mix(behind, lit, opacity);
+                }
             }
         } else if (realGlass) {
             // REAL glass (any real ior, 1.0 included). ONE sharp Fresnel reflect+refract
@@ -1447,11 +1486,15 @@ void main() {
     float pdCamT = 1.0;// this pixel's camera-leg dust transmittance, for the recombines (see gPdLegT)
     {
         const float distL = length(worldPos - camPos);
-        lit = applyParticleFog(
-                      applyMurk((clouds.heteroActive > 0.5)
-                                ? applyHeteroSurfaceFog(lit, uv, distL, camPos, worldPos)
-                                : applySceneFog(lit, camPos, worldPos), camPos, worldPos),
-                      camPos, (worldPos - camPos) / max(distL, 1e-6), distL);
+        // An unfogged surface's own light joins after the air and the murk. Both are affine, F(x) = x T + I; the
+        // leg's haze I is taken off the sky's share of what a blend lets through, F(0) the haze alone.
+        vec3 airLit = (fogKeep > 0.0) ? surfaceLegFog(lit, uv, distL, camPos, worldPos) : vec3(0.0);
+        if (pm.unfogged > 0.5) {
+            if (fogKeep > 0.0 && any(greaterThan(fogSkyShare, vec3(0.0))))
+                airLit -= surfaceLegFog(vec3(0.0), uv, distL, camPos, worldPos) * min(fogSkyShare, vec3(1.0));
+            airLit = airLit * fogKeep + ownClear;
+        }
+        lit = applyParticleFog(airLit, camPos, (worldPos - camPos) / max(distL, 1e-6), distL);
         pdCamT = gPdLegT;
     }
     if (pc.shadeMode == 1u) {
@@ -1495,10 +1538,12 @@ void main() {
         // coverage weighting. (It used to be folded into `lit` before the
         // domWeight scale, which silently dimmed the beams/aerial glow by the
         // minority coverage at every edge pixel — a dark fringe in fog.)
-        outC += froxelInscatter(uv, max(-(viewH.z / viewH.w), 0.0))// clustered point-light glow
+        // An unfogged surface takes them on the share of the pixel that keeps its fog (fogKeep).
+        const vec3 inscatter = froxelInscatter(uv, max(-(viewH.z / viewH.w), 0.0))// clustered point-light glow
               + volumetricSpotScatter(camPos, -V, length(worldPos - camPos), px)// crisp spot beams
               + fogDirPrimary(camPos, -V, length(worldPos - camPos), px)// sun shafts / aerial glow
               + murkSunScatter(camPos, -V, length(worldPos - camPos), px);// the same, through water
+        outC += (pm.unfogged > 0.5) ? inscatter * fogKeep : inscatter;
         imageStore(outImage, px, vec4(applyMeniscus(outC * uintBitsToFloat(pc.preExpBits),
                                                     uintBitsToFloat(pc.preExpBits)), 1.0));
     }

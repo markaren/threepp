@@ -341,6 +341,18 @@ namespace threepp {
             // meshes only. 0 (the default) is off and the exact pre-knob
             // output: no depth pass runs and the fragment branch is not taken.
             float softDistance = 0.f;
+            // ── Fog on the sprites ──────────────────────────────────────────
+            // The share of the camera leg's medium (scene.fog and setHeightFog,
+            // and the underwater murk) that dims this field's sprites: their
+            // light is taken down by exp(-fog x the leg's optical depth). 1 (the
+            // default) is the physical answer and the exact pre-knob output; 0
+            // leaves them unfogged, as Material::fog = false leaves a mesh. In
+            // between is for sky-scale sprites (a flash lighting a cloud base
+            // kilometres away): the sky behind them is fogged as a sky, by a
+            // horizon band and not by its distance, while a sprite 3 km out in
+            // a haze of 0.002 1/m keeps exp(-6) of its light at fog 1, and
+            // about half of it at fog 0.1. Vulkan only.
+            float fog = 1.f;
             // ── F4: distance LOD, the NEAR half of the split ────────────────
             // Quads CLOSER than this many metres collapse to zero area, on the
             // understanding that MeshRepr is drawing that particle as a solid
@@ -596,6 +608,21 @@ namespace threepp {
         // start the clock. A headless capture warms the solve up by advancing
         // `time` over a few frames, exactly as a live run does.
         //
+        // AN EMPTY FIELD SLEEPS. A field that holds no smoke, has no source and
+        // whose air cannot move by itself costs nothing: no steps, no volume, no
+        // march. Its air cannot move when there are no eddies (`turbulence` 0),
+        // the wind is within `maxSpeed`, and nothing solid meets a wind (no
+        // collider, box or solid floor while `wind` is not zero: the floor's
+        // boundary layer grows in empty air too), nor moves. The clock runs on
+        // while it sleeps, so it wakes on its first source exactly as it would
+        // have: the same steps from the same (empty) state. A field whose empty
+        // air moves keeps stepping it, as its smoke will meet that air; set
+        // `paused` until the smoke starts to skip that (the smoke then starts in
+        // the plain wind). `paused` holds any field: no steps, the time it holds is
+        // not owed afterwards, and what it holds stays drawn, frozen. Smoke that
+        // has thinned away is not known to be gone, so a field that has held
+        // smoke stays awake until it is reset (resetGridSmoke).
+        //
         // COLLIDERS stir the air: a capsule moving through the box carries the
         // smoke with it and leaves a wake, the same way a character does in a
         // game-FX fluid. BOXES are walls (a labyrinth's walls are boxes). No air
@@ -698,6 +725,7 @@ namespace threepp {
             double        time    = 0.0;      // the solver's clock, seconds
             float         stepDt  = 1.f / 60.f;
             std::uint32_t maxStepsPerFrame = 8;
+            bool          paused  = false;    // hold the solver (THE CLOCK above): no steps, nothing owed for the hold
             std::uint32_t pressureIterations = 24;
             float buoyancy    = 3.f;   // m/s^2 per unit temperature
             float weight      = 0.f;   // m/s^2 per unit density (sinks)
