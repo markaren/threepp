@@ -78,8 +78,9 @@ controls, material fixes, the newer post-processing passes).
 ![The threepp scene editor](doc/screenshots/bistro_editor.png)
 
 * **`threepp_editor`**: viewport, hierarchy, inspector, undo/redo and a PhysX-backed Play mode, with
-  Python behaviour scripts. Scenes save as plain three.js JSON with the editor's data in `userData`,
-  so they also run in an ordinary threepp program. Prebuilt for Windows: `pip install threepp-editor`.
+  Python behaviour scripts. Scenes save as a single-file `.tpz` archive (or export as three.js JSON)
+  with the editor's data in `userData`, and `ObjectLoader` reads both, so they also run in an
+  ordinary threepp program. Prebuilt for Windows: `pip install threepp-editor`.
   See [doc/editor.md](doc/editor.md).
 * **`threepp_player`**: the same play runtime, headless, for CI and batch episodes. See [doc/player.md](doc/player.md).
 

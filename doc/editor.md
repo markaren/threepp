@@ -1,7 +1,8 @@
 # threepp scene editor
 
-A desktop scene editor for threepp: build a scene, tweak it, save it as three.js
-JSON, and press Play to hand it to a runtime (PhysX ships in the box).
+A desktop scene editor for threepp: build a scene, tweak it, save it as a `.tpz`
+archive or three.js JSON, and press Play to hand it to a runtime (PhysX ships in
+the box).
 
 ```
 cmake -S . -B build -DTHREEPP_BUILD_EDITOR=ON
@@ -1179,7 +1180,7 @@ best-effort carry of descendant `userData` — and even that broke as soon as a
 child was added, because it was keyed by position in the subtree walk.
 
 A robot saved by an older editor has no such block. Those still go through
-`EditorApp::rearticulateRobots` → `transplantRobot`, which re-imports the URDF
+`editor::rearticulateRobots` (`RobotConfig.hpp`) → `transplantRobot`, which re-imports the URDF
 **for its joint table only** and moves that onto the subtree the document
 carries — links matched by name, joint nodes as the parent of their child link.
 The document's tree is kept, so the same edits survive; what the file names and

@@ -295,3 +295,9 @@ starting with `0` forces the feature off for every ocean, anything else forces i
 | `THREEPP_SHADE_DUMP_MIN` | integer | 0 | First frame serial of the shade image dump window. | per call | diagnostic |
 | `THREEPP_SHADE_DUMP_MAX` | integer | 8 | Last frame serial of the shade image dump window. | per call | diagnostic |
 | `THREEPP_SHADE_DUMP_NAMES` | string (comma-separated) | unset: all images | Substring filter on the image names the shade dump writes. | per call | diagnostic |
+
+## Python lesson toolkit
+
+| Variable | Kind | Default | Effect | Read | Notes |
+|---|---|---|---|---|---|
+| `THREEPP_VOICES` | string (directory) | unset: `~/.threepp/voices` | Folder `threepp.lesson` looks in for a cloned voice's profile, `<voice>.json`. A narration voice with no profile there is a Kokoro voice. | per `Narration` | |
