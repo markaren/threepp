@@ -271,7 +271,7 @@ to a rendered image that can be captured headless and judged.
 
 <table>
 <tr>
-<td align="center" colspan="2"><img src="doc/screenshots/norvasundet_volvo_pt.jpg" width="826" alt="A path-traced Volvo S90 on a museum quay in Ålesund"><br><em>Vulkan, path traced: a Volvo S90 on the Sunnmøre Museum's stone apron in the Ålesund waterfront twin, with the museum's red halls, the timber quay and the bridge over the strait under a low sun; the same scene the deferred renderer draws, traced to 2048 samples as a reference still (the scene is not in the repository)</em></td>
+<td align="center" colspan="2"><img src="doc/screenshots/crazyflie_workbench_pt.jpg" width="826" alt="A path-traced Crazyflie 2.1 on a workbench beside a desk fan"><br><em>Vulkan, path traced: a Crazyflie 2.1 back on a boat-shed workbench after a flight on its real firmware, the desk fan that pushed it still streaming its ribbons; the last frame of a film, traced to 4104 samples (the scene and the flight are not in the repository; drone model by Bitcraze, MIT)</em></td>
 </tr>
 <tr>
 <td align="center" colspan="2"><img src="doc/screenshots/pine_forest.jpg" width="826" alt="A drone flying low through a pine forest"><br><em>Vulkan: a Norwegian pine forest, scanned trees placed by a stand simulation as instanced meshes, grass and heath on the floor, and a drone low over the ground (the scene is not in the repository)</em></td>
