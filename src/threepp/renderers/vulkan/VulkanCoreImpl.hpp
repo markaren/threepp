@@ -1271,7 +1271,6 @@ namespace threepp {
         void prepareClusterPass(uint32_t frame, Camera& camera);
         // Inside the G-buffer render pass: the cluster draws (bucket by bucket).
         void recordClusterDraws(VkCommandBuffer cb, bool useMsaa);
-        [[nodiscard]] bool clustersWanted() const;// the primary's build may hand over cluster runs this frame
         void waitForHierarchies();
 
         void advanceHeadlessClock();

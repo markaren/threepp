@@ -279,6 +279,13 @@ TEST_CASE("ClusterBuilder: level 0 holds every input triangle once, in clusters 
         next += c.triangleCount;
     }
     CHECK(size_t(next) * 3 == h.indices.size());
+
+    // a larger limit is held to the 128 lanes of the cluster expand pass
+    Params wide;
+    wide.maxTriangles = 255;
+    const Hierarchy hw = build(m.input(), wide);
+    REQUIRE(hw.lod0Clusters > 0);
+    for (const Cluster& c : hw.clusters) CHECK(c.triangleCount <= 128);
 }
 
 TEST_CASE("ClusterBuilder: errors never fall going up, groups share their values, roots are last") {
@@ -646,6 +653,10 @@ TEST_CASE("ClusterBuilder: the cache round-trips, and refuses what it did not wr
     REQUIRE(deserialize(bytes.data(), bytes.size(), key, back));
     CHECK(back == h);
     CHECK(back.byteSize() == h.byteSize());
+    // what the renderer checks of a hierarchy it read back: its ids are the geometry's vertices
+    CHECK(indicesWithin(back, m.pos.size() / 3));
+    CHECK_FALSE(indicesWithin(back, 10));
+    CHECK(indicesWithin(Hierarchy{}, 0));
 
     Hierarchy none;
     CHECK_FALSE(deserialize(bytes.data(), bytes.size(), key + 1, none));

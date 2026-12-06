@@ -39,7 +39,7 @@ struct ClusterHeader {
 };
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer HeaderBuf { ClusterHeader h[]; };
 
-// ClusterPass::Run, 40 B.
+// ClusterPass::Run, 56 B.
 struct ClusterRun {
     uint64_t clusterAddr;
     uint64_t indexAddr;

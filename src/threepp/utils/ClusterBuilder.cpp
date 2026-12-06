@@ -18,6 +18,12 @@
 #include <thread>
 #include <tuple>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace threepp::cluster {
 
     namespace {
@@ -815,7 +821,7 @@ namespace threepp::cluster {
     Hierarchy build(const Input& in, const Params& paramsIn) {
         const auto t0 = std::chrono::steady_clock::now();
         Params params = paramsIn;
-        params.maxTriangles = std::clamp<uint32_t>(params.maxTriangles, 4u, 255u);
+        params.maxTriangles = std::clamp<uint32_t>(params.maxTriangles, 4u, 128u);// the cluster expand pass has 128 lanes
         params.groupSize = std::max<uint32_t>(params.groupSize, 2u);
 
         Hierarchy h;
@@ -997,7 +1003,14 @@ namespace threepp::cluster {
         std::filesystem::create_directories(dir, ec);
         if (ec) return false;
         const std::string path = cacheFile(dir, key);
-        const std::string tmp = path + "." + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) + ".tmp";
+        // named by process and thread: two processes writing one hierarchy at once do not share a temporary
+#ifdef _WIN32
+        const unsigned long pid = static_cast<unsigned long>(_getpid());
+#else
+        const unsigned long pid = static_cast<unsigned long>(getpid());
+#endif
+        const std::string tmp = path + "." + std::to_string(pid) + "." +
+                                std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) + ".tmp";
         {
             std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
             if (!f) return false;
@@ -1014,6 +1027,12 @@ namespace threepp::cluster {
             std::filesystem::remove(tmp, ec);
             return false;
         }
+        return true;
+    }
+
+    bool indicesWithin(const Hierarchy& h, size_t vertexCount) {
+        for (const uint32_t v : h.indices)
+            if (v >= vertexCount) return false;
         return true;
     }
 

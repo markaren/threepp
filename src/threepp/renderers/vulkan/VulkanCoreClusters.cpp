@@ -220,7 +220,8 @@ namespace threepp {
                 uint64_t key = 0;
                 if (!dir.empty()) {
                     key = cluster::contentHash(in, params);
-                    if (cluster::load(dir, key, out.h)) {
+                    // a file that does not index this geometry's vertices (the key says it does) is a miss
+                    if (cluster::load(dir, key, out.h) && cluster::indicesWithin(out.h, in.vertexCount)) {
                         out.fromCache = true;
                         return out;
                     }
@@ -343,7 +344,7 @@ namespace threepp {
             }// else it fits with little to spare: hold, or the lists run out again as the error comes back down
         }
         const auto& specs = prepOut().clusterRuns;
-        if (view().secondary || specs.empty()) {
+        if (specs.empty()) {
             std::vector<vulkan::ClusterPass::Run> none;
             clusterPass_->prepareFrame(frame, none, VK_NULL_HANDLE, {});
             clusterPass_->clearLastUsage();

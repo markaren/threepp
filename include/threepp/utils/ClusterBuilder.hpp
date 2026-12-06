@@ -72,7 +72,7 @@ namespace threepp::cluster {
     };
 
     struct Params {
-        uint32_t maxTriangles = 128;// per cluster, <= 255
+        uint32_t maxTriangles = 128;// per cluster, 4 to 128 (the cluster expand pass has 128 lanes: more is clamped)
         uint32_t groupSize = 4;     // clusters merged per group, >= 2
         uint32_t tailTriangles = 8; // the tail of one-cluster levels stops at or below this
         bool simplify = true;       // false: level 0 only, every cluster a root
@@ -139,6 +139,9 @@ namespace threepp::cluster {
     [[nodiscard]] std::string cacheFile(const std::string& dir, uint64_t key);
     [[nodiscard]] bool load(const std::string& dir, uint64_t key, Hierarchy& out);
     bool store(const std::string& dir, uint64_t key, const Hierarchy& h);
+    // Every vertex id of the hierarchy is below vertexCount: what a hierarchy read from the cache must satisfy for the
+    // geometry it is used for (its key says it describes that geometry; a file that does not hold to it is a miss).
+    [[nodiscard]] bool indicesWithin(const Hierarchy& h, size_t vertexCount);
     // Keeps the cache within maxBytes: deletes its own files (<16 hex digits>.tpcl that begin with the format's magic,
     // and the temporaries of a store that died, once an hour old), oldest first by last write time, until the rest fit.
     // The file of keepKey (0 = none) is never deleted, and nothing else in the directory is touched. maxBytes 0 = no
