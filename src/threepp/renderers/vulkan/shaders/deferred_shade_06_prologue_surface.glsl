@@ -23,7 +23,9 @@
     // pixels off the triangles the rays trace (the BLAS keeps level 0), on either side of them. An origin a
     // millimetre off the raster surface can then lie inside the traced one and shadow itself in patches the size of
     // a cluster; lifted by what the cut may show there (as seen from here, a little more for the two sides) it cannot.
-    if (pc.lodTolPx > 0.0) {
+    // Only a pixel of such a mesh (kInstFlagClusters, set on the records the cluster passes draw): every other
+    // surface is as exact as it is without clusters, and keeps its contact shadows.
+    if (pc.lodTolPx > 0.0 && ifClusters(idsTap.z)) {
         const float lodPixWorld = (cam.camAux.x > 0.5 ? 1.0 : length(viewH.xyz / viewH.w)) * 2.0 * cam.projInverse[1][1]
                                   / max(float(pc.height), 1.0);
         SHADOW_EPS = max(SHADOW_EPS, 1.5 * pc.lodTolPx * lodPixWorld);

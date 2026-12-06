@@ -738,7 +738,8 @@ namespace threepp {
                     // Lazily, at the first drawn row, as the loop assigns them.
                     const uint16_t classId = classIdForObject(*e0.mesh);
                     tmpl.stableId = stableIdForObject(*e0.mesh);
-                    tmpl.flags    = matFlags | ((static_cast<uint32_t>(classId) & 0xFFu) << 8);
+                    tmpl.flags    = matFlags | ((static_cast<uint32_t>(classId) & 0xFFu) << 8) |
+                                    (virt ? uint32_t(kInstFlagClusters) : 0u);// the shade lifts the ray origins of these pixels alone
                     for (uint32_t r = e.runBegin; r < e.runEnd; ++r) stats.cachedDrawn += spanRuns[r].count;
                 }
                 e.tmpl = tmpl;
@@ -982,6 +983,7 @@ namespace threepp {
                 memoIdsValid = true;
             }
             flags |= (static_cast<uint32_t>(memoClassId) & 0xFFu) << 8;
+            if (memoCluster) flags |= kInstFlagClusters;// drawn from the cluster cut: the shade lifts its ray origins
             // LOD crossfade word in the high half (vulkan_shared.h, kLodFade*).
             if (i < entryLodFade_.size()) flags |= entryLodFade_[i];
             di.flags   = flags;
