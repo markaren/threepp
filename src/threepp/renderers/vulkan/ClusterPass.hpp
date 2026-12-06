@@ -46,14 +46,15 @@ namespace threepp::vulkan {
             uint32_t clusterCount;
             uint32_t workBase;
             uint32_t bucket;
+            float bounds[4];// the mesh's bounding sphere in object space: centre xyz, radius (0 = unknown)
         };
-        static_assert(sizeof(Run) == 40, "cluster pass Run drift");
+        static_assert(sizeof(Run) == 56, "cluster pass Run drift");
 
         struct Params {
             float planes[24];// six planes: xyz normal, w constant
             float eyeK[4];   // eye, pixels per world unit at distance 1
-            float lod[4];    // tau, near, orthographic
-            uint32_t limits[4];// visible list capacity, triangle capacity per bucket
+            float lod[4];    // tau, near, orthographic, the fraction of an object's size on screen its tolerance may be
+            uint32_t limits[4];// visible list capacity, triangle capacity per bucket, the tolerance's floor (float bits)
         };
         static_assert(sizeof(Params) == 144, "cluster pass Params drift");
 
@@ -74,6 +75,7 @@ namespace threepp::vulkan {
         struct Usage {
             uint64_t visibleClusters = 0;
             uint64_t triangles = 0;       // drawn, summed over the buckets
+            uint64_t demandTriangles = 0; // asked for in the busiest bucket, drawn or not (the lists' capacity is per bucket)
             uint64_t overflowClusters = 0;
             uint64_t overflowTriangles = 0;
             uint32_t runs = 0;

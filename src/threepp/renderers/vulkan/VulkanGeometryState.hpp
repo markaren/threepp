@@ -277,6 +277,7 @@ namespace threepp::vulkan::impl {
         uint32_t     clusterLod0 = 0;
         uint32_t     clusterTriangles = 0;
         uint32_t     clusterInputTriangles = 0;// the geometry's own triangles (level 0)
+        float        clusterBounds[4] = {0.f, 0.f, 0.f, 0.f};// the mesh's bounding sphere in object space: centre xyz, radius
         uint8_t      clusterState = 0;
         unsigned int clusterGeomVersion = 0;
 

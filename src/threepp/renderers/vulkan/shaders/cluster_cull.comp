@@ -6,9 +6,10 @@
 //   - its bounding sphere meets the view frustum (the CPU cull's six planes, the sphere's radius a pixel wider
 //     than it is, so the jittered projection cannot see a cluster this left out), and
 //   - it is the cluster of its group the view wants: the error of the group that merges it into the next level,
-//     projected into pixels, is above tau, and the error of the group that made it is at or below. Both groups'
-//     spheres are used, with the instance's largest axis scale; clusters of one group see the same numbers, so
-//     the group is drawn whole or not at all, and the clusters kept are one cut of the hierarchy (no cracks).
+//     projected into pixels, is above the instance's tolerance, and the error of the group that made it is at or
+//     below. The tolerance is tau, less for an object a few pixels across (below). Both groups' spheres are used,
+//     with the instance's largest axis scale; clusters of one group see the same numbers, so the group is drawn
+//     whole or not at all, and the clusters kept are one cut of the hierarchy (no cracks).
 //     Level 0 has error 0 (always at or below tau), a root has +inf (always above): a hierarchy built without
 //     simplification draws every cluster in view.
 // Kept clusters are appended to the visible list (one global atomic per workgroup: the lanes count themselves in
@@ -47,6 +48,7 @@ struct ClusterRun {
     uint     clusterCount;
     uint     workBase;// exclusive prefix sum of count * clusterCount over the runs
     uint     bucket;  // 0 back, 1 front, 2 double sided
+    vec4     bounds;  // the mesh's bounding sphere in object space: centre xyz, radius
 };
 
 // gbuffer_indirect.vert's DrawInfo, 144 B (only the model matrix is read here).
@@ -71,8 +73,9 @@ struct DrawInfo {
 struct ClusterParams {
     vec4 planes[6];// xyz normal, w constant: inside is dot(n, p) + w >= 0
     vec4 eyeK;     // xyz: the camera in world space; w: pixels covered by one world unit at distance 1
-    vec4 lod;      // x: tau (pixels), y: near distance, z: 1 for an orthographic camera
-    uvec4 limits;  // x: capacity of the visible list
+    vec4 lod;      // x: tau (pixels), y: near distance, z: 1 for an orthographic camera, w: the fraction of an object's size on
+                   // screen that its tolerance may be (0 = tau alone)
+    uvec4 limits;  // x: capacity of the visible list, z: the floor of that tolerance as a fraction of tau (float bits)
 };
 
 // ClusterPass::Counters, 96 B.
@@ -157,9 +160,18 @@ void main() {
             }
 
             if (inside) {
-                // the error of a group, in pixels, seen through the group's sphere
-                const float tau = params.lod.x;
+                // The error a group may show, in pixels, seen through the group's sphere. tau, but not more than a
+                // fraction of the object's own size on screen (a pixel is a large share of an object a few pixels
+                // across, and a far small object would shrink to what its coarsest levels cover), and not less than a
+                // share of tau. The same number for every cluster of an instance, so the clusters kept are one cut.
                 const float nearD = params.lod.y;
+                float tau = params.lod.x;
+                if (params.lod.w > 0.0 && run.bounds.w > 0.0 && tau > 0.0) {
+                    const float rWorld = run.bounds.w * s;
+                    const vec3 oc = (M * vec4(run.bounds.xyz, 1.0)).xyz;
+                    const float rPx = ortho ? rWorld * K : rWorld * K / max(distance(eye, oc) - rWorld, nearD);
+                    tau = clamp(params.lod.w * rPx, uintBitsToFloat(params.limits.z) * tau, tau);
+                }
                 bool parentAbove, ownBelow;
                 {
                     const float e = c.parentError;

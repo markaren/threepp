@@ -205,6 +205,8 @@ namespace threepp {
         rec.clusterLod0 = h.lod0Clusters;
         rec.clusterTriangles = static_cast<uint32_t>(h.triangleCount());
         rec.clusterInputTriangles = h.inputTriangles;
+        std::memcpy(rec.clusterBounds, h.center, 12);
+        rec.clusterBounds[3] = h.radius;
         rec.clusterGeomVersion = job.geomVersion;
         rec.clusterState = 2;
         ++vgeoReady_;
@@ -236,16 +238,34 @@ namespace threepp {
         clustersDrawThisFrame_ = false;
         vgeoRayLiftPx_ = 0.f;
         if (!clusterPass_) return;
-        // what the frame that last used this slot did: grows the lists, and raises tau while they run out
+        // The tolerance of one instance is tau, but not more than relFraction times the radius of its bounding sphere on
+        // screen (in pixels) and not less than floorRatio times tau: a pixel is a large share of an object a few pixels
+        // across, and at tau a far small object shrinks to what its coarsest levels cover (a sphere to a tetrahedron: a
+        // seventh of its silhouette). cluster_cull.comp does the arithmetic.
+        constexpr float relFraction = 0.1f;
+        constexpr float floorRatio = 0.15f;
+        // The raise of the error while the lists run out is the small objects' tolerance first (the many small instances
+        // are what asks for the triangles) until its floor reaches tau, and only then tau itself, and with it the lift of
+        // the shade's ray origins; the boost below is the product, so tau itself can still be raised 32 times.
+        constexpr float stageOne = 1.f / floorRatio;
+        constexpr float maxBoost = 32.f * stageOne;
+
+        // what the frame that last used this slot did: grows the lists, and raises the error while they run out
         const auto usage = clusterPass_->collectUsage(frame);
         if (usage.valid) {
+            // How full the lists were against their capacity (the counters count what the frame asked for, drawn or not).
+            const double load = std::max(double(usage.demandTriangles) / double(std::max<uint32_t>(clusterPass_->triangleCapacity(), 1u)),
+                                         double(usage.visibleClusters) / double(std::max<uint32_t>(clusterPass_->visibleCapacity(), 1u)));
             if (clusterPass_->overflowed()) {
-                vgeoTauBoost_ = std::min(vgeoTauBoost_ * 1.5f, 32.f);
+                // by about how much the demand outgrew the lists (what a cut asks for goes as the 3/2 power of its error)
+                const float step = static_cast<float>(std::clamp(std::pow(std::max(load, 1.0), 2.0 / 3.0), 1.25, 3.0));
+                vgeoTauBoost_ = std::min(vgeoTauBoost_ * step, maxBoost);
                 clusterPass_->clearOverflow();
                 ++vgeoOverflowFrames_;
-            } else {
-                vgeoTauBoost_ = std::max(1.0f, vgeoTauBoost_ * 0.97f);
-            }
+            } else if (load < 0.65) {
+                // back down as fast as it came up: slowly where it is the small objects', quicker once it was tau itself
+                vgeoTauBoost_ = std::max(1.0f, vgeoTauBoost_ * (vgeoTauBoost_ > stageOne ? 0.93f : 0.97f));
+            }// else it fits with little to spare: hold, or the lists run out again as the error comes back down
         }
         const auto& specs = prepOut().clusterRuns;
         if (view().secondary || specs.empty()) {
@@ -254,23 +274,29 @@ namespace threepp {
             clusterPass_->clearLastUsage();
             return;
         }
-        std::vector<vulkan::ClusterPass::Run> runs;
-        runs.reserve(specs.size());
-        uint64_t atMostTriangles = 0, atMostClusters = 0;
-        for (const auto& s : specs) {
-            runs.push_back({s.clusterAddr, s.indexAddr, s.recordFirst, s.count, s.clusterCount, 0u, s.bucket});
-            atMostTriangles += uint64_t(s.count) * s.lod0Triangles;
-            atMostClusters += uint64_t(s.count) * s.lod0Clusters;
-        }
         // The error the cut may show: tau, raised while the lists run out. At tau 0 the raise starts from a floor, or
         // it would raise nothing.
         // THREEPP_VK_VGEO_CUT scales the error the cut may show and THREEPP_VK_VGEO_LIFT the lift of the shade's ray
         // origins (both 1 = as designed): tuning knobs while the look is judged, they go with the switch.
         static const float cutScale  = static_cast<float>(vulkan::env::number("THREEPP_VK_VGEO_CUT").value_or(1.0));
         static const float liftScale = static_cast<float>(vulkan::env::number("THREEPP_VK_VGEO_LIFT").value_or(1.0));
-        const float tauBase = vgeoErrorPx_ > 0.f ? vgeoErrorPx_ * vgeoTauBoost_
-                                                 : (vgeoTauBoost_ > 1.f ? 0.1f * (vgeoTauBoost_ - 1.f) : 0.f);
+        const float boost = vgeoTauBoost_;
+        const float relax = std::min(boost, stageOne);
+        const float tauScale = std::max(1.f, boost * floorRatio);
+        const float tauBase = vgeoErrorPx_ > 0.f ? vgeoErrorPx_ * tauScale
+                                                 : (boost > 1.f ? 0.1f * (boost - 1.f) : 0.f);
         const float tauNow = tauBase * cutScale;
+
+        std::vector<vulkan::ClusterPass::Run> runs;
+        runs.reserve(specs.size());
+        uint64_t atMostTriangles = 0, atMostClusters = 0;
+        for (const auto& s : specs) {
+            vulkan::ClusterPass::Run r{s.clusterAddr, s.indexAddr, s.recordFirst, s.count, s.clusterCount, 0u, s.bucket, {}};
+            std::memcpy(r.bounds, s.bounds, sizeof(r.bounds));
+            runs.push_back(r);
+            atMostTriangles += uint64_t(s.count) * s.lod0Triangles;
+            atMostClusters += uint64_t(s.count) * s.lod0Clusters;
+        }
         // At tau >= 1 a frame keeps about a triangle a pixel, and dense overlapping content several of them; give it
         // generously more than that (a list is 16 B a triangle). Below that, up to everything.
         const uint64_t pixels = uint64_t(regionRenderExt_.width) * regionRenderExt_.height;
@@ -309,6 +335,11 @@ namespace threepp {
         p.lod[0] = tauNow;
         p.lod[1] = std::max(camera.nearPlane, 1e-4f);
         p.lod[2] = view().orthoFrame_ ? 1.f : 0.f;
+        // the shader's floor is a fraction of the tau it is given, which has grown by tauScale while the tolerance's own
+        // floor grew by relax; the share of the object's size it may be grows with all of the boost
+        p.lod[3] = relFraction * boost;
+        const float floorOfTau = floorRatio * relax / tauScale;
+        std::memcpy(&p.limits[2], &floorOfTau, sizeof(float));
         clustersDrawThisFrame_ = clusterPass_->prepareFrame(frame, runs, view().drawInfoBuffers[frame].handle, p, needTris, needClusters);
         vgeoRayLiftPx_ = clustersDrawThisFrame_ ? tauBase * liftScale : 0.f;
     }

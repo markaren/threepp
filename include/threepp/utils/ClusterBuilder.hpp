@@ -39,7 +39,7 @@
 namespace threepp::cluster {
 
     // Bumped whenever the output for the same input and parameters can change: part of the cache key.
-    inline constexpr uint32_t kBuilderVersion = 2;
+    inline constexpr uint32_t kBuilderVersion = 3;
 
     // 64 bytes, mirrored by the GPU passes' cluster record (scalar layout).
     struct Cluster {
@@ -112,6 +112,8 @@ namespace threepp::cluster {
         uint32_t lod0Clusters = 0;
         uint32_t inputTriangles = 0;
         float extent = 0.f;           // the mesh's largest bounding-box side
+        float center[3] = {0.f, 0.f, 0.f};// the mesh's bounding sphere: the centre of its box,
+        float radius = 0.f;               // and the distance to its farthest vertex
         Stats stats;
 
         [[nodiscard]] size_t triangleCount() const { return indices.size() / 3; }
@@ -148,9 +150,16 @@ namespace threepp::cluster {
         float tau = 1.f;             // the error that may show, in pixels
         float nearDistance = 0.1f;
         bool orthographic = false;
+        // The tolerance of an object is tau, but not more than relativeError times the radius of its bounding sphere on
+        // screen, in pixels, and not less than toleranceFloor times tau: a pixel is a large share of an object a few
+        // pixels across, and a far small object would shrink to what its coarsest levels cover. 0 = tau alone.
+        float relativeError = 0.f;
+        float toleranceFloor = 0.25f;
     };
 
     [[nodiscard]] float projectedError(float error, const float sphere[4], const View& view);
+    // The tolerance the view gives this mesh, in pixels: tau, or less for a small object (View::relativeError).
+    [[nodiscard]] float tolerance(const Hierarchy& h, const View& view);
     // The clusters a view draws: parentError > tau and lodError <= tau, in pixels. tau 0 selects exactly level 0.
     [[nodiscard]] std::vector<uint32_t> selectClusters(const Hierarchy& h, const View& view);
 

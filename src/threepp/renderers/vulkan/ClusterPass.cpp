@@ -19,7 +19,7 @@ namespace threepp::vulkan {
         constexpr uint32_t kInitialVisible = 1u << 18;
         constexpr uint32_t kInitialTriangles = 1u << 20;
         constexpr uint32_t kMaxVisible = 1u << 23;
-        constexpr uint32_t kMaxTriangles = 1u << 24;// per bucket
+        constexpr uint32_t kMaxTriangles = 1u << 25;// per bucket (16 B a triangle: 537 MB), grown to only where a frame asks
         constexpr uint32_t kMinRuns = 64;
 
         uint32_t nextPow2(uint64_t v) {
@@ -199,6 +199,7 @@ namespace threepp::vulkan {
         }
         uint32_t peak = 0;
         for (int b = 0; b < 3; ++b) peak = std::max(peak, c.triCount[b]);
+        u.demandTriangles = peak;
         if (c.overflowTriangles > 0 || peak > triCap_ - triCap_ / 4u) {
             const uint64_t need = uint64_t(peak) + peak / 2u;
             wantTriCap_ = std::clamp(nextPow2(std::max<uint64_t>(need, uint64_t(triCap_) * 2u)), kInitialTriangles, kMaxTriangles);
@@ -252,7 +253,7 @@ namespace threepp::vulkan {
 
         params.limits[0] = visibleCap_;
         params.limits[1] = triCap_;
-        params.limits[2] = params.limits[3] = 0;
+        params.limits[3] = 0;// limits[2] is the caller's: the floor of the tolerance, float bits
         std::memcpy(paramPtrs_[frame], &params, sizeof(Params));
         flushHostWrites(ctx_.allocator(), paramBufs_[frame].alloc, 0, sizeof(Params));
 

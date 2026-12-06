@@ -685,6 +685,7 @@ namespace threepp {
                     e.cluster.clusterCount = vrec->clusterCount;
                     e.cluster.lod0Triangles = vrec->clusterInputTriangles;
                     e.cluster.lod0Clusters = vrec->clusterLod0;
+                    std::memcpy(e.cluster.bounds, vrec->clusterBounds, sizeof(e.cluster.bounds));
                     e.cluster.bucket = static_cast<uint32_t>(b);
                 }
                 // A view that never culled draws everything, as inView() says.
@@ -1402,6 +1403,7 @@ namespace threepp {
             spec.clusterCount = s.rec->clusterCount;
             spec.lod0Triangles = s.rec->clusterInputTriangles;
             spec.lod0Clusters = s.rec->clusterLod0;
+            std::memcpy(spec.bounds, s.rec->clusterBounds, sizeof(spec.bounds));
             spec.bucket = static_cast<uint32_t>(s.bucket);
             out.clusterRuns.push_back(spec);
         }

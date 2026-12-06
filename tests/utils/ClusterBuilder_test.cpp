@@ -1,4 +1,5 @@
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "threepp/utils/ClusterBuilder.hpp"
@@ -360,6 +361,95 @@ TEST_CASE("ClusterBuilder: tau 0 selects level 0, a far view selects very few tr
     }
     CHECK(last <= 64);
     CHECK(last >= 1);
+}
+
+TEST_CASE("ClusterBuilder: the tolerance of a small object is a fraction of its size on screen") {
+    const TestMesh m = uvSphere(40, 0.15f);
+    const Hierarchy h = build(m.input());
+    const Welded w(m);
+    REQUIRE(h.radius > 1.f);
+
+    // the bounding sphere: the centre of the box, the farthest vertex
+    {
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (size_t v = 0; v < m.pos.size() / 3; ++v)
+            for (int k = 0; k < 3; ++k) {
+                lo[k] = std::min(lo[k], m.pos[v * 3 + size_t(k)]);
+                hi[k] = std::max(hi[k], m.pos[v * 3 + size_t(k)]);
+            }
+        float far2 = 0.f;
+        for (size_t v = 0; v < m.pos.size() / 3; ++v) {
+            float d2 = 0.f;
+            for (int k = 0; k < 3; ++k) {
+                const float d = m.pos[v * 3 + size_t(k)] - 0.5f * (lo[k] + hi[k]);
+                d2 += d * d;
+            }
+            far2 = std::max(far2, d2);
+        }
+        for (int k = 0; k < 3; ++k) CHECK(h.center[k] == Catch::Approx(0.5f * (lo[k] + hi[k])).margin(1e-5));
+        CHECK(h.radius == Catch::Approx(std::sqrt(far2)).epsilon(1e-5));
+    }
+
+    // a view in which the mesh's bounding sphere has a radius of `radiusPx` pixels
+    const auto viewOf = [&](float radiusPx, float relative, float floorRatio = 0.25f, float tau = 1.f) {
+        View v;
+        v.pixelsPerUnit = 1000.f;
+        v.eye[0] = h.center[0];
+        v.eye[1] = h.center[1];
+        v.eye[2] = h.center[2] + h.radius + 1000.f * h.radius / radiusPx;
+        v.tau = tau;
+        v.relativeError = relative;
+        v.toleranceFloor = floorRatio;
+        return v;
+    };
+
+    // tau for a large object, a fraction of the object for a middling one, not less than the floor for a small one
+    CHECK(tolerance(h, viewOf(1.f, 0.05f)) == Catch::Approx(0.25f));
+    CHECK(tolerance(h, viewOf(8.f, 0.05f)) == Catch::Approx(0.4f).epsilon(1e-4));
+    CHECK(tolerance(h, viewOf(20.f, 0.05f)) == Catch::Approx(1.f).epsilon(1e-4));
+    CHECK(tolerance(h, viewOf(500.f, 0.05f)) == Catch::Approx(1.f));
+    CHECK(tolerance(h, viewOf(1.f, 0.f)) == Catch::Approx(1.f));
+    CHECK(tolerance(h, viewOf(1.f, 0.05f, 0.5f, 2.f)) == Catch::Approx(1.f));
+    CHECK(tolerance(h, viewOf(1.f, 0.05f, 0.25f, 0.f)) == 0.f);
+
+    for (const float radiusPx : {0.5f, 1.f, 2.f, 4.f}) {
+        INFO("object radius " << radiusPx << " px");
+        const auto bare = selectClusters(h, viewOf(radiusPx, 0.f));
+        const auto fine = selectClusters(h, viewOf(radiusPx, 0.05f));
+        // tau alone lets an object this small fall to its coarsest levels (a handful of triangles); the tolerance does not
+        CHECK(trianglesOf(h, bare) <= 64);
+        CHECK(trianglesOf(h, fine) > trianglesOf(h, bare));
+        if (radiusPx >= 1.f) CHECK(trianglesOf(h, fine) > 2 * trianglesOf(h, bare));
+        CHECK(edgesOfCut(h, w, fine).boundary == 0);
+    }
+
+    // a large object is cut by tau alone
+    CHECK(selectClusters(h, viewOf(100.f, 0.05f)) == selectClusters(h, viewOf(100.f, 0.f)));
+    CHECK(selectClusters(h, viewOf(1000.f, 0.05f)) == selectClusters(h, viewOf(1000.f, 0.f)));
+
+    // a lower floor never draws fewer triangles, whichever it is the cut is closed, and tau 0 is level 0
+    size_t last = 0;
+    for (const float floorRatio : {1.f, 0.5f, 0.25f, 0.1f, 0.02f}) {
+        const auto c = selectClusters(h, viewOf(1.f, 0.05f, floorRatio));
+        INFO("floor " << floorRatio);
+        CHECK(trianglesOf(h, c) >= last);
+        CHECK(edgesOfCut(h, w, c).boundary == 0);
+        last = trianglesOf(h, c);
+        CHECK(selectClusters(h, viewOf(1.f, 0.05f, floorRatio, 0.f)).size() == h.lod0Clusters);
+    }
+
+    // over the views of the closure test, whichever fraction and floor
+    for (const float relative : {0.02f, 0.05f, 0.3f})
+        for (const float floorRatio : {0.1f, 0.25f, 0.6f})
+            for (View v : someViews()) {
+                v.relativeError = relative;
+                v.toleranceFloor = floorRatio;
+                const auto c = selectClusters(h, v);
+                const Edges e = edgesOfCut(h, w, c);
+                if (e.boundary != 0)
+                    FAIL("fraction " << relative << ", floor " << floorRatio << ": " << e.boundary << " open edges in a cut at distance "
+                                     << std::sqrt(v.eye[0] * v.eye[0] + v.eye[1] * v.eye[1] + v.eye[2] * v.eye[2]) << ", tau " << v.tau);
+            }
 }
 
 TEST_CASE("ClusterBuilder: every cut of a closed surface is closed (no cracks), seams and poles included") {

@@ -783,10 +783,12 @@ namespace threepp::cluster {
             uint32_t lod0Clusters;
             uint32_t inputTriangles;
             float extent;
+            float radius;
+            float center[3];
             uint32_t pad;
         };
-        static_assert(sizeof(FileHeader) == 56, "cluster file header layout");
-        constexpr uint32_t kFileFormat = 1;
+        static_assert(sizeof(FileHeader) == 72, "cluster file header layout");
+        constexpr uint32_t kFileFormat = 2;
 
         std::string envString(const char* name) {
 #if defined(_WIN32)
@@ -829,6 +831,11 @@ namespace threepp::cluster {
         h.stats.secondsPrepare = since(t1);
         h.inputTriangles = h.stats.inputTriangles;
         h.extent = b.m.extent;
+        if (!tris.empty()) {
+            const Sphere bounds = boundsOf(b.m, tris.data(), tris.size());
+            std::memcpy(h.center, bounds.c, 12);
+            h.radius = bounds.r;
+        }
         if (tris.empty()) return h;
 
         t1 = std::chrono::steady_clock::now();
@@ -915,6 +922,8 @@ namespace threepp::cluster {
         fh.lod0Clusters = hier.lod0Clusters;
         fh.inputTriangles = hier.inputTriangles;
         fh.extent = hier.extent;
+        fh.radius = hier.radius;
+        std::memcpy(fh.center, hier.center, 12);
         const size_t cb = hier.clusters.size() * sizeof(Cluster), ib = hier.indices.size() * sizeof(uint32_t);
         std::vector<uint8_t> out(sizeof(FileHeader) + cb + ib);
         if (cb) std::memcpy(out.data() + sizeof(FileHeader), hier.clusters.data(), cb);
@@ -950,6 +959,8 @@ namespace threepp::cluster {
         h.lod0Clusters = fh.lod0Clusters;
         h.inputTriangles = fh.inputTriangles;
         h.extent = fh.extent;
+        h.radius = fh.radius;
+        std::memcpy(h.center, fh.center, 12);
         h.stats.inputTriangles = fh.inputTriangles;
         h.stats.levels = fh.levels;
         out = std::move(h);
@@ -1023,12 +1034,22 @@ namespace threepp::cluster {
         return error * view.pixelsPerUnit / d;
     }
 
+    float tolerance(const Hierarchy& h, const View& view) {
+        if (!(view.relativeError > 0.f) || !(h.radius > 0.f) || !(view.tau > 0.f)) return view.tau;
+        float rPx = h.radius * view.pixelsPerUnit;
+        if (!view.orthographic) {
+            const float dx = view.eye[0] - h.center[0], dy = view.eye[1] - h.center[1], dz = view.eye[2] - h.center[2];
+            rPx /= std::max(std::sqrt(dx * dx + dy * dy + dz * dz) - h.radius, view.nearDistance);
+        }
+        return std::clamp(view.relativeError * rPx, std::clamp(view.toleranceFloor, 0.f, 1.f) * view.tau, view.tau);
+    }
+
     std::vector<uint32_t> selectClusters(const Hierarchy& h, const View& view) {
         std::vector<uint32_t> out;
+        const float tau = tolerance(h, view);
         for (uint32_t i = 0; i < h.clusters.size(); ++i) {
             const Cluster& c = h.clusters[i];
-            if (projectedError(c.parentError, c.parentSphere, view) > view.tau &&
-                projectedError(c.lodError, c.lodSphere, view) <= view.tau)
+            if (projectedError(c.parentError, c.parentSphere, view) > tau && projectedError(c.lodError, c.lodSphere, view) <= tau)
                 out.push_back(i);
         }
         return out;

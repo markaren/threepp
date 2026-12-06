@@ -4,7 +4,7 @@ A static mesh with tens of thousands of triangles is cut into clusters of at mos
 hierarchy of simplified levels above them. The primary view then draws, every frame, the clusters in its
 frustum at the level whose error is at most about a pixel, so the triangles drawn follow the pixels and not
 the triangles in the scene. A scene of 64 M unique triangles draws in about the time a scene of 1.5 M did,
-and 100 000 instances of a 1 472-triangle mesh in about 3.6 ms.
+and 100 000 instances of a 1 472-triangle mesh in about 5 ms.
 
 It is on by default for the meshes it can take. `VulkanRenderer.virtualized_geometry = False`, or
 `THREEPP_VULKAN_NO_CLUSTERS=1`, draws every mesh from its own triangles as before.
@@ -31,9 +31,10 @@ swapped in between frames. Films and tests that want the same picture every run 
    mesh gets no draw command.
 2. `cluster_cull.comp`: one thread per (instance, cluster) keeps the clusters that meet the frustum and are
    the ones of their group the view wants: the group's error, projected into pixels through its bounding
-   sphere, is above `virtualized_error_px`, and the error of the group that made the cluster is at or below
-   it. Kept clusters form one cut of the hierarchy (no cracks, since groups share locked borders and a
-   group's sphere encloses its members').
+   sphere, is above the instance's tolerance (`virtualized_error_px`, less for a small object: see below), and
+   the error of the group that made the cluster is at or below it. Kept clusters form one cut of the hierarchy
+   (no cracks, since groups share locked borders and a group's sphere encloses its members', and every
+   cluster of an instance is judged against the same tolerance).
 3. `cluster_args.comp`, `cluster_expand.comp`, `cluster_finalize.comp` turn them into one compacted
    triangle list per cull mode and the draw commands for it.
 4. The G-buffer pass draws each list with one `vkCmdDrawIndirect` on a sibling of the indirect pipeline,
@@ -44,6 +45,19 @@ Level 0 of a hierarchy is the mesh's own triangles in cluster order, so `virtual
 exactly the mesh: the G-buffer is bit for bit the standard path's, except at pixels where two surfaces have
 exactly the same depth (the order of the triangles decides which is drawn, and the cluster path's order is
 not fixed from run to run).
+
+## Small objects
+
+A pixel of error is most of an object two pixels across. A hierarchy's coarsest levels (a sphere's last is a
+tetrahedron of four triangles, 14 % of its silhouette) are within a pixel of such an object, so at
+`virtualized_error_px` alone 100 000 spheres seen from far (a pixel or two across) kept 45 % of the pixels they
+cover in the standard picture, 10 000 of them 36 %. The tolerance of an instance is therefore
+`virtualized_error_px`, but at most a tenth of the radius of its mesh's bounding sphere as it appears on screen, and
+at least 0.15 of `virtualized_error_px`: an object that is 10 pixels in radius or more is cut at the full error, one
+of 5 pixels at half a pixel, one of 1.5 pixels or less at 0.15 of a pixel. A sphere of 1 472 triangles is then drawn
+with about a hundred of them, and the 100 000 of them seen from far keep 96 % of their pixels (10 000: 93 %), with
+12.8 M triangles against the standard path's 147 M. It costs triangles only where objects are small, which is
+where there are many of them, and when the lists run out it is the first thing given up (below).
 
 ## What stays full resolution
 
@@ -60,7 +74,7 @@ from the standard path's (about 0.7 % of the luminance on far terrain in the yar
 | | |
 |---|---|
 | `virtualized_geometry` | on/off (default on) |
-| `virtualized_error_px` | the error a drawn cluster may show, in pixels (default 1; 0 = level 0 only) |
+| `virtualized_error_px` | the error a drawn cluster may show, in pixels (default 1; 0 = level 0 only); less for a small object (above) |
 | `virtualized_min_triangles` | the size threshold above (default 20 000) |
 | `virtualized_simplification` | build hierarchies with simplified levels (default) or level 0 only |
 | `virtualized_cache_dir` | where finished hierarchies are kept between runs (below) |
@@ -70,8 +84,13 @@ from the standard path's (about 0.7 % of the luminance on far terrain in the yar
 The same on the C++ `VulkanRenderer` (`setVirtualizedGeometry`, `setVirtualizedErrorPx`, ...).
 
 Where the visible clusters or triangles outgrow the lists (a scene that needs more than the lists hold at the
-error asked for), the lists grow, and while they cannot the error the view may show is raised until they fit
-(`list_overflows` counts the frames). It never writes out of bounds.
+error asked for), the lists grow (to 8 M clusters and 33 M triangles per cull mode, 537 MB for the triangles,
+and only as far as a frame has asked), and while they cannot the error the view may show is raised until they fit
+(`list_overflows` counts the frames): first the tolerance of the small objects, which are what asks for the
+triangles when there are many of them, up to the point where its floor reaches `virtualized_error_px`, and only
+then `virtualized_error_px` itself, and with it the lift of the ray origins. The error is raised by about what
+the demand was against the capacity, and held while the lists are more than two thirds full, so the cut does
+not swing between running out and having room. It never writes out of bounds.
 
 ## The hierarchy and its cache
 
@@ -98,15 +117,17 @@ triangles each (every one its own geometry), or 1 472-triangle spheres as one `I
 | scene | virtualized off | virtualized on |
 |---|---|---|
 | 1.5 M triangles | 2.8 / 3.0 / 3.3 | 2.5 / 2.8 / 2.8 |
-| 16.5 M triangles | 5.7 / 5.9 / 3.4 | 2.8 / 3.1 / 2.9 |
-| 64.5 M triangles | 14.9 / 14.8 / 3.5 | 2.6 / 3.2 / 3.0 |
-| 100 000 instances (148 M) | 31.7 / 16.2 / 10.6 | 3.2 / 3.6 / 3.2 |
-| 1 000 000 instances (1.5 G) | 291 / 133 / 77 | 6.5 / 9.6 / 7.9 |
+| 16.5 M triangles | 5.7 / 5.9 / 3.4 | 2.5 / 2.9 / 2.9 |
+| 64.5 M triangles | 14.9 / 14.8 / 3.5 | 2.8 / 3.2 / 3.0 |
+| 100 000 instances (148 M) | 31.7 / 16.2 / 10.6 | 5.1 / 4.7 / 3.7 |
+| 1 000 000 instances (1.5 G) | 291 / 133 / 77 | 9.2 / 11.2 / 9.5 |
 
 About 2.5 ms of any of these frames is not geometry (shading, the denoiser, TAA, probe GI), which is why the
-numbers stop falling. Past a million instances the frame is limited by the CPU's per-instance work (culling the
-spans, the ray-tracing instances), not by the GPU. Hierarchies take about 0.5 s per million triangles with two workers
-(65 of them, 64.5 M triangles, in 35 s), once: afterwards they come from the cache.
+numbers stop falling. The instance rows draw many small objects, which the tolerance above keeps at a hundred or so
+triangles each (12.8 M triangles in the far view of the 100 000, 23 M of the 1 000 000, against 0.7 M and 7 M at
+`virtualized_error_px` alone). Past a million instances the frame is limited by the CPU's per-instance work (culling
+the spans, the ray-tracing instances) and by the lists. Hierarchies take about 0.5 s per million triangles with two
+workers (65 of them, 64.5 M triangles, in 35 s), once: afterwards they come from the cache.
 
 ## Memory
 

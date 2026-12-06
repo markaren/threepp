@@ -159,6 +159,45 @@ def test_one_pixel_of_error_draws_far_fewer_triangles_and_looks_the_same(rendere
     assert np.percentile(rel, 99) < 0.01
 
 
+def far_small_scene():
+    """Five thousand 1 472-triangle spheres, a pixel or so across from the camera of the test: dots on a field."""
+    scene = lit_scene()
+    n = 5000
+    rng = np.random.default_rng(11)
+    m = np.zeros((n, 16), np.float32)
+    m[:, 0] = m[:, 5] = m[:, 10] = rng.uniform(0.8, 1.2, n)
+    m[:, 12] = rng.uniform(-100, 100, n)
+    m[:, 14] = rng.uniform(-100, 100, n)
+    m[:, 15] = 1.0
+    mat = tp.MeshStandardMaterial()
+    mat.color = 0x3f6b2a
+    inst = tp.InstancedMesh(tp.SphereGeometry(1.0, 32, 24), mat, n)
+    inst.set_matrices(m)
+    scene.add(inst)
+    return scene
+
+
+def test_a_far_small_object_keeps_its_screen_coverage(renderer):
+    scene = far_small_scene()
+    cam = camera(260.0)  # the spheres are 0.6 to 1.3 pixels in radius
+    renderer.virtualized_geometry = False
+    standard = aovs(renderer, scene, cam)
+    renderer.virtualized_geometry = True
+    renderer.virtualized_error_px = 1.0
+    ready(renderer, scene, cam)
+    cut = aovs(renderer, scene, cam)
+    frames(renderer, scene, cam, 6)
+    st = renderer.virtualized_stats
+    covered = float(np.mean(standard["instance_ids"] != 0))
+    kept = float(np.mean(cut["instance_ids"] != 0))
+    assert covered > 0.05  # the spheres are in the picture
+    # one pixel of error is most of an object this small: its coarsest levels (a tetrahedron, a handful of triangles)
+    # cover a fraction of what it does, and the tolerance of a small object is a share of its size instead
+    assert kept > 0.9 * covered, (kept, covered)
+    assert st["triangles_drawn"] < 5000 * 1472 // 4, st["triangles_drawn"]
+    assert st["list_overflows"] == 0
+
+
 def test_hiding_a_mesh_takes_it_out_of_the_cluster_draw(renderer):
     scene = sphere_scene()
     cam = camera(5.0)

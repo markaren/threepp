@@ -28,6 +28,7 @@ struct ClusterRun {
     uint     clusterCount;
     uint     workBase;
     uint     bucket;
+    vec4     bounds;// read by cluster_cull.comp only
 };
 
 layout(set = 0, binding = 0, scalar) readonly buffer Runs { ClusterRun runs[]; };
