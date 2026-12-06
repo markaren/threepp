@@ -12,12 +12,17 @@ Brown-Conrady model, and prints recovered vs true intrinsics and distortion, the
 reprojection RMS and the per-view pose error against the true poses.
 
 Exit status is non-zero if fx or fy is off by more than 0.5 %, cx or cy by more than
-1 px, or the mean reprojection RMS exceeds 0.3 px.
+TOL_C_PX, the mean reprojection RMS exceeds 0.3 px, or the detected corners differ from the
+TRUE projection (below) by a constant offset of more than a quarter pixel or a scale error
+of more than 0.1 %.
 
 A note on cx, cy: OpenCV puts pixel CENTRES on integer coordinates, so the exact centre
-of a W-pixel-wide image is x = (W - 1) / 2. The table also prints that reference so a
-half-pixel convention difference between the renderer's reported intrinsics and OpenCV's
-is visible rather than hidden inside a tolerance.
+of a W-pixel-wide image is x = (W - 1) / 2, and the renderer's ``camera_intrinsics`` uses
+the same convention. The table also prints that reference. ``calibrateCamera`` is a poor
+judge of it: it trades the principal point against the free board poses and the distortion,
+so its cx scatters by about a pixel from one pose set to the next. The last block is the
+sharp test: the detected corners against the TRUE projection, where nothing is free, so a
+half-pixel convention mismatch shows as a constant offset of 0.5 px.
 """
 import json
 import sys
@@ -27,8 +32,11 @@ import cv2
 import numpy as np
 
 TOL_F_REL = 0.005
-TOL_C_PX = 1.0
+TOL_C_PX = 3.0      # calibrateCamera's free principal point: over five pose sets the scatter was
+                    # 0.5 px rms in cx, 1.0 px in cy, worst 1.5 px (fx wanders by up to 0.14 %)
 TOL_RMS = 0.3
+TOL_OFFSET_PX = 0.25  # detected corners vs the TRUE projection: nothing is free there
+TOL_SCALE_REL = 0.001
 
 
 def main():
@@ -97,8 +105,8 @@ def main():
     # The sharper check: the detected corners against the TRUE projection (true K as the
     # renderer reports it, true distortion, true pose). calibrateCamera trades the principal
     # point against the free poses, so a constant half-pixel shift barely moves its cx;
-    # here nothing is free. Fit residual = a + s * (p - c): `a` is a constant pixel offset,
-    # `s` a focal-length (scale) error.
+    # here nothing is free. Fit residual = a + s * (p - c): `a` is a constant pixel offset
+    # (zero when the reported cx, cy are OpenCV's), `s` a focal-length (scale) error.
     Kt = np.array([[t["fx"], 0, t["cx"]], [0, t["fy"], t["cy"]], [0, 0, 1]])
     E, P = [], []
     for i, v in enumerate(used):
@@ -113,11 +121,15 @@ def main():
     print(f"\ndetected - true projection: constant offset ({sol[0]:+.3f}, {sol[1]:+.3f}) px, "
           f"scale error ({100 * sol[2]:+.4f}, {100 * sol[3]:+.4f}) %, "
           f"rest {np.sqrt(np.mean((E.reshape(-1) - A @ sol) ** 2) * 2):.3f} px rms")
-    if abs(sol[0] + 0.5) < 0.2 and abs(sol[1] + 0.5) < 0.2:
-        print("  -> about -0.5 px in x and y: the reported cx, cy are measured from the top-left "
-              "pixel EDGE; OpenCV's equivalent is cx - 0.5, cy - 0.5.")
 
     fails = []
+    if abs(sol[0]) > TOL_OFFSET_PX or abs(sol[1]) > TOL_OFFSET_PX:
+        fails.append(f"detected corners sit ({sol[0]:+.3f}, {sol[1]:+.3f}) px from the true projection "
+                     f"(limit {TOL_OFFSET_PX} px): the reported cx, cy and the image do not share a pixel "
+                     "convention (OpenCV puts pixel centres on integers)")
+    if abs(sol[2]) > TOL_SCALE_REL or abs(sol[3]) > TOL_SCALE_REL:
+        fails.append(f"detected corners are scaled ({100 * sol[2]:+.4f}, {100 * sol[3]:+.4f}) % against the "
+                     f"true projection (limit {100 * TOL_SCALE_REL} %)")
     for n, r, tr in rows[:2]:
         if abs(r - tr) / tr > TOL_F_REL:
             fails.append(f"{n} off by {100 * (r - tr) / tr:+.3f} % (limit {100 * TOL_F_REL} %)")

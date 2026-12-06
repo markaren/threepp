@@ -23,7 +23,7 @@ need OpenCV. `import threepp` does not load this package.
 | object pose | `(rvec, tvec)`: `X_cam = R X_obj + t` | `targets.opencv_pose_to_threepp(rvec, tvec)` = `F [R t]` |
 | board frame | origin at the first inner corner, +X along a row, +Y down the columns, +Z into the board | `Board.mesh`: centred, printed face towards +Z, image top towards +Y; `Board.object_to_mesh` maps one to the other |
 | pixel coordinates | pixel **centres** on integers; image spans [-0.5, W - 0.5] | AOVs and `read_pixels()`: row-major, top-left origin |
-| principal point | centred camera: `cx = (W - 1) / 2` | `renderer.camera_intrinsics` reports `cx = W / 2` (pixel-edge origin); measured: subtract 0.5 for OpenCV |
+| principal point | centred camera: `cx = (W - 1) / 2` | `renderer.camera_intrinsics` is OpenCV's: `cx = (W - 1) / 2`. COLMAP / nerfstudio / 3DGS count from the pixel edge (pixel `i` centred on `i + 0.5`): add 0.5 |
 
 Units: metres for geometry, pixels for images.
 

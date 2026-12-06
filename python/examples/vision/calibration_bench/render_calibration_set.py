@@ -60,9 +60,11 @@ def sample_poses(n, board, K, dist, size, rng):
         spin = rng.uniform(-0.35, 0.35)
         # tilt about an in-plane axis, then a spin about the board normal
         R = T.rodrigues([tilt * math.cos(axis_ang), tilt * math.sin(axis_ang), 0.0]) @ T.rodrigues([0, 0, spin])
-        # ray through the aim pixel (undistorted approximation), board centre at depth z
-        x = (ax * W - K["cx"]) / K["fx"]
-        y = (ay * H - K["cy"]) / K["fy"]
+        # ray through the aim pixel (undistorted approximation), board centre at depth z. The
+        # aim is a fraction of the image measured edge to edge; OpenCV's pixel i is centred on
+        # i, so the aim in K's convention is half a pixel less.
+        x = (ax * W - 0.5 - K["cx"]) / K["fx"]
+        y = (ay * H - 0.5 - K["cy"]) / K["fy"]
         c_cam = np.array([x * z, y * z, z])
         t = c_cam - R @ centre
         rvec = T.rodrigues_inverse(R)

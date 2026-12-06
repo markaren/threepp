@@ -32,11 +32,12 @@ Pixel coordinates
     OpenCV puts pixel CENTRES on integers: the top-left pixel covers [-0.5, 0.5] and the
     image spans [-0.5, W - 0.5]. So the corner between pixel columns 63 and 64 of a printed
     board is at x = 63.5, not 64. ``Board.image_points`` follows this convention.
-    MEASURED (calibration bench, 960x540, 2026-12): ``renderer.camera_intrinsics`` reports
-    cx = W / 2, cy = H / 2, i.e. measured from the top-left pixel EDGE. Rendered corners
-    sit about half a pixel up-left of ``project_points`` with that K unchanged; OpenCV's
-    equivalent principal point is (cx - 0.5, cy - 0.5). fx, fy and the distortion
-    coefficients agree with OpenCV to within 0.02 %.
+    ``renderer.camera_intrinsics`` uses it too (a centred camera has cx = (W - 1) / 2), so
+    ``project_points`` with it lands on the pixel that shows the point. MEASURED (calibration
+    bench, 960x540, 20 views, Brown-Conrady lens): the detected corners differ from
+    ``project_points`` with the reported K and the lens's coefficients by a constant
+    (+0.09, -0.06) px, a scale error of 0.02 % and 0.10 px rms. COLMAP / nerfstudio / 3DGS
+    count from the pixel EDGE instead (pixel i centred on i + 0.5): add 0.5 to cx, cy for them.
 
 The unlit material
     Under the Vulkan renderer ``MeshBasicMaterial`` is LIT, so a "flat" board would carry

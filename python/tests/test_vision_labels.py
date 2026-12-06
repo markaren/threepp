@@ -125,10 +125,11 @@ def _analytic_box(cam, K, pts_local, mesh):
     Mw = np.asarray(mesh.matrix_world.to_numpy(), np.float64)
     C = np.asarray(cam.matrix_world.to_numpy(), np.float64)
     P = (np.linalg.inv(C) @ Mw @ np.c_[pts_local, np.ones(len(pts_local))].T).T
-    # threepp camera: -z forward, +y up. The engine's cx/cy are measured from the image's
-    # top-left pixel EDGE (see the vision README), so u, v here are pixel-edge coordinates.
-    u = K["cx"] + K["fx"] * P[:, 0] / -P[:, 2]
-    v = K["cy"] - K["fy"] * P[:, 1] / -P[:, 2]
+    # threepp camera: -z forward, +y up. The engine's cx/cy put pixel CENTRES on integers
+    # (OpenCV); the boxes count from the pixel EDGE (x1/y1 exclusive), half a pixel up-left of
+    # that, so u, v here are shifted by 0.5 into pixel-edge coordinates.
+    u = K["cx"] + 0.5 + K["fx"] * P[:, 0] / -P[:, 2]
+    v = K["cy"] + 0.5 - K["fy"] * P[:, 1] / -P[:, 2]
     return u.min(), v.min(), u.max(), v.max()
 
 
