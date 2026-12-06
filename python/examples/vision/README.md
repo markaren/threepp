@@ -9,4 +9,8 @@ Course examples built on `threepp.vision` (see `python/threepp/vision/README.md`
 
     python camera_realism.py --all --out out
 
-`--sheet` and `--film` need the Vulkan renderer; `--demosaic` is numpy only.
+`--backend auto|vulkan|gl` picks the renderer (auto = Vulkan when available, else OpenGL).
+`--sheet` runs on both (on GL it is written as `camera_realism_sheet_gl.png`, and ISO 3200 is
+reproduced with a 32x smaller full well, GL having no physical camera); `--film` needs the
+Vulkan renderer (the rolling shutter gathers along motion vectors, which GL does not
+render); `--demosaic` is numpy only.

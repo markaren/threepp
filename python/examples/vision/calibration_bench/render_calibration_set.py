@@ -1,9 +1,12 @@
 """Render a camera-calibration image set with KNOWN intrinsics, distortion and poses.
 
 Step 1 of the calibration bench (step 2 is calibrate.py, which runs in any Python with
-OpenCV and does not need threepp). This script needs a threepp build with Vulkan.
+OpenCV and does not need threepp). It runs on either renderer: ``--backend auto`` (the
+default) takes Vulkan when the build and the machine have it, else OpenGL; ``vulkan`` or
+``gl`` force one. Both apply the same lens, overscan and noise, and report the same
+``camera_intrinsics``.
 
-    python render_calibration_set.py --out calib_set [--views 20] [--noise]
+    python render_calibration_set.py --out calib_set [--views 20] [--noise] [--backend gl]
 
 The camera is a real one, set the real way: a 1/2.3" sensor (6.3 mm wide) behind a 4.8 mm
 lens, ``cam.film_gauge = 6.3; cam.set_focal_length(4.8)``. The lens gets Brown-Conrady
@@ -80,6 +83,20 @@ def sample_poses(n, board, K, dist, size, rng):
     return poses
 
 
+def make_renderer(canvas, backend):
+    """The renderer ``--backend`` asks for: auto = Vulkan when available, else GL."""
+    if backend in ("auto", "vulkan") and tp.HAS_VULKAN:
+        try:
+            return tp.VulkanRenderer(canvas), "vulkan"
+        except Exception as e:  # no Vulkan GPU on this machine
+            if backend == "vulkan":
+                sys.exit(f"--backend vulkan: no Vulkan renderer here ({e})")
+            print(f"no Vulkan renderer here ({e}); using OpenGL")
+    elif backend == "vulkan":
+        sys.exit("--backend vulkan: this threepp build has no Vulkan renderer")
+    return tp.GLRenderer(canvas), "gl"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, help="output folder")
@@ -88,15 +105,20 @@ def main():
     ap.add_argument("--noise", action="store_true", help="enable sensor noise (electrons)")
     ap.add_argument("--no-distortion", action="store_true", help="pinhole lens (k = p = 0)")
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--backend", choices=("auto", "vulkan", "gl"), default="auto",
+                    help="renderer: auto = Vulkan when available, else OpenGL")
     args = ap.parse_args()
-    if not tp.HAS_VULKAN:
-        sys.exit("this script needs a threepp build with the Vulkan renderer")
     W, H = (int(v) for v in args.size.lower().split("x"))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    canvas = tp.Canvas("calibration", width=W, height=H, headless=True, vsync=False)
-    renderer = tp.VulkanRenderer(canvas)
+    # 16x MSAA for OpenGL's framebuffer (the canvas default is 4x; Vulkan ignores it). The
+    # corners are located to a tenth of a pixel from antialiased edges, and 4x coverage steps
+    # quantise them: measured on GL, the corners scatter 0.25 px rms about the true projection
+    # at 4x and 0.14 px at 16x, where the constant offset is 0.003 px.
+    canvas = tp.Canvas("calibration", width=W, height=H, antialiasing=16, headless=True, vsync=False)
+    renderer, backend = make_renderer(canvas, args.backend)
+    print(f"renderer: {backend}")
     if args.no_distortion:
         for k in DIST:
             DIST[k] = 0.0
@@ -138,6 +160,7 @@ def main():
         "distortion": [DIST["k1"], DIST["k2"], DIST["p1"], DIST["p2"], DIST["k3"]],
         "lens_overscan": float(renderer.lens_overscan),
         "noise": bool(args.noise),
+        "backend": backend,
         "pattern_size": list(board.pattern_size), "square_m": 0.03,
         "object_points": board.object_points.tolist(),
         "pose_convention": "OpenCV: X_cam = R(rvec) X_board + tvec; camera +x right, +y down, +z forward",

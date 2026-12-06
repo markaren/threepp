@@ -30,8 +30,12 @@ The renderer calls used, in order of the sheet:
     renderer.set_camera_exposure(16, 1 / 125, 3200); renderer.set_sensor_noise(True, ...)
     renderer.set_rolling_shutter(readout=1.0)
 
-Needs a threepp build with the Vulkan renderer (sheet and film), numpy and Pillow; the film
-needs ffmpeg (``pip install imageio-ffmpeg``).
+``--backend auto|vulkan|gl`` picks the renderer (auto = Vulkan when the build and the machine
+have it, else OpenGL). The sheet runs on both: GL applies the same lens, vignetting,
+aberration and noise maths. GL has no physical camera, so there the ISO 3200 of the noise
+panel is reproduced by a full well 32 times smaller (the same electrons per level). The film
+needs Vulkan: the rolling shutter gathers along motion vectors, which GL does not render.
+Needs numpy and Pillow; the film needs ffmpeg (``pip install imageio-ffmpeg``).
 """
 import argparse
 import math
@@ -140,9 +144,20 @@ class Bench:
         self.prop.rotation.z = -2 * math.pi * 0.75 * t
 
 
-def make_renderer(w, h):
+def make_renderer(w, h, backend="auto"):
+    """(renderer, canvas, backend name): auto = Vulkan when available, else OpenGL."""
     canvas = tp.Canvas("camera_realism", width=w, height=h, headless=True, vsync=False)
-    r = tp.VulkanRenderer(canvas)
+    if backend == "gl" or not tp.HAS_VULKAN:
+        if backend == "vulkan":
+            sys.exit("--backend vulkan: this threepp build has no Vulkan renderer")
+        return _gl_renderer(canvas), canvas, "gl"
+    try:
+        r = tp.VulkanRenderer(canvas)
+    except Exception as e:  # no Vulkan GPU on this machine
+        if backend == "vulkan":
+            sys.exit(f"--backend vulkan: no Vulkan renderer here ({e})")
+        print(f"no Vulkan renderer here ({e}); using OpenGL")
+        return _gl_renderer(canvas), canvas, "gl"
     r.render_scale = 1.0
     r.dlss = False
     r.fsr = False
@@ -150,7 +165,13 @@ def make_renderer(w, h):
     r.gbuffer_msaa = 2
     r.sun_angular_radius = 0.3
     r.set_flush_frames(1)
-    return r, canvas
+    return r, canvas, "vulkan"
+
+
+def _gl_renderer(canvas):
+    r = tp.GLRenderer(canvas)
+    r.tone_mapping = tp.ToneMapping.ACESFilmic  # the sun would clip without a curve
+    return r
 
 
 # ── image helpers ─────────────────────────────────────────────────────────────
@@ -198,8 +219,15 @@ def mosaic_view(mos, pattern, bits):
 
 # ── --sheet ───────────────────────────────────────────────────────────────────
 
+def _is_gl(r):
+    return isinstance(r, tp.GLRenderer)
+
+
 def still(r, bench, frames=12):
-    r.reset_temporal_history()
+    if _is_gl(r):
+        frames = 1  # no temporal resolve to settle
+    else:
+        r.reset_temporal_history()
     for _ in range(frames):  # settle the temporal resolve on a still scene
         r.render(bench.scene, bench.cam)
     return np.array(np.asarray(r.read_pixels())[..., :3], copy=True)
@@ -229,8 +257,13 @@ def make_sheet(r, w, h, out):
     panels.append(label(still(r, bench), "+ vignetting"))
     r.set_chromatic_aberration(True, red=0.003, blue=-0.003)
     panels.append(label(still(r, bench), "+ chromatic aberration"))
-    r.set_camera_exposure(16, 1 / 125, 3200)  # ISO 3200: the gain that scales the noise
-    r.set_sensor_noise(True, full_well=12000.0, read_noise=3.0, seed=3)
+    if _is_gl(r):
+        # No physical camera on GL (ISO gain 1): a full well 32 x smaller holds the
+        # same electrons per level as ISO 3200's gain of 32 does on Vulkan.
+        r.set_sensor_noise(True, full_well=12000.0 / 32.0, read_noise=3.0, seed=3)
+    else:
+        r.set_camera_exposure(16, 1 / 125, 3200)  # ISO 3200: the gain that scales the noise
+        r.set_sensor_noise(True, full_well=12000.0, read_noise=3.0, seed=3)
     noisy = still(r, bench)
     panels.append(label(noisy, "+ sensor noise, iso 3200"))
 
@@ -246,7 +279,7 @@ def make_sheet(r, w, h, out):
                lambda: r.set_vignetting(False), lambda: r.set_lens_distortion("none")):
         fn()
     r.lens_overscan = 1.0
-    path = os.path.join(out, "camera_realism_sheet.png")
+    path = os.path.join(out, "camera_realism_sheet_gl.png" if _is_gl(r) else "camera_realism_sheet.png")
     Image.fromarray(grid(panels, 3)).save(path)
     print(f"wrote {path}  (crop at x={x}, y={y}, {cw}x{ch} px)")
 
@@ -328,6 +361,8 @@ def main():
     ap.add_argument("--size", default=None,
                     help="WxH: sheet panel size (default 640x400) or film half size (default 960x540)")
     ap.add_argument("--seconds", type=float, default=8.0, help="film length (default 8)")
+    ap.add_argument("--backend", choices=("auto", "vulkan", "gl"), default="auto",
+                    help="renderer: auto = Vulkan when available, else OpenGL (the film needs Vulkan)")
     args = ap.parse_args()
     if args.all:
         args.sheet = args.demosaic = args.film = True
@@ -339,20 +374,24 @@ def main():
         make_demosaic(args.out)
     if not (args.sheet or args.film):
         return
-    if not tp.HAS_VULKAN:
-        sys.exit("--sheet and --film need a threepp build with the Vulkan renderer")
+    film_backend_ok = args.backend != "gl" and tp.HAS_VULKAN
+    if args.film and not film_backend_ok:
+        print("--film skipped: the rolling shutter needs the Vulkan renderer (it gathers along "
+              "motion vectors, which the OpenGL renderer does not produce)")
+        args.film = False
     if args.sheet:
         size = parse_size(args.size or "640x400")
-        r, canvas = make_renderer(*size)
+        r, canvas, backend = make_renderer(*size, args.backend)
+        print(f"renderer: {backend}")
         make_sheet(r, *size, args.out)
         if args.film:
             # One headless renderer per process, sized once: the film gets its own process.
             cmd = [sys.executable, os.path.abspath(__file__), "--film", "--out", args.out,
-                   "--seconds", str(args.seconds)] + (["--size", args.size] if args.size else [])
+                   "--seconds", str(args.seconds), "--backend", "vulkan"] +                   (["--size", args.size] if args.size else [])
             sys.exit(subprocess.call(cmd))
     elif args.film:
         size = parse_size(args.size or "960x540")
-        r, canvas = make_renderer(*size)
+        r, canvas, backend = make_renderer(*size, "vulkan")
         make_film(r, *size, args.seconds, args.out)
 
 

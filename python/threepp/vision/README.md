@@ -44,6 +44,27 @@ Lens distortion (`set_lens_distortion('brown_conrady', k1=, k2=, p1=, p2=, k3=)`
 OpenCV's coefficients and applies to the colour frame AND the AOVs; barrel lenses
 (k1 < 0) want `renderer.lens_overscan = 1.2` or so.
 
+### Camera frames on the OpenGL renderer
+
+`tp.GLRenderer` has the same image-space camera model, with the same names, defaults and
+maths, so a script written for one backend runs on the other (`render_calibration_set.py`
+and `camera_realism.py` take `--backend auto|vulkan|gl`):
+
+| on GL | |
+|---|---|
+| `read_pixels()`, `camera_intrinsics` | yes; intrinsics in drawing-buffer pixels of the viewport rendered into |
+| `set_lens_distortion`, `lens_overscan` | Brown-Conrady fully; `'fisheye'` only over the field the (overscanned) pinhole frustum holds, rays outside clamp to the edge; overscan also applies to the fisheye |
+| `set_vignetting`, `set_chromatic_aberration` | yes, same laws (cos^4 + mechanical, red/blue magnification, green untouched) |
+| `set_sensor_noise`, `reset_sensor_noise` | yes; ISO gain is 1 (no physical camera on GL), dark current over 1/125 s |
+| rolling shutter, AOVs (depth, normals, motion, ids), labels | no: Vulkan only |
+
+The GL effects apply to renders into the screen (the default framebuffer), not to render
+targets. Measured (`tests/renderers/SensorStageParity_test.cpp`): the same scene through
+the same lens, vignette and aberration lands within 0.004 px of Vulkan's, the vignette
+ratios agree to 1e-4, the sensor noise is the same numbers as Vulkan's (byte for byte on a
+flat grey frame, within one level on a coloured one), and the calibration bench passes on
+GL (corner offset 0.003 px, scale 0.003 %, at the 16x MSAA the script asks for).
+
 ### Box convention (`labels`)
 
 `x0, y0` = first object pixel, `x1, y1` = one past the last (exclusive), pixel-edge
@@ -52,7 +73,8 @@ divided by the image size. COCO `area` is the visible pixel count.
 
 ### Unlit targets
 
-Under the Vulkan renderer `MeshBasicMaterial` is lit. `Board.mesh` uses a
+Under the Vulkan renderer `MeshBasicMaterial` is lit (on GL it is unlit, and the board
+below reads the same: white and black at full scale). `Board.mesh` uses a
 `MeshStandardMaterial` with black `color`, roughness 1, the pattern in `emissive_map` and
 emissive white. Measured with a dim hemisphere light: white squares >= 0.9, black <= 0.05
 of full scale (`tests/test_vision_targets.py`).
