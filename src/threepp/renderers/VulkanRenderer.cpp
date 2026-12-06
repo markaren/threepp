@@ -380,6 +380,7 @@ namespace threepp {
         shadeParams.historyStale       = view().shadeHistoryStale;
         shadeParams.cutoutRayCap       = cutoutRayCap_;
         shadeParams.cutoutRayCapFrom   = cutoutRayCapFrom_;
+        shadeParams.lodTolerancePx     = view().secondary ? 0.f : vgeoRayLiftPx_;
         shadeParams.particleDensity    = densityActive;
         // ── Splats in the mirror: PRIMARY VIEW ONLY ──────────────────────────
         // The volume descriptors are world-anchored and shared by every view's

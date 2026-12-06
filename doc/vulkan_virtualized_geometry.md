@@ -1,0 +1,110 @@
+# Virtualized geometry (Vulkan)
+
+A static mesh with tens of thousands of triangles is cut into clusters of at most 128 triangles, with a
+hierarchy of simplified levels above them. The primary view then draws, every frame, the clusters in its
+frustum at the level whose error is at most about a pixel, so the triangles drawn follow the pixels and not
+the triangles in the scene. A scene of 64 M unique triangles draws in about the time a scene of 1.5 M did,
+and 100 000 instances of a 1 472-triangle mesh in about 3.6 ms.
+
+It is on by default for the meshes it can take. `VulkanRenderer.virtualized_geometry = False`, or
+`THREEPP_VULKAN_NO_CLUSTERS=1`, draws every mesh from its own triangles as before.
+
+## Which meshes
+
+A `Mesh` or `InstancedMesh` takes part when all of these hold:
+
+- its triangles, times its instances, reach `virtualized_min_triangles` (default 20 000), and it has at
+  least 256 triangles of its own;
+- it is static, opaque and drawn from float attributes: not skinned, morphed, displaced, a grass or
+  particle field, a sensor-only or overlay mesh, a camera attachment, and its material has no alpha test,
+  blend or transmission;
+- its `BufferGeometry` draws its whole index range (a `draw_range` that stops short draws the standard way).
+
+Everything else, and every mesh whose hierarchy is still being built, draws the ordinary way. A frame never
+waits for a build: hierarchies are made on worker threads from a copy of the geometry's host arrays and
+swapped in between frames. Films and tests that want the same picture every run call
+`renderer.wait_for_virtualization()` once after the first `render()`.
+
+## What happens each frame
+
+1. The CPU draw build writes a `DrawInfo` record per visible mesh or instance as always, but a virtualized
+   mesh gets no draw command.
+2. `cluster_cull.comp`: one thread per (instance, cluster) keeps the clusters that meet the frustum and are
+   the ones of their group the view wants: the group's error, projected into pixels through its bounding
+   sphere, is above `virtualized_error_px`, and the error of the group that made the cluster is at or below
+   it. Kept clusters form one cut of the hierarchy (no cracks, since groups share locked borders and a
+   group's sphere encloses its members').
+3. `cluster_args.comp`, `cluster_expand.comp`, `cluster_finalize.comp` turn them into one compacted
+   triangle list per cull mode and the draw commands for it.
+4. The G-buffer pass draws each list with one `vkCmdDrawIndirect` on a sibling of the indirect pipeline,
+   whose vertex stage (`gbuffer_indirect.vert` compiled with `CLUSTER_MODE`) pulls the triangle from the
+   list and does the rest as it always did: ids, motion, materials and TAA come out as for any mesh.
+
+Level 0 of a hierarchy is the mesh's own triangles in cluster order, so `virtualized_error_px = 0` draws
+exactly the mesh: the G-buffer is bit for bit the standard path's, except at pixels where two surfaces have
+exactly the same depth (the order of the triangles decides which is drawn, and the cluster path's order is
+not fixed from run to run).
+
+## What stays full resolution
+
+Secondary views, sensors, shadow maps, ray-traced shadows, AO, GI and reflections, and the BLAS, all keep
+the mesh's own triangles. The G-buffer shows the cut, up to `virtualized_error_px` pixels off the mesh, so a
+shadow or AO ray that starts on the cut can start inside the full-resolution surface and shadow itself in
+patches. The shade therefore lifts its ray origins by 1.5 times the cut's error as seen from the surface
+(`ShadePush::lodTolPx`, `SHADOW_EPS` in `deferred_shade_06_prologue_surface.glsl`) on every frame that draws
+clusters. This is the price of keeping rays exact: ambient and shadow sampling on a surface differ slightly
+from the standard path's (about 0.7 % of the luminance on far terrain in the yardstick).
+
+## API
+
+| | |
+|---|---|
+| `virtualized_geometry` | on/off (default on) |
+| `virtualized_error_px` | the error a drawn cluster may show, in pixels (default 1; 0 = level 0 only) |
+| `virtualized_min_triangles` | the size threshold above (default 20 000) |
+| `virtualized_simplification` | build hierarchies with simplified levels (default) or level 0 only |
+| `virtualized_cache_dir` | where finished hierarchies are kept between runs (below) |
+| `wait_for_virtualization()` | block until every hierarchy being built has landed |
+| `virtualized_stats` | hierarchies built / in flight / failed / from the cache, runs drawn from clusters, hierarchy and list memory, last frames' clusters and triangles drawn, `list_overflows`; `cluster_cull_ms` is in `frame_timings` |
+
+The same on the C++ `VulkanRenderer` (`setVirtualizedGeometry`, `setVirtualizedErrorPx`, ...).
+
+Where the visible clusters or triangles outgrow the lists (a scene that needs more than the lists hold at the
+error asked for), the lists grow, and while they cannot the error the view may show is raised until they fit
+(`list_overflows` counts the frames). It never writes out of bounds.
+
+## The hierarchy and its cache
+
+`threepp/utils/ClusterBuilder.hpp` builds it: clusters by recursive bisection, groups of four connected
+clusters merged and simplified to half with `meshopt_simplifyWithAttributes` (borders locked, normals, UVs and
+colours weighted, UV seams kept), up to a single cluster. Each cluster carries the sphere and error of the group
+that made it and of the group that consumes it; the error is in object space, `error * scale * pixelsPerUnit /
+(distance - radius)` in pixels. Same input, parameters and builder version give the same bytes.
+
+A finished hierarchy is written to a file named by a hash of the geometry's arrays, the parameters and the
+builder version, under `virtualized_cache_dir` (`%LOCALAPPDATA%/threepp/clusters`, `~/.cache/threepp/clusters`
+or the temporary directory; `THREEPP_VULKAN_CLUSTER_CACHE=<dir>` moves it, `=0` turns it off), and a scene that
+comes back reads it in milliseconds instead of building it again (`cache_hits`).
+
+## Memory
+
+About 25 bytes per original triangle on the device (the cluster headers, the level 0 indices, the indices of
+the simplified levels: the BLAS and the hit shading keep the mesh's own index buffer), and the lists, which are
+16 bytes a triangle drawn and a few megabytes at the usual error. 64.5 M triangles: +1.6 GB of hierarchy.
+
+## Not used
+
+On a frame with occlusion culling, with an overlay that draws the scene from its commands, with the GPU draw
+generation (`gpu_instances`) on, or for a view other than the primary one, a virtualized mesh draws the standard way.
+
+## Environment variables
+
+`THREEPP_VULKAN_NO_CLUSTERS`, `THREEPP_VULKAN_CLUSTER_CACHE`, and the tuning knobs `THREEPP_VK_VGEO_CUT` and
+`THREEPP_VK_VGEO_LIFT` are in [environment_variables.md](environment_variables.md).
+
+## Tests
+
+`ClusterBuilder_test` (the hierarchy: sizes, error monotone along the DAG, crack-free cuts, seams, determinism,
+cache round trip) and `python/tests/test_virtualized_geometry.py` (the pass through the renderer: level 0
+against the standard picture, a cut within a stated tolerance, instanced spans, moving instances, hiding, the
+cache).

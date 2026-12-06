@@ -2292,6 +2292,10 @@ namespace threepp_py {
                               [](PyVulkanRenderer& r) { return r.native().virtualizedSimplification(); },
                               [](PyVulkanRenderer& r, bool v) { r.native().setVirtualizedSimplification(v); },
                               "Build hierarchies with simplified levels (True), or level 0 alone (False). Meshes built under the other setting are not rebuilt.")
+                .def_property("virtualized_cache_dir",
+                              [](PyVulkanRenderer& r) { return r.native().virtualizedCacheDir(); },
+                              [](PyVulkanRenderer& r, const std::string& v) { r.native().setVirtualizedCacheDir(v); },
+                              "Where finished cluster hierarchies are kept between runs: one file per content hash, builder version and parameters, so a scene that comes back finds its hierarchies in milliseconds instead of building them. The user cache dir by default (THREEPP_VULKAN_CLUSTER_CACHE=<dir> moves it, =0 turns it off); '' turns it off. Applies to hierarchies started afterwards.")
                 .def("wait_for_virtualization",
                      [](PyVulkanRenderer& r) {
                          py::gil_scoped_release release;
@@ -2305,6 +2309,7 @@ namespace threepp_py {
                                            d["hierarchies_built"] = s.hierarchiesBuilt;
                                            d["hierarchies_in_flight"] = s.hierarchiesInFlight;
                                            d["hierarchies_failed"] = s.hierarchiesFailed;
+                                           d["cache_hits"] = s.cacheHits;
                                            d["runs_drawn"] = s.meshesDrawn;
                                            d["hierarchy_bytes"] = s.hierarchyBytes;
                                            d["scratch_bytes"] = s.scratchBytes;
@@ -2316,7 +2321,7 @@ namespace threepp_py {
                                            d["upload_seconds"] = s.uploadSeconds;
                                            return d;
                                        },
-                                       "What virtualized geometry did: hierarchies built / in flight / failed, runs of instances drawn from clusters, the memory of the hierarchies and of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind).")
+                                       "What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory of the hierarchies and of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind).")
                 .def_property("cutout_ray_distance",
                               [](PyVulkanRenderer& r) { return r.native().cutoutRayDistance(); },
                               [](PyVulkanRenderer& r, float v) { r.native().setCutoutRayDistance(v); },

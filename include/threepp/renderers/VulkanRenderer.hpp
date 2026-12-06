@@ -2614,6 +2614,11 @@ namespace threepp {
         // identical triangles, in cluster order). Meshes built under the other setting are not rebuilt.
         void setVirtualizedSimplification(bool enabled);
         [[nodiscard]] bool virtualizedSimplification() const;
+        // Where finished hierarchies are kept between runs (one file per content hash, builder version and parameters;
+        // a scene that comes back finds its hierarchies in milliseconds instead of building them). The user cache dir
+        // by default; "" turns the cache off. Applies to hierarchies started afterwards.
+        void setVirtualizedCacheDir(const std::string& dir);
+        [[nodiscard]] std::string virtualizedCacheDir() const;
         // Block until every hierarchy being built has landed (and the draw uses it): for tests and films, which want
         // the same picture every run. A frame never waits on its own.
         void waitForVirtualization();
@@ -2621,6 +2626,7 @@ namespace threepp {
             std::uint32_t hierarchiesBuilt = 0;     // landed so far
             std::uint32_t hierarchiesInFlight = 0;
             std::uint32_t hierarchiesFailed = 0;
+            std::uint32_t cacheHits = 0;            // of the landed ones, how many came from the disk cache
             std::uint32_t meshesDrawn = 0;          // spans drawn from clusters last frame
             std::uint64_t hierarchyBytes = 0;       // device memory of the landed hierarchies
             std::uint64_t scratchBytes = 0;         // the pass's lists

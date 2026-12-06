@@ -528,7 +528,7 @@ vec3 terrainFarTint(vec3 tint[4], float start, float invRange, vec4 w4, float di
 // ── ShadePush ───────────────────────────────────────────────────────────────
 // The ONE push-constant block for the deferred-shade pipeline family
 // (deferred_shade, cluster_build, froxel_inject, froxel_integrate,
-// cloud_march, cloud_shadow — all created against the same 80-byte push
+// cloud_march, cloud_shadow — all created against the same 84-byte push
 // range in DeferredShade::createPipeline). Each pass reads the fields it
 // needs and leaves the rest zero; the host fills the struct by NAME
 // (DeferredShade.cpp), so there is no positional index to drift between
@@ -574,10 +574,11 @@ namespace threepp::vulkan {
         uint32_t clusterLightCount;// # lights in the cluster buffer (0 = none)
         uint32_t shadeMode;        // 0 = dispatch A; 1 = MSAA per-sample dispatch B
         uint32_t preExpBits;       // float-bits pre-exposure baked into sceneHdr stores
+        float lodTolPx;            // pixels the raster surface of a virtualized mesh may sit off the traced one; 0 = none
     };
-    static_assert(sizeof(ShadePush) == 80,
+    static_assert(sizeof(ShadePush) == 84,
                   "ShadePush size changed - update the GLSL mirror in this file "
-                  "and the 80-byte push range in DeferredShade::createPipeline.");
+                  "and the 84-byte push range in DeferredShade::createPipeline.");
 }
 
 #else  // GLSL
@@ -603,6 +604,7 @@ struct ShadePush {
     uint  clusterLightCount;
     uint  shadeMode;
     uint  preExpBits;
+    float lodTolPx;
 };
 // Every consumer declares:
 //   layout(push_constant) uniform Pc { ShadePush pc; };

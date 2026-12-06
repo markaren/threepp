@@ -52,9 +52,10 @@ namespace threepp {
             VgeoJob job = std::move(vgeoJobs_[i]);
             vgeoJobs_.erase(vgeoJobs_.begin() + static_cast<std::ptrdiff_t>(i));
             try {
-                cluster::Hierarchy h = job.result.get();
+                VgeoBuilt built = job.result.get();
                 vgeoTotals_.buildSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - job.started).count();
-                landHierarchy(job, std::move(h));
+                if (built.fromCache) ++vgeoTotals_.cacheHits;
+                landHierarchy(job, std::move(built.h));
             } catch (const std::exception& ex) {
                 THREEPP_LOGF(vulkan::kLogGeometry, Warn, "a cluster hierarchy could not be built: %s", ex.what());
                 ++vgeoTotals_.failed;
@@ -139,7 +140,7 @@ namespace threepp {
             job.rec = rec;
             job.geomVersion = rec->geomVersion;
             job.started = std::chrono::steady_clock::now();
-            job.result = std::async(std::launch::async, [snap, params]() {
+            job.result = std::async(std::launch::async, [snap, params, dir = vgeoCacheDir_]() {
                 cluster::Input in;
                 in.positions = snap->pos.data();
                 in.vertexCount = snap->pos.size() / 3;
@@ -154,7 +155,18 @@ namespace threepp {
                     in.indices = snap->idx.data();
                     in.indexCount = snap->idx.size();
                 }
-                return cluster::build(in, params);
+                VgeoBuilt out;
+                uint64_t key = 0;
+                if (!dir.empty()) {
+                    key = cluster::contentHash(in, params);
+                    if (cluster::load(dir, key, out.h)) {
+                        out.fromCache = true;
+                        return out;
+                    }
+                }
+                out.h = cluster::build(in, params);
+                if (!dir.empty()) cluster::store(dir, key, out.h);
+                return out;
             });
             rec->clusterState = 1;
             THREEPP_LOGF(vulkan::kLogGeometry, Debug, "cluster hierarchy: building %llu triangles x %u instances",
@@ -222,6 +234,7 @@ namespace threepp {
 
     void VulkanRenderer::Impl::prepareClusterPass(uint32_t frame, Camera& camera) {
         clustersDrawThisFrame_ = false;
+        vgeoRayLiftPx_ = 0.f;
         if (!clusterPass_) return;
         // what the frame that last used this slot did: grows the lists, and raises tau while they run out
         const auto usage = clusterPass_->collectUsage(frame);
@@ -238,6 +251,7 @@ namespace threepp {
         if (view().secondary || specs.empty()) {
             std::vector<vulkan::ClusterPass::Run> none;
             clusterPass_->prepareFrame(frame, none, VK_NULL_HANDLE, {});
+            clusterPass_->clearLastUsage();
             return;
         }
         std::vector<vulkan::ClusterPass::Run> runs;
@@ -248,12 +262,22 @@ namespace threepp {
             atMostTriangles += uint64_t(s.count) * s.lod0Triangles;
             atMostClusters += uint64_t(s.count) * s.lod0Clusters;
         }
-        // At tau >= 1 a frame keeps about a triangle a pixel; give it generously more. Below that, up to everything.
+        // The error the cut may show: tau, raised while the lists run out. At tau 0 the raise starts from a floor, or
+        // it would raise nothing.
+        // THREEPP_VK_VGEO_CUT scales the error the cut may show and THREEPP_VK_VGEO_LIFT the lift of the shade's ray
+        // origins (both 1 = as designed): tuning knobs while the look is judged, they go with the switch.
+        static const float cutScale  = static_cast<float>(vulkan::env::number("THREEPP_VK_VGEO_CUT").value_or(1.0));
+        static const float liftScale = static_cast<float>(vulkan::env::number("THREEPP_VK_VGEO_LIFT").value_or(1.0));
+        const float tauBase = vgeoErrorPx_ > 0.f ? vgeoErrorPx_ * vgeoTauBoost_
+                                                 : (vgeoTauBoost_ > 1.f ? 0.1f * (vgeoTauBoost_ - 1.f) : 0.f);
+        const float tauNow = tauBase * cutScale;
+        // At tau >= 1 a frame keeps about a triangle a pixel, and dense overlapping content several of them; give it
+        // generously more than that (a list is 16 B a triangle). Below that, up to everything.
         const uint64_t pixels = uint64_t(regionRenderExt_.width) * regionRenderExt_.height;
         uint64_t needTris = atMostTriangles, needClusters = atMostClusters;
-        if (vgeoErrorPx_ * vgeoTauBoost_ >= 1.0f) {
-            needTris = std::min<uint64_t>(needTris, 4u * pixels);
-            needClusters = std::min<uint64_t>(needClusters, pixels / 8u);
+        if (tauNow >= 1.0f) {
+            needTris = std::min<uint64_t>(needTris, 8u * pixels);
+            needClusters = std::min<uint64_t>(needClusters, pixels / 2u);
         }
 
         vulkan::ClusterPass::Params p{};
@@ -282,10 +306,11 @@ namespace threepp {
         // for an orthographic camera, where it is pixels per unit at any distance)
         const float height = static_cast<float>(regionRenderExt_.height);
         p.eyeK[3] = 0.5f * height * std::abs(view().currProjUnjit_[5]);
-        p.lod[0] = vgeoErrorPx_ * vgeoTauBoost_;
+        p.lod[0] = tauNow;
         p.lod[1] = std::max(camera.nearPlane, 1e-4f);
         p.lod[2] = view().orthoFrame_ ? 1.f : 0.f;
         clustersDrawThisFrame_ = clusterPass_->prepareFrame(frame, runs, view().drawInfoBuffers[frame].handle, p, needTris, needClusters);
+        vgeoRayLiftPx_ = clustersDrawThisFrame_ ? tauBase * liftScale : 0.f;
     }
 
     void VulkanRenderer::Impl::recordClusterDraws(VkCommandBuffer cb, bool useMsaa) {
@@ -332,6 +357,10 @@ namespace threepp {
 
     void VulkanRenderer::setVirtualizedSimplification(bool enabled) { core()->vgeoSimplify_ = enabled; }
 
+    void VulkanRenderer::setVirtualizedCacheDir(const std::string& dir) { core()->vgeoCacheDir_ = dir; }
+
+    std::string VulkanRenderer::virtualizedCacheDir() const { return core()->vgeoCacheDir_; }
+
     bool VulkanRenderer::virtualizedSimplification() const { return core()->vgeoSimplify_; }
 
     void VulkanRenderer::waitForVirtualization() { core()->waitForHierarchies(); }
@@ -342,6 +371,7 @@ namespace threepp {
         s.hierarchiesBuilt = c->vgeoTotals_.built;
         s.hierarchiesInFlight = static_cast<std::uint32_t>(c->vgeoJobs_.size());
         s.hierarchiesFailed = c->vgeoTotals_.failed;
+        s.cacheHits = c->vgeoTotals_.cacheHits;
         s.hierarchyBytes = c->vgeoTotals_.hierarchyBytes;
         s.buildSeconds = c->vgeoTotals_.buildSeconds;
         s.uploadSeconds = c->vgeoTotals_.landSeconds;

@@ -350,7 +350,7 @@ namespace threepp::vulkan {
         VkPushConstantRange pc{};
         pc.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         pc.offset = 0;
-        pc.size = 80;// 20×u32 (…, clusterLightCount, shadeMode, preExpBits)
+        pc.size = 84;// 21×u32 (…, clusterLightCount, shadeMode, preExpBits, lodTolPx)
         VkPipelineLayoutCreateInfo plci{};
         plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         plci.setLayoutCount = 1;
@@ -1498,6 +1498,7 @@ namespace threepp::vulkan {
         push.camDelta           = p.camDeltaLen;
         push.camRot             = p.camRotAngle;
         push.timeSec            = p.timeSec;
+        push.lodTolPx           = p.lodTolerancePx;
         push.sunTanHalfAngle    = p.sunTanHalfAngle;
         push.clusterLightCount  = p.clusterLightCount;
         push.shadeMode          = p.shadeMode;

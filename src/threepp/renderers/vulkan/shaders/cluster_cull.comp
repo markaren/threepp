@@ -96,22 +96,38 @@ layout(push_constant, scalar) uniform Pc {
 
 shared uint sCount;
 shared uint sBase;
+shared uint sRun;
 
 void main() {
     const uint lane = gl_LocalInvocationID.x;
-    if (lane == 0u) sCount = 0u;
+    const uint g0 = (gl_WorkGroupID.y * pc.groupsX + gl_WorkGroupID.x) * 64u;
+    if (lane == 0u) {
+        sCount = 0u;
+        // the run of the workgroup's first thread: the others nearly always lie in the same one, so they need no search
+        uint lo0 = 0u, hi0 = pc.runCount;
+        while (lo0 + 1u < hi0) {
+            const uint mid = (lo0 + hi0) >> 1u;
+            if (runs[mid].workBase <= g0) lo0 = mid;
+            else hi0 = mid;
+        }
+        sRun = lo0;
+    }
     barrier();
 
-    const uint g = (gl_WorkGroupID.y * pc.groupsX + gl_WorkGroupID.x) * 64u + lane;
+    const uint g = g0 + lane;
     bool keep = false;
     uvec4 entry = uvec4(0u);
 
     if (g < pc.totalWork) {
-        uint lo = 0u, hi = pc.runCount;
-        while (lo + 1u < hi) {
-            const uint mid = (lo + hi) >> 1u;
-            if (runs[mid].workBase <= g) lo = mid;
-            else hi = mid;
+        uint lo = sRun;
+        const uint runEnd = (lo + 1u < pc.runCount) ? runs[lo + 1u].workBase : pc.totalWork;
+        if (g >= runEnd) {// a workgroup that spans a boundary between runs
+            uint hi = pc.runCount;
+            while (lo + 1u < hi) {
+                const uint mid = (lo + hi) >> 1u;
+                if (runs[mid].workBase <= g) lo = mid;
+                else hi = mid;
+            }
         }
         const ClusterRun run = runs[lo];
         const uint local = g - run.workBase;

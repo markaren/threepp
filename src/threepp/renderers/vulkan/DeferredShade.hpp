@@ -329,6 +329,9 @@ namespace threepp::vulkan {
             // as the hit instead of alpha-testing its texels. The renderer's
             // default is off (LightingState); this field is filled every frame.
             bool indirectOpaqueCutouts = false;
+            // ClusterPass: pixels the raster surface of a virtualized mesh may sit off the triangles the rays trace (the
+            // BLAS keeps level 0): the shade lifts its ray origins by that much; 0 = none.
+            float lodTolerancePx = 0.f;
             // Float-bits of the pre-exposure baked into every sceneHdr store
             // (physical camera keeps 100k lux in fp16). 0x3F800000 = legacy 1.
             uint32_t preExpBits = 0x3F800000u;

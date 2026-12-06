@@ -19,6 +19,15 @@
     // flickered in and out of their own shadow (1 cm at 1 km).
     SHADOW_EPS = max(1e-3, max(max(max(abs(worldPos.x), abs(worldPos.y)), abs(worldPos.z)),
                                 length(viewH.xyz / viewH.w)) * 1e-5);
+    // Virtualized geometry (ClusterPass): the raster surface of a mesh drawn from clusters sits up to pc.lodTolPx
+    // pixels off the triangles the rays trace (the BLAS keeps level 0), on either side of them. An origin a
+    // millimetre off the raster surface can then lie inside the traced one and shadow itself in patches the size of
+    // a cluster; lifted by what the cut may show there (as seen from here, a little more for the two sides) it cannot.
+    if (pc.lodTolPx > 0.0) {
+        const float lodPixWorld = (cam.camAux.x > 0.5 ? 1.0 : length(viewH.xyz / viewH.w)) * 2.0 * cam.projInverse[1][1]
+                                  / max(float(pc.height), 1.0);
+        SHADOW_EPS = max(SHADOW_EPS, 1.5 * pc.lodTolPx * lodPixWorld);
+    }
 
     vec3        N         = normalize(nTap.xyz * 2.0 - 1.0);// mutable: FFT chop below
     // The RASTERISED normal, captured before the ocean branch below flips and tilts

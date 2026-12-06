@@ -88,6 +88,14 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
                                ctx->rt().cmdCopyAccelerationStructure != nullptr;
             }
 
+            // Virtualized geometry starts on; THREEPP_VULKAN_NO_CLUSTERS=1 starts it off (the A/B lever on this branch).
+            vgeoEnabled_ = !vulkan::env::flag("THREEPP_VULKAN_NO_CLUSTERS", false);
+            {
+                const char* cache = std::getenv("THREEPP_VULKAN_CLUSTER_CACHE");
+                if (cache && *cache) vgeoCacheDir_ = (std::string(cache) == "0") ? std::string() : std::string(cache);
+                else vgeoCacheDir_ = cluster::defaultCacheDir();
+            }
+
             // The scene-dependent AS build runs lazily on the first render()
             // call. Everything below is scene-independent and safe at ctor time.
             createCommandResources();

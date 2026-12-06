@@ -118,6 +118,8 @@ namespace threepp::vulkan {
         [[nodiscard]] bool overflowed() const { return overflowSeen_; }
         void clearOverflow() { overflowSeen_ = false; }
         [[nodiscard]] const Usage& lastUsage() const { return last_; }
+        // A frame with no cluster work: what lastUsage() reports is zero from here until a frame that has some is read.
+        void clearLastUsage() { last_ = {}; }
         [[nodiscard]] uint64_t scratchBytes() const;
 
     private:
