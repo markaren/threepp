@@ -227,8 +227,17 @@ vec2 idealUv(vec2 uv) {
 // One motion G-buffer tap at a position in its own pixels (nearest, clamped):
 // xy = the motion in those pixels, image rows down (NDC y is up, hence the
 // flip), z = the surface's (previous) reverse-Z depth, larger = nearer.
+// A non-finite coordinate (from a huge or non-finite motion vector, a camera
+// teleport) reads texel 0, and the clamp happens in float before the
+// conversion, as the CPU twin's (a float outside int's range has no defined
+// conversion).
+float finiteOrZero(float v) {
+    return (isnan(v) || isinf(v)) ? 0.0 : v;
+}
+
 vec3 motionTap(vec2 x, ivec2 size) {
-    const ivec2 ip = clamp(ivec2(floor(x)), ivec2(0), size - 1);
+    const vec2  fx = vec2(finiteOrZero(x.x), finiteOrZero(x.y));
+    const ivec2 ip = ivec2(clamp(floor(fx), vec2(0.0), vec2(size - 1)));
     const vec4  m  = texelFetch(motionTex, ip, 0);
     return vec3(m.x * 0.5 * float(size.x), -m.y * 0.5 * float(size.y), motionPrevDepth(m));
 }
@@ -287,6 +296,7 @@ vec2 rollingShutterUv(vec2 srcUv, float tau) {
     } else {
         x = nA.z <= nB.z ? xA : xB;// a disocclusion: the farther, background
     }
+    x = vec2(finiteOrZero(x.x), finiteOrZero(x.y));// garbage motion lands on 0, as the twin's
     return srcUv + (x - p) / vec2(ms);
 }
 

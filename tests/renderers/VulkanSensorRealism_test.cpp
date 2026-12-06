@@ -162,11 +162,37 @@ int main(int argc, char** argv) {
         }
 
         // On, then off again: back to the same bytes.
+        // Each effect on its own changes the frame. The rolling shutter needs
+        // motion: the ball slides 12 px a frame for it, compared against the
+        // same slide without one.
+        renderer.setVignetting({true, 1.f, 0.3f, 0.4f});
+        check(grab() != untouched, "vignetting alone -> the frame changes");
+        renderer.setVignetting({});
+        renderer.setChromaticAberration({true, 0.01f, -0.01f});
+        check(grab() != untouched, "chromatic aberration alone -> the frame changes");
+        renderer.setChromaticAberration({});
+        auto grabSliding = [&] {
+            Pixels px;
+            for (int k = 0; k < 8; ++k) {
+                ball->position.set(0.4f + (static_cast<float>(k) - 7.f) * 12.f * 4.f / K.fx, -0.2f, -4.f);
+                if (k == 7) renderer.resetTemporalHistory();
+                renderer.render(scene, camera);
+                px = renderer.readRGBPixels();
+            }
+            return px;
+        };
+        const auto slidingOff = grabSliding();
+        renderer.setRollingShutter({true, 1.f});
+        const auto slidingOn = grabSliding();
+        check(slidingOn != slidingOff, "rolling shutter alone (moving ball) -> the frame changes (" +
+                                               diffStats(slidingOn, slidingOff) + ")");
+        renderer.setRollingShutter({});
+        ball->position.set(0.4f, -0.2f, -4.f);
+        // All three at once, then all off again: back to the same bytes.
         renderer.setVignetting({true, 1.f, 0.3f, 0.4f});
         renderer.setChromaticAberration({true, 0.01f, -0.01f});
         renderer.setRollingShutter({true, 1.f});
-        const auto on = grab();
-        check(on != untouched, "enabled -> the frame changes");
+        check(grab() != untouched, "all three enabled -> the frame changes");
         renderer.setVignetting({});
         renderer.setChromaticAberration({});
         renderer.setRollingShutter({});
@@ -474,6 +500,107 @@ int main(int argc, char** argv) {
                               readout, worst, rows);
                 check(worst <= 1.0 && rows == kH, what);
             }
+        }
+
+        // ── Vertical motion: the y sign ─────────────────────────────────────
+        // A wide horizontal bar T px thick moving DOWN v px a frame. Its top
+        // edge appears at y_t = y_c + v * tau(y_t), tau(y) = (y/(H-1) - 0.5) *
+        // readout, so the thickness scales by 1 / (1 - v*readout/(H-1)); moving
+        // UP, by 1 / (1 + v*readout/(H-1)). A flipped y would swap the two.
+        {
+            bar->position.set(1000.f, 0.f, -kD);// out of the way
+            // T = 80: the gather decides on the NEAREST motion texel, so each
+            // edge lands on the pixel grid (up to half a pixel off the
+            // continuous answer, which the ids AOV shares); about 1 px over
+            // the two edges, under 1.5 % of 80 px and not of 40.
+            constexpr float kT = 80.f, kV = 16.f;
+            const float pyToWorld = (kD - 0.5f * kDepth) / K.fy;
+            auto hbar = Mesh::create(BoxGeometry::create(3.f * kD, kT * pyToWorld, kDepth), emissive(0.8f));
+            scene.add(hbar);
+            renderer.setObjectInstanceId(*hbar, 92u);
+            // The last frame has the bar's centre at the principal point (its
+            // edges on pixel rows 80 and 160); earlier ones step by v.
+            auto runV = [&](float dir, std::vector<VulkanRenderer::AOVReadback>* aovs) {
+                Pixels px;
+                for (int k = 0; k < kFrames; ++k) {
+                    const float v = K.cy + dir * kV * static_cast<float>(k - (kFrames - 1));
+                    hbar->position.set(0.f, -(v - K.cy) * pyToWorld, -kD);
+                    if (k == kFrames - 1) renderer.resetTemporalHistory();
+                    renderer.render(scene, camera);
+                    px = renderer.readRGBPixels();
+                    if (aovs && k == kFrames - 1)
+                        (void) renderer.readGBufferAOVs({VulkanRenderer::GBufferAOV::Ids}, *aovs);
+                }
+                return px;
+            };
+            // 50% crossings down one column, continuous coordinates.
+            auto colEdges = [&](const Pixels& img, int x, double& top, double& bottom) {
+                double peak = 0;
+                for (int y = 0; y < kH; ++y) peak = std::max(peak, lin(img, x, y, 1));
+                if (peak <= 0) return false;
+                const double half = 0.5 * peak;
+                top = bottom = -1;
+                for (int y = 1; y < kH; ++y) {
+                    const double a = lin(img, x, y - 1, 1), b = lin(img, x, y, 1);
+                    if (top < 0 && a < half && b >= half) top = y - 0.5 + (half - a) / (b - a);
+                    if (a >= half && b < half) bottom = y - 0.5 + (a - half) / (a - b);
+                }
+                return top >= 0 && bottom >= 0;
+            };
+            const int xc = static_cast<int>(K.cx);
+            renderer.setRollingShutter({});
+            const auto stillV = runV(1.f, nullptr);
+            double t0 = 0, b0 = 0;
+            const bool okStill = colEdges(stillV, xc, t0, b0);
+            checkNear(okStill ? b0 - t0 : -1, kT, 0.5, "vertical: no rolling shutter, the bar is T px thick");
+
+            renderer.setRollingShutter({true, 1.f});
+            for (const float dir : {1.f, -1.f}) {
+                std::vector<VulkanRenderer::AOVReadback> aovs;
+                const auto img = runV(dir, &aovs);
+                dump(img, dir > 0 ? "rs_vertical_down" : "rs_vertical_up");
+                double t1 = 0, b1 = 0;
+                const bool ok = okStill && colEdges(img, xc, t1, b1);
+                const double want = 1.0 / (1.0 - dir * kV * 1.0 / (kH - 1));
+                const double got  = ok ? (b1 - t1) / (b0 - t0) : -1;
+                char what[200];
+                std::snprintf(what, sizeof what,
+                              "vertical, moving %s: thickness %.2f px, ratio %.4f, want 1/(1 %s v/(H-1)) = %.4f (1.5%%)",
+                              dir > 0 ? "down" : "up", ok ? b1 - t1 : -1.0, got, dir > 0 ? "-" : "+", want);
+                check(ok && std::abs(got / want - 1.0) <= 0.015, what);
+
+                const VulkanRenderer::AOVReadback* ids = nullptr;
+                for (const auto& a : aovs)
+                    if (a.aov == VulkanRenderer::GBufferAOV::Ids) ids = &a;
+                if (!ids || ids->width != kW || ids->height != kH) {
+                    check(false, "vertical: ids AOV at the render extent");
+                    continue;
+                }
+                const auto* id32 = reinterpret_cast<const uint32_t*>(ids->data.data());
+                double worst = 0;
+                int    cols  = 0;
+                for (int x = 0; x < kW; ++x) {
+                    int idT = -1, idB = -1;
+                    for (int y = 0; y < kH; ++y)
+                        if (id32[(static_cast<size_t>(y) * kW + x) * 4 + 1] == 92u) {
+                            if (idT < 0) idT = y;
+                            idB = y;
+                        }
+                    double ct, cb;
+                    if (idT < 0 || !colEdges(img, x, ct, cb)) {
+                        worst = 99;
+                        continue;
+                    }
+                    worst = std::max({worst, std::abs(idT - ct), std::abs(idB + 1 - cb)});
+                    ++cols;
+                }
+                std::snprintf(what, sizeof what,
+                              "vertical, moving %s: instance-id edges match the colour edges in every column (worst %.2f px over %d columns)",
+                              dir > 0 ? "down" : "up", worst, cols);
+                check(worst <= 1.0 && cols == kW, what);
+            }
+            renderer.setRollingShutter({});
+            scene.remove(*hbar);
         }
 
         // A spinning propeller: only has to stay sane.

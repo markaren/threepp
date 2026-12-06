@@ -1,8 +1,8 @@
 """The sensor pass's camera realism from Python: set_vignetting,
 set_chromatic_aberration and set_rolling_shutter, and their dict properties.
 
-The dict round trips run on every build; the render checks need the Vulkan
-backend and a GPU, and skip without them, as test_vulkan.py does. The analytic
+Every test here needs the Vulkan backend and a GPU (the dict round trips go
+through a renderer too), and skips without them, as test_vulkan.py does. The analytic
 checks (cos^4, magnification, row lean) live in the C++
 VulkanSensorRealism_test; here each effect only has to change the frame and
 switching it off has to restore it byte for byte.
@@ -115,8 +115,9 @@ def test_each_effect_changes_the_frame_and_off_restores_it():
     ):
         on()
         changed = grab()
-        assert not np.array_equal(changed, base), f"{name} changed nothing"
-        assert np.isfinite(changed.astype(np.float64)).all()
+        assert changed.shape == base.shape and changed.dtype == base.dtype
+        frac = np.mean(changed != base)
+        assert frac > 0.0, f"{name} changed nothing"
         off()
         assert np.array_equal(grab(), base), f"switching {name} off did not restore the frame"
 
