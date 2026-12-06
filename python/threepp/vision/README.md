@@ -1,0 +1,72 @@
+# threepp.vision
+
+Machine-vision course material built on the renderer's ground truth. A rendered camera
+knows its exact intrinsics, its exact lens distortion, the exact pose of every object
+and which object every pixel shows; this package turns that into the arrays and files a
+vision exercise uses, so a student's estimate can be checked against the truth.
+
+| module | what it gives you |
+|---|---|
+| `threepp.vision.targets` | checkerboard, circle grids, ChArUco / ArUco (with `cv2.aruco`) as image + physically sized mesh + `object_points`; OpenCV <-> threepp pose helpers (`opencv_pose_to_threepp`, `place_object`, `place_camera`, `project_points`, numpy `rodrigues`) |
+| `threepp.vision.labels` | boxes and masks from `read_instance_ids` / `read_class_ids`; YOLO and COCO writers; `DatasetWriter` for an Ultralytics dataset folder |
+| `threepp.vision.raw` | simulated Bayer mosaic (RGGB / BGGR / GRBG / GBRG), bilinear demosaic, sRGB <-> linear, PSNR, zone plate and Siemens star test images |
+
+Pure Python + numpy. Only mesh building imports the compiled core; only ChArUco / ArUco
+need OpenCV. `import threepp` does not load this package.
+
+## Conventions
+
+| | OpenCV | threepp / three.js |
+|---|---|---|
+| camera axes | +X right, +Y **down**, +Z **forward** | +X right, +Y **up**, looks down **-Z** |
+| conversion | `X_threepp = F X_cv`, `F = diag(1, -1, -1)` (180 degrees about X; its own inverse) | |
+| object pose | `(rvec, tvec)`: `X_cam = R X_obj + t` | `targets.opencv_pose_to_threepp(rvec, tvec)` = `F [R t]` |
+| board frame | origin at the first inner corner, +X along a row, +Y down the columns, +Z into the board | `Board.mesh`: centred, printed face towards +Z, image top towards +Y; `Board.object_to_mesh` maps one to the other |
+| pixel coordinates | pixel **centres** on integers; image spans [-0.5, W - 0.5] | AOVs and `read_pixels()`: row-major, top-left origin |
+| principal point | centred camera: `cx = (W - 1) / 2` | `renderer.camera_intrinsics` reports `cx = W / 2` (pixel-edge origin); measured: subtract 0.5 for OpenCV |
+
+Units: metres for geometry, pixels for images.
+
+### Ground-truth images (Vulkan renderer)
+
+| call | array | meaning |
+|---|---|---|
+| `read_pixels()` | (H, W, 3) uint8 | final frame, DISPLAY-referred (tone mapped, sRGB) |
+| `read_depth(scene, cam)` | (H, W) float32 | planar depth along the camera axis, scene units; background = far plane |
+| `read_normals_float(scene, cam)` | (H, W, 3) float32 | world-space unit normals |
+| `read_motion(scene, cam)` | (H, W, 2) float32 | pixel flow, previous - current, +x right, +y down |
+| `read_instance_ids(scene, cam)` | (H, W) uint32 | stable per-object id, 0 = sky; pin with `set_instance_id` |
+| `read_class_ids(scene, cam)` | (H, W) uint32 | 8-bit semantic class from `set_class_id`, 0 = unset |
+| `read_aovs_typed(scene, cam, [...])` | dict | several of the above from ONE render |
+| `camera_intrinsics` | dict fx, fy, cx, cy, width, height | valid after the first render |
+
+Lens distortion (`set_lens_distortion('brown_conrady', k1=, k2=, p1=, p2=, k3=)`) takes
+OpenCV's coefficients and applies to the colour frame AND the AOVs; barrel lenses
+(k1 < 0) want `renderer.lens_overscan = 1.2` or so.
+
+### Box convention (`labels`)
+
+`x0, y0` = first object pixel, `x1, y1` = one past the last (exclusive), pixel-edge
+coordinates. COCO `bbox = [x0, y0, x1 - x0, y1 - y0]`; YOLO centre / size are these
+divided by the image size. COCO `area` is the visible pixel count.
+
+### Unlit targets
+
+Under the Vulkan renderer `MeshBasicMaterial` is lit. `Board.mesh` uses a
+`MeshStandardMaterial` with black `color`, roughness 1, the pattern in `emissive_map` and
+emissive white. Measured with a dim hemisphere light: white squares >= 0.9, black <= 0.05
+of full scale (`tests/test_vision_targets.py`).
+
+## How a course uses it
+
+1. **Calibration**: `python/examples/vision/calibration_bench/`: render a set with known
+   intrinsics, distortion and poses (threepp), calibrate it with plain OpenCV, compare.
+2. **Pose estimation**: place a board with `place_object(board.mesh, cam, rvec, tvec,
+   object_to_local=board.object_to_mesh)`, render, `cv2.solvePnP`, compare with `rvec, tvec`.
+3. **Detection datasets**: tag meshes with `set_class_id`, render many randomised frames,
+   feed `rgb, instance_ids, class_ids` to `labels.DatasetWriter`, train YOLO on it.
+4. **Image formation**: `raw.bayer_mosaic` -> `raw.demosaic_bilinear` -> `raw.psnr` on a
+   render and on `raw.zone_plate()`; see why fine detail turns into false colour.
+
+The colour frame is display-referred 8-bit: a RAW built from it is a model of the mosaic,
+not of a sensor's raw numbers (see the `raw` docstring).
