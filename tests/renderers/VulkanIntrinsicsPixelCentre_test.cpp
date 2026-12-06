@@ -12,15 +12,15 @@
 // at (col, row)), must be where the ball was put.
 //
 // A principal point half a pixel off puts every ball half a pixel off, and fails
-// this against a tolerance of a fifth. Three cameras, so the convention holds
-// where cx, cy are not simply the centre:
+// this against a tolerance of a fifth. Four cameras, so the convention holds
+// where cx, cy are not simply the centre and under both lens models:
 //
 //   * centred sensor;
 //   * an off-centre sensor (PerspectiveCamera::filmOffset, carried through the
 //     projection's skew terms);
-//   * a Brown-Conrady lens: the lens pass takes its centre from the same
-//     projection, so a ball put on the IDEAL pixel (u, v) must appear at
-//     fx * x_d + cx, with OpenCV's x_d for x = (u - cx) / fx.
+//   * a Brown-Conrady lens, and a fisheye one: the lens pass takes its centre
+//     from the same projection, so a ball put on the IDEAL pixel (u, v) must
+//     appear at fx * x_d + cx, with OpenCV's x_d for x = (u - cx) / fx.
 //
 // The unjittered raster (4x MSAA, no upscaler) is used, so the frame is steady
 // and the sample pattern is symmetric about the pixel centre. Run standalone or
@@ -89,9 +89,23 @@ namespace {
         return true;
     }
 
-    // OpenCV's Brown-Conrady forward map of a normalised ideal point.
+    // OpenCV's forward map of a normalised ideal point: Brown-Conrady (k1, k2, p1, p2, k3)
+    // or cv::fisheye (k1..k4 over the incidence angle theta = atan(r)).
     void distort(const LensDistortion& d, double x, double y, double& xd, double& yd) {
         const double r2 = x * x + y * y;
+        if (d.model == LensModel::Fisheye) {
+            const double r = std::sqrt(r2);
+            if (r < 1e-12) {
+                xd = x;
+                yd = y;
+                return;
+            }
+            const double th = std::atan(r), t2 = th * th;
+            const double thD = th * (1.0 + t2 * (d.k1 + t2 * (d.k2 + t2 * (d.k3 + t2 * d.k4))));
+            xd = x * thD / r;
+            yd = y * thD / r;
+            return;
+        }
         const double radial = 1.0 + d.k1 * r2 + d.k2 * r2 * r2 + d.k3 * r2 * r2 * r2;
         xd = x * radial + 2.0 * d.p1 * x * y + d.p2 * (r2 + 2.0 * x * x);
         yd = y * radial + d.p1 * (r2 + 2.0 * y * y) + 2.0 * d.p2 * x * y;
@@ -212,6 +226,17 @@ int main() {
         bc.p2 = -0.0006f;
         renderer.setLensDistortion(bc);
         runCase("Brown-Conrady lens (k1 -0.20, k2 0.05, p1, p2)", &bc);
+        renderer.setLensDistortion(LensDistortion{});
+    }
+
+    // A fisheye (cv::fisheye, Kannala-Brandt): the distorted radius is the incidence angle,
+    // in fx units, about the same principal point. The balls sit inside the primary view.
+    {
+        LensDistortion fe;
+        fe.model = LensModel::Fisheye;
+        fe.k1 = 0.03f;
+        renderer.setLensDistortion(fe);
+        runCase("fisheye lens (equidistant, k1 0.03)", &fe);
         renderer.setLensDistortion(LensDistortion{});
     }
 
