@@ -231,6 +231,7 @@ set(publicHeaders
 
         "threepp/utils/BufferGeometryUtils.hpp"
         "threepp/utils/BVH.hpp"
+        "threepp/utils/ClusterBuilder.hpp"
         "threepp/utils/ImageUtils.hpp"
         "threepp/utils/Log.hpp"
         "threepp/utils/StringUtils.hpp"
@@ -692,6 +693,7 @@ set(sources
         "threepp/utils/Base64.cpp"
         "threepp/utils/BufferGeometryUtils.cpp"
         "threepp/utils/BVH.cpp"
+        "threepp/utils/ClusterBuilder.cpp"
         "threepp/utils/ImageUtils.cpp"
         "threepp/utils/Log.cpp"
         "threepp/utils/StbImageWrite.cpp"
