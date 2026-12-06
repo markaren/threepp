@@ -14209,6 +14209,10 @@ class VulkanRenderer:
         """
         Camera exposure triplet (used while physical_camera is on): f-number, shutter seconds, ISO.
         """
+    def set_chromatic_aberration(self, enabled: bool = True, red: typing.SupportsFloat | typing.SupportsIndex = 0.0, blue: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        Lateral (transverse) chromatic aberration: the red / blue image is magnified about the principal point by (1 + red) / (1 + blue) relative to green; typical lenses sit around +-0.001..0.004. Composes with the lens distortion and the fisheye. Green is untouched (bit-identical), and the AOV labels follow it. Default off.
+        """
     def set_class_id(self, object: Object3D, class_id: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
         Tag an object with a semantic class id (0..255) for read_class_ids(). Objects sharing a class id share a semantic label.
@@ -14275,6 +14279,10 @@ class VulkanRenderer:
         """
         OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's (k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). Applied to BOTH the displayed image and the AOV readback, so segmentation/depth labels stay aligned with the distorted pixels. 'fisheye' renders the camera's own pinhole (sharp centre, the camera's fov sets the fisheye's focal length) plus up to four side views for the wider field, resampled per output ray: full resolution, past 90 degrees off axis, at roughly 1.7x (139 deg, 16:9) to 2.5x (180 deg) extra pixels. Default 'none' (pinhole, zero cost).
         """
+    def set_rolling_shutter(self, enabled: bool = True, readout: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
+        """
+        Rolling shutter: row y is read (y/(H-1) - 0.5) * readout frame intervals from the rendered instant, so moving things lean and propellers bend. readout is the row scan time as a fraction of the frame interval (0 = global shutter). Gathered from one frame along its motion vectors: an approximation that tears briefly at occlusion edges, and the sky (no motion vectors) does not shear. The AOV readback applies the same displacement, so labels stay on their pixels. Not applied to a 'fisheye' lens. Headless, step the scene once per render() with set_flush_frames(1): the repeated frames of an unchanged scene carry no motion. Default off.
+        """
     def set_scissor(self, x: typing.SupportsInt | typing.SupportsIndex, y: typing.SupportsInt | typing.SupportsIndex, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     def set_scissor_test(self, enabled: bool) -> None:
@@ -14333,6 +14341,10 @@ class VulkanRenderer:
         """
     def set_viewport(self, x: typing.SupportsInt | typing.SupportsIndex, y: typing.SupportsInt | typing.SupportsIndex, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
+    def set_vignetting(self, enabled: bool = True, natural: typing.SupportsFloat | typing.SupportsIndex = 1.0, mechanical: typing.SupportsFloat | typing.SupportsIndex = 0.0, radius: typing.SupportsFloat | typing.SupportsIndex = 0.5) -> None:
+        """
+        Lens vignetting, applied in linear light before the sensor noise (a dimmer corner carries relatively more shot noise, as on a real sensor). natural: 0..1 weight of the cos^4 law (1 = physical); mechanical: 0..1 fraction of the light the lens barrel clips at the farthest corner; radius: 0..1 normalised radius where that loss begins (1 = corner). Moves no pixel, so the AOV labels are unchanged. Default off.
+        """
     def set_white_balance(self, temperature: typing.SupportsFloat | typing.SupportsIndex = 6500.0, tint: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
         Scene-illuminant white balance: Kelvin on the Planckian locus (6500 = neutral = off), tint green(-)/magenta(+).
@@ -14391,6 +14403,11 @@ class VulkanRenderer:
     def camera_intrinsics(self) -> dict:
         """
         Pinhole intrinsics in RENDER-extent pixels (top-left origin, OpenCV convention) as a dict fx/fy/cx/cy/width/height. Derived from the camera's own film gauge and focal length -- set a real camera with `cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. Valid after the first render.
+        """
+    @property
+    def chromatic_aberration(self) -> dict:
+        """
+        Current chromatic-aberration settings as a dict.
         """
     @property
     def count_rays(self) -> bool:
@@ -14814,6 +14831,11 @@ class VulkanRenderer:
     def restir_di(self, arg1: bool) -> None:
         ...
     @property
+    def rolling_shutter(self) -> dict:
+        """
+        Current rolling-shutter settings as a dict.
+        """
+    @property
     def scene_capture(self) -> bool:
         """
         Toggle scene-only swapchain capture (post-TAA, pre-overlay). When on, read it via read_scene_pixels(); off = no cost.
@@ -14987,6 +15009,11 @@ class VulkanRenderer:
     @unlit_fog_scatter.setter
     def unlit_fog_scatter(self, arg1: bool) -> None:
         ...
+    @property
+    def vignetting(self) -> dict:
+        """
+        Current vignetting settings as a dict.
+        """
 class WaterProperties:
     """
     Iso-velocity water: Mackenzie (1981) sound speed, Francois & Garrison (1982) absorption.

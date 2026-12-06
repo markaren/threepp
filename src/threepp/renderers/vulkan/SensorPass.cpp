@@ -30,13 +30,24 @@ namespace threepp::vulkan {
             float darkElectrons;// 72
             float prnu;         // 76
             float isoGain;      // 80
-            float pad[3];       // 84 → 96
+            float vigNatural;   // 84
+            float vigMechanical;// 88
+            float vigRadius;    // 92
+            float caRed;        // 96
+            float caBlue;       // 100
+            float rsReadout;    // 104
+            float pad;          // 108 → 112
         };
-        static_assert(sizeof(SensorPush) == 96, "push constants must match sensor_image.comp");
+        // 112 bytes: inside the 128 every Vulkan implementation guarantees
+        // (maxPushConstantsSize), so no uniform block is needed for these.
+        static_assert(sizeof(SensorPush) == 112, "push constants must match sensor_image.comp");
 
-        constexpr uint32_t kFlagDistort = 1u;
-        constexpr uint32_t kFlagNoise   = 2u;
-        constexpr uint32_t kFlagRig     = 4u;
+        constexpr uint32_t kFlagDistort  = 1u;
+        constexpr uint32_t kFlagNoise    = 2u;
+        constexpr uint32_t kFlagRig      = 4u;
+        constexpr uint32_t kFlagVignette = 8u;
+        constexpr uint32_t kFlagChroma   = 16u;
+        constexpr uint32_t kFlagRolling  = 32u;
 
         // Mirror of sensor_image.comp's RigUbo (std140).
         struct RigUboData {
@@ -53,6 +64,7 @@ namespace threepp::vulkan {
         snapshot_.resize(framesInFlight_);
         boundDst_.assign(framesInFlight_, 0);
         boundFaces_.assign(framesInFlight_, {});
+        boundMotion_.assign(framesInFlight_, 0);
         createPipeline();
         createDescriptorPool();
         rigUbo_.resize(framesInFlight_);
@@ -95,6 +107,7 @@ namespace threepp::vulkan {
         width_ = height_ = 0;
         boundDst_.assign(framesInFlight_, 0);
         boundFaces_.assign(framesInFlight_, {});
+        boundMotion_.assign(framesInFlight_, 0);
     }
 
     void SensorPass::createPipeline() {
@@ -114,7 +127,7 @@ namespace threepp::vulkan {
         check(vkCreateSampler(ctx_.device(), &sci, nullptr, &sampler_),
               "vkCreateSampler(sensorPass)");
 
-        VkDescriptorSetLayoutBinding b[4]{};
+        VkDescriptorSetLayoutBinding b[5]{};
         b[0].binding         = 0;
         b[0].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         b[0].descriptorCount = 1;
@@ -132,9 +145,14 @@ namespace threepp::vulkan {
         b[3].descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         b[3].descriptorCount = 1;
         b[3].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+        // The rolling shutter's motion G-buffer (read with texelFetch).
+        b[4].binding         = 4;
+        b[4].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        b[4].descriptorCount = 1;
+        b[4].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
         VkDescriptorSetLayoutCreateInfo dlci{};
         dlci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        dlci.bindingCount = 4;
+        dlci.bindingCount = 5;
         dlci.pBindings    = b;
         check(vkCreateDescriptorSetLayout(ctx_.device(), &dlci, nullptr, &dsLayout_),
               "vkCreateDescriptorSetLayout(sensorPass)");
@@ -159,7 +177,7 @@ namespace threepp::vulkan {
     void SensorPass::createDescriptorPool() {
         VkDescriptorPoolSize sizes[3]{};
         sizes[0].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        sizes[0].descriptorCount = framesInFlight_ * (1u + lensrig::kFaceCount);
+        sizes[0].descriptorCount = framesInFlight_ * (2u + lensrig::kFaceCount);
         sizes[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         sizes[1].descriptorCount = framesInFlight_;
         sizes[2].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -254,6 +272,13 @@ namespace threepp::vulkan {
             w.pImageInfo      = faceI;
             vulkan::updateDescriptorSets(d, 1, &w, 0, nullptr);
             boundFaces_[f].fill(0);
+            // The motion slot likewise: valid, and unread while the rolling
+            // shutter is off.
+            w.dstBinding      = 4;
+            w.descriptorCount = 1;
+            w.pImageInfo      = &srcI;
+            vulkan::updateDescriptorSets(d, 1, &w, 0, nullptr);
+            boundMotion_[f] = 0;
         }
     }
 
@@ -327,6 +352,29 @@ namespace threepp::vulkan {
             boundFaces_[frame][f] = serial;
         }
         std::memcpy(rigUboMapped_[frame], &ubo, sizeof(ubo));
+
+        // The rolling shutter's motion G-buffer, or the snapshot standing in
+        // (the motion images are re-created with the swapchain, so a slot
+        // left on one would name a dead view, as with the faces above).
+        {
+            const bool     live   = p.rsActive && p.motionView != VK_NULL_HANDLE;
+            const uint64_t serial = live ? imageViewSerial(p.motionView) : 0u;
+            if (boundMotion_[frame] != serial) {
+                VkDescriptorImageInfo mi{};
+                mi.sampler     = sampler_;
+                mi.imageView   = live ? p.motionView : snapshot_[frame].view;
+                mi.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                VkWriteDescriptorSet w{};
+                w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                w.dstSet          = sets_[frame];
+                w.dstBinding      = 4;
+                w.descriptorCount = 1;
+                w.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                w.pImageInfo      = &mi;
+                vulkan::updateDescriptorSets(ctx_.device(), 1, &w, 0, nullptr);
+                boundMotion_[frame] = serial;
+            }
+        }
         return true;
     }
 
@@ -350,7 +398,9 @@ namespace threepp::vulkan {
         pc.width     = width;
         pc.height    = height;
         pc.flags     = (p.distortActive ? kFlagDistort : 0u) | (p.noiseActive ? kFlagNoise : 0u) |
-                       (p.rigActive ? kFlagRig : 0u);
+                       (p.rigActive ? kFlagRig : 0u) | (p.vignetteActive ? kFlagVignette : 0u) |
+                       (p.caActive ? kFlagChroma : 0u) |
+                       (p.rsActive && p.motionView != VK_NULL_HANDLE ? kFlagRolling : 0u);
         pc.lensModel = p.lensModel;
         std::memcpy(pc.normK, p.normK, sizeof(pc.normK));
         std::memcpy(pc.radial, p.radial, sizeof(pc.radial));
@@ -362,6 +412,12 @@ namespace threepp::vulkan {
         pc.darkElectrons = p.darkElectrons;
         pc.prnu          = p.prnu;
         pc.isoGain       = p.isoGain;
+        pc.vigNatural    = p.vigNatural;
+        pc.vigMechanical = p.vigMechanical;
+        pc.vigRadius     = p.vigRadius;
+        pc.caRed         = p.caRed;
+        pc.caBlue        = p.caBlue;
+        pc.rsReadout     = p.rsReadout;
 
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLayout_, 0, 1,

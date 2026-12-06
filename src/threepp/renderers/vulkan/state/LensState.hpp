@@ -26,6 +26,12 @@ namespace threepp::vulkan::impl {
         // frame while noise is on; resetSensorNoise() rewinds it so the same
         // seed replays the same sequence from the top of an episode.
         uint32_t sensorNoiseFrame_ = 0u;
+        // Vignetting, lateral chromatic aberration and rolling shutter: the
+        // rest of the camera's image formation, applied by the same pass.
+        // All default to off, and off they leave the pass's activity alone.
+        VulkanRenderer::Vignetting          vignetting_{};
+        VulkanRenderer::ChromaticAberration chromaticAberration_{};
+        VulkanRenderer::RollingShutter      rollingShutter_{};
 
         // Overscan factor for the lens warp: the scene is rendered with the
         // frustum widened by this much so barrel distortion has real geometry

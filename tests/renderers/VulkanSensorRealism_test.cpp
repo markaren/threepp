@@ -1,0 +1,515 @@
+// VulkanSensorRealism_test — analytic checks for the camera-realism stages of
+// the Vulkan sensor pass: vignetting, lateral chromatic aberration and rolling
+// shutter (VulkanRenderer::setVignetting / setChromaticAberration /
+// setRollingShutter, sensor_image.comp).
+//
+// Each effect has a closed form, so each is checked against it rather than
+// against a golden image:
+//
+//   * vignetting: a uniform field divided by the same field unvignetted is
+//     V = cos^4(theta) (natural) and 1 - m * smoothstep(r, 1, rho)
+//     (mechanical), with theta from the reported intrinsics;
+//   * chromatic aberration: a small disc at radius r from the principal point
+//     moves to r(1 + red) in red and r(1 + blue) in blue, and green does not
+//     change by a single bit;
+//   * rolling shutter: a bar moving delta pixels per frame leans by
+//     delta * readout / (H - 1) pixels per row, in the direction of motion
+//     for the rows read later (that sign is the physics: a row read later sees
+//     the object further along), the middle row is the rendered instant, and
+//     the instance-id AOV leans with it.
+//
+// And all three must leave the default image byte-identical while off.
+//
+// The unjittered raster (MSAA, no upscaler, fixed exposure) is used
+// throughout, so the same frame twice is the same bytes. Run standalone or via
+// CTest; exits 42 (CTest "Skipped") without a Vulkan GPU. An optional first
+// argument names a directory to write the frames into (PPM), for looking at.
+
+#include "threepp/threepp.hpp"
+
+#include "threepp/geometries/BoxGeometry.hpp"
+#include "threepp/geometries/SphereGeometry.hpp"
+#include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/renderers/VulkanRenderer.hpp"
+#include "vulkan_test_util.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <vector>
+
+using namespace threepp;
+using vktest::kSkipCode;
+
+namespace {
+
+    constexpr int kW = 320, kH = 240;// 4:3
+
+    using vktest::check;
+    using vktest::failures;
+    using Pixels = std::vector<unsigned char>;
+
+    std::filesystem::path gDumpDir;
+
+    void dump(const Pixels& px, const char* name) {
+        if (gDumpDir.empty() || px.size() < static_cast<size_t>(kW) * kH * 3) return;
+        vktest::writePpm(gDumpDir / (std::string(name) + ".ppm"), px, kW, kH);
+    }
+
+    void checkNear(double got, double want, double tol, const std::string& what) {
+        const bool ok = std::abs(got - want) <= tol;
+        std::printf("  %s %s (got %.4f, want %.4f, tol %.4f)\n", ok ? "[ ok ]" : "[FAIL]", what.c_str(), got,
+                    want, tol);
+        if (!ok) ++failures;
+    }
+
+    // "n bytes differ, by at most m": what an identity check failed by.
+    std::string diffStats(const Pixels& a, const Pixels& b, int stride = 1, int offset = 0) {
+        if (a.size() != b.size()) return "sizes differ";
+        size_t n = 0;
+        int    worst = 0;
+        for (size_t i = offset; i < a.size(); i += stride) {
+            const int d = std::abs(int(a[i]) - int(b[i]));
+            n += d != 0;
+            worst = std::max(worst, d);
+        }
+        return std::to_string(n) + " bytes differ, by at most " + std::to_string(worst);
+    }
+
+    double lin(const Pixels& px, int x, int y, int ch) {
+        return vktest::srgbByteToLinear(px[(static_cast<size_t>(y) * kW + x) * 3 + ch]);
+    }
+
+    std::shared_ptr<MeshStandardMaterial> emissive(float level) {
+        auto m = MeshStandardMaterial::create();
+        m->color = Color(0.f, 0.f, 0.f);// MeshBasic is lit here: black albedo + emissive is flat
+        m->emissive = Color(level, level, level);
+        m->emissiveIntensity = 1.f;
+        m->roughness = 1.f;
+        m->metalness = 0.f;
+        return m;
+    }
+
+}// namespace
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc > 1) {
+        gDumpDir = argv[1];
+        std::filesystem::create_directories(gDumpDir);
+    }
+
+    auto gpu = vktest::openHeadlessVulkan("VulkanSensorRealism_test", kW, kH);
+    if (!gpu) return kSkipCode;
+    VulkanRenderer& renderer = *gpu.renderer;
+    vktest::pinNativeOutput(renderer);
+    renderer.setGbufferMsaa(2);// > 1 without an upscaler: the jitter is gated off
+
+    // About 70 degrees across a 4:3 frame.
+    const float hfov = 70.f * 3.14159265f / 180.f;
+    const float vfov = 2.f * std::atan(std::tan(hfov * 0.5f) * kH / kW) * 180.f / 3.14159265f;
+    PerspectiveCamera camera(vfov, static_cast<float>(kW) / kH, 0.1f, 100.f);
+
+    Scene scene;
+    scene.background = Color(0.f, 0.f, 0.f);
+
+    // render() + readRGBPixels() a few times: the readback is only steady
+    // once the render/readback cadence is (VulkanCameraModel_test).
+    auto grab = [&](int frames = 8) {
+        Pixels px;
+        for (int i = 0; i < frames; ++i) {
+            // The last frame from a fresh temporal history, so frames that
+            // are compared byte for byte do not carry different histories.
+            if (i == frames - 1) renderer.resetTemporalHistory();
+            renderer.render(scene, camera);
+            px = renderer.readRGBPixels();
+        }
+        return px;
+    };
+
+    renderer.render(scene, camera);
+    const auto K = renderer.cameraIntrinsics();
+    std::printf("intrinsics: fx=%.2f fy=%.2f cx=%.2f cy=%.2f\n", K.fx, K.fy, K.cx, K.cy);
+
+    // ── Off is off ──────────────────────────────────────────────────────────
+    std::printf("default off:\n");
+    {
+        auto ball = Mesh::create(SphereGeometry::create(0.6f, 32, 16), emissive(0.6f));
+        ball->position.set(0.4f, -0.2f, -4.f);
+        scene.add(ball);
+        scene.background = Color(0.2f, 0.25f, 0.3f);
+        const auto untouched = grab(12);
+        check(untouched.size() == static_cast<size_t>(kW) * kH * 3, "readback");
+        {
+            const auto again = grab();
+            check(again == untouched, "baseline: the unjittered frame is frame-invariant (" +
+                                              diffStats(again, untouched) + ")");
+        }
+
+        // Disabled with non-default values: still off.
+        renderer.setVignetting({false, 0.3f, 0.7f, 0.2f});
+        renderer.setChromaticAberration({false, 0.01f, -0.01f});
+        renderer.setRollingShutter({false, 0.5f});
+        {
+            const auto off = grab();
+            check(off == untouched, "all three disabled (non-default values) -> byte-identical (" +
+                                            diffStats(off, untouched) + ")");
+        }
+
+        // On, then off again: back to the same bytes.
+        renderer.setVignetting({true, 1.f, 0.3f, 0.4f});
+        renderer.setChromaticAberration({true, 0.01f, -0.01f});
+        renderer.setRollingShutter({true, 1.f});
+        const auto on = grab();
+        check(on != untouched, "enabled -> the frame changes");
+        renderer.setVignetting({});
+        renderer.setChromaticAberration({});
+        renderer.setRollingShutter({});
+        {
+            const auto off = grab();
+            check(off == untouched, "disabled again -> byte-identical to the untouched frame (" +
+                                            diffStats(off, untouched) + ")");
+        }
+        scene.remove(*ball);
+    }
+
+    // ── Vignetting ──────────────────────────────────────────────────────────
+    // A uniform field (the background) divided, pixel by pixel, by the same
+    // frame without vignetting: the ratio in linear light IS V.
+    std::printf("vignetting:\n");
+    {
+        scene.background = Color(0.7f, 0.7f, 0.7f);
+        const auto ref = grab(12);
+        std::printf("  reference level at the centre: %d/255\n", ref[(static_cast<size_t>(kH / 2) * kW + kW / 2) * 3 + 1]);
+
+        auto ratioAt = [&](const Pixels& img, int x, int y) {
+            // 3x3 average, green channel, linear light.
+            double a = 0, b = 0;
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int xx = std::clamp(x + dx, 0, kW - 1), yy = std::clamp(y + dy, 0, kH - 1);
+                    a += lin(img, xx, yy, 1);
+                    b += lin(ref, xx, yy, 1);
+                }
+            return a / b;
+        };
+        auto expectAt = [&](int x, int y, auto&& law) {
+            double s = 0;
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int xx = std::clamp(x + dx, 0, kW - 1), yy = std::clamp(y + dy, 0, kH - 1);
+                    s += law(xx + 0.5, yy + 0.5);
+                }
+            return s / 9.0;
+        };
+        auto cos4 = [&](double x, double y) {
+            const double tx = (x - K.cx) / K.fx, ty = (y - K.cy) / K.fy;
+            const double c2 = 1.0 / (1.0 + tx * tx + ty * ty);
+            return c2 * c2;
+        };
+        const double farCorner = std::hypot(std::max<double>(K.cx, kW - K.cx), std::max<double>(K.cy, kH - K.cy));
+        auto rhoOf = [&](double x, double y) { return std::hypot(x - K.cx, y - K.cy) / farCorner; };
+
+        // Natural: cos^4.
+        renderer.setVignetting({true, 1.f, 0.f, 0.5f});
+        const auto nat = grab();
+        dump(ref, "vignette_ref");
+        dump(nat, "vignette_natural");
+        checkNear(ratioAt(nat, kW / 2, kH / 2), expectAt(kW / 2, kH / 2, cos4), 0.02, "natural: V(centre) = cos^4 ~ 1");
+        checkNear(ratioAt(nat, 1, 1) / expectAt(1, 1, cos4), 1.0, 0.02, "natural: V(corner) / cos^4(theta_corner)");
+        std::printf("    corner cos^4(theta) = %.4f\n", expectAt(1, 1, cos4));
+        checkNear(ratioAt(nat, kW - 2, kH - 2) / expectAt(kW - 2, kH - 2, cos4), 1.0, 0.02,
+                  "natural: V(opposite corner) / cos^4");
+        checkNear(ratioAt(nat, kW - 2, kH / 2) / expectAt(kW - 2, kH / 2, cos4), 1.0, 0.02,
+                  "natural: V(right edge midpoint) / cos^4");
+        checkNear(ratioAt(nat, kW / 2, 1) / expectAt(kW / 2, 1, cos4), 1.0, 0.02,
+                  "natural: V(top edge midpoint) / cos^4");
+
+        // Mechanical only.
+        constexpr float kMech = 0.5f, kRad = 0.5f;
+        renderer.setVignetting({true, 0.f, kMech, kRad});
+        const auto mech = grab();
+        dump(mech, "vignette_mechanical");
+        auto mechLaw = [&](double x, double y) {
+            const double r = rhoOf(x, y);
+            const double t = std::clamp((r - kRad) / (1.0 - kRad), 0.0, 1.0);
+            return 1.0 - kMech * t * t * (3.0 - 2.0 * t);
+        };
+        int insideOff = 0;
+        for (int y = 0; y < kH; ++y)
+            for (int x = 0; x < kW; ++x) {
+                if (rhoOf(x + 0.5, y + 0.5) >= kRad) continue;
+                for (int ch = 0; ch < 3; ++ch) {
+                    const size_t i = (static_cast<size_t>(y) * kW + x) * 3 + ch;
+                    if (mech[i] != ref[i]) ++insideOff;
+                }
+            }
+        check(insideOff == 0, "mechanical: exactly 1 inside the radius (" + std::to_string(insideOff) +
+                                      " channel bytes differ)");
+        // Monotone non-increasing along the diagonal (to 8-bit quantisation).
+        bool monotone = true;
+        double prev = 2.0;
+        for (int i = 0; i <= 100; ++i) {
+            const int x = std::clamp(static_cast<int>(std::lround(K.cx + (0.5 - K.cx) * i / 100.0)), 0, kW - 1);
+            const int y = std::clamp(static_cast<int>(std::lround(K.cy + (0.5 - K.cy) * i / 100.0)), 0, kH - 1);
+            const double r = lin(mech, x, y, 1) / lin(ref, x, y, 1);
+            if (r > prev + 0.01) monotone = false;
+            prev = std::min(prev, r);
+        }
+        check(monotone, "mechanical: monotone non-increasing from the centre to the corner");
+        checkNear(ratioAt(mech, 0, 0) / expectAt(0, 0, mechLaw), 1.0, 0.02,
+                  "mechanical: V(corner) / (1 - m * smoothstep(r, 1, rho))");
+        std::printf("    corner law = %.4f (1 - mechanical = %.2f at rho = 1)\n", expectAt(0, 0, mechLaw), 1.0 - kMech);
+
+        renderer.setVignetting({});
+    }
+
+    // ── Lateral chromatic aberration ────────────────────────────────────────
+    std::printf("chromatic aberration:\n");
+    {
+        scene.background = Color(0.f, 0.f, 0.f);
+        constexpr float kD = 5.f;
+        const float pxR = 4.f * kD / K.fx;// ~4 px disc radius
+        struct Target {
+            float u, v;
+        };
+        const std::vector<Target> targets = {
+                {K.cx + 120.f, K.cy}, {K.cx, K.cy - 90.f}, {K.cx - 100.f, K.cy + 70.f}, {K.cx + 60.f, K.cy + 60.f}};
+        std::vector<std::shared_ptr<Mesh>> discs;
+        for (const auto& t : targets) {
+            auto m = Mesh::create(SphereGeometry::create(pxR, 24, 12), emissive(0.8f));
+            m->position.set((t.u - K.cx) / K.fx * kD, -(t.v - K.cy) / K.fy * kD, -kD);
+            scene.add(m);
+            discs.push_back(m);
+        }
+        const auto ref = grab(12);
+
+        constexpr float kRed = 0.01f, kBlue = -0.012f;
+        renderer.setChromaticAberration({true, kRed, kBlue});
+        const auto ca = grab();
+        dump(ref, "ca_ref");
+        dump(ca, "ca_on");
+
+        // Intensity centroid of one channel in a window, in continuous pixel
+        // coordinates (pixel i spans [i, i + 1]).
+        auto centroid = [&](const Pixels& img, int ch, float u, float v, double& cx, double& cy) {
+            double s = 0, sx = 0, sy = 0;
+            for (int y = static_cast<int>(v) - 12; y <= static_cast<int>(v) + 12; ++y)
+                for (int x = static_cast<int>(u) - 12; x <= static_cast<int>(u) + 12; ++x) {
+                    if (x < 0 || y < 0 || x >= kW || y >= kH) continue;
+                    const double w = img[(static_cast<size_t>(y) * kW + x) * 3 + ch];
+                    s += w;
+                    sx += w * (x + 0.5);
+                    sy += w * (y + 0.5);
+                }
+            cx = s > 0 ? sx / s : 0;
+            cy = s > 0 ? sy / s : 0;
+            return s > 0;
+        };
+        for (const auto& t : targets) {
+            double rx, ry, ax, ay;
+            char what[160];
+            for (const auto& [ch, k, name] : {std::tuple<int, float, const char*>{0, kRed, "red"},
+                                              std::tuple<int, float, const char*>{2, kBlue, "blue"}}) {
+                const bool ok = centroid(ref, ch, t.u, t.v, rx, ry) && centroid(ca, ch, t.u, t.v, ax, ay);
+                const double r0 = std::hypot(rx - K.cx, ry - K.cy);
+                const double r1 = std::hypot(ax - K.cx, ay - K.cy);
+                std::snprintf(what, sizeof what, "disc at r = %.1f px: %s radius = r(1 %+.3f) = %.2f px", r0, name, k,
+                              r0 * (1.0 + k));
+                check(ok, "disc found");
+                checkNear(r1, r0 * (1.0 + k), 0.25, what);
+            }
+        }
+        bool greenSame = ref.size() == ca.size();
+        for (size_t i = 1; greenSame && i < ref.size(); i += 3) greenSame = ref[i] == ca[i];
+        check(greenSame, "green is bit-identical to the no-CA frame (" + diffStats(ref, ca, 3, 1) + ")");
+        {
+            const auto again = grab();
+            std::printf("    (CA frame vs itself a few frames later, green: %s)\n", diffStats(again, ca, 3, 1).c_str());
+        }
+
+        renderer.setChromaticAberration({});
+        for (auto& m : discs) scene.remove(*m);
+    }
+
+    // ── Rolling shutter ─────────────────────────────────────────────────────
+    std::printf("rolling shutter:\n");
+    {
+        scene.background = Color(0.f, 0.f, 0.f);
+        constexpr float kD = 5.f;
+        constexpr float kDelta = 16.f;// pixels per frame
+        constexpr float kBarPx = 28.f;// bar width in pixels
+        // Pixel sizes at the bar's FRONT face, so its edges land on pixel
+        // boundaries and no edge pixel is half covered at rest.
+        constexpr float kDepth = 0.02f;
+        const float pxToWorld = (kD - 0.5f * kDepth) / K.fx;
+        auto bar = Mesh::create(BoxGeometry::create(kBarPx * pxToWorld, 3.f * kD, kDepth), emissive(0.8f));
+        scene.add(bar);
+        renderer.setObjectInstanceId(*bar, 91u);
+
+        // Frame k puts the bar's centre at x0 + k * delta pixels: the motion
+        // G-buffer then holds exactly delta for its pixels.
+        auto run = [&](int frames, std::vector<VulkanRenderer::AOVReadback>* aovs) {
+            Pixels px;
+            const float x0 = K.cx - 90.f;
+            for (int k = 0; k < frames; ++k) {
+                const float u = x0 + static_cast<float>(k) * kDelta;
+                bar->position.set((u - K.cx) * pxToWorld, 0.f, -kD);
+                // The last frame without the TAA's history: at 16 px a frame
+                // the history leaves fading copies of the bar behind it, which
+                // is the resolve's business, not the sensor's.
+                if (k == frames - 1) renderer.resetTemporalHistory();
+                renderer.render(scene, camera);
+                px = renderer.readRGBPixels();
+                if (aovs && k == frames - 1)
+                    (void) renderer.readGBufferAOVs({VulkanRenderer::GBufferAOV::Ids}, *aovs);
+            }
+            return px;
+        };
+        constexpr int kFrames = 10;
+        // Left and right edges per row: 50% crossings of the bar's level.
+        auto edges = [&](const Pixels& img, int y, double& left, double& right) {
+            double peak = 0;
+            for (int x = 0; x < kW; ++x) peak = std::max(peak, lin(img, x, y, 1));
+            if (peak <= 0) return false;
+            const double half = 0.5 * peak;
+            left = right = -1;
+            for (int x = 1; x < kW; ++x) {
+                const double a = lin(img, x - 1, y, 1), b = lin(img, x, y, 1);
+                if (left < 0 && a < half && b >= half) left = x - 0.5 + (half - a) / (b - a);
+                if (a >= half && b < half) right = x - 0.5 + (a - half) / (a - b);
+            }
+            return left >= 0 && right >= 0;
+        };
+        auto fitSlope = [&](const Pixels& img, bool useLeft, double& slope) {
+            double sx = 0, sy = 0, sxx = 0, sxy = 0;
+            int n = 0;
+            for (int y = 8; y < kH - 8; ++y) {
+                double l, r;
+                if (!edges(img, y, l, r)) continue;
+                const double e = useLeft ? l : r;
+                sx += y;
+                sy += e;
+                sxx += double(y) * y;
+                sxy += y * e;
+                ++n;
+            }
+            if (n < 10) return false;
+            slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+            return true;
+        };
+
+        const auto still = run(kFrames, nullptr);
+        dump(still, "rs_off");
+        {
+            double l, r;
+            const bool ok = edges(still, kH / 2, l, r);
+            const double want = K.cx - 90.f + (kFrames - 1) * kDelta;
+            checkNear(ok ? 0.5 * (l + r) : -1, want, 1.0, "no rolling shutter: the bar sits where it was rendered");
+            double s = 1;
+            check(fitSlope(still, true, s) && std::abs(s) < 0.005, "no rolling shutter: the bar is upright");
+        }
+
+        renderer.setRollingShutter({true, 0.f});
+        check(run(kFrames, nullptr) == still, "readout 0 -> byte-identical to no rolling shutter");
+
+        for (const float readout : {1.f, 0.5f}) {
+            renderer.setRollingShutter({true, readout});
+            std::vector<VulkanRenderer::AOVReadback> aovs;
+            const auto rs = run(kFrames, &aovs);
+            dump(rs, readout == 1.f ? "rs_readout1" : "rs_readout05");
+            const double want = kDelta * readout / (kH - 1);
+            char what[160];
+            for (const bool left : {true, false}) {
+                double s = 0;
+                const bool ok = fitSlope(rs, left, s);
+                std::snprintf(what, sizeof what, "readout %.1f: %s edge leans %.4f px/row, want +%.4f (10%%)", readout,
+                              left ? "trailing" : "leading", s, want);
+                check(ok && std::abs(s - want) <= 0.1 * want, what);
+            }
+            double l0, r0, l1, r1;
+            const bool mid = edges(still, kH / 2, l0, r0) && edges(rs, kH / 2, l1, r1);
+            std::snprintf(what, sizeof what, "readout %.1f: middle row within 0.5 px of the rendered instant (%.2f, %.2f)",
+                          readout, mid ? l1 - l0 : 99.0, mid ? r1 - r0 : 99.0);
+            check(mid && std::abs(l1 - l0) <= 0.5 && std::abs(r1 - r0) <= 0.5, what);
+
+            // The labels lean with the colour, row by row.
+            const VulkanRenderer::AOVReadback* ids = nullptr;
+            for (const auto& a : aovs)
+                if (a.aov == VulkanRenderer::GBufferAOV::Ids) ids = &a;
+            check(ids && ids->width == kW && ids->height == kH, "ids AOV at the render extent");
+            if (ids && ids->width == kW && ids->height == kH) {
+                const auto* id32 = reinterpret_cast<const uint32_t*>(ids->data.data());
+                // Continuous coordinates: the ids span [idL, idR + 1), the
+                // colour's edges are its 50% crossings (an edge pixel the
+                // bar half covers is half bright and fully labelled).
+                double worst = 0;
+                int    rows  = 0;
+                for (int y = 0; y < kH; ++y) {
+                    int idL = -1, idR = -1;
+                    for (int x = 0; x < kW; ++x) {
+                        if (id32[(static_cast<size_t>(y) * kW + x) * 4 + 1] == 91u) {
+                            if (idL < 0) idL = x;
+                            idR = x;
+                        }
+                    }
+                    double cl, cr;
+                    if (idL < 0 || !edges(rs, y, cl, cr)) {
+                        worst = 99;
+                        continue;
+                    }
+                    const double d = std::max(std::abs(idL - cl), std::abs(idR + 1 - cr));
+                    if (d > 1.0)
+                        std::printf("    row %d: ids [%d, %d), colour [%.2f, %.2f)\n", y, idL, idR + 1, cl, cr);
+                    worst = std::max(worst, d);
+                    ++rows;
+                }
+                std::snprintf(what, sizeof what,
+                              "readout %.1f: instance-id edges match the colour edges on every row (worst %.2f px over %d rows)",
+                              readout, worst, rows);
+                check(worst <= 1.0 && rows == kH, what);
+            }
+        }
+
+        // A spinning propeller: only has to stay sane.
+        {
+            scene.remove(*bar);
+            auto prop = Mesh::create(BoxGeometry::create(3.f, 0.12f, 0.05f), emissive(0.8f));
+            prop->position.set(0.f, 0.f, -kD);
+            scene.add(prop);
+            renderer.setRollingShutter({true, 1.f});
+            Pixels px;
+            for (int k = 0; k < 12; ++k) {
+                prop->rotation.z = 0.35f * static_cast<float>(k);
+                renderer.render(scene, camera);
+                px = renderer.readRGBPixels();
+            }
+            dump(px, "rs_propeller");
+            std::vector<VulkanRenderer::AOVReadback> aovs;
+            const bool got = renderer.readGBufferAOVs({VulkanRenderer::GBufferAOV::Ids, VulkanRenderer::GBufferAOV::Depth}, aovs);
+            int lit = 0;
+            for (size_t i = 1; i < px.size(); i += 3) lit += px[i] > 60;
+            bool finite = got && aovs.size() == 2;
+            for (const auto& a : aovs)
+                if (a.aov == VulkanRenderer::GBufferAOV::Depth)
+                    for (size_t i = 0; i + 4 <= a.data.size(); i += 4) {
+                        float d;
+                        std::memcpy(&d, a.data.data() + i, 4);
+                        finite = finite && std::isfinite(d);
+                    }
+            check(px.size() == static_cast<size_t>(kW) * kH * 3 && lit > 100 && finite,
+                  "spinning propeller: a frame, the propeller in it (" + std::to_string(lit) +
+                          " px), finite AOVs");
+            scene.remove(*prop);
+        }
+        renderer.setRollingShutter({});
+    }
+
+    std::printf(failures == 0 ? "\nOK\n" : "\n%d CHECK(S) FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+}

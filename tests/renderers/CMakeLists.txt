@@ -567,6 +567,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # renderer, hence the same skip code.
     add_vulkan_test(VulkanCameraModel_test SRC)
 
+    # The sensor pass's camera realism: vignetting (cos^4 + mechanical), lateral
+    # chromatic aberration (red/blue magnification, green bit-identical) and the
+    # rolling shutter (row lean = motion x readout, labels lean with it), each
+    # against its closed form, plus byte-identity while they are off.
+    add_vulkan_test(VulkanSensorRealism_test SRC)
+
     # A vision sensor's near/far must bound the same quantity on both backends.
     # Both backends in ONE process, the Vulkan canvas first: that is what it
     # takes to compare a GL scan against a Vulkan one without serialising

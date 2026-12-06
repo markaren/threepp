@@ -2060,6 +2060,85 @@ namespace threepp_py {
                                            return o;
                                        },
                                        "Current sensor-noise settings as a dict.")
+                // ── Vignetting, lateral chromatic aberration, rolling shutter ──
+                .def("set_vignetting",
+                     [](PyVulkanRenderer& r, bool enabled, float natural, float mechanical, float radius) {
+                         VulkanRenderer::Vignetting v;
+                         v.enabled = enabled;
+                         v.natural = natural;
+                         v.mechanical = mechanical;
+                         v.radius = radius;
+                         r.native().setVignetting(v);
+                     },
+                     py::arg("enabled") = true, py::arg("natural") = 1.f, py::arg("mechanical") = 0.f,
+                     py::arg("radius") = 0.5f,
+                     "Lens vignetting, applied in linear light before the sensor noise (a dimmer "
+                     "corner carries relatively more shot noise, as on a real sensor). natural: "
+                     "0..1 weight of the cos^4 law (1 = physical); mechanical: 0..1 fraction of "
+                     "the light the lens barrel clips at the farthest corner; radius: 0..1 "
+                     "normalised radius where that loss begins (1 = corner). Moves no pixel, so "
+                     "the AOV labels are unchanged. Default off.")
+                .def_property_readonly("vignetting",
+                                       [](PyVulkanRenderer& r) {
+                                           const auto v = r.native().vignetting();
+                                           py::dict o;
+                                           o["enabled"] = v.enabled;
+                                           o["natural"] = v.natural;
+                                           o["mechanical"] = v.mechanical;
+                                           o["radius"] = v.radius;
+                                           return o;
+                                       },
+                                       "Current vignetting settings as a dict.")
+                .def("set_chromatic_aberration",
+                     [](PyVulkanRenderer& r, bool enabled, float red, float blue) {
+                         VulkanRenderer::ChromaticAberration a;
+                         a.enabled = enabled;
+                         a.red = red;
+                         a.blue = blue;
+                         r.native().setChromaticAberration(a);
+                     },
+                     py::arg("enabled") = true, py::arg("red") = 0.f, py::arg("blue") = 0.f,
+                     "Lateral (transverse) chromatic aberration: the red / blue image is magnified "
+                     "about the principal point by (1 + red) / (1 + blue) relative to green; typical "
+                     "lenses sit around +-0.001..0.004. Composes with the lens distortion and the "
+                     "fisheye. Green is untouched (bit-identical), and the AOV labels follow it. "
+                     "Default off.")
+                .def_property_readonly("chromatic_aberration",
+                                       [](PyVulkanRenderer& r) {
+                                           const auto a = r.native().chromaticAberration();
+                                           py::dict o;
+                                           o["enabled"] = a.enabled;
+                                           o["red"] = a.red;
+                                           o["blue"] = a.blue;
+                                           return o;
+                                       },
+                                       "Current chromatic-aberration settings as a dict.")
+                .def("set_rolling_shutter",
+                     [](PyVulkanRenderer& r, bool enabled, float readout) {
+                         VulkanRenderer::RollingShutter s;
+                         s.enabled = enabled;
+                         s.readout = readout;
+                         r.native().setRollingShutter(s);
+                     },
+                     py::arg("enabled") = true, py::arg("readout") = 1.f,
+                     "Rolling shutter: row y is read (y/(H-1) - 0.5) * readout frame intervals "
+                     "from the rendered instant, so moving things lean and propellers bend. "
+                     "readout is the row scan time as a fraction of the frame interval (0 = "
+                     "global shutter). Gathered from one frame along its motion vectors: an "
+                     "approximation that tears briefly at occlusion edges, and the sky (no "
+                     "motion vectors) does not shear. The AOV readback applies the same "
+                     "displacement, so labels stay on their pixels. Not applied to a 'fisheye' "
+                     "lens. Headless, step the scene once per render() with set_flush_frames(1): "
+                     "the repeated frames of an unchanged scene carry no motion. Default off.")
+                .def_property_readonly("rolling_shutter",
+                                       [](PyVulkanRenderer& r) {
+                                           const auto s = r.native().rollingShutter();
+                                           py::dict o;
+                                           o["enabled"] = s.enabled;
+                                           o["readout"] = s.readout;
+                                           return o;
+                                       },
+                                       "Current rolling-shutter settings as a dict.")
                 // ── Two-phase GPU occlusion culling ───────────────────────────
                 .def_property("occlusion_culling",
                               [](PyVulkanRenderer& r) { return r.native().occlusionCulling(); },

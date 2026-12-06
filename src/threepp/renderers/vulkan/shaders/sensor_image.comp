@@ -1,7 +1,8 @@
 #version 460
 
-// sensor_image.comp — the camera's final image formation: lens distortion and
-// sensor noise, applied to the FINISHED frame.
+// sensor_image.comp — the camera's final image formation: lens distortion,
+// lateral chromatic aberration, rolling shutter, vignetting and sensor noise,
+// applied to the FINISHED frame.
 //
 // WHY IT RUNS LAST. A lens bends everything the camera sees and a sensor
 // noises everything the lens projects. Anything applied earlier is only
@@ -26,11 +27,44 @@
 //
 // The source is a copy of the finished swapchain image (the caller snapshots
 // it), because a gather warp cannot run in place.
+//
+// ORDER OF OPERATIONS, per output (sensor) pixel, following the light from the
+// lens to the read-out electronics, each stage the gather inverse of a
+// physical one:
+//
+//   1. chromatic aberration: red and blue land at a magnification (1 + k)
+//      about the principal point relative to green, so the red / blue value
+//      at sensor position q is the green-equivalent image's at
+//      c + (q - c) / (1 + k). This is a property of the lens's image, so it
+//      comes FIRST in the gather (last in the light's path through the
+//      glass), before the distortion maps the position to the ideal pinhole
+//      image. Green takes no scale at all and stays bit-identical to a frame
+//      without aberration; the AOV labels follow green, so the readback needs
+//      no CA twin.
+//   2. lens mapping (lensUndistort): sensor position -> ideal pinhole uv.
+//   3. rolling shutter: row y is read tau(y) = (y/(H-1) - 0.5) * readout
+//      frame intervals after the rendered instant (the middle row IS the
+//      rendered instant). A surface moving with screen velocity v sits at
+//      x + v*tau at that time. The motion G-buffer holds m = prev - curr per
+//      frame, i.e. v = -m, so the rendered point that a later row sees at p is
+//      the one at x with x - m(x)*tau = p, i.e. x = p + m(x)*tau. This is a
+//      fixed point in x, displaced in the IDEAL image (the motion G-buffer is
+//      a pinhole's, overscan included), where the motion vectors live. See
+//      rollingShutterUv for the solve and its limits. The readback applies
+//      the same displacement to every AOV (VulkanRenderer.cpp), composed after
+//      the lens twin in this order.
+//   4. sample the snapshot.
+//   5. vignetting, in LINEAR light: the photosite collects V times the light.
+//   6. sensor noise, on that reduced signal: a vignetted corner collects fewer
+//      electrons and so carries relatively more shot noise, as on a real
+//      sensor. Vignetting after the noise would have scaled the noise down
+//      with the signal instead.
 
 #extension GL_GOOGLE_include_directive : enable
 
 #include "lens_distortion.glsl"// CPU twin: cameras/LensDistortion.hpp
 #include "sensor_noise.glsl"   // applySensorNoise
+#include "motion_prev_depth.glsl"// motionPrevDepth
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -48,9 +82,17 @@ layout(set = 0, binding = 3) uniform RigUbo {
     vec4  faceRect[4];// (u0, v0, 1/(u1-u0), 1/(v1-v0)) in the face's tan units
 } rig;
 
-#define SENSOR_FLAG_DISTORT 1u
-#define SENSOR_FLAG_NOISE   2u
-#define SENSOR_FLAG_RIG     4u
+// The primary's motion G-buffer (render extent, nearest via texelFetch), read
+// by the rolling shutter. Bound to the snapshot, and never read, while the
+// rolling shutter is off.
+layout(set = 0, binding = 4) uniform sampler2D motionTex;
+
+#define SENSOR_FLAG_DISTORT  1u
+#define SENSOR_FLAG_NOISE    2u
+#define SENSOR_FLAG_RIG      4u
+#define SENSOR_FLAG_VIGNETTE 8u
+#define SENSOR_FLAG_CHROMA   16u
+#define SENSOR_FLAG_ROLLING  32u
 
 // Must match lensrig::kBasis: each face's image x, image y (down) and forward,
 // in the camera's image coordinates.
@@ -119,55 +161,55 @@ layout(push_constant) uniform Pc {
     float darkElectrons;
     float prnu;
     float isoGain;
+
+    float vigNatural;   // weight of the cos^4 law
+    float vigMechanical;// fraction lost at the farthest corner
+    float vigRadius;    // normalised radius where the mechanical loss begins
+    float caRed;        // red magnification relative to green, minus 1
+    float caBlue;       // blue magnification relative to green, minus 1
+    float rsReadout;    // row scan time in frame intervals (0 = global shutter)
 } pc;
 
-void main() {
-    const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-    if (px.x >= int(pc.width) || px.y >= int(pc.height)) return;
-
-    const vec2 texel = 1.0 / vec2(float(pc.width), float(pc.height));
-    const vec2 uv    = (vec2(px) + 0.5) * texel;
-
+// The fisheye rig's colour for one output uv: the pixel's ray, then the view
+// that holds it — the primary while the ray lands inside its frame, else the
+// side face whose side of the primary frustum it leaves through. Twin of
+// lensrig::owner.
+vec3 rigSample(vec2 uv) {
+    const vec2 pd = (uv - pc.normK.zw) / pc.normK.xy;
+    const vec3 d  = fisheyeDirection(pc.radial, pd);
+    const vec2 fxy = pc.normK.xy, cxy = pc.normK.zw;
     vec2 srcUv = uv;
-    if ((pc.flags & SENSOR_FLAG_RIG) != 0u) {
-        // Fisheye: the pixel's ray, then the view that holds it — the
-        // primary while the ray lands inside its frame, else the side face
-        // whose side of the primary frustum it leaves through. Twin of
-        // lensrig::owner.
-        const vec2 pd = (uv - pc.normK.zw) / pc.normK.xy;
-        const vec3 d  = fisheyeDirection(pc.radial, pd);
-        const vec2 fxy = pc.normK.xy, cxy = pc.normK.zw;
-        if (d.z > 1e-6) {
-            srcUv = d.xy / d.z * fxy + cxy;
-        }
-        const bool inPrimary = d.z > 1e-6 && all(greaterThanEqual(srcUv, rig.margin.xy)) &&
-                               all(lessThanEqual(srcUv, vec2(1.0) - rig.margin.xy));
-        vec3 res;
-        if (inPrimary) {
-            res = sampleCatmullRom(srcTex, srcUv);
-        } else {
-            const float tanX = d.x > 0.0 ? (1.0 - cxy.x) / fxy.x : cxy.x / fxy.x;
-            const float tanY = d.y > 0.0 ? (1.0 - cxy.y) / fxy.y : cxy.y / fxy.y;
-            const int   f    = abs(d.x) * tanY >= abs(d.y) * tanX ? (d.x > 0.0 ? 0 : 1) : (d.y > 0.0 ? 2 : 3);
-            if ((rig.info.x & (1u << uint(f))) != 0u) {
-                const float dz = max(dot(d, kFaceF[f]), 1e-6);
-                const vec2  t  = vec2(dot(d, kFaceR[f]), dot(d, kFaceDn[f])) / dz;
-                const vec4  r  = rig.faceRect[f];
-                res = sampleFace(f, (t - r.xy) * r.zw);
-            } else {
-                // No face there this frame (its first frame, before its view
-                // exists): the primary's nearest edge.
-                if (d.z <= 1e-6) srcUv = vec2(d.x > 0.0 ? 1.0 : 0.0, d.y > 0.0 ? 1.0 : 0.0);
-                res = textureLod(srcTex, clamp(srcUv, vec2(0.0), vec2(1.0)), 0.0).rgb;
-            }
-        }
-        if ((pc.flags & SENSOR_FLAG_NOISE) != 0u) {
-            res = applySensorNoise(res, uvec2(px), pc.frameSeed, pc.fullWell, pc.readNoise,
-                                   pc.darkElectrons, pc.prnu, pc.isoGain);
-        }
-        imageStore(dstImg, px, vec4(clamp(res, 0.0, 1.0), 1.0));
-        return;
+    if (d.z > 1e-6) {
+        srcUv = d.xy / d.z * fxy + cxy;
     }
+    const bool inPrimary = d.z > 1e-6 && all(greaterThanEqual(srcUv, rig.margin.xy)) &&
+                           all(lessThanEqual(srcUv, vec2(1.0) - rig.margin.xy));
+    vec3 res;
+    if (inPrimary) {
+        res = sampleCatmullRom(srcTex, srcUv);
+    } else {
+        const float tanX = d.x > 0.0 ? (1.0 - cxy.x) / fxy.x : cxy.x / fxy.x;
+        const float tanY = d.y > 0.0 ? (1.0 - cxy.y) / fxy.y : cxy.y / fxy.y;
+        const int   f    = abs(d.x) * tanY >= abs(d.y) * tanX ? (d.x > 0.0 ? 0 : 1) : (d.y > 0.0 ? 2 : 3);
+        if ((rig.info.x & (1u << uint(f))) != 0u) {
+            const float dz = max(dot(d, kFaceF[f]), 1e-6);
+            const vec2  t  = vec2(dot(d, kFaceR[f]), dot(d, kFaceDn[f])) / dz;
+            const vec4  r  = rig.faceRect[f];
+            res = sampleFace(f, (t - r.xy) * r.zw);
+        } else {
+            // No face there this frame (its first frame, before its view
+            // exists): the primary's nearest edge.
+            if (d.z <= 1e-6) srcUv = vec2(d.x > 0.0 ? 1.0 : 0.0, d.y > 0.0 ? 1.0 : 0.0);
+            res = textureLod(srcTex, clamp(srcUv, vec2(0.0), vec2(1.0)), 0.0).rgb;
+        }
+    }
+    return res;
+}
+
+// Output uv -> the ideal (pinhole) uv in the snapshot: the lens mapping and
+// the overscan, or identity without a lens.
+vec2 idealUv(vec2 uv) {
+    vec2 srcUv = uv;
     if ((pc.flags & SENSOR_FLAG_DISTORT) != 0u) {
         // sensor pixel -> normalized distorted -> normalized ideal -> uv
         const vec2 pd = (uv - pc.normK.zw) / pc.normK.xy;
@@ -179,8 +221,138 @@ void main() {
             srcUv = pc.normK.zw + (srcUv - pc.normK.zw) / pc.overscan;
         }
     }
+    return srcUv;
+}
 
-    vec3 res = textureLod(srcTex, clamp(srcUv, vec2(0.0), vec2(1.0)), 0.0).rgb;
+// One motion G-buffer tap at a position in its own pixels (nearest, clamped):
+// xy = the motion in those pixels, image rows down (NDC y is up, hence the
+// flip), z = the surface's (previous) reverse-Z depth, larger = nearer.
+vec3 motionTap(vec2 x, ivec2 size) {
+    const ivec2 ip = clamp(ivec2(floor(x)), ivec2(0), size - 1);
+    const vec4  m  = texelFetch(motionTex, ip, 0);
+    return vec3(m.x * 0.5 * float(size.x), -m.y * 0.5 * float(size.y), motionPrevDepth(m));
+}
+
+// The rolling shutter's gather: the ideal uv a row read `tau` frame intervals
+// after the rendered instant sees at `srcUv`. Solves x = p + m(x)*tau (see
+// the header) from two starts and keeps the consistent one.
+//
+// Why not just iterate from x = p: the motion vectors live ON the moving
+// surface. A pixel just ahead of a moving object is background (m = 0), so the
+// iteration never leaves it and the object would never advance into the rows
+// read later. So one start is p itself and the other is p displaced by the
+// largest motion in a sparse neighbourhood (radii up to 32 motion pixels: a
+// displacement beyond that is missed and that edge stays put). Each start
+// takes one step, x = p + m(start)*tau, and is CONSISTENT when x - m(x)*tau
+// lands within a pixel of p. Both consistent: two surfaces reach p and the
+// nearer occludes. Neither: p is a disocclusion (the background a row should
+// reveal was hidden behind the object in the rendered frame), and the
+// farther candidate borrows nearby background, which tears on textured
+// backgrounds. Twin: rollingShutterSource in VulkanRenderer.cpp, which must
+// keep the same taps and rules.
+vec2 rollingShutterUv(vec2 srcUv, float tau) {
+    if (tau == 0.0) return srcUv;
+    const ivec2 ms = textureSize(motionTex, 0);
+    const vec2  p  = srcUv * vec2(ms);
+
+    vec2  mDil = vec2(0.0);
+    float best = 0.0;
+    const float kRadii[4] = float[4](2.0, 6.0, 14.0, 32.0);
+    for (int r = -1; r < 4; ++r) {
+        for (int k = 0; k < 8; ++k) {
+            if (r < 0 && k > 0) break;
+            const float rad = r < 0 ? 0.0 : kRadii[r];
+            const vec2  dir = vec2(float(k == 0 || k == 1 || k == 7) - float(k == 3 || k == 4 || k == 5),
+                                   float(k == 1 || k == 2 || k == 3) - float(k == 5 || k == 6 || k == 7));
+            const vec2  m   = motionTap(p + dir * rad, ms).xy;
+            const float len = dot(m, m);
+            if (len > best) {
+                best = len;
+                mDil = m;
+            }
+        }
+    }
+
+    const vec2 xA = p + motionTap(p + mDil * tau, ms).xy * tau;
+    const vec3 nA = motionTap(xA, ms);
+    const vec2 xB = p + motionTap(p, ms).xy * tau;
+    const vec3 nB = motionTap(xB, ms);
+    const bool okA = length(xA - nA.xy * tau - p) < 1.0;
+    const bool okB = length(xB - nB.xy * tau - p) < 1.0;
+    vec2 x;
+    if (okA && okB) {
+        x = nA.z >= nB.z ? xA : xB;// both land here: the nearer occludes
+    } else if (okA || okB) {
+        x = okA ? xA : xB;
+    } else {
+        x = nA.z <= nB.z ? xA : xB;// a disocclusion: the farther, background
+    }
+    return srcUv + (x - p) / vec2(ms);
+}
+
+// The full gather for one channel position: lens, then rolling shutter.
+vec3 gatherAt(vec2 uv, float tau) {
+    vec2 srcUv = idealUv(uv);
+    if ((pc.flags & SENSOR_FLAG_ROLLING) != 0u) srcUv = rollingShutterUv(srcUv, tau);
+    return textureLod(srcTex, clamp(srcUv, vec2(0.0), vec2(1.0)), 0.0).rgb;
+}
+
+// Vignetting at output uv, in linear light. theta is the angle at which the
+// pixel sees the lens's exit pupil, taken at the focal length (the image-side
+// chief ray, which is what the cos^4 law is about), so it is the same for
+// every lens model, fisheye included, and needs only the intrinsics. rho is
+// the distance from the principal point over the distance to the farthest
+// image corner, both in pixels.
+vec3 applyVignette(vec3 color, vec2 uv) {
+    const vec2  size = vec2(float(pc.width), float(pc.height));
+    const vec2  t    = (uv - pc.normK.zw) / pc.normK.xy;
+    const float c2   = 1.0 / (1.0 + dot(t, t));// cos^2(theta)
+    const vec2  dpx  = (uv - pc.normK.zw) * size;
+    const vec2  far  = max(pc.normK.zw, vec2(1.0) - pc.normK.zw) * size;
+    const float rho  = length(dpx) / max(length(far), 1e-6);
+    const float v    = mix(1.0, c2 * c2, pc.vigNatural) *
+                       (1.0 - pc.vigMechanical * smoothstep(pc.vigRadius, 1.0, rho));
+    vec3 o;
+    for (int ch = 0; ch < 3; ++ch) {
+        o[ch] = linearToSrgb1(srgbToLinear1(clamp(color[ch], 0.0, 1.0)) * v);
+    }
+    return o;
+}
+
+void main() {
+    const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(pc.width) || px.y >= int(pc.height)) return;
+
+    const vec2 texel = 1.0 / vec2(float(pc.width), float(pc.height));
+    const vec2 uv    = (vec2(px) + 0.5) * texel;
+    const bool chroma = (pc.flags & SENSOR_FLAG_CHROMA) != 0u;
+    // Red / blue sample positions: magnified about the principal point.
+    const vec2 uvR = pc.normK.zw + (uv - pc.normK.zw) / (1.0 + pc.caRed);
+    const vec2 uvB = pc.normK.zw + (uv - pc.normK.zw) / (1.0 + pc.caBlue);
+
+    vec3 res;
+    if ((pc.flags & SENSOR_FLAG_RIG) != 0u) {
+        // Fisheye: each channel's ray through the rig (no rolling shutter
+        // here: the side views' motion is not consulted, see the setter).
+        res = rigSample(uv);
+        if (chroma) {
+            res.r = rigSample(uvR).r;
+            res.b = rigSample(uvB).b;
+        }
+    } else {
+        // The sensor row's read time, in frame intervals from the rendered
+        // instant (the middle row).
+        const float tau = (pc.flags & SENSOR_FLAG_ROLLING) != 0u
+                                  ? (float(px.y) / float(max(int(pc.height) - 1, 1)) - 0.5) * pc.rsReadout
+                                  : 0.0;
+        res = gatherAt(uv, tau);
+        if (chroma) {
+            res.r = gatherAt(uvR, tau).r;
+            res.b = gatherAt(uvB, tau).b;
+        }
+    }
+
+    if ((pc.flags & SENSOR_FLAG_VIGNETTE) != 0u) res = applyVignette(res, uv);
 
     if ((pc.flags & SENSOR_FLAG_NOISE) != 0u) {
         res = applySensorNoise(res, uvec2(px), pc.frameSeed, pc.fullWell, pc.readNoise,

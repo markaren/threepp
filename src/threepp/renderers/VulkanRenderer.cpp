@@ -30,6 +30,7 @@
 // stb_image_write - implementation is compiled in utils/StbImageWrite.cpp.
 #include "stb_image_write.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <stdexcept>
 
@@ -1273,9 +1274,82 @@ namespace threepp {
             }
         }
 
-        void warpAovForLens(const LensDistortion& lens, const float normK[4], float overscan,
-                            std::vector<uint8_t>& buf,
-                            uint32_t w, uint32_t h, uint32_t bpp) {
+        // The rolling shutter's input: the UNWARPED Motion AOV of the same
+        // readback (4x float16 per pixel) and the row scan time.
+        struct RollingShutterField {
+            const std::vector<uint8_t>* motion = nullptr;
+            uint32_t                    w = 0, h = 0;
+            float                       readout = 0.f;
+
+            // One tap, as sensor_image.comp's motionTap: nearest, clamped;
+            // motion in this grid's pixels (rows down), and the reverse-Z
+            // previous depth (larger = nearer).
+            void tap(float x, float y, float& mx, float& my, float& depth) const {
+                const int ix = std::clamp(static_cast<int>(std::floor(x)), 0, static_cast<int>(w) - 1);
+                const int iy = std::clamp(static_cast<int>(std::floor(y)), 0, static_cast<int>(h) - 1);
+                uint16_t hv[4];
+                std::memcpy(hv, motion->data() + (static_cast<size_t>(iy) * w + ix) * 8u, 8);
+                mx    = DataUtils::fromHalfFloat(hv[0]) * 0.5f * static_cast<float>(w);
+                my    = -DataUtils::fromHalfFloat(hv[1]) * 0.5f * static_cast<float>(h);
+                depth = DataUtils::fromHalfFloat(hv[2]) + DataUtils::fromHalfFloat(hv[3]);
+            }
+        };
+
+        // Twin of sensor_image.comp's rollingShutterUv (same taps, same
+        // rules): the ideal position (su, sv) in uv, read `tau` frame
+        // intervals from the rendered instant, displaced to where its surface
+        // was rendered.
+        void rollingShutterSource(const RollingShutterField& rs, float tau, float& su, float& sv) {
+            if (tau == 0.f) return;
+            const float px = su * static_cast<float>(rs.w);
+            const float py = sv * static_cast<float>(rs.h);
+            float dmx = 0.f, dmy = 0.f, best = 0.f;
+            constexpr float kRadii[4] = {2.f, 6.f, 14.f, 32.f};
+            constexpr float kDir[8][2] = {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}};
+            for (int r = -1; r < 4; ++r) {
+                for (int k = 0; k < 8; ++k) {
+                    if (r < 0 && k > 0) break;
+                    const float rad = r < 0 ? 0.f : kRadii[r];
+                    float mx, my, d;
+                    rs.tap(px + kDir[k][0] * rad, py + kDir[k][1] * rad, mx, my, d);
+                    const float len = mx * mx + my * my;
+                    if (len > best) {
+                        best = len;
+                        dmx  = mx;
+                        dmy  = my;
+                    }
+                }
+            }
+            float mx, my, d;
+            rs.tap(px + dmx * tau, py + dmy * tau, mx, my, d);
+            const float xAx = px + mx * tau, xAy = py + my * tau;
+            float nAx, nAy, nAz;
+            rs.tap(xAx, xAy, nAx, nAy, nAz);
+            rs.tap(px, py, mx, my, d);
+            const float xBx = px + mx * tau, xBy = py + my * tau;
+            float nBx, nBy, nBz;
+            rs.tap(xBx, xBy, nBx, nBy, nBz);
+            const bool okA = std::hypot(xAx - nAx * tau - px, xAy - nAy * tau - py) < 1.f;
+            const bool okB = std::hypot(xBx - nBx * tau - px, xBy - nBy * tau - py) < 1.f;
+            bool pickA;
+            if (okA && okB) {
+                pickA = nAz >= nBz;// both land here: the nearer occludes
+            } else if (okA || okB) {
+                pickA = okA;
+            } else {
+                pickA = nAz <= nBz;// a disocclusion: the farther, background
+            }
+            su += ((pickA ? xAx : xBx) - px) / static_cast<float>(rs.w);
+            sv += ((pickA ? xAy : xBy) - py) / static_cast<float>(rs.h);
+        }
+
+        // The sensor pass's geometry on an AOV: the lens mapping (when `lens`
+        // is set), then the rolling shutter (when `rs` is), in the shader's
+        // order, NEAREST.
+        void warpAovForSensor(const LensDistortion* lens, const float normK[4], float overscan,
+                              const RollingShutterField* rs,
+                              std::vector<uint8_t>& buf,
+                              uint32_t w, uint32_t h, uint32_t bpp) {
             if (w == 0u || h == 0u || bpp == 0u) return;
             const std::vector<uint8_t> src = buf;
 
@@ -1284,30 +1358,41 @@ namespace threepp {
             const float nkz = normK[2];
             const float nkw = normK[3];
             if (std::abs(nkx) < 1e-8f || std::abs(nky) < 1e-8f) return;
+            // The rolling shutter's field must be this AOV's grid (every AOV
+            // of a readback shares the render extent).
+            if (rs && (rs->w != w || rs->h != h || !rs->motion)) rs = nullptr;
 
             const auto fw = static_cast<float>(w);
             const auto fh = static_cast<float>(h);
 
             for (uint32_t y = 0; y < h; ++y) {
+                // The row's read time, as the shader's (its row index over the
+                // display height; the same at render scale 1).
+                const float tau = rs ? (static_cast<float>(y) / static_cast<float>(std::max(h - 1u, 1u)) - 0.5f) * rs->readout
+                                     : 0.f;
                 for (uint32_t x = 0; x < w; ++x) {
                     const float u = (static_cast<float>(x) + 0.5f) / fw;
                     const float v = (static_cast<float>(y) + 0.5f) / fh;
-                    // pixel -> normalized distorted -> normalized ideal -> pixel
-                    const float xd = (u - nkz) / nkx;
-                    const float yd = (v - nkw) / nky;
-                    float xi = 0.f, yi = 0.f;
-                    lensUndistort(lens, xd, yd, xi, yi);
-                    float su = xi * nkx + nkz;
-                    float sv = yi * nky + nkw;
-                    // The AOV was rendered through the same overscanned
-                    // frustum as the colour image, so shrink the ideal offset
-                    // about the principal point exactly as sensor_image.comp
-                    // does — otherwise labels and pixels describe fields of
-                    // different widths.
-                    if (overscan != 1.f) {
-                        su = nkz + (su - nkz) / overscan;
-                        sv = nkw + (sv - nkw) / overscan;
+                    float su = u, sv = v;
+                    if (lens) {
+                        // pixel -> normalized distorted -> normalized ideal -> pixel
+                        const float xd = (u - nkz) / nkx;
+                        const float yd = (v - nkw) / nky;
+                        float xi = 0.f, yi = 0.f;
+                        lensUndistort(*lens, xd, yd, xi, yi);
+                        su = xi * nkx + nkz;
+                        sv = yi * nky + nkw;
+                        // The AOV was rendered through the same overscanned
+                        // frustum as the colour image, so shrink the ideal
+                        // offset about the principal point exactly as
+                        // sensor_image.comp does — otherwise labels and pixels
+                        // describe fields of different widths.
+                        if (overscan != 1.f) {
+                            su = nkz + (su - nkz) / overscan;
+                            sv = nkw + (sv - nkw) / overscan;
+                        }
                     }
+                    if (rs) rollingShutterSource(*rs, tau, su, sv);
 
                     // Clamp to edge, matching the sampler the GPU warp uses.
                     auto sx = static_cast<int>(std::floor(su * fw));
@@ -1475,6 +1560,25 @@ namespace threepp {
         }
         if (slots.empty()) return false;
 
+        // The rolling shutter displaces every AOV along the UNWARPED Motion
+        // AOV of this same readback: read it even when the caller did not ask
+        // for it (and hand back only what was asked). Only the primary has a
+        // rolling shutter, and not under a fisheye (see setRollingShutter).
+        const bool rollingTwin = viewHandle == 0u && impl.rollingShutter_.enabled && !impl.lensRigLastActive_;
+        bool motionAdded = false;
+        if (rollingTwin) {
+            bool have = false;
+            for (const auto& s : slots) have = have || s.aov == GBufferAOV::Motion;
+            const vulkan::Image2D* img = &g.motion;
+            if (!have && img->image != VK_NULL_HANDLE && img->width != 0 && img->height != 0) {
+                total = (total + 15) & ~VkDeviceSize(15);
+                slots.push_back({GBufferAOV::Motion, img, VK_IMAGE_ASPECT_COLOR_BIT,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 8u, total});
+                total += VkDeviceSize(img->width) * img->height * 8u;
+                motionAdded = true;
+            }
+        }
+
         // Wait so the last frame's writes to these attachments are complete and
         // no in-flight frame is still sampling them — same trade-off as
         // readRGBPixels, paid ONCE for the whole batch (this wait, not the
@@ -1626,16 +1730,36 @@ namespace threepp {
                         if (fr.aov == r.aov) faces[face] = &fr;
                 composeAovForRig(impl.lens_, rig, r.aov, impl.lensRigNear_, impl.lensRigFar_, r, faces);
             }
-        } else if (viewHandle == 0u && impl.lens_.active()) {
+        } else if (viewHandle == 0u && (impl.lens_.active() || rollingTwin)) {
             const float normK[4] = {0.5f * impl.prepOut_.projP0, 0.5f * impl.prepOut_.projP5,
                                     0.5f * (1.f - impl.prepOut_.projP8), 0.5f * (1.f + impl.prepOut_.projP9)};
+            // The rolling shutter follows the motion as RENDERED: a copy,
+            // taken before the Motion entry itself is warped below.
+            std::vector<uint8_t> motionCopy;
+            RollingShutterField rs;
+            if (rollingTwin) {
+                for (const auto& r : out) {
+                    if (r.aov != GBufferAOV::Motion) continue;
+                    motionCopy = r.data;
+                    rs.motion  = &motionCopy;
+                    rs.w       = static_cast<uint32_t>(r.width);
+                    rs.h       = static_cast<uint32_t>(r.height);
+                    rs.readout = impl.rollingShutter_.readout;
+                }
+            }
             for (auto& r : out) {
-                warpAovForLens(impl.lens_, normK, impl.effectiveOverscan(), r.data,
-                               static_cast<uint32_t>(r.width), static_cast<uint32_t>(r.height),
-                               static_cast<uint32_t>(r.bytesPerPixel));
+                warpAovForSensor(impl.lens_.active() ? &impl.lens_ : nullptr, normK, impl.effectiveOverscan(),
+                                 rs.motion ? &rs : nullptr, r.data,
+                                 static_cast<uint32_t>(r.width), static_cast<uint32_t>(r.height),
+                                 static_cast<uint32_t>(r.bytesPerPixel));
             }
         }
-        return true;
+        if (motionAdded) {
+            out.erase(std::remove_if(out.begin(), out.end(),
+                                     [](const AOVReadback& r) { return r.aov == GBufferAOV::Motion; }),
+                      out.end());
+        }
+        return !out.empty();
     }
 
     namespace {
@@ -3058,6 +3182,47 @@ namespace threepp {
 
     void VulkanRenderer::resetSensorNoise() {
         core()->sensorNoiseFrame_ = 0u;
+    }
+
+    void VulkanRenderer::setVignetting(const Vignetting& requested) {
+        auto* c = core();
+        Vignetting v = requested;
+        // Each is a fraction: outside 0..1 the law stops describing a lens
+        // (a negative loss would brighten the corners).
+        v.natural    = std::clamp(vulkan::finiteOr(v.natural, c->vignetting_.natural, "setVignetting"), 0.f, 1.f);
+        v.mechanical = std::clamp(vulkan::finiteOr(v.mechanical, c->vignetting_.mechanical, "setVignetting"), 0.f, 1.f);
+        v.radius     = std::clamp(vulkan::finiteOr(v.radius, c->vignetting_.radius, "setVignetting"), 0.f, 1.f);
+        c->vignetting_ = v;
+    }
+
+    VulkanRenderer::Vignetting VulkanRenderer::vignetting() const {
+        return core()->vignetting_;
+    }
+
+    void VulkanRenderer::setChromaticAberration(const ChromaticAberration& requested) {
+        auto* c = core();
+        ChromaticAberration a = requested;
+        // |k| < 0.5: a channel magnified by 1/(1 + k) with k near -1 would
+        // sample from infinity. Real lenses sit three orders of magnitude
+        // inside that.
+        a.red  = std::clamp(vulkan::finiteOr(a.red, c->chromaticAberration_.red, "setChromaticAberration"), -0.5f, 0.5f);
+        a.blue = std::clamp(vulkan::finiteOr(a.blue, c->chromaticAberration_.blue, "setChromaticAberration"), -0.5f, 0.5f);
+        c->chromaticAberration_ = a;
+    }
+
+    VulkanRenderer::ChromaticAberration VulkanRenderer::chromaticAberration() const {
+        return core()->chromaticAberration_;
+    }
+
+    void VulkanRenderer::setRollingShutter(const RollingShutter& requested) {
+        auto* c = core();
+        RollingShutter s = requested;
+        s.readout = std::clamp(vulkan::finiteOr(s.readout, c->rollingShutter_.readout, "setRollingShutter"), 0.f, 4.f);
+        c->rollingShutter_ = s;
+    }
+
+    VulkanRenderer::RollingShutter VulkanRenderer::rollingShutter() const {
+        return core()->rollingShutter_;
     }
 
     void VulkanRenderer::setPhysicalLightUnits(bool enabled) {

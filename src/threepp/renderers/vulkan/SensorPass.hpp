@@ -1,5 +1,7 @@
-// SensorPass — the camera's final image formation: lens distortion + sensor
-// noise, applied to the FINISHED frame on its way to the swapchain.
+// SensorPass — the camera's final image formation: lens distortion, lateral
+// chromatic aberration, rolling shutter, vignetting and sensor noise, applied
+// to the FINISHED frame on its way to the swapchain (sensor_image.comp gives
+// the order and why).
 //
 // This runs LAST, after the overlay pass, and the reason is correctness rather
 // than convenience (see sensor_image.comp for the full argument):
@@ -18,9 +20,9 @@
 // MECHANISM. A gather warp cannot run in place, so `record` snapshots the
 // finished swapchain image into an owned scratch (one vkCmdCopyImage), then
 // dispatches sensor_image.comp to sample that scratch and write the swapchain.
-// This costs a display-extent copy per frame — but ONLY while a lens or noise
-// is actually configured; `active()` is false otherwise and the caller skips
-// the pass entirely, leaving the default path untouched.
+// This costs a display-extent copy per frame — but ONLY while one of those is
+// actually configured; `active()` is false otherwise and the caller skips the
+// pass entirely, leaving the default path untouched.
 //
 // Snapshotting the swapchain rather than retargeting the upstream passes is
 // deliberate: TaaResolve's RCAS/finalize descriptors are swapchain-image
@@ -90,7 +92,26 @@ namespace threepp::vulkan {
             VkImage          faceImages[lensrig::kFaceCount]{};
             VkImageView      faceViews[lensrig::kFaceCount]{};
 
-            [[nodiscard]] bool active() const { return distortActive || noiseActive; }
+            // Vignetting (VulkanRenderer::Vignetting), in linear light.
+            bool  vignetteActive = false;
+            float vigNatural     = 1.f;
+            float vigMechanical  = 0.f;
+            float vigRadius      = 0.5f;
+            // Lateral chromatic aberration: red / blue magnification minus 1.
+            bool  caActive = false;
+            float caRed    = 0.f;
+            float caBlue   = 0.f;
+            // Rolling shutter: the row scan time in frame intervals, and the
+            // primary's motion G-buffer this frame (SHADER_READ_ONLY_OPTIMAL)
+            // the gather follows.
+            bool        rsActive    = false;
+            float       rsReadout   = 0.f;
+            VkImage     motionImage = VK_NULL_HANDLE;
+            VkImageView motionView  = VK_NULL_HANDLE;
+
+            [[nodiscard]] bool active() const {
+                return distortActive || noiseActive || vignetteActive || caActive || rsActive;
+            }
         };
 
         // (Re)allocate the snapshot scratch at the swapchain extent. Idempotent;
@@ -139,6 +160,9 @@ namespace threepp::vulkan {
         // The fisheye rig's per-slot face bindings (imageViewSerial; 0 = the
         // snapshot stands in) and its uniform block, host-mapped per slot.
         std::vector<std::array<uint64_t, lensrig::kFaceCount>> boundFaces_;
+        // The rolling shutter's motion binding per slot (imageViewSerial; 0 =
+        // the snapshot stands in, which the shader never reads then).
+        std::vector<uint64_t> boundMotion_;
         std::vector<Buffer> rigUbo_;
         std::vector<void*>  rigUboMapped_;
 

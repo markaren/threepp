@@ -1347,6 +1347,102 @@ namespace threepp {
         // with the same seed produce the same frames).
         void resetSensorNoise();
 
+        // ── Vignetting ───────────────────────────────────────────────────
+        // The light a real camera collects falls off toward the frame edge,
+        // for two separate reasons, and a detector trained only on evenly lit
+        // synthetic frames has never seen either:
+        //
+        //   * NATURAL vignetting, the cos^4 law: a ray theta off the optical
+        //     axis meets an aperture foreshortened by cos(theta), travels
+        //     1/cos(theta) farther (cos^2 by the inverse square), and lands
+        //     on the sensor at an angle (another cos). A 70 degree lens on a
+        //     4:3 sensor loses two thirds of the light in its corners.
+        //     `natural` weights it: 1 is the physical law, 0 turns it off.
+        //   * MECHANICAL vignetting: the lens barrel and hood clip the
+        //     oblique bundles. Nothing is lost inside `radius` (0..1 of the
+        //     distance from the principal point to the farthest corner), and
+        //     the loss grows smoothly to `mechanical` (0..1) at that corner.
+        //
+        //   V = mix(1, cos^4(theta), natural) * (1 - mechanical * smoothstep(radius, 1, rho))
+        //
+        // Applied in LINEAR light, before the sensor noise, as on a real
+        // sensor: the dimmer corner collects fewer electrons, so it carries
+        // relatively more shot noise. theta is the angle at which the pixel
+        // sees the exit pupil, taken at the focal length:
+        //   tan^2(theta) = ((x - cx) / fx)^2 + ((y - cy) / fy)^2
+        // in cameraIntrinsics() terms. That image-side angle is what the
+        // cos^4 law is about, so it is the same for every lens model, the
+        // distorted and the fisheye included. The labels need no change:
+        // vignetting moves no pixel.
+        //
+        // OFF by default — zero cost, output unchanged.
+        struct Vignetting {
+            bool  enabled    = false;
+            float natural    = 1.f;// weight of the cos^4 law, 0..1 (1 = physical)
+            float mechanical = 0.f;// fraction of the light lost at the corner, 0..1
+            float radius     = 0.5f;// normalised radius where that loss begins, 0..1
+        };
+        void setVignetting(const Vignetting& vignetting);
+        [[nodiscard]] Vignetting vignetting() const;
+
+        // ── Lateral chromatic aberration ─────────────────────────────────
+        // A real lens focuses each wavelength at a slightly different
+        // magnification, so off-axis edges grow red and blue fringes that
+        // widen toward the frame edge (lateral, or transverse, CA). The red
+        // and blue images are magnified about the principal point by
+        // (1 + red) and (1 + blue) relative to green; typical lenses sit
+        // around +-0.001..0.004. Composes with the lens distortion (each
+        // channel is distorted from its own magnified position) and the
+        // fisheye.
+        //
+        // GREEN IS UNTOUCHED, bit for bit. The AOV labels follow green, the
+        // channel a Bayer sensor samples twice as densely and the one a
+        // luminance edge sits on, so the readback needs no change.
+        //
+        // OFF by default — zero cost, output unchanged.
+        struct ChromaticAberration {
+            bool  enabled = false;
+            float red     = 0.f;// red magnification relative to green, minus 1
+            float blue    = 0.f;// blue magnification relative to green, minus 1
+        };
+        void setChromaticAberration(const ChromaticAberration& aberration);
+        [[nodiscard]] ChromaticAberration chromaticAberration() const;
+
+        // ── Rolling shutter ──────────────────────────────────────────────
+        // A CMOS sensor reads its rows one after another, so each row sees
+        // the scene at a slightly different time: a passing car leans, a
+        // spinning propeller bends, a camera panning fast shears the world.
+        // `readout` is the time to scan all rows as a fraction of the frame
+        // interval (0 = a global shutter). Row y is read at
+        //   tau(y) = (y / (H - 1) - 0.5) * readout   frame intervals,
+        // so the middle row is the rendered instant.
+        //
+        // An APPROXIMATION from one rendered frame and its motion vectors:
+        // each pixel gathers from where its surface was, tau(y) earlier or
+        // later, along that surface's motion. Exact for a surface moving
+        // uniformly over a frame; at an occlusion edge the background a row
+        // should reveal was never rendered, so it is borrowed from nearby
+        // background (a short tear), and motion is linear within the frame
+        // (a propeller's bend is right to first order). The gather searches
+        // about 32 render pixels for a moving surface, so a displacement
+        // beyond that (|motion| * readout / 2 at the top and bottom rows)
+        // leaves that edge where it was rendered. The sky carries no motion
+        // vectors, so it does not shear under a camera pan.
+        //
+        // The labels follow: readGBufferAOV applies the same displacement to
+        // every AOV (nearest sampling), so ids and depth stay on the pixels
+        // they describe. Not applied to the fisheye (LensModel::Fisheye):
+        // its side views have their own motion vectors, which the gather
+        // does not consult; a warning says so once.
+        //
+        // OFF by default — zero cost, output unchanged.
+        struct RollingShutter {
+            bool  enabled = false;
+            float readout = 1.f;// row scan time, in frame intervals; 0 = global shutter
+        };
+        void setRollingShutter(const RollingShutter& shutter);
+        [[nodiscard]] RollingShutter rollingShutter() const;
+
         // ── Physical light units ─────────────────────────────────────────
         // When enabled, analytic light intensities are photometric:
         //   DirectionalLight.intensity = lux (sunlight ≈ 100,000)

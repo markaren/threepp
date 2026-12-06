@@ -3938,6 +3938,16 @@ void VulkanRenderer::Impl::addSensorPasses(rg::RenderGraph& g, uint32_t imageInd
                          gpuTimings_->end(c, TP_SensorImage, currentFrame);
                      });
                     pass.use(snap, rg::sampled()).use(swap, rg::storageWrite());
+                    // The rolling shutter reads the primary's motion G-buffer,
+                    // written by the raster pass and resting in
+                    // SHADER_READ_ONLY_OPTIMAL between stages. Declared, so the
+                    // graph orders this read after that write (and hands the
+                    // image back in the layout the next frame expects).
+                    if (params.rsActive && params.motionImage != VK_NULL_HANDLE) {
+                        pass.use(g.importImage("gbuf.motion", params.motionImage, kColor, 1,
+                                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                                 rg::sampled());
+                    }
                     // The rig's side views, written by their own TAA resolves
                     // earlier in this graph; they live in GENERAL for good.
                     if (params.rigActive) {
@@ -4627,8 +4637,35 @@ void VulkanRenderer::Impl::prepareParticleLighting() {
 
 vulkan::SensorPass::Params VulkanRenderer::Impl::buildSensorParams() {
             vulkan::SensorPass::Params p{};
-            p.distortActive = lens_.active();
-            p.noiseActive   = sensorNoise_.enabled;
+            p.distortActive  = lens_.active();
+            p.noiseActive    = sensorNoise_.enabled;
+            p.vignetteActive = vignetting_.enabled;
+            p.caActive       = chromaticAberration_.enabled;
+            p.rsActive       = rollingShutter_.enabled;
+
+            // (fx/W, fy/H) = 0.5·proj[0], 0.5·proj[5]; (cx/W, cy/H) =
+            // 0.5·(1∓skew). Same derivation as cameraIntrinsics(), with the
+            // extent divided out. projP0_/projP5_ are the OUTPUT intrinsics —
+            // updateCameraUbo stashes them before applying overscan, so the
+            // lens is described by the camera the user configured, not by the
+            // widened one we rendered. The vignette's ray angle, the
+            // aberration's principal point and the rolling shutter's rows are
+            // the same camera's, lens or no lens.
+            if (p.distortActive || p.vignetteActive || p.caActive || p.rsActive) {
+                p.normK[0] = 0.5f * prepOut().projP0;
+                p.normK[1] = 0.5f * prepOut().projP5;
+                p.normK[2] = 0.5f * (1.f - prepOut().projP8);
+                p.normK[3] = 0.5f * (1.f + prepOut().projP9);
+            }
+            if (p.vignetteActive) {
+                p.vigNatural    = vignetting_.natural;
+                p.vigMechanical = vignetting_.mechanical;
+                p.vigRadius     = vignetting_.radius;
+            }
+            if (p.caActive) {
+                p.caRed  = chromaticAberration_.red;
+                p.caBlue = chromaticAberration_.blue;
+            }
 
             if (p.distortActive) {
                 p.lensModel     = static_cast<uint32_t>(lens_.model);
@@ -4638,16 +4675,6 @@ vulkan::SensorPass::Params VulkanRenderer::Impl::buildSensorParams() {
                 p.radial[3]     = lens_.k4;
                 p.tangential[0] = lens_.p1;
                 p.tangential[1] = lens_.p2;
-                // (fx/W, fy/H) = 0.5·proj[0], 0.5·proj[5]; (cx/W, cy/H) =
-                // 0.5·(1∓skew). Same derivation as cameraIntrinsics(), with
-                // the extent divided out. projP0_/projP5_ are the OUTPUT
-                // intrinsics — updateCameraUbo stashes them before applying
-                // overscan, so the lens is described by the camera the user
-                // configured, not by the widened one we rendered.
-                p.normK[0] = 0.5f * prepOut().projP0;
-                p.normK[1] = 0.5f * prepOut().projP5;
-                p.normK[2] = 0.5f * (1.f - prepOut().projP8);
-                p.normK[3] = 0.5f * (1.f + prepOut().projP9);
                 p.overscan = effectiveOverscan();
 
                 // A fisheye resamples the rig: the primary plus whichever side
@@ -4669,6 +4696,27 @@ vulkan::SensorPass::Params VulkanRenderer::Impl::buildSensorParams() {
             }
             lensRigLastActive_ = p.rigActive;
             lensRigLast_       = p.rig;
+
+            // The rolling shutter gathers along the primary's motion G-buffer
+            // (this frame's slot, resting in SHADER_READ_ONLY_OPTIMAL between
+            // stages; a dedicated image, not transient-pool memory). Not for
+            // the fisheye: its side views' motion is not consulted.
+            if (p.rsActive) {
+                const auto& gb = primaryView().rasterGbufs;
+                if (p.rigActive) {
+                    THREEPP_LOG_ONCE(vulkan::kLogRenderer, Warn)
+                            << "setRollingShutter: not applied to a fisheye lens (LensModel::Fisheye); "
+                               "the frame keeps a global shutter";
+                    p.rsActive = false;
+                } else if (gb.empty() || gb[currentFrame % gb.size()].motion.view == VK_NULL_HANDLE) {
+                    p.rsActive = false;
+                } else {
+                    const auto& m = gb[currentFrame % gb.size()].motion;
+                    p.rsReadout   = rollingShutter_.readout;
+                    p.motionImage = m.image;
+                    p.motionView  = m.view;
+                }
+            }
 
             if (p.noiseActive) {
                 p.frameSeed      = sensorNoise_.seed * 2654435761u + sensorNoiseFrame_;
