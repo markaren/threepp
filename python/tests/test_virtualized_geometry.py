@@ -218,6 +218,30 @@ def test_hiding_a_mesh_takes_it_out_of_the_cluster_draw(renderer):
     assert renderer.virtualized_stats["triangles_drawn"] > 0
 
 
+def test_a_draw_range_that_stops_short_is_drawn_from_the_meshs_own_triangles(renderer):
+    """A hierarchy is of the whole geometry. A geometry whose draw range is changed after it has landed draws the range, the
+    standard way, for as long as it is short; the whole range is drawn from clusters again."""
+    scene = lit_scene()
+    material = tp.MeshStandardMaterial()
+    material.color = 0xc08040
+    geometry = tp.SphereGeometry(1.0, 360, 180)
+    scene.add(tp.Mesh(geometry, material))
+    cam = camera(5.0)
+    renderer.virtualized_geometry = True
+    ready(renderer, scene, cam)
+    assert renderer.virtualized_stats["runs_drawn"] == 1
+    indices = len(geometry.get_index())
+    geometry.set_draw_range(0, indices // 2)
+    frames(renderer, scene, cam, 6)
+    assert renderer.virtualized_stats["runs_drawn"] == 0
+    geometry.set_draw_range(indices // 4, indices // 2)  # a start
+    frames(renderer, scene, cam, 6)
+    assert renderer.virtualized_stats["runs_drawn"] == 0
+    geometry.set_draw_range(0, indices)
+    frames(renderer, scene, cam, 6)
+    assert renderer.virtualized_stats["runs_drawn"] == 1
+
+
 def instanced_scene():
     scene = lit_scene()
     n = 400

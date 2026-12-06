@@ -482,6 +482,12 @@ namespace threepp {
         spanRuns.clear();
         // One span through its cache. False: not cacheable after all (no
         // record), and the per-entry loop takes it.
+        // A hierarchy is of the whole geometry and a cut of it is the whole mesh: a geometry that draws a part of itself
+        // (BufferGeometry::drawRange, a start or a count short of its elements) is drawn the ordinary way while it does.
+        const auto drawsWholeRange = [](const BlasRecord& r, uint32_t start, uint32_t count) {
+            const uint32_t elements = r.index.handle != VK_NULL_HANDLE ? r.indexCount : r.vertexCount;
+            return start == 0u && count >= elements;
+        };
         const auto emitCachedSpan = [&](const SpanDrawPlan& cp) -> bool {
             THREEPP_CPUPROF("frame.D1_cachedSpans");
             const EntrySpan& sp = entrySpans_[cp.span];
@@ -489,7 +495,7 @@ namespace threepp {
             const BlasRecord* rec = resolveBlasForEntry(e0);
             if (!rec || rec->vertex.handle == VK_NULL_HANDLE) return false;
             const BlasRecord* vrec = clustersOn ? clusterRecordFor(e0, cp.first) : nullptr;
-            const bool virt = vrec != nullptr;
+            bool virt = vrec != nullptr;
             // The per-mesh facts, as the loop's memo derives them.
             const auto matSp = e0.mesh->material();
             const Material* sm = matSp.get();
@@ -519,6 +525,7 @@ namespace threepp {
                 drawStart = dr.start > 0 ? static_cast<uint32_t>(dr.start) : 0u;
                 drawCount = dr.count > 0 ? static_cast<uint32_t>(dr.count) : 0u;
             }
+            if (virt && !drawsWholeRange(*rec, drawStart, drawCount)) virt = false;
             uint32_t vcount = indexed ? rec->indexCount : rec->vertexCount;
             const uint32_t vfirst = std::min(drawStart, vcount);
             vcount = std::min(vcount - vfirst, drawCount);
@@ -878,6 +885,7 @@ namespace threepp {
                     for (float& h : memoHalf) h += pad;
                 memoDrawStart   = f->drawStart;
                 memoDrawCount   = f->drawCount;
+                if (memoCluster && !drawsWholeRange(*memoCluster, memoDrawStart, memoDrawCount)) memoCluster = nullptr;
                 memoWantCull    = f->wantCull;
                 memoIsDecal     = f->isDecal;
             }
