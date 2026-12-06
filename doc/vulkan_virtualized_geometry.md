@@ -14,11 +14,14 @@ It is on by default for the meshes it can take. `VulkanRenderer.virtualized_geom
 A `Mesh` or `InstancedMesh` takes part when all of these hold:
 
 - its triangles, times its instances, reach `virtualized_min_triangles` (default 20 000), and it has at
-  least 256 triangles of its own;
+  least 256 triangles of its own. This is per `Mesh` object, one `InstancedMesh` or one big mesh: ten thousand
+  separate `Mesh` objects that share a 5 000-triangle geometry never qualify, each being too small alone, unless
+  one span of them is big enough by itself;
 - it is static, opaque and drawn from float attributes: not skinned, morphed, displaced, a grass or
   particle field, a sensor-only or overlay mesh, a camera attachment, and its material has no alpha test,
   blend or transmission;
-- its `BufferGeometry` draws its whole index range (a `draw_range` that stops short draws the standard way).
+- its `BufferGeometry` draws its whole index range (a `draw_range` that stops short, whenever it is set, draws the
+  standard way for as long as it does).
 
 Everything else, and every mesh whose hierarchy is still being built, draws the ordinary way. A frame never
 waits for a build: hierarchies are made on worker threads from a copy of the geometry's host arrays and
@@ -70,10 +73,16 @@ where there are many of them, and when the lists run out it is the first thing g
 Secondary views, sensors, shadow maps, ray-traced shadows, AO, GI and reflections, and the BLAS, all keep
 the mesh's own triangles. The G-buffer shows the cut, up to `virtualized_error_px` pixels off the mesh, so a
 shadow or AO ray that starts on the cut can start inside the full-resolution surface and shadow itself in
-patches. The shade therefore lifts its ray origins by 1.5 times the cut's error as seen from the surface
-(`ShadePush::lodTolPx`, `SHADOW_EPS` in `deferred_shade_06_prologue_surface.glsl`) on every frame that draws
-clusters. This is the price of keeping rays exact: ambient and shadow sampling on a surface differ slightly
-from the standard path's (about 0.7 % of the luminance on far terrain in the yardstick).
+patches. The shade therefore lifts the ray origins of the pixels of a mesh drawn from clusters, and of those alone
+(`kInstFlagClusters` in the id flags the G-buffer carries; `ShadePush::lodTolPx`, `SHADOW_EPS` in
+`deferred_shade_06_prologue_surface.glsl`), by 1.5 times the cut's error as seen from the surface, on every frame that
+draws clusters: every other surface is as it is without virtualization. This is the price of keeping rays exact, and on
+terrain it is not small: the far view of the 64.5 M triangle scene of the yardstick, against the standard picture, is
+34.8 dB, its mean terrain luminance 3.6 % lower (166.05 to 160.13) and its local texture energy 20 % higher (0.686 to
+0.827); the mid and close views are 37.2 and 37.4 dB, 1.8 % and 0.4 % darker. The lift is the frame's error, not the
+instance's own, so a small far instance is lifted by more than its own tolerance, and it does not know where the cut is
+exact (flat ground is cut with no error and is lifted all the same). Lifting by what the drawn cluster actually shows
+needs the ray-traced cut of a later phase, which removes the lift.
 
 ## API
 
@@ -97,7 +106,12 @@ and only as far as a frame has asked), and while they cannot the error the view 
 triangles when there are many of them, up to the point where its floor reaches `virtualized_error_px`, and only
 then `virtualized_error_px` itself, and with it the lift of the ray origins. The error is raised by about what
 the demand was against the capacity, and held while the lists are more than two thirds full, so the cut does
-not swing between running out and having room. It never writes out of bounds.
+not swing between running out and having room. The lists are sized beforehand for a frame that keeps up to 8
+triangles a pixel and half as many clusters as pixels (at 1280 x 720: 8.4 M triangles a cull mode); a frame that asks
+for more than they hold when it is drawn (a scene past that, before the lists have grown for it, or more than 2^23
+visible clusters, which no growth reaches) loses clusters, at random, until the error has been raised enough to fit:
+it is drawn with holes for those frames, and `list_overflows` counts them (2 frames in the measurement with 100 000
+instances, up to 6 with four million). It never writes out of bounds.
 
 The cull addresses at most 2^32 (instance, cluster) pairs a frame and 2^22 runs of consecutive records (the 4 M instance
 scene of the measurements has about a million runs, 112 M pairs). A frame past either, which only a far larger scene
@@ -150,13 +164,22 @@ workers (65 of them, 64.5 M triangles, in 35 s), once: afterwards they come from
 ## Memory
 
 About 25 bytes per original triangle on the device (the cluster headers, the level 0 indices, the indices of
-the simplified levels: the BLAS and the hit shading keep the mesh's own index buffer), and the lists, which are
-16 bytes a triangle drawn and a few megabytes at the usual error. 64.5 M triangles: +1.6 GB of hierarchy.
+the simplified levels: the BLAS and the hit shading keep the mesh's own index buffer): 64.5 M triangles, +1.6 GB of
+hierarchy.
+
+And the lists, which are not small: the triangle list is sized for 8 triangles a pixel at 16 bytes each, 134 MB for
+each cull mode at 1280 x 720 and up to 537 MB at 4K, with up to three cull modes in use, and a list never shrinks;
+the visible list takes up to 2^23 x 16 bytes. Measured (`scratch_bytes`): 138 MB with 10 000 instances up to 671 MB
+with a million and more; the device memory of a scene goes from 468 to 1 004 MB with 100 000 instances and from
+3 502 to 5 190 MB with 64.5 M triangles (virtualized off to on).
 
 ## Not used
 
-On a frame with occlusion culling, with an overlay that draws the scene from its commands, with the GPU draw
-generation (`gpu_instances`) on, or for a view other than the primary one, a virtualized mesh draws the standard way.
+On a frame with occlusion culling, with the GPU draw generation (`gpu_instances`) on, or with an overlay that draws
+the scene from its commands, every virtualized mesh draws the standard way, and so does every view other than the
+primary one. Any line, sprite, wireframe or overlay mesh or particle system in view is such an overlay: a `GridHelper`
+is enough to turn the whole frame back to the standard path (and the lift of the ray origins with it). It is not
+logged and not counted.
 
 ## Environment variables
 
@@ -166,6 +189,8 @@ generation (`gpu_instances`) on, or for a view other than the primary one, a vir
 ## Tests
 
 `ClusterBuilder_test` (the hierarchy: sizes, error monotone along the DAG, crack-free cuts, seams, determinism,
-cache round trip) and `python/tests/test_virtualized_geometry.py` (the pass through the renderer: level 0
-against the standard picture, a cut within a stated tolerance, instanced spans, moving instances, hiding, the
-cache).
+cache round trip, the cache's size limit) and `python/tests/test_virtualized_geometry.py` (the pass through the
+renderer: level 0 against the standard picture, a cut within a stated tolerance, instanced spans, moving instances,
+hiding, a mesh edited every frame and one that settles, a draw range, the cache). Not covered by a test: decals on a
+virtualized receiver and the ceilings of the cull (checked by looking and with lowered limits, in the commits that
+made them), overlays, MSAA, motion of the camera.

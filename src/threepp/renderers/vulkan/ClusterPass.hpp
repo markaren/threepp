@@ -100,7 +100,10 @@ namespace threepp::vulkan {
         // it is filled here. `drawInfo` is the primary view's DrawInfo buffer of this slot. Returns false when there
         // is nothing to cull (no runs): record() and the draws are then skipped.
         // needTriangles / needClusters: what this frame can need at most (the lists grow to hold it before the cull runs,
-        // so a frame is never drawn with holes the previous frame's overflow would only report later); 0 = no hint.
+        // so the frame that asks for more than the last one did is not the one that overflows), capped by the caller at
+        // 8 triangles a pixel and half as many clusters as pixels; a frame that asks for more than the lists hold, or
+        // for more than they can grow to, overflows and loses clusters until tau has been raised (overflowed());
+        // 0 = no hint.
         bool prepareFrame(uint32_t frame, std::vector<Run>& runs, VkBuffer drawInfo, Params params,
                           uint64_t needTriangles = 0, uint64_t needClusters = 0);
 
