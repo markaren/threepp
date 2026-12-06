@@ -1585,6 +1585,12 @@ namespace threepp {
                               g.count,
                               static_cast<uint32_t>(cmdStride));
         }
+        // Virtualized geometry: one indirect draw per cull-mode bucket over the triangle list the cluster passes wrote,
+        // on the sibling pipeline whose vertex stage pulls from it (CLUSTER_MODE). Same render pass, layout, descriptor
+        // set and fragment stage as above. Before the decals: they blend over a receiver that is already in the buffers
+        // (drawn after them, a decal passed the depth test against an empty buffer and was then overwritten).
+        if (drawClusters) recordClusterDraws(cb, useMsaa);
+
         // Blend decals last: albedo-blend pipeline lerps over the receivers
         // rasterized above (same layout/descriptors, no set rebind needed).
         if (const auto& g = prepOut().indirectGroups[3]; g.count > 0u) {
@@ -1596,11 +1602,6 @@ namespace threepp {
                               g.count,
                               static_cast<uint32_t>(cmdStride));
         }
-
-        // Virtualized geometry: one indirect draw per cull-mode bucket over the triangle list the cluster passes wrote,
-        // on the sibling pipeline whose vertex stage pulls from it (CLUSTER_MODE). Same render pass, layout, descriptor
-        // set and fragment stage as above.
-        if (drawClusters) recordClusterDraws(cb, useMsaa);
 
         // ParticleFields last, on the sibling pipeline. Same render pass, same
         // descriptor set (already bound above), same fragment stage — only the
