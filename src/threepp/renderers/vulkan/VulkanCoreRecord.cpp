@@ -4719,7 +4719,7 @@ vulkan::SensorPass::Params VulkanRenderer::Impl::buildSensorParams() {
             }
 
             if (p.noiseActive) {
-                p.frameSeed      = sensorNoise_.seed * 2654435761u + sensorNoiseFrame_;
+                p.frameSeed      = sensormodel::frameSeed(sensorNoise_.seed, sensorNoiseFrame_);
                 p.fullWell       = sensorNoise_.fullWellElectrons;
                 p.readNoise      = sensorNoise_.readNoiseElectrons;
                 // Dark current is a rate; the exposure time turns it into a

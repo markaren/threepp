@@ -20,6 +20,7 @@
 #define THREEPP_VULKANRENDERER_HPP
 
 #include "threepp/cameras/LensDistortion.hpp"
+#include "threepp/cameras/SensorModel.hpp"
 #include "threepp/canvas/Canvas.hpp"
 #include "threepp/helpers/LidarTypes.hpp"
 #include "threepp/math/Vector3.hpp"
@@ -1233,11 +1234,9 @@ namespace threepp {
         // gauge, so exposure, framing and defocus finally share one sensor.
         //
         // Valid after the first render(); zero-sized before it.
-        struct CameraIntrinsics {
-            float fx = 0.f, fy = 0.f;// focal length in pixels
-            float cx = 0.f, cy = 0.f;// principal point in pixels, OpenCV: pixel centres on integers
-            uint32_t width = 0, height = 0;
-        };
+        // (threepp::CameraIntrinsics, cameras/SensorModel.hpp: GLRenderer
+        // reports the same struct through the same formula.)
+        using CameraIntrinsics = threepp::CameraIntrinsics;
         [[nodiscard]] CameraIntrinsics cameraIntrinsics() const;
 
         // ── Lens distortion ──────────────────────────────────────────────
@@ -1342,14 +1341,12 @@ namespace threepp {
         // not producing.
         //
         // OFF by default — zero cost, output unchanged.
-        struct SensorNoise {
-            bool  enabled = false;
-            float fullWellElectrons = 20000.f;      // saturation capacity
-            float readNoiseElectrons = 3.0f;        // RMS floor
-            float darkCurrentElectronsPerSec = 5.0f;// × the exposure time
-            float prnuPercent = 0.5f;               // fixed-pattern gain sigma, %
-            uint32_t seed = 1u;
-        };
+        // Members (cameras/SensorModel.hpp, shared with GLRenderer):
+        //   enabled = false, fullWellElectrons = 20000 (saturation capacity),
+        //   readNoiseElectrons = 3 (RMS floor), darkCurrentElectronsPerSec = 5
+        //   (× the exposure time), prnuPercent = 0.5 (fixed-pattern gain
+        //   sigma, %), seed = 1.
+        using SensorNoise = threepp::SensorNoise;
         void setSensorNoise(const SensorNoise& noise);
         [[nodiscard]] SensorNoise sensorNoise() const;
         // Restart the noise sequence (call on episode reset so two episodes
@@ -1385,12 +1382,11 @@ namespace threepp {
         // vignetting moves no pixel.
         //
         // OFF by default — zero cost, output unchanged.
-        struct Vignetting {
-            bool  enabled    = false;
-            float natural    = 1.f;// weight of the cos^4 law, 0..1 (1 = physical)
-            float mechanical = 0.f;// fraction of the light lost at the corner, 0..1
-            float radius     = 0.5f;// normalised radius where that loss begins, 0..1
-        };
+        // Members (cameras/SensorModel.hpp, shared with GLRenderer):
+        //   enabled = false, natural = 1 (weight of the cos^4 law, 0..1),
+        //   mechanical = 0 (fraction lost at the corner, 0..1), radius = 0.5
+        //   (normalised radius where that loss begins, 0..1).
+        using Vignetting = threepp::Vignetting;
         void setVignetting(const Vignetting& vignetting);
         [[nodiscard]] Vignetting vignetting() const;
 
@@ -1409,11 +1405,10 @@ namespace threepp {
         // luminance edge sits on, so the readback needs no change.
         //
         // OFF by default — zero cost, output unchanged.
-        struct ChromaticAberration {
-            bool  enabled = false;
-            float red     = 0.f;// red magnification relative to green, minus 1
-            float blue    = 0.f;// blue magnification relative to green, minus 1
-        };
+        // Members (cameras/SensorModel.hpp, shared with GLRenderer):
+        //   enabled = false, red = 0, blue = 0 (magnification relative to
+        //   green, minus 1).
+        using ChromaticAberration = threepp::ChromaticAberration;
         void setChromaticAberration(const ChromaticAberration& aberration);
         [[nodiscard]] ChromaticAberration chromaticAberration() const;
 

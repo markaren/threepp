@@ -3127,45 +3127,21 @@ namespace threepp {
         auto& impl = *core();
         if (!impl.ctx) return {};
         const VkExtent2D ext = impl.renderExtent();
-        if (ext.width == 0u || ext.height == 0u) return {};
-
-        // Pixel mapping of the GL-convention projection threepp builds:
-        //   x_ndc = p0·(X/−Z) − p8      u = (x_ndc·0.5 + 0.5)·W
-        //   y_ndc = p5·(Y/−Z) − p9      v = (0.5 − y_ndc·0.5)·H   (top-left origin)
-        // Rewriting in OpenCV's frame (+Z forward, +Y down) gives
-        //   u = fx·(X/Z) + cx,  v = fy·(Y/Z) + cy
-        // with the terms below. A symmetric frustum (p8 = p9 = 0) lands the
-        // principal point exactly at the centre; filmOffset / setViewOffset
-        // shift it, which is why the skew terms are carried through.
-        //
-        // The u, v above count from the image's top-left EDGE (pixel i spans
-        // [i, i + 1]). OpenCV, and the AOV arrays, put pixel CENTRES on integers
-        // (pixel i is centred on i, the image spans [-0.5, W - 0.5]), so the
-        // principal point it wants is half a pixel less: (W - 1) / 2 for a
-        // centred camera, not W / 2. fx and fy do not care where the origin is.
-        const float w = static_cast<float>(ext.width);
-        const float h = static_cast<float>(ext.height);
-
-        CameraIntrinsics k;
-        k.fx     = 0.5f * w * impl.prepOut_.projP0;
-        k.fy     = 0.5f * h * impl.prepOut_.projP5;
-        k.cx     = 0.5f * w * (1.f - impl.prepOut_.projP8) - 0.5f;
-        k.cy     = 0.5f * h * (1.f + impl.prepOut_.projP9) - 0.5f;
-        k.width  = ext.width;
-        k.height = ext.height;
-        return k;
+        // The projection -> pixel mapping, with OpenCV's half-pixel (pixel
+        // centres on integers), is intrinsicsFromProjection in
+        // cameras/SensorModel.hpp, shared with GLRenderer.
+        return intrinsicsFromProjection(impl.prepOut_.projP0, impl.prepOut_.projP5, impl.prepOut_.projP8,
+                                        impl.prepOut_.projP9, ext.width, ext.height);
     }
 
+    // The setters' clamping and finite checks are cameras/SensorModel.hpp's,
+    // shared with GLRenderer so both sanitise identically; a value that is not
+    // finite is ignored and warned about once per setter.
     void VulkanRenderer::setLensDistortion(const LensDistortion& distortion) {
         auto* c = core();
-        LensDistortion d = distortion;
-        d.k1 = vulkan::finiteOr(d.k1, c->lens_.k1, "setLensDistortion");
-        d.k2 = vulkan::finiteOr(d.k2, c->lens_.k2, "setLensDistortion");
-        d.k3 = vulkan::finiteOr(d.k3, c->lens_.k3, "setLensDistortion");
-        d.k4 = vulkan::finiteOr(d.k4, c->lens_.k4, "setLensDistortion");
-        d.p1 = vulkan::finiteOr(d.p1, c->lens_.p1, "setLensDistortion");
-        d.p2 = vulkan::finiteOr(d.p2, c->lens_.p2, "setLensDistortion");
-        c->lens_ = d;
+        bool bad = false;
+        c->lens_ = sensormodel::sanitized(distortion, c->lens_, bad);
+        if (bad) vulkan::finiteOrWarn(NAN, "setLensDistortion");
     }
 
     LensDistortion VulkanRenderer::lensDistortion() const {
@@ -3173,9 +3149,9 @@ namespace threepp {
     }
 
     void VulkanRenderer::setLensOverscan(float factor) {
-        // Below 1 would CROP the rendered field, which no lens does and which
-        // would silently discard geometry the user asked to see.
-        core()->lensOverscan_ = std::clamp(vulkan::finiteOr(factor, core()->lensOverscan_, "setLensOverscan"), 1.f, 4.f);
+        bool bad = false;
+        core()->lensOverscan_ = sensormodel::sanitizedOverscan(factor, core()->lensOverscan_, bad);
+        if (bad) vulkan::finiteOrWarn(NAN, "setLensOverscan");
     }
 
     float VulkanRenderer::lensOverscan() const {
@@ -3184,15 +3160,10 @@ namespace threepp {
 
     void VulkanRenderer::setSensorNoise(const SensorNoise& requested) {
         auto* c = core();
-        SensorNoise noise = requested;
-        noise.fullWellElectrons          = vulkan::finiteOr(noise.fullWellElectrons, c->sensorNoise_.fullWellElectrons, "setSensorNoise");
-        noise.readNoiseElectrons         = vulkan::finiteOr(noise.readNoiseElectrons, c->sensorNoise_.readNoiseElectrons, "setSensorNoise");
-        noise.darkCurrentElectronsPerSec = vulkan::finiteOr(noise.darkCurrentElectronsPerSec, c->sensorNoise_.darkCurrentElectronsPerSec, "setSensorNoise");
-        noise.prnuPercent                = vulkan::finiteOr(noise.prnuPercent, c->sensorNoise_.prnuPercent, "setSensorNoise");
-        // Re-seeding restarts the sequence; changing the sigmas alone must NOT
-        // (an interactive slider would otherwise replay frame 0 forever). Same
-        // convention as VisionSensor's RangeNoiseModel.
-        if (noise.seed != c->sensorNoise_.seed) c->sensorNoiseFrame_ = 0u;
+        bool bad = false;
+        const SensorNoise noise = sensormodel::sanitized(requested, c->sensorNoise_, bad);
+        if (bad) vulkan::finiteOrWarn(NAN, "setSensorNoise");
+        if (sensormodel::restartsNoise(noise, c->sensorNoise_)) c->sensorNoiseFrame_ = 0u;
         c->sensorNoise_ = noise;
     }
 
@@ -3206,13 +3177,9 @@ namespace threepp {
 
     void VulkanRenderer::setVignetting(const Vignetting& requested) {
         auto* c = core();
-        Vignetting v = requested;
-        // Each is a fraction: outside 0..1 the law stops describing a lens
-        // (a negative loss would brighten the corners).
-        v.natural    = std::clamp(vulkan::finiteOr(v.natural, c->vignetting_.natural, "setVignetting"), 0.f, 1.f);
-        v.mechanical = std::clamp(vulkan::finiteOr(v.mechanical, c->vignetting_.mechanical, "setVignetting"), 0.f, 1.f);
-        v.radius     = std::clamp(vulkan::finiteOr(v.radius, c->vignetting_.radius, "setVignetting"), 0.f, 1.f);
-        c->vignetting_ = v;
+        bool bad = false;
+        c->vignetting_ = sensormodel::sanitized(requested, c->vignetting_, bad);
+        if (bad) vulkan::finiteOrWarn(NAN, "setVignetting");
     }
 
     VulkanRenderer::Vignetting VulkanRenderer::vignetting() const {
@@ -3221,13 +3188,9 @@ namespace threepp {
 
     void VulkanRenderer::setChromaticAberration(const ChromaticAberration& requested) {
         auto* c = core();
-        ChromaticAberration a = requested;
-        // |k| < 0.5: a channel magnified by 1/(1 + k) with k near -1 would
-        // sample from infinity. Real lenses sit three orders of magnitude
-        // inside that.
-        a.red  = std::clamp(vulkan::finiteOr(a.red, c->chromaticAberration_.red, "setChromaticAberration"), -0.5f, 0.5f);
-        a.blue = std::clamp(vulkan::finiteOr(a.blue, c->chromaticAberration_.blue, "setChromaticAberration"), -0.5f, 0.5f);
-        c->chromaticAberration_ = a;
+        bool bad = false;
+        c->chromaticAberration_ = sensormodel::sanitized(requested, c->chromaticAberration_, bad);
+        if (bad) vulkan::finiteOrWarn(NAN, "setChromaticAberration");
     }
 
     VulkanRenderer::ChromaticAberration VulkanRenderer::chromaticAberration() const {
