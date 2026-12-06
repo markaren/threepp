@@ -7068,6 +7068,18 @@ class MeshNormalMaterial(Material):
     def alpha_test(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def displacement_bias(self) -> float:
+        ...
+    @displacement_bias.setter
+    def displacement_bias(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def displacement_scale(self) -> float:
+        ...
+    @displacement_scale.setter
+    def displacement_scale(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
     def opacity(self) -> float:
         ...
     @opacity.setter
@@ -7365,7 +7377,6 @@ class MeshStandardMaterial(Material):
     color_write: bool
     depth_test: bool
     depth_write: bool
-    displacement_map: Texture
     emissive: Color
     emissive_map: Texture
     env_map: Texture
@@ -7471,6 +7482,30 @@ class MeshStandardMaterial(Material):
         """
     @detail_strength.setter
     def detail_strength(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def displacement_bias(self) -> float:
+        """
+        Offset added to the displacement, in scene units (default 0).
+        """
+    @displacement_bias.setter
+    def displacement_bias(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def displacement_map(self) -> Texture:
+        """
+        Moves the mesh's vertices along their normals (three.js displacementMap): a vertex moves by map.r * displacement_scale + displacement_bias, in scene units. The mesh needs normals and uv; a 8-bit map steps in 1/255 of the scale, so give a float texture (float_texture) for fine relief. The Vulkan renderer displaces the real geometry (rays, shadows and the path tracer see it) and shades it with normals recomputed from the displaced triangles; see VulkanRenderer.set_displacement_detail for a coarse mesh.
+        """
+    @displacement_map.setter
+    def displacement_map(self, arg0: Texture) -> None:
+        ...
+    @property
+    def displacement_scale(self) -> float:
+        """
+        Scale of displacement_map, in scene units per unit of the map's red channel (default 1).
+        """
+    @displacement_scale.setter
+    def displacement_scale(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def emissive_intensity(self) -> float:

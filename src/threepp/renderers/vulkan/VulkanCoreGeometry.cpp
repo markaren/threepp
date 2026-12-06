@@ -3,6 +3,7 @@
 #include "VulkanCpuPhaseProf.hpp"
 
 #include "threepp/core/AttributeView.hpp"
+#include "threepp/renderers/vulkan/DisplacedNormals.hpp"
 #include "threepp/renderers/vulkan/EdgeRefine.hpp"
 #include "threepp/extras/DataUtils.hpp"
 #include "threepp/renderers/vulkan/water/OceanLod.hpp"
@@ -699,6 +700,20 @@ bool VulkanRenderer::Impl::prepareBlas(const BufferGeometry& geom, bool allowPac
                 }
             }
 
+            // The shading normals of a displaced mesh follow its displaced
+            // surface (DisplacedNormals.hpp). The normals it came with describe
+            // the surface it had: a relief lit by them casts shadows and hides
+            // what is behind it, but shades flat, with no lit side or dark side.
+            // The displacement itself still moves along the ORIGINAL normal
+            // (displacePositions above): only what the shaders read changes.
+            std::vector<float> displacedNrm;
+            if (disp) {
+                vulkan::displacedNormals(posAttr->array().data(), displaced.data(), normals.data(), vertexCount,
+                                         indexed ? idxAttr->array().data() : nullptr, indexed ? idxAttr->array().size() : 0,
+                                         displacedNrm);
+            }
+            const float* nrmData = disp ? displacedNrm.data() : normals.data();
+
             // Hybrid: raster G-buffer pre-pass binds these same allocations
             // directly as vertex / index buffers — no duplication, no extra
             // upload, and the raster prepass + RT shadow rays warm the same
@@ -748,14 +763,14 @@ bool VulkanRenderer::Impl::prepareBlas(const BufferGeometry& geom, bool allowPac
             // exists but is never bound — so no fixed-function format concerns.
             const bool packNrm = allowPacked;
             std::vector<uint32_t> packedNrm;
-            const void* nrmSrc = normals.data();
+            const void* nrmSrc = nrmData;
             VkDeviceSize nbBytes = normals.size() * sizeof(float);
             if (packNrm) {
                 packedNrm.resize(vertexCount);
                 for (uint32_t v = 0; v < vertexCount; ++v) {
-                    const auto [ox, oy] = octEncode(normals[v * 3 + 0],
-                                                    normals[v * 3 + 1],
-                                                    normals[v * 3 + 2]);
+                    const auto [ox, oy] = octEncode(nrmData[v * 3 + 0],
+                                                    nrmData[v * 3 + 1],
+                                                    nrmData[v * 3 + 2]);
                     packedNrm[v] = packSnorm2x16(ox, oy);
                 }
                 nrmSrc = packedNrm.data();

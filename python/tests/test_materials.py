@@ -78,6 +78,19 @@ def test_texture_slot_assignable():
     assert m.map is not None
 
 
+def test_displacement_scale_and_bias():
+    # The map's scale and bias were not reachable from Python on the standard material (scale stayed at 1: metres per
+    # unit of the map, so an 8-bit map stepped 3.9 mm); they are now, on the physical material through inheritance.
+    for ctor in (tp.MeshStandardMaterial, tp.MeshPhysicalMaterial, tp.MeshNormalMaterial):
+        m = ctor()
+        assert m.displacement_scale == 1.0
+        assert m.displacement_bias == 0.0
+        m.displacement_scale = 0.004
+        m.displacement_bias = -0.001
+        assert abs(m.displacement_scale - 0.004) < 1e-9
+        assert abs(m.displacement_bias + 0.001) < 1e-9
+
+
 def test_physical_sheen_fields():
     m = tp.MeshPhysicalMaterial()
     m.sheen_color = tp.Color(1.0, 0.5, 0.25)

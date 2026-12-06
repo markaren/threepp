@@ -289,6 +289,9 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # The displacementMap edge refinement (EdgeRefine): conforming, budgeted,
     # attributes carried. CPU only.
     add_test_executable(EdgeRefine_test)
+    # The shading normals of a displaced mesh (DisplacedNormals): they follow
+    # the displaced surface, stay smooth across seams and hard at creases. CPU only.
+    add_test_executable(DisplacedNormals_test)
     # SPIR-V binding reflection against the embedded shaders; CPU only.
     add_test_executable(SpirvReflect_test)
     target_include_directories(SpirvReflect_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
