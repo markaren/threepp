@@ -83,6 +83,14 @@ namespace threepp::vulkan {
             bool valid = false;
         };
 
+        // What the cull can address: its dispatch domain is 32 bits (the sum over the runs of instances times clusters) and
+        // a visible cluster's run is packed into 22 bits of its list entry. A frame past either cannot be drawn from
+        // clusters; the caller checks fits() on the runs it is about to hand over, before the records they stand for lose
+        // their commands, and draws the frame the ordinary way instead (prepareFrame refuses it as well).
+        [[nodiscard]] static uint64_t maxWork();
+        [[nodiscard]] static uint64_t maxRuns();
+        [[nodiscard]] static bool fits(uint64_t work, uint64_t runs) { return work <= maxWork() && runs <= maxRuns(); }
+
         ClusterPass(VulkanContext& ctx, uint32_t framesInFlight, RetireBufferFn retire);
         ~ClusterPass();
         ClusterPass(const ClusterPass&) = delete;

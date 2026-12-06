@@ -493,6 +493,7 @@ namespace threepp {
         s.uploadSeconds = c->vgeoTotals_.landSeconds;
         s.meshesDrawn = static_cast<std::uint32_t>(c->vgeoRunsLastFrame_);
         s.listOverflows = c->vgeoOverflowFrames_;
+        s.ceilingFallbacks = c->vgeoCeilingFallbacks_;
         if (c->clusterPass_) {
             const auto& u = c->clusterPass_->lastUsage();
             s.scratchBytes = c->clusterPass_->scratchBytes();

@@ -2640,6 +2640,7 @@ namespace threepp {
             std::uint64_t trianglesDrawn = 0;
             std::uint64_t threadsCulled = 0;        // (instance, cluster) pairs the cull tested
             std::uint32_t listOverflows = 0;        // frames the lists ran out, since the start
+            std::uint32_t ceilingFallbacks = 0;     // frames drawn the ordinary way because their cluster work passed what the cull addresses
             double buildSeconds = 0.0;              // summed builder time of the landed hierarchies
             double uploadSeconds = 0.0;
         };

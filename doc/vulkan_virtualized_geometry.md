@@ -86,7 +86,7 @@ from the standard path's (about 0.7 % of the luminance on far terrain in the yar
 | `virtualized_cache_dir` | where finished hierarchies are kept between runs (below) |
 | `virtualized_cache_limit_mb` | the most the cache directory keeps (default 4096, 0 = no limit) |
 | `wait_for_virtualization()` | block until every hierarchy being built has landed |
-| `virtualized_stats` | hierarchies built / in flight / failed / from the cache, runs drawn from clusters, hierarchy and list memory, last frames' clusters and triangles drawn, `list_overflows`; `cluster_cull_ms` is in `frame_timings` |
+| `virtualized_stats` | hierarchies built / in flight / failed / from the cache, runs drawn from clusters, hierarchy and list memory, last frames' clusters and triangles drawn, `list_overflows`, `ceiling_fallbacks`; `cluster_cull_ms` is in `frame_timings` |
 
 The same on the C++ `VulkanRenderer` (`setVirtualizedGeometry`, `setVirtualizedErrorPx`, ...).
 
@@ -98,6 +98,12 @@ triangles when there are many of them, up to the point where its floor reaches `
 then `virtualized_error_px` itself, and with it the lift of the ray origins. The error is raised by about what
 the demand was against the capacity, and held while the lists are more than two thirds full, so the cut does
 not swing between running out and having room. It never writes out of bounds.
+
+The cull addresses at most 2^32 (instance, cluster) pairs a frame and 2^22 runs of consecutive records (the 4 M instance
+scene of the measurements has about a million runs, 112 M pairs). A frame past either, which only a far larger scene
+reaches, draws its virtualized meshes from their own triangles instead: the draw build is made again without clusters,
+and the next sixty frames are not tried with them. It is said once in the log (a Warn from `vulkan.geometry`, until a
+frame fits again) and counted in `ceiling_fallbacks`.
 
 ## The hierarchy and its cache
 

@@ -15038,7 +15038,7 @@ class VulkanRenderer:
     @property
     def virtualized_stats(self) -> dict:
         """
-        What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory of the hierarchies and of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind).
+        What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory of the hierarchies and of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out) and ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way).
         """
     def wait_for_virtualization(self) -> None:
         """

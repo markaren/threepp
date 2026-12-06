@@ -240,7 +240,8 @@ namespace threepp {
         static const bool spanRecordsEnv = vulkan::env::flag("THREEPP_VK_SPAN_RECORDS", true);
         const bool gpuDrawsEarly = !vc.secondary && gpuDrawGen_ && gpuInstanceExpand_ && drawGen_ && instExpand_ && !wantOcclMeta;
         const bool clustersOn = !vc.secondary && vgeoEnabled_ && clusterPass_ && vgeoReady_ > 0u && spanRecordsEnv &&
-                                !gpuDrawsEarly && !wantOcclMeta && !gpuDrawGenCheck_ && !overlayDepthNeedsSceneDraw();
+                                !gpuDrawsEarly && !wantOcclMeta && !gpuDrawGenCheck_ && !overlayDepthNeedsSceneDraw() &&
+                                frameSerial_ >= vgeoStandardUntil_;
         if (!vc.secondary) clustersDrawThisFrame_ = false;
 
         // Skip signature: the DrawInfo/cmd/occl-meta contents are a pure
@@ -1443,6 +1444,30 @@ namespace threepp {
             w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             w.pBufferInfo     = &dbInfo;
             vulkan::updateDescriptorSets(ctx->device(), 1, &w, 0, nullptr);
+        }
+
+        // The cull addresses 32 bits of (instance, cluster) pairs and 22 bits of runs (ClusterPass::fits). The records of
+        // a frame past either have no command above and no pass that could draw them, so the frame is built again
+        // without clusters, and so are the next sixty (a camera at the edge would pay this build twice every frame).
+        if (clustersOn && !out.clusterRuns.empty()) {
+            uint64_t work = 0;
+            for (const auto& r : out.clusterRuns) work += uint64_t(r.count) * r.clusterCount;
+            if (!vulkan::ClusterPass::fits(work, out.clusterRuns.size())) {
+                ++vgeoCeilingFallbacks_;
+                vgeoStandardUntil_ = frameSerial_ + 60u;
+                if (!vgeoOverLimit_) {
+                    vgeoOverLimit_ = true;
+                    THREEPP_LOGF(vulkan::kLogGeometry, Warn,
+                                 "virtualized geometry: %llu instance-cluster pairs in %zu runs are past what the cluster cull addresses "
+                                 "(%llu pairs, %llu runs): the meshes draw from their own triangles until a frame fits",
+                                 static_cast<unsigned long long>(work), out.clusterRuns.size(),
+                                 static_cast<unsigned long long>(vulkan::ClusterPass::maxWork()),
+                                 static_cast<unsigned long long>(vulkan::ClusterPass::maxRuns()));
+                }
+                buildIndirectDrawData(frame);// clustersOn is false for it
+                return;
+            }
+            vgeoOverLimit_ = false;
         }
 
         // Publish the skip cache for this view + FIF slot.

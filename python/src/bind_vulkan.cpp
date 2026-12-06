@@ -2321,11 +2321,12 @@ namespace threepp_py {
                                            d["triangles_drawn"] = s.trianglesDrawn;
                                            d["threads_culled"] = s.threadsCulled;
                                            d["list_overflows"] = s.listOverflows;
+                                           d["ceiling_fallbacks"] = s.ceilingFallbacks;
                                            d["build_seconds"] = s.buildSeconds;
                                            d["upload_seconds"] = s.uploadSeconds;
                                            return d;
                                        },
-                                       "What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory of the hierarchies and of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind).")
+                                       "What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory of the hierarchies and of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out) and ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way).")
                 .def_property("cutout_ray_distance",
                               [](PyVulkanRenderer& r) { return r.native().cutoutRayDistance(); },
                               [](PyVulkanRenderer& r, float v) { r.native().setCutoutRayDistance(v); },

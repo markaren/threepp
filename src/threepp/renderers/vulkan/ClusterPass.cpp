@@ -3,6 +3,7 @@
 #include "threepp/renderers/vulkan/DescriptorShadow.hpp"
 #include "threepp/renderers/vulkan/SpirvReflect.hpp"
 #include "threepp/renderers/vulkan/VulkanContext.hpp"
+#include "threepp/renderers/vulkan/VulkanLog.hpp"
 #include "threepp/utils/Log.hpp"
 
 #include "threepp/renderers/vulkan/shaders/cluster_args.comp.spv.h"
@@ -58,6 +59,9 @@ namespace threepp::vulkan {
 
         constexpr VkAccessFlags2 kShaderRW = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
     }// namespace
+
+    uint64_t ClusterPass::maxWork() { return 0xFFFFFFFEull; }
+    uint64_t ClusterPass::maxRuns() { return 1ull << 22; }
 
     ClusterPass::ClusterPass(VulkanContext& ctx, uint32_t framesInFlight, RetireBufferFn retire)
         : ctx_(ctx), framesInFlight_(framesInFlight), retire_(std::move(retire)) {
@@ -227,7 +231,15 @@ namespace threepp::vulkan {
             r.workBase = static_cast<uint32_t>(work);
             work += uint64_t(r.count) * r.clusterCount;
         }
-        if (work == 0 || work >= 0xFFFFFFFFull) return false;
+        if (work == 0) return false;
+        if (!fits(work, runs.size())) {
+            // buildIndirectDrawData keeps such a frame off the cluster path before its records lose their commands
+            THREEPP_LOGF(vulkan::kLogGeometry, Error,
+                         "virtualized geometry: %llu instance-cluster pairs in %zu runs are past what the cull addresses (%llu, %llu)",
+                         static_cast<unsigned long long>(work), runs.size(), static_cast<unsigned long long>(maxWork()),
+                         static_cast<unsigned long long>(maxRuns()));
+            return false;
+        }
         for (int b = 0; b < 3; ++b) bucketSlot_[b] = slotOf[b];
         // the Run's bucket names the slot the shaders write to
         for (Run& r : runs) r.bucket = static_cast<uint32_t>(slotOf[r.bucket]);

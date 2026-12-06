@@ -34,6 +34,12 @@ namespace threepp::vulkan::impl {
         // BLAS traces level 0 while the G-buffer shows the cut. 0 when no cluster draw happens.
         float vgeoRayLiftPx_ = 0.0f;
         uint32_t vgeoOverflowFrames_ = 0;  // frames the lists ran out, since the start
+        // A frame whose cluster work passed what the cull can address (ClusterPass::fits) is built again without clusters,
+        // and the frames after it up to vgeoStandardUntil_ (frameSerial_) are not tried with them. vgeoOverLimit_ is the
+        // episode: said once, over when a build with clusters fits again.
+        uint64_t vgeoStandardUntil_ = 0;
+        bool vgeoOverLimit_ = false;
+        uint32_t vgeoCeilingFallbacks_ = 0;// times it happened, since the start
         size_t vgeoRunsLastFrame_ = 0;     // runs of records drawn from clusters, last frame
 
         // The disk cache of finished hierarchies (utils/ClusterBuilder.hpp: one file per content hash, builder version and
