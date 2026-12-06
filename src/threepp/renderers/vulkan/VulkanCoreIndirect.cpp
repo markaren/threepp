@@ -205,6 +205,7 @@ namespace threepp {
         for (auto& g : out.indirectGroups) { g.offset = 0; g.count = 0; }
         out.indirectTotalDraws = 0;
         out.particleDrawSlots.clear();
+        out.clusterRuns.clear();
 
         if (lastVisibleEntries_.empty()) return;
 
@@ -231,6 +232,16 @@ namespace threepp {
         const bool wantOcclMeta = occlusionCullingEnabled_ && occl_ &&
                                   occlHiz_ && occlHiz_->valid() && !scissorTest &&
                                   !vc.secondary;
+        // Virtualized geometry (ClusterPass, plans/virtualized-geometry.md): the primary view's records of a mesh whose
+        // cluster hierarchy is ready are written as ever but get no command (a plain mesh a zero-vertex one, as a
+        // ParticleField's proxy does); the cluster passes draw them from runs of records, handed over in
+        // out.clusterRuns. Only on the CPU producer's kept records (the span-record path), on a frame without
+        // occlusion culling or an overlay that draws the scene from these commands.
+        static const bool spanRecordsEnv = vulkan::env::flag("THREEPP_VK_SPAN_RECORDS", true);
+        const bool gpuDrawsEarly = !vc.secondary && gpuDrawGen_ && gpuInstanceExpand_ && drawGen_ && instExpand_ && !wantOcclMeta;
+        const bool clustersOn = !vc.secondary && vgeoEnabled_ && clusterPass_ && vgeoReady_ > 0u && spanRecordsEnv &&
+                                !gpuDrawsEarly && !wantOcclMeta && !gpuDrawGenCheck_ && !overlayDepthNeedsSceneDraw();
+        if (!vc.secondary) clustersDrawThisFrame_ = false;
 
         // Skip signature: the DrawInfo/cmd/occl-meta contents are a pure
         // function of (scene draw inputs, this view's cull bits, the occl
@@ -242,7 +253,7 @@ namespace threepp {
                 (uint64_t(drawInputsVersion_) << 32) | uint64_t(vc.cullVersion),
                 // The pyramid's generation, not its view handle: a recreated
                 // pyramid can hand back the view value the last one had.
-                wantOcclMeta ? ((1ull << 63) | occlHiz_->generation()) : 0ull};
+                (wantOcclMeta ? ((1ull << 63) | occlHiz_->generation()) : 0ull) | (clustersOn ? (1ull << 62) : 0ull)};
         // A scene with a ParticleField never takes the skip path. The DrawInfo
         // contents would restore correctly, but the particle slots (which hold
         // the push-constant index the particle pipeline needs) would not —
@@ -253,6 +264,8 @@ namespace threepp {
         if (particleFields_.empty() && vc.indirectBuiltSig[frame] == buildSig) {
             out.indirectGroups     = vc.cachedIndirectGroups;
             out.indirectTotalDraws = vc.cachedIndirectTotal;
+            out.clusterRuns        = vc.cachedClusterRuns;
+            if (!vc.secondary) vgeoRunsLastFrame_ = out.clusterRuns.size();
             if (!vc.secondary) occlActiveThisFrame_ = vc.cachedOcclActive;
             if (vc.cachedOcclActive && out.indirectTotalDraws > 0u) {
                 // Descriptor upkeep only: the records and the meta are the
@@ -398,6 +411,9 @@ namespace threepp {
         // pair the primary's build met.
         const Object3D*   memoMesh     = nullptr;
         const BlasRecord* memoRec      = nullptr;
+        const BlasRecord* memoCluster  = nullptr;// the mesh's record when it draws from clusters this frame
+        struct ClusterSlot { const BlasRecord* rec; int bucket; uint32_t cpuIdx; };
+        std::vector<ClusterSlot> clusterSlots;
         bool              memoIdsValid = false;
         uint16_t          memoClassId  = 0;
         uint32_t          memoStableId = 0;
@@ -471,6 +487,8 @@ namespace threepp {
             const MeshEntry& e0 = lastVisibleEntries_[cp.first];
             const BlasRecord* rec = resolveBlasForEntry(e0);
             if (!rec || rec->vertex.handle == VK_NULL_HANDLE) return false;
+            const BlasRecord* vrec = clustersOn ? clusterRecordFor(e0, cp.first) : nullptr;
+            const bool virt = vrec != nullptr;
             // The per-mesh facts, as the loop's memo derives them.
             const auto matSp = e0.mesh->material();
             const Material* sm = matSp.get();
@@ -660,6 +678,15 @@ namespace threepp {
                 e.vertexCount = vcount;
                 e.firstVertex = vfirst;
                 e.runBegin = static_cast<uint32_t>(spanRuns.size());
+                e.virt = virt;
+                if (virt) {
+                    e.cluster.clusterAddr = vrec->clusterHeaders.address;
+                    e.cluster.indexAddr = vrec->clusterIndices.address;
+                    e.cluster.clusterCount = vrec->clusterCount;
+                    e.cluster.lod0Triangles = vrec->clusterInputTriangles;
+                    e.cluster.lod0Clusters = vrec->clusterLod0;
+                    e.cluster.bucket = static_cast<uint32_t>(b);
+                }
                 // A view that never culled draws everything, as inView() says.
                 const uint8_t* vis  = cullBits.size() >= size_t(cp.first) + cp.count ? cullBits.data() + cp.first : c.drawn.data();
                 const uint8_t* draw = c.drawn.data();
@@ -667,8 +694,9 @@ namespace threepp {
                 uint32_t runStart = ~0u;
                 const auto endRun = [&](uint32_t j) {
                     if (runStart == ~0u) return;
-                    spanRuns.push_back({runStart, j - runStart, bucketTotal[b]});
-                    bucketTotal[b] += j - runStart;
+                    // a virtualized span's rows take no command, so they take no place among the commands either
+                    spanRuns.push_back({runStart, j - runStart, virt ? 0u : bucketTotal[b]});
+                    if (!virt) bucketTotal[b] += j - runStart;
                     runStart = ~0u;
                 };
                 for (uint32_t j = 0; j < cp.count;) {
@@ -836,6 +864,7 @@ namespace threepp {
                     }
                 }
                 memoRec         = f->rec;
+                memoCluster     = clustersOn ? clusterRecordFor(en, i) : nullptr;
                 memoMatFlags    = f->matFlags;
                 memoVtxColor    = f->vtxColor;
                 memoPolyOff     = f->polyOff;
@@ -973,7 +1002,7 @@ namespace threepp {
             // vertexCount is what makes the bucket's vkCmdDrawIndirect step
             // over the record for free, WITHOUT perturbing the one-instance
             // contract every other record in this array carries.
-            cmd.vertexCount   = en.isParticleField ? 0u : vcount;
+            cmd.vertexCount   = (en.isParticleField || memoCluster) ? 0u : vcount;
             cmd.instanceCount = 1u;
             // drawRange start rides through firstVertex: the pull-fetch VS
             // consumes gl_VertexIndex, which vkCmdDrawIndirect offsets by this
@@ -982,6 +1011,7 @@ namespace threepp {
             cmd.firstVertex   = vfirst;
             cmd.firstInstance = 0u;// patched below to the final-position index
             cmds[b].push_back(cmd);
+            if (memoCluster) clusterSlots.push_back({memoCluster, b, static_cast<uint32_t>(draws[b].size() - 1u)});
             if (en.isParticleField) {
                 pfSlots.push_back({static_cast<const ParticleField*>(en.mesh), b, cpuPos[b].back(),
                                    static_cast<uint32_t>(draws[b].size() - 1u), wantCull});
@@ -1071,12 +1101,21 @@ namespace threepp {
             drawStats_.otherDrawn += globalIdx;// minus the cached ones, below
             drawStatsTick();
         }
-        if (globalIdx == 0u) {
+        // Records that draw cluster hierarchies exist, and must be written, with no command at all.
+        bool virtWork = !clusterSlots.empty();
+        for (const SpanEmit& e : spanEmits)
+            if (e.virt && e.runBegin != e.runEnd) {
+                virtWork = true;
+                break;
+            }
+        if (globalIdx == 0u && !virtWork) {
             // Nothing visible: cache the (all-zero) outputs so identical
             // frames skip even the entry walk.
             vc.cachedIndirectGroups = out.indirectGroups;
             vc.cachedIndirectTotal  = 0u;
             vc.cachedOcclActive     = false;
+            vc.cachedClusterRuns.clear();
+            if (!vc.secondary) vgeoRunsLastFrame_ = 0;
             vc.indirectBuiltSig[frame] = buildSig;
             return;
         }
@@ -1132,7 +1171,7 @@ namespace threepp {
 
         // Concatenate buckets into the per-frame device buffers.
         const VkDeviceSize drawBytes = sizeof(DrawInfoGpu) * recordEnd;
-        const VkDeviceSize cmdBytes  = sizeof(VkDrawIndirectCommand) * globalIdx;
+        const VkDeviceSize cmdBytes  = sizeof(VkDrawIndirectCommand) * std::max(globalIdx, 1u);
         const bool drawGrown = ensureDrawInfoCapacity(frame, drawBytes);
         ensureIndirectCmdCapacity(frame, cmdBytes);
         // A new buffer holds nothing yet.
@@ -1293,6 +1332,14 @@ namespace threepp {
             const uint32_t groupBase = out.indirectGroups[e.bucket].offset;
             for (uint32_t r = e.runBegin; r < e.runEnd; ++r) {
                 const SpanRun& run = spanRuns[r];
+                if (e.virt) {
+                    // no command: the cluster passes draw these records
+                    vulkan::impl::ClusterRunSpec spec = e.cluster;
+                    spec.recordFirst = s.base + run.row;
+                    spec.count = run.count;
+                    out.clusterRuns.push_back(spec);
+                    continue;
+                }
                 auto* cmd = reinterpret_cast<VkDrawIndirectCommand*>(cDst) + groupBase + run.bucketPos;
                 for (uint32_t q = 0; q < run.count; ++q)
                     cmd[q] = VkDrawIndirectCommand{e.vertexCount, 1u, e.firstVertex, s.base + run.row + q};
@@ -1336,6 +1383,28 @@ namespace threepp {
         // Now that the bucket offsets are final, resolve each field's DrawInfo
         // index. Same reason the firstInstance patch above exists: entry order
         // is not concatenated order.
+        for (const auto& s : clusterSlots) {
+            const uint32_t rec = cpuRecordBase[s.bucket] + s.cpuIdx;
+            const uint64_t headers = s.rec->clusterHeaders.address;
+            if (!out.clusterRuns.empty()) {
+                vulkan::impl::ClusterRunSpec& last = out.clusterRuns.back();// one run of consecutive records of one hierarchy
+                if (last.clusterAddr == headers && last.bucket == static_cast<uint32_t>(s.bucket) &&
+                    last.recordFirst + last.count == rec) {
+                    ++last.count;
+                    continue;
+                }
+            }
+            vulkan::impl::ClusterRunSpec spec;
+            spec.clusterAddr = headers;
+            spec.indexAddr = s.rec->clusterIndices.address;
+            spec.recordFirst = rec;
+            spec.count = 1u;
+            spec.clusterCount = s.rec->clusterCount;
+            spec.lod0Triangles = s.rec->clusterInputTriangles;
+            spec.lod0Clusters = s.rec->clusterLod0;
+            spec.bucket = static_cast<uint32_t>(s.bucket);
+            out.clusterRuns.push_back(spec);
+        }
         out.particleDrawSlots.reserve(pfSlots.size());
         for (const auto& s : pfSlots) {
             const uint32_t rec = spanRecords ? cpuRecordBase[s.bucket] + s.cpuIdx
@@ -1378,6 +1447,8 @@ namespace threepp {
         vc.cachedIndirectGroups = out.indirectGroups;
         vc.cachedIndirectTotal  = out.indirectTotalDraws;
         vc.cachedOcclActive     = occlThisBuild;
+        vc.cachedClusterRuns    = out.clusterRuns;
+        if (!vc.secondary) vgeoRunsLastFrame_ = out.clusterRuns.size();
         vc.indirectBuiltSig[frame] = buildSig;
     }
 
@@ -1456,7 +1527,8 @@ namespace threepp {
         scissor.extent = gbufReg;
         vkCmdSetScissor(cb, 0, 1, &scissor);
 
-        if (prepOut().indirectTotalDraws == 0u) {
+        const bool drawClusters = clustersDrawThisFrame_ && clusterPass_ && clusterPass_->active() && !view().secondary;
+        if (prepOut().indirectTotalDraws == 0u && !drawClusters) {
             vkCmdEndRenderPass(cb);
             return;
         }
@@ -1497,6 +1569,11 @@ namespace threepp {
                               g.count,
                               static_cast<uint32_t>(cmdStride));
         }
+
+        // Virtualized geometry: one indirect draw per cull-mode bucket over the triangle list the cluster passes wrote,
+        // on the sibling pipeline whose vertex stage pulls from it (CLUSTER_MODE). Same render pass, layout, descriptor
+        // set and fragment stage as above.
+        if (drawClusters) recordClusterDraws(cb, useMsaa);
 
         // ParticleFields last, on the sibling pipeline. Same render pass, same
         // descriptor set (already bound above), same fragment stage — only the

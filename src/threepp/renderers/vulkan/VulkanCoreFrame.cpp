@@ -1151,6 +1151,12 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 THREEPP_CPUPROF("frame.2_ensureHybridRes");
                 ensureHybridResources();
             }
+            // Virtualized geometry: cluster hierarchies that finished building are uploaded and geometry that needs
+            // one is sent to the builder, before the draw build below decides which records draw from clusters.
+            {
+                THREEPP_CPUPROF("frame.2c_virtualGeometry");
+                pumpVirtualization();
+            }
             // Two chains that read the same scene and write disjoint state:
             // the frustum cull (tags every entry with `inFrustum`), the
             // per-frame camera VPs (curr jittered, curr unjittered, prev
@@ -1188,6 +1194,9 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // just sized and this slot's DrawInfo / command buffers, both final
             // now (buildIndirectDrawData above): its set is written here.
             prepareDrawGen(currentFrame);
+            // The cluster passes' runs, the view's numbers and this slot's descriptors: the records they read are
+            // final now.
+            prepareClusterPass(currentFrame, camera);
             prepareTlasGen(currentFrame);
             // ParticleField position rings + FieldDesc SSBO. Same site for the
             // same reason (R6): this writes this slot's host-visible buffers,

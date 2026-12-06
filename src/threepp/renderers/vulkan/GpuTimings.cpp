@@ -172,6 +172,7 @@ namespace threepp::vulkan {
         lastTimings_.billboardLayerMs = 0.f;
         lastTimings_.probeGiMs       = 0.f;
         lastTimings_.shadowMapsMs    = 0.f;
+        lastTimings_.clusterCullMs   = 0.f;
         lastTimings_.oceanBlasMs     = 0.f;
         lastTimings_.tlasRefitMs     = 0.f;
         lastTimings_.dynGeomRefitMs  = 0.f;
@@ -256,6 +257,7 @@ namespace threepp::vulkan {
         lastTimings_.billboardLayerMs = pairMs(TP_BillboardLayer);
         lastTimings_.probeGiMs       = pairMs(TP_ProbeGI);
         lastTimings_.shadowMapsMs    = pairMs(TP_ShadowMaps);
+        lastTimings_.clusterCullMs   = pairMs(TP_ClusterCull);
         lastTimings_.oceanBlasMs     = pairMs(TP_OceanBlas);
         lastTimings_.tlasRefitMs     = pairMs(TP_TlasRefit);
         lastTimings_.dynGeomRefitMs  = pairMs(TP_DynGeomRefit);
@@ -281,7 +283,7 @@ namespace threepp::vulkan {
                 lastTimings_.tlasRefitMs + lastTimings_.dynGeomRefitMs +
                 lastTimings_.rtaoMs + lastTimings_.probeGiMs + lastTimings_.fogMarchMs +
                 lastTimings_.billboardLayerMs +
-                lastTimings_.shadowMapsMs +
+                lastTimings_.shadowMapsMs + lastTimings_.clusterCullMs +
                 pairMs(TP_SensorImage);
     }
 

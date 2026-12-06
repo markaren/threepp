@@ -149,6 +149,8 @@ namespace threepp::vulkan::impl {
         std::array<DrawGroup, 4>      indirectGroups{};
         uint32_t                      indirectTotalDraws = 0;
         std::vector<ParticleDrawSlot> particleDrawSlots;
+        // The primary's records that draw cluster hierarchies (ClusterRunSpec); empty for every other view.
+        std::vector<ClusterRunSpec>   clusterRuns;
         float tanHalfFovY = 0.4142f;              // stashed in updateCameraUbo (45° default)
         float filmHeightM = 0.035f / 1.7777778f;  // the sensor height the DoF CoC assumes
         float projP0 = 1.f, projP5 = 1.f, projP8 = 0.f, projP9 = 0.f;// unjittered pinhole intrinsics
@@ -302,6 +304,9 @@ namespace threepp::vulkan::impl {
         uint32_t     first = 0, count = 0, vertexCount = 0, firstVertex = 0;
         uint32_t     runBegin = 0, runEnd = 0;
         DrawInfoGpu  tmpl{};
+        // Its rows draw a cluster hierarchy: records as ever, no commands, a ClusterRunSpec per run instead.
+        bool         virt = false;
+        ClusterRunSpec cluster{};
     };
 
     // buildShadowDrawData's scratch: every caster once, then one command
@@ -508,6 +513,7 @@ namespace threepp::vulkan::impl {
         std::array<vulkan::impl::DrawGroup, 4> cachedIndirectGroups{};
         uint32_t cachedIndirectTotal = 0;
         bool     cachedOcclActive = false;
+        std::vector<vulkan::impl::ClusterRunSpec> cachedClusterRuns;
 
         // Per-view raster descriptor POOL. The layout is shared (one set
         // shape for every view); the pool is not, because it is sized for

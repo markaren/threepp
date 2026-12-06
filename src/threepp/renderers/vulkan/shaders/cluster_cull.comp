@@ -1,0 +1,193 @@
+// cluster_cull.comp — virtualized geometry, step 1: which clusters of which instances the primary view draws.
+//
+// One thread per (instance, cluster): an instance is a DrawInfo record of a run (ClusterPass::Run: records
+// [recordFirst, recordFirst + count) all drawing the hierarchy at clusterAddr), a cluster one of that hierarchy's.
+// The thread keeps the cluster when
+//   - its bounding sphere meets the view frustum (the CPU cull's six planes, the sphere's radius a pixel wider
+//     than it is, so the jittered projection cannot see a cluster this left out), and
+//   - it is the cluster of its group the view wants: the error of the group that merges it into the next level,
+//     projected into pixels, is above tau, and the error of the group that made it is at or below. Both groups'
+//     spheres are used, with the instance's largest axis scale; clusters of one group see the same numbers, so
+//     the group is drawn whole or not at all, and the clusters kept are one cut of the hierarchy (no cracks).
+//     Level 0 has error 0 (always at or below tau), a root has +inf (always above): a hierarchy built without
+//     simplification draws every cluster in view.
+// Kept clusters are appended to the visible list (one global atomic per workgroup: the lanes count themselves in
+// shared memory first). The list's order depends on which workgroup finishes first, which changes nothing: opaque
+// triangles are depth tested.
+//
+// ClusterPass.hpp holds the C++ mirrors of the structs; their sizes are asserted there.
+
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 64) in;
+
+// cluster::Cluster, 64 B.
+struct ClusterHeader {
+    vec4  sphere;
+    vec4  lodSphere;
+    vec4  parentSphere;
+    float lodError;
+    float parentError;
+    uint  firstTriangle;
+    uint  countAndLevel;// triangleCount | level << 16
+};
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer HeaderBuf { ClusterHeader h[]; };
+
+// ClusterPass::Run, 40 B.
+struct ClusterRun {
+    uint64_t clusterAddr;
+    uint64_t indexAddr;
+    uint     recordFirst;
+    uint     count;
+    uint     clusterCount;
+    uint     workBase;// exclusive prefix sum of count * clusterCount over the runs
+    uint     bucket;  // 0 back, 1 front, 2 double sided
+};
+
+// gbuffer_indirect.vert's DrawInfo, 144 B (only the model matrix is read here).
+struct DrawInfo {
+    mat4     model;
+    uint64_t posAddr;
+    uint64_t nrmAddr;
+    uint64_t uvAddr;
+    uint64_t prevPosAddr;
+    uint64_t indexAddr;
+    uint64_t colorAddr;
+    uint64_t uv2Addr;
+    uint     instanceCustomIndex;
+    uint     flags;
+    uint     indexed;
+    float    polygonOffset;
+    uint     stableId;
+    uint     packedAttrs;
+};
+
+// ClusterPass::Params, 144 B.
+struct ClusterParams {
+    vec4 planes[6];// xyz normal, w constant: inside is dot(n, p) + w >= 0
+    vec4 eyeK;     // xyz: the camera in world space; w: pixels covered by one world unit at distance 1
+    vec4 lod;      // x: tau (pixels), y: near distance, z: 1 for an orthographic camera
+    uvec4 limits;  // x: capacity of the visible list
+};
+
+// ClusterPass::Counters, 96 B.
+layout(set = 0, binding = 0, scalar) readonly buffer Runs { ClusterRun runs[]; };
+layout(set = 0, binding = 1, scalar) readonly buffer Draws { DrawInfo draws[]; };
+layout(set = 0, binding = 2, scalar) buffer Counters {
+    uint visible;
+    uint triCount[3];
+    uint overflowClusters;
+    uint overflowTriangles;
+    uint pad0;
+    uint pad1;
+} counters;
+layout(set = 0, binding = 3, scalar) writeonly buffer Visible { uvec4 visibleList[]; };
+layout(set = 0, binding = 4, scalar) readonly buffer Params { ClusterParams params; };
+
+layout(push_constant, scalar) uniform Pc {
+    uint runCount;
+    uint totalWork;// sum of count * clusterCount: the dispatch domain
+    uint groupsX;  // workgroups per row of the 2D dispatch
+} pc;
+
+shared uint sCount;
+shared uint sBase;
+
+void main() {
+    const uint lane = gl_LocalInvocationID.x;
+    if (lane == 0u) sCount = 0u;
+    barrier();
+
+    const uint g = (gl_WorkGroupID.y * pc.groupsX + gl_WorkGroupID.x) * 64u + lane;
+    bool keep = false;
+    uvec4 entry = uvec4(0u);
+
+    if (g < pc.totalWork) {
+        uint lo = 0u, hi = pc.runCount;
+        while (lo + 1u < hi) {
+            const uint mid = (lo + hi) >> 1u;
+            if (runs[mid].workBase <= g) lo = mid;
+            else hi = mid;
+        }
+        const ClusterRun run = runs[lo];
+        const uint local = g - run.workBase;
+        const uint inst = local / run.clusterCount;
+        const uint ci = local - inst * run.clusterCount;
+        if (inst < run.count) {
+            const uint rec = run.recordFirst + inst;
+            const ClusterHeader c = HeaderBuf(run.clusterAddr).h[ci];
+            const mat4 M = draws[rec].model;
+            const float s = sqrt(max(dot(M[0].xyz, M[0].xyz), max(dot(M[1].xyz, M[1].xyz), dot(M[2].xyz, M[2].xyz))));
+
+            const vec3 eye = params.eyeK.xyz;
+            const float K = params.eyeK.w;
+            const bool ortho = params.lod.z != 0.0;
+
+            // the frustum: the sphere, a pixel wider than it is
+            const vec3 wc = (M * vec4(c.sphere.xyz, 1.0)).xyz;
+            const float dEye = distance(eye, wc);
+            const float r = c.sphere.w * s + (ortho ? 1.0 / max(K, 1e-12) : dEye / max(K, 1e-12));
+            bool inside = true;
+            for (int p = 0; p < 6; ++p) {
+                if (dot(params.planes[p].xyz, wc) + params.planes[p].w < -r) {
+                    inside = false;
+                    break;
+                }
+            }
+
+            if (inside) {
+                // the error of a group, in pixels, seen through the group's sphere
+                const float tau = params.lod.x;
+                const float nearD = params.lod.y;
+                bool parentAbove, ownBelow;
+                {
+                    const float e = c.parentError;
+                    if (!(e < 3.0e38)) {
+                        parentAbove = true;
+                    } else if (!(e > 0.0)) {
+                        parentAbove = false;
+                    } else if (ortho) {
+                        parentAbove = e * s * K > tau;
+                    } else {
+                        const vec3 pc3 = (M * vec4(c.parentSphere.xyz, 1.0)).xyz;
+                        const float d = max(distance(eye, pc3) - c.parentSphere.w * s, nearD);
+                        parentAbove = e * s * K / d > tau;
+                    }
+                }
+                {
+                    const float e = c.lodError;
+                    if (!(e < 3.0e38)) {
+                        ownBelow = false;
+                    } else if (!(e > 0.0)) {
+                        ownBelow = true;
+                    } else if (ortho) {
+                        ownBelow = e * s * K <= tau;
+                    } else {
+                        const vec3 lc = (M * vec4(c.lodSphere.xyz, 1.0)).xyz;
+                        const float d = max(distance(eye, lc) - c.lodSphere.w * s, nearD);
+                        ownBelow = e * s * K / d <= tau;
+                    }
+                }
+                if (parentAbove && ownBelow) {
+                    keep = true;
+                    entry = uvec4(rec, c.firstTriangle, (c.countAndLevel & 0xFFu) | (run.bucket << 8u) | (lo << 10u), 0u);
+                }
+            }
+        }
+    }
+
+    uint rank = 0u;
+    if (keep) rank = atomicAdd(sCount, 1u);
+    barrier();
+    if (lane == 0u) sBase = sCount > 0u ? atomicAdd(counters.visible, sCount) : 0u;
+    barrier();
+    if (keep) {
+        const uint slot = sBase + rank;
+        if (slot < params.limits.x) visibleList[slot] = entry;
+        else atomicAdd(counters.overflowClusters, 1u);
+    }
+}

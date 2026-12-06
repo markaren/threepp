@@ -22,6 +22,18 @@
 // from the bindless index buffer manually so the pipeline can declare
 // zero vertex input bindings.
 
+// CLUSTER_MODE (a define: a second compile of this file, the cluster pipelines' vertex stage; every other pipeline
+// has the module without it, which says nothing of push constants): the draw is a compacted triangle list written by
+// cluster_expand.comp (ClusterPass) instead of one record's index range. Entry gl_VertexIndex / 3 of the list at the
+// push-constant address holds the triangle's DrawInfo record and its three vertex ids; from there on the shader is the
+// one it always was, so the two paths cannot differ by contraction of the same math.
+#ifdef CLUSTER_MODE
+layout(push_constant, scalar) uniform ClusterPc {
+    uint64_t triAddr;
+} clusterPc;
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer ClusterTriBuf { uvec4 t[]; };
+#endif
+
 #include "raster_camera_ubo.glsl"
 
 layout(set = 0, binding = 1, scalar) readonly buffer MotionMatBuf {
@@ -75,13 +87,24 @@ layout(location = 10) out vec2 vUv2;
 #include "sway_rows.glsl"   // the swaying instances' shear, by entry
 
 void main() {
+#ifdef CLUSTER_MODE
+    const uvec4 clusterTri = ClusterTriBuf(clusterPc.triAddr).t[uint(gl_VertexIndex) / 3u];
+    const DrawInfo d = draws[clusterTri.x];
+#else
     const DrawInfo d = draws[gl_InstanceIndex];
+#endif
 
     // Indexed meshes: gl_VertexIndex is the index-buffer cursor (0..indexCount-1);
     // resolve to the real vertex ID by reading from the bindless index buffer.
     // Non-indexed: gl_VertexIndex IS the vertex ID directly. kPackedIndex16:
     // the index buffer is uint16, two indices per word.
     uint vid;
+#ifdef CLUSTER_MODE
+    {
+        const uint corner = uint(gl_VertexIndex) % 3u;
+        vid = corner == 0u ? clusterTri.y : (corner == 1u ? clusterTri.z : clusterTri.w);
+    }
+#else
     if (d.indexed == 0u) {
         vid = uint(gl_VertexIndex);
     } else if ((d.packedAttrs & kPackedIndex16) != 0u) {
@@ -90,6 +113,7 @@ void main() {
     } else {
         vid = UintBuf(d.indexAddr).v[uint(gl_VertexIndex)];
     }
+#endif
 
     const vec3 inPos    = fetchVec3(d.posAddr, vid);// positions are always float
     const vec3 inNormal = (d.nrmAddr != 0ul) ? fetchNormal(d.nrmAddr, d.packedAttrs, vid) : vec3(0.0, 1.0, 0.0);

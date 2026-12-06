@@ -1,0 +1,95 @@
+// cluster_expand.comp — virtualized geometry, step 3: the triangles of the visible clusters.
+//
+// One workgroup per visible cluster (128 threads, one per triangle slot; the grid is 32768 wide). Each thread
+// reads its triangle's three vertex ids from the hierarchy's index data; the workgroup counts the triangles it
+// keeps with a scan in shared memory (so a cluster's triangles stay in order), reserves that many places in its
+// bucket's triangle list with ONE atomic, and writes (record, v0, v1, v2) into them. The vertex shader pulls
+// from that list (gbuffer_indirect.vert, CLUSTER_MODE), so what the G-buffer draws is a single compacted
+// triangle list per cull-mode bucket.
+//
+// A triangle with a repeated vertex id has no area and is not kept. Places beyond a bucket's capacity are not
+// written and are counted in overflowTriangles (the pass raises tau for the next frame).
+
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 128) in;
+
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer IndexBuf { uint v[]; };
+
+struct ClusterRun {
+    uint64_t clusterAddr;
+    uint64_t indexAddr;
+    uint     recordFirst;
+    uint     count;
+    uint     clusterCount;
+    uint     workBase;
+    uint     bucket;
+};
+
+layout(set = 0, binding = 0, scalar) readonly buffer Runs { ClusterRun runs[]; };
+layout(set = 0, binding = 1, scalar) buffer Counters {
+    uint visible;
+    uint triCount[3];
+    uint overflowClusters;
+    uint overflowTriangles;
+    uint pad0;
+    uint pad1;
+} counters;
+layout(set = 0, binding = 2, scalar) readonly buffer Visible { uvec4 visibleList[]; };
+layout(set = 0, binding = 3, scalar) writeonly buffer Tris { uvec4 tris[]; };
+layout(set = 0, binding = 4, scalar) readonly buffer Params {
+    vec4 planes[6];
+    vec4 eyeK;
+    vec4 lod;
+    uvec4 limits;// x: visible list capacity, y: triangle capacity per bucket
+} params;
+
+shared uint sScan[128];
+shared uint sBase;
+
+void main() {
+    const uint t = gl_LocalInvocationID.x;
+    const uint idx = gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x;
+    // uniform across the workgroup: the whole group leaves together
+    if (idx >= min(counters.visible, params.limits.x)) return;
+
+    const uvec4 e = visibleList[idx];
+    const uint triangles = e.z & 0xFFu;
+    const uint bucket = (e.z >> 8u) & 3u;
+    const uint run = e.z >> 10u;
+
+    bool live = false;
+    uvec3 v = uvec3(0u);
+    if (t < triangles) {
+        const uint at = (e.y + t) * 3u;
+        IndexBuf ib = IndexBuf(runs[run].indexAddr);
+        v = uvec3(ib.v[at], ib.v[at + 1u], ib.v[at + 2u]);
+        live = v.x != v.y && v.y != v.z && v.x != v.z;
+    }
+
+    // inclusive scan of the live flags
+    sScan[t] = live ? 1u : 0u;
+    barrier();
+    for (uint off = 1u; off < 128u; off <<= 1u) {
+        uint x = sScan[t];
+        if (t >= off) x += sScan[t - off];
+        barrier();
+        sScan[t] = x;
+        barrier();
+    }
+    const uint total = sScan[127];
+    const uint rank = sScan[t] - (live ? 1u : 0u);
+
+    if (t == 0u) sBase = total > 0u ? atomicAdd(counters.triCount[bucket], total) : 0u;
+    barrier();
+
+    if (live) {
+        const uint slot = sBase + rank;
+        if (slot < params.limits.y) tris[bucket * params.limits.y + slot] = uvec4(e.x, v.x, v.y, v.z);
+        else atomicAdd(counters.overflowTriangles, 1u);
+    }
+}

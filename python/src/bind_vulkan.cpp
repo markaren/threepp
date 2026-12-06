@@ -1668,6 +1668,9 @@ namespace threepp_py {
                                            d["billboard_layer_ms"] = t.billboardLayerMs;
                                            // The shadow-map pass (shadow_mode 'sm'); 0 otherwise.
                                            d["shadow_maps_ms"] = t.shadowMapsMs;
+                                           // Virtualized geometry: cluster cull + triangle expansion
+                                           // (the cluster draws are inside raster_gbuf_ms).
+                                           d["cluster_cull_ms"] = t.clusterCullMs;
                                            d["instance_expand_ms"] = t.instanceExpandMs;
                                            // Staging (or interop-export) -> vertex/normal copies +
                                            // the batched BLAS refit, for every graduated CPU
@@ -2271,6 +2274,49 @@ namespace threepp_py {
                                   r.native().setGpuTlasInstances(v);
                               },
                               "The instanced meshes' per-frame work on the GPU: their world matrices, G-buffer draw records (frustum cull included) and ray-tracing instances written by compute instead of the CPU, byte for byte the CPU's. Off by default; a script can A/B it on its own content.")
+                // Virtualized geometry (clusters of up to 128 triangles with a hierarchy of simplified levels; the primary
+                // view draws, per frame, the clusters in view at the level whose error is at most `virtualized_error_px`).
+                .def_property("virtualized_geometry",
+                              [](PyVulkanRenderer& r) { return r.native().virtualizedGeometry(); },
+                              [](PyVulkanRenderer& r, bool v) { r.native().setVirtualizedGeometry(v); },
+                              "Static opaque meshes (and instanced meshes) with enough triangles are cut into clusters with a hierarchy of simplified levels, built on worker threads, and the primary view draws only the clusters in its frustum, at the level whose error is at most virtualized_error_px: the triangles drawn follow the pixels, not the triangles in the scene. Until a mesh's hierarchy is built it draws the ordinary way. Secondary views, sensors, shadow maps and all rays keep the full-resolution mesh. Not used on a frame with occlusion culling. THREEPP_VULKAN_NO_CLUSTERS=1 starts it off.")
+                .def_property("virtualized_error_px",
+                              [](PyVulkanRenderer& r) { return r.native().virtualizedErrorPx(); },
+                              [](PyVulkanRenderer& r, float v) { r.native().setVirtualizedErrorPx(v); },
+                              "The error a virtualized mesh's drawn cluster may show, in pixels (default 1). 0 draws level 0 only: the triangles of the mesh itself, in cluster order.")
+                .def_property("virtualized_min_triangles",
+                              [](PyVulkanRenderer& r) { return r.native().virtualizedMinTriangles(); },
+                              [](PyVulkanRenderer& r, unsigned int v) { r.native().setVirtualizedMinTriangles(v); },
+                              "A mesh is virtualized when its triangles times its instances reach this number (default 20000) and it has at least 256 triangles.")
+                .def_property("virtualized_simplification",
+                              [](PyVulkanRenderer& r) { return r.native().virtualizedSimplification(); },
+                              [](PyVulkanRenderer& r, bool v) { r.native().setVirtualizedSimplification(v); },
+                              "Build hierarchies with simplified levels (True), or level 0 alone (False). Meshes built under the other setting are not rebuilt.")
+                .def("wait_for_virtualization",
+                     [](PyVulkanRenderer& r) {
+                         py::gil_scoped_release release;
+                         r.native().waitForVirtualization();
+                     },
+                     "Block until every cluster hierarchy being built has landed, for tests and films that want the same picture every run. A frame never waits on its own.")
+                .def_property_readonly("virtualized_stats",
+                                       [](PyVulkanRenderer& r) {
+                                           const auto s = r.native().virtualizedStats();
+                                           py::dict d;
+                                           d["hierarchies_built"] = s.hierarchiesBuilt;
+                                           d["hierarchies_in_flight"] = s.hierarchiesInFlight;
+                                           d["hierarchies_failed"] = s.hierarchiesFailed;
+                                           d["runs_drawn"] = s.meshesDrawn;
+                                           d["hierarchy_bytes"] = s.hierarchyBytes;
+                                           d["scratch_bytes"] = s.scratchBytes;
+                                           d["clusters_visible"] = s.clustersVisible;
+                                           d["triangles_drawn"] = s.trianglesDrawn;
+                                           d["threads_culled"] = s.threadsCulled;
+                                           d["list_overflows"] = s.listOverflows;
+                                           d["build_seconds"] = s.buildSeconds;
+                                           d["upload_seconds"] = s.uploadSeconds;
+                                           return d;
+                                       },
+                                       "What virtualized geometry did: hierarchies built / in flight / failed, runs of instances drawn from clusters, the memory of the hierarchies and of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind).")
                 .def_property("cutout_ray_distance",
                               [](PyVulkanRenderer& r) { return r.native().cutoutRayDistance(); },
                               [](PyVulkanRenderer& r, float v) { r.native().setCutoutRayDistance(v); },

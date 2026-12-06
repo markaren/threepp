@@ -552,6 +552,20 @@ namespace threepp::vulkan::impl {
 
     struct OcclBitRange { uint32_t base; uint32_t capacity; };
 
+    // A run of the primary view's DrawInfo records that draw one cluster hierarchy this frame (virtualized
+    // geometry, ClusterPass): records [recordFirst, recordFirst + count), and the device addresses of the
+    // hierarchy's cluster headers and vertex ids. bucket: the cull mode's bucket (0 back, 1 front, 2 none).
+    struct ClusterRunSpec {
+        uint64_t clusterAddr = 0;
+        uint64_t indexAddr = 0;
+        uint32_t recordFirst = 0;
+        uint32_t count = 0;
+        uint32_t clusterCount = 0;
+        uint32_t bucket = 0;
+        uint32_t lod0Triangles = 0;// the hierarchy's level-0 triangles: what one instance keeps at most (tau 0)
+        uint32_t lod0Clusters = 0;
+    };
+
     // Per-cull-mode dispatch span into indirectCmdBuffers[frame].
     struct DrawGroup {
         VkCullModeFlags cullMode = VK_CULL_MODE_BACK_BIT;

@@ -1,6 +1,7 @@
 #include "VulkanCoreImpl.hpp"
 
 #include "threepp/renderers/vulkan/shaders/gbuffer.frag.spv.h"
+#include "threepp/renderers/vulkan/shaders/gbuffer_indirect.vert.cluster.spv.h"
 #include "threepp/renderers/vulkan/shaders/gbuffer_indirect.vert.spv.h"
 #include "threepp/renderers/vulkan/shaders/particlefield_billboard.frag.spv.h"
 #include "threepp/renderers/vulkan/shaders/particlefield_glow.frag.spv.h"
@@ -197,6 +198,10 @@ void VulkanRenderer::Impl::destroyRasterGbufMsObjects() {
             if (rasterGbufParticlePipelineMS != VK_NULL_HANDLE) {
                 vkDestroyPipeline(d, rasterGbufParticlePipelineMS, nullptr);
                 rasterGbufParticlePipelineMS = VK_NULL_HANDLE;
+            }
+            if (rasterGbufClusterPipelineMS != VK_NULL_HANDLE) {
+                vkDestroyPipeline(d, rasterGbufClusterPipelineMS, nullptr);
+                rasterGbufClusterPipelineMS = VK_NULL_HANDLE;
             }
             if (rasterGbufRenderPassMS != VK_NULL_HANDLE) {
                 vkDestroyRenderPass(d, rasterGbufRenderPassMS, nullptr);
@@ -1326,6 +1331,18 @@ void VulkanRenderer::Impl::createRasterGbufPipeline() {
                                             &rasterGbufIndirectPipeline),
                   "vkCreateGraphicsPipelines(rasterGbufIndirect)");
 
+            // Virtualized geometry: the same vertex shader compiled with CLUSTER_MODE: the draw is a compacted triangle
+            // list (ClusterPass), and from the triangle on the shader is the one above.
+            VkShaderModule vertClusterModule = createShaderModule(ctx->device(), kGbufferIndirectClusterVertSpv, sizeof(kGbufferIndirectClusterVertSpv), "vkCreateShaderModule(gbuffer_indirect.vert CLUSTER_MODE)");
+            VkPipelineShaderStageCreateInfo stagesCluster[2] = {stagesInd[0], stagesInd[1]};
+            stagesCluster[0].module = vertClusterModule;
+            VkGraphicsPipelineCreateInfo gpciCluster = gpciInd;
+            gpciCluster.pStages = stagesCluster;
+            check(vkCreateGraphicsPipelines(ctx->device(), ctx->pipelineCache(), 1, &gpciCluster, nullptr,
+                                            &rasterGbufClusterPipeline),
+                  "vkCreateGraphicsPipelines(rasterGbufCluster)");
+            vkDestroyShaderModule(ctx->device(), vertClusterModule, nullptr);
+
             // Decal variant (same shaders/layout/render pass): blend-decal
             // meshes (MaterialDesc.alphaCutoff == -2) draw AFTER the opaque
             // buckets and only tint the receiver's albedo. Depth test stays on
@@ -1402,6 +1419,10 @@ void VulkanRenderer::Impl::createRasterGbufPipelineMS(VkSampleCountFlagBits samp
             if (rasterGbufParticlePipelineMS != VK_NULL_HANDLE) {
                 vkDestroyPipeline(ctx->device(), rasterGbufParticlePipelineMS, nullptr);
                 rasterGbufParticlePipelineMS = VK_NULL_HANDLE;
+            }
+            if (rasterGbufClusterPipelineMS != VK_NULL_HANDLE) {
+                vkDestroyPipeline(ctx->device(), rasterGbufClusterPipelineMS, nullptr);
+                rasterGbufClusterPipelineMS = VK_NULL_HANDLE;
             }
 
             // No fixed-vertex-input MSAA pipeline: every MSAA G-buffer draw goes
@@ -1543,6 +1564,17 @@ void VulkanRenderer::Impl::createRasterGbufPipelineMS(VkSampleCountFlagBits samp
                                             &rasterGbufParticlePipelineMS),
                   "vkCreateGraphicsPipelines(rasterGbufParticleMS)");
             vkDestroyShaderModule(ctx->device(), vertPfModule, nullptr);
+
+            // Virtualized geometry, MSAA: the indirect vertex shader compiled with CLUSTER_MODE (see the 1x pipeline).
+            VkShaderModule vertClusterModule = createShaderModule(ctx->device(), kGbufferIndirectClusterVertSpv, sizeof(kGbufferIndirectClusterVertSpv), "vkCreateShaderModule(gbuffer_indirect.vert CLUSTER_MODE MS)");
+            VkPipelineShaderStageCreateInfo stagesCluster[2] = {stagesInd[0], stagesInd[1]};
+            stagesCluster[0].module = vertClusterModule;
+            VkGraphicsPipelineCreateInfo gpciCluster = gpciInd;
+            gpciCluster.pStages = stagesCluster;
+            check(vkCreateGraphicsPipelines(ctx->device(), ctx->pipelineCache(), 1, &gpciCluster, nullptr,
+                                            &rasterGbufClusterPipelineMS),
+                  "vkCreateGraphicsPipelines(rasterGbufClusterMS)");
+            vkDestroyShaderModule(ctx->device(), vertClusterModule, nullptr);
 
             vkDestroyShaderModule(ctx->device(), vertIndirectModule, nullptr);
             vkDestroyShaderModule(ctx->device(), fragIndModule, nullptr);

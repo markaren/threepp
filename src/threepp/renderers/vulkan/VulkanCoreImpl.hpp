@@ -32,6 +32,7 @@
 #include "state/OcclusionState.hpp"
 #include "state/ParticleState.hpp"
 #include "state/GpuDrivenState.hpp"
+#include "state/VirtualGeometryState.hpp"
 #include "state/SwayState.hpp"
 #include "state/DebugState.hpp"
 #include "state/OverlayState.hpp"
@@ -77,6 +78,7 @@ namespace threepp {
     using vulkan::TP_Splat;
     using vulkan::TP_ProbeGI;
     using vulkan::TP_ShadowMaps;
+    using vulkan::TP_ClusterCull;
     using vulkan::TP_Rtao;
     using vulkan::TP_FogMarch;
     using vulkan::TP_BillboardLayer;
@@ -202,6 +204,7 @@ namespace threepp {
                                   vulkan::impl::OcclusionState,
                                   vulkan::impl::ParticleState,
                                   vulkan::impl::GpuDrivenState,
+                                  vulkan::impl::VirtualGeometryState,
                                   vulkan::impl::DebugState,
                                   vulkan::impl::OverlayState,
                                   vulkan::impl::FrameLoopState,
@@ -655,6 +658,8 @@ namespace threepp {
             destroyBuffer(ctx->allocator(), rec.prevVertex);
             destroyBuffer(ctx->allocator(), rec.blasScratch);
             destroyBuffer(ctx->allocator(), rec.dynStaging);
+            destroyBuffer(ctx->allocator(), rec.clusterHeaders);
+            destroyBuffer(ctx->allocator(), rec.clusterIndices);
             // Zero-copy vertex interop exports, freed here and only here.
             // Note the asymmetry with the buffers above — a foreign API may
             // still hold an import of this memory. Nothing in Vulkan can wait
@@ -1250,6 +1255,21 @@ namespace threepp {
         }
         void recordDrawGen(VkCommandBuffer cb, uint32_t frame);
         bool verifyDrawGen(VulkanRenderer::DrawGenCheck& out);
+
+        // ── Virtualized geometry (VulkanCoreClusters.cpp) ───────────────────
+        // The record when the entry draws from its cluster hierarchy in the primary view this frame (the record has
+        // one, built from the geometry as it is now, and the entry is a static opaque mesh), else null.
+        [[nodiscard]] const BlasRecord* clusterRecordFor(const MeshEntry& e, size_t entryIndex) const;
+        // The frame's pump, post-fence, before the draw build: lands finished hierarchies (uploads them), starts
+        // builds for new eligible geometry, drops those the geometry has outgrown.
+        void pumpVirtualization();
+        void landHierarchy(VgeoJob& job, cluster::Hierarchy&& h);
+        // Post-fence, after the draw build: the pass's runs, the view's numbers, this slot's descriptors.
+        void prepareClusterPass(uint32_t frame, Camera& camera);
+        // Inside the G-buffer render pass: the cluster draws (bucket by bucket).
+        void recordClusterDraws(VkCommandBuffer cb, bool useMsaa);
+        [[nodiscard]] bool clustersWanted() const;// the primary's build may hand over cluster runs this frame
+        void waitForHierarchies();
 
         void advanceHeadlessClock();
         [[nodiscard]] double frameNowSec() const {

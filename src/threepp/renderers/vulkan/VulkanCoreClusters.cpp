@@ -1,0 +1,360 @@
+// Virtualized geometry on the Impl side: which geometries get a cluster hierarchy, building and uploading it, and
+// handing the primary view's G-buffer pass the runs of records that draw from one. The passes themselves are
+// ClusterPass.cpp's, the hierarchy utils/ClusterBuilder.cpp's.
+#include "VulkanCoreImpl.hpp"
+
+#include "VulkanCpuPhaseProf.hpp"
+
+#include "threepp/core/AttributeView.hpp"
+#include "threepp/utils/ClusterBuilder.hpp"
+
+#include <future>
+
+namespace threepp {
+
+    namespace {
+        // A geometry's host arrays as the builder wants them, copied on the render thread (the geometry may change
+        // while the worker runs); the worker's lambda owns it.
+        struct HierarchySnapshot {
+            std::vector<float> pos, nrm, uv, col;
+            std::vector<uint32_t> idx;
+            size_t colStride = 3;
+        };
+        constexpr size_t kMaxHierarchyJobs = 2;  // snapshots and builds in flight at once
+        constexpr uint32_t kMinClusterTriangles = 256;
+    }// namespace
+
+    const VulkanRenderer::Impl::BlasRecord* VulkanRenderer::Impl::clusterRecordFor(const MeshEntry& e, size_t entryIndex) const {
+        if (e.isOverlay || e.isParticle || e.sensorOnly || e.isParticleField || e.isVertexInterop || e.isSkinned ||
+            e.isDisplaced || e.isGrass || e.isMorphed || e.isTet || e.isDisplacementMapped || e.camAttached)
+            return nullptr;
+        const BlasRecord* rec = resolveBlasForEntry(e);
+        if (!rec || rec->clusterState != 2 || rec->clusterGeomVersion != rec->geomVersion ||
+            rec->vertex.handle == VK_NULL_HANDLE || rec->clusterHeaders.handle == VK_NULL_HANDLE)
+            return nullptr;
+        if (entryIndex >= geomDescsCached_.size()) return nullptr;
+        // opaque only: no alpha test (> 0), no blend or decal (< 0), no transmission
+        const auto& mat = entryMat(entryIndex);
+        if (mat.alphaCutoff != 0.0f || mat.transmission > 0.0f) return nullptr;
+        return rec;
+    }
+
+    void VulkanRenderer::Impl::pumpVirtualization() {
+        if (!vgeoEnabled_ || !ctx) return;
+        using namespace std::chrono_literals;
+
+        // 1. hierarchies that finished: upload them (a few a frame at most: an upload is a copy of tens of MB)
+        for (size_t i = 0; i < vgeoJobs_.size();) {
+            if (vgeoJobs_[i].result.wait_for(0s) != std::future_status::ready) {
+                ++i;
+                continue;
+            }
+            VgeoJob job = std::move(vgeoJobs_[i]);
+            vgeoJobs_.erase(vgeoJobs_.begin() + static_cast<std::ptrdiff_t>(i));
+            try {
+                cluster::Hierarchy h = job.result.get();
+                vgeoTotals_.buildSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - job.started).count();
+                landHierarchy(job, std::move(h));
+            } catch (const std::exception& ex) {
+                THREEPP_LOGF(vulkan::kLogGeometry, Warn, "a cluster hierarchy could not be built: %s", ex.what());
+                ++vgeoTotals_.failed;
+                auto it = blasCache.find(job.key);
+                if (it != blasCache.end() && it->second.get() == job.rec) it->second->clusterState = 3;
+            }
+            vgeoRescan_ = true;
+        }
+
+        // 2. geometry that needs one
+        if (!vgeoRescan_ && vgeoScanSpansVersion_ == spansVersion_) return;
+        vgeoRescan_ = false;
+        vgeoScanSpansVersion_ = spansVersion_;
+        if (entrySpans_.empty()) return;
+        for (const EntrySpan& sp : entrySpans_) {
+            if (sp.isFree || sp.hidden || sp.count == 0u || !sp.mesh || sp.first >= lastVisibleEntries_.size()) continue;
+            const MeshEntry& e0 = lastVisibleEntries_[sp.first];
+            if (e0.isOverlay || e0.isParticle || e0.sensorOnly || e0.isParticleField || e0.isVertexInterop || e0.isSkinned ||
+                e0.isDisplaced || e0.isGrass || e0.isMorphed || e0.isTet || e0.isDisplacementMapped || e0.camAttached)
+                continue;
+            BlasRecord* rec = const_cast<BlasRecord*>(resolveBlasForEntry(e0));
+            if (!rec || rec->vertex.handle == VK_NULL_HANDLE || rec->interop) {
+                THREEPP_LOGF(vulkan::kLogGeometry, Debug, "cluster scan: mesh %u has no static record (%p)", e0.mesh->id, static_cast<const void*>(rec));
+                continue;
+            }
+            // a geometry edited since its hierarchy was built: the hierarchy no longer describes it
+            if (rec->clusterState == 2 && rec->clusterGeomVersion != rec->geomVersion) {
+                retire(std::move(rec->clusterHeaders));
+                retire(std::move(rec->clusterIndices));
+                rec->clusterCount = rec->clusterLod0 = rec->clusterTriangles = 0;
+                rec->clusterState = 0;
+                if (vgeoReady_ > 0) --vgeoReady_;
+                ++drawInputsVersion_;
+            }
+            if (rec->clusterState != 0) continue;
+
+            const uint64_t triangles = (rec->index.handle != VK_NULL_HANDLE ? rec->indexCount : rec->vertexCount) / 3u;
+            if (triangles < kMinClusterTriangles || triangles * std::max<uint64_t>(1u, sp.count) < vgeoMinTriangles_) {
+                THREEPP_LOGF(vulkan::kLogGeometry, Debug, "cluster scan: mesh %u too small (%llu triangles x %u)", e0.mesh->id,
+                             static_cast<unsigned long long>(triangles), sp.count);
+                continue;
+            }
+            if (vgeoJobs_.size() >= kMaxHierarchyJobs) {
+                vgeoRescan_ = true;// the rest next frame
+                break;
+            }
+
+            const auto geom = e0.mesh->geometry();
+            if (!geom) continue;
+            // the whole geometry, as the standard draw reads it (a drawRange that stops short of the end, or starts
+            // after the first element, draws a part)
+            const auto& dr = geom->drawRange;
+            const uint64_t elements = rec->index.handle != VK_NULL_HANDLE ? rec->indexCount : rec->vertexCount;
+            if (dr.start != 0 || dr.count < 0 || static_cast<uint64_t>(dr.count) < elements) {
+                rec->clusterState = 3;// a part of the geometry: not worth a hierarchy
+                THREEPP_LOGF(vulkan::kLogGeometry, Debug, "cluster scan: mesh %u draws a range (%d + %d)", e0.mesh->id, dr.start, dr.count);
+                continue;
+            }
+            const auto* posAttr = geom->getAttribute<float>("position");
+            if (!posAttr || posAttr->count() < 3) {
+                rec->clusterState = 3;
+                continue;
+            }
+
+            auto snap = std::make_shared<HierarchySnapshot>();
+            snap->pos.assign(posAttr->array().begin(), posAttr->array().end());
+            const size_t V = snap->pos.size() / 3;
+            if (FloatAttributeView n{geom->getAttribute("normal")}; n && n.size() == V * 3) snap->nrm.assign(n.data(), n.data() + n.size());
+            if (FloatAttributeView t{geom->getAttribute("uv")}; t && t.size() == V * 2) snap->uv.assign(t.data(), t.data() + t.size());
+            if (FloatAttributeView c{geom->getAttribute("color")}; c && c.count() == static_cast<int>(V) && (c.size() == V * 3 || c.size() == V * 4)) {
+                snap->col.assign(c.data(), c.data() + c.size());
+                snap->colStride = c.size() / V;
+            }
+            if (const auto* idx = geom->getIndex()) snap->idx.assign(idx->array().begin(), idx->array().end());
+
+            cluster::Params params;
+            params.simplify = vgeoSimplify_;
+
+            VgeoJob job;
+            job.key = geom.get();
+            job.live = geom;
+            job.rec = rec;
+            job.geomVersion = rec->geomVersion;
+            job.started = std::chrono::steady_clock::now();
+            job.result = std::async(std::launch::async, [snap, params]() {
+                cluster::Input in;
+                in.positions = snap->pos.data();
+                in.vertexCount = snap->pos.size() / 3;
+                in.positionStride = 3;
+                if (!snap->nrm.empty()) in.normals = snap->nrm.data();
+                if (!snap->uv.empty()) in.uvs = snap->uv.data();
+                if (!snap->col.empty()) {
+                    in.colors = snap->col.data();
+                    in.colorStride = snap->colStride;
+                }
+                if (!snap->idx.empty()) {
+                    in.indices = snap->idx.data();
+                    in.indexCount = snap->idx.size();
+                }
+                return cluster::build(in, params);
+            });
+            rec->clusterState = 1;
+            THREEPP_LOGF(vulkan::kLogGeometry, Debug, "cluster hierarchy: building %llu triangles x %u instances",
+                         static_cast<unsigned long long>(triangles), sp.count);
+            vgeoJobs_.push_back(std::move(job));
+        }
+    }
+
+    void VulkanRenderer::Impl::landHierarchy(VgeoJob& job, cluster::Hierarchy&& h) {
+        const auto t0 = std::chrono::steady_clock::now();
+        auto it = blasCache.find(job.key);
+        if (it == blasCache.end() || it->second.get() != job.rec || job.live.expired()) {
+            // the geometry (or its record) went while the hierarchy was built
+            THREEPP_LOGF(vulkan::kLogGeometry, Debug, "cluster hierarchy dropped: %s",
+                         it == blasCache.end() ? "no record" : (it->second.get() != job.rec ? "another record" : "geometry gone"));
+            ++vgeoTotals_.failed;
+            return;
+        }
+        BlasRecord& rec = *it->second;
+        if (rec.geomVersion != job.geomVersion || h.clusters.empty()) {
+            rec.clusterState = rec.geomVersion != job.geomVersion ? 0 : 3;// edited meanwhile: try again; empty: never
+            ++vgeoTotals_.failed;
+            return;
+        }
+        const VkDeviceSize headerBytes = h.clusters.size() * sizeof(cluster::Cluster);
+        const VkDeviceSize indexBytes = h.indices.size() * sizeof(uint32_t);
+        const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                         VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        rec.clusterHeaders = createGeomBuffer(headerBytes, usage, /*deviceLocal=*/true);
+        rec.clusterIndices = createGeomBuffer(indexBytes, usage, /*deviceLocal=*/true);
+        StagedUploads up;
+        stageCopy(up, rec.clusterHeaders, h.clusters.data(), headerBytes);
+        stageCopy(up, rec.clusterIndices, h.indices.data(), indexBytes);
+        submitStagedUploads(up, "cluster hierarchy upload");
+        rec.clusterCount = static_cast<uint32_t>(h.clusters.size());
+        rec.clusterLod0 = h.lod0Clusters;
+        rec.clusterTriangles = static_cast<uint32_t>(h.triangleCount());
+        rec.clusterInputTriangles = h.inputTriangles;
+        rec.clusterGeomVersion = job.geomVersion;
+        rec.clusterState = 2;
+        ++vgeoReady_;
+        ++vgeoTotals_.built;
+        THREEPP_LOGF(vulkan::kLogGeometry, Debug, "cluster hierarchy landed: %u triangles, %u clusters, %u levels, %.1f MB",
+                     h.inputTriangles, rec.clusterCount, h.levels, double(headerBytes + indexBytes) / 1048576.0);
+        vgeoTotals_.hierarchyBytes += headerBytes + indexBytes;
+        vgeoTotals_.trianglesIndexed += h.inputTriangles;
+        vgeoTotals_.landSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (!clusterPass_) {
+            clusterPass_ = std::make_unique<vulkan::ClusterPass>(*ctx, kFramesInFlight,
+                                                                 [this](Buffer&& b) { retire(std::move(b)); });
+        }
+        ++drawInputsVersion_;// the draw build now takes this geometry's records another way
+    }
+
+    void VulkanRenderer::Impl::waitForHierarchies() {
+        if (!vgeoEnabled_) return;
+        using namespace std::chrono_literals;
+        // the scan starts builds a couple at a time; keep going until there is nothing left to start or land
+        for (int guard = 0; guard < 1000000; ++guard) {
+            pumpVirtualization();
+            if (vgeoJobs_.empty() && !vgeoRescan_) break;
+            for (auto& j : vgeoJobs_) j.result.wait_for(20ms);
+        }
+    }
+
+    void VulkanRenderer::Impl::prepareClusterPass(uint32_t frame, Camera& camera) {
+        clustersDrawThisFrame_ = false;
+        if (!clusterPass_) return;
+        // what the frame that last used this slot did: grows the lists, and raises tau while they run out
+        const auto usage = clusterPass_->collectUsage(frame);
+        if (usage.valid) {
+            if (clusterPass_->overflowed()) {
+                vgeoTauBoost_ = std::min(vgeoTauBoost_ * 1.5f, 32.f);
+                clusterPass_->clearOverflow();
+                ++vgeoOverflowFrames_;
+            } else {
+                vgeoTauBoost_ = std::max(1.0f, vgeoTauBoost_ * 0.97f);
+            }
+        }
+        const auto& specs = prepOut().clusterRuns;
+        if (view().secondary || specs.empty()) {
+            std::vector<vulkan::ClusterPass::Run> none;
+            clusterPass_->prepareFrame(frame, none, VK_NULL_HANDLE, {});
+            return;
+        }
+        std::vector<vulkan::ClusterPass::Run> runs;
+        runs.reserve(specs.size());
+        uint64_t atMostTriangles = 0, atMostClusters = 0;
+        for (const auto& s : specs) {
+            runs.push_back({s.clusterAddr, s.indexAddr, s.recordFirst, s.count, s.clusterCount, 0u, s.bucket});
+            atMostTriangles += uint64_t(s.count) * s.lod0Triangles;
+            atMostClusters += uint64_t(s.count) * s.lod0Clusters;
+        }
+        // At tau >= 1 a frame keeps about a triangle a pixel; give it generously more. Below that, up to everything.
+        const uint64_t pixels = uint64_t(regionRenderExt_.width) * regionRenderExt_.height;
+        uint64_t needTris = atMostTriangles, needClusters = atMostClusters;
+        if (vgeoErrorPx_ * vgeoTauBoost_ >= 1.0f) {
+            needTris = std::min<uint64_t>(needTris, 4u * pixels);
+            needClusters = std::min<uint64_t>(needClusters, pixels / 8u);
+        }
+
+        vulkan::ClusterPass::Params p{};
+        {
+            Matrix4 cvp;
+            std::memcpy(cvp.elements.data(), view().prevCullVp, 64);
+            Frustum frustum;
+            frustum.setFromProjectionMatrix(cvp);
+            const auto& planes = frustum.planes();
+            for (int k = 0; k < 6; ++k) {
+                p.planes[k * 4 + 0] = planes[k].normal.x;
+                p.planes[k * 4 + 1] = planes[k].normal.y;
+                p.planes[k * 4 + 2] = planes[k].normal.z;
+                p.planes[k * 4 + 3] = planes[k].constant;
+            }
+        }
+        {
+            Matrix4 viewInv;
+            std::memcpy(viewInv.elements.data(), view().currViewUnjit_.data(), 64);
+            viewInv.invert();
+            p.eyeK[0] = viewInv.elements[12];
+            p.eyeK[1] = viewInv.elements[13];
+            p.eyeK[2] = viewInv.elements[14];
+        }
+        // pixels per world unit at distance 1: half the render height times the projection's y scale (the same
+        // for an orthographic camera, where it is pixels per unit at any distance)
+        const float height = static_cast<float>(regionRenderExt_.height);
+        p.eyeK[3] = 0.5f * height * std::abs(view().currProjUnjit_[5]);
+        p.lod[0] = vgeoErrorPx_ * vgeoTauBoost_;
+        p.lod[1] = std::max(camera.nearPlane, 1e-4f);
+        p.lod[2] = view().orthoFrame_ ? 1.f : 0.f;
+        clustersDrawThisFrame_ = clusterPass_->prepareFrame(frame, runs, view().drawInfoBuffers[frame].handle, p, needTris, needClusters);
+    }
+
+    void VulkanRenderer::Impl::recordClusterDraws(VkCommandBuffer cb, bool useMsaa) {
+        if (!clusterPass_ || !clustersDrawThisFrame_ || !clusterPass_->active() || view().secondary) return;
+        const VkPipeline pipe = useMsaa ? rasterGbufClusterPipelineMS : rasterGbufClusterPipeline;
+        if (pipe == VK_NULL_HANDLE) return;
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        const VkDeviceAddress tris = clusterPass_->triangleAddress();
+        vkCmdPushConstants(cb, rasterPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(tris), &tris);
+        constexpr VkCullModeFlags kCull[3] = {VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_BIT, VK_CULL_MODE_NONE};
+        for (uint32_t b = 0; b < 3; ++b) {
+            if (!clusterPass_->bucketHasRuns(b)) continue;
+            vkCmdSetCullMode(cb, kCull[b]);
+            vkCmdDrawIndirect(cb, clusterPass_->drawBuffer(), clusterPass_->drawOffset(b), 1, sizeof(VkDrawIndirectCommand));
+        }
+    }
+
+    // ── public API ─────────────────────────────────────────────────────────────────────────────
+
+    void VulkanRenderer::setVirtualizedGeometry(bool enabled) {
+        auto* c = core();
+        if (c->vgeoEnabled_ == enabled) return;
+        c->vgeoEnabled_ = enabled;
+        c->vgeoRescan_ = true;
+        ++c->drawInputsVersion_;
+    }
+
+    bool VulkanRenderer::virtualizedGeometry() const { return core()->vgeoEnabled_; }
+
+    void VulkanRenderer::setVirtualizedErrorPx(float px) {
+        core()->vgeoErrorPx_ = std::isfinite(px) ? std::max(px, 0.f) : 1.f;
+    }
+
+    float VulkanRenderer::virtualizedErrorPx() const { return core()->vgeoErrorPx_; }
+
+    void VulkanRenderer::setVirtualizedMinTriangles(std::uint32_t triangles) {
+        auto* c = core();
+        if (c->vgeoMinTriangles_ == triangles) return;
+        c->vgeoMinTriangles_ = triangles;
+        c->vgeoRescan_ = true;
+    }
+
+    std::uint32_t VulkanRenderer::virtualizedMinTriangles() const { return core()->vgeoMinTriangles_; }
+
+    void VulkanRenderer::setVirtualizedSimplification(bool enabled) { core()->vgeoSimplify_ = enabled; }
+
+    bool VulkanRenderer::virtualizedSimplification() const { return core()->vgeoSimplify_; }
+
+    void VulkanRenderer::waitForVirtualization() { core()->waitForHierarchies(); }
+
+    VulkanRenderer::VirtualizedStats VulkanRenderer::virtualizedStats() const {
+        const auto* c = core();
+        VirtualizedStats s;
+        s.hierarchiesBuilt = c->vgeoTotals_.built;
+        s.hierarchiesInFlight = static_cast<std::uint32_t>(c->vgeoJobs_.size());
+        s.hierarchiesFailed = c->vgeoTotals_.failed;
+        s.hierarchyBytes = c->vgeoTotals_.hierarchyBytes;
+        s.buildSeconds = c->vgeoTotals_.buildSeconds;
+        s.uploadSeconds = c->vgeoTotals_.landSeconds;
+        s.meshesDrawn = static_cast<std::uint32_t>(c->vgeoRunsLastFrame_);
+        s.listOverflows = c->vgeoOverflowFrames_;
+        if (c->clusterPass_) {
+            const auto& u = c->clusterPass_->lastUsage();
+            s.scratchBytes = c->clusterPass_->scratchBytes();
+            s.clustersVisible = u.visibleClusters;
+            s.trianglesDrawn = u.triangles;
+            s.threadsCulled = u.work;
+        }
+        return s;
+    }
+
+}// namespace threepp

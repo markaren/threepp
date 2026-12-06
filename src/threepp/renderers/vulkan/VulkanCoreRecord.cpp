@@ -65,6 +65,16 @@ void VulkanRenderer::Impl::addHeadPasses(rg::RenderGraph& g) {
                 auto pass = g.addPass("drawGen", [this, f](VkCommandBuffer c) { recordDrawGen(c, f); });
                 drawGen_->declare(g, pass, f);
             }
+            // Virtualized geometry: which clusters of which records the primary view draws, and their triangles
+            // (ClusterPass); the G-buffer pass below draws what they leave.
+            if (clustersDrawThisFrame_ && clusterPass_ && clusterPass_->active()) {
+                auto pass = g.addPass("clusters", [this, f](VkCommandBuffer c) {
+                    gpuTimings_->begin(c, TP_ClusterCull, f);
+                    clusterPass_->record(c, f);
+                    gpuTimings_->end(c, TP_ClusterCull, f);
+                });
+                clusterPass_->declare(g, pass, f);
+            }
             // The GPU spans' TLAS instances (stage 5): before the "tlas" build.
             if (tlasGenActive_ && tlasGen_ && pendingTlasRefit_) {
                 auto pass = g.addPass("tlasGen", [this, f](VkCommandBuffer c) { recordTlasGen(c, f); });
@@ -1177,6 +1187,9 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                 // positions pulled by address (recordParticleFieldDraws).
                 useParticleFields(g, pass, true);
                 useSwayRows(pass);
+                // The cluster draws: the triangle lists (vertex stage, by address) and their commands.
+                if (clustersDrawThisFrame_ && clusterPass_ && clusterPass_->active() && !view().secondary)
+                    clusterPass_->declareDraw(g, pass);
             }
 
             // ── MSAA dominant-sample resolve (setGbufferMsaa 2|4) ──────────

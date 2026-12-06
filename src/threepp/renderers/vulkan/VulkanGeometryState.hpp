@@ -263,6 +263,23 @@ namespace threepp::vulkan::impl {
         // (runtime-updated geometry stays noisy / visibly shakes).
         bool prevVertexResyncPending = false;
 
+        // ── Virtualized geometry (ClusterPass, utils/ClusterBuilder.hpp) ─────
+        // The cluster hierarchy of this static geometry, built off the render
+        // thread from the host arrays the record was built from and uploaded
+        // when ready: the 64-byte cluster headers and the triangles' vertex
+        // ids in cluster order (a copy: the index buffer above is the BLAS's
+        // and the hit fetch's). A mesh draws from them in the primary view
+        // while clusterState is 2 and clusterGeomVersion is the record's.
+        // 0 not decided, 1 build in flight, 2 ready, 3 refused for good.
+        Buffer       clusterHeaders;
+        Buffer       clusterIndices;
+        uint32_t     clusterCount = 0;
+        uint32_t     clusterLod0 = 0;
+        uint32_t     clusterTriangles = 0;
+        uint32_t     clusterInputTriangles = 0;// the geometry's own triangles (level 0)
+        uint8_t      clusterState = 0;
+        unsigned int clusterGeomVersion = 0;
+
         // ── Per-frame dynamic residency (graduated CPU deformers) ───
         // A plain mesh whose attributes are rewritten + needsUpdate()ed
         // EVERY frame (Flock's merged bird mesh, CPU trails) used to pay

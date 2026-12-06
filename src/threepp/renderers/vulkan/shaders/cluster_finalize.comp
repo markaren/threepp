@@ -1,0 +1,33 @@
+// cluster_finalize.comp — virtualized geometry, step 4 (one thread): the triangles each cull-mode bucket kept become
+// its draw command. Bucket b's list starts at triangle b * capacity of the one triangle buffer, so its command's
+// firstVertex is 3 * b * capacity and the vertex shader's gl_VertexIndex / 3 indexes the buffer directly.
+
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+
+layout(local_size_x = 1) in;
+
+layout(set = 0, binding = 0, scalar) buffer Counters {
+    uint visible;
+    uint triCount[3];
+    uint overflowClusters;
+    uint overflowTriangles;
+    uint pad0;
+    uint pad1;
+    uvec4 expandArgs;
+    uvec4 draws[3];     // vertexCount, instanceCount, firstVertex, firstInstance
+} counters;
+layout(set = 0, binding = 1, scalar) readonly buffer Params {
+    vec4 planes[6];
+    vec4 eyeK;
+    vec4 lod;
+    uvec4 limits;       // x: visible list capacity, y: triangle capacity per bucket
+} params;
+
+void main() {
+    const uint cap = params.limits.y;
+    for (uint b = 0u; b < 3u; ++b) {
+        const uint n = min(counters.triCount[b], cap);
+        counters.draws[b] = uvec4(3u * n, 1u, 3u * b * cap, 0u);
+    }
+}

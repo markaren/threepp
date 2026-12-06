@@ -511,6 +511,7 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
             //  freed in the per-view loop above, alongside the camera UBOs.)
             if (rasterGbufIndirectPipeline) vkDestroyPipeline(d, rasterGbufIndirectPipeline, nullptr);
             if (rasterGbufParticlePipeline) vkDestroyPipeline(d, rasterGbufParticlePipeline, nullptr);
+            if (rasterGbufClusterPipeline)  vkDestroyPipeline(d, rasterGbufClusterPipeline, nullptr);
             if (rasterGbufDecalPipeline)    vkDestroyPipeline(d, rasterGbufDecalPipeline, nullptr);
             if (rasterPipelineLayout)   vkDestroyPipelineLayout(d, rasterPipelineLayout, nullptr);
             if (rasterDsLayout)         vkDestroyDescriptorSetLayout(d, rasterDsLayout, nullptr);

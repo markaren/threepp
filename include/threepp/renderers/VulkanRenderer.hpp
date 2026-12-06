@@ -2100,6 +2100,9 @@ namespace threepp {
             // and the lamps' maps, rasterised. 0 in the other modes. The
             // primary view's; a secondary view's pass is in gpuTotalMs.
             float shadowMapsMs    = 0.f;
+            // Virtualized geometry: the cluster cull, the triangle expansion and the draw commands (the pass
+            // ahead of the G-buffer; the cluster draws themselves are in rasterGbufMs). 0 without virtualized meshes.
+            float clusterCullMs   = 0.f;
             // GPU execution SPAN of the whole submitted command buffer — not a sum
             // of the fields above, and not busy time. It covers the passes that
             // have no timestamp bracket at all (skinned/tet/grass deformers,
@@ -2586,6 +2589,49 @@ namespace threepp {
             std::size_t cullMismatches     = 0;// drawn by one side and culled by the other
         };
         bool drawGenCheck(DrawGenCheck& out);
+
+        // ── Virtualized geometry ──────────────────────────────────────────────
+        // Static opaque meshes (and instanced meshes) with enough triangles are cut into clusters of at most 128
+        // triangles with a hierarchy of simplified levels above them (utils/ClusterBuilder.hpp), built on worker
+        // threads from the geometry's host arrays, and the PRIMARY view draws, per frame, the clusters in its
+        // frustum at the level whose error is at most setVirtualizedErrorPx pixels (cluster_cull.comp): the
+        // triangles drawn follow the pixels, not the triangles in the scene. Until a mesh's hierarchy is built it
+        // draws the ordinary way, and the swap happens between frames. Secondary views, sensors, shadow maps and all
+        // rays keep the full-resolution mesh, so what a ray hits is what the screen shows to within the error.
+        // Not used on a frame with occlusion culling or an overlay that draws the scene.
+        //
+        // ON by default for eligible meshes on this branch; THREEPP_VULKAN_NO_CLUSTERS=1 starts it off. The switch
+        // exists to judge the branch and goes once the look is approved.
+        void setVirtualizedGeometry(bool enabled);
+        [[nodiscard]] bool virtualizedGeometry() const;
+        // The error a drawn cluster may show, in pixels; 0 draws level 0 only (the triangles of the mesh itself).
+        void setVirtualizedErrorPx(float px);
+        [[nodiscard]] float virtualizedErrorPx() const;
+        // A mesh takes part when its triangles times its instances reach this (and it has at least 256).
+        void setVirtualizedMinTriangles(std::uint32_t triangles);
+        [[nodiscard]] std::uint32_t virtualizedMinTriangles() const;
+        // Hierarchies built with simplified levels (true), or level 0 alone (false: every cluster is drawn in view;
+        // identical triangles, in cluster order). Meshes built under the other setting are not rebuilt.
+        void setVirtualizedSimplification(bool enabled);
+        [[nodiscard]] bool virtualizedSimplification() const;
+        // Block until every hierarchy being built has landed (and the draw uses it): for tests and films, which want
+        // the same picture every run. A frame never waits on its own.
+        void waitForVirtualization();
+        struct VirtualizedStats {
+            std::uint32_t hierarchiesBuilt = 0;     // landed so far
+            std::uint32_t hierarchiesInFlight = 0;
+            std::uint32_t hierarchiesFailed = 0;
+            std::uint32_t meshesDrawn = 0;          // spans drawn from clusters last frame
+            std::uint64_t hierarchyBytes = 0;       // device memory of the landed hierarchies
+            std::uint64_t scratchBytes = 0;         // the pass's lists
+            std::uint64_t clustersVisible = 0;      // last frame's measurement (one frame behind)
+            std::uint64_t trianglesDrawn = 0;
+            std::uint64_t threadsCulled = 0;        // (instance, cluster) pairs the cull tested
+            std::uint32_t listOverflows = 0;        // frames the lists ran out, since the start
+            double buildSeconds = 0.0;              // summed builder time of the landed hierarchies
+            double uploadSeconds = 0.0;
+        };
+        [[nodiscard]] VirtualizedStats virtualizedStats() const;
 
         // ── GPU TLAS instances ────────────────────────────────────────────────
         // A compute pass (tlas_gen.comp) that writes the ray-tracing instance

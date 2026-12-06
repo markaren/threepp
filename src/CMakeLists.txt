@@ -951,6 +951,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/VulkanCoreSlots.cpp"
             "threepp/renderers/vulkan/VulkanCoreSway.cpp"
             "threepp/renderers/vulkan/VulkanCoreUploads.cpp"
+            "threepp/renderers/vulkan/VulkanCoreClusters.cpp"
             "threepp/renderers/vulkan/VulkanCoreIndirect.cpp"
             "threepp/renderers/vulkan/VulkanCorePipelines.cpp"
             "threepp/renderers/vulkan/VulkanCoreDescriptors.cpp"
@@ -986,6 +987,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/OcclusionCull.cpp"
             "threepp/renderers/vulkan/InstanceExpand.cpp"
             "threepp/renderers/vulkan/DrawGen.cpp"
+            "threepp/renderers/vulkan/ClusterPass.cpp"
             "threepp/renderers/vulkan/TlasGen.cpp"
             "threepp/renderers/vulkan/SwayPass.cpp"
             "threepp/renderers/vulkan/ParticleFieldPass.cpp"
@@ -1390,6 +1392,14 @@ if (THREEPP_WITH_VULKAN)
     # The G-buffer draw records of eligible instanced spans, written from the
     # expansion's world matrices (stage 2; DrawGen.{hpp,cpp}).
     compile_vulkan_shader(threepp "${_vk_shaders}/draw_gen.comp" kDrawGenCompSpv)
+    # Virtualized geometry in the primary view (ClusterPass.{hpp,cpp},
+    # plans/virtualized-geometry.md): cluster cull, indirect args, triangle
+    # expansion, draw commands. The vertex shader is gbuffer_indirect.vert
+    # with CLUSTER_MODE.
+    compile_vulkan_shader(threepp "${_vk_shaders}/cluster_cull.comp" kClusterCullCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/cluster_args.comp" kClusterArgsCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/cluster_expand.comp" kClusterExpandCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/cluster_finalize.comp" kClusterFinalizeCompSpv)
     # The TLAS instance descriptors of eligible instanced spans (stage 5;
     # TlasGen.{hpp,cpp}).
     compile_vulkan_shader(threepp "${_vk_shaders}/tlas_gen.comp" kTlasGenCompSpv)
@@ -1493,6 +1503,11 @@ if (THREEPP_WITH_VULKAN)
     # of N vkCmdDrawIndexed calls; see recordRasterGbufPass for the
     # dispatch side.
     compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_indirect.vert" kGbufferIndirectVertSpv)
+    # Virtualized geometry: the same stage reading its triangle from the list ClusterPass wrote (a push-constant
+    # address), the vertex stage of the cluster pipelines only. A define rather than a specialization constant, so
+    # the module every other pipeline uses has no push constant in it at all.
+    compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_indirect.vert" kGbufferIndirectClusterVertSpv
+        VARIANT_SUFFIX cluster DEFINES CLUSTER_MODE)
     # ParticleField mesh representation: a SIBLING of gbuffer_indirect.vert
     # over the same render pass and the same fragment stage. It is separate
     # precisely because it breaks that file's one-instance-per-draw contract —
