@@ -973,8 +973,7 @@ namespace threepp_py {
         // ---- GLRenderer: the image-space camera model ------------------------
         // The same API as tp.VulkanRenderer's (bind_sensor_camera.hpp), so a
         // vision script runs on either backend; the docstrings say where GL
-        // differs (no side-view fisheye rig, no rolling shutter, no AOVs, the
-        // default framebuffer only).
+        // differs (no rolling shutter, no AOVs, the default framebuffer only).
         static const threepp::pybind::SensorCameraDocs kGLSensorDocs{
                 /*cameraIntrinsics*/
                 "Pinhole intrinsics of the last camera rendered to the screen, in drawing-buffer "
@@ -990,20 +989,21 @@ namespace threepp_py {
                 "OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's "
                 "(k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). Applied to "
                 "renders into the screen (the default framebuffer), as the last step of the "
-                "frame; render targets are untouched. GL has no side-view rig: 'fisheye' covers "
-                "only the field the camera's pinhole frustum, widened by lens_overscan, holds, "
-                "and rays outside it clamp to the nearest edge. Default 'none' (pinhole, zero "
-                "cost).",
+                "frame; render targets are untouched. 'fisheye' on a PerspectiveCamera renders "
+                "the camera's own pinhole plus up to four side views (as on Vulkan), so the "
+                "lens sees past 90 degrees off axis at full resolution; each side view in use "
+                "is one more scene render (1.7x to 2.5x the pixels of a plain frame). Default "
+                "'none' (pinhole, zero cost).",
                 /*lensDistortion*/
                 "Current lens distortion as a dict (see set_lens_distortion).",
                 /*lensOverscan*/
                 "Render the scene with the frustum widened by this factor so the "
                 "lens warp has real geometry for the output corners instead of a "
                 "clamped, smeared border. Barrel distortion (k1 < 0) and a wide "
-                "'fisheye' need it; 1.15-1.3 covers typical wide lenses. Costs effective "
+                "Brown-Conrady lens need it; 1.15-1.3 covers typical wide lenses. Costs effective "
                 "resolution (the same pixels cover a wider field). camera_intrinsics still "
-                "reports the OUTPUT camera. Unlike on Vulkan it applies to 'fisheye' too. "
-                "Default 1 (off).",
+                "reports the OUTPUT camera. Ignored for 'fisheye', which renders side views "
+                "instead, as on Vulkan. Default 1 (off).",
                 /*setSensorNoise*/
                 "Shot/read/dark-current/PRNU sensor noise, in ELECTRONS, applied to the "
                 "finished frame. GL has no physical camera: the ISO gain is 1 and the dark "

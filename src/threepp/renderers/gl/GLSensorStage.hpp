@@ -8,19 +8,31 @@
 // GLRenderer::render renders the scene as usual (the camera's frustum widened
 // by the overscan), snapshots the viewport into an RGBA8 texture, and draws
 // one full-screen pass with this stage's material back over it.
+//
+// A fisheye (LensModel::Fisheye on a PerspectiveCamera) is the fisheye rig of
+// src/threepp/renderers/common/LensRig.hpp, as on Vulkan: the primary renders
+// as the camera describes it (no overscan) and up to four side views, each a
+// display-referred render target seen by its own PerspectiveCamera, hold the
+// directions the primary's frame cannot; the pass resamples per output ray.
 
 #ifndef THREEPP_GLSENSORSTAGE_HPP
 #define THREEPP_GLSENSORSTAGE_HPP
 
 #include "threepp/cameras/SensorModel.hpp"
 #include "threepp/constants.hpp"
+#include "threepp/renderers/common/LensRig.hpp"
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace threepp {
 
+    class Camera;
     class FullScreenQuad;
+    class PerspectiveCamera;
+    class RenderTarget;
     class ShaderMaterial;
     class Texture;
 
@@ -45,12 +57,36 @@ namespace threepp::gl {
             return noise.enabled || (perspective && (lens.active() || vignetting.enabled || aberration.enabled));
         }
 
-        // The factor the camera's frustum is widened by this frame. Unlike the
-        // Vulkan renderer (whose fisheye reads side views instead), the GL
-        // fisheye overscans as well: there is nothing else to fill its corners.
+        // The factor the camera's frustum is widened by this frame: only a
+        // Brown-Conrady lens takes it. A fisheye reads side views instead, as
+        // on Vulkan, so its primary renders exactly as the camera describes it.
         [[nodiscard]] float effectiveOverscan(bool perspective) const {
-            return perspective && lens.active() ? overscan : 1.f;
+            return perspective && lens.active() && lens.model != LensModel::Fisheye ? overscan : 1.f;
         }
+
+        // ── The fisheye rig ──────────────────────────────────────────────────
+        // Does this camera take the rig this frame? A fisheye on a
+        // PerspectiveCamera (Vulkan's rule); any other camera with a fisheye
+        // falls back to the pinhole warp of lensUndistort, as on Vulkan.
+        [[nodiscard]] bool rigWanted(const Camera& camera) const;
+
+        struct RigFace {
+            int face = 0;
+            RenderTarget* target = nullptr;
+            PerspectiveCamera* camera = nullptr;
+        };
+
+        // Lay the faces out for this frame (cached while the lens, the size and
+        // normK are unchanged), keep a render target per needed face (size
+        // hysteresis as Vulkan's) and pose its camera from `camera`'s world
+        // matrix. Returns the faces to render; every one of them starts in the
+        // frame's mask, rigFaceFailed takes one out.
+        std::vector<RigFace> prepareRig(Camera& camera, const float normK[4], int width, int height);
+        // A face that could not be rendered this frame: the resample reads the
+        // primary's nearest edge there (Vulkan's missing face). Logs once.
+        void rigFaceFailed(int face, const char* why);
+        // Release every face target (the lens left Fisheye, or dispose).
+        void disposeRig();
 
         // The snapshot texture, (re)created at width x height. Its GL storage
         // is created by the renderer's texture manager on first bind.
@@ -63,6 +99,7 @@ namespace threepp::gl {
             // (fx/W, fy/H, cx/W, cy/H) of the OUTPUT camera, top-left EDGE origin.
             float normK[4] = {0.5f, 0.5f, 0.5f, 0.5f};
             ColorSpace outputColorSpace = ColorSpace::sRGB;
+            bool rig = false;// prepareRig ran for this frame: resample the rig
         };
 
         // Fill the material's uniforms for this frame (advancing the noise
@@ -80,6 +117,16 @@ namespace threepp::gl {
         std::shared_ptr<Texture> snapshot_;
         int snapW_ = 0, snapH_ = 0;
         bool builtLinear_ = false;
+
+        // The rig's layout cache and its faces.
+        lensrig::Frame rigLayout_;
+        LensDistortion rigLens_;
+        int rigW_ = 0, rigH_ = 0;
+        float rigNormK_[4] = {0.f, 0.f, 0.f, 0.f};
+        bool rigLaidOut_ = false;
+        uint32_t rigMask_ = 0u;// faces rendered this frame
+        std::array<std::unique_ptr<RenderTarget>, lensrig::kFaceCount> rigTargets_;
+        std::array<std::shared_ptr<PerspectiveCamera>, lensrig::kFaceCount> rigCams_;
 
         void ensureMaterial();
     };

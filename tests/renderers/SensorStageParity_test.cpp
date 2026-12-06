@@ -13,7 +13,11 @@
 //     1.5 % at the centre, the corners and the edge midpoints;
 //   * sensor noise on a flat field: each backend's mean within one level of its
 //     clean frame, and the standard deviations, in electrons, within 10 % of
-//     each other once normalised by each frame's own signal.
+//     each other once normalised by each frame's own signal;
+//   * a fisheye (the side-view rig, LensRig.hpp) on a 110 degree camera: balls
+//     inside the primary and beyond 90 degrees off axis within 0.3 px across
+//     the backends, and a uniform field (an inside-out sphere, ACES on) equal
+//     to each backend's plain frame everywhere to within one level.
 //
 // Both backends in one process: the Vulkan canvas first (SensorBackendParity_test
 // explains why). Plain exit-code program; exits 42 without a Vulkan GPU. The
@@ -149,6 +153,66 @@ namespace {
         return f;
     }
 
+    // The fisheye case: a 110 degree (vertical) camera on this 4:3 canvas, so
+    // the equidistant fisheye reaches ~109 degrees off axis at the left and
+    // right edges and ~136 at the corners: every side view is in use.
+    struct FisheyeTarget {
+        double thetaDeg, phiDeg;
+    };
+    const FisheyeTarget kFisheyeTargets[] = {{0, 0}, {30, 200}, {95, 0}, {75, 180}, {105, 35}, {100, 215}, {50, 270}};
+
+    struct FisheyeFrames {
+        Pixels balls, uniformPlain, uniformFisheye;
+        CameraIntrinsics K;
+    };
+
+    template<class R, class Grab>
+    FisheyeFrames renderFisheye(R& renderer, Camera& camera, Grab&& grab) {
+        FisheyeFrames f;
+        Scene empty;
+        empty.background = Color(0.f, 0.f, 0.f);
+        renderer.render(empty, camera);
+        f.K = renderer.cameraIntrinsics();
+
+        LensDistortion fe;
+        fe.model = LensModel::Fisheye;
+        Scene balls;
+        balls.background = Color(0.f, 0.f, 0.f);
+        constexpr double kDist = 4.0, kDeg = 3.14159265358979 / 180.0;
+        for (const auto& t : kFisheyeTargets) {
+            const double th = t.thetaDeg * kDeg, ph = t.phiDeg * kDeg;
+            const double ang = 3.0 / f.K.fx;
+            auto ball = Mesh::create(SphereGeometry::create(static_cast<float>(kDist * std::sin(ang)), 24, 12), emissive(0.8f));
+            ball->position.set(static_cast<float>(kDist * std::sin(th) * std::cos(ph)),
+                               static_cast<float>(-kDist * std::sin(th) * std::sin(ph)),
+                               static_cast<float>(-kDist * std::cos(th)));
+            balls.add(ball);
+        }
+        renderer.setLensDistortion(fe);
+        f.balls = grab(balls);
+
+        Scene room;
+        auto mat = emissive(0.f);
+        mat->emissive = Color(0.9f, 0.45f, 0.12f);
+        mat->side = Side::Back;
+        room.add(Mesh::create(SphereGeometry::create(20.f, 64, 32), mat));
+        const ToneMapping tmWas = renderer.toneMapping;
+        renderer.toneMapping = ToneMapping::ACESFilmic;
+        f.uniformFisheye = grab(room);
+        renderer.setLensDistortion(LensDistortion{});
+        f.uniformPlain = grab(room);
+        renderer.toneMapping = tmWas;
+        return f;
+    }
+
+    // Worst per-byte difference of a frame from a plain frame's centre colour.
+    int uniformSpread(const Pixels& plain, const Pixels& img) {
+        const unsigned char* c0 = &plain[(static_cast<size_t>(kH / 2) * kW + kW / 2) * 3];
+        int worst = 0;
+        for (size_t i = 0; i < img.size(); ++i) worst = std::max(worst, std::abs(int(img[i]) - int(c0[i % 3])));
+        return worst;
+    }
+
     struct NoiseStats {
         double cleanMean, mean, stdElectrons, modelStd;
     };
@@ -183,9 +247,12 @@ int main() {
     camera->filmGauge = 6.3f;
     camera->setFocalLength(4.8f);
     camera->updateProjectionMatrix();
+    auto wide = PerspectiveCamera::create(110.f, static_cast<float>(kW) / kH, 0.1f, 100.f);
+    wide->updateProjectionMatrix();
 
     // ── Vulkan first ────────────────────────────────────────────────────────
     Frames vk;
+    FisheyeFrames vkFe;
     {
         auto gpu = vktest::openHeadlessVulkan("SensorStageParity-vk", kW, kH);
         if (!gpu) return kSkipCode;
@@ -201,23 +268,37 @@ int main() {
             }
             return px;
         });
+        vkFe = renderFisheye(r, *wide, [&](Scene& scene) {
+            Pixels px;
+            for (int i = 0; i < 8; ++i) {
+                if (i == 7) r.resetTemporalHistory();
+                r.render(scene, *wide);
+                px = r.readRGBPixels();
+            }
+            return px;
+        });
     }
 
     // ── GL second ───────────────────────────────────────────────────────────
     Frames gl;
+    FisheyeFrames glFe;
     {
         Canvas canvas(Canvas::Parameters().title("SensorStageParity-gl").size(kW, kH).headless(true).vsync(false));
         GLRenderer r(canvas);
-        gl = renderAll(r, *camera, [&](Scene& scene) {
-            r.render(scene, *camera);
-            const Pixels up = r.readRGBPixels();
-            Pixels px(up.size());
-            const size_t row = static_cast<size_t>(kW) * 3;
-            for (int y = 0; y < kH; ++y)
-                std::copy_n(up.begin() + static_cast<std::ptrdiff_t>((kH - 1 - y) * row), row,
-                            px.begin() + static_cast<std::ptrdiff_t>(y * row));
-            return px;
-        });
+        auto grabWith = [&](Camera& cam) {
+            return [&r, &cam](Scene& scene) {
+                r.render(scene, cam);
+                const Pixels up = r.readRGBPixels();
+                Pixels px(up.size());
+                const size_t row = static_cast<size_t>(kW) * 3;
+                for (int y = 0; y < kH; ++y)
+                    std::copy_n(up.begin() + static_cast<std::ptrdiff_t>((kH - 1 - y) * row), row,
+                                px.begin() + static_cast<std::ptrdiff_t>(y * row));
+                return px;
+            };
+        };
+        gl = renderAll(r, *camera, grabWith(*camera));
+        glFe = renderFisheye(r, *wide, grabWith(*wide));
     }
 
     std::printf("intrinsics: GL fx=%.3f cx=%.3f cy=%.3f %ux%u | VK fx=%.3f cx=%.3f cy=%.3f %ux%u\n", gl.K.fx, gl.K.cx,
@@ -285,6 +366,37 @@ int main() {
     checkNear(nv.mean, nv.cleanMean, 1.0, "VK: noisy mean within one level of the clean frame");
     checkNear(ng.stdElectrons / ng.modelStd, nv.stdElectrons / nv.modelStd, 0.1,
               "std / model std, GL vs VK (10 %)");
+
+    // Fisheye: ball centroids (inside the primary and beyond 90 degrees) and
+    // the uniform field.
+    std::printf("fisheye rig, 110 degree camera (GL fx %.3f, VK fx %.3f):\n", glFe.K.fx, vkFe.K.fx);
+    double worstFe = 0;
+    for (const auto& t : kFisheyeTargets) {
+        const double th = t.thetaDeg * 3.14159265358979 / 180.0, ph = t.phiDeg * 3.14159265358979 / 180.0;
+        const double eu = vkFe.K.cx + vkFe.K.fx * th * std::cos(ph), ev = vkFe.K.cy + vkFe.K.fy * th * std::sin(ph);
+        double gx, gy, kx, ky;
+        const bool ok = centroid(glFe.balls, 1, eu, ev, gx, gy) && centroid(vkFe.balls, 1, eu, ev, kx, ky);
+        char what[160];
+        std::snprintf(what, sizeof what, "fisheye ball at %.0f deg (azimuth %.0f): centroids found", t.thetaDeg, t.phiDeg);
+        check(ok, what);
+        if (!ok) continue;
+        std::printf("  ball at %.0f deg (azimuth %.0f): model (%.3f, %.3f), GL (%.3f, %.3f), VK (%.3f, %.3f)\n",
+                    t.thetaDeg, t.phiDeg, eu, ev, gx, gy, kx, ky);
+        std::snprintf(what, sizeof what, "fisheye ball at %.0f deg (azimuth %.0f): column", t.thetaDeg, t.phiDeg);
+        checkNear(gx, kx, 0.3, what);
+        std::snprintf(what, sizeof what, "fisheye ball at %.0f deg (azimuth %.0f): row", t.thetaDeg, t.phiDeg);
+        checkNear(gy, ky, 0.3, what);
+        worstFe = std::max({worstFe, std::abs(gx - kx), std::abs(gy - ky)});
+    }
+    std::printf("  worst GL-VK fisheye centroid difference: %.3f px\n", worstFe);
+    const int spreadGl = uniformSpread(glFe.uniformPlain, glFe.uniformFisheye);
+    const int spreadVk = uniformSpread(vkFe.uniformPlain, vkFe.uniformFisheye);
+    const int plainGl = uniformSpread(glFe.uniformPlain, glFe.uniformPlain);
+    const int plainVk = uniformSpread(vkFe.uniformPlain, vkFe.uniformPlain);
+    std::printf("  uniform field (ACES): plain spread GL %d / VK %d, fisheye vs plain GL %d / VK %d level(s)\n",
+                plainGl, plainVk, spreadGl, spreadVk);
+    check(plainGl <= 1 && spreadGl <= 1, "GL: the fisheye's uniform field equals the plain frame within one level");
+    check(plainVk <= 1 && spreadVk <= 1, "VK: the fisheye's uniform field equals the plain frame within one level");
 
     std::printf(failures == 0 ? "\nOK\n" : "\n%d CHECK(S) FAILED\n", failures);
     return failures == 0 ? 0 : 1;

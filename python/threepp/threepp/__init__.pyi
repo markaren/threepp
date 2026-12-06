@@ -3896,7 +3896,7 @@ class GLRenderer:
         ...
     def set_lens_distortion(self, model: str = 'none', k1: typing.SupportsFloat | typing.SupportsIndex = 0.0, k2: typing.SupportsFloat | typing.SupportsIndex = 0.0, k3: typing.SupportsFloat | typing.SupportsIndex = 0.0, k4: typing.SupportsFloat | typing.SupportsIndex = 0.0, p1: typing.SupportsFloat | typing.SupportsIndex = 0.0, p2: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
-        OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's (k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). Applied to renders into the screen (the default framebuffer), as the last step of the frame; render targets are untouched. GL has no side-view rig: 'fisheye' covers only the field the camera's pinhole frustum, widened by lens_overscan, holds, and rays outside it clamp to the nearest edge. Default 'none' (pinhole, zero cost).
+        OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's (k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). Applied to renders into the screen (the default framebuffer), as the last step of the frame; render targets are untouched. 'fisheye' on a PerspectiveCamera renders the camera's own pinhole plus up to four side views (as on Vulkan), so the lens sees past 90 degrees off axis at full resolution; each side view in use is one more scene render (1.7x to 2.5x the pixels of a plain frame). Default 'none' (pinhole, zero cost).
         """
     def set_pixel_ratio(self, value: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
@@ -3959,7 +3959,7 @@ class GLRenderer:
     @property
     def lens_overscan(self) -> float:
         """
-        Render the scene with the frustum widened by this factor so the lens warp has real geometry for the output corners instead of a clamped, smeared border. Barrel distortion (k1 < 0) and a wide 'fisheye' need it; 1.15-1.3 covers typical wide lenses. Costs effective resolution (the same pixels cover a wider field). camera_intrinsics still reports the OUTPUT camera. Unlike on Vulkan it applies to 'fisheye' too. Default 1 (off).
+        Render the scene with the frustum widened by this factor so the lens warp has real geometry for the output corners instead of a clamped, smeared border. Barrel distortion (k1 < 0) and a wide Brown-Conrady lens need it; 1.15-1.3 covers typical wide lenses. Costs effective resolution (the same pixels cover a wider field). camera_intrinsics still reports the OUTPUT camera. Ignored for 'fisheye', which renders side views instead, as on Vulkan. Default 1 (off).
         """
     @lens_overscan.setter
     def lens_overscan(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:

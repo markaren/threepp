@@ -53,7 +53,7 @@ and `camera_realism.py` take `--backend auto|vulkan|gl`):
 | on GL | |
 |---|---|
 | `read_pixels()`, `camera_intrinsics` | yes; intrinsics in drawing-buffer pixels of the viewport rendered into |
-| `set_lens_distortion`, `lens_overscan` | Brown-Conrady fully; `'fisheye'` only over the field the (overscanned) pinhole frustum holds, rays outside clamp to the edge; overscan also applies to the fisheye |
+| `set_lens_distortion`, `lens_overscan` | Same as Vulkan: Brown-Conrady fully; `'fisheye'` renders the camera's pinhole plus up to four side views (past 90 degrees off axis, full resolution; each side view is one more scene render); overscan applies to Brown-Conrady only |
 | `set_vignetting`, `set_chromatic_aberration` | yes, same laws (cos^4 + mechanical, red/blue magnification, green untouched) |
 | `set_sensor_noise`, `reset_sensor_noise` | yes; ISO gain is 1 (no physical camera on GL), dark current over 1/125 s |
 | rolling shutter, AOVs (depth, normals, motion, ids), labels | no: Vulkan only |

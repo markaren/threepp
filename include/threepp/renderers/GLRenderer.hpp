@@ -195,10 +195,19 @@ namespace threepp {
         //     intermediate passes are untouched.
         //   * The sensor frame is the current viewport rectangle, so a camera
         //     feed drawn into a sub-viewport gets its own lens and noise.
-        //   * LensModel::Fisheye covers only the field the camera's pinhole
-        //     frustum (widened by setLensOverscan) holds; rays outside it clamp
-        //     to the nearest edge. There is no side-view rig on GL, so unlike
-        //     on Vulkan the overscan DOES apply to the fisheye.
+        //   * LensModel::Fisheye on a PerspectiveCamera is Vulkan's side-view
+        //     rig (renderers/common/LensRig.hpp): the primary renders as the
+        //     camera describes it (a pinhole with the fisheye's centre focal
+        //     length, full resolution, no overscan) and up to four side views
+        //     (right, left, down, up, each an off-axis frustum cropped to the
+        //     directions it owns, in a display-referred render target) hold
+        //     the field the primary cannot, so the lens sees past 90 degrees
+        //     (up to 170 off axis); the pass resamples each output ray with
+        //     Catmull-Rom. Each side view in use is one more scene render
+        //     (1.7x to 2.5x the pixels of a plain frame for typical fisheyes);
+        //     the shadow maps are rendered once per frame. setLensOverscan is
+        //     ignored for the fisheye, as on Vulkan, and cameraIntrinsics()
+        //     reports the camera's own pinhole.
         //   * No rolling shutter (GL has no motion vectors) and no AOVs/labels.
         //   * No physical-camera exposure on GL: ISO gain is 1 and dark current
         //     integrates over Vulkan's default 1/125 s shutter.
@@ -221,7 +230,8 @@ namespace threepp {
 
         // Render the scene with the frustum widened by this factor (1..4) so
         // the lens has real geometry for the output corners. 1 (default) = off;
-        // only meaningful with a lens set (the fisheye included, on GL).
+        // only meaningful with a Brown-Conrady lens: a fisheye ignores it (its
+        // side views cover the field instead), as on Vulkan.
         void setLensOverscan(float factor);
         [[nodiscard]] float lensOverscan() const;
 

@@ -46,8 +46,8 @@ def _ball_scene(x, y, z, radius):
 def _centroid(img, u, v, half=14):
     g = img[..., 1].astype(np.float64)
     y0, x0 = int(round(v)), int(round(u))
-    ys = slice(max(y0 - half, 0), y0 + half + 1)
-    xs = slice(max(x0 - half, 0), x0 + half + 1)
+    ys = slice(max(y0 - half, 0), min(y0 + half + 1, g.shape[0]))
+    xs = slice(max(x0 - half, 0), min(x0 + half + 1, g.shape[1]))
     win = g[ys, xs]
     yy, xx = np.mgrid[ys, xs]
     s = win.sum()
@@ -168,3 +168,47 @@ def test_noise_is_deterministic(gl):
     gl.set_sensor_noise(enabled=False)
     gl.render(scene, cam)
     assert np.array_equal(gl.read_pixels(), clean)
+
+
+def _fisheye_ball_scene(theta, phi, radius_px, fx, dist=4.0):
+    """A ball theta off the axis at image azimuth phi (0 = right, pi/2 = down)."""
+    ang = radius_px / fx
+    dx, dy, dz = np.sin(theta) * np.cos(phi), np.sin(theta) * np.sin(phi), np.cos(theta)
+    return _ball_scene(dx * dist, -dy * dist, -dz * dist, dist * np.sin(ang))
+
+
+def test_fisheye_sees_past_90_degrees(gl):
+    # A 110 degree camera: the equidistant fisheye reaches ~109 degrees off
+    # axis at the left and right edges, from the side views (as on Vulkan).
+    w, h = gl.size()
+    cam = tp.PerspectiveCamera(110, w / h, 0.1, 100)
+    cam.update_projection_matrix()
+    gl.render(tp.Scene(), cam)
+    k = gl.camera_intrinsics
+    theta = np.radians(95.0)
+    scene = _fisheye_ball_scene(theta, 0.0, 3.0, k["fx"])
+
+    gl.render(scene, cam)
+    assert gl.read_pixels()[..., 1].max() == 0  # nothing: it is behind the pinhole's plane
+
+    gl.set_lens_distortion("fisheye")
+    gl.render(scene, cam)
+    eu, ev = k["cx"] + theta * k["fx"], k["cy"]
+    mx, my = _centroid(gl.read_pixels(), eu, ev)
+    assert abs(mx - eu) < 0.5 and abs(my - ev) < 0.5
+    # The camera model stays the camera's own pinhole.
+    assert gl.camera_intrinsics == pytest.approx(k)
+
+
+def test_overscan_does_not_change_a_fisheye(gl):
+    w, h = gl.size()
+    cam = tp.PerspectiveCamera(110, w / h, 0.1, 100)
+    cam.update_projection_matrix()
+    gl.render(tp.Scene(), cam)
+    scene = _fisheye_ball_scene(np.radians(100.0), np.radians(30.0), 3.0, gl.camera_intrinsics["fx"])
+    gl.set_lens_distortion("fisheye", k1=0.02)
+    gl.render(scene, cam)
+    plain = gl.read_pixels()
+    gl.lens_overscan = 1.5
+    gl.render(scene, cam)
+    assert np.array_equal(gl.read_pixels(), plain)

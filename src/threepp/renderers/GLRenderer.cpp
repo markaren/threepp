@@ -1983,14 +1983,41 @@ struct GLRenderer::Impl {
             intrH_ = static_cast<uint32_t>(std::max(vpH, 0));
         }
 
+        // The fisheye rig's side views exist only while a fisheye is on.
+        const bool rig = perspective && sensor_.rigWanted(*camera) && vpW > 0 && vpH > 0;
+        if (!rig) sensor_.disposeRig();
+
         if (!sensor_.active(perspective) || vpW <= 0 || vpH <= 0) {
             render(scene, camera);
             return;
         }
 
+        // The OUTPUT camera's normalised intrinsics (top-left edge origin), as
+        // Vulkan's buildSensorParams.
+        float normK[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+        if (perspective) {
+            normK[0] = 0.5f * intrP_[0];
+            normK[1] = 0.5f * intrP_[1];
+            normK[2] = 0.5f * (1.f - intrP_[2]);
+            normK[3] = 0.5f * (1.f + intrP_[3]);
+        }
+
+        // 0. A fisheye's side views (gl/GLSensorStage.hpp), each one more
+        //    scene render into its own display-referred target. The shadow
+        //    maps do not depend on the camera: the first of this frame's
+        //    renders updates them and the others reuse them.
+        const bool shadowAutoWas = shadowMap.autoUpdate;
+        const bool infoAutoResetWas = _info.autoReset;
+        utils::ScopeExit restoreShared([&] {
+            shadowMap.autoUpdate = shadowAutoWas;
+            _info.autoReset = infoAutoResetWas;
+        });
+        if (rig) renderRigFaces(scene, camera, normK, vpW, vpH);
+
         // 1. The scene, through a frustum widened by the overscan so the lens
         //    gathers real geometry into the output corners. Overscan does not
-        //    move the principal point, so only [0] and [5] change.
+        //    move the principal point, so only [0] and [5] change. A fisheye
+        //    takes none: its primary renders as the camera describes it.
         const float osc = sensor_.effectiveOverscan(perspective);
         if (osc != 1.f) {
             const Matrix4 savedProj = camera->projectionMatrix;
@@ -2039,13 +2066,9 @@ struct GLRenderer::Impl {
         frame.width = vpW;
         frame.height = vpH;
         frame.perspective = perspective;
-        if (perspective) {
-            frame.normK[0] = 0.5f * intrP_[0];
-            frame.normK[1] = 0.5f * intrP_[1];
-            frame.normK[2] = 0.5f * (1.f - intrP_[2]);
-            frame.normK[3] = 0.5f * (1.f + intrP_[3]);
-        }
+        for (int i = 0; i < 4; ++i) frame.normK[i] = normK[i];
         frame.outputColorSpace = scope.outputColorSpace;
+        frame.rig = rig;
         auto& quad = sensor_.prepare(frame);
 
         // The pass is drawn through render() like any FullScreenQuad, so it
@@ -2066,6 +2089,56 @@ struct GLRenderer::Impl {
         quad.render(scope);
     }
 
+    // The fisheye rig's side views for this frame: each face's camera renders
+    // the scene into its own target through the normal render(). Never
+    // throws: a face that fails leaves the frame's mask (the resample reads
+    // the primary's nearest edge there) and is logged once. Leaves the
+    // default framebuffer bound with the sensor rect's viewport and scissor.
+    void renderRigFaces(Object3D* scene, Camera* camera, const float normK[4], int width, int height) {
+
+        std::vector<gl::GLSensorStage::RigFace> faces;
+        try {
+            faces = sensor_.prepareRig(*camera, normK, width, height);
+        } catch (const std::exception& e) {
+            for (int f = 0; f < lensrig::kFaceCount; ++f) sensor_.rigFaceFailed(f, e.what());
+            return;
+        }
+        if (faces.empty()) return;
+
+        // One frame, several renders: the statistics are reset (and the frame
+        // counter advanced) once, BEFORE the first of them. render() checks
+        // the counter (GLObjects' once-per-frame geometry upload) before its
+        // own reset, so leaving the reset to the first face would let the
+        // next frame's first face see this frame's count and skip uploading
+        // changed or new geometry. renderFrame restores autoReset.
+        if (_info.autoReset) {
+            _info.reset();
+            _info.autoReset = false;
+        }
+
+        const bool autoClearWas = scope.autoClear;
+        utils::ScopeExit restore([&] {
+            setRenderTarget(nullptr, 0, 0);
+            scope.autoClear = autoClearWas;
+        });
+        scope.autoClear = true;// a face target is always cleared
+        for (const auto& face : faces) {
+            try {
+                setRenderTarget(face.target, 0, 0);
+                if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                    sensor_.rigFaceFailed(face.face, "incomplete framebuffer");
+                    continue;
+                }
+                render(scene, face.camera);
+            } catch (const std::exception& e) {
+                sensor_.rigFaceFailed(face.face, e.what());
+            }
+            // The first render of the frame updated the shadow maps; the rest
+            // reuse them (renderFrame restores the flag).
+            if (shadowMap.enabled) shadowMap.autoUpdate = false;
+        }
+    }
+
     [[nodiscard]] CameraIntrinsics cameraIntrinsics() const {
 
         return intrinsicsFromProjection(intrP_[0], intrP_[1], intrP_[2], intrP_[3], intrW_, intrH_);
@@ -2073,6 +2146,7 @@ struct GLRenderer::Impl {
 
     void disposeSensorStage() {
 
+        sensor_.disposeRig();
         if (sensorFbo_) {
             glDeleteFramebuffers(1, &sensorFbo_);
             state.purgeFramebuffer(sensorFbo_);
