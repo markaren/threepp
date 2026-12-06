@@ -1215,6 +1215,15 @@ namespace threepp {
         // readback and OpenCV, so these drop straight into a projectPoints /
         // undistort call.
         //
+        // Pixel CENTRES sit on integer coordinates, as in OpenCV and as in the
+        // AOV arrays: array[row][col] is the pixel centred on (u, v) = (col, row),
+        // the top-left pixel covers [-0.5, 0.5] and the image spans
+        // [-0.5, W - 0.5]. A centred camera therefore has cx = (W - 1) / 2 and
+        // cy = (H - 1) / 2, not W / 2 and H / 2. Formats that count from the
+        // image's top-left EDGE instead (COLMAP, nerfstudio / NeRF
+        // transforms.json, 3D Gaussian splatting: pixel i centred on i + 0.5)
+        // want cx + 0.5 and cy + 0.5. fx and fy do not depend on the origin.
+        //
         // There is no setter: the sensor and lens live on the camera, where
         // threepp already models them — set a real camera the real way,
         //   cam.filmGauge = 6.3f;        // sensor WIDTH in mm (1/2.3")
@@ -1226,7 +1235,7 @@ namespace threepp {
         // Valid after the first render(); zero-sized before it.
         struct CameraIntrinsics {
             float fx = 0.f, fy = 0.f;// focal length in pixels
-            float cx = 0.f, cy = 0.f;// principal point in pixels, top-left origin
+            float cx = 0.f, cy = 0.f;// principal point in pixels, OpenCV: pixel centres on integers
             uint32_t width = 0, height = 0;
         };
         [[nodiscard]] CameraIntrinsics cameraIntrinsics() const;

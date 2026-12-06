@@ -135,6 +135,12 @@ int main(int argc, char** argv) {
     renderer.render(scene, camera);
     const auto K = renderer.cameraIntrinsics();
     std::printf("intrinsics: fx=%.2f fy=%.2f cx=%.2f cy=%.2f\n", K.fx, K.fy, K.cx, K.cy);
+    // cameraIntrinsics() centres pixel i on i (OpenCV). Every position below is
+    // a continuous coordinate in which pixel i spans [i, i + 1] and is centred on
+    // i + 0.5 (the interpolated edges, the centroids, the pixel centres the
+    // vignette laws are evaluated at), whose origin is half a pixel up-left:
+    // cxE, cyE are the same principal point in those.
+    const float cxE = K.cx + 0.5f, cyE = K.cy + 0.5f;
 
     // ── Off is off ──────────────────────────────────────────────────────────
     std::printf("default off:\n");
@@ -234,12 +240,12 @@ int main(int argc, char** argv) {
             return s / 9.0;
         };
         auto cos4 = [&](double x, double y) {
-            const double tx = (x - K.cx) / K.fx, ty = (y - K.cy) / K.fy;
+            const double tx = (x - cxE) / K.fx, ty = (y - cyE) / K.fy;
             const double c2 = 1.0 / (1.0 + tx * tx + ty * ty);
             return c2 * c2;
         };
-        const double farCorner = std::hypot(std::max<double>(K.cx, kW - K.cx), std::max<double>(K.cy, kH - K.cy));
-        auto rhoOf = [&](double x, double y) { return std::hypot(x - K.cx, y - K.cy) / farCorner; };
+        const double farCorner = std::hypot(std::max<double>(cxE, kW - cxE), std::max<double>(cyE, kH - cyE));
+        auto rhoOf = [&](double x, double y) { return std::hypot(x - cxE, y - cyE) / farCorner; };
 
         // Natural: cos^4.
         renderer.setVignetting({true, 1.f, 0.f, 0.5f});
@@ -281,8 +287,8 @@ int main(int argc, char** argv) {
         bool monotone = true;
         double prev = 2.0;
         for (int i = 0; i <= 100; ++i) {
-            const int x = std::clamp(static_cast<int>(std::lround(K.cx + (0.5 - K.cx) * i / 100.0)), 0, kW - 1);
-            const int y = std::clamp(static_cast<int>(std::lround(K.cy + (0.5 - K.cy) * i / 100.0)), 0, kH - 1);
+            const int x = std::clamp(static_cast<int>(std::lround(cxE + (0.5 - cxE) * i / 100.0)), 0, kW - 1);
+            const int y = std::clamp(static_cast<int>(std::lround(cyE + (0.5 - cyE) * i / 100.0)), 0, kH - 1);
             const double r = lin(mech, x, y, 1) / lin(ref, x, y, 1);
             if (r > prev + 0.01) monotone = false;
             prev = std::min(prev, r);
@@ -305,11 +311,11 @@ int main(int argc, char** argv) {
             float u, v;
         };
         const std::vector<Target> targets = {
-                {K.cx + 120.f, K.cy}, {K.cx, K.cy - 90.f}, {K.cx - 100.f, K.cy + 70.f}, {K.cx + 60.f, K.cy + 60.f}};
+                {cxE + 120.f, cyE}, {cxE, cyE - 90.f}, {cxE - 100.f, cyE + 70.f}, {cxE + 60.f, cyE + 60.f}};
         std::vector<std::shared_ptr<Mesh>> discs;
         for (const auto& t : targets) {
             auto m = Mesh::create(SphereGeometry::create(pxR, 24, 12), emissive(0.8f));
-            m->position.set((t.u - K.cx) / K.fx * kD, -(t.v - K.cy) / K.fy * kD, -kD);
+            m->position.set((t.u - cxE) / K.fx * kD, -(t.v - cyE) / K.fy * kD, -kD);
             scene.add(m);
             discs.push_back(m);
         }
@@ -343,8 +349,8 @@ int main(int argc, char** argv) {
             for (const auto& [ch, k, name] : {std::tuple<int, float, const char*>{0, kRed, "red"},
                                               std::tuple<int, float, const char*>{2, kBlue, "blue"}}) {
                 const bool ok = centroid(ref, ch, t.u, t.v, rx, ry) && centroid(ca, ch, t.u, t.v, ax, ay);
-                const double r0 = std::hypot(rx - K.cx, ry - K.cy);
-                const double r1 = std::hypot(ax - K.cx, ay - K.cy);
+                const double r0 = std::hypot(rx - cxE, ry - cyE);
+                const double r1 = std::hypot(ax - cxE, ay - cyE);
                 std::snprintf(what, sizeof what, "disc at r = %.1f px: %s radius = r(1 %+.3f) = %.2f px", r0, name, k,
                               r0 * (1.0 + k));
                 check(ok, "disc found");
@@ -382,10 +388,10 @@ int main(int argc, char** argv) {
         // G-buffer then holds exactly delta for its pixels.
         auto run = [&](int frames, std::vector<VulkanRenderer::AOVReadback>* aovs) {
             Pixels px;
-            const float x0 = K.cx - 90.f;
+            const float x0 = cxE - 90.f;
             for (int k = 0; k < frames; ++k) {
                 const float u = x0 + static_cast<float>(k) * kDelta;
-                bar->position.set((u - K.cx) * pxToWorld, 0.f, -kD);
+                bar->position.set((u - cxE) * pxToWorld, 0.f, -kD);
                 // The last frame without the TAA's history: at 16 px a frame
                 // the history leaves fading copies of the bar behind it, which
                 // is the resolve's business, not the sensor's.
@@ -435,7 +441,7 @@ int main(int argc, char** argv) {
         {
             double l, r;
             const bool ok = edges(still, kH / 2, l, r);
-            const double want = K.cx - 90.f + (kFrames - 1) * kDelta;
+            const double want = cxE - 90.f + (kFrames - 1) * kDelta;
             checkNear(ok ? 0.5 * (l + r) : -1, want, 1.0, "no rolling shutter: the bar sits where it was rendered");
             double s = 1;
             check(fitSlope(still, true, s) && std::abs(s) < 0.005, "no rolling shutter: the bar is upright");
@@ -523,8 +529,8 @@ int main(int argc, char** argv) {
             auto runV = [&](float dir, std::vector<VulkanRenderer::AOVReadback>* aovs) {
                 Pixels px;
                 for (int k = 0; k < kFrames; ++k) {
-                    const float v = K.cy + dir * kV * static_cast<float>(k - (kFrames - 1));
-                    hbar->position.set(0.f, -(v - K.cy) * pyToWorld, -kD);
+                    const float v = cyE + dir * kV * static_cast<float>(k - (kFrames - 1));
+                    hbar->position.set(0.f, -(v - cyE) * pyToWorld, -kD);
                     if (k == kFrames - 1) renderer.resetTemporalHistory();
                     renderer.render(scene, camera);
                     px = renderer.readRGBPixels();
@@ -547,7 +553,7 @@ int main(int argc, char** argv) {
                 }
                 return top >= 0 && bottom >= 0;
             };
-            const int xc = static_cast<int>(K.cx);
+            const int xc = static_cast<int>(cxE);
             renderer.setRollingShutter({});
             const auto stillV = runV(1.f, nullptr);
             double t0 = 0, b0 = 0;

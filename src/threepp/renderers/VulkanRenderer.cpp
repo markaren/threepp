@@ -3137,14 +3137,20 @@ namespace threepp {
         // with the terms below. A symmetric frustum (p8 = p9 = 0) lands the
         // principal point exactly at the centre; filmOffset / setViewOffset
         // shift it, which is why the skew terms are carried through.
+        //
+        // The u, v above count from the image's top-left EDGE (pixel i spans
+        // [i, i + 1]). OpenCV, and the AOV arrays, put pixel CENTRES on integers
+        // (pixel i is centred on i, the image spans [-0.5, W - 0.5]), so the
+        // principal point it wants is half a pixel less: (W - 1) / 2 for a
+        // centred camera, not W / 2. fx and fy do not care where the origin is.
         const float w = static_cast<float>(ext.width);
         const float h = static_cast<float>(ext.height);
 
         CameraIntrinsics k;
         k.fx     = 0.5f * w * impl.prepOut_.projP0;
         k.fy     = 0.5f * h * impl.prepOut_.projP5;
-        k.cx     = 0.5f * w * (1.f - impl.prepOut_.projP8);
-        k.cy     = 0.5f * h * (1.f + impl.prepOut_.projP9);
+        k.cx     = 0.5f * w * (1.f - impl.prepOut_.projP8) - 0.5f;
+        k.cy     = 0.5f * h * (1.f + impl.prepOut_.projP9) - 0.5f;
         k.width  = ext.width;
         k.height = ext.height;
         return k;

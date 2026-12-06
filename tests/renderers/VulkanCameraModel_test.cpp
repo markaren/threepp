@@ -59,14 +59,18 @@ namespace {
     // The same point projected by the ACTUAL projection matrix the renderer
     // uploaded, taken through NDC to the same pixel convention. This is the
     // reference the intrinsics have to agree with.
+    //
+    // NDC -1..1 spans the image from its top-left EDGE to its bottom-right edge,
+    // so (ndc * 0.5 + 0.5) * W counts pixel i as [i, i + 1]. OpenCV, and the
+    // intrinsics, centre pixel i on i: half a pixel less.
     void projectWithMatrix(const PerspectiveCamera& cam, const Vector3& camSpace,
                            float& u, float& v) {
         Vector4 clip(camSpace.x, camSpace.y, camSpace.z, 1.f);
         clip.applyMatrix4(cam.projectionMatrix);
         const float xNdc = clip.x / clip.w;
         const float yNdc = clip.y / clip.w;
-        u = (xNdc * 0.5f + 0.5f) * static_cast<float>(kW);
-        v = (0.5f - yNdc * 0.5f) * static_cast<float>(kH);
+        u = (xNdc * 0.5f + 0.5f) * static_cast<float>(kW) - 0.5f;
+        v = (0.5f - yNdc * 0.5f) * static_cast<float>(kH) - 0.5f;
     }
 
 }// namespace
@@ -129,9 +133,11 @@ int main() {
         checkClose(k.fy, 4.8f * pxPerMm, 0.05f, "fy = focal_mm x pixels-per-mm");
     }
 
-    // Symmetric frustum → principal point dead centre.
-    checkClose(k.cx, static_cast<float>(kW) * 0.5f, 1e-3f, "cx centred");
-    checkClose(k.cy, static_cast<float>(kH) * 0.5f, 1e-3f, "cy centred");
+    // Symmetric frustum → principal point dead centre. In OpenCV's convention
+    // (pixel centres on integers) the centre of a W-wide image is (W - 1) / 2:
+    // between the two middle pixels for an even W.
+    checkClose(k.cx, static_cast<float>(kW - 1) * 0.5f, 1e-3f, "cx centred, (W - 1) / 2");
+    checkClose(k.cy, static_cast<float>(kH - 1) * 0.5f, 1e-3f, "cy centred, (H - 1) / 2");
 
     // ── Intrinsics vs. the actual projection matrix ────────────────────────
     // The real test: several off-axis points must land on the same pixel
@@ -164,9 +170,9 @@ int main() {
     camera.updateProjectionMatrix();
     renderer.render(scene, camera);
     const auto kOff = renderer.cameraIntrinsics();
-    check(std::abs(kOff.cx - static_cast<float>(kW) * 0.5f) > 1.f,
+    check(std::abs(kOff.cx - static_cast<float>(kW - 1) * 0.5f) > 1.f,
           "filmOffset shifts cx off centre");
-    checkClose(kOff.cy, static_cast<float>(kH) * 0.5f, 1e-3f, "filmOffset leaves cy centred");
+    checkClose(kOff.cy, static_cast<float>(kH - 1) * 0.5f, 1e-3f, "filmOffset leaves cy centred");
     {
         float uK, vK, uM, vM;
         const Vector3 p(0.6f, -0.3f, -4.f);

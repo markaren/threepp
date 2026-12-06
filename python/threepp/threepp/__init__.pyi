@@ -14100,7 +14100,7 @@ class VulkanRenderer:
         """
     def read_depth(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.float32]:
         """
-        Depth as (H, W) float32: each pixel's PLANAR view-space depth, its distance along the camera's viewing axis in scene units, as a depth map has it (the convention OpenCV, posed-splat and world-model inputs expect), not the length of the pixel's ray: a wall facing the camera reads one value edge to edge. An orthographic camera's depth is decoded as such (linear in the depth buffer). For a perspective camera a point cloud follows from camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth; that pinhole recipe does not apply to an orthographic camera. Background reads as the camera far plane. Full 32-bit precision (native D32 read).
+        Depth as (H, W) float32: each pixel's PLANAR view-space depth, its distance along the camera's viewing axis in scene units, as a depth map has it (the convention OpenCV, posed-splat and world-model inputs expect), not the length of the pixel's ray: a wall facing the camera reads one value edge to edge. An orthographic camera's depth is decoded as such (linear in the depth buffer). For a perspective camera a point cloud follows from camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth (u, v = the pixel's column and row); that pinhole recipe does not apply to an orthographic camera. Background reads as the camera far plane. Full 32-bit precision (native D32 read).
         """
     def read_event_camera_visualisation(self) -> numpy.typing.NDArray[numpy.uint8]:
         """
@@ -14402,7 +14402,7 @@ class VulkanRenderer:
     @property
     def camera_intrinsics(self) -> dict:
         """
-        Pinhole intrinsics in RENDER-extent pixels (top-left origin, OpenCV convention) as a dict fx/fy/cx/cy/width/height. Derived from the camera's own film gauge and focal length -- set a real camera with `cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. Valid after the first render.
+        Pinhole intrinsics in RENDER-extent pixels (top-left origin, OpenCV convention) as a dict fx/fy/cx/cy/width/height. Pixel CENTRES are on integers, as in OpenCV and in the AOV arrays (array[v][u]): a centred camera has cx = (width - 1) / 2, cy = (height - 1) / 2. COLMAP / nerfstudio / 3D Gaussian splatting count from the pixel EDGE and want cx + 0.5, cy + 0.5. Derived from the camera's own film gauge and focal length -- set a real camera with `cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. Valid after the first render.
         """
     @property
     def chromatic_aberration(self) -> dict:

@@ -1015,7 +1015,8 @@ namespace threepp_py {
                      "of the pixel's ray: a wall facing the camera reads one value edge to edge. "
                      "An orthographic camera's depth is decoded as such (linear in the depth "
                      "buffer). For a perspective camera a point cloud follows from "
-                     "camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth; "
+                     "camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth "
+                     "(u, v = the pixel's column and row); "
                      "that pinhole recipe does not apply to an orthographic camera. Background "
                      "reads as the camera far plane. Full 32-bit precision (native D32 read).")
                 // ── Lossless float / int AOV readback (native G-buffer copy) ──
@@ -1964,7 +1965,12 @@ namespace threepp_py {
                                        },
                                        "Pinhole intrinsics in RENDER-extent pixels (top-left "
                                        "origin, OpenCV convention) as a dict fx/fy/cx/cy/width/"
-                                       "height. Derived from the camera's own film gauge and "
+                                       "height. Pixel CENTRES are on integers, as in OpenCV and "
+                                       "in the AOV arrays (array[v][u]): a centred camera has "
+                                       "cx = (width - 1) / 2, cy = (height - 1) / 2. COLMAP / "
+                                       "nerfstudio / 3D Gaussian splatting count from the pixel "
+                                       "EDGE and want cx + 0.5, cy + 0.5. Derived from the "
+                                       "camera's own film gauge and "
                                        "focal length -- set a real camera with "
                                        "`cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. "
                                        "Valid after the first render.")

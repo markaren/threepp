@@ -567,6 +567,14 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # renderer, hence the same skip code.
     add_vulkan_test(VulkanCameraModel_test SRC)
 
+    # cameraIntrinsics() puts pixel centres on integers like OpenCV: balls put
+    # on chosen pixels through the reported intrinsics (centred, off-centre
+    # sensor, Brown-Conrady lens) must be rendered where those intrinsics
+    # project them. The check VulkanCameraModel_test's algebra cannot make: a
+    # principal point counted from the pixel edge agrees with a matrix that is
+    # counted from the edge, and is half a pixel off in every image.
+    add_vulkan_test(VulkanIntrinsicsPixelCentre_test SRC)
+
     # The sensor pass's camera realism: vignetting (cos^4 + mechanical), lateral
     # chromatic aberration (red/blue magnification, green bit-identical) and the
     # rolling shutter (row lean = motion x readout, labels lean with it), each
