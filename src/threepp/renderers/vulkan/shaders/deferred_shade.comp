@@ -115,6 +115,8 @@ float skinExitDistance(vec3 origin, vec3 dir, float tMax) {
            ? -1.0 : rayQueryGetIntersectionTEXT(rq, true);
 }
 
+#include "cluster_snap.glsl"// clusterSnapTrace: a pixel's own ray against the surfaces the rays trace (virtualized geometry)
+
 void main() {
 #include "deferred_shade_05_prologue_pixel.glsl"
 

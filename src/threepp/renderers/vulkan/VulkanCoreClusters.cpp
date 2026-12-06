@@ -313,6 +313,7 @@ namespace threepp {
     void VulkanRenderer::Impl::prepareClusterPass(uint32_t frame, Camera& camera) {
         clustersDrawThisFrame_ = false;
         vgeoRayLiftPx_ = 0.f;
+        vgeoSnapSlab_ = 0.f;
         if (!clusterPass_) return;
         // The tolerance of one instance is tau, but not more than relFraction times the radius of its bounding sphere on
         // screen (in pixels) and not less than floorRatio times tau: a pixel is a large share of an object a few pixels
@@ -352,10 +353,12 @@ namespace threepp {
         }
         // The error the cut may show: tau, raised while the lists run out. At tau 0 the raise starts from a floor, or
         // it would raise nothing.
-        // THREEPP_VK_VGEO_CUT scales the error the cut may show and THREEPP_VK_VGEO_LIFT the lift of the shade's ray
-        // origins (both 1 = as designed): tuning knobs while the look is judged, they go with the switch.
+        // THREEPP_VK_VGEO_CUT scales the error the cut may show, THREEPP_VK_VGEO_SNAP the stretch the shade looks for the
+        // traced surface over (0 = it does not look) and THREEPP_VK_VGEO_LIFT the lift of a ray origin that found none
+        // (all 1 = as designed): tuning knobs while the look is judged, they go with the switch.
         static const float cutScale  = static_cast<float>(vulkan::env::number("THREEPP_VK_VGEO_CUT").value_or(1.0));
         static const float liftScale = static_cast<float>(vulkan::env::number("THREEPP_VK_VGEO_LIFT").value_or(1.0));
+        static const float snapScale = static_cast<float>(vulkan::env::number("THREEPP_VK_VGEO_SNAP").value_or(1.0));
         const float boost = vgeoTauBoost_;
         const float relax = std::min(boost, stageOne);
         const float tauScale = std::max(1.f, boost * floorRatio);
@@ -417,7 +420,10 @@ namespace threepp {
         const float floorOfTau = floorRatio * relax / tauScale;
         std::memcpy(&p.limits[2], &floorOfTau, sizeof(float));
         clustersDrawThisFrame_ = clusterPass_->prepareFrame(frame, runs, view().drawInfoBuffers[frame].handle, p, needTris, needClusters);
-        vgeoRayLiftPx_ = clustersDrawThisFrame_ ? tauBase * liftScale : 0.f;
+        // what the cut may show (the cut's own tau: a finer cut is looked for over less), looked for over 2.5 times that
+        vgeoRayLiftPx_ = clustersDrawThisFrame_ ? tauNow : 0.f;
+        vgeoSnapSlab_ = clustersDrawThisFrame_ ? 2.5f * std::max(snapScale, 0.f) : 0.f;
+        vgeoLiftScale_ = liftScale;
     }
 
     void VulkanRenderer::Impl::recordClusterDraws(VkCommandBuffer cb, bool useMsaa) {

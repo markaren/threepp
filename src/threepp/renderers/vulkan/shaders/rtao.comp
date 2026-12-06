@@ -90,6 +90,8 @@ const int   AO_RAYS   = 4;
 const float SKY_TMAX  = 1.0e4;
 
 #include "radical_inverse.glsl"// radicalInverse2, shared with the deferred shade's GI gather
+#include "camera_ray.glsl"     // camRayOrigin, camRayDir: the pixel's own ray
+#include "cluster_snap.glsl"   // clusterSnapTrace: a pixel's own ray against the surfaces the rays trace (virtualized geometry)
 
 void main() {
     const uint  hw = (pc.width  + 1u) / 2u;
@@ -112,7 +114,8 @@ void main() {
     const vec2 uv  = (vec2(pf) + 0.5) / vec2(float(pc.width), float(pc.height));
     const vec2 ndc = vec2(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0)) + cam.jitter.xy;
 
-    const uint id = texelFetch(gbufIdsTex, pf, 0).x;
+    const uvec4 idsTap = texelFetch(gbufIdsTex, pf, 0);
+    const uint id = idsTap.x;
     const vec4 nTap = texelFetch(gbufNormalTex, pf, 0);
     // Sky (id 0) or unlit (roughness sentinel < 0): no surface — publish the
     // "fully open, no valid history" identity (the shade skips these pixels).
@@ -125,7 +128,7 @@ void main() {
     const vec3  N     = normalize(nTap.xyz * 2.0 - 1.0);
     const float depth = texelFetch(gbufDepthTex, pf, 0).x;
     const vec4  viewH = cam.projInverse * vec4(ndc, depth, 1.0);
-    const vec3  worldPos = (cam.viewInverse * vec4(viewH.xyz / viewH.w, 1.0)).xyz;
+    vec3        worldPos = (cam.viewInverse * vec4(viewH.xyz / viewH.w, 1.0)).xyz;// moved below with virtualized geometry
 
     // Per-pixel self-intersection offset (matches the shade's SHADOW_EPS: a
     // float32 ULP grows with |coord|, so a fixed 1 mm offset self-hits at large
@@ -133,6 +136,28 @@ void main() {
     // from depth is off by more the farther it lies from the eye).
     const float eps = max(1e-3, max(max(max(abs(worldPos.x), abs(worldPos.y)), abs(worldPos.z)),
                                     length(viewH.xyz / viewH.w)) * 1e-5);
+    // Virtualized geometry (ClusterPass): as in the shade (deferred_shade_06_prologue_surface.glsl), a pixel drawn from a
+    // cluster cut starts its rays on the surface they are traced against, found along its own ray, or, where that finds
+    // none, lifted off the cut by what the cut may show (the rays start inside the traced surface otherwise, and the AO
+    // of such a surface comes out darker and in blotches). An exactly drawn pixel whose surface a cut mesh's triangles
+    // hide (that mesh's cut fell behind it) starts them on those triangles, where the shade draws that mesh.
+    if (pc.lodTolPx > 0.0 && (ifClusters(idsTap.z) || pc.lodSnapSlab > 0.0)) {
+        const vec3  ro   = camRayOrigin(ndc);
+        const vec3  rd   = camRayDir(ndc);
+        const float tolW = pc.lodTolPx * (cam.camAux.x > 0.5 ? 1.0 : length(viewH.xyz / viewH.w)) * 2.0 * cam.projInverse[1][1]
+                           / max(float(pc.height), 1.0);
+        const float tPix  = dot(worldPos - ro, rd);
+        const float reach = clusterSnapReach(rd, N, tolW, pc.lodSnapSlab);
+        const int   own   = int(id - 1u);
+        if (ifClusters(idsTap.z)) {
+            const float tSnap = pc.lodSnapSlab > 0.0 ? clusterSnapTrace(ro, rd, max(tPix - reach, 0.0), tPix + reach, -1).t : -1.0;
+            if (tSnap > 0.0) worldPos = ro + rd * (tSnap - 2.0 * eps);
+            else             worldPos += N * (1.5 * pc.lodLiftScale * tolW);
+        } else if (clusterSnapOpaque(own)) {
+            const ClusterSnap s = clusterSnapTrace(ro, rd, max(tPix - reach, 0.0), tPix - 2.0 * eps, own);
+            if (s.t > 0.0 && clusterSnapDrawable(s.entry)) worldPos = ro + rd * (s.t - 2.0 * eps);
+        }
+    }
     const vec3  orig = worldPos + N * eps;
 
     // Hemisphere basis.

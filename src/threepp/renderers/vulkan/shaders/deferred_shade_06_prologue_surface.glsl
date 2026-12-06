@@ -5,7 +5,7 @@
     // Reconstruct world position from depth.
     const float depth    = (msSampleIdx >= 0) ? texelFetch(gbufDepthMS, px, msSampleIdx).x : texelFetch(gbufDepthTex, px, 0).x;
     const vec4  viewH    = cam.projInverse * vec4(ndc, depth, 1.0);
-    const vec3  worldPos = (cam.viewInverse * vec4(viewH.xyz / viewH.w, 1.0)).xyz;
+    vec3        worldPos = (cam.viewInverse * vec4(viewH.xyz / viewH.w, 1.0)).xyz;// a cluster-drawn pixel's is snapped below
 
     // World-scale-aware self-intersection offset for this pixel's shadow /
     // reflection rays. Floored at 1e-3 (scenes within ~100 units unchanged),
@@ -20,15 +20,82 @@
     SHADOW_EPS = max(1e-3, max(max(max(abs(worldPos.x), abs(worldPos.y)), abs(worldPos.z)),
                                 length(viewH.xyz / viewH.w)) * 1e-5);
     // Virtualized geometry (ClusterPass): the raster surface of a mesh drawn from clusters sits up to pc.lodTolPx
-    // pixels off the triangles the rays trace (the BLAS keeps level 0), on either side of them. An origin a
-    // millimetre off the raster surface can then lie inside the traced one and shadow itself in patches the size of
-    // a cluster; lifted by what the cut may show there (as seen from here, a little more for the two sides) it cannot.
-    // Only a pixel of such a mesh (kInstFlagClusters, set on the records the cluster passes draw): every other
-    // surface is as exact as it is without clusters, and keeps its contact shadows.
-    if (pc.lodTolPx > 0.0 && ifClusters(idsTap.z)) {
+    // pixels off the triangles the rays trace (the BLAS keeps level 0), on either side of them. An origin taken from
+    // it can then lie inside the traced surface and shadow itself in patches the size of a cluster, or, lifted off
+    // it, start above a feature a few pixels wide and miss its contact shadow. So the pixel's own ray is cast against
+    // the traced surfaces, within what the cut may show there (clusterSnapReach), and the shaded point is where it
+    // meets the nearest solid one: every ray from here starts on the surface it is traced against. The nearest of any
+    // mesh's, not the drawn mesh's own: a road laid 5 cm over its terrain is cut apart from it, the terrain's cut can
+    // show where the road's triangles are above it, and rays from under the road's triangles come back black. A ray
+    // that meets none (a silhouette, a grazing surface past the stretch) takes the lift instead: by what the cut may
+    // show, times pc.lodLiftScale. Only a pixel of such a mesh (kInstFlagClusters, set on the records the cluster passes
+    // draw) is moved so: every other surface is as exact as it is without clusters.
+    // The surface met is DRAWN as well, not only lit, where it hides the mesh the pixel shows: where that mesh's own
+    // triangles are behind it on the ray (clusterSnapEntryOn). A car's dark headliner lies 6 cm under the roof in a mesh
+    // of its own, and from 40 m on the two cuts cross: the pixel showed the headliner, lit right, a black patch on the
+    // roof. The pixel takes the surface's material, normal and UV from the triangle met (clusterSnapDrawable: one the
+    // shade can draw from a hit), as the G-buffer pass would have given them had the cuts not crossed. Only where the
+    // shown mesh is behind: a cut that overhangs its mesh's outline (a silhouette a pixel wide, a rail a pixel thick)
+    // keeps what it shows. And an exactly drawn pixel too, when a cut mesh's cut fell behind it while that mesh's
+    // triangles are in front of it (a headliner too small to be cut, under a roof that is): it looks for another mesh's
+    // solid surface within the same reach in front of its own, and draws that one where there is one.
+    bool        swapSurface = false;
+    vec4        swapUvTap   = vec4(0.0);// the surface met's UV (prologue 07), no AO map
+    ClusterSnap snap;
+    snap.t = -1.0;
+    if (pc.lodTolPx > 0.0 && (ifClusters(idsTap.z) || pc.lodSnapSlab > 0.0)) {
         const float lodPixWorld = (cam.camAux.x > 0.5 ? 1.0 : length(viewH.xyz / viewH.w)) * 2.0 * cam.projInverse[1][1]
                                   / max(float(pc.height), 1.0);
-        SHADOW_EPS = max(SHADOW_EPS, 1.5 * pc.lodTolPx * lodPixWorld);
+        const float tolW  = pc.lodTolPx * lodPixWorld;
+        const float tPix  = dot(worldPos - gPrimaryOrigin, gPrimaryDir);
+        const vec3  nPix  = normalize(nTap.xyz * 2.0 - 1.0);
+        const float reach = clusterSnapReach(gPrimaryDir, nPix, tolW, pc.lodSnapSlab);
+        const int   own   = int(id - 1u);
+        if (ifClusters(idsTap.z)) {
+            if (pc.lodSnapSlab > 0.0) {
+                snap = clusterSnapTrace(gPrimaryOrigin, gPrimaryDir, max(tPix - reach, 0.0), tPix + reach, -1);
+                if (snap.t > 0.0 && snap.entry != own && clusterSnapOpaque(own) && clusterSnapDrawable(snap.entry))
+                    swapSurface = clusterSnapEntryOn(gPrimaryOrigin, gPrimaryDir, snap.t, tPix + reach, own);
+            }
+            if (snap.t > 0.0) worldPos = gPrimaryOrigin + gPrimaryDir * (snap.t - 2.0 * SHADOW_EPS);// on the eye's side of it
+            else              SHADOW_EPS = max(SHADOW_EPS, 1.5 * pc.lodLiftScale * tolW);
+        } else if (clusterSnapOpaque(own)) {
+            snap = clusterSnapTrace(gPrimaryOrigin, gPrimaryDir, max(tPix - reach, 0.0), tPix - 2.0 * SHADOW_EPS, own);
+            swapSurface = snap.t > 0.0 && clusterSnapDrawable(snap.entry);
+            if (swapSurface) worldPos = gPrimaryOrigin + gPrimaryDir * (snap.t - 2.0 * SHADOW_EPS);
+        }
+    }
+    if (swapSurface) {
+        // The G-buffer pass's values for the triangle met: its smooth normal, turned to the eye on a back face as that
+        // pass turns it, and its material's colour, roughness and metalness through their maps, read over the pixel's
+        // footprint on it (the width of a pixel at its distance, as the reflections' hits read theirs).
+        const MaterialDesc sm = entryMat(snap.entry);// with the entry's instance colour, as the G-buffer pass has it
+        vec3 sN;
+        vec2 sUv;
+        fetchHit(snap.entry, snap.prim, snap.bary, snap.worldToObj, sN, sUv);
+        if (!snap.front) sN = -sN;
+        vec2 sDuvA = vec2(0.0), sDuvB = vec2(0.0);
+        if (sm.albedoTexIndex >= 0 || sm.roughnessTexIndex >= 0 || sm.metalnessTexIndex >= 0 || sm.emissiveTexIndex >= 0 ||
+            sm.clearcoatTexIndex >= 0 || sm.clearcoatRoughnessTexIndex >= 0) {
+            const float pix = 2.0 * abs(cam.projInverse[1][1]) / float(max(pc.height, 1u));
+            hitUvFootprint(snap.entry, snap.prim, snap.objToWorld, gPrimaryDir, (cam.camAux.x > 0.5) ? pix : pix * snap.t,
+                           sDuvA, sDuvB);
+        }
+        float      sRough = sm.roughness;
+        float      sMetal = sm.metalness;
+        const mat2 sRmJ   = mat2(sm.uvTransformRoughMetal);
+        const vec2 sUvRm  = (sm.uvTransformRoughMetal * vec3(sUv, 1.0)).xy;
+        if (sm.roughnessTexIndex >= 0)
+            sRough *= textureGrad(albedoMaps[nonuniformEXT(clamp(sm.roughnessTexIndex, 0, int(kMaxMaterialTextures) - 1))],
+                                  sUvRm, sRmJ * sDuvA, sRmJ * sDuvB).g;
+        if (sm.metalnessTexIndex >= 0)
+            sMetal *= textureGrad(albedoMaps[nonuniformEXT(clamp(sm.metalnessTexIndex, 0, int(kMaxMaterialTextures) - 1))],
+                                  sUvRm, sRmJ * sDuvA, sRmJ * sDuvB).b;
+        const vec3 sAlbedo = hitTex(sm.albedoTexIndex, sm.uvTransform, sUv, sm.albedo, sDuvA, sDuvB);
+        nTap      = vec4(sN * 0.5 + 0.5, clamp(sRough, 0.04, 1.0));
+        am        = vec4(sAlbedo, clamp(sMetal, 0.0, 1.0));
+        albedo    = sAlbedo;
+        swapUvTap = vec4(sUv, 0.0, 0.0);
     }
 
     vec3        N         = normalize(nTap.xyz * 2.0 - 1.0);// mutable: FFT chop below
@@ -40,7 +107,7 @@
     // that mutated normal reads as enormous variance — a matte band across the mesh.
     const vec3  Nraster   = N;
 
-    const MaterialDesc pm = entryMat(id - 1u);
+    const MaterialDesc pm = entryMat(swapSurface ? uint(snap.entry) : id - 1u);
 
     // Crest foam: an ocean's UVs hold each vertex's drawn horizontal
     // displacement (water_displace.comp).

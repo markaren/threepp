@@ -38,7 +38,8 @@
     // (e.g. the SWAT exoskeleton) glow full white. The primary UV comes from the
     // G-buffer (gbuffer.frag attachment 3). Mirrors the reflection-hit path
     // (hitTex at the hit UV); texIndex < 0 → factor unchanged (no regression).
-    const vec4 primUvTap  = (msSampleIdx >= 0) ? texelFetch(gbufUvMS, px, msSampleIdx) : texelFetch(gbufUvTex, px, 0);
+    const vec4 primUvTap  = swapSurface ? swapUvTap// another mesh's surface than the cut's (prologue 06)
+                          : (msSampleIdx >= 0) ? texelFetch(gbufUvMS, px, msSampleIdx) : texelFetch(gbufUvTex, px, 0);
     const vec2 primUv     = primUvTap.rg;
     const vec3 emissive   = hitTex(pm.emissiveTexIndex, pm.uvTransformEmissive, primUv,
                                    pm.emissive * pm.emissiveIntensity);

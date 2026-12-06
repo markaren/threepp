@@ -336,7 +336,8 @@ namespace threepp {
                 gpuTimings_->begin(c, TP_Rtao, f);
                 view().deferredShade_->recordRtao(c, f, regionRenderExt_.width, regionRenderExt_.height,
                                                   sampleIndex,
-                                                  /*cutoutTest=*/!indirectOpaqueCutouts_);
+                                                  /*cutoutTest=*/!indirectOpaqueCutouts_,
+                                                  view().secondary ? 0.f : vgeoRayLiftPx_, vgeoSnapSlab_, vgeoLiftScale_);
                 gpuTimings_->end(c, TP_Rtao, f);
             });
             shade.declare(g, pass, Stage::Rtao, f);
@@ -381,6 +382,8 @@ namespace threepp {
         shadeParams.cutoutRayCap       = cutoutRayCap_;
         shadeParams.cutoutRayCapFrom   = cutoutRayCapFrom_;
         shadeParams.lodTolerancePx     = view().secondary ? 0.f : vgeoRayLiftPx_;
+        shadeParams.lodSnapSlab        = vgeoSnapSlab_;
+        shadeParams.lodLiftScale       = vgeoLiftScale_;
         shadeParams.particleDensity    = densityActive;
         // ── Splats in the mirror: PRIMARY VIEW ONLY ──────────────────────────
         // The volume descriptors are world-anchored and shared by every view's

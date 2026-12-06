@@ -71,18 +71,59 @@ where there are many of them, and when the lists run out it is the first thing g
 ## What stays full resolution
 
 Secondary views, sensors, shadow maps, ray-traced shadows, AO, GI and reflections, and the BLAS, all keep
-the mesh's own triangles. The G-buffer shows the cut, up to `virtualized_error_px` pixels off the mesh, so a
-shadow or AO ray that starts on the cut can start inside the full-resolution surface and shadow itself in
-patches. The shade therefore lifts the ray origins of the pixels of a mesh drawn from clusters, and of those alone
-(`kInstFlagClusters` in the id flags the G-buffer carries; `ShadePush::lodTolPx`, `SHADOW_EPS` in
-`deferred_shade_06_prologue_surface.glsl`), by 1.5 times the cut's error as seen from the surface, on every frame that
-draws clusters: every other surface is as it is without virtualization. This is the price of keeping rays exact, and on
-terrain it is not small: the far view of the 64.5 M triangle scene of the yardstick, against the standard picture, is
-34.8 dB, its mean terrain luminance 3.6 % lower (166.05 to 160.13) and its local texture energy 20 % higher (0.686 to
-0.827); the mid and close views are 37.2 and 37.4 dB, 1.8 % and 0.4 % darker. The lift is the frame's error, not the
-instance's own, so a small far instance is lifted by more than its own tolerance, and it does not know where the cut is
-exact (flat ground is cut with no error and is lifted all the same). Lifting by what the drawn cluster actually shows
-needs the ray-traced cut of a later phase, which removes the lift.
+the mesh's own triangles. The G-buffer shows the cut, up to `virtualized_error_px` pixels off the mesh (0.2 m at 150 m
+with a 50 degree view at 720 lines), and the rays are traced against the mesh's own triangles. A ray that starts on the
+cut can start inside the traced surface and shadow itself in patches; one lifted clear of the cut by what it may show
+starts above a feature a few pixels wide, so a small shadow comes out thin and a tuft of grass or the gap between two
+stones flat.
+
+The shade and the AO pass therefore look for the traced surface under each pixel of a mesh drawn from clusters
+(`kInstFlagClusters` in the id flags the G-buffer carries). They cast the pixel's own camera ray against the
+TLAS over 2.5 times the cut's error as seen from the surface (wider where the surface is seen at a grazing angle),
+take the nearest solid front face in that stretch, and start every ray a little in front of it (`cluster_snap.glsl`:
+glass, blends and cutouts are not solid, a material draws the side it says, and every triangle in the stretch is a
+candidate, so a card the surface meets neither hides it nor is taken for it). Where the ray finds none (a silhouette, a
+surface seen past the stretch) the origin is lifted off the cut by 1.5 times its error instead
+(`ShadePush::lodTolPx`, `lodSnapSlab`, `lodLiftScale`, `SHADOW_EPS` in `deferred_shade_06_prologue_surface.glsl`, the
+same in `rtao.comp`). It is done on every frame that draws clusters; a pixel of any other mesh keeps its own surface,
+unless a virtualized mesh's triangles are in front of it (below).
+
+The nearest solid face of any mesh, not of the mesh that drew the pixel, because meshes laid on one another are cut apart.
+A road 5 cm over the terrain it is draped on (as a site model has it) has each cut to within a pixel of itself, so
+where the terrain's cut is in front of the road's the pixel shows the terrain, though the road's triangles are above
+it: a ray from the terrain's own triangles starts under the road's and comes back black, patches of road the size of a
+cluster. From the nearest face it starts above them.
+
+That face is drawn as well, not only lit, where it hides the mesh the pixel shows: where that mesh's own triangles are
+further along the same ray, within the stretch. A parked car's dark headliner lies 6 cm under the roof in a mesh of its
+own; from about 40 m on the two cuts cross, and the pixels where the headliner's cut is in front showed it, a black patch
+on the roof, lit right. Such a pixel now takes the material, the smooth normal and the UV of the triangle the ray met
+(its colour and roughness and metalness maps read over the pixel's footprint there, as a reflection's hit reads them)
+in place of the G-buffer's. The other way round too: an exactly drawn pixel (a headliner too small to be virtualized,
+under a roof that is) looks along its ray for another mesh's solid face in the same stretch in front of its own, and
+draws that one where there is one. A cut that overhangs its own mesh's outline (a silhouette a pixel wide, a rail a pixel
+thick) keeps what it shows: there is none of its own mesh behind the face met.
+
+Not every face can be drawn from a ray's hit: vertex colours (the hits read none), a terrain's bands, a detail layer,
+running water, hair, skin and the ripples are the G-buffer pass's alone, and so is an unlit surface; a mesh whose rays see
+a coarser proxy is not drawn from the proxy either. A pixel whose face met is one of those keeps the mesh its cut shows,
+lit right, as before. A face drawn so leaves out its normal map and its AO map (the second UV set): where it is drawn one
+pixel spans the gap between two meshes, and what those maps hold is finer than that. The G-buffer itself and the AOVs read
+from it (`instance_ids`, `albedo`, `normals`, `depth`) keep what the cut drew; the picture is what changes.
+
+On a car park of seven glTF car models (280 cars, the painted panels and the rest two meshes, each instanced, seen straight
+down from 120 m at render scale 0.6) the G-buffer holds a dark material at 7935 of the 36292 car pixels where the standard
+picture has paint, and 4766 paint pixels came out under half their standard brightness; with the face drawn, 355 do (34
+of them where a dark material is still drawn).
+
+Measured on the 64.5 M triangle scene of the yardstick, against the standard picture: the far view is 49.5 dB (two runs
+of the standard path are 47 to 49 dB from each other), its mean terrain luminance 165.91 against 166.05 and its local
+texture energy 0.714 against 0.686; the mid and close views are 44.7 and 45.3 dB. With the lift alone
+(`THREEPP_VK_VGEO_SNAP=0`) they are 48.0, 42.1 and 39.4 dB, and the small shadows of the scene's stones are visibly
+thinner. The first version lifted the shade's rays and left the AO pass's on the cut: 34.8, 37.2 and 37.4 dB, the far
+terrain 3.6 % darker and mottled. The snap costs 0.07 to 0.08 ms of the shade and about 0.1 ms of the frame on that scene
+(2.8 to 3.4 ms at 1280 x 720); that was measured before the exactly drawn pixels looked for a face in front of their own,
+which casts one more short ray for each of them.
 
 ## API
 
@@ -104,7 +145,8 @@ error asked for), the lists grow (to 8 M clusters and 33 M triangles per cull mo
 and only as far as a frame has asked), and while they cannot the error the view may show is raised until they fit
 (`list_overflows` counts the frames): first the tolerance of the small objects, which are what asks for the
 triangles when there are many of them, up to the point where its floor reaches `virtualized_error_px`, and only
-then `virtualized_error_px` itself, and with it the lift of the ray origins. The error is raised by about what
+then `virtualized_error_px` itself, and with it the stretch the shade looks over for the traced surface and the lift.
+The error is raised by about what
 the demand was against the capacity, and held while the lists are more than two thirds full, so the cut does
 not swing between running out and having room. The lists are sized beforehand for a frame that keeps up to 8
 triangles a pixel and half as many clusters as pixels (at 1280 x 720: 8.4 M triangles a cull mode); a frame that asks
@@ -178,19 +220,22 @@ with a million and more; the device memory of a scene goes from 468 to 1 004 MB 
 On a frame with occlusion culling, with the GPU draw generation (`gpu_instances`) on, or with an overlay that draws
 the scene from its commands, every virtualized mesh draws the standard way, and so does every view other than the
 primary one. Any line, sprite, wireframe or overlay mesh or particle system in view is such an overlay: a `GridHelper`
-is enough to turn the whole frame back to the standard path (and the lift of the ray origins with it). It is not
-logged and not counted.
+is enough to turn the whole frame back to the standard path (and the snap and the lift of the ray origins with it). It
+is not logged and not counted.
 
 ## Environment variables
 
-`THREEPP_VULKAN_NO_CLUSTERS`, `THREEPP_VULKAN_CLUSTER_CACHE`, and the tuning knobs `THREEPP_VK_VGEO_CUT` and
-`THREEPP_VK_VGEO_LIFT` are in [environment_variables.md](environment_variables.md).
+`THREEPP_VULKAN_NO_CLUSTERS`, `THREEPP_VULKAN_CLUSTER_CACHE`, and the tuning knobs `THREEPP_VK_VGEO_CUT`,
+`THREEPP_VK_VGEO_SNAP` and `THREEPP_VK_VGEO_LIFT` are in [environment_variables.md](environment_variables.md).
 
 ## Tests
 
 `ClusterBuilder_test` (the hierarchy: sizes, error monotone along the DAG, crack-free cuts, seams, determinism,
 cache round trip, the cache's size limit) and `python/tests/test_virtualized_geometry.py` (the pass through the
 renderer: level 0 against the standard picture, a cut within a stated tolerance, instanced spans, moving instances,
-hiding, a mesh edited every frame and one that settles, a draw range, the cache). Not covered by a test: decals on a
+hiding, a mesh edited every frame and one that settles, a draw range, the cache, the shadows of small boxes on a ground
+with some relief against the standard picture's: a lifted ray origin has them thin, an uncorrected one blotched; and a
+road laid 5 cm over a terrain, both cut, which has no black patches: an origin on the pixel's own mesh's triangles has
+some hundred). Not covered by a test: decals on a
 virtualized receiver and the ceilings of the cull (checked by looking and with lowered limits, in the commits that
 made them), overlays, MSAA, motion of the camera.

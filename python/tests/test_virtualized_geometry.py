@@ -242,6 +242,151 @@ def test_a_draw_range_that_stops_short_is_drawn_from_the_meshs_own_triangles(ren
     assert renderer.virtualized_stats["runs_drawn"] == 1
 
 
+def relief(x, z):
+    """A quarter of a metre of gentle relief, wavelengths of 6 to 16 m."""
+    return 0.25 * (np.sin(x * 2.0 * math.pi / 12.0) * np.cos(z * 2.0 * math.pi / 15.6)
+                   + 0.5 * np.sin((x + 2.0 * z) * 2.0 * math.pi / 6.6))
+
+
+def test_a_small_shadow_on_a_virtualized_ground_is_as_long_as_the_standard_one(renderer):
+    """The cut of the ground may sit a pixel off the triangles the shadow rays trace, which at 150 m is more than half a
+    metre: of a ground with some relief the cut is the smoother surface, and a ray that starts on it starts inside the
+    traced one in patches (blotches of shadow); one lifted off it by that error starts above the 4 m boxes' shadows, which
+    come out thin. The shade finds the traced surface under each pixel and starts there. Pixels in shadow, clusters against
+    the standard path: the lift alone (THREEPP_VK_VGEO_SNAP=0) has a seventh of them, no correction (and
+    THREEPP_VK_VGEO_LIFT=0) thirty times as many."""
+    if not renderer.ray_tracing:
+        pytest.skip("shadows are ray traced")
+    scene = lit_scene()
+    geometry = tp.PlaneGeometry(400, 400, 200, 200)  # 80 000 triangles
+    p = np.array(geometry.get_attribute("position"), dtype=np.float32).reshape(-1, 3)
+    p[:, 2] = relief(p[:, 0], -p[:, 1])  # the plane's local z is up once it is turned flat; its y is -z
+    geometry.update_attribute("position", p)
+    geometry.compute_vertex_normals()
+    ground = tp.Mesh(geometry, tp.MeshStandardMaterial())
+    ground.rotation.x = -math.pi / 2
+    scene.add(ground)
+    mat = tp.MeshStandardMaterial()
+    mat.color = 0xb0b0b0
+    for i in range(-4, 4):  # eight boxes 4 m tall in a row, sunk by about the relief: shadows of a few pixels
+        x = 12.0 * i + 6.0
+        box = tp.Mesh(tp.BoxGeometry(6, 4, 6), mat)
+        box.position.set(x, float(relief(x, 0.0)) + 2.0 - 0.3, 0.0)
+        scene.add(box)
+    cam = tp.PerspectiveCamera(50.0, W / H, 0.1, 500.0)
+    cam.position.set(0.0, 150.0, -40.0)  # from above and the -z side: the sun is on the +z side, the shadows fall toward the camera
+    cam.look_at(0.0, 0.0, 0.0)
+    renderer.virtualized_geometry = True
+    ready(renderer, scene, cam)
+    assert renderer.virtualized_stats["runs_drawn"] >= 1
+    clusters = aovs(renderer, scene, cam)
+    renderer.virtualized_geometry = False
+    standard = aovs(renderer, scene, cam)
+    renderer.virtualized_geometry = True
+    ids = standard["instance_ids"].reshape(H, W)
+    below = ids[int(H * 0.55):int(H * 0.8)]
+    values, counts = np.unique(below[below > 0], return_counts=True)
+    ground_pixels = ids == values[counts.argmax()]  # the ground: what the boxes do not cover
+
+    def in_shadow(aov):
+        lum = aov["rgb"].reshape(H, W, 3).astype(np.float64) @ np.array([0.2126, 0.7152, 0.0722])
+        on_ground = lum[ground_pixels]
+        return int(np.count_nonzero(on_ground < 0.75 * np.median(on_ground)))
+
+    a, b = in_shadow(clusters), in_shadow(standard)
+    assert b > 30, (a, b)  # the standard picture has the shadows
+    assert 0.85 * b <= a <= 1.2 * b, (a, b)  # not thinner (a lifted origin), not blotched (no correction)
+
+
+def draped(renderer, terrain_colour, road_colour):
+    """A road laid 5 cm over a terrain (a site's asphalt on its ground), two meshes cut apart, each to within a pixel of
+    itself, which at 150 m is half a metre: where the terrain's cut is in front of the road's the G-buffer holds the
+    terrain, though the road's triangles are above it. The terrain 200 m square with relief (80 000 triangles, 1 m quads),
+    the road a 60 m strip of the same grid (24 000 triangles); one material for both when the colours are the same.
+    Returns the picture and G-buffer with clusters and without, and the road's pixels (without), once it is checked that
+    the terrain does show through the road (in the G-buffer) as set up."""
+    scene = lit_scene()
+    ground = tp.PlaneGeometry(200, 200, 200, 200)
+    p = np.array(ground.get_attribute("position"), dtype=np.float32).reshape(-1, 3)
+    p[:, 2] = relief(p[:, 0], -p[:, 1])
+    ground.update_attribute("position", p)
+    ground.compute_vertex_normals()
+    under = tp.MeshStandardMaterial()
+    under.color = terrain_colour
+    over = under
+    if road_colour != terrain_colour:
+        over = tp.MeshStandardMaterial()
+        over.color = road_colour
+    terrain = tp.Mesh(ground, under)
+    terrain.rotation.x = -math.pi / 2
+    scene.add(terrain)
+    strip = tp.PlaneGeometry(60, 200, 60, 200)
+    q = np.array(strip.get_attribute("position"), dtype=np.float32).reshape(-1, 3)
+    q[:, 2] = relief(q[:, 0], -q[:, 1]) + 0.05
+    strip.update_attribute("position", q)
+    strip.compute_vertex_normals()
+    road = tp.Mesh(strip, over)
+    road.rotation.x = -math.pi / 2
+    scene.add(road)
+    cam = tp.PerspectiveCamera(50.0, W / H, 0.1, 500.0)
+    cam.position.set(0.0, 150.0, -40.0)
+    cam.look_at(0.0, 0.0, 0.0)
+    renderer.virtualized_geometry = True
+    ready(renderer, scene, cam)
+    assert renderer.virtualized_stats["runs_drawn"] >= 2  # both meshes are drawn from clusters
+    clusters = aovs(renderer, scene, cam)
+    renderer.virtualized_geometry = False
+    standard = aovs(renderer, scene, cam)
+    renderer.virtualized_geometry = True
+    ids = standard["instance_ids"].reshape(H, W)
+    middle = ids[H // 2:, W // 2 - 3:W // 2 + 3]  # the road runs through the middle of the picture
+    values, counts = np.unique(middle[middle > 0], return_counts=True)
+    road_pixels = ids == values[counts.argmax()]
+    shown = clusters["instance_ids"].reshape(H, W)
+    assert np.count_nonzero(road_pixels & (shown != ids) & (shown > 0)) > 100  # the terrain does show through, as set up
+    return clusters, standard, road_pixels
+
+
+def luminance(aov):
+    return aov["rgb"].reshape(H, W, 3).astype(np.float64) @ np.array([0.2126, 0.7152, 0.0722])
+
+
+def test_a_road_laid_over_a_virtualized_terrain_is_not_shadowed_by_it_where_the_terrain_shows(renderer):
+    """Where the terrain shows through the road (draped), a ray that starts on the terrain's triangles starts under the
+    road's and comes back black: patches of road the size of a cluster. The rays start on the nearest solid triangles under
+    the pixel, whichever mesh they belong to. One colour for both, so that only the light can tell them apart: pixels of the
+    road much darker than its median, clusters against the standard path (which has none: a lifted origin has none either,
+    an origin on the pixel's own mesh's triangles has some hundred)."""
+    if not renderer.ray_tracing:
+        pytest.skip("shadows are ray traced")
+    clusters, standard, road_pixels = draped(renderer, 0x505050, 0x505050)
+    reference = np.median(luminance(standard)[road_pixels])
+
+    def dark(aov):
+        return int(np.count_nonzero(luminance(aov)[road_pixels] < 0.8 * reference))
+
+    assert dark(standard) <= 10, dark(standard)
+    assert dark(clusters) <= 60, dark(clusters)  # the standard picture's own median, so a dark patch is one of the road's
+
+
+def test_a_light_road_over_a_dark_terrain_keeps_its_colour_where_the_terrain_shows(renderer):
+    """The same two meshes with a near-black terrain under a light road, as a car's dark headliner lies 6 cm under its roof
+    in a mesh of its own (the parked cars of a site, from 40 m on). Where the terrain's cut is in front of the road's, the
+    pixel drew the terrain's material, lit right: a black patch on the road. It draws the surface its ray meets first,
+    the road's, material and all, where the terrain's own triangles are behind it. Pixels of the road under half the
+    standard path's median: none to speak of (some hundred before)."""
+    if not renderer.ray_tracing:
+        pytest.skip("the surface is found by a ray")
+    clusters, standard, road_pixels = draped(renderer, 0x202020, 0xb0b0b0)
+    reference = np.median(luminance(standard)[road_pixels])
+
+    def dark(aov):
+        return int(np.count_nonzero(luminance(aov)[road_pixels] < 0.5 * reference))
+
+    assert dark(standard) <= 10, dark(standard)
+    assert dark(clusters) <= 40, dark(clusters)
+
+
 def instanced_scene():
     scene = lit_scene()
     n = 400
