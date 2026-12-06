@@ -31,6 +31,7 @@
 #include "stb_image_write.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 
@@ -1274,6 +1275,10 @@ namespace threepp {
             }
         }
 
+        float finiteOrZero(float v) {
+            return std::isfinite(v) ? v : 0.f;
+        }
+
         // The rolling shutter's input: the UNWARPED Motion AOV of the same
         // readback (4x float16 per pixel) and the row scan time.
         struct RollingShutterField {
@@ -1285,8 +1290,14 @@ namespace threepp {
             // motion in this grid's pixels (rows down), and the reverse-Z
             // previous depth (larger = nearer).
             void tap(float x, float y, float& mx, float& my, float& depth) const {
-                const int ix = std::clamp(static_cast<int>(std::floor(x)), 0, static_cast<int>(w) - 1);
-                const int iy = std::clamp(static_cast<int>(std::floor(y)), 0, static_cast<int>(h) - 1);
+                // A non-finite coordinate (a huge or non-finite motion vector,
+                // a camera teleport) reads texel 0, and the clamp happens in
+                // float, before the cast: casting an out-of-range float to int
+                // is undefined. sensor_image.comp's motionTap does the same.
+                const float fx = std::clamp(std::floor(finiteOrZero(x)), 0.f, static_cast<float>(w - 1u));
+                const float fy = std::clamp(std::floor(finiteOrZero(y)), 0.f, static_cast<float>(h - 1u));
+                const int   ix = static_cast<int>(fx);
+                const int   iy = static_cast<int>(fy);
                 uint16_t hv[4];
                 std::memcpy(hv, motion->data() + (static_cast<size_t>(iy) * w + ix) * 8u, 8);
                 mx    = DataUtils::fromHalfFloat(hv[0]) * 0.5f * static_cast<float>(w);
@@ -1339,8 +1350,10 @@ namespace threepp {
             } else {
                 pickA = nAz <= nBz;// a disocclusion: the farther, background
             }
-            su += ((pickA ? xAx : xBx) - px) / static_cast<float>(rs.w);
-            sv += ((pickA ? xAy : xBy) - py) / static_cast<float>(rs.h);
+            // The solved position, finite (as the shader's): garbage motion
+            // lands on 0 rather than on an undefined conversion below.
+            su += (finiteOrZero(pickA ? xAx : xBx) - px) / static_cast<float>(rs.w);
+            sv += (finiteOrZero(pickA ? xAy : xBy) - py) / static_cast<float>(rs.h);
         }
 
         // The sensor pass's geometry on an AOV: the lens mapping (when `lens`
@@ -1395,10 +1408,11 @@ namespace threepp {
                     if (rs) rollingShutterSource(*rs, tau, su, sv);
 
                     // Clamp to edge, matching the sampler the GPU warp uses.
-                    auto sx = static_cast<int>(std::floor(su * fw));
-                    auto sy = static_cast<int>(std::floor(sv * fh));
-                    sx = std::clamp(sx, 0, static_cast<int>(w) - 1);
-                    sy = std::clamp(sy, 0, static_cast<int>(h) - 1);
+                    // Clamped in float before the cast (a float outside
+                    // int's range does not convert); identical for every
+                    // finite position.
+                    const auto sx = static_cast<int>(std::clamp(std::floor(finiteOrZero(su) * fw), 0.f, fw - 1.f));
+                    const auto sy = static_cast<int>(std::clamp(std::floor(finiteOrZero(sv) * fh), 0.f, fh - 1.f));
 
                     const size_t dstOff = (static_cast<size_t>(y) * w + x) * bpp;
                     const size_t srcOff = (static_cast<size_t>(sy) * w + sx) * bpp;

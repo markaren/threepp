@@ -1433,7 +1433,9 @@ namespace threepp {
         // every AOV (nearest sampling), so ids and depth stay on the pixels
         // they describe. Not applied to the fisheye (LensModel::Fisheye):
         // its side views have their own motion vectors, which the gather
-        // does not consult; a warning says so once.
+        // does not consult; a warning says so once. The zero-copy frame
+        // exports (enableFrameInterop) carry the AOVs as rendered, without
+        // the displacement: matched labels come from the host readback.
         //
         // OFF by default — zero cost, output unchanged.
         struct RollingShutter {
@@ -1684,11 +1686,13 @@ namespace threepp {
         // Rows are TIGHTLY PACKED (bufferRowLength 0), row-major, top-left
         // origin — an export is exactly width*height*bytesPerPixel of image,
         // and `sizeBytes` is the ALLOCATION size, which the driver may round up
-        // past that. No conversion, no tonemapping, no lens warp: the AOV
-        // HOST readback warps its output when a lens is set (readViewGBufferAOVs)
-        // and this path deliberately does not, because the warp is a CPU
-        // resample. Exports carry the pinhole G-buffer; a lensed pipeline that
-        // needs matched labels stays on the host path.
+        // past that. No conversion, no tonemapping, no lens warp and no
+        // rolling-shutter displacement: the AOV HOST readback warps its output
+        // when a lens or a rolling shutter is set (readViewGBufferAOVs) and
+        // this path deliberately does not, because the warp is a CPU
+        // resample. Exports carry the pinhole G-buffer as rendered; a lensed
+        // or rolling-shutter pipeline that needs matched labels stays on the
+        // host path.
         enum class FrameChannel { Color, Depth, Normal, Motion, Ids, Albedo, SplatDepth };
 
         struct FrameInteropExport {
