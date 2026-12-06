@@ -14987,6 +14987,55 @@ class VulkanRenderer:
     @unlit_fog_scatter.setter
     def unlit_fog_scatter(self, arg1: bool) -> None:
         ...
+    @property
+    def virtualized_cache_dir(self) -> str:
+        """
+        Where finished cluster hierarchies are kept between runs: one file per content hash, builder version and parameters, so a scene that comes back finds its hierarchies in milliseconds instead of building them. The user cache dir by default (THREEPP_VULKAN_CLUSTER_CACHE=<dir> moves it, =0 turns it off); '' turns it off. Applies to hierarchies started afterwards.
+        """
+    @virtualized_cache_dir.setter
+    def virtualized_cache_dir(self, arg1: str) -> None:
+        ...
+    @property
+    def virtualized_error_px(self) -> float:
+        """
+        The error a virtualized mesh's drawn cluster may show, in pixels (default 1). 0 draws level 0 only: the triangles of the mesh itself, in cluster order.
+        """
+    @virtualized_error_px.setter
+    def virtualized_error_px(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def virtualized_geometry(self) -> bool:
+        """
+        Static opaque meshes (and instanced meshes) with enough triangles are cut into clusters with a hierarchy of simplified levels, built on worker threads, and the primary view draws only the clusters in its frustum, at the level whose error is at most virtualized_error_px: the triangles drawn follow the pixels, not the triangles in the scene. Until a mesh's hierarchy is built it draws the ordinary way. Secondary views, sensors, shadow maps and all rays keep the full-resolution mesh. Not used on a frame with occlusion culling. THREEPP_VULKAN_NO_CLUSTERS=1 starts it off.
+        """
+    @virtualized_geometry.setter
+    def virtualized_geometry(self, arg1: bool) -> None:
+        ...
+    @property
+    def virtualized_min_triangles(self) -> int:
+        """
+        A mesh is virtualized when its triangles times its instances reach this number (default 20000) and it has at least 256 triangles.
+        """
+    @virtualized_min_triangles.setter
+    def virtualized_min_triangles(self, arg1: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def virtualized_simplification(self) -> bool:
+        """
+        Build hierarchies with simplified levels (True), or level 0 alone (False). Meshes built under the other setting are not rebuilt.
+        """
+    @virtualized_simplification.setter
+    def virtualized_simplification(self, arg1: bool) -> None:
+        ...
+    @property
+    def virtualized_stats(self) -> dict:
+        """
+        What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory of the hierarchies and of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind).
+        """
+    def wait_for_virtualization(self) -> None:
+        """
+        Block until every cluster hierarchy being built has landed, for tests and films that want the same picture every run. A frame never waits on its own.
+        """
 class WaterProperties:
     """
     Iso-velocity water: Mackenzie (1981) sound speed, Francois & Garrison (1982) absorption.

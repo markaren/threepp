@@ -86,6 +86,25 @@ builder version, under `virtualized_cache_dir` (`%LOCALAPPDATA%/threepp/clusters
 or the temporary directory; `THREEPP_VULKAN_CLUSTER_CACHE=<dir>` moves it, `=0` turns it off), and a scene that
 comes back reads it in milliseconds instead of building it again (`cache_hits`).
 
+## Measured
+
+RTX 5080, 1280 x 720, headless, default settings (ray tracing, Ray Reconstruction on): wall ms per frame, median of
+20, a far / mid / close view. The scenes are generated from a seed: a 0.5 M-triangle terrain and rocks of 1 M
+triangles each (every one its own geometry), or 1 472-triangle spheres as one `InstancedMesh`.
+
+| scene | virtualized off | virtualized on |
+|---|---|---|
+| 1.5 M triangles | 2.8 / 3.0 / 3.3 | 2.5 / 2.8 / 2.8 |
+| 16.5 M triangles | 5.7 / 5.9 / 3.4 | 2.8 / 3.1 / 2.9 |
+| 64.5 M triangles | 14.9 / 14.8 / 3.5 | 2.8 / 4.0 / 3.0 |
+| 100 000 instances (148 M) | 31.7 / 16.2 / 10.6 | 3.6 / 3.7 / 3.5 |
+| 1 000 000 instances (1.5 G) | 291 / 133 / 77 | 6.5 / 9.6 / 7.9 |
+
+About 2.5 ms of any of these frames is not geometry (shading, the denoiser, TAA, probe GI), which is why the
+numbers stop falling. Past a million instances the frame is limited by the CPU's per-instance work (culling the
+spans, the ray-tracing instances), not by the GPU. Hierarchies take about 0.3 s per million triangles on a worker
+(65 of them in 20 s on two), once: afterwards they come from the cache.
+
 ## Memory
 
 About 25 bytes per original triangle on the device (the cluster headers, the level 0 indices, the indices of

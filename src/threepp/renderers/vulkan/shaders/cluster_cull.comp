@@ -12,8 +12,9 @@
 //     Level 0 has error 0 (always at or below tau), a root has +inf (always above): a hierarchy built without
 //     simplification draws every cluster in view.
 // Kept clusters are appended to the visible list (one global atomic per workgroup: the lanes count themselves in
-// shared memory first). The list's order depends on which workgroup finishes first, which changes nothing: opaque
-// triangles are depth tested.
+// shared memory first). The list's order depends on which workgroup finishes first, which changes nothing but at a
+// pixel where two surfaces have exactly the same depth: the triangle drawn first shows there, and that is not the
+// standard path's order nor the same from run to run (doc/vulkan_virtualized_geometry.md).
 //
 // ClusterPass.hpp holds the C++ mirrors of the structs; their sizes are asserted there.
 
