@@ -75,11 +75,14 @@ error asked for), the lists grow, and while they cannot the error the view may s
 
 ## The hierarchy and its cache
 
-`threepp/utils/ClusterBuilder.hpp` builds it: clusters by recursive bisection, groups of four connected
-clusters merged and simplified to half with `meshopt_simplifyWithAttributes` (borders locked, normals, UVs and
-colours weighted, UV seams kept), up to a single cluster. Each cluster carries the sphere and error of the group
-that made it and of the group that consumes it; the error is in object space, `error * scale * pixelsPerUnit /
-(distance - radius)` in pixels. Same input, parameters and builder version give the same bytes.
+`threepp/utils/ClusterBuilder.hpp` builds it: clusters by meshoptimizer's spatial clusterizer
+(`meshopt_buildMeshletsSpatial`, 64 to 128 triangles), groups of four by `meshopt_partitionClusters` (clusters that
+share vertices first, then near ones), each group merged and simplified to half with
+`meshopt_simplifyWithAttributes` (borders locked, normals, UVs and colours weighted, UV seams kept), up to a single
+cluster. Connectivity is taken over welded positions, so a UV or normal seam does not cut the surface in two for the
+clusterizer. Each cluster carries the sphere and error of the group that made it and of the group that consumes it;
+the error is in object space, `error * scale * pixelsPerUnit / (distance - radius)` in pixels. Same input,
+parameters and builder version give the same bytes.
 
 A finished hierarchy is written to a file named by a hash of the geometry's arrays, the parameters and the
 builder version, under `virtualized_cache_dir` (`%LOCALAPPDATA%/threepp/clusters`, `~/.cache/threepp/clusters`
@@ -96,14 +99,14 @@ triangles each (every one its own geometry), or 1 472-triangle spheres as one `I
 |---|---|---|
 | 1.5 M triangles | 2.8 / 3.0 / 3.3 | 2.5 / 2.8 / 2.8 |
 | 16.5 M triangles | 5.7 / 5.9 / 3.4 | 2.8 / 3.1 / 2.9 |
-| 64.5 M triangles | 14.9 / 14.8 / 3.5 | 2.8 / 4.0 / 3.0 |
-| 100 000 instances (148 M) | 31.7 / 16.2 / 10.6 | 3.6 / 3.7 / 3.5 |
+| 64.5 M triangles | 14.9 / 14.8 / 3.5 | 2.6 / 3.2 / 3.0 |
+| 100 000 instances (148 M) | 31.7 / 16.2 / 10.6 | 3.2 / 3.6 / 3.2 |
 | 1 000 000 instances (1.5 G) | 291 / 133 / 77 | 6.5 / 9.6 / 7.9 |
 
 About 2.5 ms of any of these frames is not geometry (shading, the denoiser, TAA, probe GI), which is why the
 numbers stop falling. Past a million instances the frame is limited by the CPU's per-instance work (culling the
-spans, the ray-tracing instances), not by the GPU. Hierarchies take about 0.3 s per million triangles on a worker
-(65 of them in 20 s on two), once: afterwards they come from the cache.
+spans, the ray-tracing instances), not by the GPU. Hierarchies take about 0.5 s per million triangles with two workers
+(65 of them, 64.5 M triangles, in 35 s), once: afterwards they come from the cache.
 
 ## Memory
 

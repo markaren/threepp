@@ -456,9 +456,12 @@ set(sources
 
         "external/pugixml/pugixml.cpp"
         "external/meshoptimizer/allocator.cpp"
+        "external/meshoptimizer/clusterizer.cpp"
         "external/meshoptimizer/indexcodec.cpp"
         "external/meshoptimizer/indexgenerator.cpp"
+        "external/meshoptimizer/partition.cpp"
         "external/meshoptimizer/simplifier.cpp"
+        "external/meshoptimizer/spatialorder.cpp"
         "external/meshoptimizer/vertexcodec.cpp"
         "external/meshoptimizer/vertexfilter.cpp"
 

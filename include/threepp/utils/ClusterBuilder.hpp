@@ -20,9 +20,11 @@
 // size of the patch it is in). Vertices that differ by float noise only, along an open edge (a seam written by
 // arithmetic), are welded for the purpose, so the two sides cannot part.
 //
-// Groups are connected patches (clusters that share the most vertices are joined first), so no group is two
-// sheets that merely lie close, and a group's sphere holds the spheres of the groups that produced its members,
-// so the error projected through it never falls going up: the clusters a view selects are one cut.
+// The clusters are meshoptimizer's (meshopt_buildMeshletsSpatial, between half the limit and the limit in triangles)
+// and so are the groups (meshopt_partitionClusters: clusters that share vertices first, then near ones), over the
+// triangles' welded positions, so a seam does not cut the surface in two for them. A group's sphere holds the spheres
+// of the groups that produced its members, so the error projected through it never falls going up: the clusters a
+// view selects are one cut.
 //
 // Deterministic: the same input, parameters and kBuilderVersion give the same bytes, on any number of threads.
 
@@ -37,7 +39,7 @@
 namespace threepp::cluster {
 
     // Bumped whenever the output for the same input and parameters can change: part of the cache key.
-    inline constexpr uint32_t kBuilderVersion = 1;
+    inline constexpr uint32_t kBuilderVersion = 2;
 
     // 64 bytes, mirrored by the GPU passes' cluster record (scalar layout).
     struct Cluster {
@@ -95,6 +97,8 @@ namespace threepp::cluster {
         uint32_t droppedTriangles = 0;// out-of-range vertex ids
         uint32_t seamVertices = 0;    // vertices at a position that has more than one set of attributes
         uint32_t levels = 0;
+        // per level that was grouped: the share of the positions its groups hold that two groups touch (locked)
+        std::vector<float> lockedShare;
         double seconds = 0.0;        // the whole build
         double secondsPrepare = 0.0; // weld, wedges, attributes
         double secondsLevel0 = 0.0;  // the first clusters

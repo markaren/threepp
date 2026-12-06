@@ -16,6 +16,7 @@
 #include <limits>
 #include <numeric>
 #include <thread>
+#include <tuple>
 
 namespace threepp::cluster {
 
@@ -31,71 +32,10 @@ namespace threepp::cluster {
             float x = 0.f, y = 0.f, z = 0.f;
         };
 
-        inline float comp(const V3& v, int axis) { return axis == 0 ? v.x : (axis == 1 ? v.y : v.z); }
-
         struct Sphere {
             float c[3] = {0.f, 0.f, 0.f};
             float r = 0.f;
         };
-
-        // ── balanced recursive bisection ─────────────────────────────────────────────────────────
-        // Items are cut at the median of their longest axis until a leaf holds at most leafMax of them, the leaves
-        // sharing the items as evenly as they can (n items make ceil(n / leafMax) leaves of n / leaves each, so a
-        // million triangles make clusters of 127 or 128 and none of 65). The order is a total order (the id breaks
-        // ties), so the leaves are the same set whatever the library's nth_element does inside.
-        struct Item {
-            V3 key;
-            uint32_t id;
-        };
-        struct Range {
-            size_t begin, end;
-        };
-
-        void bisect(std::vector<Item>& items, size_t begin, size_t end, size_t leafMax, std::vector<Range>& out) {
-            const size_t n = end - begin;
-            if (n == 0) return;
-            if (n <= leafMax) {
-                out.push_back({begin, end});
-                return;
-            }
-            V3 lo = items[begin].key, hi = lo;
-            for (size_t i = begin + 1; i < end; ++i) {
-                const V3& k = items[i].key;
-                lo.x = std::min(lo.x, k.x);
-                lo.y = std::min(lo.y, k.y);
-                lo.z = std::min(lo.z, k.z);
-                hi.x = std::max(hi.x, k.x);
-                hi.y = std::max(hi.y, k.y);
-                hi.z = std::max(hi.z, k.z);
-            }
-            const float ex = hi.x - lo.x, ey = hi.y - lo.y, ez = hi.z - lo.z;
-            const int axis = (ex >= ey && ex >= ez) ? 0 : (ey >= ez ? 1 : 2);
-            const size_t leaves = (n + leafMax - 1) / leafMax;
-            const size_t left = leaves / 2;
-            const size_t nLeft = static_cast<size_t>((static_cast<unsigned long long>(n) * left) / leaves);
-            const auto first = items.begin() + static_cast<std::ptrdiff_t>(begin);
-            std::nth_element(first, first + static_cast<std::ptrdiff_t>(nLeft), items.begin() + static_cast<std::ptrdiff_t>(end),
-                             [axis](const Item& a, const Item& b) {
-                                 const float ka = comp(a.key, axis), kb = comp(b.key, axis);
-                                 return ka < kb || (ka == kb && a.id < b.id);
-                             });
-            bisect(items, begin, begin + nLeft, leafMax, out);
-            bisect(items, begin + nLeft, end, leafMax, out);
-        }
-
-        // The ids of each leaf, ascending, leaves in the bisection's depth-first order.
-        std::vector<std::vector<uint32_t>> leavesOf(std::vector<Item>& items, size_t leafMax) {
-            std::vector<Range> ranges;
-            bisect(items, 0, items.size(), leafMax, ranges);
-            std::vector<std::vector<uint32_t>> out(ranges.size());
-            for (size_t i = 0; i < ranges.size(); ++i) {
-                auto& ids = out[i];
-                ids.reserve(ranges[i].end - ranges[i].begin);
-                for (size_t j = ranges[i].begin; j < ranges[i].end; ++j) ids.push_back(items[j].id);
-                std::sort(ids.begin(), ids.end());
-            }
-            return out;
-        }
 
         // ── the mesh ─────────────────────────────────────────────────────────────────────────────
         struct Mesh {
@@ -206,7 +146,10 @@ namespace threepp::cluster {
 
             void prepare(std::vector<uint32_t>& tris, Stats& stats);
             void buildWeld(const std::vector<uint32_t>& tris);
+            // Groups of about groupSize clusters of nodes [first, first + count): meshoptimizer's partitioner.
             [[nodiscard]] std::vector<std::vector<uint32_t>> partition(size_t first, size_t count) const;
+            // The clusters of a triangle list, as the triangles' own indices (idx.size() / 3 of them): meshoptimizer's.
+            [[nodiscard]] std::vector<std::vector<uint32_t>> clusterTriangles(const std::vector<uint32_t>& idx) const;
             void level0(const std::vector<uint32_t>& tris);
             void simplifyLevels(Stats& stats);
             [[nodiscard]] GroupOut simplifyGroup(const std::vector<uint32_t>& members) const;
@@ -496,122 +439,95 @@ namespace threepp::cluster {
             }
         }
 
-        // Groups of about groupSize clusters that touch: the clusters sharing the most vertices are joined first, so a
-        // group is one connected patch of the surface (a group of two sheets that merely lie close, opposite walls of
-        // a tube, has nothing to simplify and a large error that every ancestor inherits). Nodes [first, first+count).
-        std::vector<std::vector<uint32_t>> Builder::partition(size_t first, size_t count) const {
-            struct Pair {
-                uint32_t w, c;
+        // meshoptimizer's spatial clusterizer over a triangle list, as the triangles' own indices. Connectivity is by
+        // position, so a seam (wedges of one position) does not cut the surface in two for it. min_triangles is half the
+        // limit, max_vertices the most it allows, so the triangle limit is the one that bites.
+        std::vector<std::vector<uint32_t>> Builder::clusterTriangles(const std::vector<uint32_t>& idx) const {
+            const size_t T = idx.size() / 3;
+            std::vector<std::vector<uint32_t>> out;
+            if (T == 0) return out;
+            std::vector<uint32_t> wi(idx.size());
+            for (size_t k = 0; k < idx.size(); ++k) wi[k] = weld.empty() ? idx[k] : weld[idx[k]];
+
+            const size_t maxVertices = 255, maxTriangles = p.maxTriangles, minTriangles = std::max<size_t>(1, maxTriangles / 2);
+            std::vector<meshopt_Meshlet> ml(meshopt_buildMeshletsBound(wi.size(), maxVertices, minTriangles));
+            std::vector<unsigned int> mv(wi.size());
+            std::vector<unsigned char> mt(wi.size());
+            const size_t stride = m.ps * sizeof(float);
+            const size_t n = meshopt_buildMeshletsSpatial(ml.data(), mv.data(), mt.data(), wi.data(), wi.size(), m.pos, m.V, stride,
+                                                          maxVertices, minTriangles, maxTriangles, 0.5f);
+            ml.resize(n);
+
+            // back to the triangles: by the (welded) vertex triple, the smallest rotation of it (the winding stays)
+            struct Key {
+                uint32_t a, b, c, t;
             };
-            std::vector<Pair> pairs;
-            pairs.reserve(count * 80);
-            std::vector<uint32_t> tmp;
+            const auto rotate = [](uint32_t a, uint32_t b, uint32_t c, Key& k) {
+                const uint32_t r0[3] = {a, b, c}, r1[3] = {b, c, a}, r2[3] = {c, a, b};
+                const uint32_t* best = r0;
+                if (std::lexicographical_compare(r1, r1 + 3, best, best + 3)) best = r1;
+                if (std::lexicographical_compare(r2, r2 + 3, best, best + 3)) best = r2;
+                k.a = best[0];
+                k.b = best[1];
+                k.c = best[2];
+            };
+            const auto less = [](const Key& x, const Key& y) { return std::tie(x.a, x.b, x.c, x.t) < std::tie(y.a, y.b, y.c, y.t); };
+            std::vector<Key> keys(T);
+            for (size_t t = 0; t < T; ++t) {
+                rotate(wi[3 * t], wi[3 * t + 1], wi[3 * t + 2], keys[t]);
+                keys[t].t = static_cast<uint32_t>(t);
+            }
+            std::sort(keys.begin(), keys.end(), less);
+            std::vector<uint8_t> used(T, 0);
+            out.reserve(n + 1);
+            for (const meshopt_Meshlet& mlt : ml) {
+                std::vector<uint32_t> ids;
+                ids.reserve(mlt.triangle_count);
+                for (unsigned int j = 0; j < mlt.triangle_count; ++j) {
+                    const unsigned char* tri = &mt[size_t(mlt.triangle_offset) + 3 * size_t(j)];
+                    Key probe{};
+                    rotate(mv[mlt.vertex_offset + tri[0]], mv[mlt.vertex_offset + tri[1]], mv[mlt.vertex_offset + tri[2]], probe);
+                    probe.t = 0;
+                    auto it = std::lower_bound(keys.begin(), keys.end(), probe, less);
+                    while (it != keys.end() && it->a == probe.a && it->b == probe.b && it->c == probe.c && used[it->t]) ++it;
+                    if (it == keys.end() || it->a != probe.a || it->b != probe.b || it->c != probe.c) continue;
+                    used[it->t] = 1;
+                    ids.push_back(it->t);
+                }
+                if (ids.empty()) continue;
+                std::sort(ids.begin(), ids.end());
+                out.push_back(std::move(ids));
+            }
+            // a triangle no cluster took (it should not happen) is not lost: it goes into clusters of its own
+            std::vector<uint32_t> rest;
+            for (size_t t = 0; t < T; ++t)
+                if (!used[t]) rest.push_back(static_cast<uint32_t>(t));
+            for (size_t i = 0; i < rest.size(); i += maxTriangles)
+                out.emplace_back(rest.begin() + static_cast<std::ptrdiff_t>(i),
+                                 rest.begin() + static_cast<std::ptrdiff_t>(std::min(rest.size(), i + maxTriangles)));
+            return out;
+        }
+
+        // meshoptimizer's groups of about groupSize clusters: the clusters that share vertices, then the near ones.
+        std::vector<std::vector<uint32_t>> Builder::partition(size_t first, size_t count) const {
+            std::vector<uint32_t> indices, counts(count);
+            size_t total = 0;
+            for (size_t i = 0; i < count; ++i) total += nodes[first + i].idx.size();
+            indices.reserve(total);
             for (size_t i = 0; i < count; ++i) {
                 const auto& idx = nodes[first + i].idx;
-                tmp.resize(idx.size());
-                for (size_t k = 0; k < idx.size(); ++k) tmp[k] = weld[idx[k]];
-                std::sort(tmp.begin(), tmp.end());
-                tmp.erase(std::unique(tmp.begin(), tmp.end()), tmp.end());
-                for (const uint32_t w : tmp) pairs.push_back({w, static_cast<uint32_t>(i)});
+                counts[i] = static_cast<uint32_t>(idx.size());
+                for (const uint32_t v : idx) indices.push_back(weld[v]);
             }
-            std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) { return a.w < b.w || (a.w == b.w && a.c < b.c); });
-
-            // clusters sharing a vertex, weighted by how many (a vertex shared by very many, a pole, links each
-            // cluster to the next few only)
-            std::vector<uint64_t> edges;
-            edges.reserve(pairs.size());
-            for (size_t i = 0; i < pairs.size();) {
-                size_t j = i;
-                while (j < pairs.size() && pairs[j].w == pairs[i].w) ++j;
-                for (size_t a = i; a < j; ++a)
-                    for (size_t b = a + 1; b < j && b <= a + 8; ++b) edges.push_back((uint64_t(pairs[a].c) << 32) | pairs[b].c);
-                i = j;
-            }
-            std::sort(edges.begin(), edges.end());
-            struct Link {
-                uint32_t to, weight;
-            };
-            std::vector<std::vector<Link>> adj(count);
-            for (size_t i = 0; i < edges.size();) {
-                size_t j = i;
-                while (j < edges.size() && edges[j] == edges[i]) ++j;
-                const uint32_t a = static_cast<uint32_t>(edges[i] >> 32), b = static_cast<uint32_t>(edges[i] & 0xFFFFFFFFu);
-                if (a != b) {
-                    adj[a].push_back({b, static_cast<uint32_t>(j - i)});
-                    adj[b].push_back({a, static_cast<uint32_t>(j - i)});
-                }
-                i = j;
-            }
-
-            // grow groups from seeds in the level's (spatial) order, always adding the neighbour sharing the most
-            std::vector<uint32_t> groupOf(count, kNone);
-            std::vector<std::vector<uint32_t>> groups;
-            std::vector<uint32_t> acc(count, 0), touched;
-            for (uint32_t seed = 0; seed < count; ++seed) {
-                if (groupOf[seed] != kNone) continue;
-                const uint32_t gid = static_cast<uint32_t>(groups.size());
-                std::vector<uint32_t> members{seed};
-                groupOf[seed] = gid;
-                float cx = nodes[first + seed].sphere.c[0], cy = nodes[first + seed].sphere.c[1], cz = nodes[first + seed].sphere.c[2];
-                while (members.size() < p.groupSize) {
-                    touched.clear();
-                    for (const uint32_t mem : members)
-                        for (const Link& l : adj[mem])
-                            if (groupOf[l.to] == kNone) {
-                                if (acc[l.to] == 0) touched.push_back(l.to);
-                                acc[l.to] += l.weight;
-                            }
-                    uint32_t best = kNone;
-                    float bestD = 0.f;
-                    for (const uint32_t t : touched) {
-                        const Sphere& s = nodes[first + t].sphere;
-                        const float dx = s.c[0] - cx / float(members.size()), dy = s.c[1] - cy / float(members.size()),
-                                    dz = s.c[2] - cz / float(members.size());
-                        const float d = dx * dx + dy * dy + dz * dz;
-                        if (best == kNone || acc[t] > acc[best] || (acc[t] == acc[best] && (d < bestD || (d == bestD && t < best)))) {
-                            best = t;
-                            bestD = d;
-                        }
-                    }
-                    for (const uint32_t t : touched) acc[t] = 0;
-                    if (best == kNone) break;
-                    members.push_back(best);
-                    groupOf[best] = gid;
-                    cx += nodes[first + best].sphere.c[0];
-                    cy += nodes[first + best].sphere.c[1];
-                    cz += nodes[first + best].sphere.c[2];
-                }
-                groups.push_back(std::move(members));
-            }
-
-            // a cluster left alone beside full groups joins the one it shares the most with (it would be locked all
-            // round and could not shrink); only a cluster with no neighbour at all stays a group of one
-            for (auto& g : groups) {
-                if (g.size() != 1) continue;
-                const uint32_t only = g[0];
-                uint32_t bestGroup = kNone, bestW = 0;
-                for (const Link& l : adj[only]) {
-                    const uint32_t og = groupOf[l.to];
-                    if (og == groupOf[only] || groups[og].size() >= p.groupSize + 2) continue;
-                    uint32_t w = 0;
-                    for (const Link& l2 : adj[only])
-                        if (groupOf[l2.to] == og) w += l2.weight;
-                    if (bestGroup == kNone || w > bestW || (w == bestW && og < bestGroup)) {
-                        bestGroup = og;
-                        bestW = w;
-                    }
-                }
-                if (bestGroup == kNone) continue;
-                groups[bestGroup].push_back(only);
-                groupOf[only] = bestGroup;
-                g.clear();
-            }
-
+            std::vector<uint32_t> dest(count);
+            const size_t parts = meshopt_partitionClusters(dest.data(), indices.data(), total, counts.data(), count, m.pos, m.V,
+                                                           m.ps * sizeof(float), p.groupSize);
+            std::vector<std::vector<uint32_t>> groups(parts);
+            for (size_t i = 0; i < count; ++i) groups[dest[i]].push_back(static_cast<uint32_t>(first + i));
             std::vector<std::vector<uint32_t>> out;
-            out.reserve(groups.size());
+            out.reserve(parts);
             for (auto& g : groups) {
                 if (g.empty()) continue;
-                for (uint32_t& m : g) m += static_cast<uint32_t>(first);
                 std::sort(g.begin(), g.end());
                 out.push_back(std::move(g));
             }
@@ -620,28 +536,7 @@ namespace threepp::cluster {
         }
 
         void Builder::level0(const std::vector<uint32_t>& tris) {
-            const size_t T = tris.size() / 3;
-            std::vector<Item> items(T);
-            for (size_t t = 0; t < T; ++t) {
-                V3 c;
-                int n = 0;
-                for (int k = 0; k < 3; ++k) {
-                    const uint32_t v = tris[t * 3 + size_t(k)];
-                    if (!m.finite(v)) continue;
-                    const V3 q = m.at(v);
-                    c.x += q.x;
-                    c.y += q.y;
-                    c.z += q.z;
-                    ++n;
-                }
-                if (n > 0) {
-                    c.x /= float(n);
-                    c.y /= float(n);
-                    c.z /= float(n);
-                }
-                items[t] = {c, static_cast<uint32_t>(t)};
-            }
-            const auto leaves = leavesOf(items, p.maxTriangles);
+            const auto leaves = clusterTriangles(tris);
             nodes.reserve(leaves.size() * 2 + 8);
             for (const auto& ids : leaves) {
                 Node nd;
@@ -759,28 +654,7 @@ namespace threepp::cluster {
             out.sphere = enclose(spheres, out.error);
 
             if (!dst.empty()) {
-                const size_t T = dst.size() / 3;
-                std::vector<Item> items(T);
-                for (size_t t = 0; t < T; ++t) {
-                    V3 c;
-                    int cnt = 0;
-                    for (int k = 0; k < 3; ++k) {
-                        const uint32_t v = dst[t * 3 + size_t(k)];
-                        if (!m.finite(v)) continue;
-                        const V3 q = m.at(v);
-                        c.x += q.x;
-                        c.y += q.y;
-                        c.z += q.z;
-                        ++cnt;
-                    }
-                    if (cnt > 0) {
-                        c.x /= float(cnt);
-                        c.y /= float(cnt);
-                        c.z /= float(cnt);
-                    }
-                    items[t] = {c, static_cast<uint32_t>(t)};
-                }
-                const auto leaves = leavesOf(items, p.maxTriangles);
+                const auto leaves = clusterTriangles(dst);
                 out.clusters.reserve(leaves.size());
                 out.spheres.reserve(leaves.size());
                 for (const auto& ids : leaves) {
@@ -827,6 +701,21 @@ namespace threepp::cluster {
                 }
                 for (size_t v = 0; v < m.V; ++v)
                     lock[v] = static_cast<uint8_t>(mark[weld[v]] == kMulti ? meshopt_SimplifyVertex_Lock : 0);
+                {
+                    // the share of the positions the groups hold that are locked
+                    std::vector<uint32_t> stamp(m.V, kNone);
+                    size_t held = 0, locked = 0;
+                    for (uint32_t g = 0; g < groups.size(); ++g)
+                        for (const uint32_t mi : groups[g])
+                            for (const uint32_t v : nodes[mi].idx) {
+                                const uint32_t pos = weld[v];
+                                if (stamp[pos] == g) continue;
+                                stamp[pos] = g;
+                                ++held;
+                                if (mark[pos] == kMulti) ++locked;
+                            }
+                    stats.lockedShare.push_back(held ? float(double(locked) / double(held)) : 0.f);
+                }
 
                 std::vector<GroupOut> outs(groups.size());
                 const auto work = [&](int g) { outs[size_t(g)] = simplifyGroup(groups[size_t(g)]); };
