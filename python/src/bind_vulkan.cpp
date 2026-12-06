@@ -2296,12 +2296,16 @@ namespace threepp_py {
                               [](PyVulkanRenderer& r) { return r.native().virtualizedCacheDir(); },
                               [](PyVulkanRenderer& r, const std::string& v) { r.native().setVirtualizedCacheDir(v); },
                               "Where finished cluster hierarchies are kept between runs: one file per content hash, builder version and parameters, so a scene that comes back finds its hierarchies in milliseconds instead of building them. The user cache dir by default (THREEPP_VULKAN_CLUSTER_CACHE=<dir> moves it, =0 turns it off); '' turns it off. Applies to hierarchies started afterwards.")
+                .def_property("virtualized_cache_limit_mb",
+                              [](PyVulkanRenderer& r) { return r.native().virtualizedCacheLimitMb(); },
+                              [](PyVulkanRenderer& r, unsigned int v) { r.native().setVirtualizedCacheLimitMb(v); },
+                              "The most the cluster cache directory keeps, in megabytes (default 4096; 0 = no limit): when a hierarchy is written, and when the directory is first used, the oldest files are deleted until the rest fit (a file that is read counts as new). THREEPP_VULKAN_CLUSTER_CACHE_MB sets the starting value.")
                 .def("wait_for_virtualization",
                      [](PyVulkanRenderer& r) {
                          py::gil_scoped_release release;
                          r.native().waitForVirtualization();
                      },
-                     "Block until every cluster hierarchy being built has landed, for tests and films that want the same picture every run. A frame never waits on its own.")
+                     "Block until every cluster hierarchy being built has landed (and been written to the cache), for tests and films that want the same picture every run. A frame never waits on its own.")
                 .def_property_readonly("virtualized_stats",
                                        [](PyVulkanRenderer& r) {
                                            const auto s = r.native().virtualizedStats();

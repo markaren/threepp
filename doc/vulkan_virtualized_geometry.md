@@ -25,6 +25,12 @@ waits for a build: hierarchies are made on worker threads from a copy of the geo
 swapped in between frames. Films and tests that want the same picture every run call
 `renderer.wait_for_virtualization()` once after the first `render()`.
 
+A mesh whose arrays are rewritten (a marching-cubes surface, cloth) gets no hierarchy while it is being edited: one
+made from a snapshot would be out of date before it landed. A geometry edited within the last 30 frames waits, and
+comes back to the scan once it has been quiet that long; a hierarchy that does land stale (the geometry changed while
+it was built) is dropped, and the wait before the next build doubles each time that happens (up to 32 times). A mesh
+that settles gets its hierarchy then.
+
 ## What happens each frame
 
 1. The CPU draw build writes a `DrawInfo` record per visible mesh or instance as always, but a virtualized
@@ -78,6 +84,7 @@ from the standard path's (about 0.7 % of the luminance on far terrain in the yar
 | `virtualized_min_triangles` | the size threshold above (default 20 000) |
 | `virtualized_simplification` | build hierarchies with simplified levels (default) or level 0 only |
 | `virtualized_cache_dir` | where finished hierarchies are kept between runs (below) |
+| `virtualized_cache_limit_mb` | the most the cache directory keeps (default 4096, 0 = no limit) |
 | `wait_for_virtualization()` | block until every hierarchy being built has landed |
 | `virtualized_stats` | hierarchies built / in flight / failed / from the cache, runs drawn from clusters, hierarchy and list memory, last frames' clusters and triangles drawn, `list_overflows`; `cluster_cull_ms` is in `frame_timings` |
 
@@ -106,7 +113,12 @@ parameters and builder version give the same bytes.
 A finished hierarchy is written to a file named by a hash of the geometry's arrays, the parameters and the
 builder version, under `virtualized_cache_dir` (`%LOCALAPPDATA%/threepp/clusters`, `~/.cache/threepp/clusters`
 or the temporary directory; `THREEPP_VULKAN_CLUSTER_CACHE=<dir>` moves it, `=0` turns it off), and a scene that
-comes back reads it in milliseconds instead of building it again (`cache_hits`).
+comes back reads it in milliseconds instead of building it again (`cache_hits`). A hierarchy is written once it has
+landed, that is once it is known to describe the geometry as it is, and by a background thread, so a build that went
+stale leaves no file and a big write never holds a frame. The directory keeps at most `virtualized_cache_limit_mb`
+(4 GB unless said otherwise, `THREEPP_VULKAN_CLUSTER_CACHE_MB`): when a file is written, and when the directory is
+first used, the oldest files are deleted until the rest fit (a file that is read counts as new). Only the cache's own
+files are touched (`<16 hex digits>.tpcl`, and the leftovers of a write that died).
 
 ## Measured
 

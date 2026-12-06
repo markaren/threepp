@@ -26,6 +26,7 @@
 #include "threepp/textures/Texture.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -122,6 +123,13 @@ namespace threepp::vulkan::impl {
     // attribute; the matching GeometryDesc.uvAddress is then 0 and a hit
     // treats the surface as untextured.
     struct BlasRecord {
+        // Unique to this record, and never reused (its address is: a replaced record's successor often takes the same
+        // place): what a cluster hierarchy built for it checks when it lands.
+        uint64_t serial = nextSerial();
+        static uint64_t nextSerial() {
+            static std::atomic<uint64_t> next{0};
+            return ++next;
+        }
         VkAccelerationStructureKHR as = VK_NULL_HANDLE;
         Buffer storage;
         Buffer vertex;
@@ -280,6 +288,11 @@ namespace threepp::vulkan::impl {
         float        clusterBounds[4] = {0.f, 0.f, 0.f, 0.f};// the mesh's bounding sphere in object space: centre xyz, radius
         uint8_t      clusterState = 0;
         unsigned int clusterGeomVersion = 0;
+        // Edits that outran a build: a hierarchy that landed stale or was dropped counts one, a fresh landing takes one
+        // back, and the next build waits (kSettleFrames << count) frames from the one that found out. A geometry
+        // that is still being edited waits anyway (lastDirtyFrame, below).
+        uint8_t      clusterStale = 0;
+        uint64_t     clusterNotBefore = 0;// frameSerial_
 
         // ── Per-frame dynamic residency (graduated CPU deformers) ───
         // A plain mesh whose attributes are rewritten + needsUpdate()ed

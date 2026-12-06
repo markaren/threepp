@@ -1261,9 +1261,12 @@ namespace threepp {
         // one, built from the geometry as it is now, and the entry is a static opaque mesh), else null.
         [[nodiscard]] const BlasRecord* clusterRecordFor(const MeshEntry& e, size_t entryIndex) const;
         // The frame's pump, post-fence, before the draw build: lands finished hierarchies (uploads them), starts
-        // builds for new eligible geometry, drops those the geometry has outgrown.
+        // builds for new eligible geometry (not for one that is being edited), drops those the geometry has outgrown.
         void pumpVirtualization();
-        void landHierarchy(VgeoJob& job, cluster::Hierarchy&& h);
+        // The disk cache's writes: the start-up trim, and the hierarchies that landed, on one background thread.
+        void pumpCacheWrites();
+        // cacheKey: the key to write it under once it is known to be current (0 = not at all).
+        void landHierarchy(VgeoJob& job, cluster::Hierarchy&& h, uint64_t cacheKey);
         // Post-fence, after the draw build: the pass's runs, the view's numbers, this slot's descriptors.
         void prepareClusterPass(uint32_t frame, Camera& camera);
         // Inside the G-buffer render pass: the cluster draws (bucket by bucket).

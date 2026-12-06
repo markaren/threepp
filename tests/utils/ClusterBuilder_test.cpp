@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <numeric>
 #include <tuple>
@@ -675,6 +676,69 @@ TEST_CASE("ClusterBuilder: the cache round-trips, and refuses what it did not wr
     std::filesystem::remove_all(dir, ec);
 
     CHECK_FALSE(defaultCacheDir().empty());
+}
+
+TEST_CASE("ClusterBuilder: the cache directory is kept within its limit, oldest first, and only its own files go") {
+    namespace fs = std::filesystem;
+    const TestMesh m = uvSphere(24, 0.15f);
+    const Hierarchy h = build(m.input());
+    const uint64_t size = serialize(h, 0).size();
+    const auto dir = (fs::temp_directory_path() / "threepp_cluster_trim_test").string();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    // five files, ten minutes apart, the first the oldest
+    const auto now = fs::file_time_type::clock::now();
+    const auto write = [&](uint64_t key, int minutesAgo) {
+        REQUIRE(store(dir, key, h));
+        fs::last_write_time(cacheFile(dir, key), now - std::chrono::minutes(minutesAgo), ec);
+    };
+    for (uint64_t k = 1; k <= 5; ++k) write(0x1111 * k, int(60 - 10 * k));
+    // what is not the cache's: a note, a file of the right name without the format's magic, and the temporary of a
+    // store that is still running (young)
+    {
+        std::ofstream(fs::path(dir) / "notes.txt") << "mine";
+        std::ofstream(fs::path(dir) / "00000000000000aa.tpcl", std::ios::binary) << std::string(100, 'x');
+        std::ofstream(fs::path(dir) / "00000000000000bb.tpcl.1234.tmp", std::ios::binary) << std::string(100, 'x');
+    }
+    const auto exists = [&](uint64_t key) { return fs::exists(cacheFile(dir, key)); };
+
+    CHECK(trimCache(dir, 0) == 0);                // no limit
+    CHECK(trimCache(dir, 100 * size) == 0);       // it fits
+    CHECK(trimCache("", size) == 0);
+    CHECK(trimCache((fs::path(dir) / "nowhere").string(), size) == 0);
+    for (uint64_t k = 1; k <= 5; ++k) CHECK(exists(0x1111 * k));
+
+    // room for two and the 300 bytes that are not ours to delete: the three oldest go
+    CHECK(trimCache(dir, 2 * size + 300) == 3 * size);
+    CHECK_FALSE(exists(0x1111));
+    CHECK_FALSE(exists(0x2222));
+    CHECK_FALSE(exists(0x3333));
+    CHECK(exists(0x4444));
+    CHECK(exists(0x5555));
+    CHECK(fs::exists(fs::path(dir) / "notes.txt"));
+    CHECK(fs::exists(fs::path(dir) / "00000000000000aa.tpcl"));
+    CHECK(fs::exists(fs::path(dir) / "00000000000000bb.tpcl.1234.tmp"));
+
+    // a file that is read is the newest: the older of two goes after it is loaded
+    Hierarchy back;
+    REQUIRE(load(dir, 0x4444, back));
+    CHECK(trimCache(dir, size + 300) == size);
+    CHECK(exists(0x4444));
+    CHECK_FALSE(exists(0x5555));
+
+    // the file just written stays, though it is the oldest and alone is over the limit
+    write(0x6666, 90);
+    CHECK(trimCache(dir, 1, 0x6666) == size);
+    CHECK(exists(0x6666));
+    CHECK_FALSE(exists(0x4444));
+    CHECK(fs::exists(fs::path(dir) / "notes.txt"));
+
+    // the leftover of a store that died goes once it is an hour old
+    fs::last_write_time(fs::path(dir) / "00000000000000bb.tpcl.1234.tmp", now - std::chrono::hours(2), ec);
+    CHECK(trimCache(dir, 1, 0x6666) == 100);
+    CHECK_FALSE(fs::exists(fs::path(dir) / "00000000000000bb.tpcl.1234.tmp"));
+    fs::remove_all(dir, ec);
 }
 
 TEST_CASE("ClusterBuilder: dump a hierarchy", "[.debug]") {

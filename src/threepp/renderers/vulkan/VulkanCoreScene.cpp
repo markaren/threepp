@@ -4656,6 +4656,12 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                 } else {
                     const bool traced = ctx->rayQuerySupported() && tracedGeoms.count(geomKey) != 0;
                     auto it = blasCache.find(geomKey);
+                    // A record replaced because its geometry changed hands its edit frame and its cluster back-off to the
+                    // new one (a surface rebuilt every frame is replaced every frame: virtualized geometry builds nothing
+                    // for it until it has been quiet for a while).
+                    bool replacedByEdit = false;
+                    uint64_t replacedNotBefore = 0;
+                    uint8_t replacedStale = 0;
                     if (it != blasCache.end()) {
                         const unsigned int curVer = geomVersionOf(*m->geometry());
                         // A geometry marked for the unpacked rebuild whose record
@@ -4758,6 +4764,9 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                             } else {
                             // Topology/positions changed under this geometry
                             // pointer.
+                            replacedByEdit = true;
+                            replacedNotBefore = old->clusterNotBefore;
+                            replacedStale = old->clusterStale;
                             destroyBlasRecord(*old);
                             blasCache.erase(it);
                             // erase() returns the next bucket entry, not end().
@@ -4785,6 +4794,11 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                                                 nullptr, VertexWriter::Host, traced);
                         if (!rec) continue;// degenerate / unsupported geometry
                         rec->liveCheck = m->geometry();
+                        if (replacedByEdit) {
+                            rec->lastDirtyFrame = frameSerial_;
+                            rec->clusterNotBefore = replacedNotBefore;
+                            rec->clusterStale = replacedStale;
+                        }
                         it = blasCache.emplace(geomKey, std::move(rec)).first;
                     }
                     recPtr = it->second.get();

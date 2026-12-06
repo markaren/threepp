@@ -14996,6 +14996,14 @@ class VulkanRenderer:
     def virtualized_cache_dir(self, arg1: str) -> None:
         ...
     @property
+    def virtualized_cache_limit_mb(self) -> int:
+        """
+        The most the cluster cache directory keeps, in megabytes (default 4096; 0 = no limit): when a hierarchy is written, and when the directory is first used, the oldest files are deleted until the rest fit (a file that is read counts as new). THREEPP_VULKAN_CLUSTER_CACHE_MB sets the starting value.
+        """
+    @virtualized_cache_limit_mb.setter
+    def virtualized_cache_limit_mb(self, arg1: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
     def virtualized_error_px(self) -> float:
         """
         The error a virtualized mesh's drawn cluster may show, in pixels (default 1). 0 draws level 0 only: the triangles of the mesh itself, in cluster order.

@@ -277,6 +277,83 @@ def test_moving_instances_follow_their_matrices(renderer):
     assert np.array_equal(before, again)
 
 
+def test_a_mesh_edited_every_frame_builds_no_hierarchy_and_leaves_no_cache(renderer, tmp_path):
+    """A surface rewritten every frame (a marching-cubes liquid, cloth) gets no hierarchy: one built from a snapshot is
+    out of date before it lands, and every such build used to leave a file in the cache. Once the surface is still, it gets
+    one."""
+    renderer.virtualized_geometry = True
+    renderer.virtualized_cache_dir = str(tmp_path)
+    try:
+        scene = lit_scene()
+        geometry = tp.SphereGeometry(1.0, 200, 100)  # 39 600 triangles
+        rest = geometry.get_attribute("position")
+        material = tp.MeshStandardMaterial()
+        material.color = 0xc08040
+        scene.add(tp.Mesh(geometry, material))
+        cam = camera(5.0)
+        before = renderer.virtualized_stats["hierarchies_built"]
+        for k in range(120):  # positions rewritten every frame
+            geometry.update_attribute("position", rest * (1.0 + 0.05 * math.sin(0.3 * k)))
+            renderer.render(scene, cam)
+        st = renderer.virtualized_stats
+        assert st["hierarchies_built"] - before <= 1, st
+        assert st["hierarchies_in_flight"] == 0, st
+        assert st["runs_drawn"] == 0
+        assert len(list(tmp_path.iterdir())) <= 1, [p.name for p in tmp_path.iterdir()]
+
+        # and the picture is the standard path's
+        renderer.virtualized_geometry = False
+        standard = aovs(renderer, scene, cam)
+        renderer.virtualized_geometry = True
+        edited = aovs(renderer, scene, cam)
+        assert renderer.virtualized_stats["runs_drawn"] == 0
+        assert np.array_equal(standard["depth"], edited["depth"])
+        assert np.array_equal(standard["instance_ids"], edited["instance_ids"])
+        assert np.abs(standard["rgb"].astype(int) - edited["rgb"].astype(int)).max() <= 2
+
+        # stopped: once it has been still for a while it gets its hierarchy, written to the cache
+        frames(renderer, scene, cam, 40)
+        renderer.wait_for_virtualization()
+        frames(renderer, scene, cam, 6)
+        st = renderer.virtualized_stats
+        assert st["hierarchies_built"] - before >= 1, st
+        assert st["runs_drawn"] >= 1, st
+        assert len(list(tmp_path.iterdir())) >= 1
+    finally:
+        renderer.virtualized_cache_dir = ""
+
+
+def test_a_mesh_that_was_still_drops_its_hierarchy_when_edited_and_gets_a_new_one_when_it_settles(renderer, tmp_path):
+    renderer.virtualized_geometry = True
+    renderer.virtualized_cache_dir = str(tmp_path)
+    try:
+        scene = lit_scene()
+        geometry = tp.SphereGeometry(1.0, 200, 100)
+        rest = geometry.get_attribute("position")
+        material = tp.MeshStandardMaterial()
+        material.color = 0xc08040
+        scene.add(tp.Mesh(geometry, material))
+        cam = camera(5.0)
+        ready(renderer, scene, cam)  # still: its hierarchy lands and draws
+        assert renderer.virtualized_stats["runs_drawn"] >= 1
+        built = renderer.virtualized_stats["hierarchies_built"]
+        for k in range(60):
+            geometry.update_attribute("position", rest * (1.0 + 0.05 * math.sin(0.3 * k)))
+            renderer.render(scene, cam)
+        st = renderer.virtualized_stats
+        assert st["runs_drawn"] == 0, st  # the hierarchy of the old shape is not drawn
+        assert st["hierarchies_built"] == built, st  # and no new one is built while it changes
+        frames(renderer, scene, cam, 40)
+        renderer.wait_for_virtualization()
+        frames(renderer, scene, cam, 6)
+        st = renderer.virtualized_stats
+        assert st["hierarchies_built"] == built + 1, st
+        assert st["runs_drawn"] >= 1, st
+        assert len(list(tmp_path.iterdir())) == 2  # the shape it had, and the one it has
+    finally:
+        renderer.virtualized_cache_dir = ""
+
+
 def test_the_disk_cache_serves_a_scene_that_comes_back(renderer, tmp_path):
     renderer.virtualized_cache_dir = str(tmp_path)
     try:

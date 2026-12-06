@@ -975,14 +975,21 @@ namespace threepp::cluster {
 
     bool load(const std::string& dir, uint64_t key, Hierarchy& out) {
         out = Hierarchy{};
-        std::ifstream f(cacheFile(dir, key), std::ios::binary | std::ios::ate);
-        if (!f) return false;
-        const std::streamsize size = f.tellg();
-        if (size <= 0) return false;
-        f.seekg(0);
-        std::vector<uint8_t> bytes(static_cast<size_t>(size));
-        if (!f.read(reinterpret_cast<char*>(bytes.data()), size)) return false;
-        return deserialize(bytes.data(), bytes.size(), key, out);
+        const std::string path = cacheFile(dir, key);
+        {
+            std::ifstream f(path, std::ios::binary | std::ios::ate);
+            if (!f) return false;
+            const std::streamsize size = f.tellg();
+            if (size <= 0) return false;
+            f.seekg(0);
+            std::vector<uint8_t> bytes(static_cast<size_t>(size));
+            if (!f.read(reinterpret_cast<char*>(bytes.data()), size)) return false;
+            if (!deserialize(bytes.data(), bytes.size(), key, out)) return false;
+        }
+        // in use: the last file trimCache() deletes (a read-only cache just keeps its old time)
+        std::error_code ec;
+        std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), ec);
+        return true;
     }
 
     bool store(const std::string& dir, uint64_t key, const Hierarchy& h) {
@@ -1008,6 +1015,75 @@ namespace threepp::cluster {
             return false;
         }
         return true;
+    }
+
+    namespace {
+        // <16 hex digits>.tpcl as cacheFile() writes it, or that name with ".<anything>.tmp" after it (store()'s
+        // temporary); `temporary` says which.
+        bool isCacheName(const std::string& n, bool& temporary) {
+            temporary = false;
+            if (n.size() < 21) return false;
+            for (size_t i = 0; i < 16; ++i) {
+                const char c = n[i];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            if (n.compare(16, 5, ".tpcl") != 0) return false;
+            if (n.size() == 21) return true;
+            if (n[21] == '.' && n.size() > 25 && n.compare(n.size() - 4, 4, ".tmp") == 0) {
+                temporary = true;
+                return true;
+            }
+            return false;
+        }
+
+        bool beginsWithMagic(const std::filesystem::path& p) {
+            std::ifstream f(p, std::ios::binary);
+            char magic[4] = {};
+            return f.read(magic, 4) && std::memcmp(magic, "TPCL", 4) == 0;
+        }
+    }// namespace
+
+    uint64_t trimCache(const std::string& dir, uint64_t maxBytes, uint64_t keepKey) {
+        namespace fs = std::filesystem;
+        if (dir.empty() || maxBytes == 0) return 0;
+        struct Entry {
+            fs::path path;
+            uint64_t size;
+            fs::file_time_type time;
+            bool temporary;
+        };
+        std::vector<Entry> files;
+        uint64_t total = 0;
+        std::error_code ec;
+        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            bool temporary = false;
+            if (!isCacheName(it->path().filename().string(), temporary)) continue;
+            std::error_code e1, e2, e3;
+            if (!it->is_regular_file(e1) || e1) continue;
+            const uint64_t size = it->file_size(e2);
+            const fs::file_time_type time = it->last_write_time(e3);
+            if (e2 || e3) continue;
+            files.push_back({it->path(), size, time, temporary});
+            total += size;
+        }
+        if (total <= maxBytes) return 0;
+        std::sort(files.begin(), files.end(), [](const Entry& a, const Entry& b) {
+            return a.time != b.time ? a.time < b.time : a.path < b.path;
+        });
+        const std::string keep = keepKey != 0 ? fs::path(cacheFile(dir, keepKey)).filename().string() : std::string();
+        const auto now = fs::file_time_type::clock::now();
+        uint64_t freed = 0;
+        for (const Entry& f : files) {
+            if (total <= maxBytes) break;
+            if (!keep.empty() && f.path.filename().string() == keep) continue;
+            if (f.temporary ? now - f.time < std::chrono::hours(1) : !beginsWithMagic(f.path)) continue;
+            std::error_code rm;
+            if (fs::remove(f.path, rm) && !rm) {
+                total -= f.size;
+                freed += f.size;
+            }
+        }
+        return freed;
     }
 
     std::string defaultCacheDir() {

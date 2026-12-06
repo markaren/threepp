@@ -134,10 +134,16 @@ namespace threepp::cluster {
     [[nodiscard]] bool deserialize(const uint8_t* data, size_t size, uint64_t key, Hierarchy& out);
 
     // The disk cache: one file per key under `dir`. load() false = a miss (no file, or one that fails deserialize());
-    // store() writes through a temporary file and renames, so a reader never sees half a file.
+    // a hit renews the file's time, so what is in use is the last to go (trimCache). store() writes through a temporary
+    // file and renames, so a reader never sees half a file.
     [[nodiscard]] std::string cacheFile(const std::string& dir, uint64_t key);
     [[nodiscard]] bool load(const std::string& dir, uint64_t key, Hierarchy& out);
     bool store(const std::string& dir, uint64_t key, const Hierarchy& h);
+    // Keeps the cache within maxBytes: deletes its own files (<16 hex digits>.tpcl that begin with the format's magic,
+    // and the temporaries of a store that died, once an hour old), oldest first by last write time, until the rest fit.
+    // The file of keepKey (0 = none) is never deleted, and nothing else in the directory is touched. maxBytes 0 = no
+    // limit. Returns the bytes freed.
+    uint64_t trimCache(const std::string& dir, uint64_t maxBytes, uint64_t keepKey = 0);
     // %LOCALAPPDATA%/threepp/clusters, ~/.cache/threepp/clusters, or the temporary directory when neither exists.
     [[nodiscard]] std::string defaultCacheDir();
 

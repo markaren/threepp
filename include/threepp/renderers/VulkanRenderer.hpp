@@ -2619,6 +2619,12 @@ namespace threepp {
         // by default; "" turns the cache off. Applies to hierarchies started afterwards.
         void setVirtualizedCacheDir(const std::string& dir);
         [[nodiscard]] std::string virtualizedCacheDir() const;
+        // The most the cache directory keeps, in MB (default 4096; 0 = no limit): when a hierarchy is written, and
+        // when the directory is first used, the cache's oldest files are deleted until the rest fit (a file read
+        // counts as new). A hierarchy is written once it has landed, never when the geometry was edited under its
+        // build.
+        void setVirtualizedCacheLimitMb(std::uint32_t mb);
+        [[nodiscard]] std::uint32_t virtualizedCacheLimitMb() const;
         // Block until every hierarchy being built has landed (and the draw uses it): for tests and films, which want
         // the same picture every run. A frame never waits on its own.
         void waitForVirtualization();

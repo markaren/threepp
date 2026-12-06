@@ -94,6 +94,9 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
                 const char* cache = std::getenv("THREEPP_VULKAN_CLUSTER_CACHE");
                 if (cache && *cache) vgeoCacheDir_ = (std::string(cache) == "0") ? std::string() : std::string(cache);
                 else vgeoCacheDir_ = cluster::defaultCacheDir();
+                // the most the directory keeps, in MB (0 = no limit); 4 GB unless said otherwise
+                if (const auto mb = vulkan::env::number("THREEPP_VULKAN_CLUSTER_CACHE_MB"); mb && *mb >= 0.0)
+                    vgeoCacheLimitBytes_ = static_cast<uint64_t>(*mb) << 20;
             }
 
             // The scene-dependent AS build runs lazily on the first render()

@@ -22,6 +22,18 @@ namespace threepp {
         };
         constexpr size_t kMaxHierarchyJobs = 2;  // snapshots and builds in flight at once
         constexpr uint32_t kMinClusterTriangles = 256;
+        // A geometry edited within this many frames gets no hierarchy yet: a surface rewritten every frame (a
+        // marching-cubes liquid, cloth) would build one per edit and throw each away as it landed.
+        constexpr uint64_t kSettleFrames = 30;
+        // A build that went stale doubles the wait, up to 2^5 times.
+        constexpr uint8_t kMaxStale = 5;
+
+        // A hierarchy that landed stale, or was dropped because its record went: the geometry was edited while it was
+        // built, so the next build waits twice as long as the last did.
+        void noteStaleBuild(vulkan::impl::BlasRecord& rec, uint64_t frame) {
+            rec.clusterStale = std::min<uint8_t>(static_cast<uint8_t>(rec.clusterStale + 1u), kMaxStale);
+            rec.clusterNotBefore = frame + (kSettleFrames << rec.clusterStale);
+        }
     }// namespace
 
     const VulkanRenderer::Impl::BlasRecord* VulkanRenderer::Impl::clusterRecordFor(const MeshEntry& e, size_t entryIndex) const {
@@ -29,6 +41,7 @@ namespace threepp {
             e.isDisplaced || e.isGrass || e.isMorphed || e.isTet || e.isDisplacementMapped || e.camAttached)
             return nullptr;
         const BlasRecord* rec = resolveBlasForEntry(e);
+        if (rec && rec->clusterState == 2 && rec->clusterGeomVersion != rec->geomVersion) vgeoStaleSeen_ = true;
         if (!rec || rec->clusterState != 2 || rec->clusterGeomVersion != rec->geomVersion ||
             rec->vertex.handle == VK_NULL_HANDLE || rec->clusterHeaders.handle == VK_NULL_HANDLE)
             return nullptr;
@@ -39,9 +52,43 @@ namespace threepp {
         return rec;
     }
 
+    void VulkanRenderer::Impl::pumpCacheWrites() {
+        using namespace std::chrono_literals;
+        if (vgeoWriter_.valid() && vgeoWriter_.wait_for(0s) == std::future_status::ready) {
+            try {
+                vgeoWriter_.get();
+            } catch (...) {
+            }
+        }
+        // the directory in use is trimmed once, when it is first used
+        if (!vgeoCacheDir_.empty() && vgeoCacheDir_ != vgeoTrimmedDir_) {
+            vgeoTrimmedDir_ = vgeoCacheDir_;
+            vgeoWriteQueue_.push_back({vgeoCacheDir_, 0u, nullptr});
+        }
+        if (!vgeoWriter_.valid() && !vgeoWriteQueue_.empty()) {
+            vgeoWriter_ = std::async(std::launch::async, [batch = std::move(vgeoWriteQueue_), limit = vgeoCacheLimitBytes_]() {
+                for (const VgeoWrite& w : batch) {
+                    try {
+                        if (w.h) cluster::store(w.dir, w.key, *w.h);
+                        cluster::trimCache(w.dir, limit, w.key);
+                    } catch (...) {
+                        // a cache that cannot be written is only a cache
+                    }
+                }
+            });
+            vgeoWriteQueue_.clear();
+        }
+    }
+
     void VulkanRenderer::Impl::pumpVirtualization() {
         if (!vgeoEnabled_ || !ctx) return;
         using namespace std::chrono_literals;
+
+        pumpCacheWrites();
+        if (vgeoStaleSeen_) {
+            vgeoStaleSeen_ = false;
+            vgeoRescan_ = true;
+        }
 
         // 1. hierarchies that finished: upload them (a few a frame at most: an upload is a copy of tens of MB)
         for (size_t i = 0; i < vgeoJobs_.size();) {
@@ -55,20 +102,22 @@ namespace threepp {
                 VgeoBuilt built = job.result.get();
                 vgeoTotals_.buildSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - job.started).count();
                 if (built.fromCache) ++vgeoTotals_.cacheHits;
-                landHierarchy(job, std::move(built.h));
+                landHierarchy(job, std::move(built.h), built.key);
             } catch (const std::exception& ex) {
                 THREEPP_LOGF(vulkan::kLogGeometry, Warn, "a cluster hierarchy could not be built: %s", ex.what());
                 ++vgeoTotals_.failed;
                 auto it = blasCache.find(job.key);
-                if (it != blasCache.end() && it->second.get() == job.rec) it->second->clusterState = 3;
+                if (it != blasCache.end() && it->second->serial == job.recSerial) it->second->clusterState = 3;
             }
             vgeoRescan_ = true;
         }
 
         // 2. geometry that needs one
-        if (!vgeoRescan_ && vgeoScanSpansVersion_ == spansVersion_) return;
+        const bool retryDue = vgeoRetryFrame_ != 0 && frameSerial_ >= vgeoRetryFrame_;
+        if (!vgeoRescan_ && vgeoScanSpansVersion_ == spansVersion_ && !retryDue) return;
         vgeoRescan_ = false;
         vgeoScanSpansVersion_ = spansVersion_;
+        vgeoRetryFrame_ = 0;
         if (entrySpans_.empty()) return;
         for (const EntrySpan& sp : entrySpans_) {
             if (sp.isFree || sp.hidden || sp.count == 0u || !sp.mesh || sp.first >= lastVisibleEntries_.size()) continue;
@@ -96,6 +145,17 @@ namespace threepp {
             if (triangles < kMinClusterTriangles || triangles * std::max<uint64_t>(1u, sp.count) < vgeoMinTriangles_) {
                 THREEPP_LOGF(vulkan::kLogGeometry, Debug, "cluster scan: mesh %u too small (%llu triangles x %u)", e0.mesh->id,
                              static_cast<unsigned long long>(triangles), sp.count);
+                continue;
+            }
+            // A geometry that is being edited, or just was, or whose last build went stale, gets no hierarchy yet: it
+            // would be out of date before it landed (a mesh rewritten every frame never has one). The scan comes back
+            // when it has been quiet for long enough.
+            const uint64_t quietAt = std::max<uint64_t>(rec->clusterNotBefore,
+                                                        rec->lastDirtyFrame != 0 ? rec->lastDirtyFrame + kSettleFrames : 0);
+            if (frameSerial_ < quietAt) {
+                if (vgeoRetryFrame_ == 0 || quietAt < vgeoRetryFrame_) vgeoRetryFrame_ = quietAt;
+                THREEPP_LOGF(vulkan::kLogGeometry, Debug, "cluster scan: mesh %u was edited, waiting until frame %llu", e0.mesh->id,
+                             static_cast<unsigned long long>(quietAt));
                 continue;
             }
             if (vgeoJobs_.size() >= kMaxHierarchyJobs) {
@@ -137,8 +197,9 @@ namespace threepp {
             VgeoJob job;
             job.key = geom.get();
             job.live = geom;
-            job.rec = rec;
+            job.recSerial = rec->serial;
             job.geomVersion = rec->geomVersion;
+            job.cacheDir = vgeoCacheDir_;
             job.started = std::chrono::steady_clock::now();
             job.result = std::async(std::launch::async, [snap, params, dir = vgeoCacheDir_]() {
                 cluster::Input in;
@@ -165,7 +226,7 @@ namespace threepp {
                     }
                 }
                 out.h = cluster::build(in, params);
-                if (!dir.empty()) cluster::store(dir, key, out.h);
+                out.key = key;// written to the cache once it has landed (landHierarchy): a build that went stale leaves nothing
                 return out;
             });
             rec->clusterState = 1;
@@ -175,22 +236,30 @@ namespace threepp {
         }
     }
 
-    void VulkanRenderer::Impl::landHierarchy(VgeoJob& job, cluster::Hierarchy&& h) {
+    void VulkanRenderer::Impl::landHierarchy(VgeoJob& job, cluster::Hierarchy&& h, uint64_t cacheKey) {
         const auto t0 = std::chrono::steady_clock::now();
         auto it = blasCache.find(job.key);
-        if (it == blasCache.end() || it->second.get() != job.rec || job.live.expired()) {
+        if (it == blasCache.end() || it->second->serial != job.recSerial || job.live.expired()) {
             // the geometry (or its record) went while the hierarchy was built
             THREEPP_LOGF(vulkan::kLogGeometry, Debug, "cluster hierarchy dropped: %s",
-                         it == blasCache.end() ? "no record" : (it->second.get() != job.rec ? "another record" : "geometry gone"));
+                         it == blasCache.end() ? "no record" : (it->second->serial != job.recSerial ? "another record" : "geometry gone"));
             ++vgeoTotals_.failed;
+            // the record that replaced it was made by an edit: its next build waits longer
+            if (it != blasCache.end() && !job.live.expired()) noteStaleBuild(*it->second, frameSerial_);
             return;
         }
         BlasRecord& rec = *it->second;
         if (rec.geomVersion != job.geomVersion || h.clusters.empty()) {
-            rec.clusterState = rec.geomVersion != job.geomVersion ? 0 : 3;// edited meanwhile: try again; empty: never
+            if (rec.geomVersion != job.geomVersion) {
+                rec.clusterState = 0;// edited meanwhile: try again, later
+                noteStaleBuild(rec, frameSerial_);
+            } else {
+                rec.clusterState = 3;// empty: never
+            }
             ++vgeoTotals_.failed;
             return;
         }
+        if (rec.clusterStale > 0) --rec.clusterStale;
         const VkDeviceSize headerBytes = h.clusters.size() * sizeof(cluster::Cluster);
         const VkDeviceSize indexBytes = h.indices.size() * sizeof(uint32_t);
         const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
@@ -221,16 +290,22 @@ namespace threepp {
                                                                  [this](Buffer&& b) { retire(std::move(b)); });
         }
         ++drawInputsVersion_;// the draw build now takes this geometry's records another way
+        // It is current, so it goes to the cache (one background thread writes what has queued up)
+        if (cacheKey != 0 && !job.cacheDir.empty())
+            vgeoWriteQueue_.push_back({job.cacheDir, cacheKey, std::make_shared<const cluster::Hierarchy>(std::move(h))});
     }
 
     void VulkanRenderer::Impl::waitForHierarchies() {
         if (!vgeoEnabled_) return;
         using namespace std::chrono_literals;
-        // the scan starts builds a couple at a time; keep going until there is nothing left to start or land
+        // the scan starts builds a couple at a time; keep going until there is nothing left to start or land, and the
+        // cache has what landed
         for (int guard = 0; guard < 1000000; ++guard) {
             pumpVirtualization();
-            if (vgeoJobs_.empty() && !vgeoRescan_) break;
+            const bool writing = vgeoWriter_.valid() || !vgeoWriteQueue_.empty();
+            if (vgeoJobs_.empty() && !vgeoRescan_ && !writing) break;
             for (auto& j : vgeoJobs_) j.result.wait_for(20ms);
+            if (vgeoJobs_.empty() && vgeoWriter_.valid()) vgeoWriter_.wait_for(20ms);
         }
     }
 
@@ -391,6 +466,16 @@ namespace threepp {
     void VulkanRenderer::setVirtualizedCacheDir(const std::string& dir) { core()->vgeoCacheDir_ = dir; }
 
     std::string VulkanRenderer::virtualizedCacheDir() const { return core()->vgeoCacheDir_; }
+
+    void VulkanRenderer::setVirtualizedCacheLimitMb(std::uint32_t mb) {
+        auto* c = core();
+        c->vgeoCacheLimitBytes_ = static_cast<std::uint64_t>(mb) << 20;
+        c->vgeoTrimmedDir_.clear();// the directory is trimmed to the new limit at the next pump
+    }
+
+    std::uint32_t VulkanRenderer::virtualizedCacheLimitMb() const {
+        return static_cast<std::uint32_t>(std::min<std::uint64_t>(core()->vgeoCacheLimitBytes_ >> 20, 0xFFFFFFFFu));
+    }
 
     bool VulkanRenderer::virtualizedSimplification() const { return core()->vgeoSimplify_; }
 
