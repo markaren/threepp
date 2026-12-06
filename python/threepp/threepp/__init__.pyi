@@ -3882,22 +3882,52 @@ class GLRenderer:
         """
     def render(self, scene: Object3D, camera: Camera) -> None:
         ...
+    def reset_sensor_noise(self) -> None:
+        """
+        Restart the noise sequence -- call on episode reset so two episodes with the same seed produce the same frames.
+        """
     def save_frame(self, path: os.PathLike | str | bytes) -> None:
         ...
+    def set_chromatic_aberration(self, enabled: bool = True, red: typing.SupportsFloat | typing.SupportsIndex = 0.0, blue: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        Lateral (transverse) chromatic aberration: the red / blue image is magnified about the principal point by (1 + red) / (1 + blue) relative to green; typical lenses sit around +-0.001..0.004. Composes with the lens distortion. Green is untouched (bit-identical). Default off.
+        """
     def set_clear_color(self, color: Color, alpha: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         ...
+    def set_lens_distortion(self, model: str = 'none', k1: typing.SupportsFloat | typing.SupportsIndex = 0.0, k2: typing.SupportsFloat | typing.SupportsIndex = 0.0, k3: typing.SupportsFloat | typing.SupportsIndex = 0.0, k4: typing.SupportsFloat | typing.SupportsIndex = 0.0, p1: typing.SupportsFloat | typing.SupportsIndex = 0.0, p2: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's (k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). Applied to renders into the screen (the default framebuffer), as the last step of the frame; render targets are untouched. GL has no side-view rig: 'fisheye' covers only the field the camera's pinhole frustum, widened by lens_overscan, holds, and rays outside it clamp to the nearest edge. Default 'none' (pinhole, zero cost).
+        """
     def set_pixel_ratio(self, value: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     def set_scissor(self, x: typing.SupportsInt | typing.SupportsIndex, y: typing.SupportsInt | typing.SupportsIndex, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     def set_scissor_test(self, enabled: bool) -> None:
         ...
+    def set_sensor_noise(self, enabled: bool = True, full_well: typing.SupportsFloat | typing.SupportsIndex = 20000.0, read_noise: typing.SupportsFloat | typing.SupportsIndex = 3.0, dark_current: typing.SupportsFloat | typing.SupportsIndex = 5.0, prnu_percent: typing.SupportsFloat | typing.SupportsIndex = 0.5, seed: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
+        """
+        Shot/read/dark-current/PRNU sensor noise, in ELECTRONS, applied to the finished frame. GL has no physical camera: the ISO gain is 1 and the dark current integrates over 1/125 s, a default Vulkan renderer's exposure. Deterministic: the same seed replays the same frames, and the same pixels and frame count draw the same numbers as on Vulkan. Default off.
+        """
     def set_size(self, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     def set_viewport(self, x: typing.SupportsInt | typing.SupportsIndex, y: typing.SupportsInt | typing.SupportsIndex, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
+    def set_vignetting(self, enabled: bool = True, natural: typing.SupportsFloat | typing.SupportsIndex = 1.0, mechanical: typing.SupportsFloat | typing.SupportsIndex = 0.0, radius: typing.SupportsFloat | typing.SupportsIndex = 0.5) -> None:
+        """
+        Lens vignetting, applied in linear light before the sensor noise (a dimmer corner carries relatively more shot noise, as on a real sensor). natural: 0..1 weight of the cos^4 law (1 = physical); mechanical: 0..1 fraction of the light the lens barrel clips at the farthest corner; radius: 0..1 normalised radius where that loss begins (1 = corner). Moves no pixel. Default off.
+        """
     def size(self) -> tuple[int, int]:
         ...
+    @property
+    def camera_intrinsics(self) -> dict:
+        """
+        Pinhole intrinsics of the last camera rendered to the screen, in drawing-buffer pixels of the viewport it was rendered into (top-left origin, OpenCV convention), as a dict fx/fy/cx/cy/width/height. Pixel CENTRES are on integers, as in OpenCV and in read_pixels() arrays (array[v][u]): a centred camera has cx = (width - 1) / 2, cy = (height - 1) / 2. COLMAP / nerfstudio / 3D Gaussian splatting count from the pixel EDGE and want cx + 0.5, cy + 0.5. Derived from the camera's own film gauge and focal length -- set a real camera with `cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. Valid after the first render.
+        """
+    @property
+    def chromatic_aberration(self) -> dict:
+        """
+        Current chromatic-aberration settings as a dict.
+        """
     @property
     def env_sun_color(self) -> typing.Annotated[list[float], "FixedSize(3)"]:
         """
@@ -3922,11 +3952,34 @@ class GLRenderer:
     def env_sun_policy(self, arg1: str) -> None:
         ...
     @property
+    def lens_distortion(self) -> dict:
+        """
+        Current lens distortion as a dict (see set_lens_distortion).
+        """
+    @property
+    def lens_overscan(self) -> float:
+        """
+        Render the scene with the frustum widened by this factor so the lens warp has real geometry for the output corners instead of a clamped, smeared border. Barrel distortion (k1 < 0) and a wide 'fisheye' need it; 1.15-1.3 covers typical wide lenses. Costs effective resolution (the same pixels cover a wider field). camera_intrinsics still reports the OUTPUT camera. Unlike on Vulkan it applies to 'fisheye' too. Default 1 (off).
+        """
+    @lens_overscan.setter
+    def lens_overscan(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def sensor_noise(self) -> dict:
+        """
+        Current sensor-noise settings as a dict.
+        """
+    @property
     def tone_mapping_exposure(self) -> float:
         ...
     @tone_mapping_exposure.setter
     def tone_mapping_exposure(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+    @property
+    def vignetting(self) -> dict:
+        """
+        Current vignetting settings as a dict.
+        """
 class GLTFLoader:
     def __init__(self) -> None:
         ...

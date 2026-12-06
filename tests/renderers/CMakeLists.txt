@@ -596,6 +596,18 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
             SKIP_RETURN_CODE 42
             SKIP_REGULAR_EXPRESSION "WGL: The driver does not appear to support OpenGL")
 
+    # The image-space camera model gives the same image on both backends: the
+    # GL sensor stage (gl/GLSensorStage) against the Vulkan sensor pass, one
+    # scene through the same lens, vignette, aberration and noise settings.
+    # Both backends in one process, the Vulkan canvas first.
+    add_executable(SensorStageParity_test SensorStageParity_test.cpp)
+    target_link_libraries(SensorStageParity_test PRIVATE threepp)
+    target_include_directories(SensorStageParity_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    add_test(NAME SensorStageParity_test COMMAND SensorStageParity_test)
+    set_tests_properties(SensorStageParity_test PROPERTIES
+            SKIP_RETURN_CODE 42
+            SKIP_REGULAR_EXPRESSION "WGL: The driver does not appear to support OpenGL")
+
     # Every test above that opens a Vulkan device waits for the warm-up. The
     # CPU-only ones (RenderGraph, TransientPool, EdgeRefine, the SPIR-V and
     # ocean CPU checks) do not need it and start at once.

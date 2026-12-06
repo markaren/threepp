@@ -5,6 +5,8 @@
 
 #include "threepp/renderers/Renderer.hpp"
 
+#include "threepp/cameras/SensorModel.hpp"
+
 #include "threepp/renderers/gl/GLInfo.hpp"
 #include "threepp/renderers/gl/GLShadowMap.hpp"
 #include "threepp/renderers/gl/GLState.hpp"
@@ -176,6 +178,64 @@ namespace threepp {
         [[nodiscard]] const gl::GLInfo& info() const;
 
         void writeFramebuffer(const std::filesystem::path& filename) override;
+
+        // --- Camera model (image space) ---
+        //
+        // The same image-space camera model as VulkanRenderer's final sensor
+        // pass, with the same names, defaults, clamping and maths (the structs
+        // and the rules live in cameras/SensorModel.hpp), so a script written
+        // for one backend runs on the other. VulkanRenderer.hpp documents each
+        // effect in full; what GL does differently:
+        //
+        //   * The stage processes the finished, display-referred frame (after
+        //     tone mapping and the output encode), like Vulkan's. It applies to
+        //     renders into the DEFAULT framebuffer only (no render target set,
+        //     an EglContext's pbuffer included), and to the outermost render:
+        //     RenderTarget renders, CameraSensor renders and an EffectComposer's
+        //     intermediate passes are untouched.
+        //   * The sensor frame is the current viewport rectangle, so a camera
+        //     feed drawn into a sub-viewport gets its own lens and noise.
+        //   * LensModel::Fisheye covers only the field the camera's pinhole
+        //     frustum (widened by setLensOverscan) holds; rays outside it clamp
+        //     to the nearest edge. There is no side-view rig on GL, so unlike
+        //     on Vulkan the overscan DOES apply to the fisheye.
+        //   * No rolling shutter (GL has no motion vectors) and no AOVs/labels.
+        //   * No physical-camera exposure on GL: ISO gain is 1 and dark current
+        //     integrates over Vulkan's default 1/125 s shutter.
+        //   * An OrthographicCamera has no lens: only the noise applies to it,
+        //     and cameraIntrinsics() keeps the last perspective camera's.
+        //
+        // Every effect is OFF by default; with all of them off a frame is
+        // byte-identical to one rendered without this stage, at no cost.
+
+        // The pinhole intrinsics of the last camera rendered into the default
+        // framebuffer, in drawing-buffer pixels of the viewport it was
+        // rendered into: origin top-left, pixel CENTRES on integers (OpenCV),
+        // so a centred camera has cx = (width - 1) / 2. Zero-sized before the
+        // first render. With an overscan set it still reports the OUTPUT
+        // camera, the one you configured.
+        [[nodiscard]] CameraIntrinsics cameraIntrinsics() const;
+
+        void setLensDistortion(const LensDistortion& distortion);
+        [[nodiscard]] LensDistortion lensDistortion() const;
+
+        // Render the scene with the frustum widened by this factor (1..4) so
+        // the lens has real geometry for the output corners. 1 (default) = off;
+        // only meaningful with a lens set (the fisheye included, on GL).
+        void setLensOverscan(float factor);
+        [[nodiscard]] float lensOverscan() const;
+
+        void setSensorNoise(const SensorNoise& noise);
+        [[nodiscard]] SensorNoise sensorNoise() const;
+        // Restart the noise sequence (call on episode reset so two episodes
+        // with the same seed produce the same frames).
+        void resetSensorNoise();
+
+        void setVignetting(const Vignetting& vignetting);
+        [[nodiscard]] Vignetting vignetting() const;
+
+        void setChromaticAberration(const ChromaticAberration& aberration);
+        [[nodiscard]] ChromaticAberration chromaticAberration() const;
 
         ~GLRenderer() override;
 
