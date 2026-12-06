@@ -391,6 +391,11 @@ int main(int argc, char** argv) {
     // feature isn't built in.
     renderer.setDlss(false);
     renderer.setFsr(false);
+    // The references are the standard path's pictures. A mesh of virtualized_min_triangles or more draws from its
+    // cluster cut instead, up to a pixel off its own triangles (by design, not the same picture): displace_reference's
+    // plane of 130 000 triangles is one, and it is the ground truth displace_map is held to. The cluster path has its
+    // own tests (python/tests/test_virtualized_geometry.py).
+    renderer.setVirtualizedGeometry(false);
     renderer.toneMapping = ToneMapping::ACESFilmic;
     renderer.toneMappingExposure = 1.0f;
     renderer.setClearColor(Color(0.f, 0.f, 0.f));

@@ -1474,6 +1474,11 @@ namespace threepp {
                                  static_cast<unsigned long long>(vulkan::ClusterPass::maxWork()),
                                  static_cast<unsigned long long>(vulkan::ClusterPass::maxRuns()));
                 }
+                // This pass has written the slot's records and commands the cluster way, so what the slot's last
+                // signature stood for is gone: the build below must not take it for what the slot holds and skip
+                // (the retry frame after the sixty is such a case). A real signature is never zero, its first word
+                // carries drawInputsVersion_, which starts at 1.
+                vc.indirectBuiltSig[frame] = {};
                 buildIndirectDrawData(frame);// clustersOn is false for it
                 return;
             }
