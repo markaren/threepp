@@ -17,6 +17,10 @@ namespace threepp {
 
         void setColor(const Color& color);
 
+        void copy(const Object3D& source, bool recursive = true) override;
+
+        [[nodiscard]] bool isOwnPart(const Object3D& child) const override;
+
         static std::shared_ptr<ArrowHelper> create(
                 Vector3 dir = Vector3(0, 0, 1),
                 Vector3 origin = Vector3(0, 0, 0),
@@ -26,6 +30,8 @@ namespace threepp {
                 std::optional<float> headWidth = std::nullopt);
 
     protected:
+        std::shared_ptr<Object3D> createDefault() override;
+
         ArrowHelper(
                 Vector3 dir,
                 Vector3 origin,

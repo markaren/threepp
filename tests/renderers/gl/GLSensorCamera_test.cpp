@@ -43,7 +43,10 @@ namespace {
     using Pixels = std::vector<unsigned char>;
 
     Canvas& sensorCanvas() {
-        static Canvas c(Canvas::Parameters().size(kW, kH).headless(true).vsync(false));
+        // No MSAA: the checks hold readbacks to sub-pixel figures, and what readRGBPixels returns of a multisampled
+        // default framebuffer is the driver's choice. llvmpipe (CI) returns one sample, which moves a frame drawn
+        // without the camera model's pass by (0.125, 0.375) px against one that went through it.
+        static Canvas c(Canvas::Parameters().size(kW, kH).headless(true).vsync(false).antialiasing(0));
         return c;
     }
 

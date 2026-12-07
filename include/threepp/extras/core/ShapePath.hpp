@@ -16,7 +16,7 @@ namespace threepp {
 
     public:
         Color color;
-        Path* currentPath;
+        Path* currentPath = nullptr;// the last subpath; null until the first moveTo
         std::vector<std::shared_ptr<Path>> subPaths;
 
         ShapePath& moveTo(float x, float y);

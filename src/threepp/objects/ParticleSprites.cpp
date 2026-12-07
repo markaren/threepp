@@ -166,6 +166,24 @@ struct ParticleSprites::Impl {
         mesh->frustumCulled = false;// the corners only exist on the GPU
     }
 
+    // The mesh's material as it is now: a caller may have given it a copy.
+    ShaderMaterial& current() {
+        if (auto m = std::dynamic_pointer_cast<ShaderMaterial>(mesh->material())) material = m;
+        return *material;
+    }
+
+    void copyFrom(const Impl& source) {
+        texture = source.texture;
+        const size_t floats = std::min(capacity, source.capacity) * 12;
+        std::copy_n(source.position->begin(), floats, position->begin());
+        std::copy_n(source.normal->begin(), floats, normal->begin());
+        std::copy_n(source.color->begin(), floats, color->begin());
+        for (const char* name : {"position", "normal", "color"}) geometry->getAttribute(name)->needsUpdate();
+
+        mesh->Object3D::copy(*source.mesh, false);
+        if (const auto m = source.mesh->material()) mesh->setMaterial(m->clone());
+    }
+
     void write(std::vector<float>& a, size_t i, float x, float y, float z) const {
         float* p = a.data() + i * 12;
         for (int j = 0; j < 4; ++j) {
@@ -207,23 +225,24 @@ void ParticleSprites::hideAll() {
 }
 
 void ParticleSprites::setAnisotropy(float g) {
-    pimpl_->material->uniforms["anisotropy"].setValue(std::clamp(g, -0.9f, 0.9f));
+    pimpl_->current().uniforms["anisotropy"].setValue(std::clamp(g, -0.9f, 0.9f));
 }
 
 float ParticleSprites::anisotropy() const {
-    return pimpl_->material->uniforms.at("anisotropy").value<float>();
+    return pimpl_->current().uniforms.at("anisotropy").value<float>();
 }
 
 void ParticleSprites::setSelfShadowing(float k) {
-    pimpl_->material->uniforms["selfShadow"].setValue(std::clamp(k, 0.f, 0.95f));
+    pimpl_->current().uniforms["selfShadow"].setValue(std::clamp(k, 0.f, 0.95f));
 }
 
 float ParticleSprites::selfShadowing() const {
-    return pimpl_->material->uniforms.at("selfShadow").value<float>();
+    return pimpl_->current().uniforms.at("selfShadow").value<float>();
 }
 
 void ParticleSprites::commit() {
-    pimpl_->material->uniforms["lit"].setValue(pimpl_->material->blending == Blending::Normal ? 1.f : 0.f);
+    auto& material = pimpl_->current();
+    material.uniforms["lit"].setValue(material.blending == Blending::Normal ? 1.f : 0.f);
     pimpl_->geometry->getAttribute<float>("position")->needsUpdate();
     pimpl_->geometry->getAttribute<float>("normal")->needsUpdate();
     pimpl_->geometry->getAttribute<float>("color")->needsUpdate();
@@ -253,6 +272,19 @@ std::shared_ptr<Texture> ParticleSprites::softDisc(int size) {
     tex->minFilter = Filter::LinearMipmapLinear;
     tex->needsUpdate();
     return tex;
+}
+
+void ParticleSprites::copy(const Object3D& source, bool recursive) {
+    Object3D::copy(source, recursive);
+    if (const auto sprites = dynamic_cast<const ParticleSprites*>(&source)) pimpl_->copyFrom(*sprites->pimpl_);
+}
+
+bool ParticleSprites::isOwnPart(const Object3D& child) const {
+    return &child == pimpl_->mesh.get();
+}
+
+std::shared_ptr<Object3D> ParticleSprites::createDefault() {
+    return create(pimpl_->capacity, pimpl_->texture);
 }
 
 ParticleSprites::~ParticleSprites() = default;

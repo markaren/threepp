@@ -131,7 +131,9 @@ def test_lens_moves_a_ball(gl):
 
     gl.render(scene, cam)
     mx, my = _centroid(gl.read_pixels(), u, v)
-    assert abs(mx - u) < 0.25 and abs(my - v) < 0.25
+    # 0.5 px: the session renderer has 4x MSAA, and llvmpipe (CI) reads back one
+    # sample of this frame, not the average, which moves it by (0.125, 0.375) px.
+    assert abs(mx - u) < 0.5 and abs(my - v) < 0.5
 
     k1 = -0.2
     gl.set_lens_distortion("brown_conrady", k1=k1)

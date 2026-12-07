@@ -72,6 +72,8 @@ struct Reflector::Impl {
     Impl(Reflector& reflector, Reflector::Options options)
         : reflector_(reflector), clipBias(options.clipBias.value_or(0.f)) {
 
+        options_ = options;
+
         Color color{options.color.value_or(0x7f7f7f)};
         unsigned int textureWidth = (options.textureWidth) ? *options.textureWidth : 512;
         unsigned int textureHeight = (options.textureHeight) ? *options.textureHeight : 512;
@@ -196,6 +198,30 @@ struct Reflector::Impl {
         reflector.materials_[0] = material;
     }
 
+    // The uniforms that read this reflector's own mirror.
+    void bindMirror(ShaderMaterial& material) {
+
+        material.uniforms["tDiffuse"].setValue(renderTarget->texture.get());
+        material.uniforms["textureMatrix"].setValue(&textureMatrix);
+    }
+
+    // Runs after Mesh::copy, which left the reflector drawing the source's material.
+    void copyFrom(const Impl& source) {
+
+        options_ = source.options_;
+        clipBias = source.clipBias;
+        setSize(source.renderTarget->width, source.renderTarget->height);
+
+        if (const auto shared = std::dynamic_pointer_cast<ShaderMaterial>(reflector_.material())) {
+
+            const auto own = shared->clone<ShaderMaterial>();
+            bindMirror(*own);
+            reflector_.setMaterial(own);
+        }
+    }
+
+    Reflector::Options options_;
+
     ~Impl() = default;
 
     // One reflection camera per viewing camera, cloned from it on first sight,
@@ -261,6 +287,18 @@ const std::string& threepp::Reflector::type() const {
 std::shared_ptr<Reflector> Reflector::create(const std::shared_ptr<BufferGeometry>& geometry, Reflector::Options options) {
 
     return std::make_shared<Reflector>(geometry, std::move(options));
+}
+
+void Reflector::copy(const Object3D& source, bool recursive) {
+
+    Mesh::copy(source, recursive);
+
+    if (const auto reflector = dynamic_cast<const Reflector*>(&source)) pimpl_->copyFrom(*reflector->pimpl_);
+}
+
+std::shared_ptr<Object3D> Reflector::createDefault() {
+
+    return create(geometry_, pimpl_->options_);
 }
 
 Reflector::~Reflector() = default;

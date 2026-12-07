@@ -225,3 +225,69 @@ TEST_CASE("Water: a throw from inside its mirror's render puts back what it set 
     CHECK(renderer.shadowMap().autoUpdate);
     CHECK_NOTHROW(renderer.render(*scene, camera));
 }
+
+TEST_CASE("Reflector: a clone draws a mirror of its own, with the source gone", "[objects]") {
+
+    MirrorScene s;
+    GLRenderer renderer(glCanvas());
+    renderer.setClearColor(Color(0, 0, 0));
+    REQUIRE(isGrey(s.mirrorCentre(renderer)));
+
+    const auto clone = s.mirror->clone<Reflector>();
+    REQUIRE(clone);
+    s.scene->remove(*s.mirror);
+    s.mirror = clone;// the source dies here
+    s.scene->add(clone);
+
+    // Red now, so a picture left over from the source's mirror would not pass.
+    s.scene->children.front()->materialAs<MeshBasicMaterial>()->color = Color(1, 0, 0);
+
+    const auto px = s.mirrorCentre(renderer);
+    INFO("clone " << px.r << "," << px.g << "," << px.b);
+    CHECK(px.r > 200);
+    CHECK(px.g < 50);
+    CHECK(px.b < 50);
+}
+
+TEST_CASE("Water: a clone draws the same picture, with the source gone", "[objects]") {
+
+    auto scene = Scene::create();
+    PerspectiveCamera camera{50, 1, 0.1f, 100};
+    camera.lookAt(Vector3(0, 0, -1));
+
+    Water::Options options;
+    options.waterNormals = makeUniformTexture(128, 128, 255);
+    options.textureWidth = RT_WIDTH;
+    options.textureHeight = RT_HEIGHT;
+    auto water = Water::create(PlaneGeometry::create(60, 60), options);
+    water->position.z = -5;
+    scene->add(water);
+
+    // Behind the viewer, so it reaches the screen through the mirror only.
+    auto plateMaterial = MeshBasicMaterial::create();
+    plateMaterial->color = Color(1, 0, 0);
+    plateMaterial->side = Side::Double;
+    auto plate = Mesh::create(PlaneGeometry::create(80, 80), plateMaterial);
+    plate->position.z = 5;
+    scene->add(plate);
+
+    GLRenderer renderer(glCanvas());
+    const auto render = [&] {
+        renderer.render(*scene, camera);
+        renderer.render(*scene, camera);
+        return renderer.readRGBPixels();
+    };
+    const auto expected = render();
+
+    const auto clone = water->clone<Water>();
+    REQUIRE(clone);
+    scene->remove(*water);
+    water.reset();
+    scene->add(clone);
+
+    CHECK(render() == expected);
+
+    // And its mirror is live: the plate turning green shows through it.
+    plateMaterial->color = Color(0, 1, 0);
+    CHECK(render() != expected);
+}

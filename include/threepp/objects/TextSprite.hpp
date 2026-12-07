@@ -65,7 +65,14 @@ namespace threepp {
 
         static std::shared_ptr<TextSprite> create(const Font& font, std::optional<float> worldScale = {}, TextBox box = TextBox::Ink);
 
+        // A clone has a material and a glyph atlas of its own, so setText and
+        // setColor on one leave the other alone.
+        void copy(const Object3D& source, bool recursive = true) override;
+
         ~TextSprite() override;
+
+    protected:
+        std::shared_ptr<Object3D> createDefault() override;
 
     private:
         struct Impl;

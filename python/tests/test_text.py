@@ -77,6 +77,15 @@ def test_svg_parse_to_group():
     assert meshes[0] >= 1                    # at least one filled shape became a mesh
 
 
+def test_svg_opacity_reaches_fill_and_stroke():
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg"><g opacity="0.5">'
+           '<rect width="10" height="10" fill="#fff" stroke="#000" opacity="0.5" stroke-opacity="0.8"/>'
+           '</g></svg>')
+    fill, stroke = tp.SVGLoader().parse(svg).children
+    assert np.isclose(fill.material.opacity, 0.25)
+    assert np.isclose(stroke.material.opacity, 0.2)
+
+
 def _covers(geometry, x, y):
     """Whether a triangle of a flat geometry contains the point (x, y)."""
     pos = geometry.get_attribute("position")[:, :2].astype(np.float64)

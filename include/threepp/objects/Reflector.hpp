@@ -43,7 +43,14 @@ namespace threepp {
 
         static std::shared_ptr<Reflector> create(const std::shared_ptr<BufferGeometry>& geometry, Options options = Options());
 
+        // A clone draws its own mirror: it shares the geometry and takes the
+        // source's settings into a material of its own.
+        void copy(const Object3D& source, bool recursive = true) override;
+
         ~Reflector() override;
+
+    protected:
+        std::shared_ptr<Object3D> createDefault() override;
 
     private:
         struct Impl;

@@ -88,9 +88,14 @@ namespace threepp {
 
         [[nodiscard]] static std::shared_ptr<SplatCloud> create(SplatData data);
 
-        [[nodiscard]] const SplatData& data() const { return data_; }
+        // A clone shares the splats, which are never written, and draws them from
+        // a quad and a material of its own. copy() takes the source's placement
+        // and settings; the splats stay this cloud's.
+        void copy(const Object3D& source, bool recursive = true) override;
 
-        [[nodiscard]] size_t splatCount() const { return data_.count(); }
+        [[nodiscard]] const SplatData& data() const { return *data_; }
+
+        [[nodiscard]] size_t splatCount() const { return data_->count(); }
 
         // Sorts back-to-front for this camera and refreshes the per-frame
         // uniforms. Cheap to call redundantly: it early-outs when neither the
@@ -245,7 +250,16 @@ namespace threepp {
         [[nodiscard]] static const std::string& vertexShaderSource();
         [[nodiscard]] static const std::string& fragmentShaderSource();
 
+    protected:
+        std::shared_ptr<Object3D> createDefault() override;
+
     private:
+        explicit SplatCloud(std::shared_ptr<const SplatData> data);
+
+        // The material this mesh holds now: a caller may have given the cloud a
+        // copy of it (the editor's Duplicate does), and the setters follow.
+        [[nodiscard]] RawShaderMaterial* splatMaterial();
+
         // The geometry this class always owns, and the one per-instance
         // attribute on it. Accessors rather than cached pointers: nothing here
         // is hot enough to care, and a cached pointer would outlive a geometry
@@ -260,7 +274,7 @@ namespace threepp {
             return static_cast<InstancedBufferAttribute*>(geometry_->getAttribute("splatIndex"));
         }
 
-        SplatData data_;
+        std::shared_ptr<const SplatData> data_;
 
         std::shared_ptr<DataTexture> meanTexture_;
         std::shared_ptr<DataTexture> covTexture_;

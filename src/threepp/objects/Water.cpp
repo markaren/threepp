@@ -137,6 +137,8 @@ struct Water::Impl {
           clipBias(options.clipBias.value_or(0.f)),
           eye(options.eye.value_or(Vector3{0, 0, 0})) {
 
+        options_ = options;
+
         unsigned int textureWidth = options.textureWidth.value_or(512);
         unsigned int textureHeight = options.textureHeight.value_or(512);
 
@@ -280,6 +282,33 @@ struct Water::Impl {
         water_.materials_[0] = material;
     }
 
+    // The uniforms that read this water's own mirror.
+    void bindMirror(ShaderMaterial& material) {
+
+        material.uniforms["mirrorSampler"].setValue(renderTarget->texture.get());
+        material.uniforms["textureMatrix"].setValue(&textureMatrix);
+        material.uniforms["eye"].setValue(&eye);
+    }
+
+    // Runs after Mesh::copy, which left the water drawing the source's material.
+    void copyFrom(const Impl& source) {
+
+        options_ = source.options_;
+        clipBias = source.clipBias;
+        waterNormals = source.waterNormals;
+        renderTarget->setSize(source.renderTarget->width, source.renderTarget->height);
+        renderTarget->texture->generateMipmaps = source.renderTarget->texture->generateMipmaps;
+
+        if (const auto shared = std::dynamic_pointer_cast<ShaderMaterial>(water_.material())) {
+
+            const auto own = shared->clone<ShaderMaterial>();
+            bindMirror(*own);
+            water_.setMaterial(own);
+        }
+    }
+
+    Water::Options options_;
+
     ~Impl() = default;
 
 private:
@@ -319,6 +348,18 @@ std::shared_ptr<Water> threepp::Water::create(
         const Water::Options& options) {
 
     return std::make_shared<Water>(geometry, options);
+}
+
+void Water::copy(const Object3D& source, bool recursive) {
+
+    Mesh::copy(source, recursive);
+
+    if (const auto water = dynamic_cast<const Water*>(&source)) pimpl_->copyFrom(*water->pimpl_);
+}
+
+std::shared_ptr<Object3D> Water::createDefault() {
+
+    return create(geometry_, pimpl_->options_);
 }
 
 threepp::Water::~Water() = default;

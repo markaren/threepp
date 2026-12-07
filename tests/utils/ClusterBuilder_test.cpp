@@ -471,8 +471,10 @@ TEST_CASE("ClusterBuilder: the tolerance of a small object is a fraction of its 
         INFO("object radius " << radiusPx << " px");
         const auto bare = selectClusters(h, viewOf(radiusPx, 0.f));
         const auto fine = selectClusters(h, viewOf(radiusPx, 0.05f));
-        // tau alone lets an object this small fall to its coarsest levels (a handful of triangles); the tolerance does not
-        CHECK(trianglesOf(h, bare) <= 64);
+        // tau alone lets an object this small fall to its coarsest levels; the tolerance does not. The bound is a share
+        // of the mesh because at 4 px the cut stops where a level's error is close to tau, and the simplifier's errors
+        // differ between toolchains (198 triangles with GCC on Linux, at most 64 with MSVC and MinGW)
+        CHECK(trianglesOf(h, bare) <= m.triangles() / 16);
         CHECK(trianglesOf(h, fine) > trianglesOf(h, bare));
         if (radiusPx >= 1.f) CHECK(trianglesOf(h, fine) > 2 * trianglesOf(h, bare));
         CHECK(edgesOfCut(h, w, fine).boundary == 0);

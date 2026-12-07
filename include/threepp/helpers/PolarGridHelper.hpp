@@ -38,6 +38,9 @@ namespace threepp {
                 const Color& color1 = 0x444444,
                 const Color& color2 = 0x888888);
 
+    protected:
+        std::shared_ptr<Object3D> createDefault() override;
+
     private:
         PolarGridHelper(float radius, unsigned int sectors, unsigned int rings, unsigned int divisions, const Color& color1, const Color& color2);
     };

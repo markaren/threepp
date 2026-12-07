@@ -8,7 +8,12 @@
 #include "pugixml.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <iterator>
+#include <sstream>
+#include <unordered_map>
+#include <unordered_set>
 
 
 using namespace threepp;
@@ -24,6 +29,76 @@ namespace {
             {"pt", {{"mm", 25.4f / 72.f}, {"cm", 2.54f / 72.f}, {"in", 1.f / 72.f}, {"pt", 1.f}, {"pc", 6.f / 72.f}, {"px", -1.f}}},
             {"pc", {{"mm", 25.4f / 6.f}, {"cm", 2.54f / 6.f}, {"in", 1.f / 6.f}, {"pt", 72.f / 6.f}, {"pc", 1.f}, {"px", -1.f}}},
             {"px", {{"px", 1.f}}}};
+
+    // CSS declarations by property name.
+    using Declarations = std::unordered_map<std::string, std::string>;
+
+    // The presentation attributes that Style holds.
+    constexpr const char* kStyleProperties[] = {
+            "fill", "fill-opacity", "fill-rule", "opacity", "stroke", "stroke-linecap",
+            "stroke-linejoin", "stroke-miterlimit", "stroke-opacity", "stroke-width", "visibility"};
+
+    // <use> elements expanded per document, which bounds uses that multiply each other.
+    constexpr unsigned int kMaxUses = 1'000'000;
+
+    // Reads "key: value; key: value", a later declaration replacing an earlier one.
+    void parseDeclarations(const std::string& text, Declarations& declarations) {
+
+        for (const auto& declaration : utils::split(text, ';')) {
+
+            const auto colon = declaration.find(':');
+            if (colon == std::string::npos) continue;
+
+            const auto key = utils::trim(declaration.substr(0, colon));
+            const auto value = utils::trim(declaration.substr(colon + 1));
+            if (!key.empty() && !value.empty()) declarations[key] = value;
+        }
+    }
+
+    // A number and the text after it, or nullopt if the text does not start with one.
+    std::optional<std::pair<float, std::string>> parseNumber(const std::string& text) {
+
+        char* end = nullptr;
+        const auto value = std::strtof(text.c_str(), &end);
+        if (end == text.c_str()) return std::nullopt;
+
+        return std::pair{value, utils::trim(std::string(end))};
+    }
+
+    // 0..1, written as a number or a percentage.
+    std::optional<float> parseOpacity(const std::string& text) {
+
+        const auto number = parseNumber(text);
+        if (!number || (!number->second.empty() && number->second != "%")) return std::nullopt;
+
+        const auto value = number->second == "%" ? number->first / 100 : number->first;
+        return std::clamp(value, 0.f, 1.f);
+    }
+
+    // The coordinates of one path command. A command takes them in sets of a fixed
+    // size, and an incomplete set at the end is dropped.
+    std::vector<float> pathNumbers(char type, const std::string& data) {
+
+        size_t stride;
+        switch (std::tolower(static_cast<unsigned char>(type))) {
+            case 'h':
+            case 'v': stride = 1; break;
+            case 'm':
+            case 'l':
+            case 't': stride = 2; break;
+            case 's':
+            case 'q': stride = 4; break;
+            case 'c': stride = 6; break;
+            case 'a': stride = 7; break;
+            default: return {};
+        }
+
+        // An arc's two flags may be written without separators.
+        auto numbers = stride == 7 ? svg::parseFloats(data, {3, 4}, 7) : svg::parseFloats(data);
+        numbers.resize(numbers.size() - numbers.size() % stride);
+
+        return numbers;
+    }
 
 }// namespace
 
@@ -50,32 +125,34 @@ struct SVGLoader::Impl {
     SVGLoader* scope;
 
     std::vector<SVGData> paths;
-    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> styleSheets;
+    std::unordered_map<std::string, Declarations> styleSheets;// by selector
+    std::unordered_map<std::string, pugi::xml_node> ids;
 
     std::vector<Matrix3> transformStack;
     Matrix3 currentTransform;
+
+    std::unordered_set<std::string> usesInProgress;
+    unsigned int useCount = 0;
 
     explicit Impl(SVGLoader& scope): scope(&scope) {}
 
     std::vector<SVGData> load(const pugi::xml_node& node);
 
-    [[nodiscard]] float clamp(float v) const {
-
-        return std::max(0.f, std::min(1.f, parseFloatWithUnits(v)));
-    }
-
-    [[nodiscard]] float positive(float v) const {
-
-        return std::max(0.f, parseFloatWithUnits(v));
-    }
+    void indexDocument(const pugi::xml_node& node);
 
     [[nodiscard]] float parseFloatWithUnits(float value, const std::string& theUnit = "px") const;
 
     [[nodiscard]] float parseFloatWithUnits(const std::string& str) const;
 
-    void parseNode(const pugi::xml_node& node, Style style);
+    [[nodiscard]] std::optional<float> parseLength(const std::string& str) const;
 
-    std::optional<Matrix3> getNodeTransform(const pugi::xml_node& node);
+    void parseNode(const pugi::xml_node& node, const Style& style);
+
+    void parseElement(const pugi::xml_node& node, Style style);
+
+    void parseUse(const pugi::xml_node& node, const Style& style);
+
+    void pushNodeTransform(const pugi::xml_node& node);
 
     [[nodiscard]] Matrix3 parseNodeTransform(const pugi::xml_node& node) const;
 
@@ -85,9 +162,8 @@ struct SVGLoader::Impl {
         */
     [[nodiscard]] ShapePath parseRectNode(const pugi::xml_node& node) const;
 
-    [[nodiscard]] ShapePath parsePolygonNode(const pugi::xml_node& node) const;
-
-    [[nodiscard]] ShapePath parsePolylineNode(const pugi::xml_node& node) const;
+    // <polygon> is closed, <polyline> is not.
+    [[nodiscard]] ShapePath parsePointsNode(const pugi::xml_node& node, bool close) const;
 
     [[nodiscard]] ShapePath parseCircleNode(const pugi::xml_node& node) const;
 
@@ -97,7 +173,7 @@ struct SVGLoader::Impl {
 
     void parseStyleSheet(const pugi::xml_node& node);
 
-    void applyStyleSheetRules(const std::string& selector, Style& style) const;
+    void applyStyleSheetRules(const std::string& selector, Declarations& declarations) const;
 
     [[nodiscard]] Style parseStyle(const pugi::xml_node& node, Style style) const;
 };
@@ -872,83 +948,109 @@ std::vector<SVGLoader::SVGData> SVGLoader::Impl::load(const pugi::xml_node& node
 
     paths.clear();
     styleSheets.clear();
+    ids.clear();
     transformStack.clear();
     currentTransform.identity();
+    usesInProgress.clear();
+    useCount = 0;
 
-    pugi::xml_node svgNode = node;
-    if (std::string(svgNode.name()) != "svg") {
-        svgNode = node.child("svg");
-    }
+    const auto root = node.child("svg");
 
-    parseNode(node.child("svg"), {"#000", 1, 1, 1, "miter", "butt", 4});
+    // Style sheets and ids first: both may be referred to before they appear.
+    indexDocument(root);
+
+    parseNode(root, {"#000", 1, 1, 1, "miter", "butt", 4});
 
     return paths;
 }
 
-void SVGLoader::Impl::parseStyleSheet(const pugi::xml_node& node) {
+void SVGLoader::Impl::indexDocument(const pugi::xml_node& node) {
 
-    std::string cssText = node.child_value();
-    static const std::regex ruleRegex(R"(([\.\#]?[A-Za-z0-9_-]+)\s*\{([^}]*)\})", std::regex::icase);
+    if (node.type() != pugi::xml_node_type::node_element) return;
 
-    for (std::sregex_iterator it(cssText.begin(), cssText.end(), ruleRegex), end; it != end; ++it) {
-        const std::smatch& m = *it;
-        std::string selector = utils::trim(m[1].str());
-        std::string body = m[2].str();
+    if (std::string_view(node.name()) == "style") parseStyleSheet(node);
+    if (const auto id = node.attribute("id")) ids.emplace(id.value(), node);
 
-        auto components = utils::split(body, ';');
-        for (const auto& comp : components) {
-            const auto decl = utils::split(utils::trim(comp), ':');
-            if (decl.size() == 2) {
-                const std::string key = utils::trim(decl[0]);
-                const std::string val = utils::trim(decl[1]);
-                if (!key.empty() && !val.empty()) {
-                    styleSheets[selector][key] = val;
-                }
-            }
-        }
+    for (const auto& child : node.children()) {
+
+        indexDocument(child);
     }
 }
 
-void SVGLoader::Impl::applyStyleSheetRules(const std::string& selector, Style& style) const {
+void SVGLoader::Impl::parseStyleSheet(const pugi::xml_node& node) {
+
+    std::string css = node.child_value();
+
+    // Comments first: they may hold braces and commas.
+    for (auto start = css.find("/*"); start != std::string::npos; start = css.find("/*", start)) {
+
+        const auto end = css.find("*/", start + 2);
+        css.replace(start, end == std::string::npos ? std::string::npos : end + 2 - start, " ");
+    }
+
+    // Innermost blocks only, so that the rules inside an @media block are read.
+    size_t previous = 0;
+    for (auto close = css.find('}'); close != std::string::npos; close = css.find('}', previous)) {
+
+        const auto open = css.rfind('{', close);
+        if (open != std::string::npos && open >= previous) {
+
+            const auto before = open == 0 ? std::string::npos : css.find_last_of("{};", open - 1);
+            const auto start = before == std::string::npos ? 0 : before + 1;
+            const auto body = css.substr(open + 1, close - open - 1);
+
+            for (const auto& selector : utils::split(css.substr(start, open - start), ',')) {
+
+                parseDeclarations(body, styleSheets[utils::trim(selector)]);
+            }
+        }
+
+        previous = close + 1;
+    }
+}
+
+void SVGLoader::Impl::applyStyleSheetRules(const std::string& selector, Declarations& declarations) const {
 
     const auto it = styleSheets.find(selector);
     if (it == styleSheets.end()) return;
 
-    for (const auto& kv : it->second) {
-        const auto& key = kv.first;
-        const auto& val = kv.second;
+    for (const auto& [key, value] : it->second) {
 
-        if (key == "fill") {
-            style.fill = val;
-        } else if (key == "fill-rule") {
-            style.fillRule = val;
-        } else if (key == "fill-opacity") {
-            style.fillOpacity = clamp(std::stof(val));
-        } else if (key == "stroke") {
-            style.stroke = val;
-        } else if (key == "stroke-opacity") {
-            style.strokeOpacity = clamp(std::stof(val));
-        } else if (key == "stroke-linejoin") {
-            style.strokeLineJoin = val;
-        } else if (key == "stroke-linecap") {
-            style.strokeLineCap = val;
-        } else if (key == "stroke-width") {
-            style.strokeWidth = positive(parseFloatWithUnits(val));
-        } else if (key == "stroke-miter-limit") {
-            style.strokeMiterLimit = positive(parseFloatWithUnits(val));
-        } else if (key == "visibility") {
-            style.visibility = !(val == "hidden" || val == "collapse");
-        } else if (key == "opacity") {
-            style.opacity = clamp(std::stof(val));
-        }
+        declarations[key] = value;
     }
 }
 
-void SVGLoader::Impl::parseNode(const pugi::xml_node& node, Style style) {
+void SVGLoader::Impl::parseNode(const pugi::xml_node& node, const Style& style) {
 
     if (node.type() != pugi::xml_node_type::node_element) return;
 
-    const auto transform = getNodeTransform(node);
+    const auto depth = transformStack.size();
+
+    // A malformed value costs its element and what is inside it, not the file.
+    try {
+
+        parseElement(node, style);
+
+    } catch (const std::exception& e) {
+
+        THREEPP_LOG(svg::kLogSvg, Warn) << "<" << node.name() << "> is skipped: " << e.what();
+    }
+
+    transformStack.resize(depth);
+
+    if (depth > 0) {
+
+        currentTransform.copy(transformStack.back());
+
+    } else {
+
+        currentTransform.identity();
+    }
+}
+
+void SVGLoader::Impl::parseElement(const pugi::xml_node& node, Style style) {
+
+    pushNodeTransform(node);
 
     bool traverseChildNodes = true;
 
@@ -958,11 +1060,6 @@ void SVGLoader::Impl::parseNode(const pugi::xml_node& node, Style style) {
     if (nodeName == "svg") {
 
         style = parseStyle(node, style);
-
-    } else if (nodeName == "style") {
-
-        parseStyleSheet(node);
-        traverseChildNodes = false;
 
     } else if (nodeName == "g") {
 
@@ -983,12 +1080,12 @@ void SVGLoader::Impl::parseNode(const pugi::xml_node& node, Style style) {
     } else if (nodeName == "polygon") {
 
         style = parseStyle(node, style);
-        path = parsePolygonNode(node);
+        path = parsePointsNode(node, true);
 
     } else if (nodeName == "polyline") {
 
         style = parseStyle(node, style);
-        path = parsePolylineNode(node);
+        path = parsePointsNode(node, false);
 
     } else if (nodeName == "circle") {
 
@@ -1005,13 +1102,17 @@ void SVGLoader::Impl::parseNode(const pugi::xml_node& node, Style style) {
         style = parseStyle(node, style);
         path = parseLineNode(node);
 
-    } else if (nodeName == "defs") {
-
-        traverseChildNodes = true;
-
     } else if (nodeName == "use") {
 
-        style = parseStyle(node, style);
+        parseUse(node, parseStyle(node, style));
+        traverseChildNodes = false;
+
+    } else if (nodeName == "style" || nodeName == "defs" || nodeName == "clipPath" || nodeName == "mask" ||
+               nodeName == "symbol" || nodeName == "marker" || nodeName == "pattern") {
+
+        // Never painted where they stand: indexDocument() has read the style
+        // sheets, and <use> draws what it refers to.
+        traverseChildNodes = false;
     }
 
     if (path) {
@@ -1035,20 +1136,54 @@ void SVGLoader::Impl::parseNode(const pugi::xml_node& node, Style style) {
             parseNode(n, style);
         }
     }
+}
 
-    if (transform) {
+void SVGLoader::Impl::parseUse(const pugi::xml_node& node, const Style& style) {
 
-        transformStack.pop_back();
+    auto href = node.attribute("href");
+    if (!href) href = node.attribute("xlink:href");
 
-        if (!transformStack.empty()) {
+    const std::string reference = href.value();
+    const auto id = reference.starts_with('#') ? reference.substr(1) : std::string{};
 
-            currentTransform.copy(transformStack[transformStack.size() - 1]);
+    const auto it = ids.find(id);
+    if (it == ids.end()) {
 
-        } else {
-
-            currentTransform.identity();
-        }
+        THREEPP_LOG(svg::kLogSvg, Warn) << "<use> of '" << reference << "', which is not an element of this file, draws nothing";
+        return;
     }
+
+    const auto target = it->second;
+
+    // A use of itself or of an ancestor, directly or through other uses, would not end.
+    for (auto n = node; n; n = n.parent()) {
+
+        if (n == target) return;
+    }
+    if (usesInProgress.contains(id)) return;
+
+    if (useCount >= kMaxUses) {
+
+        THREEPP_LOG_ONCE(svg::kLogSvg, Warn) << "More than " << kMaxUses << " <use> elements; the rest draw nothing";
+        return;
+    }
+    ++useCount;
+    usesInProgress.insert(id);
+
+    if (std::string_view(target.name()) == "symbol") {
+
+        const auto symbolStyle = parseStyle(target, style);
+        for (const auto& child : target.children()) {
+
+            parseNode(child, symbolStyle);
+        }
+
+    } else {
+
+        parseNode(target, style);
+    }
+
+    usesInProgress.erase(id);
 }
 
 float SVGLoader::Impl::parseFloatWithUnits(float value, const std::string& theUnit) const {
@@ -1078,37 +1213,26 @@ float SVGLoader::Impl::parseFloatWithUnits(float value, const std::string& theUn
 
 float SVGLoader::Impl::parseFloatWithUnits(const std::string& str) const {
 
-    std::string theUnit = "px";
-
-    float value{0};
-
-    if (!utils::isNumber(str)) {
-
-        for (unsigned i = 0, n = units.size(); i < n; i++) {
-
-            const auto& u = units[i];
-
-            if (utils::endsWith(str, u)) {
-
-                theUnit = u;
-                value = std::stof(str.substr(0, str.size() - u.size()));
-                break;
-            }
-        }
-
-    } else {
-
-        value = std::stof(str);
-    }
-
-    return parseFloatWithUnits(value, theUnit);
+    return parseLength(str).value_or(0.f);
 }
 
-std::optional<Matrix3> SVGLoader::Impl::getNodeTransform(const pugi::xml_node& node) {
+std::optional<float> SVGLoader::Impl::parseLength(const std::string& str) const {
+
+    const auto number = parseNumber(str);
+    if (!number) return std::nullopt;
+
+    const auto& [value, unit] = *number;
+    if (unit.empty()) return parseFloatWithUnits(value);
+    if (std::ranges::find(units, unit) == units.end()) return std::nullopt;
+
+    return parseFloatWithUnits(value, unit);
+}
+
+void SVGLoader::Impl::pushNodeTransform(const pugi::xml_node& node) {
 
     if (!(node.attribute("transform") || (std::string(node.name()) == "use" && (node.attribute("x") || node.attribute("y"))))) {
 
-        return std::nullopt;
+        return;
     }
 
     auto transform = parseNodeTransform(node);
@@ -1120,8 +1244,6 @@ std::optional<Matrix3> SVGLoader::Impl::getNodeTransform(const pugi::xml_node& n
 
     currentTransform.copy(transform);
     transformStack.emplace_back(transform);
-
-    return transform;
 }
 
 Matrix3 SVGLoader::Impl::parseNodeTransform(const pugi::xml_node& node) const {
@@ -1135,8 +1257,8 @@ Matrix3 SVGLoader::Impl::parseNodeTransform(const pugi::xml_node& node) const {
 
     if (std::string(node.name()) == "use" && (node.attribute("x") || node.attribute("y"))) {
 
-        const auto tx = parseFloatWithUnits(node.attribute("x").value());
-        const auto ty = parseFloatWithUnits(node.attribute("y").value());
+        const auto tx = parseFloatWithUnits(node.attribute("x").as_string("0"));
+        const auto ty = parseFloatWithUnits(node.attribute("y").as_string("0"));
 
         transform.translate(tx, ty);
     }
@@ -1167,7 +1289,7 @@ Matrix3 SVGLoader::Impl::parseNodeTransform(const pugi::xml_node& node) const {
                     if (!array.empty()) {
 
                         const auto tx = array[0];
-                        auto ty = tx;
+                        auto ty = 0.f;
 
                         if (array.size() >= 2) {
 
@@ -1309,26 +1431,19 @@ ShapePath SVGLoader::Impl::parseRectNode(const pugi::xml_node& node) const {
     return path;
 }
 
-ShapePath SVGLoader::Impl::parsePolygonNode(const pugi::xml_node& node) const {
+ShapePath SVGLoader::Impl::parsePointsNode(const pugi::xml_node& node, bool close) const {
 
-    const static std::regex regex{R"((-?[+\d\.?]+)[,|\s](-?[\d\.?]+))"};
+    // Separated as in path data. A last number without a partner is dropped.
+    const auto numbers = svg::parseFloats(node.attribute("points").value());
 
     ShapePath path;
 
-    std::string points = node.attribute("points").value();
+    for (size_t i = 0; i + 1 < numbers.size(); i += 2) {
 
-    int index = 0;
-    for (auto it = std::sregex_iterator(points.begin(), points.end(), regex); it != std::sregex_iterator(); ++it) {
+        const auto x = parseFloatWithUnits(numbers[i]);
+        const auto y = parseFloatWithUnits(numbers[i + 1]);
 
-        const std::smatch& m = *it;
-
-        std::string a = m[1].str();
-        std::string b = m[2].str();
-
-        const auto x = parseFloatWithUnits(a);
-        const auto y = parseFloatWithUnits(b);
-
-        if (index == 0) {
+        if (i == 0) {
 
             path.moveTo(x, y);
 
@@ -1336,47 +1451,9 @@ ShapePath SVGLoader::Impl::parsePolygonNode(const pugi::xml_node& node) const {
 
             path.lineTo(x, y);
         }
-
-        ++index;
     }
 
-    path.currentPath->autoClose = true;
-
-    return path;
-}
-
-ShapePath SVGLoader::Impl::parsePolylineNode(const pugi::xml_node& node) const {
-
-    const static std::regex regex{R"((-?[\d\.?]+)[,|\s](-?[\d\.?]+))"};
-
-    ShapePath path;
-
-    std::string points = node.attribute("points").value();
-
-    int index = 0;
-    for (auto it = std::sregex_iterator(points.begin(), points.end(), regex); it != std::sregex_iterator(); ++it) {
-
-        const std::smatch& m = *it;
-
-        std::string a = m[1].str();
-        std::string b = m[2].str();
-
-        const auto x = parseFloatWithUnits(a);
-        const auto y = parseFloatWithUnits(b);
-
-        if (index == 0) {
-
-            path.moveTo(x, y);
-
-        } else {
-
-            path.lineTo(x, y);
-        }
-
-        ++index;
-    }
-
-    path.currentPath->autoClose = false;
+    if (path.currentPath) path.currentPath->autoClose = close;
 
     return path;
 }
@@ -1429,96 +1506,63 @@ ShapePath SVGLoader::Impl::parseLineNode(const pugi::xml_node& node) const {
 
 SVGLoader::Style SVGLoader::Impl::parseStyle(const pugi::xml_node& node, Style style) const {
 
-    std::unordered_map<std::string, std::string> stylesheetStyles;
+    // The cascade, weakest first: presentation attributes, style sheet rules (by
+    // specificity), the style attribute. Only the winning value is read.
+    Declarations declarations;
 
-    if (node.attribute("class")) {
-        std::string classAttr = node.attribute("class").as_string();
-        const auto classes = utils::split(classAttr, ' ');
-        for (auto& c : classes) {
-            const auto cls = utils::trim(c);
-            if (!cls.empty()) {
-                const std::string selector = "." + cls;
-                applyStyleSheetRules(selector, style);
-            }
-        }
+    for (const auto* property : kStyleProperties) {
+
+        if (const auto attribute = node.attribute(property)) declarations[property] = utils::trim(attribute.value());
     }
 
-    if (node.attribute("id")) {
-        style.id = node.attribute("id").value();
-        const std::string selector = std::string("#") + utils::trim(node.attribute("id").as_string());
-        applyStyleSheetRules(selector, style);
+    const std::string tag = node.name();
+
+    std::vector<std::string> classes;
+    std::istringstream classList{node.attribute("class").value()};
+    for (std::string cls; classList >> cls;) classes.emplace_back("." + cls);
+
+    for (const auto& cls : classes) applyStyleSheetRules(cls, declarations);
+    for (const auto& cls : classes) applyStyleSheetRules(tag + cls, declarations);
+
+    if (const auto attribute = node.attribute("id")) {
+
+        style.id = attribute.value();
+
+        const auto selector = "#" + utils::trim(style.id);
+        applyStyleSheetRules(selector, declarations);
+        applyStyleSheetRules(tag + selector, declarations);
     }
 
-    if (node.attribute("style")) {
-        auto a = node.attribute("style");
-        auto components = utils::split(a.as_string(), ';');
-        for (const auto& c : components) {
-            auto value = utils::split(utils::trim(c), ':');
-            if (value.size() == 2) {
+    parseDeclarations(node.attribute("style").value(), declarations);
 
-                auto key = utils::trim(value[0]);
-                auto strValue = utils::trim(value[1]);
+    // "inherit", and a value that cannot be read, leave the parent's value.
+    const auto find = [&](const char* property) -> const std::string* {
+        const auto it = declarations.find(property);
+        if (it == declarations.end() || it->second.empty() || it->second == "inherit") return nullptr;
+        return &it->second;
+    };
 
-                if (key == "fill") {
-                    style.fill = strValue;
-                } else if (key == "fill-rule") {
-                    style.fillRule = strValue;
-                } else if (key == "fill-opacity") {
-                    style.fillOpacity = clamp(std::stof(strValue));
-                } else if (key == "stroke") {
-                    style.stroke = strValue;
-                } else if (key == "stroke-opacity") {
-                    style.strokeOpacity = clamp(std::stof(strValue));
-                } else if (key == "stroke-linejoin") {
-                    style.strokeLineJoin = strValue;
-                } else if (key == "stroke-linecap") {
-                    style.strokeLineCap = strValue;
-                } else if (key == "stroke-width") {
-                    style.strokeWidth = positive(std::stof(strValue));
-                } else if (key == "stroke-miter-limit") {
-                    style.strokeMiterLimit = positive(std::stof(strValue));
-                } else if (key == "visibility") {
-                    style.visibility = !(strValue == "hidden" || strValue == "collapse");
-                }
-            }
-        }
+    if (const auto v = find("fill")) style.fill = *v;
+    if (const auto v = find("fill-rule")) style.fillRule = *v;
+    if (const auto v = find("stroke")) style.stroke = *v;
+    if (const auto v = find("stroke-linejoin")) style.strokeLineJoin = *v;
+    if (const auto v = find("stroke-linecap")) style.strokeLineCap = *v;
+    if (const auto v = find("visibility")) style.visibility = !(*v == "hidden" || *v == "collapse");
+
+    if (const auto v = find("fill-opacity")) style.fillOpacity = parseOpacity(*v).value_or(style.fillOpacity);
+    if (const auto v = find("stroke-opacity")) style.strokeOpacity = parseOpacity(*v).value_or(style.strokeOpacity);
+
+    // opacity is the element's own, so it compounds with the ancestors'.
+    if (const auto v = find("opacity")) style.opacity *= parseOpacity(*v).value_or(1.f);
+
+    if (const auto v = find("stroke-width")) {
+
+        if (const auto width = parseLength(*v)) style.strokeWidth = std::max(0.f, *width);
     }
 
-    if (node.attribute("fill")) {
-        style.fill = node.attribute("fill").as_string();
-    }
-    if (node.attribute("fill-rule")) {
-        style.fillRule = node.attribute("fill-rule").as_string();
-    }
-    if (node.attribute("stroke")) {
-        style.stroke = node.attribute("stroke").as_string();
-    }
-    if (node.attribute("stroke-linejoin")) {
-        style.strokeLineJoin = node.attribute("stroke-linejoin").as_string();
-    }
-    if (node.attribute("stroke-linecap")) {
-        style.strokeLineCap = node.attribute("stroke-linecap").as_string();
-    }
+    if (const auto v = find("stroke-miterlimit")) {
 
-    if (node.attribute("opacity")) {
-        style.opacity = clamp(node.attribute("opacity").as_float());
-    }
-    if (node.attribute("fill-opacity")) {
-        style.fillOpacity = clamp(node.attribute("fill-opacity").as_float());
-    }
-    if (node.attribute("stroke-opacity")) {
-        style.strokeOpacity = clamp(node.attribute("stroke-opacity").as_float());
-    }
-    if (node.attribute("stroke-width")) {
-        style.strokeWidth = positive(node.attribute("stroke-width").as_float());
-    }
-    if (node.attribute("stroke-miter-limit")) {
-        style.strokeMiterLimit = positive(node.attribute("stroke-miter-limit").as_float());
-    }
-
-    if (node.attribute("visibility")) {
-        const std::string vis = utils::trim(node.attribute("visibility").as_string());
-        style.visibility = !(vis == "hidden" || vis == "collapse");
+        if (const auto limit = parseNumber(*v)) style.strokeMiterLimit = std::max(0.f, limit->first);
     }
 
     return style;
@@ -1531,28 +1575,34 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
     Vector2 point;
     Vector2 control;
 
-    Vector2 firstPoint;
-    bool isFirstPoint = true;
-    bool doSetFirstPoint = false;
+    Vector2 firstPoint;// of the current subpath, where closepath returns to
 
     const std::string d = node.attribute("d").value();
 
-    const static std::regex r{"[a-df-z][^a-df-z]*", std::regex::icase};
+    // A command is a letter and what follows up to the next one. 'e' is not a
+    // command letter: it belongs to a number's exponent.
+    const auto nextCommand = [&d](size_t from) {
+        for (; from < d.size(); ++from) {
+            const char c = d[from];
+            if (((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) && c != 'e' && c != 'E') break;
+        }
+        return from;
+    };
 
-    for (auto i = std::sregex_iterator(d.begin(), d.end(), r);
-         i != std::sregex_iterator(); ++i) {
+    for (size_t start = nextCommand(0), end = 0; start < d.size(); start = end) {
 
-        const std::smatch& m = *i;
+        end = nextCommand(start + 1);
 
-        std::string command = m.str();
+        const std::string command = d.substr(start, end - start);
 
         const auto type = command[0];
         const auto data = utils::trim(command.substr(1));
 
-        if (isFirstPoint) {
+        // Without a moveto there is no point to draw from.
+        if (path.subPaths.empty() && type != 'M' && type != 'm') {
 
-            doSetFirstPoint = true;
-            isFirstPoint = false;
+            THREEPP_LOG(svg::kLogSvg, Warn) << "Path data that does not start with a moveto draws nothing";
+            break;
         }
 
         std::vector<float> numbers;
@@ -1560,7 +1610,7 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
         switch (type) {
 
             case 'M':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 2) {
 
                     point.x = numbers[j + 0];
@@ -1571,49 +1621,41 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     if (j == 0) {
 
                         path.moveTo(point.x, point.y);
+                        firstPoint.copy(point);
 
                     } else {
 
                         path.lineTo(point.x, point.y);
-                    }
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    }                }
 
                 break;
 
             case 'H':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j++) {
 
                     point.x = numbers[j];
                     control.x = point.x;
                     control.y = point.y;
-                    path.lineTo(point.x, point.y);
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    path.lineTo(point.x, point.y);                }
 
                 break;
 
             case 'V':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j++) {
 
                     point.y = numbers[j];
                     control.x = point.x;
                     control.y = point.y;
-                    path.lineTo(point.x, point.y);
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    path.lineTo(point.x, point.y);                }
 
                 break;
 
             case 'L':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 2) {
 
@@ -1621,15 +1663,12 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     point.y = numbers[j + 1];
                     control.x = point.x;
                     control.y = point.y;
-                    path.lineTo(point.x, point.y);
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    path.lineTo(point.x, point.y);                }
 
                 break;
 
             case 'C':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 6) {
 
@@ -1643,15 +1682,12 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     control.x = numbers[j + 2];
                     control.y = numbers[j + 3];
                     point.x = numbers[j + 4];
-                    point.y = numbers[j + 5];
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    point.y = numbers[j + 5];                }
 
                 break;
 
             case 'S':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 4) {
 
@@ -1665,15 +1701,12 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     control.x = numbers[j + 0];
                     control.y = numbers[j + 1];
                     point.x = numbers[j + 2];
-                    point.y = numbers[j + 3];
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    point.y = numbers[j + 3];                }
 
                 break;
 
             case 'Q':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 4) {
 
@@ -1685,15 +1718,12 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     control.x = numbers[j + 0];
                     control.y = numbers[j + 1];
                     point.x = numbers[j + 2];
-                    point.y = numbers[j + 3];
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    point.y = numbers[j + 3];                }
 
                 break;
 
             case 'T':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 2) {
 
@@ -1707,15 +1737,12 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     control.x = rx;
                     control.y = ry;
                     point.x = numbers[j + 0];
-                    point.y = numbers[j + 1];
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    point.y = numbers[j + 1];                }
 
                 break;
 
             case 'A':
-                numbers = svg::parseFloats(data, {3, 4}, 7);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 7) {
 
@@ -1728,15 +1755,12 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     control.x = point.x;
                     control.y = point.y;
                     svg::parseArcCommand(
-                            path, numbers[j], numbers[j + 1], numbers[j + 2], numbers[j + 3], numbers[j + 4], start, point);
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                            path, numbers[j], numbers[j + 1], numbers[j + 2], numbers[j + 3], numbers[j + 4], start, point);                }
 
                 break;
 
             case 'm':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 2) {
 
@@ -1748,49 +1772,41 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     if (j == 0) {
 
                         path.moveTo(point.x, point.y);
+                        firstPoint.copy(point);
 
                     } else {
 
                         path.lineTo(point.x, point.y);
-                    }
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    }                }
 
                 break;
 
             case 'h':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j++) {
 
                     point.x += numbers[j];
                     control.x = point.x;
                     control.y = point.y;
-                    path.lineTo(point.x, point.y);
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    path.lineTo(point.x, point.y);                }
 
                 break;
 
             case 'v':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j++) {
 
                     point.y += numbers[j];
                     control.x = point.x;
                     control.y = point.y;
-                    path.lineTo(point.x, point.y);
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    path.lineTo(point.x, point.y);                }
 
                 break;
 
             case 'l':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 2) {
 
@@ -1798,15 +1814,12 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     point.y += numbers[j + 1];
                     control.x = point.x;
                     control.y = point.y;
-                    path.lineTo(point.x, point.y);
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    path.lineTo(point.x, point.y);                }
 
                 break;
 
             case 'c':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 6) {
 
@@ -1820,15 +1833,12 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     control.x = point.x + numbers[j + 2];
                     control.y = point.y + numbers[j + 3];
                     point.x += numbers[j + 4];
-                    point.y += numbers[j + 5];
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    point.y += numbers[j + 5];                }
 
                 break;
 
             case 's':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 4) {
 
@@ -1842,15 +1852,12 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     control.x = point.x + numbers[j + 0];
                     control.y = point.y + numbers[j + 1];
                     point.x += numbers[j + 2];
-                    point.y += numbers[j + 3];
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    point.y += numbers[j + 3];                }
 
                 break;
 
             case 'q':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 4) {
 
@@ -1862,15 +1869,12 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     control.x = point.x + numbers[j + 0];
                     control.y = point.y + numbers[j + 1];
                     point.x += numbers[j + 2];
-                    point.y += numbers[j + 3];
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    point.y += numbers[j + 3];                }
 
                 break;
 
             case 't':
-                numbers = svg::parseFloats(data);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 2) {
 
@@ -1884,15 +1888,12 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     control.x = rx;
                     control.y = ry;
                     point.x = point.x + numbers[j + 0];
-                    point.y = point.y + numbers[j + 1];
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                    point.y = point.y + numbers[j + 1];                }
 
                 break;
 
             case 'a':
-                numbers = svg::parseFloats(data, {3, 4}, 7);
+                numbers = pathNumbers(type, data);
 
                 for (unsigned j = 0, jl = numbers.size(); j < jl; j += 7) {
 
@@ -1905,10 +1906,7 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     control.x = point.x;
                     control.y = point.y;
                     svg::parseArcCommand(
-                            path, numbers[j], numbers[j + 1], numbers[j + 2], numbers[j + 3], numbers[j + 4], start, point);
-
-                    if (j == 0 && doSetFirstPoint) firstPoint.copy(point);
-                }
+                            path, numbers[j], numbers[j + 1], numbers[j + 2], numbers[j + 3], numbers[j + 4], start, point);                }
 
                 break;
 
@@ -1921,7 +1919,6 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
                     // Reset point to beginning of Path
                     point.copy(firstPoint);
                     path.currentPath->currentPoint.copy(point);
-                    isFirstPoint = true;
                 }
 
                 break;
@@ -1929,8 +1926,6 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
             default:
                 THREEPP_LOG(svg::kLogSvg, Warn) << "Path command '" << command << "' is not supported and is skipped";
         }
-
-        doSetFirstPoint = false;
     }
 
     return path;

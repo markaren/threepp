@@ -40,6 +40,19 @@ namespace threepp {
             return std::make_shared<Text2D>(opts, str, material);
         }
 
+        void copy(const Object3D& source, bool recursive = true) override {
+
+            Mesh::copy(source, recursive);
+
+            if (const auto text = dynamic_cast<const Text2D*>(&source)) options = text->options;
+        }
+
+    protected:
+        std::shared_ptr<Object3D> createDefault() override {
+
+            return create(options);
+        }
+
     private:
         TextGeometry::Options options;
     };
@@ -67,6 +80,18 @@ namespace threepp {
 
             return std::make_shared<Text3D>(opts, str, material);
         }
+
+    protected:
+        std::shared_ptr<Object3D> createDefault() override {
+
+            // The options name their font by reference, so none are kept: the
+            // copy takes the geometry as it is.
+            return std::shared_ptr<Text3D>(new Text3D(geometry_, material()));
+        }
+
+    private:
+        Text3D(const std::shared_ptr<BufferGeometry>& geometry, const std::shared_ptr<Material>& material)
+            : Mesh(geometry, material) {}
     };
 
 }// namespace threepp

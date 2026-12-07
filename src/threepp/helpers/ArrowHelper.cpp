@@ -88,3 +88,28 @@ std::shared_ptr<ArrowHelper> ArrowHelper::create(Vector3 dir, Vector3 origin, fl
 
     return std::shared_ptr<ArrowHelper>(new ArrowHelper(dir, origin, length, color, headLength, headWidth));
 }
+
+void ArrowHelper::copy(const Object3D& source, bool recursive) {
+
+    Object3D::copy(source, recursive);
+
+    if (const auto arrow = dynamic_cast<const ArrowHelper*>(&source)) {
+
+        // Each part takes the source's transform, flags and a copy of its
+        // material, so setColor on one arrow leaves the other alone.
+        line->Object3D::copy(*arrow->line, false);
+        line->setMaterial(arrow->line->material()->clone());
+        cone->Object3D::copy(*arrow->cone, false);
+        cone->setMaterial(arrow->cone->material()->clone());
+    }
+}
+
+bool ArrowHelper::isOwnPart(const Object3D& child) const {
+
+    return &child == line.get() || &child == cone.get();
+}
+
+std::shared_ptr<Object3D> ArrowHelper::createDefault() {
+
+    return create();
+}
