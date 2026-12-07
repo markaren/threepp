@@ -2279,7 +2279,7 @@ namespace threepp_py {
                 .def_property("virtualized_geometry",
                               [](PyVulkanRenderer& r) { return r.native().virtualizedGeometry(); },
                               [](PyVulkanRenderer& r, bool v) { r.native().setVirtualizedGeometry(v); },
-                              "Static opaque meshes (and instanced meshes) with enough triangles are cut into clusters with a hierarchy of simplified levels, built on worker threads, and the primary view draws only the clusters in its frustum, at the level whose error is at most virtualized_error_px: the triangles drawn follow the pixels, not the triangles in the scene. Until a mesh's hierarchy is built it draws the ordinary way. Secondary views, sensors, shadow maps and all rays keep the full-resolution mesh. Not used on a frame with occlusion culling. THREEPP_VULKAN_NO_CLUSTERS=1 starts it off.")
+                              "Static opaque meshes (and instanced meshes) with enough triangles are cut into clusters with a hierarchy of simplified levels, built on worker threads, and the primary view draws only the clusters in its frustum, at the level whose error is at most virtualized_error_px: the triangles drawn follow the pixels, not the triangles in the scene. Until a mesh's hierarchy is built it draws the ordinary way. Secondary views, sensors, shadow maps and all rays keep the full-resolution mesh. Works with occlusion_culling and overlays; not with gpu_instances (virtualized_stats counts the frames drawn the ordinary way). On by default; False draws every mesh from its own triangles.")
                 .def_property("virtualized_error_px",
                               [](PyVulkanRenderer& r) { return r.native().virtualizedErrorPx(); },
                               [](PyVulkanRenderer& r, float v) { r.native().setVirtualizedErrorPx(v); },
@@ -2288,10 +2288,6 @@ namespace threepp_py {
                               [](PyVulkanRenderer& r) { return r.native().virtualizedMinTriangles(); },
                               [](PyVulkanRenderer& r, unsigned int v) { r.native().setVirtualizedMinTriangles(v); },
                               "A mesh is virtualized when its triangles times its instances reach this number (default 20000) and it has at least 256 triangles.")
-                .def_property("virtualized_simplification",
-                              [](PyVulkanRenderer& r) { return r.native().virtualizedSimplification(); },
-                              [](PyVulkanRenderer& r, bool v) { r.native().setVirtualizedSimplification(v); },
-                              "Build hierarchies with simplified levels (True), or level 0 alone (False). Meshes built under the other setting are not rebuilt.")
                 .def_property("virtualized_cache_dir",
                               [](PyVulkanRenderer& r) { return r.native().virtualizedCacheDir(); },
                               [](PyVulkanRenderer& r, const std::string& v) { r.native().setVirtualizedCacheDir(v); },
@@ -2322,11 +2318,12 @@ namespace threepp_py {
                                            d["threads_culled"] = s.threadsCulled;
                                            d["list_overflows"] = s.listOverflows;
                                            d["ceiling_fallbacks"] = s.ceilingFallbacks;
+                                           d["standard_frames"] = s.standardFrames;
                                            d["build_seconds"] = s.buildSeconds;
                                            d["upload_seconds"] = s.uploadSeconds;
                                            return d;
                                        },
-                                       "What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory of the hierarchies and of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out) and ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way).")
+                                       "What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory of the hierarchies and of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way) and standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback).")
                 .def_property("cutout_ray_distance",
                               [](PyVulkanRenderer& r) { return r.native().cutoutRayDistance(); },
                               [](PyVulkanRenderer& r, float v) { r.native().setCutoutRayDistance(v); },

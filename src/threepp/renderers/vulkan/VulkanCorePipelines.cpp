@@ -2149,10 +2149,18 @@ void VulkanRenderer::Impl::createOverlayPipeline() {
                       "vkAllocateDescriptorSets(overlayDepthImport)");
                 overlayDepthImportSerials_.fill(0u);
 
+                // The projection's depth terms and how far to push the depth back (overlay_depth_import.frag's
+                // ImportPush: a frame that draws virtualized geometry).
+                VkPushConstantRange iPcr{};
+                iPcr.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+                iPcr.offset     = 0;
+                iPcr.size       = 32;
                 VkPipelineLayoutCreateInfo iPlci{};
-                iPlci.sType          = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-                iPlci.setLayoutCount = 1;
-                iPlci.pSetLayouts    = &overlayDepthImportSetLayout_;
+                iPlci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+                iPlci.setLayoutCount         = 1;
+                iPlci.pSetLayouts            = &overlayDepthImportSetLayout_;
+                iPlci.pushConstantRangeCount = 1;
+                iPlci.pPushConstantRanges    = &iPcr;
                 check(vkCreatePipelineLayout(ctx->device(), &iPlci, nullptr, &overlayDepthImportLayout_),
                       "vkCreatePipelineLayout(overlayDepthImport)");
 

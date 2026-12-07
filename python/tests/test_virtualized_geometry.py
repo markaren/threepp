@@ -86,7 +86,6 @@ def test_defaults(renderer):
     assert renderer.virtualized_geometry is True
     assert renderer.virtualized_error_px == pytest.approx(1.0)
     assert renderer.virtualized_min_triangles == 20000
-    assert renderer.virtualized_simplification is True
 
 
 def test_small_meshes_are_not_virtualized(renderer):
@@ -242,6 +241,69 @@ def test_a_draw_range_that_stops_short_is_drawn_from_the_meshs_own_triangles(ren
     assert renderer.virtualized_stats["runs_drawn"] == 1
 
 
+def test_with_occlusion_culling_the_clusters_draw_and_the_picture_is_the_same(renderer):
+    """Occlusion culling draws last frame's visible set, builds a depth pyramid from it, tests the other records against it
+    and draws the newly visible. The virtualized meshes have no command for it; their clusters are drawn in the first
+    phase, so the pyramid holds them. It used to turn the cluster path off for the whole frame. A small box (too small to
+    be virtualized) stands half behind the sphere, so the second phase has something to test against the clusters."""
+    scene = sphere_scene()
+    box_material = tp.MeshStandardMaterial()
+    box_material.color = 0x3060c0
+    box = tp.Mesh(tp.BoxGeometry(0.6, 0.6, 0.6), box_material)
+    box.position.set(0.9, -0.4, -0.9)
+    scene.add(box)
+    cam = camera(5.0)
+    renderer.virtualized_geometry = True
+    ready(renderer, scene, cam)
+    plain = aovs(renderer, scene, cam)
+    runs = renderer.virtualized_stats["runs_drawn"]
+    standard_before = renderer.virtualized_stats["standard_frames"]
+    assert runs >= 2
+    renderer.occlusion_culling = True
+    try:
+        frames(renderer, scene, cam, 6)  # the visible set of the first frames settles
+        culled = aovs(renderer, scene, cam)
+        st = renderer.virtualized_stats
+    finally:
+        renderer.occlusion_culling = False
+    assert st["runs_drawn"] == runs
+    assert st["standard_frames"] == standard_before
+    assert np.array_equal(plain["instance_ids"], culled["instance_ids"])
+    assert psnr(plain["rgb"], culled["rgb"]) > 40.0
+
+
+def test_a_grid_on_a_virtualized_ground_keeps_the_cluster_path_and_shows_its_lines(renderer):
+    """Lines, sprites and overlay meshes are drawn against an overlay depth that is otherwise the scene drawn a second time
+    from its commands, which the virtualized meshes do not have: any line in view (a GridHelper is enough) used to turn
+    the cluster path off for the whole frame. On a frame that draws clusters the overlay depth is the G-buffer's, pushed
+    back by what the cut may be off, so a grid lying on the ground shows. The grid's pixels: where the standard picture
+    with the grid differs from it without; the picture drawn from clusters must have the grid at nearly all of them."""
+    scene = sphere_scene()
+    cam = camera(5.0)
+    grid = tp.GridHelper(40, 40, tp.Color(0xff2020), tp.Color(0xff2020))
+    grid.position.y = -1.0  # on the ground
+    renderer.virtualized_geometry = False
+    no_grid = aovs(renderer, scene, cam)
+    scene.add(grid)
+    with_grid = aovs(renderer, scene, cam)
+    renderer.virtualized_geometry = True
+    ready(renderer, scene, cam)
+    standard_before = renderer.virtualized_stats["standard_frames"]
+    clusters = aovs(renderer, scene, cam)
+    st = renderer.virtualized_stats
+    assert st["runs_drawn"] >= 2  # the sphere and the ground, with the grid in view
+    assert st["standard_frames"] == standard_before
+
+    def differs(a, b):
+        d = np.abs(a["rgb"].reshape(H, W, 3).astype(np.int32) - b["rgb"].reshape(H, W, 3).astype(np.int32))
+        return d.max(axis=2) > 24
+
+    lines = differs(with_grid, no_grid)
+    assert np.count_nonzero(lines) > 500, np.count_nonzero(lines)  # the grid is in view, as set up
+    shown = np.count_nonzero(lines & differs(clusters, no_grid)) / np.count_nonzero(lines)
+    assert shown > 0.9, shown
+
+
 def relief(x, z):
     """A quarter of a metre of gentle relief, wavelengths of 6 to 16 m."""
     return 0.25 * (np.sin(x * 2.0 * math.pi / 12.0) * np.cos(z * 2.0 * math.pi / 15.6)
@@ -253,8 +315,7 @@ def test_a_small_shadow_on_a_virtualized_ground_is_as_long_as_the_standard_one(r
     metre: of a ground with some relief the cut is the smoother surface, and a ray that starts on it starts inside the
     traced one in patches (blotches of shadow); one lifted off it by that error starts above the 4 m boxes' shadows, which
     come out thin. The shade finds the traced surface under each pixel and starts there. Pixels in shadow, clusters against
-    the standard path: the lift alone (THREEPP_VK_VGEO_SNAP=0) has a seventh of them, no correction (and
-    THREEPP_VK_VGEO_LIFT=0) thirty times as many."""
+    the standard path: a lift alone had a seventh of them, no correction thirty times as many."""
     if not renderer.ray_tracing:
         pytest.skip("shadows are ray traced")
     scene = lit_scene()

@@ -566,7 +566,7 @@ void VulkanRenderer::Impl::recordGbufferRaster(VkCommandBuffer cb) {
                 recordRasterGbufPassInternal(cb, currentFrame, occlB, occlFb,
                                              occlMsaa,
                                              occl_->phase2Buffer(), /*clear=*/false,
-                                             /*particles=*/false);
+                                             /*particles=*/false, /*clusters=*/false);
             } else {
                 recordRasterGbufPass(cb, currentFrame);
             }
@@ -1075,6 +1075,26 @@ void VulkanRenderer::Impl::recordOverlayDepthImport(VkCommandBuffer cb) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayDepthImportPipeline_);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayDepthImportLayout_, 0, 1,
                                     &overlayDepthImportSets_[currentFrame], 0, nullptr);
+            // overlay_depth_import.frag's ImportPush. On a frame that draws virtualized geometry the depth is pushed
+            // back by the cut's error and a pixel and a half (the jitter, the resampling), at its distance; else as
+            // it is.
+            struct ImportPush {
+                float depthRow[4];
+                float pixWorld;
+                float pushPx;
+                float pad[2];
+            } ip{};
+            static_assert(sizeof(ImportPush) == 32, "overlay_depth_import.frag ImportPush drift");
+            if (overlayImportsForClusters() && view().camera) {
+                const auto& e = reverseZVk(view().camera->projectionMatrix).elements;// column-major
+                ip.depthRow[0] = e[10];
+                ip.depthRow[1] = e[14];
+                ip.depthRow[2] = e[11];
+                ip.depthRow[3] = e[15];
+                ip.pixWorld    = 2.f / (std::max(std::abs(e[5]), 1e-6f) * float(std::max(renderExtent().height, 1u)));
+                ip.pushPx      = vgeoRayLiftPx_ + 1.5f;
+            }
+            vkCmdPushConstants(cb, overlayDepthImportLayout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ip), &ip);
             vkCmdDraw(cb, 3, 1, 0, 0);
 }
 

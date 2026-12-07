@@ -235,13 +235,32 @@ namespace threepp {
         // Virtualized geometry (ClusterPass, plans/virtualized-geometry.md): the primary view's records of a mesh whose
         // cluster hierarchy is ready are written as ever but get no command (a plain mesh a zero-vertex one, as a
         // ParticleField's proxy does); the cluster passes draw them from runs of records, handed over in
-        // out.clusterRuns. Only on the CPU producer's kept records (the span-record path), on a frame without
-        // occlusion culling or an overlay that draws the scene from these commands.
+        // out.clusterRuns. Only on the CPU producer's kept records (the span-record path). With occlusion culling the
+        // commands it filters and tests are the other meshes': a virtualized mesh has none (a plain one a zero-vertex
+        // one, which draws nothing in either phase), and its clusters are drawn in the first phase, so the pyramid the
+        // second phase tests against holds them (recordGbufferRaster). With overlays (lines, sprites, overlay meshes)
+        // the overlay depth comes from the G-buffer's, pushed back by what the cut may be off
+        // (overlayImportsForClusters); without the import pipeline the frame draws the standard way.
         static const bool spanRecordsEnv = vulkan::env::flag("THREEPP_VK_SPAN_RECORDS", true);
         const bool gpuDrawsEarly = !vc.secondary && gpuDrawGen_ && gpuInstanceExpand_ && drawGen_ && instExpand_ && !wantOcclMeta;
-        const bool clustersOn = !vc.secondary && vgeoEnabled_ && clusterPass_ && vgeoReady_ > 0u && spanRecordsEnv &&
-                                !gpuDrawsEarly && !wantOcclMeta && !gpuDrawGenCheck_ && !overlayDepthNeedsSceneDraw() &&
+        const bool clustersReady = !vc.secondary && vgeoEnabled_ && clusterPass_ && vgeoReady_ > 0u;
+        const bool clustersOn = clustersReady && spanRecordsEnv && !gpuDrawsEarly && !gpuDrawGenCheck_ &&
+                                (overlayDepthImportPipeline_ != VK_NULL_HANDLE || !overlayDepthNeedsSceneDraw()) &&
                                 frameSerial_ >= vgeoStandardUntil_;
+        if (clustersReady && !clustersOn) {
+            // Hierarchies ready, and the frame draws the ordinary way all the same: counted, and said once, with why.
+            ++vgeoStandardFrames_;
+            if (!vgeoStandardSaid_) {
+                vgeoStandardSaid_ = true;
+                THREEPP_LOGF(vulkan::kLogGeometry, Info,
+                             "virtualized geometry: a frame drew every mesh the ordinary way (%s); counted in "
+                             "virtualized_stats standard_frames",
+                             gpuDrawsEarly || gpuDrawGenCheck_ ? "the GPU draw generation is on"
+                             : frameSerial_ < vgeoStandardUntil_ ? "the frames after one whose cluster work did not fit"
+                             : !spanRecordsEnv ? "THREEPP_VK_SPAN_RECORDS=0"
+                                               : "an overlay needs the scene's depth and the import pipeline is missing");
+            }
+        }
         if (!vc.secondary) clustersDrawThisFrame_ = false;
 
         // Skip signature: the DrawInfo/cmd/occl-meta contents are a pure
@@ -1525,7 +1544,7 @@ namespace threepp {
     void VulkanRenderer::Impl::recordRasterGbufPassInternal(VkCommandBuffer cb, uint32_t frame,
                                       VkRenderPass renderPass, VkFramebuffer fb,
                                       bool useMsaa, VkBuffer indirectBuffer,
-                                      bool clear, bool particles) {
+                                      bool clear, bool particles, bool clusters) {
         const auto& g = view().rasterGbufs[frame];
         if (fb == VK_NULL_HANDLE) return;// not initialized
 
@@ -1569,7 +1588,7 @@ namespace threepp {
         scissor.extent = gbufReg;
         vkCmdSetScissor(cb, 0, 1, &scissor);
 
-        const bool drawClusters = clustersDrawThisFrame_ && clusterPass_ && clusterPass_->active() && !view().secondary;
+        const bool drawClusters = clusters && clustersDrawThisFrame_ && clusterPass_ && clusterPass_->active() && !view().secondary;
         if (prepOut().indirectTotalDraws == 0u && !drawClusters) {
             vkCmdEndRenderPass(cb);
             return;

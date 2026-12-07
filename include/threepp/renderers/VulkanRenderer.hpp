@@ -2598,10 +2598,12 @@ namespace threepp {
         // triangles drawn follow the pixels, not the triangles in the scene. Until a mesh's hierarchy is built it
         // draws the ordinary way, and the swap happens between frames. Secondary views, sensors, shadow maps and all
         // rays keep the full-resolution mesh, so what a ray hits is what the screen shows to within the error.
-        // Not used on a frame with occlusion culling or an overlay that draws the scene.
+        // With occlusion culling the clusters are drawn in its first phase (the depth it tests the rest against holds
+        // them); overlays (lines, sprites, overlay meshes) are tested against the G-buffer's depth. Not used with
+        // the GPU draw generation (setGpuDrawGeneration); a frame drawn the ordinary way for that, or for another
+        // reason, is counted in VirtualizedStats::standardFrames.
         //
-        // ON by default for eligible meshes on this branch; THREEPP_VULKAN_NO_CLUSTERS=1 starts it off. The switch
-        // exists to judge the branch and goes once the look is approved.
+        // On by default; false draws every mesh from its own triangles, as without it.
         void setVirtualizedGeometry(bool enabled);
         [[nodiscard]] bool virtualizedGeometry() const;
         // The error a drawn cluster may show, in pixels; 0 draws level 0 only (the triangles of the mesh itself).
@@ -2610,10 +2612,6 @@ namespace threepp {
         // A mesh takes part when its triangles times its instances reach this (and it has at least 256).
         void setVirtualizedMinTriangles(std::uint32_t triangles);
         [[nodiscard]] std::uint32_t virtualizedMinTriangles() const;
-        // Hierarchies built with simplified levels (true), or level 0 alone (false: every cluster is drawn in view;
-        // identical triangles, in cluster order). Meshes built under the other setting are not rebuilt.
-        void setVirtualizedSimplification(bool enabled);
-        [[nodiscard]] bool virtualizedSimplification() const;
         // Where finished hierarchies are kept between runs (one file per content hash, builder version and parameters;
         // a scene that comes back finds its hierarchies in milliseconds instead of building them). The user cache dir
         // by default; "" turns the cache off. Applies to hierarchies started afterwards.
@@ -2641,6 +2639,8 @@ namespace threepp {
             std::uint64_t threadsCulled = 0;        // (instance, cluster) pairs the cull tested
             std::uint32_t listOverflows = 0;        // frames the lists ran out, since the start
             std::uint32_t ceilingFallbacks = 0;     // frames drawn the ordinary way because their cluster work passed what the cull addresses
+            std::uint32_t standardFrames = 0;       // frames with hierarchies ready that drew the ordinary way all the same (the GPU
+                                                    // draw generation, a ceiling fallback's standard frames), since the start
             double buildSeconds = 0.0;              // summed builder time of the landed hierarchies
             double uploadSeconds = 0.0;
         };

@@ -1387,7 +1387,14 @@ namespace threepp {
         // sprites — the jitter-exact depth it buys matters for hard-edged
         // wireframes and lines, not for a soft sprite drawn outside TAA.
         [[nodiscard]] bool overlayDepthImportsGbuffer() const {
-            return overlayDepthImportPipeline_ != VK_NULL_HANDLE && !overlayDepthNeedsSceneDraw();
+            return overlayDepthImportPipeline_ != VK_NULL_HANDLE && (overlayImportsForClusters() || !overlayDepthNeedsSceneDraw());
+        }
+        // A frame that draws virtualized geometry takes the import for every overlay: the scene's own draw has no
+        // commands for the meshes drawn from cluster cuts (and their full triangles are what the cut saved). The
+        // import pushes the depth back by what the cut may be off (overlay_depth_import.frag), so a line lying on a
+        // surface stays on it.
+        [[nodiscard]] bool overlayImportsForClusters() const {
+            return clustersDrawThisFrame_ && !view().secondary;
         }
         // The overlay content for which the prepass must draw the scene itself.
         // By default any overlay mesh, line or world sprite. With
@@ -2890,11 +2897,14 @@ namespace threepp {
         // two-phase occlusion path calls this twice over the same attachments,
         // and a field is always-draw, so without the flag every particle would
         // rasterize twice. Phase A gets them, so the HiZ built from its depth
-        // already sees the bed.
+        // already sees the bed. `clusters`: the same for the virtualized
+        // meshes' cluster draws (they have no command for the phases to
+        // filter): phase A, so the HiZ holds the terrain and the buildings
+        // the rest is tested against.
         void recordRasterGbufPassInternal(VkCommandBuffer cb, uint32_t frame,
                                           VkRenderPass renderPass, VkFramebuffer fb,
                                           bool useMsaa, VkBuffer indirectBuffer,
-                                          bool clear, bool particles = true);
+                                          bool clear, bool particles = true, bool clusters = true);
 
         // Lazily create the debug_resolve compute pipeline + descriptor set.
         void createDebugResolvePipeline();

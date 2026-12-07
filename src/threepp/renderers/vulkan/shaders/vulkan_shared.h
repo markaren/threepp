@@ -577,12 +577,10 @@ namespace threepp::vulkan {
         uint32_t shadeMode;        // 0 = dispatch A; 1 = MSAA per-sample dispatch B
         uint32_t preExpBits;       // float-bits pre-exposure baked into sceneHdr stores
         float lodTolPx;            // pixels the raster surface of a virtualized mesh may sit off the traced one; 0 = none
-        float lodSnapSlab;         // the ray that finds the traced surface spans this many times that error; 0 = it is not cast
-        float lodLiftScale;        // the lift of a ray origin that found none, as a share of 1.5 x that error
     };
-    static_assert(sizeof(ShadePush) == 92,
+    static_assert(sizeof(ShadePush) == 84,
                   "ShadePush size changed - update the GLSL mirror in this file "
-                  "and the 92-byte push range in DeferredShade::createPipeline.");
+                  "and the 84-byte push range in DeferredShade::createPipeline.");
 }
 
 #else  // GLSL
@@ -609,8 +607,6 @@ struct ShadePush {
     uint  shadeMode;
     uint  preExpBits;
     float lodTolPx;
-    float lodSnapSlab;
-    float lodLiftScale;
 };
 // Every consumer declares:
 //   layout(push_constant) uniform Pc { ShadePush pc; };

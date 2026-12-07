@@ -55,7 +55,10 @@ bool clusterSnapDrawable(int entry) {
 
 // What the pixel's own ray met (clusterSnapTrace): the nearest solid surface the rays trace, as a distance along the ray
 // (t; -1 when it met none), and its triangle: the entry (the instance custom index, which is the draw entry), the
-// primitive, its barycentrics, the face and the instance's transforms, for the shade to draw it.
+// primitive, its barycentrics, the face and the instance's transforms, for the shade to draw it. A miss leaves those
+// neutral, entry 0 as the stub's getters have it: they are read only where t says the ray met a surface, and a build
+// without ray queries (ray_query_stub.glsl, every ray misses) folds the miss's entry into those reads, where an index of
+// -1 is invalid SPIR-V.
 struct ClusterSnap {
     float  t;
     int    entry;
@@ -66,11 +69,15 @@ struct ClusterSnap {
     mat4x3 worldToObj;
 };
 
-// How far either side of the raster surface the ray is cast: slab x tolW / |n.d|, wider where the surface is seen at a
+// How far either side of the raster surface the ray is cast: 2.5 x tolW / |n.d|, wider where the surface is seen at a
 // grazing angle (n: the raster surface's normal, d: the ray's direction, tolW: the cut's error in world units there).
-float clusterSnapReach(vec3 d, vec3 n, float tolW, float slab) {
-    return slab * tolW / max(abs(dot(n, d)), 0.1);
+// 2.5: the cut is within tolW of the mesh as seen from the eye, the margin is for the smooth normal against the faces.
+float clusterSnapReach(vec3 d, vec3 n, float tolW) {
+    return 2.5 * tolW / max(abs(dot(n, d)), 0.1);
 }
+// A cut pixel whose ray met no solid surface in that stretch (a silhouette, a surface past the stretch at a grazing
+// angle) lifts its ray origins off the cut by this times tolW instead.
+const float kClusterSnapLift = 1.5;
 
 // The nearest solid surface on the pixel's own ray (origin o, unit direction d) between t0 and t1, of any entry but
 // `skip` (-1: none skipped). Every triangle in the stretch is a candidate (NoOpaque: an instance that is force-opaque
@@ -79,7 +86,7 @@ float clusterSnapReach(vec3 d, vec3 n, float tolW, float slab) {
 ClusterSnap clusterSnapTrace(vec3 o, vec3 d, float t0, float t1, int skip) {
     ClusterSnap s;
     s.t          = -1.0;
-    s.entry      = -1;
+    s.entry      = 0;
     s.prim       = 0;
     s.bary       = vec2(0.0);
     s.front      = true;

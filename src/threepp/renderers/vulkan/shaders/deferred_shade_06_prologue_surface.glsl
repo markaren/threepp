@@ -27,8 +27,8 @@
     // meets the nearest solid one: every ray from here starts on the surface it is traced against. The nearest of any
     // mesh's, not the drawn mesh's own: a road laid 5 cm over its terrain is cut apart from it, the terrain's cut can
     // show where the road's triangles are above it, and rays from under the road's triangles come back black. A ray
-    // that meets none (a silhouette, a grazing surface past the stretch) takes the lift instead: by what the cut may
-    // show, times pc.lodLiftScale. Only a pixel of such a mesh (kInstFlagClusters, set on the records the cluster passes
+    // that meets none (a silhouette, a grazing surface past the stretch) takes the lift instead: by 1.5 times what the
+    // cut may show (kClusterSnapLift). Only a pixel of such a mesh (kInstFlagClusters, set on the records the cluster passes
     // draw) is moved so: every other surface is as exact as it is without clusters.
     // The surface met is DRAWN as well, not only lit, where it hides the mesh the pixel shows: where that mesh's own
     // triangles are behind it on the ray (clusterSnapEntryOn). A car's dark headliner lies 6 cm under the roof in a mesh
@@ -43,22 +43,20 @@
     vec4        swapUvTap   = vec4(0.0);// the surface met's UV (prologue 07), no AO map
     ClusterSnap snap;
     snap.t = -1.0;
-    if (pc.lodTolPx > 0.0 && (ifClusters(idsTap.z) || pc.lodSnapSlab > 0.0)) {
+    if (pc.lodTolPx > 0.0) {
         const float lodPixWorld = (cam.camAux.x > 0.5 ? 1.0 : length(viewH.xyz / viewH.w)) * 2.0 * cam.projInverse[1][1]
                                   / max(float(pc.height), 1.0);
         const float tolW  = pc.lodTolPx * lodPixWorld;
         const float tPix  = dot(worldPos - gPrimaryOrigin, gPrimaryDir);
         const vec3  nPix  = normalize(nTap.xyz * 2.0 - 1.0);
-        const float reach = clusterSnapReach(gPrimaryDir, nPix, tolW, pc.lodSnapSlab);
+        const float reach = clusterSnapReach(gPrimaryDir, nPix, tolW);
         const int   own   = int(id - 1u);
         if (ifClusters(idsTap.z)) {
-            if (pc.lodSnapSlab > 0.0) {
-                snap = clusterSnapTrace(gPrimaryOrigin, gPrimaryDir, max(tPix - reach, 0.0), tPix + reach, -1);
-                if (snap.t > 0.0 && snap.entry != own && clusterSnapOpaque(own) && clusterSnapDrawable(snap.entry))
-                    swapSurface = clusterSnapEntryOn(gPrimaryOrigin, gPrimaryDir, snap.t, tPix + reach, own);
-            }
+            snap = clusterSnapTrace(gPrimaryOrigin, gPrimaryDir, max(tPix - reach, 0.0), tPix + reach, -1);
+            if (snap.t > 0.0 && snap.entry != own && clusterSnapOpaque(own) && clusterSnapDrawable(snap.entry))
+                swapSurface = clusterSnapEntryOn(gPrimaryOrigin, gPrimaryDir, snap.t, tPix + reach, own);
             if (snap.t > 0.0) worldPos = gPrimaryOrigin + gPrimaryDir * (snap.t - 2.0 * SHADOW_EPS);// on the eye's side of it
-            else              SHADOW_EPS = max(SHADOW_EPS, 1.5 * pc.lodLiftScale * tolW);
+            else              SHADOW_EPS = max(SHADOW_EPS, kClusterSnapLift * tolW);
         } else if (clusterSnapOpaque(own)) {
             snap = clusterSnapTrace(gPrimaryOrigin, gPrimaryDir, max(tPix - reach, 0.0), tPix - 2.0 * SHADOW_EPS, own);
             swapSurface = snap.t > 0.0 && clusterSnapDrawable(snap.entry);

@@ -6,8 +6,8 @@ frustum at the level whose error is at most about a pixel, so the triangles draw
 the triangles in the scene. A scene of 64 M unique triangles draws in about the time a scene of 1.5 M did,
 and 100 000 instances of a 1 472-triangle mesh in about 5 ms.
 
-It is on by default for the meshes it can take. `VulkanRenderer.virtualized_geometry = False`, or
-`THREEPP_VULKAN_NO_CLUSTERS=1`, draws every mesh from its own triangles as before.
+It is on by default for the meshes it can take. `VulkanRenderer.virtualized_geometry = False` draws every mesh from
+its own triangles as before.
 
 ## Which meshes
 
@@ -118,8 +118,8 @@ of them where a dark material is still drawn).
 
 Measured on the 64.5 M triangle scene of the yardstick, against the standard picture: the far view is 49.5 dB (two runs
 of the standard path are 47 to 49 dB from each other), its mean terrain luminance 165.91 against 166.05 and its local
-texture energy 0.714 against 0.686; the mid and close views are 44.7 and 45.3 dB. With the lift alone
-(`THREEPP_VK_VGEO_SNAP=0`) they are 48.0, 42.1 and 39.4 dB, and the small shadows of the scene's stones are visibly
+texture energy 0.714 against 0.686; the mid and close views are 44.7 and 45.3 dB. With the lift alone (every ray origin
+lifted, none looked for) they were 48.0, 42.1 and 39.4 dB, and the small shadows of the scene's stones visibly
 thinner. The first version lifted the shade's rays and left the AO pass's on the cut: 34.8, 37.2 and 37.4 dB, the far
 terrain 3.6 % darker and mottled. The snap costs 0.07 to 0.08 ms of the shade and about 0.1 ms of the frame on that scene
 (2.8 to 3.4 ms at 1280 x 720); that was measured before the exactly drawn pixels looked for a face in front of their own,
@@ -132,11 +132,10 @@ which casts one more short ray for each of them.
 | `virtualized_geometry` | on/off (default on) |
 | `virtualized_error_px` | the error a drawn cluster may show, in pixels (default 1; 0 = level 0 only); less for a small object (above) |
 | `virtualized_min_triangles` | the size threshold above (default 20 000) |
-| `virtualized_simplification` | build hierarchies with simplified levels (default) or level 0 only |
 | `virtualized_cache_dir` | where finished hierarchies are kept between runs (below) |
 | `virtualized_cache_limit_mb` | the most the cache directory keeps (default 4096, 0 = no limit) |
 | `wait_for_virtualization()` | block until every hierarchy being built has landed |
-| `virtualized_stats` | hierarchies built / in flight / failed / from the cache, runs drawn from clusters, hierarchy and list memory, last frames' clusters and triangles drawn, `list_overflows`, `ceiling_fallbacks`; `cluster_cull_ms` is in `frame_timings` |
+| `virtualized_stats` | hierarchies built / in flight / failed / from the cache, runs drawn from clusters, hierarchy and list memory, last frames' clusters and triangles drawn, `list_overflows`, `ceiling_fallbacks`, `standard_frames`; `cluster_cull_ms` is in `frame_timings` |
 
 The same on the C++ `VulkanRenderer` (`setVirtualizedGeometry`, `setVirtualizedErrorPx`, ...).
 
@@ -215,18 +214,30 @@ the visible list takes up to 2^23 x 16 bytes. Measured (`scratch_bytes`): 138 MB
 with a million and more; the device memory of a scene goes from 468 to 1 004 MB with 100 000 instances and from
 3 502 to 5 190 MB with 64.5 M triangles (virtualized off to on).
 
+## With occlusion culling and overlays
+
+Occlusion culling is two-phase: last frame's visible set is drawn, a depth pyramid is built from it, every other
+record is tested against it and the newly visible are drawn. The virtualized meshes have no command for it to filter;
+their clusters are drawn in the first phase, so the pyramid holds them, and the rest (the cars in a car park, the
+lamp posts) is tested against the terrain and the buildings drawn from clusters.
+
+Lines, sprites, wireframes, overlay meshes and particle systems are drawn against an overlay depth that is otherwise
+made by drawing the scene a second time from its commands; the virtualized meshes have none. On a frame that draws
+clusters the overlay depth is the G-buffer's depth instead (`overlay_depth_import.frag`), pushed back, away from the
+eye, by the cut's error and a pixel and a half (the TAA jitter and the resampling to the display), at its distance: a
+line lying on a surface stays on it, what is behind a surface by more than that stays hidden.
+
 ## Not used
 
-On a frame with occlusion culling, with the GPU draw generation (`gpu_instances`) on, or with an overlay that draws
-the scene from its commands, every virtualized mesh draws the standard way, and so does every view other than the
-primary one. Any line, sprite, wireframe or overlay mesh or particle system in view is such an overlay: a `GridHelper`
-is enough to turn the whole frame back to the standard path (and the snap and the lift of the ray origins with it). It
-is not logged and not counted.
+With the GPU draw generation (`gpu_instances`) on, every virtualized mesh draws the standard way, and so does every view
+other than the primary one. A frame that has hierarchies ready and draws the standard way all the same (that, or the
+frames after one whose cluster work passed what the cull addresses) is counted in `standard_frames`, and the first
+one is said in the log (an Info from `vulkan.geometry`, with the reason).
 
 ## Environment variables
 
-`THREEPP_VULKAN_NO_CLUSTERS`, `THREEPP_VULKAN_CLUSTER_CACHE`, and the tuning knobs `THREEPP_VK_VGEO_CUT`,
-`THREEPP_VK_VGEO_SNAP` and `THREEPP_VK_VGEO_LIFT` are in [environment_variables.md](environment_variables.md).
+`THREEPP_VULKAN_CLUSTER_CACHE` and `THREEPP_VULKAN_CLUSTER_CACHE_MB` are in
+[environment_variables.md](environment_variables.md).
 
 ## Tests
 
@@ -234,8 +245,10 @@ is not logged and not counted.
 cache round trip, the cache's size limit) and `python/tests/test_virtualized_geometry.py` (the pass through the
 renderer: level 0 against the standard picture, a cut within a stated tolerance, instanced spans, moving instances,
 hiding, a mesh edited every frame and one that settles, a draw range, the cache, the shadows of small boxes on a ground
-with some relief against the standard picture's: a lifted ray origin has them thin, an uncorrected one blotched; and a
+with some relief against the standard picture's: a lifted ray origin has them thin, an uncorrected one blotched; a
 road laid 5 cm over a terrain, both cut, which has no black patches: an origin on the pixel's own mesh's triangles has
-some hundred). Not covered by a test: decals on a
-virtualized receiver and the ceilings of the cull (checked by looking and with lowered limits, in the commits that
-made them), overlays, MSAA, motion of the camera.
+some hundred; the same road light over a near-black terrain, which keeps its colour where the terrain's cut shows: some
+four thousand dark road pixels when the face met is lit but not drawn; occlusion culling on, with the clusters drawn
+and the picture the same as without it; and a grid lying on a virtualized ground, with the clusters drawn and the grid
+shown). Not covered by a test: decals on a virtualized receiver and the ceilings of the cull (checked by looking and
+with lowered limits, in the commits that made them), MSAA.

@@ -191,8 +191,7 @@ namespace threepp {
             }
             if (const auto* idx = geom->getIndex()) snap->idx.assign(idx->array().begin(), idx->array().end());
 
-            cluster::Params params;
-            params.simplify = vgeoSimplify_;
+            const cluster::Params params;// simplified levels (Params::simplify = false, level 0 alone, is the builder's tests')
 
             VgeoJob job;
             job.key = geom.get();
@@ -313,7 +312,6 @@ namespace threepp {
     void VulkanRenderer::Impl::prepareClusterPass(uint32_t frame, Camera& camera) {
         clustersDrawThisFrame_ = false;
         vgeoRayLiftPx_ = 0.f;
-        vgeoSnapSlab_ = 0.f;
         if (!clusterPass_) return;
         // The tolerance of one instance is tau, but not more than relFraction times the radius of its bounding sphere on
         // screen (in pixels) and not less than floorRatio times tau: a pixel is a large share of an object a few pixels
@@ -353,18 +351,11 @@ namespace threepp {
         }
         // The error the cut may show: tau, raised while the lists run out. At tau 0 the raise starts from a floor, or
         // it would raise nothing.
-        // THREEPP_VK_VGEO_CUT scales the error the cut may show, THREEPP_VK_VGEO_SNAP the stretch the shade looks for the
-        // traced surface over (0 = it does not look) and THREEPP_VK_VGEO_LIFT the lift of a ray origin that found none
-        // (all 1 = as designed): tuning knobs while the look is judged, they go with the switch.
-        static const float cutScale  = static_cast<float>(vulkan::env::number("THREEPP_VK_VGEO_CUT").value_or(1.0));
-        static const float liftScale = static_cast<float>(vulkan::env::number("THREEPP_VK_VGEO_LIFT").value_or(1.0));
-        static const float snapScale = static_cast<float>(vulkan::env::number("THREEPP_VK_VGEO_SNAP").value_or(1.0));
         const float boost = vgeoTauBoost_;
         const float relax = std::min(boost, stageOne);
         const float tauScale = std::max(1.f, boost * floorRatio);
-        const float tauBase = vgeoErrorPx_ > 0.f ? vgeoErrorPx_ * tauScale
-                                                 : (boost > 1.f ? 0.1f * (boost - 1.f) : 0.f);
-        const float tauNow = tauBase * cutScale;
+        const float tauNow = vgeoErrorPx_ > 0.f ? vgeoErrorPx_ * tauScale
+                                                : (boost > 1.f ? 0.1f * (boost - 1.f) : 0.f);
 
         std::vector<vulkan::ClusterPass::Run> runs;
         runs.reserve(specs.size());
@@ -420,10 +411,8 @@ namespace threepp {
         const float floorOfTau = floorRatio * relax / tauScale;
         std::memcpy(&p.limits[2], &floorOfTau, sizeof(float));
         clustersDrawThisFrame_ = clusterPass_->prepareFrame(frame, runs, view().drawInfoBuffers[frame].handle, p, needTris, needClusters);
-        // what the cut may show (the cut's own tau: a finer cut is looked for over less), looked for over 2.5 times that
+        // what the cut may show (the cut's own tau: a finer cut is looked for over less; cluster_snap.glsl)
         vgeoRayLiftPx_ = clustersDrawThisFrame_ ? tauNow : 0.f;
-        vgeoSnapSlab_ = clustersDrawThisFrame_ ? 2.5f * std::max(snapScale, 0.f) : 0.f;
-        vgeoLiftScale_ = liftScale;
     }
 
     void VulkanRenderer::Impl::recordClusterDraws(VkCommandBuffer cb, bool useMsaa) {
@@ -468,8 +457,6 @@ namespace threepp {
 
     std::uint32_t VulkanRenderer::virtualizedMinTriangles() const { return core()->vgeoMinTriangles_; }
 
-    void VulkanRenderer::setVirtualizedSimplification(bool enabled) { core()->vgeoSimplify_ = enabled; }
-
     void VulkanRenderer::setVirtualizedCacheDir(const std::string& dir) { core()->vgeoCacheDir_ = dir; }
 
     std::string VulkanRenderer::virtualizedCacheDir() const { return core()->vgeoCacheDir_; }
@@ -483,8 +470,6 @@ namespace threepp {
     std::uint32_t VulkanRenderer::virtualizedCacheLimitMb() const {
         return static_cast<std::uint32_t>(std::min<std::uint64_t>(core()->vgeoCacheLimitBytes_ >> 20, 0xFFFFFFFFu));
     }
-
-    bool VulkanRenderer::virtualizedSimplification() const { return core()->vgeoSimplify_; }
 
     void VulkanRenderer::waitForVirtualization() { core()->waitForHierarchies(); }
 
@@ -501,6 +486,7 @@ namespace threepp {
         s.meshesDrawn = static_cast<std::uint32_t>(c->vgeoRunsLastFrame_);
         s.listOverflows = c->vgeoOverflowFrames_;
         s.ceilingFallbacks = c->vgeoCeilingFallbacks_;
+        s.standardFrames = c->vgeoStandardFrames_;
         if (c->clusterPass_) {
             const auto& u = c->clusterPass_->lastUsage();
             s.scratchBytes = c->clusterPass_->scratchBytes();

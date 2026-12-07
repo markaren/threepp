@@ -141,18 +141,18 @@ void main() {
     // none, lifted off the cut by what the cut may show (the rays start inside the traced surface otherwise, and the AO
     // of such a surface comes out darker and in blotches). An exactly drawn pixel whose surface a cut mesh's triangles
     // hide (that mesh's cut fell behind it) starts them on those triangles, where the shade draws that mesh.
-    if (pc.lodTolPx > 0.0 && (ifClusters(idsTap.z) || pc.lodSnapSlab > 0.0)) {
+    if (pc.lodTolPx > 0.0) {
         const vec3  ro   = camRayOrigin(ndc);
         const vec3  rd   = camRayDir(ndc);
         const float tolW = pc.lodTolPx * (cam.camAux.x > 0.5 ? 1.0 : length(viewH.xyz / viewH.w)) * 2.0 * cam.projInverse[1][1]
                            / max(float(pc.height), 1.0);
         const float tPix  = dot(worldPos - ro, rd);
-        const float reach = clusterSnapReach(rd, N, tolW, pc.lodSnapSlab);
+        const float reach = clusterSnapReach(rd, N, tolW);
         const int   own   = int(id - 1u);
         if (ifClusters(idsTap.z)) {
-            const float tSnap = pc.lodSnapSlab > 0.0 ? clusterSnapTrace(ro, rd, max(tPix - reach, 0.0), tPix + reach, -1).t : -1.0;
+            const float tSnap = clusterSnapTrace(ro, rd, max(tPix - reach, 0.0), tPix + reach, -1).t;
             if (tSnap > 0.0) worldPos = ro + rd * (tSnap - 2.0 * eps);
-            else             worldPos += N * (1.5 * pc.lodLiftScale * tolW);
+            else             worldPos += N * (kClusterSnapLift * tolW);
         } else if (clusterSnapOpaque(own)) {
             const ClusterSnap s = clusterSnapTrace(ro, rd, max(tPix - reach, 0.0), tPix - 2.0 * eps, own);
             if (s.t > 0.0 && clusterSnapDrawable(s.entry)) worldPos = ro + rd * (s.t - 2.0 * eps);

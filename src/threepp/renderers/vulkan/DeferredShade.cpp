@@ -350,7 +350,7 @@ namespace threepp::vulkan {
         VkPushConstantRange pc{};
         pc.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         pc.offset = 0;
-        pc.size = 92;// 23×u32 (…, clusterLightCount, shadeMode, preExpBits, lodTolPx, lodSnapSlab, lodLiftScale)
+        pc.size = 84;// 21×u32 (…, clusterLightCount, shadeMode, preExpBits, lodTolPx)
         VkPipelineLayoutCreateInfo plci{};
         plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         plci.setLayoutCount = 1;
@@ -1499,8 +1499,6 @@ namespace threepp::vulkan {
         push.camRot             = p.camRotAngle;
         push.timeSec            = p.timeSec;
         push.lodTolPx           = p.lodTolerancePx;
-        push.lodSnapSlab        = p.lodSnapSlab;
-        push.lodLiftScale       = p.lodLiftScale;
         push.sunTanHalfAngle    = p.sunTanHalfAngle;
         push.clusterLightCount  = p.clusterLightCount;
         push.shadeMode          = p.shadeMode;
@@ -1613,7 +1611,7 @@ namespace threepp::vulkan {
     void DeferredShade::recordRtao(VkCommandBuffer cb, uint32_t frame,
                                    uint32_t width, uint32_t height,
                                    uint32_t frameCounter, bool cutoutTest,
-                                   float lodTolPx, float lodSnapSlab, float lodLiftScale) {
+                                   float lodTolPx) {
         // Shared ShadePush block — the RTAO pass consumes the FULL render
         // extent (it derives half res), frame (blue-noise jitter) and reads the
         // G-buffer + TLAS from the shared set. The rest ride as zeros. Same
@@ -1624,9 +1622,7 @@ namespace threepp::vulkan {
         push.height = height;
         push.frame  = frameCounter;
         push.flags  = cutoutTest ? 2147483648u : 0u;// bit 31: the AO rays alpha-test cutouts (rtao.comp)
-        push.lodTolPx     = lodTolPx;
-        push.lodSnapSlab  = lodSnapSlab;
-        push.lodLiftScale = lodLiftScale;
+        push.lodTolPx = lodTolPx;
 
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rtaoPipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,

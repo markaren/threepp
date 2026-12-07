@@ -16,14 +16,12 @@
 namespace threepp::vulkan::impl {
 
     struct VirtualGeometryState {
-        // setVirtualizedGeometry (THREEPP_VULKAN_NO_CLUSTERS=1 starts it off; the A/B lever on this branch).
+        // setVirtualizedGeometry.
         bool vgeoEnabled_ = true;
         // The error a view may show, in pixels (setVirtualizedErrorPx); 0 draws every cluster of level 0.
         float vgeoErrorPx_ = 1.0f;
         // A mesh is virtualized when its triangles x instances reach this (and it has at least 256).
         uint32_t vgeoMinTriangles_ = 20000;
-        // Hierarchies built with simplification (levels above 0). Off: level 0 only, every cluster a root.
-        bool vgeoSimplify_ = true;
 
         std::unique_ptr<vulkan::ClusterPass> clusterPass_;
         // The primary's frame has cluster work: the pass was prepared with runs, and the G-buffer pass draws them.
@@ -31,13 +29,14 @@ namespace threepp::vulkan::impl {
         // tau multiplier while the lists run out (a triangle budget), decaying back to 1.
         float vgeoTauBoost_ = 1.0f;
         // The error (pixels) the cluster cut may show this frame, since the BLAS traces level 0 while the G-buffer shows
-        // the cut: the shade finds the traced surface of a cluster-drawn pixel within vgeoSnapSlab_ times it (0 = it does
-        // not look) and shades from there, and a ray that finds none lifts its origins by 1.5 x it x vgeoLiftScale_.
-        // 0 when no cluster draw happens.
+        // the cut: the shade and the AO pass look for the traced surface along a pixel's own ray within what it may show
+        // (cluster_snap.glsl), the overlay depth is pushed back by it. 0 when no cluster draw happens.
         float vgeoRayLiftPx_ = 0.0f;
-        float vgeoSnapSlab_ = 0.0f;
-        float vgeoLiftScale_ = 1.0f;
         uint32_t vgeoOverflowFrames_ = 0;  // frames the lists ran out, since the start
+        // Frames with hierarchies ready that drew the ordinary way all the same, since the start (VirtualizedStats), and
+        // whether that has been said yet (once).
+        uint32_t vgeoStandardFrames_ = 0;
+        bool vgeoStandardSaid_ = false;
         // A frame whose cluster work passed what the cull can address (ClusterPass::fits) is built again without clusters,
         // and the frames after it up to vgeoStandardUntil_ (frameSerial_) are not tried with them. vgeoOverLimit_ is the
         // episode: said once, over when a build with clusters fits again.
