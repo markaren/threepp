@@ -283,10 +283,19 @@ namespace threepp {
                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         rec.clusterHeaders = createGeomBuffer(headerBytes, usage, /*deviceLocal=*/true);
         rec.clusterIndices = createGeomBuffer(indexBytes, usage, /*deviceLocal=*/true);
+        // The staging buffer is written straight from the two arrays: they are tens of MB and this is the render
+        // thread, so they do not pass through StagedUploads::data first.
+        Buffer staging = createBuffer(ctx->allocator(), ctx->device(), headerBytes + indexBytes,
+                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO,
+                                      VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+        uploadHostVisible(ctx->allocator(), staging, h.clusters.data(), headerBytes);
+        uploadHostVisible(ctx->allocator(), staging, h.indices.data(), indexBytes, headerBytes);
         StagedUploads up;
-        stageCopy(up, rec.clusterHeaders, h.clusters.data(), headerBytes);
-        stageCopy(up, rec.clusterIndices, h.indices.data(), indexBytes);
-        submitStagedUploads(up, "cluster hierarchy upload");
+        up.copies = {{rec.clusterHeaders.handle, 0, 0, headerBytes}, {rec.clusterIndices.handle, 0, headerBytes, indexBytes}};
+        const VkCommandBuffer cb = beginOneShot();
+        recordStagedCopies(up, staging, cb, /*dstUntouched=*/false);
+        endAndSubmitOneShot(cb, "cluster hierarchy upload");
+        destroyBufferMaybeBatched(staging);
         rec.clusterCount = static_cast<uint32_t>(h.clusters.size());
         rec.clusterLod0 = h.lod0Clusters;
         rec.clusterTriangles = static_cast<uint32_t>(h.triangleCount());

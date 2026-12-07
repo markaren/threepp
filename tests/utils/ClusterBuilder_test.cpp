@@ -714,6 +714,22 @@ TEST_CASE("ClusterBuilder: the same input gives the same bytes, on one thread or
     TestMesh moved = m;
     moved.pos[3 * 100] += 0.001f;
     CHECK(contentHash(m.input(), Params{}) != contentHash(moved.input(), Params{}));
+
+    // colours four floats a vertex: the key reads the three build() does, in every block of vertices
+    std::vector<float> rgba;
+    for (size_t v = 0; v * 3 < m.col.size(); ++v) rgba.insert(rgba.end(), {m.col[3 * v], m.col[3 * v + 1], m.col[3 * v + 2], 1.f});
+    REQUIRE(rgba.size() / 4 > 2048);
+    const auto keyOf = [&] {
+        Input in = m.input();
+        in.colors = rgba.data();
+        in.colorStride = 4;
+        return contentHash(in, Params{});
+    };
+    const uint64_t strided = keyOf();
+    rgba[4 * 2000 + 3] = 0.25f;
+    CHECK(keyOf() == strided);
+    rgba[4 * 2000 + 2] += 0.001f;
+    CHECK(keyOf() != strided);
 }
 
 TEST_CASE("ClusterBuilder: level 0 alone, and a mesh that is not worth a hierarchy") {
@@ -791,6 +807,12 @@ TEST_CASE("ClusterBuilder: the cache round-trips, and refuses what it did not wr
     REQUIRE(load(dir, key, hit));
     CHECK(hit == h);
     CHECK_FALSE(load(dir, key + 7, miss));
+    // a file with one byte changed is a miss
+    std::ofstream(cacheFile(dir, key), std::ios::binary | std::ios::trunc)
+            .write(reinterpret_cast<const char*>(flipped.data()), static_cast<std::streamsize>(flipped.size()));
+    CHECK_FALSE(load(dir, key, miss));
+    CHECK(miss.clusters.empty());
+    REQUIRE(store(dir, key, h));
     // a file cut short is a miss, not a crash
     std::filesystem::resize_file(cacheFile(dir, key), 100, ec);
     CHECK_FALSE(load(dir, key, miss));
