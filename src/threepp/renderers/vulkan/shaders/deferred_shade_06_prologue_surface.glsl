@@ -6,6 +6,10 @@
     const float depth    = (msSampleIdx >= 0) ? texelFetch(gbufDepthMS, px, msSampleIdx).x : texelFetch(gbufDepthTex, px, 0).x;
     const vec4  viewH    = cam.projInverse * vec4(ndc, depth, 1.0);
     vec3        worldPos = (cam.viewInverse * vec4(viewH.xyz / viewH.w, 1.0)).xyz;// a cluster-drawn pixel's is snapped below
+    // The point the depth buffer holds. depthGeometricNormal differences its neighbours' depths against this, never
+    // against the snapped point: the snap moves a point at least 2 mm toward the eye, and up close that is several
+    // pixels' width, so the normal came out sideways and the GI gather launched into the surface (black patches).
+    const vec3  rasterPos = worldPos;
 
     // World-scale-aware self-intersection offset for this pixel's shadow /
     // reflection rays. Floored at 1e-3 (scenes within ~100 units unchanged),

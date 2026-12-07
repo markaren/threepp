@@ -497,7 +497,7 @@ void main() {
     // GEOMETRIC normal, from the depth neighbours (probe_common.glsl), and the
     // GI gather launches its rays off it (gatherEnv): both phases, so with AO on
     // whether or not there are probes.
-    const vec3 Ng = ((probesOn || aoOn) && !glassSkip) ? depthGeometricNormal(px, msSampleIdx, ndc, id, worldPos, V, N) : N;
+    const vec3 Ng = ((probesOn || aoOn) && !glassSkip) ? depthGeometricNormal(px, msSampleIdx, ndc, id, rasterPos, V, N) : N;
     // FINAL GATHER (probeGrid.probeFlags bit 3, on by default since 2026-11-08;
     // THREEPP_VK_PROBE_FINAL_GATHER=0 brings the tap back). Without it,
     // the probe tap below is the visible surface's whole indirect wherever the
@@ -1161,7 +1161,7 @@ void main() {
         // laid onto the facet ~3 degrees above it: the nearest direction the facet
         // lets out (a mirror folded about Ng, as the gather's cosine samples are,
         // would turn to look the other way).
-        const vec3 NgRefl = (probesOn || aoOn) ? Ng : depthGeometricNormal(px, msSampleIdx, ndc, id, worldPos, V, N);
+        const vec3 NgRefl = (probesOn || aoOn) ? Ng : depthGeometricNormal(px, msSampleIdx, ndc, id, rasterPos, V, N);
         const float rdNg  = dot(Rd, NgRefl);
         if (rdNg < 0.05) Rd = normalize(Rd - (rdNg - 0.05) * NgRefl);
         reflOrig = worldPos + NgRefl * SHADOW_EPS;

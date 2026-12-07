@@ -448,6 +448,50 @@ def test_a_light_road_over_a_dark_terrain_keeps_its_colour_where_the_terrain_sho
     assert dark(clusters) <= 40, dark(clusters)
 
 
+def test_close_up_a_virtualized_surface_gets_the_standard_paths_indirect_light(renderer):
+    """The rays of a cluster pixel start at least 2 mm toward the eye of the depth buffer's point. Seen so close that a
+    pixel is under a millimetre, the geometric normal taken from the depth neighbours around THAT point came out
+    sideways, and the indirect rays launched off it went into the surface: hard-edged dark patches. A tile with
+    millimetre relief seen from 5 cm, lit by a uniform sky alone, with a black sheet 7 mm under it that such a ray
+    meets: a fifth of the pixels came out more than a tenth darker than the standard path's, now none."""
+    if not renderer.ray_tracing:
+        pytest.skip("the indirect light is ray traced")
+    scene = tp.Scene()
+    sky = tp.float_texture(np.full((16, 32, 3), 0.15, np.float32))
+    scene.environment = sky
+    scene.background = sky
+    geometry = tp.PlaneGeometry(0.4, 0.4, 160, 160)  # 51 200 triangles
+    p = np.array(geometry.get_attribute("position"), dtype=np.float32).reshape(-1, 3)
+    p[:, 2] = 0.006 * np.sin(p[:, 0] * 2.0 * math.pi / 0.05) * np.sin(p[:, 1] * 2.0 * math.pi / 0.065)
+    geometry.update_attribute("position", p)
+    geometry.compute_vertex_normals()
+    scene.add(tp.Mesh(geometry, tp.MeshStandardMaterial()))
+    black = tp.MeshStandardMaterial()
+    black.color = 0x000000
+    under = tp.Mesh(tp.PlaneGeometry(0.6, 0.6), black)
+    under.position.z = -0.007
+    scene.add(under)
+    cam = tp.PerspectiveCamera(50.0, W / H, 0.005, 10.0)
+    cam.position.set(0.0, -0.03, 0.042)
+    cam.look_at(0.0, 0.0, 0.0)
+
+    def picture():
+        renderer.reset_temporal_history()
+        frames(renderer, scene, cam, 48)
+        return luminance({"rgb": np.asarray(renderer.read_aovs_typed(scene, cam, ["rgb"])["rgb"])})
+
+    renderer.virtualized_geometry = True
+    ready(renderer, scene, cam)
+    assert renderer.virtualized_stats["runs_drawn"] >= 1
+    clusters = picture()
+    renderer.virtualized_geometry = False
+    standard = picture()
+    renderer.virtualized_geometry = True
+    assert 40.0 < standard.mean() < 200.0, float(standard.mean())  # mid grey: a darkening would show
+    darker = float(np.mean(clusters < 0.9 * standard))
+    assert darker < 0.02, darker
+
+
 def instanced_scene():
     scene = lit_scene()
     n = 400
