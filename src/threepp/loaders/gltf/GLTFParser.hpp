@@ -500,6 +500,26 @@ namespace threepp::gltf {
         //  Image / Texture loading
         // -----------------------------------------------------------------------
 
+        // An image decoded ahead (prefetchImages), with the bytes it came from, until the first
+        // loadImageData asks for it.
+        struct PrefetchedImage {
+            std::vector<uint8_t> raw;
+            bool isEmbedded;
+            Image image;
+        };
+        std::unordered_map<int, PrefetchedImage> prefetchedImages;
+        // The first texture made from each image: another texture of the same image (a second sampler, or
+        // colour space) copies its pixels instead of decoding the file again.
+        std::unordered_map<int, std::shared_ptr<Texture>> imageTextures;
+
+        // The image a texture takes its pixels from, -1 for none; `dds` when it is MSFT_texture_dds's.
+        static int textureImageSource(const json& texDef, bool& dds);
+
+        // Decodes on ThreadPool::shared() the images the primitives' materials will ask for. Only a head
+        // start: what it leaves out, cannot read or cannot decode is loaded when asked for, with the
+        // warnings and errors that gives.
+        void prefetchImages();
+
         std::vector<uint8_t> loadImageBytes(int imageIdx, bool& isEmbedded);
 
         std::optional<Image> loadImageData(int imageIdx, std::vector<uint8_t>* embedded = nullptr);

@@ -2,7 +2,164 @@
 
 #include "GLTFParser.hpp"
 
+#include "threepp/utils/ThreadPool.hpp"
+
 namespace threepp::gltf {
+
+    namespace {
+
+        // The textures loadMaterial asks for. One missing here is only decoded when asked for, not ahead.
+        void collectMaterialTextures(const json& matDef, std::set<int>& textures) {
+            const auto object = [](const json& parent, const char* key) -> const json* {
+                const auto it = parent.find(key);
+                return it != parent.end() && it->is_object() ? &*it : nullptr;
+            };
+            const auto add = [&](const json* parent, const char* key) {
+                if (!parent) return;
+                if (const json* info = object(*parent, key)) {
+                    const auto index = info->find("index");
+                    if (index != info->end() && index->is_number_integer()) textures.insert(index->get<int>());
+                }
+            };
+            const json* ext = object(matDef, "extensions");
+            const json* pbr = object(matDef, "pbrMetallicRoughness");
+            add(pbr, "baseColorTexture");
+            if (ext && ext->contains("KHR_materials_unlit")) return;
+            add(pbr, "metallicRoughnessTexture");
+            add(&matDef, "normalTexture");
+            add(&matDef, "occlusionTexture");
+            add(&matDef, "emissiveTexture");
+            if (!ext) return;
+            add(object(*ext, "KHR_materials_transmission"), "transmissionTexture");
+            const json* clearcoat = object(*ext, "KHR_materials_clearcoat");
+            add(clearcoat, "clearcoatTexture");
+            add(clearcoat, "clearcoatRoughnessTexture");
+            add(clearcoat, "clearcoatNormalTexture");
+        }
+
+    }// namespace
+
+    int GLTFParser::textureImageSource(const json& texDef, bool& dds) {
+        int imageIdx = texDef.value("source", -1);
+        // EXT_texture_webp keeps the WebP image's index INSIDE the
+        // extension. The top-level `source` beside it is the PNG/JPEG
+        // fallback for readers that cannot decode WebP, and an asset that
+        // lists the extension as REQUIRED leaves it out altogether
+        // (Khronos sample SheenWoodLeatherSofa: all 13 textures). Read
+        // only from the top level, such a texture had no image at all, and
+        // the model came up untextured on every backend without a word.
+        // ImageLoader has decoded WebP since the splat work (it sniffs the
+        // RIFF/WEBP magic, so the bytes need no other help from here), so
+        // the extension's image is the one to prefer, as the spec asks of
+        // a reader that supports it.
+        if (const auto ext = texDef.find("extensions"); ext != texDef.end()) {
+            if (const auto webp = ext->find("EXT_texture_webp");
+                webp != ext->end() && webp->contains("source")) {
+                imageIdx = (*webp)["source"].get<int>();
+            }
+        }
+        // MSFT_texture_dds: a block-compressed DDS image, its mip chain
+        // included, which stays compressed on the way to the GPU.
+        // scripts/fbx_to_gltf.py writes it for assets that ship DDS maps
+        // (the Amazon Bistro), so they need no PNG re-encode.
+        dds = false;
+        if (const auto ext = texDef.find("extensions"); ext != texDef.end()) {
+            if (const auto msft = ext->find("MSFT_texture_dds");
+                msft != ext->end() && msft->contains("source")) {
+                imageIdx = (*msft)["source"].get<int>();
+                dds = true;
+            }
+        }
+        return imageIdx;
+    }
+
+    void GLTFParser::prefetchImages() {
+        // the materials the primitives name, their variants' included
+        std::set<int> materials;
+        const auto addMaterial = [&materials](const json& def) {
+            const auto m = def.find("material");
+            if (m != def.end() && m->is_number_integer()) materials.insert(m->get<int>());
+        };
+        if (const auto meshes = gltf.find("meshes"); meshes != gltf.end() && meshes->is_array()) {
+            for (const auto& mesh : *meshes) {
+                const auto prims = mesh.find("primitives");
+                if (prims == mesh.end() || !prims->is_array()) continue;
+                for (const auto& prim : *prims) {
+                    addMaterial(prim);
+                    const auto ext = prim.find("extensions");
+                    if (ext == prim.end()) continue;
+                    const auto variants = ext->find("KHR_materials_variants");
+                    if (variants == ext->end()) continue;
+                    const auto mappings = variants->find("mappings");
+                    if (mappings == variants->end() || !mappings->is_array()) continue;
+                    for (const auto& mapping : *mappings) addMaterial(mapping);
+                }
+            }
+        }
+
+        std::set<int> textures;
+        for (const int i : materials) {
+            if (const json* material = element(gltf, "materials", i)) collectMaterialTextures(*material, textures);
+        }
+
+        std::set<int> images;
+        for (const int i : textures) {
+            const json* texture = element(gltf, "textures", i);
+            if (!texture || !texture->is_object()) continue;
+            try {
+                bool dds = false;
+                const int image = textureImageSource(*texture, dds);
+                // a DDS is not decoded, only read
+                if (!dds && element(gltf, "images", image)) images.insert(image);
+            } catch (const std::exception&) {
+                // loadTexture meets it again and reports it
+            }
+        }
+        if (images.size() < 2) return;// a pool decodes one image no sooner
+
+        // The bytes are fetched here, on one thread: a bufferView may bring its buffer in.
+        struct Job {
+            int index;
+            std::vector<uint8_t> raw;
+            bool isEmbedded = true;
+            std::optional<Image> image;
+        };
+        std::vector<Job> jobs;
+        jobs.reserve(images.size());
+        for (const int i : images) {
+            try {
+                const json& def = *element(gltf, "images", i);
+                const auto uri = def.find("uri");
+                if (!def.contains("bufferView") && uri != def.end() && uri->is_string()) {
+                    const auto path = uri->get<std::string>();
+                    // a file that is not there is left to loadImageBytes' own warning
+                    std::error_code ec;
+                    if (path.rfind("data:", 0) != 0 && !fs::is_regular_file(basePath / percentDecode(path), ec)) continue;
+                }
+                Job job{i};
+                job.raw = loadImageBytes(i, job.isEmbedded);
+                if (!job.raw.empty()) jobs.push_back(std::move(job));
+            } catch (const std::exception&) {
+                // thrown again by the load that asks for the image
+            }
+        }
+
+        ThreadPool::shared().parallelFor(
+                0, static_cast<int>(jobs.size()), [&jobs](int i) {
+                    // nothing may leave a pool thread: a failed decode is tried again when asked for
+                    try {
+                        jobs[i].image = ImageLoader().load(jobs[i].raw, 4, false);
+                    } catch (...) {
+                    }
+                },
+                1);
+
+        for (auto& job : jobs) {
+            if (job.image) {
+                prefetchedImages.emplace(job.index, PrefetchedImage{std::move(job.raw), job.isEmbedded, std::move(*job.image)});
+            }
+        }
+    }
 
     // The encoded bytes of an image, from a bufferView, a data: uri or a
     // file beside the document. `isEmbedded` says which: false only for
@@ -51,6 +208,12 @@ namespace threepp::gltf {
     // image referenced by path keeps having a file, so it gets nothing
     // and the caller stays on the path it always had.
     std::optional<Image> GLTFParser::loadImageData(int imageIdx, std::vector<uint8_t>* embedded) {
+        if (auto ahead = prefetchedImages.extract(imageIdx); !ahead.empty()) {
+            auto& prefetched = ahead.mapped();
+            if (embedded && prefetched.isEmbedded) *embedded = std::move(prefetched.raw);
+            return std::move(prefetched.image);
+        }
+
         bool isEmbedded = true;
         auto raw = loadImageBytes(imageIdx, isEmbedded);
         if (raw.empty()) return std::nullopt;
@@ -76,36 +239,8 @@ namespace threepp::gltf {
             return nullptr;
         }
         const auto& texDef = *texture;
-        int imageIdx = texDef.value("source", -1);
-        // EXT_texture_webp keeps the WebP image's index INSIDE the
-        // extension. The top-level `source` beside it is the PNG/JPEG
-        // fallback for readers that cannot decode WebP, and an asset that
-        // lists the extension as REQUIRED leaves it out altogether
-        // (Khronos sample SheenWoodLeatherSofa: all 13 textures). Read
-        // only from the top level, such a texture had no image at all, and
-        // the model came up untextured on every backend without a word.
-        // ImageLoader has decoded WebP since the splat work (it sniffs the
-        // RIFF/WEBP magic, so the bytes need no other help from here), so
-        // the extension's image is the one to prefer, as the spec asks of
-        // a reader that supports it.
-        if (const auto ext = texDef.find("extensions"); ext != texDef.end()) {
-            if (const auto webp = ext->find("EXT_texture_webp");
-                webp != ext->end() && webp->contains("source")) {
-                imageIdx = (*webp)["source"].get<int>();
-            }
-        }
-        // MSFT_texture_dds: a block-compressed DDS image, its mip chain
-        // included, which stays compressed on the way to the GPU.
-        // scripts/fbx_to_gltf.py writes it for assets that ship DDS maps
-        // (the Amazon Bistro), so they need no PNG re-encode.
         bool dds = false;
-        if (const auto ext = texDef.find("extensions"); ext != texDef.end()) {
-            if (const auto msft = ext->find("MSFT_texture_dds");
-                msft != ext->end() && msft->contains("source")) {
-                imageIdx = (*msft)["source"].get<int>();
-                dds = true;
-            }
-        }
+        const int imageIdx = textureImageSource(texDef, dds);
         if (imageIdx < 0) return nullptr;
 
         std::shared_ptr<Texture> tex;
@@ -118,18 +253,24 @@ namespace threepp::gltf {
             tex = DDSLoader().loadFromMemory(raw, false);
             if (!tex) return nullptr;
             tex->colorSpace = cs;
+        } else if (const auto made = imageTextures.find(imageIdx); made != imageTextures.end()) {
+            // One image, another texture of it (its own sampler, or colour space): copying the pixels
+            // costs a small part of decoding them again.
+            tex = Texture::create(std::vector<Image>(1, made->second->image()));
+            tex->colorSpace = cs;
+            tex->flipY = false;
+            tex->encodedSource = made->second->encodedSource;
+            tex->needsUpdate();
         } else {
             std::vector<uint8_t> encoded;
             auto image = loadImageData(imageIdx, &encoded);
             if (!image) return nullptr;
 
-            // Move the decoded pixels straight into the texture — no copy and
-            // no lingering decode buffer. The (texIdx, colorSpace) texture
-            // cache above means each variant is built exactly once, so the
-            // rare second colour-space role of one texture re-decodes rather
-            // than retaining every decoded image for the whole load (which
-            // would inflate peak memory on texture-heavy scenes).
-            tex = Texture::create(std::vector<Image>{std::move(*image)});
+            // Move the decoded pixels straight into the texture: no copy and
+            // no lingering decode buffer. (A braced list would copy them.)
+            std::vector<Image> pixels;
+            pixels.push_back(std::move(*image));
+            tex = Texture::create(std::move(pixels));
             tex->colorSpace = cs;
             tex->flipY = false;// decoded top-down above
             // The bytes this came in as, for a texture the .glb keeps inside
@@ -137,6 +278,7 @@ namespace threepp::gltf {
             // flipY the decode above used (see Texture::encodedSource).
             tex->encodedSource = Texture::EncodedImage::from(std::move(encoded), false);
             tex->needsUpdate();
+            imageTextures.emplace(imageIdx, tex);
         }
 
         // glTF 2.0 §3.8.4: when sampler is undefined, repeat wrapping
