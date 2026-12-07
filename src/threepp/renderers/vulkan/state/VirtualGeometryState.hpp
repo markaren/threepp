@@ -7,6 +7,7 @@
 
 #include "StateCommon.hpp"
 
+#include "../ClusterErrorBoost.hpp"
 #include "../ClusterPass.hpp"
 #include "threepp/utils/ClusterBuilder.hpp"
 
@@ -26,8 +27,9 @@ namespace threepp::vulkan::impl {
         std::unique_ptr<vulkan::ClusterPass> clusterPass_;
         // The primary's frame has cluster work: the pass was prepared with runs, and the G-buffer pass draws them.
         bool clustersDrawThisFrame_ = false;
-        // tau multiplier while the lists run out (a triangle budget), decaying back to 1.
-        float vgeoTauBoost_ = 1.0f;
+        // tau multiplier while the lists run out (a triangle budget), back down to 1 as they have room, not below the last
+        // one that fitted (ClusterErrorBoost.hpp).
+        vulkan::ClusterErrorBoost vgeoBoost_;
         // The error (pixels) the cluster cut may show this frame, since the BLAS traces level 0 while the G-buffer shows
         // the cut: the shade and the AO pass look for the traced surface along a pixel's own ray within what it may show
         // (cluster_snap.glsl), the overlay depth is pushed back by it. 0 when no cluster draw happens.

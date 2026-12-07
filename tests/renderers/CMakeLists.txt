@@ -280,6 +280,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
 
     # RenderGraph barrier planning; CPU only (no device needed).
     add_test_executable(RenderGraph_test)
+    # The raise of the cluster cut's error while the cull's lists run out
+    # (ClusterErrorBoost), under a made-up demand with the renderer's read-back
+    # lag: a cliff in the demand runs out a few times, not every few frames for
+    # as long as the view stands; CPU only.
+    add_test_executable(ClusterErrorBoost_test)
     # The renderer's chunked parallel loop (vulkan::par::runIf): an exception
     # from a chunk reaches the caller once the chunks have let go, where on a
     # pool worker it ended the process; CPU only.

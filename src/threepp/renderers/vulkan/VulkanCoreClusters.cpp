@@ -318,40 +318,40 @@ namespace threepp {
         // across, and at tau a far small object shrinks to what its coarsest levels cover (a sphere to a tetrahedron: a
         // seventh of its silhouette). cluster_cull.comp does the arithmetic.
         constexpr float relFraction = 0.1f;
-        constexpr float floorRatio = 0.15f;
+        constexpr float floorRatio = vulkan::kClusterFloorRatio;
         // The raise of the error while the lists run out is the small objects' tolerance first (the many small instances
         // are what asks for the triangles) until its floor reaches tau, and only then tau itself, and with it the lift of
-        // the shade's ray origins; the boost below is the product, so tau itself can still be raised 32 times.
-        constexpr float stageOne = 1.f / floorRatio;
-        constexpr float maxBoost = 32.f * stageOne;
+        // the shade's ray origins; the boost below is the product, so tau itself can still be raised 32 times
+        // (ClusterErrorBoost.hpp: how far, and how it comes back down).
+        constexpr float stageOne = vulkan::ClusterErrorBoost::kStageOne;
 
         // what the frame that last used this slot did: grows the lists, and raises the error while they run out
         const auto usage = clusterPass_->collectUsage(frame);
         if (usage.valid) {
             // How full the lists were against their capacity (the counters count what the frame asked for, drawn or not).
-            const double load = std::max(double(usage.demandTriangles) / double(std::max<uint32_t>(clusterPass_->triangleCapacity(), 1u)),
-                                         double(usage.visibleClusters) / double(std::max<uint32_t>(clusterPass_->visibleCapacity(), 1u)));
-            if (clusterPass_->overflowed()) {
-                // by about how much the demand outgrew the lists (what a cut asks for goes as the 3/2 power of its error)
-                const float step = static_cast<float>(std::clamp(std::pow(std::max(load, 1.0), 2.0 / 3.0), 1.25, 3.0));
-                vgeoTauBoost_ = std::min(vgeoTauBoost_ * step, maxBoost);
+            const uint32_t triCap = clusterPass_->triangleCapacity(), visCap = clusterPass_->visibleCapacity();
+            const double load = std::max(double(usage.demandTriangles) / double(std::max<uint32_t>(triCap, 1u)),
+                                         double(usage.visibleClusters) / double(std::max<uint32_t>(visCap, 1u)));
+            const bool overflowed = clusterPass_->overflowed();
+            if (overflowed) {
                 clusterPass_->clearOverflow();
                 ++vgeoOverflowFrames_;
-            } else if (load < 0.65) {
-                // back down as fast as it came up: slowly where it is the small objects', quicker once it was tau itself
-                vgeoTauBoost_ = std::max(1.0f, vgeoTauBoost_ * (vgeoTauBoost_ > stageOne ? 0.93f : 0.97f));
-            }// else it fits with little to spare: hold, or the lists run out again as the error comes back down
+            }
+            vgeoBoost_.measure(frame, true, load, overflowed, uint64_t(triCap) + visCap);
+        } else {
+            vgeoBoost_.measure(frame, false, 0.0, false, 0);
         }
         const auto& specs = prepOut().clusterRuns;
         if (specs.empty()) {
             std::vector<vulkan::ClusterPass::Run> none;
             clusterPass_->prepareFrame(frame, none, VK_NULL_HANDLE, {});
             clusterPass_->clearLastUsage();
+            vgeoBoost_.cutDone(frame, false, 0.f);
             return;
         }
         // The error the cut may show: tau, raised while the lists run out. At tau 0 the raise starts from a floor, or
         // it would raise nothing.
-        const float boost = vgeoTauBoost_;
+        const float boost = vgeoBoost_.cut(frame);
         const float relax = std::min(boost, stageOne);
         const float tauScale = std::max(1.f, boost * floorRatio);
         const float tauNow = vgeoErrorPx_ > 0.f ? vgeoErrorPx_ * tauScale
@@ -411,6 +411,7 @@ namespace threepp {
         const float floorOfTau = floorRatio * relax / tauScale;
         std::memcpy(&p.limits[2], &floorOfTau, sizeof(float));
         clustersDrawThisFrame_ = clusterPass_->prepareFrame(frame, runs, view().drawInfoBuffers[frame].handle, p, needTris, needClusters);
+        vgeoBoost_.cutDone(frame, clustersDrawThisFrame_, boost);
         // what the cut may show (the cut's own tau: a finer cut is looked for over less; cluster_snap.glsl)
         vgeoRayLiftPx_ = clustersDrawThisFrame_ ? tauNow : 0.f;
     }

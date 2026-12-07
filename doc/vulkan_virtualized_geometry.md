@@ -147,7 +147,15 @@ triangles when there are many of them, up to the point where its floor reaches `
 then `virtualized_error_px` itself, and with it the stretch the shade looks over for the traced surface and the lift.
 The error is raised by about what
 the demand was against the capacity, and held while the lists are more than two thirds full, so the cut does
-not swing between running out and having room. The lists are sized beforehand for a frame that keeps up to 8
+not swing between running out and having room. It comes back down no further than the last error that fitted
+before they ran out: what a cut asks for can rise in a cliff (a crowd of small instances that changes level at one
+error, such as grass tiles far off), and coming back down to it would run out again every few frames. Below that
+floor the way down is one frame at a time: after 2 s on the floor (at 60 Hz) a single frame looks a step below it;
+if that fits, the floor comes down to it and the next look follows, and if it runs out, that frame alone loses
+clusters (it counts in `list_overflows`) and the next look waits 4, 8, 16 and then 32 s, after which there are no
+more. The floor goes when the view changes: when the lists grow, or when what a frame on it asks for has halved. A
+view standing at such a cliff runs out in 7 frames in ten minutes (ClusterErrorBoost_test), where it ran out in two
+frames of every sixteen before. The lists are sized beforehand for a frame that keeps up to 8
 triangles a pixel and half as many clusters as pixels (at 1280 x 720: 8.4 M triangles a cull mode); a frame that asks
 for more than they hold when it is drawn (a scene past that, before the lists have grown for it, or more than 2^23
 visible clusters, which no growth reaches) loses clusters, at random, until the error has been raised enough to fit:
