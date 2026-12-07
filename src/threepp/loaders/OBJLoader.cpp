@@ -9,13 +9,15 @@
 #include "threepp/objects/Points.hpp"
 #include "threepp/utils/StringUtils.hpp"
 
+#include <array>
+#include <charconv>
 #include <fstream>
 #include <map>
 #include "threepp/utils/Log.hpp"
 #include <optional>
 #include <regex>
-#include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -28,6 +30,116 @@ using namespace threepp;
 
 namespace {
 
+    // A file has a line or more per vertex and per triangle, so `v` and `f` lines
+    // are read as views into the file's text: no stream and no string per field.
+
+    // The helpers run once or more per character or field, and are marked inline
+    // so that a build that inlines nothing else (/Ob1) inlines them.
+
+    // What std::isspace takes in the "C" locale: space, \t \n \v \f \r.
+    constexpr bool isSpace(char c) {
+        return c == ' ' || (c >= '\t' && c <= '\r');
+    }
+
+    constexpr bool isSpaceOrTab(char c) {
+        return c == ' ' || c == '\t';
+    }
+
+    inline std::string_view trimmed(std::string_view s) {
+        while (!s.empty() && isSpace(s.front())) s.remove_prefix(1);
+        while (!s.empty() && isSpace(s.back())) s.remove_suffix(1);
+        return s;
+    }
+
+    // Takes the next field off `rest`, whose fields are separated by runs of what
+    // `isSeparator` takes. Empty when there is none left.
+    template<bool (*isSeparator)(char)>
+    inline std::string_view nextField(std::string_view& rest) {
+        size_t begin = 0;
+        while (begin < rest.size() && isSeparator(rest[begin])) ++begin;
+        size_t end = begin;
+        while (end < rest.size() && !isSeparator(rest[end])) ++end;
+        const auto field = rest.substr(begin, end - begin);
+        rest.remove_prefix(end);
+        return field;
+    }
+
+    // A face vertex: "v", "v/vt", "v//vn" or "v/vt/vn". A part that is not there
+    // is empty.
+    struct FaceVertex {
+        std::string_view v, vt, vn;
+    };
+
+    inline FaceVertex splitFaceVertex(std::string_view token) {
+        const auto takePart = [&token] {
+            const auto slash = token.find('/');
+            const auto part = token.substr(0, slash);
+            token.remove_prefix(slash == std::string_view::npos ? token.size() : slash + 1);
+            return part;
+        };
+        FaceVertex vertex;
+        vertex.v = takePart();
+        vertex.vt = takePart();
+        vertex.vn = takePart();
+        return vertex;
+    }
+
+    // A token from_chars does not take goes to utils::parseInt or parseFloat,
+    // which decide what it does: throw, or warn and read 0.
+    inline int parseIndex(std::string_view token) {
+        int value{};
+        if (std::from_chars(token.data(), token.data() + token.size(), value).ec == std::errc()) return value;
+        return utils::parseInt(std::string{token});
+    }
+
+    inline float parseCoordinate(std::string_view token) {
+#if defined(__cpp_lib_to_chars)// libc++ lacks float from_chars (see ColladaLoader.cpp)
+        float value{};
+        if (std::from_chars(token.data(), token.data() + token.size(), value).ec == std::errc()) return value;
+#endif
+        return utils::parseFloat(std::string{token});
+    }
+
+    // std::getline over a file read in large blocks: a line is a view into the
+    // block, good until the next call.
+    class LineReader {
+
+    public:
+        explicit LineReader(const std::filesystem::path& path): in_(path, std::ios::binary) {}
+
+        bool next(std::string_view& line) {
+            for (;;) {
+                if (const auto end = buffer_.find('\n', pos_); end != std::string::npos) {
+                    line = std::string_view(buffer_).substr(pos_, end - pos_);
+                    pos_ = end + 1;
+                    return true;
+                }
+
+                // No whole line left: drop the ones handed out and read on.
+                buffer_.erase(0, pos_);
+                pos_ = 0;
+                const auto kept = buffer_.size();
+                buffer_.resize(kept + blockSize);
+                in_.read(buffer_.data() + kept, blockSize);
+                buffer_.resize(kept + static_cast<size_t>(in_.gcount()));
+
+                if (in_.gcount() == 0) {// the end; the last line may have no '\n'
+                    if (buffer_.empty()) return false;
+                    line = buffer_;
+                    pos_ = buffer_.size();
+                    return true;
+                }
+            }
+        }
+
+    private:
+        static constexpr size_t blockSize = 1 << 16;
+
+        std::ifstream in_;
+        std::string buffer_;
+        size_t pos_ = 0;
+    };
+
     // Resolve an OBJ face index into a flat offset into a tightly-packed array
     // of `stride` floats per element.
     //
@@ -38,9 +150,9 @@ namespace {
     // with operator[]. Returns nullopt for anything that does not address a
     // real element (including 0, which is never a valid OBJ index) so the
     // caller can drop the face instead of reading out of bounds.
-    std::optional<size_t> resolveIndex(const std::string& value, size_t arraySize, size_t stride) {
+    std::optional<size_t> resolveIndex(std::string_view value, size_t arraySize, size_t stride) {
 
-        const int index = utils::parseInt(value);
+        const int index = parseIndex(value);
         if (index == 0) return std::nullopt;
 
         const auto count = static_cast<long long>(arraySize / stride);
@@ -51,11 +163,11 @@ namespace {
         return static_cast<size_t>(i) * stride;
     }
 
-    std::optional<size_t> parseVertexOrNormalIndex(const std::string& value, size_t len) {
+    std::optional<size_t> parseVertexOrNormalIndex(std::string_view value, size_t len) {
         return resolveIndex(value, len, 3);
     }
 
-    std::optional<size_t> parseUvIndex(const std::string& value, size_t len) {
+    std::optional<size_t> parseUvIndex(std::string_view value, size_t len) {
         return resolveIndex(value, len, 2);
     }
 
@@ -267,9 +379,11 @@ namespace {
             dst.insert(dst.end(), {src[a + 0], src[a + 1]});
         }
 
-        void addFace(const std::string& a, const std::string& b, const std::string& c,
-                     const std::string& ua, const std::string& ub, const std::string& uc,
-                     const std::string& na, const std::string& nb, const std::string& nc) {
+        void addFace(const FaceVertex& first, const FaceVertex& second, const FaceVertex& third) {
+
+            const auto [a, ua, na] = first;
+            const auto [b, ub, nb] = second;
+            const auto [c, uc, nc] = third;
 
             // Resolve EVERY index before appending anything. The per-vertex
             // arrays (vertices/uvs/normals/colors) are written in parallel, so
@@ -423,18 +537,18 @@ struct OBJLoader::Impl {
             return nullptr;
         }
 
-        std::ifstream in(path);
+        LineReader reader(path);
 
         ParserState state;
         size_t shortLines = 0;
 
-        std::string line;
-        while (std::getline(in, line)) {
-            utils::trimInplace(line);
+        std::vector<FaceVertex> face;// one `f` line's, kept for its capacity
 
-            auto lineLength = line.size();
+        std::string_view line;
+        while (reader.next(line)) {
+            line = trimmed(line);
 
-            if (lineLength == 0) continue;
+            if (line.empty()) continue;
 
             auto lineFirstChar = line.front();
 
@@ -442,88 +556,63 @@ struct OBJLoader::Impl {
 
             if (lineFirstChar == 'v') {
 
-                // Fields are separated by any run of spaces or tabs.
-                std::vector<std::string> data;
-                {
-                    std::istringstream fields(line);
-                    for (std::string field; fields >> field;) data.push_back(std::move(field));
+                // Fields are separated by any run of whitespace. Nothing is read
+                // past the seventh: the keyword, x y z and r g b.
+                std::array<std::string_view, 7> data;
+                size_t fields = 0;
+                for (auto rest = line; fields < data.size(); ++fields) {
+                    data[fields] = nextField<isSpace>(rest);
+                    if (data[fields].empty()) break;
                 }
                 // A missing component reads as 0 (the spec's default for a
                 // texture coordinate's v). The line is still kept, because
                 // dropping it would shift every later index.
                 auto component = [&](size_t i) {
-                    return i < data.size() ? utils::parseFloat(data[i]) : 0.f;
+                    return i < fields ? parseCoordinate(data[i]) : 0.f;
                 };
 
                 if (data[0] == "v") {
-                    if (data.size() < 4) ++shortLines;
+                    if (fields < 4) ++shortLines;
                     state.vertices.insert(state.vertices.end(), {component(1), component(2), component(3)});
 
                     // `v x y z r g b`. Colours are kept index-parallel with the
                     // vertices: once one vertex has a colour, the vertices before
                     // it and any later vertex without one are white.
-                    if (data.size() >= 7) {
+                    if (fields >= 7) {
                         state.colors.resize(state.vertices.size() - 3, 1.f);
                         state.colors.insert(state.colors.end(), {component(4), component(5), component(6)});
                     } else if (!state.colors.empty()) {
                         state.colors.insert(state.colors.end(), {1.f, 1.f, 1.f});
                     }
                 } else if (data[0] == "vn") {
-                    if (data.size() < 4) ++shortLines;
+                    if (fields < 4) ++shortLines;
                     state.normals.insert(state.normals.end(), {component(1), component(2), component(3)});
                 } else if (data[0] == "vt") {
-                    if (data.size() < 2) ++shortLines;
+                    if (fields < 2) ++shortLines;
                     state.uvs.insert(state.uvs.end(), {component(1), component(2)});
                 }
             } else if (lineFirstChar == 'f') {
 
-                std::string lineData{line.begin() + 1, line.end()};
-                utils::trimInplace(lineData);
-                // As for `v`: fields are separated by any run of spaces or tabs.
-                std::vector<std::string> vertexData;
-                for (size_t begin = 0; begin < lineData.size();) {
-                    const auto end = std::min(lineData.find_first_of(" \t", begin), lineData.size());
-                    if (end > begin) vertexData.emplace_back(lineData, begin, end - begin);
-                    begin = end + 1;
-                }
-                std::vector<std::vector<std::string>> faceVertices;
-
-                for (const auto& vertex : vertexData) {
-
-                    if (!vertex.empty()) {
-                        auto vertexParts = utils::split(vertex, '/');
-                        faceVertices.insert(faceVertices.end(), vertexParts);
-                    }
+                // A face's fields are separated by any run of spaces or tabs.
+                face.clear();
+                for (auto rest = trimmed(line.substr(1));;) {
+                    const auto token = nextField<isSpaceOrTab>(rest);
+                    if (token.empty()) break;
+                    face.push_back(splitFaceVertex(token));
                 }
 
                 // A face needs at least 3 vertices; skip malformed faces.
-                if (faceVertices.size() < 3) continue;
+                if (face.size() < 3) continue;
 
-                // A face-vertex token can be "v", "v/vt", "v//vn" or "v/vt/vn", so
-                // the uv (index 1) and normal (index 2) components may be absent.
-                // Substitute an empty string when missing — addFace() guards on
-                // emptiness — instead of indexing out of bounds.
-                auto part = [](const std::vector<std::string>& parts, size_t i) -> std::string {
-                    return i < parts.size() ? parts[i] : std::string{};
-                };
-
-                auto& v1 = faceVertices[0];
-
-                for (unsigned j = 1; j < faceVertices.size() - 1; ++j) {
-
-                    auto& v2 = faceVertices[j];
-                    auto& v3 = faceVertices[j + 1];
-
-                    state.addFace(v1[0], v2[0], v3[0],
-                                  part(v1, 1), part(v2, 1), part(v3, 1),
-                                  part(v1, 2), part(v2, 2), part(v3, 2));
+                for (size_t j = 1; j + 1 < face.size(); ++j) {
+                    state.addFace(face[0], face[j], face[j + 1]);
                 }
 
 
             } else if (lineFirstChar == 'l') {
 
                 // `l v1 v2 v3 ...` or `l v1/vt1 v2/vt2 ...`: a polyline.
-                auto lineData = utils::trim(line.substr(1));
+                auto lineData = utils::trim(std::string{line.substr(1)});
                 auto tokens = utils::split(lineData, ' ');
                 std::vector<std::string> lineVertices;
                 std::vector<std::string> lineUvs;
@@ -537,14 +626,14 @@ struct OBJLoader::Impl {
 
             } else if (lineFirstChar == 'p') {
 
-                auto lineData = utils::trim(line.substr(1));
+                auto lineData = utils::trim(std::string{line.substr(1)});
                 auto pointData = utils::split(lineData, ' ');
 
                 state.addPointGeometry(pointData);
 
             } else if (lineFirstChar == 's') {
 
-                auto result = utils::split(line, ' ');
+                auto result = utils::split(std::string{line}, ' ');
 
                 if (result.size() > 1) {
 
@@ -563,26 +652,27 @@ struct OBJLoader::Impl {
                 }
 
             } else {
+                const std::string statement{line};
                 static std::regex r("^[og]\\s+(.*)");
                 std::smatch match;
-                if (std::regex_match(line, match, r)) {
+                if (std::regex_match(statement, match, r)) {
                     std::string name = utils::trim(match[1]);
                     state.startObject(name);
                     continue;
                 }
-                if (line.find("usemtl ") != std::string::npos) {
-                    state.object->startMaterial(utils::trim(line.substr(7)), state.materialLibraries);
+                if (statement.find("usemtl ") != std::string::npos) {
+                    state.object->startMaterial(utils::trim(statement.substr(7)), state.materialLibraries);
                     continue;
                 }
-                if (line.find("mtllib ") != std::string::npos) {
-                    state.materialLibraries.emplace_back(utils::trim(line.substr(7)));
+                if (statement.find("mtllib ") != std::string::npos) {
+                    state.materialLibraries.emplace_back(utils::trim(statement.substr(7)));
                     continue;
                 }
 
 
-                if (line == "\\0") continue;
+                if (statement == "\\0") continue;
 
-                THREEPP_LOG(kLog, Warn) << path.string() << ": the line '" << line << "' is not understood and is skipped";
+                THREEPP_LOG(kLog, Warn) << path.string() << ": the line '" << statement << "' is not understood and is skipped";
             }
         }
 
@@ -651,9 +741,11 @@ struct OBJLoader::Impl {
 
             auto bufferGeometry = BufferGeometry::create();
 
-            bufferGeometry->setAttribute("position", FloatBufferAttribute::create(geometry.vertices, 3));
+            // The parsed arrays are moved into the attributes, not copied.
+            const auto positionFloats = geometry.vertices.size();
+            bufferGeometry->setAttribute("position", FloatBufferAttribute::create(std::move(geometry.vertices), 3));
 
-            if (!geometry.normals.empty() && geometry.normals.size() != geometry.vertices.size()) {
+            if (!geometry.normals.empty() && geometry.normals.size() != positionFloats) {
                 // Some of the object's faces named a normal and some did not. A
                 // normal attribute shorter than position reads past its buffer.
                 THREEPP_LOG(kLog, Warn) << "Object '" << object->name
@@ -663,7 +755,7 @@ struct OBJLoader::Impl {
 
             if (!geometry.normals.empty()) {
 
-                bufferGeometry->setAttribute("normal", FloatBufferAttribute::create(geometry.normals, 3));
+                bufferGeometry->setAttribute("normal", FloatBufferAttribute::create(std::move(geometry.normals), 3));
 
             } else if (!isLine && !isPoints) {
 
@@ -674,26 +766,26 @@ struct OBJLoader::Impl {
             bool hasVertexColors = false;
             if (!geometry.colors.empty()) {
 
-                if (geometry.colors.size() != geometry.vertices.size()) {
+                if (geometry.colors.size() != positionFloats) {
                     // Colours began part way through this object's records. A
                     // color attribute shorter than position reads past its buffer.
                     THREEPP_LOG(kLog, Warn) << "Object '" << object->name
                                             << "' has colours on only some of its vertices; its colours are dropped";
                 } else {
-                    bufferGeometry->setAttribute("color", FloatBufferAttribute::create(geometry.colors, 3));
+                    bufferGeometry->setAttribute("color", FloatBufferAttribute::create(std::move(geometry.colors), 3));
                     hasVertexColors = true;
                 }
             }
 
             if (!geometry.uvs.empty()) {
 
-                if (geometry.uvs.size() / 2 != geometry.vertices.size() / 3) {
+                if (geometry.uvs.size() / 2 != positionFloats / 3) {
                     // Some records carried texture coordinates and some did not. A
                     // uv attribute shorter than position reads past its buffer.
                     THREEPP_LOG(kLog, Warn) << "Object '" << object->name
                                             << "' has a different number of uvs and vertices; its uvs are dropped";
                 } else {
-                    bufferGeometry->setAttribute("uv", FloatBufferAttribute::create(geometry.uvs, 2));
+                    bufferGeometry->setAttribute("uv", FloatBufferAttribute::create(std::move(geometry.uvs), 2));
                 }
             }
 
