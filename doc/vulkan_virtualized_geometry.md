@@ -150,6 +150,7 @@ which casts one more short ray for each of them.
 | `virtualized_cache_limit_mb` | the most the cache directory keeps (default 4096, 0 = no limit) |
 | `wait_for_virtualization()` | block until every hierarchy being built has landed |
 | `virtualized_stats` | hierarchies built / in flight / failed / from the cache, runs drawn from clusters, hierarchy and list memory, last frames' clusters and triangles drawn, `list_overflows`, `ceiling_fallbacks`, `standard_frames`; `cluster_cull_ms` is in `frame_timings` |
+| `triangle_view` | for looking at what is drawn: every triangle of the primary view in a colour of its own, lit as before; a virtualized mesh shows the cut's triangles, any other mesh its own (off by default) |
 
 The same on the C++ `VulkanRenderer` (`setVirtualizedGeometry`, `setVirtualizedErrorPx`, ...).
 

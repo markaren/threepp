@@ -154,6 +154,24 @@ void main() {
     // by this; white when the mesh has no "color" attribute so the multiply is
     // a no-op. Linear working space — matches the material albedo.
     vColor         = (d.colorAddr != 0ul) ? fetchColor(d.colorAddr, d.packedAttrs, vid) : vec3(1.0);
+    // The triangle view (VulkanRenderer::setTriangleView): one colour per drawn triangle. The three corners of a
+    // triangle must come to the same one: a cluster's list entry holds all three vertex ids, any other draw numbers
+    // its triangles by gl_VertexIndex / 3.
+    if ((uint(cam.prevJitter.z + 0.5) & 2u) != 0u) {
+#ifdef CLUSTER_MODE
+        uint h = clusterTri.x * 0x8da6b343u ^ clusterTri.y * 0xd8163841u ^ clusterTri.z * 0xcb1ab31fu ^
+                 clusterTri.w * 0x165667b1u;
+#else
+        uint h = uint(gl_InstanceIndex) * 0x8da6b343u ^ (uint(gl_VertexIndex) / 3u) * 0xd8163841u;
+#endif
+        h ^= h >> 16; h *= 0x7feb352du;
+        h ^= h >> 15; h *= 0x846ca68bu;
+        h ^= h >> 16;
+        // a hue wheel at a fixed lightness, linear: bright enough to read in shadow, never white
+        const float hue = float(h & 0xffffu) / 65536.0;
+        const vec3 rgb = clamp(abs(fract(vec3(hue) + vec3(0.0, 2.0, 1.0) / 3.0) * 6.0 - 3.0) - 1.0, 0.0, 1.0);
+        vColor = mix(vec3(0.06), rgb * (0.5 + 0.3 * float((h >> 16) & 0xffu) / 255.0), 0.9);
+    }
 
     gl_Position    = cam.currVPjittered * worldPos;
     // The water's mirror view (no ray query) clips what lies under the

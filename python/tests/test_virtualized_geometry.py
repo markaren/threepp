@@ -492,6 +492,28 @@ def test_close_up_a_virtualized_surface_gets_the_standard_paths_indirect_light(r
     assert darker < 0.02, darker
 
 
+def test_the_triangle_view_colours_each_drawn_triangle_and_leaves_no_trace(renderer):
+    scene = sphere_scene()
+    cam = camera(2.2)
+    renderer.virtualized_geometry = True
+    ready(renderer, scene, cam)
+    assert renderer.triangle_view is False
+    before = aovs(renderer, scene, cam)
+    sphere = before["instance_ids"].reshape(H, W)
+    sphere = sphere == sphere[H // 2, W // 2]
+    renderer.triangle_view = True
+    for virtualized in (True, False):  # the cluster draw and the ordinary one
+        renderer.virtualized_geometry = virtualized
+        albedo = np.asarray(renderer.read_aovs_typed(scene, cam, ["albedo"])["albedo"])
+        colours = albedo.reshape(H, W, -1)[..., :3][sphere]
+        assert len(np.unique(colours, axis=0)) > 200, virtualized  # the plain sphere is one colour
+    renderer.virtualized_geometry = True
+    renderer.triangle_view = False
+    frames(renderer, scene, cam, 2)
+    after = aovs(renderer, scene, cam)
+    assert psnr(before["rgb"], after["rgb"]) > 40.0
+
+
 def instanced_scene():
     scene = lit_scene()
     n = 400

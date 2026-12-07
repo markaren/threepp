@@ -74,6 +74,8 @@ namespace threepp::vulkan::impl {
         // VulkanRenderer::LightingView as an integer (0 = the lit frame);
         // the primary view's denoise recombine reads it.
         uint32_t lightingView_ = 0;
+        // VulkanRenderer::setTriangleView: the G-buffer colours every drawn triangle.
+        bool triangleView_ = false;
     };
 
 }// namespace threepp::vulkan::impl

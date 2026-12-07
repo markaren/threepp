@@ -2197,6 +2197,10 @@ namespace threepp_py {
                               [](PyVulkanRenderer& r) { return r.native().virtualizedGeometry(); },
                               [](PyVulkanRenderer& r, bool v) { r.native().setVirtualizedGeometry(v); },
                               "Static opaque meshes (and instanced meshes) with enough triangles are cut into clusters with a hierarchy of simplified levels, built on worker threads, and the primary view draws only the clusters in its frustum, at the level whose error is at most virtualized_error_px: the triangles drawn follow the pixels, not the triangles in the scene. Until a mesh's hierarchy is built it draws the ordinary way. Secondary views, sensors, shadow maps and all rays keep the full-resolution mesh. Works with occlusion_culling and overlays; not with gpu_instances (virtualized_stats counts the frames drawn the ordinary way). On by default; False draws every mesh from its own triangles.")
+                .def_property("triangle_view",
+                              [](PyVulkanRenderer& r) { return r.native().triangleView(); },
+                              [](PyVulkanRenderer& r, bool v) { r.native().setTriangleView(v); },
+                              "Colour every triangle the primary view draws, in place of the materials' albedo (the lighting stays): a virtualized mesh shows the clusters' triangles, any other mesh its own. Off by default.")
                 .def_property("virtualized_error_px",
                               [](PyVulkanRenderer& r) { return r.native().virtualizedErrorPx(); },
                               [](PyVulkanRenderer& r, float v) { r.native().setVirtualizedErrorPx(v); },

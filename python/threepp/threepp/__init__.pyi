@@ -15038,6 +15038,14 @@ class VulkanRenderer:
     def tone_mapping_exposure(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def triangle_view(self) -> bool:
+        """
+        Colour every triangle the primary view draws, in place of the materials' albedo (the lighting stays): a virtualized mesh shows the clusters' triangles, any other mesh its own. Off by default.
+        """
+    @triangle_view.setter
+    def triangle_view(self, arg1: bool) -> None:
+        ...
+    @property
     def underwater_ambient_falloff(self) -> float:
         """
         How fast the sky's light dies with depth under the murk: the environment, AmbientLight and HemisphereLight terms of a submerged point are scaled by exp(-falloff * sigma_t * depth) per channel, and what they lose is made up by the water's own light (murk colour times the ambient light). 1 uses the murk's extinction over the vertical distance to the surface; 0 (default) leaves the ambient terms as they are at any depth.

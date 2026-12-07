@@ -774,7 +774,8 @@ void main() {
     // Per-vertex color (material.vertexColors): vColor is white when the mesh
     // has no "color" attribute, so this multiply is a no-op then. Linear working
     // space — matches m.albedo.
-    const vec3 albedo = m.albedo * albedoSample * vColor;
+    // In the triangle view (cam bit 1) vColor is the drawn triangle's own colour and stands alone.
+    const vec3 albedo = (gbufCamFlags() & 2u) != 0u ? vColor : m.albedo * albedoSample * vColor;
 
     // glTF packs roughness in .g and metalness in .b; threepp's roughnessMap /
     // metalnessMap usually point at the same packed texture. Multiplicative —

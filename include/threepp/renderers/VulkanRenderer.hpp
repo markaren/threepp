@@ -2710,6 +2710,11 @@ namespace threepp {
         // On by default; false draws every mesh from its own triangles, as without it.
         void setVirtualizedGeometry(bool enabled);
         [[nodiscard]] bool virtualizedGeometry() const;
+        // Colours every triangle the primary view draws, its own colour, in place of the materials' albedo; the
+        // lighting stays. For looking at what is drawn: a virtualized mesh shows the clusters' triangles, any other
+        // mesh its own. Off by default.
+        void setTriangleView(bool enabled);
+        [[nodiscard]] bool triangleView() const;
         // The error a drawn cluster may show, in pixels; 0 draws level 0 only (the triangles of the mesh itself).
         void setVirtualizedErrorPx(float px);
         [[nodiscard]] float virtualizedErrorPx() const;

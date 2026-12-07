@@ -4049,4 +4049,8 @@ namespace threepp {
         }
     }
 
+    void VulkanRenderer::setTriangleView(bool enabled) { core()->triangleView_ = enabled; }
+
+    bool VulkanRenderer::triangleView() const { return core()->triangleView_; }
+
 } // namespace threepp
