@@ -13,6 +13,8 @@
 // The rotor downwash block (downwash.glsl), reached by device address.
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
 #include "vulkan_shared.h"
 
@@ -39,6 +41,7 @@
 #include "motion_prev_depth.glsl"// motionPackPrevDepth: outMotion.ba
 #include "hair_strand.glsl"// hairEncodeStrand: a hair card's strand in outUv.a
 #include "skin_profile.glsl"// skinPackOcclusionCurvature: a skin pixel's curvature in outUv.a
+#include "ocean_shore_wet.glsl"// the ground the sea wets
 
 layout(set = 0, binding = 2, scalar) readonly buffer GbufMatBuf {
     MaterialDesc gbufMats[];
@@ -872,6 +875,17 @@ void main() {
     if (m.roughness < 0.0) {
         albedoOut *= 1.0 - occlusion;
         occlusion = 0.0;
+    }
+
+    // The ground the sea wets (ocean_shore_wet.glsl): darker, and glossy where
+    // a film stands on it. Not the water itself, glass or an unlit surface, and
+    // metals keep their colour. Without an ocean the address is 0.
+    if (cam.shore.xy != uvec2(0u) && DECAL_PASS == 0u && roughness >= 0.0 && m.transmission <= 0.0) {
+        const vec2 wet = oceanShoreWet(packUint2x32(cam.shore.xy), vWorldPos, uintBitsToFloat(cam.shore.z));
+        if (wet.x > 0.0) {
+            albedoOut *= mix(1.0, kWetAlbedo, wet.x * (1.0 - metalness));
+            roughness = mix(roughness, min(roughness, kWetRough), wet.y);
+        }
     }
 
     // ── Alpha cutout / blend test. The

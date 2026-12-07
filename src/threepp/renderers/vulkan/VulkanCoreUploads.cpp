@@ -5,6 +5,7 @@
 #include "threepp/lights/HemisphereLight.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -1080,6 +1081,12 @@ namespace threepp {
         ubo.eye[1] = camera.matrixWorld->elements[13];
         ubo.eye[2] = camera.matrixWorld->elements[14];
         ubo.eye[3] = 1.f;
+        // The ground the sea wets (gbuffer.frag): the shore's depth and the
+        // water's rest level.
+        ubo.shore[0] = static_cast<uint32_t>(oceanShoreAddr_ & 0xffffffffull);
+        ubo.shore[1] = static_cast<uint32_t>(oceanShoreAddr_ >> 32);
+        ubo.shore[2] = std::bit_cast<uint32_t>(oceanWaterOrigin_.y);
+        ubo.shore[3] = 0u;
         // The water's mirror view clips what lies under the water plane; every
         // other view keeps the zero plane (keeps everything).
         if (view().waterMirror) {
@@ -1805,6 +1812,9 @@ namespace threepp {
         ubo.waterX[0]  = oceanWaterX_.x;
         ubo.waterX[1]  = oceanWaterX_.y;
         ubo.waterX[2]  = oceanWaterX_.z;
+        ubo.shoreAddr[0] = static_cast<uint32_t>(oceanShoreAddr_ & 0xffffffffull);
+        ubo.shoreAddr[1] = static_cast<uint32_t>(oceanShoreAddr_ >> 32);
+        ubo.shoreRestY   = oceanWaterOrigin_.y;
 
         // scene.fog → the homogeneous UBO fields (medium beam-σ / albedo /
         // present-flag) that the volumetric consumers read. These are the AIR

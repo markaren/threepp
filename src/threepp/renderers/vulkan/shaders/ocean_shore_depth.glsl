@@ -368,4 +368,45 @@ vec3 oceanShoreGainWith(uint64_t addr, vec2 xz, vec3 amp) {
     return wN > 0.0 ? mix(gF, oceanShoreGainAt(dN, hs, km, a3), wN) : gF;
 }
 
+// The water's depth at a world xz, the near window's over the far one's, and
+// how much of it holds (0 where neither window has a depth).
+float oceanShoreDepthAt(uint64_t addr, vec2 xz, out float wgt) {
+    wgt = 0.0;
+    if (addr == 0ul) return 0.0;
+    OceanShoreDepth b = OceanShoreDepth(addr);
+    const uint res = b.res;
+    if (res == 0u) return 0.0;
+    float wN, wF;
+    const float dN = oceanShoreDepthIn(b, 0u, res, xz, wN);
+    const float dF = oceanShoreDepthIn(b, 1u, res, xz, wF);
+    wgt = max(wN, wF);
+    if (wN <= 0.0) return dF;
+    return wF > 0.0 ? mix(dF, dN, wN) : dN;
+}
+
+// THE SWASH. The depth limit takes the drawn waves down to nothing at the
+// waterline, but a real waterline climbs the shore with each wave that arrives
+// and drains back after it. So over the last decimetres of depth, and over the
+// land beside them, the long cascades' height the limit took away (amp less
+// the gain) is given back as a level: most of a crest runs up, less of a
+// trough drains, on a small set-up of the mean level. water_displace.comp draws
+// it, DisplacedMesh::sampleHeight mirrors it, shore_source.comp moves the foam
+// with it.
+const float kSwashUp    = 0.85;// the share of an incoming crest the waterline climbs
+const float kSwashDown  = 0.45;// ... and of a trough it drains
+const float kSwashSetup = 0.10;// the mean waterline stands this times the long waves' Hs higher
+const float kSwashDeep0 = 0.10;// m: all of it over water shallower than this ...
+const float kSwashDeep1 = 1.00;// ... none over water deeper than this
+// The level is the mean of four taps this far either way: waves a few metres
+// long would tilt it more steeply than a beach lies and leave pools up the
+// sand, apart from the sea.
+const float kSwashSpread = 2.5;// m
+// eta: the long cascades' incoming height less what is still drawn of it (m),
+// hsLong their significant height as they arrive from deep water.
+float oceanSwashLevel(float eta, float hsLong, float depth) {
+    const float k = max(0.1 * hsLong, 1e-3);
+    const float share = mix(kSwashDown, kSwashUp, smoothstep(-k, k, eta));
+    return (1.0 - smoothstep(kSwashDeep0, kSwashDeep1, depth)) * (share * eta + kSwashSetup * hsLong);
+}
+
 #endif// THREEPP_OCEAN_SHORE_DEPTH_GLSL

@@ -191,6 +191,10 @@ layout(set = 0, binding = 79) uniform sampler2DArray oceanWakeRipple;
 // point, taken once in main() (the fine cascade's slope) and used again by
 // shadeWater (the crest foam). 1 off the shallows.
 #include "ocean_shore_depth.glsl"
+#include "ocean_shore_wet.glsl"
+// Set round the water's bed ray: what it hits lies under the water, soaked
+// however high the ground there stands above the rest level.
+bool gWetSubmerged = false;
 vec3 gShoreGain = vec3(1.0);
 // ... and its bend (ocean_shore_depth.glsl): cascade 1's departure W - x at
 // the pixel's rest point, where its crests came from; the crest foam, laid
@@ -308,6 +312,9 @@ layout(set = 0, binding = 33, scalar) uniform FogUbo {
     vec3  hfTopOffset;   // wind drift and evolution, in noise-space units
     vec3  waterUp;       // the water's up in the world (the ocean mesh's +Y)
     vec3  waterX;        // ... and its x (the ocean mesh's +X)
+    float hfAir;         // (declared for the offsets; read from clouds.hfAir)
+    uvec2 shoreAddr;     // the ocean's shore depth (lo, hi), 0 = none: the ground
+    float shoreRestY;    // the sea wets (ocean_shore_wet.glsl), and its rest level
 } fog;
 
 // ── World-space irradiance probe grid (multi-bounce GI, on by default) ──────

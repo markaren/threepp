@@ -737,6 +737,9 @@ namespace threepp::vulkan::impl {
                                   // gl_ClipDistance[0] = dot(n, p) + d, so what lies
                                   // under it is clipped. All zero keeps everything;
                                   // only the water's mirror view sets one.
+        uint32_t shore[4];        // .xy = the ocean's shore depth address (lo, hi),
+                                  // .z = its rest level (float bits); all 0 = no
+                                  // shore (gbuffer.frag: the ground the sea wets)
     };
 
 }// namespace threepp::vulkan::impl

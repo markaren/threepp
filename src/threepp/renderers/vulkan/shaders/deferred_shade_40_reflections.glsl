@@ -570,7 +570,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
             // still shaded with the smooth normal, bent to the horizon of
             // the ray where it leans past it (N' = N - V (N.V - e), V = -d),
             // so the face's Fresnel and mirror stay continuous across it.
-            if (kOceanWaveReflect != 0u) {
+            if (kOceanWaveReflect != 0u && !gWetSubmerged) {
                 const GeometryDesc wg = geoms[hitId];
                 const uvec3 wi = gfetchTri(wg, primId);
                 PosBuf wp = PosBuf(wg.vertexAddress);
@@ -601,7 +601,9 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                     diveId = -1;
                 }
             }
-            o = o + d * (tHit + max(1e-3, tHit * 1e-4));
+            // (the water's own bed ray goes on from just past the sheet: at
+            // the waterline the ground lies under it by less than the step)
+            o = o + d * (gWetSubmerged ? tHit - 1e-3 + 2e-5 : tHit + max(1e-3, tHit * 1e-4));
             continue;
         }
 #if SCOUT_WATER == 8
@@ -857,7 +859,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
             }
         }
 
-        const vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo, hitDuvA, hitDuvB);
+        vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo, hitDuvA, hitDuvB);
         if (hm.roughness < 0.0) {// unlit hit
             radiance += tput * hitAlpha * hAlbedo;
             if (!passThrough) break;
@@ -883,6 +885,14 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         const vec3 hEmissive = hitTex(hm.emissiveTexIndex, hm.uvTransformEmissive, hitUv,
                                       hm.emissive * hm.emissiveIntensity, hitDuvA, hitDuvB);
         const vec3 hitP = o + d * tHit;
+        // The bed through the water and the shore in a reflection are as wet
+        // as the camera sees them (gbuffer.frag, ocean_shore_wet.glsl).
+        if (fog.shoreAddr != uvec2(0u) && hm.transmission <= 0.0) {
+            const vec3 wetP = gWetSubmerged ? vec3(hitP.x, min(hitP.y, fog.shoreRestY), hitP.z) : hitP;
+            const vec2 wet  = oceanShoreWet(packUint2x32(fog.shoreAddr), wetP, fog.shoreRestY);
+            // (the colour alone: a bed under water has no film to shine)
+            hAlbedo *= mix(1.0, kWetAlbedo, wet.x * (1.0 - hMetal));
+        }
         // First shaded (non-cutout, non-transparent) hit = the visible reflected
         // content; its distance sizes the denoiser's gloss-blur footprint, and its
         // MOVED flag tells the temporal accumulator to reset (moving reflection).

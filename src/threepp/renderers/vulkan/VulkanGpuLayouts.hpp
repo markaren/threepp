@@ -209,8 +209,13 @@ namespace threepp::vulkan::impl {
         // Nonzero only while hfDensity is, so every "hfDensity <= 0 → no air
         // medium" test still holds. Appended, as murkSigma was.
         float hfAir;
+        // The ground the sea wets (ocean_shore_wet.glsl), for the deferred
+        // shade's traced hits: the shore depth's address (0 = none) and the
+        // water's rest level.
+        uint32_t shoreAddr[2];
+        float    shoreRestY;
     };
-    static_assert(sizeof(GpuFogUbo) == 140);
+    static_assert(sizeof(GpuFogUbo) == 152);
 
     // Volumetric cloud layer (VulkanRenderer::setClouds) + near-field
     // heterogeneous height fog (VulkanRenderer::setHeightFog). Both ride the

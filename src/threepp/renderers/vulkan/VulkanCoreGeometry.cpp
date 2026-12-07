@@ -3670,6 +3670,16 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
                 if (timed) gpuTimings_->begin(cb, vulkan::TP_OceanShore, currentFrame);
                 wakeField_->recordShore(cb, *st.wake, si, frameNowSec());
                 if (timed) gpuTimings_->end(cb, vulkan::TP_OceanShore, currentFrame);
+                // The G-buffer's fragments read the shore's depth too (the ground
+                // the sea wets), beside the compute readers.
+                {
+                    VkMemoryBarrier mb{};
+                    mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+                    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                         0, 1, &mb, 0, nullptr, 0, nullptr);
+                }
                 // sampleHeight's copy of the shore's depth (the height
                 // readback's opt-in and ring; see DisplacedMeshState::
                 // shoreReadback): whole after a new depth or bend was laid,
