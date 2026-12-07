@@ -84,7 +84,7 @@ namespace {
 
                 auto material = MeshBasicMaterial::create(
                         {{"color", data.path.color},
-                         {"opacity", data.style.fillOpacity},
+                         {"opacity", data.style.fillOpacity * data.style.opacity},
                          {"transparent", true},
                          {"side", Side::Double},
                          {"depthWrite", false}});
@@ -103,7 +103,7 @@ namespace {
             if (strokeColor && *strokeColor != "none") {
                 auto strokeMaterial = MeshBasicMaterial::create(
                         {{"color", Color().setStyle(*data.style.stroke)},
-                         {"opacity", data.style.strokeOpacity},
+                         {"opacity", data.style.strokeOpacity * data.style.opacity},
                          {"transparent", true},
                          {"side", Side::Double},
                          {"depthWrite", false}});

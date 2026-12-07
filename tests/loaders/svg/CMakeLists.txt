@@ -1,2 +1,3 @@
 
 add_test_executable(SVGFunctions_test)
+add_test_executable(SVGLoader_test)

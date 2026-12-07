@@ -597,6 +597,9 @@ namespace threepp::svg {
         // Creates a new array if necessary with duplicated points removed.
         // This does not remove duplicated initial and ending points of a closed path.
 
+        // A subpath that is only a moveto has no points; size() - 1 below would wrap.
+        if (points.size() < 2) return;
+
         bool dupPoints = false;
         for (unsigned i = 1, n = points.size() - 1; i < n; i++) {
 

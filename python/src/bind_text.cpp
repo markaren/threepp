@@ -53,12 +53,12 @@ namespace threepp_py {
             const auto& style = d.style;
             if (painted(style.fill)) {
                 auto shapes = SVGLoader::createShapes(d);
-                if (!shapes.empty()) add(ShapeGeometry::create(shapes, curveSegments), *style.fill, style.fillOpacity, style.id);
+                if (!shapes.empty()) add(ShapeGeometry::create(shapes, curveSegments), *style.fill, style.fillOpacity * style.opacity, style.id);
             }
             if (painted(style.stroke) && style.strokeWidth > 0) {
                 for (const auto& subPath : d.path.subPaths) {
                     if (auto geom = SVGLoader::pointsToStroke(subPath->getPoints(curveSegments), style)) {
-                        add(geom, *style.stroke, style.strokeOpacity, style.id);
+                        add(geom, *style.stroke, style.strokeOpacity * style.opacity, style.id);
                     }
                 }
             }
