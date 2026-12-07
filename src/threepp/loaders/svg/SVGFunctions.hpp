@@ -15,7 +15,9 @@
 
 #include <cmath>
 #include "threepp/utils/Log.hpp"
-#include <regex>
+#include <charconv>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -25,17 +27,22 @@ namespace threepp::svg {
 
     inline constinit log::Category kLogSvg{"loader.svg"};
 
-    struct RE {
+    // The character classes of the number grammar. Plain comparisons: they run
+    // for every character of every path.
+    inline bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+    inline bool isDigit(char c) { return c >= '0' && c <= '9'; }
+    inline bool isSign(char c) { return c == '+' || c == '-'; }
 
-        inline static std::regex SEPARATOR{R"([ \t\r\n\,.\-+])"};
-        inline static std::regex WHITESPACE{R"([ \t\r\n])"};
-        inline static std::regex DIGIT{"[\\d]"};
-        inline static std::regex SIGN{"[+-]"};
-        inline static std::regex POINT{"\\."};
-        inline static std::regex COMMA{"\\,"};
-        inline static std::regex EXP{"e", std::regex::icase};
-        inline static std::regex FLAGS{"[01]"};
-    };
+    // std::stof, through the faster from_chars where the library has it for float.
+    inline float toFloat(const std::string& text) {
+
+#if defined(__cpp_lib_to_chars)
+        float value;
+        const char* first = text.data() + (text.starts_with('+') ? 1 : 0);
+        if (std::from_chars(first, text.data() + text.size(), value).ec == std::errc{}) return value;
+#endif
+        return std::stof(text);// throws for what is not a number or out of range
+    }
 
     // http://www.w3.org/TR/SVG11/implnote.html#PathElementImplementationNotes
     inline float getReflection(float a, float b) {
@@ -56,33 +63,32 @@ namespace threepp::svg {
         std::string number, exponent;
         std::vector<float> result;
 
-        auto throwSyntaxError = [](const std::string& current, unsigned int i) {
-            std::string error{"Unexpected character '" + current + "' at index " + std::to_string(i) + "."};
+        auto throwSyntaxError = [](char current, unsigned int i) {
+            const std::string error{"Unexpected character '" + std::string{current} + "' at index " + std::to_string(i) + "."};
             throw std::runtime_error(error);
         };
 
         auto newNumber = [&] {
             if (!number.empty()) {
                 if (exponent.empty()) {
-                    result.emplace_back(std::stof(number));
+                    result.emplace_back(toFloat(number));
                 } else {
-                    result.emplace_back(std::stof(number) * std::pow(10.f, std::stof(exponent)));
+                    result.emplace_back(toFloat(number) * std::pow(10.f, toFloat(exponent)));
                 }
             }
 
-            number = "";
-            exponent = "";
+            number.clear();
+            exponent.clear();
         };
 
-        std::string current;
         const auto length = input.size();
 
         for (unsigned i = 0; i < length; i++) {
 
-            current = input[i];
+            const char current = input[i];
 
             // check for flags
-            if (!flags.empty() && std::ranges::find(flags, result.size() % stride) != flags.end() && std::regex_match(current, RE::FLAGS)) {
+            if (!flags.empty() && (current == '0' || current == '1') && std::ranges::find(flags, result.size() % stride) != flags.end()) {
 
                 state = INT;
                 number = current;
@@ -94,20 +100,20 @@ namespace threepp::svg {
             if (state == SEP) {
 
                 // eat whitespace
-                if (std::regex_match(current, RE::WHITESPACE)) {
+                if (isSpace(current)) {
 
                     continue;
                 }
 
                 // start new number
-                if (std::regex_match(current, RE::DIGIT) || std::regex_match(current, RE::SIGN)) {
+                if (isDigit(current) || isSign(current)) {
 
                     state = INT;
                     number = current;
                     continue;
                 }
 
-                if (std::regex_match(current, RE::POINT)) {
+                if (current == '.') {
 
                     state = FLOAT;
                     number = current;
@@ -115,7 +121,7 @@ namespace threepp::svg {
                 }
 
                 // throw on double commas (e.g. "1, , 2")
-                if (std::regex_match(current, RE::COMMA)) {
+                if (current == ',') {
 
                     if (seenComma) {
 
@@ -129,27 +135,27 @@ namespace threepp::svg {
             // parse integer part
             if (state == INT) {
 
-                if (std::regex_match(current, RE::DIGIT)) {
+                if (isDigit(current)) {
 
                     number += current;
                     continue;
                 }
 
-                if (std::regex_match(current, RE::POINT)) {
+                if (current == '.') {
 
                     number += current;
                     state = FLOAT;
                     continue;
                 }
 
-                if (std::regex_match(current, RE::EXP)) {
+                if (current == 'e' || current == 'E') {
 
                     state = EXP;
                     continue;
                 }
 
                 // throw on double signs ("-+1"), but not on sign as separator ("-1-2")
-                if (std::regex_match(current, RE::SIGN) && number.size() == 1 && std::regex_match(std::string{number[0]}, RE::SIGN)) {
+                if (isSign(current) && number.size() == 1 && isSign(number[0])) {
 
                     throwSyntaxError(current, i);
                 }
@@ -158,20 +164,20 @@ namespace threepp::svg {
             // parse decimal part
             if (state == FLOAT) {
 
-                if (std::regex_match(current, RE::DIGIT)) {
+                if (isDigit(current)) {
 
                     number += current;
                     continue;
                 }
 
-                if (std::regex_match(current, RE::EXP)) {
+                if (current == 'e' || current == 'E') {
 
                     state = EXP;
                     continue;
                 }
 
                 // throw on double decimal points (e.g. "1..2")
-                if (std::regex_match(current, RE::POINT) && number[number.size() - 1] == '.') {
+                if (current == '.' && number[number.size() - 1] == '.') {
 
                     throwSyntaxError(current, i);
                 }
@@ -180,13 +186,13 @@ namespace threepp::svg {
             // parse exponent part
             if (state == EXP) {
 
-                if (std::regex_match(current, RE::DIGIT)) {
+                if (isDigit(current)) {
 
                     exponent += current;
                     continue;
                 }
 
-                if (std::regex_match(current, RE::SIGN)) {
+                if (isSign(current)) {
 
                     if (exponent.empty()) {
 
@@ -194,7 +200,7 @@ namespace threepp::svg {
                         continue;
                     }
 
-                    if (exponent.size() == 1 && std::regex_match(exponent, RE::SIGN)) {
+                    if (exponent.size() == 1 && isSign(exponent[0])) {
 
                         throwSyntaxError(current, i);
                     }
@@ -202,25 +208,25 @@ namespace threepp::svg {
             }
 
             // end of number
-            if (std::regex_match(current, RE::WHITESPACE)) {
+            if (isSpace(current)) {
 
                 newNumber();
                 state = SEP;
                 seenComma = false;
 
-            } else if (std::regex_match(current, RE::COMMA)) {
+            } else if (current == ',') {
 
                 newNumber();
                 state = SEP;
                 seenComma = true;
 
-            } else if (std::regex_match(current, RE::SIGN)) {
+            } else if (isSign(current)) {
 
                 newNumber();
                 state = INT;
                 number = current;
 
-            } else if (std::regex_match(current, RE::POINT)) {
+            } else if (current == '.') {
 
                 newNumber();
                 state = FLOAT;

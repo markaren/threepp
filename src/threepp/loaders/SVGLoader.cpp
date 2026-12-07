@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <iterator>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 
@@ -1578,14 +1579,21 @@ ShapePath parsePathNode(const pugi::xml_node& node) {
 
     const std::string d = node.attribute("d").value();
 
-    const static std::regex r{"[a-df-z][^a-df-z]*", std::regex::icase};
+    // A command is a letter and what follows up to the next one. 'e' is not a
+    // command letter: it belongs to a number's exponent.
+    const auto nextCommand = [&d](size_t from) {
+        for (; from < d.size(); ++from) {
+            const char c = d[from];
+            if (((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) && c != 'e' && c != 'E') break;
+        }
+        return from;
+    };
 
-    for (auto i = std::sregex_iterator(d.begin(), d.end(), r);
-         i != std::sregex_iterator(); ++i) {
+    for (size_t start = nextCommand(0), end = 0; start < d.size(); start = end) {
 
-        const std::smatch& m = *i;
+        end = nextCommand(start + 1);
 
-        std::string command = m.str();
+        const std::string command = d.substr(start, end - start);
 
         const auto type = command[0];
         const auto data = utils::trim(command.substr(1));
