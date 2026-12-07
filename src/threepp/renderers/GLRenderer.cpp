@@ -49,6 +49,7 @@
 
 #include "threepp/utils/ImageUtils.hpp"
 #include "threepp/utils/ScopeExit.hpp"
+#include "threepp/utils/TypeCast.hpp"
 
 #ifndef __EMSCRIPTEN__
 #include "threepp/utils/LoadGlad.hpp"
@@ -505,7 +506,7 @@ struct GLRenderer::Impl {
             scene = _emptyScene.get();
         }
 
-        bool isMesh = object->is<Mesh>();
+        bool isMesh = utils::typeCast<Mesh>(object) != nullptr;
         const auto frontFaceCW = (isMesh && object->matrixWorld->determinant() < 0);
 
         auto program = setProgram(camera, scene, geometry, material, object);
@@ -515,7 +516,8 @@ struct GLRenderer::Impl {
         //
 
         auto index = geometry->getIndex();
-        const auto& position = geometry->getAttribute<float>("position");
+        // only an unindexed draw reads it, and finding it is a name lookup and a cast
+        const auto position = index ? nullptr : geometry->getAttribute<float>("position");
 
         //
 
@@ -532,7 +534,7 @@ struct GLRenderer::Impl {
 
         int rangeFactor = 1;
 
-        auto wireframeMaterial = dynamic_cast<MaterialWithWireframe*>(material);
+        auto wireframeMaterial = utils::typeCast<MaterialWithWireframe>(material);
         bool isWireframeMaterial = wireframeMaterial != nullptr;
 
         if (isWireframeMaterial && wireframeMaterial->wireframe) {
@@ -584,20 +586,20 @@ struct GLRenderer::Impl {
                 renderer->setMode(GL_TRIANGLES);
             }
 
-        } else if (object->is<Line>()) {
+        } else if (utils::typeCast<Line>(object)) {
 
             float lineWidth = 1;
-            if (auto lw = material->as<MaterialWithLineWidth>()) {
+            if (auto lw = utils::typeCast<MaterialWithLineWidth>(material)) {
                 lineWidth = lw->linewidth;
             }
 
             state.setLineWidth(lineWidth * static_cast<float>(scope.getTargetPixelRatio()));
 
-            if (object->is<LineSegments>()) {
+            if (utils::typeCast<LineSegments>(object)) {
 
                 renderer->setMode(GL_LINES);
 
-            } else if (object->is<LineLoop>()) {
+            } else if (utils::typeCast<LineLoop>(object)) {
 
                 renderer->setMode(GL_LINE_LOOP);
 
@@ -606,20 +608,20 @@ struct GLRenderer::Impl {
                 renderer->setMode(GL_LINE_STRIP);
             }
 
-        } else if (object->is<Points>()) {
+        } else if (utils::typeCast<Points>(object)) {
 
             renderer->setMode(GL_POINTS);
 
-        } else if (object->is<Sprite>()) {
+        } else if (utils::typeCast<Sprite>(object)) {
 
             renderer->setMode(GL_TRIANGLES);
         }
 
-        if (auto im = object->as<InstancedMesh>()) {
+        if (auto im = utils::typeCast<InstancedMesh>(object)) {
 
             renderer->renderInstances(drawStart, drawCount, im->count());
 
-        } else if (auto ig = dynamic_cast<InstancedBufferGeometry*>(geometry)) {
+        } else if (auto ig = utils::typeCast<InstancedBufferGeometry>(geometry)) {
 
             // No _maxInstanceCount clamp, unlike three.js: that exists to guard
             // an instanceCount raised past what the instanced attributes were
@@ -643,15 +645,15 @@ struct GLRenderer::Impl {
 
         if (visible) {
 
-            if (object->is<Group>()) {
+            if (utils::typeCast<Group>(object)) {
 
                 groupOrder = object->renderOrder;
 
-            } else if (auto lod = object->as<LOD>()) {
+            } else if (auto lod = utils::typeCast<LOD>(object)) {
 
                 if (lod->autoUpdate) lod->update(*camera);
 
-            } else if (auto light = object->as<Light>()) {
+            } else if (auto light = utils::typeCast<Light>(object)) {
 
                 currentRenderState->pushLight(light);
 
@@ -660,7 +662,7 @@ struct GLRenderer::Impl {
                     currentRenderState->pushShadow(light);
                 }
 
-            } else if (auto sprite = object->as<Sprite>()) {
+            } else if (auto sprite = utils::typeCast<Sprite>(object)) {
 
                 // Screen-space sprites bypass the regular opaque/transparent
                 // lists — they're drawn after main rendering through an
@@ -691,9 +693,9 @@ struct GLRenderer::Impl {
                     }
                 }
 
-            } else if (object->is<Mesh>() || object->is<Line>() || object->is<Points>()) {
+            } else if (utils::typeCast<Mesh>(object) || utils::typeCast<Line>(object) || utils::typeCast<Points>(object)) {
 
-                if (auto skinned = object->as<SkinnedMesh>()) {
+                if (auto skinned = utils::typeCast<SkinnedMesh>(object)) {
 
                     // update skeleton only once in a frame
 
@@ -716,7 +718,7 @@ struct GLRenderer::Impl {
                         // still sorts where it is drawn. An InstancedMesh uses
                         // the sphere around all its instances (#28125).
                         std::optional<Sphere>* sphere = nullptr;
-                        if (auto instanced = object->as<InstancedMesh>()) {
+                        if (auto instanced = utils::typeCast<InstancedMesh>(object)) {
                             if (!instanced->boundingSphere) instanced->computeBoundingSphere();
                             sphere = &instanced->boundingSphere;
                         } else if (geometry) {
@@ -731,7 +733,7 @@ struct GLRenderer::Impl {
                         _vector3.applyMatrix4(*object->matrixWorld)
                                 .applyMatrix4(_projScreenMatrix);
                     }
-                    const auto& materials = object->as<ObjectWithMaterials>()->materials();
+                    const auto& materials = utils::typeCast<ObjectWithMaterials>(object)->materials();
 
                     if (materials.size() > 1) {
 
@@ -950,7 +952,7 @@ struct GLRenderer::Impl {
 
     gl::GLProgram* getProgram(Material* material, Object3D* _scene, Object3D* object, const gl::MorphLayout& morph) {
 
-        auto* scene = _scene->as<Scene>();
+        auto* scene = utils::typeCast<Scene>(_scene);
         if (!scene) scene = _emptyScene.get();// scene could be a Mesh, Line, Points, ...
 
         auto materialProperties = properties.materialProperties.get(material);
@@ -1116,7 +1118,7 @@ struct GLRenderer::Impl {
 
     gl::GLProgram* setProgram(Camera* camera, Object3D* _scene, BufferGeometry* geometry, Material* material, Object3D* object) {
 
-        auto* scene = _scene->as<Scene>();
+        auto* scene = utils::typeCast<Scene>(_scene);
         if (!scene) scene = _emptyScene.get();// scene could be a Mesh, Line, Points, ...
 
         const auto& type = material->type();
@@ -1126,8 +1128,9 @@ struct GLRenderer::Impl {
         bool isMeshPhongMaterial = type == "MeshPhongMaterial";
         bool isMeshStandardMaterial = type == "MeshStandardMaterial" || type == "MeshPhysicalMaterial";
         bool isShadowMaterial = type == "ShadowMaterial";
-        bool isShaderMaterial = material->is<ShaderMaterial>();
-        bool isEnvMap = material->is<MaterialWithEnvMap>() && material->as<MaterialWithEnvMap>()->envMap;
+        bool isShaderMaterial = utils::typeCast<ShaderMaterial>(material) != nullptr;
+        auto materialWithEnvMap = utils::typeCast<MaterialWithEnvMap>(material);
+        bool isEnvMap = materialWithEnvMap && materialWithEnvMap->envMap;
 
         textures.resetTextureUnits();
 
@@ -1137,7 +1140,6 @@ struct GLRenderer::Impl {
         ColorSpace encoding = currentOutputColorSpace();
 
         Texture* envMap;
-        auto materialWithEnvMap = material->as<MaterialWithEnvMap>();
         if (materialWithEnvMap && materialWithEnvMap->envMap) {
             envMap = cubemaps.getPMREM(materialWithEnvMap->envMap.get());
         } else {
@@ -1405,7 +1407,7 @@ struct GLRenderer::Impl {
                 isMeshStandardMaterial ||
                 isShaderMaterial ||
                 isShadowMaterial ||
-                object->is<SkinnedMesh>()) {
+                utils::typeCast<SkinnedMesh>(object)) {
 
                 p_uniforms->setValue("viewMatrix", camera->matrixWorldInverse);
             }
@@ -1415,7 +1417,7 @@ struct GLRenderer::Impl {
         // auto-setting of texture unit for bone texture must go before other textures
         // otherwise textures used for skinning can take over texture units reserved for other material textures
 
-        if (auto skinned = object->as<SkinnedMesh>()) {
+        if (auto skinned = utils::typeCast<SkinnedMesh>(object)) {
 
             const auto& bindMatrix = skinned->bindMatrix;
             const auto& bindMatrixInverse = skinned->bindMatrixInverse;
@@ -1539,7 +1541,7 @@ struct GLRenderer::Impl {
 
         if (isShaderMaterial) {
 
-            auto m = dynamic_cast<ShaderMaterial*>(material);
+            auto m = utils::typeCast<ShaderMaterial>(material);
             if (m->uniformsNeedUpdate) {
 
                 gl::GLUniforms::upload(materialProperties->uniformsList, m_uniforms, &textures);
@@ -1547,9 +1549,9 @@ struct GLRenderer::Impl {
             }
         }
 
-        if (material->is<SpriteMaterial>() && object->is<Sprite>()) {
+        if (utils::typeCast<SpriteMaterial>(material)) {
 
-            p_uniforms->setValue("center", object->as<Sprite>()->center);
+            if (auto sprite = utils::typeCast<Sprite>(object)) p_uniforms->setValue("center", sprite->center);
         }
 
         // common matrices
