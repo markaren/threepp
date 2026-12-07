@@ -279,7 +279,7 @@ to a rendered image that can be captured headless and judged.
 <td align="center" colspan="2"><img src="doc/screenshots/crazyflie_workbench_pt.jpg" width="826" alt="A path-traced Crazyflie 2.1 on a workbench beside a desk fan"><br><em>Vulkan, path traced: a Crazyflie 2.1 back on a boat-shed workbench after a flight on its real firmware, the desk fan that pushed it still streaming its ribbons; the last frame of a film, traced to 4104 samples (the scene and the flight are not in the repository; drone model by Bitcraze, MIT)</em></td>
 </tr>
 <tr>
-<td align="center" colspan="2"><img src="doc/screenshots/pine_forest.jpg" width="826" alt="A drone flying low through a pine forest"><br><em>Vulkan: a Norwegian pine forest, scanned trees placed by a stand simulation as instanced meshes, grass and heath on the floor, and a drone low over the ground (the scene is not in the repository)</em></td>
+<td align="center" colspan="2"><img src="doc/screenshots/runde_puffin.jpg" width="826" alt="A puffin on a rock below Runde lighthouse"><br><em>Vulkan, path traced and graded afterwards: a puffin below Runde lighthouse, the bird modelled in code feather by feather, the headland built on 1 m terrain with scanned rock and sky (the scene is not in the repository; terrain © Kartverket, CC BY 4.0; buildings © OpenStreetMap contributors; scans from Poly Haven, CC0)</em></td>
 </tr>
 <tr>
 <td align="center"><img src="doc/screenshots/rover_sand.jpg" width="400" alt="Rover on a sand slope"><br><em>Vulkan and Warp: a rover climbs loose sand in GPU grains, with slip plotted against tilt-bed data (<a href="python/examples/rover">rover</a>)</em></td>
