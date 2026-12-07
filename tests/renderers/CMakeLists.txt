@@ -297,6 +297,9 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # The shading normals of a displaced mesh (DisplacedNormals): they follow
     # the displaced surface, stay smooth across seams and hard at creases. CPU only.
     add_test_executable(DisplacedNormals_test)
+    # The ocean's traced patch triangles (water::lod::rtPatch): the drawn patch's
+    # border, so the rays find no crack between levels. CPU only.
+    add_test_executable(OceanLodProxy_test)
     # SPIR-V binding reflection against the embedded shaders; CPU only.
     add_test_executable(SpirvReflect_test)
     target_include_directories(SpirvReflect_test PRIVATE "${CMAKE_BINARY_DIR}/generated")

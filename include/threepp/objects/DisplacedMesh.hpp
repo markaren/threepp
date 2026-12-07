@@ -703,9 +703,11 @@ namespace threepp {
         // draws the full grid; the per-vertex normals are shared). Reflection
         // and refraction rays, GI and shadow tests then meet the water at that
         // coarser spacing. 0 = trace the full grid. Read when the renderer
-        // first sees the mesh. The per-frame refit of a 1024 x 1024 grid
-        // (2.09 M triangles) cost 5.0 ms on an RTX 4070 against 0.36 ms for
-        // 512 x 512: the cost is not linear in the triangle count.
+        // first sees the mesh. The patch mesh (lod, Ocean::create) does not
+        // read it: its traced triangles are fixed. The per-frame refit of a
+        // 1024 x 1024 grid (2.09 M triangles) cost 5.0 ms on an RTX 4070
+        // against 0.36 ms for 512 x 512: the cost is not linear in the
+        // triangle count.
         uint32_t rtProxyCells = 512;
 
         // Sticky opt-in for the CPU height mirror. Set by sampleHeight() on

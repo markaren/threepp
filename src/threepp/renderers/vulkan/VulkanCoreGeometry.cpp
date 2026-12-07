@@ -5005,7 +5005,7 @@ VulkanRenderer::Impl::DisplacedMeshState* VulkanRenderer::Impl::ensureDisplacedS
             // (segX+1)·(segY+1) verts laid out row-major, X fastest.
             // The patch mesh (DisplacedMesh::Lod) is no grid: its rest points
             // come from the frame's patch table, and the ray-tracing proxy
-            // keeps every other line of each patch.
+            // keeps every other line inside each patch.
             const bool patchMesh = dm.lod.slots > 0u;
             if (patchMesh && vertexCount != dm.lod.slots * water::lod::kPatchVertices) return nullptr;
             uint32_t gridDimX = patchMesh ? water::lod::kSide : dm.gridWidth;
@@ -5047,23 +5047,16 @@ VulkanRenderer::Impl::DisplacedMeshState* VulkanRenderer::Impl::ensureDisplacedS
             std::vector<uint32_t> rtIndices;
             uint32_t rtStride = 1;
             if (patchMesh) {
-                // Every other line of each patch, 8 x 8 cells, 128 triangles a
+                // Every other line inside each patch, 8 x 8 cells, and every
+                // line of its border (water::lod::rtPatch): 160 triangles a
                 // slot, save the first kRtFineSlots, which keep all 16 x 16
-                // (the finest patches go there): 671 k for 4096 slots. The
+                // (the finest patches go there): 791 k for 4096 slots. The
                 // parked slots' triangles are points at their last patch.
                 using namespace water::lod;
                 rtStride = kRtStride;
                 rtIndices.reserve(size_t(rtTriangles(dm.lod.slots)) * 3u);
                 for (uint32_t k = 0; k < dm.lod.slots; ++k) {
-                    const uint32_t base = k * kPatchVertices;
-                    const uint32_t step = k < kRtFineSlots ? 1u : kRtStride;
-                    for (uint32_t j = 0; j < kCells; j += step) {
-                        for (uint32_t i = 0; i < kCells; i += step) {
-                            const uint32_t a = base + j * kSide + i, b = base + (j + step) * kSide + i;
-                            const uint32_t c = b + step, d = a + step;
-                            rtIndices.insert(rtIndices.end(), {a, b, d, b, c, d});
-                        }
-                    }
+                    rtPatch(k * kPatchVertices, k < kRtFineSlots ? 1u : kRtStride, rtIndices);
                 }
             } else if (dm.rtProxyCells > 0u) {
                 const uint32_t cellsX = gridDimX - 1u, cellsZ = gridDimZ - 1u;
