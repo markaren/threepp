@@ -23,6 +23,10 @@ A `Mesh` or `InstancedMesh` takes part when all of these hold:
 - its `BufferGeometry` draws its whole index range (a `draw_range` that stops short, whenever it is set, draws the
   standard way for as long as it does).
 
+No hierarchy is built for a geometry while every mesh that draws it has a material with an alpha test, blend or
+transmission: nothing would draw from it, and it would hold memory and a cache file for nothing. When one of those
+materials becomes opaque (or a mesh with an opaque one is added), the geometry gets its hierarchy then.
+
 Everything else, and every mesh whose hierarchy is still being built, draws the ordinary way. A frame never
 waits for a build: hierarchies are made on worker threads from a copy of the geometry's host arrays and
 swapped in between frames. Films and tests that want the same picture every run call

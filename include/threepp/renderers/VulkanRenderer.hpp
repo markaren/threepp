@@ -2741,7 +2741,7 @@ namespace threepp {
             std::uint32_t hierarchiesFailed = 0;
             std::uint32_t cacheHits = 0;            // of the landed ones, how many came from the disk cache
             std::uint32_t meshesDrawn = 0;          // spans drawn from clusters last frame
-            std::uint64_t hierarchyBytes = 0;       // device memory of the landed hierarchies
+            std::uint64_t hierarchyBytes = 0;       // device memory the landed hierarchies hold now (not those dropped or freed)
             std::uint64_t scratchBytes = 0;         // the pass's lists
             std::uint64_t clustersVisible = 0;      // last frame's measurement (one frame behind)
             std::uint64_t trianglesDrawn = 0;

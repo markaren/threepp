@@ -4,6 +4,7 @@ Skips on a build without the Vulkan backend. DLSS is off so that frames are dete
 triangles are not virtualized, so these scenes use a 129 600-triangle sphere, a 20 000-triangle ground, and an
 InstancedMesh of 1 472-triangle spheres.
 """
+import gc
 import math
 
 import numpy as np
@@ -664,3 +665,98 @@ def test_the_disk_cache_serves_a_scene_that_comes_back(renderer, tmp_path):
         assert renderer.virtualized_stats["cache_hits"] >= before + 2
     finally:
         renderer.virtualized_cache_dir = ""
+
+
+def non_opaque_material(kind):
+    """A material no cluster draw takes: an alpha test, a blend (transparent, opacity below 1) or a transmission."""
+    if kind == "transmission":
+        material = tp.MeshPhysicalMaterial()
+        material.transmission = 0.8
+    else:
+        material = tp.MeshStandardMaterial()
+        if kind == "alpha_test":
+            material.alpha_test = 0.5
+        else:
+            material.transparent = True
+            material.opacity = 0.5
+    material.color = 0xc08040
+    return material
+
+
+def make_opaque(material, kind):
+    """The edit that takes the material out of its kind, and the flag a material edit after its first render needs."""
+    if kind == "transmission":
+        material.transmission = 0.0
+    elif kind == "alpha_test":
+        material.alpha_test = 0.0
+    else:
+        material.transparent = False
+        material.opacity = 1.0
+    material.needs_update()
+
+
+@pytest.mark.parametrize("how", ["edited", "replaced"])
+@pytest.mark.parametrize("kind", ["alpha_test", "blend", "transmission"])
+def test_a_geometry_that_only_non_opaque_meshes_draw_builds_no_hierarchy_until_a_material_turns_opaque(renderer, kind, how):
+    """A mesh with an alpha test, a blend or a transmission is drawn the ordinary way, but its geometry used to get a
+    hierarchy all the same: built, written to the cache and held in device memory, and never drawn. It gets none now,
+    and gets one when a material of its mesh turns opaque, edited or replaced by another material object."""
+    renderer.virtualized_geometry = True
+    scene = lit_scene()
+    material = non_opaque_material(kind)
+    mesh = tp.Mesh(tp.SphereGeometry(1.0, 200, 100), material)  # 39 600 triangles
+    scene.add(mesh)
+    cam = camera(5.0)
+    before = renderer.virtualized_stats
+    ready(renderer, scene, cam)
+    st = renderer.virtualized_stats
+    assert st["hierarchies_built"] - before["hierarchies_built"] == 0, st
+    assert st["hierarchies_in_flight"] == 0, st
+    assert st["runs_drawn"] == 0, st
+
+    if how == "edited":
+        make_opaque(material, kind)
+    else:
+        opaque = tp.MeshStandardMaterial()
+        opaque.color = 0xc08040
+        mesh.set_material(opaque)
+    ready(renderer, scene, cam)
+    st = renderer.virtualized_stats
+    assert st["hierarchies_built"] - before["hierarchies_built"] == 1, st
+    assert st["runs_drawn"] == 1, st
+
+
+def test_the_hierarchy_bytes_are_what_the_held_hierarchies_hold_now(renderer):
+    """hierarchy_bytes (and with it the count of records with a hierarchy) only went up: a hierarchy dropped because its
+    geometry was edited, or freed with its geometry, stayed in the figure."""
+    renderer.virtualized_geometry = True
+    scene = lit_scene()
+    cam = camera(5.0)
+    gc.collect()
+    frames(renderer, scene, cam, 8)  # a scene without big meshes: what earlier scenes held is freed
+    base = renderer.virtualized_stats["hierarchy_bytes"]
+
+    geometry = tp.SphereGeometry(1.0, 200, 100)
+    rest = geometry.get_attribute("position")
+    material = tp.MeshStandardMaterial()
+    material.color = 0xc08040
+    mesh = tp.Mesh(geometry, material)
+    scene.add(mesh)
+    ready(renderer, scene, cam)
+    held = renderer.virtualized_stats["hierarchy_bytes"]
+    assert held > base, (base, held)
+
+    geometry.update_attribute("position", rest * 1.05)  # the hierarchy of the old shape is dropped
+    frames(renderer, scene, cam, 3)
+    assert renderer.virtualized_stats["hierarchy_bytes"] == base
+
+    frames(renderer, scene, cam, 40)  # still for long enough: it gets a new one
+    renderer.wait_for_virtualization()
+    frames(renderer, scene, cam, 6)
+    assert renderer.virtualized_stats["hierarchy_bytes"] > base
+
+    scene.remove(mesh)
+    del mesh, geometry, rest, material
+    gc.collect()
+    frames(renderer, scene, cam, 8)  # the geometry is gone: so is its record, and its hierarchy with it
+    assert renderer.virtualized_stats["hierarchy_bytes"] == base

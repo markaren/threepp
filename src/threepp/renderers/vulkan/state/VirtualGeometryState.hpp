@@ -79,7 +79,7 @@ namespace threepp::vulkan::impl {
         // The draw build met a landed hierarchy its geometry has outgrown: the next pump scans, which retires it (and
         // frees its memory) and, once the geometry has been quiet, builds a new one.
         mutable bool vgeoStaleSeen_ = false;
-        uint32_t vgeoReady_ = 0;                   // records with a hierarchy uploaded
+        uint32_t vgeoReady_ = 0;                   // records with a hierarchy uploaded now (clusterState 2)
 
         // The disk cache is written after a hierarchy has landed (a build that went stale leaves no file), by one
         // background thread that takes what has queued up; an item with no hierarchy only trims the directory.

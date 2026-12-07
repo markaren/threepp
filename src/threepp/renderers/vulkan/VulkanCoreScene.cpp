@@ -3777,6 +3777,8 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                         tlasInstanceFlags(was) != tlasInstanceFlags(md) ||
                         alphaMaskGroup(was) != alphaMaskGroup(md))
                         instClassChanged = true;
+                    // A material that turns opaque is one a cluster draw takes: the scan comes back for its geometry.
+                    if (!patchMatDescs || (clusterMaterial(md) && !clusterMaterial(was))) vgeoRescan_ = true;
                     // The emitter walk's inputs, copied verbatim from the
                     // same MaterialWithEmissive fields it reads. A change
                     // re-walks: this is how an entry that BECOMES an
