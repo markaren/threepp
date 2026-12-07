@@ -19,6 +19,7 @@
 //     ids (u32, no hashing) and metric motion (f32). This is the material an ML
 //     / sensor pipeline actually trains on.
 #include "bindings.hpp"
+#include "bind_sensor_camera.hpp"
 
 #ifdef THREEPP_PY_HAS_VULKAN
 
@@ -1015,7 +1016,8 @@ namespace threepp_py {
                      "of the pixel's ray: a wall facing the camera reads one value edge to edge. "
                      "An orthographic camera's depth is decoded as such (linear in the depth "
                      "buffer). For a perspective camera a point cloud follows from "
-                     "camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth; "
+                     "camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth "
+                     "(u, v = the pixel's column and row); "
                      "that pinhole recipe does not apply to an orthographic camera. Background "
                      "reads as the camera far plane. Full 32-bit precision (native D32 read).")
                 // ── Lossless float / int AOV readback (native G-buffer copy) ──
@@ -1952,117 +1954,32 @@ namespace threepp_py {
                               [](PyVulkanRenderer& r, bool v) { r.native().setPhysicalLightUnits(v); },
                               "Interpret light intensities photometrically: directional = lux "
                               "(sun ~100000), point/spot = lumens, rect/emissive = nits. Default off.")
-                // ── Camera intrinsics readout ─────────────────────────────────
-                .def_property_readonly("camera_intrinsics",
-                                       [](PyVulkanRenderer& r) {
-                                           const auto k = r.native().cameraIntrinsics();
-                                           py::dict d;
-                                           d["fx"] = k.fx;
-                                           d["fy"] = k.fy;
-                                           d["cx"] = k.cx;
-                                           d["cy"] = k.cy;
-                                           d["width"] = k.width;
-                                           d["height"] = k.height;
-                                           return d;
-                                       },
-                                       "Pinhole intrinsics in RENDER-extent pixels (top-left "
-                                       "origin, OpenCV convention) as a dict fx/fy/cx/cy/width/"
-                                       "height. Derived from the camera's own film gauge and "
-                                       "focal length -- set a real camera with "
-                                       "`cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. "
-                                       "Valid after the first render.")
-                // ── Lens distortion ───────────────────────────────────────────
-                .def("set_lens_distortion",
-                     [](PyVulkanRenderer& r, const std::string& model, float k1, float k2,
-                        float k3, float k4, float p1, float p2) {
-                         LensDistortion d;
-                         if (model == "none") {
-                             d.model = LensModel::None;
-                         } else if (model == "brown_conrady") {
-                             d.model = LensModel::BrownConrady;
-                         } else if (model == "fisheye") {
-                             d.model = LensModel::Fisheye;
-                         } else {
-                             throw std::invalid_argument(
-                                     "set_lens_distortion: model must be 'none', "
-                                     "'brown_conrady' or 'fisheye'");
-                         }
-                         d.k1 = k1; d.k2 = k2; d.k3 = k3; d.k4 = k4;
-                         d.p1 = p1; d.p2 = p2;
-                         r.native().setLensDistortion(d);
+                .def("set_rolling_shutter",
+                     [](PyVulkanRenderer& r, bool enabled, float readout) {
+                         VulkanRenderer::RollingShutter s;
+                         s.enabled = enabled;
+                         s.readout = readout;
+                         r.native().setRollingShutter(s);
                      },
-                     py::arg("model") = "none", py::arg("k1") = 0.f, py::arg("k2") = 0.f,
-                     py::arg("k3") = 0.f, py::arg("k4") = 0.f, py::arg("p1") = 0.f,
-                     py::arg("p2") = 0.f,
-                     "OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's "
-                     "(k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). "
-                     "Applied to BOTH the displayed image and the AOV readback, so "
-                     "segmentation/depth labels stay aligned with the distorted pixels. "
-                     "'fisheye' renders the camera's own pinhole (sharp centre, the camera's "
-                     "fov sets the fisheye's focal length) plus up to four side views for the "
-                     "wider field, resampled per output ray: full resolution, past 90 degrees "
-                     "off axis, at roughly 1.7x (139 deg, 16:9) to 2.5x (180 deg) extra pixels. "
-                     "Default 'none' (pinhole, zero cost).")
-                .def_property_readonly("lens_distortion",
+                     py::arg("enabled") = true, py::arg("readout") = 1.f,
+                     "Rolling shutter: row y is read (y/(H-1) - 0.5) * readout frame intervals "
+                     "from the rendered instant, so moving things lean and propellers bend. "
+                     "readout is the row scan time as a fraction of the frame interval (0 = "
+                     "global shutter). Gathered from one frame along its motion vectors: an "
+                     "approximation that tears briefly at occlusion edges, and the sky (no "
+                     "motion vectors) does not shear. The AOV readback applies the same "
+                     "displacement, so labels stay on their pixels. Not applied to a 'fisheye' "
+                     "lens. Headless, step the scene once per render() with set_flush_frames(1): "
+                     "the repeated frames of an unchanged scene carry no motion. Default off.")
+                .def_property_readonly("rolling_shutter",
                                        [](PyVulkanRenderer& r) {
-                                           const auto d = r.native().lensDistortion();
+                                           const auto s = r.native().rollingShutter();
                                            py::dict o;
-                                           o["model"] = d.model == LensModel::BrownConrady
-                                                                ? "brown_conrady"
-                                                                : (d.model == LensModel::Fisheye ? "fisheye" : "none");
-                                           o["k1"] = d.k1; o["k2"] = d.k2;
-                                           o["k3"] = d.k3; o["k4"] = d.k4;
-                                           o["p1"] = d.p1; o["p2"] = d.p2;
+                                           o["enabled"] = s.enabled;
+                                           o["readout"] = s.readout;
                                            return o;
                                        },
-                                       "Current lens distortion as a dict (see set_lens_distortion).")
-                .def_property("lens_overscan",
-                              [](PyVulkanRenderer& r) { return r.native().lensOverscan(); },
-                              [](PyVulkanRenderer& r, float v) { r.native().setLensOverscan(v); },
-                              "Render the scene with the frustum widened by this factor so the "
-                              "lens warp has real geometry for the output corners instead of a "
-                              "clamped, smeared border. Barrel distortion (k1 < 0) needs it; "
-                              "1.15-1.3 covers typical wide lenses. Costs effective resolution "
-                              "(the same pixels cover a wider field). camera_intrinsics still "
-                              "reports the OUTPUT camera. Ignored for 'fisheye', whose wider "
-                              "field comes from side views. Default 1 (off).")
-                // ── Image-sensor noise ────────────────────────────────────────
-                .def("set_sensor_noise",
-                     [](PyVulkanRenderer& r, bool enabled, float full_well, float read_noise,
-                        float dark_current, float prnu_percent, uint32_t seed) {
-                         VulkanRenderer::SensorNoise n;
-                         n.enabled = enabled;
-                         n.fullWellElectrons = full_well;
-                         n.readNoiseElectrons = read_noise;
-                         n.darkCurrentElectronsPerSec = dark_current;
-                         n.prnuPercent = prnu_percent;
-                         n.seed = seed;
-                         r.native().setSensorNoise(n);
-                     },
-                     py::arg("enabled") = true, py::arg("full_well") = 20000.f,
-                     py::arg("read_noise") = 3.f, py::arg("dark_current") = 5.f,
-                     py::arg("prnu_percent") = 0.5f, py::arg("seed") = 1u,
-                     "Shot/read/dark-current/PRNU sensor noise, in ELECTRONS, applied after "
-                     "the temporal resolve (TAA would otherwise average it away). Noise scales "
-                     "with the ISO from set_camera_exposure, as on a real sensor. "
-                     "Deterministic: the same seed replays the same frames. Default off.")
-                .def("reset_sensor_noise",
-                     [](PyVulkanRenderer& r) { r.native().resetSensorNoise(); },
-                     "Restart the noise sequence -- call on episode reset so two episodes with "
-                     "the same seed produce the same frames.")
-                .def_property_readonly("sensor_noise",
-                                       [](PyVulkanRenderer& r) {
-                                           const auto n = r.native().sensorNoise();
-                                           py::dict o;
-                                           o["enabled"] = n.enabled;
-                                           o["full_well"] = n.fullWellElectrons;
-                                           o["read_noise"] = n.readNoiseElectrons;
-                                           o["dark_current"] = n.darkCurrentElectronsPerSec;
-                                           o["prnu_percent"] = n.prnuPercent;
-                                           o["seed"] = n.seed;
-                                           return o;
-                                       },
-                                       "Current sensor-noise settings as a dict.")
+                                       "Current rolling-shutter settings as a dict.")
                 // ── Two-phase GPU occlusion culling ───────────────────────────
                 .def_property("occlusion_culling",
                               [](PyVulkanRenderer& r) { return r.native().occlusionCulling(); },
@@ -2776,6 +2693,72 @@ namespace threepp_py {
                    "params.paired_clean_trace is set. render() the scene once first. Use this "
                    "when the beams do not follow a single pose - e.g. scoring an object "
                    "from a ring of viewpoints in one round trip.");
+        // The image-space camera model: tp.GLRenderer binds the same API
+        // (bind_sensor_camera.hpp), with its own docstrings.
+        static const threepp::pybind::SensorCameraDocs kVulkanSensorDocs{
+                /*cameraIntrinsics*/
+                "Pinhole intrinsics in RENDER-extent pixels (top-left "
+                "origin, OpenCV convention) as a dict fx/fy/cx/cy/width/"
+                "height. Pixel CENTRES are on integers, as in OpenCV and "
+                "in the AOV arrays (array[v][u]): a centred camera has "
+                "cx = (width - 1) / 2, cy = (height - 1) / 2. COLMAP / "
+                "nerfstudio / 3D Gaussian splatting count from the pixel "
+                "EDGE and want cx + 0.5, cy + 0.5. Derived from the "
+                "camera's own film gauge and "
+                "focal length -- set a real camera with "
+                "`cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. "
+                "Valid after the first render.",
+                /*setLensDistortion*/
+                "OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's "
+                "(k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). "
+                "Applied to BOTH the displayed image and the AOV readback, so "
+                "segmentation/depth labels stay aligned with the distorted pixels. "
+                "'fisheye' renders the camera's own pinhole (sharp centre, the camera's "
+                "fov sets the fisheye's focal length) plus up to four side views for the "
+                "wider field, resampled per output ray: full resolution, past 90 degrees "
+                "off axis, at roughly 1.7x (139 deg, 16:9) to 2.5x (180 deg) extra pixels. "
+                "Default 'none' (pinhole, zero cost).",
+                /*lensDistortion*/
+                "Current lens distortion as a dict (see set_lens_distortion).",
+                /*lensOverscan*/
+                "Render the scene with the frustum widened by this factor so the "
+                "lens warp has real geometry for the output corners instead of a "
+                "clamped, smeared border. Barrel distortion (k1 < 0) needs it; "
+                "1.15-1.3 covers typical wide lenses. Costs effective resolution "
+                "(the same pixels cover a wider field). camera_intrinsics still "
+                "reports the OUTPUT camera. Ignored for 'fisheye', whose wider "
+                "field comes from side views. Default 1 (off).",
+                /*setSensorNoise*/
+                "Shot/read/dark-current/PRNU sensor noise, in ELECTRONS, applied after "
+                "the temporal resolve (TAA would otherwise average it away). Noise scales "
+                "with the ISO from set_camera_exposure, as on a real sensor. "
+                "Deterministic: the same seed replays the same frames. Default off.",
+                /*resetSensorNoise*/
+                "Restart the noise sequence -- call on episode reset so two episodes with "
+                "the same seed produce the same frames.",
+                /*sensorNoise*/
+                "Current sensor-noise settings as a dict.",
+                /*setVignetting*/
+                "Lens vignetting, applied in linear light before the sensor noise (a dimmer "
+                "corner carries relatively more shot noise, as on a real sensor). natural: "
+                "0..1 weight of the cos^4 law (1 = physical); mechanical: 0..1 fraction of "
+                "the light the lens barrel clips at the farthest corner; radius: 0..1 "
+                "normalised radius where that loss begins (1 = corner). Moves no pixel, so "
+                "the AOV labels are unchanged. Default off.",
+                /*vignetting*/
+                "Current vignetting settings as a dict.",
+                /*setChromaticAberration*/
+                "Lateral (transverse) chromatic aberration: the red / blue image is magnified "
+                "about the principal point by (1 + red) / (1 + blue) relative to green; typical "
+                "lenses sit around +-0.001..0.004. Composes with the lens distortion and the "
+                "fisheye. Green is untouched (bit-identical), and the AOV labels follow it. "
+                "Default off.",
+                /*chromaticAberration*/
+                "Current chromatic-aberration settings as a dict."};
+        auto vkCls = py::reinterpret_borrow<py::class_<PyVulkanRenderer>>(m.attr("VulkanRenderer"));
+        threepp::pybind::bindSensorCamera(vkCls, [](PyVulkanRenderer& r) -> VulkanRenderer& { return r.native(); },
+                                          kVulkanSensorDocs);
+
 
         // ---- PathTracedLidarSensor (helpers/PathTracedLidarSensor.hpp) -------
         // The renderer's own lidar tracer (VulkanRenderer::scanLidar), surfaced

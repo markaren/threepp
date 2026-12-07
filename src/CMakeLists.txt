@@ -760,6 +760,7 @@ set(sources
         "threepp/renderers/gl/GLMorphTargets.cpp"
         "threepp/renderers/gl/GLRenderLists.cpp"
         "threepp/renderers/gl/GLShadowMap.cpp"
+        "threepp/renderers/gl/GLSensorStage.cpp"
         "threepp/renderers/gl/GLState.cpp"
         "threepp/renderers/gl/GLTextures.cpp"
         "threepp/renderers/gl/GLUniforms.cpp"

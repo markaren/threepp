@@ -61,6 +61,9 @@ if (THREEPP_WITH_GLFW)
     add_gl_render_test(GLMorphTargets_test)
     add_gl_render_test(GLFogColorSpace_test)
     add_gl_render_test(GLTextureNameReuse_test)
+    # The image-space camera model (intrinsics, lens + overscan, vignetting,
+    # chromatic aberration, sensor noise) against the closed forms.
+    add_gl_render_test(GLSensorCamera_test)
     add_gl_render_test(GLProgramNameReuse_test)
     add_gl_render_test(GLUniformGuards_test)
     add_gl_render_test(GLFramebufferNameReuse_test)

@@ -567,6 +567,20 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # renderer, hence the same skip code.
     add_vulkan_test(VulkanCameraModel_test SRC)
 
+    # cameraIntrinsics() puts pixel centres on integers like OpenCV: balls put
+    # on chosen pixels through the reported intrinsics (centred, off-centre
+    # sensor, Brown-Conrady lens) must be rendered where those intrinsics
+    # project them. The check VulkanCameraModel_test's algebra cannot make: a
+    # principal point counted from the pixel edge agrees with a matrix that is
+    # counted from the edge, and is half a pixel off in every image.
+    add_vulkan_test(VulkanIntrinsicsPixelCentre_test SRC)
+
+    # The sensor pass's camera realism: vignetting (cos^4 + mechanical), lateral
+    # chromatic aberration (red/blue magnification, green bit-identical) and the
+    # rolling shutter (row lean = motion x readout, labels lean with it), each
+    # against its closed form, plus byte-identity while they are off.
+    add_vulkan_test(VulkanSensorRealism_test SRC)
+
     # A vision sensor's near/far must bound the same quantity on both backends.
     # Both backends in ONE process, the Vulkan canvas first: that is what it
     # takes to compare a GL scan against a Vulkan one without serialising
@@ -579,6 +593,18 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     target_include_directories(SensorBackendParity_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
     add_test(NAME SensorBackendParity_test COMMAND SensorBackendParity_test)
     set_tests_properties(SensorBackendParity_test PROPERTIES
+            SKIP_RETURN_CODE 42
+            SKIP_REGULAR_EXPRESSION "WGL: The driver does not appear to support OpenGL")
+
+    # The image-space camera model gives the same image on both backends: the
+    # GL sensor stage (gl/GLSensorStage) against the Vulkan sensor pass, one
+    # scene through the same lens, vignette, aberration and noise settings.
+    # Both backends in one process, the Vulkan canvas first.
+    add_executable(SensorStageParity_test SensorStageParity_test.cpp)
+    target_link_libraries(SensorStageParity_test PRIVATE threepp)
+    target_include_directories(SensorStageParity_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    add_test(NAME SensorStageParity_test COMMAND SensorStageParity_test)
+    set_tests_properties(SensorStageParity_test PROPERTIES
             SKIP_RETURN_CODE 42
             SKIP_REGULAR_EXPRESSION "WGL: The driver does not appear to support OpenGL")
 

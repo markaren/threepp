@@ -1,6 +1,7 @@
 // The rendering layer: Canvas (window / headless surface), GLRenderer (draws a
 // scene and reads pixels back as numpy), OrbitControls, and TransformControls.
 #include "bindings.hpp"
+#include "bind_sensor_camera.hpp"
 
 #include <pybind11/functional.h>
 #include <pybind11/numpy.h>
@@ -968,6 +969,70 @@ namespace threepp_py {
                         return py::none();
                     }
                 }, py::arg("geometry"), py::arg("attribute"));
+
+        // ---- GLRenderer: the image-space camera model ------------------------
+        // The same API as tp.VulkanRenderer's (bind_sensor_camera.hpp), so a
+        // vision script runs on either backend; the docstrings say where GL
+        // differs (no rolling shutter, no AOVs, the default framebuffer only).
+        static const threepp::pybind::SensorCameraDocs kGLSensorDocs{
+                /*cameraIntrinsics*/
+                "Pinhole intrinsics of the last camera rendered to the screen, in drawing-buffer "
+                "pixels of the viewport it was rendered into (top-left origin, OpenCV "
+                "convention), as a dict fx/fy/cx/cy/width/height. Pixel CENTRES are on "
+                "integers, as in OpenCV and in read_pixels() arrays (array[v][u]): a centred "
+                "camera has cx = (width - 1) / 2, cy = (height - 1) / 2. COLMAP / nerfstudio / "
+                "3D Gaussian splatting count from the pixel EDGE and want cx + 0.5, cy + 0.5. "
+                "Derived from the camera's own film gauge and focal length -- set a real camera "
+                "with `cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. Valid after the first "
+                "render.",
+                /*setLensDistortion*/
+                "OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's "
+                "(k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). Applied to "
+                "renders into the screen (the default framebuffer), as the last step of the "
+                "frame; render targets are untouched. 'fisheye' on a PerspectiveCamera renders "
+                "the camera's own pinhole plus up to four side views (as on Vulkan), so the "
+                "lens sees past 90 degrees off axis at full resolution; each side view in use "
+                "is one more scene render (1.7x to 2.5x the pixels of a plain frame). Default "
+                "'none' (pinhole, zero cost).",
+                /*lensDistortion*/
+                "Current lens distortion as a dict (see set_lens_distortion).",
+                /*lensOverscan*/
+                "Render the scene with the frustum widened by this factor so the "
+                "lens warp has real geometry for the output corners instead of a "
+                "clamped, smeared border. Barrel distortion (k1 < 0) and a wide "
+                "Brown-Conrady lens need it; 1.15-1.3 covers typical wide lenses. Costs effective "
+                "resolution (the same pixels cover a wider field). camera_intrinsics still "
+                "reports the OUTPUT camera. Ignored for 'fisheye', which renders side views "
+                "instead, as on Vulkan. Default 1 (off).",
+                /*setSensorNoise*/
+                "Shot/read/dark-current/PRNU sensor noise, in ELECTRONS, applied to the "
+                "finished frame. GL has no physical camera: the ISO gain is 1 and the dark "
+                "current integrates over 1/125 s, a default Vulkan renderer's exposure. "
+                "Deterministic: the same seed replays the same frames, and the same pixels "
+                "and frame count draw the same numbers as on Vulkan. Default off.",
+                /*resetSensorNoise*/
+                "Restart the noise sequence -- call on episode reset so two episodes with "
+                "the same seed produce the same frames.",
+                /*sensorNoise*/
+                "Current sensor-noise settings as a dict.",
+                /*setVignetting*/
+                "Lens vignetting, applied in linear light before the sensor noise (a dimmer "
+                "corner carries relatively more shot noise, as on a real sensor). natural: "
+                "0..1 weight of the cos^4 law (1 = physical); mechanical: 0..1 fraction of "
+                "the light the lens barrel clips at the farthest corner; radius: 0..1 "
+                "normalised radius where that loss begins (1 = corner). Moves no pixel. "
+                "Default off.",
+                /*vignetting*/
+                "Current vignetting settings as a dict.",
+                /*setChromaticAberration*/
+                "Lateral (transverse) chromatic aberration: the red / blue image is magnified "
+                "about the principal point by (1 + red) / (1 + blue) relative to green; typical "
+                "lenses sit around +-0.001..0.004. Composes with the lens distortion. Green is "
+                "untouched (bit-identical). Default off.",
+                /*chromaticAberration*/
+                "Current chromatic-aberration settings as a dict."};
+        auto glCls = py::reinterpret_borrow<py::class_<GLRenderer>>(m.attr("GLRenderer"));
+        threepp::pybind::bindSensorCamera(glCls, [](GLRenderer& r) -> GLRenderer& { return r; }, kGLSensorDocs);
 
         // ---- PlanarReflection (renderers/PlanarReflection.hpp) ---------------
         // A planar mirror of the near scene for MeshPhysicalMaterial.planar_reflection:

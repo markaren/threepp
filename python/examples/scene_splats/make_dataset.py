@@ -127,6 +127,10 @@ for split, poses in [("train", train_poses), ("test", test_poses)] + offband:
             intr = renderer.camera_intrinsics
             if callable(intr):
                 intr = intr()
+            # camera_intrinsics is OpenCV's convention (pixel i centred on i); a nerfstudio /
+            # COLMAP / 3DGS dataset counts from the pixel EDGE (pixel i centred on i + 0.5),
+            # which is what `u + 0.5 - cx` below and transforms.json's cx, cy mean.
+            intr = dict(intr, cx=intr["cx"] + 0.5, cy=intr["cy"] + 0.5)
         valid = depth < depth_far
         mm = np.where(valid, np.clip(depth * 1000.0, 1, 65535), 0).astype(np.uint16)
 
