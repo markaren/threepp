@@ -372,7 +372,10 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   materials, lights and environment the frame renders; also
   `renderer.path_trace_begin()` / `path_trace_read()` for a session driven by
   your own render loop), and reads and writes PNGs with the standard library
-  alone.
+  alone. `threepp.post` does a film's per-pixel work on the GPU instead of in
+  NumPy (composite in linear light, grade, vignette, grain, fades, motion blur
+  from sub-frames; needs `warp-lang`): `fx = Post(renderer=renderer)`, then
+  after each render `fx.load()`, the passes, and `fx.read()` for the encoder.
   `threepp.lesson` is the experimental explainer-video toolkit (see below).
 
 Naming follows Python conventions (`snake_case` methods/properties), e.g.
