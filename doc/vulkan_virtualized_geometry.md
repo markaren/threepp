@@ -68,6 +68,20 @@ with about a hundred of them, and the 100 000 of them seen from far keep 96 % of
 12.8 M triangles against the standard path's 147 M. It costs triangles only where objects are small, which is
 where there are many of them, and when the lists run out it is the first thing given up (below).
 
+## Blades, leaves and boards
+
+The simplifier's error is how far a collapse moves the surface off its planes. A thin sheet (a blade of grass, a
+leaf, a single-sided board) collapses along its own length with an error of about its width, so a tile of grass blades
+used to lose nearly all of them at an error of a few millimetres: a 1 m tile of 1 200 blades 200 pixels across kept
+a quarter of its blades' area, and from 100 pixels across it was 4 triangles. A mesh with a quarter or more of its edges
+open (made of sheets) therefore also counts the surface a level has lost against the mesh as error, the radius of a
+disc of that area: a group drops blades only where what goes is about a pixel's worth on screen. The same tile now
+keeps 99.8 % of its blades' area at 50 pixels across and 96.6 % at 25 (its blades lose segments, not blades), and is
+4 triangles at half a pixel (ClusterBuilder_test). In a field of 7 000 tiles of a real scene's grass seen from 20 to
+420 m, the pixels the grass covers are the standard picture's (3.08 % of the frame against 3.05 %), with 22.6 M of its 64 M
+triangles. A grass field keeps more triangles than a rock field of the same size; where it asks for more than the
+lists hold, the error is raised (below), and then the grass far off does thin out.
+
 ## What stays full resolution
 
 Secondary views, sensors, shadow maps, ray-traced shadows, AO, GI and reflections, and the BLAS, all keep

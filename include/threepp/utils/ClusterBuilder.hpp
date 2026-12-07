@@ -20,6 +20,13 @@
 // size of the patch it is in). Vertices that differ by float noise only, along an open edge (a seam written by
 // arithmetic), are welded for the purpose, so the two sides cannot part.
 //
+// A mesh made of sheets (a quarter or more of its edges open: blades of grass, leaves, single-sided boards) also counts
+// the surface a level has lost against the input, as the radius of a disc of that area. The simplifier's error is how
+// far a collapse moves the surface off its planes, and a thin sheet collapses along its own length with an error of
+// about its width: without this, a tile of grass blades lost nearly all of them at an error of a few millimetres, and
+// a view drew it as a few triangles from twenty metres off. With it, a group drops blades only where what goes is
+// about a pixel's worth on screen.
+//
 // The clusters are meshoptimizer's (meshopt_buildMeshletsSpatial, between half the limit and the limit in triangles)
 // and so are the groups (meshopt_partitionClusters: clusters that share vertices first, then near ones), over the
 // triangles' welded positions, so a seam does not cut the surface in two for them. A group's sphere holds the spheres
@@ -39,7 +46,8 @@
 namespace threepp::cluster {
 
     // Bumped whenever the output for the same input and parameters can change: part of the cache key.
-    inline constexpr uint32_t kBuilderVersion = 3;
+    // 4: a mesh of sheets counts the surface a level has lost in its error.
+    inline constexpr uint32_t kBuilderVersion = 4;
 
     // 64 bytes, mirrored by the GPU passes' cluster record (scalar layout).
     struct Cluster {

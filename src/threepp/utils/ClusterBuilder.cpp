@@ -113,6 +113,7 @@ namespace threepp::cluster {
             float lodError = 0.f;
             float parentError = kInf;
             uint16_t level = 0;
+            double area0 = 0.0;// the area of the input triangles this node stands for (its share of its group's)
         };
 
         // What the simplifier sees of the vertices.
@@ -126,10 +127,16 @@ namespace threepp::cluster {
         struct GroupOut {
             std::vector<std::vector<uint32_t>> clusters;
             std::vector<Sphere> spheres;
+            std::vector<double> areas;// each cluster's own area
             Sphere sphere;
             float error = 0.f;
+            double area0 = 0.0;       // the input area the group stands for
             size_t trisIn = 0, trisOut = 0;
         };
+
+        // A mesh whose edges are open for at least this share is made of sheets (blades of grass, leaves, single-sided
+        // boards), and how much of its surface a level has lost counts as error (Builder::sheets).
+        constexpr double kSheetEdgeShare = 0.25;
 
         struct Builder {
             const Input& in;
@@ -147,6 +154,12 @@ namespace threepp::cluster {
             const float* simPos = nullptr;
             size_t simStride = 3;
             float tiny = 0.f;
+            // The mesh is made of sheets (at least kSheetEdgeShare of its edges open). The simplifier's error is how far a
+            // collapse moves the surface off its planes, and a thin sheet collapses along its own length with an error of
+            // about its width: a group of blades of grass loses most of them at a few millimetres. So for such a mesh the
+            // surface a level has lost against the input counts too, as the radius of a disc of that area: a group drops
+            // blades only where what goes is less than about tau squared pixels (the cut's error is its projection).
+            bool sheets = false;
 
             Builder(const Input& i, const Params& pr) : in(i), p(pr) {}
 
@@ -159,6 +172,20 @@ namespace threepp::cluster {
             void level0(const std::vector<uint32_t>& tris);
             void simplifyLevels(Stats& stats);
             [[nodiscard]] GroupOut simplifyGroup(const std::vector<uint32_t>& members) const;
+
+            // The world area of a triangle list (3 ids each).
+            [[nodiscard]] double areaOf(const uint32_t* idx, size_t n) const {
+                double a = 0.0;
+                for (size_t t = 0; t + 2 < n; t += 3) {
+                    if (!m.finite(idx[t]) || !m.finite(idx[t + 1]) || !m.finite(idx[t + 2])) continue;
+                    const V3 p0 = m.at(idx[t]), p1 = m.at(idx[t + 1]), p2 = m.at(idx[t + 2]);
+                    const double ux = double(p1.x) - p0.x, uy = double(p1.y) - p0.y, uz = double(p1.z) - p0.z;
+                    const double vx = double(p2.x) - p0.x, vy = double(p2.y) - p0.y, vz = double(p2.z) - p0.z;
+                    const double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+                    a += 0.5 * std::sqrt(cx * cx + cy * cy + cz * cz);
+                }
+                return a;
+            }
 
             // Add a triangle's world area and uv area to the sums (the ratio is the world length of a uv unit, squared).
             void accumulateAreas(uint32_t a, uint32_t b, uint32_t c, double& world, double& uvArea) const {
@@ -365,9 +392,12 @@ namespace threepp::cluster {
             std::sort(keys.begin(), keys.end());
             std::vector<uint32_t> border;
             std::vector<uint8_t> isBorder(m.V, 0);
+            size_t edges = 0, open = 0;// edges by position, and those only one triangle uses
             for (size_t i = 0; i < keys.size();) {
                 size_t j = i;
                 while (j < keys.size() && keys[j] == keys[i]) ++j;
+                ++edges;
+                if (j - i == 1) ++open;
                 if (j - i != 2) {
                     for (const uint32_t v : {uint32_t(keys[i] >> 32), uint32_t(keys[i] & 0xFFFFFFFFu)}) {
                         if (isBorder[v] || !m.finite(v)) continue;
@@ -377,6 +407,7 @@ namespace threepp::cluster {
                 }
                 i = j;
             }
+            sheets = edges > 0 && double(open) >= kSheetEdgeShare * double(edges);
             if (border.size() < 2) return;
             std::sort(border.begin(), border.end());
 
@@ -555,6 +586,7 @@ namespace threepp::cluster {
                 nd.sphere = boundsOf(m, nd.idx.data(), nd.idx.size());
                 nd.lodSphere = nd.parentSphere = nd.sphere;
                 nd.level = 0;
+                nd.area0 = areaOf(nd.idx.data(), nd.idx.size());
                 nodes.push_back(std::move(nd));
             }
         }
@@ -656,6 +688,14 @@ namespace threepp::cluster {
                 err = std::max(err, std::min(added, p.attributeErrorCap * enclose(spheres, 0.f).r));
             }
 
+            // the surface lost against the input, for a mesh of sheets (Builder::sheets): the radius of a disc of that area
+            for (const uint32_t mi : members) out.area0 += nodes[mi].area0;
+            const double kept = areaOf(dst.data(), dst.size());
+            if (sheets && out.area0 > kept) {
+                const float lost = static_cast<float>(std::sqrt((out.area0 - kept) / 3.14159265358979));
+                if (std::isfinite(lost)) err = std::max(err, lost);
+            }
+
             out.error = std::max(std::max(err, maxChild), tiny);
             out.sphere = enclose(spheres, out.error);
 
@@ -672,6 +712,7 @@ namespace threepp::cluster {
                         idx.push_back(dst[size_t(t) * 3 + 2]);
                     }
                     out.spheres.push_back(boundsOf(m, idx.data(), idx.size()));
+                    out.areas.push_back(areaOf(idx.data(), idx.size()));
                     out.clusters.push_back(std::move(idx));
                 }
             }
@@ -746,6 +787,9 @@ namespace threepp::cluster {
                         nodes[mi].parentError = o.error;
                         nodes[mi].parentSphere = o.sphere;
                     }
+                    // the group's input area goes to its clusters in proportion to their own
+                    double ownTotal = 0.0;
+                    for (const double a : o.areas) ownTotal += a;
                     for (size_t c = 0; c < o.clusters.size(); ++c) {
                         Node nd;
                         nd.idx = o.clusters[c];
@@ -753,6 +797,7 @@ namespace threepp::cluster {
                         nd.lodSphere = nd.parentSphere = o.sphere;
                         nd.lodError = o.error;
                         nd.level = static_cast<uint16_t>(levels);
+                        nd.area0 = ownTotal > 0.0 ? o.area0 * (o.areas[c] / ownTotal) : o.area0 / double(o.clusters.size());
                         nodes.push_back(std::move(nd));
                     }
                 }

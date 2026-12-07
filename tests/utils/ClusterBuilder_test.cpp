@@ -169,6 +169,53 @@ namespace {
         return m;
     }
 
+    // A tile of grass: blades of four segments (eight triangles), 5 mm wide at the foot and tapering, 0.2 to 0.45 high,
+    // leaning, standing on the unit square, each with its own vertices (the blades share nothing).
+    TestMesh grassTile(int blades) {
+        TestMesh m;
+        uint32_t s = 12345u;
+        const auto rnd = [&s] {
+            s = s * 1664525u + 1013904223u;
+            return float(s >> 8) / float(1u << 24);
+        };
+        for (int b = 0; b < blades; ++b) {
+            const float x = rnd(), z = rnd(), yaw = 2.f * kPi * rnd(), h = 0.2f + 0.25f * rnd(), lean = 0.15f * h * rnd();
+            const float sx = std::cos(yaw), sz = std::sin(yaw);// across the blade
+            const float lx = -sz, lz = sx;                     // its face, the way it leans
+            const uint32_t base = static_cast<uint32_t>(m.pos.size() / 3);
+            for (int k = 0; k <= 4; ++k) {
+                const float t = float(k) / 4.f, half = 0.0025f * (1.f - 0.85f * t);
+                const float cx = x + lx * lean * t * t, cy = h * t, cz = z + lz * lean * t * t;
+                for (const float side : {-1.f, 1.f})
+                    m.vertex(cx + side * half * sx, cy, cz + side * half * sz, lx, 0.f, lz, 0.5f + 0.5f * side, t, 0.3f, 0.5f, 0.2f);
+            }
+            for (int k = 0; k < 4; ++k) {
+                const uint32_t l0 = base + uint32_t(2 * k), r0 = l0 + 1, l1 = l0 + 2, r1 = l0 + 3;
+                m.idx.insert(m.idx.end(), {l0, r0, l1, r0, r1, l1});
+            }
+        }
+        return m;
+    }
+
+    // The area of the triangles of a set of clusters.
+    double areaOfCut(const Hierarchy& h, const TestMesh& m, const std::vector<uint32_t>& clusters) {
+        double a = 0.0;
+        for (const uint32_t ci : clusters) {
+            const Cluster& c = h.clusters[ci];
+            for (uint32_t t = 0; t < c.triangleCount; ++t) {
+                const uint32_t* tri = &h.indices[size_t(c.firstTriangle + t) * 3];
+                const float* p0 = &m.pos[size_t(tri[0]) * 3];
+                const float* p1 = &m.pos[size_t(tri[1]) * 3];
+                const float* p2 = &m.pos[size_t(tri[2]) * 3];
+                const double ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+                const double vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
+                const double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+                a += 0.5 * std::sqrt(cx * cx + cy * cy + cz * cz);
+            }
+        }
+        return a;
+    }
+
     // Vertices at one position (to 1e-4) are one: what "the surface is closed" means across a seam.
     struct Welded {
         std::map<std::tuple<long long, long long, long long>, uint32_t> ids;
@@ -523,6 +570,42 @@ TEST_CASE("ClusterBuilder: the cut of an open surface opens no crack inside it")
         }
         CHECK(e.nonManifold == 0);
     }
+}
+
+TEST_CASE("ClusterBuilder: a tile of grass keeps its blades while they show, and is a handful of triangles once it is not") {
+    // 1 200 blades, 9 600 triangles: the size of a real scene's grass tile. The simplifier's own error let a level drop
+    // nearly all of them at a few millimetres, and the cut of a tile a hundred pixels wide was four triangles.
+    const TestMesh m = grassTile(1200);
+    const Hierarchy h = build(m.input());
+    REQUIRE(h.levels >= 3);
+    std::vector<uint32_t> level0;
+    for (uint32_t i = 0; i < h.clusters.size(); ++i)
+        if (h.clusters[i].level == 0) level0.push_back(i);
+    const double input = areaOfCut(h, m, level0);
+    REQUIRE(input > 0.5);
+
+    View v;
+    v.pixelsPerUnit = 1000.f;
+    v.tau = 1.f;
+    v.nearDistance = 0.05f;
+    const auto from = [&](float d) {
+        const float dir[3] = {0.6f, 0.5f, 0.62f};
+        const float len = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+        for (int k = 0; k < 3; ++k) v.eye[k] = (k == 1 ? 0.f : 0.5f) + dir[k] / len * d;
+    };
+    // the tile 200 to 25 pixels across: what is lost is a pixel's worth per group, a few per cent of the blades
+    for (const float d : {5.f, 10.f, 20.f, 40.f}) {
+        from(d);
+        const auto cut = selectClusters(h, v);
+        const double kept = areaOfCut(h, m, cut) / input;
+        INFO("distance " << d << ": " << trianglesOf(h, cut) << " triangles, " << kept * 100.0 << " % of the blades' area");
+        CHECK(kept > 0.9);
+    }
+    // half a pixel across: a handful of triangles
+    from(2000.f);
+    const auto far = selectClusters(h, v);
+    INFO("far: " << trianglesOf(h, far) << " triangles");
+    CHECK(trianglesOf(h, far) <= 64);
 }
 
 TEST_CASE("ClusterBuilder: attribute jumps hold while the error is small") {
