@@ -112,6 +112,11 @@ namespace threepp {
         // Scene-only swapchain capture (post-TAA / pre-overlay) into a host-visible
         // staging buffer. readSceneRGBPixels() returns it without sprite/ImGui
         // overlays — what sensor pipelines need to avoid feedback-looping.
+        //
+        // Reading a rendered frame, here and below: inside canvas.animate()
+        // render() has only recorded it, so the read finishes the frame first.
+        // That ends it for this iteration: render a HUD or a scissored pane
+        // before the read (a later scene render() starts a new frame).
         void setSceneCaptureEnabled(bool enabled);
         [[nodiscard]] bool sceneCaptureEnabled() const;
         [[nodiscard]] std::vector<unsigned char> readSceneRGBPixels();
@@ -122,7 +127,8 @@ namespace threepp {
         // from the most recently rendered frame into `out` as its NATIVE GPU
         // format — no 8-bit swapchain round-trip, no id hashing — so ML / sensor
         // pipelines get lossless depth, normals, recoverable integer instance
-        // ids and motion vectors. Call after render().
+        // ids and motion vectors. Call after render(); inside canvas.animate()
+        // the read finishes the frame, as readRGBPixels() does.
         //
         // On success `out` is resized to width*height*bytesPerPixel (tightly
         // packed, row-major, top-left origin) and true is returned. Returns
@@ -383,7 +389,8 @@ namespace threepp {
         // This view's most recent frame as tightly-packed RGB8, row-major,
         // TOP-LEFT origin — the same convention as readRGBPixels (the Vulkan
         // readback is already top-down; there is no flip). Empty on an unknown
-        // handle. Reads the view's own colour image, never the swapchain.
+        // handle. Reads the view's own colour image, never the swapchain. Inside
+        // canvas.animate() it finishes the frame first, as readRGBPixels() does.
         [[nodiscard]] std::vector<unsigned char> readViewRGBPixels(uint32_t handle);
         // Pixel size of a view's output, as passed to addView. False if unknown.
         bool viewSize(uint32_t handle, int& width, int& height) const;
@@ -1719,9 +1726,10 @@ namespace threepp {
         // extension — in which case one line says so on stderr and the fallback
         // is the readGBufferAOVs host path everyone already has.
         //
-        // Re-enabling a view that is already armed replaces its channel set and
-        // returns fresh handles for the SAME allocations (Windows) or freshly
-        // minted fds (POSIX), so a consumer may re-import without a disable.
+        // The buffers hold zeros until the next render() copies into them.
+        //
+        // Re-enabling a view that is already armed frees its buffers and makes
+        // new ones: release the old imports first, then import the new handles.
         //
         // Import the handles once with CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32 /
         // _OPAQUE_FD and CUDA_EXTERNAL_MEMORY_DEDICATED (the exports are
@@ -1732,7 +1740,8 @@ namespace threepp {
         // Release this view's exports. Windows NT handles are closed here, so
         // the consumer must have released its imports FIRST — freeing the
         // Vulkan allocation under a live CUDA mapping reports as nothing at all.
-        // Unknown or unarmed handles are a no-op.
+        // Unknown or unarmed handles are a no-op. Inside canvas.animate() it
+        // finishes the open frame first: that frame copies into these buffers.
         void disableFrameInterop(uint32_t viewHandle);
 
         // Is this view's frame interop still armed? The one way a consumer
@@ -1747,7 +1756,9 @@ namespace threepp {
         // VkQueue signal fences in submission order, so retiring the last frame
         // retires every earlier one too. The frame loop waits the same fence
         // again later, and a fence wait is idempotent, so this costs nothing
-        // beyond the wait itself. Returns false before the first frame.
+        // beyond the wait itself. Returns false before the first frame. Inside
+        // canvas.animate() the frame render() recorded is not submitted yet, so
+        // with anything armed this finishes it first (a read, as above).
         bool syncFrameInterop();
 
         // ── Sync contract (the mirror of enableVertexInterop's) ──────────────

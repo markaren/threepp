@@ -581,14 +581,17 @@ namespace threepp {
         // open one of its own, the HUD over a cleared image, presented right
         // after the scene. Drop the pass instead: the frame on screen stays
         // whole, and after a readback the caller is told which two lines to swap.
+        // Only from Idle: a scene render() after the readback has opened a new
+        // frame, and a pass after that one belongs to it.
         if (core()->frameClosed_ != Impl::FrameClosed::No &&
+            core()->frameState_ == Impl::FrameState::Idle &&
             (camera.is<OrthographicCamera>() ||
              (core()->scissorTest && core()->scissor.z >= 1.f && core()->scissor.w >= 1.f))) {
             if (core()->frameClosed_ == Impl::FrameClosed::ByReadback) {
                 THREEPP_LOG_ONCE(vulkan::kLogOverlay, Warn)
-                        << "render() of an overlay pass (HUD camera or scissored pane) after "
-                           "readRGBPixels() / writeFramebuffer() in the same frame is skipped: the "
-                           "readback finished the frame, so there is nothing left to draw onto. "
+                        << "render() of an overlay pass (HUD camera or scissored pane) after a readback "
+                           "(pixels, a G-buffer attachment or the shared frame) in the same frame is skipped: "
+                           "the readback finished the frame, so there is nothing left to draw onto. "
                            "Render it before the readback.";
             }
             return;
@@ -876,6 +879,11 @@ namespace threepp {
         // says so. An ImGui panel drawn after the readback is one frame late in
         // the capture and unaffected on screen.
         //
+        // The same holds for the other reads of a rendered frame (a view's
+        // pixels, the scene capture, the G-buffer, the shared frame), where the
+        // newest submitted frame is the one before, and for a call that frees
+        // buffers the open frame has recorded into.
+        //
         // A resize due at that frame end waits for the next render() instead
         // (holdResizeForReadback_): recreating the swapchain or headless ring
         // now would destroy the image the frame was just rendered into, and the
@@ -1067,6 +1075,7 @@ namespace threepp {
     }
 
     std::vector<unsigned char> VulkanRenderer::readViewRGBPixels(uint32_t handle) {
+        if (core()->findView(handle)) finishOpenFrameForReadback(*core());
         return core()->readViewPixelsImpl(handle);
     }
 
@@ -1113,6 +1122,7 @@ namespace threepp {
         // Wait so the most recent frame's capture is flushed before we
         // memcpy. Same trade-off as readRGBPixels — cheap unless the
         // caller hammers it back-to-back.
+        finishOpenFrameForReadback(impl);
         vkDeviceWaitIdle(impl.ctx->device());
 
         const uint32_t w = impl.sceneCaptureBufW_;
@@ -1475,6 +1485,11 @@ namespace threepp {
         auto& impl = *core();
         auto* ctx  = impl.ctx.get();
         if (!ctx) return false;
+
+        // The frame render() left open is the one asked for: submit it, or the
+        // slot read below holds the one before. A handle that names no view
+        // reads nothing and ends nothing.
+        if (viewHandle == 0u || impl.findView(viewHandle)) finishOpenFrameForReadback(impl);
 
         // Nothing has ever been rendered into the G-buffer until a frame has been
         // SUBMITTED: the attachments are allocated with the swapchain, so their
@@ -3326,10 +3341,15 @@ namespace threepp {
     std::vector<VulkanRenderer::FrameInteropExport>
     VulkanRenderer::enableFrameInterop(uint32_t viewHandle,
                                        const std::vector<FrameChannel>& channels) {
+        // Arming again frees the old buffers (see disableFrameInterop).
+        if (core()->frameInteropActive(viewHandle)) finishOpenFrameForReadback(*core());
         return core()->enableFrameInterop(viewHandle, channels);
     }
 
     void VulkanRenderer::disableFrameInterop(uint32_t viewHandle) {
+        // An open frame has recorded copies into the buffers this frees. Freed
+        // under it, its command buffer is invalid and the submit loses the device.
+        if (core()->frameInteropActive(viewHandle)) finishOpenFrameForReadback(*core());
         core()->disableFrameInterop(viewHandle);
     }
 
@@ -3338,6 +3358,8 @@ namespace threepp {
     }
 
     bool VulkanRenderer::syncFrameInterop() {
+        // The copies are in the frame render() recorded: submit it before waiting.
+        if (!core()->frameInterops_.empty()) finishOpenFrameForReadback(*core());
         return core()->syncFrameInterop();
     }
 

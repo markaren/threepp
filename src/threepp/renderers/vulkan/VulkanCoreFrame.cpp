@@ -3172,6 +3172,14 @@ VulkanRenderer::Impl::enableFrameInterop(uint32_t viewHandle,
             }
             if (state.channels.empty()) return out;
 
+            // Zeros until a render() copies into them, not whatever the memory
+            // held before (an earlier frame's depth reads as a good one).
+            {
+                VkCommandBuffer cb = beginOneShot();
+                for (const auto& c : state.channels) vkCmdFillBuffer(cb, c.buf.handle, 0, VK_WHOLE_SIZE, 0u);
+                endAndSubmitOneShot(cb, "frame interop clear");
+            }
+
             out.reserve(state.channels.size());
             VkDeviceSize totalBytes = 0;
             for (auto& c : state.channels) {
