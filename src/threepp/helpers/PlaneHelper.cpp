@@ -54,3 +54,27 @@ void PlaneHelper::updateMatrixWorld(bool force) {
 
     Object3D::updateMatrixWorld(force);
 }
+
+void PlaneHelper::copy(const Object3D& source, bool recursive) {
+
+    Object3D::copy(source, recursive);
+
+    if (const auto helper = dynamic_cast<const PlaneHelper*>(&source)) {
+
+        plane = helper->plane;
+        size = helper->size;
+        setMaterial(helper->material()->clone());
+        mesh_->Object3D::copy(*helper->mesh_, false);
+        mesh_->setMaterial(helper->mesh_->material()->clone());
+    }
+}
+
+bool PlaneHelper::isOwnPart(const Object3D& child) const {
+
+    return &child == mesh_.get();
+}
+
+std::shared_ptr<Object3D> PlaneHelper::createDefault() {
+
+    return create(plane, size);
+}

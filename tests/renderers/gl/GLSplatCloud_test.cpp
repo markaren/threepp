@@ -538,3 +538,24 @@ TEST_CASE("GL splats: at point mix 1 the nearest point wins, whatever its opacit
     CHECK(behind.g > 245.0);
     CHECK(behind.r < 8.0);
 }
+
+TEST_CASE("GL splats: a clone draws the same picture, with the source gone") {
+
+    auto cloud = makeCloud({{{0, 0, 0}, {1.f, 0.f, 0.f}, 0.25f, 1.0f},
+                            {{0.5f, 0.3f, 0}, {0.f, 1.f, 0.f}, 0.15f, 0.8f}});
+    cloud->setPointMix(0.5f);
+
+    auto camera = PerspectiveCamera::create(50, 1.0f, 0.1f, 100);
+    camera->position.set(0, 0, 4);
+    camera->lookAt(Vector3{0, 0, 0});
+
+    const auto expected = renderSplats(cloud, *camera, Color(0x000000));
+    REQUIRE(pixelAt(expected, RT_WIDTH / 2, RT_HEIGHT / 2).r > 100.0);
+
+    const auto clone = cloud->clone<SplatCloud>();
+    REQUIRE(clone);
+    clone->setMaterial(clone->material()->clone());// as the editor's Duplicate does
+    cloud.reset();
+
+    CHECK(renderSplats(clone, *camera, Color(0x000000)) == expected);
+}

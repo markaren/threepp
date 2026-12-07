@@ -34,10 +34,44 @@
 #include "threepp/objects/Sprite.hpp"
 #include "threepp/scenes/Scene.hpp"
 
+#include "threepp/geometries/PlaneGeometry.hpp"
+#include "threepp/helpers/ArrowHelper.hpp"
+#include "threepp/helpers/AxesHelper.hpp"
+#include "threepp/helpers/GridHelper.hpp"
+#include "threepp/helpers/PlaneHelper.hpp"
+#include "threepp/helpers/PolarGridHelper.hpp"
+#include "threepp/loaders/FontLoader.hpp"
+#include "threepp/materials/RawShaderMaterial.hpp"
+#include "threepp/materials/ShaderMaterial.hpp"
+#include "threepp/materials/SpriteMaterial.hpp"
+#include "threepp/objects/ParticleSprites.hpp"
+#include "threepp/objects/ParticleSystem.hpp"
+#include "threepp/objects/Reflector.hpp"
+#include "threepp/objects/Robot.hpp"
+#include "threepp/objects/SplatCloud.hpp"
+#include "threepp/objects/Text.hpp"
+#include "threepp/objects/TextSprite.hpp"
+#include "threepp/objects/Water.hpp"
+#include "threepp/splats/SplatData.hpp"
+
+#include <cmath>
 #include <typeinfo>
 #include <vector>
 
 using namespace threepp;
+
+namespace {
+
+    SplatData someSplats() {
+
+        SplatGenerator::Options options;
+        options.count = 20;
+        options.shDegree = 0;
+        options.includeDegenerates = false;
+        return SplatGenerator::generate(options);
+    }
+
+}// namespace
 
 TEST_CASE("clone keeps the concrete type") {
 
@@ -418,4 +452,212 @@ TEST_CASE("a LOD level whose object left it another way is dropped, not used") {
     lod->update(*camera);
     REQUIRE(lod->getLevels().size() == 2);
     CHECK(lod->getLevels()[1].distance == 20.f);
+}
+
+TEST_CASE("clone keeps the type of objects with parts or resources of their own") {
+
+    const auto plane = PlaneGeometry::create();
+    const auto font = FontLoader().defaultFont();
+
+    auto emitter = std::make_shared<ParticleSystem>();
+    emitter->settings().makeDefault();
+    emitter->initialize();
+
+    const std::vector<std::shared_ptr<Object3D>> objects{
+            Water::create(plane),
+            Reflector::create(plane),
+            SplatCloud::create(someSplats()),
+            emitter,
+            ParticleSprites::create(4),
+            Robot::create(),
+            TextSprite::create(font),
+            Text2D::create(TextGeometry::Options(font), "a"),
+            Text3D::create(ExtrudeTextGeometry::Options(font, 1.f), "a"),
+            GridHelper::create(),
+            AxesHelper::create(1),
+            PolarGridHelper::create(),
+            ArrowHelper::create(),
+            PlaneHelper::create(Plane()),
+    };
+
+    for (const auto& object : objects) {
+
+        INFO(typeid(*object).name());
+
+        const auto clone = object->clone();
+        REQUIRE(clone != nullptr);
+        CHECK(typeid(*clone) == typeid(*object));
+        CHECK(clone->children.size() == object->children.size());
+    }
+}
+
+TEST_CASE("a Water or Reflector clone draws its own mirror") {
+
+    auto water = Water::create(PlaneGeometry::create());
+    auto* source = water->materialAs<ShaderMaterial>();
+    source->uniforms.at("distortionScale").setValue(3.f);
+
+    const auto waterClone = water->clone<Water>();
+    REQUIRE(waterClone);
+    auto* copy = waterClone->materialAs<ShaderMaterial>();
+    REQUIRE(copy);
+    CHECK(copy != source);
+    CHECK(waterClone->geometry() == water->geometry());
+    CHECK(copy->uniforms.at("distortionScale").value<float>() == 3.f);
+    CHECK(copy->uniforms.at("mirrorSampler").value<Texture*>() != source->uniforms.at("mirrorSampler").value<Texture*>());
+
+    auto reflector = Reflector::create(PlaneGeometry::create());
+    const auto reflectorClone = reflector->clone<Reflector>();
+    REQUIRE(reflectorClone);
+    auto* a = reflector->materialAs<ShaderMaterial>();
+    auto* b = reflectorClone->materialAs<ShaderMaterial>();
+    CHECK(a != b);
+    CHECK(a->uniforms.at("tDiffuse").value<Texture*>() != b->uniforms.at("tDiffuse").value<Texture*>());
+}
+
+TEST_CASE("a SplatCloud clone shares the splats, and its setters follow a new material") {
+
+    auto cloud = SplatCloud::create(someSplats());
+    cloud->setPointMix(0.25f);
+
+    const auto clone = cloud->clone<SplatCloud>();
+    REQUIRE(clone);
+    CHECK(&clone->data() == &cloud->data());
+    CHECK(clone->geometry() != cloud->geometry());
+    CHECK(clone->material() != cloud->material());
+    CHECK(clone->pointMix() == 0.25f);
+
+    // The editor's Duplicate gives the clone a copy of its material.
+    clone->setMaterial(clone->material()->clone());
+    clone->setPointMix(0.75f);
+    CHECK(clone->materialAs<RawShaderMaterial>()->uniforms.at("splatPointMix").value<float>() == 0.75f);
+    CHECK(cloud->materialAs<RawShaderMaterial>()->uniforms.at("splatPointMix").value<float>() == 0.25f);
+}
+
+TEST_CASE("particle clones have particles of their own") {
+
+    auto system = std::make_shared<ParticleSystem>();
+    system->settings().makeDefault();
+    system->initialize();
+    system->add(Group::create());
+
+    const auto systemClone = system->clone<ParticleSystem>();
+    REQUIRE(systemClone);
+    REQUIRE(systemClone->children.size() == 2);
+    const auto ownPart = [](const Object3D& object) -> Object3D* {
+        for (auto* child : object.children) {
+            if (object.isOwnPart(*child)) return child;
+        }
+        return nullptr;
+    };
+    REQUIRE(ownPart(*systemClone));
+    CHECK(ownPart(*systemClone)->geometry() != ownPart(*system)->geometry());
+
+    auto sprites = ParticleSprites::create(2);
+    sprites->set(1, {1, 2, 3}, 0.5f, 1.f);
+    sprites->setAnisotropy(0.1f);
+
+    const auto clone = sprites->clone<ParticleSprites>();
+    REQUIRE(clone);
+    REQUIRE(clone->children.size() == 1);
+    CHECK(clone->anisotropy() == 0.1f);
+    CHECK(clone->mesh().geometry() != sprites->mesh().geometry());
+
+    const auto positions = [](ParticleSprites& s) {
+        return s.mesh().geometry()->getAttribute<float>("position")->array();
+    };
+    CHECK(positions(*clone) == positions(*sprites));
+    clone->set(1, {0, 0, 0}, 1.f, 1.f);
+    CHECK(positions(*clone) != positions(*sprites));
+}
+
+TEST_CASE("an ArrowHelper clone has its own parts and colour") {
+
+    auto arrow = ArrowHelper::create();
+    arrow->setLength(3.f);
+
+    const auto clone = arrow->clone<ArrowHelper>();
+    REQUIRE(clone);
+    REQUIRE(clone->children.size() == 2);
+    CHECK(clone->children[1]->position.y == 3.f);
+
+    const auto colorOf = [](const ArrowHelper& a) { return a.children[0]->materialAs<LineBasicMaterial>()->color; };
+    clone->setColor(0xff0000);
+    CHECK(colorOf(*clone) == Color(0xff0000));
+    CHECK(colorOf(*arrow) == Color(0xffff00));
+}
+
+TEST_CASE("a TextSprite clone writes on its own") {
+
+    auto label = TextSprite::create(FontLoader().defaultFont(), 2.f);
+    label->setText("one");
+
+    const auto clone = label->clone<TextSprite>();
+    REQUIRE(clone);
+    CHECK(clone->getText() == "one");
+    CHECK(clone->scale.x == label->scale.x);
+    CHECK(clone->materialAs<SpriteMaterial>()->map != label->materialAs<SpriteMaterial>()->map);
+
+    clone->setText("something longer");
+    CHECK(label->getText() == "one");
+    CHECK(clone->scale.x > label->scale.x);
+}
+
+TEST_CASE("a Robot clone drives its own joints, also with the source gone") {
+
+    auto robot = Robot::create();
+    {
+        auto base = Group::create();
+        base->name = "base";
+        auto arm = Group::create();
+        arm->name = "arm";
+        arm->add(ArrowHelper::create());// a node with parts of its own, ahead of the tip
+        auto tip = Object3D::create();
+        tip->name = "tip";
+        tip->position.set(1, 0, 0);
+        arm->add(tip);
+        auto joint = Object3D::create();
+        joint->name = "shoulder";
+        joint->position.set(0, 0.5f, 0);
+
+        robot->addLink(base);
+        robot->addLink(arm);
+        Robot::JointInfo info;
+        info.axis.set(0, 0, 1);
+        info.type = Robot::JointType::Revolute;
+        info.name = "shoulder";
+        info.parent = "base";
+        info.child = "arm";
+        robot->addJoint(joint, info);
+        robot->finalize();
+    }
+    robot->setJointValue(0, 0.3f);
+
+    const auto tipOf = [](Robot& r) {
+        r.updateMatrixWorld(true);
+        Vector3 at;
+        r.getObjectByName("tip")->getWorldPosition(at);
+        return at;
+    };
+    const auto isAt = [&tipOf](Robot& r, float angle) {
+        const auto at = tipOf(r);
+        return std::abs(at.x - std::cos(angle)) < 1e-5f && std::abs(at.y - (0.5f + std::sin(angle))) < 1e-5f;
+    };
+
+    const auto clone = robot->clone<Robot>();
+    REQUIRE(clone);
+    REQUIRE(clone->numDOF() == 1);
+    CHECK(clone->getJointValue(0) == 0.3f);
+    CHECK(clone->links()[1] != robot->links()[1]);
+    CHECK(clone->jointNodes()[0] != robot->jointNodes()[0]);
+    CHECK(clone->jointNodes()[0].get() == clone->getObjectByName("shoulder"));
+    CHECK(clone->endEffectorLink() == robot->endEffectorLink());
+
+    clone->setJointValue(0, 1.f);
+    CHECK(isAt(*clone, 1.f));
+    CHECK(isAt(*robot, 0.3f));
+
+    robot.reset();
+    clone->setJointValue(0, -0.5f);
+    CHECK(isAt(*clone, -0.5f));
 }

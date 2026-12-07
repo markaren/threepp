@@ -78,8 +78,8 @@ namespace {
     // Copies the tree node by node: clone(false) of each node, then its
     // children by recursion, which pairs every authored node with its copy as
     // it goes. A recursive clone() would not: LOD::copy clones its levels
-    // itself and drops its other children, and Robot and SplatCloud have no
-    // createDefault() and would come back as a plain Object3D.
+    // itself and drops its other children, and neither a robot's joint table
+    // nor a lent cloud comes out of it.
     struct Builder {
 
         std::unordered_map<const Object3D*, Object3D*>& copies;
@@ -149,7 +149,8 @@ namespace {
             auto* lodCopy = copy->as<LOD>();
 
             for (auto* child : source.children) {
-                if (!child || isParticleField(*child)) continue;
+                // The copy builds its own parts, as clone() does.
+                if (!child || isParticleField(*child) || source.isOwnPart(*child)) continue;
 
                 if (child->as<SplatCloud>()) {
                     auto standIn = Object3D::create();

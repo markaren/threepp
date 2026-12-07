@@ -403,7 +403,76 @@ namespace threepp {
             return jointValues_[index];
         }
 
+        // A clone is a robot of its own: its joint table names the cloned nodes,
+        // so driving one leaves the other where it is. A non-recursive copy takes
+        // no nodes and so no joint table.
+        void copy(const Object3D& source, bool recursive = true) override {
+
+            const auto first = children.size();
+            Object3D::copy(source, recursive);
+
+            const auto robot = dynamic_cast<const Robot*>(&source);
+            if (!robot || robot == this || !recursive) return;
+
+            std::unordered_map<const Object3D*, Object3D*> copies;
+            pairChildren(source, *this, first, copies);
+
+            const auto copyOf = [&copies](const std::shared_ptr<Object3D>& node) {
+                if (const auto found = copies.find(node.get()); found != copies.end()) {
+                    return found->second->shared_from_this();
+                }
+                // A link or joint the tree does not hold gets a copy of its own.
+                auto own = node->clone();
+                copies.emplace(node.get(), own.get());
+                return own;
+            };
+
+            links_.clear();
+            for (const auto& link : robot->links_) links_.push_back(copyOf(link));
+
+            joints_.clear();
+            origPose_.clear();
+            for (const auto& joint : robot->joints_) {
+                joints_.push_back(copyOf(joint));
+                origPose_.emplace(joints_.back().get(), robot->origPose_.at(joint.get()));
+            }
+
+            articulatedJoints_.clear();
+            for (const auto& [joint, info] : robot->articulatedJoints_) {
+                articulatedJoints_.emplace_back(copies.at(joint), info);
+            }
+
+            jointValues_ = robot->jointValues_;
+            jointInfos_ = robot->jointInfos_;
+            jointDof_ = robot->jointDof_;
+            eeLink_ = robot->eeLink_;
+            chain_ = robot->chain_;
+            chainDofs_ = robot->chainDofs_;
+            chainLinks_ = robot->chainLinks_;
+        }
+
+    protected:
+        std::shared_ptr<Object3D> createDefault() override {
+
+            return create();
+        }
+
     private:
+        // copy() adds the clones in the source's order, each class's own parts
+        // aside, so the two trees pair up child by child.
+        static void pairChildren(const Object3D& from, const Object3D& to, size_t first,
+                                 std::unordered_map<const Object3D*, Object3D*>& copies) {
+            auto next = first;
+            for (const auto* child : from.children) {
+                if (from.isOwnPart(*child)) continue;
+                while (next < to.children.size() && to.isOwnPart(*to.children[next])) ++next;
+                if (next >= to.children.size()) return;
+                auto* copy = to.children[next++];
+                copies.emplace(child, copy);
+                pairChildren(*child, *copy, 0, copies);
+            }
+        }
+
         // The default end effector: the far end of the LONGEST joint chain.
         //
         // The obvious default — the last joint declared — is wrong on real

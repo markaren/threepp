@@ -374,6 +374,11 @@ namespace threepp {
 
         virtual void copy(const Object3D& source, bool recursive = true);
 
+        // True for a child this object builds for itself (an arrow's shaft, an
+        // emitter's particle mesh). copy() leaves such children out, since the
+        // copy builds its own.
+        [[nodiscard]] virtual bool isOwnPart(const Object3D& /*child*/) const { return false; }
+
         template<class T = Object3D>
         std::shared_ptr<T> clone(bool recursive = true) {
 

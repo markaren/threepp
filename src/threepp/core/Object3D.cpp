@@ -645,6 +645,8 @@ void Object3D::copy(const Object3D& source, bool recursive) {
 
         for (const auto& child : source.children) {
 
+            if (source.isOwnPart(*child)) continue;
+
             auto clone = child->clone();
             this->add(clone);
         }

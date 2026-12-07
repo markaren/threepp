@@ -505,3 +505,24 @@ void ParticleSystem::Settings::makeDefault() {
     opacity = {{}, {}};
     color = {{}, {}};
 }
+
+void ParticleSystem::copy(const Object3D& source, bool recursive) {
+
+    Object3D::copy(source, recursive);
+
+    if (const auto system = dynamic_cast<const ParticleSystem*>(&source)) {
+
+        pimpl_->settings = system->pimpl_->settings;
+        if (system->pimpl_->particleMesh) pimpl_->initialize();
+    }
+}
+
+bool ParticleSystem::isOwnPart(const Object3D& child) const {
+
+    return &child == pimpl_->particleMesh.get();
+}
+
+std::shared_ptr<Object3D> ParticleSystem::createDefault() {
+
+    return std::make_shared<ParticleSystem>();
+}

@@ -27,3 +27,8 @@ std::shared_ptr<AxesHelper> AxesHelper::create(float size) {
 
     return std::shared_ptr<AxesHelper>(new AxesHelper(size));
 }
+
+std::shared_ptr<Object3D> AxesHelper::createDefault() {
+
+    return create(1.f);
+}
