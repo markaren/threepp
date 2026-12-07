@@ -658,7 +658,7 @@ namespace threepp::cluster {
             // not the distance between the two sides). Measure what a renderer would see: a triangle whose uv edge, in
             // world units, is much longer than the edge itself spans a jump, and the texture is smeared by the
             // difference. A smear can only be as visible as the patch it is in: capped at a fraction of the group's
-            // own radius, so it shows only where the group is a few pixels across.
+            // own radius (Params::attributeErrorCap), so it holds a level back only while the group is large on screen.
             if (attrs.uvAt >= 0 && wpu > 0.f) {
                 const float tinyArea = 1e-12f * scale * scale;
                 // the worst stretch among the triangles of a list: a uv edge in world units beyond twice the edge

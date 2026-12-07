@@ -653,6 +653,31 @@ TEST_CASE("ClusterBuilder: attribute jumps hold while the error is small") {
     }
 }
 
+TEST_CASE("ClusterBuilder: a textured sphere a few pixels wide draws about what an untextured one does") {
+    // A lat-long mapping stretches the triangles at its poles more the coarser they are, and the builder adds that to a
+    // group's error. Capped at a quarter of the group's radius it was above what a view allows a small object at every
+    // distance, so no coarse level was ever drawn: most of the sphere's triangles, however far away.
+    const TestMesh m = uvSphere(60, 0.15f);
+    TestMesh bare = m;
+    bare.uv.clear();
+    const Hierarchy h = build(m.input()), hb = build(bare.input());
+
+    for (const float radiusPx : {0.5f, 1.7f, 5.f}) {
+        // the view the renderer takes: the tolerance of an object is at most a tenth of its radius on screen
+        View v;
+        v.pixelsPerUnit = 1000.f;
+        v.eye[0] = h.center[0];
+        v.eye[1] = h.center[1];
+        v.eye[2] = h.center[2] + h.radius + 1000.f * h.radius / radiusPx;
+        v.relativeError = 0.1f;
+        v.toleranceFloor = 0.15f;
+        const size_t textured = trianglesOf(h, selectClusters(h, v));
+        const size_t untextured = trianglesOf(hb, selectClusters(hb, v));
+        INFO("radius " << radiusPx << " px: " << textured << " triangles, " << untextured << " without uvs");
+        CHECK(textured <= 4 * untextured);
+    }
+}
+
 TEST_CASE("ClusterBuilder: the tail ends in a handful of triangles") {
     for (const TestMesh& m : {uvSphere(40, 0.15f), torus(48, 24), cube(16)}) {
         const Hierarchy h = build(m.input());

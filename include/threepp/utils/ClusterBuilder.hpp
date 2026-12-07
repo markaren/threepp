@@ -47,7 +47,8 @@ namespace threepp::cluster {
 
     // Bumped whenever the output for the same input and parameters can change: part of the cache key.
     // 4: a mesh of sheets counts the surface a level has lost in its error.
-    inline constexpr uint32_t kBuilderVersion = 4;
+    // 5: Params::attributeErrorCap 0.02 (0.25 before).
+    inline constexpr uint32_t kBuilderVersion = 5;
 
     // 64 bytes, mirrored by the GPU passes' cluster record (scalar layout).
     struct Cluster {
@@ -90,9 +91,12 @@ namespace threepp::cluster {
         float uvWorldPerUnit = 0.f;
         float normalWeight = 0.1f;
         float colorWeight = 0.05f;
-        // The most a uv smear (a triangle spanning a jump in the uv mapping) may add to a group's error, as a
-        // fraction of the group's radius: a smear is only as visible as the patch it lies in.
-        float attributeErrorCap = 0.25f;
+        // The most a uv smear (a triangle spanning a jump in the uv mapping, or near the pole of a lat-long one) may add
+        // to a group's error, as a fraction of the group's radius: a smear is only as visible as the patch it lies in.
+        // It must stay well under the share of an object's size that a view allows as error (View::relativeError, a
+        // tenth in the renderer): above it, the error is too large for the object at every distance, and no coarse
+        // level of a textured sphere is ever drawn.
+        float attributeErrorCap = 0.02f;
         // Vertices at one position whose attributes agree within these (angle between the normals, uv distance,
         // largest colour channel) are one vertex to the simplifier; any that differ are a seam, which it keeps.
         float mergeNormalDegrees = 1.f;
