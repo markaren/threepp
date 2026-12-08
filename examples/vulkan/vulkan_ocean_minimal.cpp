@@ -340,7 +340,10 @@ int main(int argc, char** argv) {
                     stat("gpuResidual",   [](const FT& t) { return t.gpuTotalMs - t.gpuPassSumMs; });
                     stat("cpuRecord",     [](const FT& t) { return t.cpuRecordMs; });
                     stat("cpuFrame",      [](const FT& t) { return t.cpuFrameMs; });
-                    std::exit(0);
+                    // Not std::exit: frames are still on the GPU here. Closing ends the loop, and the renderer waits
+                    // for them as it is destroyed.
+                    canvas.close();
+                    return;
                 }
             }
         }
@@ -350,7 +353,7 @@ int main(int argc, char** argv) {
             std::filesystem::create_directories(path.parent_path());
             renderer.writeFramebuffer(path);
             std::cout << "wrote " << path.string() << std::endl;
-            std::exit(0);
+            canvas.close();
         }
     });
 
