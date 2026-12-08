@@ -733,6 +733,10 @@ namespace threepp {
         // An entry's GeometryDesc, as the structural rebuild and the slot path
         // both write it.
         GeometryDesc buildGeometryDesc(const MeshEntry& en, const BlasRecord& rec) const;
+        // GeometryDesc::foamAddress for a mesh that says it is the sea's surface (userData "threepp.oceanSurface"):
+        // the wake/shore table of the ocean that shares its material, else of the first ocean that has one, else
+        // the bare 1 (water without a wake field). Never 0.
+        [[nodiscard]] VkDeviceAddress seaSurfaceFoamAddress(const Mesh& mesh) const;
 
         // The source the frame actually runs. Final needs a final frame
         // (eventsOnlyMode skips producing one) and a device that can imageLoad
@@ -1874,6 +1878,13 @@ namespace threepp {
         // whatever the foreign API wrote, so they are refused rather than
         // silently fighting over the buffer.
         BlasRecord* interopRecordFor(const Mesh& mesh);
+        // A mesh a renderer pass writes on the device (userData "threepp.gpuSurface"): marked before its first
+        // record is built, and its records stamped as internal interop records (VulkanCoreGeometry.cpp).
+        void noteGpuSurface(const Mesh& mesh);
+        void stampGpuSurface(BlasRecord& rec, const BufferGeometry& geom) const;
+        // Its device buffers this frame (ParticleFieldPass::SurfaceTargetFn); false when it has no such record.
+        [[nodiscard]] bool gpuSurfaceTarget(const BufferGeometry& geom, uint64_t& vertices, uint64_t& normals,
+                                            uint32_t& count) const;
 
         // Definition moved to VulkanGeometryState.hpp.
         using GeomRefreshOp = vulkan::impl::GeomRefreshOp;

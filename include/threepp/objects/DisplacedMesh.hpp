@@ -430,6 +430,36 @@ namespace threepp {
         }
         Lod lod;
 
+        // Holes: world x-z rectangles (min, max) the surface is not drawn over,
+        // for a piece of the sea something else draws there, such as a
+        // ParticleField::GridLiquid box open to it. The triangles over a hole
+        // are dropped. A hole that is given the SURFACE drawn in it (`heights`:
+        // world heights on an nx x nz grid of points `cell` apart from x0, z0,
+        // x fastest, which should reach past the hole by `margin`) ends exactly
+        // at its rectangle instead, the mesh's vertices within a cell of the
+        // edge put on it at that surface's height; and over `margin` outside it
+        // the surface blends from that surface (its height and slope, and no
+        // horizontal displacement) at the edge to its own at the margin's end,
+        // so this mesh draws the way from the water in the hole to the sea
+        // round it, and the two meet along the rectangle at one height. The
+        // edge reaches a twentieth of a cell into the hole, a fiftieth of a
+        // cell under that surface: under the mesh drawn there, so no crack
+        // opens where the two edges, sampled at different spacings, meet. Give
+        // the surface for the frame it is drawn with (the heights the mesh in
+        // the hole was built from). A hole whose max is not past its min is
+        // off. Like the hulls, holes assume the mesh has no transform of its
+        // own. Set each frame before render().
+        struct Hole {
+            float minX = 0.f, minZ = 0.f, maxX = 0.f, maxZ = 0.f;
+            float margin = 0.8f;
+            // The surface drawn in the hole (none while `heights` holds fewer than nx * nz values, or nx or nz < 2).
+            std::vector<float> heights;
+            uint32_t           nx = 0, nz = 0;
+            float              x0 = 0.f, z0 = 0.f, cell = 0.f;
+        };
+        static constexpr uint32_t kMaxHoles = 3;
+        std::array<Hole, kMaxHoles> holes{};
+
         // Several vessels on one ocean. Vessel 0 is `hullExclusion` above, the
         // footprint every single-vessel scene sets; vessels 1..kMaxVessels-1
         // live in `extraHulls`. Each is a footprint on its own waterline plane

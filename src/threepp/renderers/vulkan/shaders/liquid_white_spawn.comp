@@ -1,0 +1,40 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// WHITEWATER, 3 of 4: each water particle writes its new whitewater into the slots the scan gave it: within half a
+// cell of it, at its velocity, with a foam life of 0.5 to 1.5 times foamLifetime. Marked new, so the update that
+// follows starts its drawn motion where it is (no streak from the slot's last occupant).
+
+layout(local_size_x = 256) in;
+
+void main() {
+    setup();
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.count) return;
+    const uint n = UintBuf(G.whiteCount).v[id];
+    if (n == 0u) return;
+    UintBuf    B      = UintBuf(G.whiteBlocks);
+    const uint cap    = max(uint(G.white0.w), 1u);
+    const uint first  = B.v[4u + id / 1024u] + UintBuf(G.whiteOffset).v[id];
+    const uint ring   = B.v[1];
+    const uint total  = B.v[2];
+    Vec4Buf    P      = Vec4Buf(G.particles);
+    const int  pb     = pBase(id);
+    const vec3 x      = P.v[pb].xyz;
+    const vec3 v      = P.v[pb + 1].xyz;
+    Vec4Buf    W      = Vec4Buf(G.whiteState);
+    for (uint j = 0u; j < n; ++j) {
+        const uint g = first + j;
+        if (g >= total) break;// a frame that made more than the capacity keeps the first ones
+        const uint  slot = (ring + g) % cap;
+        const vec3  r    = hash3(uvec3(id, pc.serial, 31u * j + 7u));
+        const float rad  = 0.5 * gH * pow(r.x, 1.0 / 3.0);
+        const float z    = 2.0 * r.y - 1.0;
+        const float a    = 6.2831853 * r.z;
+        const float q    = sqrt(max(1.0 - z * z, 0.0));
+        const vec3  r2   = hash3(uvec3(id, pc.serial, 31u * j + 19u));
+        W.v[2 * slot]     = vec4(x + rad * vec3(q * cos(a), z, q * sin(a)), 4.0);
+        W.v[2 * slot + 1] = vec4(v, G.white2.z * (0.5 + r2.x));
+    }
+}

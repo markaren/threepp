@@ -331,6 +331,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # still solids move nothing, and the plume does not depend on the grid.
     add_vulkan_test(VulkanGridSmoke_test)
 
+    # ParticleField::GridLiquid's bodies (a closed mesh the water meets as it is), measured on the solver's own state
+    # (readGridLiquid) against the shapes' exact distances: no water inside a still torus and its hole full, and none
+    # inside a ball driven through the water a cell a step.
+    add_vulkan_test(VulkanGridLiquid_test)
+
     # BillboardRepr::softDistance: a sprite through the ground fades into it
     # instead of being cut along a line, off is unchanged, and a sprite with
     # only sky behind it is byte-identical. Twice: the multisampled overlay (the

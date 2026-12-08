@@ -4,6 +4,8 @@
 #include "threepp/core/BufferAttribute.hpp"
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
+#include "threepp/math/Box3.hpp"
+#include "threepp/math/Sphere.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -102,6 +104,81 @@ std::shared_ptr<ParticleField> ParticleField::createGridSmoke(const Vector3& cen
     f->submit(&dead, 1, 1.f / 60.f);
     f->setDensityRepr(center, halfExtent, 1.f, resolution);
     f->gridSmoke_.enabled = true;
+    return f;
+}
+
+std::shared_ptr<Mesh> ParticleField::createGridLiquidSurface(std::shared_ptr<Material> material,
+                                                            std::uint32_t maxTriangles) {
+    auto& gl = gridLiquid_;
+    if (gl.surface) return gl.surface;
+    // Fixed capacity, written on the device (the renderer marks the mesh by its userData and keeps its geometry
+    // unpacked, rebuilt every frame and world-static to the temporal passes: a marching-cubes soup has no
+    // per-vertex history). The host arrays only size it. The whole of it is drawn: the device writes the triangles
+    // it does not make as NaN, so no draw range ever lags behind a surface that grows.
+    const std::size_t verts = std::size_t(std::max(maxTriangles, 1u)) * 3u;
+    auto geo = BufferGeometry::create();
+    geo->setAttribute("position", FloatBufferAttribute::create(std::vector<float>(verts * 3u, 0.f), 3));
+    geo->setAttribute("normal", FloatBufferAttribute::create(std::vector<float>(verts * 3u, 0.f), 3));
+    // The surface stays in the box, which grows to whole cells: two cells of slack.
+    const Vector3 slack(2.f * gl.cellSize, 2.f * gl.cellSize, 2.f * gl.cellSize);
+    const Vector3 lo = gl.center.clone().sub(gl.halfExtent).sub(slack);
+    const Vector3 hi = gl.center.clone().add(gl.halfExtent).add(slack);
+    geo->boundingBox    = Box3(lo, hi);
+    geo->boundingSphere = Sphere(gl.center, gl.halfExtent.clone().add(slack).length());
+    auto mesh = Mesh::create(geo, std::move(material));
+    mesh->userData["threepp.gpuSurface"] = true;
+    gl.surface = mesh;
+    return mesh;
+}
+
+std::shared_ptr<ParticleField> ParticleField::createGridLiquid(const Vector3& center, const Vector3& halfExtent,
+                                                               std::uint32_t resolution, std::uint32_t whitewater) {
+
+    if (halfExtent.x <= 0.f || halfExtent.y <= 0.f || halfExtent.z <= 0.f) {
+        throw std::invalid_argument(
+                "ParticleField::createGridLiquid: halfExtent must be positive on every axis "
+                "— it is the world box the water lives in");
+    }
+    if (resolution < 4) {
+        throw std::invalid_argument("ParticleField::createGridLiquid: resolution must be at least 4 cells");
+    }
+    // The field's own particles are the whitewater, written on the device by the solver (Ownership::Renderer with
+    // no emitter: ParticleFieldPass runs the solver in its place), w their radius.
+    Config cfg;
+    cfg.capacity      = std::max(whitewater, 1u);
+    cfg.ownership     = Ownership::Renderer;
+    cfg.wSemantic     = WSemantic::Radius;
+    cfg.uniformRadius = 0.006f;
+    auto f            = create(cfg);
+    f->gridLiquid_.whitewater.enabled = whitewater > 1;
+
+    // White, lit, alpha-over sprites that cover what is behind them, with no age (the solver's particles have no
+    // closed-form life), no hot core and a soft fade into the surfaces they touch.
+    auto& bb       = f->billboardRepr();
+    bb.enabled     = whitewater > 1;
+    bb.colorHot    = Color(0.93f, 0.95f, 0.97f);
+    bb.colorCool   = bb.colorHot;
+    bb.intensity   = 1.f;
+    bb.alphaOver   = true;
+    bb.lit         = true;
+    bb.litPhaseG   = 0.3f;
+    bb.litAmbient  = 0.35f;
+    bb.opacity     = 0.55f;
+    bb.softness    = 0.6f;
+    bb.coreWeight  = 0.f;
+    bb.fadePower   = 0.f;
+    bb.sizeTaper   = 0.f;
+    bb.brightJitter = 0.15f;
+    bb.softDistance = 0.01f;
+
+    // Cubic cells: `resolution` along the longest axis, whole cells along the others, the box grown to fit them.
+    auto&       gl   = f->gridLiquid_;
+    const float span = 2.f * std::max(halfExtent.x, std::max(halfExtent.y, halfExtent.z));
+    gl.cellSize      = span / static_cast<float>(resolution);
+    const auto whole = [&](float h) { return 0.5f * gl.cellSize * std::max(1.f, std::ceil(2.f * h / gl.cellSize - 1e-4f)); };
+    gl.center        = center;
+    gl.halfExtent    = Vector3(whole(halfExtent.x), whole(halfExtent.y), whole(halfExtent.z));
+    gl.enabled       = true;
     return f;
 }
 

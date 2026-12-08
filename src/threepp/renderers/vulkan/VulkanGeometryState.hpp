@@ -357,6 +357,10 @@ namespace threepp::vulkan::impl {
         // deviceCopy: it MUST have completed when it returns).
         std::function<void()> externalCopy;
         bool interop = false;
+        // An interop record whose producer is the renderer's own pass (a GridLiquid's surface mesh, marked by its
+        // userData "threepp.gpuSurface"): it writes vertex/normal by address before the per-frame rebuild, so there
+        // are no exports, no copy into them and no sanitize. Stamped by buildBlasFor from gpuSurfaceGeoms_.
+        bool interopInternal = false;
         // The producer declared (enableVertexInterop stableCorrespondence =
         // false) that vertex id i is NOT the same surface point from frame to
         // frame — a re-triangulated soup (marching cubes: one changed cell
@@ -758,8 +762,12 @@ namespace threepp::vulkan::impl {
         // flight must keep reading its own. Allocated on the first frame with
         // an active vessel, never reallocated; null handles until then.
         static constexpr uint32_t kMaxVessels     = 8;// = DisplacedMesh::kMaxVessels (asserted at the upload)
-        static constexpr VkDeviceSize kVesselHullBytes  = kMaxVessels * 40u;// vulkan::OceanHullGpu
+        // The vessels, then the holes (DisplacedMesh::kMaxHoles of them).
+        static constexpr VkDeviceSize kVesselHullBytes  = (kMaxVessels + 3u) * 40u;// vulkan::OceanHullGpu
         Buffer    vesselBuffer[kFramesInFlight] = {};
+        // The holes' surfaces (DisplacedMesh::Hole::heights): this frame's slot of a ring, rewritten each frame a hole
+        // has one, grown (in that slot only) when a frame's maps need more than it holds.
+        Buffer    holeMapBuffer[kFramesInFlight] = {};
 
         // The wake field (DisplacedMesh::WakeField), when the mesh had one
         // switched on as the renderer first saw it; null otherwise.

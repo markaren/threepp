@@ -1,0 +1,64 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// WHITEWATER, 1 of 4: how many whitewater particles each water particle makes this frame (Ihmsen et al. 2012,
+// with the grid's quantities). Only water near the surface makes any, and only moving water: the rate is
+//
+//     speed potential x (trappedAir x vorticity potential + waveCrest x crest potential)   per second
+//
+// each potential its quantity mapped through its window to 0..1. The vorticity is the particle's own (its APIC
+// gradient's spin): where the water folds over itself and traps air. The crest is the surface's curvature (the
+// signed distance's Laplacian over its gradient) where the particle moves out of the surface. The expected count
+// this frame is rounded up or down by a hash of the particle and the frame, so a run is the same every time.
+// Water near an open side makes none (nearOpenSide). The water in an air stone's ball (Whitewater::Bubbler) lets out
+// its share of the stone's bubbles too, however deep and however still.
+
+layout(local_size_x = 256) in;
+
+void main() {
+    setup();
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.count) return;
+    Vec4Buf    P  = Vec4Buf(G.particles);
+    const int  pb = pBase(id);
+    const vec4 p0 = P.v[pb];
+    uint       n  = 0u;
+    float      expected = 0.0;
+    if (p0.w >= 0.0) {
+        const vec3  v     = P.v[pb + 1].xyz;
+        const float speed = length(v);
+        const float ik    = clamp((speed - G.white2.x) / max(G.white2.y - G.white2.x, 1e-4), 0.0, 1.0);
+        const ivec3 c     = clamp(ivec3(floor((p0.xyz - gBox) / gH)), ivec3(0), gRes - 1);
+        FloatBuf    S     = FloatBuf(G.surface);
+        const float phi   = S.v[cellIdx(c)];
+        if (ik > 0.0 && phi > -2.5 * gH && phi < 0.5 * gH && !nearOpenSide(p0.xyz)) {
+            const vec3  c0  = P.v[pb + 2].xyz, c1 = P.v[pb + 3].xyz, c2 = P.v[pb + 4].xyz;
+            const vec3  w   = vec3(c2.y - c1.z, c0.z - c2.x, c1.x - c0.y);
+            const float ita = clamp((length(w) - G.white1.x) / max(G.white1.y - G.white1.x, 1e-4), 0.0, 1.0);
+
+            // The surface round the particle's cell: its outward normal and its curvature.
+            float s[6];
+            for (int k = 0; k < 6; ++k) {
+                ivec3 q = c;
+                q[k >> 1] += (k & 1) == 0 ? 1 : -1;
+                s[k] = S.v[cellIdx(clamp(q, ivec3(0), gRes - 1))];
+            }
+            const vec3  g   = vec3(s[0] - s[1], s[2] - s[3], s[4] - s[5]) / (2.0 * gH);
+            const float gl  = length(g);
+            const float lap = (s[0] + s[1] + s[2] + s[3] + s[4] + s[5] - 6.0 * phi) / (gH * gH);
+            float       iwc = 0.0;
+            if (gl > 1e-3 && speed > 1e-4 && dot(v / speed, g / gl) > 0.6) {
+                const float kappa = lap / max(gl, 0.1);
+                iwc = clamp((kappa - G.white1.z) / max(G.white1.w - G.white1.z, 1e-4), 0.0, 1.0);
+            }
+            expected = ik * (G.white0.x * ita + G.white0.y * iwc) * G.white2.w;
+        }
+        if (G.bubbler[1].x > 0.0 && distance(p0.xyz, G.bubbler[0].xyz) < G.bubbler[0].w) expected += G.bubbler[1].x * G.white2.w;
+        if (expected > 0.0) {
+            const float r = hash3(uvec3(id, pc.serial, 0x5bd1e995u)).x;
+            n             = min(uint(floor(expected + r)), uint(G.white0.z));
+        }
+    }
+    UintBuf(G.whiteCount).v[id] = n;
+}

@@ -1376,6 +1376,17 @@ void main() {
         if (behindReq.want) {
             gSeenThroughHits = true;
             if (behindReq.along) gTraceAlongView = true;
+            // Solid glass that hands its ray on from inside itself (a liquid's
+            // face met inside its wall): the trace starts in this glass.
+            if (realGlass && glassCtx.behindInside) {
+                gTraceMediaSeeded       = true;
+                gTraceSeedFine          = glassCtx.behindFine;
+                gTraceMediaSeed.n       = 1;
+                gTraceMediaSeed.id[0]   = int(id - 1u);
+                gTraceMediaSeed.ior[0]  = max(pm.ior, 1.0);
+                gTraceMediaSeed.att[0]  = clamp(pm.attenuationColor, vec3(0.0), vec3(1.0));
+                gTraceMediaSeed.dist[0] = pm.attenuationDistance;
+            }
             // Along the view, what leaves the scene shows what the eye would see
             // past the surface: the background with the sky's haze, as beside it,
             // not the environment that lights the scene (the path tracer's camera
@@ -1403,6 +1414,8 @@ void main() {
             }
             gTraceDeferMiss  = false;
             gSeenThroughHits = false;
+            gTraceMediaSeeded = false;
+            gTraceSeedFine    = false;
             if (behindReq.along) gTraceAlongView = false;
         }
         if (additiveBlend || flatAlpha) {

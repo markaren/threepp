@@ -1,0 +1,41 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// One layer of velocity extrapolation into the air: a face that holds no velocity takes the mean of the faces of its
+// own component beside it (six of them) that do, and holds one from then on. A particle near the surface reads
+// faces on the air side of it, and a splash's spray reads faces with no water at all: both want the water's motion
+// there, not zero. Reads vel[parity], writes the other.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    setup();
+    const ivec3 t = gridThread();
+    if (!inFaces(t)) return;
+    Vec4Buf    In    = Vec4Buf(pc.parity == 0u ? G.vel0 : G.vel1);
+    Vec4Buf    Out   = Vec4Buf(pc.parity == 0u ? G.vel1 : G.vel0);
+    const vec4 cur   = In.v[faceIdx(t)];
+    const uint flags = uint(cur.w);
+    vec3       v     = cur.xyz;
+    uint       outF  = flags;
+    for (int a = 0; a < 3; ++a) {
+        if (!faceExists(a, t) || ((flags >> a) & 1u) != 0u) continue;
+        float s = 0.0, k = 0.0;
+        for (int j = 0; j < 6; ++j) {
+            ivec3 q = t;
+            q[j >> 1] += (j & 1) == 0 ? 1 : -1;
+            if (!faceExists(a, q)) continue;
+            const vec4 nb = In.v[faceIdx(q)];
+            if (((uint(nb.w) >> a) & 1u) != 0u) {
+                s += nb[a];
+                k += 1.0;
+            }
+        }
+        if (k > 0.0) {
+            v[a] = s / k;
+            outF |= 1u << a;
+        }
+    }
+    Out.v[faceIdx(t)] = vec4(v, float(outF));
+}

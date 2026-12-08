@@ -1,0 +1,116 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// The divergence of each water cell (1/s): what its six faces carry out of it, per unit volume. 0 elsewhere.
+//
+// THE DENSITY'S SOURCE (densityRhs) keeps the water's volume. A divergence-free grid moves the particles, but it
+// cannot see how close together they already are, and step by step they drift into tight packs: the water shrinks (a
+// jet poured into a glass, to half its volume in seconds). A cell denser than at rest (8 particles a cell, in the share
+// of it the solids leave open) is to give up corr.x of its excess this step, one below it with water on all sides to
+// take that share in; a cell at the surface is meant to be part empty and only gives. The step solves for the
+// potential whose laplacian that is and moves the particles' POSITIONS down its gradient (LiquidGrid::step,
+// liquid_density_project.comp). Asked of the pressure solve as an expansion instead, it turned into velocity, and a
+// glass of water never stopped boiling.
+//
+// THE SWEEPS' LISTS: each water cell also goes into its colour's list (pList) with its six neighbours' kinds, what its
+// air neighbours stand at (zero, or with surface tension sigma times the surface's curvature between the two cells:
+// the pressure just inside the surface) over where the surface lies between them (surfaceTheta), and their weights
+// (1 / theta), and its six faces' shares left open (the cut cells: faceOpen, each neighbour's weight), which hold
+// for the whole solve, so a sweep visits the water cells only and reads no cell kinds
+// (liquid_pressure.comp). A workgroup counts its cells in shared memory and takes
+// its places in the list with one atomic a colour; the order the lists come out in does not matter, since a cell of
+// one colour reads only cells of the other.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+shared uint sN[2], sBase[2];
+
+void main() {
+    setup();
+    const ivec3 c   = gridThread();
+    const uint  lid = gl_LocalInvocationIndex;
+    if (lid < 2u) sN[lid] = 0u;
+    memoryBarrierShared();
+    barrier();
+
+    bool  water  = false;
+    uint  colour = 0u, rank = 0u, kinds = 0u;
+    float open[6] = float[6](1.0, 1.0, 1.0, 1.0, 1.0, 1.0);// each face's share open (faceOpen)
+    int   ci     = 0;
+    float air    = 0.0;// the air neighbours' pressure over theta, summed
+    float airW   = 0.0;// their weights in the stencil, 1 / theta, summed (surfaceTheta)
+    if (inCells(c)) {
+        ci        = cellIdx(c);
+        UintBuf T = UintBuf(G.cells);
+        if (T.v[ci] != 1u) {
+            FloatBuf(G.divergence).v[ci] = 0.0;
+            FloatBuf(G.densityRhs).v[ci] = 0.0;
+        } else {
+            water     = true;
+            Vec4Buf V = Vec4Buf(G.vel0);
+            // The neighbours, +x -x +y -y +z -z: 0 a wall or a solid (no flow across), 1 air (p = 0), 2 water,
+            // 3 the sea's beyond an open side (at its own pressure). Air beside it makes the cell a surface one. Each
+            // weighs as much as its face's share left open (the cut cells: faceOpen; a wall's or a solid cell's face
+            // is shut, the sea's open).
+            bool interior = true;
+            for (int k = 0; k < 6; ++k) {
+                const int a = k >> 1;
+                ivec3     q = c;
+                q[a] += (k & 1) == 0 ? 1 : -1;
+                uint kind;
+                if (!inCells(q)) {
+                    kind    = seaCell(q) ? 3u : 0u;
+                    open[k] = kind == 3u ? 1.0 : 0.0;
+                } else {
+                    const uint t = T.v[cellIdx(q)];
+                    kind         = t == 2u ? 0u : (t == 1u ? 2u : 1u);
+                    open[k]      = kind == 0u ? 0.0 : faceOpen(a, (k & 1) == 0 ? q : c);
+                    if (t == 0u) {
+                        interior = false;
+                        const float th = surfaceTheta(ci, cellIdx(q));
+                        air += airPressure(ci, cellIdx(q)) / th * open[k];
+                        airW += open[k] / th;
+                    }
+                }
+                kinds |= kind << (2u * uint(k));
+            }
+            // What its six faces carry out of it: the water's velocity over a face's open share and the solid's over
+            // the rest (a wall's or a solid cell's face carries the solid's, which vel0 holds).
+            float d = 0.0;
+            for (int a = 0; a < 3; ++a) {
+                const ivec3 fp = c + unitAxis(a);
+                const float up = V.v[faceIdx(fp)][a], um = V.v[faceIdx(c)][a];
+                const float op = open[2 * a], om = open[2 * a + 1];
+                const bool  sp = ((kinds >> (4u * uint(a))) & 3u) == 0u, sm = ((kinds >> (4u * uint(a) + 2u)) & 3u) == 0u;
+                const float xp = sp || op >= 1.0 ? up : op * up + (1.0 - op) * faceSolid(a, fp);
+                const float xm = sm || om >= 1.0 ? um : om * um + (1.0 - om) * faceSolid(a, c);
+                d += xp - xm;
+            }
+            // Against a wall the cell's open share holds its rest density (openShare): 8 a cell in the open.
+            const float rho    = float(IntBuf(G.accum).v[faceIdx(c) * 8 + 7]) / kFixed / 8.0 / max(openShare(ci), 0.25);
+            const float excess = interior ? rho - 1.0 : max(rho - 1.0, 0.0);
+            FloatBuf(G.densityRhs).v[ci] = -G.corr.x * excess;
+            FloatBuf(G.divergence).v[ci] = d / gH;
+            colour = uint(c.x + c.y + c.z) & 1u;
+            rank   = atomicAdd(sN[colour], 1u);
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+    if (lid == 0u) {
+        UintBuf A = UintBuf(G.pArgs);
+        sBase[0]  = sN[0] > 0u ? atomicAdd(A.v[8], sN[0]) : 0u;
+        sBase[1]  = sN[1] > 0u ? atomicAdd(A.v[9], sN[1]) : 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+    if (water) {
+        const uint first = colour == 0u ? 0u : uint(gRes.x * gRes.y * gRes.z);
+        UVec4Buf   L  = UVec4Buf(G.pList);
+        const uint at = 2u * (first + sBase[colour] + rank);
+        L.v[at]       = uvec4(uint(ci), kinds, floatBitsToUint(air), floatBitsToUint(airW));
+        L.v[at + 1u]  = uvec4(packUnorm2x16(vec2(open[0], open[1])), packUnorm2x16(vec2(open[2], open[3])),
+                              packUnorm2x16(vec2(open[4], open[5])), 0u);
+    }
+}

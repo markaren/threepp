@@ -1946,6 +1946,8 @@ struct GlassCtx {
     float overT;
     float gr;
     float r0;
+    bool  behindInside; // solid glass: the behind trace starts inside it (a surface met inside it, or turned back)
+    bool  behindFine;   // ... from a hair before the surface it is to meet (from t 0)
 };
 // A trace of what is behind a transmissive surface (deferred_shade.comp makes it):
 // from orig along dir, the env miss at missLod, with gTraceAlongView set around it
@@ -2010,6 +2012,8 @@ void shadeGlassReflect(vec3 P, vec3 N, vec3 V, MaterialDesc pm, float matRough, 
     gc.F        = F;
     gc.gr       = gr;
     gc.r0       = r0;
+    gc.behindInside = false;
+    gc.behindFine   = false;
     // Traced by main() with cheapHits false (glass shows hits SHARP:
     // deterministic shading), probeHitFill true and this surface's
     // envMapIntensity, from the seed.
@@ -2105,15 +2109,33 @@ void shadeGlassBegin(vec3 P, vec3 N, vec3 V, MaterialDesc pm, vec3 albedo, bool 
                 // air with this glass's ior, where the ray crosses into the
                 // liquid: at a slant that is a total internal reflection,
                 // and a glass teapot's tea showed the reflected glass instead
-                // of the tea. traceRadiance crosses it by its own rules.
+                // of the tea. traceRadiance crosses it by its own rules, from
+                // inside this glass (behindInside: the caller puts the glass
+                // on the trace's media), so the liquid's face is met as glass
+                // to liquid.
+                // The trace starts a twentieth of SHADOW_EPS before the
+                // surface (behindOrig adds SHADOW_EPS back), from t 0: backed
+                // off 4 mm for its first leg's 1 mm start, it began outside a
+                // 3.6 mm glass wall seen head-on and entered the glass again.
                 dOut  = dIn;
-                exitP = exitP - dIn * (4.0 * SHADOW_EPS);
+                exitP = exitP - dIn * (1.05 * SHADOW_EPS);
+                gc.behindInside = true;
+                gc.behindFine   = true;
             } else {
                 vec3 nb = exitN;
                 if (dot(nb, dIn) < 0.0) nb = -nb;           // orient outward
                 vec3 o = refract(dIn, -nb, ior);            // glass→air
-                dOut = (dot(o, o) < 1e-6) ? reflect(dIn, nb)// TIR → internal reflect
-                                          : normalize(o);
+                if (dot(o, o) < 1e-6) {
+                    // TIR → internal reflect: the ray stays inside this glass,
+                    // so the trace starts in it (behindInside). Handed on as
+                    // if in the air, a ray turned back inside a glass's base met
+                    // the water's bottom face over it as air to water, and the
+                    // base drew in rings.
+                    dOut            = reflect(dIn, nb);
+                    gc.behindInside = true;
+                } else {
+                    dOut = normalize(o);
+                }
             }
             // Lit where it stands, as behind a thin pane (gSeenThroughHits);
             // not along the view (the ray is bent), so no cluster-cell lamps.

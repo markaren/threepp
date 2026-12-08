@@ -1,0 +1,180 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+#ifdef BODY_IMPULSE
+#include "liquid_impulse.glsl"
+#endif
+
+// G2P, then the move: each particle takes the grid's new velocity where it is (trilinear in each component's
+// lattice) and its gradient (the same weights' gradients: APIC's c for a trilinear kernel), moves by it, and is
+// kept out of the walls and the solids: put back on the surface it crossed, with the part of its velocity into
+// that surface (relative to the solid) taken away. Reads vel[parity].
+
+layout(local_size_x = 256) in;
+
+const float kSkin = 0.1;// cells: how close to a wall or a solid a particle may come
+// A BODY'S GRIP (GridLiquid::Body::grip; no other solid's: a glass's water slips along it): the water a body pushes is
+// dragged along the body as well, by up to its grip times the push, toward the body's whole velocity there (its turn's
+// along its surface too). The grid's faces move water only across a body's surface (a blade drives what it meets face on), and
+// with nothing else a propeller half out of the water threw none: water that slips off a blade is not carried up by it.
+// A surface that only slides along itself (a hub turning about its own axis) pushes none and grips none.
+#ifdef BODY_IMPULSE
+// The slot of the solid a particle at x, d from the nearest, touches: that body, or the walls and the other solids.
+int contactSlot(vec3 x, float d) {
+    int   slot = kImpStatic;
+    float best = d + 1e-4 * gH;
+    for (int i = 0; i < int(G.head3.x); ++i) {
+        vec3        bv, bf;
+        const float di = bodySdfFull(i, x, bv, bf);
+        if (di <= best) {
+            best = di;
+            slot = i;
+        }
+    }
+    return slot;
+}
+#endif
+
+void main() {
+    setup();
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.count) return;
+    Vec4Buf    P  = Vec4Buf(G.particles);
+    const int  pb = pBase(id);
+    const vec4 p0 = P.v[pb];
+    if (p0.w < 0.0) return;
+    Vec4Buf    V  = Vec4Buf(pc.parity == 0u ? G.vel0 : G.vel1);
+    vec3       x  = p0.xyz;
+    const vec3 xc = (x - gBox) / gH;
+
+    vec3 v = vec3(0.0);
+    vec3 c[3];
+    for (int a = 0; a < 3; ++a) {
+        ivec3 lim = gRes;
+        lim[a] += 1;
+        vec3 q = xc - 0.5;
+        q[a] += 0.5;
+        q             = clamp(q, vec3(0.0), vec3(lim - 1));
+        const ivec3 b = min(ivec3(floor(q)), lim - 2);
+        const vec3  f = q - vec3(b);
+        float       u = 0.0;
+        vec3        g = vec3(0.0);
+        for (int k = 0; k < 8; ++k) {
+            const ivec3 o  = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+            const float ua = V.v[faceIdx(b + o)][a];
+            const vec3  wv = mix(1.0 - f, f, vec3(o));
+            const vec3  sg = vec3(o) * 2.0 - 1.0;
+            u += wv.x * wv.y * wv.z * ua;
+            g += sg * vec3(wv.y * wv.z, wv.x * wv.z, wv.x * wv.y) * ua;
+        }
+        v[a] = u;
+        c[a] = g / gH;
+    }
+
+    // The density's projection (LiquidGrid::step): the displacement on the faces (pc.a0, 0 when off), trilinear in each
+    // component's lattice like the velocity, added to the position alone, at most half a cell a step.
+    vec3 shift = vec3(0.0);
+    if (pc.a0 != 0ul) {
+        Vec4Buf D = Vec4Buf(pc.a0);
+        for (int a = 0; a < 3; ++a) {
+            ivec3 lim = gRes;
+            lim[a] += 1;
+            vec3 q = xc - 0.5;
+            q[a] += 0.5;
+            q             = clamp(q, vec3(0.0), vec3(lim - 1));
+            const ivec3 b = min(ivec3(floor(q)), lim - 2);
+            const vec3  f = q - vec3(b);
+            for (int k = 0; k < 8; ++k) {
+                const ivec3 o  = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+                const vec3  wv = mix(1.0 - f, f, vec3(o));
+                shift[a] += wv.x * wv.y * wv.z * D.v[faceIdx(b + o)][a];
+            }
+        }
+        const float s = length(shift);
+        if (s > 0.5 * gH) shift *= 0.5 * gH / s;
+    }
+
+    // The move, then the walls and the solids. A particle that leaves through a side open to the sea is the sea's
+    // from then on: its slot is freed.
+    const vec3 from = x;
+    x += gDt * v + shift;
+    const vec3 lo = gBox + kSkin * gH, hi = gBox + vec3(gRes) * gH - kSkin * gH;
+#ifdef BODY_IMPULSE
+    const vec3 vGrid = v;
+#endif
+    for (int a = 0; a < 3; ++a) {
+        const bool under = x[a] < lo[a], over = x[a] > hi[a];
+        if ((under || over) && gOpen != 0u && sideOpen(a, over)) {
+            P.v[pb] = vec4(x, -1.0);
+            return;
+        }
+        if (under) {
+            x[a] = lo[a];
+            v[a] = max(v[a], 0.0);
+        } else if (over) {
+            x[a] = hi[a];
+            v[a] = min(v[a], 0.0);
+        }
+    }
+#ifdef BODY_IMPULSE
+    if (v != vGrid) impSolid(pc.a1, kImpStatic, vGrid - v, x);// what the walls took
+#endif
+    if (gSolids) {
+        vec3  sv;
+        vec4  gr;
+        float d = solidSdfGrip(x, sv, gr);
+        // A thin wall (a glass's, a few cells) is crossed in a step by fast water, and pushed out from past its middle
+        // the water would land on its far side. So a move longer than half a cell that could reach a solid is walked
+        // in half-cell steps from where it began, and stops at the first point near one: the water stays on its side.
+        const vec3  step = x - from;
+        const float len  = length(step);
+        if (len > 0.5 * gH && solidSdf(from, sv) < len + kSkin * gH) {
+            const int n = int(ceil(len / (0.5 * gH)));
+            for (int k = 1; k < n; ++k) {
+                const vec3  q  = from + step * (float(k) / float(n));
+                const float dq = solidSdfGrip(q, sv, gr);
+                if (dq < kSkin * gH) {
+                    x = q;
+                    d = dq;
+                    break;
+                }
+            }
+            if (d >= kSkin * gH) d = solidSdfGrip(x, sv, gr);// the whole move was clear: the end's own solid and velocity
+        }
+        // Out along the solid's normal, again from where that leaves it: in a concave corner (a glass's base and
+        // wall) the first push lands it near the other surface, and a particle pushed back and forth there settled
+        // on the corner's line with everything else that came that way.
+        for (int k = 0; k < 3 && d < kSkin * gH; ++k) {
+#ifdef BODY_IMPULSE
+            const int  slot = contactSlot(x, d);
+            const vec3 was  = v;
+#endif
+            const vec3 nrm = solidNormal(x);
+            x += (kSkin * gH - d) * nrm;
+            const float vn = dot(v - sv, nrm);
+            if (vn < 0.0) {
+                v -= vn * nrm;
+#ifdef BODY_IMPULSE
+                if (gr.w > 0.0 && slot < kImpStatic) {// a body's grip (only bodies grip, and only with bodies this runs)
+                    const vec3  rel = v - gr.xyz;
+                    const vec3  vt  = rel - dot(rel, nrm) * nrm;
+                    const float lt  = length(vt);
+                    if (lt > 1e-6) v -= vt * min(1.0, G.bodies[slot].carry.y * -vn / lt);
+                }
+#endif
+            }
+#ifdef BODY_IMPULSE
+            if (v != was) impSolid(pc.a1, slot, was - v, x);// what the solid took from the particle (its grip too)
+#endif
+            d = solidSdfGrip(x, sv, gr);
+        }
+    }
+    const float sp = length(v);
+    if (sp > G.misc.x) v *= G.misc.x / sp;
+
+    P.v[pb]     = vec4(x, 0.0);
+    P.v[pb + 1] = vec4(v, 0.0);
+    P.v[pb + 2] = vec4(c[0], 0.0);
+    P.v[pb + 3] = vec4(c[1], 0.0);
+    P.v[pb + 4] = vec4(c[2], 0.0);
+}

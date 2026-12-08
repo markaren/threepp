@@ -1,0 +1,31 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// THE SURFACE AS A MESH, 1 of 3: how many triangles each cube makes (liquid_common.glsl's marching cubes), into
+// mcCount, for the scan that gives each cube its first triangle. pc.n 1, first: the distance the cubes cut at each
+// cell (mcPhiOf), into mcPhiCache for this pass and the triangles' (mcPhi).
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    setup();
+    const ivec3 q = gridThread();
+    if (pc.n == 1u) {
+        if (inCells(q)) FloatBuf(G.mcPhiCache).v[cellIdx(q)] = mcPhiOf(q + 1);
+        return;
+    }
+    if (any(greaterThanEqual(q, gRes + 1))) return;
+    uint cube = 0u;
+    for (int i = 0; i < 8; ++i)
+        if (mcPhi(q + kMcCorner[i]) < 0.0) cube |= 1u << i;
+    uint n = 0u;
+    if (cube != 0u && cube != 255u) {
+        IntBuf T = IntBuf(G.mcTri);
+        for (int k = 0; k < 15; k += 3) {
+            if (T.v[int(cube) * 16 + k] < 0) break;
+            ++n;
+        }
+    }
+    UintBuf(G.mcCount).v[mcCubeIdx(q)] = n;
+}

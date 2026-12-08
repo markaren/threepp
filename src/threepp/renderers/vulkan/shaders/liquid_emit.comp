@@ -1,0 +1,32 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// A source pours: pc.n new particles, uniform over its ball, at its velocity, written from pc.base on. Where they
+// land is a random stream keyed by the step's serial, so a run is the same every time.
+
+layout(local_size_x = 256) in;
+
+void main() {
+    setup();
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= pc.n) return;
+    const LSource s = G.src[pc.parity];
+    const vec3    u = hash3(uvec3(id, pc.serial, 977u * pc.parity + 1u));
+    const float   r = s.posRadius.w * pow(u.x, 1.0 / 3.0);
+    const float   z = 2.0 * u.y - 1.0;
+    const float   a = 6.2831853 * u.z;
+    const float   q = sqrt(max(1.0 - z * z, 0.0));
+    vec3          x = s.posRadius.xyz + r * vec3(q * cos(a), z, q * sin(a));
+    x               = clamp(x, gBox + 0.1 * gH, gBox + vec3(gRes) * gH - 0.1 * gH);
+    vec3       sv;
+    const bool dead = gSolids && solidSdf(x, sv) < 0.0;
+
+    Vec4Buf   P = Vec4Buf(G.particles);
+    const int b = pBase(pc.base + id);
+    P.v[b]      = vec4(x, dead ? -1.0 : 0.0);
+    P.v[b + 1]  = vec4(s.vel.xyz, 0.0);
+    P.v[b + 2]  = vec4(0.0);
+    P.v[b + 3]  = vec4(0.0);
+    P.v[b + 4]  = vec4(0.0);
+}

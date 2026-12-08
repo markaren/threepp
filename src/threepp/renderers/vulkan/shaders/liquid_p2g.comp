@@ -1,0 +1,101 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// P2G: each particle adds its weight and its APIC momentum to the faces around it, trilinear in each component's
+// own lattice, and counts itself in its cell (a cell with a particle in it is water). The momentum a face gets is
+// w (v_a + c_a . (x_face - x_p)): the particle's velocity carried to the face along its own gradient, which is what
+// keeps a vortex turning instead of smearing it (APIC). Integer atomics: any order, the same sums.
+//
+// BY BLOCK: one workgroup a block of kBin^3 cells, its particles listed by liquid_bin.comp. They add into the
+// block's texels in shared memory (kTile^3 of them: the block's and the layer round it, which is all a particle in
+// the block reaches), and the block adds its sums into the grid's once. The global atomics were the cost (several
+// dozen a particle, eight particles a cell adding to the same words); now they are one a texel a block, and the
+// totals are the same integers. A particle whose texels leave the tile (one outside the grid's cells) adds those
+// straight into the grid's.
+
+layout(local_size_x = 256) in;
+
+const int kTile = kBin + 2;
+shared int sAcc[kTile * kTile * kTile * 8];
+
+ivec3 gT0;// the tile's first texel
+
+void add(IntBuf A, ivec3 t, int ch, int v) {
+    const ivec3 l = t - gT0;
+    if (all(greaterThanEqual(l, ivec3(0))) && all(lessThan(l, ivec3(kTile))))
+        atomicAdd(sAcc[((l.z * kTile + l.y) * kTile + l.x) * 8 + ch], v);
+    else
+        atomicAdd(A.v[faceIdx(t) * 8 + ch], v);
+}
+
+void main() {
+    setup();
+    const ivec3 blk = ivec3(gl_WorkGroupID);
+    const uint  b   = blockIdx(blk);
+    const uint  n   = UintBuf(G.binCount).v[b];
+    if (n == 0u) return;// the whole workgroup: no water in this block
+    const uint lid = gl_LocalInvocationIndex;
+    gT0            = blk * kBin - 1;
+    IntBuf A       = IntBuf(G.accum);
+    for (uint i = lid; i < uint(kTile * kTile * kTile * 8); i += 256u) sAcc[i] = 0;
+    memoryBarrierShared();
+    barrier();
+
+    Vec4Buf    P     = Vec4Buf(G.particles);
+    UintBuf    S     = UintBuf(G.binSorted);
+    const uint start = binStart(b);
+    for (uint j = lid; j < n; j += 256u) {
+        const int  pb   = pBase(S.v[start + j]);
+        const vec4 p0   = P.v[pb];
+        const vec3 x    = p0.xyz;
+        const vec3 v    = P.v[pb + 1].xyz;
+        const vec3 c[3] = vec3[3](P.v[pb + 2].xyz, P.v[pb + 3].xyz, P.v[pb + 4].xyz);
+        const vec3 xc   = (x - gBox) / gH;
+
+        for (int a = 0; a < 3; ++a) {
+            vec3 q = xc - 0.5;
+            q[a] += 0.5;// face texel t of this component sits at q = t
+            const ivec3 bq = ivec3(floor(q));
+            const vec3  f  = q - vec3(bq);
+            for (int k = 0; k < 8; ++k) {
+                const ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+                const ivec3 t = bq + o;
+                if (!faceExists(a, t)) continue;
+                const vec3  wv = mix(1.0 - f, f, vec3(o));
+                const float w  = wv.x * wv.y * wv.z;
+                if (w <= 0.0) continue;
+                vec3 xi = gBox + gH * (vec3(t) + 0.5);
+                xi[a] -= 0.5 * gH;
+                const float m = w * (v[a] + dot(c[a], xi - x));
+                add(A, t, a, int(round(w * kFixed)));
+                add(A, t, 4 + a, int(round(m * kFixed)));
+            }
+        }
+        add(A, clamp(ivec3(floor(xc)), ivec3(0), gRes - 1), 3, 1);
+
+        // The density: trilinear to the cell centres round it. A centre beyond a wall folds back onto the cell
+        // inside it, so a cell against a wall counts what a cell in the open does.
+        const vec3  q  = xc - 0.5;
+        const ivec3 bq = ivec3(floor(q));
+        const vec3  f  = q - vec3(bq);
+        for (int k = 0; k < 8; ++k) {
+            const ivec3 o  = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+            const vec3  wv = mix(1.0 - f, f, vec3(o));
+            const float w  = wv.x * wv.y * wv.z;
+            if (w <= 0.0) continue;
+            add(A, clamp(bq + o, ivec3(0), gRes - 1), 7, int(round(w * kFixed)));
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // The block's sums into the grid's: only the words its particles reached.
+    for (uint i = lid; i < uint(kTile * kTile * kTile * 8); i += 256u) {
+        const int s = sAcc[i];
+        if (s == 0) continue;
+        const int   e = int(i / 8u);
+        const ivec3 l = ivec3(e % kTile, (e / kTile) % kTile, e / (kTile * kTile));
+        atomicAdd(A.v[faceIdx(gT0 + l) * 8 + int(i % 8u)], s);
+    }
+}
