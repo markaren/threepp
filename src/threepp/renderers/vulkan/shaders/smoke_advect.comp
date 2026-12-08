@@ -2,12 +2,12 @@
 #extension GL_GOOGLE_include_directive : enable
 #include "smoke_common.glsl"
 
-// Pass 1a: semi-Lagrangian advection. Each velocity face is carried back along
-// the air's motion at that face into oVel; the four scalars go to aux as the
-// PREDICTOR of the MacCormack correction that follows (smoke_advect_fix.comp),
-// which is what keeps a plume's edge sharp. All in cell coordinates, the motion
-// being the stored velocity plus the wind. The velocity's w (the last step's
-// expansion) is done with and starts the step at 0.
+// Pass 1a, on the velocity grid: semi-Lagrangian advection of the velocity.
+// Each face is carried back along the air's motion at that face into oVel, all
+// in cell coordinates, the motion being the stored velocity plus the wind. The
+// velocity's w (the last step's expansion) is done with and starts the step at
+// 0. The scalars are advected on their own grid (smoke_predict.comp,
+// smoke_advect_fix.comp).
 
 void main() {
     const ivec3 c = ivec3(gl_GlobalInvocationID);
@@ -31,10 +31,4 @@ void main() {
         v[a]   = sampleFace(a, p - (u + pc.wind.xyz) * step);
     }
     imageStore(oVel, c, vec4(v, 0.0));
-
-    if (inGrid(c)) {
-        const vec3 p = vec3(c) + 0.5;
-        const vec3 d = p - (cellVel(c) + pc.wind.xyz) * step;
-        imageStore(aux, c, textureLod(uSca, d / vec3(pc.res.xyz), 0.0));
-    }
 }

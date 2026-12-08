@@ -2,35 +2,36 @@
 #extension GL_GOOGLE_include_directive : enable
 #include "smoke_common.glsl"
 
-// Pass 1b: the MacCormack correction (Selle et al.). aux holds the forward
-// semi-Lagrangian step phi_hat; step it back and the difference to the original
-// is the error to add, halved, then clamped to the range the departure point's
-// eight neighbours allow so it can never overshoot. Reads the OLD velocity and
-// scalars (the parities have not flipped yet), writes the new scalars with the
-// dissipation and the cooling applied. All four scalars are carried the same
-// way; the fuel and the oxygen used change only by burning (smoke_forces.comp)
-// and by mixing with the air around them, so neither fades.
+// Pass 1c, on the smoke grid: the MacCormack correction (Selle et al.). uPred
+// holds the forward semi-Lagrangian step phi_hat (smoke_predict.comp); step it
+// back and the difference to the original is the error to add, halved, then
+// clamped to the range the departure point's eight neighbours allow so it can
+// never overshoot. Reads the OLD velocity and scalars (the parities have not
+// flipped yet), writes the new scalars with the dissipation and the cooling
+// applied. All four scalars are carried the same way; the fuel and the oxygen
+// used change only by burning (smoke_burn.comp) and by mixing with the air
+// around them, so neither fades.
 
 void main() {
     const ivec3 c = ivec3(gl_GlobalInvocationID);
-    if (!inGrid(c)) return;
+    if (!inSmoke(c)) return;
     const float dt = pc.invCell.w;
-    const vec3  w  = worldOfCell(c);
-    const vec3  v  = cellVel(c) + pc.wind.xyz;
+    const vec3  w  = worldOfSmoke(c);
+    const vec3  v  = smokeVel(c) + pc.wind.xyz;
 
     const vec4 orig = texelFetch(uSca, c, 0);
-    const vec4 hat  = texelFetch(uAux, c, 0);
-    const vec4 back = textureLod(uAux, uvwOfWorld(w + v * dt), 0.0);
+    const vec4 hat  = texelFetch(uPred, c, 0);
+    const vec4 back = textureLod(uPred, uvwOfWorld(w + v * dt), 0.0);
     vec4       phi  = hat + 0.5 * (orig - back);
 
     // The departure cell's 2x2x2 neighbourhood, in the ORIGINAL scalars.
-    const vec3  q  = (w - v * dt - pc.box.xyz) * pc.invCell.xyz - 0.5;
+    const vec3  q  = (w - v * dt - pc.box.xyz) * smokeInvCell() - 0.5;
     const ivec3 b  = ivec3(floor(q));
     vec4 lo = vec4(1e9), hi = vec4(-1e9);
     for (int k = 0; k < 8; ++k) {
         const ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
         const ivec3 p = b + o;
-        const vec4  s = inGrid(p) ? texelFetch(uSca, p, 0) : vec4(0.0);
+        const vec4  s = inSmoke(p) ? texelFetch(uSca, p, 0) : vec4(0.0);
         lo = min(lo, s);
         hi = max(hi, s);
     }
@@ -40,7 +41,7 @@ void main() {
     // A soft boundary layer: smoke fades out over the last phys0.z of the box at every open face (the solid
     // floor excepted) instead of being clipped flat where the volume ends.
     if (pc.phys0.z > 0.0) {
-        const vec3  uvw = (vec3(c) + 0.5) / vec3(pc.res.xyz);
+        const vec3  uvw = (vec3(c) + 0.5) / float(pc.res.w);
         float       e   = min(min(uvw.x, 1.0 - uvw.x), min(min(uvw.z, 1.0 - uvw.z), 1.0 - uvw.y));
         if (pc.box.w < 0.5) e = min(e, uvw.y);
         phi.x *= exp(-5.0 * (1.0 - smoothstep(0.0, pc.phys0.z, e)) * dt);

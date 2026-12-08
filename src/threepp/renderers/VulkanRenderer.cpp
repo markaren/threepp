@@ -2189,21 +2189,24 @@ namespace threepp {
         uint32_t                  n = 0;
         if (!impl.particleFieldPass_->smokeGridFor(field, img, n) || n == 0) return false;
 
-        const size_t cells = static_cast<size_t>(n) * n * n;
-        const auto   halfAt = [](const std::vector<uint8_t>& b, size_t i) {
+        const uint32_t m         = img.flowResolution;// the velocity grid's cells per axis
+        const size_t   cells     = static_cast<size_t>(n) * n * n;
+        const size_t   flowCells = static_cast<size_t>(m) * m * m;
+        const auto     halfAt    = [](const std::vector<uint8_t>& b, size_t i) {
             uint16_t h;
             std::memcpy(&h, b.data() + i * 2u, sizeof(h));
             return halfBitsToFloat(h);
         };
 
-        const uint32_t nf  = n + 1u;// the velocity is on the faces
+        const uint32_t nf  = m + 1u;// the velocity is on the faces
         const auto     vel = copyGeneralImageToHost(*ctx, img.velocity, nf, nf, 0u, 8u, "readGridSmoke(velocity)", nf);
         const auto sca = copyGeneralImageToHost(*ctx, img.scalars, n, n, 0u, 8u, "readGridSmoke(scalars)", n);
-        const auto prs = copyGeneralImageToHost(*ctx, img.pressure, n, n, 0u, 4u, "readGridSmoke(pressure)", n);
-        const auto aux = copyGeneralImageToHost(*ctx, img.scratch, n, n, 0u, 8u, "readGridSmoke(scratch)", n);
-        const auto sol = copyGeneralImageToHost(*ctx, img.solid, n, n, 0u, 8u, "readGridSmoke(solid)", n);
+        const auto prs = copyGeneralImageToHost(*ctx, img.pressure, m, m, 0u, 4u, "readGridSmoke(pressure)", m);
+        const auto aux = copyGeneralImageToHost(*ctx, img.scratch, m, m, 0u, 8u, "readGridSmoke(scratch)", m);
+        const auto sol = copyGeneralImageToHost(*ctx, img.solid, m, m, 0u, 8u, "readGridSmoke(solid)", m);
 
-        out.resolution = n;
+        out.resolution     = n;
+        out.flowResolution = m;
         // The solver stores the velocity relative to the wind (shaders/smoke_common.glsl); the readback is in m/s.
         const Vector3& wind  = field.gridSmoke().wind;
         const float    w3[3] = {wind.x, wind.y, wind.z};
@@ -2215,8 +2218,8 @@ namespace threepp {
                     const size_t   t      = i + size_t(nf) * (j + size_t(nf) * k);
                     const uint32_t ijk[3] = {i, j, k};
                     for (uint32_t a = 0; a < 3; ++a) {
-                        // A face exists up to n along its own axis and below n across it.
-                        const bool exists = ijk[(a + 1) % 3] < n && ijk[(a + 2) % 3] < n;
+                        // A face exists up to m along its own axis and below m across it.
+                        const bool exists = ijk[(a + 1) % 3] < m && ijk[(a + 2) % 3] < m;
                         out.velocity[t * 3u + a] = exists ? halfAt(vel, t * 4u + a) + w3[a] : 0.f;
                     }
                 }
@@ -2224,26 +2227,28 @@ namespace threepp {
         out.temperature.resize(cells);
         out.fuel.resize(cells);
         out.oxygenDeficit.resize(cells);
-        out.expansion.resize(cells);
-        out.pressure.resize(cells);
-        out.divergence.resize(cells);
-        out.solid.resize(cells);
-        out.solidVelocity.resize(cells * 3u);
+        out.expansion.resize(flowCells);
+        out.pressure.resize(flowCells);
+        out.divergence.resize(flowCells);
+        out.solid.resize(flowCells);
+        out.solidVelocity.resize(flowCells * 3u);
         for (size_t i = 0; i < cells; ++i) {
-            for (size_t a = 0; a < 3; ++a) out.solidVelocity[i * 3u + a] = halfAt(sol, i * 4u + a);
             out.density[i]       = halfAt(sca, i * 4u);
             out.temperature[i]   = halfAt(sca, i * 4u + 1u);
             out.fuel[i]          = halfAt(sca, i * 4u + 2u);
             out.oxygenDeficit[i] = halfAt(sca, i * 4u + 3u);
+        }
+        for (size_t i = 0; i < flowCells; ++i) {
+            for (size_t a = 0; a < 3; ++a) out.solidVelocity[i * 3u + a] = halfAt(sol, i * 4u + a);
             std::memcpy(&out.pressure[i], prs.data() + i * 4u, sizeof(float));
             out.divergence[i] = halfAt(aux, i * 4u);
             out.solid[i]      = halfAt(sol, i * 4u + 3u);
         }
         // The expansion rides in the w of the cell's own velocity texel (the faces at its min sides).
-        for (uint32_t k = 0; k < n; ++k)
-            for (uint32_t j = 0; j < n; ++j)
-                for (uint32_t i = 0; i < n; ++i)
-                    out.expansion[i + size_t(n) * (j + size_t(n) * k)] =
+        for (uint32_t k = 0; k < m; ++k)
+            for (uint32_t j = 0; j < m; ++j)
+                for (uint32_t i = 0; i < m; ++i)
+                    out.expansion[i + size_t(m) * (j + size_t(m) * k)] =
                             halfAt(vel, (i + size_t(nf) * (j + size_t(nf) * k)) * 4u + 3u);
         return true;
     }

@@ -1,0 +1,17 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "smoke_common.glsl"
+
+// Pass 1b, on the smoke grid: each cell's four scalars carried back along the
+// air's motion at its centre, into oPred. It is the PREDICTOR of the MacCormack
+// correction that follows (smoke_advect_fix.comp), which is what keeps a plume's
+// edge sharp. The motion is the velocity grid's (smokeVel), the one the last
+// projection left: the parities have not flipped past it.
+
+void main() {
+    const ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (!inSmoke(c)) return;
+    const vec3 step = pc.invCell.w * smokeInvCell();// m/s -> smoke cells per step, per axis
+    const vec3 d    = vec3(c) + 0.5 - (smokeVel(c) + pc.wind.xyz) * step;
+    imageStore(oPred, c, textureLod(uSca, d / float(pc.res.w), 0.0));
+}

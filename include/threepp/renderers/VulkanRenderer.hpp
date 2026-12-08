@@ -249,15 +249,18 @@ namespace threepp {
 
         // ── GridSmoke solver state readback (TEST / AUDIT) ───────────────
         // Copy a grid-smoke field's solver state (ParticleField::GridSmoke) to
-        // the host as the last rendered frame's steps left it. Every cell array
-        // is resolution^3 cells in x-fastest order, cell (i, j, k) at
-        // i + n * (j + n * k), its centre at the box minimum + (index + 0.5)
-        // cells on each axis (cells need not be cubes). The velocity is on the
-        // cells' FACES: (n + 1)^3 entries of 3 in the same x-fastest order over
-        // n + 1, entry (i, j, k) holding u on the x face at the min side of cell
-        // (i, j, k), v on its min y face and w on its min z face; the faces of
-        // the box's max sides are the entries at n, and a component whose face
-        // does not exist (u at j = n, say) is 0.
+        // the host as the last rendered frame's steps left it. The state lives
+        // on two grids over the field's box: the SMOKE's (density, temperature,
+        // fuel, oxygen) has resolution^3 cells, the AIR's (everything else) has
+        // flowResolution^3. Every cell array is in x-fastest order, cell
+        // (i, j, k) at i + n * (j + n * k) with n its grid's, its centre at the
+        // box minimum + (index + 0.5) cells of that grid on each axis (cells
+        // need not be cubes). The velocity is on the air cells' FACES:
+        // (n + 1)^3 entries of 3 in the same x-fastest order over n + 1 (n =
+        // flowResolution), entry (i, j, k) holding u on the x face at the min
+        // side of cell (i, j, k), v on its min y face and w on its min z face;
+        // the faces of the box's max sides are the entries at n, and a component
+        // whose face does not exist (u at j = n, say) is 0.
         //
         // Exists so the solver's claims (the projection leaves no divergence, a
         // sealed box keeps its smoke, a wall keeps its two sides apart, a
@@ -267,19 +270,20 @@ namespace threepp {
         // DRAINS THE DEVICE. Not a per-frame call. Returns false when the field
         // is not a grid smoke or its solver has not run yet.
         struct GridSmokeState {
-            uint32_t           resolution = 0;
+            uint32_t           resolution     = 0;// smoke cells per axis
+            uint32_t           flowResolution = 0;// air cells per axis
             std::vector<float> velocity;     // m/s, 3 per face texel, (n + 1)^3 of them (above), wind included
-            std::vector<float> density;      // 1 per cell
-            std::vector<float> temperature;  // 1 per cell
-            std::vector<float> fuel;         // 1 per cell: unburnt fuel
-            std::vector<float> oxygenDeficit;// 1 per cell: the share of its oxygen used (0 fresh air, 1 none left)
-            std::vector<float> expansion;    // 1/s, 1 per cell: the gas the last step's burn released in it
-            std::vector<float> pressure;     // 1 per cell: the last step's pressure solve
-            // 1/s, 1 per cell: what the last step's pressure solve removed: the velocity's divergence BEFORE its
-            // projection, less the expansion (the projection leaves div = expansion)
+            std::vector<float> density;      // 1 per smoke cell
+            std::vector<float> temperature;  // 1 per smoke cell
+            std::vector<float> fuel;         // 1 per smoke cell: unburnt fuel
+            std::vector<float> oxygenDeficit;// 1 per smoke cell: the share of its oxygen used (0 fresh, 1 none left)
+            std::vector<float> expansion;    // 1/s, 1 per air cell: the gas the last step's burn released in it
+            std::vector<float> pressure;     // 1 per air cell: the last step's pressure solve
+            // 1/s, 1 per air cell: what the last step's pressure solve removed: the velocity's divergence BEFORE
+            // its projection, less the expansion (the projection leaves div = expansion)
             std::vector<float> divergence;
-            std::vector<float> solid;        // 1 per cell: 1 where a collider or box covers it (not the solid floor)
-            std::vector<float> solidVelocity;// m/s, 3 per cell: that solid's own motion
+            std::vector<float> solid;        // 1 per air cell: 1 where a collider or box covers it (not the floor)
+            std::vector<float> solidVelocity;// m/s, 3 per air cell: that solid's own motion
         };
         [[nodiscard]] bool readGridSmoke(const ParticleField& field, GridSmokeState& out);
 

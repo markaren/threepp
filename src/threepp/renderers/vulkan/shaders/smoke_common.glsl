@@ -8,12 +8,14 @@
 //   uVel  / oVel    velocity, rgba16f, m/s, ON THE FACES (below), (res+1)^3;
 //                   w = the gas the step's burn released in that cell (1/s),
 //                   from smoke_forces.comp to the projection
-//   uSca  / oSca    scalars,  rgba16f: x = density (the soot), y = temperature,
-//                   z = fuel (unburnt, invisible), w = the oxygen used
-//                   (0 = fresh air, 1 = none left)
+//   uSca  / oSca    scalars,  rgba16f, SMOKE GRID: x = density (the soot),
+//                   y = temperature, z = fuel (unburnt, invisible), w = the
+//                   oxygen used (0 = fresh air, 1 = none left)
 //   uP    / oP      pressure, r32f
-//   aux / uAux      scratch,  rgba16f: vorticity (curl, |curl|), the
-//                   MacCormack predictor, then the divergence
+//   aux / uAux      scratch,  rgba16f: vorticity (curl, |curl|), then the
+//                   divergence
+//   oPred / uPred   scratch,  rgba16f, SMOKE GRID: the MacCormack predictor,
+//                   then (in x) the gas the burn released in each smoke cell
 //   Params          sources + colliders + the fire + clock (vkCmdUpdateBuffer each frame)
 //   oDensity        the field's r32ui sigma_t volume (the final pass only)
 //   oKelvin         the field's temperature volume for the glow (the final pass only)
@@ -21,10 +23,18 @@
 // Outside the box all four scalars read 0: fresh air, with no fuel and no smoke
 // in it, is what comes in through an open face.
 //
-// The grid is `res` cells per axis over the world box [box, box + res / invCell];
-// cell i has its centre at box + (i + 0.5) / invCell. Cells are NOT assumed to
-// be cubes: every derivative takes the per-axis spacing from invCell. "Cell
-// coordinates" put cell i's centre at i + 0.5.
+// TWO GRIDS over the same world box. The SMOKE GRID has pc.res.w cells per axis,
+// one per voxel of the field's density volume, and carries the four scalars. The
+// AIR is solved on a grid of half as many cells per axis (pc.res.xyz, rounded
+// up): velocity, pressure, vorticity and the solids. The eye reads the smoke's
+// detail, and the pressure solve is what costs, so the air runs coarse. A smoke
+// cell is solid when the velocity cell its centre lies in is.
+//
+// Unless a name says "smoke", everything below speaks of the velocity grid:
+// `res` cells per axis over the world box [box, box + res / invCell]; cell i has
+// its centre at box + (i + 0.5) / invCell. Cells are NOT assumed to be cubes:
+// every derivative takes the per-axis spacing from invCell. "Cell coordinates"
+// put cell i's centre at i + 0.5.
 //
 // THE VELOCITY IS STAGGERED (a MAC grid): each component lives on the faces it
 // crosses. Texel (i, j, k) of the velocity image holds .x = u on the x face at
@@ -50,6 +60,8 @@ layout(set = 0, binding = 4) uniform sampler3D uP;
 layout(set = 0, binding = 5, r32f) uniform writeonly image3D oP;
 layout(set = 0, binding = 6, rgba16f) uniform image3D aux;
 layout(set = 0, binding = 7) uniform sampler3D uAux;
+layout(set = 0, binding = 11, rgba16f) uniform writeonly image3D oPred;
+layout(set = 0, binding = 12) uniform sampler3D uPred;
 
 struct Source {
     vec4 posRadius;// xyz world, w radius (m)
@@ -86,8 +98,8 @@ layout(set = 0, binding = 8, std430) readonly buffer Params {
 };
 
 layout(push_constant) uniform Pc {
-    ivec4 res;    // xyz cells per axis
-    vec4  invCell;// xyz 1 / cell size (1/m), w dt (s)
+    ivec4 res;    // xyz velocity cells per axis, w smoke cells per axis
+    vec4  invCell;// xyz 1 / velocity cell size (1/m), w dt (s)
     vec4  box;    // xyz world minimum, w solid floor (0 / 1)
     vec4  phys0;  // x buoyancy, y weight, z boundary fade, w density dissipation (1/s)
     vec4  phys1;  // x cooling (1/s), y vorticity confinement, z velocity damping (1/s), w sigma_t in Q20.12 per unit density
@@ -202,6 +214,42 @@ vec3 cellVel(ivec3 c) {
 float sampleFace(int axis, vec3 p) {
     p[axis] += 0.5;
     return textureLod(uVel, p / vec3(pc.res.xyz + 1), 0.0)[axis];
+}
+
+// ── the smoke grid ──────────────────────────────────────────────────────────
+bool inSmoke(ivec3 c) { return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, ivec3(pc.res.w))); }
+
+vec3 smokeInvCell() { return pc.invCell.xyz * float(pc.res.w) / vec3(pc.res.xyz); }
+
+vec3 worldOfSmoke(ivec3 c) { return pc.box.xyz + (vec3(c) + 0.5) / smokeInvCell(); }
+
+// A smoke cell's centre in the velocity grid's cell coordinates.
+vec3 airCoordOfSmoke(ivec3 c) { return (vec3(c) + 0.5) * vec3(pc.res.xyz) / float(pc.res.w); }
+
+// Is this smoke cell solid: the velocity cell it lies in is (and what that solid does).
+bool solidSmoke(ivec3 c, out vec3 vel) { return solidCell(ivec3(floor(airCoordOfSmoke(c))), vel); }
+
+// The air's velocity (relative to the wind) at a smoke cell's centre: each component trilinear over its own faces,
+// along the other two axes no further out than the edge cells' centres, as cellVel reads them. A solid cell moves
+// with its solid.
+vec3 smokeVel(ivec3 c) {
+    vec3 sv;
+    if (solidSmoke(c, sv)) return sv - pc.wind.xyz;
+    const vec3 q = airCoordOfSmoke(c);
+    vec3       v;
+    for (int a = 0; a < 3; ++a) {
+        vec3 p = clamp(q, vec3(0.5), vec3(pc.res.xyz) - 0.5);
+        p[a]   = q[a];
+        v[a]   = sampleFace(a, p);
+    }
+    return v;
+}
+
+// How much of source i reaches world point w (0 outside its ball).
+float sourceWeight(int i, vec3 w) {
+    const float r = max(src[i].posRadius.w, 1e-4);
+    const float d = length(w - src[i].posRadius.xyz) / r;
+    return d >= 1.0 ? 0.0 : 1.0 - smoothstep(0.0, 1.0, d);
 }
 
 // Pressure of a neighbour as the cell at `c0` sees it: a solid wall is a zero-gradient wall (its own

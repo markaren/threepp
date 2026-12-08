@@ -590,7 +590,10 @@ namespace threepp {
         // an Eulerian smoke simulation on the device (stable fluids on a
         // staggered grid, the velocity on the cells' faces, with a MacCormack
         // advection, vorticity confinement and a Jacobi pressure projection)
-        // over the DensityRepr's own world box, one cell per voxel.
+        // over the DensityRepr's own world box. The smoke, with its heat, fuel
+        // and oxygen, has one cell per voxel of the volume; the air that
+        // carries it (velocity, pressure, the solids) is solved on half as many
+        // cells per axis, which is where the cost of a solve is.
         // Everything downstream of the volume is unchanged and shared with a
         // particle dust cloud — the froxel passes, the shade's march, the
         // LIDAR's majorant — so a solved plume is lit, shadowed, fogged and
@@ -629,8 +632,10 @@ namespace threepp {
         // COLLIDERS stir the air: a capsule moving through the box carries the
         // smoke with it and leaves a wake, the same way a character does in a
         // game-FX fluid. BOXES are walls (a labyrinth's walls are boxes). No air
-        // flows into either, and a wall at least two cells thick keeps the smoke
-        // on its two sides apart; a thinner one still stops the flow. SOURCES
+        // flows into either, and the smoke stays on its own side of a wall.
+        // The air sees a solid in its own cells (two voxels): anything thinner
+        // is taken as one such cell thick, so a thin part stirs and blocks as a
+        // slightly fatter one. SOURCES
         // emit. All three are in WORLD space; the first 16 sources, 64 colliders
         // and 128 boxes are used (more are said once in the log, then dropped).
         // A collider's `velocity` is what it carries the air with: set it to the
@@ -652,7 +657,7 @@ namespace threepp {
         // of its radius: for a rotor of radius R give it about 1.7 R, and the
         // wake leaves at momentum theory's far-wake speed, 2 sqrt(T / (2 rho pi
         // R^2)) (smaller, the jet is narrower and faster for the same momentum).
-        // Give the ball a few cells of radius (at two cells it delivers the force
+        // Give the ball a few air cells of radius (at two it delivers the force
         // to 2 %, at four to 0.2 %); what lands inside a collider or a wall is
         // lost, since the solid holds its air at its own velocity.
         //
@@ -1408,10 +1413,11 @@ namespace threepp {
         [[nodiscard]] DensityRepr&   densityRepr() { return densityRepr_; }
         [[nodiscard]] const DensityRepr& densityRepr() const { return densityRepr_; }
         // A field whose density is a solved smoke (see GridSmoke). `resolution`
-        // is the cells per axis of the world box and is latched at the first
-        // frame; 96 is a good plume, 128 a hero shot.
+        // is the smoke's cells per axis of the world box (the air has half as
+        // many) and is latched at the first frame; 192 is a good plume, 256 a
+        // hero shot.
         static std::shared_ptr<ParticleField> createGridSmoke(const Vector3& center, const Vector3& halfExtent,
-                                                              std::uint32_t resolution = 96);
+                                                              std::uint32_t resolution = 192);
         [[nodiscard]] GridSmoke&       gridSmoke() { return gridSmoke_; }
         [[nodiscard]] const GridSmoke& gridSmoke() const { return gridSmoke_; }
         // Throw the solved state away (zero density, velocity and pressure) and restart the clock at gridSmoke().time.

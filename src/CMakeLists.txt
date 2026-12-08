@@ -1424,6 +1424,8 @@ if (THREEPP_WITH_VULKAN)
     # convert after it and everything downstream are the particle-dust code.
     # See SmokeGrid.{hpp,cpp} and shaders/smoke_common.glsl.
     compile_vulkan_shader(threepp "${_vk_shaders}/smoke_forces.comp" kSmokeForcesCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/smoke_burn.comp" kSmokeBurnCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/smoke_predict.comp" kSmokePredictCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/smoke_curl.comp" kSmokeCurlCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/smoke_confine.comp" kSmokeConfineCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/smoke_advect.comp" kSmokeAdvectCompSpv)

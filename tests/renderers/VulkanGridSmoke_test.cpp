@@ -28,11 +28,16 @@
 //   L  sleep        an empty field in still air runs nothing and wakes on the
 //                   state it would have had, bit for bit; a field in eddies does
 //                   not sleep, a paused one holds still; a reset one sleeps again
+//   M  two grids    the gas the burn releases in the smoke's cells is what the
+//                   air's cells give off
 //
 // Every case prints its numbers before its verdict, so a failure says by how much.
 // An argument runs only the cases it names: `VulkanGridSmoke_test BD`.
 // The host recomputes each quantity with the solver's own stencils and boundary
 // rules (shaders/smoke_common.glsl: faceVel, cellVel, pressureAt, solidCell).
+//
+// The resolutions the cases name are the AIR grid's, the one most of them are
+// about; the smoke grid has twice as many cells per axis.
 //
 // Plain exit-code program (not Catch2), like the other Vulkan tests here. Exits 42
 // (CTest "Skipped") when no Vulkan device is available.
@@ -76,23 +81,35 @@ namespace {
     // The solver's state as its shaders see it: the same neighbour rules, on the host.
     struct View {
         const State& s;
-        int          n;
+        int          n;        // smoke cells per axis
+        int          m;        // air cells per axis
         Vector3      lo;       // world minimum of the box
-        Vector3      cell;     // cell size per axis (m)
+        Vector3      cell;     // smoke cell size per axis (m)
+        Vector3      airCell;  // air cell size per axis (m)
         bool         floor;    // GridSmoke::solidFloor
         bool         hasSolids;// any collider or box (the shaders skip the mask otherwise)
 
+        // A smoke cell's index, and an air cell's.
         [[nodiscard]] size_t id(int i, int j, int k) const {
             return size_t(i) + size_t(n) * (size_t(j) + size_t(n) * size_t(k));
         }
-        [[nodiscard]] bool in(int i, int j, int k) const {
-            return i >= 0 && j >= 0 && k >= 0 && i < n && j < n && k < n;
+        [[nodiscard]] size_t fid(int i, int j, int k) const {
+            return size_t(i) + size_t(m) * (size_t(j) + size_t(m) * size_t(k));
         }
+        // Is (i, j, k) an air cell of the grid?
+        [[nodiscard]] bool in(int i, int j, int k) const {
+            return i >= 0 && j >= 0 && k >= 0 && i < m && j < m && k < m;
+        }
+        // Is the air cell solid?
         [[nodiscard]] bool solid(int i, int j, int k) const {
             if (j < 0 && floor) return true;
             if (!in(i, j, k) || !hasSolids) return false;
-            return s.solid[id(i, j, k)] > 0.5f;
+            return s.solid[fid(i, j, k)] > 0.5f;
         }
+        // The air cell a smoke cell lies in, along one axis; and whether that smoke cell is solid.
+        [[nodiscard]] int airOf(int i) const { return ((2 * i + 1) * m) / (2 * n); }
+        [[nodiscard]] bool solidSmoke(int i, int j, int k) const { return solid(airOf(i), airOf(j), airOf(k)); }
+        // A smoke cell's centre.
         [[nodiscard]] Vector3 world(int i, int j, int k) const {
             return {lo.x + (float(i) + 0.5f) * cell.x, lo.y + (float(j) + 0.5f) * cell.y,
                     lo.z + (float(k) + 0.5f) * cell.z};
@@ -100,13 +117,13 @@ namespace {
         // A solid cell's velocity (the floor's is 0).
         [[nodiscard]] Vector3 solidVel(int i, int j, int k) const {
             if (!in(i, j, k)) return {};
-            const size_t c = id(i, j, k) * 3u;
+            const size_t c = fid(i, j, k) * 3u;
             return {s.solidVelocity[c], s.solidVelocity[c + 1], s.solidVelocity[c + 2]};
         }
-        // The stored face: velocity entry (i, j, k) of n + 1 per axis, component `axis`.
+        // The stored face: velocity entry (i, j, k) of m + 1 per axis, component `axis`.
         [[nodiscard]] float stored(int axis, int i, int j, int k) const {
-            const size_t m = size_t(n) + 1u;
-            return s.velocity[(size_t(i) + m * (size_t(j) + m * size_t(k))) * 3u + size_t(axis)];
+            const size_t f = size_t(m) + 1u;
+            return s.velocity[(size_t(i) + f * (size_t(j) + f * size_t(k))) * 3u + size_t(axis)];
         }
         // faceVel: the face at the min side of cell (i, j, k) on `axis`; a solid's face moves with the solid.
         [[nodiscard]] float face(int axis, int i, int j, int k) const {
@@ -123,9 +140,9 @@ namespace {
         // face the edge cell's.
         [[nodiscard]] Vector3 vel(int i, int j, int k) const {
             if (solid(i, j, k)) return solidVel(i, j, k);
-            i = std::clamp(i, 0, n - 1);
-            j = std::clamp(j, 0, n - 1);
-            k = std::clamp(k, 0, n - 1);
+            i = std::clamp(i, 0, m - 1);
+            j = std::clamp(j, 0, m - 1);
+            k = std::clamp(k, 0, m - 1);
             return {0.5f * (stored(0, i, j, k) + stored(0, i + 1, j, k)),
                     0.5f * (stored(1, i, j, k) + stored(1, i, j + 1, k)),
                     0.5f * (stored(2, i, j, k) + stored(2, i, j, k + 1))};
@@ -134,24 +151,26 @@ namespace {
         [[nodiscard]] float pressure(int i, int j, int k, float centre) const {
             if (solid(i, j, k)) return centre;
             if (!in(i, j, k)) return 0.f;
-            return s.pressure[id(i, j, k)];
+            return s.pressure[fid(i, j, k)];
         }
         // smoke_diverge.comp's divergence, of the velocity as it stands now: what the six faces carry out.
         [[nodiscard]] float divergence(int i, int j, int k) const {
-            return (face(0, i + 1, j, k) - face(0, i, j, k)) / cell.x +
-                   (face(1, i, j + 1, k) - face(1, i, j, k)) / cell.y +
-                   (face(2, i, j, k + 1) - face(2, i, j, k)) / cell.z;
+            return (face(0, i + 1, j, k) - face(0, i, j, k)) / airCell.x +
+                   (face(1, i, j + 1, k) - face(1, i, j, k)) / airCell.y +
+                   (face(2, i, j, k + 1) - face(2, i, j, k)) / airCell.z;
         }
         // What smoke_jacobi.comp's fixed point leaves: L p - div, with L its 7-point Laplacian.
         [[nodiscard]] float solveResidual(int i, int j, int k) const {
-            const float  pc = s.pressure[id(i, j, k)];
-            const double wx = 1.0 / (cell.x * cell.x), wy = 1.0 / (cell.y * cell.y), wz = 1.0 / (cell.z * cell.z);
+            const float  pc = s.pressure[fid(i, j, k)];
+            const double wx = 1.0 / (airCell.x * airCell.x), wy = 1.0 / (airCell.y * airCell.y),
+                         wz = 1.0 / (airCell.z * airCell.z);
             const double lap = wx * (pressure(i + 1, j, k, pc) + pressure(i - 1, j, k, pc) - 2.0 * pc) +
                                wy * (pressure(i, j + 1, k, pc) + pressure(i, j - 1, k, pc) - 2.0 * pc) +
                                wz * (pressure(i, j, k + 1, pc) + pressure(i, j, k - 1, pc) - 2.0 * pc);
-            return float(lap - s.divergence[id(i, j, k)]);
+            return float(lap - s.divergence[fid(i, j, k)]);
         }
         [[nodiscard]] double cellVolume() const { return double(cell.x) * cell.y * cell.z; }
+        [[nodiscard]] double airCellVolume() const { return double(airCell.x) * airCell.y * airCell.z; }
     };
 
     struct Rig {
@@ -166,7 +185,7 @@ namespace {
     public:
         Sim(Rig& rig, const Vector3& center, const Vector3& half, std::uint32_t res)
             : rig_(rig), center_(center), half_(half), res_(res) {
-            field_ = ParticleField::createGridSmoke(center, half, res);
+            field_ = ParticleField::createGridSmoke(center, half, 2u * res);// `res` is the air grid's
             auto& gs            = field_->gridSmoke();
             gs.stepDt           = float(kDt);
             gs.maxStepsPerFrame = kStepsPerFrame;
@@ -208,16 +227,25 @@ namespace {
         }
         void runToSeconds(double t) { runTo(int(std::lround(t / kDt))); }
 
+        // Exactly one solver step on from where runTo left the clock (a later runTo would be a step out).
+        void stepOnce() {
+            gs().time = (double(frame_ * kStepsPerFrame) + 1.5) * kDt;
+            render();
+        }
+
         bool read(State& out) {
             if (!rig_.renderer.readGridSmoke(*field_, out)) return false;
-            return out.resolution == res_;
+            return out.resolution == 2u * res_ && out.flowResolution == res_;
         }
         [[nodiscard]] View view(const State& s) {
-            const float n = float(res_);
+            const float   m = float(res_), n = 2.f * m;
+            const Vector3 side(2.f * half_.x, 2.f * half_.y, 2.f * half_.z);
             return View{s,
+                        int(2u * res_),
                         int(res_),
                         Vector3(center_.x - half_.x, center_.y - half_.y, center_.z - half_.z),
-                        Vector3(2.f * half_.x / n, 2.f * half_.y / n, 2.f * half_.z / n),
+                        Vector3(side.x / n, side.y / n, side.z / n),
+                        Vector3(side.x / m, side.y / m, side.z / m),
                         gs().solidFloor,
                         !gs().colliders.empty() || !gs().boxes.empty()};
         }
@@ -259,7 +287,7 @@ namespace {
         for (int k = 0; k < v.n; ++k)
             for (int j = 0; j < v.n; ++j)
                 for (int i = 0; i < v.n; ++i) {
-                    if (v.solid(i, j, k)) continue;
+                    if (v.solidSmoke(i, j, k)) continue;
                     if (keep && !keep(v.world(i, j, k))) continue;
                     sum += v.s.density[v.id(i, j, k)];
                 }
@@ -297,19 +325,19 @@ namespace {
             }
             const View          v = sim.view(st);
             std::vector<double> before, resid, after, floor, inBefore, inAfter;
-            for (int k = 0; k < v.n; ++k)
-                for (int j = 0; j < v.n; ++j)
-                    for (int i = 0; i < v.n; ++i) {
+            for (int k = 0; k < v.m; ++k)
+                for (int j = 0; j < v.m; ++j)
+                    for (int i = 0; i < v.m; ++i) {
                         if (v.solid(i, j, k)) continue;
-                        const double b = st.divergence[v.id(i, j, k)];
+                        const double b = st.divergence[v.fid(i, j, k)];
                         const double a = v.divergence(i, j, k);
                         before.push_back(b);
                         resid.push_back(v.solveResidual(i, j, k));
                         after.push_back(a);
                         // What rounding the stored faces to fp16 alone puts into the six-face difference.
                         const Vector3 u = v.vel(i, j, k);
-                        floor.push_back(u.length() * std::ldexp(1.0, -11) * std::sqrt(6.0) / v.cell.x);
-                        if (std::min({i, j, k, v.n - 1 - i, v.n - 1 - j, v.n - 1 - k}) >= 3) {
+                        floor.push_back(u.length() * std::ldexp(1.0, -11) * std::sqrt(6.0) / v.airCell.x);
+                        if (std::min({i, j, k, v.m - 1 - i, v.m - 1 - j, v.m - 1 - k}) >= 3) {
                             inBefore.push_back(b);
                             inAfter.push_back(a);
                         }
@@ -367,9 +395,9 @@ namespace {
             for (int k = 0; k < v.n; ++k)
                 for (int j = 0; j < v.n; ++j)
                     for (int i = 0; i < v.n; ++i) {
-                        if (v.solid(i, j, k)) continue;
+                        if (v.solidSmoke(i, j, k)) continue;
                         const double d = s.density[v.id(i, j, k)];
-                        rd += d * v.divergence(i, j, k);
+                        rd += d * v.divergence(v.airOf(i), v.airOf(j), v.airOf(k));
                         r += d;
                     }
             return rd / std::max(r, 1e-12);
@@ -416,8 +444,8 @@ namespace {
         const View v = sim.view(st);
         // How many cells the solver made solid along the x axis through the box's middle.
         int solidCells = 0;
-        for (int i = 0; i < v.n; ++i) solidCells += v.solid(i, v.n / 2, v.n / 2) ? 1 : 0;
-        const float  clear = 0.5f * thickness + v.cell.x;
+        for (int i = 0; i < v.m; ++i) solidCells += v.solid(i, v.m / 2, v.m / 2) ? 1 : 0;
+        const float  clear = 0.5f * thickness + v.airCell.x;
         const double far   = smokeIn(v, [&](const Vector3& w) { return w.x > at + clear; });
         const double near  = smokeIn(v, [&](const Vector3& w) { return w.x < at - clear; });
         const double ratio = far / std::max(near, 1e-12);
@@ -439,18 +467,19 @@ namespace {
     }
 
     // ── D: a symmetric set-up stays symmetric ────────────────────────────────
-    // What this catches is a stencil or an index that favours one side, which tips the plume from the first steps.
-    // A buoyant plume is itself unstable: past about 1 s, as its cap rolls up, any rounding difference between the
-    // two sides (fp16 storage turns one into a whole 2^-10 step) grows ten- to sixteen-fold each half second whatever
-    // the interpolation's precision, as a real plume's would. So the bar holds through 1 s, and 1.5 s is printed only.
+    // What this catches is a stencil or an index that favours one side, which tips the plume from the first steps:
+    // at 0.1 s the two sides may differ by rounding alone. A buoyant plume is itself unstable: as its cap rolls up,
+    // any rounding difference between the two sides (fp16 storage turns one into a whole 2^-10 step) grows ten- to
+    // sixteen-fold each half second whatever the interpolation's precision, as a real plume's would, and it reads
+    // larger across the smoke grid's fine edges. So the 1 % bar holds through 0.7 s, and later times are printed only.
     void caseSymmetry(Rig& rig) {
         std::printf("\n== D  symmetry: a plume on the box's centre line, noise off, 64^3 ==\n");
         Sim  sim(rig, Vector3(0.f, 1.f, 0.f), Vector3(1.f, 1.f, 1.f), 64);
         auto& gs      = sim.gs();
         gs.solidFloor = true;
         gs.sources.push_back(plumeSource(Vector3(0.f, 0.3f, 0.f), 0.2f));
-        double worst = 0.0;
-        for (double t : {0.5, 1.0, 1.5}) {
+        double worst = 0.0, first = 0.0;
+        for (double t : {0.1, 0.5, 0.7, 1.0, 1.5}) {
             sim.runToSeconds(t);
             State st;
             if (!sim.read(st)) {
@@ -467,18 +496,24 @@ namespace {
                         const float d = st.density[v.id(i, j, k)];
                         ax = std::max(ax, double(std::abs(d - st.density[v.id(v.n - 1 - i, j, k)])));
                         az = std::max(az, double(std::abs(d - st.density[v.id(i, j, v.n - 1 - k)])));
+                    }
+            for (int k = 0; k < v.m; ++k)
+                for (int j = 0; j < v.m; ++j)
+                    for (int i = 0; i < v.m; ++i) {
                         // The x velocity mirrors with a sign.
                         const float u  = v.vel(i, j, k).x;
-                        const float um = v.vel(v.n - 1 - i, j, k).x;
+                        const float um = v.vel(v.m - 1 - i, j, k).x;
                         vx             = std::max(vx, double(std::abs(u + um)));
                         vpeak          = std::max(vpeak, double(v.vel(i, j, k).length()));
                     }
             const double rel = std::max(ax, az) / std::max(double(peak), 1e-12);
-            if (t <= 1.0) worst = std::max(worst, rel);
+            if (t < 0.2) first = rel;
+            if (t < 0.8) worst = std::max(worst, rel);
             std::printf("  t = %.1f s  peak %.3f  density asym x %.2e z %.2e (rel %.2e)  u_x asym %.2e of %.2f m/s%s\n",
-                        t, peak, ax, az, rel, vx, vpeak, t > 1.0 ? "  (the plume's own instability)" : "");
+                        t, peak, ax, az, rel, vx, vpeak, t > 0.8 ? "  (the plume's own instability)" : "");
         }
-        check(worst <= 0.01, "D: the plume stays mirror-symmetric to 1 % of its peak density through 1 s");
+        check(first <= 0.002, "D: no side is favoured from the start (0.2 % of the peak density at 0.1 s)");
+        check(worst <= 0.01, "D: the plume stays mirror-symmetric to 1 % of its peak density through 0.7 s");
     }
 
     // ── E: still solids in still air move nothing ────────────────────────────
@@ -519,15 +554,18 @@ namespace {
             for (int k = 0; k < v.n; ++k)
                 for (int j = 0; j < v.n; ++j)
                     for (int i = 0; i < v.n; ++i) {
-                        if (v.solid(i, j, k)) continue;
+                        if (v.solidSmoke(i, j, k)) continue;
                         const double  d = st.density[v.id(i, j, k)];
                         const Vector3 w = v.world(i, j, k);
                         total += d;
                         cx += d * w.x;
                         cy += d * w.y;
                         cz += d * w.z;
-                        vmax = std::max(vmax, double(v.vel(i, j, k).length()));
                     }
+            for (int k = 0; k < v.m; ++k)
+                for (int j = 0; j < v.m; ++j)
+                    for (int i = 0; i < v.m; ++i)
+                        if (!v.solid(i, j, k)) vmax = std::max(vmax, double(v.vel(i, j, k).length()));
             centroid.set(float(cx / total), float(cy / total), float(cz / total));
             total *= v.cellVolume();
         };
@@ -692,7 +730,7 @@ namespace {
         for (int k = 0; k < v.n; ++k)
             for (int j = 0; j < v.n; ++j)
                 for (int i = 0; i < v.n; ++i) {
-                    if (v.solid(i, j, k)) continue;
+                    if (v.solidSmoke(i, j, k)) continue;
                     const size_t c  = v.id(i, j, k);
                     const double f0 = s0.fuel[c];
                     const double b  = f0 - s1.fuel[c];
@@ -771,7 +809,7 @@ namespace {
         for (int k = 0; k < v.n; ++k)
             for (int j = 0; j < v.n; ++j)
                 for (int i = 0; i < v.n; ++i) {
-                    if (v.solid(i, j, k)) continue;
+                    if (v.solidSmoke(i, j, k)) continue;
                     const size_t c = v.id(i, j, k);
                     moved += sameScalars(s1, s2, c) ? 0 : 1;
                     const float f0 = s0.fuel[c];
@@ -829,14 +867,14 @@ namespace {
         const View          v = sim.view(st);
         std::vector<double> errAll, resAll, floorAll, errLit, resLit, floorLit, eLit;
         double              eMax = 0.0;
-        for (int k = 0; k < v.n; ++k)
-            for (int j = 0; j < v.n; ++j)
-                for (int i = 0; i < v.n; ++i) {
+        for (int k = 0; k < v.m; ++k)
+            for (int j = 0; j < v.m; ++j)
+                for (int i = 0; i < v.m; ++i) {
                     if (v.solid(i, j, k)) continue;
-                    const double E   = st.expansion[v.id(i, j, k)];
+                    const double E   = st.expansion[v.fid(i, j, k)];
                     const double err = v.divergence(i, j, k) - E;
                     const double res = v.solveResidual(i, j, k);
-                    const double fl  = v.vel(i, j, k).length() * std::ldexp(1.0, -11) * std::sqrt(6.0) / v.cell.x;
+                    const double fl  = v.vel(i, j, k).length() * std::ldexp(1.0, -11) * std::sqrt(6.0) / v.airCell.x;
                     errAll.push_back(err);
                     resAll.push_back(res);
                     floorAll.push_back(fl);
@@ -1066,14 +1104,14 @@ namespace {
             const View v = sim.view(st);
             p[0] = p[1] = p[2] = vmax = 0.0;
             for (int a = 0; a < 3; ++a)
-                for (int k = 0; k < v.n + (a == 2); ++k)
-                    for (int j = 0; j < v.n + (a == 1); ++j)
-                        for (int i = 0; i < v.n + (a == 0); ++i) {
+                for (int k = 0; k < v.m + (a == 2); ++k)
+                    for (int j = 0; j < v.m + (a == 1); ++j)
+                        for (int i = 0; i < v.m + (a == 0); ++i) {
                             const double u = v.stored(a, i, j, k);
                             p[a] += u;
                             vmax = std::max(vmax, std::abs(u));
                         }
-            const double rhoV = double(ParticleField::GridSmoke::kAirDensity) * v.cellVolume();
+            const double rhoV = double(ParticleField::GridSmoke::kAirDensity) * v.airCellVolume();
             for (int a = 0; a < 3; ++a) p[a] *= rhoV;
         };
         // Early, while the jet is slow, nothing but the push and the projection has touched the momentum. Later
@@ -1137,7 +1175,7 @@ namespace {
         const View v = sim.view(st);
         // The downward speed of the faces round the axis at a height, the mean of a 3 x 3 patch.
         const auto wake = [&](float below) {
-            const int c = v.n / 2, j = int(std::lround((s.position.y - below - v.lo.y) / v.cell.y));
+            const int c = v.m / 2, j = int(std::lround((s.position.y - below - v.lo.y) / v.airCell.y));
             double    sum = 0.0;
             for (int dk = -1; dk <= 1; ++dk)
                 for (int di = -1; di <= 1; ++di) sum -= v.stored(1, c + di, j, c + dk);
@@ -1300,6 +1338,63 @@ namespace {
         }
     }
 
+    // ── M: the two grids agree ───────────────────────────────────────────────
+    // The smoke is solved on twice the cells per axis the air is. What the burn releases in an air cell's eight
+    // smoke cells is what that air cell gives off: it takes their mean, so no gas is made or lost between the grids.
+    // One burning step from still air: the advection is then the identity, and what a smoke cell's fuel lost is that
+    // step's burn. The box is open, so the gas has somewhere to go.
+    void caseGrids(Rig& rig) {
+        std::printf("\n== M  two grids: one step's burn on the smoke grid (64^3), its gas on the air grid (32^3) ==\n");
+        Sim  sim(rig, Vector3(0.f, 1.f, 0.f), Vector3(1.f, 1.f, 1.f), 32);
+        auto& gs = sim.gs();
+        stillAir(gs);
+        gs.boxes.clear();
+        gs.sources.push_back(stillSource(Vector3(0.f, 0.8f, 0.f), 0.35f, 0.5f, 4.f, 1.2f));
+        sim.runToSeconds(kLayDown);
+        State s0, s1;
+        if (!sim.read(s0)) {
+            check(false, "M: the solver state reads back");
+            return;
+        }
+        gs.sources.clear();
+        gs.ignitionTemperature = kIgnite;
+        gs.expansion           = 2.f;
+        sim.stepOnce();
+        if (!sim.read(s1)) {
+            check(false, "M: the solver state reads back after the step");
+            return;
+        }
+
+        const View   v       = sim.view(s1);
+        const double perFuel = double(gs.expansion) / kDt;
+        double       worst = 0.0, released = 0.0, given = 0.0;
+        int          lit = 0;
+        for (int k = 0; k < v.m; ++k)
+            for (int j = 0; j < v.m; ++j)
+                for (int i = 0; i < v.m; ++i) {
+                    double mean = 0.0, fuelStep = 0.0;
+                    for (int o = 0; o < 8; ++o) {
+                        const size_t c = v.id(2 * i + (o & 1), 2 * j + ((o >> 1) & 1), 2 * k + ((o >> 2) & 1));
+                        mean += (double(s0.fuel[c]) - s1.fuel[c]) * perFuel / 8.0;
+                        fuelStep = std::max(fuelStep, ulp16(s0.fuel[c]));
+                    }
+                    const double e = s1.expansion[v.fid(i, j, k)];
+                    released += mean * v.airCellVolume();
+                    given += e * v.airCellVolume();
+                    if (mean <= 0.0 && e <= 0.0) continue;
+                    ++lit;
+                    // The fuel's own rounding, times what it releases, and a couple of fp16 steps of the stores.
+                    worst = std::max(worst, std::abs(e - mean) / (fuelStep * perFuel + 2.0 * ulp16(std::max(e, mean))));
+                }
+        std::printf("  %d air cells give off gas: %.6f m^3/s against %.6f from their smoke cells' burn (%+.3f %%); "
+                    "worst cell %.2f of its fp16 bound\n",
+                    lit, given, released, 100.0 * (given - released) / std::max(released, 1e-12), worst);
+        check(lit > 50 && released > 0.0, "M: the hot cells burn and release gas");
+        check(worst <= 1.0 && std::abs(given - released) <= 0.01 * released,
+              "M: every air cell gives off the mean of what its eight smoke cells released (to fp16 rounding, the "
+              "box's total to 1 %)");
+    }
+
 }// namespace
 
 int main(int argc, char** argv) {
@@ -1336,6 +1431,7 @@ int main(int argc, char** argv) {
     if (want('J')) caseFireLight(rig);
     if (want('K')) caseForce(rig);
     if (want('L')) caseSleep(rig);
+    if (want('M')) caseGrids(rig);
 
     std::printf("\n");
     if (vulkan::validationActive()) {

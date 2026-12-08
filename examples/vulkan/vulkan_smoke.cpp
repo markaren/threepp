@@ -1,9 +1,10 @@
 // Vulkan deferred — a SOLVED smoke plume that a sphere stirs (ParticleField::GridSmoke).
 //
-// The smoke is not particles. It is a stable-fluids solve on the device — velocity,
-// density and temperature on a 128^3 grid over a 5 m box, advected with a MacCormack
-// scheme, kept lively by vorticity confinement, made divergence-free by a Jacobi
-// pressure projection — and the solver's last pass writes the field's density
+// The smoke is not particles. It is a stable-fluids solve on the device — density
+// and temperature on a 256^3 grid over a 5 m box, the air that carries them on
+// 128^3, advected with a MacCormack scheme, kept lively by vorticity confinement,
+// made divergence-free by a Jacobi pressure projection — and the solver's last
+// pass writes the field's density
 // volume. Everything downstream is the code a particle dust cloud already uses: the
 // froxel passes, the shade's march (sun, sky, the clustered lights), the LIDAR's
 // majorant. The CPU's whole part is one number a frame:
@@ -62,7 +63,7 @@ int main(int argc, char** argv) {
     float       shotT   = 9.f;
     float       seconds = 12.f;
     int         fps     = 60;
-    int         res     = 128;
+    int         res     = 256;
     bool        bench   = false;
     int         iters   = 28;
     std::string upscaler = "dlss";
