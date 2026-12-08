@@ -373,6 +373,8 @@ namespace threepp::vulkan {
                 c.destroySwapchainResources();
                 if (c.allocator_ != VK_NULL_HANDLE) vmaDestroyAllocator(c.allocator_);
                 if (c.pipelineCache_ != VK_NULL_HANDLE) vkDestroyPipelineCache(c.device_, c.pipelineCache_, nullptr);
+                if (c.secondCache_ != VK_NULL_HANDLE) vkDestroyPipelineCache(c.device_, c.secondCache_, nullptr);
+                if (c.compiledCache_ != VK_NULL_HANDLE) vkDestroyPipelineCache(c.device_, c.compiledCache_, nullptr);
                 if (c.device_ != VK_NULL_HANDLE) vkDestroyDevice(c.device_, nullptr);
                 if (c.surface_ != VK_NULL_HANDLE) vkDestroySurfaceKHR(c.instance_, c.surface_, nullptr);
                 if (c.debugMessenger_ != VK_NULL_HANDLE) {
@@ -444,6 +446,8 @@ namespace threepp::vulkan {
             savePipelineCache();
             mark("pipeline cache save");
             vkDestroyPipelineCache(device_, pipelineCache_, nullptr);
+            if (secondCache_ != VK_NULL_HANDLE) vkDestroyPipelineCache(device_, secondCache_, nullptr);
+            if (compiledCache_ != VK_NULL_HANDLE) vkDestroyPipelineCache(device_, compiledCache_, nullptr);
             mark("pipeline cache destroy");
         }
         // A process on its way out leaves the device, surface and instance to
@@ -507,6 +511,12 @@ namespace threepp::vulkan {
             return dir / ("threepp_pipeline_cache." + key + ".bin");
         }
 
+        // The second blob's file (VulkanContext::secondCache()), beside `blob`.
+        std::filesystem::path secondPipelineCachePath(const std::filesystem::path& blob) {
+            if (blob.empty()) return {};
+            return blob.parent_path() / (blob.stem().string() + ".second.bin");
+        }
+
         // The unkeyed name older builds wrote. Read as a fallback so an
         // existing warm blob survives the rename, and deleted only once this
         // device has a keyed file of its own — i.e. after the migration has
@@ -565,6 +575,87 @@ namespace threepp::vulkan {
             }
         }
 
+        // Writes `sources` merged to `path`. Null ones are skipped, and an
+        // entry two of them hold is taken from the earlier. False, with the
+        // file as it was, when anything fails.
+        bool writePipelineCacheFile(VkDevice device, const std::filesystem::path& path,
+                                    std::initializer_list<VkPipelineCache> sources) {
+            std::vector<VkPipelineCache> present;
+            for (const VkPipelineCache source : sources) {
+                if (source != VK_NULL_HANDLE) present.push_back(source);
+            }
+            if (present.empty() || path.empty()) return false;
+
+            VkPipelineCache merged = VK_NULL_HANDLE;
+            if (present.size() > 1) {
+                VkPipelineCacheCreateInfo ci{};
+                ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+                if (vkCreatePipelineCache(device, &ci, nullptr, &merged) != VK_SUCCESS) return false;
+                if (vkMergePipelineCaches(device, merged, static_cast<uint32_t>(present.size()), present.data()) !=
+                    VK_SUCCESS) {
+                    vkDestroyPipelineCache(device, merged, nullptr);
+                    return false;
+                }
+            }
+            const VkPipelineCache out = merged != VK_NULL_HANDLE ? merged : present.front();
+            size_t sz = 0;
+            std::vector<char> data;
+            VkResult got = vkGetPipelineCacheData(device, out, &sz, nullptr);
+            if (got == VK_SUCCESS) {
+                data.resize(sz);
+                got = vkGetPipelineCacheData(device, out, &sz, data.data());
+            }
+            if (merged != VK_NULL_HANDLE) vkDestroyPipelineCache(device, merged, nullptr);
+            if (got != VK_SUCCESS || sz == 0) return false;
+
+            // Write a temp beside the blob and rename it into place instead of
+            // truncating the blob itself. The blob runs to tens of megabytes,
+            // so the write is wide enough that a kill lands inside it
+            // regularly, and the loader cannot tell a fragment from a whole
+            // file (see the header note in createPipelineCache) — it would
+            // hand the fragment to the driver as initialData. The rename is
+            // atomic, so a reader sees either the whole old blob or the whole
+            // new one and never a splice of the two. The temp carries this
+            // process's pid so two threepp processes saving at once write to
+            // separate files rather than interleaving into one.
+            const auto tmp = path.parent_path() /
+                             (path.stem().string() + "." + currentProcessIdString() + ".tmp");
+            {
+                std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+                if (!f) return false;
+                f.write(data.data(), static_cast<std::streamsize>(sz));
+                // Closed explicitly rather than by the destructor, because the
+                // status of the final flush has to be read before deciding
+                // whether to rename, and because Windows refuses both the
+                // rename and the remove below while this process still holds
+                // the file open.
+                f.close();
+                if (!f) {
+                    // Out of space, most likely. Leave the previous blob alone
+                    // and take the half-written temp with us.
+                    std::error_code rmEc;
+                    std::filesystem::remove(tmp, rmEc);
+                    return false;
+                }
+            }
+
+            // error_code overload, never the throwing one — this also runs
+            // from ~VulkanContext, where an escaping exception terminates the
+            // process. A rename can legitimately fail (on Windows, over a blob
+            // another process has open), and the right answer then is to keep
+            // the old blob and drop the temp: a stale-but-whole cache costs a
+            // partial recompile, a half-written one costs correctness.
+            std::error_code ec;
+            std::filesystem::rename(tmp, path, ec);
+            if (ec) {
+                std::error_code rmEc;
+                std::filesystem::remove(tmp, rmEc);
+                return false;
+            }
+            THREEPP_LOG(kLogPipelineCache, Debug) << "saved " << sz << " bytes to " << path.string();
+            return true;
+        }
+
     }// namespace
 
     std::string VulkanContext::pipelineCacheFile() const {
@@ -600,17 +691,18 @@ namespace threepp::vulkan {
         // u32 deviceID, u8 uuid[VK_UUID_SIZE] — 32 bytes total. Note that the
         // leading u32 is the length of the HEADER, not of the blob, so no amount
         // of header checking can spot a truncated file; that is what the atomic
-        // rename in savePipelineCache is for.
-        bool usable = false;
-        if (initial.size() >= 32) {
+        // rename in writePipelineCacheFile is for.
+        const auto forThisDevice = [&props](const std::vector<char>& blob) {
+            if (blob.size() < 32) return false;
             uint32_t hdrVersion = 0, vendorID = 0, deviceID = 0;
-            std::memcpy(&hdrVersion, initial.data() + 4, 4);
-            std::memcpy(&vendorID, initial.data() + 8, 4);
-            std::memcpy(&deviceID, initial.data() + 12, 4);
-            usable = hdrVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
-                     vendorID == props.vendorID && deviceID == props.deviceID &&
-                     std::memcmp(initial.data() + 16, props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
-        }
+            std::memcpy(&hdrVersion, blob.data() + 4, 4);
+            std::memcpy(&vendorID, blob.data() + 8, 4);
+            std::memcpy(&deviceID, blob.data() + 12, 4);
+            return hdrVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+                   vendorID == props.vendorID && deviceID == props.deviceID &&
+                   std::memcmp(blob.data() + 16, props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
+        };
+        bool usable = forThisDevice(initial);
 
         // A pipeline cache only ever merges: there is no API to drop an entry,
         // so every shader edit appends the binary the driver compiled and the
@@ -646,11 +738,32 @@ namespace threepp::vulkan {
         if (vkCreatePipelineCache(device_, &ci, nullptr, &pipelineCache_) != VK_SUCCESS) {
             pipelineCache_ = VK_NULL_HANDLE;// non-fatal: pipelines just compile cold
         }
-        // What the keyed path holds now, for savePipelineCacheIfChanged to
-        // compare against. A legacy-sourced load counts as zero: the keyed
-        // file does not exist yet, and the first check should write it.
+        // What the keyed path holds now, for savePipelineCache to compare
+        // against. A legacy-sourced load counts as zero: the keyed file does
+        // not exist yet, and the first check should write it.
         savedPipelineCacheBytes_ = (usable && source == path) ? initial.size() : 0;
-        pipelineCacheWarm_ = usable && pipelineCache_ != VK_NULL_HANDLE;
+
+        // The second blob and this run's compiles (see secondCache()). The
+        // second blob passes the same two checks. Non-fatal too: without them
+        // the shade compiles uncached.
+        const std::vector<char> second = readPipelineCacheFile(secondPipelineCachePath(path));
+        VkPipelineCacheCreateInfo secondCi{};
+        secondCi.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+        if (forThisDevice(second) && second.size() <= capBytes) {
+            secondCi.initialDataSize = second.size();
+            secondCi.pInitialData = second.data();
+        }
+        if (vkCreatePipelineCache(device_, &secondCi, nullptr, &secondCache_) != VK_SUCCESS) {
+            secondCache_ = VK_NULL_HANDLE;
+        }
+        VkPipelineCacheCreateInfo emptyCi{};
+        emptyCi.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+        if (vkCreatePipelineCache(device_, &emptyCi, nullptr, &compiledCache_) != VK_SUCCESS) {
+            compiledCache_ = VK_NULL_HANDLE;
+        } else {
+            vkGetPipelineCacheData(device_, compiledCache_, &emptyCacheBytes_, nullptr);
+            savedCompiledCacheBytes_ = emptyCacheBytes_;
+        }
         // A compaction is worth a line by default: every pipeline after it is
         // a compile unless the driver's own cache has it.
         if (compact) {
@@ -666,65 +779,30 @@ namespace threepp::vulkan {
 
     void VulkanContext::savePipelineCache() {
         if (pipelineCache_ == VK_NULL_HANDLE) return;
-        size_t sz = 0;
-        if (vkGetPipelineCacheData(device_, pipelineCache_, &sz, nullptr) != VK_SUCCESS || sz == 0) return;
+        size_t loadedSz = 0, compiledSz = 0;
+        if (vkGetPipelineCacheData(device_, pipelineCache_, &loadedSz, nullptr) != VK_SUCCESS || loadedSz == 0) return;
+        if (compiledCache_ != VK_NULL_HANDLE &&
+            vkGetPipelineCacheData(device_, compiledCache_, &compiledSz, nullptr) != VK_SUCCESS) return;
         // Nothing compiled since the last write: the blob on disk is this one.
         // The gate lives here rather than only in savePipelineCacheIfChanged
         // because the destructor calls this directly, and without it every
         // clean exit rewrote the whole blob for a run that added nothing.
-        if (sz == savedPipelineCacheBytes_) return;
-        std::vector<char> data(sz);
-        if (vkGetPipelineCacheData(device_, pipelineCache_, &sz, data.data()) != VK_SUCCESS) return;
+        if (loadedSz == savedPipelineCacheBytes_ && compiledSz == savedCompiledCacheBytes_) return;
 
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(physicalDevice_, &props);
         const auto path = pipelineCachePath(pipelineCacheKey(props.pipelineCacheUUID));
         if (path.empty()) return;
 
-        // Write a temp beside the blob and rename it into place instead of
-        // truncating the blob itself. The blob runs to tens of megabytes, so the
-        // write is wide enough that a kill lands inside it regularly, and the
-        // loader cannot tell a fragment from a whole file (see the header note
-        // above) — it would hand the fragment to the driver as initialData. The
-        // rename is atomic, so a reader sees either the whole old blob or the
-        // whole new one and never a splice of the two. The temp carries this
-        // process's pid so two threepp processes saving at once write to
-        // separate files rather than interleaving into one.
-        const auto tmp = path.parent_path() /
-                         (path.stem().string() + "." + currentProcessIdString() + ".tmp");
-        {
-            std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-            if (!f) return;
-            f.write(data.data(), static_cast<std::streamsize>(sz));
-            // Closed explicitly rather than by the destructor, because the
-            // status of the final flush has to be read before deciding whether
-            // to rename, and because Windows refuses both the rename and the
-            // remove below while this process still holds the file open.
-            f.close();
-            if (!f) {
-                // Out of space, most likely. Leave the previous blob alone and
-                // take the half-written temp with us.
-                std::error_code rmEc;
-                std::filesystem::remove(tmp, rmEc);
-                return;
-            }
-        }
-
-        // error_code overload, never the throwing one — this also runs from
-        // ~VulkanContext, where an escaping exception terminates the process. A
-        // rename can legitimately fail (on Windows, over a blob another process
-        // has open), and the right answer then is to keep the old blob and drop
-        // the temp: a stale-but-whole cache costs a partial recompile, a
-        // half-written one costs correctness.
-        std::error_code ec;
-        std::filesystem::rename(tmp, path, ec);
-        if (ec) {
-            std::error_code rmEc;
-            std::filesystem::remove(tmp, rmEc);
-            return;
-        }
-        THREEPP_LOG(kLogPipelineCache, Debug) << "saved " << sz << " bytes to " << path.string();
-        savedPipelineCacheBytes_ = sz;
+        // The order of the two merges is the point (see secondCache()): this
+        // run's shade compiles go ahead in the second file and behind in the
+        // blob.
+        const bool compiled = compiledSz > emptyCacheBytes_;
+        if (compiled && compiledSz != savedCompiledCacheBytes_ &&
+            !writePipelineCacheFile(device_, secondPipelineCachePath(path), {compiledCache_, secondCache_})) return;
+        if (!writePipelineCacheFile(device_, path, {pipelineCache_, compiled ? compiledCache_ : VK_NULL_HANDLE})) return;
+        savedPipelineCacheBytes_ = loadedSz;
+        savedCompiledCacheBytes_ = compiledSz;
     }
 
     void VulkanContext::savePipelineCacheIfChanged() {
@@ -735,9 +813,6 @@ namespace threepp::vulkan {
         // bursts, so per-frame polling would buy nothing.
         const uint32_t tick = pipelineCacheTick_++;
         if (tick != 0 && tick % 120 != 0) return;
-        size_t sz = 0;
-        if (vkGetPipelineCacheData(device_, pipelineCache_, &sz, nullptr) != VK_SUCCESS) return;
-        if (sz == savedPipelineCacheBytes_) return;
         // Synchronous on the render thread: a blob of tens of megabytes costs
         // on the order of 100 ms, once, immediately after a compile burst that
         // itself took seconds. Nothing in the frame's state is touched.
@@ -1136,6 +1211,10 @@ namespace threepp::vulkan {
         // else vkCreateShaderModule warns (VUID-VkShaderModuleCreateInfo-pCode-08740).
         // The feature is core in Vulkan 1.3 (apiVersion is VK_API_VERSION_1_3).
         f13.shaderDemoteToHelperInvocation = VK_TRUE;
+        // The deferred shade asks the pipeline cache for a pipeline without
+        // compiling it (VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT).
+        // Every Vulkan 1.3 device has it.
+        f13.pipelineCreationCacheControl = VK_TRUE;
 
         VkPhysicalDeviceVulkan12Features f12{};
         f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
