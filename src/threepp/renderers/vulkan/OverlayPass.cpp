@@ -118,6 +118,24 @@ static int groupOrderOf(const Object3D& o, const Object3D& root) {
     return 0;
 }
 
+// Draws what the geometry's drawRange names, as GLRenderer does: the range
+// counts indices where the geometry has them and vertices where it has not.
+static void drawRanged(VkCommandBuffer cb, const LineRec& rec, const BufferGeometry& geometry) {
+    const bool     indexed  = rec.index.handle != VK_NULL_HANDLE;
+    const uint32_t elements = indexed ? rec.indexCount : rec.vertexCount;
+    const auto&    range    = geometry.drawRange;
+    const uint32_t first    = static_cast<uint32_t>(std::max(0, range.start));
+    if (first >= elements) return;
+    const uint32_t count = std::min(elements - first, static_cast<uint32_t>(std::max(0, range.count)));
+    if (count == 0) return;
+    if (indexed) {
+        vkCmdBindIndexBuffer(cb, rec.index.handle, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cb, count, 1, first, 0, 0);
+    } else {
+        vkCmdDraw(cb, count, 1, first, 0);
+    }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Construction / destruction
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1995,12 +2013,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
                 VkBuffer     vb[2] = {rec->vertex.handle, rec->normal.handle};
                 VkDeviceSize vo[2] = {0, 0};
                 vkCmdBindVertexBuffers(cb, 0, 2, vb, vo);
-                if (rec->index.handle != VK_NULL_HANDLE) {
-                    vkCmdBindIndexBuffer(cb, rec->index.handle, 0, VK_INDEX_TYPE_UINT32);
-                    vkCmdDrawIndexed(cb, rec->indexCount, 1, 0, 0, 0);
-                } else {
-                    vkCmdDraw(cb, rec->vertexCount, 1, 0, 0);
-                }
+                drawRanged(cb, *rec, *md.mesh->geometry());
             }
         }
         vkCmdEndRendering(cb);
@@ -2111,12 +2124,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
             VkBuffer     vb[1] = {rec->vertex.handle};
             VkDeviceSize vo[1] = {0};
             vkCmdBindVertexBuffers(cb, 0, 1, vb, vo);
-            if (rec->index.handle != VK_NULL_HANDLE) {
-                vkCmdBindIndexBuffer(cb, rec->index.handle, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(cb, rec->indexCount, 1, 0, 0, 0);
-            } else {
-                vkCmdDraw(cb, rec->vertexCount, 1, 0, 0);
-            }
+            drawRanged(cb, *rec, *md.mesh->geometry());
             continue;
         }
 
@@ -2272,19 +2280,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
                 vkCmdBindVertexBuffers(cb, 0, 1, vb, vo);
             }
 
-            const auto& dr = g->drawRange;
-            if (lrec->index.handle != VK_NULL_HANDLE) {
-                vkCmdBindIndexBuffer(cb, lrec->index.handle, 0, VK_INDEX_TYPE_UINT32);
-                const uint32_t start = static_cast<uint32_t>(std::max(0, dr.start));
-                const uint32_t cap   = (lrec->indexCount > start) ? (lrec->indexCount - start) : 0u;
-                const uint32_t cnt   = std::min(cap, static_cast<uint32_t>(std::max(0, dr.count)));
-                if (cnt > 0) vkCmdDrawIndexed(cb, cnt, 1, start, 0, 0);
-            } else {
-                const uint32_t start = static_cast<uint32_t>(std::max(0, dr.start));
-                const uint32_t cap   = (lrec->vertexCount > start) ? (lrec->vertexCount - start) : 0u;
-                const uint32_t cnt   = std::min(cap, static_cast<uint32_t>(std::max(0, dr.count)));
-                if (cnt > 0) vkCmdDraw(cb, cnt, 1, start, 0);
-            }
+            drawRanged(cb, *lrec, *g);
         }
     }
 
@@ -2350,11 +2346,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
             VkDeviceSize vo[2] = {0, 0};
             vkCmdBindVertexBuffers(cb, 0, 2, vb, vo);
 
-            const auto& dr = g->drawRange;
-            const uint32_t start = static_cast<uint32_t>(std::max(0, dr.start));
-            const uint32_t cap   = (prec->vertexCount > start) ? (prec->vertexCount - start) : 0u;
-            const uint32_t cnt   = std::min(cap, static_cast<uint32_t>(std::max(0, dr.count)));
-            if (cnt > 0) vkCmdDraw(cb, cnt, 1, start, 0);
+            drawRanged(cb, *prec, *g);
         }
     }
 

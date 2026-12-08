@@ -501,6 +501,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # whatever the ortho or HUD camera's units (headless).
     add_vulkan_test(VulkanOrthoOverlayBackground_test)
 
+    # The overlay draws what BufferGeometry::drawRange names: meshes (HUD and
+    # lit split pane), lines and points (headless).
+    add_vulkan_test(VulkanOverlayDrawRange_test)
+
     # A mesh, geometry and material that are freed and recreated between two
     # frames come back at the same addresses, at version 0 again. The scene sync
     # compared exactly those, took the unchanged fast path, and went on rendering
