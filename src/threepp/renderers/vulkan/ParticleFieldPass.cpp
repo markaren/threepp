@@ -1294,6 +1294,9 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
 
         std::uint32_t live = std::min(r.field->liveCount(), st.capacity);
         if (liquidField && !st.liquid) live = 0;
+        // Only the whitewater writes a liquid field's positions: with it off the buffer holds whatever the memory
+        // did, so nothing below draws from it. The published count stays, so the whitewater can come back on.
+        const bool unwritten = liquidField && !r.field->gridLiquid().whitewater.enabled;
 
         // Positions + count into this frame's slot, version-gated. A static or
         // parked field re-sends nothing; a field the sim advanced re-sends the
@@ -1694,7 +1697,7 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
         // wrong answers to "is there dust in this scene".
         const auto& dr = r.field->densityRepr();
         const bool gridSmoke = r.field->gridSmoke().enabled;
-        if (dr.enabled && (gridSmoke || std::min(r.field->liveCount(), st.capacity) > 0u)) {
+        if (dr.enabled && !unwritten && (gridSmoke || std::min(r.field->liveCount(), st.capacity) > 0u)) {
             const bool haveVolume = densityVols_.size() < kMaxDensityFields && ensureDensityVolume(st, *r.field);
             // A grid smoke's solver plans its frame first: an empty field sleeps (SmokeGrid::plan), and is then what
             // a particle field with no live particles is: no volume, no dispatch, no light.
@@ -1793,7 +1796,7 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
         // to zero instances every frame, and it must not keep the overlay pass
         // switched on for content that is not there.
         const auto& bb = r.field->billboardRepr();
-        if (bb.enabled && live > 0) {
+        if (bb.enabled && live > 0 && !unwritten) {
             // The draw record, allocated the first frame this field asks for
             // one. Always four vertices; only instanceCount ever changes, and
             // it changes on the device.
