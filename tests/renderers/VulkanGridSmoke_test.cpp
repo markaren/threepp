@@ -23,7 +23,8 @@
 //   J  fire light   a burning field's glow, summed per octant of its box on the
 //                   device and read back for its lights, matches the same sum
 //                   on the host from the solver's state; the light sits over
-//                   the burner; and a fire with no glow or no light adds none
+//                   the burner; a fire with no glow or no light adds none; and
+//                   glow lying on a solid floor is not feathered away there
 //   K  force        a source's push leaves the air with the momentum it was given
 //   L  sleep        an empty field in still air runs nothing and wakes on the
 //                   state it would have had, bit for bit; a field in eddies does
@@ -50,6 +51,7 @@
 #include "vulkan_test_util.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -903,9 +905,9 @@ namespace {
     // the device (smoke_glow.comp) and read back a couple of frames late (VulkanRenderer::readGridSmokeLight). The sum
     // must be the one the host makes from the solver's own state (readGridSmoke) through the emission the march
     // draws: sigma as the write pass stores it (Q20.12 of density x GridSmoke::sigma, truncated), the march's feather
-    // at the box's faces, the glow's fade from 700 to 1000 K and the visible blackbody (blackbody.glsl's flameRGB),
-    // times the cells' volume. The clock is held still for a few frames first, so the sum that comes back is of the
-    // state readGridSmoke reads.
+    // at the box's faces (none at a solid floor, density_feather.glsl), the glow's fade from 700 to 1000 K and the
+    // visible blackbody (blackbody.glsl's flameRGB), times the cells' volume. The clock is held still for a few
+    // frames first, so the sum that comes back is of the state readGridSmoke reads.
     //
     // The tolerance. The device reads the temperature as the r16f the write pass stored, which the host reproduces
     // by rounding its kelvin to the nearest half. A device that rounds toward zero instead stores up to one step less
@@ -944,6 +946,49 @@ namespace {
         double rgb[3]{}, lum = 0.0, at[3]{};// at: luminance-weighted world position
     };
 
+    // The host's sum, octant by octant, of the glow as the march draws it over a floor that is solid (its face not
+    // feathered) or open (feathered like the others).
+    std::array<OctantSum, 8> hostGlow(const View& v, const State& st, const ParticleField::GridSmoke& gs,
+                                      float emissiveIntensity, bool solidFloor) {
+        const float              sigFixed = std::max(gs.sigma, 0.f) * 4096.f;// SmokeGrid::plan's phys1.w
+        const int                h        = v.n / 2;
+        std::array<OctantSum, 8> sum{};
+        for (int k = 0; k < v.n; ++k)
+            for (int j = 0; j < v.n; ++j)
+                for (int i = 0; i < v.n; ++i) {
+                    const size_t c = v.id(i, j, k);
+                    // smoke_write.comp's kelvin, as its r16f store keeps it.
+                    const float K = nearestHalf(std::clamp(gs.kAmbientKelvin + gs.temperatureScale * st.temperature[c],
+                                                           0.f, 60000.f));
+                    if (!(K > 700.f)) continue;
+                    const float  q       = std::clamp(st.density[c] * sigFixed, 0.f, 4.0e9f);
+                    const double sig     = double(std::uint32_t(q)) / 4096.0;
+                    const int    cell[3] = {i, j, k};
+                    double       fw      = 1.0;
+                    for (int a = 0; a < 3; ++a) {
+                        const double t = (cell[a] + 0.5) / v.n;
+                        if (!(solidFloor && a == 1)) fw *= smooth(0.0, 0.045, t);
+                        fw *= smooth(0.0, 0.045, 1.0 - t);
+                    }
+                    double bb[3];
+                    flame(K, bb);
+                    const double w = sig * fw * smooth(700.0, 1000.0, K) * double(emissiveIntensity) * v.cellVolume();
+                    const int    o = (i >= h ? 1 : 0) | (j >= h ? 2 : 0) | (k >= h ? 4 : 0);
+                    OctantSum&   e = sum[o];
+                    double       l = 0.0;
+                    for (int a = 0; a < 3; ++a) {
+                        e.rgb[a] += w * bb[a];
+                        l += kLum[a] * w * bb[a];
+                    }
+                    e.lum += l;
+                    const Vector3 p = v.world(i, j, k);
+                    e.at[0] += l * p.x;
+                    e.at[1] += l * p.y;
+                    e.at[2] += l * p.z;
+                }
+        return sum;
+    }
+
     void caseFireLight(Rig& rig) {
         std::printf("\n== J  fire light: a fire burning off-centre in a 2 m box, 1 s, 64^3, its glow summed per octant ==\n");
         const Vector3 centre(0.2f, 1.f, -0.1f);
@@ -972,42 +1017,8 @@ namespace {
             return;
         }
 
-        // The host's sum, octant by octant.
-        const View  v         = sim.view(st);
-        const float sigFixed  = std::max(gs.sigma, 0.f) * 4096.f;// SmokeGrid::plan's phys1.w
-        const int   h         = v.n / 2;
-        OctantSum   host[8];
-        for (int k = 0; k < v.n; ++k)
-            for (int j = 0; j < v.n; ++j)
-                for (int i = 0; i < v.n; ++i) {
-                    const size_t c = v.id(i, j, k);
-                    // smoke_write.comp's kelvin, as its r16f store keeps it.
-                    const float K = nearestHalf(std::clamp(gs.kAmbientKelvin + gs.temperatureScale * st.temperature[c],
-                                                           0.f, 60000.f));
-                    if (!(K > 700.f)) continue;
-                    const float  q   = std::clamp(st.density[c] * sigFixed, 0.f, 4.0e9f);
-                    const double sig = double(std::uint32_t(q)) / 4096.0;
-                    double       fw  = 1.0;
-                    for (const int a : {i, j, k}) {
-                        const double t = (a + 0.5) / v.n;
-                        fw *= smooth(0.0, 0.045, t) * smooth(0.0, 0.045, 1.0 - t);
-                    }
-                    double bb[3];
-                    flame(K, bb);
-                    const double w = sig * fw * smooth(700.0, 1000.0, K) * double(dr.emissiveIntensity) * v.cellVolume();
-                    const int    o = (i >= h ? 1 : 0) | (j >= h ? 2 : 0) | (k >= h ? 4 : 0);
-                    OctantSum&   e = host[o];
-                    double       l = 0.0;
-                    for (int a = 0; a < 3; ++a) {
-                        e.rgb[a] += w * bb[a];
-                        l += kLum[a] * w * bb[a];
-                    }
-                    e.lum += l;
-                    const Vector3 p = v.world(i, j, k);
-                    e.at[0] += l * p.x;
-                    e.at[1] += l * p.y;
-                    e.at[2] += l * p.z;
-                }
+        const View v    = sim.view(st);
+        const auto host = hostGlow(v, st, gs, dr.emissiveIntensity, true);
 
         double totalHost = 0.0, totalDev = 0.0, worst = 0.0, worstAt = 0.0, glowAt[3] = {0.0, 0.0, 0.0};
         for (const OctantSum& o : host) totalHost += o.rgb[0];
@@ -1066,6 +1077,60 @@ namespace {
                     back.lights, none ? 0u : unlit.lights);
         check(dark && lit, "J: with emissiveIntensity 0 the fire adds no light (and with it back, it does again)");
         check(none, "J: with lightScale 0 the fire adds no light");
+    }
+
+    // The fire above rises clear of the floor, so its sums hardly know whether the floor's face is feathered. Here
+    // hot soot lies ON the floor: a source half sunk in it, in air nothing moves (no buoyancy, no weight), so the glow
+    // is the source's own shape. On the solid floor the sums take that face whole; with the floor then opened and the
+    // clock still, which changes only what is drawn, the same smoke is feathered there as at the other faces.
+    void caseFloorGlow(Rig& rig) {
+        std::printf("\n== J  glow on the floor: hot soot half sunk in the floor of a 2 m box, 0.5 s, 32^3 ==\n");
+        Sim   sim(rig, Vector3(0.2f, 1.f, -0.1f), Vector3(1.f, 1.f, 1.f), 32);
+        auto& gs      = sim.gs();
+        gs.solidFloor = true;
+        gs.buoyancy   = 0.f;
+        gs.weight     = 0.f;
+        ParticleField::GridSmoke::Source s = plumeSource(Vector3(0.45f, 0.f, -0.4f), 0.3f);
+        s.temperature                      = 7.f;// about 2000 K at its heart, as a flame's: the tolerance above
+        s.velocity                         = Vector3(0.f, 0.f, 0.f);
+        s.velocityBlend                    = 0.f;
+        gs.sources.push_back(s);
+        auto& dr             = sim.field().densityRepr();
+        dr.emissiveIntensity = 10.f;
+        sim.runToSeconds(0.5);
+        sim.hold(4);
+
+        State                          st;
+        VulkanRenderer::GridSmokeLight solid, open;
+        const bool                     read = rig.renderer.readGridSmokeLight(sim.field(), solid) && sim.read(st);
+        gs.solidFloor                       = false;
+        sim.hold(4);
+        if (!read || !rig.renderer.readGridSmokeLight(sim.field(), open)) {
+            check(false, "J: the floor's glow and the solver state read back");
+            return;
+        }
+
+        const View v = sim.view(st);
+        double     total[2]{}, worst[2]{};// the solid floor, the open one
+        for (const bool isOpen : {false, true}) {
+            const auto  host  = hostGlow(v, st, gs, dr.emissiveIntensity, !isOpen);
+            const auto& light = isOpen ? open : solid;
+            for (const OctantSum& o : host) total[isOpen] += o.rgb[0];
+            for (int i = 0; i < 8; ++i) {
+                const double dev[3] = {light.octants[i].intensity.x, light.octants[i].intensity.y,
+                                       light.octants[i].intensity.z};
+                for (int a = 0; a < 3; ++a)
+                    worst[isOpen] = std::max(worst[isOpen], std::abs(dev[a] - host[i].rgb[a]) /
+                                                                    std::max(host[i].rgb[a], 0.01 * total[isOpen]));
+            }
+        }
+        const double share = (total[0] - total[1]) / std::max(total[0], 1e-30);
+        std::printf("  red, host: floor solid %.4g, open %.4g W/sr (a feather at the floor takes %.1f %%); device "
+                    "worst channel off %.3f %% and %.3f %%\n",
+                    total[0], total[1], 100.0 * share, 100.0 * worst[0], 100.0 * worst[1]);
+        check(share >= 0.05, "J: the floor holds enough of this glow that a feather there shows in the sums");
+        check(worst[0] <= 0.01, "J: on a solid floor the glow is summed with the floor's face whole (to 1 %)");
+        check(worst[1] <= 0.01, "J: with the floor open its face is feathered like the others (to 1 %)");
     }
 
     // ── K: a source's force is the momentum the air gets ─────────────────────
@@ -1428,7 +1493,10 @@ int main(int argc, char** argv) {
     if (want('G')) caseBurnBooks(rig);
     if (want('H')) caseBurnLimits(rig);
     if (want('I')) caseExpansion(rig);
-    if (want('J')) caseFireLight(rig);
+    if (want('J')) {
+        caseFireLight(rig);
+        caseFloorGlow(rig);
+    }
     if (want('K')) caseForce(rig);
     if (want('L')) caseSleep(rig);
     if (want('M')) caseGrids(rig);

@@ -1769,7 +1769,7 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
                 if (gridSmoke && st.smoke) {
                     dd.smoke     = st.smoke.get();
                     dd.smokePlan = smokePlan;
-                    densityVols_.back().solved   = 1.f;
+                    densityVols_.back().solved   = r.field->gridSmoke().solidFloor ? 2.f : 1.f;
                     densityVols_.back().tempView = st.smoke->temperatureView();
                     // The fire's light: the glow this slot's last frame summed (kFramesInFlight frames ago; its fence
                     // has signalled) becomes this frame's lights, before this frame sums into the same slot. A field

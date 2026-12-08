@@ -99,7 +99,7 @@ namespace threepp::vulkan {
     struct SmokeGlowPc {
         std::int32_t  res[4]; // xyz cells per axis, w the pass (0 the layers' partial sums, 1 the octants)
         float         cell[4];// xyz cell size (m), w sigma_t in Q20.12 per unit density (the write pass's)
-        float         box[4]; // xyz world minimum of the grid
+        float         box[4]; // xyz world minimum of the grid, w 1 on a solid floor
         std::uint64_t partials;
         std::uint64_t octants;
     };

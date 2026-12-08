@@ -72,7 +72,7 @@ layout(set = 0, binding = 67) uniform usampler3D particleDensityTex[kMaxDensityF
 // only where the per-pixel dust march runs (deferred_shade defines PD_LINEAR
 // before its includes). The froxel pipelines do not carry binding 69, so the
 // declaration must not exist there. Binding 99 is the same table's TEMPERATURE,
-// kelvin, for a solved volume (ParticleField::GridSmoke, boxInvSize.w = 1;
+// kelvin, for a solved volume (ParticleField::GridSmoke, boxInvSize.w >= 1;
 // smoke_write.comp writes it): its glow takes the voxel's own temperature
 // where a particle field's takes the height ramp. Every other slot holds an
 // r16f dummy that is never sampled.
@@ -92,7 +92,9 @@ layout(set = 0, binding = 99) uniform sampler3D particleDensityTempTex[kMaxDensi
 // loops per volume. `emission` is per-field for the same reason.
 layout(set = 0, binding = 68) uniform ParticleDensityUbo {
     vec4  boxMin[kMaxDensityFields];     // xyz = world min corner, w = resolution
-    vec4  boxInvSize[kMaxDensityFields]; // xyz = 1 / (2 * halfExtent), w = 1 for a SOLVED volume (GridSmoke)
+    // xyz = 1 / (2 * halfExtent). w = 0 for a particle field, 1 for a SOLVED volume (GridSmoke), 2 for a solved
+    // volume on a solid floor (GridSmoke::solidFloor), whose bottom face is not feathered.
+    vec4  boxInvSize[kMaxDensityFields];
     vec4  albedoAniso[kMaxDensityFields];// rgb = single-scatter albedo, a = HG g
     // x = emissive intensity (0 = pure dust, the exact no-op), y = blackbody T
     // at the box bottom (K), z = T at the box top (K), w = ramp exponent.
@@ -109,6 +111,8 @@ layout(set = 0, binding = 68) uniform ParticleDensityUbo {
 // smoke_glow.comp sums the same emission into a burning grid smoke's light, and
 // the two must not drift apart.
 #include "blackbody.glsl"
+// The fade at the box's faces, shared with smoke_glow.comp for the same reason.
+#include "density_feather.glsl"
 
 // One volume's contribution at a world point, trilinear. Returns 0 outside the
 // box (NOT clamp-to-edge: a clamped read smears the boundary voxels across the
@@ -221,7 +225,7 @@ float particleMedium(vec3 p, out vec3 albedo, out float g) {
 // T is where the two kinds of volume differ. A particle field's is the
 // authored RAMP over the normalised height tt.y (DensityRepr::tempBottomK,
 // tempTopK, tempFalloff). A SOLVED volume (ParticleField::GridSmoke,
-// boxInvSize.w = 1) has a temperature of its own, the solver's, in kelvin at
+// boxInvSize.w >= 1) has a temperature of its own, the solver's, in kelvin at
 // binding 99, and takes that, faded below the Draper point (blackbody.glsl): its soot
 // glows where the burn made it hot, wherever the flow carried it, and goes
 // dark as it cools. Its glow is flameRGB's visible radiance, not blackbodyRGB's
@@ -306,7 +310,7 @@ float pdSurfaceLightTransmittance(vec3 p, vec3 L) {
         const float e = max(max(lo.x, lo.y), max(lo.z, 0.0));
         const float x = min(min(hi.x, hi.y), hi.z);
         if (x <= e) continue;
-        // A SOLVED volume (boxInvSize.w = 1, ParticleField::GridSmoke) has detail at its voxel size, and a sun low
+        // A SOLVED volume (boxInvSize.w >= 1, ParticleField::GridSmoke) has detail at its voxel size, and a sun low
         // over a wide box crosses metres of it: 16 taps would be half a metre apart and read a thin filament as a
         // wall of shadow (or miss it altogether), so its taps follow the voxel, two to a voxel, to a cap.
         int taps = kTaps;
@@ -320,9 +324,7 @@ float pdSurfaceLightTransmittance(vec3 p, vec3 L) {
             const vec3 tt = clamp((q - bmin) * pd.boxInvSize[i].xyz, vec3(0.0), vec3(1.0));
             // The primary march's edge feather, so the shadow is of the plume
             // the camera sees and not of the box's outermost voxels.
-            const vec3 fw = smoothstep(vec3(0.0), vec3(0.045), tt)
-                          * smoothstep(vec3(0.0), vec3(0.045), 1.0 - tt);
-            tau += texture(particleDensityLinTex[i], tt).r * (fw.x * fw.y * fw.z) * dl;
+            tau += texture(particleDensityLinTex[i], tt).r * pdEdgeFeather(tt, pd.boxInvSize[i].w > 1.5) * dl;
         }
         if (tau > 8.0) break;// e^-8: fully occluded, the rest cannot matter
     }

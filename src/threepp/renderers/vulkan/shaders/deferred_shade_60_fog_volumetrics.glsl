@@ -219,7 +219,7 @@ vec3 applyParticleFog(vec3 col, vec3 ro, vec3 rd, float tMax) {
     // The BOXES alone bound it — not tMax — so the step grid below is the same
     // for every ray of a pixel-neighbourhood whatever each one hit (rule 1).
     float t0 = 1e30, t1 = 0.0;
-    // Does the ray cross a SOLVED volume's box (ParticleField::GridSmoke, boxInvSize.w = 1)? Only then does the
+    // Does the ray cross a SOLVED volume's box (ParticleField::GridSmoke, boxInvSize.w >= 1)? Only then does the
     // march below take the solved volume's finer floor and higher cap, so dust or fire beside a smoke grid keeps
     // its own step on every ray that does not pass through the grid.
     bool solvedVol = false;
@@ -329,15 +329,10 @@ vec3 applyParticleFog(vec3 col, vec3 ro, vec3 rd, float tMax) {
             // Skip, don't clamp: CLAMP_TO_EDGE would smear each face's voxels
             // over everything outside the box.
             if (any(lessThan(tt, vec3(0.0))) || any(greaterThan(tt, vec3(1.0)))) continue;
-            // Feather the outermost voxels of every face to zero. A medium
-            // that is still dense where its box stops DRAWS THE BOX -- a
-            // hard-edged slab with straight sides and a flat top, which is
-            // what a plume that drifted against its own volume looked like.
-            // Real media fall off at their boundary; this is that falloff.
-            const vec3  fw = smoothstep(vec3(0.0), vec3(0.045), tt)
-                           * smoothstep(vec3(0.0), vec3(0.045), 1.0 - tt);
+            // Feathered to zero at the box's faces, a grid smoke's solid floor
+            // excepted (density_feather.glsl).
             const float si = texture(particleDensityLinTex[i], tt).r
-                           * (fw.x * fw.y * fw.z);
+                           * pdEdgeFeather(tt, pd.boxInvSize[i].w > 1.5);
             sig += si;
             if (multi) {
                 albStep += pd.albedoAniso[i].rgb * si;

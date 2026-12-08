@@ -139,8 +139,10 @@ namespace threepp::vulkan {
         float       boxMin[3]{};    // world min corner
         float       resolution = 0.f;// voxels/axis, as the UBO's boxMin.w
         float       boxInvSize[3]{};// 1 / (2 * halfExtent)
-        // 1 for a SOLVED volume (ParticleField::GridSmoke): its voxels are real detail, not scatter noise, so the
-        // convert does not blur it and the march may step finer than the dust floor. The UBO's boxInvSize.w.
+        // 0 for a particle field. 1 for a SOLVED volume (ParticleField::GridSmoke): its voxels are real detail, not
+        // scatter noise, so the convert does not blur it and the march may step finer than the dust floor. 2 for a
+        // solved volume on a solid floor (GridSmoke::solidFloor): the marches also leave its bottom face unfeathered
+        // (shaders/density_feather.glsl). The UBO's boxInvSize.w.
         float       solved = 0.f;
         // A solved volume's temperature, kelvin (SmokeGrid::temperatureView): binding 99, which its glow reads in
         // place of the height ramp. VK_NULL_HANDLE for every other volume, whose slot binds the r16f dummy.
@@ -165,7 +167,7 @@ namespace threepp::vulkan {
     // is the invariant that keeps std140 and this C mirror the same bytes.)
     struct ParticleDensityUboGpu {
         float         boxMin[kMaxDensityFields][4];    // xyz = world min, w = resolution
-        float         boxInvSize[kMaxDensityFields][4];// xyz = 1 / (2 * halfExtent)
+        float         boxInvSize[kMaxDensityFields][4];// xyz = 1 / (2 * halfExtent), w = DensityVolumeDesc::solved
         float         albedoAniso[kMaxDensityFields][4];// rgb = albedo, a = HG g
         float         emission[kMaxDensityFields][4];  // x = intensity, yzw = ramp
         // x = active volumes, y = 1 when any of them is emissive

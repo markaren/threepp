@@ -491,7 +491,7 @@ SmokePlan SmokeGrid::plan(const ParticleField& field, std::uint32_t frame, std::
     }
     gp.res[3]  = 0;
     gp.cell[3] = pc.phys1[3];
-    gp.box[3]  = 0.f;
+    gp.box[3]  = pc.box[3];// the solid floor, whose face the glow's feather leaves whole as the march's does
     return out;
 }
 
