@@ -437,8 +437,9 @@ float pdEmissiveLeg(vec3 ro, vec3 rd, float tMax, out vec3 emis) {
         // Same order as the primary march: this step's emission is attenuated
         // by the medium IN FRONT of it, not including its own slab.
         const float tr = exp(-tau);
-        tau  += sig * dt;
-        emis += em * (tr * dt);
+        const float od = sig * dt;
+        tau  += od;
+        emis += em * (tr * (od > 1e-4 ? (1.0 - exp(-od)) / sig : dt));// as applyParticleFog's dsE
         if (tau > 8.0) break;// e^-8: nothing behind this survives
     }
     return exp(-tau);

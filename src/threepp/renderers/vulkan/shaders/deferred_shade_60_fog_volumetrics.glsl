@@ -348,8 +348,12 @@ vec3 applyParticleFog(vec3 col, vec3 ro, vec3 rd, float tMax) {
         }
         if (sig <= 0.0) continue;
         const float tr = exp(-tau);
-        const float w  = sig * tr * ds;// KEEP the grouping: this is the pre-emission expression
-        tau  += sig * ds;
+        // The step's own length as its extinction leaves it, (1 - e^(-sig*ds)) / sig: what it scatters and emits then
+        // does not depend on how the ray was cut into steps. `ds` for a step too thin to measure the difference.
+        const float od  = sig * ds;
+        const float dsE = od > 1e-4 ? (1.0 - exp(-od)) / sig : ds;
+        const float w   = sig * tr * dsE;
+        tau  += od;
         wsum += w;
         cen  += w * x;
         const int g = min(multi ? int((slab0 - t0) * sunRun) : s * kSunDepths / stations, kSunDepths - 1);
@@ -364,10 +368,10 @@ vec3 applyParticleFog(vec3 col, vec3 ro, vec3 rd, float tMax) {
             segV[g] += w * vis0;
         }
         if (multi) {
-            albW += albStep * (tr * ds);
-            gW   += gStep * (tr * ds);
+            albW += albStep * (tr * dsE);
+            gW   += gStep * (tr * dsE);
         }
-        if (emissive) emis += emStep * (tr * ds);
+        if (emissive) emis += emStep * (tr * dsE);
         // ── Point-light glow, per step ──────────────────────────────────────
         // Unlike the sun, a point light's geometry changes ALONG the ray
         // (direction turns, inverse square falls off), so it cannot be factored

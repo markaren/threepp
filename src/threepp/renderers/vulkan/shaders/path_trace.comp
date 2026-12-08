@@ -1502,12 +1502,14 @@ DustLeg dustLeg(vec3 ro, vec3 rd, float tMax, inout uint seed) {
         }
         if (sig <= 0.0) continue;
         const float tr = exp(-tau);
-        const float w  = sig * tr * dt;
-        tau  += sig * dt;
+        const float od  = sig * dt;
+        const float dtE = od > 1e-4 ? (1.0 - exp(-od)) / sig : dt;// as applyParticleFog's dsE
+        const float w   = sig * tr * dtE;
+        tau  += od;
         wsum += w;
-        albW += albStep * (tr * dt);
-        gW   += gStep * (tr * dt);
-        if (emissive) emis += emStep * (tr * dt);
+        albW += albStep * (tr * dtE);
+        gW   += gStep * (tr * dtE);
+        if (emissive) emis += emStep * (tr * dtE);
         if (rnd(seed) * wsum < w) r.xPick = x;// one station, drawn by its weight
         if (tau > 8.0) break;
     }
