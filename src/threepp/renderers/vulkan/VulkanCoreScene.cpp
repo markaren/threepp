@@ -5132,7 +5132,9 @@ VulkanRenderer::Impl::GeometryDesc VulkanRenderer::Impl::buildGeometryDesc(const
             // open to the sea is meshed into) shades as the ocean does, with the
             // ocean's wake and shore fields (seaSurfaceFoamAddress), and the
             // water's rays pass it as they pass the ocean's own crests.
-            const bool marked = !rec.isOceanSurface && en.mesh != nullptr &&
+            // empty() first: the lookup builds a string, and this runs for
+            // every entry.
+            const bool marked = !rec.isOceanSurface && en.mesh != nullptr && !en.mesh->userData.empty() &&
                                 en.mesh->userData.count("threepp.oceanSurface") != 0;
             gdesc.foamAddress = rec.isOceanSurface ? (rec.oceanWakeTable ? rec.oceanWakeTable : 1ull)
                               : marked             ? seaSurfaceFoamAddress(*en.mesh)
