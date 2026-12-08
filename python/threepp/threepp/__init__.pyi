@@ -353,7 +353,7 @@ class Articulation:
         """
     def set_joint_positions(self, positions: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
         """
-        Set all joint positions (DOF order) and zero velocities — e.g. place a cart-pole hanging straight down for a swing-up demo. One value per DOF; any other length raises ValueError.
+        Set all joint positions (in add_link order, as joint_positions reads them) and zero velocities — e.g. place a cart-pole hanging straight down for a swing-up demo. One value per DOF; any other length raises ValueError.
         """
     @property
     def drive_limits_are_forces(self) -> bool:

@@ -652,17 +652,11 @@ class Hand:
     # -- state --------------------------------------------------------------------
     def finalize(self):
         self.art.finalize()
-        # add-order index -> low-level DOF slot; PhysX cache order is not add order, and
-        # a branched articulation like this reorders aggressively.
-        self._dof_slot = np.asarray(self.art.dof_order())
         return self
 
     def set_pose(self, q):
-        """q is in ADD ORDER (self.dof_names); this maps it into PhysX's cache order."""
-        buf = np.zeros(len(self.dof_names), dtype=np.float32)
-        for i, v in enumerate(q):
-            buf[self._dof_slot[i]] = v
-        self.art.set_joint_positions(buf)
+        """q is in ADD ORDER (self.dof_names)."""
+        self.art.set_joint_positions(np.asarray(q, dtype=np.float32))
 
     def pose(self):
         return np.array([self.links[n].joint_position for n in self.dof_names])
@@ -722,14 +716,14 @@ def selftest():
     n_dof, n_cab = len(hand.dof_names), len(hand.cables)
     print(f"hand: {n_dof} DOF, {n_cab} cables, {len(hand.links)} links")
 
-    # -- 0. the pose map actually round-trips ------------------------------------
-    # PhysX's cache order is not add order, and on a branched articulation like this
-    # they differ a lot. A silent mismatch here would corrupt every number below, so it
-    # is checked before anything else is measured.
+    # -- 0. a pose actually round-trips ------------------------------------------
+    # Each value has to land on the joint it was written for, on a tree as branched as
+    # this one. A silent mismatch here would corrupt every number below, so it is
+    # checked before anything else is measured.
     probe = np.linspace(0.05, 0.35, n_dof)
     hand.set_pose(probe)
     err = np.abs(hand.pose() - probe).max()
-    print(f"\n[0] add-order <-> PhysX DOF map round-trips to {err:.2e} rad"
+    print(f"\n[0] a pose written in add order reads back to {err:.2e} rad"
           f"   {'OK' if err < 1e-4 else 'FAIL'}")
 
     # -- 1. moment arms, measured -------------------------------------------------

@@ -996,11 +996,6 @@ def main():
 
     _s = math.sqrt(2) / 2
     _spawn_quat = tp.Quaternion(0.0, 0.0, _s, _s)  # 90° CCW around Z
-    # set_joint_positions writes PhysX DOF slots (every hip, then every upper leg, then every knee), NOT the add order
-    # joint_positions() reads back. Learn the slot of each add-order joint once on the fresh robot rather than trust a
-    # layout (measured 2026-09-13: add index i -> slot [0,4,8,1,5,9,2,6,10,3,7,11]).
-    art.set_joint_positions((np.arange(12) + 1).astype(np.float32))
-    _dof_slot = np.rint(np.asarray(art.joint_positions())).astype(int) - 1
     STANCE_Z = 0.505   # base height that puts the stance's foot tips 5 mm above flat ground (spot_slopes.STANCE_PRESET)
 
     def spawn_stance(ground_z):
@@ -1008,9 +1003,7 @@ def main():
         legs) and the old spawn dropped from Z0 = 0.72 m while settle() swung the legs into the stance mid-fall: the
         base sagged to 0.32 m. In the stance at 0.505 m it bottoms out at 0.42 m, up_z 0.998 (CPU probe, flat)."""
         art.reset(tp.Vector3(SPAWN_X, SPAWN_Y, ground_z + STANCE_Z), _spawn_quat)
-        dof = np.empty(12, np.float32)
-        dof[_dof_slot] = default_q[add_to_isaac]
-        art.set_joint_positions(dof)
+        art.set_joint_positions(default_q[add_to_isaac].astype(np.float32))
 
     spawn_stance(h0)
     settle()
