@@ -576,9 +576,9 @@ namespace threepp_py {
                          a.setJointPositions(arr.data(), static_cast<std::size_t>(arr.size()));
                      },
                      py::arg("positions"),
-                     "Set all joint positions (DOF order) and zero velocities — e.g. place a cart-pole "
-                     "hanging straight down for a swing-up demo. One value per DOF; any other length "
-                     "raises ValueError.")
+                     "Set all joint positions (in add_link order, as joint_positions reads them) and "
+                     "zero velocities — e.g. place a cart-pole hanging straight down for a swing-up demo. "
+                     "One value per DOF; any other length raises ValueError.")
                 .def("joint_positions",
                      [](const Articulation& a) {
                          const auto v = a.jointPositions();
