@@ -24,11 +24,6 @@ the plant's place, so the levels move together and a reused row takes its new pl
 
 Vulkan renderer: the cross-fade is its LOD dither, and exactly one of the two levels in a band is seen by
 rays (shadows, reflections, ray-traced lidar).
-
-The renderer virtualizes an opaque mesh of 256 triangles or more once it has enough copies, and the
-simplification that goes with it throws loose blades away: a plant would thin to a few tips. Such a mesh is
-hung under a camera node, which the renderer leaves alone. It still casts and shows in ray tracing, but not
-in the raster shadow maps.
 """
 from __future__ import annotations
 
@@ -42,7 +37,6 @@ __all__ = ["GroundCover", "blade_patch", "placements"]
 
 _STEPS = 32                     # fades in 32nds: a still viewpoint uploads nothing
 _BINS = 24                      # colours a pooled population's rows carry
-_VIRTUALIZED_FROM = 256         # triangles: the renderer's own threshold for virtualizing a mesh
 _SPECK = np.array([[1e-4, 0, 0, 0], [0, 1e-4, 0, -2.0e4], [0, 0, 1e-4, 0], [0, 0, 0, 1]], np.float32)
 
 
@@ -142,13 +136,7 @@ class _Population:
         self.dropped = 0
 
     # ---- building
-    def would_be_virtualized(self) -> bool:
-        index = self.geometry.get_index()
-        corners = len(index) if index is not None else len(self.geometry.get_attribute("position"))
-        return corners // 3 >= _VIRTUALIZED_FROM and not getattr(self.material, "alpha_test", 0.0) > 0.0
-
-    def build(self, parent, viewpoints: int, exempt=None):
-        """exempt: the camera node to hang from instead of ``parent``, for a mesh the renderer must not simplify."""
+    def build(self, parent, viewpoints: int):
         n = len(self.M)
         xz = self.M[:, [0, 2], 3].astype(np.float64)
         cap = n
@@ -199,13 +187,11 @@ class _Population:
         mesh.cast_shadow = self.shadows
         if not self.shadows:
             mesh.ray_cast_shadow = False
-        elif exempt is not None:
-            mesh.ray_cast_shadow = True             # under a camera nothing casts unless told to
         if self.sway is not None:
             mesh.sway = self.sway
         mesh.set_fades(np.zeros(cap, np.float32))
         self.shown[:] = 0
-        (parent if exempt is None else exempt).add(mesh)
+        parent.add(mesh)
 
     # ---- the rows
     def _items_of(self, bins: np.ndarray) -> np.ndarray:
@@ -337,16 +323,8 @@ class GroundCover:
         """Make the meshes and add them to ``parent`` (the scene). Nothing is drawn until ``update``."""
         if self._built:
             raise RuntimeError("build() is called once")
-        camera_node = None
         for p in self.populations:
-            exempt = None
-            if p.would_be_virtualized():
-                if camera_node is None:
-                    camera_node = tp.PerspectiveCamera()
-                    camera_node.name = "ground_cover"
-                    parent.add(camera_node)
-                exempt = camera_node
-            p.build(parent, self.viewpoints, exempt)
+            p.build(parent, self.viewpoints)
         self._built = True
 
     def update(self, *viewpoints) -> None:

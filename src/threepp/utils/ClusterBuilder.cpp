@@ -5,6 +5,7 @@
 #include <meshoptimizer.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -138,8 +139,14 @@ namespace threepp::cluster {
         };
 
         // A mesh whose edges are open for at least this share is made of sheets (blades of grass, leaves, single-sided
-        // boards), and how much of its surface a level has lost counts as error (Builder::sheets).
+        // boards), and how much of its surface a level has lost counts as error (Builder::sheets). So does a mesh of
+        // sheets that close their own edges (Builder::findClosedSheets): with front and back as triangles of their own,
+        // or with at least kLoosePieceAreaShare of its surface in loose pieces of at most kLoosePieceTriangles.
         constexpr double kSheetEdgeShare = 0.25;
+        constexpr uint32_t kLoosePieceTriangles = 64;
+        constexpr double kLoosePieceAreaShare = 0.5;
+
+        uint64_t edgeKey(uint32_t a, uint32_t b) { return (uint64_t(std::min(a, b)) << 32) | std::max(a, b); }
 
         struct Builder {
             const Input& in;
@@ -157,17 +164,19 @@ namespace threepp::cluster {
             const float* simPos = nullptr;
             size_t simStride = 3;
             float tiny = 0.f;
-            // The mesh is made of sheets (at least kSheetEdgeShare of its edges open). The simplifier's error is how far a
-            // collapse moves the surface off its planes, and a thin sheet collapses along its own length with an error of
-            // about its width: a group of blades of grass loses most of them at a few millimetres. So for such a mesh the
-            // surface a level has lost against the input counts too, as the radius of a disc of that area: a group drops
-            // blades only where what goes is less than about tau squared pixels (the cut's error is its projection).
+            // The mesh is made of sheets or loose pieces (kSheetEdgeShare, findClosedSheets). The simplifier's error is how
+            // far a collapse moves the surface off its planes, and a thin sheet collapses along its own length with an
+            // error of about its width: a group of blades of grass loses most of them at a few millimetres. So for such a
+            // mesh the surface a level has lost against the input counts too, as the radius of a disc of that area: a
+            // group drops blades only where what goes is less than about tau squared pixels (the cut's error is its
+            // projection).
             bool sheets = false;
 
             Builder(const Input& i, const Params& pr) : in(i), p(pr) {}
 
             void prepare(std::vector<uint32_t>& tris, Stats& stats);
             void buildWeld(const std::vector<uint32_t>& tris);
+            void findClosedSheets(const std::vector<uint32_t>& tris);
             // Groups of about groupSize clusters of nodes [first, first + count): meshoptimizer's partitioner.
             [[nodiscard]] std::vector<std::vector<uint32_t>> partition(size_t first, size_t count) const;
             // The clusters of a triangle list, as the triangles' own indices (idx.size() / 3 of them): meshoptimizer's.
@@ -253,6 +262,7 @@ namespace threepp::cluster {
             if (!p.simplify || tris.empty()) return;
 
             buildWeld(tris);
+            if (!sheets) findClosedSheets(tris);
             simPos = m.pos;
             simStride = m.ps;
             for (uint32_t v = 0; v < m.V; ++v) {
@@ -389,7 +399,7 @@ namespace threepp::cluster {
                 const uint32_t e[3][2] = {{a, b}, {b, c}, {c, a}};
                 for (const auto& ed : e) {
                     if (ed[0] == ed[1]) continue;
-                    keys.push_back((uint64_t(std::min(ed[0], ed[1])) << 32) | std::max(ed[0], ed[1]));
+                    keys.push_back(edgeKey(ed[0], ed[1]));
                 }
             }
             std::sort(keys.begin(), keys.end());
@@ -477,6 +487,69 @@ namespace threepp::cluster {
                 const uint32_t c1 = w1[v];
                 if (at[c1] != kNone) weld[v] = border[find(at[c1])];
             }
+        }
+
+        // The sheets an edge count over the triangles does not see. A front and a back written as two triangles on the
+        // same three positions close every edge between them, and a flat pair collapses to nothing at no error at all, so
+        // here they are one face. And small pieces standing on their own (closed needles, leaves with a thickness) each
+        // collapse at an error of their own width, while together they are the surface. Positions are the welded ones.
+        void Builder::findClosedSheets(const std::vector<uint32_t>& tris) {
+            using Face = std::array<uint32_t, 3>;
+            std::vector<Face> faces;
+            faces.reserve(tris.size() / 3);
+            for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+                Face f{weld[tris[t]], weld[tris[t + 1]], weld[tris[t + 2]]};
+                std::sort(f.begin(), f.end());
+                if (f[0] != f[1] && f[1] != f[2]) faces.push_back(f);
+            }
+            // each face once: meshoptimizer's hash over the faces, as if they were vertices
+            const size_t written = faces.size();
+            std::vector<uint32_t> remap(written);
+            const size_t unique = meshopt_generateVertexRemap(remap.data(), nullptr, written, faces.data(), written, sizeof(Face));
+            if (unique < written) {
+                meshopt_remapVertexBuffer(faces.data(), faces.data(), written, sizeof(Face), remap.data());
+                faces.resize(unique);
+                std::vector<uint64_t> keys;
+                keys.reserve(faces.size() * 3);
+                for (const Face& f : faces)
+                    keys.insert(keys.end(), {edgeKey(f[0], f[1]), edgeKey(f[1], f[2]), edgeKey(f[0], f[2])});
+                std::sort(keys.begin(), keys.end());
+                size_t edges = 0, open = 0;
+                for (size_t i = 0; i < keys.size();) {
+                    size_t j = i;
+                    while (j < keys.size() && keys[j] == keys[i]) ++j;
+                    ++edges;
+                    if (j - i == 1) ++open;
+                    i = j;
+                }
+                sheets = edges > 0 && double(open) >= kSheetEdgeShare * double(edges);
+                if (sheets) return;
+            }
+
+            // the pieces: faces that share a position, through any number of them
+            std::vector<uint32_t> parent(m.V);
+            std::iota(parent.begin(), parent.end(), 0u);
+            const auto find = [&](uint32_t x) {
+                while (parent[x] != x) {
+                    parent[x] = parent[parent[x]];
+                    x = parent[x];
+                }
+                return x;
+            };
+            for (const Face& f : faces) {
+                const uint32_t root = find(f[0]);
+                parent[find(f[1])] = root;
+                parent[find(f[2])] = root;
+            }
+            std::vector<uint32_t> count(m.V, 0);
+            for (const Face& f : faces) ++count[find(f[0])];
+            double all = 0.0, loose = 0.0;
+            for (const Face& f : faces) {
+                const double a = areaOf(f.data(), 3);
+                all += a;
+                if (count[find(f[0])] <= kLoosePieceTriangles) loose += a;
+            }
+            sheets = all > 0.0 && loose >= kLoosePieceAreaShare * all;
         }
 
         // meshoptimizer's spatial clusterizer over a triangle list, as the triangles' own indices. Connectivity is by

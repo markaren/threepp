@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 import threepp as tp
-from threepp.ground_cover import GroundCover, placements
+from threepp.ground_cover import GroundCover, blade_patch, placements
 
 
 def field(side=200.0, step=1.0, seed=1):
@@ -125,17 +125,12 @@ def test_bad_bands_are_refused():
                   fade_out=(10.0, 20.0))
 
 
-def test_a_heavy_mesh_is_kept_from_being_simplified():
+def test_only_a_population_without_shadows_is_kept_from_the_rays():
     M = field(side=20.0)
-    scene = tp.Scene()
     cover = GroundCover()
-    cover.add(tp.BoxGeometry(), tp.MeshStandardMaterial(), M, name="light")                      # 12 triangles
-    cover.add(tp.SphereGeometry(0.1, 24, 16), tp.MeshStandardMaterial(), M, name="heavy")        # over 256
-    cut = tp.MeshStandardMaterial()
-    cut.alpha_test = 0.5                                        # cut-outs are never virtualized
-    cover.add(tp.SphereGeometry(0.1, 24, 16), cut, M, shadows=False, name="cut")
-    cover.build(scene)
-    light, heavy, leaves = cover.meshes
-    assert light.parent.name != "ground_cover" and leaves.parent.name != "ground_cover"
-    assert heavy.parent.name == "ground_cover"
-    assert heavy.ray_cast_shadow is True and light.ray_cast_shadow is None and leaves.ray_cast_shadow is False
+    cover.add(tp.BoxGeometry(), tp.MeshStandardMaterial(), M)
+    cover.add(blade_patch((0.1, 0.17, 0.04), tufts=18, blades=6), tp.MeshStandardMaterial(), M, shadows=False)
+    cover.build(tp.Scene())
+    casting, silent = cover.meshes
+    assert casting.cast_shadow and casting.ray_cast_shadow is None
+    assert not silent.cast_shadow and silent.ray_cast_shadow is False
