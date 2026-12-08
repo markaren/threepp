@@ -91,18 +91,25 @@ void main() {
     // outer ring at the center's CoC itself: a pixel further, a tap there
     // weighs nothing (min(tap, center) - dist + 1 <= 0).
     const float Rf = min(R, cFar);
-    for (int ring = 0; ring < 3; ++ring) {
-        const int   n  = kRingTaps[ring];
-        const float rr = kRingR[ring] * Rf;
-        for (int i = 0; i < n; ++i) {
-            const float a = 6.2831853 * (float(i) + 0.5) / float(n);
-            vec2 o = vec2(cos(a), sin(a));
-            o = vec2(o.x * cr - o.y * sr, o.x * sr + o.y * cr) * rr;
-            const ivec2 q   = clamp(hp + ivec2(round(o)), ivec2(0), mx);
-            const vec4  tap = texelFetch(halfTex, q, 0);
-            const float tF  = clamp(min(max(tap.a, 0.0), cFar) - rr + 1.0, 0.0, 1.0);
-            farAcc += tap.rgb * tF;
-            farW   += tF;
+    // The far disc's own taps are fetched only where they can differ. Where the
+    // center blurs as far as the tiles' radius they are the near disc's, below.
+    // Under half a pixel every one lands on the center itself at weight 1, so
+    // the average is the center's colour, which farAcc already holds.
+    const bool oneDisc = Rf == R;
+    if (!oneDisc && Rf >= 0.5) {
+        for (int ring = 0; ring < 3; ++ring) {
+            const int   n  = kRingTaps[ring];
+            const float rr = kRingR[ring] * Rf;
+            for (int i = 0; i < n; ++i) {
+                const float a = 6.2831853 * (float(i) + 0.5) / float(n);
+                vec2 o = vec2(cos(a), sin(a));
+                o = vec2(o.x * cr - o.y * sr, o.x * sr + o.y * cr) * rr;
+                const ivec2 q   = clamp(hp + ivec2(round(o)), ivec2(0), mx);
+                const vec4  tap = texelFetch(halfTex, q, 0);
+                const float tF  = clamp(min(max(tap.a, 0.0), cFar) - rr + 1.0, 0.0, 1.0);
+                farAcc += tap.rgb * tF;
+                farW   += tF;
+            }
         }
     }
 
@@ -120,6 +127,11 @@ void main() {
             const float tN  = clamp(max(-tap.a, 0.0) - rr + 1.0, 0.0, 1.0);
             nearAcc += tap.rgb * tN;
             nearW   += tN;
+            if (oneDisc) {
+                const float tF = clamp(min(max(tap.a, 0.0), cFar) - rr + 1.0, 0.0, 1.0);
+                farAcc += tap.rgb * tF;
+                farW   += tF;
+            }
         }
     }
 
