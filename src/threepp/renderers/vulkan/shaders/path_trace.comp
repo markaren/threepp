@@ -1417,9 +1417,8 @@ vec3 murkLeg(vec3 o, vec3 d, float tEnd, inout vec3 add, inout uint seed) {
 }
 
 // ── ParticleField density volumes: dust, mist, smoke, fire ──────────────────
-// The deferred shade's applyParticleFog, per path leg: the same march over
-// the union of the volume boxes (a step under the finest volume's voxel, the
-// faces feathered), the same transmittance e^-tau, the same in-scatter
+// The deferred shade's applyParticleFog, per path leg: the same march through
+// the volume boxes (each box's own step, pdBoxOnRay; the faces feathered), the same transmittance e^-tau, the same in-scatter
 // albedo · (ambient + sun) · ∫σT and the same blackbody emission. Where the
 // deferred shade lights the sun's share at the march's σ-weighted centroid,
 // each sample here draws one station in proportion to its σT weight and
@@ -1439,38 +1438,57 @@ DustLeg dustLeg(vec3 ro, vec3 rd, float tMax, inout uint seed) {
     r.xPick = ro;
     const uint n = min(pd.counts.x, uint(kMaxDensityFields));
     if (n == 0u) return r;
-    float t0 = 1e30, t1 = 0.0;
+    float enter[kMaxDensityFields], leave[kMaxDensityFields], asks[kMaxDensityFields];
+    float t0 = 1e30, t1 = 0.0, dt0 = 1e30;
+    int   stations = 0;
     const vec3 inv = 1.0 / rd;
     for (uint i = 0u; i < n; ++i) {
-        const vec3  bmin  = pd.boxMin[i].xyz;
-        const vec3  bsize = 1.0 / pd.boxInvSize[i].xyz;
-        const vec3  ta = (bmin - ro) * inv;
-        const vec3  tb = (bmin + bsize - ro) * inv;
-        const vec3  lo = min(ta, tb), hi = max(ta, tb);
-        const float e  = max(max(lo.x, lo.y), max(lo.z, 0.0));
-        const float x  = min(min(hi.x, hi.y), hi.z);
-        if (x > e) { t0 = min(t0, e); t1 = max(t1, x); }
+        const PdBox b = pdBoxOnRay(i, ro, inv, tMax, 16, ivec2(256), vec2(0.05));
+        enter[i] = b.enter;
+        leave[i] = b.leave;
+        asks[i]  = b.step;
+        if (b.stations == 0) continue;
+        stations += b.stations;
+        dt0 = b.enter < t0 ? b.step : (b.enter == t0 ? min(dt0, b.step) : dt0);
+        t0  = min(t0, b.enter);
+        t1  = max(t1, b.leave);
     }
-    t1 = min(t1, tMax);
     if (t1 <= t0) return r;
 
-    float vmin = 1e30;
-    for (uint i = 0u; i < n; ++i) {
-        const vec3 bsz = 1.0 / pd.boxInvSize[i].xyz;
-        const vec3 res = vec3(textureSize(particleDensityLinTex[i], 0));
-        vmin = min(vmin, min(min(bsz.x / res.x, bsz.y / res.y), bsz.z / res.z));
-    }
-    const float span   = t1 - t0;
-    const float want   = min(0.75 * vmin, 1.0);
-    const int   STEPS  = clamp(int(ceil(span / max(want, 0.05))), 16, 256);
-    const float dt     = span / float(STEPS);
+    const float longer = max(float(stations) / float(kPdStationBudget), 1.0);
     const float jitter = rnd(seed);
     const bool  emissive = pd.counts.y != 0u;
 
     float tau = 0.0, wsum = 0.0, gW = 0.0;
     vec3  albW = vec3(0.0), emis = vec3(0.0);
-    for (int s = 0; s < STEPS; ++s) {
-        const vec3 x = ro + rd * (t0 + (float(s) + jitter) * dt);
+    // One volume is its box's `stations` equal steps; several are marched stretch
+    // by stretch, face to face (applyParticleFog's loop).
+    const bool  multi = n > 1u;
+    float next = t0, face = t0, here = dt0;
+    const float hair = 1e-5 * (t1 - t0);
+    const int   last = multi ? kPdStationBudget + 64 : stations;
+    for (int s = 0; s < last; ++s) {
+        if (multi && next >= face - hair) {
+            if (next >= t1 - hair) break;
+            face = t1;
+            here = 1e30;
+            for (uint i = 0u; i < n; ++i) {
+                const bool ahead  = enter[i] > next + hair;
+                const bool inside = !ahead && leave[i] > next + hair;
+                face = min(face, ahead ? enter[i] : (inside ? leave[i] : t1));
+                here = min(here, inside ? asks[i] : 1e30);
+            }
+            if (here >= 1e30) {
+                next = face;
+                face = next;
+                continue;
+            }
+            here *= longer;
+        }
+        const float slab0 = multi ? next : t0 + float(s) * dt0;
+        const float dt    = multi ? min(here, face - slab0) : dt0;
+        next = slab0 + dt;
+        const vec3 x = ro + rd * (slab0 + jitter * dt);
         float sig = 0.0, gStep = 0.0;
         vec3  albStep = vec3(0.0), emStep = vec3(0.0);
         for (uint i = 0u; i < n; ++i) {

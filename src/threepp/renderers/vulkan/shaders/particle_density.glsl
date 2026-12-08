@@ -274,6 +274,38 @@ float pdMediumLinear(vec3 p, out vec3 albedo) {
     return s;
 }
 
+// ── A BOX ON A RAY, AND THE STEP IT ASKS ─────────────────────────────────────
+// A march runs from the first box a ray enters to the last it leaves, but each
+// box asks its own step: its chord in ceil(chord / want) stations held to
+// [minStations, cap], want being 3/4 of its voxel, at most 1 m and at least the
+// floor (`caps`, `floors`: a particle field's, a solved volume's). The march
+// takes the finest step of the boxes it is in, ends a station at a box's face,
+// and goes straight across a gap. One step set by the whole run's length gave a
+// metres-wide smoke in front of a kilometre box a station or two, and it broke
+// into bright static. Boxes are clipped at tClip; one the ray misses is never
+// reached.
+const int kPdStationBudget = 640;// past this in all, every step is lengthened alike
+
+struct PdBox {
+    float enter, leave, step;// m
+    int   stations;
+};
+
+PdBox pdBoxOnRay(uint i, vec3 ro, vec3 inv, float tClip, int minStations, ivec2 caps, vec2 floors) {
+    const vec3  bsize = 1.0 / pd.boxInvSize[i].xyz;
+    const vec3  ta = (pd.boxMin[i].xyz - ro) * inv;
+    const vec3  tb = (pd.boxMin[i].xyz + bsize - ro) * inv;
+    const vec3  lo = min(ta, tb), hi = max(ta, tb);
+    const float e = max(max(lo.x, lo.y), max(lo.z, 0.0));
+    const float x = min(min(hi.x, hi.y), min(hi.z, tClip));
+    if (!(x > e)) return PdBox(1e30, -1.0, 1e30, 0);
+    const vec3  vox    = bsize / vec3(textureSize(particleDensityLinTex[i], 0));
+    const bool  solved = pd.boxInvSize[i].w > 0.5;
+    const float want   = max(min(0.75 * min(min(vox.x, vox.y), vox.z), 1.0), solved ? floors.y : floors.x);
+    const int   count  = clamp(int(ceil((x - e) / want)), minStations, solved ? caps.y : caps.x);
+    return PdBox(e, x, (x - e) / float(count), count);
+}
+
 // ── THE MEDIUM'S TRANSMITTANCE TOWARD A LIGHT ────────────────────────────────
 // Beer-Lambert through the r16f mirrors from p along L (unit, TOWARD the
 // light). This is the term the scene shadow map cannot supply: density volumes

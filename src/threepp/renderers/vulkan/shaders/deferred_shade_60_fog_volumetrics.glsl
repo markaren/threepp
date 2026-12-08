@@ -179,7 +179,7 @@ vec3 applyHeteroSurfaceFog(vec3 col, vec2 fuv, float viewDist, vec3 ro, vec3 hit
 // ── THE MARCH GRID: DEPTH-INDEPENDENT, ~1 m STEPS, SPATIALLY DITHERED ────────
 // Three rules, each answering a defect a capture showed:
 //
-//   1. The step grid is a function of the DENSITY-BOX UNION alone — tMax does
+//   1. The step grid is a function of the DENSITY BOXES alone — tMax does
 //      not shape it. The first ship clipped the marched interval to scene
 //      depth, which handed rays on either side of a depth edge DIFFERENT step
 //      grids over the SAME plume: a sky ray (tMax 1e30) marched the full box
@@ -214,63 +214,38 @@ vec3 applyParticleFog(vec3 col, vec3 ro, vec3 rd, float tMax) {
     const uint n = min(pd.counts.x, uint(kMaxDensityFields));
     if (n == 0u) return col;
 
-    // Union of the ray's box overlaps — one interval, so disjoint plumes cost
-    // steps in the gap, but K is fixed and two plumes usually share a yard.
-    // The BOXES alone bound it — not tMax — so the step grid below is the same
-    // for every ray of a pixel-neighbourhood whatever each one hit (rule 1).
-    float t0 = 1e30, t1 = 0.0;
-    // Does the ray cross a SOLVED volume's box (ParticleField::GridSmoke, boxInvSize.w >= 1)? Only then does the
-    // march below take the solved volume's finer floor and higher cap, so dust or fire beside a smoke grid keeps
-    // its own step on every ray that does not pass through the grid.
-    bool solvedVol = false;
-    const vec3 inv = 1.0 / rd;// ±inf on axis-parallel components is fine below
-    for (uint i = 0u; i < n; ++i) {
-        const vec3  bmin  = pd.boxMin[i].xyz;
-        const vec3  bsize = 1.0 / pd.boxInvSize[i].xyz;
-        const vec3  ta = (bmin - ro) * inv;
-        const vec3  tb = (bmin + bsize - ro) * inv;
-        const vec3  lo = min(ta, tb), hi = max(ta, tb);
-        const float e = max(max(lo.x, lo.y), max(lo.z, 0.0));
-        const float x = min(min(hi.x, hi.y), hi.z);
-        if (x > e) {
-            t0 = min(t0, e);
-            t1 = max(t1, x);
-            solvedVol = solvedVol || pd.boxInvSize[i].w > 0.5;
-        }
-    }
-    if (t1 <= t0 || tMax <= t0) return col;// no overlap / all of it behind the hit
-
     // Uniform branches, both of them: every pixel in the dispatch takes the
     // same side, so neither costs divergence.
     const bool emissive = pd.counts.y != 0u;
     const bool multi    = n > 1u;
 
-    // Rule 2: the step is sized by the FINEST VOLUME in the interval, not by a
-    // fixed world scale. A station every dt metres through a field whose voxel
-    // is SMALLER than dt point-samples a signal it cannot represent: the plume
-    // breaks into salt-and-pepper static, with single-voxel hotspots where a
-    // station happens to land on a dense cell. Sizing dt in metres made that
-    // unavoidable -- a 0.56 m voxel under a 1.13 m step aliases however the
-    // field is authored, so the only escape was to coarsen the volume until
-    // its voxels were bigger than the step, which trades the static for
-    // visible voxel slabs. Deriving the count from the voxel grid removes the
-    // trade: fine volumes get the stations they need, coarse ones cost what
-    // they always did.
-    const float span  = t1 - t0;
-    float vmin = 1e30;
+    // Rule 2: a box's step is sized by ITS OWN voxel (pdBoxOnRay), not by a
+    // fixed world scale and not by whatever else the ray crosses. A station
+    // every dt metres through a field whose voxel is SMALLER than dt
+    // point-samples a signal it cannot represent: the plume breaks into
+    // salt-and-pepper static. Below Nyquist on the voxel grid, with the old 1 m
+    // rule as a floor so a coarse volume never gets cheaper than it was. A
+    // SOLVED volume (GridSmoke) keeps its detail at the voxel, so it may step
+    // well below the dust floor and use more stations. The BOXES alone bound the
+    // march — not tMax — so the stations are the same for every ray of a
+    // pixel-neighbourhood whatever each one hit (rule 1).
+    float enter[kMaxDensityFields], leave[kMaxDensityFields], asks[kMaxDensityFields];
+    float t0 = 1e30, t1 = 0.0, dt0 = 1e30;// dt0: the step at t0
+    int   stations = 0;
+    const vec3 inv = 1.0 / rd;// ±inf on axis-parallel components is fine below
     for (uint i = 0u; i < n; ++i) {
-        const vec3 bsz = 1.0 / pd.boxInvSize[i].xyz;
-        const vec3 res = vec3(textureSize(particleDensityLinTex[i], 0));
-        vmin = min(vmin, min(min(bsz.x / res.x, bsz.y / res.y), bsz.z / res.z));
+        const PdBox b = pdBoxOnRay(i, ro, inv, 1e30, emissive ? 32 : 24, ivec2(192, 320), vec2(0.05, 0.012));
+        enter[i] = b.enter;
+        leave[i] = b.leave;
+        asks[i]  = b.step;
+        if (b.stations == 0) continue;
+        stations += b.stations;
+        dt0 = b.enter < t0 ? b.step : (b.enter == t0 ? min(dt0, b.step) : dt0);
+        t0  = min(t0, b.enter);
+        t1  = max(t1, b.leave);
     }
-    // Below Nyquist on the voxel grid, with the old 1 m rule as a FLOOR so a
-    // coarse volume never gets cheaper than it was before.
-    const float want  = min(0.75 * vmin, 1.0);
-    // A SOLVED volume keeps its detail at the voxel, so a ray through one may step well below the dust floor and
-    // may use more stations; every other ray keeps the old floor and cap.
-    const int   STEPS = clamp(int(ceil(span / max(want, solvedVol ? 0.012 : 0.05))),
-                              emissive ? 32 : 24, solvedVol ? 320 : 192);
-    const float dt    = span / float(STEPS);
+    if (t1 <= t0 || tMax <= t0) return col;// no overlap / all of it behind the hit
+    const float longer = max(float(stations) / float(kPdStationBudget), 1.0);
     // Step phase: the per-pixel hash dither of rule 3, for every march.
     // pcgHash of the pixel coordinate only — NO pc.frame term, deliberately.
     uint seed = pcgHash(uint(gPixelCoord.x) * 7919u + pcgHash(uint(gPixelCoord.y) * 104729u));
@@ -302,7 +277,8 @@ vec3 applyParticleFog(vec3 col, vec3 ro, vec3 rd, float tMax) {
     // sun); any other keeps one read at each stretch's centroid.
     const int kSunDepths = 8;
     const int kSunVisReads = 24;
-    const int kSunVisStride = max(STEPS / kSunVisReads, 1);
+    const int kSunVisStride = max(int(float(stations) / longer) / kSunVisReads, 1);
+    const float sunRun = float(kSunDepths) / (t1 - t0);// the stretches are equal lengths of the whole march
     float segW[kSunDepths];
     vec3  segC[kSunDepths];
     float segV[kSunDepths];
@@ -311,8 +287,33 @@ vec3 applyParticleFog(vec3 col, vec3 ro, vec3 rd, float tMax) {
     const vec3 L0 = sunVisMarched ? normalize(lights.dirLights[0].direction) : vec3(0.0, 1.0, 0.0);
     float vis0 = 1.0;               // the sun's visibility at the last read
     int   vis0Age = kSunVisStride;  // dusty steps since it
-    for (int s = 0; s < STEPS; ++s) {
-        const float slab0 = t0 + float(s) * dt;
+    // One volume is its box's `stations` equal steps. With several the march goes
+    // stretch by stretch: from one box face to the next, at the finest step of
+    // the boxes it is in there, and ends at t1.
+    float next = t0, face = t0, here = dt0;// the coming station's start; the stretch's end and step
+    const float hair = 1e-5 * (t1 - t0);   // two faces this close are one
+    const int last = multi ? kPdStationBudget + 64 : stations;
+    for (int s = 0; s < last; ++s) {
+        if (multi && next >= face - hair) {
+            if (next >= t1 - hair) break;
+            face = t1;
+            here = 1e30;
+            for (uint i = 0u; i < n; ++i) {
+                const bool ahead  = enter[i] > next + hair;
+                const bool inside = !ahead && leave[i] > next + hair;
+                face = min(face, ahead ? enter[i] : (inside ? leave[i] : t1));
+                here = min(here, inside ? asks[i] : 1e30);
+            }
+            if (here >= 1e30) {// between boxes: straight to the next
+                next = face;
+                face = next;
+                continue;
+            }
+            here *= longer;
+        }
+        const float slab0 = multi ? next : t0 + float(s) * dt0;
+        const float dt    = multi ? min(here, face - slab0) : dt0;
+        next = slab0 + dt;
         // Rule 1's surface clip: the slab straddling tMax contributes its
         // front fraction, everything behind the hit contributes nothing. The
         // grid stations themselves never move with tMax.
@@ -351,7 +352,7 @@ vec3 applyParticleFog(vec3 col, vec3 ro, vec3 rd, float tMax) {
         tau  += sig * ds;
         wsum += w;
         cen  += w * x;
-        const int g = min(s * kSunDepths / STEPS, kSunDepths - 1);
+        const int g = min(multi ? int((slab0 - t0) * sunRun) : s * kSunDepths / stations, kSunDepths - 1);
         segW[g] += w;
         segC[g] += w * x;
         if (sunVisMarched) {
