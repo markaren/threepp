@@ -86,6 +86,14 @@ keeps 99.8 % of its blades' area at 50 pixels across and 96.6 % at 25 (its blade
 triangles. A grass field keeps more triangles than a rock field of the same size; where it asks for more than the
 lists hold, the error is raised (below), and then the grass far off does thin out.
 
+Sheets that close their own edges count as sheets too. A blade whose back face is written as triangles of its own has
+two triangles on every edge, and a flat pair collapses to nothing at no error: a patch of 108 such blades (432
+triangles, `threepp.ground_cover.blade_patch`) was drawn as 6 triangles from every distance. A front and a back on the
+same positions are therefore one face when the open edges are counted, and a mesh with half its surface or more in loose
+pieces of at most 64 triangles (closed needles, leaves with a thickness) counts as made of sheets. Such a mesh keeps
+most of its triangles far off. Long thin closed pieces (wires or cables as tubes) are not caught: they simplify as
+solids do and thin out in the distance; `virtualized_geometry = False` draws them whole.
+
 ## What stays full resolution
 
 Secondary views, sensors, shadow maps, ray-traced shadows, AO, GI and reflections, and the BLAS, all keep
@@ -269,7 +277,7 @@ one is said in the log (an Info from `vulkan.geometry`, with the reason).
 ## Tests
 
 `ClusterBuilder_test` (the hierarchy: sizes, error monotone along the DAG, crack-free cuts, seams, determinism,
-cache round trip, the cache's size limit) and `python/tests/test_virtualized_geometry.py` (the pass through the
+sheets and loose pieces keeping their area, cache round trip, the cache's size limit) and `python/tests/test_virtualized_geometry.py` (the pass through the
 renderer: level 0 against the standard picture, a cut within a stated tolerance, instanced spans, moving instances,
 hiding, a mesh edited every frame and one that settles, a draw range, the cache, the shadows of small boxes on a ground
 with some relief against the standard picture's: a lifted ray origin has them thin, an uncorrected one blotched; a

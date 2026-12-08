@@ -27,6 +27,12 @@
 // a view drew it as a few triangles from twenty metres off. With it, a group drops blades only where what goes is
 // about a pixel's worth on screen.
 //
+// So does a mesh whose sheets close their own edges: a front and a back written as two triangles on the same positions
+// count as one when the open edges are counted (a flat blade with both faces would otherwise collapse to nothing at no
+// error), and a mesh with half its surface or more in loose pieces of at most 64 triangles (closed needles, leaves with
+// a thickness) counts as made of sheets. A long thin closed piece (a wire as a tube) is neither: it simplifies as a
+// solid does, and thins out far off.
+//
 // The clusters are meshoptimizer's (meshopt_buildMeshletsSpatial, between half the limit and the limit in triangles)
 // and so are the groups (meshopt_partitionClusters: clusters that share vertices first, then near ones), over the
 // triangles' welded positions, so a seam does not cut the surface in two for them. A group's sphere holds the spheres
@@ -48,7 +54,8 @@ namespace threepp::cluster {
     // Bumped whenever the output for the same input and parameters can change: part of the cache key.
     // 4: a mesh of sheets counts the surface a level has lost in its error.
     // 5: Params::attributeErrorCap 0.02 (0.25 before).
-    inline constexpr uint32_t kBuilderVersion = 5;
+    // 6: two-faced sheets and meshes of small loose pieces count as sheets.
+    inline constexpr uint32_t kBuilderVersion = 6;
 
     // 64 bytes, mirrored by the GPU passes' cluster record (scalar layout).
     struct Cluster {

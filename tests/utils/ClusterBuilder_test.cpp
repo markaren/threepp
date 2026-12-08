@@ -197,6 +197,58 @@ namespace {
         return m;
     }
 
+    // The same mesh with a back face for every triangle: the same positions and attributes in vertices of their own,
+    // wound the other way. Every edge of it has two triangles or more.
+    TestMesh twoFaced(TestMesh m) {
+        const uint32_t n = static_cast<uint32_t>(m.pos.size() / 3);
+        const auto twice = [](std::vector<float>& a) {
+            const std::vector<float> copy = a;
+            a.insert(a.end(), copy.begin(), copy.end());
+        };
+        twice(m.pos);
+        twice(m.nrm);
+        twice(m.uv);
+        twice(m.col);
+        const size_t corners = m.idx.size();
+        for (size_t t = 0; t < corners; t += 3)
+            m.idx.insert(m.idx.end(), {m.idx[t] + n, m.idx[t + 2] + n, m.idx[t + 1] + n});
+        return m;
+    }
+
+    // Closed needles in the unit cube: prisms of three sides and eight triangles, 4 cm long and 2.4 mm thick, apart.
+    TestMesh closedNeedles(int count) {
+        TestMesh m;
+        uint32_t s = 4321u;
+        const auto rnd = [&s] {
+            s = s * 1664525u + 1013904223u;
+            return float(s >> 8) / float(1u << 24);
+        };
+        for (int i = 0; i < count; ++i) {
+            const float c[3] = {rnd(), rnd(), rnd()};
+            const float yaw = 2.f * kPi * rnd(), up = 2.f * rnd() - 1.f, flat = std::sqrt(1.f - up * up);
+            const float d[3] = {flat * std::cos(yaw), up, flat * std::sin(yaw)};// along the needle
+            const float u[3] = {-std::sin(yaw), 0.f, std::cos(yaw)};            // and two ways across it
+            const float w[3] = {d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]};
+            const uint32_t base = static_cast<uint32_t>(m.pos.size() / 3);
+            for (const float end : {-0.02f, 0.02f})
+                for (int k = 0; k < 3; ++k) {
+                    const float a = 2.f * kPi * float(k) / 3.f, x = std::cos(a), y = std::sin(a);
+                    float p[3], n[3];
+                    for (int j = 0; j < 3; ++j) {
+                        n[j] = x * u[j] + y * w[j];
+                        p[j] = c[j] + end * d[j] + 0.0012f * n[j];
+                    }
+                    m.vertex(p[0], p[1], p[2], n[0], n[1], n[2], float(k) / 3.f, end > 0.f ? 1.f : 0.f, 0.2f, 0.4f, 0.1f);
+                }
+            for (uint32_t k = 0; k < 3; ++k) {
+                const uint32_t a = base + k, b = base + (k + 1) % 3;
+                m.idx.insert(m.idx.end(), {a, b, a + 3, b, b + 3, a + 3});
+            }
+            m.idx.insert(m.idx.end(), {base, base + 2, base + 1, base + 3, base + 4, base + 5});
+        }
+        return m;
+    }
+
     // The area of the triangles of a set of clusters.
     double areaOfCut(const Hierarchy& h, const TestMesh& m, const std::vector<uint32_t>& clusters) {
         double a = 0.0;
@@ -608,6 +660,56 @@ TEST_CASE("ClusterBuilder: a tile of grass keeps its blades while they show, and
     const auto far = selectClusters(h, v);
     INFO("far: " << trianglesOf(h, far) << " triangles");
     CHECK(trianglesOf(h, far) <= 64);
+}
+
+TEST_CASE("ClusterBuilder: two-faced blades and closed needles keep their area while they show") {
+    // Neither has an open edge. The builder took both for solids, and a view drew a patch of two-faced grass blades as
+    // 6 of its 432 triangles from a metre off, and nothing at all of the needles from four metres.
+    const TestMesh meshes[] = {twoFaced(grassTile(600)), closedNeedles(2000)};
+    for (const TestMesh& m : meshes) {
+        const Hierarchy h = build(m.input());
+        std::vector<uint32_t> level0;
+        for (uint32_t i = 0; i < h.clusters.size(); ++i)
+            if (h.clusters[i].level == 0) level0.push_back(i);
+        const double input = areaOfCut(h, m, level0);
+
+        View v;
+        v.pixelsPerUnit = 1000.f;
+        v.tau = 1.f;
+        v.nearDistance = 0.05f;
+        for (const float d : {2.f, 5.f, 10.f, 20.f}) {
+            v.eye[0] = v.eye[1] = 0.5f;
+            v.eye[2] = 1.f + d;
+            const auto cut = selectClusters(h, v);
+            const double kept = areaOfCut(h, m, cut) / input;
+            INFO(m.triangles() << " triangles, distance " << d << ": " << trianglesOf(h, cut) << " drawn, "
+                               << kept * 100.0 << " % of the area");
+            CHECK(kept > 0.9);
+        }
+    }
+}
+
+TEST_CASE("ClusterBuilder: a solid with a few small loose parts still simplifies as a solid") {
+    // a sphere with fifty closed needles around it, a few per cent of its surface: the sphere's levels are not held back
+    TestMesh m = uvSphere(80, 0.1f);
+    const size_t sphere = m.triangles();
+    const TestMesh needles = closedNeedles(50);
+    const uint32_t base = static_cast<uint32_t>(m.pos.size() / 3);
+    m.pos.insert(m.pos.end(), needles.pos.begin(), needles.pos.end());
+    m.nrm.insert(m.nrm.end(), needles.nrm.begin(), needles.nrm.end());
+    m.uv.insert(m.uv.end(), needles.uv.begin(), needles.uv.end());
+    m.col.insert(m.col.end(), needles.col.begin(), needles.col.end());
+    for (const uint32_t i : needles.idx) m.idx.push_back(base + i);
+
+    const Hierarchy h = build(m.input());
+    View v;
+    v.pixelsPerUnit = 1000.f;
+    v.tau = 1.f;
+    v.nearDistance = 0.05f;
+    v.eye[2] = 200.f;// ten pixels across
+    const size_t drawn = trianglesOf(h, selectClusters(h, v));
+    INFO(drawn << " of " << sphere << " triangles");
+    CHECK(drawn < sphere / 20);
 }
 
 TEST_CASE("ClusterBuilder: attribute jumps hold while the error is small") {
