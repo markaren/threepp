@@ -33,6 +33,7 @@ vcpkg_installed/
 imgui.ini
 
 temp/
+film/
 
 .claude
 
