@@ -378,6 +378,10 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   from sub-frames; needs `warp-lang`): `fx = Post(renderer=renderer)`, then
   after each render `fx.load()`, the passes, and `fx.read()` for the encoder.
   `threepp.lesson` is the experimental explainer-video toolkit (see below).
+  `threepp.ground_cover` draws grass and small plants by distance from the
+  cameras and sensors (Vulkan): detailed meshes close by, wide plain blades
+  further off, rows only for what is near, wind through `scene.wind`
+  (`examples/ground_cover_demo.py`).
 
 Naming follows Python conventions (`snake_case` methods/properties), e.g.
 `camera.update_projection_matrix()`, `renderer.set_clear_color(...)`.

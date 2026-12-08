@@ -1,0 +1,141 @@
+"""threepp.ground_cover: which plants hold rows and what share of each is drawn. No renderer needed."""
+import numpy as np
+import pytest
+
+import threepp as tp
+from threepp.ground_cover import GroundCover, placements
+
+
+def field(side=200.0, step=1.0, seed=1):
+    rng = np.random.default_rng(seed)
+    g = np.arange(-side / 2, side / 2, step)
+    x, z = (a.ravel() for a in np.meshgrid(g, g))
+    x = x + rng.uniform(0, step * 0.9, x.size)
+    z = z + rng.uniform(0, step * 0.9, z.size)
+    return placements(x, np.zeros_like(x), z, rng.uniform(0, 6.28, x.size), 1.0)
+
+
+def make(viewpoints=1, colours=False, **bands):
+    M = field()
+    c = np.random.default_rng(2).uniform(0.2, 1.0, (len(M), 3)) if colours else None
+    cover = GroundCover(viewpoints)
+    geo = tp.BoxGeometry(0.1, 0.1, 0.1)
+    mat = tp.MeshStandardMaterial()
+    cover.add(geo, mat, M, c, fade_out=bands.get("near", (10.0, 14.0)), name="near")
+    cover.add(geo, mat, M, c, fade_in=bands.get("near", (10.0, 14.0)), fade_out=bands.get("far", (30.0, 40.0)),
+              shadows=False, name="far")
+    cover.build(tp.Scene())
+    return cover, M
+
+
+def drawn(population):
+    """plant index -> (share, complement) of the rows that draw anything."""
+    out = {}
+    for row, item in enumerate(population.row_item):
+        if item < 0:
+            continue
+        share = population.mesh.get_fade_at(row)
+        if share > 0:
+            out[int(item)] = (share, population.mesh.get_fade_complement_at(row))
+    return out
+
+
+def distance(M, i, eye):
+    return float(np.linalg.norm(M[i, :3, 3] - np.asarray(eye)))
+
+
+def check_picture(cover, M, eyes):
+    """Every plant within reach is drawn by the right level, and a hand-over adds up to one."""
+    near, far = (drawn(p) for p in cover.populations)
+    for i in range(len(M)):
+        d = min(distance(M, i, e) for e in eyes)
+        a = near.get(i, (0.0, False))[0]
+        b = far.get(i, (0.0, False))[0]
+        if d < 9.9:
+            assert a == 1.0 and b == 0.0, (i, d, a, b)
+        elif d < 29.8:
+            assert a + b == pytest.approx(1.0, abs=1e-6), (i, d, a, b)
+            if 10.5 < d < 13.5:
+                assert far[i][1] and not near[i][1], "the incoming level takes the complement"
+        elif d > 40.1:
+            assert a == 0.0 and b == 0.0, (i, d, a, b)
+
+
+def test_levels_follow_the_viewpoint():
+    cover, M = make()
+    for eye in [(0.0, 1.6, 0.0), (3.0, 1.6, 1.0), (47.0, 1.6, -31.0), (-95.0, 1.6, 95.0), (0.0, 1.6, 0.0)]:
+        cover.update(eye)
+        check_picture(cover, M, [eye])
+    assert cover.stats["dropped"] == 0
+    assert cover.stats["rows"] < cover.stats["plants"] / 3, "only the plants near the viewpoint hold rows"
+
+
+def test_height_counts_as_distance():
+    cover, M = make()
+    cover.update((0.0, 25.0, 0.0))
+    near, far = (drawn(p) for p in cover.populations)
+    assert not near, "25 m up is past the near level's reach"
+    assert far
+
+
+def test_two_viewpoints_each_get_their_detail():
+    cover, M = make(viewpoints=2)
+    eyes = [(-60.0, 1.6, -60.0), (55.0, 1.6, 40.0)]
+    cover.update(*eyes)
+    check_picture(cover, M, eyes)
+    assert cover.stats["dropped"] == 0
+    with pytest.raises(ValueError):
+        cover.update(eyes[0], eyes[1], (0.0, 1.0, 0.0))
+
+
+def test_a_walk_keeps_rows_in_place():
+    cover, M = make(colours=True)
+    cover.update((0.0, 1.6, 0.0))
+    near = cover.populations[0]
+    before = near.item_row.copy()
+    for k in range(1, 40):
+        cover.update((0.7 * k, 1.6, 0.0))
+    check_picture(cover, M, [(0.7 * 39, 1.6, 0.0)])
+    both = (before >= 0) & (near.item_row >= 0)
+    assert np.array_equal(before[both], near.item_row[both]), "a plant keeps its row while it holds one"
+    # the pooled rows' colours stay close to their plants'
+    held = np.nonzero(near.row_item >= 0)[0]
+    got = np.array([[c.r, c.g, c.b] for c in (near.mesh.get_color_at(int(r)) for r in held[::40])])
+    want = near.colours[near.row_item[held[::40]]]
+    assert np.abs(got - want).mean() < 0.2
+    assert cover.stats["dropped"] == 0
+
+
+def test_a_population_without_reach_keeps_every_row():
+    M = field(side=40.0)
+    cover = GroundCover()
+    cover.add(tp.BoxGeometry(), tp.MeshStandardMaterial(), M)
+    cover.build(tp.Scene())
+    cover.update((500.0, 2.0, 0.0))
+    assert cover.stats["rows"] == len(M)
+    assert len(drawn(cover.populations[0])) == len(M)
+
+
+def test_bad_bands_are_refused():
+    cover = GroundCover()
+    with pytest.raises(ValueError):
+        cover.add(tp.BoxGeometry(), tp.MeshStandardMaterial(), field(side=4.0), fade_out=(5.0, 5.0))
+    with pytest.raises(ValueError):
+        cover.add(tp.BoxGeometry(), tp.MeshStandardMaterial(), field(side=4.0), fade_in=(5.0, 12.0),
+                  fade_out=(10.0, 20.0))
+
+
+def test_a_heavy_mesh_is_kept_from_being_simplified():
+    M = field(side=20.0)
+    scene = tp.Scene()
+    cover = GroundCover()
+    cover.add(tp.BoxGeometry(), tp.MeshStandardMaterial(), M, name="light")                      # 12 triangles
+    cover.add(tp.SphereGeometry(0.1, 24, 16), tp.MeshStandardMaterial(), M, name="heavy")        # over 256
+    cut = tp.MeshStandardMaterial()
+    cut.alpha_test = 0.5                                        # cut-outs are never virtualized
+    cover.add(tp.SphereGeometry(0.1, 24, 16), cut, M, shadows=False, name="cut")
+    cover.build(scene)
+    light, heavy, leaves = cover.meshes
+    assert light.parent.name != "ground_cover" and leaves.parent.name != "ground_cover"
+    assert heavy.parent.name == "ground_cover"
+    assert heavy.ray_cast_shadow is True and light.ray_cast_shadow is None and leaves.ray_cast_shadow is False
