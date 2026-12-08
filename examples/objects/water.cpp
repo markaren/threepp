@@ -14,10 +14,10 @@ using namespace threepp;
 int main() {
 
     Canvas canvas(Canvas::Parameters().title("Water").antialiasing(4));
-    auto renderer = createRenderer(canvas);
-    renderer->checkShaderErrors = true;
-    renderer->toneMapping = ToneMapping::ACESFilmic;
-    renderer->toneMappingExposure = 0.5f;
+    auto renderer = GLRenderer(canvas);
+    renderer.checkShaderErrors = true;
+    renderer.toneMapping = ToneMapping::ACESFilmic;
+    renderer.toneMappingExposure = 0.5f;
 
     auto scene = Scene::create();
     auto camera = PerspectiveCamera::create(55, canvas.aspect(), 1, 2000);
@@ -86,10 +86,10 @@ int main() {
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();
         camera->updateProjectionMatrix();
-        renderer->setSize(size);
+        renderer.setSize(size);
     });
 
-    RendererSettingsUi ui(canvas, *renderer, [&] {
+    RendererSettingsUi ui(canvas, renderer, [&] {
         ImGui::SliderFloat("turbidity", &shaderUniforms.at("turbidity").value<float>(), 0, 20);
         ImGui::SliderFloat("rayleigh", &shaderUniforms.at("rayleigh").value<float>(), 0, 4);
         ImGui::SliderFloat("mieCoefficient", &shaderUniforms.at("mieCoefficient").value<float>(), 0, 0.1);
@@ -113,7 +113,7 @@ int main() {
 
         timeUniform.setValue(t);
 
-        renderer->render(*scene, *camera);
+        renderer.render(*scene, *camera);
 
         ui.render();
     });
