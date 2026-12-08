@@ -22,6 +22,7 @@
 #include "utility/Regulator.hpp"
 
 #include "threepp/extras/imgui/RendererSettings.hpp"
+#include "threepp/objects/Plot.hpp"
 #include "threepp/objects/TextSprite.hpp"
 #include "threepp/threepp.hpp"
 
@@ -47,8 +48,8 @@ namespace {
     // that error.
     constexpr int kInk = 0x1e293b;   // shaft, measured trace, total voltage, text
     constexpr int kMuted = 0x64748b; // ticks and axis labels
-    constexpr int kFace = 0xf1f5f9;  // dial face, chart background
-    constexpr int kGrid = 0xe2e8f0;  // dial track, chart grid
+    constexpr int kFace = 0xf1f5f9;  // dial face
+    constexpr int kGrid = 0xe2e8f0;  // dial track
     constexpr int kTarget = 0x2563eb;// target
     constexpr int kP = 0xf97316;     // error, P term
     constexpr int kI = 0x16a34a;     // I term
@@ -94,10 +95,6 @@ namespace {
         void quad(const Vector2& a, const Vector2& b, const Vector2& c, const Vector2& d) {
             triangle(a, b, c);
             triangle(a, c, d);
-        }
-
-        void rect(float x0, float y0, float x1, float y1) {
-            quad({x0, y0}, {x1, y0}, {x1, y1}, {x0, y1});
         }
 
         // A bar `width` wide along `angle`, from radius r0 out to r1.
@@ -179,45 +176,6 @@ namespace {
         }
     };
 
-    // A polyline drawn as a ribbon of the given width: a 1 px GL line is a
-    // hairline on a high-DPI screen.
-    class Trace {
-
-    public:
-        Trace(size_t points, float width, int color, int order)
-            : width_(width), mesh_(2 * points, makeIndex(points), color, order) {}
-
-        void update(const std::vector<Vector2>& points) {
-            const size_t n = points.size();
-            for (size_t i = 0; i < n; ++i) {
-                // Offset across the direction through the neighbours.
-                const Vector2& prev = points[i > 0 ? i - 1 : i];
-                const Vector2& next = points[i + 1 < n ? i + 1 : i];
-                const Vector2 dir(next.x - prev.x, next.y - prev.y);
-                const float len = std::max(dir.length(), 1e-6f);
-                const Vector2 side(-dir.y / len * width_ / 2, dir.x / len * width_ / 2);
-                mesh_.set(2 * i, points[i].x + side.x, points[i].y + side.y);
-                mesh_.set(2 * i + 1, points[i].x - side.x, points[i].y - side.y);
-            }
-            mesh_.commit();
-        }
-
-        [[nodiscard]] const std::shared_ptr<Mesh>& mesh() const { return mesh_.mesh(); }
-
-    private:
-        float width_;
-        DynamicMesh mesh_;
-
-        static std::vector<unsigned int> makeIndex(size_t points) {
-            std::vector<unsigned int> index;
-            for (unsigned i = 0; i + 1 < points; ++i) {
-                const unsigned l0 = 2 * i, r0 = l0 + 1, l1 = l0 + 2, r1 = l0 + 3;
-                index.insert(index.end(), {r0, r1, l1, r0, l1, l0});
-            }
-            return index;
-        }
-    };
-
     // The motor seen from the front, on a protractor: 0° to the right,
     // counter-clockwise positive, 0° to 180° marked.
     class Dial: public Object3D {
@@ -285,144 +243,6 @@ namespace {
         std::shared_ptr<TextSprite> readout_;
     };
 
-    // The last `seconds` of a few signals, newest at the right, with a legend
-    // of their current values above. The plot's lower-left corner is the
-    // object's origin.
-    class StripChart: public Object3D {
-
-    public:
-        static constexpr float kSampleInterval = 0.02f;// [s] of simulated time
-
-        struct Series {
-            std::string name;
-            int color;
-            float width;
-        };
-
-        struct Axis {
-            double lo, hi;                // plotted range; values beyond it are pinned to the edge
-            double gridFrom, gridTo, step;// horizontal grid lines
-            double labelStep;             // labelled every labelStep from gridFrom
-            std::string unit;             // after labels and legend values
-            const char* valueFormat;      // printf format of a legend value
-        };
-
-        StripChart(const Font& font, float width, float height, float seconds,
-                   Axis axis, const std::vector<Series>& series, bool timeLabels)
-            : width_(width), height_(height), axis_(std::move(axis)),
-              slots_(static_cast<size_t>(seconds / kSampleInterval) + 1),
-              samples_(slots_ * series.size()), points_(slots_) {
-
-            Triangles background;
-            background.rect(0, 0, width, height);
-            add(flatMesh(background.geometry(), kFace, 0));
-
-            Triangles grid;
-            for (double v = axis_.gridFrom; v <= axis_.gridTo + 1e-9; v += axis_.step) {
-                const float y = yOf(v);
-                grid.rect(0, y - 0.0015f, width, y + 0.0015f);
-                if (std::fmod(v - axis_.gridFrom, axis_.labelStep) < 1e-9) {
-                    auto label = makeLabel(font, 0.05f, kMuted, TextSprite::HorizontalAlignment::Right);
-                    label->setText(format("%g", v) + axis_.unit);
-                    label->position.set(-0.02f, y, 0);
-                    add(label);
-                }
-            }
-            for (int s = 0; s <= static_cast<int>(seconds); s += 2) {
-                const float x = width * (1.f - static_cast<float>(s) / seconds);
-                grid.rect(x - 0.0015f, 0, x + 0.0015f, height);
-            }
-            add(flatMesh(grid.geometry(), kGrid, 1));
-
-            if (timeLabels) {
-                const auto timeLabel = [&](const std::string& text, float x) {
-                    auto label = makeLabel(font, 0.05f, kMuted);
-                    label->setText(text);
-                    label->position.set(x, -0.05f, 0);
-                    add(label);
-                };
-                timeLabel(format("-%g s", seconds), 0);
-                timeLabel(format("-%g s", seconds / 2), width / 2);
-                timeLabel("now", width);
-            }
-
-            // Legend above the plot: a swatch, the name and the current value.
-            const float spacing = std::min(0.62f, width / static_cast<float>(series.size()));
-            const float y = height + 0.06f;
-            for (size_t i = 0; i < series.size(); ++i) {
-                const Series& s = series[i];
-                traces_.emplace_back(slots_, s.width, s.color, 2 + static_cast<int>(i));
-                add(traces_.back().mesh());
-
-                const float x = spacing * static_cast<float>(i);
-                Triangles swatch;
-                swatch.rect(x, y - 0.006f, x + 0.05f, y + 0.006f);
-                add(flatMesh(swatch.geometry(), s.color, 2 + static_cast<int>(series.size())));
-
-                auto text = makeLabel(font, 0.05f, kInk, TextSprite::HorizontalAlignment::Left);
-                text->position.set(x + 0.07f, y, 0);
-                add(text);
-                legend_.push_back({s.name, text});
-            }
-
-            reset(std::vector<double>(series.size(), 0.0));
-        }
-
-        // One sample: a value per series, in the axis unit.
-        void push(const std::vector<double>& values) {
-            std::copy(values.begin(), values.end(), samples_.begin() + static_cast<long>(head_ * traces_.size()));
-            head_ = (head_ + 1) % slots_;
-        }
-
-        // Fill the whole history with one sample.
-        void reset(const std::vector<double>& values) {
-            for (size_t i = 0; i < slots_; ++i) {
-                std::copy(values.begin(), values.end(), samples_.begin() + static_cast<long>(i * traces_.size()));
-            }
-            head_ = 0;
-        }
-
-        // Rewrite the traces from the history.
-        void update() {
-            for (size_t k = 0; k < traces_.size(); ++k) {
-                for (size_t i = 0; i < slots_; ++i) {
-                    const size_t slot = (head_ + i) % slots_;// oldest first
-                    points_[i].set(width_ * static_cast<float>(i) / static_cast<float>(slots_ - 1),
-                                   yOf(samples_[slot * traces_.size() + k]));
-                }
-                traces_[k].update(points_);
-            }
-        }
-
-        // The legend shows the newest sample.
-        void updateLegend() {
-            const size_t newest = (head_ + slots_ - 1) % slots_;
-            for (size_t k = 0; k < legend_.size(); ++k) {
-                const double v = samples_[newest * traces_.size() + k];
-                legend_[k].text->setText(legend_[k].name + " " + format(axis_.valueFormat, v) + axis_.unit);
-            }
-        }
-
-    private:
-        struct LegendEntry {
-            std::string name;
-            std::shared_ptr<TextSprite> text;
-        };
-
-        [[nodiscard]] float yOf(double value) const {
-            return height_ * static_cast<float>(std::clamp((value - axis_.lo) / (axis_.hi - axis_.lo), 0.0, 1.0));
-        }
-
-        float width_, height_;
-        Axis axis_;
-        size_t slots_;
-        std::vector<double> samples_;// slots_ x series, a ring buffer of slots
-        size_t head_{};              // the slot the next sample goes in
-        std::vector<Trace> traces_;
-        std::vector<LegendEntry> legend_;
-        std::vector<Vector2> points_;
-    };
-
     // The motor and its controller, stepped at a fixed rate.
     struct Servo {
         DCMotor motor;
@@ -474,37 +294,45 @@ int main() {
     scene.add(content);
 
     auto dial = std::make_shared<Dial>(font);
-    dial->position.y = 0.22f;
-    dial->scale.setScalar(0.8f);
+    dial->position.y = 0.29f;
+    dial->scale.setScalar(0.74f);
     content->add(dial);
 
-    constexpr float chartWidth = 1.87f;
-    auto angleChart = std::make_shared<StripChart>(
-            font, chartWidth, 0.34f, 10.f,
-            StripChart::Axis{-20, 200, 0, 180, 45, 90, kDeg, "%.1f"},
-            std::vector<StripChart::Series>{{"target", kTarget, 0.006f}, {"measured", kInk, 0.008f}},
-            false);
-    angleChart->position.set(-0.87f, -0.42f, 0);
-    content->add(angleChart);
+    // The charts of the last ten seconds, below the dial. The voltage chart is
+    // added first, so it takes the corner and the angle chart stacks above it.
+    PlotOverlay plots;
+    plots.margin = 0;// white on white: the plots' own padding is spacing enough
+    const auto voltagePlot = plots.add({.xLabel = "time [s]", .yLabel = "V", .window = 10, .legendValues = true, .theme = Plot::Theme::light(), .textHeight = 13},
+                                       PlotOverlay::Corner::BottomRight);
+    const auto anglePlot = plots.add({.yLabel = "deg", .window = 10, .legendValues = true, .xTickLabels = false, .theme = Plot::Theme::light(), .textHeight = 13},
+                                     PlotOverlay::Corner::BottomRight);
 
-    auto voltageChart = std::make_shared<StripChart>(
-            font, chartWidth, 0.30f, 10.f,
-            StripChart::Axis{-15, 15, -12, 12, 6, 12, " V", "%+.1f"},
-            std::vector<StripChart::Series>{{"P", kP, 0.006f}, {"I", kI, 0.006f}, {"D", kD, 0.006f}, {"u", kInk, 0.008f}},
-            true);
-    voltageChart->position.set(-0.87f, -0.88f, 0);
-    content->add(voltageChart);
+    anglePlot->setYLimits(-20, 200);
+    const auto targetLine = anglePlot->addSeries("target", Color(kTarget));
+    const auto measuredLine = anglePlot->addSeries("measured", Color(kInk));
 
-    const auto layout = [&](float aspect) {
+    voltagePlot->setYLimits(-15, 15);
+    const auto pLine = voltagePlot->addSeries("P", Color(kP));
+    const auto iLine = voltagePlot->addSeries("I", Color(kI));
+    const auto dLine = voltagePlot->addSeries("D", Color(kD));
+    const auto uLine = voltagePlot->addSeries("u", Color(kInk));
+
+    const auto layout = [&](const WindowSize& size) {
+        const float aspect = size.aspect();
         camera.left = -aspect;
         camera.right = aspect;
         camera.updateProjectionMatrix();
         content->position.x = aspect - 1.08f;
+
+        // The charts follow the window's height, as the dial does.
+        const float unit = static_cast<float>(size.height()) / plots.scale();
+        anglePlot->setSize(1.04f * unit, 0.25f * unit);
+        voltagePlot->setSize(1.04f * unit, 0.285f * unit);
     };
-    layout(canvas.size().aspect());
+    layout(canvas.size());
 
     canvas.onWindowResize([&](WindowSize size) {
-        layout(size.aspect());
+        layout(size);
         renderer->setSize(size);
     });
 
@@ -537,14 +365,16 @@ int main() {
 
         if (ImGui::Button("Reset")) {
             servo.reset();
-            angleChart->reset({0, 0});
-            voltageChart->reset({0, 0, 0, 0});
+            for (const auto& plot : {anglePlot, voltagePlot}) {
+                for (const auto& series : plot->series()) series->clear();
+            }
         }
 
         ImGui::PopItemWidth();
     }, "Motor control");
 
-    constexpr double kStep = 0.001;// [s], the simulation's fixed step
+    constexpr double kStep = 0.001;          // [s], the simulation's fixed step
+    constexpr double kSampleInterval = 0.02;// [s] of simulated time between plotted samples
     double pending = 0;            // simulated time owed to the wall clock
     double nextSample = 0;
     int frame = 0;
@@ -562,22 +392,23 @@ int main() {
             pending -= kStep;
             if (servo.time >= nextSample) {
                 const auto& t = servo.pid.terms();
-                angleChart->push({servo.target * kRadToDeg, servo.motor.position() * kRadToDeg});
-                voltageChart->push({t.p, t.i, t.d, servo.motor.voltage()});
-                nextSample += StripChart::kSampleInterval;
+                targetLine->add(servo.time, servo.target * kRadToDeg);
+                measuredLine->add(servo.time, servo.motor.position() * kRadToDeg);
+                pLine->add(servo.time, t.p);
+                iLine->add(servo.time, t.i);
+                dLine->add(servo.time, t.d);
+                uLine->add(servo.time, servo.motor.voltage());
+                nextSample += kSampleInterval;
             }
         }
 
         dial->update(servo.motor.position(), servo.target);
-        angleChart->update();
-        voltageChart->update();
         if (frame++ % 4 == 0) {// text is rasterized on change: a few times a second is plenty
             dial->setReadout(servo.motor.position());
-            angleChart->updateLegend();
-            voltageChart->updateLegend();
         }
 
         renderer->render(scene, camera);
+        plots.render(*renderer);
         ui.render();
     });
 }

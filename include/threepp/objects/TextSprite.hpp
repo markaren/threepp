@@ -45,6 +45,12 @@ namespace threepp {
 
         [[nodiscard]] TextBox getTextBox() const;
 
+        // Rows of the glyph atlas per line of text (TextBox::Line) or per string
+        // (TextBox::Ink). The default suits a label seen at varying sizes. A
+        // HUD label drawn at its atlas size (worldScale = rows in a camera with
+        // one unit per pixel) has sharp glyphs. 0 returns to the default.
+        void setRasterRows(int rows);
+
         void setText(const std::string& text);
 
         // Alignment controls the sprite pivot (center property).

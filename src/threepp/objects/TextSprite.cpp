@@ -68,13 +68,26 @@ struct TextSprite::Impl {
         if (rasterized_) rasterize();
     }
 
+    void setRasterRows(int rows) {
+        rows = std::max(0, rows);
+        if (rows == rasterRows_) return;
+        rasterRows_ = rows;
+        if (rasterized_) rasterize();
+    }
+
+    // Font::rasterize's pixelHeight.
+    [[nodiscard]] float pixelHeight() const {
+        if (rasterRows_ > 0) return static_cast<float>(rasterRows_);
+        return box_ == TextBox::Line ? linePixels_ : kAtlasPixels;
+    }
+
     void rasterize() {
 
         auto image = createText(text_);
         imgAspect_ = static_cast<float>(image.width()) / static_cast<float>(image.height());
         // TextBox::Ink: the image, whatever its height, is worldScale tall.
         // TextBox::Line: one line of it is, so two lines are twice that.
-        lines_ = box_ == TextBox::Line ? std::max(1.f, static_cast<float>(image.height()) / linePixels_) : 1.f;
+        lines_ = box_ == TextBox::Line ? std::max(1.f, static_cast<float>(image.height()) / pixelHeight()) : 1.f;
 
         const auto material = that->materialAs<MaterialWithMap>();
         material->map->images() = {image};
@@ -97,7 +110,9 @@ struct TextSprite::Impl {
     }
 
     [[nodiscard]] Image createText(const std::string& text) const {
-        return font_.rasterize(text, box_ == TextBox::Line ? linePixels_ : kAtlasPixels, color_, 2, box_);
+        // Small text has few texels per stroke, so its edges are sampled finer.
+        const int supersampling = rasterRows_ > 0 && rasterRows_ < 24 ? 4 : 2;
+        return font_.rasterize(text, pixelHeight(), color_, supersampling, box_);
     }
 
     void setWorldScale(float worldScale) {
@@ -118,6 +133,7 @@ struct TextSprite::Impl {
         color_ = source.color_;
         worldScale_ = source.worldScale_;
         box_ = source.box_;
+        rasterRows_ = source.rasterRows_;
         text_ = source.text_;
         rasterized_ = source.rasterized_;
         font_ = source.font_;
@@ -142,6 +158,7 @@ private:
     Sprite* that;
     Font font_;
     float linePixels_;
+    int rasterRows_{0};// 0: the box's default
     float imgAspect_{1.f};
     float lines_{1.f};
 };
@@ -180,6 +197,10 @@ void TextSprite::setTextBox(TextBox box) {
 
 TextBox TextSprite::getTextBox() const {
     return pimpl_->box_;
+}
+
+void TextSprite::setRasterRows(int rows) {
+    pimpl_->setRasterRows(rows);
 }
 
 void TextSprite::setHorizontalAlignment(HorizontalAlignment h) {

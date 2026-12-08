@@ -3,8 +3,10 @@
 // and SVG -> flat fill and stroke meshes (SVGLoader). FontLoader.default_font() ships an
 // embedded font, so text needs no asset. Pairs with an OrthographicCamera +
 // auto_clear=False overlay pass for HUDs, or place text anywhere in the scene.
+// Line plots (Plot, PlotOverlay) are built from the same pieces.
 #include "bindings.hpp"
 
+#include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 
@@ -17,14 +19,35 @@
 #include "threepp/math/Color.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/Mesh.hpp"
+#include "threepp/objects/Plot.hpp"
 #include "threepp/objects/Text.hpp"
 #include "threepp/objects/TextSprite.hpp"
+#include "threepp/renderers/GLRenderer.hpp"
 
 #include <optional>
+#include <span>
 
 using namespace threepp;
 
 namespace threepp_py {
+
+    static Plot::Options plot_options(const std::string& title, const std::string& xLabel, const std::string& yLabel,
+                                      double window, bool legendValues, float width, float height, const std::string& theme,
+                                      float textHeight, float lineWidth, bool xTickLabels) {
+        if (theme != "dark" && theme != "light") throw py::value_error("Plot theme: 'dark' or 'light'");
+        return {.title = title,
+                .xLabel = xLabel,
+                .yLabel = yLabel,
+                .window = window,
+                .legendValues = legendValues,
+                .xTickLabels = xTickLabels,
+                .width = width,
+                .height = height,
+                .theme = theme == "dark" ? Plot::Theme::dark() : Plot::Theme::light(),
+                .textHeight = textHeight,
+                .lineWidth = lineWidth};
+    }
+
 
     // Turn parsed SVG paths into a Group of flat meshes (z=0), in document order: per
     // element its fill, then one mesh per stroked sub-path, each named after the
@@ -160,9 +183,95 @@ namespace threepp_py {
                 .def("set_text_box", [](TextSprite& t, TextBox b) { t.setTextBox(b); }, py::arg("box"),
                      "What world_scale is the height of: the string's ink, or a line of the font.")
                 .def("get_text_box", [](const TextSprite& t) { return t.getTextBox(); })
+                .def("set_raster_rows", [](TextSprite& t, int rows) { t.setRasterRows(rows); }, py::arg("rows"),
+                     "Rows of the glyph atlas per line. Equal to world_scale in a camera with one unit per "
+                     "pixel, the glyphs are sharp; 0 returns to the default.")
                 .def("set_horizontal_alignment", [](TextSprite& t, TextSprite::HorizontalAlignment a) { t.setHorizontalAlignment(a); }, py::arg("alignment"))
                 .def("set_vertical_alignment", [](TextSprite& t, TextSprite::VerticalAlignment a) { t.setVerticalAlignment(a); }, py::arg("alignment"))
                 .def("get_text", [](const TextSprite& t) { return t.getText(); });
+
+        // ---- Plot + PlotOverlay (flat line plots) -----------------------------
+        using Array = py::array_t<double, py::array::c_style | py::array::forcecast>;
+        const auto span = [](const Array& a) { return std::span<const double>(a.data(), static_cast<size_t>(a.size())); };
+
+        auto plot = py::class_<Plot, Object3D, std::shared_ptr<Plot>>(
+                m, "Plot",
+                "A line plot made of flat meshes and text, drawn by both renderers: grid, ticks, axis labels, "
+                "legend and any number of series. Its units are screen pixels from the lower-left corner of its "
+                "box; PlotOverlay puts plots in the corners of a window. It rebuilds itself when rendered.");
+
+        py::class_<Plot::Series, std::shared_ptr<Plot::Series>>(plot, "Series", "One line of a Plot, from Plot.add_series.")
+                .def("add", &Plot::Series::add, py::arg("x"), py::arg("y"),
+                     "Append a sample. A non-finite y leaves a gap. In a window plot, an x below the last one starts over.")
+                .def("set", [span](Plot::Series& s, const Array& ys) { s.set(span(ys)); }, py::arg("ys"),
+                     "Replace the samples with ys against 0, 1, 2, ...")
+                .def("set", [span](Plot::Series& s, const Array& xs, const Array& ys) {
+                    if (xs.size() != ys.size()) throw py::value_error("Series.set: xs and ys differ in length");
+                    s.set(span(xs), span(ys));
+                }, py::arg("xs"), py::arg("ys"), "Replace the samples with ys against xs.")
+                .def("clear", &Plot::Series::clear)
+                .def("__len__", &Plot::Series::size)
+                .def_property_readonly("name", [](const Plot::Series& s) { return s.name(); });
+
+        plot.def(py::init([](const std::string& title, const std::string& xLabel, const std::string& yLabel, double window,
+                             bool legendValues, float width, float height, const std::string& theme, float textHeight,
+                             float lineWidth, float scale, bool xTickLabels) {
+                     auto options = plot_options(title, xLabel, yLabel, window, legendValues, width, height, theme, textHeight, lineWidth, xTickLabels);
+                     options.scale = scale;
+                     return Plot::create(options);
+                 }),
+                 py::arg("title") = "", py::arg("x_label") = "", py::arg("y_label") = "", py::arg("window") = 0.0,
+                 py::arg("legend_values") = false, py::arg("width") = 420.f, py::arg("height") = 240.f,
+                 py::arg("theme") = "dark", py::arg("text_height") = 15.f, py::arg("line_width") = 2.f, py::arg("scale") = 1.f,
+                 py::arg("x_tick_labels") = true,
+                 "window > 0 shows the last `window` units of x and drops older samples. legend_values puts each "
+                 "series' newest y beside its name. theme: 'dark' or 'light'.")
+                .def("add_series", &Plot::addSeries, py::arg("name") = "", py::arg("color") = py::none(),
+                     "A new line. Without a color it takes the theme's next one.")
+                .def_property_readonly("series", [](const Plot& p) { return p.series(); })
+                .def("set_x_limits", &Plot::setXLimits, py::arg("min"), py::arg("max"))
+                .def("set_y_limits", &Plot::setYLimits, py::arg("min"), py::arg("max"))
+                .def("auto_x_limits", &Plot::autoXLimits)
+                .def("auto_y_limits", &Plot::autoYLimits)
+                .def("x_limits", &Plot::xLimits, "The x range of the drawing as last built.")
+                .def("y_limits", &Plot::yLimits, "The y range of the drawing as last built.")
+                .def("set_size", &Plot::setSize, py::arg("width"), py::arg("height"), "The size of the box, before scale.")
+                .def_property_readonly("width", &Plot::width)
+                .def_property_readonly("height", &Plot::height)
+                .def("update", &Plot::update, "Rebuild the drawing now. Rendering does this.");
+
+        py::enum_<PlotOverlay::Corner>(m, "PlotCorner")
+                .value("TopLeft", PlotOverlay::Corner::TopLeft)
+                .value("TopRight", PlotOverlay::Corner::TopRight)
+                .value("BottomLeft", PlotOverlay::Corner::BottomLeft)
+                .value("BottomRight", PlotOverlay::Corner::BottomRight);
+
+        // render() takes a GLRenderer here; init_vulkan adds the VulkanRenderer overload.
+        py::class_<PlotOverlay>(m, "PlotOverlay",
+                                "Plots in the corners of a window, drawn over what is already in the frame:\n\n"
+                                "    plots = tp.PlotOverlay()\n"
+                                "    angle = plots.add(title='Angle', window=10).add_series('angle')\n"
+                                "    # each frame\n"
+                                "    renderer.render(scene, camera)\n"
+                                "    angle.add(t, value)\n"
+                                "    plots.render(renderer)")
+                .def(py::init([](const std::optional<float>& scale) { return std::make_unique<PlotOverlay>(scale); }),
+                     py::arg("scale") = py::none(), "scale sizes every plot; None takes the display's content scale.")
+                .def("add", [](PlotOverlay& o, PlotOverlay::Corner corner, const std::string& title, const std::string& xLabel,
+                               const std::string& yLabel, double window, bool legendValues, float width, float height,
+                               const std::string& theme, float textHeight, float lineWidth, bool xTickLabels) {
+                    return o.add(plot_options(title, xLabel, yLabel, window, legendValues, width, height, theme, textHeight, lineWidth, xTickLabels), corner);
+                },
+                     py::arg("corner") = PlotOverlay::Corner::TopRight, py::arg("title") = "", py::arg("x_label") = "",
+                     py::arg("y_label") = "", py::arg("window") = 0.0, py::arg("legend_values") = false,
+                     py::arg("width") = 420.f, py::arg("height") = 240.f, py::arg("theme") = "dark",
+                     py::arg("text_height") = 15.f, py::arg("line_width") = 2.f, py::arg("x_tick_labels") = true,
+                     "A new Plot in `corner`; plots that share a corner stack away from it. Arguments as for Plot.")
+                .def("remove", &PlotOverlay::remove, py::arg("plot"))
+                .def_property_readonly("scale", &PlotOverlay::scale)
+                .def_readwrite("margin", &PlotOverlay::margin)
+                .def("render", [](PlotOverlay& o, GLRenderer& renderer) { o.render(renderer); }, py::arg("renderer"),
+                     "Draw the plots. Call each frame, after the scene has been rendered.");
 
         // ---- SVGLoader (SVG -> Group of fill and stroke meshes) ---------------
         py::class_<SVGLoader>(m, "SVGLoader")

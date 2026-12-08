@@ -300,6 +300,13 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   labels as `TextSprite(font, world_scale=h, box=tp.TextBox.Line)`: `h` is then
   the height of a line of the font, so every string has the same glyph size
   and baseline (the default sizes each sprite by its own string's ink).
+- **Line plots**: `PlotOverlay` puts `Plot`s in the corners of the window, over
+  the rendered scene, on both the GL and Vulkan renderers.
+  `plot = plots.add(title="Angle", window=10)`, then
+  `line = plot.add_series("angle")`, `line.add(t, v)` for a scrolling chart or
+  `line.set(xs, ys)` for numpy arrays, and `plots.render(renderer)` after
+  `renderer.render(...)` each frame. With `VulkanRenderer` both calls go inside
+  `canvas.animate` / `canvas.animate_once`.
 - **In-window UI**: `ImguiContext` + the `threepp.imgui` submodule — Dear ImGui
   immediate-mode widgets (window/text/button/slider/checkbox/color/combo/…) for
   control panels. Works on **both** the GL and Vulkan renderers (`tp.HAS_IMGUI`).
