@@ -357,9 +357,10 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   `threepp.cuda_interop` (a mesh's vertex buffers as CUDA arrays an external
   producer writes in place) and `threepp.torch_frames` (the Vulkan renderer's
   images as live torch tensors), both NVIDIA-only; `threepp.terrain_deform`
-  (Sumner/O'Brien/Hodgins deformable ground with a Bekker-Wong bearing, batched
-  in Warp) and `threepp.granular_mpm` (MLS-MPM granular soil with two-way rigid
-  wheel and plate colliders, in Warp); `threepp.urdf` (a URDF straight into a
+  (deformable ground with permanent compaction and a Bekker-Wong bearing, for
+  batched spheres and for lugged tyres, in Warp) and `threepp.granular_mpm`
+  (MLS-MPM granular soil with two-way rigid wheel and plate colliders, in Warp);
+  `threepp.urdf` (a URDF straight into a
   PhysX articulation), `threepp.usd` (the same from a USD robot, in builds with
   `THREEPP_WITH_USD`) and `threepp.rl`. The Warp modules import Warp only on
   first use, so `import threepp` never needs it. `threepp.capture` renders a

@@ -1,12 +1,12 @@
 """A Range Rover driven over Bekker-Wong ground: mud, snow and a packed clay track.
 
 WASD drives a PxVehicle2 Range Rover Evoque down three lanes of deformable
-terrain (threepp.terrain_deform, the Sumner/O'Brien/Hodgins displacement grid
-with a Bekker-Wong bearing and Janosi-Hanamoto shear). The lanes are 48 m long:
-mud on one side, packed snow on the other, a firm clay strip down the middle to
-spawn on and to compare against. The wheels cut ruts, the ruts stay, and the
-soil decides how deep the car sits and how much of the throttle reaches the
-ground.
+terrain (threepp.terrain_deform: a height grid with permanent compaction, a
+Bekker-Wong bearing, and a lugged tyre). The lanes are 48 m long: mud on one
+side, packed snow on the other, a firm clay strip down the middle to spawn on
+and to compare against. The wheels cut ruts with their tread in them, the ruts
+stay and hold the car, wheelspin digs it in, and the soil decides how deep it
+sits and how much of the throttle reaches the ground.
 
     pip install warp-lang
     python warp_mudsnow_drive.py                  # Vulkan if available
@@ -16,7 +16,7 @@ ground.
     python warp_mudsnow_drive.py --bench          # ms/frame, vsync off, headless
     python warp_mudsnow_drive.py --shot --script mud     # one acceptance frame
     python warp_mudsnow_drive.py --shot --script cine    # the cinematic frame
-    python warp_mudsnow_drive.py --cell 0.08 --width 6   # cheaper ground
+    python warp_mudsnow_drive.py --cell 0.04 --width 6   # cheaper ground
     python warp_mudsnow_drive.py --no-lane-color         # flat lane materials
     python warp_mudsnow_drive.py --gravel                # the fourth lane: two-way grains
     python warp_mudsnow_drive.py --gravel --frames 600   # honest windowed fps, then exit
@@ -88,7 +88,7 @@ The ground is a road, not a plane
 ---------------------------------
 One analytic profile, `base(x, z)`, is the height of every drivable surface in
 the yard: the three lanes get it as their DeformableTerrain `init_height` (which
-the constructor copies into `grade`, the datum the road override already reads),
+the constructor keeps as the ground a reset returns to),
 the apron mesh is drawn from it, and the apron's static PhysX trimesh collider
 is cooked from the same vertices. Nothing samples a second opinion, so there is
 no surface in the yard that disagrees with another about where the ground is.
@@ -110,10 +110,9 @@ suspension force. Measured: cruising up the 5 % climb out of the spawn dip at
 same amount MORE on the way down.
 
 It is smooth, not a ringing loop (per-frame jounce is monotone, sd is a tenth of
-the mean), and it is self-consistent -- z_eq is inverted from the load PhysX
-reports, so the module's bearing at that depth still matches it and the panel's
-Bekker-vs-PhysX column is unaffected. What it costs is absolute sinkage: the
-car rides ~15 mm shallower uphill and deeper downhill than the soil says. The
+the mean). What it costs is absolute sinkage, since the soil is asked to carry
+the load PhysX reports: the car rides ~15 mm shallower uphill and deeper
+downhill than the soil says. The
 fix is one line of C++ and a wider override API (pass the road's own vertical
 velocity into `s.velocity` instead of zero); it is deliberately NOT worked
 around here, because every Python-side workaround is a lie about where the
@@ -128,53 +127,33 @@ tires, no suspension. So the split is:
 
   * PhysX keeps the WHOLE vehicle: suspension, tire model, sticky tires,
     substeps, load transfer. Untouched.
-  * The road its suspension sees is Bekker's. Per wheel, per frame, we invert
-    the Bekker bearing integral for the current wheel load W and hand the
-    suspension a plane at `grade - z_eq(W)` (PhysxVehicle.set_road_override).
-    The wheel rides IN the ground by exactly the sinkage the load dictates.
-  * The friction the tire model gets is Mohr-Coulomb's:
-    mu = (c*A(z_eq) + tan_phi*W) / W -- about 0.37 in mud, 0.40 in snow and
-    0.75 on clay, against the 2.0 of the C++ demo's asphalt. That difference IS
-    the driving experience.
-  * The terrain module carves the ruts: the wheels are its collider spheres, fed
-    the contact-patch slip velocity, so the prints follow the wheels and the
-    module's own Janosi state is live for the panel.
+  * The road its suspension sees is the soil's. Per wheel, per frame, the soil
+    module finds the height at which the ground under the tyre, as it is now,
+    carries the wheel's load (DeformableTerrain.support) and the suspension is
+    handed a plane there (PhysxVehicle.set_road_override). A rut, a berm or a
+    dug hole is therefore felt, not just drawn.
+  * The friction the tire model gets is Mohr-Coulomb's over the contact the
+    same solve found: mu = (c*A + tan_phi*W) / W.
+  * The module then presses the ground under the tyres (DeformableTerrain.roll):
+    the rut with its tread, the berm beside it, and, where a wheel slips, soil
+    dug out and thrown behind. Sinking while spinning is nothing but that.
   * EXCEPT on the gravel lane (--gravel), where none of the above runs: MPM
-    grains replace the Bekker inversion, the Mohr-Coulomb mu, the motion
-    resistance and the dig factor, wheel by wheel. The audit below is the
-    Bekker lanes'; the gravel lane's own one-channel rule is at "the gravel
-    lane".
+    grains replace it, wheel by wheel. The audit below is the soft lanes'; the
+    gravel lane's own one-channel rule is at "the gravel lane".
 
-Double-count audit -- what the soil model applies and what it only reports:
+Double-count audit -- what of the soil's force is applied, and by whom:
 
-    bearing (module)   NOT applied. PhysX's suspension carries the car; the
-                       module's Bekker force would be the same load a second
-                       time. It is displayed instead, next to the PhysX
-                       suspension load, and the two agreeing to a few percent
-                       is the point of the middle panel.
-    shear (module)     NOT applied. The tire model does traction, under the
-                       Mohr-Coulomb mu ceiling we hand it -- which saturates at
-                       the same c*A + tan_phi*W the module's Janosi law does.
-                       Displayed as traction utilisation.
-    motion resistance  APPLIED, via add_force_at_pos: Bekker's compaction
-                       resistance (the work of making the rut) plus the
-                       first-order bulldozing wedge, opposing the wheel's FULL
-                       horizontal travel -- a sideways slide ploughs soil too.
-                       PhysX has no notion of either, so there is nothing to
-                       double-count: this is why soft ground bleeds speed and a
-                       slide dies instead of sailing.
-    slip sinkage       APPLIED, through the road override: a spinning wheel
-                       excavates, so the effective sinkage is z_eq scaled by a
-                       dig factor that follows slip with a ~0.6 s time constant.
-                       Floor it in mud and the wheel digs to where the motion
-                       resistance exceeds the traction ceiling -- stuck -- and
-                       easing off lets the dig relax and the car creep out.
-                       Standard terramechanics (slip sinkage), and the whole
-                       mud-driving skill loop. NOTE: the Bekker-vs-PhysX panel
-                       is an identity only while dig ~ 1 -- a dug-in wheel sits
-                       deliberately below static equilibrium, and the panel
-                       then shows the module's excess bearing at that depth.
-    suction, grade     module-internal; they shape the grid the wheels then read.
+    vertical           NOT applied. PhysX's suspension carries the car, on the
+                       road at the height where the soil would.
+    traction           NOT applied. The tire model does it, under the
+                       Mohr-Coulomb mu ceiling we hand it.
+    fore and aft       APPLIED, via add_force_at_pos, and only against the
+                       wheel's travel: the wall of soil ahead of it. This is
+                       the rolling resistance, and what holds a dug-in car.
+    sideways           APPLIED the same way: a rut's walls steer the wheel, and
+                       a slide ploughs into them.
+    the wedge ahead    APPLIED, against the travel: Bekker's bulldozing, which
+                       a height field under the tyre cannot show.
 
 Keep that split. Applying the module's bearing or shear on top of PhysX's would
 double the load the car already carries.
@@ -194,7 +173,7 @@ import torch
 import warp as wp
 
 import threepp as tp
-from threepp.terrain_deform import MATERIALS, DeformableTerrain
+from threepp.terrain_deform import MATERIALS, DeformableTerrain, Tyre
 from threepp import granular_mpm as gm
 import evoque_rig
 from warp_common import (DensitySurface, cli_arg, encode_png_sequence, find_ffmpeg,
@@ -211,7 +190,8 @@ BENCH = "--bench" in sys.argv
 FILM = "--film" in sys.argv          # the scripted film; see "the film" at the bottom
 SHOT_TIME = cli_arg("--shot", 8.0, float)
 WIDTH, HEIGHT = parse_size(cli_arg("--size", "1600x900", str))
-CELL = cli_arg("--cell", 0.05, float)
+CELL = cli_arg("--cell", 0.02, float)     # the soft lanes' ground; the tread needs it
+GRAIN_CELL = 0.05                         # the gravel lane's far field, drawn only
 LANE_LEN = cli_arg("--length", 48.0, float)
 LANE_W = cli_arg("--width", 8.0, float)
 OUT_DIR = cli_arg("--out-dir", ".", str)
@@ -261,6 +241,7 @@ DT = 1.0 / 60.0
 R_WHEEL = 0.40                    # PhysX wheel radius, and the collider sphere
 CHASSIS_MASS = 1500.0
 REST_LOAD = CHASSIS_MASS * 9.81 / 4.0
+TYRE = Tyre(radius=R_WHEEL, half_width=0.12)
 
 # --- the yard -----------------------------------------------------------------
 # 48 m of lane along x, three strips across z. The terrain module works in its
@@ -268,7 +249,7 @@ REST_LOAD = CHASSIS_MASS * 9.81 / 4.0
 # so a lane's module-y is the NEGATIVE of its world z.
 
 X0, X1 = -0.5 * LANE_LEN, 0.5 * LANE_LEN
-NX = int(round((X1 - X0) / CELL)) + 1
+NX = int(round((X1 - X0) / GRAIN_CELL)) + 1   # the gravel lane's columns
 
 CLAY_W = 4.0
 # The gravel lane sits beyond the mud lane's post line, 5 m wide: past the posts
@@ -283,25 +264,19 @@ LANE_Z = {"mud": (0.5 * CLAY_W, 0.5 * CLAY_W + LANE_W),
           "gravel": GRAVEL_Z}
 
 # The presets are calibrated to a 5 cm Spot foot; the bearing numbers carry
-# straight over to a 40 cm wheel (a 3.7 kN corner sits 22 mm into clay, 55 mm
-# into mud, 64 mm into snow, which is what those materials do to a light 4x4).
-# The one thing that does not carry over is the grade relaxation: at 0.15 /s a
-# rut forgets it is a rut in about seven seconds, and a car comes back around
-# for a second lap long before that. Slowed to 0.02 /s, the mud and snow ruts
-# hold their datum for a minute, which is what makes the second pass ride in
-# its own tracks instead of digging a fresh sinkage below them.
-MATS = {"mud": replace(MATERIALS["mud"], grade_rate=0.02),
-        "snow": replace(MATERIALS["snow"], grade_rate=0.02),
+# straight over to a 24 cm tyre (rolling, a 3.7 kN corner sits 22 mm into clay,
+# 86 mm into mud, 76 mm into snow, which is what those materials do to a 4x4).
+MATS = {"mud": MATERIALS["mud"],
+        "snow": MATERIALS["snow"],
         "clay": MATERIALS["clay"],
         # Crushed aggregate, as a Bekker preset: the sand family with a graded
-        # gravel's numbers. NOTHING drives on it any more -- the gravel lane is
-        # carried by MLS-MPM grains (see "the gravel lane") -- it survives as
-        # the material of the lane's DeformableTerrain, whose grid is only the
-        # far field the strips draw, written from the grains every step.
+        # gravel's numbers. NOTHING drives on it -- the gravel lane is carried
+        # by MLS-MPM grains (see "the gravel lane") -- it survives as the
+        # material of the lane's DeformableTerrain, whose grid is only the far
+        # field the strips draw, written from the grains every step.
         "gravel": replace(MATERIALS["sand"], n=1.1, k_c=1.2e3, k_phi=6.5e6,
                           cohesion=0.7e3, tan_phi=0.70, janosi_K=0.025,
-                          tan_repose=0.78, compression=0.08, flow_rate=0.14,
-                          grade_rate=0.40)}
+                          tan_repose=0.78, compression=0.08, slump=0.0105)}
 
 SURROUND_R = 320.0                # to the rim of the world
 APRON_R = 62.0                    # the drivable yard: flat-ISH, and it is a road
@@ -310,12 +285,11 @@ APRON_R = 62.0                    # the drivable yard: flat-ISH, and it is a roa
 # --- the road ------------------------------------------------------------------
 # ONE analytic profile, `base(x, z)` metres above the yard datum, and EVERY
 # drivable surface samples it: the two soft lanes (as their DeformableTerrain
-# init_height, which the constructor also copies into `grade`, so the road
-# override already reads it), the clay strip, the apron mesh, and the apron's
+# init_height), the clay strip, the apron mesh, and the apron's
 # static trimesh collider. Two surfaces are never allowed to disagree about
-# where the ground is -- that is the whole architecture of this section, and it
-# is why the coupling loop needed no change at all: the suspension reads
-# `grade - z_eq` exactly as before, and grade now has a road in it.
+# where the ground is -- that is the whole architecture of this section: the
+# suspension rides on the soil's own surface, and the road is what that surface
+# starts as.
 #
 # Longitudinal swells run ALONG the lanes (x), because that is the axis you
 # drive: three cosines anchored so x = SPAWN_X sits in the bottom of a dip
@@ -456,7 +430,7 @@ def base(x, z):
     return h * (1.0 - smoothstep(FADE_R[0], FADE_R[1], np.hypot(x, z)))
 
 
-def ride_y(x, z, over=1.05):
+def ride_y(x, z, over=0.97):
     """Spawn height at (x, z): the road plus the chassis' resting ride height."""
     return float(base(x, z)) + over
 
@@ -464,108 +438,17 @@ def ride_y(x, z, over=1.05):
 SPAWN_POS = tp.Vector3(SPAWN_X, ride_y(SPAWN_X, 0.0), 0.0)
 SPAWN_ROT = tp.Quaternion().set_from_axis_angle(tp.Vector3(0, 1, 0), math.pi / 2)
 
-# Motion-resistance coefficients. Bulldozing: the fraction of (frontal patch
-# area x bearing pressure) pushed as the soil wedge -- around 460 N per wheel in
-# mud and 830 N in snow at static sinkage. Compaction: Bekker's rut-making work
-# (k_c + 2b*k_phi) * z^(n+1) / (n+1), scaled so that mud cruise costs ~0.18 g
-# total -- enough that a slide dies and a coast bleeds off, while leaving
-# ~0.18 g of traction margin to actually drive with (the mud ceiling is 0.37 g).
-C_BULLDOZE = 0.5
-C_COMPACT = 0.35
-# The wedge cannot push harder than the material can bear before it FAILS --
-# snow crushes at a few tens of kPa. Without this cap snow's n=1.6 makes the
-# wedge pressure explode with depth (~120 kPa dug-in) and the lane is
-# undrivable at its own static sinkage. Mud's cap is above anything reachable.
-P_BULLDOZE_CAP = {"mud": 8.0e4, "snow": 3.5e4, "clay": 1.0e9}
-
-# Slip sinkage: a spinning wheel excavates. The effective sinkage is
-# z_eq * dig, where dig follows 1 + K_DIG * min(scrub / SCRUB_REF, 1) with a
-# DIG_TAU time constant -- digging in is excavation, not instant, and so is
-# climbing back out when you ease off. The driver is the contact patch's scrub
-# SPEED, not the slip ratio: any launch from rest has ratio ~1, but a gentle
-# launch scrubs ~1 m/s and barely digs, while wheelspin scrubs 10-25 m/s and
-# buries the wheel. DIG_MAX caps the hole at a physical fraction of the wheel.
-# At full spin in mud the resistance at DIG_MAX exceeds the mu*W traction
-# ceiling: genuinely stuck until the dig relaxes. Clay barely digs.
-SCRUB_DEAD = 1.5                  # m/s below which a wheel compacts, not digs --
-                                  # without this dead zone the car can chicken-and-
-                                  # egg itself stuck: drag keeps it slow, slow keeps
-                                  # scrub up, scrub keeps the dig (and drag) up.
-SCRUB_REF = 5.0                   # m/s of scrub PAST the dead zone for full rate
-# (Gravel has no dig factor: its slip sinkage is the grains' own.)
-K_DIG = {"mud": 1.6, "snow": 1.3, "clay": 0.2}
-DIG_MAX = {"mud": 2.5, "snow": 2.2, "clay": 1.3}
-DIG_TAU = 0.6                     # seconds
-DRAG_CAP_FRAC = 1.5               # per-wheel drag cap, x wheel load (stability)
+DRAG_CAP_FRAC = 1.5               # per-wheel soil-force cap, x wheel load (stability)
+# The wedge of soil shoved ahead of a wheel, which the footprint under it does
+# not see: this fraction of (sinkage x tyre width x bearing pressure). It is
+# most of what soft ground takes from the car's speed -- and speed is what takes
+# the steering away on 0.3 of grip. The wedge cannot push harder than the soil
+# can bear before it fails (snow crushes at a few tens of kPa).
+C_BULLDOZE = 0.4
+P_BULLDOZE_CAP = {"mud": 8.0e4, "snow": 7.0e4, "clay": 1.0e9}
 
 RIGID_Y = -0.03                   # the packed ground the lanes sit on
 FALLBACK_MU = evoque_rig.TYRE_MU  # 1.1; see the vehicle below
-
-
-# --- Bekker inversion ----------------------------------------------------------
-
-
-def bekker_table(mat, radius=R_WHEEL, cell=CELL, z_max=0.30, n=241):
-    """W(z) and contact area A(z) for a sphere pressed z into flat ground.
-
-    The SAME discrete sum the terrain module's imprint kernel evaluates -- one
-    cell of the grid at a time, the chord half-width b floored at a cell, the
-    pressure (k_c/b + k_phi) * z^n over the cell area -- so inverting this table
-    lands the wheel at exactly the depth where the module's own bearing balances
-    the load, and the panel's Bekker-vs-PhysX column agrees by construction
-    rather than by fitting. Closed forms for the same integral do not: the
-    b-floor and the grid quantisation are both worth several percent at these
-    depths.
-    """
-    zs = np.linspace(0.0, z_max, n)
-    m = int(math.ceil(radius / cell)) + 2
-    g = np.arange(-m, m + 1) * cell
-    dx, dy = np.meshgrid(g, g, indexing="ij")
-    d2 = dx * dx + dy * dy
-    load = np.zeros(n)
-    area = np.zeros(n)
-    for i, z in enumerate(zs):
-        # Height of the sphere's lower surface over each cell, +BIG outside it.
-        bottom = np.where(d2 < radius * radius,
-                          (radius - z) - np.sqrt(np.maximum(radius * radius - d2, 0.0)),
-                          1.0e9)
-        zc = np.maximum(-bottom, 0.0)
-        b = np.sqrt(np.maximum(zc * (2.0 * radius - zc), cell * cell))
-        p = (mat.k_c / b + mat.k_phi) * np.power(zc, mat.n)
-        load[i] = float((p * cell * cell).sum())
-        area[i] = float((zc > 0.0).sum()) * cell * cell
-    return zs, load, area
-
-
-LUT = {k: bekker_table(m) for k, m in MATS.items()}
-
-
-def sinkage(lane, w):
-    """(z_eq, mu) for wheel load `w` on `lane`."""
-    zs, load, area = LUT[lane]
-    m = MATS[lane]
-    z = float(np.interp(w, load, zs))
-    a = float(np.interp(z, zs, area))
-    return z, (m.cohesion * a + m.tan_phi * w) / max(w, 1.0)
-
-
-def motion_resistance(lane, z):
-    """Soil drag (N) for a wheel travelling at sinkage z: compaction + bulldozing.
-
-    Compaction is Bekker's rut-making work per unit distance,
-    (k_c + w_eff*k_phi) * z^(n+1) / (n+1) -- the energy that went into the print
-    you can see behind the car. Bulldozing is the wedge ahead of the wheel, 2b
-    wide and z deep, pushed at the bearing pressure the wheel is generating.
-    Both grow superlinearly in z, which is what makes slip sinkage a trap: dig
-    twice as deep and the drag roughly triples.
-    """
-    if z <= 1.0e-4:
-        return 0.0
-    m = MATS[lane]
-    b = math.sqrt(max(z * (2.0 * R_WHEEL - z), CELL * CELL))
-    p = min((m.k_c / b + m.k_phi) * z ** m.n, P_BULLDOZE_CAP[lane])
-    compact = C_COMPACT * (m.k_c + 2.0 * b * m.k_phi) * z ** (m.n + 1.0) / (m.n + 1.0)
-    return compact + C_BULLDOZE * z * 2.0 * b * p
 
 
 # --- the ground ----------------------------------------------------------------
@@ -576,47 +459,29 @@ if device == "cpu":
 
 terrain = {}
 BASE_GRID = {}                    # the road, on each lane's own grid
-BASE_T = {}                       # ...and on the device, for T
 for name in LANES:
     z0, z1 = LANE_Z[name]
-    ny = int(round((z1 - z0) / CELL)) + 1
+    cell = GRAIN_CELL if name == "gravel" else CELL
+    nx = int(round((X1 - X0) / cell)) + 1
+    ny = int(round((z1 - z0) / cell)) + 1
     # The module works in (x, y, height) with y = -world z, so grid point (i, j)
-    # is world (X0 + i*cell, z1 - j*cell). init_height goes into BOTH h and the
-    # bearing datum `grade`, which is what the road override reads -- so this one
-    # array is the whole of "the suspension drives on the profile".
-    gx = (X0 + np.arange(NX) * CELL)[:, None]
-    gz = (z1 - np.arange(ny) * CELL)[None, :]
+    # is world (X0 + i*cell, z1 - j*cell).
+    gx = (X0 + np.arange(nx) * cell)[:, None]
+    gz = (z1 - np.arange(ny) * cell)[None, :]
     BASE_GRID[name] = np.ascontiguousarray(base(gx, gz)[None], np.float32)
-    terrain[name] = DeformableTerrain((X0, -z1), CELL, (NX, ny), K=1,
+    terrain[name] = DeformableTerrain((X0, -z1), cell, (nx, ny), K=1,
                                       material=MATS[name], device=device, c_max=4,
                                       init_height=BASE_GRID[name])
-    BASE_T[name] = torch.from_numpy(BASE_GRID[name]).to(device)
     print(f"  {name:5s} {terrain[name]}")
 cells = sum(t.nx * t.ny for t in terrain.values())
 print(f"  {cells:,} cells total")
-
-
-def bilinear(t, flat, x, y):
-    """Bilinear lookup into one of a terrain's [K, nx, ny] grids, [K, P] in/out.
-
-    DeformableTerrain.heights() is this against `h`; the coupling wants the same
-    gather against `grade`, because the road we hand the suspension is measured
-    from the bearing datum, not from whatever the last pass left on the surface.
-    """
-    fx = ((x - t.origin_t[:, 0:1]) / t.cell).clamp(0.0, t.nx - 1.0001)
-    fy = ((y - t.origin_t[:, 1:2]) / t.cell).clamp(0.0, t.ny - 1.0001)
-    ix, iy = fx.long(), fy.long()
-    tx, ty = fx - ix, fy - iy
-    gat = lambda a, b: flat.gather(1, a * t.ny + b)                     # noqa: E731
-    return ((1 - tx) * (1 - ty) * gat(ix, iy) + tx * (1 - ty) * gat(ix + 1, iy)
-            + (1 - tx) * ty * gat(ix, iy + 1) + tx * ty * gat(ix + 1, iy + 1))
 
 
 def lane_at(x, z):
     """The lane under world (x, z), or None -- and None PAST THE LANE ENDS in x
     too, or a car that leaves the far end of the strip would carry soft-ground
     handling (and its drag) onto the rigid ground forever."""
-    if not (X0 <= x <= X0 + (NX - 1) * CELL):
+    if not (X0 <= x <= X1):
         return None
     for name in LANES:
         lo, hi = LANE_Z[name]
@@ -678,23 +543,23 @@ if not GL and not tp.vulkan_available():
 
 canvas = tp.Canvas("threepp x warp - mud & snow drive", width=WIDTH, height=HEIGHT,
                    antialiasing=AA, vsync=VSYNC, headless=SHOT or BENCH or FILM)
-renderer = tp.GLRenderer(canvas) if GL else tp.VulkanRenderer(canvas)
+# A headless render() draws three frames to settle a readback; --bench times one.
+renderer = (tp.GLRenderer(canvas) if GL else
+            tp.VulkanRenderer(canvas, flush_frames=1 if BENCH else 3))
 if GL:
     renderer.shadow_map_enabled = True
 renderer.tone_mapping = tp.ToneMapping.ACESFilmic
 renderer.tone_mapping_exposure = 0.95
 
 scene = tp.Scene()
-# The backdrop IS the haze: background and fog the same warm grey-brown, so the
-# far hills dissolve into it and there is no horizon LINE anywhere to fight the
-# yard for attention (warp_mudsnow_mpm.py does the same at 1/100 the scale).
-# Global fog, not a per-material one -- some Vulkan paths ignore those.
+# The backdrop IS the haze: far hills dissolve into it and there is no horizon
+# LINE anywhere to fight the yard for attention (warp_mudsnow_mpm.py does the
+# same at 1/100 the scale). Global fog, not a per-material one -- some Vulkan
+# paths ignore those.
 HAZE = 0x3a3329
-# The Vulkan pipeline auto-exposes this dusk up ~4x, so the authored haze
-# reads as a pale warm sky on screen; GL has no auto-exposure and clears the
-# background raw. Author the GL sky at the value the filmic frame actually
-# shows (sampled off the Vulkan acceptance still), so the design -- ground
-# dissolving into the haze, no horizon line anywhere -- survives the backend.
+# On Vulkan the sky that is DRAWN is the dusk dome below (auto-exposure lifts
+# it to a pale warm haze). GL has no auto-exposure and clears a colour raw, so
+# its sky is authored at the value the Vulkan frame shows.
 SKY = 0xe6d8c4 if GL else HAZE
 scene.background = SKY
 scene.set_fog(SKY, 55.0, 300.0)
@@ -709,7 +574,9 @@ scene.set_fog(SKY, 55.0, 300.0)
 # face of every rut wall and hides its shadow, while a key from beyond throws
 # each shadow toward the lens. Same relief, twice the contrast.
 SUN_DIR = (-9.0, 8.5, 34.0)
-scene.add(tp.HemisphereLight(0xc4cfdc, 0x39352e, 0.80))
+# Hemisphere intensity is irradiance (three.js units). The Vulkan frame was lit
+# with pi times GL's fill, and keeps it.
+scene.add(tp.HemisphereLight(0xc4cfdc, 0x39352e, 0.80 if GL else 0.80 * math.pi))
 sun = tp.DirectionalLight(0xffdca8, 4.0)
 sun.position.set(*SUN_DIR)
 sun.cast_shadow = True
@@ -753,6 +620,8 @@ try:
     import tempfile
     scene.environment = tp.RGBELoader().load(make_dusk_hdr(
         os.path.join(tempfile.gettempdir(), "threepp_mudsnow_drive_sky.hdr"), SUN_DIR))
+    if not GL:
+        scene.background = scene.environment
 except Exception as e:                              # noqa: BLE001 - garnish only
     print(f"  note: no environment ({e})")
 
@@ -797,54 +666,51 @@ LANE_GRAIN = {"mud": (1.4, 0.22), "snow": (5.5, 0.13), "clay": (2.4, 0.19),
               "gravel": (3.6, 0.26)}
 
 
-# A lane is drawn as a row of STRIPS, not one mesh, and the ground is published
-# through the plain attribute path by default. The strips are a real choice:
-# the host route republishes only the strips a wheel touched (Strip.publish),
-# and 16 m of lane is the granularity that makes that cheap. `--interop` stays
-# opt-in only because the host route runs everywhere -- the zero-copy path
-# needs an NVIDIA driver on the other end of the export.
+# A lane is drawn as TILES (still called strips), not one mesh, and the ground is
+# published through the plain attribute path by default: only the tiles a wheel
+# touched are republished (publish_ground), and at 2 cm a whole lane is a million
+# vertices. `--interop` stays opt-in only because the host route runs everywhere
+# -- the zero-copy path needs an NVIDIA driver on the other end of the export.
 #
-# (Historical note: both routes used to be capped by a VulkanRenderer defect --
-# enable_vertex_interop left the RT-side GeometryDescs pointing at the freed
-# buffers of the record it swaps out at arm time, which read as a >65k-vertex
-# "ceiling" and a device loss once a lane had been driven on. Fixed in
-# VulkanCoreGeometry.cpp (the desc republish in enableVertexInterop); merged
-# 154k-vertex lanes now arm and drive fine, so MAX_INTEROP_VERTS is a strip
-# granularity knob, not a correctness limit.)
-#
-# Strips share their boundary column so there is no seam, and take their
-# normals from the FULL grid so the shading crosses the joins too.
-MAX_INTEROP_VERTS = 60_000
+# Tiles share their boundary rows so there is no seam, and take their normals
+# from the FULL grid so the shading crosses the joins too.
+TILE = 2.4                        # metres a side
+REACH = 0.85                      # how far from a hub the ground can change in a step
 
 
 @wp.kernel
-def strip_surface(h: wp.array3d(dtype=float),
-                  i0: int, ox: float, oy: float, cell: float, z0: float,
-                  gfreq: float, gamp: float, gseed: int,
+def strip_surface(h: wp.array3d(dtype=float), tread: wp.array3d(dtype=float),
+                  tiles: wp.array2d(dtype=int),     # [m, 4] first column, row, columns, rows
+                  ox: float, oy: float, cell: float, z0: float,
+                  gfreq: float, gamp: float, gseed: int, stride: int,
                   pos: wp.array(dtype=wp.vec3),
                   nrm: wp.array(dtype=wp.vec3)):
-    """terrain_deform's `surface` kernel over one column range of the grid.
+    """terrain_deform's `surface` kernel over `m` tiles of the grid at once, tile k
+    written from `k * stride` on.
 
     Same y-up map ((x, y, height) -> (x, height, -y), a proper rotation, so the
     index buffer's winding still faces out) and the same central-difference
     normal -- but the difference reads the whole grid while the write is
-    strip-local, which is what makes the seam between two strips invisible.
+    tile-local, which is what makes the seam between two tiles invisible.
 
     Plus the grain (see LANE_GRAIN): the material's micro-slope, added to the
     grid's own slope before the normal is built, because grain IS extra slope.
     Shading only -- the position written is exactly the grid's, so the ground
     the camera sees is still the ground the wheels read.
     """
-    s, j = wp.tid()
-    i = i0 + s
+    k, s, r = wp.tid()
+    if s >= tiles[k, 2] or r >= tiles[k, 3]:
+        return
+    i = tiles[k, 0] + s
+    j = tiles[k, 1] + r
     nx = h.shape[1]
     ny = h.shape[2]
     ia = wp.min(i + 1, nx - 1)
     ib = wp.max(i - 1, 0)
     ja = wp.min(j + 1, ny - 1)
     jb = wp.max(j - 1, 0)
-    dhx = (h[0, ia, j] - h[0, ib, j]) / (float(ia - ib) * cell)
-    dhy = (h[0, i, ja] - h[0, i, jb]) / (float(ja - jb) * cell)
+    dhx = (h[0, ia, j] + tread[0, ia, j] - h[0, ib, j] - tread[0, ib, j]) / (float(ia - ib) * cell)
+    dhy = (h[0, i, ja] + tread[0, i, ja] - h[0, i, jb] - tread[0, i, jb]) / (float(ja - jb) * cell)
     gx = (ox + float(i) * cell) * gfreq
     gy = (oy + float(j) * cell) * gfreq
     d = float(0.5)
@@ -858,31 +724,31 @@ def strip_surface(h: wp.array3d(dtype=float),
     dhx += ga * (wp.noise(st, wp.vec2(bx + d, by)) - wp.noise(st, wp.vec2(bx - d, by)))
     dhy += ga * (wp.noise(st, wp.vec2(bx, by + d)) - wp.noise(st, wp.vec2(bx, by - d)))
     n = wp.normalize(wp.vec3(-dhx, -dhy, 1.0))
-    t = s * ny + j
-    pos[t] = wp.vec3(ox + float(i) * cell, z0 + h[0, i, j], -(oy + float(j) * cell))
+    t = k * stride + s * tiles[k, 3] + r
+    pos[t] = wp.vec3(ox + float(i) * cell, z0 + h[0, i, j] + tread[0, i, j],
+                     -(oy + float(j) * cell))
     nrm[t] = wp.vec3(n[0], n[2], -n[1])
 
 
 class Strip:
-    """One column range of a lane as a threepp mesh, published device-side."""
+    """One tile of a lane as a threepp mesh, published device-side."""
 
-    def __init__(self, terrain, material, i0, ncol, base0, grain=(1.0, 0.0), name=""):
+    def __init__(self, terrain, material, i0, ncol, j0, nrow, base0, grain=(1.0, 0.0), name=""):
         self.t = terrain
-        self.i0 = i0
-        self.ncol = ncol
+        self.i0, self.j0 = i0, j0
+        self.ncol, self.nrow = ncol, nrow
         self.gfreq, self.gamp = grain
-        ny = terrain.ny
-        self.n = ncol * ny
+        self.n = ncol * nrow
         self.ox, self.oy = (float(v) for v in terrain.origin_np[0])
-        gi, gj = np.meshgrid(np.arange(i0, i0 + ncol), np.arange(ny), indexing="ij")
+        gi, gj = np.meshgrid(np.arange(i0, i0 + ncol), np.arange(j0, j0 + nrow), indexing="ij")
         # Seeded with the ROAD, not with the datum: the first render happens
-        # before any strip is armed or published, and a flat lane for one frame
+        # before any tile is armed or published, and a flat lane for one frame
         # is a flat lane in a saved still.
         p0 = np.stack([self.ox + gi * terrain.cell,
-                       terrain.z0 + base0[i0:i0 + ncol, :],
+                       terrain.z0 + base0[i0:i0 + ncol, j0:j0 + nrow],
                        -(self.oy + gj * terrain.cell)], axis=-1)
-        a = ((gi[:-1, :-1] - i0) * ny + gj[:-1, :-1]).ravel()
-        faces = np.stack([a, a + ny, a + ny + 1, a, a + ny + 1, a + 1],
+        a = ((gi[:-1, :-1] - i0) * nrow + gj[:-1, :-1] - j0).ravel()
+        faces = np.stack([a, a + nrow, a + nrow + 1, a, a + nrow + 1, a + 1],
                          axis=1).astype(np.uint32)
         self.geometry = tp.BufferGeometry()
         self.geometry.set_attribute("position",
@@ -893,7 +759,7 @@ class Strip:
             # A lane is a Warp-owned position and normal buffer that the
             # renderer exports and CUDA writes, and whether a THIRD, static
             # attribute survives the arm -- which swaps the GeometryDesc out
-            # from under the entry -- was an open question. It does: 8/8 strips
+            # from under the entry -- was an open question. It does: the tiles
             # arm, the ruts still carve, and the tint is there. The colour is
             # the lane's own albedo with 20 % of value mottle at 3.5 m, which
             # is what stops eight metres of mud between two ruts being one
@@ -910,16 +776,19 @@ class Strip:
         self.mesh.frustum_culled = False      # the vertices move under the renderer
         self.mesh.receive_shadow = True
         self.vk = None
-        self._host = None
+        self._tile = None
         self.dirty = True
         self.x0 = self.ox + i0 * terrain.cell
         self.x1 = self.ox + (i0 + ncol - 1) * terrain.cell
+        self.z0 = -(self.oy + (j0 + nrow - 1) * terrain.cell)
+        self.z1 = -(self.oy + j0 * terrain.cell)
 
     def launch(self, pos, nrm):
-        wp.launch(strip_surface, dim=(self.ncol, self.t.ny), device=self.t._wp_device,
-                  inputs=[self.t.h, self.i0, self.ox, self.oy, self.t.cell, self.t.z0,
-                          self.gfreq, self.gamp, 0x5eed],
-                  outputs=[pos, nrm])
+        """This tile alone, into its own buffers (the interop route)."""
+        if self._tile is None:
+            self._tile = wp.array([[self.i0, self.j0, self.ncol, self.nrow]], dtype=int,
+                                  device=self.t._wp_device)
+        surface_tiles([self], self._tile, pos, nrm)
 
     def arm(self, renderer):
         if not INTEROP or not hasattr(renderer, "enable_vertex_interop"):
@@ -953,24 +822,6 @@ class Strip:
         self.launch(self.vk[0].array, self.vk[1].array)
         wp.synchronize_device(device)
 
-    def publish(self):
-        """Host route: device -> host -> geometry, only for a dirty strip.
-
-        A height grid only changes where a wheel is, and a strip is 16 m of
-        lane: republishing all eight every frame is 32 ms of copy for 4 m of
-        change. Marked dirty under a wheel, plus one strip a frame round-robin
-        so a slumping berm the car has already left still catches up.
-        """
-        if self.vk is not None or not self.dirty:
-            return
-        self.dirty = False
-        if self._host is None:
-            self._host = (wp.zeros(self.n, dtype=wp.vec3, device=self.t._wp_device),
-                          wp.zeros(self.n, dtype=wp.vec3, device=self.t._wp_device))
-        self.launch(*self._host)
-        self.geometry.update_attribute("position", self._host[0].numpy())
-        self.geometry.update_attribute("normal", self._host[1].numpy())
-
     def _release(self, renderer):
         if self.vk is None:
             return
@@ -980,37 +831,85 @@ class Strip:
         renderer.disable_vertex_interop(self.mesh)
 
 
+def surface_tiles(batch, tiles, pos, nrm):
+    """Run strip_surface over `batch`, tiles of ONE lane described by `tiles`."""
+    st = batch[0]
+    wp.launch(strip_surface, device=st.t._wp_device,
+              dim=(len(batch), max(b.ncol for b in batch), max(b.nrow for b in batch)),
+              inputs=[st.t.h, st.t.tread, tiles, st.ox, st.oy, st.t.cell, st.t.z0,
+                      st.gfreq, st.gamp, 0x5eed, STRIDE],
+              outputs=[pos, nrm])
+
+
+def publish_ground():
+    """The host route to the renderer: every dirty tile, a lane's batch at a time
+    -- one kernel and one copy for the batch, not a round trip or two a tile."""
+    for lane in LANES:
+        todo = [s for s in strips if s.dirty and s.vk is None and s.t is terrain[lane]]
+        for first in range(0, len(todo), BATCH):
+            batch = todo[first:first + BATCH]
+            _tiles_host.numpy()[:len(batch)] = [[b.i0, b.j0, b.ncol, b.nrow] for b in batch]
+            wp.copy(_tiles_dev, _tiles_host)
+            surface_tiles(batch, _tiles_dev, _pos_dev, _nrm_dev)
+            n = len(batch) * STRIDE
+            wp.copy(_pos_host, _pos_dev, count=n)
+            wp.copy(_nrm_host, _nrm_dev, count=n)
+            wp.synchronize_device(device)
+            pos, nrm = _pos_host.numpy(), _nrm_host.numpy()
+            for k, st in enumerate(batch):
+                st.geometry.update_attribute("position", pos[k * STRIDE:k * STRIDE + st.n])
+                st.geometry.update_attribute("normal", nrm[k * STRIDE:k * STRIDE + st.n])
+                st.dirty = False
+
+
 def make_strips(name):
     t = terrain[name]
-    per = max(2, min(t.nx, MAX_INTEROP_VERTS // t.ny))
-    n_strip = int(math.ceil((t.nx - 1) / (per - 1)))
-    per = int(math.ceil((t.nx - 1) / n_strip)) + 1
-    out = []
+    per = max(2, int(round(TILE / t.cell)))
     b0 = BASE_GRID[name][0]
-    for k in range(n_strip):
-        i0 = k * (per - 1)
-        out.append(Strip(t, LANE_MAT[name], i0, min(per, t.nx - i0), b0,
-                         LANE_GRAIN[name], name))
+    out = []
+    for i0 in range(0, t.nx - 1, per):
+        for j0 in range(0, t.ny - 1, per):
+            out.append(Strip(t, LANE_MAT[name], i0, min(per, t.nx - 1 - i0) + 1,
+                             j0, min(per, t.ny - 1 - j0) + 1, b0, LANE_GRAIN[name], name))
     return out
 
 
 strips = [s for name in LANES for s in make_strips(name)]
 for s in strips:
     scene.add(s.mesh)
-print(f"  {len(strips)} lane strips, {max(s.n for s in strips):,} vertices each at most")
-_rr = 0
+print(f"  {len(strips)} lane tiles, {max(s.n for s in strips):,} vertices each at most")
+BATCH = 16                        # tiles published in one go
+STRIDE = max(s.n for s in strips)
+_tiles_host = wp.zeros((BATCH, 4), dtype=int, device="cpu", pinned=device == "cuda")
+_tiles_dev = wp.zeros((BATCH, 4), dtype=int, device=strips[0].t._wp_device)
+_pos_dev, _nrm_dev = (wp.zeros(BATCH * STRIDE, dtype=wp.vec3, device=strips[0].t._wp_device)
+                      for _ in range(2))
+_pos_host, _nrm_host = (wp.zeros(BATCH * STRIDE, dtype=wp.vec3, device="cpu", pinned=device == "cuda")
+                        for _ in range(2))
+_marked = np.zeros((4, 3))        # the hubs when the ground was last marked
+_still = 0.0
 
 
 def mark_dirty(hub):
-    """Whichever strips a wheel is standing in, plus one more, need a republish."""
-    global _rr
+    """The tiles a wheel's ground step can have touched need a republish. A car
+    that has stood still for a second has nothing left settling: none."""
+    global _still
+    if (np.abs(hub - _marked).max() > 0.002
+            or max(abs(vehicle.wheel_angular_speed(i)) for i in range(4)) > 0.5):
+        _marked[:] = hub
+        _still = 0.0
+    else:
+        _still += DT
+        if _still > 1.0:
+            return
     for s in strips:
+        if s.dirty:
+            continue
         for i in range(4):
-            if s.x0 - 0.6 <= hub[i, 0] <= s.x1 + 0.6:
+            if (s.x0 - REACH <= hub[i, 0] <= s.x1 + REACH
+                    and s.z0 - REACH <= hub[i, 2] <= s.z1 + REACH):
                 s.dirty = True
                 break
-    strips[_rr % len(strips)].dirty = True
-    _rr += 1
 
 # --- the proving ground --------------------------------------------------------
 # The lanes used to sit on a 400 m grey slab under a white sky, which is the one
@@ -1131,7 +1030,18 @@ def build_surround():
     n = 181
     u = np.linspace(-1.0, 1.0, n)
     ax = (0.20 * u + 0.80 * u ** 3) * SURROUND_R
-    X, Z = np.meshgrid(ax, ax, indexing="ij")
+    # The soft lanes are their own meshes, so the drawn yard is cut out under
+    # them -- a rut deeper than 3 cm would otherwise show this ground through
+    # it. Their edges become lines of the lattice, so the cut is exact.
+    bed_z = (LANE_Z["snow"][0], LANE_Z["mud"][1])
+
+    def with_lines(at):
+        clear = np.all(np.abs(ax[:, None] - np.asarray(at)[None, :]) > 0.15, axis=1)
+        return np.sort(np.concatenate([ax[clear], at]))
+
+    ax_x, ax_z = with_lines((X0, X1)), with_lines(bed_z)
+    nz = len(ax_z)
+    X, Z = np.meshgrid(ax_x, ax_z, indexing="ij")
     r = np.hypot(X, Z)
 
     # Inside the perimeter it is the road and nothing else, 3 cm under the lane
@@ -1147,8 +1057,8 @@ def build_surround():
     h = RIGID_Y + base(X, Z) + t * np.maximum(hills, 0.0)
     h += t * 14.0 * np.clip((r - 130.0) / 180.0, 0.0, 1.0) ** 1.4
 
-    dhx = np.gradient(h, ax, axis=0)
-    dhz = np.gradient(h, ax, axis=1)
+    dhx = np.gradient(h, ax_x, axis=0)
+    dhz = np.gradient(h, ax_z, axis=1)
     # The apron is geometrically flat and would mirror the sky as one sheet, so
     # its RELIEF is a slope bent into the normal -- 20 m lumps, the biggest
     # thing this lattice can carry without aliasing. Same trick as the lanes'
@@ -1169,10 +1079,20 @@ def build_surround():
     col = col + (hill_c - col) * (t ** 0.6)[..., None]
 
     pos = np.ascontiguousarray(np.stack([X, h, Z], axis=-1).reshape(-1, 3), np.float32)
+    # What is drawn meets the lanes' edges at THEIR height; the collider keeps
+    # the 3 cm kerb and runs on underneath.
+    tol = 1e-6
+    in_x = (X >= X0 - tol) & (X <= X1 + tol)
+    in_z = (Z >= bed_z[0] - tol) & (Z <= bed_z[1] + tol)
+    at_x = np.isclose(X, X0) | np.isclose(X, X1)
+    at_z = np.isclose(Z, bed_z[0]) | np.isclose(Z, bed_z[1])
+    rim = (in_x & at_z) | (in_z & at_x)
+    drawn = np.ascontiguousarray(np.stack([X, np.where(rim, h - RIGID_Y, h), Z],
+                                          axis=-1).reshape(-1, 3), np.float32)
     nrm = np.ascontiguousarray(nrm.reshape(-1, 3), np.float32)
     col = np.ascontiguousarray(to_linear(col).reshape(-1, 3), np.float32)
-    a = (np.arange(n - 1)[:, None] * n + np.arange(n - 1)[None, :]).ravel()
-    quads = np.stack([a, a + 1, a + n + 1, a, a + n + 1, a + n], axis=1)
+    a = (np.arange(len(ax_x) - 1)[:, None] * nz + np.arange(nz - 1)[None, :]).ravel()
+    quads = np.stack([a, a + 1, a + nz + 1, a, a + nz + 1, a + nz], axis=1)
     # Region tests on the quad's own centre, so a quad belongs to exactly one
     # mesh and the three meshes tile the lattice with no gap and no overlap.
     cx = 0.25 * (X[:-1, :-1] + X[1:, :-1] + X[:-1, 1:] + X[1:, 1:]).ravel()
@@ -1183,6 +1103,7 @@ def build_surround():
     # ground so the field's edge reads as lying snow rather than a rug.
     snowline = LANE_Z["snow"][0] - 1.6 - 7.0 * fbm(cx, cz, 0.035, 89, 3)
     snow_ground = yard & (cz < snowline)
+    bed = (cx > X0) & (cx < X1) & (cz > bed_z[0]) & (cz < bed_z[1])
 
     # --sand: the COLLIDER (never drawn) drops SAND_COLLIDER_DROP under the
     # sand lane. It is the packed ground 3 cm under every other lane; under the
@@ -1197,7 +1118,7 @@ def build_surround():
         pos_col[in_sand, 1] -= (np.broadcast_to(np.asarray(dune(X, Z), np.float64), X.shape).reshape(-1)[in_sand]
                                 + SAND_COLLIDER_DROP)
 
-    def mesh_of(mask, material, pos=pos):
+    def mesh_of(mask, material, pos=drawn):
         idx = quads[mask]
         g = tp.BufferGeometry()
         g.set_attribute("position", pos)
@@ -1216,10 +1137,10 @@ def build_surround():
     #
     # The fourth mesh is never added to the scene: it is every quad of the
     # lattice, handed to PhysX as one cooked trimesh and then dropped. Same
-    # vertices as the three visible ones, so the ground the wheels raycast into
-    # is the ground to the last float.
-    return (mesh_of(yard & ~snow_ground, apron_mat),
-            mesh_of(snow_ground, field_snow_mat),
+    # lattice as the three visible ones, so the ground the wheels raycast into
+    # is the ground to the last float everywhere off the lanes.
+    return (mesh_of(yard & ~snow_ground & ~bed, apron_mat),
+            mesh_of(snow_ground & ~bed, field_snow_mat),
             mesh_of(~yard, hill_mat),
             mesh_of(np.ones(len(quads), bool), apron_mat, pos_col))
 
@@ -1725,8 +1646,7 @@ def spray_step(dt, hub):
             continue
         s = sprays[lane]
         # Rate rises with scrub AND with load: an unloaded spinning wheel is
-        # not excavating, it is waving at the sky (same gate the dig factor
-        # uses). ~14 clods a frame per wheel flat out, which at 60 Hz and a
+        # not excavating, it is waving at the sky. ~14 clods a frame per wheel flat out, which at 60 Hz and a
         # second of life is a pool of ~800 -- half the cap, four wheels in.
         rate = min((scrub - SPRAY_SCRUB) / 6.0, 1.0) * min(hud["w"][i] / REST_LOAD, 1.3)
         n = s.rng.poisson(14.0 * rate)
@@ -1785,11 +1705,11 @@ def spray_step(dt, hub):
 #   resistance  R = T / r - DP, DP = the grains' force on the wheel along its
 #               rolling direction: the rut-making and the bulldozed wedge. It
 #               reaches the car ONLY through add_force_at_pos, opposing the
-#               wheel's travel -- the channel motion_resistance() uses on the
-#               other lanes.
+#               wheel's travel -- the channel the soft lanes' own fore-and-aft
+#               push uses.
 #
-# Nothing on this lane comes from Bekker: no z_eq, no Mohr-Coulomb mu, no dig
-# factor. Slip sinkage is emergent -- a spinning wheel throws grains out from
+# Nothing on this lane comes from Bekker: no soil solve, no Mohr-Coulomb mu.
+# Slip sinkage is emergent -- a spinning wheel throws grains out from
 # under itself and the road override follows it down.
 #
 # What this route (phase 2, "Route A") cannot do: PhysX's own slip curve still
@@ -2020,8 +1940,8 @@ def gr_lane_h(H: wp.array2d(dtype=float), hox: float, hoz: float, hdx: float,
 def _base_host(x, z):
     """base() at a few points, off the lane grid (the same numbers gr_base reads)."""
     Bg = BASE_GRID["gravel"][0]
-    u = np.clip((np.asarray(x) - X0) / CELL, 0.0, Bg.shape[0] - 1.001)
-    w = np.clip((GRAVEL_Z[1] - np.asarray(z)) / CELL, 0.0, Bg.shape[1] - 1.001)
+    u = np.clip((np.asarray(x) - X0) / GRAIN_CELL, 0.0, Bg.shape[0] - 1.001)
+    w = np.clip((GRAVEL_Z[1] - np.asarray(z)) / GRAIN_CELL, 0.0, Bg.shape[1] - 1.001)
     i, j = u.astype(int), w.astype(int)
     fu, fw = u - i, w - j
     return ((Bg[i, j] * (1 - fu) + Bg[i + 1, j] * fu) * (1 - fw)
@@ -2209,8 +2129,8 @@ class GranularLane:
         self.top.fill_(-1.0)
         wp.launch(gr_particles, dim=sim_.n_slots, device=self.dev,
                   inputs=[sim_.x, sim_.v, sim_.alive, sim_.cap, self.base, float(X0),
-                          float(GRAVEL_Z[1]), float(CELL), GR_DEPTH, float(X0),
-                          float(X0 + (NX - 1) * CELL), float(GRAVEL_Z[0]), float(GRAVEL_Z[1]),
+                          float(GRAVEL_Z[1]), float(GRAIN_CELL), GR_DEPTH, float(X0),
+                          float(X1), float(GRAVEL_Z[0]), float(GRAVEL_Z[1]),
                           sim_.pc, sim_.marg, sim_.h, sim_.pd, GR_VTOP, self.top, self.xs])
         t = self.t
         wp.launch(gr_lane_h, dim=(t.nx, t.ny), device=self.dev,
@@ -2536,10 +2456,9 @@ def pressed(key):
 # --- coupling state ------------------------------------------------------------
 
 w_ema = np.full(4, REST_LOAD)
-prev_hub = None                   # full hub positions last frame, for drag direction
-dig = np.ones(4)                  # slip-sinkage factor, EMA toward 1 + K_DIG*slip
-LANE_IDLE_S = 2.0                 # a heightfield lane untouched this long stops stepping
-lane_idle = {n: 0.0 for n in LANES}
+prev_hub = None                   # full hub positions last frame, for velocities
+prev_pose = None                  # ... and the tyres' poses, for the soil's sweep
+spin = np.zeros(4)                # wheel angles, unwrapped: the tread's phase
 
 # Traction control, on by default (the real Evoque has it -- "Terrain Response"
 # is exactly this). The direct drive can put 1500 N*m on a wheel whose mud
@@ -2550,90 +2469,99 @@ lane_idle = {n: 0.0 for n in LANES}
 TC_SCRUB = 2.5                    # m/s of scrub where the cut starts
 tc_on = True
 tc_cut = 1.0
-radii = torch.full((4,), R_WHEEL, device=device)
-centers = {n: torch.zeros(1, 4, 3, device=device) for n in LANES}
-vels = {n: torch.zeros(1, 4, 3, device=device) for n in LANES}
-c_host = {n: np.zeros((1, 4, 3), np.float32) for n in LANES}
-v_host = {n: np.zeros((1, 4, 3), np.float32) for n in LANES}
 hud = dict(lane=[None] * 4, z=np.zeros(4), mu=np.zeros(4), w=np.zeros(4),
            bek=np.zeros(4), slip=np.zeros(4), util=np.zeros(4), j=np.zeros(4),
-           dig=np.ones(4), drag=np.zeros(4), over=[False] * 4,
+           side=np.zeros(4), drag=np.zeros(4), over=[False] * 4,
            # display-only, and the wheel spray's whole trigger: the contact
            # patch's scrub speed and its lateral component, recorded where the
-           # coupling loop already computes them for the Janosi integral.
+           # coupling loop already computes them.
            scrub=np.zeros(4), slip_lat=np.zeros(4))
-_readback = 0
 PHASE = dict(on=False, gravel=0.0)   # --bench: time spent in gravel_couple
 
 
-def coupled_step(throttle, steer, brake, relax_iters=2):
-    """One 1/60 step: ground under the wheels, then PhysX over the top."""
-    global w_ema, prev_hub, tc_cut, _readback
+def respawn(pos, rot):
+    """Put the car at `pos`. PhysX reports the old pose until it has stepped
+    once, and a road asked for there is at the wrong height here (it can throw
+    the car on its roof): so it steps before the soil is consulted."""
+    global prev_hub, prev_pose
+    vehicle.respawn(pos, rot)
+    for i in range(4):
+        vehicle.clear_road_override(i)
+    world.step(DT)
+    prev_hub = prev_pose = None
+    w_ema[:] = REST_LOAD
 
-    # 1. chassis pose + wheel world centres
+
+def coupled_step(throttle, steer, brake):
+    """One 1/60 step: ground under the wheels, then PhysX over the top."""
+    global w_ema, prev_hub, prev_pose, tc_cut
+
+    # 1. chassis pose, wheel centres, and each tyre as the soil sees it
     p, q = vehicle.position, vehicle.quaternion
     origin = np.array([p.x, p.y, p.z])
     hub = np.empty((4, 3))
+    fwd_w = np.empty((4, 3))          # the way each wheel points, in the ground plane
+    left_w = np.empty((4, 3))         # ... and its axle, towards its left
+    pose = np.zeros((4, 7), np.float32)
     for i in range(4):
-        lp, _ = vehicle.wheel_local_pose(i)
+        lp, lq = vehicle.wheel_local_pose(i)
         hub[i] = origin + qrot(q, np.array([lp.x, lp.y, lp.z]))
+        a = qrot(q, qrot(lq, np.array([1.0, 0.0, 0.0])))
+        n = max(math.hypot(a[0], a[2]), 1e-9)
+        left_w[i] = (a[0] / n, 0.0, a[2] / n)
+        fwd_w[i] = (-a[2] / n, 0.0, a[0] / n)
+        spin[i] += float(vehicle.wheel_angular_speed(i)) * DT
+        # the soil module's frame is (x, -z, height)
+        pose[i] = (hub[i, 0], -hub[i, 2], hub[i, 1], fwd_w[i, 0], -fwd_w[i, 2],
+                   a[1] / n, spin[i])
     fwd = qrot(q, np.array([0.0, 0.0, 1.0]))
     right = qrot(q, np.array([1.0, 0.0, 0.0]))
     v_fwd = vehicle.forward_speed
+    if prev_hub is not None and np.abs(hub - prev_hub).max() > 0.5:
+        prev_hub = prev_pose = None                     # a respawn, not a drive
+    v_hub = np.zeros((4, 3)) if prev_hub is None else (hub - prev_hub) / DT
 
-    # 2. the GRADE under each wheel -- the bearing datum, not the surface. One
-    #    gather per lane and one transfer for all of them.
-    lane_of = [lane_at(hub[i, 0], hub[i, 2]) for i in range(4)]
-    grade = np.zeros(4)
-    gathered = []
-    for name in LANES:
-        idx = [i for i in range(4) if lane_of[i] == name]
-        if not idx:
-            continue
-        if name == "gravel" and gravel is not None:
-            # The grains, not this grid, carry the gravel wheels; the grade is
-            # only the HUD's datum there, so read the road profile on the host
-            # and skip a device gather + sync per step.
-            for i in idx:
-                grade[i] = float(base(hub[i, 0], hub[i, 2]))
-            continue
-        t = terrain[name]
-        xs = torch.tensor([[hub[i, 0] for i in idx]], device=device, dtype=torch.float32)
-        ys = torch.tensor([[-hub[i, 2] for i in idx]], device=device, dtype=torch.float32)
-        gathered.append((idx, bilinear(t, t.grade_torch.view(1, t.nx * t.ny), xs, ys)))
-    if gathered:
-        flat = torch.cat([g[1][0] for g in gathered]).cpu().numpy()
-        k = 0
-        for idx, _ in gathered:
-            for i in idx:
-                grade[i] = flat[k]
-                k += 1
-
-    # 3. wheel load, smoothed. The road-height/load loop has a frame of lag in
+    # 2. wheel load, smoothed. The road-height/load loop has a frame of lag in
     #    it and rings at the suspension frequency without this.
+    lane_of = [lane_at(hub[i, 0], hub[i, 2]) for i in range(4)]
     load = np.array([vehicle.suspension_force(i) for i in range(4)])
     w_ema += (load - w_ema) * (DT / (0.15 + DT))
 
-    # 4/5. invert Bekker for the sinkage, Mohr-Coulomb for the friction, and
-    #      hand the suspension a road at grade - z_eq. The dig factor (updated
-    #      in step 6 from last frame's slip) deepens the road under a spinning
-    #      wheel: slip sinkage, one frame of lag like the load loop.
-    z_eq = np.zeros(4)
+    # 3. what the suspension rides on. For each wheel on a soft lane, the soil
+    #    module finds the height at which the ground UNDER THE TYRE -- as it is
+    #    now, ruts, berms and all -- carries this wheel's load, and how that
+    #    ground pushes on it fore-and-aft and sideways at that height.
+    soft = {n: [i for i in range(4) if lane_of[i] == n] for n in LANES if n != "gravel"}
+    soft = {n: idx for n, idx in soft.items() if idx}
+    sink = np.zeros(4)
     mu = np.zeros(4)
+    push = np.zeros((4, 2))
+    pose_t = torch.from_numpy(pose[None].copy()).to(device)
+    if soft:
+        load_t = torch.tensor(w_ema[None], dtype=torch.float32, device=device)
+        found = torch.cat([terrain[n].support(pose_t, load_t, TYRE, wheels=idx)[0, idx]
+                           for n, idx in soft.items()]).cpu().numpy()
+        wheels = [(n, i) for n, idx in soft.items() for i in idx]
+        for (n, i), (road, along, side, area, depth) in zip(wheels, found):
+            W = max(w_ema[i], 1.0)
+            sink[i] = depth                                       # pressed AND dug
+            push[i] = along, side
+            mu[i] = min((MATS[n].cohesion * area + MATS[n].tan_phi * W) / W, FALLBACK_MU)
+            vehicle.set_road_override(i, float(road), float(mu[i]))
+            # The soil is pressed to where it carries the wheel and no further:
+            # a PhysX wheel at the end of its travel can sit below its road.
+            pose[i, 2] = max(pose[i, 2], road + R_WHEEL - 0.004)
+        pose_t = torch.from_numpy(pose[None].copy()).to(device)
     for i in range(4):
-        if lane_of[i] is None or lane_of[i] == "gravel":
-            if lane_of[i] is None:
-                vehicle.clear_road_override(i)
-            dig[i] += (1.0 - dig[i]) * (DT / (DIG_TAU + DT))
-            continue
-        z_st, mu[i] = sinkage(lane_of[i], w_ema[i])
-        z_eq[i] = min(z_st * dig[i], 0.45 * (2.0 * R_WHEEL))
-        vehicle.set_road_override(i, float(grade[i] - z_eq[i]), float(mu[i]))
+        if lane_of[i] is None:
+            vehicle.clear_road_override(i)
 
-    # 4b. the gravel lane: the GRAINS carry these wheels (see "the gravel lane"
+    # 3b. the gravel lane: the GRAINS carry these wheels (see "the gravel lane"
     #     for the one-channel-per-force rule). One MPM frame for all four
     #     patches, then per gravel wheel: road = the rim bottom the grains hold
-    #     up, mu = their gross thrust over W, and R for step 7.
+    #     up, mu = their gross thrust over W, and R for step 5.
+    grade = np.array([float(base(hub[i, 0], hub[i, 2])) if lane_of[i] == "gravel" else 0.0
+                      for i in range(4)])
     if PHASE["on"]:
         wp.synchronize_device(device)
         _tg = time.perf_counter()
@@ -2642,94 +2570,72 @@ def coupled_step(throttle, steer, brake, relax_iters=2):
         wp.synchronize_device(device)
         PHASE["gravel"] += time.perf_counter() - _tg
     for i, (road, mu_g, _r) in gr.items():
-        z_eq[i] = grade[i] - road
+        sink[i] = grade[i] - road
         mu[i] = mu_g
         vehicle.set_road_override(i, float(road), float(mu_g))
 
-    # 6. carve. The wheels are the module's collider spheres; their bottoms are
-    #    already at grade - z_eq, so the imprint cuts the rut to exactly the
-    #    Bekker sinkage and the berm is whatever the material would not compact.
-    #    Velocity is the CONTACT PATCH slip, not the hub velocity: that is what
-    #    the Janosi integral is measured along.
+    # 4. press the ground under the tyres as they are: the rut and its tread,
+    #    the berm beside it, and what wheelspin digs out and throws behind.
     max_scrub = 0.0
     hud["scrub"][:] = 0.0
     hud["slip_lat"][:] = 0.0
-    for name in LANES:
-        c, v = c_host[name], v_host[name]
-        for i in range(4):
-            if lane_of[i] != name:
-                c[0, i] = (0.0, -LANE_Z[name][1], 50.0)     # parked well clear
-                v[0, i] = (0.0, 0.0, 0.0)
-                continue
-            c[0, i] = (hub[i, 0], -hub[i, 2], hub[i, 1])
-            slip_long = vehicle.wheel_angular_speed(i) * R_WHEEL - v_fwd
-            slip_lat = vehicle.tire_lateral_slip(i) * abs(v_fwd)
-            s = slip_long * fwd + slip_lat * right
-            vy = 0.0 if prev_hub is None else (hub[i, 1] - prev_hub[i, 1]) / DT
-            v[0, i] = (s[0], -s[2], vy)
-            # Slip sinkage follows the patch's scrub SPEED past a dead zone
-            # (see SCRUB_DEAD / SCRUB_REF). Digging DEEPER also requires the
-            # wheel to be carrying load: excavation is pressure ejecting
-            # material, and an unloaded wheel just flings mud. Without that
-            # gate there is a runaway -- the road drops faster than the body
-            # can follow, the wheel unloads, spins up, and pins the dig.
-            max_scrub = max(max_scrub, math.hypot(s[0], s[2]))
-            hud["scrub"][i] = math.hypot(s[0], s[2])
-            hud["slip_lat"][i] = slip_lat
-            if name == "gravel":
-                continue                # slip sinkage is the grains' own
-            scrub = max(math.hypot(s[0], s[2]) - SCRUB_DEAD, 0.0)
-            target = 1.0 + K_DIG[name] * min(scrub / SCRUB_REF, 1.0)
-            target = min(target, DIG_MAX[name])
-            if target < dig[i] or w_ema[i] > 0.35 * REST_LOAD:
-                dig[i] += (target - dig[i]) * (DT / (DIG_TAU + DT))
-        if name == "gravel":
-            # The one lane whose surface is NOT this module's: the scrub above
-            # still runs (traction control and the spray read it), the carve
-            # does not -- the grains cut the rut, and gravel_couple writes the
-            # lane's grid from them.
-            continue
-        # A lane nobody has touched for LANE_IDLE_S seconds is left alone: its
-        # parked-collider deform + relax changed nothing but the slow grade
-        # memory, and cost ~0.5 ms a lane a step. The ruts get LANE_IDLE_S to
-        # settle after the last wheel leaves; the grade memory pauses while
-        # the lane is idle (a rut datum is kept, not forgotten, in between).
-        if any(lane_of[i] == name for i in range(4)):
-            lane_idle[name] = 0.0
-        else:
-            lane_idle[name] += DT
-            if lane_idle[name] > LANE_IDLE_S:
-                continue
-        centers[name].copy_(torch.from_numpy(c))
-        vels[name].copy_(torch.from_numpy(v))
-        terrain[name].deform(centers[name], radii, vels[name], DT)
-        terrain[name].relax(relax_iters)
-
-    # 7. motion resistance -- the one soil force actually applied (see the audit
-    #    at the top of the file). Opposes each wheel's FULL horizontal travel:
-    #    a sideways slide ploughs soil just like forward travel does, which is
-    #    why a slide in mud dies instead of sailing. Tapered below 0.5 m/s so it
-    #    never pushes a resting car backwards, capped per wheel for stability.
-    hud["drag"][:] = 0.0
+    slide = np.zeros((4, 2), np.float32)
     for i in range(4):
         if lane_of[i] is None:
             continue
-        vh = (np.zeros(3) if prev_hub is None else (hub[i] - prev_hub[i]) / DT)
-        vh[1] = 0.0
-        speed_h = float(np.linalg.norm(vh))
-        # Gravel: the grains' R = T/r - DP (step 4b), the one channel their
-        # resistance has. Everywhere else: Bekker's.
-        f = gr[i][2] if i in gr else motion_resistance(lane_of[i], z_eq[i])
-        f = min(f, DRAG_CAP_FRAC * max(w_ema[i], 1.0)) * min(speed_h / 0.5, 1.0)
-        hud["drag"][i] = f
-        if f <= 0.0 or speed_h < 0.05:
+        slip_long = vehicle.wheel_angular_speed(i) * R_WHEEL - v_fwd
+        slip_lat = vehicle.tire_lateral_slip(i) * abs(v_fwd)
+        s = slip_long * fwd + slip_lat * right
+        max_scrub = max(max_scrub, math.hypot(s[0], s[2]))
+        hud["scrub"][i] = math.hypot(s[0], s[2])
+        hud["slip_lat"][i] = slip_lat
+        if prev_hub is not None:
+            slide[i] = (vehicle.wheel_angular_speed(i) * R_WHEEL - np.dot(v_hub[i], fwd_w[i]),
+                        np.dot(v_hub[i], left_w[i]))
+    if soft:
+        prev_t = torch.from_numpy((pose if prev_pose is None else prev_pose)[None].copy()).to(device)
+        slide_t = torch.from_numpy(slide[None]).to(device)
+        for n, idx in soft.items():
+            terrain[n].roll(prev_t, pose_t, slide_t, TYRE, DT, wheels=idx)
+
+    # 5. the soil's push along the ground (see the audit at the top of the
+    #    file), capped per wheel for stability.
+    hud["drag"][:] = 0.0
+    hud["side"][:] = 0.0
+    for i in range(4):
+        if lane_of[i] is None:
             continue
-        d = vh / speed_h
-        vehicle.add_force_at_pos(tp.Vector3(float(-d[0] * f), 0.0, float(-d[2] * f)),
+        v = np.array([v_hub[i, 0], 0.0, v_hub[i, 2]])
+        speed = float(np.linalg.norm(v))
+        cap = DRAG_CAP_FRAC * max(w_ema[i], 1.0)
+        if i in gr:
+            # Gravel: the grains' R = T/r - DP (step 3b), against the travel.
+            f = min(gr[i][2], cap) * min(speed / 0.5, 1.0)
+            hud["drag"][i] = f
+            if f <= 0.0 or speed < 0.05:
+                continue
+            force = -v / speed * f
+        else:
+            along = float(np.dot(v, fwd_w[i]))
+            # Fore and aft the soil may only hold the wheel back: standing in a
+            # rut it must not creep the car out of it.
+            f = float(np.clip(push[i, 0], -cap, cap)) if push[i, 0] * along < 0.0 else 0.0
+            f *= min(abs(along) / 0.5, 1.0)
+            side = float(np.clip(push[i, 1], -cap, cap))
+            hud["side"][i] = side
+            force = fwd_w[i] * f + left_w[i] * side
+            m, z, width = MATS[lane_of[i]], max(sink[i], 0.0), 2.0 * TYRE.half_width
+            p = min((m.k_c / width + m.k_phi) * z ** m.n, P_BULLDOZE_CAP[lane_of[i]])
+            wedge = min(C_BULLDOZE * z * width * p, cap) * min(speed / 0.5, 1.0)
+            if speed >= 0.05:
+                force = force - v / speed * wedge
+            hud["drag"][i] = abs(f) + wedge
+        vehicle.add_force_at_pos(tp.Vector3(float(force[0]), 0.0, float(force[2])),
                                  tp.Vector3(*hub[i]))
     prev_hub = hub.copy()
+    prev_pose = pose
 
-    # 7b. --sand: the chassis underside against the sand top (see belly_contact).
+    # 5b. --sand: the chassis underside against the sand top (see belly_contact).
     #     The slope normal force stays under Route B: it is not a traction term
     #     but the missing tilt of the road override's (horizontal) plane -- the
     #     grains carry W along THEIR normal and give only the along-slope force,
@@ -2738,7 +2644,7 @@ def coupled_step(throttle, steer, brake, relax_iters=2):
         belly_contact(q, origin)
         if DUNE:
             slope_normal_forces(hub, lane_of)
-    # 7c. Route B (see ROUTE_B): the grains' horizontal force at the contact
+    # 5c. Route B (see ROUTE_B): the grains' horizontal force at the contact
     #     and their axle moment on the wheel's spin; cleared off the lane.
     if ROUTE_B:
         for i in range(4):
@@ -2754,7 +2660,7 @@ def coupled_step(throttle, steer, brake, relax_iters=2):
                 vehicle.clear_wheel_external_torque(i)
                 gravel.ext_on[i] = False
 
-    # 8. and PhysX runs the car -- through the traction control, which is the
+    # 6. and PhysX runs the car -- through the traction control, which is the
     #    difference between "drivable at any throttle" and "any throttle spins".
     if tc_on:
         err = max_scrub - TC_SCRUB
@@ -2773,28 +2679,16 @@ def coupled_step(throttle, steer, brake, relax_iters=2):
     vehicle.set_brake(brake)
     world.step(DT)
 
-    # Panel telemetry. One small transfer every third frame: the module's own
-    # Bekker bearing and Janosi shear next to what PhysX's suspension is
-    # carrying. Nothing in the loop reads these back.
-    _readback += 1
-    if _readback % 3 == 0:
-        pack = torch.stack([torch.cat([terrain[n].forces[0, :, 0:3].reshape(-1),
-                                       terrain[n].slip_j[0]]) for n in LANES]).cpu().numpy()
-        for i in range(4):
-            n = lane_of[i]
-            hud["bek"][i] = 0.0 if n is None else pack[LANES.index(n)][i * 3 + 2]
-            hud["j"][i] = 0.0 if n is None else pack[LANES.index(n)][12 + i]
-            if n is not None:
-                ft = math.hypot(pack[LANES.index(n)][i * 3], pack[LANES.index(n)][i * 3 + 1])
-                hud["util"][i] = ft / max(mu[i] * w_ema[i], 1.0)
+    # Panel telemetry. Nothing in the loop reads these back.
+    hud["bek"][:] = 0.0
+    hud["util"][:] = 0.0
     for i in gr:
         # The grains' vertical force next to the load (the panel's second
         # column), and how much of the ceiling they set the tyre is using.
         hud["bek"][i] = gravel.fy[i] * (w_ema[i] + M_UNSPRUNG * 9.81)
         hud["util"][i] = gravel.thrust[i] / max(gravel.mu[i], 1e-3)
     hud["lane"] = lane_of
-    hud["z"] = z_eq
-    hud["dig"] = dig.copy()
+    hud["z"] = sink
     hud["mu"] = mu
     hud["w"] = load
     hud["slip"] = np.array([vehicle.tire_longitudinal_slip(i) for i in range(4)])
@@ -2819,7 +2713,7 @@ def bar(v, n=14):
 def draw_ui():
     tp.imgui.set_next_window_pos(8, 8)
     tp.imgui.set_next_window_size(376, 0)
-    tp.imgui.begin("Bekker-Wong drive")
+    tp.imgui.begin("Soft ground drive")
     tp.imgui.text(f"{vehicle.forward_speed * 3.6:6.1f} km/h   "
                   f"{'REVERSE' if vehicle.gear == tp.PhysxVehicle.Gear.REVERSE else 'FORWARD'}"
                   f"   {fps_ema:5.1f} fps")
@@ -2828,31 +2722,22 @@ def draw_ui():
                   f"{bar(tc_cut) if tc_on else '[ floor it and dig ]'}")
     tp.imgui.text(f"steer    {bar(0.5 + 0.5 * steer_cmd)}")
     tp.imgui.separator()
-    tp.imgui.text("wh lane  sink   load   mu   slip  util  dig  drag")
+    tp.imgui.text("wh lane  sink   load   mu   slip  drag  side")
     for i in range(4):
         n = hud["lane"][i]
         tp.imgui.text(f"{WHEEL_NAME[i]} {(n or 'rigid'):5s} "
                       f"{hud['z'][i] * 1000:5.1f} {hud['w'][i] / 1000:6.2f} "
                       f"{(hud['mu'][i] if n else FALLBACK_MU):5.2f} "
-                      f"{hud['slip'][i]:6.2f} {hud['util'][i]:5.2f} "
-                      f"{hud['dig'][i]:4.2f} {hud['drag'][i] / 1000:5.2f}")
-    tp.imgui.text("           mm     kN               -         kN")
-    if (np.mean(hud["dig"]) > 1.6 and abs(vehicle.forward_speed) < 0.5
-            and np.mean(hud["util"]) > 0.9):
+                      f"{hud['slip'][i]:6.2f} {hud['drag'][i] / 1000:5.2f} "
+                      f"{hud['side'][i] / 1000:+5.2f}")
+    tp.imgui.text("           mm     kN               kN    kN")
+    if (np.mean(hud["z"]) > 0.12 and abs(vehicle.forward_speed) < 0.5
+            and np.mean(np.abs(hud["slip"])) > 0.5):
         tp.imgui.text("DUG IN -- ease off the throttle and creep out")
-    tp.imgui.separator()
-    tp.imgui.text("soil bearing vs PhysX suspension load")
     for i in range(4):
-        if hud["lane"][i] is None:
-            tp.imgui.text(f"{WHEEL_NAME[i]}  -- off the lanes (rigid ground) --")
-            continue
         if hud["lane"][i] == "gravel":
             tp.imgui.text(f"{WHEEL_NAME[i]} grains {hud['bek'][i]:7.0f} N   "
                           f"PhysX {hud['w'][i]:7.0f} N  (+{M_UNSPRUNG * 9.81:.0f} unsprung)")
-            continue
-        err = 100.0 * (hud["bek"][i] / max(hud["w"][i], 1.0) - 1.0)
-        tp.imgui.text(f"{WHEEL_NAME[i]} Bekker {hud['bek'][i]:7.0f} N   "
-                      f"PhysX {hud['w'][i]:7.0f} N   {err:+5.1f} %")
     if gravel is not None:
         tp.imgui.separator()
         # The gravel lane is two-way: the grains carry these wheels (bearing
@@ -2893,7 +2778,8 @@ def active_camera():
 
 
 def drive_inputs(dt):
-    """Keyboard -> commands, with main.cpp's speed-sensitive steer and slew."""
+    """Keyboard -> commands, with main.cpp's speed-sensitive steer and slew: the
+    car has to turn at speed, which the rig's gentler default does not."""
     global steer_cmd, throttle_cmd, brake_cmd, view_mode, cine_t, shot_no
     if FRAMES > 0:
         # Timed run: the autopilot only. The window takes focus when it opens,
@@ -2901,7 +2787,8 @@ def drive_inputs(dt):
         steer_cmd, brake_cmd = 0.0, 0.0
         throttle_cmd = AUTO_THR if vehicle.forward_speed * 3.6 < AUTO_KMH else 0.0
         return
-    steer_cmd, throttle_cmd, brake_cmd = evoque_rig.keys(canvas, vehicle.forward_speed, steer_cmd, dt, slew=2.0)
+    steer_cmd, throttle_cmd, brake_cmd = evoque_rig.keys(canvas, vehicle.forward_speed, steer_cmd, dt,
+                                                         slew=2.0, lock=evoque_rig.drive_lock)
 
     if pressed("R"):
         vehicle.gear = (tp.PhysxVehicle.Gear.REVERSE
@@ -2916,31 +2803,21 @@ def drive_inputs(dt):
         view_mode = 0 if view_mode == 2 else 2
         cine_t = 0.0
     if pressed("BACKSPACE"):
-        vehicle.respawn(SPAWN_POS, SPAWN_ROT)
+        respawn(SPAWN_POS, SPAWN_ROT)
         vehicle.gear = tp.PhysxVehicle.Gear.FORWARD
         steer_cmd = 0.0
         w_ema[:] = REST_LOAD
     if pressed("T"):
-        # Reset the DEMO's soft-ground state along with the grids: a reset that
-        # leaves the dig factor, the TC cut and the load EMA where they were is
-        # not a reset a stuck car can feel.
-        #
-        # reset() only fills a SCALAR, and the ground is a road now -- calling
-        # it alone would iron the lane flat and leave a 40 cm ledge where it
-        # meets the apron. So: reset() for the state it clears (carry, slip,
-        # contact area), then the stored profile straight back into h AND grade,
-        # which are zero-copy views of the warp arrays the kernels read.
-        global prev_hub, tc_cut
-        for name, t in terrain.items():
+        # The ground goes back to the road it was built from, and the demo's
+        # own state with it, so a stuck car can feel the reset.
+        global prev_hub, prev_pose, tc_cut
+        for t in terrain.values():
             t.reset()
-            t.h_torch.copy_(BASE_T[name])
-            t.grade_torch.copy_(BASE_T[name])
         for s in strips:
             s.dirty = True
-        dig[:] = 1.0
         tc_cut = 1.0
         w_ema[:] = REST_LOAD
-        prev_hub = None
+        prev_hub = prev_pose = None
         for _s in sprays.values():          # airborne soil off a ground that
             _s.clear()                      # no longer has a rut in it
         if gravel is not None:
@@ -3072,8 +2949,7 @@ def frame():
     if gravel is not None and _pub_n[0] % SOUP_EVERY == 0:
         gravel.publish()      # the soup, before the strips it lies on
     t_gpub = (time.perf_counter() - t_pub) * 1000.0
-    for s in strips:
-        s.publish()
+    publish_ground()
     t_pub = (time.perf_counter() - t_pub) * 1000.0
     t_rend = time.perf_counter()
     renderer.render(scene, active_camera())
@@ -3103,8 +2979,7 @@ if not GL:
         renderer.set_stable_correspondence(gravel.mesh, False)
 if gravel is not None:
     gravel.publish()      # the soup, before the strips it lies on
-for s in strips:
-    s.publish()
+publish_ground()
 
 def pose_visuals():
     car.sync()
@@ -3121,7 +2996,7 @@ def scripted(spawn_z, beats, eye, look, path, note=""):
     Spawn height comes off the road, not off a datum -- SPAWN_X is the bottom of
     a dip and dropping the car from a flat 1.05 m would be a 40 cm fall.
     """
-    vehicle.respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, spawn_z), spawn_z), SPAWN_ROT)
+    respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, spawn_z), spawn_z), SPAWN_ROT)
     vehicle.gear = tp.PhysxVehicle.Gear.FORWARD
     w_ema[:] = REST_LOAD
     for _ in range(60):
@@ -3138,7 +3013,8 @@ def scripted(spawn_z, beats, eye, look, path, note=""):
                       f"v{vehicle.forward_speed * 3.6:6.1f} km/h  "
                       f"sink {np.round(hud['z'] * 1000, 1)} mm  mu {np.round(hud['mu'], 2)}  "
                       f"wr {np.round([vehicle.wheel_angular_speed(i) * R_WHEEL for i in range(4)], 1)}"
-                      f"  drag {np.round(hud['drag'], 0)}  tc {tc_cut:4.2f}"
+                      f"  drag {np.round(hud['drag'], 0)}  side {np.round(hud['side'], 0)}"
+                      f"  tc {tc_cut:4.2f}"
                       + (f"  Fy/W {np.round(gravel.fy, 2)}  H/W {np.round(gravel.thrust, 2)}"
                          f"  nsub {gravel.nsub}" if gravel is not None else ""), flush=True)
             t_tr += 1
@@ -3147,7 +3023,7 @@ def scripted(spawn_z, beats, eye, look, path, note=""):
         gravel.publish()      # the soup, before the strips it lies on
     for s in strips:
         s.dirty = True
-        s.publish()
+    publish_ground()
     if eye is None:
         p = vehicle.position
         eye, look = cine_pose(np.array([p.x, p.y, p.z]), CINE_HERO)
@@ -3166,8 +3042,7 @@ def scripted(spawn_z, beats, eye, look, path, note=""):
     print(f"  {os.path.basename(path)}: v={vehicle.forward_speed * 3.6:5.1f} km/h  "
           f"lane={hud['lane'][0]}  sink={np.round(hud['z'] * 1000, 1)} mm  "
           f"mu={np.round(hud['mu'], 2)}  slip={np.round(hud['slip'], 2)}  "
-          f"util={np.round(hud['util'], 2)}  "
-          f"Bekker/PhysX={np.round(100 * (hud['bek'] / np.maximum(hud['w'], 1.0) - 1.0), 1)} % "
+          f"drag={np.round(hud['drag'], 0)} N  side={np.round(hud['side'], 0)} N "
           f"{note}")
     # Full precision, for before/after regression proofs (the line above rounds).
     _p, _q = vehicle.position, vehicle.quaternion
@@ -3176,74 +3051,73 @@ def scripted(spawn_z, beats, eye, look, path, note=""):
 
 
 if BENCH:
-    # Honest wall clock: the whole frame the interactive loop runs, vsync off.
-    # With --gravel the car drives the gravel lane (the clay strip otherwise).
-    _zg = 0.5 * (GRAVEL_Z[0] + GRAVEL_Z[1])
+    # Honest wall clock: the whole frame the interactive loop runs, vsync off,
+    # from the chase camera, down the middle of the mud lane (the gravel lane
+    # with --gravel). Every pass respawns, so each times the same 4 s of soft
+    # ground.
+    _lane = "gravel" if GRAVEL else "mud"
+    _zb = 0.5 * (LANE_Z[_lane][0] + LANE_Z[_lane][1])
+    B_THR = 0.3
 
     def bench_respawn():
-        # Each timed pass starts at the spawn end, so 4 s at 0.3 stays on the lane.
-        if GRAVEL:
-            vehicle.respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, _zg), _zg), SPAWN_ROT)
-            w_ema[:] = REST_LOAD
+        respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, _zb), _zb), SPAWN_ROT)
+        vehicle.gear = tp.PhysxVehicle.Gear.FORWARD
+        w_ema[:] = REST_LOAD
+        for _ in range(30):
+            coupled_step(0.0, 0.0, 0.0)
+        pose_visuals()
+        update_camera(10.0)               # the chase camera, already there
+
+    def bench_frames(n):
+        """n whole frames; returns the seconds spent publishing the ground."""
+        pub = 0.0
+        for _ in range(n):
+            hub = coupled_step(B_THR, 0.0, 0.0)
+            mark_dirty(hub)
+            spray_step(DT, hub)
+            pose_visuals()
+            update_camera(DT)
+            weather(DT)
+            if gravel is not None:
+                gravel.publish()      # the soup, before the strips it lies on
+            wp.synchronize_device(device)
+            t = time.perf_counter()
+            publish_ground()
+            pub += time.perf_counter() - t
+            renderer.render(scene, camera)
+        wp.synchronize_device(device)
+        return pub
 
     bench_respawn()
-    B_THR, B_STEER = (0.3, 0.0) if GRAVEL else (0.5, 0.15)   # --gravel: stay on the lane
-    for _ in range(60):
-        hub = coupled_step(B_THR, B_STEER, 0.0)
-        mark_dirty(hub)
-        spray_step(DT, hub)
-        pose_visuals()
-        weather(DT)
-        if gravel is not None:
-            gravel.publish()      # the soup, before the strips it lies on
-        for s in strips:
-            s.publish()
-        renderer.render(scene, camera)
+    bench_frames(60)                      # warm-up: kernels, pipelines, history
     bench_respawn()
-    for _ in range(30):
-        coupled_step(0.0, 0.0, 0.0)
-    wp.synchronize_device(device)
     t0 = time.perf_counter()
-    for _ in range(240):
-        hub = coupled_step(B_THR, B_STEER, 0.0)
-        mark_dirty(hub)
-        spray_step(DT, hub)
-        pose_visuals()
-        weather(DT)
-        if gravel is not None:
-            gravel.publish()      # the soup, before the strips it lies on
-        for s in strips:
-            s.publish()
-        renderer.render(scene, camera)
-    wp.synchronize_device(device)
+    pub_s = bench_frames(240)
     ms = (time.perf_counter() - t0) * 1000.0 / 240.0
+    pub_ms = pub_s * 1000.0 / 240.0
+    where = (f"car ends at x {vehicle.position.x:.1f} on {hud['lane']} at "
+             f"{vehicle.forward_speed * 3.6:.1f} km/h")
     bench_respawn()
-    for _ in range(30):
-        coupled_step(0.0, 0.0, 0.0)
     wp.synchronize_device(device)
     t1 = time.perf_counter()
     for _ in range(240):
-        coupled_step(B_THR, B_STEER, 0.0)
+        coupled_step(B_THR, 0.0, 0.0)
     wp.synchronize_device(device)
     sim_ms = (time.perf_counter() - t1) * 1000.0 / 240.0
     # Breakdown pass: the gravel lane's own share (synchronised around it).
     bench_respawn()
-    for _ in range(30):
-        coupled_step(0.0, 0.0, 0.0)
     PHASE["on"], PHASE["gravel"] = True, 0.0
     for _ in range(240):
-        coupled_step(B_THR, B_STEER, 0.0)
+        coupled_step(B_THR, 0.0, 0.0)
     PHASE["on"] = False
     g_ms = PHASE["gravel"] * 1000.0 / 240.0
     print(f"bench [{'opengl' if GL else 'vulkan'}, "
           f"{'zero-copy interop' if INTEROP else 'host copy, dirty strips'}]: "
-          f"{ms:.2f} ms/frame ({1000.0 / ms:.0f} fps), of which sim+coupling "
-          f"{sim_ms:.2f} ms (gravel lane {g_ms:.2f} ms, the rest {sim_ms - g_ms:.2f} ms), "
-          f"render+publish {ms - sim_ms:.2f} ms; {cells:,} cells, {len(strips)} strips; "
-          f"car at x {vehicle.position.x:.1f} z {vehicle.position.z:.1f} "
-          f"lanes {hud['lane']} v {vehicle.forward_speed * 3.6:.1f} km/h"
-          + (f"; gravel: MPM step {gravel.ms:.2f} ms at {gravel.nsub} substeps, soup "
-             f"{gravel.pub_ms:.2f} ms, {gravel.ntris:,} tris" if gravel is not None else ""))
+          f"{ms:.2f} ms/frame ({1000.0 / ms:.0f} fps) = sim {sim_ms:.2f} + ground publish "
+          f"{pub_ms:.2f} + render {ms - sim_ms - pub_ms:.2f}; {cells:,} cells, "
+          f"{len(strips)} strips; {where}"
+          + (f"; gravel: step {g_ms:.2f} ms, MPM {gravel.ms:.2f} ms at {gravel.nsub} substeps, "
+             f"soup {gravel.pub_ms:.2f} ms, {gravel.ntris:,} tris" if gravel is not None else ""))
 elif SHOT:
     which = cli_arg("--script", "lanes", str)
     z_mud = 0.5 * (LANE_Z["mud"][0] + LANE_Z["mud"][1])
@@ -3320,7 +3194,7 @@ elif SHOT:
             eye = (-13.2, float(base(-13.2, z_g)) + 2.30, z_g - 6.6)
             look = (-17.5, float(base(-17.5, z_g)) + 0.02, z_g)
             gravel.reset()
-            vehicle.respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, -20.0), -20.0),
+            respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, -20.0), -20.0),
                             SPAWN_ROT)               # the car parked off frame
             for _ in range(90):
                 coupled_step(0.0, 0.0, 0.0)
@@ -3349,7 +3223,7 @@ elif SHOT:
         for _f in os.listdir(fdir):
             if _f.endswith(".png"):
                 os.remove(os.path.join(fdir, _f))
-        vehicle.respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, z_g), z_g), SPAWN_ROT)
+        respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, z_g), z_g), SPAWN_ROT)
         vehicle.gear = tp.PhysxVehicle.Gear.FORWARD
         w_ema[:] = REST_LOAD
         for _ in range(60):
@@ -3391,8 +3265,7 @@ elif SHOT:
             weather(DT, cam_pos)
             if gravel is not None:
                 gravel.publish()
-            for s in strips:
-                s.publish()
+            publish_ground()
             if k % 2:
                 continue
             path = os.path.join(fdir, f"f{k // 2:05d}.png")
@@ -3424,7 +3297,7 @@ elif SHOT:
             gravel.publish()
         for s in strips:
             s.dirty = True
-            s.publish()
+        publish_ground()
         p, q = vehicle.position, vehicle.quaternion
         c = np.array([p.x, p.y, p.z])
         lp, _ = vehicle.wheel_local_pose(2)          # rear right
@@ -3490,7 +3363,7 @@ elif SHOT:
             for _f in os.listdir(fdir):
                 if _f.endswith(".png"):
                     os.remove(os.path.join(fdir, _f))
-        vehicle.respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, z_g), z_g), SPAWN_ROT)
+        respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, z_g), z_g), SPAWN_ROT)
         vehicle.gear = tp.PhysxVehicle.Gear.FORWARD
         w_ema[:] = REST_LOAD
         tc_on = True
@@ -3658,8 +3531,7 @@ elif SHOT:
                 camera.look_at(tp.Vector3(*cam_tgt))
                 weather(DT, cam_pos)
                 gravel.publish()
-                for s_ in strips:
-                    s_.publish()
+                publish_ground()
                 if k % 2 == 0 and t >= clip_from:
                     renderer.save_frame(scene, camera, os.path.join(fdir, f"f{n_saved:05d}.png"))
                     n_saved += 1
@@ -3715,7 +3587,7 @@ elif SHOT:
         gravel.publish()
         for s_ in strips:
             s_.dirty = True
-            s_.publish()
+        publish_ground()
         p, q = vehicle.position, vehicle.quaternion
         c = np.array([p.x, p.y, p.z])
         lp, _ = vehicle.wheel_local_pose(2)          # rear right
@@ -3772,14 +3644,13 @@ elif SHOT:
         # state every half second. No frame saved.
         for lane_name in ("mud", "snow"):
             z_lane = 0.5 * (LANE_Z[lane_name][0] + LANE_Z[lane_name][1])
-            vehicle.respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, z_lane), z_lane),
+            respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, z_lane), z_lane),
                             SPAWN_ROT)
-            dig[:] = 1.0
             tc_cut = 1.0
             w_ema[:] = REST_LOAD
             for _ in range(60):
                 coupled_step(0.0, 0.0, 0.0)
-            print(f"  {lane_name}: t  v_kmh | W_kN | omega*r m/s | dig | sink_mm | tc")
+            print(f"  {lane_name}: t  v_kmh | W_kN | omega*r m/s | drag_N | sink_mm | tc")
             _tot = []
             for k in range(int(4.0 * 60)):
                 coupled_step(0.45, 0.0, 0.0)
@@ -3789,7 +3660,7 @@ elif SHOT:
                     wr = [vehicle.wheel_angular_speed(i) * R_WHEEL for i in range(4)]
                     print(f"  {k / 60.0:4.1f} {vehicle.forward_speed * 3.6:6.1f} | "
                           f"W {np.round(w, 2)} | wr {np.round(wr, 1)} | "
-                          f"dig {np.round(dig, 2)} | z {np.round(hud['z'] * 1000, 0)} | "
+                          f"drag {np.round(hud['drag'], 0)} | z {np.round(hud['z'] * 1000, 0)} | "
                           f"{tc_cut:4.2f}")
             # Total normal load, which on a road is no longer the static 14.7 kN
             # (see "What a grade does to the suspension damper" at the top of
@@ -3810,7 +3681,7 @@ elif SHOT:
         # zero; if the apron ignored the profile it would drift by 0.5 m. It
         # holds to a centimetre, and the centimetre IS the chatter -- the bumps
         # are felt off-lane because the collider has them.
-        vehicle.respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, 20.0), 20.0), SPAWN_ROT)
+        respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, 20.0), 20.0), SPAWN_ROT)
         for _ in range(90):
             coupled_step(0.0, 0.0, 0.0)
         print("   t     x      y   y-apron  lane   (apron = RIGID_Y + base)")
@@ -3824,10 +3695,10 @@ elif SHOT:
     if which == "stuck":
         # The mud skill loop, measured, with TC off (TC exists to prevent
         # exactly this): floor it from rest (the wheels dig and the car goes
-        # nowhere), then ease off to a crawl throttle (the dig relaxes and it
-        # creeps out). No frame is saved -- this one is numbers.
+        # nowhere), then ease off to a crawl throttle (it has to climb out of
+        # its own holes). No frame is saved -- this one is numbers.
         tc_on = False
-        vehicle.respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, z_mud), z_mud), SPAWN_ROT)
+        respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, z_mud), z_mud), SPAWN_ROT)
         w_ema[:] = REST_LOAD
         for _ in range(60):
             coupled_step(0.0, 0.0, 0.0)
@@ -3835,15 +3706,15 @@ elif SHOT:
         for _ in range(int(4.0 * 60)):
             coupled_step(1.0, 0.0, 0.0)
         x1 = vehicle.position.x
-        d1, dig1, z1 = x1 - x0, float(np.mean(hud["dig"])), float(np.mean(hud["z"]) * 1000)
+        d1, z1 = x1 - x0, float(np.mean(hud["z"]) * 1000)
         for _ in range(int(6.0 * 60)):
             coupled_step(0.35, 0.0, 0.0)
         x2 = vehicle.position.x
-        d2, dig2 = x2 - x1, float(np.mean(hud["dig"]))
+        d2, z2 = x2 - x1, float(np.mean(hud["z"]) * 1000)
         print(f"  stuck test (mud): 4 s full throttle -> {d1:5.2f} m travelled, "
-              f"dig {dig1:.2f}, sink {z1:.0f} mm")
+              f"sink {z1:.0f} mm")
         print(f"                    6 s at 0.35       -> {d2:5.2f} m travelled, "
-              f"dig {dig2:.2f}, v {vehicle.forward_speed * 3.6:4.1f} km/h")
+              f"sink {z2:.0f} mm, v {vehicle.forward_speed * 3.6:4.1f} km/h")
         print(f"  drag/wheel now {np.round(hud['drag'], 0)} N, "
               f"traction ceiling {np.round(hud['mu'] * hud['w'], 0)} N")
     if which == "lap":
@@ -3862,7 +3733,7 @@ elif SHOT:
             surf = float(t.heights(x, y)[0, 0])
             return (surf - (hubw[1] - R_WHEEL)) * 1000.0
 
-        vehicle.respawn(tp.Vector3(-14.0, ride_y(-14.0, z_mud), z_mud), SPAWN_ROT)
+        respawn(tp.Vector3(-14.0, ride_y(-14.0, z_mud), z_mud), SPAWN_ROT)
         w_ema[:] = REST_LOAD
         for _ in range(60):
             coupled_step(0.0, 0.0, 0.0)
@@ -3876,14 +3747,14 @@ elif SHOT:
             gravel.publish()      # the soup, before the strips it lies on
         for s in strips:
             s.dirty = True
-            s.publish()
+        publish_ground()
         y0 = float(base(-15.5, z_mud))
         camera.position.set(-14.0, y0 + 6.0, z_mud - 6.5)
         camera.look_at(tp.Vector3(-15.5, y0 - 0.1, z_mud))
         for _ in range(0 if GL else WARM):
             renderer.render(scene, camera)
         save_shot(out("3_second_lap"))
-        print("  circle in mud: t, wheel below LOCAL surface (mm), Bekker z_eq (mm)")
+        print("  circle in mud: t, wheel below LOCAL surface (mm), below the ORIGINAL (mm)")
         for t_s, d, z in lap[::4]:
             print(f"    {t_s:5.1f}s  {d:6.1f}  {z:6.1f}")
 elif FILM:
@@ -3996,8 +3867,7 @@ elif FILM:
             camera.position.set(*eye)
             camera.look_at(tp.Vector3(*(c + np.array([0.0, 0.4, 0.0]))))
             weather(DT, eye)
-            for st in strips:
-                st.publish()
+            publish_ground()
             path = os.path.join(FILM_DIR, f"probe_{k:02d}.png")
             renderer.save_frame(scene, camera, path)
             print(f"  probe {k:2d}: {os.path.getsize(path) / 1e6:5.2f} MB  "
@@ -4222,8 +4092,8 @@ elif FILM:
                  d=(s if (c + s * 5.5)[2] < c[2] else -s), p=c),
              rig=lambda t, c, f, s: (M["p"] + M["d"] * (5.6 - 0.12 * t) + UP * 0.62,
                                      c + UP * 0.45), lag=5.0,
-             log=lambda: f"dig {np.mean(hud['dig']):4.2f}  sink {np.mean(hud['z']) * 1000:5.1f} mm  "
-                         f"util {np.mean(hud['util']):4.2f}"),
+             log=lambda: f"sink {np.mean(hud['z']) * 1000:5.1f} mm  "
+                         f"drag {np.mean(hud['drag']):5.0f} N"),
 
         # 7. Outro: away up the rise into the haze, camera down IN the ruts. The
         #    fade is on this segment so the concat stays a stream copy.
@@ -4297,8 +4167,7 @@ elif FILM:
             if capture:
                 if gravel is not None:
                     gravel.publish()      # the soup, before the strips it lies on
-                for strip in strips:
-                    strip.publish()
+                publish_ground()
                 if k >= 0:
                     path = os.path.join(out_dir, f"f{k:05d}.png")
                     renderer.save_frame(scene, camera, path)
@@ -4309,7 +4178,7 @@ elif FILM:
                       f"hdg{math.degrees(math.atan2(f[2], f[0])):7.1f}  "
                       f"v{vehicle.forward_speed * 3.6:6.1f} km/h  "
                       f"lane {str(hud['lane'][0] or 'rigid'):5s} "
-                      f"sink{np.mean(hud['z']) * 1000:5.1f}mm dig{np.mean(hud['dig']):4.2f} "
+                      f"sink{np.mean(hud['z']) * 1000:5.1f}mm drag{np.mean(hud['drag']):5.0f}N "
                       f"slip{np.mean(np.abs(hud['slip'])):5.2f} tc{tc_cut:4.2f} {extra}",
                       flush=True)
             if k >= 0 and take.get("done") and take["done"]():
@@ -4376,7 +4245,7 @@ elif FRAMES > 0:
     # Honest windowed timing (see FRAMES): the real interactive frame, the real
     # wall-clock accumulator, the UI; the first 60 frames are discarded.
     _zf = 0.5 * (GRAVEL_Z[0] + GRAVEL_Z[1]) if GRAVEL else 0.0
-    vehicle.respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, _zf), _zf), SPAWN_ROT)
+    respawn(tp.Vector3(SPAWN_X, ride_y(SPAWN_X, _zf), _zf), SPAWN_ROT)
     _ft = dict(n=0, t0=None, steps=0)
 
     def _timed():
