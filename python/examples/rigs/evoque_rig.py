@@ -113,8 +113,18 @@ def key_lock(forward_speed, lat=KEY_LAT):
     return min(1.0, math.atan(WHEELBASE * lat / max(forward_speed * forward_speed, 1e-6)) / MAX_STEER)
 
 
-def keys(canvas, forward_speed, steer, dt, slew=2.5, lat=KEY_LAT):
+def drive_lock(forward_speed):
+    """The steer command (0..1) a held key asks for in a car that is there to be thrown about:
+    all of it at rest, 1 / (1 + 0.015 km/h) of it at speed (the C++ demo's). Near the tyres'
+    limit at any speed, where key_lock() stays well inside it. Measured on hard ground with the
+    key held 1.5 s: an 8, 18 and 57 m radius at 30, 50 and 80 km/h, against key_lock()'s 21, 59
+    and 155 m, with 7 degrees of tilt at the most."""
+    return 1.0 / (1.0 + abs(forward_speed) * 3.6 * 0.015)
+
+
+def keys(canvas, forward_speed, steer, dt, slew=2.5, lat=KEY_LAT, lock=None):
     """The keyboard: (steer, throttle, brake) from W S A D or the arrows, SPACE brakes too.
+    `lock(forward_speed)`, such as drive_lock, replaces the rule below for how far a key steers.
 
     A key is all or nothing and a steering wheel is not, so a held key asks for the lock that
     turns the car at `lat` m/s2 sideways at the speed she has (key_lock()): held through a bend
@@ -128,7 +138,8 @@ def keys(canvas, forward_speed, steer, dt, slew=2.5, lat=KEY_LAT):
     now 2.0 degrees and 3.3 m/s2."""
     left = canvas.is_key_down("A") or canvas.is_key_down("LEFT")
     right = canvas.is_key_down("D") or canvas.is_key_down("RIGHT")
-    want = ((1.0 if left else 0.0) - (1.0 if right else 0.0)) * key_lock(forward_speed, lat)
+    far = lock(forward_speed) if lock else key_lock(forward_speed, lat)
+    want = ((1.0 if left else 0.0) - (1.0 if right else 0.0)) * far
     steer += (want - steer) * min(1.0, dt * slew)
     throttle = 1.0 if (canvas.is_key_down("W") or canvas.is_key_down("UP")) else 0.0
     brake = 1.0 if (canvas.is_key_down("S") or canvas.is_key_down("DOWN") or canvas.is_key_down("SPACE")) else 0.0

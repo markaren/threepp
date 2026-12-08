@@ -324,6 +324,97 @@ def test_hud_pass_after_a_readback_is_dropped_with_a_hint(vk_canvas, vk_renderer
     assert _centre(vk_renderer.read_pixels()) == "b"
 
 
+def test_gbuffer_and_scene_reads_inside_the_frame_return_that_frame(vk_canvas, vk_renderer):
+    """read_pixels() inside the animate body finishes the frame to read it
+    (above); the G-buffer and scene-capture reads do the same. They handed back
+    the frame before: render() only records inside the canvas loop."""
+    scene, cam = make_scene()
+
+    def read():
+        return vk_renderer.read_gbuffer_aov_raw("depth").copy(), vk_renderer.read_scene_pixels()
+
+    vk_renderer.scene_capture = True
+    try:
+        for _ in range(3):
+            vk_renderer.render(scene, cam)
+        old_depth, old_colour = read()
+        cam.position.set(-3.0, 0.5, 1.0)                   # a view unlike the one before
+        cam.look_at(0, 0, 0)
+        vk_renderer.reset_temporal_history()
+        got = {}
+
+        def render_then_read():
+            vk_renderer.render(scene, cam)
+            got["depth"], got["colour"] = read()
+
+        assert vk_canvas.animate_once(render_then_read)
+        depth, colour = read()                             # the same frame, once it has ended
+    finally:
+        vk_renderer.scene_capture = False
+    assert not np.array_equal(depth, old_depth) and not np.array_equal(colour, old_colour)
+    np.testing.assert_array_equal(got["depth"], depth)
+    np.testing.assert_array_equal(got["colour"], colour)
+
+
+def test_a_views_pixels_inside_the_frame_are_that_frames(vk_canvas, vk_renderer):
+    """A secondary view is rendered in the same submission as the primary, so its
+    pixels are the frame before too until the frame is finished."""
+    scene, cam = make_scene()
+    vk_renderer.render(scene, cam)                         # a view needs a first frame
+    side = tp.PerspectiveCamera(55, W / H, 0.1, 100)
+    side.position.set(0.0, 0.0, 4.0)
+    side.look_at(0, 0, 0)
+    view = vk_renderer.add_view(side, W, H)
+    assert view
+    try:
+        for _ in range(3):
+            vk_renderer.render(scene, cam)
+        old = vk_renderer.read_view_rgb_pixels(view)
+        side.position.set(-3.0, 2.0, 1.0)
+        side.look_at(0, 0, 0)
+        got = {}
+
+        def render_then_read():
+            vk_renderer.render(scene, cam)
+            got["view"] = vk_renderer.read_view_rgb_pixels(view)
+
+        assert vk_canvas.animate_once(render_then_read)
+        want = vk_renderer.read_view_rgb_pixels(view)
+    finally:
+        vk_renderer.remove_view(view)
+        vk_renderer.render(scene, cam)                     # the removal lands between frames
+    assert not np.array_equal(want, old)
+    np.testing.assert_array_equal(got["view"], want)
+
+
+@pytest.mark.parametrize("read", [lambda r: r.read_pixels(), lambda r: r.read_gbuffer_aov_raw("depth")],
+                         ids=["pixels", "depth"])
+def test_hud_pass_after_a_readback_belongs_to_the_next_scene_render(vk_canvas, vk_renderer, read):
+    """A read inside the frame finishes it, so a HUD pass right after it has
+    nothing to draw on and is dropped. A scene render after the read opens a new
+    frame, and a HUD pass after that one is drawn."""
+    scene, cam = _flat_scene(0x00ff00)
+    hud, hud_cam = _hud_patch()
+    vk_renderer.reset_temporal_history()
+
+    def hud_right_after_the_read():
+        vk_renderer.render(scene, cam)
+        read(vk_renderer)
+        vk_renderer.render(hud, hud_cam)
+
+    assert vk_canvas.animate_once(hud_right_after_the_read)
+    assert _centre(vk_renderer.read_pixels()) == "g"
+
+    def scene_again_then_hud():
+        vk_renderer.render(scene, cam)
+        read(vk_renderer)
+        vk_renderer.render(scene, cam)
+        vk_renderer.render(hud, hud_cam)
+
+    assert vk_canvas.animate_once(scene_again_then_hud)
+    assert _centre(vk_renderer.read_pixels()) == "b"
+
+
 _LAYER_COLOURS = {"red": 0xff0000, "green": 0x00ff00, "blue": 0x0000ff, "yellow": 0xffff00,
                   "magenta": 0xff00ff, "cyan": 0x00ffff, "white": 0xffffff, "orange": 0xff8000,
                   "grey": 0x808080}
@@ -2224,6 +2315,61 @@ def test_frame_interop_rejects_a_stale_view(vk_frames):
         FrameTensors(renderer, 9999, ("depth",))
     with pytest.raises(ValueError):
         FrameTensors(renderer, 0, ("not_a_channel",))
+
+
+@needs_cuda_torch
+def test_frame_interop_inside_the_frame_is_that_frame(vk_canvas, vk_renderer):
+    """sync_frame_interop() inside the animate body finishes the frame, so the
+    tensors hold what was just rendered; it waited for the frame before. Right
+    after arming they hold zeros: only a later render() copies into them."""
+    from threepp.torch_frames import FrameTensors
+
+    scene, cam = make_scene()
+    vk_renderer.render(scene, cam)
+    with FrameTensors(vk_renderer, 0, ("color", "depth")) as frames:
+        assert not frames.depth.any() and not frames.color.any()
+        for _ in range(2):
+            vk_renderer.render(scene, cam)
+        cam.position.set(-3.0, 0.5, 1.0)
+        cam.look_at(0, 0, 0)
+        got = {}
+
+        def render_then_sync():
+            vk_renderer.render(scene, cam)
+            assert frames.sync()
+            got["depth"] = frames.depth.cpu().numpy().copy()
+
+        assert vk_canvas.animate_once(render_then_sync)
+        np.testing.assert_array_equal(got["depth"], _host_aov(vk_renderer, "depth", 0))
+
+
+@pytest.mark.parametrize("call", ["disable", "enable again"])
+def test_frame_interop_can_be_changed_inside_the_frame(vk_canvas, vk_renderer, call):
+    """The open frame has recorded copies into the exported buffers, so freeing
+    them there (disable, or arming again) submits that frame first. It used to
+    leave an invalid command buffer behind, and its submit lost the device."""
+    scene, cam = make_scene()
+    vk_renderer.render(scene, cam)
+    if not vk_renderer.enable_frame_interop(0, ["depth"]):
+        pytest.skip("no external-memory support")
+    try:
+        vk_renderer.render(scene, cam)
+        errors = tp.vulkan_validation_error_count()
+
+        def render_then_change():
+            vk_renderer.render(scene, cam)
+            if call == "disable":
+                vk_renderer.disable_frame_interop(0)
+            else:
+                assert vk_renderer.enable_frame_interop(0, ["depth"])
+
+        assert vk_canvas.animate_once(render_then_change)
+        for _ in range(3):
+            vk_renderer.render(scene, cam)
+        assert vk_renderer.read_pixels().any()
+        assert tp.vulkan_validation_error_count() == errors
+    finally:
+        vk_renderer.disable_frame_interop(0)
 
 
 def test_probe_cascades_follow_the_camera_and_keep_their_slots(vk_renderer):

@@ -404,17 +404,6 @@ namespace threepp::vulkan {
         }
         smci.codeSize = shadeSpv.count * sizeof(uint32_t);
         smci.pCode    = shadeSpv.words;
-        {
-            // Identifies this build's shade for the cache sidecar: a shader
-            // edit makes every recorded key stale without touching the keys.
-            uint64_t h = 1469598103934665603ull;
-            const auto* bytes = reinterpret_cast<const unsigned char*>(shadeSpv.words);
-            for (size_t i = 0; i < shadeSpv.count * sizeof(uint32_t); ++i) {
-                h ^= bytes[i];
-                h *= 1099511628211ull;
-            }
-            shadeSpvHash_ = h;
-        }
         VkShaderModule mod = VK_NULL_HANDLE;
         check(vkCreateShaderModule(d, &smci, nullptr, &mod), "vkCreateShaderModule(deferred_shade)");
 
@@ -1171,17 +1160,10 @@ namespace threepp::vulkan {
     }
 
     VkPipeline DeferredShade::createShadePipeline(uint64_t key) {
-        const bool recorded = shadeKeyRecorded(key);
-        if (!recorded) {
-            THREEPP_LOGF(kLogShade, Info, "compiling the deferred shade variant 0x%llx: about two "
-                         "minutes on the first run, cached afterwards",
-                         static_cast<unsigned long long>(key));
-            std::fflush(stderr);
-        }
         const auto t0 = std::chrono::steady_clock::now();
         VkPipeline perm = buildShadePipeline(key);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        noteShadePipeline(key, perm, ms, recorded);
+        noteShadePipeline(key, perm, ms);
         return perm;
     }
 
@@ -1190,30 +1172,6 @@ namespace threepp::vulkan {
         if (path.empty()) return path;
         const auto dot = path.rfind(".bin");
         return (dot == std::string::npos ? path : path.substr(0, dot)) + suffix;
-    }
-
-    // The sidecar beside the cache blob: which shade permutations this
-    // machine already compiled into it. Only a WARM blob's record counts; a
-    // COLD or COMPACT start begins an empty cache, so the record is started
-    // over. The driver's own shader cache may still make an unrecorded create
-    // fast; the line then overstates, never hides.
-    bool DeferredShade::shadeKeyRecorded(uint64_t key) {
-        const bool cacheInUse = !ctx_.pipelineStatsEnabled() && ctx_.pipelineCache() != VK_NULL_HANDLE;
-        const std::string sidecar = cacheInUse ? shadeCacheSidecar(".shade_keys.txt") : std::string{};
-        if (!shadeKeysLoaded_ && !sidecar.empty()) {
-            shadeKeysLoaded_ = true;
-            if (ctx_.pipelineCacheWarm()) {
-                if (std::FILE* f = std::fopen(sidecar.c_str(), "r")) {
-                    unsigned long long h = 0, k = 0;
-                    while (std::fscanf(f, "%llx %llx", &h, &k) == 2) shadeKeysCached_.emplace_back(h, k);
-                    std::fclose(f);
-                }
-            } else if (std::FILE* f = std::fopen(sidecar.c_str(), "w")) {
-                std::fclose(f);
-            }
-        }
-        return std::find(shadeKeysCached_.begin(), shadeKeysCached_.end(), std::make_pair(shadeSpvHash_, key)) !=
-               shadeKeysCached_.end();
     }
 
     void DeferredShade::loadShadeHistory() {
@@ -1266,17 +1224,10 @@ namespace threepp::vulkan {
         }
         if (keys.empty()) return 0;
 
-        std::vector<char> recorded(keys.size(), 0);
-        std::size_t       unrecorded = 0;
-        for (std::size_t i = 0; i < keys.size(); ++i) {
-            recorded[i] = shadeKeyRecorded(keys[i]) ? 1 : 0;
-            if (!recorded[i]) ++unrecorded;
-        }
         unsigned threads = maxThreads ? maxThreads : std::max(1u, std::thread::hardware_concurrency() / 2);
         threads          = static_cast<unsigned>(std::min<std::size_t>(threads, keys.size()));
-        THREEPP_LOGF(kLogShade, Info, "prewarming %zu deferred shade permutation(s) on %u thread(s), %zu not "
-                     "recorded in the cache",
-                     keys.size(), threads, unrecorded);
+        THREEPP_LOGF(kLogShade, Info, "prewarming %zu deferred shade permutation(s) on %u thread(s)", keys.size(),
+                     threads);
         std::fflush(stderr);
 
         // Each worker takes the next key; the results land in their own slots,
@@ -1321,7 +1272,7 @@ namespace threepp::vulkan {
             std::rethrow_exception(error);
         }
         for (std::size_t i = 0; i < keys.size(); ++i) {
-            noteShadePipeline(keys[i], perms[i], ms[i], recorded[i] != 0);
+            noteShadePipeline(keys[i], perms[i], ms[i]);
             shadePerms_.emplace_back(keys[i], perms[i]);
         }
         THREEPP_LOGF(kLogShade, Info, "prewarmed %zu deferred shade permutation(s) in %.0f ms", keys.size(),
@@ -1382,25 +1333,34 @@ namespace threepp::vulkan {
         if (wantStats) cpci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
 
         VkPipeline perm = VK_NULL_HANDLE;
-        check(vkCreateComputePipelines(ctx_.device(), wantStats ? VK_NULL_HANDLE : ctx_.pipelineCache(),
+        if (!wantStats) {
+            // Without compiling first: the blob, the second file, then what
+            // this run has compiled (for another view). Each serves the
+            // pipeline or says that a compile is needed.
+            cpci.flags = VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
+            for (const VkPipelineCache cache : {ctx_.pipelineCache(), ctx_.secondCache(), ctx_.compiledCache()}) {
+                const VkResult served = vkCreateComputePipelines(ctx_.device(), cache, 1, &cpci, nullptr, &perm);
+                if (served == VK_SUCCESS) return perm;
+                if (served != VK_PIPELINE_COMPILE_REQUIRED) {
+                    check(served, "vkCreateComputePipelines(deferred_shade permutation)");
+                }
+            }
+            cpci.flags = 0;
+            // Said before it starts: the window is not shown until the first
+            // frame, so this line is all there is to see for the duration.
+            THREEPP_LOGF(kLogShade, Info, "compiling the deferred shade variant 0x%llx: about two "
+                         "minutes on the first run, cached afterwards",
+                         static_cast<unsigned long long>(key));
+            std::fflush(stderr);
+        }
+        // Into the run's own cache, from which the save fills both files.
+        check(vkCreateComputePipelines(ctx_.device(), wantStats ? VK_NULL_HANDLE : ctx_.compiledCache(),
                                        1, &cpci, nullptr, &perm),
               "vkCreateComputePipelines(deferred_shade permutation)");
         return perm;
     }
 
-    void DeferredShade::noteShadePipeline(uint64_t key, VkPipeline perm, double ms, bool recorded) {
-        const bool cacheInUse = !ctx_.pipelineStatsEnabled() && ctx_.pipelineCache() != VK_NULL_HANDLE;
-        if (!recorded && cacheInUse) {
-            const std::string sidecar = shadeCacheSidecar(".shade_keys.txt");
-            if (!sidecar.empty()) {
-                shadeKeysCached_.emplace_back(shadeSpvHash_, key);
-                if (std::FILE* f = std::fopen(sidecar.c_str(), "a")) {
-                    std::fprintf(f, "%016llx %llx\n", static_cast<unsigned long long>(shadeSpvHash_),
-                                 static_cast<unsigned long long>(key));
-                    std::fclose(f);
-                }
-            }
-        }
+    void DeferredShade::noteShadePipeline(uint64_t key, VkPipeline perm, double ms) {
         recordShadeHistory(key);
 
         char label[96];

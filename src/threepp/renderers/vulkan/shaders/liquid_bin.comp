@@ -1,0 +1,67 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// The live particles by block of kBin^3 cells, for the passes that add into a block's sums in shared memory
+// (liquid_p2g.comp, liquid_surface_splat.comp): a counting sort of their slots.
+//   pc.parity 0  each live particle finds its block and its place among the block's particles (binRank holds both,
+//                so the scatter reads no particle). A workgroup gathers its particles' blocks in a small table in
+//                shared memory, counts each block's there, and adds each count into binCount with one atomic; the
+//                places follow from what that atomic returned. One global atomic a particle, eight a cell on the
+//                same word, was most of the sort's time. (A subgroup version, one lane's atomic broadcast to the
+//                lanes of its block, handed lanes wrong places on NVIDIA: the broadcast need not see the elected
+//                lane's result. The table sits behind barriers instead.)
+//   pc.parity 1  after liquid_scan.comp over binCount: each live particle writes its slot at its block's start
+//                plus its place
+// The order within a block is whichever the atomics made. What reads the list adds integers, so the order changes
+// nothing it makes.
+
+layout(local_size_x = 256) in;
+
+const uint kSlots = 512u;// twice the workgroup: a free slot is always near
+const uint kEmpty = 0xffffffffu;
+shared uint sKey[kSlots], sCount[kSlots], sBase[kSlots];
+
+void main() {
+    setup();
+    const uint id = gl_GlobalInvocationID.x;
+    if (pc.parity == 1u) {
+        if (id >= pc.count) return;
+        const uvec2 r = UVec2Buf(G.binRank).v[id];
+        if (r.x != kEmpty) UintBuf(G.binSorted).v[binStart(r.x) + r.y] = id;
+        return;
+    }
+    bool live = false;
+    uint b    = 0u;
+    if (id < pc.count) {
+        const vec4 p0 = Vec4Buf(G.particles).v[pBase(id)];
+        live          = p0.w >= 0.0;
+        if (live) b = blockIdx(particleCell(p0.xyz) / kBin);
+    }
+
+    const uint lid = gl_LocalInvocationIndex;
+    for (uint i = lid; i < kSlots; i += 256u) {
+        sKey[i]   = kEmpty;
+        sCount[i] = 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+    // This particle's block's slot in the table (open addressing), and its place among the workgroup's in it.
+    uint slot = 0u, local = 0u;
+    if (live) {
+        slot = (b * 2654435761u) >> 23u;// the top 9 bits of a multiplicative hash
+        for (;;) {
+            const uint k = atomicCompSwap(sKey[slot], kEmpty, b);
+            if (k == kEmpty || k == b) break;
+            slot = (slot + 1u) & (kSlots - 1u);
+        }
+        local = atomicAdd(sCount[slot], 1u);
+    }
+    memoryBarrierShared();
+    barrier();
+    for (uint i = lid; i < kSlots; i += 256u)
+        if (sKey[i] != kEmpty) sBase[i] = atomicAdd(UintBuf(G.binCount).v[sKey[i]], sCount[i]);
+    memoryBarrierShared();
+    barrier();
+    if (id < pc.count) UVec2Buf(G.binRank).v[id] = live ? uvec2(b, sBase[slot] + local) : uvec2(kEmpty, 0u);
+}

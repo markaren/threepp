@@ -12,6 +12,7 @@
 #include "threepp/materials/materials.hpp"
 #include "threepp/renderers/RenderTarget.hpp"
 #include "threepp/textures/CubeTexture.hpp"
+#include "threepp/utils/TypeCast.hpp"
 
 #include <algorithm>
 
@@ -58,20 +59,20 @@ struct GLMaterials::Impl {
 
     void refreshUniformsCommon(UniformMap& uniforms, Material* material) {
 
-        auto colorMaterial = dynamic_cast<MaterialWithColor*>(material);
-        auto mapMaterial = dynamic_cast<MaterialWithMap*>(material);
-        auto specularMaterial = dynamic_cast<MaterialWithSpecularMap*>(material);
-        auto displacementMaterial = dynamic_cast<MaterialWithDisplacementMap*>(material);
-        auto normalMaterial = dynamic_cast<MaterialWithNormalMap*>(material);
-        auto bumpMaterial = dynamic_cast<MaterialWithBumpMap*>(material);
-        auto roughnessMaterial = dynamic_cast<MaterialWithRoughness*>(material);
-        auto metalnessMaterial = dynamic_cast<MaterialWithMetalness*>(material);
-        auto alphaMaterial = dynamic_cast<MaterialWithAlphaMap*>(material);
-        auto emissiveMaterial = dynamic_cast<MaterialWithEmissive*>(material);
+        auto colorMaterial = utils::typeCast<MaterialWithColor>(material);
+        auto mapMaterial = utils::typeCast<MaterialWithMap>(material);
+        auto specularMaterial = utils::typeCast<MaterialWithSpecularMap>(material);
+        auto displacementMaterial = utils::typeCast<MaterialWithDisplacementMap>(material);
+        auto normalMaterial = utils::typeCast<MaterialWithNormalMap>(material);
+        auto bumpMaterial = utils::typeCast<MaterialWithBumpMap>(material);
+        auto roughnessMaterial = utils::typeCast<MaterialWithRoughness>(material);
+        auto metalnessMaterial = utils::typeCast<MaterialWithMetalness>(material);
+        auto alphaMaterial = utils::typeCast<MaterialWithAlphaMap>(material);
+        auto emissiveMaterial = utils::typeCast<MaterialWithEmissive>(material);
         // auto spriteMaterial = dynamic_cast<SpriteMaterial*>(material);
 
-        auto aoMaterial = dynamic_cast<MaterialWithAoMap*>(material);
-        auto lightMaterial = dynamic_cast<MaterialWithLightMap*>(material);
+        auto aoMaterial = utils::typeCast<MaterialWithAoMap>(material);
+        auto lightMaterial = utils::typeCast<MaterialWithLightMap>(material);
 
         uniforms.at("opacity").setValue(material->opacity);
 
@@ -103,7 +104,7 @@ struct GLMaterials::Impl {
         auto envMap = properties.materialProperties.get(material)->envMap;
         if (envMap) {
 
-            auto cubeTexture = dynamic_cast<CubeTexture*>(envMap);
+            auto cubeTexture = utils::typeCast<CubeTexture>(envMap);
 
             uniforms.at("envMap").setValue(envMap);
             // -1 / +1, not a bool. Writing true/false uploaded 1.0 where the flip
@@ -113,7 +114,7 @@ struct GLMaterials::Impl {
             uniforms.at("flipEnvMap").value<float>() =
                     (cubeTexture && cubeTexture->_needsFlipEnvMap) ? -1.f : 1.f;
 
-            auto reflectiveMaterial = dynamic_cast<MaterialWithReflectivity*>(material);
+            auto reflectiveMaterial = utils::typeCast<MaterialWithReflectivity>(material);
             if (reflectiveMaterial) {
                 uniforms.at("reflectivity").value<float>() = reflectiveMaterial->reflectivity;
                 uniforms.at("refractionRatio").value<float>() = reflectiveMaterial->refractionRatio;
@@ -684,29 +685,29 @@ struct GLMaterials::Impl {
 
         } else if (type == "MeshLambertMaterial") {
 
-            auto m = material->as<MeshLambertMaterial>();
+            auto m = utils::typeCast<MeshLambertMaterial>(material);
             refreshUniformsCommon(uniforms, m);
             refreshUniformsLambert(uniforms, m);
 
         } else if (type == "MeshToonMaterial") {
 
-            auto m = material->as<MeshToonMaterial>();
+            auto m = utils::typeCast<MeshToonMaterial>(material);
             refreshUniformsCommon(uniforms, m);
             refreshUniformsToon(uniforms, m);
 
         } else if (type == "MeshPhongMaterial") {
 
-            auto m = material->as<MeshPhongMaterial>();
+            auto m = utils::typeCast<MeshPhongMaterial>(material);
             refreshUniformsCommon(uniforms, m);
             refreshUniformsPhong(uniforms, m);
 
         } else if (type == "MeshStandardMaterial" || type == "MeshPhysicalMaterial") {
 
-            auto m = material->as<MeshStandardMaterial>();
+            auto m = utils::typeCast<MeshStandardMaterial>(material);
             refreshUniformsCommon(uniforms, material);
 
             if (type == "MeshPhysicalMaterial") {
-                auto m = material->as<MeshPhysicalMaterial>();
+                auto m = utils::typeCast<MeshPhysicalMaterial>(material);
                 refreshUniformsPhysical(uniforms, m, transmissionRenderTarget);
             } else {
                 refreshUniformsStandard(uniforms, m);
@@ -714,31 +715,31 @@ struct GLMaterials::Impl {
 
         } else if (type == "MeshMatcapMaterial") {
 
-            auto m = material->as<MeshMatcapMaterial>();
+            auto m = utils::typeCast<MeshMatcapMaterial>(material);
             refreshUniformsCommon(uniforms, m);
             refreshUniformsMatcap(uniforms, m);
 
         } else if (type == "MeshDepthMaterial") {
 
-            auto m = material->as<MeshDepthMaterial>();
+            auto m = utils::typeCast<MeshDepthMaterial>(material);
             refreshUniformsCommon(uniforms, m);
             refreshUniformsDepth(uniforms, m);
 
         } else if (type == "MeshDistanceMaterial") {
 
-            auto m = material->as<MeshDistanceMaterial>();
+            auto m = utils::typeCast<MeshDistanceMaterial>(material);
             refreshUniformsCommon(uniforms, m);
             refreshUniformsDistance(uniforms, m);
 
         } else if (type == "MeshNormalMaterial") {
 
-            auto m = material->as<MeshNormalMaterial>();
+            auto m = utils::typeCast<MeshNormalMaterial>(material);
             refreshUniformsCommon(uniforms, m);
             refreshUniformsNormal(uniforms, m);
 
         } else if (type == "LineBasicMaterial") {
 
-            auto m = material->as<LineBasicMaterial>();
+            auto m = utils::typeCast<LineBasicMaterial>(material);
             refreshUniformsLine(uniforms, m);
 
         } else if (type == "LineDashedMaterial") {
@@ -748,30 +749,30 @@ struct GLMaterials::Impl {
             // uniforms at the ShaderLib defaults: white, opaque, dashSize 1,
             // totalSize 2, scale 1. r129 nests this inside the line branch
             // (WebGLMaterials.js refreshUniformsDash).
-            auto m = material->as<LineDashedMaterial>();
+            auto m = utils::typeCast<LineDashedMaterial>(material);
             refreshUniformsLine(uniforms, m);
             refreshUniformsDash(uniforms, m);
 
         } else if (type == "PointsMaterial") {
 
-            auto m = material->as<PointsMaterial>();
+            auto m = utils::typeCast<PointsMaterial>(material);
             refreshUniformsPoints(uniforms, m, pixelRatio, static_cast<float>(height));
 
         } else if (type == "ShadowMaterial") {
 
-            const auto m = material->as<ShadowMaterial>();
+            const auto m = utils::typeCast<ShadowMaterial>(material);
             uniforms.at("color").value<Color>().copy(m->color);
             uniforms.at("opacity").value<float>() = material->opacity;
 
         } else if (type == "SpriteMaterial") {
 
-            auto m = material->as<SpriteMaterial>();
+            auto m = utils::typeCast<SpriteMaterial>(material);
             refreshUniformsSprites(uniforms, m);
 
 
         } else if (type == "ShaderMaterial") {
 
-            auto m = material->as<ShaderMaterial>();
+            auto m = utils::typeCast<ShaderMaterial>(material);
             m->uniformsNeedUpdate = false;
         }
     }

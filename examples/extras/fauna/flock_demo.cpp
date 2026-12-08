@@ -776,7 +776,7 @@ int main(int argc, char** argv) {
                           << " perches=" << flock->perchCount()
                           << " stalled=" << flock->stalledUpdates()
                           << std::endl;
-                std::exit(0);
+                canvas.close();// not std::exit: frames after the last shot may still be on the GPU
             }
             return;
         }

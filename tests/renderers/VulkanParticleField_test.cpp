@@ -2133,6 +2133,43 @@ int main(int argc, char** argv) {
               "swapping two fields' albedos moves their regions in OPPOSITE "
               "directions — the medium params are PER FIELD, not first-field-wins");
 
+        // ── (e) a volume behind another does not coarsen it ─────────────────
+        // The march is cut at each box's faces (pdMarchPlan). One step over the
+        // whole run from the first box to the last gave a metre-wide plume in
+        // front of a kilometre box a station or two, and it broke into static.
+        {
+            const ParticlePos corner{700.f, 500.f, -300.f, 1.f};// in the far box, out of view
+            const auto held = [&](ParticleField* behind) {
+                for (int i = 0; i < 40; ++i) {
+                    fieldL->submit(posL.data(), kTwo);
+                    fieldR->submit(posR.data(), kTwo);
+                    if (behind) behind->submit(&corner, 1u);
+                    frame();
+                }
+                return renderer.readRGBPixels();
+            };
+            const auto alone = held(nullptr);
+            ParticleField::Config one;
+            one.capacity  = 1;
+            auto farField = ParticleField::create(one);
+            farField->setDensityRepr(Vector3(0.f, 0.f, -1000.f), Vector3(800.f, 600.f, 800.f), 0.02f, 64);
+            scene.add(farField);
+            const auto backed = held(farField.get());
+            capture("15_two_fields_km_box_behind");
+            std::size_t off = 0, n = 0;
+            for (int y = kH / 5; y < kH * 4 / 5; ++y)
+                for (int x = kW / 12; x < kW * 5 / 12; ++x, ++n) {
+                    const std::size_t i = (std::size_t(y) * std::size_t(kW) + std::size_t(x)) * 3;
+                    int d = 0;
+                    for (int c = 0; c < 3; ++c) d = std::max(d, std::abs(int(alone[i + c]) - int(backed[i + c])));
+                    off += d > 8 ? 1u : 0u;
+                }
+            std::printf("[info] plume with a kilometre box behind it: %.2f %% of its half differs by more than 8/255\n",
+                        100.0 * double(off) / double(n));
+            check(off * 200 < n, "a kilometre box behind a plume does not coarsen its march");
+            scene.remove(*farField);
+        }
+
         scene.remove(*fieldL);
         scene.remove(*fieldR);
         scene.remove(*amb);

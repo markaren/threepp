@@ -497,7 +497,7 @@ int main(int argc, char** argv) {
                 renderer.writeFramebuffer(shotPath);
                 std::cout << "wrote " << shotPath << std::endl;
             }
-            std::exit(0);
+            canvas.close();// not std::exit: without --shot the last frames may still be on the GPU
         }
     });
 }

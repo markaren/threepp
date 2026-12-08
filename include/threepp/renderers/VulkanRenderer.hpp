@@ -23,6 +23,7 @@
 #include "threepp/cameras/SensorModel.hpp"
 #include "threepp/canvas/Canvas.hpp"
 #include "threepp/helpers/LidarTypes.hpp"
+#include "threepp/math/Quaternion.hpp"
 #include "threepp/math/Vector3.hpp"
 #include "threepp/renderers/Renderer.hpp"
 
@@ -112,6 +113,11 @@ namespace threepp {
         // Scene-only swapchain capture (post-TAA / pre-overlay) into a host-visible
         // staging buffer. readSceneRGBPixels() returns it without sprite/ImGui
         // overlays — what sensor pipelines need to avoid feedback-looping.
+        //
+        // Reading a rendered frame, here and below: inside canvas.animate()
+        // render() has only recorded it, so the read finishes the frame first.
+        // That ends it for this iteration: render a HUD or a scissored pane
+        // before the read (a later scene render() starts a new frame).
         void setSceneCaptureEnabled(bool enabled);
         [[nodiscard]] bool sceneCaptureEnabled() const;
         [[nodiscard]] std::vector<unsigned char> readSceneRGBPixels();
@@ -122,7 +128,8 @@ namespace threepp {
         // from the most recently rendered frame into `out` as its NATIVE GPU
         // format — no 8-bit swapchain round-trip, no id hashing — so ML / sensor
         // pipelines get lossless depth, normals, recoverable integer instance
-        // ids and motion vectors. Call after render().
+        // ids and motion vectors. Call after render(); inside canvas.animate()
+        // the read finishes the frame, as readRGBPixels() does.
         //
         // On success `out` is resized to width*height*bytesPerPixel (tightly
         // packed, row-major, top-left origin) and true is returned. Returns
@@ -242,15 +249,18 @@ namespace threepp {
 
         // ── GridSmoke solver state readback (TEST / AUDIT) ───────────────
         // Copy a grid-smoke field's solver state (ParticleField::GridSmoke) to
-        // the host as the last rendered frame's steps left it. Every cell array
-        // is resolution^3 cells in x-fastest order, cell (i, j, k) at
-        // i + n * (j + n * k), its centre at the box minimum + (index + 0.5)
-        // cells on each axis (cells need not be cubes). The velocity is on the
-        // cells' FACES: (n + 1)^3 entries of 3 in the same x-fastest order over
-        // n + 1, entry (i, j, k) holding u on the x face at the min side of cell
-        // (i, j, k), v on its min y face and w on its min z face; the faces of
-        // the box's max sides are the entries at n, and a component whose face
-        // does not exist (u at j = n, say) is 0.
+        // the host as the last rendered frame's steps left it. The state lives
+        // on two grids over the field's box: the SMOKE's (density, temperature,
+        // fuel, oxygen) has resolution^3 cells, the AIR's (everything else) has
+        // flowResolution^3. Every cell array is in x-fastest order, cell
+        // (i, j, k) at i + n * (j + n * k) with n its grid's, its centre at the
+        // box minimum + (index + 0.5) cells of that grid on each axis (cells
+        // need not be cubes). The velocity is on the air cells' FACES:
+        // (n + 1)^3 entries of 3 in the same x-fastest order over n + 1 (n =
+        // flowResolution), entry (i, j, k) holding u on the x face at the min
+        // side of cell (i, j, k), v on its min y face and w on its min z face;
+        // the faces of the box's max sides are the entries at n, and a component
+        // whose face does not exist (u at j = n, say) is 0.
         //
         // Exists so the solver's claims (the projection leaves no divergence, a
         // sealed box keeps its smoke, a wall keeps its two sides apart, a
@@ -260,19 +270,20 @@ namespace threepp {
         // DRAINS THE DEVICE. Not a per-frame call. Returns false when the field
         // is not a grid smoke or its solver has not run yet.
         struct GridSmokeState {
-            uint32_t           resolution = 0;
+            uint32_t           resolution     = 0;// smoke cells per axis
+            uint32_t           flowResolution = 0;// air cells per axis
             std::vector<float> velocity;     // m/s, 3 per face texel, (n + 1)^3 of them (above), wind included
-            std::vector<float> density;      // 1 per cell
-            std::vector<float> temperature;  // 1 per cell
-            std::vector<float> fuel;         // 1 per cell: unburnt fuel
-            std::vector<float> oxygenDeficit;// 1 per cell: the share of its oxygen used (0 fresh air, 1 none left)
-            std::vector<float> expansion;    // 1/s, 1 per cell: the gas the last step's burn released in it
-            std::vector<float> pressure;     // 1 per cell: the last step's pressure solve
-            // 1/s, 1 per cell: what the last step's pressure solve removed: the velocity's divergence BEFORE its
-            // projection, less the expansion (the projection leaves div = expansion)
+            std::vector<float> density;      // 1 per smoke cell
+            std::vector<float> temperature;  // 1 per smoke cell
+            std::vector<float> fuel;         // 1 per smoke cell: unburnt fuel
+            std::vector<float> oxygenDeficit;// 1 per smoke cell: the share of its oxygen used (0 fresh, 1 none left)
+            std::vector<float> expansion;    // 1/s, 1 per air cell: the gas the last step's burn released in it
+            std::vector<float> pressure;     // 1 per air cell: the last step's pressure solve
+            // 1/s, 1 per air cell: what the last step's pressure solve removed: the velocity's divergence BEFORE
+            // its projection, less the expansion (the projection leaves div = expansion)
             std::vector<float> divergence;
-            std::vector<float> solid;        // 1 per cell: 1 where a collider or box covers it (not the solid floor)
-            std::vector<float> solidVelocity;// m/s, 3 per cell: that solid's own motion
+            std::vector<float> solid;        // 1 per air cell: 1 where a collider or box covers it (not the floor)
+            std::vector<float> solidVelocity;// m/s, 3 per air cell: that solid's own motion
         };
         [[nodiscard]] bool readGridSmoke(const ParticleField& field, GridSmokeState& out);
 
@@ -305,6 +316,51 @@ namespace threepp {
             uint32_t              lights = 0;// how many of the octants are lights
         };
         [[nodiscard]] bool readGridSmokeLight(const ParticleField& field, GridSmokeLight& out) const;
+
+        // ── GridLiquid state ─────────────────────────────────────────────
+        // What a grid-liquid field's solver left after the last rendered frame
+        // (ParticleField::GridLiquid): its SURFACE, the signed distance to the
+        // water on the cell centres (m, negative inside), which an application
+        // meshes and draws; and, when asked, the particles and the grid, which
+        // the tests measure. Cell (i, j, k) is entry i + rx (j + ry k), its
+        // centre at boxMin + (i + 0.5, j + 0.5, k + 0.5) cellSize; face texel
+        // (i, j, k) of `velocity` is entry i + (rx + 1) (j + (ry + 1) k), with
+        // u on the cell's min x face, v on its min y face, w on its min z face
+        // and the faces that held a velocity in the fourth (bits 0, 1, 2).
+        //
+        // DRAINS THE DEVICE: a film or a still can call it every frame, a game
+        // cannot. Returns false when the field is not a grid liquid or its
+        // solver has not run yet.
+        struct GridLiquidState {
+            std::array<int32_t, 3> resolution{};// cells per axis
+            float                  cellSize = 0.f;// m
+            Vector3                boxMin;
+            uint32_t               particles = 0;// particle slots in use (dead ones included)
+            std::vector<float>     surface;      // 1 per cell centre
+            // The particles in their slots. The solver moves particles between slots as it runs, so slot i is not the
+            // same particle in two reads.
+            std::vector<float>     positions;    // 4 per particle (with readParticles): xyz, w < 0 for a dead one
+            std::vector<float>     velocities;   // 3 per particle (with readParticles)
+            std::vector<uint32_t>  cells;        // 1 per cell (with readGrid): 0 air, 1 water, 2 solid
+            std::vector<float>     pressure;     // 1 per cell (with readGrid): times dt over the water's density
+            std::vector<float>     divergence;   // 1 per cell (with readGrid): 1/s, before the last projection
+            std::vector<float>     velocity;     // 4 per face texel (with readGrid), m/s
+            // The water's push on each body the last frame that stepped used (the first of GridLiquid::bodies, in
+            // order), as means over that frame's steps: the force (N) and its torque about the body's `pivot` (N m),
+            // what the water beside the body gave up to it (GridLiquid's BODIES). A still body's buoyancy, a
+            // propeller's thrust and the torque against its turn.
+            std::vector<Vector3>   bodyForce, bodyTorque;
+            // The water's push, over the same steps, on everything that is not a body (the box's walls and the other
+            // solids): zero without a body in the box.
+            Vector3                wallForce;
+            // Where each body the water moves (GridLiquid::Body::mass) is at the end of the last frame that stepped:
+            // its centre of mass, its turn from its start, its velocity and angular velocity (for a body the host
+            // poses: its pivot at its start, unturned, still).
+            std::vector<Vector3>    bodyPosition, bodyVelocity, bodyAngularVelocity;
+            std::vector<Quaternion> bodyQuaternion;
+        };
+        [[nodiscard]] bool readGridLiquid(const ParticleField& field, GridLiquidState& out,
+                                          bool readParticles = false, bool readGrid = false);
 
         // ── Gaussian-splat depth AOV ─────────────────────────────────────
         // A splat cloud is composited by a compute tile rasterizer and is in no
@@ -383,7 +439,8 @@ namespace threepp {
         // This view's most recent frame as tightly-packed RGB8, row-major,
         // TOP-LEFT origin — the same convention as readRGBPixels (the Vulkan
         // readback is already top-down; there is no flip). Empty on an unknown
-        // handle. Reads the view's own colour image, never the swapchain.
+        // handle. Reads the view's own colour image, never the swapchain. Inside
+        // canvas.animate() it finishes the frame first, as readRGBPixels() does.
         [[nodiscard]] std::vector<unsigned char> readViewRGBPixels(uint32_t handle);
         // Pixel size of a view's output, as passed to addView. False if unknown.
         bool viewSize(uint32_t handle, int& width, int& height) const;
@@ -1719,9 +1776,10 @@ namespace threepp {
         // extension — in which case one line says so on stderr and the fallback
         // is the readGBufferAOVs host path everyone already has.
         //
-        // Re-enabling a view that is already armed replaces its channel set and
-        // returns fresh handles for the SAME allocations (Windows) or freshly
-        // minted fds (POSIX), so a consumer may re-import without a disable.
+        // The buffers hold zeros until the next render() copies into them.
+        //
+        // Re-enabling a view that is already armed frees its buffers and makes
+        // new ones: release the old imports first, then import the new handles.
         //
         // Import the handles once with CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32 /
         // _OPAQUE_FD and CUDA_EXTERNAL_MEMORY_DEDICATED (the exports are
@@ -1732,7 +1790,8 @@ namespace threepp {
         // Release this view's exports. Windows NT handles are closed here, so
         // the consumer must have released its imports FIRST — freeing the
         // Vulkan allocation under a live CUDA mapping reports as nothing at all.
-        // Unknown or unarmed handles are a no-op.
+        // Unknown or unarmed handles are a no-op. Inside canvas.animate() it
+        // finishes the open frame first: that frame copies into these buffers.
         void disableFrameInterop(uint32_t viewHandle);
 
         // Is this view's frame interop still armed? The one way a consumer
@@ -1747,7 +1806,9 @@ namespace threepp {
         // VkQueue signal fences in submission order, so retiring the last frame
         // retires every earlier one too. The frame loop waits the same fence
         // again later, and a fence wait is idempotent, so this costs nothing
-        // beyond the wait itself. Returns false before the first frame.
+        // beyond the wait itself. Returns false before the first frame. Inside
+        // canvas.animate() the frame render() recorded is not submitted yet, so
+        // with anything armed this finishes it first (a read, as above).
         bool syncFrameInterop();
 
         // ── Sync contract (the mirror of enableVertexInterop's) ──────────────
@@ -2741,7 +2802,7 @@ namespace threepp {
             std::uint32_t hierarchiesFailed = 0;
             std::uint32_t cacheHits = 0;            // of the landed ones, how many came from the disk cache
             std::uint32_t meshesDrawn = 0;          // spans drawn from clusters last frame
-            std::uint64_t hierarchyBytes = 0;       // device memory of the landed hierarchies
+            std::uint64_t hierarchyBytes = 0;       // device memory the landed hierarchies hold now (not those dropped or freed)
             std::uint64_t scratchBytes = 0;         // the pass's lists
             std::uint64_t clustersVisible = 0;      // last frame's measurement (one frame behind)
             std::uint64_t trianglesDrawn = 0;

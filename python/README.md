@@ -364,9 +364,10 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   `threepp.cuda_interop` (a mesh's vertex buffers as CUDA arrays an external
   producer writes in place) and `threepp.torch_frames` (the Vulkan renderer's
   images as live torch tensors), both NVIDIA-only; `threepp.terrain_deform`
-  (Sumner/O'Brien/Hodgins deformable ground with a Bekker-Wong bearing, batched
-  in Warp) and `threepp.granular_mpm` (MLS-MPM granular soil with two-way rigid
-  wheel and plate colliders, in Warp); `threepp.urdf` (a URDF straight into a
+  (deformable ground with permanent compaction and a Bekker-Wong bearing, for
+  batched spheres and for lugged tyres, in Warp) and `threepp.granular_mpm`
+  (MLS-MPM granular soil with two-way rigid wheel and plate colliders, in Warp);
+  `threepp.urdf` (a URDF straight into a
   PhysX articulation), `threepp.usd` (the same from a USD robot, in builds with
   `THREEPP_WITH_USD`) and `threepp.rl`. The Warp modules import Warp only on
   first use, so `import threepp` never needs it. `threepp.capture` renders a
@@ -379,7 +380,10 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   materials, lights and environment the frame renders; also
   `renderer.path_trace_begin()` / `path_trace_read()` for a session driven by
   your own render loop), and reads and writes PNGs with the standard library
-  alone.
+  alone. `threepp.post` does a film's per-pixel work on the GPU instead of in
+  NumPy (composite in linear light, grade, vignette, grain, fades, motion blur
+  from sub-frames; needs `warp-lang`): `fx = Post(renderer=renderer)`, then
+  after each render `fx.load()`, the passes, and `fx.read()` for the encoder.
   `threepp.lesson` is the experimental explainer-video toolkit (see below).
 
 Naming follows Python conventions (`snake_case` methods/properties), e.g.

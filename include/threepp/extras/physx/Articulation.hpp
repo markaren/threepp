@@ -446,18 +446,20 @@ namespace threepp {
             finalized_ = true;
         }
 
-        // Set all joint positions (DOF order) and zero velocities, via the cache.
-        // Use to place an articulation in a chosen configuration — e.g. start a
-        // cart-pole hanging straight down for a swing-up demo.
+        // Set all joint positions and zero velocities, via the cache. `pos` is in
+        // add_link order, as jointPositions() reads it; joints past `count` go to
+        // zero. Use to place an articulation in a chosen configuration — e.g. start
+        // a cart-pole hanging straight down for a swing-up demo.
         void setJointPositions(const float* pos, std::size_t count) {
             using namespace ::physx;
             if (!finalized_) throw std::runtime_error("Articulation.set_joint_positions: finalize() first");
             cpuOnly("set_joint_positions");
             if (!cache_) cache_ = art_->createCache();
             art_->zeroCache(*cache_);
-            const PxU32 dof = art_->getDofs();
-            const PxU32 n = std::min<PxU32>(dof, static_cast<PxU32>(count));
-            for (PxU32 i = 0; i < n; ++i) cache_->jointPosition[i] = pos[i];
+            // The cache follows PhysX's link numbering, which on a branched tree is not add order.
+            const std::vector<int> slot = dofOrder();
+            const std::size_t n = std::min<std::size_t>(slot.size(), count);
+            for (std::size_t i = 0; i < n; ++i) cache_->jointPosition[slot[i]] = pos[i];
             art_->applyCache(*cache_, PxArticulationCacheFlag::ePOSITION | PxArticulationCacheFlag::eVELOCITY);
         }
 

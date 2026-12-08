@@ -581,14 +581,17 @@ namespace threepp {
         // open one of its own, the HUD over a cleared image, presented right
         // after the scene. Drop the pass instead: the frame on screen stays
         // whole, and after a readback the caller is told which two lines to swap.
+        // Only from Idle: a scene render() after the readback has opened a new
+        // frame, and a pass after that one belongs to it.
         if (core()->frameClosed_ != Impl::FrameClosed::No &&
+            core()->frameState_ == Impl::FrameState::Idle &&
             (camera.is<OrthographicCamera>() ||
              (core()->scissorTest && core()->scissor.z >= 1.f && core()->scissor.w >= 1.f))) {
             if (core()->frameClosed_ == Impl::FrameClosed::ByReadback) {
                 THREEPP_LOG_ONCE(vulkan::kLogOverlay, Warn)
-                        << "render() of an overlay pass (HUD camera or scissored pane) after "
-                           "readRGBPixels() / writeFramebuffer() in the same frame is skipped: the "
-                           "readback finished the frame, so there is nothing left to draw onto. "
+                        << "render() of an overlay pass (HUD camera or scissored pane) after a readback "
+                           "(pixels, a G-buffer attachment or the shared frame) in the same frame is skipped: "
+                           "the readback finished the frame, so there is nothing left to draw onto. "
                            "Render it before the readback.";
             }
             return;
@@ -876,6 +879,11 @@ namespace threepp {
         // says so. An ImGui panel drawn after the readback is one frame late in
         // the capture and unaffected on screen.
         //
+        // The same holds for the other reads of a rendered frame (a view's
+        // pixels, the scene capture, the G-buffer, the shared frame), where the
+        // newest submitted frame is the one before, and for a call that frees
+        // buffers the open frame has recorded into.
+        //
         // A resize due at that frame end waits for the next render() instead
         // (holdResizeForReadback_): recreating the swapchain or headless ring
         // now would destroy the image the frame was just rendered into, and the
@@ -1067,6 +1075,7 @@ namespace threepp {
     }
 
     std::vector<unsigned char> VulkanRenderer::readViewRGBPixels(uint32_t handle) {
+        if (core()->findView(handle)) finishOpenFrameForReadback(*core());
         return core()->readViewPixelsImpl(handle);
     }
 
@@ -1113,6 +1122,7 @@ namespace threepp {
         // Wait so the most recent frame's capture is flushed before we
         // memcpy. Same trade-off as readRGBPixels — cheap unless the
         // caller hammers it back-to-back.
+        finishOpenFrameForReadback(impl);
         vkDeviceWaitIdle(impl.ctx->device());
 
         const uint32_t w = impl.sceneCaptureBufW_;
@@ -1475,6 +1485,11 @@ namespace threepp {
         auto& impl = *core();
         auto* ctx  = impl.ctx.get();
         if (!ctx) return false;
+
+        // The frame render() left open is the one asked for: submit it, or the
+        // slot read below holds the one before. A handle that names no view
+        // reads nothing and ends nothing.
+        if (viewHandle == 0u || impl.findView(viewHandle)) finishOpenFrameForReadback(impl);
 
         // Nothing has ever been rendered into the G-buffer until a frame has been
         // SUBMITTED: the attachments are allocated with the swapchain, so their
@@ -1996,6 +2011,176 @@ namespace threepp {
         return true;
     }
 
+    namespace {
+        // Copies whole buffers to the host in one submission, after draining the device. For the audit and film
+        // readbacks: a frame that calls it waits for the GPU.
+        std::vector<std::vector<uint8_t>> copyBuffersToHost(vulkan::VulkanContext& ctx,
+                                                            const std::vector<std::pair<VkBuffer, VkDeviceSize>>& what,
+                                                            const char* label) {
+            vkDeviceWaitIdle(ctx.device());
+            VkDeviceSize total = 0;
+            for (const auto& w : what) total += w.second;
+            std::vector<std::vector<uint8_t>> out(what.size());
+            if (total == 0) return out;
+            vulkan::Buffer staging = vulkan::createBuffer(
+                    ctx.allocator(), ctx.device(), total, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                    VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                    VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+
+            VkCommandPoolCreateInfo cpci{};
+            cpci.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+            cpci.flags            = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+            cpci.queueFamilyIndex = ctx.queueFamilies().graphics;
+            VkCommandPool cpool = VK_NULL_HANDLE;
+            vulkan::check(vkCreateCommandPool(ctx.device(), &cpci, nullptr, &cpool), label);
+            VkCommandBufferAllocateInfo cbai{};
+            cbai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            cbai.commandPool        = cpool;
+            cbai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            cbai.commandBufferCount = 1;
+            VkCommandBuffer cb = VK_NULL_HANDLE;
+            vulkan::check(vkAllocateCommandBuffers(ctx.device(), &cbai, &cb), label);
+            VkCommandBufferBeginInfo bi{};
+            bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            vulkan::check(vkBeginCommandBuffer(cb, &bi), label);
+            VkMemoryBarrier mb{};
+            mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0,
+                                 nullptr, 0, nullptr);
+            VkDeviceSize at = 0;
+            for (const auto& w : what) {
+                if (w.second > 0) {
+                    const VkBufferCopy region{0, at, w.second};
+                    vkCmdCopyBuffer(cb, w.first, staging.handle, 1, &region);
+                }
+                at += w.second;
+            }
+            vulkan::check(vkEndCommandBuffer(cb), label);
+            VkFenceCreateInfo fci{};
+            fci.sType     = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            VkFence fence = VK_NULL_HANDLE;
+            vulkan::check(vkCreateFence(ctx.device(), &fci, nullptr, &fence), label);
+            VkSubmitInfo si{};
+            si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.commandBufferCount = 1;
+            si.pCommandBuffers    = &cb;
+            vulkan::check(vkQueueSubmit(ctx.graphicsQueue(), 1, &si, fence), label);
+            vulkan::check(vkWaitForFences(ctx.device(), 1, &fence, VK_TRUE, UINT64_MAX), label);
+
+            void* mapped = nullptr;
+            vulkan::check(vmaMapMemory(ctx.allocator(), staging.alloc, &mapped), label);
+            vulkan::invalidateHostReads(ctx.allocator(), staging.alloc, 0, total);
+            at = 0;
+            for (size_t i = 0; i < what.size(); ++i) {
+                out[i].resize(static_cast<size_t>(what[i].second));
+                std::memcpy(out[i].data(), static_cast<const uint8_t*>(mapped) + at, out[i].size());
+                at += what[i].second;
+            }
+            vmaUnmapMemory(ctx.allocator(), staging.alloc);
+            vkDestroyFence(ctx.device(), fence, nullptr);
+            vkDestroyCommandPool(ctx.device(), cpool, nullptr);
+            vulkan::destroyBuffer(ctx.allocator(), staging);
+            return out;
+        }
+    }// namespace
+
+    bool VulkanRenderer::readGridLiquid(const ParticleField& field, GridLiquidState& out, bool readParticles,
+                                        bool readGrid) {
+        auto& impl = *core();
+        auto* ctx  = impl.ctx.get();
+        if (!ctx || !impl.particleFieldPass_) return false;
+        const vulkan::LiquidGrid* g = impl.particleFieldPass_->liquidGridFor(field);
+        if (!g) return false;
+
+        const int32_t*     r     = g->resolution();
+        const VkDeviceSize cells = VkDeviceSize(r[0]) * r[1] * r[2];
+        const VkDeviceSize faces = VkDeviceSize(r[0] + 1) * (r[1] + 1) * (r[2] + 1);
+        const uint32_t     n     = g->particleCount();
+        const auto         b     = g->latest();
+        std::vector<std::pair<VkBuffer, VkDeviceSize>> what{{b.surface, cells * 4}};
+        if (readParticles) what.push_back({b.particles, VkDeviceSize(n) * 80});
+        if (readGrid) {
+            what.push_back({b.cells, cells * 4});
+            what.push_back({b.pressure, cells * 4});
+            what.push_back({b.divergence, cells * 4});
+            what.push_back({b.velocity, faces * 16});
+        }
+        if (b.bodyPush) what.push_back({b.bodyPush, VkDeviceSize(vulkan::kLiquidMaxBodies + 1) * 32});
+        if (b.bodyState) what.push_back({b.bodyState, VkDeviceSize(vulkan::kLiquidMaxBodies) * 160});
+        const auto bytes = copyBuffersToHost(*ctx, what, "readGridLiquid");
+
+        out.resolution = {r[0], r[1], r[2]};
+        out.cellSize   = g->cellSize();
+        out.boxMin     = Vector3(g->boxMin()[0], g->boxMin()[1], g->boxMin()[2]);
+        out.particles  = n;
+        const auto asFloats = [](const std::vector<uint8_t>& src, std::vector<float>& dst) {
+            dst.resize(src.size() / 4);
+            std::memcpy(dst.data(), src.data(), dst.size() * 4);
+        };
+        size_t at = 0;
+        asFloats(bytes[at++], out.surface);
+        out.positions.clear();
+        out.velocities.clear();
+        if (readParticles) {
+            const auto& p = bytes[at++];
+            out.positions.resize(size_t(n) * 4);
+            out.velocities.resize(size_t(n) * 3);
+            for (uint32_t i = 0; i < n; ++i) {
+                float v[8];
+                std::memcpy(v, p.data() + size_t(i) * 80, sizeof(v));
+                for (int k = 0; k < 4; ++k) out.positions[size_t(i) * 4 + k] = v[k];
+                for (int k = 0; k < 3; ++k) out.velocities[size_t(i) * 3 + k] = v[4 + k];
+            }
+        }
+        if (readGrid) {
+            const auto& c = bytes[at++];
+            out.cells.resize(c.size() / 4);
+            std::memcpy(out.cells.data(), c.data(), out.cells.size() * 4);
+            asFloats(bytes[at++], out.pressure);
+            asFloats(bytes[at++], out.divergence);
+            asFloats(bytes[at++], out.velocity);
+        }
+        out.bodyForce.clear();
+        out.bodyTorque.clear();
+        out.wallForce.set(0.f, 0.f, 0.f);
+        if (b.bodyPush) {
+            // Impulses over the frame's seconds (w): its mean force and torque.
+            std::vector<float> push;
+            asFloats(bytes[at++], push);
+            for (uint32_t i = 0; i < std::min(g->bodiesUsed(), vulkan::kLiquidMaxBodies); ++i) {
+                const float* f = push.data() + size_t(i) * 8;
+                const float  s = f[3] > 0.f ? 1.f / f[3] : 0.f;
+                out.bodyForce.emplace_back(f[0] * s, f[1] * s, f[2] * s);
+                out.bodyTorque.emplace_back(f[4] * s, f[5] * s, f[6] * s);
+            }
+            if (g->bodiesUsed() > 0) {// without one, no step sums it
+                const float* f = push.data() + size_t(vulkan::kLiquidMaxBodies) * 8;
+                const float  s = f[3] > 0.f ? 1.f / f[3] : 0.f;
+                out.wallForce.set(f[0] * s, f[1] * s, f[2] * s);
+            }
+        }
+        out.bodyPosition.clear();
+        out.bodyVelocity.clear();
+        out.bodyAngularVelocity.clear();
+        out.bodyQuaternion.clear();
+        if (b.bodyState) {
+            // Ten vec4 a body: its centre of mass, its turn, velocity, angular velocity, ...
+            std::vector<float> st;
+            asFloats(bytes[at++], st);
+            for (uint32_t i = 0; i < std::min(g->bodiesUsed(), vulkan::kLiquidMaxBodies); ++i) {
+                const float* f = st.data() + size_t(i) * 40;
+                out.bodyPosition.emplace_back(f[0], f[1], f[2]);
+                out.bodyQuaternion.emplace_back(f[4], f[5], f[6], f[7]);
+                out.bodyVelocity.emplace_back(f[8], f[9], f[10]);
+                out.bodyAngularVelocity.emplace_back(f[12], f[13], f[14]);
+            }
+        }
+        return true;
+    }
+
     bool VulkanRenderer::readGridSmoke(const ParticleField& field, GridSmokeState& out) {
         auto& impl = *core();
         auto* ctx  = impl.ctx.get();
@@ -2004,21 +2189,24 @@ namespace threepp {
         uint32_t                  n = 0;
         if (!impl.particleFieldPass_->smokeGridFor(field, img, n) || n == 0) return false;
 
-        const size_t cells = static_cast<size_t>(n) * n * n;
-        const auto   halfAt = [](const std::vector<uint8_t>& b, size_t i) {
+        const uint32_t m         = img.flowResolution;// the velocity grid's cells per axis
+        const size_t   cells     = static_cast<size_t>(n) * n * n;
+        const size_t   flowCells = static_cast<size_t>(m) * m * m;
+        const auto     halfAt    = [](const std::vector<uint8_t>& b, size_t i) {
             uint16_t h;
             std::memcpy(&h, b.data() + i * 2u, sizeof(h));
             return halfBitsToFloat(h);
         };
 
-        const uint32_t nf  = n + 1u;// the velocity is on the faces
+        const uint32_t nf  = m + 1u;// the velocity is on the faces
         const auto     vel = copyGeneralImageToHost(*ctx, img.velocity, nf, nf, 0u, 8u, "readGridSmoke(velocity)", nf);
         const auto sca = copyGeneralImageToHost(*ctx, img.scalars, n, n, 0u, 8u, "readGridSmoke(scalars)", n);
-        const auto prs = copyGeneralImageToHost(*ctx, img.pressure, n, n, 0u, 4u, "readGridSmoke(pressure)", n);
-        const auto aux = copyGeneralImageToHost(*ctx, img.scratch, n, n, 0u, 8u, "readGridSmoke(scratch)", n);
-        const auto sol = copyGeneralImageToHost(*ctx, img.solid, n, n, 0u, 8u, "readGridSmoke(solid)", n);
+        const auto prs = copyGeneralImageToHost(*ctx, img.pressure, m, m, 0u, 4u, "readGridSmoke(pressure)", m);
+        const auto aux = copyGeneralImageToHost(*ctx, img.scratch, m, m, 0u, 8u, "readGridSmoke(scratch)", m);
+        const auto sol = copyGeneralImageToHost(*ctx, img.solid, m, m, 0u, 8u, "readGridSmoke(solid)", m);
 
-        out.resolution = n;
+        out.resolution     = n;
+        out.flowResolution = m;
         // The solver stores the velocity relative to the wind (shaders/smoke_common.glsl); the readback is in m/s.
         const Vector3& wind  = field.gridSmoke().wind;
         const float    w3[3] = {wind.x, wind.y, wind.z};
@@ -2030,8 +2218,8 @@ namespace threepp {
                     const size_t   t      = i + size_t(nf) * (j + size_t(nf) * k);
                     const uint32_t ijk[3] = {i, j, k};
                     for (uint32_t a = 0; a < 3; ++a) {
-                        // A face exists up to n along its own axis and below n across it.
-                        const bool exists = ijk[(a + 1) % 3] < n && ijk[(a + 2) % 3] < n;
+                        // A face exists up to m along its own axis and below m across it.
+                        const bool exists = ijk[(a + 1) % 3] < m && ijk[(a + 2) % 3] < m;
                         out.velocity[t * 3u + a] = exists ? halfAt(vel, t * 4u + a) + w3[a] : 0.f;
                     }
                 }
@@ -2039,26 +2227,28 @@ namespace threepp {
         out.temperature.resize(cells);
         out.fuel.resize(cells);
         out.oxygenDeficit.resize(cells);
-        out.expansion.resize(cells);
-        out.pressure.resize(cells);
-        out.divergence.resize(cells);
-        out.solid.resize(cells);
-        out.solidVelocity.resize(cells * 3u);
+        out.expansion.resize(flowCells);
+        out.pressure.resize(flowCells);
+        out.divergence.resize(flowCells);
+        out.solid.resize(flowCells);
+        out.solidVelocity.resize(flowCells * 3u);
         for (size_t i = 0; i < cells; ++i) {
-            for (size_t a = 0; a < 3; ++a) out.solidVelocity[i * 3u + a] = halfAt(sol, i * 4u + a);
             out.density[i]       = halfAt(sca, i * 4u);
             out.temperature[i]   = halfAt(sca, i * 4u + 1u);
             out.fuel[i]          = halfAt(sca, i * 4u + 2u);
             out.oxygenDeficit[i] = halfAt(sca, i * 4u + 3u);
+        }
+        for (size_t i = 0; i < flowCells; ++i) {
+            for (size_t a = 0; a < 3; ++a) out.solidVelocity[i * 3u + a] = halfAt(sol, i * 4u + a);
             std::memcpy(&out.pressure[i], prs.data() + i * 4u, sizeof(float));
             out.divergence[i] = halfAt(aux, i * 4u);
             out.solid[i]      = halfAt(sol, i * 4u + 3u);
         }
         // The expansion rides in the w of the cell's own velocity texel (the faces at its min sides).
-        for (uint32_t k = 0; k < n; ++k)
-            for (uint32_t j = 0; j < n; ++j)
-                for (uint32_t i = 0; i < n; ++i)
-                    out.expansion[i + size_t(n) * (j + size_t(n) * k)] =
+        for (uint32_t k = 0; k < m; ++k)
+            for (uint32_t j = 0; j < m; ++j)
+                for (uint32_t i = 0; i < m; ++i)
+                    out.expansion[i + size_t(m) * (j + size_t(m) * k)] =
                             halfAt(vel, (i + size_t(nf) * (j + size_t(nf) * k)) * 4u + 3u);
         return true;
     }
@@ -3326,10 +3516,15 @@ namespace threepp {
     std::vector<VulkanRenderer::FrameInteropExport>
     VulkanRenderer::enableFrameInterop(uint32_t viewHandle,
                                        const std::vector<FrameChannel>& channels) {
+        // Arming again frees the old buffers (see disableFrameInterop).
+        if (core()->frameInteropActive(viewHandle)) finishOpenFrameForReadback(*core());
         return core()->enableFrameInterop(viewHandle, channels);
     }
 
     void VulkanRenderer::disableFrameInterop(uint32_t viewHandle) {
+        // An open frame has recorded copies into the buffers this frees. Freed
+        // under it, its command buffer is invalid and the submit loses the device.
+        if (core()->frameInteropActive(viewHandle)) finishOpenFrameForReadback(*core());
         core()->disableFrameInterop(viewHandle);
     }
 
@@ -3338,6 +3533,8 @@ namespace threepp {
     }
 
     bool VulkanRenderer::syncFrameInterop() {
+        // The copies are in the frame render() recorded: submit it before waiting.
+        if (!core()->frameInterops_.empty()) finishOpenFrameForReadback(*core());
         return core()->syncFrameInterop();
     }
 

@@ -18,7 +18,9 @@ staging buffer, no host memcpy and no ``vkDeviceWaitIdle``.
             ...
 
 Sync contract: render() -> sync() -> read -> next render(). Host ordering is the
-only cross-API synchronization; there is no shared semaphore.
+only cross-API synchronization; there is no shared semaphore. The tensors hold
+zeros until the first render() after they are made. Inside ``canvas.animate``,
+sync() ends the frame, so render a HUD or a scissored pane before it.
 
 Single-buffered: the tensors are live views of renderer memory that the next
 render() overwrites in place. ``tensor.clone()`` anything that must outlive the

@@ -641,6 +641,7 @@ namespace threepp {
         // / morphed states), so adding a Buffer to BlasRecord can only ever be
         // missed in one place.
         void destroyBlasRecord(BlasRecord& rec) {
+            uncountHierarchy(rec);// a landed hierarchy leaves the stats and the ready count with its record
             if (!blasCompactPending_.empty()) {
                 blasCompactPending_.erase(
                         std::remove(blasCompactPending_.begin(), blasCompactPending_.end(), &rec),
@@ -732,6 +733,10 @@ namespace threepp {
         // An entry's GeometryDesc, as the structural rebuild and the slot path
         // both write it.
         GeometryDesc buildGeometryDesc(const MeshEntry& en, const BlasRecord& rec) const;
+        // GeometryDesc::foamAddress for a mesh that says it is the sea's surface (userData "threepp.oceanSurface"):
+        // the wake/shore table of the ocean that shares its material, else of the first ocean that has one, else
+        // the bare 1 (water without a wake field). Never 0.
+        [[nodiscard]] VkDeviceAddress seaSurfaceFoamAddress(const Mesh& mesh) const;
 
         // The source the frame actually runs. Final needs a final frame
         // (eventsOnlyMode skips producing one) and a device that can imageLoad
@@ -1261,6 +1266,14 @@ namespace threepp {
         // The record when the entry draws from its cluster hierarchy in the primary view this frame (the record has
         // one, built from the geometry as it is now, and the entry is a static opaque mesh), else null.
         [[nodiscard]] const BlasRecord* clusterRecordFor(const MeshEntry& e, size_t entryIndex) const;
+        // The material a cluster draw can take: opaque, so no alpha test (> 0), no blend or decal (< 0), no transmission.
+        // The one test for the draw build, the scan for geometry that needs a hierarchy, and the material patch.
+        [[nodiscard]] static bool clusterMaterial(const MaterialDesc& m) {
+            return m.alphaCutoff == 0.0f && !(m.transmission > 0.0f);
+        }
+        // Take a record's landed hierarchy out of the counts (no-op unless clusterState is 2) and back to "not decided".
+        // The buffers are the caller's: retired in the scan, destroyed with the record.
+        void uncountHierarchy(BlasRecord& rec);
         // The frame's pump, post-fence, before the draw build: lands finished hierarchies (uploads them), starts
         // builds for new eligible geometry (not for one that is being edited), drops those the geometry has outgrown.
         void pumpVirtualization();
@@ -1865,6 +1878,13 @@ namespace threepp {
         // whatever the foreign API wrote, so they are refused rather than
         // silently fighting over the buffer.
         BlasRecord* interopRecordFor(const Mesh& mesh);
+        // A mesh a renderer pass writes on the device (userData "threepp.gpuSurface"): marked before its first
+        // record is built, and its records stamped as internal interop records (VulkanCoreGeometry.cpp).
+        void noteGpuSurface(const Mesh& mesh);
+        void stampGpuSurface(BlasRecord& rec, const BufferGeometry& geom) const;
+        // Its device buffers this frame (ParticleFieldPass::SurfaceTargetFn); false when it has no such record.
+        [[nodiscard]] bool gpuSurfaceTarget(const BufferGeometry& geom, uint64_t& vertices, uint64_t& normals,
+                                            uint32_t& count) const;
 
         // Definition moved to VulkanGeometryState.hpp.
         using GeomRefreshOp = vulkan::impl::GeomRefreshOp;

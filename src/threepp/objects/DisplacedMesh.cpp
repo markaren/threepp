@@ -207,6 +207,70 @@ namespace threepp {
             return i < 2;
         }
 
+        // The swash at a rest point (m), water_displace.comp's: the waterline
+        // climbs and drains with the long cascades' height the depth limit took
+        // away (ocean_shore_depth.glsl, oceanShoreDepthAt and oceanSwashLevel).
+        // gq: the gains the drawn cascades have there (climate times shore).
+        float swashAt(const DisplacedMesh& m, float x, float z, const DisplacedMesh::ShoreBend& b,
+                      const std::array<float, 3>& gq, uint32_t cascadeMask) {
+            constexpr float kUp = 0.85f, kDown = 0.45f, kSetup = 0.10f, kDeep0 = 0.10f, kDeep1 = 1.00f, kSpread = 2.5f;
+            constexpr size_t kHeaderWords = 20;
+            const std::vector<float>& v = m.shoreDepth.data;
+            if (v.size() < kHeaderWords) return 0.f;
+            uint32_t res = 0;
+            std::memcpy(&res, &v[16], sizeof(res));
+            if (res < 2u || v.size() < kHeaderWords + 2u * size_t(res) * res) return 0.f;
+            const float n = static_cast<float>(res);
+            auto depthIn = [&](uint32_t k, float& wgt) {
+                wgt = 0.f;
+                const float* w = &v[k * 4u];
+                if (w[3] < 0.5f) return 0.f;
+                const float u = (x - w[0]) / (w[2] * n);
+                const float t = (z - w[1]) / (w[2] * n);
+                wgt = smoothstepf(0.f, 1.f / 16.f, std::min(std::min(u, 1.f - u), std::min(t, 1.f - t)));
+                if (wgt <= 0.f) return 0.f;
+                const float fx = std::clamp(u * n - 0.5f, 0.f, n - 1.f);
+                const float fz = std::clamp(t * n - 0.5f, 0.f, n - 1.f);
+                const uint32_t i0 = std::min(static_cast<uint32_t>(fx), res - 2u);
+                const uint32_t j0 = std::min(static_cast<uint32_t>(fz), res - 2u);
+                const float tx = fx - float(i0), tz = fz - float(j0);
+                const float* D = &v[kHeaderWords + size_t(k) * res * res];
+                const size_t a = size_t(j0) * res + i0;
+                const float lo = D[a] + (D[a + 1] - D[a]) * tx;
+                const float hi = D[a + res] + (D[a + res + 1] - D[a + res]) * tx;
+                return lo + (hi - lo) * tz;
+            };
+            float wN = 0.f, wF = 0.f;
+            const float dN = depthIn(0u, wN);
+            const float dF = depthIn(1u, wF);
+            const float wgt = std::max(wN, wF);
+            const float depth = wN <= 0.f ? dF : (wF > 0.f ? dF + (dN - dF) * wN : dN);
+            if (wgt <= 0.f || depth >= kDeep1) return 0.f;
+            const std::array<float, 3> cl = m.hasWaveClimate() ? m.waveClimateGain(x, z)
+                                                               : std::array<float, 3>{1.f, 1.f, 1.f};
+            float eta = 0.f;
+            for (uint32_t i = 0; i < 2u; ++i) {
+                if ((cascadeMask & (1u << i)) == 0u) continue;
+                const DisplacedMesh::CascadeField& cf = m.heightFields[i];
+                if (!hasField(cf, cf.data)) continue;
+                const float invTile = 1.f / cf.tileSize;
+                float h = 0.f;// the mean of four taps, as the shader takes it (kSwashSpread)
+                for (int t = 0; t < 4; ++t) {
+                    const float ox = t == 0 ? kSpread : (t == 1 ? -kSpread : 0.f);
+                    const float oz = t == 2 ? kSpread : (t == 3 ? -kSpread : 0.f);
+                    const Vec2f p = b.on ? cascadeDomain(i, x + ox + b.d[2 * i], z + oz + b.d[2 * i + 1])
+                                         : cascadeDomain(i, x + ox, z + oz);
+                    h += 0.25f * sampleField(cf.data, cf.dim, p.x * invTile, p.y * invTile, true).x;
+                }
+                eta += h * invTile * std::max(cl[i] * b.amp[i] - gq[i], 0.f);
+            }
+            eta *= m.params.waveScale;
+            const float hsLong = std::hypot(v[8], v[9]);
+            const float k = std::max(0.1f * hsLong, 1e-3f);
+            const float share = kDown + (kUp - kDown) * smoothstepf(-k, k, eta);
+            return wgt * (1.f - smoothstepf(kDeep0, kDeep1, depth)) * (share * eta + kSetup * hsLong);
+        }
+
     }// namespace
 
     float DisplacedMesh::sampleHeight(float worldX, float worldZ,
@@ -382,7 +446,7 @@ namespace threepp {
                 bound += 0.5f * ke * cap * (e * e - rx * rx - rz * rz);
             }
         }
-        return total * params.waveScale + bound;
+        return total * params.waveScale + bound + swashAt(*this, bestX, bestZ, b, gq, cascadeMask);
     }
 
     void DisplacedMesh::setWaveClimate(std::vector<float> data, uint32_t width, uint32_t height,

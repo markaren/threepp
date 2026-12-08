@@ -4,6 +4,7 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/Sprite.hpp"
+#include "threepp/utils/TypeCast.hpp"
 
 using namespace threepp;
 
@@ -65,7 +66,7 @@ bool Frustum::intersectsObject(Object3D& object) const {
 
     Sphere sphere{};
 
-    if (auto instancedMesh = object.as<InstancedMesh>()) {
+    if (auto instancedMesh = utils::typeCast<InstancedMesh>(&object)) {
 
         if (!instancedMesh->boundingSphere) instancedMesh->computeBoundingSphere();
 

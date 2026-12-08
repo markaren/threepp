@@ -1,0 +1,346 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+#include "liquid_impulse.glsl"
+
+// THE BODIES (GridLiquid::Body): body pc.parity's signed distance and its surface's velocity on its lattice, for the
+// step's time (gStepT: its vertices back along their frame's move), in three passes.
+//
+//   pc.n 0  the lattice cleared: no triangle near any voxel, no crossing in any column (a thread a voxel).
+//   pc.n 1  a workgroup a triangle. THE BAND: every voxel within the band of the triangle keeps the nearest triangle,
+//           its distance's 12 bits over the triangle's 20 (atomicMin: the nearest wins, and of two as near the first).
+//           THE COLUMNS: the triangle's shadow on x-z covers the centres of some columns of voxels; where it crosses
+//           each one it adds its facing (1 facing up, the way out of the body going up; -1 facing down) to the highest
+//           voxel under the crossing. The test is exact, so a column through an edge or a corner two triangles share
+//           is counted by one of them, never both or neither: the corners are snapped to 1/256 of a voxel, the edge
+//           functions are integers, and a centre on an edge or a corner goes to the triangle the point a hair off it
+//           (+x, then +z) lies in.
+//   pc.n 2  a thread a column, top down: the crossings above each voxel summed (how many times the surface winds
+//           round it: above 0 inside), its distance and velocity from its nearest triangle (the closest point on it,
+//           its vertices' velocities by their weights there), or beyond the band of every triangle the band and the
+//           body's mean velocity.
+//   pc.n 3  one thread, THE WATER'S PUSH on slot pc.parity (a body, or past them the box's walls and every other solid)
+//           over the step: its sums (liquid_impulse.glsl: what the water beside it gave up, from the grid's faces,
+//           liquid_push.comp, and from the particles it turned back, liquid_g2p.comp) added into the frame's (pc.a1,
+//           two vec4 a slot: impulse and seconds, angular impulse) and cleared; for a body the water moves into its
+//           state as the step's too.
+//   pc.n 4  one thread, a body the water moves (Body::mass): moved over the step by the step's push, with its carried
+//           bodies' (Body::carrier), and its weight (semi-implicit Euler; a stand-in for the water it and they drag,
+//           half the water it could put aside, that water's share of its inertia and their Body::addedMass, given the
+//           acceleration its last two steps lead to back, so the push a step late on it does not feed a light body's
+//           bob or roll), and kept a cell inside the box's walls by its bounds' corners.
+//
+// A body the water moves is built in its own frame (its vertices round its centre of mass, bodyLocalVertex): it is
+// rigid, so its lattice holds wherever it goes and is built once a frame, never a step, and the field keeps its
+// outward normal for bodySdf to turn into its surface's velocity where it stands. So is one the host poses that moved
+// rigidly over the frame (bodyPosed: a propeller), round its pivot as the frame poses it.
+
+layout(local_size_x = 64) in;
+
+// The point of triangle abc nearest p, as weights of a, b and c (Ericson, Real-Time Collision Detection 5.1.5).
+vec3 nearestOnTriangle(vec3 p, vec3 a, vec3 b, vec3 c) {
+    const vec3  ab = b - a, ac = c - a, ap = p - a;
+    const float d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0.0 && d2 <= 0.0) return vec3(1.0, 0.0, 0.0);
+    const vec3  bp = p - b;
+    const float d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0.0 && d4 <= d3) return vec3(0.0, 1.0, 0.0);
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+        const float v = d1 / (d1 - d3);
+        return vec3(1.0 - v, v, 0.0);
+    }
+    const vec3  cp = p - c;
+    const float d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0.0 && d5 <= d6) return vec3(0.0, 0.0, 1.0);
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+        const float w = d2 / (d2 - d6);
+        return vec3(1.0 - w, 0.0, w);
+    }
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0) {
+        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return vec3(0.0, 1.0 - w, w);
+    }
+    const float sum = va + vb + vc;
+    if (!(sum > 0.0)) return vec3(1.0, 0.0, 0.0);// a triangle with no area: the regions above hold every point of it
+    const float v = vb / sum, w = vc / sum;
+    return vec3(1.0 - v - w, v, w);
+}
+
+// Twice the signed area of (u, v, p) on x-z, exactly: positive with p to the left of u -> v.
+int64_t edgeFn(ivec2 u, ivec2 v, ivec2 p) {
+    return int64_t(v.x - u.x) * int64_t(p.y - u.y) - int64_t(v.y - u.y) * int64_t(p.x - u.x);
+}
+// Does a centre on edge u -> v (its function 0) belong to the triangle on its left: is the point a hair off it, along
+// +x then +z, to the left of it?
+bool ownsEdge(ivec2 u, ivec2 v) {
+    const ivec2 d = v - u;
+    return d.y < 0 || (d.y == 0 && d.x > 0);
+}
+
+uint voxelIdx(LBody B, ivec3 c) { return uint(B.n.w + c.x + B.n.x * (c.y + B.n.y * c.z)); }
+
+// A vertex as the lattice is built from it: a body the water moves in its own frame, one posed rigidly round its pivot
+// as the frame poses it, any other where it stands at the step's time.
+vec3 latticeVertex(LBody B, uint k) {
+    return bodyFree(B) ? bodyLocalVertex(B, k) : bodyPosed(B) ? bodyLocalVertex(B, k) - B.pivot.xyz : bodyVertex(B, k);
+}
+
+// Vertex k's velocity. It and the weighted sum of it below are precise: without that they came out a last bit apart
+// from one run to the next, the inputs the same to the bit, and two runs of one splash parted. Here and not in
+// liquid_common.glsl: from there the compiler carried the qualifier into other shaders.
+vec3 bodyVertexVelocity(LBody B, uint k) {
+    if (bodyFree(B)) {
+        Vec4Buf S = Vec4Buf(G.bodyState);
+        const uint s = bodySlot(B);
+        return S.v[s + 2u].xyz + cross(S.v[s + 3u].xyz, quatRotate(S.v[s + 1u], bodyLocalVertex(B, k)));
+    }
+    const uint  i   = B.mesh.x + k;
+    const float fdt = G.head3.y;
+    if (fdt <= 0.0) return vec3(0.0);
+    const vec3 now = Vec4Buf(G.bodyNow).v[i].xyz, was = Vec4Buf(G.bodyWas).v[i].xyz;
+    precise vec3 v;
+    if (dot(B.spin.xyz, B.spin.xyz) <= 0.0) {
+        v = (now - was) / fdt;
+    } else {
+        const vec3 r   = now - B.pivot.xyz;
+        const vec3 off = was - B.pivot.xyz - bodyTurned(B, r, -fdt);
+        v              = cross(B.spin.xyz, bodyTurned(B, r, gStepT)) - off / fdt;
+    }
+    return v;
+}
+
+// A thread's place in a pass of one thread an element, its workgroups in rows of at most 65535 (LiquidGrid's
+// bodyGroups).
+uint flatId() { return gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x; }
+
+void main() {
+    setup();
+    if (pc.n == 3u) {// slot pc.parity's push over the step
+        if (gl_LocalInvocationIndex != 0u) return;
+        const int   slot = int(pc.parity);
+        const float unit = 125.0 * gH * gH * gH;// one particle's mass, kg
+        vec3        J, T;
+        for (int k = 0; k < 3; ++k) {
+            J[k] = impRead(pc.a0, 6 * slot + k) * unit;
+            T[k] = impRead(pc.a0, 6 * slot + 3 + k) * unit;
+        }
+        ImpBuf Q = ImpBuf(pc.a0);
+        for (int k = 0; k < 12; ++k) Q.w[12 * slot + k] = 0u;
+        Vec4Buf A = Vec4Buf(pc.a1);
+        A.v[2u * pc.parity]      += vec4(J, gDt);
+        A.v[2u * pc.parity + 1u] += vec4(T, 0.0);
+        if (slot < kImpStatic && (bodyFree(G.bodies[slot]) || bodyCarried(G.bodies[slot]))) {// pass 4 reads it
+            Vec4Buf    S = Vec4Buf(G.bodyState);
+            const uint s = bodySlot(G.bodies[slot]);
+            S.v[s + 6u]  = vec4(J, gDt);
+            S.v[s + 7u]  = vec4(T, 0.0);
+        }
+        return;
+    }
+    const LBody B = G.bodies[pc.parity];
+    UintBuf     K = UintBuf(G.bodyKey);
+    IntBuf      W = IntBuf(G.bodyWind);
+
+    if (pc.n == 0u) {
+        const uint id = flatId();
+        if (id >= uint(B.n.x * B.n.y * B.n.z)) return;
+        K.v[uint(B.n.w) + id] = 0xFFFFFFFFu;
+        W.v[uint(B.n.w) + id] = 0;
+        return;
+    }
+
+    const float vox = B.lo.w, band = B.vel.w;
+    UintBuf     T   = UintBuf(G.bodyTri);
+
+    if (pc.n == 2u) {
+        const uint id = flatId();
+        if (id >= uint(B.n.x * B.n.z)) return;
+        const int x = int(id % uint(B.n.x)), z = int(id / uint(B.n.x));
+        Vec4Buf   F = Vec4Buf(G.bodyField);
+        int       wind = 0;
+        for (int y = B.n.y - 1; y >= 0; --y) {
+            const uint vi = voxelIdx(B, ivec3(x, y, z));
+            wind += W.v[vi];
+            const uint key = K.v[vi];
+            float      d   = band;
+            const bool free = bodyFree(B), posed = !free && bodyPosed(B);
+            precise vec3 vel = free || posed ? vec3(0.0) : B.vel.xyz;
+            if (key != 0xFFFFFFFFu) {
+                const uint t  = key & 0xFFFFFu;
+                const uint i0 = T.v[3u * (B.mesh.z + t)], i1 = T.v[3u * (B.mesh.z + t) + 1u], i2 = T.v[3u * (B.mesh.z + t) + 2u];
+                const vec3 a = latticeVertex(B, i0), b = latticeVertex(B, i1), c = latticeVertex(B, i2);
+                const vec3 p = B.lo.xyz + (vec3(x, y, z) + 0.5) * vox;
+                const vec3 l = nearestOnTriangle(p, a, b, c);
+                d            = min(length(p - (l.x * a + l.y * b + l.z * c)), band);
+                if (free) {
+                    // Its outward normal (the way from the nearest point, turned outward inside it).
+                    vec3 n = p - (l.x * a + l.y * b + l.z * c);
+                    if (dot(n, n) < 1e-14) n = cross(b - a, c - a);
+                    F.v[vi] = vec4(wind > 0 ? -d : d, normalize(n) * (wind > 0 ? -1.0 : 1.0));
+                    continue;
+                }
+                if (posed) {
+                    // Its turn's part along the way from the nearest point, as below, in its own frame round its pivot
+                    // (bodySdf turns it to the step's time and adds its move). Not its normal, blended there: across a
+                    // blade a few voxels thick the normals of its two faces cancel, and it drove the water less.
+                    const vec3 q = l.x * a + l.y * b + l.z * c;
+                    vec3       n = p - q;
+                    if (dot(n, n) < 1e-14) n = cross(b - a, c - a);
+                    n       = normalize(n);
+                    F.v[vi] = vec4(wind > 0 ? -d : d, dot(cross(B.spin.xyz, q), n) * n);
+                    continue;
+                }
+                vel = l.x * bodyVertexVelocity(B, i0) + l.y * bodyVertexVelocity(B, i1) + l.z * bodyVertexVelocity(B, i2);
+                // A body's turn moves the water only along its surface's normal there (the way from the nearest point
+                // to the voxel, or the triangle's own on it). The grid's cells give a solid's face the solid's whole
+                // velocity along the face's axis, and round a turning surface those faces are a staircase: a hub
+                // turning about its own axis gripped the water like a gear, spun it and flung it out behind (a
+                // propeller's jet stopped two centimetres aft, the water on its axis drawn back to it), and a blade
+                // dragged the water along itself where it should only push what it meets face on.
+                const vec3 turn = l.x * bodyVertexTurn(B, i0) + l.y * bodyVertexTurn(B, i1) + l.z * bodyVertexTurn(B, i2);
+                if (dot(turn, turn) > 0.0) {
+                    const vec3 q = l.x * a + l.y * b + l.z * c;
+                    vec3       n = p - q;
+                    if (dot(n, n) < 1e-14) n = cross(b - a, c - a);
+                    n = normalize(n);
+                    vel += dot(turn, n) * n - turn;
+                }
+            }
+            F.v[vi] = vec4(wind > 0 ? -d : d, vel);
+        }
+        return;
+    }
+
+    if (pc.n == 4u) {
+        if (gl_LocalInvocationIndex != 0u || !bodyFree(B)) return;
+        Vec4Buf    S  = Vec4Buf(G.bodyState);
+        const uint s0 = bodySlot(B);
+        vec3       x = S.v[s0].xyz, v = S.v[s0 + 2u].xyz, w = S.v[s0 + 3u].xyz;
+        vec4       q = S.v[s0 + 1u];
+        // The stand-in is given the acceleration the last two steps lead to (not the last one: a step late, a stand-in
+        // larger than the body, as under a paddle's drag, pumped up its roll).
+        const vec3 aLast = S.v[s0 + 4u].xyz, alphaLast = S.v[s0 + 5u].xyz;
+        const vec3 aRef = 2.0 * aLast - S.v[s0 + 8u].xyz, alphaRef = 2.0 * alphaLast - S.v[s0 + 9u].xyz;
+        const float dt = gDt;
+        vec3        J = S.v[s0 + 6u].xyz, T = S.v[s0 + 7u].xyz;
+        for (int j = 0; j < int(G.head3.x); ++j) {// the bodies it carries: their push is its push
+            const LBody C = G.bodies[j];
+            if (!bodyCarried(C) || carrierSlot(C) != s0) continue;
+            J += S.v[bodySlot(C) + 6u].xyz;
+            T += S.v[bodySlot(C) + 7u].xyz;
+        }
+        const vec3  F = J / dt, tau = T / dt;
+        const float m = B.rigid.x, ma = B.rigid.y + B.dragged.x;
+        const vec3  a = (F + gGravity * m + aRef * ma) / (m + ma);
+        v += a * dt;
+        x += v * dt;
+        // Turned about its centre of mass, in its own frame (its inertia along its own axes).
+        const vec4 back = vec4(-q.xyz, q.w);
+        const vec3 wb = quatRotate(back, w), tb = quatRotate(back, tau), lb = quatRotate(back, alphaRef);
+        const vec3 I = B.inertia.xyz, Ia = B.inertia.xyz * B.rigid.z + B.dragged.yzw;
+        const vec3 alpha = quatRotate(q, (tb - cross(wb, I * wb) + Ia * lb) / (I + Ia));
+        w += alpha * dt;
+        const float turn = length(w) * dt;
+        if (turn > 0.0) q = normalize(quatMul(vec4(normalize(w) * sin(0.5 * turn), cos(0.5 * turn)), q));
+        // A cell inside the box's walls: a corner of its bounds past one puts it back, its speed into the wall back
+        // out at a third.
+        const vec3 lo = max(gBox + gH, B.keepLo.xyz), hi = min(gBox + vec3(gRes) * gH - gH, B.keepHi.xyz);// and its guard
+        for (int ax = 0; ax < 3; ++ax) {
+            float under = 0.0, over = 0.0;
+            for (int c = 0; c < 8; ++c) {
+                const vec3 corner = x + quatRotate(q, vec3((c & 1) != 0 ? B.boxHi.x : B.boxLo.x, (c & 2) != 0 ? B.boxHi.y : B.boxLo.y,
+                                                          (c & 4) != 0 ? B.boxHi.z : B.boxLo.z));
+                under = max(under, lo[ax] - corner[ax]);
+                over  = max(over, corner[ax] - hi[ax]);
+            }
+            if (under > 0.0) {
+                x[ax] += under;
+                if (v[ax] < 0.0) v[ax] *= -0.3;
+            }
+            if (over > 0.0) {
+                x[ax] -= over;
+                if (v[ax] > 0.0) v[ax] *= -0.3;
+            }
+        }
+        S.v[s0]      = vec4(x, 0.0);
+        S.v[s0 + 1u] = q;
+        S.v[s0 + 2u] = vec4(v, 0.0);
+        S.v[s0 + 3u] = vec4(w, 0.0);
+        S.v[s0 + 8u] = vec4(aLast, 0.0);
+        S.v[s0 + 9u] = vec4(alphaLast, 0.0);
+        S.v[s0 + 4u] = vec4(a, 0.0);
+        S.v[s0 + 5u] = vec4(alpha, 0.0);
+        return;
+    }
+
+    // pc.n 1: a triangle.
+    const uint t = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (t >= B.mesh.w) return;
+    const uint base = 3u * (B.mesh.z + t);
+    const vec3 a = latticeVertex(B, T.v[base]), b = latticeVertex(B, T.v[base + 1u]), c = latticeVertex(B, T.v[base + 2u]);
+
+    // The band.
+    {
+        const ivec3 v0   = max(ivec3(floor((min(min(a, b), c) - band - B.lo.xyz) / vox - 0.5)), ivec3(0));
+        const ivec3 v1   = min(ivec3(ceil((max(max(a, b), c) + band - B.lo.xyz) / vox - 0.5)), B.n.xyz - 1);
+        const ivec3 span = v1 - v0 + 1;
+        if (all(greaterThan(span, ivec3(0)))) {
+            const uint total = uint(span.x * span.y * span.z);
+            for (uint k = gl_LocalInvocationID.x; k < total; k += gl_WorkGroupSize.x) {
+                const ivec3 cv = v0 + ivec3(int(k % uint(span.x)), int((k / uint(span.x)) % uint(span.y)),
+                                            int(k / uint(span.x * span.y)));
+                const vec3  p  = B.lo.xyz + (vec3(cv) + 0.5) * vox;
+                const vec3  l  = nearestOnTriangle(p, a, b, c);
+                const float d  = length(p - (l.x * a + l.y * b + l.z * c));
+                if (d >= band) continue;
+                const uint key = (min(uint(d / band * 4096.0), 4095u) << 20) | t;
+                const uint vi  = voxelIdx(B, cv);
+                if (key < K.v[vi]) atomicMin(K.v[vi], key);// a stale read is never below the minimum: only a skip
+            }
+        }
+    }
+
+    // The columns. Snapped to 1/256 of a voxel on x-z, the lattice's minimum at 0; a column's centre is at
+    // (2 i + 1) * 128.
+    ivec2 A  = ivec2(round((a.xz - B.lo.xz) / vox * 256.0));
+    ivec2 Bq = ivec2(round((b.xz - B.lo.xz) / vox * 256.0));
+    ivec2 C  = ivec2(round((c.xz - B.lo.xz) / vox * 256.0));
+    const int64_t area0 = edgeFn(A, Bq, C);
+    if (area0 == 0l) return;// edge on to the columns: it crosses none
+    // Wound counter-clockwise from outside, the triangle faces up (its normal's y = -area0) when it is clockwise on x-z.
+    const int facing = area0 < 0l ? 1 : -1;
+    float     ya = a.y, yb = b.y, yc = c.y;
+    if (area0 < 0l) {// counter-clockwise on x-z from here on: inside is left of every edge
+        const ivec2 s = Bq;
+        Bq            = C;
+        C             = s;
+        const float r = yb;
+        yb            = yc;
+        yc            = r;
+    }
+    const int64_t area = area0 < 0l ? -area0 : area0;
+    const ivec2   lo2  = min(min(A, Bq), C), hi2 = max(max(A, Bq), C);
+    // The columns whose centres lie in the snapped bounds: (2 i + 1) * 128 in [lo, hi].
+    const int i0 = max((lo2.x - 128 + 255) >> 8, 0), i1 = min((hi2.x - 128) >> 8, B.n.x - 1);
+    const int k0 = max((lo2.y - 128 + 255) >> 8, 0), k1 = min((hi2.y - 128) >> 8, B.n.z - 1);
+    if (i1 < i0 || k1 < k0) return;
+    const bool  oA = ownsEdge(Bq, C), oB = ownsEdge(C, A), oC = ownsEdge(A, Bq);
+    const int   ni = i1 - i0 + 1;
+    const uint  cols = uint(ni * (k1 - k0 + 1));
+    const float fa = float(area);
+    for (uint k = gl_LocalInvocationID.x; k < cols; k += gl_WorkGroupSize.x) {
+        const int   i = i0 + int(k % uint(ni)), kz = k0 + int(k / uint(ni));
+        const ivec2 P = ivec2(i * 256 + 128, kz * 256 + 128);
+        const int64_t w0 = edgeFn(Bq, C, P), w1 = edgeFn(C, A, P), w2 = edgeFn(A, Bq, P);
+        if (w0 < 0l || w1 < 0l || w2 < 0l) continue;
+        if ((w0 == 0l && !oA) || (w1 == 0l && !oB) || (w2 == 0l && !oC)) continue;
+        const float y  = (float(w0) * ya + float(w1) * yb + float(w2) * yc) / fa;
+        // The highest voxel whose centre lies under the crossing; one above the lattice counts for the whole column.
+        const int   j0 = min(int(ceil((y - B.lo.y) / vox - 0.5)) - 1, B.n.y - 1);
+        if (j0 < 0) continue;
+        atomicAdd(W.v[voxelIdx(B, ivec3(i, j0, kz))], facing);
+    }
+}

@@ -59,6 +59,18 @@ void fetchHit(int instIdx, int primId, vec2 bary, mat4x3 worldToObj,
     }
 }
 
+// The world-space normal of the hit triangle itself (its winding's side): where a point lies against the surface.
+// The interpolated normal can lean past the facet, and an offset by it can land on the wrong side.
+vec3 fetchFacetNormal(int instIdx, int primId, mat4x3 worldToObj) {
+    const GeometryDesc g   = geoms[instIdx];
+    const uvec3        idx = gfetchTri(g, primId);
+    PosBuf             P   = PosBuf(g.vertexAddress);
+    const vec3 p0 = vec3(P.p[idx.x * 3u], P.p[idx.x * 3u + 1u], P.p[idx.x * 3u + 2u]);
+    const vec3 p1 = vec3(P.p[idx.y * 3u], P.p[idx.y * 3u + 1u], P.p[idx.y * 3u + 2u]);
+    const vec3 p2 = vec3(P.p[idx.z * 3u], P.p[idx.z * 3u + 1u], P.p[idx.z * 3u + 2u]);
+    return normalize(transpose(mat3(worldToObj)) * cross(p1 - p0, p2 - p0));
+}
+
 // A material texture's colour at a hit, filtered over the ray's footprint
 // (hitUvFootprint). The alpha tests below stay on the finest mip: a cutout's
 // outline is not this function's to change.

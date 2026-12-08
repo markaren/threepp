@@ -188,7 +188,7 @@ def step_frame():
         for p in plots:
             p.advance(sim_t)
     for p in plots:
-        p.terrain.relax(2)
+        p.terrain.relax(DT)
     for p in plots:
         p.view.update()
 
@@ -205,7 +205,7 @@ def step_timed():
         torch.cuda.synchronize()
     t1 = time.perf_counter()
     for p in plots:
-        p.terrain.relax(2)
+        p.terrain.relax(DT)
     if device == "cuda":
         torch.cuda.synchronize()
     t2 = time.perf_counter()

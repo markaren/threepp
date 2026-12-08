@@ -97,7 +97,10 @@
 #define THREEPP_PARTICLEFIELD_HPP
 
 #include "threepp/constants.hpp"
+#include "threepp/math/Box3.hpp"
 #include "threepp/math/Color.hpp"
+#include "threepp/math/Vector2.hpp"
+#include "threepp/math/Quaternion.hpp"
 #include "threepp/math/Vector3.hpp"
 #include "threepp/objects/Mesh.hpp"
 
@@ -587,7 +590,10 @@ namespace threepp {
         // an Eulerian smoke simulation on the device (stable fluids on a
         // staggered grid, the velocity on the cells' faces, with a MacCormack
         // advection, vorticity confinement and a Jacobi pressure projection)
-        // over the DensityRepr's own world box, one cell per voxel.
+        // over the DensityRepr's own world box. The smoke, with its heat, fuel
+        // and oxygen, has one cell per voxel of the volume; the air that
+        // carries it (velocity, pressure, the solids) is solved on half as many
+        // cells per axis, which is where the cost of a solve is.
         // Everything downstream of the volume is unchanged and shared with a
         // particle dust cloud — the froxel passes, the shade's march, the
         // LIDAR's majorant — so a solved plume is lit, shadowed, fogged and
@@ -626,8 +632,10 @@ namespace threepp {
         // COLLIDERS stir the air: a capsule moving through the box carries the
         // smoke with it and leaves a wake, the same way a character does in a
         // game-FX fluid. BOXES are walls (a labyrinth's walls are boxes). No air
-        // flows into either, and a wall at least two cells thick keeps the smoke
-        // on its two sides apart; a thinner one still stops the flow. SOURCES
+        // flows into either, and the smoke stays on its own side of a wall.
+        // The air sees a solid in its own cells (two voxels): anything thinner
+        // is taken as one such cell thick, so a thin part stirs and blocks as a
+        // slightly fatter one. SOURCES
         // emit. All three are in WORLD space; the first 16 sources, 64 colliders
         // and 128 boxes are used (more are said once in the log, then dropped).
         // A collider's `velocity` is what it carries the air with: set it to the
@@ -649,7 +657,7 @@ namespace threepp {
         // of its radius: for a rotor of radius R give it about 1.7 R, and the
         // wake leaves at momentum theory's far-wake speed, 2 sqrt(T / (2 rho pi
         // R^2)) (smaller, the jet is narrower and faster for the same momentum).
-        // Give the ball a few cells of radius (at two cells it delivers the force
+        // Give the ball a few air cells of radius (at two it delivers the force
         // to 2 %, at four to 0.2 %); what lands inside a collider or a wall is
         // lost, since the solid holds its air at its own velocity.
         //
@@ -778,6 +786,338 @@ namespace threepp {
             std::vector<Source>   sources;
             std::vector<Collider> colliders;
             std::vector<Box>      boxes;// up to 128; static walls are the usual use
+        };
+
+        // ── GRID LIQUID ─────────────────────────────────────────────────────
+        // A field that is a body of WATER solved on the device: particles carry
+        // the water (APIC: each holds its velocity and that velocity's gradient
+        // across it, so a vortex keeps turning), and a staggered grid over a
+        // world box does the pressure, with the cells no particle is in as air
+        // at zero pressure (the free surface). Gravity, the box's six walls (a
+        // closed tank) and the solids act on it; it moves the bodies given a
+        // mass, and says how hard it pushes on each body (BODIES below).
+        //
+        // Make one with ParticleField::createGridLiquid. The grid's cells are
+        // cubes: the resolution given is the cells along the box's longest axis,
+        // and the box grows to a whole number of cells along the others. It
+        // carries no particle representation of its own: each frame the solver
+        // also makes the SURFACE, a signed distance to the water on the cell
+        // centres (Zhu and Bridson: the distance to the particles' local mean,
+        // less `particleRadius`; negative inside; smoothed `surfaceSmoothing`
+        // rounds), and createGridLiquidSurface gives the mesh the renderer
+        // meshes it into on the device every frame (marching cubes, closed
+        // against the box's walls), drawn and traced like any mesh. Still water
+        // is LEVELLED: where the water's top is level, with water under it, its
+        // height is a mean over the columns a few cells round (only those
+        // within a fraction of a cell of it, so a wave or a ripple keeps its
+        // shape), since heights under a cell are the particles' arrangement,
+        // not the solver's (in a box open to
+        // the sea the surface is the sea's, and is not levelled). Against a
+        // solid the mesh is the water's surface carried across to it, and runs
+        // a quarter of a cell into it, as a liquid is modelled to touch its
+        // vessel (the path tracer finds the glass's face between glass and
+        // water). VulkanRenderer::readGridLiquid hands the distance (and the
+        // particles) to the host instead, draining the device.
+        //
+        // THE CLOCK is GridSmoke's: set `time` every frame and the renderer runs
+        // the whole steps owed since the last frame, at most `maxStepsPerFrame`
+        // of them. A step must not move the water more than about a cell: at
+        // 1 cm cells and the default step that is 2.4 m/s, so a fast splash
+        // wants a smaller step (or bigger cells). A body that turns shortens
+        // the step itself (BODIES below).
+        //
+        // FILLS are the water at the start, and again after resetGridLiquid():
+        // each seeds the cells whose centres it holds, 8 particles a cell, with
+        // its velocity. SOURCES pour while their rate is above zero. COLLIDERS
+        // and BOXES are GridSmoke's shapes in world space, moving or not: the
+        // water flows round them and is carried by their surface velocity, and
+        // what lands inside one is dead. The first 16 fills, 16 sources, 64
+        // colliders and 128 boxes are used.
+        //
+        // BODIES are solids of any shape: each a closed mesh of triangles in
+        // world space, posed for every frame's `time` (a soft body's skin, a
+        // character, a hull). The water meets the body's own surface, not a
+        // stand-in for it: the solver builds the body's signed distance on
+        // a lattice of voxels half a cell across round it (the
+        // distance to its nearest triangle out to three cells from its skin;
+        // in or out by how many times its surface winds round the voxel, counted
+        // down each column of voxels), and its surface carries the water at the
+        // speed each vertex moves at. A body posed somewhere new is carried from
+        // the last frame's pose to this one through the frame's steps, every
+        // vertex in a straight line, so a fast fall moves it a step at a time,
+        // not a frame. A body that TURNS (a propeller, a paddle) gives its
+        // `angularVelocity` and a point on its axis, `pivot`, at the frame's
+        // time: every vertex is then carried round that axis instead, back
+        // along its arc from where the frame poses it, and by whatever else
+        // moved it since the last frame (the axis carried by a hull, a bend)
+        // in a straight line. Its turn moves the water along its surface's
+        // normal, as water that slips along a smooth surface: a blade drives
+        // the water it meets face on, and a hub turning about its own axis
+        // stirs none (the grid's cells would grip it like a gear). Where any
+        // body pushes the water it drags it along as well, by up to Body::grip
+        // times the push (4 unless set; felt by the body too): a blade coming
+        // out of the water lifts some. In
+        // straight lines alone a propeller turned a third of a turn a frame
+        // would cut across its own circle, its blades half as long midway. A
+        // turning body holds the step to one in which its fastest point moves
+        // a cell, and a blade must be a cell thick or more, as any wall: the
+        // grid takes a cell as the solid's only where no water is in it, so a
+        // thinner blade turns through the water without driving it. A body
+        // that moved rigidly since the last frame (all of it turned round its
+        // axis by one angle and moved by one offset: a propeller, a hull
+        // carried along) is built once a frame, in its own frame, and carried
+        // through the steps by the turn and the move its two poses show; one
+        // that bends (a soft body, a character) is built again every step,
+        // where it stands in it. THE
+        // WATER'S PUSH on each body is taken where the water receives it, so
+        // that what the water gains the body loses: what the grid's faces
+        // within a cell of it give up (the pressure there and beyond, the
+        // velocity the body puts on them) and what the particles it turns
+        // back give up, its grip included. It is summed every step and given
+        // as means over the frame by VulkanRenderer::readGridLiquid
+        // (GridLiquidState::bodyForce and bodyTorque about its `pivot`, and
+        // for the box's walls and the other solids wallForce): a still body's
+        // buoyancy (within 1.5 % for a ball 13 cells across and plates 2 and
+        // 3 cells thick, the weight of the water beside a solid taken by the
+        // space it fills), a propeller's thrust and the torque against its
+        // turn. Along the level a closed tank's momentum balances against
+        // these sums but for the water's own errors, at its free surface and
+        // within half a cell of the walls. A body may be CARRIED by one the
+        // water moves (Body::carrier: a paddle in a kayak's hands): the host
+        // poses it in the carrier's frame each frame, rigidly, it rides on the
+        // carrier every step, and the water's push on it moves the carrier in
+        // the same step. A body with a
+        // MASS is the water's to move: from where its positions put it at its
+        // start (a reset, its first frame, a frame whose vertex count
+        // changed), its centre of mass at `pivot` and at rest, the solver
+        // carries it every step by that push and its weight (a stand-in for
+        // the water it drags, given its own recent acceleration back, steadies
+        // a light one), keeps it a cell inside the box's walls, and reads no
+        // more of its positions; readGridLiquid says where it is and how it
+        // moves (GridLiquidState::bodyPosition, bodyQuaternion: its turn from
+        // the start). Moved a step at a time, it floats at any frame rate:
+        // the host moving it a frame at a time by the push read a frame late,
+        // a light board rolled over at 30 frames a second. Its distance is
+        // built once a frame, in its own frame. Give the
+        // same triangles every frame and move only the
+        // positions: a frame whose vertex count changed, and the first after a
+        // reset, start it still. The mesh must be closed (every edge in two
+        // triangles) and wound counter-clockwise seen from outside, or a hole
+        // lets the inside out along the voxels' columns through it. A part
+        // thinner than a voxel (a fin) is a wall to the water with no inside,
+        // and the water meets it on both sides. The first 4 bodies are used,
+        // each with at most 1048576 triangles. The first frame with a body
+        // makes room for twice its vertices, triangles and voxels: a later
+        // frame with more vertices or triangles leaves its last bodies out, and
+        // one whose lattices would hold more voxels takes coarser ones.
+        //
+        // VESSELS are round solids: a drinking glass, a bowl, a vase. Each is a
+        // solid of revolution about its axis, its wall a `profile` up the
+        // middle of the wall (radius, height), from the axis at the bottom out
+        // and up to the rim, swept round the axis and thickened to `thickness`
+        // with round ends (the rim is round). The axis is upright unless the
+        // vessel is turned (`quaternion`, about its foot). Pose it for each
+        // frame's `time` and the solver carries it from the last frame's pose
+        // to the new one through the frame's steps, its wall pushing the water
+        // at that speed: a carafe tipped pours the water in it over its lip.
+        // The water stands in one, pours over its rim
+        // and runs down its outside. A fill with `vessel` set seeds only inside
+        // that vessel (below its rim, inside its wall), as it stands at the
+        // reset. The first 4 vessels and 64 profile points in all are used. A
+        // wall should be at least a cell thick, or the grid lets water through
+        // it.
+        //
+        // SURFACE TENSION (`surfaceTension`, water's 0.0728 N/m by default)
+        // pulls the surface toward less area: the pressure just inside it is
+        // sigma times its curvature (a drop's 2 / radius) instead of the air's
+        // zero, from the surface the particles make each step. It is what keeps
+        // a thin stream whole and rounds a drop. Over the tank above (1.5 cm
+        // cells) it is a few percent of the pressures at a cell's scale; in a
+        // glass at 1.5 mm cells it outweighs gravity there. It limits the
+        // step, below sqrt(rho h^3 / (2 pi sigma)) for cells of size h (2.7 ms
+        // at 1.5 mm): the solver takes the smaller of that and `stepDt`, and
+        // more steps a frame. The water meets a solid square on (no wetting
+        // either way).
+        //
+        // WHITEWATER. Water that breaks traps air, and what a splash throws up
+        // is white: spray in the air, foam on the surface, bubbles under it
+        // (Ihmsen et al. 2012). Each frame every particle near the surface makes
+        // whitewater at a rate that grows with its speed and with either its own
+        // vorticity (air trapped where the water folds over itself) or the
+        // surface's curvature where the water moves outward (a crest), and each
+        // whitewater particle is spray, foam or a bubble by where it is: above
+        // the surface it flies (gravity, a little air drag), on it it rides the
+        // water and fades out over `foamLifetime`, under it it rises toward the
+        // surface, pushed toward lower pressure as the water is but twice as
+        // hard (it weighs next to nothing and moves the water round it as if
+        // half its own volume of water): into the core of a vortex, where the
+        // water's spin lowers the pressure, as bubbles in real water show a
+        // propeller's tip vortices. An air stone (`bubbler`) lets bubbles out
+        // deep in the water. The whitewater is THE FIELD'S OWN PARTICLES: the solver
+        // writes them into the field's positions (w the radius, < 0 a free
+        // slot), so the field's BillboardRepr draws them (createGridLiquid turns
+        // on white, lit, alpha-over sprites) and its DensityRepr, when enabled,
+        // splats them into a volume. With `bubblesInSurface` the bubbles are
+        // instead spheres of air in the surface's mesh, refracted and traced
+        // like the water's own surface (a bubble within its radius of the
+        // surface has burst, one against a solid is left out). The capacity is createGridLiquid's
+        // `whitewater`; new particles take the oldest slots when it is full. The
+        // field must stay at the world origin (the solver works in world space).
+        //
+        // THE OCEAN. Sides of the box can be OPEN to a sea round it (`ocean`):
+        // the box is then a piece of that sea, and the water in it is the sea's
+        // until something in the box (a rock, a hull) makes its own: a splash, a
+        // bow wave, the spray. The host describes the sea every frame by its
+        // surface over the box (heights on a grid over the box's x-z footprint:
+        // an FFT ocean's sampleHeights, a wave train, a still level) and its
+        // motion (the dominant wave's direction, frequency and wavenumber, whose
+        // orbit is the water's velocity, and a current). An open side's faces
+        // move with the sea, a particle that leaves through one is gone, and in
+        // a band along each open side the water is drawn to the sea: its
+        // velocity toward the sea's, what lies above the sea's surface removed,
+        // what is missing below it topped up. Waves the sea brings come in that
+        // way, and waves the box makes leave without coming back. With any side
+        // open the box fills itself below the sea's surface (the fills and the
+        // sources are not used), and every particle slot is in play, so keep
+        // maxParticles near 8 a cell of the water the box holds, with room for
+        // the splash.
+        struct GridLiquid {
+            struct Whitewater {
+                bool  enabled     = true;
+                float trappedAir  = 20.f;// particles a second a water particle makes at full trapped-air potential
+                float waveCrest   = 40.f;// the same at a full crest
+                std::uint32_t maxPerParticle = 4;// at most this many new ones from one water particle a frame
+                // The potentials' windows: below the first number nothing is made, above the second all of it.
+                float vorticityMin = 8.f, vorticityMax = 60.f;   // 1/s, the water's own spin
+                float curvatureMin = 20.f, curvatureMax = 120.f; // 1/m, the surface's curvature (2 / radius)
+                float speedMin     = 0.8f, speedMax = 3.f;       // m/s: slow water makes none
+                float foamLifetime = 2.5f;// s, a foam particle's mean life on the surface
+                float sprayRadius = 0.003f, foamRadius = 0.006f, bubbleRadius = 0.003f;// m, as drawn
+                float bubbleBuoyancy = 0.5f;// times gravity, upward
+                float bubbleDrag     = 15.f;// 1/s toward the water's velocity (rise speed ~ buoyancy g / drag)
+                float sprayDrag      = 0.3f;// 1/s, the air's
+                // The bubbles as spheres of air in the surface's mesh (createGridLiquidSurface) instead of sprites:
+                // for water seen close, a glass poured, where a bubble is seen as one (its radius bubbleRadius times
+                // 0.5 to 1.5). The sprites are for water seen whole, a tank or the sea, whose bubbles read as a cloud.
+                bool bubblesInSurface = false;
+                // An air stone, as in an aquarium: bubbles let out at `rate` a second from the water in a ball of
+                // `radius` round `position` (world), however deep. 0: none.
+                struct Bubbler {
+                    Vector3 position{0.f, 0.f, 0.f};
+                    float   radius = 0.005f;// m
+                    float   rate   = 0.f;   // bubbles a second
+                } bubbler;
+            };
+
+            struct Fill {// a block of water at the start
+                Vector3 min{0.f, 0.f, 0.f};
+                Vector3 max{0.f, 0.f, 0.f};
+                Vector3 velocity{0.f, 0.f, 0.f};
+                int     vessel = -1;// >= 0: only what lies inside that vessel (below its rim, inside its wall)
+            };
+            struct Source {// a ball that pours
+                Vector3 position{0.f, 0.f, 0.f};
+                float   radius = 0.05f;// m
+                Vector3 velocity{0.f, 0.f, 0.f};
+                float   rate = 0.f;// m^3/s of water (0: off)
+            };
+            // A round vessel (VESSELS above). A tumbler 8 cm across and 10 cm tall with 3 mm walls: profile
+            // {(0, 0.0015), (0.04, 0.0015), (0.04, 0.1)}, thickness 0.003.
+            struct Vessel {
+                Vector3              position{0.f, 0.f, 0.f};// world: the foot of its axis
+                std::vector<Vector2> profile;   // (radius, height above `position`) along the middle of the wall, m
+                float                thickness = 0.003f;// m
+                Quaternion           quaternion;// its turn from upright, about its foot: a carafe tipped to pour
+            };
+            // A solid of any shape (BODIES above): a fish dropped in a tank, a hand in a basin, a propeller.
+            struct Body {
+                std::vector<Vector3>       positions;// world: each vertex where it is at the frame's `time`
+                std::vector<std::uint32_t> indices;  // three a triangle into `positions`, counter-clockwise from outside
+                // A body that turns (BODIES above): its angular velocity (rad/s, world; zero: it does not) and a point
+                // on its axis at the frame's `time`.
+                Vector3 angularVelocity{0.f, 0.f, 0.f};
+                Vector3 pivot{0.f, 0.f, 0.f};
+                // A body carried by one the water moves (BODIES above): that body's index in `bodies`, or -1. Its
+                // positions, pivot and angularVelocity are then in that body's own frame (from its centre of mass,
+                // along the axes its positions were given in). `addedMass` estimates (kg) the water it drags, which
+                // steadies its carrier (cancelling once the motion is steady); its own mass belongs in the carrier's.
+                int   carrier   = -1;
+                float addedMass = 0.f;
+                // How hard the body drags along it the water it pushes (BODIES above), times the push; 0: not at all.
+                float grip = 4.f;
+                // For one the water moves: a box (world) its bounds stay in besides the tank, a guard it bumps against as
+                // against a wall (empty: none). The water does not feel it.
+                Box3 keepWithin;
+                // A body the water moves (BODIES above): its mass (kg; 0, the host poses it), and its moments of
+                // inertia about its centre of mass (`pivot`) along the axes its positions are given in (kg m^2).
+                float   mass = 0.f;
+                Vector3 inertia{0.f, 0.f, 0.f};
+            };
+            bool          enabled = false;
+            double        time    = 0.0;// the solver's clock, seconds
+            float         stepDt  = 1.f / 240.f;
+            std::uint32_t maxStepsPerFrame   = 8;
+            std::uint32_t pressureIterations = 60;// red-black sweeps of the pressure solve per step of stepDt (a shorter step, fewer)
+            float         overRelaxation     = 1.7f;// of the pressure solve (1 = plain Gauss-Seidel, < 2)
+            Vector3       gravity{0.f, -9.81f, 0.f};
+            float         maxSpeed = 30.f;// m/s cap on a particle's speed
+            // The share of a cell's excess particle density (over 8 a cell) a step of 1/240 s undoes (a shorter step,
+            // as much a second), and of a submerged cell's shortfall: the particles' positions are moved down the
+            // gradient of a potential solved for it (an implicit density projection), their velocities kept. What
+            // keeps the water's volume (0 = off, and the particles slowly pack tighter: a tank loses a fifth of its
+            // water in a few seconds of sloshing, a jet poured into a glass half).
+            float         densityCorrection = 0.3f;
+            float         surfaceTension    = 0.0728f;// N/m (SURFACE TENSION above): water against air; 0 for none
+            // The surface: the kernel's radius and the particle radius it keeps, in cells.
+            float surfaceRadius  = 1.5f;
+            float particleRadius = 0.4f;
+            // Rounds of smoothing of the drawn surface near the water's edge (rounded up to even, at most 16): still
+            // water reads flat, a sharp crest a little softer. Small cells want more (a glass at 1.5 mm cells: 8). The
+            // solver's own surface (each step, for surface tension) takes two whatever this is.
+            std::uint32_t surfaceSmoothing = 2;
+            // The box (world) and its cells: set by createGridLiquid and latched at the first frame.
+            Vector3       center{0.f, 0.f, 0.f};
+            Vector3       halfExtent{0.5f, 0.5f, 0.5f};
+            float         cellSize     = 1.f / 64.f;
+            std::uint32_t maxParticles = 4'000'000;
+            // A rate (1/s) at which the water's motion is taken away: each step every velocity it holds is scaled
+            // by exp(-damping dt) before gravity's step (0.9 takes about 59 % a second). Water left to itself rocks
+            // a tank for a minute after a splash; a scene that wants it at rest sooner raises this, from 0, the
+            // default: none. It draws toward zero velocity, so it works against an Ocean's inflow and moving
+            // solids, and air caught in the water stays where it is. Read every frame, unlike the box above.
+            float damping = 0.f;
+            std::vector<Fill>                  fills;
+            std::vector<Source>                sources;
+            std::vector<GridSmoke::Collider>   colliders;
+            std::vector<GridSmoke::Box>        boxes;
+            std::vector<Vessel>                vessels;
+            std::vector<Body>                  bodies;
+            Whitewater                         whitewater;
+
+            // The sea round the box (THE OCEAN above). Nothing is open by default: a closed tank.
+            struct Ocean {
+                std::uint32_t openSides  = 0;   // bits: 1 x-, 2 x+, 4 z-, 8 z+, 16 the bottom
+                float         band       = 6.f; // cells: the band along each open side drawn to the sea
+                float         stillLevel = 0.f; // world y of the still water (the orbit's zero)
+                // The sea's surface, gx x gz world heights (x fastest) on a grid whose corners are the box's x-z
+                // corners; at most 8192 points. Set it every frame, for the frame's `time`.
+                std::uint32_t      gx = 0, gz = 0;
+                std::vector<float> height;
+                // The water's motion: the dominant wave's direction of travel (x, z; unit), angular frequency (rad/s)
+                // and wavenumber (rad/m), and a steady current (m/s; a box riding a vessel through still water sees
+                // the sea come at it at her speed).
+                float   dirX = 1.f, dirZ = 0.f;
+                float   omega      = 0.f;
+                float   wavenumber = 0.f;
+                Vector3 current{0.f, 0.f, 0.f};
+            };
+            Ocean ocean;
+
+            // The surface as a mesh (createGridLiquidSurface): the renderer meshes the water into this mesh's
+            // geometry on the device every frame, the triangles it does not make written as NaN (nothing draws them
+            // and no ray meets them), so the geometry is the renderer's (its contents on the host are never read:
+            // leave its draw range whole). Null: no mesh, nothing meshed.
+            std::shared_ptr<Mesh> surface;
         };
         struct TracedRepr {// procedural-AABB BLAS
             float radiusScale = 1.f;// AABB dilation vs the render radius
@@ -1073,15 +1413,35 @@ namespace threepp {
         [[nodiscard]] DensityRepr&   densityRepr() { return densityRepr_; }
         [[nodiscard]] const DensityRepr& densityRepr() const { return densityRepr_; }
         // A field whose density is a solved smoke (see GridSmoke). `resolution`
-        // is the cells per axis of the world box and is latched at the first
-        // frame; 96 is a good plume, 128 a hero shot.
+        // is the smoke's cells per axis of the world box (the air has half as
+        // many) and is latched at the first frame; 192 is a good plume, 256 a
+        // hero shot.
         static std::shared_ptr<ParticleField> createGridSmoke(const Vector3& center, const Vector3& halfExtent,
-                                                              std::uint32_t resolution = 96);
+                                                              std::uint32_t resolution = 192);
         [[nodiscard]] GridSmoke&       gridSmoke() { return gridSmoke_; }
         [[nodiscard]] const GridSmoke& gridSmoke() const { return gridSmoke_; }
         // Throw the solved state away (zero density, velocity and pressure) and restart the clock at gridSmoke().time.
         void resetGridSmoke() { ++gridSmokeResets_; }
         [[nodiscard]] std::uint64_t gridSmokeResets() const { return gridSmokeResets_; }
+        // A field that is solved water (see GridLiquid) in the world box `center` +- `halfExtent`, with
+        // `resolution` cubic cells along its longest axis; the box grows to whole cells along the others.
+        // `whitewater` is how many spray, foam and bubble particles it can hold (its capacity; 0 = none).
+        static std::shared_ptr<ParticleField> createGridLiquid(const Vector3& center, const Vector3& halfExtent,
+                                                               std::uint32_t resolution = 96,
+                                                               std::uint32_t whitewater = 1'000'000);
+        [[nodiscard]] GridLiquid&       gridLiquid() { return gridLiquid_; }
+        [[nodiscard]] const GridLiquid& gridLiquid() const { return gridLiquid_; }
+        // The water's surface as a mesh the renderer fills on the device every frame (GridLiquid::surface): drawn
+        // with `material`, closed (the water is inside it, for a transmissive material's refraction), holding at
+        // most `maxTriangles` (3 vertices each, 24 bytes a vertex on the host and again on the device; a surface
+        // that needs more is cut). All of it is drawn and built into the ray-tracing structure every frame, the
+        // unused part at a small cost, so size it to the water. Add it to the scene. Made once: a second call
+        // returns the same mesh.
+        std::shared_ptr<Mesh> createGridLiquidSurface(std::shared_ptr<Material> material,
+                                                      std::uint32_t maxTriangles = 1'000'000);
+        // Throw the water away, seed the fills again and restart the clock at gridLiquid().time.
+        void resetGridLiquid() { ++gridLiquidResets_; }
+        [[nodiscard]] std::uint64_t gridLiquidResets() const { return gridLiquidResets_; }
 
         [[nodiscard]] TracedRepr&    tracedRepr() { return tracedRepr_; }
         [[nodiscard]] const TracedRepr& tracedRepr() const { return tracedRepr_; }
@@ -1275,6 +1635,8 @@ namespace threepp {
         TracedRepr    tracedRepr_;
         GridSmoke     gridSmoke_;
         std::uint64_t gridSmokeResets_ = 0;
+        GridLiquid    gridLiquid_;
+        std::uint64_t gridLiquidResets_ = 0;
 
         // Ownership::Renderer only. Deliberately NOT behind dataSerial_: the
         // emitter's whole state is O(1) bytes that ride in a push constant, so

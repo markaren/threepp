@@ -115,7 +115,7 @@ layout(push_constant, scalar) uniform Pc {
     uint    hullCount;      // active vessels; 0 = no hull exclusion
     // The wave-model switches (DisplacedMesh::Params). waveModel 0 runs the
     // historical path below and reads nothing past here.
-    uint    waveModel;      // bit 0 cwm, bit 1 boundWaves, bits 2 and 3 unused,
+    uint    waveModel;      // bit 0 cwm, bit 1 boundWaves, bits 2 and 3 the holes (after the vessels in hullAddr),
                             // bit 4 crestFoam (the drawn displacement into the UVs),
                             // bit 5 cascade 1 is mipped: read it at the vertex spacing's level,
                             // bit 6 unused,
@@ -536,6 +536,48 @@ vec2  gLodLattice = vec2(0.0);
 float gLodState   = 0.0;
 float gSpacing    = 0.0;
 
+// ── Holes (DisplacedMesh::holes) ─────────────────────────────────────────────
+// After the vessels in the hull buffer, one OceanHull per hole: centerX / centerZ its min x / z, halfLength /
+// halfBeam its max x / z, sinYaw its margin, and centerY / pitch the address (low and high bits) of the surface it
+// meets, 0 for none; waveModel bits 2-3 their count. That surface (DisplacedMesh::Hole's height map) is x0, z0, the
+// cell, nx and nz (as bits) and three unused words, then nx * nz world heights, x fastest.
+//
+// A vertex whose rest point is inside a hole is dropped (written as NaN, so every triangle that names it is left
+// out of the raster and the BLAS). With a surface to meet, one within a cell of the edge is put ON the edge instead,
+// at that surface's height, so the water ends exactly at the rectangle; and over the margin outside it the vertices
+// blend from that surface (its height and normal, no horizontal displacement) at the edge to their own at the
+// margin's end: one mesh, this one, draws the way from the water in the hole to the sea round it.
+layout(buffer_reference, scalar) readonly buffer HoleMapBuf { float v[]; };
+
+uint holeCount() { return (pc.waveModel >> 2u) & 3u; }
+
+uint64_t holeMapAddress(OceanHull h) {
+    return uint64_t(floatBitsToUint(h.centerY)) | (uint64_t(floatBitsToUint(h.pitch)) << 32);
+}
+
+float holeMapHeight(uint64_t addr, vec2 xz) {
+    HoleMapBuf  m    = HoleMapBuf(addr);
+    const vec2  o    = vec2(m.v[0], m.v[1]);
+    const float cell = m.v[2];
+    const uint  nx   = floatBitsToUint(m.v[3]), nz = floatBitsToUint(m.v[4]);
+    const vec2  q    = clamp((xz - o) / cell, vec2(0.0), vec2(float(nx - 1u), float(nz - 1u)));
+    const uvec2 b    = min(uvec2(q), uvec2(nx - 2u, nz - 2u));
+    const vec2  f    = q - vec2(b);
+    const uint  i    = 8u + b.x + nx * b.y;
+    return mix(mix(m.v[i], m.v[i + 1u], f.x), mix(m.v[i + nx], m.v[i + nx + 1u], f.x), f.y);
+}
+
+vec3 holeMapNormal(uint64_t addr, vec2 xz) {
+    const float e  = HoleMapBuf(addr).v[2];
+    const float hx = holeMapHeight(addr, xz + vec2(e, 0.0)) - holeMapHeight(addr, xz - vec2(e, 0.0));
+    const float hz = holeMapHeight(addr, xz + vec2(0.0, e)) - holeMapHeight(addr, xz - vec2(0.0, e));
+    return normalize(vec3(-hx, 2.0 * e, -hz));
+}
+
+// What the holes did to this vertex's normal: blended toward gHoleN by gHoleW.
+float gHoleW = 0.0;
+vec3  gHoleN = vec3(0.0, 1.0, 0.0);
+
 void main() {
     const uint i = gl_GlobalInvocationID.x;
     if (i >= pc.vertexCount) return;
@@ -629,6 +671,7 @@ void main() {
     // arrives (a lee).
     gBend.on  = false;
     gBend.on2 = false;
+    vec2 swashTaken = vec2(0.0);// what the depth takes of the long cascades (their gains' shortfall)
     if (pc.shoreAddr != 0ul) {
         gBend     = oceanShoreBend(pc.shoreAddr, rest.xz);
         gBendRest = rest.xz;
@@ -636,6 +679,7 @@ void main() {
         // spacing its level was chosen for: read it that many times coarser.
         if (gBend.on2) gC2Lod += log2(max(gBend.n2, 1.0));
         const vec3 g = oceanShoreGainWith(pc.shoreAddr, rest.xz, gBend.amp);
+        swashTaken = vec2(gC0Gain, gC1Gain) * max(gBend.amp.xy - g.xy, vec2(0.0));
         gC0Gain *= g.x;
         gC1Gain *= g.y;
         gC2Gain *= g.z;
@@ -696,6 +740,26 @@ void main() {
         }
     } else {
         disp = sampleDisplacement(rest.xz);
+    }
+
+    // === The swash (ocean_shore_depth.glsl) ===
+    // The waterline climbs and drains with the long waves the depth took away.
+    if (pc.shoreAddr != 0ul) {
+        float wgt;
+        const float depth = oceanShoreDepthAt(pc.shoreAddr, rest.xz, wgt);
+        if (wgt > 0.0 && depth < kSwashDeep1) {
+            const vec2 keep = vec2(gC0Gain, gC1Gain);
+            gC0Gain = swashTaken.x;
+            gC1Gain = swashTaken.y;
+            const float eta = 0.25 * (sampleHeightSmooth(rest.xz + vec2( kSwashSpread, 0.0)) +
+                                      sampleHeightSmooth(rest.xz + vec2(-kSwashSpread, 0.0)) +
+                                      sampleHeightSmooth(rest.xz + vec2(0.0,  kSwashSpread)) +
+                                      sampleHeightSmooth(rest.xz + vec2(0.0, -kSwashSpread)));
+            gC0Gain = keep.x;
+            gC1Gain = keep.y;
+            const vec2 hsL = OceanShoreDepth(pc.shoreAddr).hs.xy;
+            disp.y += wgt * oceanSwashLevel(eta, length(hsL), depth);
+        }
     }
 
     OceanHullBuf hulls = OceanHullBuf(pc.hullAddr);
@@ -759,7 +823,52 @@ void main() {
         }
     }
 
-    const vec3 outPos = rest + disp;
+    vec3 outPos = rest + disp;
+    vec2 drawnD = disp.xz;// the horizontal displacement it is drawn with (the crest foam's UVs, below)
+    if (holeCount() > 0u) {
+        OceanHullBuf hb   = OceanHullBuf(pc.hullAddr);
+        const float  cell = patchMesh ? gSpacing
+                                      : max(pc.planeSizeX / float(pc.gridDimX - 1u), pc.planeSizeZ / float(pc.gridDimZ - 1u));
+        for (uint k = 0u; k < holeCount(); ++k) {
+            const OceanHull h   = hb.h[pc.hullCount + k];
+            const vec2      lo  = vec2(h.centerX, h.centerZ), hi = vec2(h.halfLength, h.halfBeam);
+            const uint64_t  map = holeMapAddress(h);
+            if (all(greaterThan(rest.xz, lo)) && all(lessThan(rest.xz, hi))) {
+                const vec4  d4 = vec4(rest.x - lo.x, hi.x - rest.x, rest.z - lo.y, hi.y - rest.z);
+                const float dm = min(min(d4.x, d4.y), min(d4.z, d4.w));
+                if (map == 0ul || dm > 1.01 * cell) {
+                    outPos = vec3(uintBitsToFloat(0x7fc00000u));
+                } else {
+                    // Onto the nearest edge, a twentieth of a cell inside it and a fiftieth of a cell under the
+                    // surface drawn in the hole: the two meshes overlap there, so where their edges (this one's
+                    // straight between vertices a cell apart, the other's finer) part, the gap shows this water
+                    // and not what lies under both.
+                    // Within a cell of two edges it goes onto their corner: put on the nearer edge, the triangle
+                    // between it and its neighbour on the other edge cut across the corner, over that surface.
+                    const float into   = 0.05 * cell;
+                    const float dx     = min(d4.x, d4.y), dz = min(d4.z, d4.w);
+                    const bool  corner = dx <= 1.01 * cell && dz <= 1.01 * cell;
+                    vec2        e      = rest.xz;
+                    if (corner || dm == dx) e.x = d4.x <= d4.y ? lo.x + into : hi.x - into;
+                    if (corner || dm != dx) e.y = d4.z <= d4.w ? lo.y + into : hi.y - into;
+                    outPos = vec3(e.x, holeMapHeight(map, e) - 0.02 * cell, e.y);
+                    drawnD = vec2(0.0);
+                    gHoleW = 1.0;
+                    gHoleN = holeMapNormal(map, e);
+                }
+                break;
+            }
+            if (map == 0ul) continue;
+            const vec2  dd = max(max(lo - rest.xz, rest.xz - hi), vec2(0.0));
+            const float w  = 1.0 - smoothstep(0.0, max(h.sinYaw, 1e-3), length(dd));
+            if (w <= 0.0) continue;
+            const vec2 xz = mix(outPos.xz, rest.xz, w);
+            outPos        = vec3(xz.x, mix(outPos.y, holeMapHeight(map, xz), w), xz.y);
+            drawnD        = xz - rest.xz;
+            gHoleW        = w;
+            gHoleN        = holeMapNormal(map, xz);
+        }
+    }
 
     if ((pc.waveModel & 16u) != 0u) {
         // Crest foam: the horizontal displacement this vertex was drawn
@@ -768,7 +877,7 @@ void main() {
         // triangle, so a pixel's P.xz minus this, interpolated, is its rest
         // point q exactly: the coordinate the foam texture lives on
         // (foam_crest.comp).
-        pc.uvOut.v[i] = disp.xz;
+        pc.uvOut.v[i] = drawnD;
     }
 
 #ifdef OCEAN_CHOP
@@ -843,7 +952,8 @@ void main() {
         // with them off these are pc.choppiness and zero.
         const vec2 sd = oceanChopSlope(sl * pc.waveScale + vec2(bGX, bGZ),
                                        jxx * wmLambda, jzz * wmLambda, jxz * wmLambda).xy;
-        const vec3 nc = normalize(vec3(-sd.x, 1.0, -sd.y));
+        vec3 nc = normalize(vec3(-sd.x, 1.0, -sd.y));
+        if (gHoleW > 0.0) nc = normalize(mix(nc, gHoleN, gHoleW));
         pc.posOut.v[i * 3u + 0u]  = outPos.x;
         pc.posOut.v[i * 3u + 1u]  = outPos.y;
         pc.posOut.v[i * 3u + 2u]  = outPos.z;
@@ -882,6 +992,7 @@ void main() {
                            1.0,
                            (hD - hU) / (2.0 * epsZ)));
     }
+    if (gHoleW > 0.0) n = normalize(mix(n, gHoleN, gHoleW));
 
     pc.posOut.v[i * 3u + 0u] = outPos.x;
     pc.posOut.v[i * 3u + 1u] = outPos.y;

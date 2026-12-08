@@ -1,0 +1,81 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// An exclusive prefix sum of pc.count uints (pc.a0) into offsets (pc.a1) and blocks (pc.a2), in two passes, so
+// what it hands out depends on the elements' order only, never on which thread got there first. The whitewater's
+// new particles take their slots from it, and the ocean band its free slots and the cells it tops up.
+//   pc.parity 0  one workgroup per block of 1024 elements: each one's offset within its block, and the block's
+//                total into blocks[4 + block]
+//   pc.parity 1  one workgroup: the blocks' totals become their offsets, and the grand total goes to blocks[2]. With
+//                a ring (pc.n, its capacity, the whitewater's): blocks[1] is this pass's first slot, the ring's next
+//                one, and blocks[0] moves on by the total (wrapping over the oldest; the total held to the ring)
+
+layout(local_size_x = 256) in;
+
+shared uint sh[256];
+
+// Inclusive scan of sh[] across the workgroup (Hillis-Steele).
+void scanShared(uint t) {
+    for (uint o = 1u; o < 256u; o <<= 1u) {
+        const uint a = t >= o ? sh[t - o] : 0u;
+        barrier();
+        sh[t] += a;
+        barrier();
+    }
+}
+
+void main() {
+    setup();
+    UintBuf    Cn = UintBuf(pc.a0);
+    UintBuf    B  = UintBuf(pc.a2);
+    const uint t  = gl_LocalInvocationID.x;
+    if (pc.parity == 0u) {
+        UintBuf    Off  = UintBuf(pc.a1);
+        const uint base = gl_WorkGroupID.x * 1024u + t * 4u;
+        uint       v[4];
+        uint       s = 0u;
+        for (uint k = 0u; k < 4u; ++k) {
+            const uint i = base + k;
+            v[k]         = i < pc.count ? Cn.v[i] : 0u;
+            s += v[k];
+        }
+        sh[t] = s;
+        barrier();
+        scanShared(t);
+        uint run = sh[t] - s;
+        for (uint k = 0u; k < 4u; ++k) {
+            const uint i = base + k;
+            if (i < pc.count) Off.v[i] = run;
+            run += v[k];
+        }
+        if (t == 255u) B.v[4u + gl_WorkGroupID.x] = sh[255];
+    } else {
+        const uint nb  = (pc.count + 1023u) / 1024u;
+        const uint per = (nb + 255u) / 256u;
+        const uint b0  = t * per;
+        uint       s   = 0u;
+        for (uint k = 0u; k < per; ++k)
+            if (b0 + k < nb) s += B.v[4u + b0 + k];
+        sh[t] = s;
+        barrier();
+        scanShared(t);
+        uint run = sh[t] - s;
+        for (uint k = 0u; k < per; ++k) {
+            if (b0 + k >= nb) break;
+            const uint v = B.v[4u + b0 + k];
+            B.v[4u + b0 + k] = run;
+            run += v;
+        }
+        if (t == 255u) {
+            if (pc.n > 0u) {
+                const uint total = min(sh[255], pc.n);
+                B.v[1] = B.v[0];
+                B.v[2] = total;
+                B.v[0] = (B.v[0] + total) % pc.n;
+            } else {
+                B.v[2] = sh[255];
+            }
+        }
+    }
+}

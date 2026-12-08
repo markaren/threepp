@@ -1417,9 +1417,8 @@ vec3 murkLeg(vec3 o, vec3 d, float tEnd, inout vec3 add, inout uint seed) {
 }
 
 // ── ParticleField density volumes: dust, mist, smoke, fire ──────────────────
-// The deferred shade's applyParticleFog, per path leg: the same march over
-// the union of the volume boxes (a step under the finest volume's voxel, the
-// faces feathered), the same transmittance e^-tau, the same in-scatter
+// The deferred shade's applyParticleFog, per path leg: the same march through
+// the volume boxes (each box's own step, pdBoxOnRay; the faces feathered), the same transmittance e^-tau, the same in-scatter
 // albedo · (ambient + sun) · ∫σT and the same blackbody emission. Where the
 // deferred shade lights the sun's share at the march's σ-weighted centroid,
 // each sample here draws one station in proportion to its σT weight and
@@ -1439,45 +1438,63 @@ DustLeg dustLeg(vec3 ro, vec3 rd, float tMax, inout uint seed) {
     r.xPick = ro;
     const uint n = min(pd.counts.x, uint(kMaxDensityFields));
     if (n == 0u) return r;
-    float t0 = 1e30, t1 = 0.0;
+    float enter[kMaxDensityFields], leave[kMaxDensityFields], asks[kMaxDensityFields];
+    float t0 = 1e30, t1 = 0.0, dt0 = 1e30;
+    int   stations = 0;
     const vec3 inv = 1.0 / rd;
     for (uint i = 0u; i < n; ++i) {
-        const vec3  bmin  = pd.boxMin[i].xyz;
-        const vec3  bsize = 1.0 / pd.boxInvSize[i].xyz;
-        const vec3  ta = (bmin - ro) * inv;
-        const vec3  tb = (bmin + bsize - ro) * inv;
-        const vec3  lo = min(ta, tb), hi = max(ta, tb);
-        const float e  = max(max(lo.x, lo.y), max(lo.z, 0.0));
-        const float x  = min(min(hi.x, hi.y), hi.z);
-        if (x > e) { t0 = min(t0, e); t1 = max(t1, x); }
+        const PdBox b = pdBoxOnRay(i, ro, inv, tMax, 16, ivec2(256), vec2(0.05));
+        enter[i] = b.enter;
+        leave[i] = b.leave;
+        asks[i]  = b.step;
+        if (b.stations == 0) continue;
+        stations += b.stations;
+        dt0 = b.enter < t0 ? b.step : (b.enter == t0 ? min(dt0, b.step) : dt0);
+        t0  = min(t0, b.enter);
+        t1  = max(t1, b.leave);
     }
-    t1 = min(t1, tMax);
     if (t1 <= t0) return r;
 
-    float vmin = 1e30;
-    for (uint i = 0u; i < n; ++i) {
-        const vec3 bsz = 1.0 / pd.boxInvSize[i].xyz;
-        const vec3 res = vec3(textureSize(particleDensityLinTex[i], 0));
-        vmin = min(vmin, min(min(bsz.x / res.x, bsz.y / res.y), bsz.z / res.z));
-    }
-    const float span   = t1 - t0;
-    const float want   = min(0.75 * vmin, 1.0);
-    const int   STEPS  = clamp(int(ceil(span / max(want, 0.05))), 16, 256);
-    const float dt     = span / float(STEPS);
+    const float longer = max(float(stations) / float(kPdStationBudget), 1.0);
     const float jitter = rnd(seed);
     const bool  emissive = pd.counts.y != 0u;
 
     float tau = 0.0, wsum = 0.0, gW = 0.0;
     vec3  albW = vec3(0.0), emis = vec3(0.0);
-    for (int s = 0; s < STEPS; ++s) {
-        const vec3 x = ro + rd * (t0 + (float(s) + jitter) * dt);
+    // One volume is its box's `stations` equal steps; several are marched stretch
+    // by stretch, face to face (applyParticleFog's loop).
+    const bool  multi = n > 1u;
+    float next = t0, face = t0, here = dt0;
+    const float hair = 1e-5 * (t1 - t0);
+    const int   last = multi ? kPdStationBudget + 64 : stations;
+    for (int s = 0; s < last; ++s) {
+        if (multi && next >= face - hair) {
+            if (next >= t1 - hair) break;
+            face = t1;
+            here = 1e30;
+            for (uint i = 0u; i < n; ++i) {
+                const bool ahead  = enter[i] > next + hair;
+                const bool inside = !ahead && leave[i] > next + hair;
+                face = min(face, ahead ? enter[i] : (inside ? leave[i] : t1));
+                here = min(here, inside ? asks[i] : 1e30);
+            }
+            if (here >= 1e30) {
+                next = face;
+                face = next;
+                continue;
+            }
+            here *= longer;
+        }
+        const float slab0 = multi ? next : t0 + float(s) * dt0;
+        const float dt    = multi ? min(here, face - slab0) : dt0;
+        next = slab0 + dt;
+        const vec3 x = ro + rd * (slab0 + jitter * dt);
         float sig = 0.0, gStep = 0.0;
         vec3  albStep = vec3(0.0), emStep = vec3(0.0);
         for (uint i = 0u; i < n; ++i) {
             const vec3 tt = (x - pd.boxMin[i].xyz) * pd.boxInvSize[i].xyz;
             if (any(lessThan(tt, vec3(0.0))) || any(greaterThan(tt, vec3(1.0)))) continue;
-            const vec3  fw = smoothstep(vec3(0.0), vec3(0.045), tt) * smoothstep(vec3(0.0), vec3(0.045), 1.0 - tt);
-            const float si = texture(particleDensityLinTex[i], tt).r * (fw.x * fw.y * fw.z);
+            const float si = texture(particleDensityLinTex[i], tt).r * pdEdgeFeather(tt, pd.boxInvSize[i].w > 1.5);
             sig += si;
             albStep += pd.albedoAniso[i].rgb * si;
             gStep   += pd.albedoAniso[i].a * si;
@@ -1485,12 +1502,14 @@ DustLeg dustLeg(vec3 ro, vec3 rd, float tMax, inout uint seed) {
         }
         if (sig <= 0.0) continue;
         const float tr = exp(-tau);
-        const float w  = sig * tr * dt;
-        tau  += sig * dt;
+        const float od  = sig * dt;
+        const float dtE = od > 1e-4 ? (1.0 - exp(-od)) / sig : dt;// as applyParticleFog's dsE
+        const float w   = sig * tr * dtE;
+        tau  += od;
         wsum += w;
-        albW += albStep * (tr * dt);
-        gW   += gStep * (tr * dt);
-        if (emissive) emis += emStep * (tr * dt);
+        albW += albStep * (tr * dtE);
+        gW   += gStep * (tr * dtE);
+        if (emissive) emis += emStep * (tr * dtE);
         if (rnd(seed) * wsum < w) r.xPick = x;// one station, drawn by its weight
         if (tau > 8.0) break;
     }
@@ -1616,6 +1635,8 @@ bool dielectricScatter(vec3 V, vec3 N, vec3 Ng, float ior, float eta, bool thin,
     next = normalize(next);
     return dot(next, Ng) < 0.0;
 }
+
+#include "dielectric_media.glsl"// Media, mediaCross / mediaApply / mediaIors: the dielectrics a path is inside
 
 // ── The photon grid ─────────────────────────────────────────────────────────
 // Cells of twice the gather radius, hashed into pgHashMask + 1 buckets; a
@@ -1961,6 +1982,8 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
     bool  inside     = false;// travelling inside a dielectric (Beer-Lambert on the next leg)
     vec3  insideAtt  = vec3(1.0);// per-metre transmittance while inside
     float insideDist = 0.0;      // attenuationDistance of that medium
+    Media media;                 // the dielectrics it is inside (inside: the innermost's)
+    media.n = 0;
     // The ray left a vertex the sky guide served (skyGuideNee) with this
     // bounce, nothing between: its escape teaches the guide and is weighted
     // against it (at pvP).
@@ -2214,28 +2237,42 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
             const bool  thin = hm.thinWalled != 0 && !isOcean;
             const vec3  NgUp = dot(hh.Ng, airUp()) >= 0.0 ? hh.Ng : -hh.Ng;
             const bool  entering = isOcean ? dot(d, NgUp) < 0.0 : front;
-            const float eta  = thin ? 1.0 : (entering ? 1.0 / ior : ior);
+            // The media on its two sides (Media). A surface inside a medium entered after its own is passed straight
+            // through, the medium forgotten.
+            const MediaCross cr   = mediaCross(media, hitId, ior, entering);
+            const vec3       mAtt = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
+            if (!thin && cr.falseFace) {
+                mediaApply(media, cr, hitId, ior, mAtt, hm.attenuationDistance);
+                o = P - Ng * (SHADOW_EPS * 0.05);
+                continue;
+            }
+            float fIor = ior, eta = 1.0;
+            if (!thin) mediaIors(cr, ior, fIor, eta);
             // The point and spot lights' glints on the interface: a GGX
             // reflection lobe at the surface's roughness (at least 0.03), by
             // next-event estimation, since a delta light is never found by the
             // mirror ray the interface samples. The sun's glint is the
             // background's disc on that mirror ray, so it is left out here.
             // A thin-walled pane glints like any other glass (it was skipped).
-            L += throughput * dielectricGlints(P, N, Ng, V, ior, max(rough, 0.03));
+            L += throughput * dielectricGlints(P, N, Ng, V, fIor, max(rough, 0.03));
             vec3 next;
             bool reflected;
-            const bool goesOn = dielectricScatter(V, N, Ng, ior, eta, thin, rough, seed, next, reflected);
+            const bool goesOn = dielectricScatter(V, N, Ng, fIor, eta, thin, rough, seed, next, reflected);
+            // The next leg starts a hair off the hit, a ray query's own and exact to float ULPs: a whole SHADOW_EPS
+            // (1 mm at least) stepped over a surface less than that behind this one (a liquid's, inside its glass's
+            // wall), and the media lost count.
             if (reflected) {
-                o = P + Ng * SHADOW_EPS;
+                o = P + Ng * (SHADOW_EPS * 0.05);
             } else {
                 if (!goesOn) break;
                 throughput *= albedo;
-                o = P - Ng * SHADOW_EPS;
+                o = P - Ng * (SHADOW_EPS * 0.05);
                 if (!thin) {
-                    inside = entering;// entering on a front face, leaving on a back face
+                    mediaApply(media, cr, hitId, ior, mAtt, hm.attenuationDistance);
+                    inside = media.n > 0;// entering on a front face, leaving on a back face
                     if (inside) {
-                        insideDist = hm.attenuationDistance;
-                        insideAtt  = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
+                        insideDist = media.dist[media.n - 1];
+                        insideAtt  = media.att[media.n - 1];
                     }
                 }
             }
@@ -2392,6 +2429,8 @@ void tracePhotonPath(vec3 o, vec3 d, vec3 beta, bool sun, inout uint seed) {
     bool  inside     = false;
     vec3  insideAtt  = vec3(1.0);
     float insideDist = 0.0;
+    Media media;// as the camera path's
+    media.n = 0;
     for (uint ev = 0u; ev < kPhotonMaxEvents; ++ev) {
         rayQueryEXT rq;
         const uint rayKey = pcgHash(uint(rnd(seed) * 4294967295.0));
@@ -2467,24 +2506,33 @@ void tracePhotonPath(vec3 o, vec3 d, vec3 beta, bool sun, inout uint seed) {
         const bool  thin     = hm.thinWalled != 0 && !isOcean;
         const vec3  NgUp     = dot(hh.Ng, airUp()) >= 0.0 ? hh.Ng : -hh.Ng;
         const bool  entering = isOcean ? dot(d, NgUp) < 0.0 : front;
-        const float eta      = thin ? 1.0 : (entering ? 1.0 / ior : ior);
+        const MediaCross cr   = mediaCross(media, hitId, ior, entering);
+        const vec3       mAtt = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
+        if (!thin && cr.falseFace) {
+            mediaApply(media, cr, hitId, ior, mAtt, hm.attenuationDistance);
+            o = P - Ng * (SHADOW_EPS * 0.05);
+            continue;
+        }
+        float fIor = ior, eta = 1.0;
+        if (!thin) mediaIors(cr, ior, fIor, eta);
         vec3 next;
         bool reflected;
-        const bool goesOn = dielectricScatter(V, N, Ng, ior, eta, thin, sf.roughness, seed, next, reflected);
+        const bool goesOn = dielectricScatter(V, N, Ng, fIor, eta, thin, sf.roughness, seed, next, reflected);
         if (reflected) {
-            o = P + Ng * SHADOW_EPS;
+            o = P + Ng * (SHADOW_EPS * 0.05);
         } else {
             if (!goesOn) return;
             beta *= sf.albedo;
-            o = P - Ng * SHADOW_EPS;
+            o = P - Ng * (SHADOW_EPS * 0.05);
             if (!thin) {
                 // Not at the ocean: the murk's sun, which these photons take
                 // over from, is the light in the water, n² and all.
                 if (!isOcean) beta *= eta * eta;
-                inside = entering;
+                mediaApply(media, cr, hitId, ior, mAtt, hm.attenuationDistance);
+                inside = media.n > 0;
                 if (inside) {
-                    insideDist = hm.attenuationDistance;
-                    insideAtt  = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
+                    insideDist = media.dist[media.n - 1];
+                    insideAtt  = media.att[media.n - 1];
                 }
             }
         }

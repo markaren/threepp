@@ -975,3 +975,28 @@ TEST_CASE("OBJLoader reads an s line with no value") {
         CHECK_FALSE(flatShading(loadObj("threepp_obj_s_one.obj", body + "s 1\nf 1 2 3\n")));
     }
 }
+
+TEST_CASE("OBJLoader reads a file longer than one read, with a line longer than one") {
+
+    // The file is read in blocks: lines straddle them, the first line is longer
+    // than a block, the line endings are CRLF and the last line has none.
+    constexpr int triangles = 3000;
+    std::string obj = "# " + std::string(200000, 'x') + "\r\n";
+    for (int i = 0; i < triangles; ++i) {
+        const auto x = std::to_string(i);
+        obj += "v " + x + " 0 0\r\nv " + x + " 1 0\r\nv " + x + " 0 1\r\nf -3 -2 -1\r\n";
+    }
+    obj += "f 1 2 3";
+
+    auto group = loadObj("threepp_obj_blocks.obj", obj);
+    REQUIRE(positionCount(group) == (triangles + 1) * 3);
+    auto* position = group->children.front()->as<Mesh>()->geometry()->getAttribute<float>("position");
+    for (int i = 0; i < triangles; ++i) {
+        REQUIRE(position->getX(i * 3) == static_cast<float>(i));
+        REQUIRE(position->getY(i * 3 + 1) == 1.f);
+        REQUIRE(position->getZ(i * 3 + 2) == 1.f);
+    }
+    // the face on the last line, which has no newline
+    CHECK(position->getX(triangles * 3) == 0.f);
+    CHECK(position->getY(triangles * 3 + 1) == 1.f);
+}

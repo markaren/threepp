@@ -1,10 +1,13 @@
 // SmokeGrid — the device-side Eulerian smoke solver behind ParticleField::GridSmoke.
 //
-// One SmokeGrid is one field's solver state: the scalars (smoke, temperature,
-// fuel, oxygen used) and pressure on a res^3 grid, the velocity on the faces
-// between those cells ((res+1)^3, see shaders/smoke_common.glsl), each a
-// ping-pong pair, one scratch volume, the per-frame parameter block, and eight
-// descriptor sets — one per parity of the three pairs, written once at creation
+// One SmokeGrid is one field's solver state, on two grids over the same box
+// (shaders/smoke_common.glsl): the scalars (smoke, temperature, fuel, oxygen
+// used) on a res^3 SMOKE grid, one cell per voxel of the field's density
+// volume; the pressure and the velocity (on the cells' faces, (flowRes+1)^3)
+// on a VELOCITY grid of half as many cells per axis. Velocity, scalars and
+// pressure are ping-pong pairs; there is one scratch volume per grid, the
+// per-frame parameter block, and eight descriptor
+// sets — one per parity of the three pairs, written once at creation
 // and never again, so the solver costs no descriptor traffic. SmokePipelines is
 // the part that does not depend on a field: the compute pipelines, their
 // layouts and the sampler.
@@ -48,7 +51,7 @@ namespace threepp::vulkan {
 
     // Mirrors `Pc` in shaders/smoke_common.glsl.
     struct SmokePc {
-        std::int32_t res[4];
+        std::int32_t res[4];// xyz velocity cells per axis, w smoke cells per axis
         float        invCell[4];
         float        box[4];
         float        phys0[4];
@@ -96,7 +99,7 @@ namespace threepp::vulkan {
     struct SmokeGlowPc {
         std::int32_t  res[4]; // xyz cells per axis, w the pass (0 the layers' partial sums, 1 the octants)
         float         cell[4];// xyz cell size (m), w sigma_t in Q20.12 per unit density (the write pass's)
-        float         box[4]; // xyz world minimum of the grid
+        float         box[4]; // xyz world minimum of the grid, w 1 on a solid floor
         std::uint64_t partials;
         std::uint64_t octants;
     };
@@ -150,7 +153,7 @@ namespace threepp::vulkan {
         VkPipeline            forces = VK_NULL_HANDLE, curl = VK_NULL_HANDLE, confine = VK_NULL_HANDLE,
                    advect = VK_NULL_HANDLE, advectFix = VK_NULL_HANDLE, diverge = VK_NULL_HANDLE,
                    jacobi = VK_NULL_HANDLE, project = VK_NULL_HANDLE, write = VK_NULL_HANDLE, solid = VK_NULL_HANDLE,
-                   glow = VK_NULL_HANDLE;
+                   glow = VK_NULL_HANDLE, predict = VK_NULL_HANDLE, burn = VK_NULL_HANDLE;
 
     private:
         VulkanContext& ctx_;
@@ -169,7 +172,9 @@ namespace threepp::vulkan {
         SmokeGrid(const SmokeGrid&)            = delete;
         SmokeGrid& operator=(const SmokeGrid&) = delete;
 
+        // Cells per axis of the smoke grid (the density volume's) and of the velocity grid.
         [[nodiscard]] std::uint32_t resolution() const { return res_; }
+        [[nodiscard]] std::uint32_t flowResolution() const { return flowRes_; }
 
         // The temperature the glow sees, kelvin, r16f res^3: written by the last pass of every frame (all of it, so
         // its contents are dead between frames) and sampled by the shade's march for the emission (binding 99,
@@ -199,28 +204,29 @@ namespace threepp::vulkan {
         // TEST/AUDIT: the images holding the state the last recorded step left (the "in" half of each pair).
         // Valid to copy once the device has drained. See VulkanRenderer::readGridSmoke.
         struct Images {
-            VkImage velocity = VK_NULL_HANDLE;// rgba16f, (res+1)^3, xyz m/s on the min faces, relative to the wind;
-                                              // w = the expansion (1/s) the last step's burn released in that cell
-            VkImage scalars  = VK_NULL_HANDLE;// rgba16f, density, temperature, fuel, oxygen deficit
-            VkImage pressure = VK_NULL_HANDLE;// r32f
-            VkImage scratch  = VK_NULL_HANDLE;// rgba16f, .x = what the last step's pressure solve removed: the
-                                              // divergence before its projection, less the expansion
-            VkImage solid    = VK_NULL_HANDLE;// rgba16f, xyz the solid's velocity, w covered
+            VkImage velocity = VK_NULL_HANDLE;// rgba16f, (flowRes+1)^3, xyz m/s on the min faces, relative to the
+                                              // wind; w = the expansion (1/s) the last step's burn released there
+            VkImage scalars  = VK_NULL_HANDLE;// rgba16f, res^3, density, temperature, fuel, oxygen deficit
+            VkImage pressure = VK_NULL_HANDLE;// r32f, flowRes^3
+            VkImage scratch  = VK_NULL_HANDLE;// rgba16f, flowRes^3, .x = what the last step's pressure solve removed:
+                                              // the divergence before its projection, less the expansion
+            VkImage solid    = VK_NULL_HANDLE;// rgba16f, flowRes^3, xyz the solid's velocity, w covered
+            std::uint32_t flowResolution = 0;
         };
         [[nodiscard]] Images latest() const {
-            return {vel_[v_].image, sca_[s_].image, p_[p_in_].image, aux_.image, solid_.image};
+            return {vel_[v_].image, sca_[s_].image, p_[p_in_].image, aux_.image, solid_.image, flowRes_};
         }
         // False until the first frame has cleared the images, and while a reset's clear is owed (it came on a frame
         // the field slept through).
         [[nodiscard]] bool ready() const { return ready_ && !clearOwed_; }
 
     private:
-        SmokeGrid(VulkanContext& ctx, std::uint32_t res) : ctx_(ctx), res_(res) {}
+        SmokeGrid(VulkanContext& ctx, std::uint32_t res) : ctx_(ctx), res_(res), flowRes_((res + 1u) / 2u) {}
         void step(VkCommandBuffer cb, const SmokePipelines& pl, const SmokePlan& plan);
 
         VulkanContext& ctx_;
-        std::uint32_t  res_;
-        Image2D        vel_[2]{}, sca_[2]{}, p_[2]{}, aux_{}, solid_{}, temperature_{};
+        std::uint32_t  res_, flowRes_;
+        Image2D        vel_[2]{}, sca_[2]{}, p_[2]{}, aux_{}, pred_{}, solid_{}, temperature_{};
         Buffer         params_{};
         // The glow's sums: the layers' partials (device-local, by address), and the octants, one host-visible
         // block per frame in flight, with the frame serial that wrote each (0 = nothing to take).

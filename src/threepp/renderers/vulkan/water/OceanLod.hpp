@@ -30,21 +30,65 @@ namespace threepp::water::lod {
     inline constexpr float kMorphStart = 0.9f;
     inline constexpr float kHorizonSpacing = 16384.f;// the open sea's root cell: a 2^18 m root patch
     inline constexpr uint32_t kMaxFoci = 8;
-    inline constexpr uint32_t kRtStride = 2;// the ray-tracing structure keeps every kRtStride-th line of a patch
-    // ... save in the first kRtFineSlots slots, which keep every line and hold
-    // the finest patches (round the camera: some 270 of them from a low eye).
-    // There the traced water is the drawn water: a hull or a post standing in
-    // it meets both at one waterline (at kRtStride the traced surface lay a
-    // few centimetres over the drawn one between its lines, and the strip of
-    // hull under it took no sky, sun or bounce: a dark line along the
-    // waterline).
+    inline constexpr uint32_t kRtStride = 2;// the ray-tracing structure keeps every kRtStride-th line inside a patch
+    // ... (every line of its border: rtPatch), save in the first kRtFineSlots
+    // slots, which keep every line and hold the finest patches (round the
+    // camera: some 270 of them from a low eye). There the traced water is the
+    // drawn water: a hull or a post standing in it meets both at one waterline
+    // (at kRtStride the traced surface lay a few centimetres over the drawn one
+    // between its lines, and the strip of hull under it took no sky, sun or
+    // bounce: a dark line along the waterline).
     inline constexpr uint32_t kRtFineSlots = 384;
+
+    // The triangles of a patch traced at every `step`-th line: two a cell, and
+    // one more for each border vertex between the lines (rtPatch).
+    inline constexpr uint32_t rtPatchTriangles(uint32_t step) {
+        const uint32_t cells = kCells / step;
+        return cells * cells * 2u + 4u * (kCells - cells);
+    }
 
     // The ray-tracing structure's triangles over the first `slots` slots.
     inline uint32_t rtTriangles(uint32_t slots) {
         const uint32_t fine = std::min(slots, kRtFineSlots);
-        const uint32_t coarse = kCells / kRtStride;
-        return fine * kCells * kCells * 2u + (slots - fine) * coarse * coarse * 2u;
+        return fine * rtPatchTriangles(1u) + (slots - fine) * rtPatchTriangles(kRtStride);
+    }
+
+    // Appends the traced triangles of the patch whose first vertex is `base`:
+    // cells `step` lines wide, wound as the drawn ones, (a, b, d), (b, c, d).
+    // The BORDER keeps every line whatever the step, because the levels meet
+    // without cracks only along all of them: a finer neighbour has a vertex
+    // halfway along each of a coarser patch's cells, and a traced border that
+    // skipped it left a sliver a ray went through (black dashes on the sea in
+    // the path tracer, where the seabed showed). A cell on the border is a fan
+    // over its rim, from a corner that touches no border.
+    inline void rtPatch(uint32_t base, uint32_t step, std::vector<uint32_t>& out) {
+        std::vector<uint32_t> rim;
+        for (uint32_t j = 0; j < kCells; j += step) {
+            for (uint32_t i = 0; i < kCells; i += step) {
+                const uint32_t col[4] = {i, i, i + step, i + step};// a, b, c, d
+                const uint32_t row[4] = {j, j + step, j + step, j};
+                const bool border[4] = {i == 0u, j + step == kCells, i + step == kCells, j == 0u};// ab, bc, cd, da
+                rim.clear();
+                size_t apex = 0;
+                for (uint32_t e = 0; e < 4u; ++e) {
+                    if (!border[e] && !border[(e + 3u) & 3u]) apex = rim.size();
+                    const uint32_t f = (e + 1u) & 3u;
+                    const uint32_t points = border[e] ? step : 1u;
+                    for (uint32_t k = 0; k < points; ++k) {
+                        const uint32_t c = (col[e] * (step - k) + col[f] * k) / step;
+                        const uint32_t r = (row[e] * (step - k) + row[f] * k) / step;
+                        rim.push_back(base + r * kSide + c);
+                    }
+                }
+                if (rim.size() == 4u) {
+                    out.insert(out.end(), {rim[0], rim[1], rim[3], rim[1], rim[2], rim[3]});
+                    continue;
+                }
+                for (size_t k = 1; k + 1u < rim.size(); ++k) {
+                    out.insert(out.end(), {rim[apex], rim[(apex + k) % rim.size()], rim[(apex + k + 1u) % rim.size()]});
+                }
+            }
+        }
     }
 
     struct Focus {

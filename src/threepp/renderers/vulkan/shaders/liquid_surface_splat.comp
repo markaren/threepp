@@ -1,0 +1,78 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// The surface, part 1 (Zhu and Bridson 2005): each particle adds, to every cell centre within the kernel's radius
+// R, the kernel k = (1 - d^2 / R^2)^3 and k times its offset from the centre (in cells). Integer atomics, as P2G,
+// and by block as P2G: one workgroup a block of kBin^3 cells (its particles listed by liquid_bin.comp), its
+// particles' sums in shared memory over the block and the pc.n cells round it that a kernel reaches, then into
+// the grid's once. A centre beyond the tile (a kernel wider than the margin) takes its sums straight.
+
+layout(local_size_x = 256) in;
+
+const int kMaxTile = kBin + 2 * 4;// the widest kernel (R 3 cells) reaches 4 cells round a block
+shared int sAcc[kMaxTile * kMaxTile * kMaxTile * 4];
+
+void main() {
+    setup();
+    const ivec3 blk = ivec3(gl_WorkGroupID);
+    const uint  b   = blockIdx(blk);
+    const uint  n   = UintBuf(G.binCount).v[b];
+    if (n == 0u) return;// the whole workgroup: no water in this block
+    // The step's surface (pc.parity 1) only near the air (liquid_surface_band.comp).
+    if (pc.parity == 1u && (UintBuf(G.blockBand).v[gridBlockIdx(blk * kBin)] & 2u) == 0u) return;
+    const uint  lid = gl_LocalInvocationIndex;
+    const int   D   = kBin + 2 * int(pc.n);// the tile's side
+    const ivec3 c0  = blk * kBin - int(pc.n);
+    const uint  len = uint(D * D * D * 4);
+    for (uint i = lid; i < len; i += 256u) sAcc[i] = 0;
+    memoryBarrierShared();
+    barrier();
+
+    const float R     = G.misc.z;
+    IntBuf      S     = IntBuf(G.surfAcc);
+    Vec4Buf     P     = Vec4Buf(G.particles);
+    UintBuf     L     = UintBuf(G.binSorted);
+    const uint  start = binStart(b);
+    for (uint j = lid; j < n; j += 256u) {
+        const vec4  p0 = P.v[pBase(L.v[start + j])];
+        const vec3  xc = (p0.xyz - gBox) / gH - 0.5;// in cell-centre units: centre i at i
+        const ivec3 lo = max(ivec3(ceil(xc - R)), ivec3(0));
+        const ivec3 hi = min(ivec3(floor(xc + R)), gRes - 1);
+        for (int z = lo.z; z <= hi.z; ++z)
+            for (int y = lo.y; y <= hi.y; ++y)
+                for (int x = lo.x; x <= hi.x; ++x) {
+                    const vec3  d  = xc - vec3(x, y, z);
+                    const float s2 = dot(d, d) / (R * R);
+                    if (s2 >= 1.0) continue;
+                    const float k  = (1.0 - s2) * (1.0 - s2) * (1.0 - s2);
+                    const ivec4 v  = ivec4(int(round(k * kFixed)), int(round(k * d.x * kFixed)),
+                                           int(round(k * d.y * kFixed)), int(round(k * d.z * kFixed)));
+                    const ivec3 l  = ivec3(x, y, z) - c0;
+                    if (all(greaterThanEqual(l, ivec3(0))) && all(lessThan(l, ivec3(D)))) {
+                        const int si = ((l.z * D + l.y) * D + l.x) * 4;
+                        atomicAdd(sAcc[si], v.x);
+                        atomicAdd(sAcc[si + 1], v.y);
+                        atomicAdd(sAcc[si + 2], v.z);
+                        atomicAdd(sAcc[si + 3], v.w);
+                    } else {
+                        const int ni = cellIdx(ivec3(x, y, z)) * 4;
+                        atomicAdd(S.v[ni], v.x);
+                        atomicAdd(S.v[ni + 1], v.y);
+                        atomicAdd(S.v[ni + 2], v.z);
+                        atomicAdd(S.v[ni + 3], v.w);
+                    }
+                }
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // The block's sums into the grid's: only the words its particles reached.
+    for (uint i = lid; i < len; i += 256u) {
+        const int s = sAcc[i];
+        if (s == 0) continue;
+        const int   e = int(i / 4u);
+        const ivec3 l = ivec3(e % D, (e / D) % D, e / (D * D));
+        atomicAdd(S.v[cellIdx(c0 + l) * 4 + int(i % 4u)], s);
+    }
+}

@@ -231,11 +231,7 @@ namespace threepp {
         usd.scene->applyMatrix4(base);
         result.scene = usd.scene;
 
-        // setJointPositions takes PhysX's cache order, which a branched tree does not share.
-        const auto dofOrder = art->dofOrder();
-        std::vector<float> positions(authored.size());
-        for (std::size_t i = 0; i < authored.size(); ++i) positions[static_cast<std::size_t>(dofOrder[i])] = authored[i];
-        art->setJointPositions(positions.data(), positions.size());
+        art->setJointPositions(authored.data(), authored.size());
         for (std::size_t i = 0; i < result.meshes.size(); ++i) {
             result.meshes[i]->position.copy(handles[i].position());
             result.meshes[i]->quaternion.copy(handles[i].quaternion());

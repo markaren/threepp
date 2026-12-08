@@ -2,6 +2,7 @@
 #include "threepp/renderers/gl/GLAttributes.hpp"
 #include "threepp/core/Assert.hpp"
 #include "threepp/core/InterleavedBufferAttribute.hpp"
+#include "threepp/utils/TypeCast.hpp"
 
 #include <cstddef>
 #include <stdexcept>
@@ -90,7 +91,7 @@ void GLAttributes::updateBuffer(GLuint buffer, BufferAttribute* attribute, GLenu
 
 Buffer GLAttributes::get(BufferAttribute* attribute) const {
 
-    if (auto attr = dynamic_cast<InterleavedBufferAttribute*>(attribute)) {
+    if (auto attr = utils::typeCast<InterleavedBufferAttribute>(attribute)) {
         attribute = attr->data.get();
     }
 
@@ -99,7 +100,7 @@ Buffer GLAttributes::get(BufferAttribute* attribute) const {
 
 void GLAttributes::remove(BufferAttribute* attribute) {
 
-    if (auto attr = dynamic_cast<InterleavedBufferAttribute*>(attribute)) {
+    if (auto attr = utils::typeCast<InterleavedBufferAttribute>(attribute)) {
         attribute = attr->data.get();
     }
 
@@ -115,7 +116,7 @@ void GLAttributes::remove(BufferAttribute* attribute) {
 
 void GLAttributes::update(BufferAttribute* attribute, GLenum bufferType) {
 
-    if (auto attr = dynamic_cast<InterleavedBufferAttribute*>(attribute)) {
+    if (auto attr = utils::typeCast<InterleavedBufferAttribute>(attribute)) {
         attribute = attr->data.get();
     }
 

@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
     std::string shotPath, filmDir;
     std::filesystem::path dronePath = std::filesystem::path(__FILE__).parent_path() / ".." / ".." / "python" / "examples" / "uav" / "racer.glb";
     float seconds = 10.f, shotT = 6.f;
-    int   fps = 60, res = 128;
+    int   fps = 60, res = 256;
     bool  noDrone = false, track = false, bench = false;
     int   iters = 28;
     std::string upscaler = "dlss";

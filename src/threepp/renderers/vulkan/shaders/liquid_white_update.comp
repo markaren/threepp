@@ -1,0 +1,140 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// WHITEWATER, 4 of 4: every slot moves by what it is, then is published to the field's own positions (the
+// BillboardRepr draws them). What it is follows from the surface's signed distance where it is:
+//   above half a cell: SPRAY, gravity and a little air drag
+//   within it:         FOAM, carried by the water's velocity there, ageing (its drawn radius shrinks over its
+//                      last 0.4 s, and it is gone at the end of its life)
+//   below 1.5 cells:   a BUBBLE, drawn toward the water's velocity and lifted by its buoyancy
+// One that leaves the box or lands in a solid is gone. A free slot is published as w = -1. Reads vel[parity].
+
+layout(local_size_x = 256) in;
+
+// The gradient of the water's pressure as the solve holds it (times the step over the water's density, so per metre:
+// m/s) at xc (in cells), from the eight cells round it, all of them water (else false: near the surface or a solid).
+bool waterPressureGradient(vec3 xc, out vec3 g) {
+    g              = vec3(0.0);
+    const ivec3 c0 = ivec3(floor(xc - 0.5));
+    const vec3  f  = xc - 0.5 - vec3(c0);
+    UintBuf     C  = UintBuf(G.cells);
+    FloatBuf    P  = FloatBuf(G.pressure);
+    float       p[8];
+    for (int k = 0; k < 8; ++k) {
+        const ivec3 c = c0 + ivec3(k & 1, (k >> 1) & 1, k >> 2);
+        if (!inCells(c) || C.v[cellIdx(c)] != 1u) return false;
+        p[k] = P.v[cellIdx(c)];
+    }
+    // The trilinear interpolant's slopes.
+    g.x = mix(mix(p[1] - p[0], p[3] - p[2], f.y), mix(p[5] - p[4], p[7] - p[6], f.y), f.z);
+    g.y = mix(mix(p[2] - p[0], p[3] - p[1], f.x), mix(p[6] - p[4], p[7] - p[5], f.x), f.z);
+    g.z = mix(mix(p[4] - p[0], p[5] - p[1], f.x), mix(p[6] - p[2], p[7] - p[3], f.x), f.y);
+    g /= gH;
+    return true;
+}
+
+void main() {
+    setup();
+    const uint id  = gl_GlobalInvocationID.x;
+    const uint cap = uint(G.white0.w);
+    if (id >= cap) return;
+    Vec4Buf    W  = Vec4Buf(G.whiteState);
+    Vec4Buf    FP = Vec4Buf(G.fieldPos);
+    Vec4Buf    FV = Vec4Buf(G.fieldPrev);
+    const vec4 s0 = W.v[2 * id];
+    const vec4 s1 = W.v[2 * id + 1];
+    int        kind = int(s0.w + 0.5);
+    if (kind <= 0) {
+        FP.v[id] = vec4(0.0, 0.0, 0.0, -1.0);
+        FV.v[id] = vec4(0.0, 0.0, 0.0, -1.0);
+        return;
+    }
+    const bool  fresh = kind == 4;
+    vec3        x     = s0.xyz;
+    vec3        v     = s1.xyz;
+    float       life  = s1.w;
+    const float dt    = G.white2.w;
+    if (dt > 0.0) {
+        // One made this frame was made at some moment in it (liquid_white_spawn.comp makes a frame's all at once): it
+        // moves for the part of the frame after that, so an air stone lets out a stream, not a burst a frame.
+        const float span = fresh ? dt * hash3(uvec3(id, pc.serial, 101u)).x : dt;
+        const vec3  xc   = (x - gBox) / gH;
+        const float phi  = sampleCells(FloatBuf(G.surface), xc);
+        const vec3  u    = sampleFaces(Vec4Buf(pc.parity == 0u ? G.vel0 : G.vel1), xc);
+        if (phi > 0.5 * gH) {
+            kind = 1;
+            v += gGravity * span;
+            v *= exp(-G.white4.y * span);
+            x += v * span;
+        } else if (phi < -1.5 * gH) {
+            kind = 3;
+            // In steps no longer than the solver's, each with the water's velocity and pressure where the last left
+            // it. The frame's push taken at once was a kick the size of the frame: near a propeller's blades metres
+            // a second, which at 30 frames a second threw an air stone's bubbles about the tank and down onto its
+            // floor, where at 240 they rose into the propeller.
+            Vec4Buf     V = Vec4Buf(pc.parity == 0u ? G.vel0 : G.vel1);
+            const int   n = clamp(int(ceil(span / gDt - 1e-3)), 1, 32);
+            const float h = span / float(n);
+            for (int k = 0; k < n; ++k) {
+                const vec3 xk = (x - gBox) / gH;
+                const vec3 uk = k == 0 ? u : sampleFaces(V, xk);
+                v             = uk + (v - uk) * exp(-G.white4.x * h) - G.white3.w * gGravity * h;
+                // Pushed toward lower pressure as the water is, twice as hard: a bubble weighs next to nothing and
+                // moves the water round it as if half its own volume of water. Still water's part of that is its
+                // buoyancy, given above; what is left draws it into a vortex's core, where the water's spin lowers
+                // the pressure.
+                vec3 gp;
+                if (waterPressureGradient(xk, gp)) v -= 2.0 * (gp / gDt - gGravity) * h;
+                x += v * h;
+            }
+        } else {
+            kind = 2;
+            v = u;
+            if (nearOpenSide(x)) life = min(life, 0.4);// fades out near an open side
+            life -= span;
+            x += v * span;
+        }
+    }
+    // The walls and the floor hold whitewater 0.6 of a cell inside them, behind the water's own face against them
+    // (meshed about 0.3 of a cell in), so a bubble against a wall stays under the water instead of drawing on its
+    // face; only the box's top lets it out.
+    const vec3 lo = gBox + 0.6 * gH, hi = gBox + vec3(gRes) * gH - 0.6 * gH;
+    bool       gone = false;
+    for (int a = 0; a < 3; ++a) {
+        // Through a side open to the sea it is gone.
+        if (gOpen != 0u && ((x[a] < gBox[a] && sideOpen(a, false)) ||
+                            (x[a] > gBox[a] + float(gRes[a]) * gH && sideOpen(a, true)))) gone = true;
+        if (x[a] < lo[a]) {
+            x[a] = lo[a];
+            v[a] = max(v[a], 0.0);
+        } else if (a != 1 && x[a] > hi[a]) {
+            x[a] = hi[a];
+            v[a] = min(v[a], 0.0);
+        }
+    }
+    bool dead = gone || life <= 0.0 || x.y > gBox.y + float(gRes.y) * gH;
+    if (!dead && gSolids) {
+        vec3 sv;
+        dead = solidSdf(x, sv) < 0.0;
+    }
+    if (dead) {
+        W.v[2 * id] = vec4(0.0);
+        FP.v[id]    = vec4(0.0, 0.0, 0.0, -1.0);
+        FV.v[id]    = vec4(0.0, 0.0, 0.0, -1.0);
+        return;
+    }
+    if (kind == 4) kind = 2;// a new one that has not moved yet (a held clock): foam until it does
+    W.v[2 * id]     = vec4(x, float(kind));
+    W.v[2 * id + 1] = vec4(v, life);
+    // A bubble the surface's mesh carries (Whitewater::bubblesInSurface, liquid_mc_bubbles.comp) is no sprite.
+    if (kind == 3 && G.white4.z > 0.5) {
+        FP.v[id] = vec4(x, -1.0);
+        FV.v[id] = vec4(x, -1.0);
+        return;
+    }
+    const float r   = kind == 1 ? G.white3.x : (kind == 2 ? G.white3.y * clamp(life / 0.4, 0.0, 1.0) : G.white3.z);
+    const vec4  old = FP.v[id];
+    FV.v[id]        = (fresh || old.w < 0.0) ? vec4(x, r) : old;
+    FP.v[id]        = vec4(x, r);
+}

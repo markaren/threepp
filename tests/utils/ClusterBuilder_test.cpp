@@ -655,6 +655,31 @@ TEST_CASE("ClusterBuilder: attribute jumps hold while the error is small") {
     }
 }
 
+TEST_CASE("ClusterBuilder: a textured sphere a few pixels wide draws about what an untextured one does") {
+    // A lat-long mapping stretches the triangles at its poles more the coarser they are, and the builder adds that to a
+    // group's error. Capped at a quarter of the group's radius it was above what a view allows a small object at every
+    // distance, so no coarse level was ever drawn: most of the sphere's triangles, however far away.
+    const TestMesh m = uvSphere(60, 0.15f);
+    TestMesh bare = m;
+    bare.uv.clear();
+    const Hierarchy h = build(m.input()), hb = build(bare.input());
+
+    for (const float radiusPx : {0.5f, 1.7f, 5.f}) {
+        // the view the renderer takes: the tolerance of an object is at most a tenth of its radius on screen
+        View v;
+        v.pixelsPerUnit = 1000.f;
+        v.eye[0] = h.center[0];
+        v.eye[1] = h.center[1];
+        v.eye[2] = h.center[2] + h.radius + 1000.f * h.radius / radiusPx;
+        v.relativeError = 0.1f;
+        v.toleranceFloor = 0.15f;
+        const size_t textured = trianglesOf(h, selectClusters(h, v));
+        const size_t untextured = trianglesOf(hb, selectClusters(hb, v));
+        INFO("radius " << radiusPx << " px: " << textured << " triangles, " << untextured << " without uvs");
+        CHECK(textured <= 4 * untextured);
+    }
+}
+
 TEST_CASE("ClusterBuilder: the tail ends in a handful of triangles") {
     for (const TestMesh& m : {uvSphere(40, 0.15f), torus(48, 24), cube(16)}) {
         const Hierarchy h = build(m.input());
@@ -689,6 +714,22 @@ TEST_CASE("ClusterBuilder: the same input gives the same bytes, on one thread or
     TestMesh moved = m;
     moved.pos[3 * 100] += 0.001f;
     CHECK(contentHash(m.input(), Params{}) != contentHash(moved.input(), Params{}));
+
+    // colours four floats a vertex: the key reads the three build() does, in every block of vertices
+    std::vector<float> rgba;
+    for (size_t v = 0; v * 3 < m.col.size(); ++v) rgba.insert(rgba.end(), {m.col[3 * v], m.col[3 * v + 1], m.col[3 * v + 2], 1.f});
+    REQUIRE(rgba.size() / 4 > 2048);
+    const auto keyOf = [&] {
+        Input in = m.input();
+        in.colors = rgba.data();
+        in.colorStride = 4;
+        return contentHash(in, Params{});
+    };
+    const uint64_t strided = keyOf();
+    rgba[4 * 2000 + 3] = 0.25f;
+    CHECK(keyOf() == strided);
+    rgba[4 * 2000 + 2] += 0.001f;
+    CHECK(keyOf() != strided);
 }
 
 TEST_CASE("ClusterBuilder: level 0 alone, and a mesh that is not worth a hierarchy") {
@@ -766,6 +807,12 @@ TEST_CASE("ClusterBuilder: the cache round-trips, and refuses what it did not wr
     REQUIRE(load(dir, key, hit));
     CHECK(hit == h);
     CHECK_FALSE(load(dir, key + 7, miss));
+    // a file with one byte changed is a miss
+    std::ofstream(cacheFile(dir, key), std::ios::binary | std::ios::trunc)
+            .write(reinterpret_cast<const char*>(flipped.data()), static_cast<std::streamsize>(flipped.size()));
+    CHECK_FALSE(load(dir, key, miss));
+    CHECK(miss.clusters.empty());
+    REQUIRE(store(dir, key, h));
     // a file cut short is a miss, not a crash
     std::filesystem::resize_file(cacheFile(dir, key), 100, ec);
     CHECK_FALSE(load(dir, key, miss));

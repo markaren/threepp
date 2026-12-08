@@ -72,12 +72,24 @@ namespace threepp::vulkan {
         // the driver validates the on-disk blob against the device and it is
         // discarded if incompatible, so it can never affect correctness.
         VkPipelineCache pipelineCache() const { return pipelineCache_; }
+        // Two more for the deferred shade, whose compile takes minutes. A blob
+        // can hold an entry the driver will not hand to this program: on
+        // NVIDIA (621.14) it depends on the executable's NAME, and the Vulkan
+        // tests fell in two groups. A cache holds one entry per pipeline, and
+        // compiling into it neither replaces that entry nor changes the
+        // cache's size, so such a program compiled at every launch.
+        //   compiledCache(): what this run had to compile. Empty at start-up.
+        //   secondCache(): the same of earlier runs, the newest first, kept in
+        //   a file of its own beside the blob.
+        // The save adds the compiles to the blob BEHIND what it holds and to
+        // the second file AHEAD of what that holds (the first source wins an
+        // entry both have). So the programs the blob serves keep it, the others
+        // get theirs from the second file, and neither overwrites the other.
+        VkPipelineCache secondCache() const { return secondCache_; }
+        VkPipelineCache compiledCache() const { return compiledCache_; }
         // The keyed blob file the cache loads from and saves to (empty when
-        // there is no temp directory), and whether this run started from it
-        // (WARM). A COLD or COMPACT start begins with an empty cache, so a
-        // record of what the blob holds is stale then.
+        // there is no temp directory).
         std::string pipelineCacheFile() const;
-        bool pipelineCacheWarm() const { return pipelineCacheWarm_; }
 
         // Persist the cache during the run, not only at destruction. The
         // destructor save is the one a kill by PID never reaches, and killing
@@ -292,10 +304,14 @@ namespace threepp::vulkan {
         PFN_vkSetDebugUtilsObjectNameEXT setObjectNameFn_ = nullptr;
 
         VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
-        // Bytes on disk after the last successful save (or keyed load), so a
-        // save is skipped when the driver reports the same size back.
+        VkPipelineCache secondCache_ = VK_NULL_HANDLE;
+        VkPipelineCache compiledCache_ = VK_NULL_HANDLE;
+        // pipelineCache_'s and compiledCache_'s sizes at the last successful
+        // save (or keyed load), so a save is skipped when the driver reports
+        // the same ones back.
         size_t savedPipelineCacheBytes_ = 0;
-        bool pipelineCacheWarm_ = false;
+        size_t savedCompiledCacheBytes_ = 0;
+        size_t emptyCacheBytes_ = 0;// compiledCache_ with nothing in it
         uint32_t pipelineCacheTick_ = 0;
         bool leaveDeviceAtExit_ = false;
 

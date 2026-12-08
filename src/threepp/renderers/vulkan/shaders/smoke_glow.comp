@@ -4,6 +4,7 @@
 #extension GL_EXT_scalar_block_layout : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #include "blackbody.glsl"
+#include "density_feather.glsl"
 
 // ── THE FIRE'S LIGHT ─────────────────────────────────────────────────────────
 // A burning grid smoke (ParticleField::GridSmoke) glows, and the glow is drawn
@@ -28,7 +29,7 @@
 // The emission of a cell is pdEmissionAt's at the cell's centre, where its
 // trilinear taps are the cell itself: sigma as the write pass stores it (Q20.12
 // of density x GridSmoke::sigma, truncated) times the march's feather at the
-// box's faces, and the temperature as the write pass stored it, read back from
+// box's faces (density_feather.glsl), and the temperature as the write pass stored it, read back from
 // the r16f volume the march samples. A cell cooler than the glow's dark end
 // (blackbody.glsl) emits nothing and costs a single 2-byte read, which is
 // almost every cell of a smoke: the density is fetched only where it glows.
@@ -61,7 +62,7 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) writeonly buffer O
 layout(push_constant, scalar) uniform Pc {
     ivec4    res;     // xyz cells per axis, w the pass (0 or 1)
     vec4     cell;    // xyz cell size (m), w sigma_t in Q20.12 per unit density (the write pass's)
-    vec4     box;     // xyz world minimum of the grid
+    vec4     box;     // xyz world minimum of the grid, w 1 on a solid floor
     uint64_t partials;// 2 vec4 per (z layer, quarter)
     uint64_t octants; // 2 vec4 per octant
 } pc;
@@ -116,8 +117,7 @@ void main() {
                 const ivec3 c   = ivec3(xr.x + i % w, yr.x + i / w, z);
                 const float sig = float(uint(clamp(D[u] * pc.cell.w, 0.0, 4.0e9))) * (1.0 / 4096.0);
                 const vec3  tt  = (vec3(c) + 0.5) / vec3(pc.res.xyz);
-                const vec3  fw  = smoothstep(vec3(0.0), vec3(0.045), tt) * smoothstep(vec3(0.0), vec3(0.045), 1.0 - tt);
-                const vec3  e   = (sig * (fw.x * fw.y * fw.z) * smoothstep(kPdGlowDarkK, kPdGlowFullK, T[u])) *
+                const vec3  e   = (sig * pdEdgeFeather(tt, pc.box.w > 0.5) * smoothstep(kPdGlowDarkK, kPdGlowFullK, T[u])) *
                                   flameRGB(T[u]);
                 const float l   = dot(e, kLum);
                 const vec3  o   = (vec3(c) + 0.5 - oc) * pc.cell.xyz;

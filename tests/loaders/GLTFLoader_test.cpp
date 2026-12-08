@@ -6,9 +6,11 @@
 #include "threepp/lights/PointLight.hpp"
 #include "threepp/lights/SpotLight.hpp"
 #include "threepp/loaders/GLTFLoader.hpp"
+#include "threepp/loaders/ImageLoader.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/Mesh.hpp"
+#include "threepp/utils/Base64.hpp"
 #include "threepp/utils/Log.hpp"
 
 #include <cmath>
@@ -1664,5 +1666,115 @@ TEST_CASE("GLTFLoader does not read past a missing key or a short array") {
         CHECK(material->map->repeat.x == 1.f);
         CHECK(log.mentions("offset"));
         CHECK(log.mentions("scale"));
+    }
+}
+
+// With two images or more they are decoded ahead, on the thread pool, and handed out as the materials ask. Each
+// texture has to come out as it would alone: its own image's pixels, its sampler and colour space, and the failures
+// reported as before.
+TEST_CASE("GLTFLoader gives each of several images to the textures that name it") {
+    Bin bin;
+    size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+    size_t uvOff = bin.put<float>({0.f, 0.f, 1.f, 0.f, 0.f, 1.f});
+    size_t idxOff = bin.put<uint16_t>({0, 1, 2});
+    size_t pngOff = bin.putBytes(kPng2x2);
+    size_t webpOff = bin.putBytes(kWebp2x2);
+
+    const auto document = [&](const std::string& webpLength) {
+        return R"({
+          "asset":{"version":"2.0"},
+          "buffers":[{"byteLength":)" +
+               std::to_string(bin.data.size()) + R"(}],
+          "bufferViews":[
+            {"buffer":0,"byteOffset":)" +
+               std::to_string(posOff) + R"(,"byteLength":36},
+            {"buffer":0,"byteOffset":)" +
+               std::to_string(uvOff) + R"(,"byteLength":24},
+            {"buffer":0,"byteOffset":)" +
+               std::to_string(idxOff) + R"(,"byteLength":6},
+            {"buffer":0,"byteOffset":)" +
+               std::to_string(pngOff) + R"(,"byteLength":)" + std::to_string(kPng2x2.size()) + R"(},
+            {"buffer":0,"byteOffset":)" +
+               std::to_string(webpOff) + R"(,"byteLength":)" + webpLength + R"(}],
+          "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"},
+            {"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}],
+          "images":[
+            {"bufferView":3,"mimeType":"image/png"},
+            {"bufferView":4,"mimeType":"image/webp"},
+            {"uri":"data:image/webp;base64,)" +
+               utils::base64Encode(kWebp2x2) + R"("},
+            {"uri":"threepp_gltf_no_such_image.png"}],
+          "samplers":[{"magFilter":9728},{"wrapS":33071,"wrapT":33071}],
+          "textures":[{"source":0,"sampler":0},{"source":1},{"source":0,"sampler":1},{"source":2},{"source":3}],
+          "materials":[
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"normalTexture":{"index":2}},
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":1}}},
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":3}}},
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":4}}}],
+          "meshes":[
+            {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]},
+            {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":1}]},
+            {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":2}]},
+            {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":3}]}],
+          "nodes":[{"mesh":0},{"mesh":1},{"mesh":2},{"mesh":3}],
+          "scenes":[{"nodes":[0,1,2,3]}]
+        })";
+    };
+
+    GLTFLoader loader;
+
+    SECTION("pixels, sampler, colour space and retained bytes") {
+        LogCapture log;
+        auto res = loader.load(makeGlb(document(std::to_string(kWebp2x2.size())), bin.data), fs::temp_directory_path());
+        REQUIRE(res);
+        std::vector<Mesh*> meshes;
+        collectMeshes(res->scene.get(), meshes);
+        REQUIRE(meshes.size() == 4);
+        std::vector<MeshStandardMaterial*> mats;
+        for (auto* mesh : meshes) mats.push_back(mesh->material()->as<MeshStandardMaterial>());
+
+        const auto png = ImageLoader().load(kPng2x2, 4, false);
+        const auto webp = ImageLoader().load(kWebp2x2, 4, false);
+        REQUIRE(png);
+        REQUIRE(webp);
+        REQUIRE(png->data<unsigned char>() != webp->data<unsigned char>());
+
+        // one image, two textures: the same pixels, each with its own sampler and colour space
+        const auto& map = mats[0]->map;
+        const auto& normal = mats[0]->normalMap;
+        REQUIRE(map);
+        REQUIRE(normal);
+        CHECK(map != normal);
+        CHECK(map->image().data<unsigned char>() == png->data<unsigned char>());
+        CHECK(normal->image().data<unsigned char>() == png->data<unsigned char>());
+        CHECK(map->colorSpace == ColorSpace::sRGB);
+        CHECK(normal->colorSpace == ColorSpace::Linear);
+        CHECK(map->magFilter == Filter::Nearest);
+        CHECK(normal->magFilter == Filter::Linear);
+        CHECK(map->wrapS == TextureWrapping::Repeat);
+        CHECK(normal->wrapS == TextureWrapping::ClampToEdge);
+        REQUIRE_FALSE(map->encodedSource.empty());
+        REQUIRE_FALSE(normal->encodedSource.empty());
+        CHECK(*map->encodedSource.bytes == kPng2x2);
+        CHECK(*normal->encodedSource.bytes == kPng2x2);
+
+        REQUIRE(mats[1]->map);
+        CHECK(mats[1]->map->image().data<unsigned char>() == webp->data<unsigned char>());
+        REQUIRE(mats[2]->map);// the data: URI
+        CHECK(mats[2]->map->image().data<unsigned char>() == webp->data<unsigned char>());
+
+        // the missing file costs its texture only, and is said once
+        CHECK(mats[3]->map == nullptr);
+        int said = 0;
+        for (const auto& message : log.messages) said += message.find("threepp_gltf_no_such_image.png") != std::string::npos;
+        CHECK(said == 1);
+    }
+
+    SECTION("an image view past the buffer still fails the load") {
+        std::optional<GLTFResult> res;
+        REQUIRE_NOTHROW(res = loader.load(makeGlb(document("100000000"), bin.data), fs::temp_directory_path()));
+        CHECK_FALSE(res.has_value());
     }
 }

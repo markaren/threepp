@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <numeric>
 #include "threepp/renderers/gl/GLLog.hpp"
+#include "threepp/utils/TypeCast.hpp"
 
 using namespace threepp;
 using namespace threepp::gl;
@@ -42,7 +43,7 @@ namespace {
 
 MorphLayout MorphLayout::of(Material& material, const BufferGeometry& geometry) {
 
-    const auto* morphMaterial = material.as<MaterialWithMorphTargets>();
+    const auto* morphMaterial = utils::typeCast<MaterialWithMorphTargets>(&material);
     if (!morphMaterial || !morphMaterial->morphTargets) return {};
 
     const auto* positions = morphList(geometry, "position");

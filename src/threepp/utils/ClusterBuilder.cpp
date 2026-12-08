@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -14,12 +15,14 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <thread>
 #include <tuple>
 
 #ifdef _WIN32
 #include <process.h>
+#include <share.h>
 #else
 #include <unistd.h>
 #endif
@@ -658,7 +661,7 @@ namespace threepp::cluster {
             // not the distance between the two sides). Measure what a renderer would see: a triangle whose uv edge, in
             // world units, is much longer than the edge itself spans a jump, and the texture is smeared by the
             // difference. A smear can only be as visible as the patch it is in: capped at a fraction of the group's
-            // own radius, so it shows only where the group is a few pixels across.
+            // own radius (Params::attributeErrorCap), so it holds a level back only while the group is large on screen.
             if (attrs.uvAt >= 0 && wpu > 0.f) {
                 const float tinyArea = 1e-12f * scale * scale;
                 // the worst stretch among the triangles of a list: a uv edge in world units beyond twice the edge
@@ -809,15 +812,53 @@ namespace threepp::cluster {
         }
 
         // ── hashing, bytes ───────────────────────────────────────────────────────────────────────
-        struct Hasher {
-            uint64_t h = 1469598103934665603ull;
-            void bytes(const void* data, size_t n) {
-                const auto* p = static_cast<const uint8_t*>(data);
-                for (size_t i = 0; i < n; ++i) {
-                    h ^= p[i];
-                    h *= 1099511628211ull;
+        // The cache key and the file's checksum, over every byte a cache hit reads: the xxHash64 construction, four
+        // lanes of eight bytes at a time.
+        constexpr uint64_t kPrime1 = 0x9E3779B185EBCA87ull, kPrime2 = 0xC2B2AE3D27D4EB4Full,
+                           kPrime3 = 0x165667B19E3779F9ull, kPrime4 = 0x85EBCA77C2B2AE63ull,
+                           kPrime5 = 0x27D4EB2F165667C5ull;
+
+        uint64_t read64(const uint8_t* p) {
+            uint64_t v;
+            std::memcpy(&v, p, 8);
+            return v;
+        }
+        uint64_t hashRound(uint64_t lane, uint64_t v) { return std::rotl(lane + v * kPrime2, 31) * kPrime1; }
+
+        uint64_t hash64(const void* data, size_t n, uint64_t seed) {
+            const auto* p = static_cast<const uint8_t*>(data);
+            size_t left = n;
+            uint64_t h = seed + kPrime5;
+            if (left >= 32) {
+                uint64_t a = seed + kPrime1 + kPrime2, b = seed + kPrime2, c = seed, d = seed - kPrime1;
+                for (; left >= 32; left -= 32, p += 32) {
+                    a = hashRound(a, read64(p));
+                    b = hashRound(b, read64(p + 8));
+                    c = hashRound(c, read64(p + 16));
+                    d = hashRound(d, read64(p + 24));
                 }
+                h = std::rotl(a, 1) + std::rotl(b, 7) + std::rotl(c, 12) + std::rotl(d, 18);
+                for (const uint64_t lane : {a, b, c, d}) h = (h ^ hashRound(0, lane)) * kPrime1 + kPrime4;
             }
+            h += n;
+            for (; left >= 8; left -= 8, p += 8) h = std::rotl(h ^ hashRound(0, read64(p)), 27) * kPrime1 + kPrime4;
+            if (left >= 4) {
+                uint32_t v;
+                std::memcpy(&v, p, 4);
+                h = std::rotl(h ^ (v * kPrime1), 23) * kPrime2 + kPrime3;
+                left -= 4;
+                p += 4;
+            }
+            for (; left > 0; --left, ++p) h = std::rotl(h ^ (*p * kPrime5), 11) * kPrime1;
+            h = (h ^ (h >> 33)) * kPrime2;
+            h = (h ^ (h >> 29)) * kPrime3;
+            return h ^ (h >> 32);
+        }
+
+        // blocks one after the other, each seeded with the hash so far
+        struct Hasher {
+            uint64_t h = 0;
+            void bytes(const void* data, size_t n) { h = hash64(data, n, h); }
             template<class T>
             void value(const T& v) { bytes(&v, sizeof(T)); }
         };
@@ -839,7 +880,39 @@ namespace threepp::cluster {
             uint32_t pad;
         };
         static_assert(sizeof(FileHeader) == 72, "cluster file header layout");
-        constexpr uint32_t kFileFormat = 2;
+        // 3: the checksum is hash64's (the key changed with it)
+        constexpr uint32_t kFileFormat = 3;
+
+        uint64_t checksumOf(const Hierarchy& h) {
+            Hasher sum;
+            sum.bytes(h.clusters.data(), h.clusters.size() * sizeof(Cluster));
+            sum.bytes(h.indices.data(), h.indices.size() * sizeof(uint32_t));
+            return sum.h;
+        }
+
+        // this builder's file for `key`, and `size` bytes long as its counts say
+        bool acceptHeader(const FileHeader& fh, uint64_t key, uint64_t size) {
+            return std::memcmp(fh.magic, "TPCL", 4) == 0 && fh.format == kFileFormat && fh.builder == kBuilderVersion &&
+                   fh.key == key &&
+                   size == sizeof(FileHeader) + uint64_t(fh.clusterCount) * sizeof(Cluster) +
+                                   uint64_t(fh.indexCount) * sizeof(uint32_t);
+        }
+
+        // fills the rest of `h`, which holds the file's two arrays, if they are the ones written
+        bool acceptArrays(const FileHeader& fh, Hierarchy& h) {
+            if (checksumOf(h) != fh.checksum) return false;
+            for (const Cluster& c : h.clusters)
+                if ((size_t(c.firstTriangle) + c.triangleCount) * 3 > h.indices.size()) return false;
+            h.levels = fh.levels;
+            h.lod0Clusters = fh.lod0Clusters;
+            h.inputTriangles = fh.inputTriangles;
+            h.extent = fh.extent;
+            h.radius = fh.radius;
+            std::memcpy(h.center, fh.center, 12);
+            h.stats.inputTriangles = fh.inputTriangles;
+            h.stats.levels = fh.levels;
+            return true;
+        }
 
         std::string envString(const char* name) {
 #if defined(_WIN32)
@@ -938,7 +1011,19 @@ namespace threepp::cluster {
             h.value(present);
             if (!present) return;
             h.value(static_cast<uint64_t>(stride));
-            for (size_t v = 0; v < in.vertexCount; ++v) h.bytes(data + v * stride, width * sizeof(float));
+            if (stride == width) {
+                h.bytes(data, in.vertexCount * width * sizeof(float));
+                return;
+            }
+            // strided: what build() reads of each vertex, gathered a block at a time
+            constexpr size_t kBlock = 1024;
+            float block[kBlock * 3];
+            for (size_t first = 0; first < in.vertexCount; first += kBlock) {
+                const size_t n = std::min(kBlock, in.vertexCount - first);
+                for (size_t v = 0; v < n; ++v)
+                    std::memcpy(block + v * width, data + (first + v) * stride, width * sizeof(float));
+                h.bytes(block, n * width * sizeof(float));
+            }
         };
         stream(in.positions, in.positionStride < 3 ? 3 : in.positionStride, 3);
         if (params.simplify) {
@@ -975,14 +1060,12 @@ namespace threepp::cluster {
         fh.extent = hier.extent;
         fh.radius = hier.radius;
         std::memcpy(fh.center, hier.center, 12);
+        fh.checksum = checksumOf(hier);
         const size_t cb = hier.clusters.size() * sizeof(Cluster), ib = hier.indices.size() * sizeof(uint32_t);
         std::vector<uint8_t> out(sizeof(FileHeader) + cb + ib);
+        std::memcpy(out.data(), &fh, sizeof(FileHeader));
         if (cb) std::memcpy(out.data() + sizeof(FileHeader), hier.clusters.data(), cb);
         if (ib) std::memcpy(out.data() + sizeof(FileHeader) + cb, hier.indices.data(), ib);
-        Hasher sum;
-        sum.bytes(out.data() + sizeof(FileHeader), cb + ib);
-        fh.checksum = sum.h;
-        std::memcpy(out.data(), &fh, sizeof(FileHeader));
         return out;
     }
 
@@ -991,29 +1074,14 @@ namespace threepp::cluster {
         if (!data || size < sizeof(FileHeader)) return false;
         FileHeader fh;
         std::memcpy(&fh, data, sizeof(FileHeader));
-        if (std::memcmp(fh.magic, "TPCL", 4) != 0 || fh.format != kFileFormat || fh.builder != kBuilderVersion ||
-            fh.key != key)
-            return false;
-        const size_t cb = size_t(fh.clusterCount) * sizeof(Cluster), ib = size_t(fh.indexCount) * sizeof(uint32_t);
-        if (size != sizeof(FileHeader) + cb + ib) return false;
-        Hasher sum;
-        sum.bytes(data + sizeof(FileHeader), cb + ib);
-        if (sum.h != fh.checksum) return false;
+        if (!acceptHeader(fh, key, size)) return false;
         Hierarchy h;
         h.clusters.resize(fh.clusterCount);
         h.indices.resize(fh.indexCount);
+        const size_t cb = h.clusters.size() * sizeof(Cluster), ib = h.indices.size() * sizeof(uint32_t);
         if (cb) std::memcpy(h.clusters.data(), data + sizeof(FileHeader), cb);
         if (ib) std::memcpy(h.indices.data(), data + sizeof(FileHeader) + cb, ib);
-        for (const Cluster& c : h.clusters)
-            if ((size_t(c.firstTriangle) + c.triangleCount) * 3 > h.indices.size()) return false;
-        h.levels = fh.levels;
-        h.lod0Clusters = fh.lod0Clusters;
-        h.inputTriangles = fh.inputTriangles;
-        h.extent = fh.extent;
-        h.radius = fh.radius;
-        std::memcpy(h.center, fh.center, 12);
-        h.stats.inputTriangles = fh.inputTriangles;
-        h.stats.levels = fh.levels;
+        if (!acceptArrays(fh, h)) return false;
         out = std::move(h);
         return true;
     }
@@ -1027,18 +1095,31 @@ namespace threepp::cluster {
     bool load(const std::string& dir, uint64_t key, Hierarchy& out) {
         out = Hierarchy{};
         const std::string path = cacheFile(dir, key);
+        std::error_code ec;
+        const std::uintmax_t size = std::filesystem::file_size(path, ec);
+        if (ec || size < sizeof(FileHeader)) return false;
         {
-            std::ifstream f(path, std::ios::binary | std::ios::ate);
+            // stdio, not std::ifstream (MSVC's reads at a quarter of the speed), and straight into the hierarchy's
+            // arrays, with no copy of the file in between
+#ifdef _WIN32
+            std::FILE* raw = _fsopen(path.c_str(), "rb", _SH_DENYNO);
+#else
+            std::FILE* raw = std::fopen(path.c_str(), "rb");
+#endif
+            const std::unique_ptr<std::FILE, int (*)(std::FILE*)> f(raw, &std::fclose);
             if (!f) return false;
-            const std::streamsize size = f.tellg();
-            if (size <= 0) return false;
-            f.seekg(0);
-            std::vector<uint8_t> bytes(static_cast<size_t>(size));
-            if (!f.read(reinterpret_cast<char*>(bytes.data()), size)) return false;
-            if (!deserialize(bytes.data(), bytes.size(), key, out)) return false;
+            const auto read = [&](void* to, size_t n) { return n == 0 || std::fread(to, 1, n, f.get()) == n; };
+            FileHeader fh;
+            if (!read(&fh, sizeof(FileHeader)) || !acceptHeader(fh, key, size)) return false;
+            Hierarchy h;
+            h.clusters.resize(fh.clusterCount);
+            h.indices.resize(fh.indexCount);
+            if (!read(h.clusters.data(), h.clusters.size() * sizeof(Cluster)) ||
+                !read(h.indices.data(), h.indices.size() * sizeof(uint32_t)) || !acceptArrays(fh, h))
+                return false;
+            out = std::move(h);
         }
         // in use: the last file trimCache() deletes (a read-only cache just keeps its old time)
-        std::error_code ec;
         std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now(), ec);
         return true;
     }

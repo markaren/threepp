@@ -1,0 +1,101 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+#include "liquid_impulse.glsl"
+
+// What the water gave the solids this step, taken at the water's end (Newton's third law), after the projection and the
+// extrapolation. A face within a cell of a solid is that solid's: whatever its particles did not keep of their own
+// momentum and gravity's step (the face's weight times the velocity it would have had less the one it ends with: the
+// pressure's pull on it, the solid's own velocity put on it), and the pressure the cells beside it hold, which is what
+// that face passes on to the water beyond (8 particles' worth of p / h from each side). The faces farther out pass the
+// same pressure among themselves, so the solids' sums and the water's momentum add up. The particles the solids turn
+// back add theirs in G2P (liquid_g2p.comp). Reads vel[parity] (the step's last), P2G's sums, the cells' kinds and the
+// pressure; sums into pc.a0 (liquid_impulse.glsl).
+//
+// Gravity's step on a face no air touches is taken for the water its volume holds open of the solids (8 particles' worth
+// in the open, none inside one), not for the particles it happens to hold: they pack a few percent closer beside a
+// solid, and that weight went onto it (a thin plate held still read up to a fifth less lift, and a floating board
+// tipped). Gravity acts along y alone, so the momentum the water and the solids exchange along x and z is untouched.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+const float kNear = 1.0;// cells: how close a solid must be to a face for the face to be its
+
+float wallDistance(vec3 x) {
+    float d = 1e9;
+    for (int a = 0; a < 3; ++a) {
+        if (!(gOpen != 0u && sideOpen(a, false))) d = min(d, x[a] - gBox[a]);
+        if (!(gOpen != 0u && sideOpen(a, true))) d = min(d, gBox[a] + float(gRes[a]) * gH - x[a]);
+    }
+    return d;
+}
+
+// The slot of the solid that face `a` of texel t (its middle x) answers to: the nearest within kNear, a body's, or
+// kImpStatic for the walls and the other solids; -1 for a face that is the water's own. `d`: the way from x to the
+// nearest solid, the walls too (right wherever the face is a solid's).
+int faceOwner(vec3 x, ivec3 t, int a, out float d) {
+    float      best  = kNear * gH;
+    int        owner = -1;
+    const float wall = wallDistance(x);
+    d                = wall;
+    if (wall < best) {
+        best  = wall;
+        owner = kImpStatic;
+    }
+    if (!gSolids) return owner;
+    // The solids' distance at the face's corners (solidNode): none of them within reach of the face, none of its.
+    FloatBuf    N = FloatBuf(G.solidNode);
+    const ivec3 u = unitAxis(a == 0 ? 1 : 0), v = unitAxis(a == 2 ? 1 : 2);
+    const float corner = min(min(N.v[faceIdx(t)], N.v[faceIdx(t + u)]), min(N.v[faceIdx(t + v)], N.v[faceIdx(t + u + v)]));
+    if (corner >= (kNear + 0.75) * gH) return owner;
+    float body = 1e9;
+    for (int i = 0; i < int(G.head3.x); ++i) {
+        vec3        bv, bf;
+        const float di = bodySdfFull(i, x, bv, bf);
+        body = min(body, di);
+        if (di < best) {
+            best  = di;
+            owner = i;
+        }
+    }
+    vec3        sv;
+    const float any = solidSdf(x, sv);
+    d               = min(d, any);
+    if (any < best && any < body - 1e-4 * gH) owner = kImpStatic;// another solid, nearer than every body
+    return owner;
+}
+
+void main() {
+    setup();
+    const ivec3 t = gridThread();
+    if (!inFaces(t)) return;
+    IntBuf   A  = IntBuf(G.accum);
+    UintBuf  T  = UintBuf(G.cells);
+    FloatBuf Pr = FloatBuf(G.pressure);
+    Vec4Buf  V  = Vec4Buf(pc.parity == 0u ? G.vel0 : G.vel1);
+    for (int a = 0; a < 3; ++a) {
+        if (!faceExists(a, t)) continue;
+        const ivec3 b  = t - unitAxis(a);
+        const bool  bW = inCells(b) && T.v[cellIdx(b)] == 1u, tW = inCells(t) && T.v[cellIdx(t)] == 1u;
+        const int   fi = faceIdx(t) * 8;
+        const float w  = float(A.v[fi + a]) / kFixed;// the particles' weight on the face: its mass, in particles
+        if (w <= 1e-4 && !bW && !tW) continue;
+        const vec3 x     = worldOfFace(a, t);
+        float      d;
+        const int  owner = faceOwner(x, t, a, d);
+        if (owner < 0) continue;
+        float J = 0.0;
+        if (w > 1e-4) {// the velocity liquid_grid.comp gave it before the pressure and the solids
+            const float u = clamp(float(A.v[fi + 4 + a]) / kFixed / w * G.corr.y + gGravity[a] * gDt, -G.misc.x, G.misc.x);
+            J += w * (u - V.v[faceIdx(t)][a]);
+        }
+        const bool air = (inCells(b) && T.v[cellIdx(b)] == 0u) || (inCells(t) && T.v[cellIdx(t)] == 0u);
+        if (!air)// gravity's step for the water the face's volume holds, not its particles (above)
+            J += (8.0 * clamp(0.5 + d / gH, 0.0, 1.0) - (w > 1e-4 ? w : 0.0)) * gGravity[a] * gDt;
+        J += 8.0 / gH * ((bW ? Pr.v[cellIdx(b)] : 0.0) - (tW ? Pr.v[cellIdx(t)] : 0.0));
+        if (J == 0.0) continue;
+        vec3 Jv = vec3(0.0);
+        Jv[a]   = J;
+        impSolid(pc.a0, owner, Jv, x);
+    }
+}

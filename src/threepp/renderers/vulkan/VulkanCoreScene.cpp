@@ -2686,6 +2686,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
             {
                 Vector3 up(0.f, 1.f, 0.f), ax(1.f, 0.f, 0.f), origin;
                 bool exact = false, any = false;
+                VkDeviceAddress shore = 0;
                 for (const auto& sp : entrySpans_) {
                     if (exact || !entries[sp.first].isDisplaced) continue;
                     const auto& w = entries[sp.first].worldMatrix;
@@ -2699,6 +2700,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                         up.copy(y).normalize();
                         ax.copy(x).normalize();
                         origin.set(w[12], w[13], w[14]);
+                        shore = st && st->wake && up.y > 0.999f ? st->wake->shoreDepthAddress() : 0;
                     }
                     any = true;
                 }
@@ -2706,6 +2708,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                 oceanWaterX_      = ax;
                 oceanWaterOrigin_ = origin;
                 oceanPresent_     = any;
+                oceanShoreAddr_   = shore;
             }
             auto& bonesDirtyAny = sb.bonesDirtyAny;
             auto& displacedDirtyAny = sb.displacedDirtyAny;
@@ -3774,6 +3777,8 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                         tlasInstanceFlags(was) != tlasInstanceFlags(md) ||
                         alphaMaskGroup(was) != alphaMaskGroup(md))
                         instClassChanged = true;
+                    // A material that turns opaque is one a cluster draw takes: the scan comes back for its geometry.
+                    if (!patchMatDescs || (clusterMaterial(md) && !clusterMaterial(was))) vgeoRescan_ = true;
                     // The emitter walk's inputs, copied verbatim from the
                     // same MaterialWithEmissive fields it reads. A change
                     // re-walks: this is how an entry that BECOMES an
@@ -4244,6 +4249,7 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                         // un-pack an unrelated mesh.
                         forceUnpackedGeoms_.erase(it->first);
                         worldStaticGeoms_.erase(it->first);// same hazard, same fix
+                        gpuSurfaceGeoms_.erase(it->first);
                         it = blasCache.erase(it);
                     } else {
                         ++it;
@@ -4399,6 +4405,7 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                         for (auto& b : st->shoreReadback) destroyBuffer(ctx->allocator(), b);
                         for (auto& ring : st->externalStaging) for (auto& b : ring) destroyBuffer(ctx->allocator(), b);
                         for (auto& b : st->vesselBuffer) destroyBuffer(ctx->allocator(), b);
+                        for (auto& b : st->holeMapBuffer) destroyBuffer(ctx->allocator(), b);
                         for (auto& b : st->lodTable) destroyBuffer(ctx->allocator(), b);
                         // PhillipsSpectrum / DynamicSpectrum / IFFT destructors
                         // run on unique_ptr reset.
@@ -4790,6 +4797,7 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                         it = blasCache.end();
                     }
                     if (it == blasCache.end()) {
+                        noteGpuSurface(*m);
                         auto rec = buildBlasFor(*m->geometry(), /*allowPacked=*/true, /*updatable=*/false,
                                                 nullptr, VertexWriter::Host, traced);
                         if (!rec) continue;// degenerate / unsupported geometry
@@ -4853,6 +4861,15 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
             cutoutRayClassified_    = true;
             cutoutRayClassifiedFor_ = cutoutRayDistance_;
             std::copy(rayCamPos, rayCamPos + 3, cutoutRayCamPos_);
+            // A sea's surface admitted before the ocean it belongs to (entry order) took the bare 1: every ocean's
+            // state exists now, so it takes its table.
+            for (size_t i = 0; i < geomDescs.size() && i < entries.size(); ++i) {
+                const MeshEntry& en = entries[i];
+                if (geomDescs[i].foamAddress != 1ull || en.isOverlay || en.mesh == nullptr ||
+                    en.mesh->userData.count("threepp.oceanSurface") == 0)
+                    continue;
+                geomDescs[i].foamAddress = seaSurfaceFoamAddress(*en.mesh);
+            }
 
             // Submit the whole tile-admit batch once (BLAS builds + prevVertex
             // seeds + texture staging/blits), waiting a single time. After this
@@ -5083,6 +5100,18 @@ void VulkanRenderer::Impl::resizeEntryBuffers(SceneBuildFrame& sb) {
             reportDeformPlacement();
         }
 
+VkDeviceAddress VulkanRenderer::Impl::seaSurfaceFoamAddress(const Mesh& mesh) const {
+    // The foam the sea makes round what it meets and a vessel's wake run on across a surface that is the sea's,
+    // instead of stopping at its edge (a GridLiquid box's surface in the ocean's hole).
+    VkDeviceAddress first = 0;
+    for (const auto& [dm, st] : displacedStates) {
+        if (!st || !st->blas || st->blas->oceanWakeTable == 0) continue;
+        if (dm->material() == mesh.material()) return st->blas->oceanWakeTable;
+        if (first == 0) first = st->blas->oceanWakeTable;
+    }
+    return first != 0 ? first : 1ull;
+}
+
 VulkanRenderer::Impl::GeometryDesc VulkanRenderer::Impl::buildGeometryDesc(const MeshEntry& en,
                                                                          const BlasRecord& rec) const {
             GeometryDesc gdesc{};
@@ -5097,10 +5126,19 @@ VulkanRenderer::Impl::GeometryDesc VulkanRenderer::Impl::buildGeometryDesc(const
                                                        : rec.index.address;
             gdesc.uvAddress     = rec.uv.address;// 0 if no UV attribute
             // 0 = not water; 1 = an FFT-displaced ocean surface; anything
-            // else = one with a wake field, and this is its patch table.
-            gdesc.foamAddress   = rec.isOceanSurface
-                                          ? (rec.oceanWakeTable ? rec.oceanWakeTable : 1ull)
-                                          : 0ull;
+            // else = one with a wake field, and this is its patch table. A
+            // mesh that says it is the sea's surface (userData
+            // "threepp.oceanSurface": the surface a ParticleField::GridLiquid
+            // open to the sea is meshed into) shades as the ocean does, with the
+            // ocean's wake and shore fields (seaSurfaceFoamAddress), and the
+            // water's rays pass it as they pass the ocean's own crests.
+            // empty() first: the lookup builds a string, and this runs for
+            // every entry.
+            const bool marked = !rec.isOceanSurface && en.mesh != nullptr && !en.mesh->userData.empty() &&
+                                en.mesh->userData.count("threepp.oceanSurface") != 0;
+            gdesc.foamAddress = rec.isOceanSurface ? (rec.oceanWakeTable ? rec.oceanWakeTable : 1ull)
+                              : marked             ? seaSurfaceFoamAddress(*en.mesh)
+                                                   : 0ull;
             // Per-vertex color only when the material opts in (three.js
             // semantics: vertexColors == true) AND the geometry uploaded a
             // color buffer (kGeomFlagVertexColor below).

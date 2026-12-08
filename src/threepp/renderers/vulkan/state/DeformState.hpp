@@ -67,6 +67,10 @@ namespace threepp::vulkan::impl {
         // mirror view (no ray query) mirrors about that plane.
         Vector3 oceanWaterOrigin_{};
         bool    oceanPresent_ = false;
+        // That ocean's shore depth (WakeFieldPipeline, its shore windows), for
+        // the ground the sea wets (ocean_shore_wet.glsl). 0 without one, and for
+        // a water that is not Y-up (the windows lie along world x and z).
+        VkDeviceAddress oceanShoreAddr_ = 0;
 
         // ── GPU skinning compute pipeline ──────────────────────────────────
         // Replaces the cpuSkin() loop. One dispatch per skinned mesh per

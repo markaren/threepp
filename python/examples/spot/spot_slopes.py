@@ -48,8 +48,8 @@ INTEGRATION (what a SpotStepsEnv / score_e0 integrator wires; nothing here does 
   4. Spawn hook, in on_reset (spot_steps_env.py:550-558), for slope rows only (leave the default rows and
      the default path untouched): `sp = spawn_pose(self.rays.heights, sx, self.lane_y[idx])` with
      sx = x0 + SPAWN_U; pose[:, 0:4] = sp.quat; pose[:, 4:7] = sp.pos (PhysX layout, sim.py:132-139); and
-     set_joint_state(idx, sp.joint_q[:, self.a2i], 0) INSTEAD of stand_q_add (add order on the GPU,
-     sim.py:213-221; the CPU set_joint_positions takes the Isaac = DOF-cache order, Articulation.hpp:364-374).
+     set_joint_state(idx, sp.joint_q[:, self.a2i], 0) INSTEAD of stand_q_add (add order, sim.py:213-221;
+     the CPU set_joint_positions takes the same add order).
      On a 0 deg row sp.joint_q is within 0.046 rad of default_q (the IK puts the front and hind preset
      tips, 2 cm apart in height, at one clearance); it grows to 0.41-0.53 rad at 20 deg and 0.59-0.73 at 25,
      which is what a policy is handed at the start of a slope episode.
@@ -432,7 +432,7 @@ def quat_from_matrix(R):
 
 Spawn = collections.namedtuple("Spawn", "pos quat joint_q gap reachable normal")
 Spawn.__doc__ = """pos [n,3] base position; quat [n,4] (qx,qy,qz,qw); joint_q [n,12] joint angles in Isaac order
-(= the CPU set_joint_positions DOF-cache order; the GPU add order is joint_q[:, add_to_isaac]); gap [n,4]
+(joint_q[:, add_to_isaac] is the add order that set_joint_state and the CPU set_joint_positions take); gap [n,4]
 each foot's capsule-surface clearance at spawn; reachable [n,4] False where IK hit a joint limit (the foot
 then starts higher than `clearance`); normal [n,3] the fitted terrain normal."""
 

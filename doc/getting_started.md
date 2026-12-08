@@ -903,6 +903,7 @@ A reading order:
 | Deeper |                                              |
 |---|----------------------------------------------|
 | [vulkan/vulkan_ocean_minimal.cpp](../examples/vulkan/vulkan_ocean_minimal.cpp) | Deferred backend, in ~40 lines of scene code |
+| [vulkan/vulkan_gl_windows.cpp](../examples/vulkan/vulkan_gl_windows.cpp) | A Vulkan and an OpenGL window side by side   |
 | [helpers/lidar.cpp](../examples/helpers/lidar.cpp), [helpers/depth_sensor.cpp](../examples/helpers/depth_sensor.cpp) | Simulated sensors                            |
 | [extras/](../examples/extras) | Terrain, vegetation, curves                  |
 | [projects/](../examples/projects) | More complex examples                        |

@@ -7,12 +7,14 @@
 
 #include "threepp/renderers/vulkan/shaders/smoke_advect.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/smoke_advect_fix.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/smoke_burn.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/smoke_confine.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/smoke_curl.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/smoke_diverge.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/smoke_forces.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/smoke_glow.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/smoke_jacobi.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/smoke_predict.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/smoke_project.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/smoke_solid.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/smoke_write.comp.spv.h"
@@ -73,15 +75,16 @@ SmokePipelines::SmokePipelines(VulkanContext& ctx, VkDescriptorSetLayout density
 
     // Binding order mirrors shaders/smoke_common.glsl; 10 is the temperature volume, which only smoke_write.comp
     // declares.
-    const VkDescriptorType types[11] = {
+    const VkDescriptorType types[13] = {
             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
             VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-            VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
-    VkDescriptorSetLayoutBinding b[11]{};
-    for (std::uint32_t i = 0; i < 11; ++i) {
+            VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
+    VkDescriptorSetLayoutBinding b[13]{};
+    for (std::uint32_t i = 0; i < 13; ++i) {
         b[i].binding         = i;
         b[i].descriptorType  = types[i];
         b[i].descriptorCount = 1;
@@ -89,7 +92,7 @@ SmokePipelines::SmokePipelines(VulkanContext& ctx, VkDescriptorSetLayout density
     }
     VkDescriptorSetLayoutCreateInfo dlci{};
     dlci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dlci.bindingCount = 11;
+    dlci.bindingCount = 13;
     dlci.pBindings    = b;
     check(vkCreateDescriptorSetLayout(d, &dlci, nullptr, &setLayout), "vkCreateDescriptorSetLayout(smoke)");
 
@@ -141,11 +144,14 @@ SmokePipelines::SmokePipelines(VulkanContext& ctx, VkDescriptorSetLayout density
     write     = make(writeLayout, kSmokeWriteCompSpv, sizeof(kSmokeWriteCompSpv), "smoke_write");
     solid     = make(layout, kSmokeSolidCompSpv, sizeof(kSmokeSolidCompSpv), "smoke_solid");
     glow      = make(glowLayout, kSmokeGlowCompSpv, sizeof(kSmokeGlowCompSpv), "smoke_glow");
+    predict   = make(layout, kSmokePredictCompSpv, sizeof(kSmokePredictCompSpv), "smoke_predict");
+    burn      = make(layout, kSmokeBurnCompSpv, sizeof(kSmokeBurnCompSpv), "smoke_burn");
 }
 
 SmokePipelines::~SmokePipelines() {
     const VkDevice d = ctx_.device();
-    for (VkPipeline p : {forces, curl, confine, advect, advectFix, diverge, jacobi, project, write, solid, glow})
+    for (VkPipeline p : {forces, curl, confine, advect, advectFix, diverge, jacobi, project, write, solid, glow,
+                         predict, burn})
         if (p) vkDestroyPipeline(d, p, nullptr);
     if (layout) vkDestroyPipelineLayout(d, layout, nullptr);
     if (writeLayout) vkDestroyPipelineLayout(d, writeLayout, nullptr);
@@ -167,14 +173,16 @@ std::unique_ptr<SmokeGrid> SmokeGrid::create(VulkanContext& ctx, const SmokePipe
         return img.image != VK_NULL_HANDLE;
     };
     bool ok = true;
+    const std::uint32_t flow = g->flowRes_;
     for (int i = 0; i < 2; ++i) {
-        // The velocity lives on the faces: res + 1 of them along each axis (smoke_common.glsl).
-        ok = mk(g->vel_[i], res + 1, VK_FORMAT_R16G16B16A16_SFLOAT, "smokeVelocity") && ok;
+        // The velocity lives on the faces: flow + 1 of them along each axis (smoke_common.glsl).
+        ok = mk(g->vel_[i], flow + 1, VK_FORMAT_R16G16B16A16_SFLOAT, "smokeVelocity") && ok;
         ok = mk(g->sca_[i], res, VK_FORMAT_R16G16B16A16_SFLOAT, "smokeScalars") && ok;
-        ok = mk(g->p_[i], res, VK_FORMAT_R32_SFLOAT, "smokePressure") && ok;
+        ok = mk(g->p_[i], flow, VK_FORMAT_R32_SFLOAT, "smokePressure") && ok;
     }
-    ok = mk(g->aux_, res, VK_FORMAT_R16G16B16A16_SFLOAT, "smokeScratch") && ok;
-    ok = mk(g->solid_, res, VK_FORMAT_R16G16B16A16_SFLOAT, "smokeSolid") && ok;
+    ok = mk(g->aux_, flow, VK_FORMAT_R16G16B16A16_SFLOAT, "smokeScratch") && ok;
+    ok = mk(g->pred_, res, VK_FORMAT_R16G16B16A16_SFLOAT, "smokePredictor") && ok;
+    ok = mk(g->solid_, flow, VK_FORMAT_R16G16B16A16_SFLOAT, "smokeSolid") && ok;
     // Kelvin to 1 K at a flame's 2000, and filterable: the shade samples it with hardware trilinear.
     ok = mk(g->temperature_, res, VK_FORMAT_R16_SFLOAT, "smokeTemperature") && ok;
     if (!ok) return nullptr;// ~SmokeGrid frees what was made
@@ -199,8 +207,8 @@ std::unique_ptr<SmokeGrid> SmokeGrid::create(VulkanContext& ctx, const SmokePipe
     }
 
     VkDescriptorPoolSize ps[3]{};
-    ps[0] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * 8};
-    ps[1] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6 * 8};
+    ps[0] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 * 8};
+    ps[1] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 7 * 8};
     ps[2] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8};
     VkDescriptorPoolCreateInfo dpci{};
     dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -235,8 +243,8 @@ std::unique_ptr<SmokeGrid> SmokeGrid::create(VulkanContext& ctx, const SmokePipe
         sto(6, g->aux_);
         cis(7, pl.samplerBorder, g->aux_);
         VkDescriptorBufferInfo bi{g->params_.handle, 0, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet w[11]{};
-        for (std::uint32_t i = 0; i < 11; ++i) {
+        VkWriteDescriptorSet w[13]{};
+        for (std::uint32_t i = 0; i < 13; ++i) {
             w[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[i].dstSet          = g->sets_[idx];
             w[i].dstBinding      = i;
@@ -259,7 +267,13 @@ std::unique_ptr<SmokeGrid> SmokeGrid::create(VulkanContext& ctx, const SmokePipe
         VkDescriptorImageInfo ti{VK_NULL_HANDLE, g->temperature_.view, VK_IMAGE_LAYOUT_GENERAL};
         w[10].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         w[10].pImageInfo     = &ti;
-        vulkan::updateDescriptorSets(ctx.device(), 11, w, 0, nullptr);
+        VkDescriptorImageInfo po{VK_NULL_HANDLE, g->pred_.view, VK_IMAGE_LAYOUT_GENERAL};
+        w[11].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        w[11].pImageInfo     = &po;
+        VkDescriptorImageInfo pi{pl.samplerBorder, g->pred_.view, VK_IMAGE_LAYOUT_GENERAL};
+        w[12].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w[12].pImageInfo     = &pi;
+        vulkan::updateDescriptorSets(ctx.device(), 13, w, 0, nullptr);
     }
     return g;
 }
@@ -271,6 +285,7 @@ SmokeGrid::~SmokeGrid() {
     for (auto& i : sca_) destroyImage2D(ctx_.allocator(), d, i);
     for (auto& i : p_) destroyImage2D(ctx_.allocator(), d, i);
     destroyImage2D(ctx_.allocator(), d, aux_);
+    destroyImage2D(ctx_.allocator(), d, pred_);
     destroyImage2D(ctx_.allocator(), d, solid_);
     destroyImage2D(ctx_.allocator(), d, temperature_);
     destroyBuffer(ctx_.allocator(), params_);
@@ -313,10 +328,10 @@ SmokePlan SmokeGrid::plan(const ParticleField& field, std::uint32_t frame, std::
     // ── push constants ──────────────────────────────────────────────────────
     const float hx = std::max(dr.halfExtent.x, 1e-4f), hy = std::max(dr.halfExtent.y, 1e-4f),
                 hz = std::max(dr.halfExtent.z, 1e-4f);
-    const float n = static_cast<float>(res_);
+    const float n = static_cast<float>(flowRes_);
     SmokePc&    pc = out.pc;
-    pc.res[0] = pc.res[1] = pc.res[2] = static_cast<std::int32_t>(res_);
-    pc.res[3]                         = 0;
+    pc.res[0] = pc.res[1] = pc.res[2] = static_cast<std::int32_t>(flowRes_);
+    pc.res[3]                         = static_cast<std::int32_t>(res_);
     pc.invCell[0]                     = n / (2.f * hx);
     pc.invCell[1]                     = n / (2.f * hy);
     pc.invCell[2]                     = n / (2.f * hz);
@@ -357,7 +372,7 @@ SmokePlan SmokeGrid::plan(const ParticleField& field, std::uint32_t frame, std::
                      size_t(kSmokeMaxColliders), size_t(kSmokeMaxBoxes));
     }
     P.head[2]          = static_cast<float>(std::fmod(gs.time, 1000.0));
-    // The fire, clamped to what the burn's arithmetic can take (smoke_forces.comp): nothing it adds may be negative,
+    // The fire, clamped to what the burn's arithmetic can take (smoke_burn.comp): nothing it adds may be negative,
     // and oxygenPerFuel divides.
     P.burn[0] = gs.ignitionTemperature;
     P.burn[1] = std::max(gs.burnRate, 0.f);
@@ -467,14 +482,16 @@ SmokePlan SmokeGrid::plan(const ParticleField& field, std::uint32_t frame, std::
     out.glowSlot   = frame % impl::kFramesInFlight;
     out.glowSerial = serial;
     SmokeGlowPc& gp = out.glowPc;
+    // The glow is summed over the smoke grid's cells.
+    const float side[3] = {2.f * hx, 2.f * hy, 2.f * hz};
     for (int a = 0; a < 3; ++a) {
-        gp.res[a]  = pc.res[a];
-        gp.cell[a] = 1.f / pc.invCell[a];
+        gp.res[a]  = static_cast<std::int32_t>(res_);
+        gp.cell[a] = side[a] / static_cast<float>(res_);
         gp.box[a]  = pc.box[a];
     }
     gp.res[3]  = 0;
     gp.cell[3] = pc.phys1[3];
-    gp.box[3]  = 0.f;
+    gp.box[3]  = pc.box[3];// the solid floor, whose face the glow's feather leaves whole as the march's does
     return out;
 }
 
@@ -519,37 +536,40 @@ bool SmokeGrid::takeGlow(std::uint32_t frame, std::uint64_t serial, SmokeGlow& o
 
 void SmokeGrid::step(VkCommandBuffer cb, const SmokePipelines& pl, const SmokePlan& plan) {
 
-    // Every pass covers the velocity's res + 1 faces per axis; the cell passes skip the extra layer.
-    const std::uint32_t f  = res_ + 1u;
-    const std::uint32_t gx = (f + 7u) / 8u, gy = (f + 3u) / 4u, gz = (f + 3u) / 4u;
-    const auto run = [&](VkPipeline pipe) {
+    const auto dispatch = [&](VkPipeline pipe, std::uint32_t n) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
         const VkDescriptorSet set = sets_[v_ | (s_ << 1) | (p_in_ << 2)];
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl.layout, 0, 1, &set, 0, nullptr);
         vkCmdPushConstants(cb, pl.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SmokePc), &plan.pc);
-        vkCmdDispatch(cb, gx, gy, gz);
+        vkCmdDispatch(cb, (n + 7u) / 8u, (n + 3u) / 4u, (n + 3u) / 4u);
         computeBarrier(cb);
     };
+    // The velocity grid's passes cover its flowRes + 1 faces per axis (the cell passes skip the extra layer); the
+    // smoke grid's its res cells.
+    const auto air   = [&](VkPipeline pipe) { dispatch(pipe, flowRes_ + 1u); };
+    const auto smoke = [&](VkPipeline pipe) { dispatch(pipe, res_); };
 
     // Advection first, with the velocity the last projection left: the smoke is only ever carried by air that
     // neither gathers nor spreads, so a sealed box keeps what it holds. The forces come after it and the
     // projection cleans up what they add.
-    run(pl.advect);// vel: A -> B (the new velocity), aux = the scalars' predictor
-    run(pl.advectFix);// scalars: A -> B, reading the OLD velocity (v_ has not flipped past it)
+    air(pl.advect);// vel: A -> B (the new velocity)
+    smoke(pl.predict);// the scalars' predictor, by the OLD velocity (v_ has not flipped past it)
+    smoke(pl.advectFix);// scalars: A -> B, likewise
     v_ ^= 1;
     s_ ^= 1;
-    run(pl.forces);// vel, scalars: A -> B; the burn, and its expansion into vel.w
+    smoke(pl.burn);// scalars: A -> B; sources, walls, the burn, its gas into the predictor volume
+    air(pl.forces);// vel: A -> B; buoyancy from the same scalars the burn read, the gas into vel.w
     v_ ^= 1;
     s_ ^= 1;
-    run(pl.curl);// aux = curl(vel)
-    run(pl.confine);// vel: A -> B
+    air(pl.curl);// aux = curl(vel)
+    air(pl.confine);// vel: A -> B
     v_ ^= 1;
-    run(pl.diverge);// aux.x = div(vel) - the expansion
+    air(pl.diverge);// aux.x = div(vel) - the expansion
     for (std::uint32_t i = 0; i < plan.iterations; ++i) {
-        run(pl.jacobi);// pressure: A -> B
+        air(pl.jacobi);// pressure: A -> B
         p_in_ ^= 1;
     }
-    run(pl.project);// vel: A -> B
+    air(pl.project);// vel: A -> B
     v_ ^= 1;
 }
 
@@ -558,11 +578,11 @@ void SmokeGrid::record(VkCommandBuffer cb, const SmokePipelines& pl, const Smoke
 
     if (!ready_ || plan.reset || clearOwed_) {
         clearOwed_ = false;
-        const VkImage all[8] = {vel_[0].image, vel_[1].image, sca_[0].image, sca_[1].image,
-                                p_[0].image,   p_[1].image,   aux_.image,    solid_.image};
+        const VkImage all[9] = {vel_[0].image, vel_[1].image, sca_[0].image, sca_[1].image, p_[0].image,
+                                p_[1].image,   aux_.image,    pred_.image,   solid_.image};
         if (!ready_) {
-            VkImageMemoryBarrier2 ib[8]{};
-            for (int i = 0; i < 8; ++i) {
+            VkImageMemoryBarrier2 ib[9]{};
+            for (int i = 0; i < 9; ++i) {
                 ib[i].sType            = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
                 ib[i].srcStageMask     = VK_PIPELINE_STAGE_2_NONE;
                 ib[i].dstStageMask     = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -576,7 +596,7 @@ void SmokeGrid::record(VkCommandBuffer cb, const SmokePipelines& pl, const Smoke
             }
             VkDependencyInfo dep{};
             dep.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-            dep.imageMemoryBarrierCount = 8;
+            dep.imageMemoryBarrierCount = 9;
             dep.pImageMemoryBarriers    = ib;
             vkCmdPipelineBarrier2(cb, &dep);
         } else {
@@ -602,7 +622,7 @@ void SmokeGrid::record(VkCommandBuffer cb, const SmokePipelines& pl, const Smoke
 
     // The colliders, rasterised once for all of this frame's steps (they do not move between them).
     if (plan.steps > 0 && plan.params.head[1] + plan.params.head[3] > 0.5f) {
-        const std::uint32_t sx = (res_ + 7u) / 8u, sy = (res_ + 3u) / 4u, sz = (res_ + 3u) / 4u;
+        const std::uint32_t sx = (flowRes_ + 7u) / 8u, sy = (flowRes_ + 3u) / 4u, sz = (flowRes_ + 3u) / 4u;
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl.solid);
         const VkDescriptorSet set = sets_[v_ | (s_ << 1) | (p_in_ << 2)];
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pl.layout, 0, 1, &set, 0, nullptr);

@@ -7,6 +7,7 @@
 #include "threepp/core/InterleavedBufferAttribute.hpp"
 #include "threepp/materials/materials.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
+#include "threepp/utils/TypeCast.hpp"
 
 #ifdef __EMSCRIPTEN__
 #include <GLES3/gl32.h>
@@ -53,7 +54,7 @@ struct GLBindingStates::Impl {
             saveCache(geometry, index);
         }
 
-        if (object->is<InstancedMesh>()) {
+        if (utils::typeCast<InstancedMesh>(object)) {
 
             updateBuffers = true;
         }
@@ -95,7 +96,7 @@ struct GLBindingStates::Impl {
 
         bool wireframe = false;
 
-        auto wm = material->as<MaterialWithWireframe>();
+        auto wm = utils::typeCast<MaterialWithWireframe>(material);
         if (wm) {
             wireframe = wm->wireframe;
         }
@@ -257,9 +258,9 @@ struct GLBindingStates::Impl {
                     const auto type = attribute.type;
                     const auto bytesPerElement = attribute.bytesPerElement;
 
-                    if (dynamic_cast<InterleavedBufferAttribute*>(geometryAttribute.get())) {
+                    if (utils::typeCast<InterleavedBufferAttribute>(geometryAttribute.get())) {
 
-                        auto attr = dynamic_cast<InterleavedBufferAttribute*>(geometryAttribute.get());
+                        auto attr = utils::typeCast<InterleavedBufferAttribute>(geometryAttribute.get());
                         auto data = attr->data;
                         const auto stride = data->stride();
                         const auto offset = attr->offset;
@@ -284,7 +285,7 @@ struct GLBindingStates::Impl {
 
                     } else {
 
-                        if (auto* instanced = dynamic_cast<InstancedBufferAttribute*>(geometryAttribute.get())) {
+                        if (auto* instanced = utils::typeCast<InstancedBufferAttribute>(geometryAttribute.get())) {
 
                             // Per-instance: advance once every meshPerAttribute
                             // instances rather than once per vertex. The instance
@@ -303,7 +304,7 @@ struct GLBindingStates::Impl {
 
                 } else if (name == "instanceMatrix") {
 
-                    auto attribute = attributes_.get(object->as<InstancedMesh>()->instanceMatrix());
+                    auto attribute = attributes_.get(utils::typeCast<InstancedMesh>(object)->instanceMatrix());
 
                     auto buffer = attribute.buffer;
                     auto type = attribute.type;
@@ -322,7 +323,7 @@ struct GLBindingStates::Impl {
 
                 } else if (name == "instanceColor") {
 
-                    auto attribute = attributes_.get(object->as<InstancedMesh>()->instanceColor());
+                    auto attribute = attributes_.get(utils::typeCast<InstancedMesh>(object)->instanceColor());
 
                     auto buffer = attribute.buffer;
                     auto type = attribute.type;

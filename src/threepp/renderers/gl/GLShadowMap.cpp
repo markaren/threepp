@@ -31,6 +31,7 @@
 #include <cmath>
 #include <unordered_set>
 #include "threepp/renderers/gl/GLLog.hpp"
+#include "threepp/utils/TypeCast.hpp"
 
 using namespace threepp;
 using namespace threepp::gl;
@@ -229,8 +230,8 @@ struct GLShadowMap::Impl {
     MeshDepthMaterial* getCutoutDepthMaterial(Material* material) {
         if (material->alphaTest <= 0.f) return nullptr;
 
-        auto* withMap = material->as<MaterialWithMap>();
-        auto* withAlphaMap = material->as<MaterialWithAlphaMap>();
+        auto* withMap = utils::typeCast<MaterialWithMap>(material);
+        auto* withAlphaMap = utils::typeCast<MaterialWithAlphaMap>(material);
         std::shared_ptr<Texture> map = withMap ? withMap->map : nullptr;
         std::shared_ptr<Texture> alphaMap = withAlphaMap ? withAlphaMap->alphaMap : nullptr;
         if (!map && !alphaMap) return nullptr;
@@ -263,7 +264,7 @@ struct GLShadowMap::Impl {
 
         Material* result;
 
-        const auto* morphMaterial = material->as<MaterialWithMorphTargets>();
+        const auto* morphMaterial = utils::typeCast<MaterialWithMorphTargets>(material);
         const bool morphing = morphMaterial && morphMaterial->morphTargets;
 
         if (auto* cutout = getCutoutDepthMaterial(material)) {
@@ -300,12 +301,12 @@ struct GLShadowMap::Impl {
 
         // A caster casts the shape it is drawn in. The shared variants say so
         // already; a cutout or clipping copy follows its source here.
-        if (auto* resultWithMorph = result->as<MaterialWithMorphTargets>()) {
+        if (auto* resultWithMorph = utils::typeCast<MaterialWithMorphTargets>(result)) {
             resultWithMorph->morphTargets = morphing;
         }
 
-        auto resultWithWireframe = result->as<MaterialWithWireframe>();
-        auto materialWithWireframe = material->as<MaterialWithWireframe>();
+        auto resultWithWireframe = utils::typeCast<MaterialWithWireframe>(result);
+        auto materialWithWireframe = utils::typeCast<MaterialWithWireframe>(material);
         if (resultWithWireframe && materialWithWireframe) {
             resultWithWireframe->wireframe = materialWithWireframe->wireframe;
             resultWithWireframe->wireframeLinewidth = materialWithWireframe->wireframeLinewidth;
@@ -325,8 +326,8 @@ struct GLShadowMap::Impl {
         result->clippingPlanes = material->clippingPlanes;
         result->clipIntersection = material->clipIntersection;
 
-        auto resultWithLineWidth = result->as<MaterialWithLineWidth>();
-        auto materialWithLineWidth = material->as<MaterialWithLineWidth>();
+        auto resultWithLineWidth = utils::typeCast<MaterialWithLineWidth>(result);
+        auto materialWithLineWidth = utils::typeCast<MaterialWithLineWidth>(material);
         if (resultWithLineWidth && materialWithLineWidth) {
             resultWithLineWidth->linewidth = materialWithLineWidth->linewidth;
         }
@@ -340,14 +341,14 @@ struct GLShadowMap::Impl {
 
         bool visible = object->layers.test(camera->layers);
 
-        if (visible && (object->is<Mesh>() || object->is<Line>() || object->is<Points>())) {
+        if (visible && (utils::typeCast<Mesh>(object) || utils::typeCast<Line>(object) || utils::typeCast<Points>(object))) {
 
             if ((object->castShadow || (object->receiveShadow && vsmCaster)) && (!object->frustumCulled || _frustum->intersectsObject(*object))) {
 
                 object->modelViewMatrix.multiplyMatrices(shadowCamera->matrixWorldInverse, *object->matrixWorld);
 
                 const auto geometry = _objects.update(object);
-                const auto material = object->as<ObjectWithMaterials>()->materials();
+                const auto& material = utils::typeCast<ObjectWithMaterials>(object)->materials();
 
                 if (material.size() > 1) {
 

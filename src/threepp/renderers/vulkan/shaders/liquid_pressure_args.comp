@@ -1,0 +1,18 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// The pressure sweeps' dispatches from the water cells liquid_diverge.comp listed: one thread a cell of the colour.
+
+layout(local_size_x = 1) in;
+
+void main() {
+    setup();
+    UintBuf A = UintBuf(G.pArgs);
+    A.v[0]    = (A.v[8] + 255u) / 256u;
+    A.v[1]    = 1u;
+    A.v[2]    = 1u;
+    A.v[4]    = (A.v[9] + 255u) / 256u;
+    A.v[5]    = 1u;
+    A.v[6]    = 1u;
+}

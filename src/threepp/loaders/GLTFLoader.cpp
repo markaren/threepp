@@ -546,6 +546,9 @@ namespace threepp::gltf {
         int defaultScene = gltf.value("scene", 0);
         int numScenes = gltf.contains("scenes") ? static_cast<int>(gltf["scenes"].size()) : 0;
 
+        // without a scene nothing asks for a material, so there is nothing to decode ahead
+        if (numScenes > 0) prefetchImages();
+
         for (int i = 0; i < numScenes; ++i) {
             // Independent scenes: re-instantiate node objects for each
             // scene after the first so a node referenced by two scenes

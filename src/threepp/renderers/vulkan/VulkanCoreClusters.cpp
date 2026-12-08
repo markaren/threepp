@@ -46,10 +46,18 @@ namespace threepp {
             rec->vertex.handle == VK_NULL_HANDLE || rec->clusterHeaders.handle == VK_NULL_HANDLE)
             return nullptr;
         if (entryIndex >= geomDescsCached_.size()) return nullptr;
-        // opaque only: no alpha test (> 0), no blend or decal (< 0), no transmission
-        const auto& mat = entryMat(entryIndex);
-        if (mat.alphaCutoff != 0.0f || mat.transmission > 0.0f) return nullptr;
+        if (!clusterMaterial(entryMat(entryIndex))) return nullptr;
         return rec;
+    }
+
+    void VulkanRenderer::Impl::uncountHierarchy(BlasRecord& rec) {
+        if (rec.clusterState != 2) return;
+        vgeoTotals_.hierarchyBytes -= std::min<uint64_t>(vgeoTotals_.hierarchyBytes, rec.clusterBytes);
+        vgeoTotals_.trianglesIndexed -= std::min<uint64_t>(vgeoTotals_.trianglesIndexed, rec.clusterInputTriangles);
+        if (vgeoReady_ > 0) --vgeoReady_;
+        rec.clusterBytes = 0;
+        rec.clusterCount = rec.clusterLod0 = rec.clusterTriangles = rec.clusterInputTriangles = 0;
+        rec.clusterState = 0;
     }
 
     void VulkanRenderer::Impl::pumpCacheWrites() {
@@ -107,7 +115,14 @@ namespace threepp {
                 THREEPP_LOGF(vulkan::kLogGeometry, Warn, "a cluster hierarchy could not be built: %s", ex.what());
                 ++vgeoTotals_.failed;
                 auto it = blasCache.find(job.key);
-                if (it != blasCache.end() && it->second->serial == job.recSerial) it->second->clusterState = 3;
+                if (it != blasCache.end() && it->second->serial == job.recSerial) {
+                    // landHierarchy can throw once it has marked the record ready (the pass's constructor)
+                    BlasRecord& rec = *it->second;
+                    uncountHierarchy(rec);
+                    retire(std::move(rec.clusterHeaders));
+                    retire(std::move(rec.clusterIndices));
+                    rec.clusterState = 3;
+                }
             }
             vgeoRescan_ = true;
         }
@@ -132,14 +147,16 @@ namespace threepp {
             }
             // a geometry edited since its hierarchy was built: the hierarchy no longer describes it
             if (rec->clusterState == 2 && rec->clusterGeomVersion != rec->geomVersion) {
+                uncountHierarchy(*rec);
                 retire(std::move(rec->clusterHeaders));
                 retire(std::move(rec->clusterIndices));
-                rec->clusterCount = rec->clusterLod0 = rec->clusterTriangles = 0;
-                rec->clusterState = 0;
-                if (vgeoReady_ > 0) --vgeoReady_;
                 ++drawInputsVersion_;
             }
             if (rec->clusterState != 0) continue;
+            // No cluster draw takes a mesh with an alpha-tested, blended or transmissive material: a geometry whose
+            // meshes all have one gets no hierarchy, and a mesh of it with an opaque material (a span of its own) starts
+            // one. Placed after the retire above, which clusterRecordFor's stale mark is there to reach.
+            if (sp.first < geomDescsCached_.size() && !clusterMaterial(entryMat(sp.first))) continue;
 
             const uint64_t triangles = (rec->index.handle != VK_NULL_HANDLE ? rec->indexCount : rec->vertexCount) / 3u;
             if (triangles < kMinClusterTriangles || triangles * std::max<uint64_t>(1u, sp.count) < vgeoMinTriangles_) {
@@ -266,14 +283,24 @@ namespace threepp {
                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         rec.clusterHeaders = createGeomBuffer(headerBytes, usage, /*deviceLocal=*/true);
         rec.clusterIndices = createGeomBuffer(indexBytes, usage, /*deviceLocal=*/true);
+        // The staging buffer is written straight from the two arrays: they are tens of MB and this is the render
+        // thread, so they do not pass through StagedUploads::data first.
+        Buffer staging = createBuffer(ctx->allocator(), ctx->device(), headerBytes + indexBytes,
+                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO,
+                                      VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+        uploadHostVisible(ctx->allocator(), staging, h.clusters.data(), headerBytes);
+        uploadHostVisible(ctx->allocator(), staging, h.indices.data(), indexBytes, headerBytes);
         StagedUploads up;
-        stageCopy(up, rec.clusterHeaders, h.clusters.data(), headerBytes);
-        stageCopy(up, rec.clusterIndices, h.indices.data(), indexBytes);
-        submitStagedUploads(up, "cluster hierarchy upload");
+        up.copies = {{rec.clusterHeaders.handle, 0, 0, headerBytes}, {rec.clusterIndices.handle, 0, headerBytes, indexBytes}};
+        const VkCommandBuffer cb = beginOneShot();
+        recordStagedCopies(up, staging, cb, /*dstUntouched=*/false);
+        endAndSubmitOneShot(cb, "cluster hierarchy upload");
+        destroyBufferMaybeBatched(staging);
         rec.clusterCount = static_cast<uint32_t>(h.clusters.size());
         rec.clusterLod0 = h.lod0Clusters;
         rec.clusterTriangles = static_cast<uint32_t>(h.triangleCount());
         rec.clusterInputTriangles = h.inputTriangles;
+        rec.clusterBytes = headerBytes + indexBytes;
         std::memcpy(rec.clusterBounds, h.center, 12);
         rec.clusterBounds[3] = h.radius;
         rec.clusterGeomVersion = job.geomVersion;

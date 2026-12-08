@@ -1016,7 +1016,7 @@ int main(int argc, char** argv) {
                 }
 #endif
             }
-            std::exit(0);
+            canvas.close();// not std::exit: a bench without --shot has frames on the GPU
         }
     });
 }

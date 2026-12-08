@@ -1,0 +1,49 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// The surface, part 2: the signed distance at each cell centre is its distance to the kernel-weighted mean of the
+// particles round it, less the particle radius (m, negative inside the water). A centre no particle reaches is the
+// kernel's radius outside.
+//
+// Beside a solid a cell with water in it and water over it (the step's kinds) is half a cell inside at least: the
+// particles keep off the solid, a cell there holds few and their mean lies off its centre, and the distance read
+// some of them as outside, air pockets down a glass's wall that the mesh drew as holes in the water's side. Water
+// over it, not a solid: the top cells along a wall keep their own surface.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    setup();
+    const ivec3 c = gridThread();
+    if (!inCells(c)) return;
+    // The step's surface (pc.parity 1) deep under the air is deep (liquid_surface_band.comp): as deep as the
+    // redistancing makes any cell away from the surface.
+    if (pc.parity == 1u && (UintBuf(G.blockBand).v[gridBlockIdx(c)] & 1u) == 0u) {
+        FloatBuf(G.surface).v[cellIdx(c)] = -3.0 * gH;
+        return;
+    }
+    IntBuf      S  = IntBuf(G.surfAcc);
+    const int   ni = cellIdx(c) * 4;
+    const float w  = float(S.v[ni]) / kFixed;
+    float       phi;
+    if (w < 1e-3) {
+        phi = G.misc.z * gH;
+    } else {
+        const vec3 off = vec3(S.v[ni + 1], S.v[ni + 2], S.v[ni + 3]) / kFixed / w;
+        phi            = (length(off) - G.misc.w) * gH;
+    }
+    if (gSolids && phi > -0.5 * gH && c.y + 1 < gRes.y) {
+        UintBuf    T    = UintBuf(G.cells);
+        Vec4Buf    M    = Vec4Buf(G.solid);
+        const int  ci   = cellIdx(c);
+        bool       near = M.v[ci].w > 0.0;
+        for (int k = 0; k < 6 && !near; ++k) {
+            ivec3 q = c;
+            q[k >> 1] += (k & 1) == 0 ? 1 : -1;
+            near = inCells(q) && M.v[cellIdx(q)].w > 0.0;
+        }
+        if (near && T.v[ci] == 1u && T.v[cellIdx(c + ivec3(0, 1, 0))] == 1u) phi = -0.5 * gH;
+    }
+    FloatBuf(G.surface).v[cellIdx(c)] = phi;
+}

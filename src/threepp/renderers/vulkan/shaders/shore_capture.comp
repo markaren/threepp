@@ -130,8 +130,27 @@ bool capture(uvec2 px) {
     bool front;
     const float tUp = traceSolid(o, vec3(0.0, 1.0, 0.0), 6.0, front);
     if (tUp >= 0.0 && !front) inside = true;
+    const bool  roofed = tUp >= 0.0 && front;
     const float tDown = traceSolid(o, vec3(0.0, -1.0, 0.0), kDeep, front);
     if (tDown >= 0.0 && !front) inside = true;
+    // Something above and nothing below: a deck over deep water, or a boulder
+    // half sunk in a beach, whose underside lies between the rest level and the
+    // ground over this point (it was read as the open sea). Walk on up and
+    // count: a deck is gone in at and out of again, under ground the ray
+    // leaves more solids than it enters.
+    if (!inside && roofed && tDown < 0.0) {
+        int   out_ = -1;// the roof, gone in at
+        float y = tUp;
+        for (int i = 0; i < 4; ++i) {
+            const float from = y + 2e-3;
+            bool f;
+            const float t = traceSolid(o + vec3(0.0, from, 0.0), vec3(0.0, 1.0, 0.0), 8.0, f);
+            if (t < 0.0) break;
+            out_ += f ? -1 : 1;
+            y = from + t;
+        }
+        inside = out_ > 0;
+    }
     const float bed = inside ? 1.0 : (tDown >= 0.0 ? -tDown : -kDeep);
 
     // A face crossing the water's plane in this texel.

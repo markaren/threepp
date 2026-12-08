@@ -1,0 +1,53 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// THE OCEAN BAND, 3 of 4: how many particles each cell against an open side (the two outermost layers, where water
+// coming in from the sea empties them) is topped up with: 8 times the share of the cell under the sea's surface,
+// plus the band's bias (below), less what it holds, when that is a particle or more; a solid cell takes none. What it
+// holds is its smooth density (the particles' trilinear weight at its centre, 8 at rest: liquid_p2g.comp), not the
+// integer count of particles in it: that count scatters by one or two round 8 even in water at rest, and topping up
+// every cell that came out short would pump water into the box. pc.parity 1 is the first frame: every cell of the box,
+// which holds none yet.
+//
+// THE VOLUME. What the sea carries through the box's sides (the waves' drift, most of all near the surface) does
+// not balance cell by cell, so the band also keeps the box's whole volume: every cell under the sea's surface adds
+// its 8 (times the share under) to the frame's target, and the band tops up with a bias (bandStats[1], particles a
+// cell) that liquid_ocean_spawn.comp moves slowly by how far the box's particles fell short of the target: slowly
+// enough to take out a drift without chasing each crest that passes (whose water the sides' flow brings and takes).
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+shared uint shTarget[128];
+
+void main() {
+    setup();
+    const ivec3 c    = ivec3(gl_GlobalInvocationID);
+    const uint  t    = gl_LocalInvocationIndex;
+    uint        mine = 0u;// this cell's share of the target, x16
+    if (inCells(c)) {
+        const bool everywhere = pc.parity == 1u;
+        const vec3 w          = worldOfCell(c);
+        uint       need       = 0u;
+        vec3       sv;
+        if (!solidCell(c, sv)) {
+            const float under = clamp((oceanHeight(w.xz, false) - (w.y - 0.5 * gH)) / gH, 0.0, 1.0);
+            mine              = uint(round(128.0 * under));
+            if (everywhere || bandDistance(w) < 2.0) {
+                const float bias = everywhere ? 0.0 : uintBitsToFloat(UintBuf(G.bandStats).v[1]);
+                const float want = (8.0 + bias) * under;
+                const float have = everywhere ? 0.0 : max(float(IntBuf(G.accum).v[faceIdx(c) * 8 + 7]) / kFixed, 0.0);
+                if (want - have >= 1.0) need = uint(round(want - have));
+            }
+        }
+        UintBuf(G.cellNeed).v[cellIdx(c)] = need;
+    }
+    // The workgroup's share of the target, one atomic for it.
+    shTarget[t] = mine;
+    barrier();
+    for (uint o = 64u; o > 0u; o >>= 1u) {
+        if (t < o) shTarget[t] += shTarget[t + o];
+        barrier();
+    }
+    if (t == 0u && shTarget[0] > 0u) atomicAdd(UintBuf(G.bandStats).v[0], shTarget[0]);
+}

@@ -1,0 +1,25 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// THE SURFACE AS A MESH, 3 of 3: the whole mesh is drawn every frame, so what lies past this frame's triangles must be
+// nothing: the slots from them to where the last frame's ended (mcBlocks[3]; to the mesh's end when its slots may hold
+// anything, G.mesh.y) become NaN, which no ray's structure takes in and no raster draws. Thread 0 hands the count
+// (uncapped) back through the host's ring. pc.n 1, after it: this frame's end kept for the next.
+
+layout(local_size_x = 256) in;
+
+void main() {
+    setup();
+    UintBuf    B    = UintBuf(G.mcBlocks);
+    const uint made = B.v[2];
+    if (pc.n == 1u) {
+        if (gl_GlobalInvocationID.x == 0u) B.v[3] = min(made, G.mesh.x);
+        return;
+    }
+    if (gl_GlobalInvocationID.x == 0u && G.meshRing != 0ul) UintBuf(G.meshRing).v[G.mesh.z] = made;
+    const uint end  = G.mesh.y != 0u ? G.mesh.x : min(B.v[3], G.mesh.x);
+    const uint slot = min(made, G.mesh.x) + gl_GlobalInvocationID.x;
+    if (slot >= end) return;
+    for (uint k = 0u; k < 3u; ++k) mcWrite(3u * slot + k, vec3(uintBitsToFloat(0x7fc00000u)), vec3(0.0, 1.0, 0.0));
+}

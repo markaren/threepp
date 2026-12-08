@@ -297,12 +297,11 @@ namespace spot {
         // legs); the old start, straight-legged at Z0 swinging the legs into the stance mid-fall, is what toppled
         // the viewers' first ticks.
         void spawnStance(float x, float y, float groundZ = 0.f, float yaw = 0.f, int holdTicks = 40) {
-            learnDofSlots();
             threepp::Quaternion q;
             q.setFromAxisAngle(threepp::Vector3(0, 0, 1), yaw);
             art_.reset(threepp::Vector3(x, y, groundZ + STANCE_Z), q);
             std::vector<float> dof(art_.numDof(), 0.f);
-            for (int i = 0; i < 12; ++i) dof[slot_[map_[i]]] = DEFAULT_Q[i];
+            for (int i = 0; i < 12; ++i) dof[map_[i]] = DEFAULT_Q[i];
             art_.setJointPositions(dof.data(), dof.size());
             last_.fill(0.f);
             phi_ = 0.f;// the settle does NOT advance the clock (matches the training reset)
@@ -342,31 +341,11 @@ namespace spot {
             art_.setDriveTargets(tgt.data(), tgt.size());
         }
 
-        // setJointPositions writes PhysX articulation-cache slots, which need not follow the order jointPositions()
-        // reports (the Python plant reads back per leg but writes every hip, then every upper leg, then every knee).
-        // Learn each joint's slot once by writing distinct values and reading them back.
-        void learnDofSlots() {
-            if (!slot_.empty()) return;
-            const std::size_t n = art_.numDof();
-            std::vector<float> probe(n);
-            for (std::size_t i = 0; i < n; ++i) probe[i] = static_cast<float>(i + 1);
-            art_.setJointPositions(probe.data(), n);
-            const auto back = art_.jointPositions();
-            slot_.assign(n, -1);
-            for (std::size_t j = 0; j < n; ++j) {
-                const long s = std::lround(back[j]) - 1;
-                if (s < 0 || s >= static_cast<long>(n))
-                    throw std::runtime_error("SpotController: could not resolve the joint-position slots");
-                slot_[j] = static_cast<int>(s);
-            }
-        }
-
         threepp::Articulation& art_;
         std::array<int, 12> map_;// policy index -> DOF index
         const SpotPolicy& policy_;
         std::function<float(float, float)> height_;
         bool standMode_ = false;// from the policy file's TPF1 trailer
-        std::vector<int> slot_;  // joint index (jointPositions order) -> setJointPositions slot
         std::array<float, 12> last_{};
         float phi_ = 0.f;// gait phase in [0,1), advanced +CONTROL_DT/GAIT_PERIOD each control tick
         std::array<threepp::Vector3, N_SCAN> scanPoints_{};

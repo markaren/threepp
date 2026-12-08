@@ -1,0 +1,63 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// THE SURFACE AS A MESH, its bubbles (Whitewater::bubblesInSurface), after the cubes' triangles: each whitewater
+// bubble under the surface is a sphere of air in the mesh, an icosahedron split once (80 triangles) with the sphere's
+// own normals pointing into it (out of the water) and wound counter-clockwise seen from inside, so a ray in the water
+// meets it as it meets the water's top from below: it leaves the water there, and its refraction (and the total
+// reflection round a bubble's rim, which is what makes one silver) is the glass path's own. Its radius is the
+// bubble radius times 0.5 to 1.5, by a hash of its slot (a bubble keeps its size). One within its radius and half a
+// cell of the surface (it is rising out: it bursts) or within its radius of a solid is left out: a sphere through
+// the water's own face would leave a ray in the wrong medium. Its triangles take the mesh's next slots (mcBlocks[2],
+// the count mc_tail hands back); past the capacity they are cut.
+
+layout(local_size_x = 64) in;
+
+const vec3 kIco[12] = vec3[](vec3(-0.5257311, 0.8506508, 0.0), vec3(0.5257311, 0.8506508, 0.0),
+                             vec3(-0.5257311, -0.8506508, 0.0), vec3(0.5257311, -0.8506508, 0.0),
+                             vec3(0.0, -0.5257311, 0.8506508), vec3(0.0, 0.5257311, 0.8506508),
+                             vec3(0.0, -0.5257311, -0.8506508), vec3(0.0, 0.5257311, -0.8506508),
+                             vec3(0.8506508, 0.0, -0.5257311), vec3(0.8506508, 0.0, 0.5257311),
+                             vec3(-0.8506508, 0.0, -0.5257311), vec3(-0.8506508, 0.0, 0.5257311));
+const ivec3 kFace[20] = ivec3[](ivec3(0, 11, 5), ivec3(0, 5, 1), ivec3(0, 1, 7), ivec3(0, 7, 10), ivec3(0, 10, 11),
+                                ivec3(1, 5, 9), ivec3(5, 11, 4), ivec3(11, 10, 2), ivec3(10, 7, 6), ivec3(7, 1, 8),
+                                ivec3(3, 9, 4), ivec3(3, 4, 2), ivec3(3, 2, 6), ivec3(3, 6, 8), ivec3(3, 8, 9),
+                                ivec3(4, 9, 5), ivec3(2, 4, 11), ivec3(6, 2, 10), ivec3(8, 6, 7), ivec3(9, 8, 1));
+
+void main() {
+    setup();
+    const uint id = gl_GlobalInvocationID.x;
+    if (id >= uint(G.white0.w)) return;
+    const vec4 s0 = Vec4Buf(G.whiteState).v[2 * id];
+    if (int(s0.w + 0.5) != 3) return;
+    const vec3  c   = s0.xyz;
+    const float r   = G.white3.z * (0.5 + hash3(uvec3(id, 0x2545f491u, 17u)).x);
+    const float phi = sampleCells(FloatBuf(G.surface), (c - gBox) / gH);
+    if (phi > -(r + 0.5 * gH)) return;
+    if (gSolids) {
+        vec3 sv;
+        if (solidSdf(c, sv) < r) return;
+    }
+    const uint first = atomicAdd(UintBuf(G.mcBlocks).v[2], 80u);
+    const uint cap   = G.mesh.x;
+    for (int f = 0; f < 20; ++f) {
+        const vec3 a = kIco[kFace[f].x], b = kIco[kFace[f].y], d = kIco[kFace[f].z];
+        const vec3 ab = normalize(a + b), bd = normalize(b + d), da = normalize(d + a);
+        const vec3 u[12] = vec3[](a, ab, da, b, bd, ab, d, da, bd, ab, bd, da);
+        for (int k = 0; k < 4; ++k) {
+            const uint slot = first + uint(4 * f + k);
+            if (slot >= cap) return;
+            const vec3 u0 = u[3 * k];
+            vec3       u1 = u[3 * k + 1], u2 = u[3 * k + 2];
+            if (dot(cross(u1 - u0, u2 - u0), u0 + u1 + u2) > 0.0) {// wound round the inward normals
+                const vec3 t = u1;
+                u1           = u2;
+                u2           = t;
+            }
+            mcWrite(3u * slot, c + r * u0, -u0);
+            mcWrite(3u * slot + 1u, c + r * u1, -u1);
+            mcWrite(3u * slot + 2u, c + r * u2, -u2);
+        }
+    }
+}

@@ -1842,7 +1842,9 @@ namespace threepp_py {
                      "G-buffer / swapchain extents, which exist only once a frame has run.\n\n"
                      "SYNC: render() -> sync_frame_interop() -> read the tensors -> next "
                      "render(). Host ordering is the only cross-API synchronization; there is "
-                     "no shared semaphore.\n\n"
+                     "no shared semaphore. The buffers hold zeros until the next render() "
+                     "copies into them. Inside canvas.animate, sync_frame_interop() ends the "
+                     "frame: render a HUD or pane before it.\n\n"
                      "SINGLE-BUFFERED: the tensors are live views of renderer memory that the "
                      "next render() overwrites. Clone what you need to keep.\n\n"
                      "INVALIDATION: a resize, render_scale, gbuffer MSAA or splat_depth_aov "
@@ -1869,7 +1871,8 @@ namespace threepp_py {
                 .def("read_gbuffer_aov_raw", &PyVulkanRenderer::read_gbuffer_aov_raw,
                      py::arg("aov"), py::arg("view") = 0u,
                      "The raw bytes of one G-buffer attachment of the last rendered frame as "
-                     "(H, W, bytes_per_pixel) uint8, or None. No decode: this is the host "
+                     "(H, W, bytes_per_pixel) uint8, or None. Inside canvas.animate the read "
+                     "ends the frame, as read_pixels() does. No decode: this is the host "
                      "readback the zero-copy frame-interop path is checked byte-for-byte "
                      "against. Applications want read_depth / read_instance_ids / "
                      "read_aovs_typed instead.")
@@ -2248,7 +2251,7 @@ namespace threepp_py {
                                            d["upload_seconds"] = s.uploadSeconds;
                                            return d;
                                        },
-                                       "What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory of the hierarchies and of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way) and standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback).")
+                                       "What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory the landed hierarchies hold now (hierarchy_bytes: one that was dropped or freed is not counted) and that of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way) and standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback).")
                 .def_property("cutout_ray_distance",
                               [](PyVulkanRenderer& r) { return r.native().cutoutRayDistance(); },
                               [](PyVulkanRenderer& r, float v) { r.native().setCutoutRayDistance(v); },

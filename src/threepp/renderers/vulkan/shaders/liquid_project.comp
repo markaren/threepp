@@ -1,0 +1,54 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// Subtract the pressure gradient across every face that touches water (air on the other side is p = 0 where the
+// surface lies between the two cells: surfaceTheta), which leaves each water cell's six faces with the divergence the
+// solve could not remove. A face between two air cells
+// holds no velocity (the extrapolation fills it); a wall's or a solid's keeps the solid's. Reads vel0, writes vel1.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+void main() {
+    setup();
+    const ivec3 t = gridThread();
+    if (!inFaces(t)) return;
+    const vec4 old   = Vec4Buf(G.vel0).v[faceIdx(t)];
+    UintBuf    T     = UintBuf(G.cells);
+    FloatBuf   Pr    = FloatBuf(G.pressure);
+    vec3       v     = vec3(0.0);
+    uint       flags = 0u;
+    for (int a = 0; a < 3; ++a) {
+        if (!faceExists(a, t)) continue;
+        float sv;
+        if (solidFace(a, t, sv)) {
+            v[a] = sv;
+            flags |= 1u << a;
+            continue;
+        }
+        // Both cells are in the grid, or one is the sea's beyond an open side (a closed side's face is a wall's).
+        const ivec3 b   = t - unitAxis(a);
+        const bool  bIn = inCells(b), tIn = inCells(t);
+        const bool  bW  = bIn ? T.v[cellIdx(b)] == 1u : seaWater(b);
+        const bool  tW  = tIn ? T.v[cellIdx(t)] == 1u : seaWater(t);
+        if (!bW && !tW) continue;
+        // A face the solids shut between two cells in the grid (the cut cells: faceOpen) carries the solid's
+        // velocity; the open share of any other, the water's.
+        if (bIn && tIn && faceOpen(a, t) <= 0.0) {
+            v[a] = faceSolid(a, t);
+            flags |= 1u << a;
+            continue;
+        }
+        // An air cell in the grid beside water stands at the surface's pressure (0, or with surface tension sigma
+        // times its curvature there), as the solve had it.
+        const float pb = !bW ? (bIn && tIn ? airPressure(cellIdx(t), cellIdx(b)) : 0.0) : (bIn ? Pr.v[cellIdx(b)] : seaPressure(b));
+        const float pt = !tW ? (bIn && tIn ? airPressure(cellIdx(b), cellIdx(t)) : 0.0) : (tIn ? Pr.v[cellIdx(t)] : seaPressure(t));
+        // Between water and air in the grid the gradient runs over the share of the cell to the surface
+        // (surfaceTheta), as the solve had it.
+        float span = 1.0;
+        if (bIn && tIn && bW != tW) span = bW ? surfaceTheta(cellIdx(b), cellIdx(t)) : surfaceTheta(cellIdx(t), cellIdx(b));
+        v[a] = old[a] - (pt - pb) / (gH * span);
+        flags |= 1u << a;
+    }
+    Vec4Buf(G.vel1).v[faceIdx(t)] = vec4(v, float(flags));
+}

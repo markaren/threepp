@@ -6,6 +6,7 @@
 #include "threepp/renderers/gl/GLAttributes.hpp"
 #include "threepp/renderers/gl/GLGeometries.hpp"
 #include "threepp/renderers/gl/GLInfo.hpp"
+#include "threepp/utils/TypeCast.hpp"
 
 #ifndef __EMSCRIPTEN__
 #include <glad/glad.h>
@@ -71,7 +72,7 @@ struct GLObjects::Impl {
             updateMap_[geometry] = frame;
         }
 
-        if (auto instancedMesh = object->as<InstancedMesh>()) {
+        if (auto instancedMesh = utils::typeCast<InstancedMesh>(object)) {
 
             if (!object->hasEventListener("dispose", onInstancedMeshDispose)) {
 

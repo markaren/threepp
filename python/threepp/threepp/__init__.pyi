@@ -353,7 +353,7 @@ class Articulation:
         """
     def set_joint_positions(self, positions: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
         """
-        Set all joint positions (DOF order) and zero velocities — e.g. place a cart-pole hanging straight down for a swing-up demo. One value per DOF; any other length raises ValueError.
+        Set all joint positions (in add_link order, as joint_positions reads them) and zero velocities — e.g. place a cart-pole hanging straight down for a swing-up demo. One value per DOF; any other length raises ValueError.
         """
     @property
     def drive_limits_are_forces(self) -> bool:
@@ -9014,7 +9014,7 @@ class ParticleField(Mesh):
             ...
     class GridSmoke:
         """
-        An Eulerian smoke solved on the device over the field's DensityRepr box: the velocity on the cells' faces, MacCormack advection, vorticity confinement and a Jacobi pressure projection. Make one with ParticleField.create_grid_smoke and set `time` (the application's clock, seconds) every frame; the renderer runs the whole steps owed since the last frame. Sources, colliders and boxes are in WORLD space. FIRE: a source's `fuel` burns where the air is hot enough and has oxygen left, turning into heat, soot and gas (the burn parameters below); with density_repr.emissive_intensity > 0 the soot glows at the solver's own temperature. Vulkan only.
+        An Eulerian smoke solved on the device over the field's DensityRepr box: the velocity on the cells' faces, MacCormack advection, vorticity confinement and a Jacobi pressure projection, the air on half as many cells per axis as the smoke. Make one with ParticleField.create_grid_smoke and set `time` (the application's clock, seconds) every frame; the renderer runs the whole steps owed since the last frame. Sources, colliders and boxes are in WORLD space. FIRE: a source's `fuel` burns where the air is hot enough and has oxygen left, turning into heat, soot and gas (the burn parameters below); with density_repr.emissive_intensity > 0 the soot glows at the solver's own temperature. Vulkan only.
         """
         class Box:
             """
@@ -9070,7 +9070,7 @@ class ParticleField(Mesh):
             @property
             def force(self) -> Vector3:
                 """
-                N pushed into the air in the ball (of GridSmoke.AIR_DENSITY), spread by the same weight as the rates: the air leaves with this momentum however fast it crosses. A fan, a rotor (thrust T pushes its air with -T along the rotor's axis; the wake is then the solver's), a nozzle. The weight is heaviest at the centre: for a rotor of radius R a ball of about 1.7 R makes momentum theory's far wake, 2 sqrt(T / (2 rho pi R^2)). Give the ball a few cells of radius; force inside a collider or a wall is lost.
+                N pushed into the air in the ball (of GridSmoke.AIR_DENSITY), spread by the same weight as the rates: the air leaves with this momentum however fast it crosses. A fan, a rotor (thrust T pushes its air with -T along the rotor's axis; the wake is then the solver's), a nozzle. The weight is heaviest at the centre: for a rotor of radius R a ball of about 1.7 R makes momentum theory's far wake, 2 sqrt(T / (2 rho pi R^2)). Give the ball a few air cells (two voxels each) of radius; force inside a collider or a wall is lost.
                 """
             @force.setter
             def force(self, arg0: Vector3) -> None:
@@ -9481,9 +9481,9 @@ class ParticleField(Mesh):
         Create a field at its FINAL capacity (never resized — see Config.capacity). Raises ValueError on capacity == 0.
         """
     @staticmethod
-    def create_grid_smoke(center: Vector3, half_extent: Vector3, resolution: typing.SupportsInt | typing.SupportsIndex = 96) -> ParticleField:
+    def create_grid_smoke(center: Vector3, half_extent: Vector3, resolution: typing.SupportsInt | typing.SupportsIndex = 192) -> ParticleField:
         """
-        A field whose density is a smoke solved on the device (see GridSmoke) over the world box center +- half_extent, `resolution` cells per axis (latched at the first frame; 96 is a good plume, 128 a hero shot, 256 about 1 GB). The box, albedo, phase function and the glow's intensity stay in density_repr. Vulkan only.
+        A field whose density is a smoke solved on the device (see GridSmoke) over the world box center +- half_extent, `resolution` smoke cells per axis over half as many air cells (latched at the first frame; 192 is a good plume, 256 a hero shot at about 0.6 GB). The box, albedo, phase function and the glow's intensity stay in density_repr. Vulkan only.
         """
     def __repr__(self) -> str:
         ...
@@ -15277,7 +15277,7 @@ class VulkanRenderer:
     @property
     def virtualized_stats(self) -> dict:
         """
-        What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory of the hierarchies and of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way) and standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback).
+        What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory the landed hierarchies hold now (hierarchy_bytes: one that was dropped or freed is not counted) and that of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way) and standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback).
         """
 class WaterProperties:
     """

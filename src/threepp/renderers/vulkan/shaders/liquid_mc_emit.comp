@@ -1,0 +1,78 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "liquid_common.glsl"
+
+// THE SURFACE AS A MESH, 2 of 3: each cube writes its triangles from its first one (mcOffset plus its block's, from
+// the scan) into the mesh: a vertex where the distance crosses zero along a cube edge, its normal the distance's
+// gradient there (outward), each triangle wound counter-clockwise seen from outside (the glass path traces the
+// water's chord and needs to know which side is in). Triangles past the mesh's capacity are cut.
+
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+const ivec2 kMcEdge[12] = ivec2[](ivec2(0, 1), ivec2(1, 2), ivec2(2, 3), ivec2(3, 0), ivec2(4, 5), ivec2(5, 6),
+                                  ivec2(6, 7), ivec2(7, 4), ivec2(0, 4), ivec2(1, 5), ivec2(2, 6), ivec2(3, 7));
+
+void main() {
+    setup();
+    const ivec3 q = gridThread();
+    if (any(greaterThanEqual(q, gRes + 1))) return;
+    const int  ci = mcCubeIdx(q);
+    const uint n  = UintBuf(G.mcCount).v[ci];
+    if (n == 0u) return;
+    const uint first = UintBuf(G.mcOffset).v[ci] + UintBuf(G.mcBlocks).v[4u + uint(ci) / 1024u];
+    const uint cap   = G.mesh.x;
+    if (first >= cap) return;
+
+    float v[8];
+    vec3  g[8];
+    uint  cube = 0u;
+    for (int i = 0; i < 8; ++i) {
+        const ivec3 p = q + kMcCorner[i];
+        v[i]          = mcPhi(p);
+        if (v[i] < 0.0) cube |= 1u << i;
+        g[i] = vec3(mcPhi(p + ivec3(1, 0, 0)) - mcPhi(p - ivec3(1, 0, 0)),
+                    mcPhi(p + ivec3(0, 1, 0)) - mcPhi(p - ivec3(0, 1, 0)),
+                    mcPhi(p + ivec3(0, 0, 1)) - mcPhi(p - ivec3(0, 0, 1)));
+    }
+    vec3 vp[12], vn[12];
+    for (int e = 0; e < 12; ++e) {
+        const int a = kMcEdge[e].x, b = kMcEdge[e].y;
+        if ((v[a] < 0.0) == (v[b] < 0.0)) {
+            vp[e] = vec3(0.0);
+            vn[e] = vec3(0.0, 1.0, 0.0);
+            continue;
+        }
+        const float d  = v[b] - v[a];
+        const float t  = abs(d) > 1e-12 ? clamp(-v[a] / d, 0.0, 1.0) : 0.5;
+        vp[e]          = mix(mcCornerPos(q + kMcCorner[a]), mcCornerPos(q + kMcCorner[b]), t);
+        const vec3  gn = mix(g[a], g[b], t);
+        const float l  = length(gn);
+        vn[e]          = l > 1e-12 ? gn / l : vec3(0.0, 1.0, 0.0);
+        // The water's side against a solid (the cut a quarter of a cell into it, mcPhi) faces as the solid does, the
+        // way into it: there the distance's differences a cell either side reach through a thin wall (a glass's is two
+        // or three cells) past its middle, where the wall's distance folds back, at the cells' stairs, and a curved
+        // wall's water, seen through it, stood in terraces. Off the cut, over the smooth maximum's width, the water's
+        // own surface takes over.
+        if (gSolids) {
+            vec3        sv;
+            const float cut = 1.0 - smoothstep(0.0, 0.75 * gH, abs(solidSdf(vp[e], sv) + 0.25 * gH));
+            if (cut > 0.0) vn[e] = normalize(mix(vn[e], -solidNormal(vp[e]), cut));
+        }
+    }
+    IntBuf T = IntBuf(G.mcTri);
+    for (uint k = 0u; k < n; ++k) {
+        const uint slot = first + k;
+        if (slot >= cap) break;
+        const int base = int(cube) * 16 + int(3u * k);
+        const int e0 = T.v[base];
+        int       e1 = T.v[base + 1], e2 = T.v[base + 2];
+        if (dot(cross(vp[e1] - vp[e0], vp[e2] - vp[e0]), vn[e0] + vn[e1] + vn[e2]) < 0.0) {
+            const int t = e1;
+            e1          = e2;
+            e2          = t;
+        }
+        mcWrite(3u * slot, vp[e0], vn[e0]);
+        mcWrite(3u * slot + 1u, vp[e1], vn[e1]);
+        mcWrite(3u * slot + 2u, vp[e2], vn[e2]);
+    }
+}

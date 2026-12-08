@@ -297,6 +297,9 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # The shading normals of a displaced mesh (DisplacedNormals): they follow
     # the displaced surface, stay smooth across seams and hard at creases. CPU only.
     add_test_executable(DisplacedNormals_test)
+    # The ocean's traced patch triangles (water::lod::rtPatch): the drawn patch's
+    # border, so the rays find no crack between levels. CPU only.
+    add_test_executable(OceanLodProxy_test)
     # SPIR-V binding reflection against the embedded shaders; CPU only.
     add_test_executable(SpirvReflect_test)
     target_include_directories(SpirvReflect_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
@@ -327,6 +330,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # smoke, walls keep their two sides apart, a symmetric plume stays symmetric,
     # still solids move nothing, and the plume does not depend on the grid.
     add_vulkan_test(VulkanGridSmoke_test)
+
+    # ParticleField::GridLiquid's bodies (a closed mesh the water meets as it is), measured on the solver's own state
+    # (readGridLiquid) against the shapes' exact distances: no water inside a still torus and its hole full, and none
+    # inside a ball driven through the water a cell a step.
+    add_vulkan_test(VulkanGridLiquid_test)
 
     # BillboardRepr::softDistance: a sprite through the ground fades into it
     # instead of being cut along a line, off is unchanged, and a sprite with
