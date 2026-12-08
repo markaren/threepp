@@ -42,10 +42,12 @@
 
 #include "tiny_png.hpp"
 
+#include <algorithm>
 #include <any>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -56,6 +58,13 @@ using namespace threepp;
 using Catch::Matchers::WithinAbs;
 
 namespace {
+
+    std::vector<unsigned char> fileBytes(const std::filesystem::path& path) {
+
+        std::ifstream in(path, std::ios::binary);
+        return std::vector<unsigned char>{std::istreambuf_iterator<char>(in),
+                                          std::istreambuf_iterator<char>()};
+    }
 
     template<class T = Object3D>
     T* findByUuid(Object3D& root, const std::string& uuid) {
@@ -1351,6 +1360,275 @@ TEST_CASE("A REFERENCED image comes back the same way up it went in") {
     REQUIRE(parsedMaterial->map != nullptr);
 
     CHECK(parsedMaterial->map->image().data<unsigned char>() == original);
+}
+
+TEST_CASE("A document that references its textures saves the same text after a load") {
+
+    // A loaded texture did not get the path it was read from back, so the
+    // second save could not reference it: it embedded a PNG instead.
+    const auto dir = std::filesystem::temp_directory_path() / "threepp-objectloader-resave-test";
+    std::filesystem::create_directories(dir);
+    const auto file = dir / "rows.ppm";
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << "P6\n2 2\n255\n";
+        const unsigned char rows[] = {
+                255, 0, 0, /**/ 255, 0, 0,
+                0, 0, 255, /**/ 0, 0, 255,
+        };
+        out.write(reinterpret_cast<const char*>(rows), sizeof(rows));
+    }
+
+    auto material = MeshStandardMaterial::create();
+    material->map = TextureLoader().load(file);
+    REQUIRE(material->map != nullptr);
+    auto mesh = Mesh::create(BoxGeometry::create(), material);
+
+    ObjectExporterOptions options;
+    options.images = ImageStorage::Reference;
+    ObjectExporter exporter;
+    const auto first = exporter.toJson(*mesh, options);
+    REQUIRE(first.find("data:image") == std::string::npos);
+
+    ObjectLoader loader;
+    auto loaded = loader.parse(first);
+    REQUIRE(loaded != nullptr);
+    const auto second = exporter.toJson(*loaded, options);
+
+    CHECK(exporter.warnings().empty());
+    CHECK(first == second);
+}
+
+TEST_CASE("An HDR environment keeps its floats through a save and a load") {
+
+    // The exporter clamped a float texture to an 8-bit PNG, or referenced or
+    // copied its .hdr, and the loader decoded every image to 8 bits while it
+    // restored the float type beside them.
+    const auto dir = std::filesystem::temp_directory_path() / "threepp-objectloader-hdr-test";
+    std::filesystem::create_directories(dir);
+    const auto file = dir / "sky.hdr";
+    {
+        // Radiance RGBE, flat (a row under 8 pixels is never run-length coded):
+        // each value is its byte times 2^(exponent - 136).
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 2\n";
+        const unsigned char rgbe[] = {
+                128, 64, 32, 130, /**/ 200, 100, 50, 129,// top row in the file
+                64, 128, 255, 131, /**/ 10, 20, 30, 136, // bottom row
+        };
+        out.write(reinterpret_cast<const char*>(rgbe), sizeof(rgbe));
+    }
+
+    auto environment = TextureLoader().load(file);
+    REQUIRE(environment != nullptr);
+    REQUIRE(environment->type == Type::Float);
+    REQUIRE(environment->image().isFloat());
+    const std::vector<float> original = environment->image().data<float>();
+    REQUIRE(original.size() == 2 * 2 * 4);
+    // The file's bottom row comes first, and its values are above 1: an 8-bit
+    // copy clips them.
+    CHECK(original[0] == 2.0f);
+    CHECK(original[1] == 4.0f);
+    CHECK(original[2] == 7.96875f);
+    CHECK(original[12] == 1.5625f);
+
+    auto scene = Scene::create();
+    scene->environment = environment;
+
+    const auto check = [&](const std::shared_ptr<Object3D>& loaded) {
+        REQUIRE(loaded != nullptr);
+        auto* back = loaded->as<Scene>();
+        REQUIRE(back != nullptr);
+        REQUIRE(back->environment != nullptr);
+        CHECK(back->environment->type == Type::Float);
+        REQUIRE(back->environment->image().isFloat());
+        CHECK(back->environment->image().data<float>() == original);
+    };
+
+    SECTION("embedded") {
+        ObjectExporter exporter;
+        const auto text = exporter.toJson(*scene);
+        CHECK(exporter.warnings().empty());
+
+        ObjectLoader loader;
+        auto loaded = loader.parse(text);
+        check(loaded);
+        CHECK(exporter.toJson(*loaded) == text);
+    }
+
+    SECTION("referenced") {
+        ObjectExporterOptions options;
+        options.images = ImageStorage::Reference;
+        ObjectExporter exporter;
+        const auto text = exporter.toJson(*scene, options);
+        REQUIRE(text.find("data:") == std::string::npos);
+
+        ObjectLoader loader;
+        check(loader.parse(text));
+    }
+
+    SECTION("in an archive") {
+        const auto path = dir / "sky.tpz";
+        ObjectExporter exporter;
+        exporter.save(*scene, path);
+
+        ObjectLoader loader;
+        check(loader.load(path));
+    }
+}
+
+TEST_CASE("A float texture made in memory keeps its values through a save and a load") {
+
+    // No file and no encoded bytes behind it, so the exporter has to encode the
+    // pixels: as a PNG it clamped them to 8 bits, silently, and the load then
+    // tagged those 8-bit pixels with the float type the document gave.
+    const auto dir = std::filesystem::temp_directory_path() / "threepp-objectloader-float-test";
+    std::filesystem::create_directories(dir);
+
+    const auto roundTrip = [&](const std::shared_ptr<Texture>& texture, bool archive) {
+        auto material = MeshStandardMaterial::create();
+        material->map = texture;
+        auto scene = Scene::create();
+        scene->add(Mesh::create(BoxGeometry::create(), material));
+
+        // and a save after the load writes what the first save did
+        ObjectExporter exporter;
+        ObjectLoader loader;
+        std::shared_ptr<Object3D> loaded;
+        if (archive) {
+            const auto first = dir / "float.tpz";
+            const auto second = dir / "float-again.tpz";
+            exporter.save(*scene, first);
+            CHECK(exporter.warnings().empty());
+            loaded = loader.load(first);
+            REQUIRE(loaded != nullptr);
+            exporter.save(*loaded, second);
+            CHECK(fileBytes(first) == fileBytes(second));
+        } else {
+            const auto first = exporter.toJson(*scene);
+            CHECK(exporter.warnings().empty());
+            loaded = loader.parse(first);
+            REQUIRE(loaded != nullptr);
+            CHECK(exporter.toJson(*loaded) == first);
+        }
+        std::shared_ptr<Texture> map;
+        loaded->traverse([&](Object3D& o) {
+            if (auto* m = o.materialAs<MeshStandardMaterial>(); m && m->map) map = m->map;
+        });
+        REQUIRE(map != nullptr);
+        return map;
+    };
+
+    SECTION("four channels, embedded") {
+        const std::vector<float> texels{0.25f, -1.5f, 2.f, 1.f, /**/ 1000.f, 0.125f, 3.75f, 0.5f};
+        auto texture = DataTexture::create(texels, 2, 1);
+        texture->type = Type::Float;
+
+        auto back = roundTrip(texture, false);
+        CHECK(back->type == Type::Float);
+        REQUIRE(back->image().isFloat());
+        CHECK(back->image().data<float>() == texels);
+    }
+
+    SECTION("three channels, in an archive") {
+        const std::vector<float> texels{0.25f, -1.5f, 2.f, /**/ 1000.f, 0.125f, 3.75f};
+        auto texture = DataTexture::create(texels, 1, 2);
+        texture->type = Type::Float;
+        texture->format = Format::RGB;
+
+        auto back = roundTrip(texture, true);
+        CHECK(back->type == Type::Float);
+        CHECK(back->format == Format::RGB);
+        REQUIRE(back->image().isFloat());
+        CHECK(back->image().data<float>() == texels);
+    }
+
+    SECTION("half floats, embedded") {
+        const std::vector<std::uint16_t> texels{0x3C00, 0x4000, 0xC200, 0x3800, /**/ 0x7BFF, 0x0001, 0x5640, 0x3C00};
+        auto texture = DataTexture::create(texels, 2, 1);
+        texture->type = Type::HalfFloat;
+
+        auto back = roundTrip(texture, false);
+        CHECK(back->type == Type::HalfFloat);
+        REQUIRE(back->image().isHalfFloat());
+        CHECK(back->image().data<std::uint16_t>() == texels);
+    }
+}
+
+TEST_CASE("A document that tags an 8-bit image as float loads it as 8 bits") {
+
+    // What a save of a float texture used to write: a PNG of its clamped pixels
+    // under the float type. Uploading those bytes as floats reads past them.
+    auto texture = DataTexture::create(std::vector<unsigned char>{10, 20, 30, 255}, 1, 1);
+    auto material = MeshStandardMaterial::create();
+    material->map = texture;
+    auto mesh = Mesh::create(BoxGeometry::create(), material);
+
+    auto text = ObjectExporter().toJson(*mesh);
+    const std::string from = "\"type\":1009";
+    const auto at = text.find(from);
+    REQUIRE(at != std::string::npos);
+    text.replace(at, from.size(), "\"type\":1015");
+
+    ObjectLoader loader;
+    auto parsed = loader.parse(text);
+    REQUIRE(parsed != nullptr);
+    auto* parsedMaterial = parsed->materialAs<MeshStandardMaterial>();
+    REQUIRE(parsedMaterial != nullptr);
+    REQUIRE(parsedMaterial->map != nullptr);
+    CHECK_FALSE(parsedMaterial->map->image().isFloat());
+    CHECK(parsedMaterial->map->type == Type::UnsignedByte);
+}
+
+TEST_CASE("A compressed texture keeps its blocks and mip levels through an embedded save") {
+
+    // Compressed blocks are not pixels: the exporter's PNG of them was either
+    // nothing (DXT1 has less than a byte per pixel) or noise.
+    const auto dir = std::filesystem::temp_directory_path() / "threepp-objectloader-dds-test";
+    std::filesystem::create_directories(dir);
+    const auto file = dir / "blocks.dds";
+    {
+        // 8x8 DXT1 with two levels: four 8-byte blocks, then one.
+        std::vector<unsigned char> dds(4 + 124 + 40, 0);
+        const auto put32 = [&dds](size_t offset, std::uint32_t v) { std::memcpy(dds.data() + offset, &v, 4); };
+        put32(0, 0x20534444u);// "DDS "
+        put32(4, 124);
+        put32(12, 8);
+        put32(16, 8);
+        put32(28, 2);
+        put32(76, 32);
+        put32(80, 0x00000004u);// DDPF_FOURCC
+        put32(84, 0x31545844u);// "DXT1"
+        for (size_t i = 0; i < 40; ++i) dds[128 + i] = static_cast<unsigned char>(i * 7 + 1);
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(dds.data()), static_cast<std::streamsize>(dds.size()));
+    }
+
+    auto texture = TextureLoader().load(file);
+    REQUIRE(texture != nullptr);
+    REQUIRE(texture->image().compressedFormat.has_value());
+    REQUIRE(texture->mipmaps().size() == 1);
+
+    auto material = MeshStandardMaterial::create();
+    material->map = texture;
+    auto mesh = Mesh::create(BoxGeometry::create(), material);
+
+    ObjectExporter exporter;
+    const auto text = exporter.toJson(*mesh);
+    CHECK(exporter.warnings().empty());
+
+    ObjectLoader loader;
+    auto parsed = loader.parse(text);
+    REQUIRE(parsed != nullptr);
+    auto* parsedMaterial = parsed->materialAs<MeshStandardMaterial>();
+    REQUIRE(parsedMaterial != nullptr);
+    REQUIRE(parsedMaterial->map != nullptr);
+    const auto& back = *parsedMaterial->map;
+    REQUIRE(back.images().size() == 1);
+    CHECK(back.image().compressedFormat == texture->image().compressedFormat);
+    CHECK(back.image().data<unsigned char>() == texture->image().data<unsigned char>());
+    REQUIRE(back.mipmaps().size() == 1);
+    CHECK(back.mipmaps().front().data<unsigned char>() == texture->mipmaps().front().data<unsigned char>());
 }
 
 TEST_CASE("Node placements save the same text after a load") {

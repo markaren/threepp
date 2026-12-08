@@ -132,13 +132,6 @@ namespace threepp {
         // When this is set, it checks every frame if the object is in the frustum of the camera before rendering the object.
         // If set to false the object gets rendered every frame even if it is not in the frustum of the camera. Default is true.
         bool frustumCulled = true;
-        // Opt-out for the renderer's automatic mesh LOD (Vulkan setAutoLod).
-        // Set false on meshes that manage their own level of detail (e.g.
-        // TileTerrain quadtree tiles) — stacking automatic simplification on
-        // top of system-managed LOD flattens shading against neighbours at
-        // other levels for little performance return. Default is true
-        // (checked on the mesh itself, not inherited).
-        bool autoLod = true;
         // Renderer hint (Vulkan) for a mesh that waits hidden to be shown: a
         // brake light, a muzzle flash. A mesh that has been drawn keeps its
         // renderer entries while hidden, so hiding and showing it again costs
@@ -381,10 +374,16 @@ namespace threepp {
 
         virtual void copy(const Object3D& source, bool recursive = true);
 
+        // True for a child this object builds for itself (an arrow's shaft, an
+        // emitter's particle mesh). copy() leaves such children out, since the
+        // copy builds its own.
+        [[nodiscard]] virtual bool isOwnPart(const Object3D& /*child*/) const { return false; }
+
         template<class T = Object3D>
         std::shared_ptr<T> clone(bool recursive = true) {
 
             auto clone = createDefault();
+            checkCloneType(*this, *clone);
             clone->copy(*this, recursive);
 
             return std::dynamic_pointer_cast<T>(clone);
@@ -430,6 +429,9 @@ namespace threepp {
         }
 
     private:
+        // Warns when createDefault built another type than the source's.
+        static void checkCloneType(const Object3D& source, const Object3D& clone);
+
         inline static std::atomic<unsigned int> _object3Did{0};
         inline static std::atomic<uint64_t> structureCounter_{0};
         uint64_t structureVersion_ = 0;

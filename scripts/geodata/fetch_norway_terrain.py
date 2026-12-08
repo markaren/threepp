@@ -43,9 +43,9 @@ import tifffile
 from pyproj import Transformer
 
 # --------------------------------------------------------------------------
-# Packs are written to the repo's (gitignored) geodata/ root by default -- the
-# same place examples/extras/terrain/norway_terrain.cpp reads them from as
-# PROJECT_FOLDER/geodata/<name>. --out overrides it.
+# Packs are written to the repo's (gitignored) geodata/ root by default, where
+# vulkan_aov_audit --scene fjord --terrain geodata/<name> reads them. --out
+# overrides it.
 # --------------------------------------------------------------------------
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_OUT = os.path.join(REPO_ROOT, "geodata")

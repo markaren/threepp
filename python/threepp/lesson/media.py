@@ -102,10 +102,13 @@ class FramePipe:
 class Film(FramePipe):
     """Frames -> H.264 mp4 through an ffmpeg pipe. Written to <path>.part.mp4 and renamed by
     `close()`; as a context manager, closed when the block ends and aborted (the part file
-    removed) when it raises. `audio`: a WAV muxed in as AAC, starting `audio_offset` seconds
-    into it."""
+    removed) when it raises. `audio`: a sound file muxed in as AAC, starting `audio_offset` seconds
+    into it. `audio_delay`: seconds of silence before it starts (a voice that comes in after the
+    picture); the silence is part of the track, so every player keeps it (a start offset on the
+    stream is ignored by some)."""
 
-    def __init__(self, path, width, height, fps=60, crf=16, preset="slow", threads=0, audio=None, audio_offset=0.0):
+    def __init__(self, path, width, height, fps=60, crf=16, preset="slow", threads=0, audio=None, audio_offset=0.0,
+                 audio_delay=0.0):
         exe = ffmpeg_exe()
         if exe is None:
             raise RuntimeError('Film needs ffmpeg: pip install imageio-ffmpeg (or "threepp[lesson]"), or put an '
@@ -115,8 +118,10 @@ class Film(FramePipe):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         cmd = rawvideo_args(exe, width, height, fps)
         if audio:
-            cmd += ["-ss", f"{audio_offset:.3f}", "-i", audio, "-map", "0:v", "-map", "1:a",
-                    "-c:a", "aac", "-b:a", "192k", "-shortest"]
+            cmd += ["-ss", f"{audio_offset:.3f}", "-i", audio, "-map", "0:v", "-map", "1:a"]
+            if audio_delay > 0:
+                cmd += ["-af", f"adelay={int(round(audio_delay * 1000))}:all=1"]
+            cmd += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
         cmd += ["-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-pix_fmt", "yuv420p",
                 "-profile:v", "high", "-movflags", "+faststart", "-color_primaries", "bt709",
                 "-color_trc", "bt709", "-colorspace", "bt709"]

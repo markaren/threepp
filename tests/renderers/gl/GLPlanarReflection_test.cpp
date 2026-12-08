@@ -9,6 +9,8 @@
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/renderers/PlanarReflection.hpp"
 
+#include <stdexcept>
+
 using namespace gltest;
 
 namespace {
@@ -63,6 +65,21 @@ TEST_CASE("PlanarReflection: a mesh that is not frustum culled is never left out
     CHECK(mirror.culled() == 0);
 }
 
+TEST_CASE("PlanarReflection: a pass without a far limit leaves what an earlier pass left out alone", "[reflection]") {
+
+    Mirror mirror;
+    auto far = boxAt(-500.f);
+    mirror.scene->add(far);
+    REQUIRE(mirror.culled() == 1);
+
+    // Its owner hides it after that pass. A pass with no far limit must not show it
+    // again: the object it would have touched may as well be gone by then.
+    far->visible = false;
+    mirror.reflection.options.farDistance = 0.f;
+    CHECK(mirror.culled() == 0);
+    CHECK_FALSE(far->visible);
+}
+
 TEST_CASE("PlanarReflection: an instanced mesh is judged by where its instances are", "[reflection]") {
 
     // The mesh's own origin is 200 m away; its one instance is moved back to the middle of the scene.
@@ -85,4 +102,45 @@ TEST_CASE("PlanarReflection: an instanced mesh is judged by where its instances 
         instanced->setMatrixAt(0, further);
         CHECK(mirror.culled() == 1);
     }
+}
+
+TEST_CASE("PlanarReflection: a throw from inside its render puts back what it set aside", "[reflection]") {
+
+    Mirror mirror;
+    auto water = boxAt(0.f);// the mesh that reads the mirror, hidden from it
+    mirror.reflection.hidden.push_back(water.get());
+    mirror.scene->add(water);
+    auto far = boxAt(-500.f);// left out by the far limit
+    mirror.scene->add(far);
+    mirror.scene->background = Color(0x336699);
+
+    auto failing = boxAt(-10.f);
+    bool armed = true;
+    failing->onBeforeRender = RenderCallback([&](void*, Object3D*, Camera*, BufferGeometry*, Material*, std::optional<GeometryGroup>) {
+        if (armed) {
+            armed = false;
+            throw std::runtime_error("onBeforeRender failed");
+        }
+    });
+    mirror.scene->add(failing);
+
+    mirror.renderer.setClearColor(Color(0x204060), 0.5f);
+    mirror.scene->updateMatrixWorld(true);
+    CHECK_THROWS(mirror.reflection.render(mirror.renderer, *mirror.scene, *mirror.camera));
+    CHECK_FALSE(armed);
+
+    CHECK(water->visible);
+    CHECK(far->visible);
+    CHECK(mirror.scene->background.isColor());
+    CHECK(mirror.renderer.getRenderTarget() == nullptr);
+    CHECK(mirror.renderer.shadowMap().autoUpdate);
+    Color clearColor;
+    mirror.renderer.getClearColor(clearColor);
+    CHECK(clearColor.equals(Color(0x204060)));
+    CHECK(mirror.renderer.getClearAlpha() == 0.5f);
+
+    // The next pass runs whole.
+    CHECK(mirror.culled() == 1);
+    CHECK(water->visible);
+    CHECK(far->visible);
 }

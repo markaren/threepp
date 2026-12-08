@@ -124,6 +124,12 @@ namespace threepp {
         /// backends to present, analogous to glfwSwapBuffers for GL.
         void setFrameEndCallback(std::function<void()> callback);
 
+        /// Register a callback asked when the window requests to close (its
+        /// close button, Alt+F4, or Escape with exitOnKeyEscape): return false
+        /// to keep the canvas open, e.g. to ask about unsaved work first.
+        /// close() is not asked.
+        void setCloseRequestCallback(std::function<bool()> callback);
+
         /// Reveal a window that was created hidden, once there is something to
         /// show in it. A Vulkan canvas starts hidden (see initWindow): device
         /// and pipeline setup takes long enough that a visible-but-blank window

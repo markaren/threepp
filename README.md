@@ -38,13 +38,17 @@ controls, material fixes, the newer post-processing passes).
 **Rendering beyond three.js**
 
 * A deferred Vulkan renderer: raster G-buffer, ray-traced shadows (or cascaded shadow maps), reflections,
-  AO and probe GI, volumetric fog, denoising and TAA, DLSS and FSR 3.1 upscaling, automatic mesh LOD,
+  AO and probe GI, volumetric fog, denoising and TAA, DLSS and FSR 3.1 upscaling,
   GPU occlusion culling, and a path tracer that renders the same scene as a reference still
 * `Ocean` (Vulkan): three-cascade FFT water with foam, wind, JONSWAP fetch and an underwater view
 * `ParticleField` (Vulkan): GPU particles for fire, smoke, snow, rain and physics-coupled grains,
   drawn as meshes or billboards, or marched as participating media
 * Gaussian splatting: `SplatCloud` renders `.ply` and SOG scans on both backends, and a scan can be
   baked into a triangle surface for physics and sensors ([doc/vulkan_splats.md](doc/vulkan_splats.md))
+* Virtualized geometry (Vulkan): static meshes of tens of thousands of triangles or more are cut into
+  clusters with a hierarchy of simplified levels, and the primary view draws, from a GPU cull, the clusters in
+  its frustum at about a pixel of error: the triangles drawn follow the pixels, not the scene
+  ([doc/vulkan_virtualized_geometry.md](doc/vulkan_virtualized_geometry.md))
 
 **Simulation and perception**
 
@@ -78,8 +82,9 @@ controls, material fixes, the newer post-processing passes).
 ![The threepp scene editor](doc/screenshots/bistro_editor.png)
 
 * **`threepp_editor`**: viewport, hierarchy, inspector, undo/redo and a PhysX-backed Play mode, with
-  Python behaviour scripts. Scenes save as plain three.js JSON with the editor's data in `userData`,
-  so they also run in an ordinary threepp program. Prebuilt for Windows: `pip install threepp-editor`.
+  Python behaviour scripts. Scenes save as a single-file `.tpz` archive (or export as three.js JSON)
+  with the editor's data in `userData`, and `ObjectLoader` reads both, so they also run in an
+  ordinary threepp program. Prebuilt for Windows: `pip install threepp-editor`.
   See [doc/editor.md](doc/editor.md).
 * **`threepp_player`**: the same play runtime, headless, for CI and batch episodes. See [doc/player.md](doc/player.md).
 
@@ -271,10 +276,10 @@ to a rendered image that can be captured headless and judged.
 
 <table>
 <tr>
-<td align="center" colspan="2"><img src="doc/screenshots/norvasundet_volvo_pt.jpg" width="826" alt="A path-traced Volvo S90 on a museum quay in Ålesund"><br><em>Vulkan, path traced: a Volvo S90 on the Sunnmøre Museum's stone apron in the Ålesund waterfront twin, with the museum's red halls, the timber quay and the bridge over the strait under a low sun; the same scene the deferred renderer draws, traced to 2048 samples as a reference still (the scene is not in the repository)</em></td>
+<td align="center" colspan="2"><img src="doc/screenshots/crazyflie_workbench_pt.jpg" width="826" alt="A path-traced Crazyflie 2.1 on a workbench beside a desk fan"><br><em>Vulkan, path traced: a Crazyflie 2.1 back on a boat-shed workbench after a flight on its real firmware, the desk fan that pushed it still streaming its ribbons; the last frame of a film, traced to 4104 samples (the scene and the flight are not in the repository; drone model by Bitcraze, MIT)</em></td>
 </tr>
 <tr>
-<td align="center" colspan="2"><img src="doc/screenshots/pine_forest.jpg" width="826" alt="A drone flying low through a pine forest"><br><em>Vulkan: a Norwegian pine forest, scanned trees placed by a stand simulation as instanced meshes, grass and heath on the floor, and a drone low over the ground (the scene is not in the repository)</em></td>
+<td align="center" colspan="2"><img src="doc/screenshots/runde_puffin.jpg" width="826" alt="A puffin on a rock below Runde lighthouse"><br><em>Vulkan, path traced and graded afterwards: a puffin below Runde lighthouse, the bird modelled in code feather by feather, the headland built on 1 m terrain with scanned rock and sky (the scene is not in the repository; terrain © Kartverket, CC BY 4.0; buildings © OpenStreetMap contributors; scans from Poly Haven, CC0)</em></td>
 </tr>
 <tr>
 <td align="center"><img src="doc/screenshots/rover_sand.jpg" width="400" alt="Rover on a sand slope"><br><em>Vulkan and Warp: a rover climbs loose sand in GPU grains, with slip plotted against tilt-bed data (<a href="python/examples/rover">rover</a>)</em></td>

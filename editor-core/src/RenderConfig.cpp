@@ -178,9 +178,6 @@ RenderConfig RenderConfig::capture(const Renderer& renderer) {
     }
 
     config.occlusionCulling = vk->occlusionCulling();
-    config.autoLod = vk->autoLod();
-    config.autoLodError = vk->autoLodError();
-    config.normalMapToksvig = vk->normalMapToksvig();
 #endif
 
     return config;
@@ -295,9 +292,6 @@ void RenderConfig::apply(Renderer& renderer) const {
     }
 
     if (occlusionCulling != now.occlusionCulling) vk->setOcclusionCulling(occlusionCulling);
-    if (autoLod != now.autoLod) vk->setAutoLod(autoLod);
-    if (autoLodError != now.autoLodError) vk->setAutoLodError(autoLodError);
-    if (normalMapToksvig != now.normalMapToksvig) vk->setNormalMapToksvig(normalMapToksvig);
 #endif
 }
 
@@ -371,9 +365,6 @@ std::string RenderConfig::encode(const RenderConfig& base) const {
     putFloat("cloudevolve", cloudEvolve, base.cloudEvolve);
 
     putBool("occlusion", occlusionCulling, base.occlusionCulling);
-    putBool("autolod", autoLod, base.autoLod);
-    putFloat("lodpx", autoLodError, base.autoLodError);
-    putBool("toksvig", normalMapToksvig, base.normalMapToksvig);
 
     return out;
 }
@@ -486,12 +477,6 @@ RenderConfig RenderConfig::decode(const std::string& text, const RenderConfig& b
 
         } else if (key == "occlusion") {
             config.occlusionCulling = toBool(value, config.occlusionCulling);
-        } else if (key == "autolod") {
-            config.autoLod = toBool(value, config.autoLod);
-        } else if (key == "lodpx") {
-            config.autoLodError = toFloat(value, config.autoLodError);
-        } else if (key == "toksvig") {
-            config.normalMapToksvig = toBool(value, config.normalMapToksvig);
         }
         // Unknown keys ignored on purpose: a document written by a newer
         // editor still loads here.

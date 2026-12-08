@@ -20,6 +20,8 @@ namespace threepp {
 
     protected:
         GridHelper(unsigned int size, unsigned int divisions, const Color& color1, const Color& color2);
+
+        std::shared_ptr<Object3D> createDefault() override;
     };
 
 }// namespace threepp

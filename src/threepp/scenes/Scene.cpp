@@ -27,6 +27,7 @@ void Scene::copy(const Object3D& source, bool recursive) {
         environmentIntensity = s->environmentIntensity;
         environmentRotation.copy(s->environmentRotation);
         overrideMaterial = s->overrideMaterial;
+        wind = s->wind;
         autoUpdate = s->autoUpdate;
     }
 }

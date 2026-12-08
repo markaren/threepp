@@ -206,3 +206,43 @@ def test_bodies_added_in_bulk_keep_the_world_alive():
     del statics
     _a_world_is_gone_and_a_new_one_can_be_made(world_ref)
     assert owners  # the meshes outlive the world: the world only borrows them
+
+
+@needs_physx
+def test_close_lets_a_world_go_whose_callback_captures_a_body():
+    # A substep callback lives in C++: a closure over a body, which keeps its world alive, tied
+    # the world to itself where the garbage collector cannot see, and no new world could be made.
+    world = tp.PhysxWorld()
+    body = world.add(_a_box())
+    heights = []
+    world.on_pre_substep(lambda dt: heights.append(body.position.y))
+    world.step(1.0 / 60.0)
+    assert len(heights) == 1
+    world_ref = weakref.ref(world)
+    world.close()
+    world.step(1.0 / 60.0)
+    assert len(heights) == 1, "a closed world still calls its callbacks"
+    del world, body
+    _a_world_is_gone_and_a_new_one_can_be_made(world_ref)
+
+
+@needs_physx
+def test_a_registered_load_cell_does_not_keep_its_world_alive():
+    # world -> registered sensor -> articulation -> world was a keep_alive cycle
+    def build():
+        world = tp.PhysxWorld(gravity=tp.Vector3(0, 0, 0))
+        articulation = world.create_articulation(fixed_base=True)
+        base = articulation.add_link(_a_box())
+        arm = _a_box()
+        link = articulation.add_link(arm, parent=base, axis=(0, 0, 1), anchor=(0, 0, 0))
+        articulation.finalize()
+        sensor = tp.ForceTorqueSensor(arm, articulation, link)
+        world.register_sensor(sensor)
+        world.step(1.0 / 60.0)
+        assert sensor.available > 0
+        return weakref.ref(world), sensor
+
+    world_ref, sensor = build()
+    assert _alive({"world": world_ref}) == ["world"], "the world was collected under its sensor"
+    del sensor
+    _a_world_is_gone_and_a_new_one_can_be_made(world_ref)

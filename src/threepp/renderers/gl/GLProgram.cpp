@@ -465,6 +465,8 @@ GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const Pro
 
                     parameters->morphTargets ? "#define USE_MORPHTARGETS" : "",
                     parameters->morphNormals && !parameters->flatShading ? "#define USE_MORPHNORMALS" : "",
+                    parameters->morphTargets ? "#define MORPHTARGETS_COUNT " + std::to_string(parameters->morphTargetsCount) : "",
+                    parameters->morphTargets ? "#define MORPHTARGETS_TEXTURE_STRIDE " + std::to_string(parameters->morphTextureStride) : "",
                     parameters->doubleSided ? "#define DOUBLE_SIDED" : "",
                     parameters->flipSided ? "#define FLIP_SIDED" : "",
 
@@ -524,31 +526,6 @@ GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const Pro
                     "#elif defined( USE_COLOR )",
 
                     "	attribute vec3 color;",
-
-                    "#endif",
-
-                    "#ifdef USE_MORPHTARGETS",
-
-                    "	attribute vec3 morphTarget0;",
-                    "	attribute vec3 morphTarget1;",
-                    "	attribute vec3 morphTarget2;",
-                    "	attribute vec3 morphTarget3;",
-
-                    "	#ifdef USE_MORPHNORMALS",
-
-                    "		attribute vec3 morphNormal0;",
-                    "		attribute vec3 morphNormal1;",
-                    "		attribute vec3 morphNormal2;",
-                    "		attribute vec3 morphNormal3;",
-
-                    "	#else",
-
-                    "		attribute vec3 morphTarget4;",
-                    "		attribute vec3 morphTarget5;",
-                    "		attribute vec3 morphTarget6;",
-                    "		attribute vec3 morphTarget7;",
-
-                    "	#endif",
 
                     "#endif",
 

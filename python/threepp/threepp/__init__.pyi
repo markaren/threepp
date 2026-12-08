@@ -9,7 +9,7 @@ import os
 import typing
 from . import editor
 from . import imgui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkOptions', 'IkResult', 'IkSolver', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'PMREMGenerator', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'SurfaceMesh', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_leaf_texture', 'make_needle_frond_texture', 'make_sensor_mesh', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkOptions', 'IkResult', 'IkSolver', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'PMREMGenerator', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'SurfaceMesh', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_leaf_texture', 'make_needle_frond_texture', 'make_sensor_mesh', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -317,7 +317,7 @@ class Articulation:
         """
     def dof_order(self) -> numpy.typing.NDArray[numpy.int32]:
         """
-        Per add-order joint, its low-level DOF slot in the direct-GPU joint buffers (PhysX cache order != add-order). Use to map a GPU-trained policy back to the CPU getters: obs_gpu[dof_order[i]] = cpu[i]; cpu_target[i] = gpu_target[dof_order[i]].
+        Per add-order joint, its low-level DOF slot in the direct-GPU joint buffers (PhysX cache order != add-order); raises RuntimeError before finalize(), when PhysX has not numbered the links yet. Use to map a GPU-trained policy back to the CPU getters: obs_gpu[dof_order[i]] = cpu[i]; cpu_target[i] = gpu_target[dof_order[i]].
         """
     def finalize(self) -> None:
         """
@@ -333,7 +333,7 @@ class Articulation:
         """
     def link(self, key: typing.Any) -> ArticulationLink:
         """
-        The ArticulationLink at add-order index `key` (int, 0 = root, negatives count from the end) or registered under name `key` (str). For a URDF-loaded articulation every URDF link name resolves — a link attached by a FIXED joint maps to the link it was welded into, so a tool frame like a hand TCP still finds its body. Use it to add_force/add_impulse on one specific link (e.g. load the tool link with a catch impulse for two-way coupling) or to read its pose. The handle keeps the articulation alive; the world must outlive both.
+        The ArticulationLink at add-order index `key` (int, 0 = root, negatives count from the end) or registered under name `key` (str). For a URDF-loaded articulation every URDF link name resolves — a link attached by a FIXED joint maps to the link it was welded into, so a tool frame like a hand TCP still finds its body. Use it to add_force/add_impulse on one specific link (e.g. load the tool link with a catch impulse for two-way coupling) or to read its pose. The handle keeps the articulation, and so its world, alive.
         """
     def reset(self, position: Vector3, quaternion: Quaternion = ...) -> None:
         """
@@ -349,11 +349,11 @@ class Articulation:
         """
     def set_drive_targets(self, targets: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
         """
-        Set every joint's PD drive target from one numpy array — the batched hot path for vectorized stepping (one call instead of one per joint).
+        Set every joint's PD drive target from one numpy array — the batched hot path for vectorized stepping (one call instead of one per joint). One value per DOF; any other length raises ValueError.
         """
     def set_joint_positions(self, positions: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
         """
-        Set all joint positions (DOF order) and zero velocities — e.g. place a cart-pole hanging straight down for a swing-up demo.
+        Set all joint positions (DOF order) and zero velocities — e.g. place a cart-pole hanging straight down for a swing-up demo. One value per DOF; any other length raises ValueError.
         """
     @property
     def drive_limits_are_forces(self) -> bool:
@@ -371,7 +371,7 @@ class Articulation:
     @property
     def links(self) -> list[ArticulationLink]:
         """
-        Every link as a list of ArticulationLink, in add_link order (root first). Handles are valid only while the articulation and its world live — hold both; prefer link(key) for a single handle, which keeps the articulation alive itself.
+        Every link as a list of ArticulationLink, in add_link order (root first). Each handle keeps the articulation, and so its world, alive.
         """
 class ArticulationLink:
     """
@@ -432,7 +432,7 @@ class ArticulationLink:
     def quaternion(self) -> Quaternion:
         ...
 class Audio:
-    def __init__(self, listener: AudioListener, file: str) -> None:
+    def __init__(self, listener: AudioListener, file: os.PathLike | str | bytes) -> None:
         ...
     def play(self) -> None:
         ...
@@ -1171,9 +1171,9 @@ class Canvas:
         """
         Register callback(dx, dy), called on scroll; dy > 0 scrolls up/away, in wheel notches (fractional on touchpads). Returns an id for remove_mouse_listener.
         """
-    def on_window_resize(self, callback: collections.abc.Callable[[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex], None]) -> None:
+    def on_window_resize(self, callback: collections.abc.Callable[[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex], None]) -> int:
         """
-        Register callback(width, height), called when the window is resized. Use it to update the camera aspect (+ update_projection_matrix) and the renderer size.
+        Register callback(width, height), called when the window is resized. Use it to update the camera aspect (+ update_projection_matrix) and the renderer size. Returns an id for remove_window_resize_listener.
         """
     def position(self) -> tuple[int, int]:
         ...
@@ -1184,6 +1184,10 @@ class Canvas:
     def remove_mouse_listener(self, id: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
         Remove a mouse callback by the id its on_mouse_* call returned; an unknown id is ignored.
+        """
+    def remove_window_resize_listener(self, id: typing.SupportsInt | typing.SupportsIndex) -> None:
+        """
+        Remove a resize callback by the id on_window_resize returned; an unknown id is ignored.
         """
     def set_cursor_mode(self, mode: str) -> None:
         """
@@ -3009,7 +3013,7 @@ class Downwash:
 class EXRLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str, flip_y: bool = True) -> Texture:
+    def load(self, path: os.PathLike | str | bytes, flip_y: bool = True) -> Texture:
         """
         Load an OpenEXR .exr equirectangular environment as a float Texture.
         """
@@ -3736,7 +3740,7 @@ class FontLoader:
         """
         The built-in embedded font (no file needed).
         """
-    def load(self, path: str) -> typing.Any:
+    def load(self, path: os.PathLike | str | bytes) -> typing.Any:
         """
         Load a typeface (.json) or TrueType (.ttf) font; None on failure.
         """
@@ -3878,22 +3882,52 @@ class GLRenderer:
         """
     def render(self, scene: Object3D, camera: Camera) -> None:
         ...
-    def save_frame(self, path: str) -> None:
+    def reset_sensor_noise(self) -> None:
+        """
+        Restart the noise sequence -- call on episode reset so two episodes with the same seed produce the same frames.
+        """
+    def save_frame(self, path: os.PathLike | str | bytes) -> None:
         ...
+    def set_chromatic_aberration(self, enabled: bool = True, red: typing.SupportsFloat | typing.SupportsIndex = 0.0, blue: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        Lateral (transverse) chromatic aberration: the red / blue image is magnified about the principal point by (1 + red) / (1 + blue) relative to green; typical lenses sit around +-0.001..0.004. Composes with the lens distortion. Green is untouched (bit-identical). Default off.
+        """
     def set_clear_color(self, color: Color, alpha: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         ...
+    def set_lens_distortion(self, model: str = 'none', k1: typing.SupportsFloat | typing.SupportsIndex = 0.0, k2: typing.SupportsFloat | typing.SupportsIndex = 0.0, k3: typing.SupportsFloat | typing.SupportsIndex = 0.0, k4: typing.SupportsFloat | typing.SupportsIndex = 0.0, p1: typing.SupportsFloat | typing.SupportsIndex = 0.0, p2: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's (k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). Applied to renders into the screen (the default framebuffer), as the last step of the frame; render targets are untouched. 'fisheye' on a PerspectiveCamera renders the camera's own pinhole plus up to four side views (as on Vulkan), so the lens sees past 90 degrees off axis at full resolution; each side view in use is one more scene render (1.7x to 2.5x the pixels of a plain frame). Default 'none' (pinhole, zero cost).
+        """
     def set_pixel_ratio(self, value: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     def set_scissor(self, x: typing.SupportsInt | typing.SupportsIndex, y: typing.SupportsInt | typing.SupportsIndex, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     def set_scissor_test(self, enabled: bool) -> None:
         ...
+    def set_sensor_noise(self, enabled: bool = True, full_well: typing.SupportsFloat | typing.SupportsIndex = 20000.0, read_noise: typing.SupportsFloat | typing.SupportsIndex = 3.0, dark_current: typing.SupportsFloat | typing.SupportsIndex = 5.0, prnu_percent: typing.SupportsFloat | typing.SupportsIndex = 0.5, seed: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
+        """
+        Shot/read/dark-current/PRNU sensor noise, in ELECTRONS, applied to the finished frame. GL has no physical camera: the ISO gain is 1 and the dark current integrates over 1/125 s, a default Vulkan renderer's exposure. Deterministic: the same seed replays the same frames, and the same pixels and frame count draw the same numbers as on Vulkan. Default off.
+        """
     def set_size(self, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     def set_viewport(self, x: typing.SupportsInt | typing.SupportsIndex, y: typing.SupportsInt | typing.SupportsIndex, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
+    def set_vignetting(self, enabled: bool = True, natural: typing.SupportsFloat | typing.SupportsIndex = 1.0, mechanical: typing.SupportsFloat | typing.SupportsIndex = 0.0, radius: typing.SupportsFloat | typing.SupportsIndex = 0.5) -> None:
+        """
+        Lens vignetting, applied in linear light before the sensor noise (a dimmer corner carries relatively more shot noise, as on a real sensor). natural: 0..1 weight of the cos^4 law (1 = physical); mechanical: 0..1 fraction of the light the lens barrel clips at the farthest corner; radius: 0..1 normalised radius where that loss begins (1 = corner). Moves no pixel. Default off.
+        """
     def size(self) -> tuple[int, int]:
         ...
+    @property
+    def camera_intrinsics(self) -> dict:
+        """
+        Pinhole intrinsics of the last camera rendered to the screen, in drawing-buffer pixels of the viewport it was rendered into (top-left origin, OpenCV convention), as a dict fx/fy/cx/cy/width/height. Pixel CENTRES are on integers, as in OpenCV and in read_pixels() arrays (array[v][u]): a centred camera has cx = (width - 1) / 2, cy = (height - 1) / 2. COLMAP / nerfstudio / 3D Gaussian splatting count from the pixel EDGE and want cx + 0.5, cy + 0.5. Derived from the camera's own film gauge and focal length -- set a real camera with `cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. Valid after the first render.
+        """
+    @property
+    def chromatic_aberration(self) -> dict:
+        """
+        Current chromatic-aberration settings as a dict.
+        """
     @property
     def env_sun_color(self) -> typing.Annotated[list[float], "FixedSize(3)"]:
         """
@@ -3918,15 +3952,38 @@ class GLRenderer:
     def env_sun_policy(self, arg1: str) -> None:
         ...
     @property
+    def lens_distortion(self) -> dict:
+        """
+        Current lens distortion as a dict (see set_lens_distortion).
+        """
+    @property
+    def lens_overscan(self) -> float:
+        """
+        Render the scene with the frustum widened by this factor so the lens warp has real geometry for the output corners instead of a clamped, smeared border. Barrel distortion (k1 < 0) and a wide Brown-Conrady lens need it; 1.15-1.3 covers typical wide lenses. Costs effective resolution (the same pixels cover a wider field). camera_intrinsics still reports the OUTPUT camera. Ignored for 'fisheye', which renders side views instead, as on Vulkan. Default 1 (off).
+        """
+    @lens_overscan.setter
+    def lens_overscan(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def sensor_noise(self) -> dict:
+        """
+        Current sensor-noise settings as a dict.
+        """
+    @property
     def tone_mapping_exposure(self) -> float:
         ...
     @tone_mapping_exposure.setter
     def tone_mapping_exposure(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+    @property
+    def vignetting(self) -> dict:
+        """
+        Current vignetting settings as a dict.
+        """
 class GLTFLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str) -> GLTFResult:
+    def load(self, path: os.PathLike | str | bytes) -> GLTFResult:
         ...
 class GLTFResult:
     def __repr__(self) -> str:
@@ -4888,6 +4945,44 @@ class ImuSample:
     @property
     def t(self) -> float:
         ...
+class InstanceSway:
+    """
+    How an InstancedMesh's instances lean with scene.wind (Vulkan renderer): a shear about each instance's foot, so the foot stays put and the rest moves in proportion to its height. Applied on the GPU to the picture and the rays alike; the instance matrices keep the rest pose.
+    """
+    def __init__(self, lean: typing.SupportsFloat | typing.SupportsIndex = 0.0, flutter: typing.SupportsFloat | typing.SupportsIndex = 0.0, flutter_hz: typing.SupportsFloat | typing.SupportsIndex = 1.0, pivot: typing.Any = None) -> None:
+        ...
+    @property
+    def flutter(self) -> float:
+        """
+        Each instance's own quiver, per metre of height.
+        """
+    @flutter.setter
+    def flutter(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def flutter_hz(self) -> float:
+        """
+        The quiver's rate; each instance draws its own near it.
+        """
+    @flutter_hz.setter
+    def flutter_hz(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def lean(self) -> float:
+        """
+        Sideways travel per metre of height above the foot, in a gust.
+        """
+    @lean.setter
+    def lean(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def pivot(self) -> Vector3:
+        """
+        The foot in the geometry's frame. Parts of one plant given the same foot sway as one.
+        """
+    @pivot.setter
+    def pivot(self, arg1: typing.Any) -> None:
+        ...
 class InstancedMesh(Mesh):
     def __init__(self, geometry: BufferGeometry, material: typing.Any, count: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
@@ -4933,6 +5028,14 @@ class InstancedMesh(Mesh):
         ...
     @property
     def count(self) -> int:
+        ...
+    @property
+    def sway(self) -> InstanceSway:
+        """
+        An InstanceSway to make the instances lean with scene.wind, or None (the default).
+        """
+    @sway.setter
+    def sway(self, arg1: InstanceSway | None) -> None:
         ...
 class Interpolation:
     """
@@ -5837,14 +5940,6 @@ class Line(Object3D):
     def world_to_local(self, vector: Vector3) -> Vector3:
         ...
     @property
-    def auto_lod(self) -> bool:
-        """
-        Opt-out of the Vulkan renderer's automatic mesh LOD (renderer.auto_lod). False: the mesh is drawn at full detail and no simplification job is queued for its geometry on its account (a geometry another mesh draws with auto_lod on still gets one). For meshes that manage their own level of detail (terrain tiles, a streamed world's per-cell content that already picks its own LOD), where an automatic chain only adds jobs and flattens shading against neighbours at other levels. Set it before the mesh is first rendered. True by default; checked on the mesh itself, not inherited (set it on the InstancedMesh or Mesh, not on a parent Group).
-        """
-    @auto_lod.setter
-    def auto_lod(self, arg0: bool) -> None:
-        ...
-    @property
     def children(self) -> list[Object3D]:
         ...
     @property
@@ -6634,14 +6729,6 @@ class Mesh(Object3D):
     def world_to_local(self, vector: Vector3) -> Vector3:
         ...
     @property
-    def auto_lod(self) -> bool:
-        """
-        Opt-out of the Vulkan renderer's automatic mesh LOD (renderer.auto_lod). False: the mesh is drawn at full detail and no simplification job is queued for its geometry on its account (a geometry another mesh draws with auto_lod on still gets one). For meshes that manage their own level of detail (terrain tiles, a streamed world's per-cell content that already picks its own LOD), where an automatic chain only adds jobs and flattens shading against neighbours at other levels. Set it before the mesh is first rendered. True by default; checked on the mesh itself, not inherited (set it on the InstancedMesh or Mesh, not on a parent Group).
-        """
-    @auto_lod.setter
-    def auto_lod(self, arg0: bool) -> None:
-        ...
-    @property
     def children(self) -> list[Object3D]:
         ...
     @property
@@ -7034,6 +7121,18 @@ class MeshNormalMaterial(Material):
     def alpha_test(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def displacement_bias(self) -> float:
+        ...
+    @displacement_bias.setter
+    def displacement_bias(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def displacement_scale(self) -> float:
+        ...
+    @displacement_scale.setter
+    def displacement_scale(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
     def opacity(self) -> float:
         ...
     @opacity.setter
@@ -7331,7 +7430,6 @@ class MeshStandardMaterial(Material):
     color_write: bool
     depth_test: bool
     depth_write: bool
-    displacement_map: Texture
     emissive: Color
     emissive_map: Texture
     env_map: Texture
@@ -7439,6 +7537,30 @@ class MeshStandardMaterial(Material):
     def detail_strength(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def displacement_bias(self) -> float:
+        """
+        Offset added to the displacement, in scene units (default 0).
+        """
+    @displacement_bias.setter
+    def displacement_bias(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def displacement_map(self) -> Texture:
+        """
+        Moves the mesh's vertices along their normals (three.js displacementMap): a vertex moves by map.r * displacement_scale + displacement_bias, in scene units. The mesh needs normals and uv; a 8-bit map steps in 1/255 of the scale, so give a float texture (float_texture) for fine relief. The Vulkan renderer displaces the real geometry (rays, shadows and the path tracer see it) and shades it with normals recomputed from the displaced triangles; see VulkanRenderer.set_displacement_detail for a coarse mesh.
+        """
+    @displacement_map.setter
+    def displacement_map(self, arg0: Texture) -> None:
+        ...
+    @property
+    def displacement_scale(self) -> float:
+        """
+        Scale of displacement_map, in scene units per unit of the map's red channel (default 1).
+        """
+    @displacement_scale.setter
+    def displacement_scale(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
     def emissive_intensity(self) -> float:
         ...
     @emissive_intensity.setter
@@ -7499,6 +7621,14 @@ class MeshStandardMaterial(Material):
     def flow_time(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def hair(self) -> float:
+        """
+        0..1: shade the mesh as hair cards (Vulkan deferred): a sheen along the strand (the card's v), light through the hair, softer self-shadow. 0 = off.
+        """
+    @hair.setter
+    def hair(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
     def metalness(self) -> float:
         ...
     @metalness.setter
@@ -7535,6 +7665,22 @@ class MeshStandardMaterial(Material):
         ...
     @roughness.setter
     def roughness(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def skin(self) -> float:
+        """
+        0..1: shade the surface as skin (Vulkan deferred): light spreads a few mm under it, red furthest (a softer, red edge between light and shadow, pores fade from the diffuse light), and thin parts glow when lit from behind. 0 = off.
+        """
+    @skin.setter
+    def skin(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def skin_scatter(self) -> float:
+        """
+        How far light spreads under a skin surface, as a multiple of human skin's (scene units in metres). 1 = human skin.
+        """
+    @skin_scatter.setter
+    def skin_scatter(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def stencil_func_mask(self) -> int:
@@ -7633,7 +7779,7 @@ class MeshStandardMaterial(Material):
 class ModelLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str) -> Group:
+    def load(self, path: os.PathLike | str | bytes) -> Group:
         """
         Load a model (.obj/.gltf/.glb/.stl/.dae/.json) as a Group. .json is a three.js scene document - what the threepp editor saves - with the document root adopted as the group's child, so a Scene root keeps its environment and userData and is reachable with group.children[0].
         """
@@ -7931,7 +8077,7 @@ class NumberKeyframeTrack(KeyframeTrack):
 class OBJLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str, try_load_mtl: bool = True) -> Group:
+    def load(self, path: os.PathLike | str | bytes, try_load_mtl: bool = True) -> Group:
         ...
 class Object3D:
     cast_shadow: bool
@@ -8009,14 +8155,6 @@ class Object3D:
     def update_matrix_world(self, force: bool = False) -> None:
         ...
     def world_to_local(self, vector: Vector3) -> Vector3:
-        ...
-    @property
-    def auto_lod(self) -> bool:
-        """
-        Opt-out of the Vulkan renderer's automatic mesh LOD (renderer.auto_lod). False: the mesh is drawn at full detail and no simplification job is queued for its geometry on its account (a geometry another mesh draws with auto_lod on still gets one). For meshes that manage their own level of detail (terrain tiles, a streamed world's per-cell content that already picks its own LOD), where an automatic chain only adds jobs and flattens shading against neighbours at other levels. Set it before the mesh is first rendered. True by default; checked on the mesh itself, not inherited (set it on the InstancedMesh or Mesh, not on a parent Group).
-        """
-    @auto_lod.setter
-    def auto_lod(self, arg0: bool) -> None:
         ...
     @property
     def children(self) -> list[Object3D]:
@@ -8309,6 +8447,14 @@ class ParticleField(Mesh):
             """
         @fade_power.setter
         def fade_power(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def fog(self) -> float:
+            """
+            Share of the camera leg's fog (scene.fog, set_height_fog, the underwater murk) that dims the sprites: exp(-fog x optical depth). 1 (default) = physical; 0 = unfogged, as material.fog = False; in between for sky-scale sprites km away, whose sky is fogged by a horizon band, not by its distance. Vulkan only.
+            """
+        @fog.setter
+        def fog(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
             ...
         @property
         def glow(self) -> float:
@@ -9107,6 +9253,14 @@ class ParticleField(Mesh):
             """
         @max_steps_per_frame.setter
         def max_steps_per_frame(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def paused(self) -> bool:
+            """
+            Hold the solver: no steps while True, and the time that passes is not owed when it resumes. What the field holds stays drawn, frozen; a paused field that holds no smoke costs nothing. A field with no source whose empty air cannot move sleeps by itself; one in eddies (turbulence > 0), or with a solid floor, collider or box in a wind, keeps stepping its empty air, so pause it until its smoke starts (the smoke then starts in the plain wind).
+            """
+        @paused.setter
+        def paused(self, arg0: bool) -> None:
             ...
         @property
         def oxygen_per_fuel(self) -> float:
@@ -9970,6 +10124,10 @@ class PhysxWorld:
         """
         Add every Mesh under `root` as its own static trimesh collider — e.g. turn an imported glTF environment straight into collision geometry. Returns a list.
         """
+    def close(self) -> None:
+        """
+        Remove every substep callback registered from Python. A callback that captures a body (or anything holding one) ties the world to itself through C++, where the garbage collector cannot see it, and PhysX allows one world per process: close() breaks that tie, so the world is destroyed with the last reference to it and to its handles (bodies, articulations, joints). The world itself stays usable.
+        """
     def create_articulation(self, fixed_base: bool = False, solver_position_iterations: typing.SupportsInt | typing.SupportsIndex = 8, disable_self_collision: bool = False, drive_limits_are_forces: bool = False) -> Articulation:
         """
         Create a reduced-coordinate articulation (robot). fixed_base pins the root to the world (use for arms; leave false for free-floating bodies like a walking robot). drive_limits_are_forces makes every joint's max_force a torque cap instead of PhysX's per-substep impulse cap (default False keeps existing checkpoints' plant unchanged). Add links, then call finalize().
@@ -9982,25 +10140,25 @@ class PhysxWorld:
         """
         Create a deformable-volume material (Young's modulus Pa, Poisson's ratio, surface friction). Requires gpu_dynamics=True. Create ONE and share it across every add_soft_body that uses the same flesh — each call allocates a PxMaterial that lives until the world dies.
         """
-    def load_articulation(self, path: str, fixed_base: bool = False, base_position: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], default_density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, stiffness: typing.SupportsFloat | typing.SupportsIndex = 0.0, damping: typing.SupportsFloat | typing.SupportsIndex = 0.0, max_force: typing.SupportsFloat | typing.SupportsIndex = 1000000.0, self_collision: bool = False, solver_position_iterations: typing.SupportsInt | typing.SupportsIndex = 12, render_visuals: bool = True, scale: typing.SupportsFloat | typing.SupportsIndex = 1.0, args: collections.abc.Mapping[str, str] = {}, drive_limits_are_forces: bool = False) -> tuple[Articulation, list[Mesh], list[str]]:
+    def load_articulation(self, path: os.PathLike | str | bytes, fixed_base: bool = False, base_position: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], default_density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, stiffness: typing.SupportsFloat | typing.SupportsIndex = 0.0, damping: typing.SupportsFloat | typing.SupportsIndex = 0.0, max_force: typing.SupportsFloat | typing.SupportsIndex = 1000000.0, self_collision: bool = False, solver_position_iterations: typing.SupportsInt | typing.SupportsIndex = 12, render_visuals: bool = True, scale: typing.SupportsFloat | typing.SupportsIndex = 1.0, args: collections.abc.Mapping[str, str] = {}, drive_limits_are_forces: bool = False) -> tuple[Articulation, list[Mesh], list[str]]:
         """
         Import a URDF/xacro as a finalized Articulation (one shared parser with the C++ URDFLoader — xacro supported). Returns (articulation, meshes, joint_names): the collider meshes are bound to the sim (add them to a scene to render), joint_names lists the actuated joints in drive-target order. Per-link handles are on the articulation itself: articulation.link('tool_link_name') resolves every URDF link name to its ArticulationLink (for add_force on a tool link, per-link poses...). Collision is primitive/bbox, mass from <inertial> (else default_density x volume); fixed joints are collapsed. stiffness/damping/max_force set a PD drive on every joint. scale reinterprets the file's length units (a millimetre URDF in a metre world is 0.001) - shapes, joint frames and prismatic limits are built scaled, masses stay as authored, and a prismatic DOF then reads and drives in the SCALED units. `args` are xacro argument overrides, the same name:=value pairs the xacro CLI takes - a parameterised description built without them expands to the FILE's defaults, which for many robots names config paths that do not exist.
         """
-    def load_usd_articulation(self, path: str, fixed_base: bool | None = None, self_collision: bool | None = None, solver_position_iterations: typing.SupportsInt | typing.SupportsIndex | None = None, stiffness: typing.SupportsFloat | typing.SupportsIndex | None = None, damping: typing.SupportsFloat | typing.SupportsIndex | None = None, max_force: typing.SupportsFloat | typing.SupportsIndex | None = None, base_position: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], base_rotation: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(4)"] = [0.0, 0.0, 0.0, 1.0], default_density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, render_visuals: bool = True, drive_limits_are_forces: bool = True) -> tuple[Articulation, list[Mesh], list[str], list[str], Group, list]:
+    def load_usd_articulation(self, path: os.PathLike | str | bytes, fixed_base: bool | None = None, self_collision: bool | None = None, solver_position_iterations: typing.SupportsInt | typing.SupportsIndex | None = None, stiffness: typing.SupportsFloat | typing.SupportsIndex | None = None, damping: typing.SupportsFloat | typing.SupportsIndex | None = None, max_force: typing.SupportsFloat | typing.SupportsIndex | None = None, base_position: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], base_rotation: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(4)"] = [0.0, 0.0, 0.0, 1.0], default_density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, render_visuals: bool = True, drive_limits_are_forces: bool = True) -> tuple[Articulation, list[Mesh], list[str], list[str], Group, list]:
         """
         Import a USD robot as a finalized Articulation in the pose the file authors. Returns (articulation, meshes, joint_names, diagnostics, scene, mimics): the meshes are bound to the sim (add them to a scene to render), joint_names lists the actuated joints in drive-target order, diagnostics says what the file holds that could not be imported, scene holds what is outside the robot's bodies, and mimics lists each PhysxMimicJointAPI coupling built as a dict (joint, reference_joint, link and reference_link as indices into meshes, gearing, offset, natural_frequency, damping_ratio), holding q + gearing * q_ref + offset = 0 in radians and metres. articulation.link(name) takes a body's prim path or leaf name. An argument left None takes the file's value: fixed base from a fixed joint to the world, drive gains and effort limits, solver iterations and self-collision from a 'PhysX' variant, which is selected. stiffness, damping and max_force override every drive, in N·m/rad or N/m (USD authors angular gains per degree). base_rotation is x, y, z, w. Needs a build with THREEPP_WITH_USD (HAS_USD).
         """
-    def on_post_substep(self, callback: collections.abc.Callable) -> int:
+    def on_post_substep(self, callback: collections.abc.Callable[[typing.SupportsFloat | typing.SupportsIndex], None]) -> int:
         """
         Register callback(dt) fired after each fixed substep. Returns a handle for remove_substep_callback().
         """
-    def on_pre_substep(self, callback: collections.abc.Callable) -> int:
+    def on_pre_substep(self, callback: collections.abc.Callable[[typing.SupportsFloat | typing.SupportsIndex], None]) -> int:
         """
         Register callback(dt) fired before each fixed substep. Returns a handle for remove_substep_callback().
         """
     def register_sensor(self, sensor: Sensor) -> None:
         """
-        Register a sensor (Imu, JointEncoder, ContactSensor, ...) to be sampled from the step loop once per fixed substep, the instant body states are fresh. Call AFTER adding the body the sensor is attached to; raises if the attachment has no managed rigid body. The world keeps the sensor alive.
+        Register a sensor (Imu, JointEncoder, ContactSensor, ...) to be sampled from the step loop once per fixed substep, the instant body states are fresh. Call AFTER adding the body the sensor is attached to; raises if the attachment has no managed rigid body. Keep a reference to the sensor: the world does not keep it alive, and a sensor that is collected stops being sampled.
         """
     def remove(self, body: RigidBody) -> None:
         """
@@ -10211,14 +10369,6 @@ class Points(Object3D):
     def world_to_local(self, vector: Vector3) -> Vector3:
         ...
     @property
-    def auto_lod(self) -> bool:
-        """
-        Opt-out of the Vulkan renderer's automatic mesh LOD (renderer.auto_lod). False: the mesh is drawn at full detail and no simplification job is queued for its geometry on its account (a geometry another mesh draws with auto_lod on still gets one). For meshes that manage their own level of detail (terrain tiles, a streamed world's per-cell content that already picks its own LOD), where an automatic chain only adds jobs and flattens shading against neighbours at other levels. Set it before the mesh is first rendered. True by default; checked on the mesh itself, not inherited (set it on the InstancedMesh or Mesh, not on a parent Group).
-        """
-    @auto_lod.setter
-    def auto_lod(self, arg0: bool) -> None:
-        ...
-    @property
     def children(self) -> list[Object3D]:
         ...
     @property
@@ -10362,7 +10512,7 @@ class PolarGridHelper(LineSegments):
     def __init__(self, radius: typing.SupportsFloat | typing.SupportsIndex = 10.0, sectors: typing.SupportsInt | typing.SupportsIndex = 16, rings: typing.SupportsInt | typing.SupportsIndex = 8, divisions: typing.SupportsInt | typing.SupportsIndex = 64, color1: Color = ..., color2: Color = ...) -> None:
         ...
 class PositionalAudio(Object3D):
-    def __init__(self, listener: AudioListener, file: str) -> None:
+    def __init__(self, listener: AudioListener, file: os.PathLike | str | bytes) -> None:
         ...
     def play(self) -> None:
         ...
@@ -10485,7 +10635,7 @@ class QuaternionKeyframeTrack(KeyframeTrack):
 class RGBELoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str, flip_y: bool = True) -> Texture:
+    def load(self, path: os.PathLike | str | bytes, flip_y: bool = True) -> Texture:
         """
         Load a Radiance .hdr equirectangular environment as a float Texture.
         """
@@ -11061,12 +11211,12 @@ class RotationOrder:
 class STLLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str) -> BufferGeometry:
+    def load(self, path: os.PathLike | str | bytes) -> BufferGeometry:
         ...
 class SVGLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str, curve_segments: typing.SupportsInt | typing.SupportsIndex = 12) -> Group:
+    def load(self, path: os.PathLike | str | bytes, curve_segments: typing.SupportsInt | typing.SupportsIndex = 12) -> Group:
         """
         Load an .svg file as a Group of flat meshes: fills and strokes in document order (render_order), each named after its element's id. curve_segments: points per curve.
         """
@@ -11151,6 +11301,44 @@ class Scene(Object3D):
         """
     @environment_intensity.setter
     def environment_intensity(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def wind(self) -> SceneWind:
+        """
+        The scene's SceneWind (InstancedMesh.sway).
+        """
+    @wind.setter
+    def wind(self, arg0: SceneWind) -> None:
+        ...
+class SceneWind:
+    """
+    The wind that swaying instanced meshes lean with (InstancedMesh.sway): gusts travelling downwind, a breath and a wandering direction. `time` is the caller's clock in seconds: held, the plants stand still.
+    """
+    def __init__(self, toward: typing.Any = None, strength: typing.SupportsFloat | typing.SupportsIndex = 0.0, time: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        ...
+    @property
+    def strength(self) -> float:
+        """
+        1: lean and flutter as set on each mesh; 0: calm.
+        """
+    @strength.setter
+    def strength(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def time(self) -> float:
+        """
+        The wind's clock, s.
+        """
+    @time.setter
+    def time(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def toward(self) -> Vector2:
+        """
+        The way the air moves, in world x and z.
+        """
+    @toward.setter
+    def toward(self, arg1: typing.Any) -> None:
         ...
 class Sensor:
     """
@@ -12994,10 +13182,10 @@ class TextureLoader:
     def clear_cache(self) -> None:
         ...
     @typing.overload
-    def load(self, path: str, flip_y: bool = True) -> Texture:
+    def load(self, path: os.PathLike | str | bytes, flip_y: bool = True) -> Texture:
         ...
     @typing.overload
-    def load(self, path: str, color_space: ColorSpace, flip_y: bool = True) -> Texture:
+    def load(self, path: os.PathLike | str | bytes, color_space: ColorSpace, flip_y: bool = True) -> Texture:
         ...
 class TextureWrapping:
     """
@@ -13465,13 +13653,13 @@ class TubeGeometry(BufferGeometry):
 class URDFLoader:
     def __init__(self) -> None:
         ...
-    def load(self, path: str) -> Robot:
+    def load(self, path: os.PathLike | str | bytes) -> Robot:
         """
         Load a .urdf/.xacro file into a Robot (meshes via ModelLoader).
         
         Raises RuntimeError carrying the parser's own explanation - the same text `last_error` holds, which for a xacro failure includes the file and LINE. Read `diagnostics` afterwards for the warnings too, which a load that SUCCEEDS can also produce.
         """
-    def parse(self, base_dir: str, xml: str) -> Robot:
+    def parse(self, base_dir: os.PathLike | str | bytes, xml: str) -> Robot:
         """
         Parse URDF XML from a string; base_dir resolves relative mesh paths.
         
@@ -13931,7 +14119,7 @@ class VulkanRenderer:
         """
     def path_trace_begin(self, samples_per_frame: typing.SupportsInt | typing.SupportsIndex = 8, max_bounces: typing.SupportsInt | typing.SupportsIndex = 6, firefly_clamp: typing.SupportsFloat | typing.SupportsIndex = 0.0, width: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsInt | typing.SupportsIndex = 0, dome_port: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
-        Start (or restart) a progressive path trace of the primary view over the scene the frame renders: every frame drawn while the session is active adds samples_per_frame camera paths per pixel (this render() draws flush_frames frames per call, 3 by default), read back with path_trace_read(). width, height: the picture's own extent (0 = the render extent), which may be larger than the window or the screen; a picture of another shape keeps the camera's vertical field. A frame traces a band of rows no larger than the frame, so path_trace_samples counts whole passes and path_trace_progress the rows of the pass in progress too. dome_port: a dome port's radius about the lens (m, 0 = none): every camera ray starts where it leaves the dome, so a camera at the waterline traces the over-under picture. The frame on screen is untouched. Converges over a still scene only (pin the sim time, auto_lod off); stepping the scene between frames averages over what it does (motion blur). A renderer's first session compiles the trace's pipeline: about 10 s where the driver has not cached it, a fraction of a second afterwards. Raises RuntimeError without ray_tracing.
+        Start (or restart) a progressive path trace of the primary view over the scene the frame renders: every frame drawn while the session is active adds samples_per_frame camera paths per pixel (this render() draws flush_frames frames per call, 3 by default), read back with path_trace_read(). width, height: the picture's own extent (0 = the render extent), which may be larger than the window or the screen; a picture of another shape keeps the camera's vertical field. A frame traces a band of rows no larger than the frame, so path_trace_samples counts whole passes and path_trace_progress the rows of the pass in progress too. dome_port: a dome port's radius about the lens (m, 0 = none): every camera ray starts where it leaves the dome, so a camera at the waterline traces the over-under picture. The frame on screen is untouched. Converges over a still scene only (pin the sim time); stepping the scene between frames averages over what it does (motion blur). A renderer's first session compiles the trace's pipeline: about 10 s where the driver has not cached it, a fraction of a second afterwards. Raises RuntimeError without ray_tracing.
         """
     def path_trace_read(self) -> numpy.typing.NDArray[numpy.float32]:
         """
@@ -13945,7 +14133,7 @@ class VulkanRenderer:
         """
         End the session; render() adds no more samples.
         """
-    def path_trace_to_file(self, scene: Object3D, camera: Camera, path: str, samples: typing.SupportsInt | typing.SupportsIndex = 1024, samples_per_frame: typing.SupportsInt | typing.SupportsIndex = 16, max_bounces: typing.SupportsInt | typing.SupportsIndex = 6, firefly_clamp: typing.SupportsFloat | typing.SupportsIndex = 0.0, width: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsInt | typing.SupportsIndex = 0, dome_port: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> bool:
+    def path_trace_to_file(self, scene: Object3D, camera: Camera, path: os.PathLike | str | bytes, samples: typing.SupportsInt | typing.SupportsIndex = 1024, samples_per_frame: typing.SupportsInt | typing.SupportsIndex = 16, max_bounces: typing.SupportsInt | typing.SupportsIndex = 6, firefly_clamp: typing.SupportsFloat | typing.SupportsIndex = 0.0, width: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsInt | typing.SupportsIndex = 0, dome_port: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> bool:
         """
         The one-liner: trace `samples` per pixel of the current view and write the picture (.png / .jpg / .bmp by extension) through the renderer's display transform, as save_frame would a frame. False when no frame added samples.
         """
@@ -13965,7 +14153,7 @@ class VulkanRenderer:
         """
     def read_depth(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.float32]:
         """
-        Depth as (H, W) float32: each pixel's PLANAR view-space depth, its distance along the camera's viewing axis in scene units, as a depth map has it (the convention OpenCV, posed-splat and world-model inputs expect), not the length of the pixel's ray: a wall facing the camera reads one value edge to edge. An orthographic camera's depth is decoded as such (linear in the depth buffer). For a perspective camera a point cloud follows from camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth; that pinhole recipe does not apply to an orthographic camera. Background reads as the camera far plane. Full 32-bit precision (native D32 read).
+        Depth as (H, W) float32: each pixel's PLANAR view-space depth, its distance along the camera's viewing axis in scene units, as a depth map has it (the convention OpenCV, posed-splat and world-model inputs expect), not the length of the pixel's ray: a wall facing the camera reads one value edge to edge. An orthographic camera's depth is decoded as such (linear in the depth buffer). For a perspective camera a point cloud follows from camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth (u, v = the pixel's column and row); that pinhole recipe does not apply to an orthographic camera. Background reads as the camera far plane. Full 32-bit precision (native D32 read).
         """
     def read_event_camera_visualisation(self) -> numpy.typing.NDArray[numpy.uint8]:
         """
@@ -14054,13 +14242,13 @@ class VulkanRenderer:
         """
         Restart every temporal accumulator on every view; takes effect on the next render(). After a streaming scene has settled: reset, skip one frame, then record replayable frames.
         """
-    def save_frame(self, scene: Object3D, camera: Camera, path: str) -> None:
+    def save_frame(self, scene: Object3D, camera: Camera, path: os.PathLike | str | bytes) -> None:
         """
         Render one frame of the scene as it is now and write it to path (.png, .jpg or .bmp).
         """
     def scan_lidar(self, origins: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], directions: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], params: LidarParams = ...) -> dict:
         """
-        Trace an arbitrary beam table in ONE dispatch: origins (N,3) + unit directions (N,3) -> the same dict of numpy arrays as PathTracedLidarSensor.scan(), row i belonging to beam i (x samples_per_beam x max_returns when those are raised; return_no > 0 is the real-return predicate). render() the scene once first. Use this when the beams do not follow a single pose - e.g. scoring an object from a ring of viewpoints in one round trip.
+        Trace an arbitrary beam table in ONE dispatch: origins (N,3) + unit directions (N,3) -> the same dict of numpy arrays as PathTracedLidarSensor.scan(), row i belonging to beam i (x samples_per_beam x max_returns when those are raised; return_no > 0 is the real-return predicate), with the key 'clean' too when params.paired_clean_trace is set. render() the scene once first. Use this when the beams do not follow a single pose - e.g. scoring an object from a ring of viewpoints in one round trip.
         """
     def set_auto_exposure_range(self, min_ev: typing.SupportsFloat | typing.SupportsIndex, max_ev: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """
@@ -14073,6 +14261,10 @@ class VulkanRenderer:
     def set_camera_exposure(self, aperture: typing.SupportsFloat | typing.SupportsIndex = 16.0, shutter: typing.SupportsFloat | typing.SupportsIndex = 0.00800000037997961, iso: typing.SupportsFloat | typing.SupportsIndex = 100.0) -> None:
         """
         Camera exposure triplet (used while physical_camera is on): f-number, shutter seconds, ISO.
+        """
+    def set_chromatic_aberration(self, enabled: bool = True, red: typing.SupportsFloat | typing.SupportsIndex = 0.0, blue: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        Lateral (transverse) chromatic aberration: the red / blue image is magnified about the principal point by (1 + red) / (1 + blue) relative to green; typical lenses sit around +-0.001..0.004. Composes with the lens distortion and the fisheye. Green is untouched (bit-identical), and the AOV labels follow it. Default off.
         """
     def set_class_id(self, object: Object3D, class_id: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
@@ -14140,6 +14332,10 @@ class VulkanRenderer:
         """
         OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's (k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). Applied to BOTH the displayed image and the AOV readback, so segmentation/depth labels stay aligned with the distorted pixels. 'fisheye' renders the camera's own pinhole (sharp centre, the camera's fov sets the fisheye's focal length) plus up to four side views for the wider field, resampled per output ray: full resolution, past 90 degrees off axis, at roughly 1.7x (139 deg, 16:9) to 2.5x (180 deg) extra pixels. Default 'none' (pinhole, zero cost).
         """
+    def set_rolling_shutter(self, enabled: bool = True, readout: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
+        """
+        Rolling shutter: row y is read (y/(H-1) - 0.5) * readout frame intervals from the rendered instant, so moving things lean and propellers bend. readout is the row scan time as a fraction of the frame interval (0 = global shutter). Gathered from one frame along its motion vectors: an approximation that tears briefly at occlusion edges, and the sky (no motion vectors) does not shear. The AOV readback applies the same displacement, so labels stay on their pixels. Not applied to a 'fisheye' lens. Headless, step the scene once per render() with set_flush_frames(1): the repeated frames of an unchanged scene carry no motion. Default off.
+        """
     def set_scissor(self, x: typing.SupportsInt | typing.SupportsIndex, y: typing.SupportsInt | typing.SupportsIndex, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     def set_scissor_test(self, enabled: bool) -> None:
@@ -14198,6 +14394,10 @@ class VulkanRenderer:
         """
     def set_viewport(self, x: typing.SupportsInt | typing.SupportsIndex, y: typing.SupportsInt | typing.SupportsIndex, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
+    def set_vignetting(self, enabled: bool = True, natural: typing.SupportsFloat | typing.SupportsIndex = 1.0, mechanical: typing.SupportsFloat | typing.SupportsIndex = 0.0, radius: typing.SupportsFloat | typing.SupportsIndex = 0.5) -> None:
+        """
+        Lens vignetting, applied in linear light before the sensor noise (a dimmer corner carries relatively more shot noise, as on a real sensor). natural: 0..1 weight of the cos^4 law (1 = physical); mechanical: 0..1 fraction of the light the lens barrel clips at the farthest corner; radius: 0..1 normalised radius where that loss begins (1 = corner). Moves no pixel, so the AOV labels are unchanged. Default off.
+        """
     def set_white_balance(self, temperature: typing.SupportsFloat | typing.SupportsIndex = 6500.0, tint: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
         Scene-illuminant white balance: Kelvin on the Planckian locus (6500 = neutral = off), tint green(-)/magenta(+).
@@ -14220,6 +14420,10 @@ class VulkanRenderer:
         """
         Whether temporal anti-aliasing is on for this view.
         """
+    def wait_for_virtualization(self) -> None:
+        """
+        Block until every cluster hierarchy being built has landed (and been written to the cache), for tests and films that want the same picture every run. A frame never waits on its own.
+        """
     @property
     def auto_exposure(self) -> bool:
         """
@@ -14228,19 +14432,6 @@ class VulkanRenderer:
     @auto_exposure.setter
     def auto_exposure(self, arg1: bool) -> None:
         ...
-    @property
-    def auto_lod(self) -> bool:
-        """
-        Toggle automatic mesh LOD (background-simplified chains chosen by projected screen-space error). Default ON; False pins every mesh to full detail.
-        """
-    @auto_lod.setter
-    def auto_lod(self, arg1: bool) -> None:
-        ...
-    @property
-    def auto_lod_stats(self) -> dict:
-        """
-        Auto-LOD counters: resident index/BLAS bytes, chains ready/queued, the per-level entry histogram, and drain_wait_ms (ms render() has waited for the chain worker, cumulative; see replayable_lod_schedule).
-        """
     @property
     def bloom_clamp(self) -> float:
         """
@@ -14268,7 +14459,12 @@ class VulkanRenderer:
     @property
     def camera_intrinsics(self) -> dict:
         """
-        Pinhole intrinsics in RENDER-extent pixels (top-left origin, OpenCV convention) as a dict fx/fy/cx/cy/width/height. Derived from the camera's own film gauge and focal length -- set a real camera with `cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. Valid after the first render.
+        Pinhole intrinsics in RENDER-extent pixels (top-left origin, OpenCV convention) as a dict fx/fy/cx/cy/width/height. Pixel CENTRES are on integers, as in OpenCV and in the AOV arrays (array[v][u]): a centred camera has cx = (width - 1) / 2, cy = (height - 1) / 2. COLMAP / nerfstudio / 3D Gaussian splatting count from the pixel EDGE and want cx + 0.5, cy + 0.5. Derived from the camera's own film gauge and focal length -- set a real camera with `cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. Valid after the first render.
+        """
+    @property
+    def chromatic_aberration(self) -> dict:
+        """
+        Current chromatic-aberration settings as a dict.
         """
     @property
     def count_rays(self) -> bool:
@@ -14585,14 +14781,6 @@ class VulkanRenderer:
     def motion_blur(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def normal_map_toksvig(self) -> bool:
-        """
-        Normal-map specular AA (vMF/Toksvig): a minified normal-map tap's shortened length widens the G-buffer roughness and damps the tap's tilt, so a fine normal map does not shimmer at a distance, at the cost of flattening its relief there. No-op at full resolution and without a normal map. On by default.
-        """
-    @normal_map_toksvig.setter
-    def normal_map_toksvig(self, arg1: bool) -> None:
-        ...
-    @property
     def occlusion_culling(self) -> bool:
         """
         Two-phase GPU occlusion culling: hidden objects stop paying raster cost (phase-2 same-frame recovery, no popping). Works with gbuffer_msaa. Wins scale with occlusion (interiors, city blocks). Default off.
@@ -14688,36 +14876,22 @@ class VulkanRenderer:
     def render_scale(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def replayable_lod_schedule(self) -> bool:
-        """
-        With sim_time pinned, render() waits for each auto-LOD chain the
-        background worker owes, so a chain lands on the same frame in every
-        run (default True). Headless films, image comparisons and replayed
-        captures leave it on: without it a level switch moves by a frame with
-        machine load, and every stochastically shaded pixel near that mesh
-        differs from then on. The cost is each chain's generation time inside
-        render() on the frames the scene's chains land. A window game that pins
-        sim_time for its TAA and animation timing pays it as hitches: the dune
-        buggy's race start had 33 of its first 60 frames over 16.7 ms and one
-        of ~600 ms, against 2-3 and 11 ms with the wait off. False lands chains
-        as the wall clock does, when the worker has them; nothing else sim_time
-        pins changes. No effect while sim_time is None. The time spent waiting
-        is auto_lod_stats['drain_wait_ms'].
-        """
-    @replayable_lod_schedule.setter
-    def replayable_lod_schedule(self, arg1: bool) -> None:
-        ...
-    @property
     def restir_di(self) -> bool:
         """
-        ReSTIR DI (streaming RIS + temporal/spatial reuse at primary
-        surfaces) for the deferred shade's next-event estimation.
+        ReSTIR DI (resampled importance sampling of the emitters at
+        primary surfaces, no reuse across frames or pixels) for the
+        deferred shade's next-event estimation.
         Default on. Off falls back to the legacy per-light NEE loops:
         cheaper with a handful of lights, markedly noisier with many.
         """
     @restir_di.setter
     def restir_di(self, arg1: bool) -> None:
         ...
+    @property
+    def rolling_shutter(self) -> dict:
+        """
+        Current rolling-shutter settings as a dict.
+        """
     @property
     def scene_capture(self) -> bool:
         """
@@ -14864,6 +15038,14 @@ class VulkanRenderer:
     def tone_mapping_exposure(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def triangle_view(self) -> bool:
+        """
+        Colour every triangle the primary view draws, in place of the materials' albedo (the lighting stays): a virtualized mesh shows the clusters' triangles, any other mesh its own. Off by default.
+        """
+    @triangle_view.setter
+    def triangle_view(self, arg1: bool) -> None:
+        ...
+    @property
     def underwater_ambient_falloff(self) -> float:
         """
         How fast the sky's light dies with depth under the murk: the environment, AmbientLight and HemisphereLight terms of a submerged point are scaled by exp(-falloff * sigma_t * depth) per channel, and what they lose is made up by the water's own light (murk colour times the ambient light). 1 uses the murk's extinction over the vertical distance to the surface; 0 (default) leaves the ambient terms as they are at any depth.
@@ -14892,6 +15074,56 @@ class VulkanRenderer:
     @unlit_fog_scatter.setter
     def unlit_fog_scatter(self, arg1: bool) -> None:
         ...
+    @property
+    def vignetting(self) -> dict:
+        """
+        Current vignetting settings as a dict.
+        """
+    @property
+    def virtualized_cache_dir(self) -> str:
+        """
+        Where finished cluster hierarchies are kept between runs: one file per content hash, builder version and parameters, so a scene that comes back finds its hierarchies in milliseconds instead of building them. The user cache dir by default (THREEPP_VULKAN_CLUSTER_CACHE=<dir> moves it, =0 turns it off); '' turns it off. Applies to hierarchies started afterwards.
+        """
+    @virtualized_cache_dir.setter
+    def virtualized_cache_dir(self, arg1: str) -> None:
+        ...
+    @property
+    def virtualized_cache_limit_mb(self) -> int:
+        """
+        The most the cluster cache directory keeps, in megabytes (default 4096; 0 = no limit): when a hierarchy is written, and when the directory is first used, the oldest files are deleted until the rest fit (a file that is read counts as new). THREEPP_VULKAN_CLUSTER_CACHE_MB sets the starting value.
+        """
+    @virtualized_cache_limit_mb.setter
+    def virtualized_cache_limit_mb(self, arg1: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def virtualized_error_px(self) -> float:
+        """
+        The error a virtualized mesh's drawn cluster may show, in pixels (default 1). 0 draws level 0 only: the triangles of the mesh itself, in cluster order.
+        """
+    @virtualized_error_px.setter
+    def virtualized_error_px(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def virtualized_geometry(self) -> bool:
+        """
+        Static opaque meshes (and instanced meshes) with enough triangles are cut into clusters with a hierarchy of simplified levels, built on worker threads, and the primary view draws only the clusters in its frustum, at the level whose error is at most virtualized_error_px: the triangles drawn follow the pixels, not the triangles in the scene. Until a mesh's hierarchy is built it draws the ordinary way. Secondary views, sensors, shadow maps and all rays keep the full-resolution mesh. Works with occlusion_culling and overlays; not with gpu_instances (virtualized_stats counts the frames drawn the ordinary way). On by default; False draws every mesh from its own triangles.
+        """
+    @virtualized_geometry.setter
+    def virtualized_geometry(self, arg1: bool) -> None:
+        ...
+    @property
+    def virtualized_min_triangles(self) -> int:
+        """
+        A mesh is virtualized when its triangles times its instances reach this number (default 20000) and it has at least 256 triangles.
+        """
+    @virtualized_min_triangles.setter
+    def virtualized_min_triangles(self, arg1: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def virtualized_stats(self) -> dict:
+        """
+        What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory the landed hierarchies hold now (hierarchy_bytes: one that was dropped or freed is not counted) and that of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way) and standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback).
+        """
 class WaterProperties:
     """
     Iso-velocity water: Mackenzie (1981) sound speed, Francois & Garrison (1982) absorption.
@@ -15218,7 +15450,7 @@ def vulkan_validation_error_count() -> int:
     """
     Validation-layer ERROR messages counted since process start. Always 0 unless the layer is active — check vulkan_validation_active() first, or a 'no errors' assertion passes vacuously.
     """
-def write_wav(path: str, samples: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], sample_rate: typing.SupportsInt | typing.SupportsIndex = 44100) -> None:
+def write_wav(path: os.PathLike | str | bytes, samples: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], sample_rate: typing.SupportsInt | typing.SupportsIndex = 44100) -> None:
     """
     Write a mono 16-bit PCM WAV file from normalised float samples in [-1, 1].
     """

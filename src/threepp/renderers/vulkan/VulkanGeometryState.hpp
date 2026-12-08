@@ -24,9 +24,9 @@
 #include "threepp/materials/Material.hpp"
 #include "threepp/renderers/vulkan/water/OceanFFT.hpp"
 #include "threepp/textures/Texture.hpp"
-#include "threepp/utils/GeometryLod.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -123,6 +123,13 @@ namespace threepp::vulkan::impl {
     // attribute; the matching GeometryDesc.uvAddress is then 0 and a hit
     // treats the surface as untextured.
     struct BlasRecord {
+        // Unique to this record, and never reused (its address is: a replaced record's successor often takes the same
+        // place): what a cluster hierarchy built for it checks when it lands.
+        uint64_t serial = nextSerial();
+        static uint64_t nextSerial() {
+            static std::atomic<uint64_t> next{0};
+            return ++next;
+        }
         VkAccelerationStructureKHR as = VK_NULL_HANDLE;
         Buffer storage;
         Buffer vertex;
@@ -264,6 +271,30 @@ namespace threepp::vulkan::impl {
         // (runtime-updated geometry stays noisy / visibly shakes).
         bool prevVertexResyncPending = false;
 
+        // ── Virtualized geometry (ClusterPass, utils/ClusterBuilder.hpp) ─────
+        // The cluster hierarchy of this static geometry, built off the render
+        // thread from the host arrays the record was built from and uploaded
+        // when ready: the 64-byte cluster headers and the triangles' vertex
+        // ids in cluster order (a copy: the index buffer above is the BLAS's
+        // and the hit fetch's). A mesh draws from them in the primary view
+        // while clusterState is 2 and clusterGeomVersion is the record's.
+        // 0 not decided, 1 build in flight, 2 ready, 3 refused for good.
+        Buffer       clusterHeaders;
+        Buffer       clusterIndices;
+        uint32_t     clusterCount = 0;
+        uint32_t     clusterLod0 = 0;
+        uint32_t     clusterTriangles = 0;
+        uint32_t     clusterInputTriangles = 0;// the geometry's own triangles (level 0)
+        uint64_t     clusterBytes = 0;// device memory of the two buffers while the hierarchy is counted (state 2)
+        float        clusterBounds[4] = {0.f, 0.f, 0.f, 0.f};// the mesh's bounding sphere in object space: centre xyz, radius
+        uint8_t      clusterState = 0;
+        unsigned int clusterGeomVersion = 0;
+        // Edits that outran a build: a hierarchy that landed stale or was dropped counts one, a fresh landing takes one
+        // back, and the next build waits (kSettleFrames << count) frames from the one that found out. A geometry
+        // that is still being edited waits anyway (lastDirtyFrame, below).
+        uint8_t      clusterStale = 0;
+        uint64_t     clusterNotBefore = 0;// frameSerial_
+
         // ── Per-frame dynamic residency (graduated CPU deformers) ───
         // A plain mesh whose attributes are rewritten + needsUpdate()ed
         // EVERY frame (Flock's merged bird mesh, CPU trails) used to pay
@@ -280,12 +311,6 @@ namespace threepp::vulkan::impl {
         uint32_t dirtyStreak = 0;   // consecutive dirty frames ending at lastDirtyFrame
         bool perFrameDynamic = false;
         static constexpr uint32_t kDynamicGraduationStreak = 3;
-        // Auto-LOD stays out of a recently-edited geometry's way: a chain
-        // enqueued while the mesh deforms is guaranteed stale on arrival
-        // (drainLodResults drops it, selection re-enqueues, forever).
-        // Selection only considers a record this many frames after its
-        // last edit — and never a graduated one.
-        static constexpr uint64_t kLodDirtyQuietFrames = 8;
         // Host-visible staging for the graduated path: kFramesInFlight
         // slots of dynStagingSlotBytes (positions then normals, in the
         // buffer's own — possibly packed — format). Slot `currentFrame`
@@ -359,71 +384,8 @@ namespace threepp::vulkan::impl {
         // Descriptor set naming posExt for that dispatch (one per record,
         // allocated from VertexSanitizePipeline's pool at enable time).
         VkDescriptorSet sanitizeDS = VK_NULL_HANDLE;
-
-        // ── Automatic mesh LOD (setAutoLod) ─────────────────────────
-        // One simplified INDEX buffer + its own static BLAS per chain
-        // level, built beyond this record's own (LOD0) vertex/normal/uv/
-        // color buffers — those stay shared across every level (meshopt
-        // never moves or reorders vertices, only drops/reweaves
-        // triangles), so a level swap is purely an index-buffer +
-        // BLAS-reference change, consumed identically by the raster
-        // vertex-pulling path (buildIndirectDrawData) and the TLAS
-        // instance fill (ensureSceneBuilt). A record without a structure
-        // (no ray query, or a geometry only overlay meshes draw) has levels
-        // without one: `as`, `storage` and `address` empty, the index
-        // buffer the raster draws.
-        struct LodLevel {
-            VkAccelerationStructureKHR as = VK_NULL_HANDLE;
-            Buffer storage;
-            Buffer index;// uint32, indexes into THIS record's own `vertex`
-            VkDeviceAddress address = 0;// BLAS device address
-            uint32_t indexCount = 0;
-            // Absolute object-space screen-space-error bound for this
-            // level (see threepp::geometrylod::Level::error). Multiplied
-            // by world scale + px/unit at selection time.
-            float errorBound = 0.f;
-        };
-        // Chain-generation state. None → not yet attempted (or the prior
-        // attempt's geometry version is stale); Queued → a background
-        // job is in flight; Ready → lodLevels is usable; Failed →
-        // generateChain produced nothing (too small/degenerate) — never
-        // retried for this geomVersion. Touched ONLY on the main thread
-        // (the worker only ever sees copied job data, never the record).
-        enum class LodState : uint8_t { None, Queued, Ready, Failed };
-        LodState lodState = LodState::None;
-        // Index i backs MeshEntry::lodLevel == i+1 (level 0 is this
-        // record's own vertex/index/etc — never stored here).
-        std::vector<LodLevel> lodLevels;
-        // A chain whose level BLASes are still building (or compacting) on
-        // the GPU: created and counted like lodLevels, invisible to selection
-        // until drainLodResults lands it (moves it into lodLevels, state
-        // Ready). lodLandingBatch is the id of the LodLandingBatch that
-        // carries it; 0 when nothing is landing. destroyBlasLodLevels frees
-        // these too, so a record evicted mid-flight takes them with it.
-        std::vector<LodLevel> lodLanding;
-        uint64_t lodLandingBatch = 0;
     };
 
-    // Resolved index/AS data for whichever LOD level an entry currently
-    // selects. Falls back to the record's own LOD0 buffers when
-    // lodLevel==0 or that level isn't built yet — the ONLY two call
-    // sites that pick per-entry geometry for rendering (buildIndirectDrawData's
-    // raster path, and the TLAS instance / GeometryDesc fill below) go
-    // through this so the rasterized and ray-traced views of an entry
-    // can never disagree about which triangles exist.
-    struct LodGeomSel {
-        VkDeviceAddress asAddress;
-        VkDeviceAddress indexAddress;
-        uint32_t indexCount;
-        // A selected LEVEL is always an indexed draw — even when the
-        // record itself is non-indexed soup (the chain generator welds
-        // soup into canonical indices whose VALUES are original vertex
-        // ids, so levels index the record's unchanged soup vertex
-        // buffer). Fallback = the record's own indexed-ness. Consumers
-        // (DrawInfo::indexed, GeometryDesc::indexed) must read THIS,
-        // never rec.index.handle directly.
-        bool indexed;
-    };
 
     // The mesh a per-mesh deform state below belongs to. Those maps are keyed
     // by the mesh's ADDRESS and their liveCheck follows the GEOMETRY, which a
@@ -447,12 +409,13 @@ namespace threepp::vulkan::impl {
 
     // Per-SkinnedMesh deformed-geometry BLAS. Unlike static meshes, skinned
     // meshes can't share BLAS even when they share BufferGeometry — each
-    // instance has its own pose. Vertex/normal buffers are host-mapped and
-    // overwritten with CPU-skinned positions/normals each frame the bones
-    // change; the BLAS is then rebuilt in-place against the same AS handle
-    // (and storage) so its address — and the TLAS reference to it — remain
-    // valid. prevBoneMats is the dirty-detection key (memcmp against the
-    // current Skeleton::boneMatrices).
+    // instance has its own pose. Vertex/normal buffers are overwritten with
+    // GPU-skinned (and morphed) positions/normals each frame the bones or the
+    // morph weights change; the BLAS is then rebuilt in-place against the
+    // same AS handle (and storage) so its address — and the TLAS reference
+    // to it — remain valid. prevBoneMats and prevInfluences are the
+    // dirty-detection keys (memcmp against the current
+    // Skeleton::boneMatrices and morphTargetInfluences).
     struct SkinnedMeshState {
         std::unique_ptr<BlasRecord> blas;
         std::vector<float> prevBoneMats;
@@ -487,6 +450,31 @@ namespace threepp::vulkan::impl {
                       "bone-matrix ring must cover all in-flight frames plus the one being recorded");
         std::array<Buffer, kBoneSlots> boneMatrices {};
         uint32_t boneSlot = 0;// slot written this frame (advanced by refreshSkinnedBlas)
+
+        // Morph targets, blended before the skin in bind space (skinning.comp,
+        // three.js's order). Empty for a mesh without them: its sets then
+        // name SkinningPipeline::placeholderBuffer and every dispatch pushes
+        // morphActiveCount = 0.
+        //
+        // morphDelta: each target's relative deltas over the vertex range it
+        // touches, six floats per vertex (position xyz, normal xyz),
+        // device-local, uploaded once. morphRanges[t] places target t in it
+        // (`base` in units of six floats; lo == hi for a target that moves
+        // nothing, which is never listed).
+        struct MorphRange {
+            uint32_t base = 0, lo = 0, hi = 0;
+        };
+        Buffer morphDelta {};
+        std::vector<MorphRange> morphRanges;
+        // The targets whose weight is non-zero this frame, one uvec4 each
+        // (base, lo, hi, weight bits), written by refreshSkinnedBlas into the
+        // slot the bone matrices go to, for the same reason the bone matrices
+        // are a ring. morphActiveCount is what it wrote there.
+        std::array<Buffer, kBoneSlots> morphActive {};
+        uint32_t morphActiveCount = 0;
+        // The dirty-detection key for the weights (memcmp against the mesh's
+        // morphTargetInfluences), as prevBoneMats is for the pose.
+        std::vector<float> prevInfluences;
         // Set by refreshSkinnedBlas. recordSkinnedDeforms snapshots
         // vertex -> prevVertex only on frames the pose changed, so on the
         // first still frame prevVertex still holds the pose before the last
@@ -888,88 +876,6 @@ namespace threepp::vulkan::impl {
         // shaders index by (kGeomDescColorWord, kGeomDescFlagsWord) do not
         // depend on it.
         VkDeviceAddress colorAddress;
-    };
-
-    struct LodJob {
-        const BufferGeometry* geom = nullptr;
-        unsigned int geomVersion = 0;
-        // BufferGeometry::id: the address alone names a new geometry too once
-        // the old one died (a streamed world frees and makes them all along).
-        unsigned int geomId = 0;
-        std::vector<float> positions;// tightly packed xyz
-        // Indexed geometry: the source index array; normals/uvs stay
-        // empty (the weld step is skipped, topology already exists).
-        // NON-indexed soup (FBX-style loaders never call setIndex):
-        // empty — the worker first welds identical-attribute duplicates
-        // into canonical indices (buildCanonicalIndices) so the
-        // simplifier has shared edges to collapse. normals/uvs feed that
-        // weld's equality test so genuine seams/hard edges stay split;
-        // they carry copies only when the stream exists with matching
-        // counts.
-        std::vector<uint32_t> indices;
-        std::vector<float> normals;// tightly packed xyz — simplifier attribute
-                                   // metric (all paths) + soup weld equality
-        std::vector<float> uvs;    // soup only; tightly packed xy
-        // Normal-attribute weight for the simplifier, scaled by the
-        // enqueueing entry's material glossiness: matte foliage barely
-        // charges normal deviation (retiring far detail is what the LOD
-        // is for), glossy paint charges it fully (shading is the mm-scale
-        // normal field). See lodNormalWeightFor.
-        float normalWeight = 0.5f;
-    };
-
-    struct LodResult {
-        const BufferGeometry* geom = nullptr;
-        unsigned int geomVersion = 0;
-        unsigned int geomId = 0;
-        std::vector<geometrylod::Level> levels;// empty ⇒ degenerate/failed
-    };
-
-    // One level's deferred BLAS build, produced by buildLodLevelFor and
-    // consumed by submitLodLevelBuilds — resources (AS handle, storage,
-    // index buffer, scratch) already exist; only the build execution is
-    // deferred so a whole frame's worth records into one command buffer.
-    // `as` null: a level without a structure, only its index copy to record.
-    struct LodPendingBuild {
-        VkAccelerationStructureKHR as = VK_NULL_HANDLE;
-        VkDeviceAddress vertexAddress = 0;
-        VkDeviceAddress indexAddress = 0;
-        uint32_t maxVertex = 0;
-        uint32_t primitiveCount = 0;
-        bool packedIdx = false;// index buffer is uint16 (base record's bit 3)
-        Buffer scratch{};// per-build scratch: concurrent builds in one cmdbuf must not alias
-        // The level's index bytes, copied into its device-local index buffer
-        // ahead of the build in the same command buffer.
-        Buffer   indexStaging{};
-        VkBuffer indexBuffer = VK_NULL_HANDLE;
-        // Where the level lands: index into its record's lodLanding.
-        uint32_t level = 0;
-    };
-
-    // One fenced, unwaited submit of auto-LOD work (drainLodResults): the
-    // level builds of one drain (plus their
-    // compacted-size queries), or the compaction copies of one earlier build
-    // batch. It lands on drain number `landAt`, a fixed count after the
-    // submit, so the frame a chain becomes selectable is a function of the
-    // drain count alone and replays under a pinned clock. Records are named
-    // by geometry key and checked against BlasRecord::lodLandingBatch at
-    // landing, never held by pointer: an eviction in between destroys the
-    // record and its landing levels, and the batch then finds nothing.
-    struct LodLandingBatch {
-        uint64_t id = 0;
-        uint64_t landAt = 0;
-        VkFence fence = VK_NULL_HANDLE;
-        VkCommandBuffer cb = VK_NULL_HANDLE;
-        // Build stage with compaction on: query k is the compacted size of
-        // queryLevels[k] = (geometry key, index into its lodLanding).
-        VkQueryPool queries = VK_NULL_HANDLE;
-        std::vector<std::pair<const BufferGeometry*, uint32_t>> queryLevels;
-        // The records whose lodLanding this batch carries.
-        std::vector<const BufferGeometry*> geoms;
-        // Owned by the batch, freed once its fence has signalled: the build
-        // scratches, or the build-size pairs a compaction replaced.
-        std::vector<Buffer> garbage;
-        std::vector<VkAccelerationStructureKHR> garbageAs;
     };
 
     // Per-entry fingerprint used to detect scene changes between frames.

@@ -196,3 +196,8 @@ std::shared_ptr<Sky> Sky::create() {
 
     return std::make_shared<Sky>();
 }
+
+std::shared_ptr<Object3D> Sky::createDefault() {
+
+    return create();
+}

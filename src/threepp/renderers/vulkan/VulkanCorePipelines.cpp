@@ -1,6 +1,7 @@
 #include "VulkanCoreImpl.hpp"
 
 #include "threepp/renderers/vulkan/shaders/gbuffer.frag.spv.h"
+#include "threepp/renderers/vulkan/shaders/gbuffer_indirect.vert.cluster.spv.h"
 #include "threepp/renderers/vulkan/shaders/gbuffer_indirect.vert.spv.h"
 #include "threepp/renderers/vulkan/shaders/particlefield_billboard.frag.spv.h"
 #include "threepp/renderers/vulkan/shaders/particlefield_glow.frag.spv.h"
@@ -197,6 +198,10 @@ void VulkanRenderer::Impl::destroyRasterGbufMsObjects() {
             if (rasterGbufParticlePipelineMS != VK_NULL_HANDLE) {
                 vkDestroyPipeline(d, rasterGbufParticlePipelineMS, nullptr);
                 rasterGbufParticlePipelineMS = VK_NULL_HANDLE;
+            }
+            if (rasterGbufClusterPipelineMS != VK_NULL_HANDLE) {
+                vkDestroyPipeline(d, rasterGbufClusterPipelineMS, nullptr);
+                rasterGbufClusterPipelineMS = VK_NULL_HANDLE;
             }
             if (rasterGbufRenderPassMS != VK_NULL_HANDLE) {
                 vkDestroyRenderPass(d, rasterGbufRenderPassMS, nullptr);
@@ -1137,7 +1142,9 @@ void VulkanRenderer::Impl::createRasterDsLayoutAndPool() {
             // binding 5: GeometryDesc[] storage (fragment; read as words for
             //            the entry's material index, binding 2 being the
             //            material table rather than one desc per entry)
-            VkDescriptorSetLayoutBinding bindings[6]{};
+            // binding 6: SwayRow[] storage (vertex; the swaying instances'
+            //            shear, sway_rows.glsl; a dummy row without sway)
+            VkDescriptorSetLayoutBinding bindings[7]{};
             bindings[0].binding         = 0;
             bindings[0].descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             bindings[0].descriptorCount = 1;
@@ -1162,6 +1169,10 @@ void VulkanRenderer::Impl::createRasterDsLayoutAndPool() {
             bindings[5].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             bindings[5].descriptorCount = 1;
             bindings[5].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+            bindings[6].binding         = 6;
+            bindings[6].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            bindings[6].descriptorCount = 1;
+            bindings[6].stageFlags      = VK_SHADER_STAGE_VERTEX_BIT;
 
             // The LAYOUT is shared by every view — one set shape, created once.
             // The POOL and SETS below are per-view (see ViewContext), so this
@@ -1170,7 +1181,7 @@ void VulkanRenderer::Impl::createRasterDsLayoutAndPool() {
             if (rasterDsLayout == VK_NULL_HANDLE) {
                 VkDescriptorSetLayoutCreateInfo dlci{};
                 dlci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-                dlci.bindingCount = 6;
+                dlci.bindingCount = 7;
                 dlci.pBindings    = bindings;
                 check(vkCreateDescriptorSetLayout(ctx->device(), &dlci, nullptr, &rasterDsLayout),
                       "vkCreateDescriptorSetLayout(raster)");
@@ -1180,7 +1191,7 @@ void VulkanRenderer::Impl::createRasterDsLayoutAndPool() {
             sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             sizes[0].descriptorCount = kFramesInFlight;
             sizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            sizes[1].descriptorCount = kFramesInFlight * 4;// motionMat + mats + drawInfo + geoms
+            sizes[1].descriptorCount = kFramesInFlight * 5;// motionMat + mats + drawInfo + geoms + sway rows
             sizes[2].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             sizes[2].descriptorCount = kFramesInFlight * kMaxMaterialTextures;
 
@@ -1320,6 +1331,18 @@ void VulkanRenderer::Impl::createRasterGbufPipeline() {
                                             &rasterGbufIndirectPipeline),
                   "vkCreateGraphicsPipelines(rasterGbufIndirect)");
 
+            // Virtualized geometry: the same vertex shader compiled with CLUSTER_MODE: the draw is a compacted triangle
+            // list (ClusterPass), and from the triangle on the shader is the one above.
+            VkShaderModule vertClusterModule = createShaderModule(ctx->device(), kGbufferIndirectClusterVertSpv, sizeof(kGbufferIndirectClusterVertSpv), "vkCreateShaderModule(gbuffer_indirect.vert CLUSTER_MODE)");
+            VkPipelineShaderStageCreateInfo stagesCluster[2] = {stagesInd[0], stagesInd[1]};
+            stagesCluster[0].module = vertClusterModule;
+            VkGraphicsPipelineCreateInfo gpciCluster = gpciInd;
+            gpciCluster.pStages = stagesCluster;
+            check(vkCreateGraphicsPipelines(ctx->device(), ctx->pipelineCache(), 1, &gpciCluster, nullptr,
+                                            &rasterGbufClusterPipeline),
+                  "vkCreateGraphicsPipelines(rasterGbufCluster)");
+            vkDestroyShaderModule(ctx->device(), vertClusterModule, nullptr);
+
             // Decal variant (same shaders/layout/render pass): blend-decal
             // meshes (MaterialDesc.alphaCutoff == -2) draw AFTER the opaque
             // buckets and only tint the receiver's albedo. Depth test stays on
@@ -1396,6 +1419,10 @@ void VulkanRenderer::Impl::createRasterGbufPipelineMS(VkSampleCountFlagBits samp
             if (rasterGbufParticlePipelineMS != VK_NULL_HANDLE) {
                 vkDestroyPipeline(ctx->device(), rasterGbufParticlePipelineMS, nullptr);
                 rasterGbufParticlePipelineMS = VK_NULL_HANDLE;
+            }
+            if (rasterGbufClusterPipelineMS != VK_NULL_HANDLE) {
+                vkDestroyPipeline(ctx->device(), rasterGbufClusterPipelineMS, nullptr);
+                rasterGbufClusterPipelineMS = VK_NULL_HANDLE;
             }
 
             // No fixed-vertex-input MSAA pipeline: every MSAA G-buffer draw goes
@@ -1537,6 +1564,17 @@ void VulkanRenderer::Impl::createRasterGbufPipelineMS(VkSampleCountFlagBits samp
                                             &rasterGbufParticlePipelineMS),
                   "vkCreateGraphicsPipelines(rasterGbufParticleMS)");
             vkDestroyShaderModule(ctx->device(), vertPfModule, nullptr);
+
+            // Virtualized geometry, MSAA: the indirect vertex shader compiled with CLUSTER_MODE (see the 1x pipeline).
+            VkShaderModule vertClusterModule = createShaderModule(ctx->device(), kGbufferIndirectClusterVertSpv, sizeof(kGbufferIndirectClusterVertSpv), "vkCreateShaderModule(gbuffer_indirect.vert CLUSTER_MODE MS)");
+            VkPipelineShaderStageCreateInfo stagesCluster[2] = {stagesInd[0], stagesInd[1]};
+            stagesCluster[0].module = vertClusterModule;
+            VkGraphicsPipelineCreateInfo gpciCluster = gpciInd;
+            gpciCluster.pStages = stagesCluster;
+            check(vkCreateGraphicsPipelines(ctx->device(), ctx->pipelineCache(), 1, &gpciCluster, nullptr,
+                                            &rasterGbufClusterPipelineMS),
+                  "vkCreateGraphicsPipelines(rasterGbufClusterMS)");
+            vkDestroyShaderModule(ctx->device(), vertClusterModule, nullptr);
 
             vkDestroyShaderModule(ctx->device(), vertIndirectModule, nullptr);
             vkDestroyShaderModule(ctx->device(), fragIndModule, nullptr);
@@ -2111,10 +2149,18 @@ void VulkanRenderer::Impl::createOverlayPipeline() {
                       "vkAllocateDescriptorSets(overlayDepthImport)");
                 overlayDepthImportSerials_.fill(0u);
 
+                // The projection's depth terms and how far to push the depth back (overlay_depth_import.frag's
+                // ImportPush: a frame that draws virtualized geometry).
+                VkPushConstantRange iPcr{};
+                iPcr.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+                iPcr.offset     = 0;
+                iPcr.size       = 32;
                 VkPipelineLayoutCreateInfo iPlci{};
-                iPlci.sType          = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-                iPlci.setLayoutCount = 1;
-                iPlci.pSetLayouts    = &overlayDepthImportSetLayout_;
+                iPlci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+                iPlci.setLayoutCount         = 1;
+                iPlci.pSetLayouts            = &overlayDepthImportSetLayout_;
+                iPlci.pushConstantRangeCount = 1;
+                iPlci.pPushConstantRanges    = &iPcr;
                 check(vkCreatePipelineLayout(ctx->device(), &iPlci, nullptr, &overlayDepthImportLayout_),
                       "vkCreatePipelineLayout(overlayDepthImport)");
 

@@ -6,6 +6,7 @@
 #include "bindings.hpp"
 
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 
 #include "threepp/constants.hpp"
 #include "threepp/extras/core/Font.hpp"
@@ -52,12 +53,12 @@ namespace threepp_py {
             const auto& style = d.style;
             if (painted(style.fill)) {
                 auto shapes = SVGLoader::createShapes(d);
-                if (!shapes.empty()) add(ShapeGeometry::create(shapes, curveSegments), *style.fill, style.fillOpacity, style.id);
+                if (!shapes.empty()) add(ShapeGeometry::create(shapes, curveSegments), *style.fill, style.fillOpacity * style.opacity, style.id);
             }
             if (painted(style.stroke) && style.strokeWidth > 0) {
                 for (const auto& subPath : d.path.subPaths) {
                     if (auto geom = SVGLoader::pointsToStroke(subPath->getPoints(curveSegments), style)) {
-                        add(geom, *style.stroke, style.strokeOpacity, style.id);
+                        add(geom, *style.stroke, style.strokeOpacity * style.opacity, style.id);
                     }
                 }
             }
@@ -89,7 +90,7 @@ namespace threepp_py {
                 .def(py::init<>())
                 .def("default_font", &FontLoader::defaultFont,
                      "The built-in embedded font (no file needed).")
-                .def("load", [](FontLoader& l, const std::string& path) -> py::object {
+                .def("load", [](FontLoader& l, const std::filesystem::path& path) -> py::object {
                     auto f = l.load(path);
                     return f ? py::cast(*f) : py::none();
                 }, py::arg("path"), "Load a typeface (.json) or TrueType (.ttf) font; None on failure.");
@@ -166,7 +167,7 @@ namespace threepp_py {
         // ---- SVGLoader (SVG -> Group of fill and stroke meshes) ---------------
         py::class_<SVGLoader>(m, "SVGLoader")
                 .def(py::init<>())
-                .def("load", [](SVGLoader& l, const std::string& path, unsigned int curveSegments) { return svg_to_group(l.load(path), curveSegments); },
+                .def("load", [](SVGLoader& l, const std::filesystem::path& path, unsigned int curveSegments) { return svg_to_group(l.load(path), curveSegments); },
                      py::arg("path"), py::arg("curve_segments") = 12,
                      "Load an .svg file as a Group of flat meshes: fills and strokes in document order "
                      "(render_order), each named after its element's id. curve_segments: points per curve.")

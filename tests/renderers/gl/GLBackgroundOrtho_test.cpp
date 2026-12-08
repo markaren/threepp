@@ -183,3 +183,36 @@ TEST_CASE("a perspective camera still sees the environment on every side", "[gl]
     INFO("brightness variance across the viewport: " << brightnessVariance(pixels));
     REQUIRE(brightnessVariance(pixels) > 1.0);
 }
+
+TEST_CASE("a cube background's own mip levels are sampled where the view shrinks it", "[gl][background]") {
+
+    // 256 px red faces seen through a 64 px, 90 degree view: four texels to a pixel, so
+    // the sample comes from mip level 2. Every level below the base is green.
+    const auto face = [](int size, unsigned char r, unsigned char g) {
+        std::vector<unsigned char> data(static_cast<size_t>(size) * size * 4);
+        for (size_t i = 0; i < data.size(); i += 4) {
+            data[i] = r;
+            data[i + 1] = g;
+            data[i + 2] = 0;
+            data[i + 3] = 255;
+        }
+        return Image(std::move(data), size, size);
+    };
+    std::vector<Image> faces;
+    for (int i = 0; i < 6; ++i) faces.push_back(face(256, 255, 0));
+    auto cube = CubeTexture::create(faces);
+    cube->format = Format::RGBA;
+    cube->generateMipmaps = false;
+    for (int size = 128; size >= 1; size /= 2) cube->mipmaps().push_back(face(size, 0, 255));
+
+    Scene scene;
+    scene.background = Background(cube);
+
+    PerspectiveCamera camera(90, 1, 0.1f, 100);
+    camera.lookAt(0, 0, -1);
+
+    const auto centre = centerPixel(renderWithGL(scene, camera, kClear), RT_WIDTH, RT_HEIGHT);
+    INFO("centre " << centre.r << ", " << centre.g << ", " << centre.b);
+    CHECK(centre.g > 200);
+    CHECK(centre.r < 40);
+}

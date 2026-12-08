@@ -329,6 +329,7 @@ void InstancedMesh::copy(const Object3D& source, bool recursive) {
 
         boundingBox = m->boundingBox;
         boundingSphere = m->boundingSphere;
+        sway = m->sway;
     }
 }
 

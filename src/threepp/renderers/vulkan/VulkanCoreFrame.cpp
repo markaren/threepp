@@ -754,6 +754,14 @@ void VulkanRenderer::Impl::reallocateRenderExtentResources() {
         }
 
 void VulkanRenderer::Impl::recreateSwapchainAndDescriptors() {
+            // A minimised window: no swapchain can be made at its 0x0 extent.
+            // Keep the old one and owe the recreate (needsResize): render()
+            // drops frames until the window is back, and the first present
+            // after that makes it.
+            if (swapchainSuspended()) {
+                needsResize = true;
+                return;
+            }
             // Logged because a recreate reallocates the render-extent resources
             // and with them every temporal history: a run that recreates and a
             // run that does not cannot agree on a frame afterwards. The present
@@ -1043,6 +1051,13 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // slot's ranges now (the other slot flushes when its frame comes
             // around, which is why the pending set is PER SLOT).
             flushMaterialDescsIfDirty(currentFrame);
+            // Swaying instanced meshes (VulkanCoreSway.cpp): ahead of the
+            // moved stamp below, which counts a leaning instance as moving
+            // while the wind moves, and of the culls, which read their widened
+            // bounds; the upload and the TLAS refit it stages come before the
+            // frame's descriptor writes and prepareTlasGen.
+            syncSway(scene);
+            prepareSway(currentFrame);
             // Stamp per-entry MOVED state (meshMovedBits_, finalized in
             // ensureSceneBuilt) into GeometryDesc._pad so the reflection/GI ray-hit
             // handler can tell when it reflects a MOVING object and reset its
@@ -1068,7 +1083,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 // countdowns, every sticky value stays 0 and every flag bit
                 // stays as-is — the walk is a no-op. Settled scenes (the
                 // common case) pay one word-scan instead of O(entries).
-                bool anyMoved = false;
+                bool anyMoved = swayMoving_ || swayPoseChanged_;
                 for (const uint32_t w : meshMovedBits_)
                     if (w != 0u) { anyMoved = true; break; }
                 if (anyMoved || stickyActiveCount_ > 0u) {
@@ -1085,7 +1100,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                     for (size_t i = 0; i < geomDescsCached_.size(); ++i) {
                         const uint32_t w = static_cast<uint32_t>(i) >> 5u;
                         const uint32_t bit = 1u << (static_cast<uint32_t>(i) & 31u);
-                        bool movedNow = w < meshMovedBits_.size() && (meshMovedBits_[w] & bit);
+                        bool movedNow = (w < meshMovedBits_.size() && (meshMovedBits_[w] & bit)) || swayEntryMoving(i);
                         // A placed row (its slot handed to another object) is
                         // that object's first frame there, not a move: it is
                         // not moving, whatever the slot's last owner was doing.
@@ -1122,11 +1137,10 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 }
             }
             // Same fence guarantee covers geometryDescsBuffers[currentFrame]:
-            // an auto-LOD level switch patched geomDescsCached_ + marked
-            // geomDescsDirty_ in ensureSceneBuilt; landing the flush here —
-            // post-fence, pre-record — keeps this frame's GeometryDescs
-            // consistent with this frame's TLAS (which references the newly
-            // selected level BLASes) without any device stall.
+            // a lean patch of geomDescsCached_ marked geomDescsDirty_ in
+            // ensureSceneBuilt; landing the flush here — post-fence,
+            // pre-record — keeps this frame's GeometryDescs consistent with
+            // this frame's TLAS without any device stall.
             flushGeometryDescsIfDirty(currentFrame);
             // Hybrid raster prepass: lazy-create resources on first use,
             // refresh attachments on resize. Must run after
@@ -1136,6 +1150,12 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             {
                 THREEPP_CPUPROF("frame.2_ensureHybridRes");
                 ensureHybridResources();
+            }
+            // Virtualized geometry: cluster hierarchies that finished building are uploaded and geometry that needs
+            // one is sent to the builder, before the draw build below decides which records draw from clusters.
+            {
+                THREEPP_CPUPROF("frame.2c_virtualGeometry");
+                pumpVirtualization();
             }
             // Two chains that read the same scene and write disjoint state:
             // the frustum cull (tags every entry with `inFrustum`), the
@@ -1174,6 +1194,9 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // just sized and this slot's DrawInfo / command buffers, both final
             // now (buildIndirectDrawData above): its set is written here.
             prepareDrawGen(currentFrame);
+            // The cluster passes' runs, the view's numbers and this slot's descriptors: the records they read are
+            // final now.
+            prepareClusterPass(currentFrame, camera);
             prepareTlasGen(currentFrame);
             // ParticleField position rings + FieldDesc SSBO. Same site for the
             // same reason (R6): this writes this slot's host-visible buffers,
@@ -1653,6 +1676,30 @@ void VulkanRenderer::Impl::endFrame() {
             acquireSemPending_[currentFrame] = false;// consumed by the submit above
             swapImagesHoldFrame_ = true;
 
+            // Advance serial + slot together, only on a SUBMITTED frame. A
+            // failed acquire returns before endFrame(), so serial never runs
+            // ahead of slot — keeping the retire queue's serial↔slot fence
+            // invariant exact (VulkanRetireQueue.hpp). Here, before the present
+            // and any swapchain recreate, not after: a present error or a
+            // recreate that throws must find this frame closed, or the next
+            // render() records into and resubmits a command buffer still pending.
+            ++frameSerial_;
+            // The scene-built dump runs before the first frame records, so the
+            // per-frame tables (draw info, indirect commands, motion matrices)
+            // do not exist yet: dump once more after a few frames.
+            if (frameSerial_ == 8) {
+                static const bool memDump = vulkan::env::flag("THREEPP_VK_MEMDUMP");
+                if (memDump) dumpMemoryStats("frame-8");
+            }
+            // Same cadence for the 3D-overlay line cache's lastTouch clock, so
+            // its stale sweep has a monotonic reference. It previously sat at 0
+            // forever, which made every entry look freshly touched and meant the
+            // cache only ever grew.
+            ++overlayFrameCounter_;
+            sweepLineGeomCache();
+            currentFrame  = (currentFrame + 1) % kFramesInFlight;
+            frameState_   = FrameState::Idle;
+
             if (suppressPresent) {
                 // Nothing to present to. The image stays app-owned in PRESENT_SRC
                 // (recordOverlayAndPresentTransition left it there, which is what
@@ -1703,28 +1750,8 @@ void VulkanRenderer::Impl::endFrame() {
             // causing the per-pixel FC=4096 running mean to slowly absorb the
             // single deterministic sample — image visibly resets from converged
             // toward biased noise. 16M ≈ 75 hours at 60 fps, no longer reachable.
+            // After the recreate above, which restarts the sequence at 0.
             if (sampleIndex < (1u << 24)) ++sampleIndex;
-
-            // Advance serial + slot together, only on a SUBMITTED frame. A
-            // failed acquire returns before endFrame(), so serial never runs
-            // ahead of slot — keeping the retire queue's serial↔slot fence
-            // invariant exact (VulkanRetireQueue.hpp).
-            ++frameSerial_;
-            // The scene-built dump runs before the first frame records, so the
-            // per-frame tables (draw info, indirect commands, motion matrices)
-            // do not exist yet: dump once more after a few frames.
-            if (frameSerial_ == 8) {
-                static const bool memDump = vulkan::env::flag("THREEPP_VK_MEMDUMP");
-                if (memDump) dumpMemoryStats("frame-8");
-            }
-            // Same cadence for the 3D-overlay line cache's lastTouch clock, so
-            // its stale sweep has a monotonic reference. It previously sat at 0
-            // forever, which made every entry look freshly touched and meant the
-            // cache only ever grew.
-            ++overlayFrameCounter_;
-            sweepLineGeomCache();
-            currentFrame  = (currentFrame + 1) % kFramesInFlight;
-            frameState_   = FrameState::Idle;
         }
 
 bool VulkanRenderer::Impl::dlssAvailableOrPending() {
@@ -1888,7 +1915,10 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
             if (frameState_ == FrameState::Idle) {
                 resolveUpscalers();
                 if (isOrtho) {
-                    if (!beginFrameOrthoOnly(scene)) return;
+                    if (!beginFrameOrthoOnly(scene)) {
+                        if (canvas.isInsideAnimateLoop()) frameClosed_ = FrameClosed::Dropped;
+                        return;
+                    }
                     frameState_ = FrameState::RecordingOrthoOnly;
                     // Standalone 2D render: draw the ortho overlay (Sprites +
                     // Line/LineSegments) now, so a single render(scene, orthoCam)
@@ -1949,7 +1979,13 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
                     // would only create a feature the funnel releases again.
                     if (!pendingRenderScaleRealloc_) syncDlssRayReconstruction();
 #endif
-                    if (!beginDeferredFrame(scene, camera)) return;
+                    if (!beginDeferredFrame(scene, camera)) {
+                        // Dropped at the acquire (out of date): a HUD or pane
+                        // render after this one in the iteration must not open
+                        // a frame of its own (see frameClosed_).
+                        if (canvas.isInsideAnimateLoop()) frameClosed_ = FrameClosed::Dropped;
+                        return;
+                    }
                     frameState_ = FrameState::RecordingPostShade;
                 }
                 return;
@@ -3136,6 +3172,14 @@ VulkanRenderer::Impl::enableFrameInterop(uint32_t viewHandle,
             }
             if (state.channels.empty()) return out;
 
+            // Zeros until a render() copies into them, not whatever the memory
+            // held before (an earlier frame's depth reads as a good one).
+            {
+                VkCommandBuffer cb = beginOneShot();
+                for (const auto& c : state.channels) vkCmdFillBuffer(cb, c.buf.handle, 0, VK_WHOLE_SIZE, 0u);
+                endAndSubmitOneShot(cb, "frame interop clear");
+            }
+
             out.reserve(state.channels.size());
             VkDeviceSize totalBytes = 0;
             for (auto& c : state.channels) {
@@ -3328,12 +3372,6 @@ void VulkanRenderer::Impl::dumpMemoryStats(const char* tag) const {
                 add(g + ".blas", r.storage);
                 add(g + ".blasScratch", r.blasScratch);
                 add(g + ".dynStaging", r.dynStaging);
-                for (const auto* levels : {&r.lodLevels, &r.lodLanding}) {
-                    for (const auto& l : *levels) {
-                        add(g + ".lodIndex", l.index);
-                        add(g + ".lodBlas", l.storage);
-                    }
-                }
             };
             for (const auto& [geom, rec] : blasCache) {
                 if (!rec) continue;
@@ -3346,6 +3384,7 @@ void VulkanRenderer::Impl::dumpMemoryStats(const char* tag) const {
                 add("deform.inputs", st->baseNormal);
                 add("deform.inputs", st->skinIndex);
                 add("deform.inputs", st->skinWeight);
+                add("deform.inputs", st->morphDelta);
             }
             for (const auto& [m, st] : tetMeshStates) {
                 if (st && st->blas) addRecord("deform", *st->blas);

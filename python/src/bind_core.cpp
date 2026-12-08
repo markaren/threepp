@@ -132,7 +132,6 @@ namespace threepp_py {
                 .def_readwrite("receive_shadow", &Object3D::receiveShadow)
                 .def_readwrite("frustum_culled", &Object3D::frustumCulled)
                 .def_readwrite("resident", &Object3D::resident, kResidentDoc)
-                .def_readwrite("auto_lod", &Object3D::autoLod, kAutoLodDoc)
                 .def_property("ray_shadow_distance", &Object3D::rayShadowDistance, &Object3D::setRayShadowDistance,
                               kRayShadowDistanceDoc)
                 .def_property("ray_shadow_from", &Object3D::rayShadowFrom, &Object3D::setRayShadowFrom,

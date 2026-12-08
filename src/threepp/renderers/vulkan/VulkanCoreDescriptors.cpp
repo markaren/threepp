@@ -32,7 +32,6 @@ void VulkanRenderer::Impl::rewriteTaaDescriptors() {
         }
 
 void VulkanRenderer::Impl::rewriteBloomDescriptors() {
-            view().bloom_->rewriteDescriptors();
             // PostComposite's display-extent HDR output scratch (hdrOut_) is
             // VRAM-costing and only needed when an external upscaler (FSR 3.1 /
             // DLSS) is active — allocate it lazily, here, BEFORE the view-
@@ -65,6 +64,8 @@ void VulkanRenderer::Impl::rewriteBloomDescriptors() {
                 // history write slot).
                 hdrSceneViews[f] = view().taa_->historyView(vulkan::TaaResolve::writeSlotFor(f));
             }
+            // The same views feed the bloom's source pass on that path.
+            view().bloom_->rewriteDescriptors(hdrSceneViews.data());
             vulkan::PostComposite::DescriptorWriteInputs in{};
             in.sceneHdrPerFrame  = sceneViews.data();
             in.bloomPerFrame     = bloomViews.data();
@@ -114,6 +115,14 @@ void VulkanRenderer::Impl::rewriteBloomDescriptors() {
                 din.depthPerFrame    = depthViews.data();
                 din.sceneHdrPerFrame = sceneViews.data();
                 dof_->resize(renderExtent().width, renderExtent().height, din);
+                // The ray-reconstruction lens defocuses what the upscaler
+                // wrote: the history slot this frame-in-flight writes, at its
+                // own (display) extent.
+                if (dofUpscaled_) {
+                    const auto& hist = view().taa_->historyImage2D(vulkan::TaaResolve::writeSlotFor(0));
+                    din.sceneHdrPerFrame = hdrSceneViews.data();
+                    dofUpscaled_->resize(hist.width, hist.height, din);
+                }
             }
 
             // Splats: this view's own target slot, pointed at this view's
@@ -532,6 +541,7 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
                 pin.materialTex      = matTexInfos.data();
                 pin.materialTexCount = kMaxMaterialTextures;
                 pin.emissiveTriBuf   = emBufs.data();
+                pin.clusterLights    = clusterLightBufs.data();
                 probeGI_->rewriteDescriptors(pin, onlyFrame);
             }
             // The path tracer binds the same scene inputs plus the PRIMARY
@@ -552,6 +562,7 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
                 tin.materialTex      = matTexInfos.data();
                 tin.materialTexCount = kMaxMaterialTextures;
                 tin.emissiveTriBuf   = emBufs.data();
+                tin.clusterLights    = clusterLightBufs.data();
                 tin.fogUbo           = fogBufs.data();
                 tin.particleDensity     = pdViews.data();
                 tin.particleDensityLin  = pdLinViews.data();

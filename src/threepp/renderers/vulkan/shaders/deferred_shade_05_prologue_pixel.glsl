@@ -149,9 +149,10 @@
     gNearPointY       = camNearPoint(ndc).y;// this pixel's port point — MEDIUM tests only
     const float maxLod = float(max(pc.envMipCount, 1u) - 1u);
 
-    const uint id = (msSampleIdx >= 0) ? texelFetch(gbufIdsMS, px, msSampleIdx).x
-                                        : texelFetch(gbufIdsTex, px, 0).x;// 0 == sky
+    const uvec4 idsTap = (msSampleIdx >= 0) ? texelFetch(gbufIdsMS, px, msSampleIdx) : texelFetch(gbufIdsTex, px, 0);
+    const uint  id     = idsTap.x;// 0 == sky
 
-    const vec4  nTap   = (msSampleIdx >= 0) ? texelFetch(gbufNormalMS, px, msSampleIdx) : texelFetch(gbufNormalTex, px, 0);
-    const vec4  am     = (msSampleIdx >= 0) ? texelFetch(gbufAlbedoMS, px, msSampleIdx) : texelFetch(gbufAlbedoTex, px, 0);
+    // not const: a pixel can draw another mesh's surface than the one the G-buffer holds (prologue 06)
+    vec4        nTap   = (msSampleIdx >= 0) ? texelFetch(gbufNormalMS, px, msSampleIdx) : texelFetch(gbufNormalTex, px, 0);
+    vec4        am     = (msSampleIdx >= 0) ? texelFetch(gbufAlbedoMS, px, msSampleIdx) : texelFetch(gbufAlbedoTex, px, 0);
     vec3        albedo = am.rgb;// not const: a clearcoat dims it (prologue 07)

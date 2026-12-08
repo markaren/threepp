@@ -250,8 +250,10 @@ namespace threepp::vulkan {
                                       VMA_MEMORY_USAGE_AUTO,
                                       VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                                               VMA_ALLOCATION_CREATE_MAPPED_BIT);
+            // The primary's last cloud's global words, then one overflow word
+            // per (target, cloud): see the copies at the end of record().
             debugBuf_[f] = createBuffer(ctx_.allocator(), ctx_.device(),
-                                        kGlobalWords * sizeof(uint32_t),
+                                        (kGlobalWords + kMaxTargets * kMaxClouds) * sizeof(uint32_t),
                                         VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                         VMA_MEMORY_USAGE_AUTO,
                                         VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
@@ -1139,7 +1141,7 @@ namespace threepp::vulkan {
                 for (uint32_t f = 0; f < framesInFlight_; ++f) {
                     VmaAllocationInfo ai{};
                     vmaGetAllocationInfo(ctx_.allocator(), debugBuf_[f].alloc, &ai);
-                    if (ai.pMappedData) std::memset(ai.pMappedData, 0, kGlobalWords * 4);
+                    if (ai.pMappedData) std::memset(ai.pMappedData, 0, (kGlobalWords + kMaxTargets * kMaxClouds) * 4);
                 }
             }
             for (auto& kv : resident_) writeSets(*kv.second);
@@ -1430,7 +1432,7 @@ namespace threepp::vulkan {
                                 &rangeBuf_, &globalBuf_, &histBuf_, &scanBuf_, &indirectBuf_}) {
             pass.use(graph.importBuffer("splat.scratch", b->handle), scratch);
         }
-        if (p.target == 0 && frame < debugBuf_.size()) {
+        if (frame < debugBuf_.size()) {
             pass.use(graph.importBuffer("splat.debug", debugBuf_[frame].handle),
                      rg::Access{VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                                 VK_IMAGE_LAYOUT_UNDEFINED, true});
@@ -1713,9 +1715,9 @@ namespace threepp::vulkan {
                              VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
-            // PRIMARY TARGET ONLY. One readback buffer per frame slot, and a
-            // secondary view records into the same one AFTER the primary — so
-            // without this gate readDebug()/lastOverflow() would describe
+            // The global words: PRIMARY TARGET ONLY. One readback buffer per
+            // frame slot, and a secondary view records into the same one AFTER
+            // the primary — so without this gate readDebug() would describe
             // whichever view happened to record last the moment any view opted
             // into splats, which is a silent change to what an existing test
             // measures.
@@ -1723,6 +1725,19 @@ namespace threepp::vulkan {
                 VkBufferCopy copy{0, 0, kGlobalWords * sizeof(uint32_t)};
                 vkCmdCopyBuffer(cb, globalBuf_.handle, debugBuf_[frame].handle, 1, &copy);
             }
+            // The shortfall: EVERY target's, every cloud's, each in a word of
+            // its own. The budget is one for all of them, so lastOverflow()
+            // has to see the worst; the global words above are the last
+            // cloud's alone, where a later cloud's zero would hide an earlier
+            // cloud's shortfall and leave that cloud truncated for good.
+            {
+                VkBufferCopy copy{3 * sizeof(uint32_t),// SplatGlobals::overflow
+                                  (kGlobalWords + p.target * kMaxClouds + c.slot) * sizeof(uint32_t),
+                                  sizeof(uint32_t)};
+                vkCmdCopyBuffer(cb, globalBuf_.handle, debugBuf_[frame].handle, 1, &copy);
+            }
+            // The next cloud's clear of the global words comes after these reads.
+            barrier(cb);
         }
     }
 
@@ -1866,7 +1881,8 @@ namespace threepp::vulkan {
         for (uint32_t f = 0; f < framesInFlight_; ++f) {
             VmaAllocationInfo ai{};
             vmaGetAllocationInfo(ctx_.allocator(), debugBuf_[f].alloc, &ai);
-            if (const auto* w = static_cast<const uint32_t*>(ai.pMappedData)) worst = std::max(worst, w[3]);
+            if (const auto* w = static_cast<const uint32_t*>(ai.pMappedData))
+                for (uint32_t i = 0; i < kMaxTargets * kMaxClouds; ++i) worst = std::max(worst, w[kGlobalWords + i]);
         }
         return worst;
     }

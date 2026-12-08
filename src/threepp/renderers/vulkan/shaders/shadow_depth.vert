@@ -42,6 +42,7 @@ layout(location = 0) out vec2 vUv;
 layout(location = 1) flat out uint vInstanceIdx;
 
 #include "vertex_fetch.glsl"
+#include "sway_rows.glsl"
 
 void main() {
     const DrawInfo d = draws[gl_InstanceIndex];
@@ -56,7 +57,10 @@ void main() {
     }
     vUv          = (d.uvAddr != 0ul) ? fetchUv(d.uvAddr, d.packedAttrs, vid) : vec2(0.0);
     vInstanceIdx = d.instanceCustomIndex;
-    gl_Position  = pc.lightVP * (d.model * vec4(fetchVec3(d.posAddr, vid), 1.0));
+    vec4 worldPos = d.model * vec4(fetchVec3(d.posAddr, vid), 1.0);
+    SwayRow sway;
+    if (swayOf(d.instanceCustomIndex, sway)) worldPos.xyz = swayPoint(worldPos.xyz, sway.foot.y, sway.shear.xy);
+    gl_Position  = pc.lightVP * worldPos;
     // The raster's y flip, so a 2D map's rows run as its v coordinate does
     // (shadow_maps.glsl: v = 0.5 - 0.5 * clip.y).
     if ((pc.info.x & 1u) == 0u) gl_Position.y = -gl_Position.y;

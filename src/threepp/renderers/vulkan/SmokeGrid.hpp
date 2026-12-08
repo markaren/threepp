@@ -121,6 +121,9 @@ namespace threepp::vulkan {
         std::uint32_t  steps      = 0;
         std::uint32_t  iterations = 24;
         bool           reset      = false;
+        // The field holds no smoke and this frame's steps would leave it so: nothing is recorded for it and it
+        // binds no volume (SmokeGrid::plan, THE EMPTY FIELD SLEEPS).
+        bool           sleep      = false;
         SmokePc        pc{};
         SmokeGpuParams params{};
         // The fire's light this frame: whether to sum the glow (the field burns, and its light is wanted), into
@@ -175,7 +178,9 @@ namespace threepp::vulkan {
         [[nodiscard]] VkImageView temperatureView() const { return temperature_.view; }
 
         // Advance the field's clock and pack this frame's parameters. `frame` is the frame-in-flight slot and
-        // `serial` the frame serial being prepared: the glow, when the field burns, goes to that slot.
+        // `serial` the frame serial being prepared: the glow, when the field burns, goes to that slot. A plan that
+        // says `sleep` is not recorded (the clock has still advanced, so the field wakes on the step count it would
+        // have run).
         SmokePlan plan(const ParticleField& field, std::uint32_t frame, std::uint64_t serial);
 
         // Run the owed steps and write the density volume (set 1 of the write pass) and the temperature volume.
@@ -205,8 +210,9 @@ namespace threepp::vulkan {
         [[nodiscard]] Images latest() const {
             return {vel_[v_].image, sca_[s_].image, p_[p_in_].image, aux_.image, solid_.image};
         }
-        // False until the first frame has cleared the images.
-        [[nodiscard]] bool ready() const { return ready_; }
+        // False until the first frame has cleared the images, and while a reset's clear is owed (it came on a frame
+        // the field slept through).
+        [[nodiscard]] bool ready() const { return ready_ && !clearOwed_; }
 
     private:
         SmokeGrid(VulkanContext& ctx, std::uint32_t res) : ctx_(ctx), res_(res) {}
@@ -227,6 +233,10 @@ namespace threepp::vulkan {
         // The ping-pong parities: which half of each pair is "in".
         int v_ = 0, s_ = 0, p_in_ = 0;
         bool ready_ = false;
+        // The state is all zero (cleared, or cleared and only ever stepped by steps that keep zero zero): what
+        // lets an empty field sleep. And a reset's clear that is owed to the next recorded frame.
+        bool knownEmpty_ = true;
+        bool clearOwed_  = false;
         // The field's clock.
         bool          clockStarted_ = false;
         double        lastTime_     = 0.0;

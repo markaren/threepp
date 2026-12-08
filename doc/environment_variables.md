@@ -88,7 +88,7 @@ Categories (`THREEPP_LOG=<category>:debug` shows a category's diagnostics):
 | `vulkan.shade` | deferred shade variants and their compile times |
 | `vulkan.rendergraph` | render graph diagnostics; each graph's passes when it changes (trace) |
 | `vulkan.memory` | `THREEPP_VK_MEMDUMP` reports, transient pools |
-| `vulkan.geometry` | BLAS and TLAS builds, auto-LOD, skinning, deforming geometry |
+| `vulkan.geometry` | BLAS and TLAS builds, skinning, deforming geometry |
 | `vulkan.displacement` | displacementMap refinement; each refined geometry's time (debug) |
 | `vulkan.interop` | vertex and frame interop |
 | `vulkan.texture` | textures and environment maps |
@@ -134,6 +134,8 @@ These variables were replaced by categories and are no longer read:
 | `THREEPP_VULKAN_VALIDATION` | flag | on in debug builds, off in release builds | Turns the Vulkan validation layer (and its debug messenger) on or off. | per renderer | diagnostic |
 | `THREEPP_VULKAN_STRICT_VALIDATION` | flag | off | With validation active, any validation error makes the process exit with a non-zero code at termination; without the layer it prints that nothing is checked. | per renderer | diagnostic |
 | `THREEPP_VULKAN_NO_RT` | flag | off | Runs the no-ray-tracing mode on any device, so that mode can be exercised on RT hardware. | per renderer | A/B hatch |
+| `THREEPP_VULKAN_CLUSTER_CACHE` | string (directory) | unset: `%LOCALAPPDATA%/threepp/clusters`, `~/.cache/threepp/clusters`, or the temporary directory | Where finished cluster hierarchies are kept between runs, one file per content hash, builder version and parameters. `0` turns the cache off. | per renderer | `virtualized_cache_dir` changes it at run time |
+| `THREEPP_VULKAN_CLUSTER_CACHE_MB` | integer | 4096 | The most the cluster cache directory keeps: when a hierarchy is written, and when the directory is first used, its oldest files are deleted until the rest fit (a file that is read counts as new). `0` = no limit. | per renderer | `virtualized_cache_limit_mb` changes it at run time |
 | `THREEPP_VK_PIPELINE_CACHE_CAP_MB` | integer | 256 | Size above which the on-disk pipeline cache is dropped at startup and rebuilt from what the run compiles (`vulkan.pipeline_cache` logs it). The test fixture `VulkanPipelineWarmup` lowers it for its first renderer. | per renderer | tuning |
 | `THREEPP_VULKAN_SUPPRESS_PRESENT` | flag | on for the hidden-window headless fallback, off for a real headless surface | On a headless canvas, skips presents and pins one swapchain image per in-flight slot. Offscreen rendering never presents, whatever the value. | per renderer | |
 | `THREEPP_VK_NO_CONTRACTION` | flag | off | Decorates every float arithmetic result in every shader module the backend creates `NoContraction` (what GLSL `precise` emits), so the driver evaluates it as written and the rendered frame replays bit for bit across processes. Changes rendered values at the ulp level; costs 0-2 % frame time on light scenes and up to about 6 % GPU time on heavy ones. `vulkan::setNoContraction` (`NoContraction.hpp`; Python `vulkan_set_no_contraction`) sets it in code and takes precedence; `vulkan::noContraction()` (Python `vulkan_no_contraction()`) reads it back. Modules FSR and NGX build inside their own libraries are not covered. The ocean wake field's modules (its step, ripples and shore) are decorated whether or not it is on. | once, at the first shader module | |
@@ -295,3 +297,9 @@ starting with `0` forces the feature off for every ocean, anything else forces i
 | `THREEPP_SHADE_DUMP_MIN` | integer | 0 | First frame serial of the shade image dump window. | per call | diagnostic |
 | `THREEPP_SHADE_DUMP_MAX` | integer | 8 | Last frame serial of the shade image dump window. | per call | diagnostic |
 | `THREEPP_SHADE_DUMP_NAMES` | string (comma-separated) | unset: all images | Substring filter on the image names the shade dump writes. | per call | diagnostic |
+
+## Python lesson toolkit
+
+| Variable | Kind | Default | Effect | Read | Notes |
+|---|---|---|---|---|---|
+| `THREEPP_VOICES` | string (directory) | unset: `~/.threepp/voices` | Folder `threepp.lesson` looks in for a cloned voice's profile, `<voice>.json`. A narration voice with no profile there is a Kokoro voice. | per `Narration` | |

@@ -7,7 +7,7 @@ namespace threepp::vulkan {
 
     BloomPass::BloomPass(VulkanContext& ctx, VkCommandPool cmdPool, uint32_t framesInFlight)
         : ctx_(ctx), cmdPool_(cmdPool), framesInFlight_(framesInFlight),
-          pyramid_(ctx, framesInFlight, kMaxLevels, "bloom") {
+          pyramid_(ctx, framesInFlight, kMaxLevels, "bloom", /*withSource=*/true) {
         sceneHdr_.resize(framesInFlight_);
         pyr_.resize(framesInFlight_ * kMaxLevels);
     }
@@ -114,9 +114,19 @@ namespace threepp::vulkan {
             }
     }
 
-    void BloomPass::rewriteDescriptors() {
-        for (uint32_t f = 0; f < framesInFlight_; ++f)
+    void BloomPass::rewriteDescriptors(const VkImageView* upscaled) {
+        for (uint32_t f = 0; f < framesInFlight_; ++f) {
             pyramid_.writeSets(f, sceneHdr_[f].view, &pyr_[f * kMaxLevels], levels_);
+            pyramid_.writeSourceSet(f, upscaled[f], sceneHdr_[f].view);
+        }
+    }
+
+    void BloomPass::recordSource(VkCommandBuffer cb, uint32_t frame, VkExtent2D upscaled, VkExtent2D render) const {
+        pyramid_.recordSource(cb, frame, upscaled, render);
+    }
+
+    void BloomPass::declareSource(rg::PassBuilder& pass, rg::ImageHandle upscaled, rg::ImageHandle sceneHdr) const {
+        pass.use(upscaled, rg::sampled(VK_IMAGE_LAYOUT_GENERAL)).use(sceneHdr, rg::storageWrite());
     }
 
     void BloomPass::declare(rg::RenderGraph& graph, rg::PassBuilder& pass, uint32_t frame,

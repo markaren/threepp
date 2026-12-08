@@ -275,6 +275,42 @@ namespace threepp {
         Color translucencyColor{1, 1, 1}; // tint applied to the transmitted light
     };
 
+    // Hair cards: alpha-tested strips that each carry a clump of strands, the
+    // strands running along the card's v (the texture's root at high v). The
+    // Vulkan deferred renderer shades them as hair: a sheen that runs along the
+    // strand (a white lobe and one in the hair's colour, both broad and weak: a
+    // narrow one glints off single cards), light through the hair (a little MaterialWithTranslucency is added when
+    // none is set), shadow rays that a card dims instead of stopping, and
+    // bounce light that sees past the cards next to it. The GL renderer and
+    // the ray-hit shading paths shade the cards as before. A glTF material
+    // says it with extras {"threepp_hair": <0..1>}. 0 = off.
+    struct MaterialWithHair: virtual Material {
+
+        float hair = 0.f;// 0..1: how much of the hair shading (0 = a plain surface)
+    };
+
+    // Skin: light that goes in and comes out a few millimetres away, red light
+    // furthest. The Vulkan deferred renderer shades a skin surface's direct
+    // light with a profile of human skin (d'Eon and Luebke's six Gaussians)
+    // pre-integrated round the surface's curvature (Penner): the edge between
+    // light and shadow is wider and turns red, more where the surface bends
+    // sharply (nose, lips, ears). The diffuse light sees the normal map less
+    // the wider a part of the profile is, so pores and fine bumps fade from the
+    // red light and stay in the blue; the specular keeps the full normal map.
+    // Under DLSS Ray Reconstruction a cast shadow's edge on skin turns red too.
+    // Thin parts lit from behind (ears, nostrils) let the light through, by a
+    // ray that measures how thick they are. skinScatter scales every distance
+    // of the profile (1 = human skin, scene units in metres). The GL renderer
+    // and the ray-hit shading paths shade skin as a plain surface; a material
+    // that is hair as well is shaded as hair. A glTF material says it with
+    // extras {"threepp_skin": <0..1>} and optionally
+    // {"threepp_skin_scatter": <x>}. 0 = off.
+    struct MaterialWithSkin: virtual Material {
+
+        float skin = 0.f;        // 0..1: how much of the skin shading (0 = a plain surface)
+        float skinScatter = 1.f; // how far light spreads under it, as a multiple of human skin's
+    };
+
     struct MaterialWithMatCap: virtual Material {
 
         std::shared_ptr<Texture> matcap;

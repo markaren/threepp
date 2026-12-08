@@ -148,7 +148,11 @@ namespace threepp::vulkan {
         // after the step: each rippled patch's spectral step, its heights
         // where a patch takes them, and the mips. Disjoint from TP_OceanWake.
         TP_OceanRipples   = 32,
-        TP_COUNT          = 33,
+        // Virtualized geometry (ClusterPass): the cluster cull, the indirect args, the triangle expansion and the draw
+        // commands, recorded as one pass ahead of the G-buffer. The G-buffer's own cost (TP_RasterGbuf) includes the
+        // cluster draws.
+        TP_ClusterCull    = 33,
+        TP_COUNT          = 34,
     };
     inline constexpr uint32_t kTimingSlots = TP_COUNT * 2u;
     static_assert(TP_COUNT <= 64, "GpuTimings::maskRecorded_ holds a bit per TimingPass");

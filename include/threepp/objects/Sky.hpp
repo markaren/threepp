@@ -28,6 +28,9 @@ namespace threepp {
         [[nodiscard]] const std::string& type() const override;
 
         static std::shared_ptr<Sky> create();
+
+    protected:
+        std::shared_ptr<Object3D> createDefault() override;
     };
 
 }// namespace threepp

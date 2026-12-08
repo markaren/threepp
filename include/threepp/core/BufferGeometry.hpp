@@ -91,17 +91,13 @@ namespace threepp {
         template<class T>
         TypedBufferAttribute<T>* getAttribute(const std::string& name) {
 
-            if (!hasAttribute(name)) return nullptr;
-
-            return dynamic_cast<TypedBufferAttribute<T>*>(attributes_.at(name).get());
+            return dynamic_cast<TypedBufferAttribute<T>*>(getAttribute(name));
         }
 
         template<class T>
         const TypedBufferAttribute<T>* getAttribute(const std::string& name) const {
 
-            if (!hasAttribute(name)) return nullptr;
-
-            return dynamic_cast<TypedBufferAttribute<T>*>(attributes_.at(name).get());
+            return dynamic_cast<const TypedBufferAttribute<T>*>(getAttribute(name));
         }
 
         std::vector<std::shared_ptr<BufferAttribute>>* getMorphAttribute(const std::string& name);

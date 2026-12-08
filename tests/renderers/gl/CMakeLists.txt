@@ -61,6 +61,9 @@ if (THREEPP_WITH_GLFW)
     add_gl_render_test(GLMorphTargets_test)
     add_gl_render_test(GLFogColorSpace_test)
     add_gl_render_test(GLTextureNameReuse_test)
+    # The image-space camera model (intrinsics, lens + overscan, vignetting,
+    # chromatic aberration, sensor noise) against the closed forms.
+    add_gl_render_test(GLSensorCamera_test)
     add_gl_render_test(GLProgramNameReuse_test)
     add_gl_render_test(GLUniformGuards_test)
     add_gl_render_test(GLFramebufferNameReuse_test)
@@ -74,4 +77,11 @@ if (THREEPP_WITH_GLFW)
     add_gl_render_test(GLPlanarReflection_test)
     add_gl_render_test(GLUnknownMaterial_test)
     add_gl_render_test(CanvasAnimateOnce_test)
+
+    # GLNumericLocale_test's one case skips where no comma-decimal locale is
+    # installed, and Catch2 3.4 exits 4 when every case skipped, which CTest
+    # reads as a failure. Not SKIP_RETURN_CODE 4: it also exits 4 on exactly
+    # four failed assertions. The message appears only on a skip.
+    set_property(TEST GLNumericLocale_test APPEND PROPERTY
+            SKIP_REGULAR_EXPRESSION "no comma-decimal locale is installed")
 endif ()

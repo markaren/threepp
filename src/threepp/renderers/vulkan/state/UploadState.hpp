@@ -83,7 +83,7 @@ namespace threepp::vulkan::impl {
 
         // ── Static geometry placement ────────────────────────────────────────
         // A static record's vertex / normal / uv / color / index / rtIndex
-        // buffers (and its auto-LOD level index buffers) are device-local and
+        // buffers are device-local and
         // filled through a staging copy: allocated host-visible, they took the
         // 256 MiB BAR window first and spilled the rest to system memory on a
         // desktop without resizable BAR, and every G-buffer vertex pull, ray

@@ -9,6 +9,7 @@
 #include "threepp/renderers/RenderTarget.hpp"
 #include "threepp/renderers/Renderer.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/utils/ScopeExit.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/math/Sphere.hpp"
@@ -232,6 +233,10 @@ bool PlanarReflection::render(Renderer& renderer, Object3D& scene, Camera& camer
     auto& impl = *pimpl_;
 
     camera.updateMatrixWorld();
+    // This pass's own: what an earlier one left out may have been hidden by its
+    // owner or destroyed since, and the restore below sets it visible.
+    impl.farHidden.clear();
+
     if (!impl.placeCamera(camera, options.farDistance)) return false;
 
     impl.ensureTarget(renderer, options.resolutionScale);
@@ -248,6 +253,26 @@ bool PlanarReflection::render(Renderer& renderer, Object3D& scene, Camera& camer
     const float clearAlpha = renderer.getClearAlpha();
 
     std::vector<std::pair<Object3D*, bool>> wasVisible;
+    auto* asScene = scene.as<Scene>();
+    std::optional<Background> background;// the scene's own, while the pass runs without it
+
+    // Put back on every way out of the pass, a throw included.
+    utils::ScopeExit restore([&] {
+        renderer.setRenderTarget(currentTarget);
+        renderer.setClearColor(clearColor, clearAlpha);
+        renderer.shadowMap().autoUpdate = shadowAutoUpdate;
+
+        if (background) {
+            asScene->background = std::move(*background);
+        }
+        for (auto* object : impl.farHidden) {
+            object->visible = true;
+        }
+        for (auto& [object, visible] : wasVisible) {
+            object->visible = visible;
+        }
+    });
+
     wasVisible.reserve(hidden.size());
     for (auto* object : hidden) {
         if (!object) continue;
@@ -255,12 +280,9 @@ bool PlanarReflection::render(Renderer& renderer, Object3D& scene, Camera& camer
         object->visible = false;
     }
     if (options.farDistance > 0) {
-        impl.farHidden.clear();
         hideBeyond(scene, impl.virtualCamera.position, options.farDistance, impl.farHidden);
     }
 
-    auto* asScene = scene.as<Scene>();
-    Background background;
     if (asScene && !options.background) {
         background = asScene->background;
         asScene->background = Background();
@@ -275,20 +297,6 @@ bool PlanarReflection::render(Renderer& renderer, Object3D& scene, Camera& camer
     if (!renderer.autoClear) renderer.clear();
 
     renderer.render(scene, impl.virtualCamera);
-
-    renderer.setRenderTarget(currentTarget);
-    renderer.setClearColor(clearColor, clearAlpha);
-    renderer.shadowMap().autoUpdate = shadowAutoUpdate;
-
-    if (asScene && !options.background) {
-        asScene->background = background;
-    }
-    for (auto* object : impl.farHidden) {
-        object->visible = true;
-    }
-    for (auto& [object, visible] : wasVisible) {
-        object->visible = visible;
-    }
 
     return true;
 }

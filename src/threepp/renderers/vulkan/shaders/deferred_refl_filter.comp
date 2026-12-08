@@ -66,7 +66,9 @@ void main() {
         const uint cid = texelFetch(gbufIdsTex, px, 0).x;
         const vec4 nC = texelFetch(gbufNormalTex, px, 0);
         // H pass source = the sharp reflection; V pass source = the H-blurred scratch.
-        const vec4 cR = vert ? imageLoad(atrousB, px) : imageLoad(reflectImage, px);
+        // Lighting view 7 blurs nothing, so it runs no H pass: V reads the
+        // reflection itself, as H would have copied it.
+        const vec4 cR = (vert && pc.lightingView != 7u) ? imageLoad(atrousB, px) : imageLoad(reflectImage, px);
         // Sky / unlit / matte (most of the scene: reflBlend=0 → reflection=0 —
         // skipping the kernel there was/is the bulk of the deferred denoise win).
         // The H pass must still WRITE: the scratch holds stale GI-àtrous data and
@@ -101,7 +103,7 @@ void main() {
         if ((isGlass && rough < 0.12) || pc.lightingView == 7u) {
             if (!vert) { imageStore(atrousB, px, cR); return; }
             const vec3 cur = imageLoad(outImage, px).rgb;// pre-exposed by the shade
-            imageStore(outImage, px, vec4(cur + cR.rgb * fogTransmittance(camPos, Pc) * dustTransmittance(px) * recombineCoverage(px)
+            imageStore(outImage, px, vec4(cur + cR.rgb * recombineFogTransmittance(px, camPos, Pc) * dustTransmittance(px) * recombineCoverage(px)
                                                 * uintBitsToFloat(pc.preExpBits), 1.0));
             return;
         }
@@ -260,7 +262,7 @@ void main() {
         if (sigma < 0.5) {
             if (!vert) { imageStore(atrousB, px, cR); return; }
             const vec3 cur0 = imageLoad(outImage, px).rgb;
-            imageStore(outImage, px, vec4(cur0 + cR.rgb * fogTransmittance(camPos, Pc) * dustTransmittance(px) * recombineCoverage(px)
+            imageStore(outImage, px, vec4(cur0 + cR.rgb * recombineFogTransmittance(px, camPos, Pc) * dustTransmittance(px) * recombineCoverage(px)
                                                  * uintBitsToFloat(pc.preExpBits), 1.0));
             return;
         }
@@ -364,7 +366,7 @@ void main() {
             if (bl > cap) blurred *= cap / bl;       // collapse the isolated spike
         }
         const vec3 cur     = imageLoad(outImage, px).rgb;
-        imageStore(outImage, px, vec4(cur + blurred * fogTransmittance(camPos, Pc) * dustTransmittance(px) * recombineCoverage(px)
+        imageStore(outImage, px, vec4(cur + blurred * recombineFogTransmittance(px, camPos, Pc) * dustTransmittance(px) * recombineCoverage(px)
                                             * uintBitsToFloat(pc.preExpBits), 1.0));// pre-weighted → add, fog-extinguished
         return;
 }

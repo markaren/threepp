@@ -524,7 +524,6 @@ int main(int argc, char** argv) {
     int scanEvery = 6;
     std::uint64_t seed = 0x9E3779B97F4A7C15ULL;
     float noiseSigma = 0.f;// see file header: OFF by default, on purpose
-    bool noLod = false;    // auto-LOD swaps geometry -> different TLAS content
     bool noOccl = false;
     bool sceneEdit = false;
     bool withSonar = false;
@@ -556,7 +555,6 @@ int main(int argc, char** argv) {
         else if (arg == "--scan-every" && i + 1 < argc) scanEvery = std::max(1, std::atoi(argv[++i]));
         else if (arg == "--seed" && i + 1 < argc) seed = std::strtoull(argv[++i], nullptr, 0);
         else if (arg == "--noise-sigma" && i + 1 < argc) noiseSigma = float(std::atof(argv[++i]));
-        else if (arg == "--no-lod") noLod = true;
         else if (arg == "--no-occl") noOccl = true;
         else if (arg == "--no-contraction") noContraction = true;
         else if (arg == "--compare" && i + 2 < argc) return compare(argv[i + 1], argv[i + 2]);
@@ -582,7 +580,6 @@ int main(int argc, char** argv) {
     renderer.setAutoExposure(false);
     renderer.setDlss(false);
     renderer.setFsr(false);
-    if (noLod) renderer.setAutoLod(false);
     if (noOccl) renderer.setOcclusionCulling(false);
 
     // ---- scene: the AOV audit's, deliberately -------------------------------
@@ -870,7 +867,7 @@ int main(int argc, char** argv) {
          << " maxRange=" << sensor.params.maxRange
          << " seed=0x" << std::hex << seed << std::dec
          << " noiseSigma=" << noiseSigma
-         << " lod=" << (noLod ? 0 : 1) << " occl=" << (noOccl ? 0 : 1)
+         << " occl=" << (noOccl ? 0 : 1)
          << " sceneEdit=" << (sceneEdit ? 1 : 0)
          << " editAdd=" << (sceneEdit ? editAddFrame : -1)
          << " editRemove=" << (sceneEdit ? editRemoveFrame : -1)

@@ -16,7 +16,7 @@
 #include "state/TlasState.hpp"
 #include "state/EnvironmentState.hpp"
 #include "state/OceanState.hpp"
-#include "state/LodState.hpp"
+#include "state/LodFadeState.hpp"
 #include "state/SceneState.hpp"
 #include "state/SensorState.hpp"
 #include "state/RasterState.hpp"
@@ -32,6 +32,8 @@
 #include "state/OcclusionState.hpp"
 #include "state/ParticleState.hpp"
 #include "state/GpuDrivenState.hpp"
+#include "state/VirtualGeometryState.hpp"
+#include "state/SwayState.hpp"
 #include "state/DebugState.hpp"
 #include "state/OverlayState.hpp"
 #include "state/FrameLoopState.hpp"
@@ -76,6 +78,7 @@ namespace threepp {
     using vulkan::TP_Splat;
     using vulkan::TP_ProbeGI;
     using vulkan::TP_ShadowMaps;
+    using vulkan::TP_ClusterCull;
     using vulkan::TP_Rtao;
     using vulkan::TP_FogMarch;
     using vulkan::TP_BillboardLayer;
@@ -116,9 +119,7 @@ namespace threepp {
     //   OceanState.hpp            the ocean surface bindings the shade reads: fine height and foam
     //                             fields, crest foam, climate, wake and ripple views, and the foam
     //                             detail and crest-pattern images
-    //   LodState.hpp              auto-LOD: the background worker thread and its job and result queues,
-    //                             the level budget, the landing batches, and the per-entry LOD fade and
-    //                             level buffers
+    //   LodFadeState.hpp          the per-entry LOD crossfade words and their buffers
     //   SceneState.hpp            the scene walk's snapshot and delta, and the entry list it produces:
     //                             spans, slots, admission, per-entry moved/placed bits, motion matrices
     //                             and stable ids
@@ -187,7 +188,7 @@ namespace threepp {
                                   vulkan::impl::TlasState,
                                   vulkan::impl::EnvironmentState,
                                   vulkan::impl::OceanState,
-                                  vulkan::impl::LodState,
+                                  vulkan::impl::LodFadeState,
                                   vulkan::impl::SceneState,
                                   vulkan::impl::SensorState,
                                   vulkan::impl::RasterState,
@@ -203,6 +204,7 @@ namespace threepp {
                                   vulkan::impl::OcclusionState,
                                   vulkan::impl::ParticleState,
                                   vulkan::impl::GpuDrivenState,
+                                  vulkan::impl::VirtualGeometryState,
                                   vulkan::impl::DebugState,
                                   vulkan::impl::OverlayState,
                                   vulkan::impl::FrameLoopState,
@@ -211,7 +213,8 @@ namespace threepp {
                                   vulkan::impl::MaterialState,
                                   vulkan::impl::ExposureState,
                                   vulkan::impl::ShadowState,
-                                  vulkan::impl::RenderGraphState {
+                                  vulkan::impl::RenderGraphState,
+                                  vulkan::impl::SwayState {
 
         [[nodiscard]] float physicalExposure() const {
             const float ev100 = std::log2(camAperture_ * camAperture_ / camShutter_ *
@@ -226,21 +229,6 @@ namespace threepp {
         // un-bake the right slot's exposure.
         [[nodiscard]] float preExposure() const {
             return physicalCamera_ ? currentExposure() : 1.f;
-        }
-
-        // Definition moved to VulkanGeometryState.hpp.
-        using LodGeomSel = vulkan::impl::LodGeomSel;
-        static LodGeomSel selectLodGeom(const BlasRecord& rec, uint8_t lodLevel) {
-            if (lodLevel > 0 && static_cast<size_t>(lodLevel - 1) < rec.lodLevels.size()) {
-                const auto& lvl = rec.lodLevels[lodLevel - 1];
-                // asAddress is 0 for a level without a structure (its record
-                // has none either, so no TLAS instance reads it).
-                if (lvl.index.handle != VK_NULL_HANDLE) {
-                    return {lvl.address, lvl.index.address, lvl.indexCount, true};
-                }
-            }
-            return {rec.address, rec.index.address, rec.indexCount,
-                    rec.index.handle != VK_NULL_HANDLE};
         }
 
         // The displacement m's material asks for (false: none, or not for a
@@ -318,8 +306,8 @@ namespace threepp {
         // a material that none of them can reject each one confirms
         // unconditionally — so FORCE_OPAQUE hands the RT core the same answer
         // without the round trip. "None can reject" is exactly: not an
-        // emitter (the emitter loops skip emissive >= 0.05; shadowOccludes
-        // skips >= 1), not transmissive, not a blend (alphaCutoff < 0), and no
+        // emitter (the emitter loops skip emissive >= 0.05), not
+        // transmissive, not a blend (alphaCutoff < 0), and no
         // live cutout (alphaCutoff > 0 with an albedo texture). KEEP IN SYNC
         // with shadowOccludes (deferred_shade_10_lighting_utils.glsl,
         // probe_update.comp) and the emitter-skip tests. Rays that already
@@ -349,10 +337,10 @@ namespace threepp {
                    m.alphaCutoff > 0.0f && m.albedoTexIndex >= 0;
         }
         // Is the whole of an entry's bounding sphere farther from `cam` than
-        // `dist`? Unknown bounds (lodRadius 0) are never far.
+        // `dist`? Unknown bounds (boundsRadius 0) are never far.
         [[nodiscard]] static bool entryBeyond(const vulkan::impl::MeshEntry& en, const float cam[3], float dist) {
-            if (en.lodRadius <= 0.f) return false;
-            const auto  ws    = vulkan::impl::worldSphere(en.worldMatrix.data(), en.lodCenter, en.lodRadius);
+            if (en.boundsRadius <= 0.f) return false;
+            const auto  ws    = vulkan::impl::worldSphere(en.worldMatrix.data(), en.boundsCenter, en.boundsRadius);
             const float reach = dist + ws.radius;
             const float dx = cam[0] - ws.center[0], dy = cam[1] - ws.center[1], dz = cam[2] - ws.center[2];
             return dx * dx + dy * dy + dz * dz > reach * reach;
@@ -615,14 +603,10 @@ namespace threepp {
         // derived. True when any entry's state changed (a TLAS refill and
         // full build). Needs no materials, so it runs before either fill.
         bool classifyRayShadow(const float camPos[3]);
-        // An in-place edit of a record whose auto-LOD chain is still landing:
-        // the chain goes to its batch's garbage (freed after that batch's
-        // fence) instead of costing a device-wide wait. False: no such batch.
-        bool detachLandingLod(BlasRecord& rec);
         // The lean TLAS fill's per-span signature (EntrySpan::tlasSig).
         [[nodiscard]] uint64_t spanTlasSig(const vulkan::impl::EntrySpan& sp, uint8_t mask,
                                            VkGeometryInstanceFlagsKHR flags, bool cutout, const BlasRecord* rec,
-                                           VkDeviceAddress blas0, bool perEntryLod) const;
+                                           VkDeviceAddress blas0) const;
         // Where the build running on this thread counts.
         DrawStats& drawStatsOut() {
             ViewContext& v = view();
@@ -652,106 +636,12 @@ namespace threepp {
         void recordRayCountClear(VkCommandBuffer cb);
         void recordRayCountCopy(VkCommandBuffer cb);
 
-        void ensureLodWorkerStarted() {
-            if (lodWorker_.joinable()) return;
-            lodWorker_ = std::thread([this] { lodWorkerMain(); });
-        }
-        void lodWorkerMain();
-        // Snapshots geom's position/index (or, for non-indexed soup, its
-        // position/normal/uv) arrays and hands them to the worker. Called
-        // from the selection pass the first time an eligible entry
-        // references a record whose lodState is None (never attempted, or
-        // reset after a stale-result discard in drainLodResults). Returns
-        // false when nothing was enqueued (no position attribute) so the
-        // caller never strands the record in Queued with no result coming.
-        // Simplifier normal-weight from the enqueueing mesh's material:
-        // w = 0.5·glossiness² (glossiness = 1−roughness). Matte foliage
-        // (r≈0.85 → w≈0.01) simplifies essentially position-only — the far-
-        // vegetation LOD win depends on it; glossy paint (r≈0.25 → w≈0.28)
-        // weights normals enough that panels never flatten visibly.
-        // Unlit renders no shading at all → 0.
-        // Unknown/absent material stays conservative at 0.5. dynamic_cast is
-        // fine here: once per geometry lifetime, not per frame.
-        // A clearcoat is the glossier of the two lobes when it is on: bathroom2's
-        // tub is matte ceramic (roughness 1, w = 0) under a 0.03 mirror coat, so it
-        // simplified position-only, its rolled rim became one coarse bevel, and the
-        // bevel's interpolated normals mirrored the wall above in a cream band
-        // along the tub's back wall.
-        static float lodNormalWeightFor(const Mesh& mesh) {
-            auto mat = mesh.material();
-            if (!mat) return 0.5f;
-            if (dynamic_cast<MeshBasicMaterial*>(mat.get())) return 0.f;
-            if (auto* r = dynamic_cast<MaterialWithRoughness*>(mat.get())) {
-                float rough = r->roughness;
-                if (auto* cc = dynamic_cast<MaterialWithClearcoat*>(mat.get()); cc && cc->clearcoat > 0.f)
-                    rough = std::min(rough, cc->clearcoatRoughness);
-                const float gloss = 1.f - std::clamp(rough, 0.f, 1.f);
-                return 0.5f * gloss * gloss;
-            }
-            return 0.5f;
-        }
-
-        bool enqueueLodJob(const BufferGeometry* geomPtr, unsigned int geomVersion, BufferGeometry& geom,
-                           float normalWeight);
-        // Per-frame chain-finalization budget (drainLodResults, called once
-        // per frame from ensureSceneBuilt): up to 2 geometries OR 1 MiB of
-        // new level resources (index buffers + BLAS storage), whichever hits
-        // first. On the wall clock it takes what the worker has finished; on
-        // a pinned clock (setSimTime) it waits for the worker until the
-        // budget is spent or no job is outstanding, so the frame each chain
-        // lands on is the same in every run, unless setReplayableLodSchedule
-        // turned that wait off.
-        // All of a frame's level BLAS builds are recorded into ONE
-        // one-shot submit (fenced and unwaited, see LodLandingBatch below) —
-        // a submit per level (or even per geometry) at Bistro-scale entry
-        // counts costs more in queue round-trips than the batching saves.
-        // Stale results (record
-        // evicted / geomVersion moved on) and failed chains are processed
-        // outside the budget — they create no resources and cost only a
-        // hash lookup + state write each.
-        void drainLodResults();
-        // Definition moved to VulkanGeometryState.hpp.
-        using LodPendingBuild = vulkan::impl::LodPendingBuild;
-        // Creates one level's index buffer + AS handle/storage/address
-        // (PREFER_FAST_TRACE, no ALLOW_UPDATE — LOD levels are immutable
-        // once built) against `rec`'s EXISTING vertex buffer, and appends
-        // the deferred build to `pending`. Mirrors buildBlasFor's BLAS-build
-        // shape for the subset that differs (index-only geometry input; the
-        // AS device address is queried at creation — it's a property of the
-        // storage binding, valid before the build executes). Returns false
-        // (leaves `out` default, appends nothing) on a degenerate/zero-
-        // primitive level.
-        bool buildLodLevelFor(BlasRecord& rec, const geometrylod::Level& level,
-                              BlasRecord::LodLevel& out, std::vector<LodPendingBuild>& pending);
-        // The level builds of one drain as cmdBuildAccelerationStructures
-        // into `cb`.
-        void recordLodLevelBuilds(VkCommandBuffer cb, std::vector<LodPendingBuild>& pending);
-        void submitLodLevelBuilds(std::vector<LodPendingBuild>& pending,
-                                  const std::vector<const BufferGeometry*>& pendingGeoms,
-                                  const std::vector<const BufferGeometry*>& chainGeoms);
-        void landLodBatches();
-        // Submits `cb` (ended here) with a fresh fence and files the batch.
-        void submitLodBatch(LodLandingBatch&& b, VkCommandBuffer cb, std::vector<LodLandingBatch>& into);
-        void destroyLodLandingBatches();// teardown, device idle
-        // Destroys every level's AS/storage/index and decrements the running
-        // byte totals — called from every blasCache erase site (destructor,
-        // eviction prune, geomVersion-changed rebuild) so a record's LOD
-        // resources never outlive the record itself.
-        void destroyBlasLodLevels(BlasRecord& rec);
-        // The same for a record with no chain still landing (lodLanding
-        // empty), without a device wait: the level BLASes and index buffers
-        // go to the retire queue, since only earlier frames still in flight
-        // reference them. The in-place refresh's frame-cb route uses it.
-        void retireBlasLodLevels(BlasRecord& rec);
-
         // Free every GPU resource a BlasRecord owns. One shared helper for all
         // six BlasRecord holders (blasCache, skinned / tet / displaced / grass
         // / morphed states), so adding a Buffer to BlasRecord can only ever be
         // missed in one place.
-        // NB: LOD levels are NOT freed here — blasCache is the only owner of a
-        // LOD chain and calls destroyBlasLodLevels() itself, which also keeps
-        // the lodBlasBytes_ accounting straight.
         void destroyBlasRecord(BlasRecord& rec) {
+            uncountHierarchy(rec);// a landed hierarchy leaves the stats and the ready count with its record
             if (!blasCompactPending_.empty()) {
                 blasCompactPending_.erase(
                         std::remove(blasCompactPending_.begin(), blasCompactPending_.end(), &rec),
@@ -769,6 +659,8 @@ namespace threepp {
             destroyBuffer(ctx->allocator(), rec.prevVertex);
             destroyBuffer(ctx->allocator(), rec.blasScratch);
             destroyBuffer(ctx->allocator(), rec.dynStaging);
+            destroyBuffer(ctx->allocator(), rec.clusterHeaders);
+            destroyBuffer(ctx->allocator(), rec.clusterIndices);
             // Zero-copy vertex interop exports, freed here and only here.
             // Note the asymmetry with the buffers above — a foreign API may
             // still hold an import of this memory. Nothing in Vulkan can wait
@@ -838,9 +730,9 @@ namespace threepp {
         // admitted to the bindless array. One function for the structural
         // rebuild, the material patch and the slot path.
         MaterialDesc buildMaterialDesc(Mesh& m);
-        // An entry's GeometryDesc for the selected BLAS level, as the
-        // structural rebuild and the slot path both write it.
-        GeometryDesc buildGeometryDesc(const MeshEntry& en, const BlasRecord& rec, const LodGeomSel& lodSel) const;
+        // An entry's GeometryDesc, as the structural rebuild and the slot path
+        // both write it.
+        GeometryDesc buildGeometryDesc(const MeshEntry& en, const BlasRecord& rec) const;
         // GeometryDesc::foamAddress for a mesh that says it is the sea's surface (userData "threepp.oceanSurface"):
         // the wake/shore table of the ocean that shares its material, else of the first ocean that has one, else
         // the bare 1 (water without a wake field). Never 0.
@@ -1079,6 +971,16 @@ namespace threepp {
             windowRevealed_ = true;
             canvas.showWindow();// a headless canvas stays hidden
         }
+        // A minimised window: its framebuffer is 0x0, and no swapchain can be
+        // made at that extent. Frames are dropped while this holds (render())
+        // and the swapchain is recreated once it does not. An offscreen ring
+        // has no window to minimise.
+        [[nodiscard]] bool swapchainSuspended() const {
+            if (ctx->offscreen()) return false;
+            int w = 0, h = 0;
+            glfwGetFramebufferSize(static_cast<GLFWwindow*>(canvas.windowPtr()), &w, &h);
+            return w == 0 || h == 0;
+        }
         // An external upscaler (FSR/DLSS) compiled in AND created (available).
         // Gates the HDR-mode plumbing both reuse — hdrOut_ stays allocated
         // regardless of the runtime toggles, so setFsr/setDlss never need a
@@ -1237,7 +1139,8 @@ namespace threepp {
 
         // Is there any image formation left to do after the overlay pass?
         [[nodiscard]] bool sensorStageActive() const {
-            return lens_.active() || sensorNoise_.enabled;
+            return lens_.active() || sensorNoise_.enabled || vignetting_.enabled ||
+                   chromaticAberration_.enabled || rollingShutter_.enabled;
         }
         // Overscan only means anything with a lens: without one the warp is
         // identity and a widened frustum would just silently crop the view.
@@ -1311,9 +1214,34 @@ namespace threepp {
             for (auto& d : lodFadeDirty_) d.markWhole();
         }
         VkBuffer uploadLodFades(uint32_t frame);
-        VkBuffer uploadLodLevels(uint32_t frame);
         void recordTlasGen(VkCommandBuffer cb, uint32_t frame);
         bool verifyTlasGen(VulkanRenderer::TlasGenCheck& out);
+        // InstancedMesh::sway (VulkanCoreSway.cpp). syncSway: after the scene
+        // build and before the moved-sticky stamp: which spans sway, their
+        // entries' inputs, their bounds' pad and the frame's wind. prepareSway:
+        // post-fence and before prepareTlasGen: this slot's uploads, and the
+        // TLAS refit the sheared transforms need, staged when the CPU staged
+        // none.
+        void syncSway(Object3D& scene);
+        void prepareSway(uint32_t frame);
+        void recordSway(VkCommandBuffer cb, uint32_t frame);
+        void resetSwayHistory() { swayHaveLast_ = false; }
+        // Entry i stands otherwise than last frame by the sway: it leans and the
+        // wind moved, or its rows were written anew in a blowing wind.
+        [[nodiscard]] bool swayEntryMoving(size_t i) const {
+            const auto bit = [i](const std::vector<uint32_t>& bits) {
+                return (i >> 5u) < bits.size() && ((bits[i >> 5u] >> (i & 31u)) & 1u) != 0u;
+            };
+            return (swayMoving_ && bit(swayBits_)) || (swayPoseChanged_ && bit(swayPoseBits_));
+        }
+        [[nodiscard]] float swayPadOf(const Mesh& mesh) const {
+            if (swaySpans_.empty()) return 0.f;
+            const auto it = swaySpans_.find(mesh.id);
+            return it != swaySpans_.end() ? it->second.pad : 0.f;
+        }
+        // The rows the raster set of this slot reads (the dummy row without sway).
+        [[nodiscard]] VkBuffer swayRowsBuffer(uint32_t frame);
+        bool verifyInstanceSway(VulkanRenderer::InstanceSwayCheck& out);
         // The span's record when draw_gen.comp may write its draws (the
         // primary view's eligibility, minus the per-frame conditions), else
         // null. One predicate for buildIndirectDrawData and the frustum cull.
@@ -1333,6 +1261,31 @@ namespace threepp {
         }
         void recordDrawGen(VkCommandBuffer cb, uint32_t frame);
         bool verifyDrawGen(VulkanRenderer::DrawGenCheck& out);
+
+        // ── Virtualized geometry (VulkanCoreClusters.cpp) ───────────────────
+        // The record when the entry draws from its cluster hierarchy in the primary view this frame (the record has
+        // one, built from the geometry as it is now, and the entry is a static opaque mesh), else null.
+        [[nodiscard]] const BlasRecord* clusterRecordFor(const MeshEntry& e, size_t entryIndex) const;
+        // The material a cluster draw can take: opaque, so no alpha test (> 0), no blend or decal (< 0), no transmission.
+        // The one test for the draw build, the scan for geometry that needs a hierarchy, and the material patch.
+        [[nodiscard]] static bool clusterMaterial(const MaterialDesc& m) {
+            return m.alphaCutoff == 0.0f && !(m.transmission > 0.0f);
+        }
+        // Take a record's landed hierarchy out of the counts (no-op unless clusterState is 2) and back to "not decided".
+        // The buffers are the caller's: retired in the scan, destroyed with the record.
+        void uncountHierarchy(BlasRecord& rec);
+        // The frame's pump, post-fence, before the draw build: lands finished hierarchies (uploads them), starts
+        // builds for new eligible geometry (not for one that is being edited), drops those the geometry has outgrown.
+        void pumpVirtualization();
+        // The disk cache's writes: the start-up trim, and the hierarchies that landed, on one background thread.
+        void pumpCacheWrites();
+        // cacheKey: the key to write it under once it is known to be current (0 = not at all).
+        void landHierarchy(VgeoJob& job, cluster::Hierarchy&& h, uint64_t cacheKey);
+        // Post-fence, after the draw build: the pass's runs, the view's numbers, this slot's descriptors.
+        void prepareClusterPass(uint32_t frame, Camera& camera);
+        // Inside the G-buffer render pass: the cluster draws (bucket by bucket).
+        void recordClusterDraws(VkCommandBuffer cb, bool useMsaa);
+        void waitForHierarchies();
 
         void advanceHeadlessClock();
         [[nodiscard]] double frameNowSec() const {
@@ -1448,7 +1401,14 @@ namespace threepp {
         // sprites — the jitter-exact depth it buys matters for hard-edged
         // wireframes and lines, not for a soft sprite drawn outside TAA.
         [[nodiscard]] bool overlayDepthImportsGbuffer() const {
-            return overlayDepthImportPipeline_ != VK_NULL_HANDLE && !overlayDepthNeedsSceneDraw();
+            return overlayDepthImportPipeline_ != VK_NULL_HANDLE && (overlayImportsForClusters() || !overlayDepthNeedsSceneDraw());
+        }
+        // A frame that draws virtualized geometry takes the import for every overlay: the scene's own draw has no
+        // commands for the meshes drawn from cluster cuts (and their full triangles are what the cut saved). The
+        // import pushes the depth back by what the cut may be off (overlay_depth_import.frag), so a line lying on a
+        // surface stays on it.
+        [[nodiscard]] bool overlayImportsForClusters() const {
+            return clustersDrawThisFrame_ && !view().secondary;
         }
         // The overlay content for which the prepass must draw the scene itself.
         // By default any overlay mesh, line or world sprite. With
@@ -1585,6 +1545,10 @@ namespace threepp {
         void reportDeformPlacement();
 
         ~Impl();
+        // The destructor's whole teardown (null-safe throughout). Also run by a
+        // constructor that throws part way, before the members' own destructors
+        // take the context (allocator, device) down under what it had made.
+        void releaseDeviceObjects();
 
         void createCommandResources();
 
@@ -1645,7 +1609,7 @@ namespace threepp {
         // and every temporal history stay. VulkanCoreSlots.cpp.
         void growSlotPool(uint32_t capacity);
 
-        // The flags a static record, and an auto-LOD level, is built with.
+        // The flags a static record is built with.
         VkBuildAccelerationStructureFlagsKHR staticBlasBuildFlags() const {
             VkBuildAccelerationStructureFlagsKHR f = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
             if (blasCompact_) f |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR;
@@ -1666,7 +1630,7 @@ namespace threepp {
             VkAccelerationStructureKHR* as = nullptr;
             Buffer* storage = nullptr;
             VkDeviceAddress* address = nullptr;
-            bool* compacted = nullptr;// may be null (auto-LOD levels)
+            bool* compacted = nullptr;// may be null
         };
         std::vector<VkDeviceSize> compactBlases(const std::vector<BlasCompactJob>& jobs, bool retire);
         // Rewrites TLAS instance references built from batch-compacted records
@@ -1944,7 +1908,7 @@ namespace threepp {
         void refreshGeomBlasBatch(const std::vector<GeomRefreshOp>& ops);
 
         // Frame-cb twin of refreshGeomBlasBatch, for every in-place edit of a
-        // record with no auto-LOD chain: graduated records
+        // record with normals: graduated records
         // (BlasRecord::perFrameDynamic) CPU-pack new positions/normals into
         // this frame's slot of their staging ring, the others (an occasional
         // edit) into one staging buffer retired with the frame, honouring
@@ -1966,7 +1930,7 @@ namespace threepp {
         // A static record turning dynamic lives in storage sized for its static
         // build or its compacted copy: too small for the updatable lineage.
         // Moves it to new storage of `asSize` (no-op, false, when it already
-        // fits) and flags the TLAS instance refill (lodChangedThisFrame_). The
+        // fits) and flags the TLAS instance refill (blasRefsChanged_). The
         // old pair is retired (`retireOld`: an earlier frame still in flight
         // may trace it) or freed at once (the caller drained the device). The
         // new structure is empty: the caller's next build must be MODE_BUILD.
@@ -2205,8 +2169,8 @@ namespace threepp {
         // retired, so the memcpy races nothing. Replaces the old shared-buffer
         // path that called vkDeviceWaitIdle on every animated-pbr update.
         void flushMaterialDescsIfDirty(uint32_t frame);
-        // Same fence-gated ring flush for GeometryDescs (auto-LOD level
-        // switches repoint indexAddress/indexed — see geomDescsCached_).
+        // Same fence-gated ring flush for GeometryDescs (see
+        // geomDescsCached_).
         void flushGeometryDescsIfDirty(uint32_t frame);
 
         // Per-frame frustum cull: tag every entry with `inFrustum` so raster
@@ -2489,7 +2453,6 @@ namespace threepp {
         void refreshSceneEntries(SceneBuildFrame& sb, Object3D& scene, Camera& camera);
         void expandSceneEntries(Object3D& scene, Camera& camera);
         void settleLeanEntries(SceneBuildFrame& sb);
-        void selectAutoLodLevels(Camera& camera);
         void captureRayCamera(SceneBuildFrame& sb, Camera& camera);
         void diffLeanEntries(SceneBuildFrame& sb);
         void fingerprintEntries(SceneBuildFrame& sb);
@@ -2955,11 +2918,14 @@ namespace threepp {
         // two-phase occlusion path calls this twice over the same attachments,
         // and a field is always-draw, so without the flag every particle would
         // rasterize twice. Phase A gets them, so the HiZ built from its depth
-        // already sees the bed.
+        // already sees the bed. `clusters`: the same for the virtualized
+        // meshes' cluster draws (they have no command for the phases to
+        // filter): phase A, so the HiZ holds the terrain and the buildings
+        // the rest is tested against.
         void recordRasterGbufPassInternal(VkCommandBuffer cb, uint32_t frame,
                                           VkRenderPass renderPass, VkFramebuffer fb,
                                           bool useMsaa, VkBuffer indirectBuffer,
-                                          bool clear, bool particles = true);
+                                          bool clear, bool particles = true, bool clusters = true);
 
         // Lazily create the debug_resolve compute pipeline + descriptor set.
         void createDebugResolvePipeline();
@@ -3889,8 +3855,8 @@ namespace threepp {
         // none), as fitShadowMaps allocates them.
         [[nodiscard]] vulkan::ShadowMapPass::Sizes shadowMapSizes() const;
         // The caster list of the current view's maps: every entry a shadow
-        // ray could hit (shadowOccludes' set: no blend, no transmission, no
-        // strong emitter, no viewmodel), kept when its world sphere meets a
+        // ray could hit (shadowOccludes' set: no blend, no transmission,
+        // no viewmodel), kept when its world sphere meets a
         // cascade's box or a slotted lamp's range. Same DrawInfo records as
         // the G-buffer's.
         // One volume per layer of ShadowMapPass::layers, in the same order:

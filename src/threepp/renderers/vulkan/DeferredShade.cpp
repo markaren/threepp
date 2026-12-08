@@ -350,7 +350,7 @@ namespace threepp::vulkan {
         VkPushConstantRange pc{};
         pc.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         pc.offset = 0;
-        pc.size = 80;// 20×u32 (…, clusterLightCount, shadeMode, preExpBits)
+        pc.size = 84;// 21×u32 (…, clusterLightCount, shadeMode, preExpBits, lodTolPx)
         VkPipelineLayoutCreateInfo plci{};
         plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         plci.setLayoutCount = 1;
@@ -641,7 +641,7 @@ namespace threepp::vulkan {
             matInfo.range  = VK_WHOLE_SIZE;
 
             VkDescriptorBufferInfo geomInfo{};
-            geomInfo.buffer = in.geomDescBuf[f];// per-FIF ring (auto-LOD level switches flush per slot)
+            geomInfo.buffer = in.geomDescBuf[f];// per-FIF ring (lean patches flush per slot)
             geomInfo.offset = 0;
             geomInfo.range  = VK_WHOLE_SIZE;
 
@@ -1498,6 +1498,7 @@ namespace threepp::vulkan {
         push.camDelta           = p.camDeltaLen;
         push.camRot             = p.camRotAngle;
         push.timeSec            = p.timeSec;
+        push.lodTolPx           = p.lodTolerancePx;
         push.sunTanHalfAngle    = p.sunTanHalfAngle;
         push.clusterLightCount  = p.clusterLightCount;
         push.shadeMode          = p.shadeMode;
@@ -1507,7 +1508,7 @@ namespace threepp::vulkan {
 
     void DeferredShade::recordClusterBuild(VkCommandBuffer cb, uint32_t frame,
                                            uint32_t lightCount,
-                                           uint32_t width, uint32_t height) {
+                                           uint32_t width, uint32_t height, bool lampGrid) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, clusterPipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 pipeLayout_, 0, 1, &sets_[frame], 0, nullptr);
@@ -1518,8 +1519,11 @@ namespace threepp::vulkan {
         push.height            = height;
         push.clusterLightCount = lightCount;
         vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-        // One thread per cluster cell (16×8×24 = 3072, local_size_x = 64).
-        vkCmdDispatch(cb, (16u * 8u * 24u + 63u) / 64u, 1, 1);
+        // One thread per cluster cell (16×8×24 = 3072, local_size_x = 64) and,
+        // in a frame whose hits read it, one per cell of the lamp grid after
+        // them (5 levels of 16×8×16 = 10240; cluster_lights.glsl's kLampGrid*).
+        constexpr uint32_t kScreenCells = 16u * 8u * 24u, kLampCells = 5u * 16u * 8u * 16u;
+        vkCmdDispatch(cb, (kScreenCells + (lampGrid ? kLampCells : 0u) + 63u) / 64u, 1, 1);
     }
 
     void DeferredShade::recordFroxels(VkCommandBuffer cb, uint32_t frame,
@@ -1606,7 +1610,8 @@ namespace threepp::vulkan {
 
     void DeferredShade::recordRtao(VkCommandBuffer cb, uint32_t frame,
                                    uint32_t width, uint32_t height,
-                                   uint32_t frameCounter, bool cutoutTest) {
+                                   uint32_t frameCounter, bool cutoutTest,
+                                   float lodTolPx) {
         // Shared ShadePush block — the RTAO pass consumes the FULL render
         // extent (it derives half res), frame (blue-noise jitter) and reads the
         // G-buffer + TLAS from the shared set. The rest ride as zeros. Same
@@ -1617,6 +1622,7 @@ namespace threepp::vulkan {
         push.height = height;
         push.frame  = frameCounter;
         push.flags  = cutoutTest ? 2147483648u : 0u;// bit 31: the AO rays alpha-test cutouts (rtao.comp)
+        push.lodTolPx = lodTolPx;
 
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rtaoPipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -1736,8 +1742,12 @@ namespace threepp::vulkan {
         // (WAR). Barrier 2: H's scratch write → V's read.
         // Separate pipeline now (was channel 1 of the shared denoise module).
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, reflFilterPipe_);
+        // Lighting view 7 (ray reconstruction's input) adds each reflection
+        // unblurred: its H pass would only copy, so V alone runs, reading the
+        // reflection directly.
         const uint32_t rpcSep[2] = {0u /*H*/, 1u /*V*/};
         for (uint32_t s : rpcSep) {
+            if (s == 0u && lightingView == 7u) continue;
             vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
                                  1, &mb, 0, nullptr, 0, nullptr);

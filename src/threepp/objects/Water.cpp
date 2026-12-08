@@ -11,6 +11,7 @@
 #include "threepp/renderers/Renderer.hpp"
 #include "threepp/renderers/shaders/UniformsLib.hpp"
 #include "threepp/renderers/shaders/UniformsUtil.hpp"
+#include "threepp/utils/ScopeExit.hpp"
 
 
 using namespace threepp;
@@ -136,6 +137,8 @@ struct Water::Impl {
           clipBias(options.clipBias.value_or(0.f)),
           eye(options.eye.value_or(Vector3{0, 0, 0})) {
 
+        options_ = options;
+
         unsigned int textureWidth = options.textureWidth.value_or(512);
         unsigned int textureHeight = options.textureHeight.value_or(512);
 
@@ -260,6 +263,12 @@ struct Water::Impl {
             const auto currentRenderTarget = _renderer->getRenderTarget();
             const auto currentShadowAutoUpdate = _renderer->shadowMap().autoUpdate;
             water_.visible = false;
+            // Put back on every way out of the mirror's render, a throw included.
+            utils::ScopeExit restore([&] {
+                water_.visible = true;
+                _renderer->shadowMap().autoUpdate = currentShadowAutoUpdate;
+                _renderer->setRenderTarget(currentRenderTarget);// Restore viewport
+            });
 
             _renderer->shadowMap().autoUpdate = false;// Avoid re-computing shadows
 
@@ -268,13 +277,37 @@ struct Water::Impl {
 
             if (!_renderer->autoClear) _renderer->clear();
             _renderer->render(*scene, *mirrorCamera);
-            water_.visible = true;
-            _renderer->shadowMap().autoUpdate = currentShadowAutoUpdate;
-            _renderer->setRenderTarget(currentRenderTarget);// Restore viewport
         });
 
         water_.materials_[0] = material;
     }
+
+    // The uniforms that read this water's own mirror.
+    void bindMirror(ShaderMaterial& material) {
+
+        material.uniforms["mirrorSampler"].setValue(renderTarget->texture.get());
+        material.uniforms["textureMatrix"].setValue(&textureMatrix);
+        material.uniforms["eye"].setValue(&eye);
+    }
+
+    // Runs after Mesh::copy, which left the water drawing the source's material.
+    void copyFrom(const Impl& source) {
+
+        options_ = source.options_;
+        clipBias = source.clipBias;
+        waterNormals = source.waterNormals;
+        renderTarget->setSize(source.renderTarget->width, source.renderTarget->height);
+        renderTarget->texture->generateMipmaps = source.renderTarget->texture->generateMipmaps;
+
+        if (const auto shared = std::dynamic_pointer_cast<ShaderMaterial>(water_.material())) {
+
+            const auto own = shared->clone<ShaderMaterial>();
+            bindMirror(*own);
+            water_.setMaterial(own);
+        }
+    }
+
+    Water::Options options_;
 
     ~Impl() = default;
 
@@ -315,6 +348,18 @@ std::shared_ptr<Water> threepp::Water::create(
         const Water::Options& options) {
 
     return std::make_shared<Water>(geometry, options);
+}
+
+void Water::copy(const Object3D& source, bool recursive) {
+
+    Mesh::copy(source, recursive);
+
+    if (const auto water = dynamic_cast<const Water*>(&source)) pimpl_->copyFrom(*water->pimpl_);
+}
+
+std::shared_ptr<Object3D> Water::createDefault() {
+
+    return create(geometry_, pimpl_->options_);
 }
 
 threepp::Water::~Water() = default;

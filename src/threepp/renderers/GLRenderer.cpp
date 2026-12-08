@@ -17,6 +17,7 @@
 #include "threepp/renderers/gl/GLObjects.hpp"
 #include "threepp/renderers/gl/GLPrograms.hpp"
 #include "threepp/renderers/gl/GLRenderLists.hpp"
+#include "threepp/renderers/gl/GLSensorStage.hpp"
 #include "threepp/renderers/gl/GLTextures.hpp"
 #include "threepp/renderers/gl/GLLog.hpp"
 #include "threepp/renderers/gl/GLUtils.hpp"
@@ -33,6 +34,7 @@
 #include "threepp/canvas/Monitor.hpp"
 #include "threepp/lights/RectAreaLightUniformsLib.hpp"
 #include "threepp/materials/RawShaderMaterial.hpp"
+#include "threepp/postprocessing/Pass.hpp"
 
 #include "threepp/objects/Group.hpp"
 #include "threepp/core/InstancedBufferGeometry.hpp"
@@ -46,6 +48,8 @@
 #include "threepp/objects/Sprite.hpp"
 
 #include "threepp/utils/ImageUtils.hpp"
+#include "threepp/utils/ScopeExit.hpp"
+#include "threepp/utils/TypeCast.hpp"
 
 #ifndef __EMSCRIPTEN__
 #include "threepp/utils/LoadGlad.hpp"
@@ -57,6 +61,8 @@
 #include "stb_image_write.h"
 
 #include <cmath>
+#include <set>
+#include <string>
 
 
 using namespace threepp;
@@ -93,8 +99,8 @@ struct GLRenderer::Impl {
     gl::GLRenderList* currentRenderList = nullptr;
     RenderState* currentRenderState = nullptr;
 
-    // Screen-space sprite overlay queue. Collected during projectObject
-    // when a Sprite has screenSpace=true; drained after the regular
+    // Screen-space sprite overlay queue. Collected during the outermost
+    // render's projectObject when a Sprite has screenSpace=true; drained after the regular
     // opaque/transparent passes by renderScreenSpaceSprites. Empty list =
     // zero overhead for scenes without screen-space content.
     std::vector<Sprite*> screenSpaceSprites_;
@@ -179,6 +185,18 @@ struct GLRenderer::Impl {
 
     gl::GLShadowMap shadowMap;
 
+    // ── The image-space camera model (gl/GLSensorStage.hpp) ─────────────────
+    // Declared last so it goes first: its material and snapshot texture are
+    // released while the managers above can still hear about it.
+    gl::GLSensorStage sensor_;
+    GLuint sensorFbo_ = 0;  // the snapshot texture as a blit target
+    GLuint sensorFboTex_ = 0;// the GL texture sensorFbo_ has attached
+    bool inSensorStage_ = false;
+    // The OUTPUT camera's projection terms and the sensor rect, recorded by
+    // every outermost render into the default framebuffer (cameraIntrinsics).
+    float intrP_[4] = {1.f, 1.f, 0.f, 0.f};
+    uint32_t intrW_ = 0, intrH_ = 0;
+
     // ── One-sun policy state (see Renderer::EnvSunPolicy) ──────────────────
     // envSun_ is whatever the detector found in the current scene's
     // environment, refreshed at the top of every render; envSunLight_ is the
@@ -202,6 +220,7 @@ struct GLRenderer::Impl {
           textures(state, properties, _info),
           materials(properties),
           objects(geometries, attributes, _info),
+          morphTargets(textures),
           programCache(state, bindingStates, clipping),
           cubemaps(scope),
           background(scope, cubemaps, state, objects, parameters.premultipliedAlpha),
@@ -357,6 +376,33 @@ struct GLRenderer::Impl {
         //
         //    if ( scene.isScene === true ) scene.onBeforeRender( _this, scene, camera, _currentRenderTarget );
 
+        // What a render leaves behind on every way out, a throw included (an
+        // onBeforeRender callback, a program that fails to build): the next
+        // frame must not start a level down the stacks, with depth or colour
+        // writes masked off, or with this frame's overlay queue.
+        const auto stateDepth = renderStateStack.size();
+        const auto listDepth = renderListStack.size();
+        utils::ScopeExit finish([this, stateDepth, listDepth] {
+            // Ensure depth buffer writing is enabled so it can be cleared on next render
+
+            state.depthBuffer.setTest(true);
+            state.depthBuffer.setMask(true);
+            state.colorBuffer.setMask(true);
+            //
+            state.setPolygonOffset(false);
+
+            _currentMaterialId = std::nullopt;
+            _currentCamera = nullptr;
+
+            renderStateStack.resize(stateDepth);
+            currentRenderState = renderStateStack.empty() ? nullptr : renderStateStack.back();
+
+            renderListStack.resize(listDepth);
+            currentRenderList = renderListStack.empty() ? nullptr : renderListStack.back();
+
+            if (renderListStack.empty()) screenSpaceSprites_.clear();
+        });
+
         currentRenderState = renderStates.get(scene, renderStateStack.size());
         currentRenderState->init();
 
@@ -421,9 +467,12 @@ struct GLRenderer::Impl {
 
         // Screen-space sprite overlay. Drained after the main passes so
         // these draws sit visually on top of all 3D content. List is
-        // populated during projectObject when a Sprite has screenSpace=true.
-        if (!screenSpaceSprites_.empty()) {
-            renderScreenSpaceSprites(scene);
+        // populated during projectObject when a Sprite has screenSpace=true,
+        // by the outermost render only. A pass that draws everything with one
+        // override material (a depth or normal pre-pass) leaves it out.
+        if (renderListStack.size() == 1 && !screenSpaceSprites_.empty()) {
+            const auto* asScene = scene->as<Scene>();
+            if (!asScene || !asScene->overrideMaterial) renderScreenSpaceSprites(scene);
             screenSpaceSprites_.clear();
         }
 
@@ -446,40 +495,7 @@ struct GLRenderer::Impl {
 
         //    if ( scene.isScene === true ) scene.onAfterRender( _this, scene, camera );
 
-        // Ensure depth buffer writing is enabled so it can be cleared on next render
-
-        state.depthBuffer.setTest(true);
-        state.depthBuffer.setMask(true);
-        state.colorBuffer.setMask(true);
-        //
-        state.setPolygonOffset(false);
-
-        // finish
-
-        _currentMaterialId = std::nullopt;
-        _currentCamera = nullptr;
-
-        renderStateStack.pop_back();
-
-        if (!renderStateStack.empty()) {
-
-            currentRenderState = renderStateStack.back();
-
-        } else {
-
-            currentRenderState = nullptr;
-        }
-
-        renderListStack.pop_back();
-
-        if (!renderListStack.empty()) {
-
-            currentRenderList = renderListStack.back();
-
-        } else {
-
-            currentRenderList = nullptr;
-        }
+        // finish: the state resets and stack pops are in `finish` above.
     }
 
     void renderBufferDirect(Camera* camera, Object3D* _scene, BufferGeometry* geometry, Material* material, Object3D* object, std::optional<GeometryGroup> group) {
@@ -490,17 +506,18 @@ struct GLRenderer::Impl {
             scene = _emptyScene.get();
         }
 
-        bool isMesh = object->is<Mesh>();
+        bool isMesh = utils::typeCast<Mesh>(object) != nullptr;
         const auto frontFaceCW = (isMesh && object->matrixWorld->determinant() < 0);
 
-        auto program = setProgram(camera, scene, material, object);
+        auto program = setProgram(camera, scene, geometry, material, object);
 
         state.setMaterial(material, frontFaceCW);
 
         //
 
         auto index = geometry->getIndex();
-        const auto& position = geometry->getAttribute<float>("position");
+        // only an unindexed draw reads it, and finding it is a name lookup and a cast
+        const auto position = index ? nullptr : geometry->getAttribute<float>("position");
 
         //
 
@@ -517,19 +534,13 @@ struct GLRenderer::Impl {
 
         int rangeFactor = 1;
 
-        auto wireframeMaterial = dynamic_cast<MaterialWithWireframe*>(material);
+        auto wireframeMaterial = utils::typeCast<MaterialWithWireframe>(material);
         bool isWireframeMaterial = wireframeMaterial != nullptr;
 
         if (isWireframeMaterial && wireframeMaterial->wireframe) {
 
             index = geometries.getWireframeAttribute(geometry);
             rangeFactor = 2;
-        }
-
-        if (auto m = material->as<MaterialWithMorphTargets>()) {
-            if (m->morphTargets || m->morphNormals) {
-                morphTargets.update(object, geometry, material, program);
-            }
         }
 
         bindingStates.setup(object, material, program, geometry, index);
@@ -575,20 +586,20 @@ struct GLRenderer::Impl {
                 renderer->setMode(GL_TRIANGLES);
             }
 
-        } else if (object->is<Line>()) {
+        } else if (utils::typeCast<Line>(object)) {
 
             float lineWidth = 1;
-            if (auto lw = material->as<MaterialWithLineWidth>()) {
+            if (auto lw = utils::typeCast<MaterialWithLineWidth>(material)) {
                 lineWidth = lw->linewidth;
             }
 
             state.setLineWidth(lineWidth * static_cast<float>(scope.getTargetPixelRatio()));
 
-            if (object->is<LineSegments>()) {
+            if (utils::typeCast<LineSegments>(object)) {
 
                 renderer->setMode(GL_LINES);
 
-            } else if (object->is<LineLoop>()) {
+            } else if (utils::typeCast<LineLoop>(object)) {
 
                 renderer->setMode(GL_LINE_LOOP);
 
@@ -597,20 +608,20 @@ struct GLRenderer::Impl {
                 renderer->setMode(GL_LINE_STRIP);
             }
 
-        } else if (object->is<Points>()) {
+        } else if (utils::typeCast<Points>(object)) {
 
             renderer->setMode(GL_POINTS);
 
-        } else if (object->is<Sprite>()) {
+        } else if (utils::typeCast<Sprite>(object)) {
 
             renderer->setMode(GL_TRIANGLES);
         }
 
-        if (auto im = object->as<InstancedMesh>()) {
+        if (auto im = utils::typeCast<InstancedMesh>(object)) {
 
             renderer->renderInstances(drawStart, drawCount, im->count());
 
-        } else if (auto ig = dynamic_cast<InstancedBufferGeometry*>(geometry)) {
+        } else if (auto ig = utils::typeCast<InstancedBufferGeometry>(geometry)) {
 
             // No _maxInstanceCount clamp, unlike three.js: that exists to guard
             // an instanceCount raised past what the instanced attributes were
@@ -634,15 +645,15 @@ struct GLRenderer::Impl {
 
         if (visible) {
 
-            if (object->is<Group>()) {
+            if (utils::typeCast<Group>(object)) {
 
                 groupOrder = object->renderOrder;
 
-            } else if (auto lod = object->as<LOD>()) {
+            } else if (auto lod = utils::typeCast<LOD>(object)) {
 
                 if (lod->autoUpdate) lod->update(*camera);
 
-            } else if (auto light = object->as<Light>()) {
+            } else if (auto light = utils::typeCast<Light>(object)) {
 
                 currentRenderState->pushLight(light);
 
@@ -651,16 +662,18 @@ struct GLRenderer::Impl {
                     currentRenderState->pushShadow(light);
                 }
 
-            } else if (auto sprite = object->as<Sprite>()) {
+            } else if (auto sprite = utils::typeCast<Sprite>(object)) {
 
                 // Screen-space sprites bypass the regular opaque/transparent
                 // lists — they're drawn after main rendering through an
                 // internal ortho camera, with their world matrix synthesised
                 // from screenAnchor + viewport + position at draw time. They
                 // don't need frustum culling or sort-by-depth since they're
-                // overlaid 2D.
+                // overlaid 2D. They belong to the outermost render only: one
+                // nested in it (a mirror's, started from an onBeforeRender)
+                // must neither draw them into its target nor drain them.
                 if (sprite->screenSpace) {
-                    if (sprite->material() && sprite->material()->visible) {
+                    if (renderListStack.size() == 1 && sprite->material() && sprite->material()->visible) {
                         screenSpaceSprites_.push_back(sprite);
                     }
                 } else if (!object->frustumCulled || _frustum.intersectsSprite(*sprite)) {
@@ -680,9 +693,9 @@ struct GLRenderer::Impl {
                     }
                 }
 
-            } else if (object->is<Mesh>() || object->is<Line>() || object->is<Points>()) {
+            } else if (utils::typeCast<Mesh>(object) || utils::typeCast<Line>(object) || utils::typeCast<Points>(object)) {
 
-                if (auto skinned = object->as<SkinnedMesh>()) {
+                if (auto skinned = utils::typeCast<SkinnedMesh>(object)) {
 
                     // update skeleton only once in a frame
 
@@ -705,7 +718,7 @@ struct GLRenderer::Impl {
                         // still sorts where it is drawn. An InstancedMesh uses
                         // the sphere around all its instances (#28125).
                         std::optional<Sphere>* sphere = nullptr;
-                        if (auto instanced = object->as<InstancedMesh>()) {
+                        if (auto instanced = utils::typeCast<InstancedMesh>(object)) {
                             if (!instanced->boundingSphere) instanced->computeBoundingSphere();
                             sphere = &instanced->boundingSphere;
                         } else if (geometry) {
@@ -720,7 +733,7 @@ struct GLRenderer::Impl {
                         _vector3.applyMatrix4(*object->matrixWorld)
                                 .applyMatrix4(_projScreenMatrix);
                     }
-                    const auto& materials = object->as<ObjectWithMaterials>()->materials();
+                    const auto& materials = utils::typeCast<ObjectWithMaterials>(object)->materials();
 
                     if (materials.size() > 1) {
 
@@ -892,13 +905,14 @@ struct GLRenderer::Impl {
         // program resolve.
         if (material->transparent && material->side == Side::Double && !material->forceSinglePass) {
 
+            // Double again on every way out, a throw from either draw included.
+            utils::ScopeExit restoreSide([material] { material->side = Side::Double; });
+
             material->side = Side::Back;
             renderBufferDirect(camera, scene, geometry, material, object, group);
 
             material->side = Side::Front;
             renderBufferDirect(camera, scene, geometry, material, object, group);
-
-            material->side = Side::Double;
 
         } else {
 
@@ -936,9 +950,9 @@ struct GLRenderer::Impl {
         return scope.toneMapping;
     }
 
-    gl::GLProgram* getProgram(Material* material, Object3D* _scene, Object3D* object) {
+    gl::GLProgram* getProgram(Material* material, Object3D* _scene, Object3D* object, const gl::MorphLayout& morph) {
 
-        auto* scene = _scene->as<Scene>();
+        auto* scene = utils::typeCast<Scene>(_scene);
         if (!scene) scene = _emptyScene.get();// scene could be a Mesh, Line, Points, ...
 
         auto materialProperties = properties.materialProperties.get(material);
@@ -972,7 +986,7 @@ struct GLRenderer::Impl {
             materialProperties->envMap = cubemaps.getPMREM(materialProperties->environment);
         }
 
-        auto parameters = gl::GLPrograms::getParameters(scope, shadowCfg, caps, clipping, material, lights.state, shadowsArray.size(), scene, object, materialProperties->envMap, currentOutputColorSpace(), currentToneMapping(material));
+        auto parameters = gl::GLPrograms::getParameters(scope, shadowCfg, caps, clipping, material, lights.state, shadowsArray.size(), scene, object, materialProperties->envMap, currentOutputColorSpace(), currentToneMapping(material), morph);
         auto programCacheKey = gl::GLPrograms::getProgramCacheKey(scope, parameters);
 
         auto& programs = materialProperties->programs;
@@ -1095,15 +1109,16 @@ struct GLRenderer::Impl {
         materialProperties->numClippingPlanes = parameters.numClippingPlanes;
         materialProperties->numIntersection = parameters.numClipIntersection;
         materialProperties->vertexAlphas = parameters.vertexAlphas;
+        materialProperties->morph = {parameters.morphTargetsCount, parameters.morphTextureStride, parameters.morphNormals};
         materialProperties->shadowMapEnabled = parameters.shadowMapEnabled;
         materialProperties->shadowMapType = parameters.shadowMapType;
         materialProperties->toneMapping = parameters.toneMapping;
         materialProperties->useLegacyLights = parameters.useLegacyLights;
     }
 
-    gl::GLProgram* setProgram(Camera* camera, Object3D* _scene, Material* material, Object3D* object) {
+    gl::GLProgram* setProgram(Camera* camera, Object3D* _scene, BufferGeometry* geometry, Material* material, Object3D* object) {
 
-        auto* scene = _scene->as<Scene>();
+        auto* scene = utils::typeCast<Scene>(_scene);
         if (!scene) scene = _emptyScene.get();// scene could be a Mesh, Line, Points, ...
 
         const auto& type = material->type();
@@ -1113,8 +1128,9 @@ struct GLRenderer::Impl {
         bool isMeshPhongMaterial = type == "MeshPhongMaterial";
         bool isMeshStandardMaterial = type == "MeshStandardMaterial" || type == "MeshPhysicalMaterial";
         bool isShadowMaterial = type == "ShadowMaterial";
-        bool isShaderMaterial = material->is<ShaderMaterial>();
-        bool isEnvMap = material->is<MaterialWithEnvMap>() && material->as<MaterialWithEnvMap>()->envMap;
+        bool isShaderMaterial = utils::typeCast<ShaderMaterial>(material) != nullptr;
+        auto materialWithEnvMap = utils::typeCast<MaterialWithEnvMap>(material);
+        bool isEnvMap = materialWithEnvMap && materialWithEnvMap->envMap;
 
         textures.resetTextureUnits();
 
@@ -1124,7 +1140,6 @@ struct GLRenderer::Impl {
         ColorSpace encoding = currentOutputColorSpace();
 
         Texture* envMap;
-        auto materialWithEnvMap = material->as<MaterialWithEnvMap>();
         if (materialWithEnvMap && materialWithEnvMap->envMap) {
             envMap = cubemaps.getPMREM(materialWithEnvMap->envMap.get());
         } else {
@@ -1155,14 +1170,16 @@ struct GLRenderer::Impl {
         //
 
         bool needsProgramChange = false;
-        // Only the output target (colour space, tone mapping) differs from the
-        // current program's: a switch between two programs the material has
-        // already been drawn with, served from MaterialProperties::variants.
-        bool targetChanged = false;
+        // Only the output target (colour space, tone mapping) or the
+        // geometry's morph targets differ from the current program's: a switch
+        // between two programs the material has already been drawn with, served
+        // from MaterialProperties::variants.
+        bool variantChanged = false;
         const auto& objectType = object->type();
         bool isInstancedMesh = objectType == "InstancedMesh";
         bool isSkinnedMesh = objectType == "SkinnedMesh";
         const auto toneMapping = currentToneMapping(material);
+        const auto morph = gl::MorphLayout::of(*material, *geometry);
 
         if (material->version() == materialProperties->version) {
 
@@ -1241,16 +1258,18 @@ struct GLRenderer::Impl {
 
                 needsProgramChange = true;
 
-            } else if (materialProperties->outputEncoding != encoding || materialProperties->toneMapping != toneMapping) {
+            } else if (materialProperties->outputEncoding != encoding || materialProperties->toneMapping != toneMapping ||
+                       materialProperties->morph != morph) {
 
                 // The output colour space, TONE_MAPPING and the operator are
                 // compiled into the program, and they depend on what is bound
                 // (see currentOutputColorSpace / currentToneMapping): a material
                 // drawn into a target and then to the screen in one frame
-                // switches between two cached programs here. Checked last, so
-                // that it is the ONLY difference when the switch is served
-                // from the target cache below.
-                targetChanged = true;
+                // switches between two cached programs here. So does one shared
+                // by geometries with different morph targets. Checked last, so
+                // that these are the ONLY differences when the switch is served
+                // from the variant cache below.
+                variantChanged = true;
             }
 
         } else {
@@ -1263,23 +1282,23 @@ struct GLRenderer::Impl {
 
         gl::GLProgram* program = materialProperties->currentProgram;
         const bool sideChanged = materialProperties->currentSide != material->side;
-        const auto variantKey = gl::MaterialProperties::variantKey(material->side, encoding, toneMapping);
+        const auto variantKey = gl::MaterialProperties::variantKey(material->side, encoding, toneMapping, morph);
 
         if (needsProgramChange) {
 
             // whatever changed, changed the program of every variant
             materialProperties->variants.clear();
 
-        } else if (sideChanged || targetChanged) {
+        } else if (sideChanged || variantChanged) {
 
-            // Only the side and/or the output target changed (the two-pass draw
-            // of a transparent double-sided material changes the side twice an
-            // object; a frame that draws into a target and then to the screen
-            // changes the target once a material a pass): the program and the
-            // uniforms list already resolved for this variant, or a resolve if
-            // there is none yet. The lights, environment, fog, clipping and
-            // shadow state are those of the current program, since nothing
-            // else differs.
+            // Only the side, the output target and/or the morph targets changed
+            // (the two-pass draw of a transparent double-sided material changes
+            // the side twice an object; a frame that draws into a target and
+            // then to the screen changes the target once a material a pass):
+            // the program and the uniforms list already resolved for this
+            // variant, or a resolve if there is none yet. The lights,
+            // environment, fog, clipping and shadow state are those of the
+            // current program, since nothing else differs.
             const auto cached = materialProperties->variants.find(variantKey);
             if (cached != materialProperties->variants.end()) {
 
@@ -1288,6 +1307,7 @@ struct GLRenderer::Impl {
                 materialProperties->uniformsList = cached->second.uniformsList;
                 materialProperties->outputEncoding = encoding;
                 materialProperties->toneMapping = toneMapping;
+                materialProperties->morph = morph;
 
             } else {
 
@@ -1297,7 +1317,7 @@ struct GLRenderer::Impl {
 
         if (needsProgramChange) {
 
-            program = getProgram(material, scene, object);
+            program = getProgram(material, scene, object, morph);
             materialProperties->variants[variantKey] = {program, materialProperties->uniformsList};
         }
 
@@ -1387,7 +1407,7 @@ struct GLRenderer::Impl {
                 isMeshStandardMaterial ||
                 isShaderMaterial ||
                 isShadowMaterial ||
-                object->is<SkinnedMesh>()) {
+                utils::typeCast<SkinnedMesh>(object)) {
 
                 p_uniforms->setValue("viewMatrix", camera->matrixWorldInverse);
             }
@@ -1397,7 +1417,7 @@ struct GLRenderer::Impl {
         // auto-setting of texture unit for bone texture must go before other textures
         // otherwise textures used for skinning can take over texture units reserved for other material textures
 
-        if (auto skinned = object->as<SkinnedMesh>()) {
+        if (auto skinned = utils::typeCast<SkinnedMesh>(object)) {
 
             const auto& bindMatrix = skinned->bindMatrix;
             const auto& bindMatrixInverse = skinned->bindMatrixInverse;
@@ -1431,6 +1451,12 @@ struct GLRenderer::Impl {
         if (material->tetSkinning && material->tetTexture) {
             p_uniforms->setValue("tetTexture", material->tetTexture.get(), &textures);
             p_uniforms->setValue("tetTextureSize", material->tetTextureSize);
+        }
+
+        // Morph targets too: their texture takes its unit here, before the
+        // material's textures.
+        if (morph.count > 0) {
+            morphTargets.update(*object, *geometry, morph, *program);
         }
 
         if (refreshMaterial || materialProperties->receiveShadow != object->receiveShadow) {
@@ -1515,7 +1541,7 @@ struct GLRenderer::Impl {
 
         if (isShaderMaterial) {
 
-            auto m = dynamic_cast<ShaderMaterial*>(material);
+            auto m = utils::typeCast<ShaderMaterial>(material);
             if (m->uniformsNeedUpdate) {
 
                 gl::GLUniforms::upload(materialProperties->uniformsList, m_uniforms, &textures);
@@ -1523,9 +1549,9 @@ struct GLRenderer::Impl {
             }
         }
 
-        if (material->is<SpriteMaterial>() && object->is<Sprite>()) {
+        if (utils::typeCast<SpriteMaterial>(material)) {
 
-            p_uniforms->setValue("center", object->as<Sprite>()->center);
+            if (auto sprite = utils::typeCast<Sprite>(object)) p_uniforms->setValue("center", sprite->center);
         }
 
         // common matrices
@@ -1920,10 +1946,215 @@ struct GLRenderer::Impl {
         // die on the spot while the copy still lists them, and the walk would go
         // on to call dispose() on freed memory. Emptied first, the cache has
         // already unsubscribed and its targets are already gone from the keys.
+        disposeSensorStage();
         cubemaps.dispose();
+        morphTargets.dispose();
         properties.dispose();
         objects.dispose();
         bindingStates.dispose();
+    }
+
+    // GLRenderer::render's entry: the scene render, plus the sensor stage when
+    // an effect is on and the frame goes to the default framebuffer.
+    void renderFrame(Object3D* scene, Camera* camera) {
+
+        // Outermost renders into the default framebuffer only: render targets
+        // (CameraSensor, EffectComposer's intermediate passes, PMREM) and
+        // nested renders are none of the sensor's business.
+        const bool toScreen = _currentRenderTarget == nullptr && renderListStack.empty() && !inSensorStage_;
+        if (!toScreen) {
+            render(scene, camera);
+            return;
+        }
+
+        const bool perspective = !camera->is<OrthographicCamera>();
+        const int vpX = static_cast<int>(_currentViewport.x);
+        const int vpY = static_cast<int>(_currentViewport.y);
+        const int vpW = static_cast<int>(_currentViewport.z);
+        const int vpH = static_cast<int>(_currentViewport.w);
+
+        // A parallel projection has no lens: the intrinsics keep describing
+        // the last perspective camera (as Vulkan's field of view does).
+        if (perspective) {
+            const auto& e = camera->projectionMatrix.elements;
+            intrP_[0] = e[0];
+            intrP_[1] = e[5];
+            intrP_[2] = e[8];
+            intrP_[3] = e[9];
+            intrW_ = static_cast<uint32_t>(std::max(vpW, 0));
+            intrH_ = static_cast<uint32_t>(std::max(vpH, 0));
+        }
+
+        // The fisheye rig's side views exist only while a fisheye is on.
+        const bool rig = perspective && sensor_.rigWanted(*camera) && vpW > 0 && vpH > 0;
+        if (!rig) sensor_.disposeRig();
+
+        if (!sensor_.active(perspective) || vpW <= 0 || vpH <= 0) {
+            render(scene, camera);
+            return;
+        }
+
+        // The OUTPUT camera's normalised intrinsics (top-left edge origin), as
+        // Vulkan's buildSensorParams.
+        float normK[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+        if (perspective) {
+            normK[0] = 0.5f * intrP_[0];
+            normK[1] = 0.5f * intrP_[1];
+            normK[2] = 0.5f * (1.f - intrP_[2]);
+            normK[3] = 0.5f * (1.f + intrP_[3]);
+        }
+
+        // 0. A fisheye's side views (gl/GLSensorStage.hpp), each one more
+        //    scene render into its own display-referred target. The shadow
+        //    maps do not depend on the camera: the first of this frame's
+        //    renders updates them and the others reuse them.
+        const bool shadowAutoWas = shadowMap.autoUpdate;
+        const bool infoAutoResetWas = _info.autoReset;
+        utils::ScopeExit restoreShared([&] {
+            shadowMap.autoUpdate = shadowAutoWas;
+            _info.autoReset = infoAutoResetWas;
+        });
+        if (rig) renderRigFaces(scene, camera, normK, vpW, vpH);
+
+        // 1. The scene, through a frustum widened by the overscan so the lens
+        //    gathers real geometry into the output corners. Overscan does not
+        //    move the principal point, so only [0] and [5] change. A fisheye
+        //    takes none: its primary renders as the camera describes it.
+        const float osc = sensor_.effectiveOverscan(perspective);
+        if (osc != 1.f) {
+            const Matrix4 savedProj = camera->projectionMatrix;
+            const Matrix4 savedInv = camera->projectionMatrixInverse;
+            utils::ScopeExit restore([&] {
+                camera->projectionMatrix.copy(savedProj);
+                camera->projectionMatrixInverse.copy(savedInv);
+            });
+            camera->projectionMatrix.elements[0] /= osc;
+            camera->projectionMatrix.elements[5] /= osc;
+            camera->projectionMatrixInverse.copy(camera->projectionMatrix).invert();
+            render(scene, camera);
+        } else {
+            render(scene, camera);
+        }
+
+        // 2. Snapshot the sensor rect. A blit rather than glCopyTexSubImage2D:
+        //    it also resolves a multisampled default framebuffer, which the
+        //    copy refuses.
+        bool resized = false;
+        Texture& snap = sensor_.snapshot(vpW, vpH, resized);
+        textures.setTexture2D(snap, 0);
+        const auto glTex = textures.getGlTexture(snap);
+        state.unbindTexture();
+        if (!glTex) return;
+        if (sensorFbo_ == 0 || sensorFboTex_ != *glTex) {
+            if (sensorFbo_ == 0) glGenFramebuffers(1, &sensorFbo_);
+            state.bindFramebuffer(GL_DRAW_FRAMEBUFFER, sensorFbo_);
+            glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *glTex, 0);
+            sensorFboTex_ = *glTex;
+        }
+        const bool scissorWas = _currentScissorTest.value_or(false);
+        state.setScissorTest(false);// the blit is scissored like a draw
+        state.bindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        state.bindFramebuffer(GL_DRAW_FRAMEBUFFER, sensorFbo_);
+        glBlitFramebuffer(vpX, vpY, vpX + vpW, vpY + vpH, 0, 0, vpW, vpH, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        state.bindFramebuffer(GL_FRAMEBUFFER, 0);
+        state.setScissorTest(scissorWas);
+
+        // 3. One full-screen pass over the sensor rect. The OUTPUT camera's
+        //    normalised intrinsics (top-left edge origin), as Vulkan's
+        //    buildSensorParams.
+        gl::GLSensorStage::Frame frame;
+        frame.viewportX = vpX;
+        frame.viewportY = vpY;
+        frame.width = vpW;
+        frame.height = vpH;
+        frame.perspective = perspective;
+        for (int i = 0; i < 4; ++i) frame.normK[i] = normK[i];
+        frame.outputColorSpace = scope.outputColorSpace;
+        frame.rig = rig;
+        auto& quad = sensor_.prepare(frame);
+
+        // The pass is drawn through render() like any FullScreenQuad, so it
+        // must not clear, reset the frame's draw statistics or forget the
+        // scene's environment sun.
+        const bool autoClearWas = scope.autoClear;
+        const bool autoResetWas = _info.autoReset;
+        const EnvSunExtract envSunWas = envSun_;
+        inSensorStage_ = true;
+        scope.autoClear = false;
+        _info.autoReset = false;
+        utils::ScopeExit after([&] {
+            inSensorStage_ = false;
+            scope.autoClear = autoClearWas;
+            _info.autoReset = autoResetWas;
+            envSun_ = envSunWas;
+        });
+        quad.render(scope);
+    }
+
+    // The fisheye rig's side views for this frame: each face's camera renders
+    // the scene into its own target through the normal render(). Never
+    // throws: a face that fails leaves the frame's mask (the resample reads
+    // the primary's nearest edge there) and is logged once. Leaves the
+    // default framebuffer bound with the sensor rect's viewport and scissor.
+    void renderRigFaces(Object3D* scene, Camera* camera, const float normK[4], int width, int height) {
+
+        std::vector<gl::GLSensorStage::RigFace> faces;
+        try {
+            faces = sensor_.prepareRig(*camera, normK, width, height);
+        } catch (const std::exception& e) {
+            for (int f = 0; f < lensrig::kFaceCount; ++f) sensor_.rigFaceFailed(f, e.what());
+            return;
+        }
+        if (faces.empty()) return;
+
+        // One frame, several renders: the statistics are reset (and the frame
+        // counter advanced) once, BEFORE the first of them. render() checks
+        // the counter (GLObjects' once-per-frame geometry upload) before its
+        // own reset, so leaving the reset to the first face would let the
+        // next frame's first face see this frame's count and skip uploading
+        // changed or new geometry. renderFrame restores autoReset.
+        if (_info.autoReset) {
+            _info.reset();
+            _info.autoReset = false;
+        }
+
+        const bool autoClearWas = scope.autoClear;
+        utils::ScopeExit restore([&] {
+            setRenderTarget(nullptr, 0, 0);
+            scope.autoClear = autoClearWas;
+        });
+        scope.autoClear = true;// a face target is always cleared
+        for (const auto& face : faces) {
+            try {
+                setRenderTarget(face.target, 0, 0);
+                if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                    sensor_.rigFaceFailed(face.face, "incomplete framebuffer");
+                    continue;
+                }
+                render(scene, face.camera);
+            } catch (const std::exception& e) {
+                sensor_.rigFaceFailed(face.face, e.what());
+            }
+            // The first render of the frame updated the shadow maps; the rest
+            // reuse them (renderFrame restores the flag).
+            if (shadowMap.enabled) shadowMap.autoUpdate = false;
+        }
+    }
+
+    [[nodiscard]] CameraIntrinsics cameraIntrinsics() const {
+
+        return intrinsicsFromProjection(intrP_[0], intrP_[1], intrP_[2], intrP_[3], intrW_, intrH_);
+    }
+
+    void disposeSensorStage() {
+
+        sensor_.disposeRig();
+        if (sensorFbo_) {
+            glDeleteFramebuffers(1, &sensorFbo_);
+            state.purgeFramebuffer(sensorFbo_);
+            sensorFbo_ = 0;
+            sensorFboTex_ = 0;
+        }
     }
 
     void reset() {
@@ -2127,7 +2358,99 @@ void GLRenderer::dispose() {
 
 void GLRenderer::render(Object3D& scene, Camera& camera) {
 
-    pimpl_->render(&scene, &camera);
+    pimpl_->renderFrame(&scene, &camera);
+}
+
+// ── Camera model ────────────────────────────────────────────────────────────
+// The setters sanitise with cameras/SensorModel.hpp's rules, the same ones
+// VulkanRenderer applies; a value that is not finite is ignored and warned
+// about once per setter.
+
+namespace {
+
+    void warnNonFinite(bool nonFinite, const char* setter) {
+
+        if (!nonFinite) return;
+        static std::set<std::string> said;
+        if (said.emplace(setter).second) {
+            THREEPP_LOG(gl::kLogRenderer, Warn) << setter << ": a value that is not finite (NaN or infinity) is ignored, "
+                                                << "the setting stays as it was";
+        }
+    }
+
+}// namespace
+
+CameraIntrinsics GLRenderer::cameraIntrinsics() const {
+
+    return pimpl_->cameraIntrinsics();
+}
+
+void GLRenderer::setLensDistortion(const LensDistortion& distortion) {
+
+    bool bad = false;
+    pimpl_->sensor_.lens = sensormodel::sanitized(distortion, pimpl_->sensor_.lens, bad);
+    warnNonFinite(bad, "setLensDistortion");
+}
+
+LensDistortion GLRenderer::lensDistortion() const {
+
+    return pimpl_->sensor_.lens;
+}
+
+void GLRenderer::setLensOverscan(float factor) {
+
+    bool bad = false;
+    pimpl_->sensor_.overscan = sensormodel::sanitizedOverscan(factor, pimpl_->sensor_.overscan, bad);
+    warnNonFinite(bad, "setLensOverscan");
+}
+
+float GLRenderer::lensOverscan() const {
+
+    return pimpl_->sensor_.overscan;
+}
+
+void GLRenderer::setSensorNoise(const SensorNoise& noise) {
+
+    auto& stage = pimpl_->sensor_;
+    bool bad = false;
+    const SensorNoise n = sensormodel::sanitized(noise, stage.noise, bad);
+    warnNonFinite(bad, "setSensorNoise");
+    if (sensormodel::restartsNoise(n, stage.noise)) stage.noiseFrame = 0u;
+    stage.noise = n;
+}
+
+SensorNoise GLRenderer::sensorNoise() const {
+
+    return pimpl_->sensor_.noise;
+}
+
+void GLRenderer::resetSensorNoise() {
+
+    pimpl_->sensor_.noiseFrame = 0u;
+}
+
+void GLRenderer::setVignetting(const Vignetting& vignetting) {
+
+    bool bad = false;
+    pimpl_->sensor_.vignetting = sensormodel::sanitized(vignetting, pimpl_->sensor_.vignetting, bad);
+    warnNonFinite(bad, "setVignetting");
+}
+
+Vignetting GLRenderer::vignetting() const {
+
+    return pimpl_->sensor_.vignetting;
+}
+
+void GLRenderer::setChromaticAberration(const ChromaticAberration& aberration) {
+
+    bool bad = false;
+    pimpl_->sensor_.aberration = sensormodel::sanitized(aberration, pimpl_->sensor_.aberration, bad);
+    warnNonFinite(bad, "setChromaticAberration");
+}
+
+ChromaticAberration GLRenderer::chromaticAberration() const {
+
+    return pimpl_->sensor_.aberration;
 }
 
 void GLRenderer::setEnvSunPolicy(EnvSunPolicy policy) {

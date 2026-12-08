@@ -13,6 +13,7 @@
 #include "gl_test_helpers.hpp"
 
 #include "threepp/materials/MeshBasicMaterial.hpp"
+#include "threepp/postprocessing/postprocessing.hpp"
 #include "threepp/utils/Log.hpp"
 
 #include <clocale>
@@ -128,4 +129,33 @@ TEST_CASE("GL: alphaTest reaches the shader as a number under a comma-decimal lo
     CHECK(errors.messages.empty());
     CHECK(allPixelsMatch(drawn, 255, 0, 0, 2));
     CHECK(allPixelsMatch(cutOut, 0, 0, 0, 2));
+}
+
+TEST_CASE("GL: the smooth bloom kernel reaches the shader as a number under a comma-decimal locale", "[locale]") {
+
+    warmUp();
+
+    CommaDecimalLocale locale;
+    if (!locale.active()) SKIP("no comma-decimal locale is installed");
+
+    ProgramErrors errors;
+
+    // Its blur's sigma is a fraction (2/3 of the kernel radius), written as a #define.
+    auto scene = Scene::create();
+    scene->background = Color(0, 0, 0);
+    scene->add(Mesh::create(PlaneGeometry::create(0.5f, 0.5f), MeshBasicMaterial::create()));
+    auto camera = OrthographicCamera::create(-1, 1, 1, -1, 0.1f, 10);
+    camera->position.z = 1;
+
+    GLRenderer renderer(glCanvas());
+    renderer.setClearColor(Color(0, 0, 0));
+    EffectComposer composer(renderer);
+    composer.addPass(std::make_shared<RenderPass>(*scene, *camera));
+    auto bloom = std::make_shared<UnrealBloomPass>(Vector2(RT_WIDTH, RT_HEIGHT), 3.f, 0.5f, 0.2f);
+    bloom->setSmoothKernel(true);
+    composer.addPass(bloom);
+    composer.render();
+
+    INFO("the first error the renderer logged: " << (errors.messages.empty() ? std::string("none") : errors.messages.front()));
+    CHECK(errors.messages.empty());
 }

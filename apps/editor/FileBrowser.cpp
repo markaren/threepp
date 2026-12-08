@@ -17,12 +17,63 @@ namespace {
 
     void copyInto(char* buffer, std::size_t size, const std::string& text) {
 
-        const auto n = std::min(text.size(), size - 1);
+        auto n = std::min(text.size(), size - 1);
+        // Never cut a UTF-8 sequence in half: the rest would not decode.
+        while (n > 0 && n < text.size() && (static_cast<unsigned char>(text[n]) & 0xC0) == 0x80) --n;
         std::memcpy(buffer, text.data(), n);
         buffer[n] = '\0';
     }
 
+    bool matchesAny(const std::filesystem::path& path, const std::vector<std::string>& extensions) {
+
+        if (extensions.empty()) return true;
+        const auto extension = threepp::utils::toLower(toUtf8(path.extension()));
+        return std::find(extensions.begin(), extensions.end(), extension) != extensions.end();
+    }
+
 }// namespace
+
+std::string threepp::editor::toUtf8(const std::filesystem::path& path) {
+
+    const auto text = path.u8string();
+    return {text.begin(), text.end()};
+}
+
+std::filesystem::path threepp::editor::fromUtf8(const std::string& text) {
+
+    return std::u8string(text.begin(), text.end());
+}
+
+std::vector<FileBrowser::Entry> FileBrowser::list(const std::filesystem::path& directory,
+                                                  const std::vector<std::string>& extensions,
+                                                  std::error_code& ec) {
+
+    std::vector<Entry> entries;
+    std::filesystem::directory_iterator it(directory, ec);
+    if (ec) return entries;
+
+    // increment(ec) rather than a range-for, whose ++ throws.
+    for (std::error_code stepEc; it != std::filesystem::directory_iterator(); it.increment(stepEc)) {
+        if (stepEc) break;
+        try {
+            std::error_code entryEc;
+            const bool isDirectory = it->is_directory(entryEc);
+            if (entryEc) continue;
+            if (!isDirectory && !matchesAny(it->path(), extensions)) continue;
+            entries.push_back({it->path().filename(), isDirectory});
+        } catch (const std::exception&) {
+            // One entry the platform cannot describe costs that entry, not the listing.
+        }
+    }
+
+    // Directories first, then files, each alphabetically — the ordering every
+    // file dialog uses, and the one users scan fastest.
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        if (a.isDirectory != b.isDirectory) return a.isDirectory;
+        return threepp::utils::toLower(toUtf8(a.name)) < threepp::utils::toLower(toUtf8(b.name));
+    });
+    return entries;
+}
 
 
 void FileBrowser::open(std::string title,
@@ -62,44 +113,24 @@ void FileBrowser::setDirectory(const std::filesystem::path& directory) {
     std::error_code ec;
     auto resolved = std::filesystem::weakly_canonical(directory, ec);
     directory_ = ec ? directory : resolved;
-    copyInto(pathBuffer_, sizeof(pathBuffer_), directory_.string());
+    copyInto(pathBuffer_, sizeof(pathBuffer_), toUtf8(directory_));
     selected_ = -1;
+    overwrite_.clear();
     refresh();
 }
 
 void FileBrowser::refresh() {
 
-    entries_.clear();
     error_.clear();
 
     std::error_code ec;
-    std::filesystem::directory_iterator it(directory_, ec);
-    if (ec) {
-        error_ = "cannot list " + directory_.string();
-        return;
-    }
-
-    for (const auto& entry : it) {
-        std::error_code entryEc;
-        const bool isDirectory = entry.is_directory(entryEc);
-        if (entryEc) continue;
-        if (!isDirectory && !matches(entry.path())) continue;
-        entries_.push_back({entry.path().filename().string(), isDirectory});
-    }
-
-    // Directories first, then files, each alphabetically — the ordering every
-    // file dialog uses, and the one users scan fastest.
-    std::sort(entries_.begin(), entries_.end(), [](const Entry& a, const Entry& b) {
-        if (a.isDirectory != b.isDirectory) return a.isDirectory;
-        return threepp::utils::toLower(a.name) < threepp::utils::toLower(b.name);
-    });
+    entries_ = list(directory_, extensions_, ec);
+    if (ec) error_ = "cannot list " + toUtf8(directory_);
 }
 
 bool FileBrowser::matches(const std::filesystem::path& path) const {
 
-    if (extensions_.empty()) return true;
-    const auto extension = threepp::utils::toLower(path.extension().string());
-    return std::find(extensions_.begin(), extensions_.end(), extension) != extensions_.end();
+    return matchesAny(path, extensions_);
 }
 
 void FileBrowser::confirm(const std::filesystem::path& path) {
@@ -153,7 +184,7 @@ bool FileBrowser::draw(float scale) {
                 return true;
             }
             if (!fitting.empty()) {
-                copyInto(nameBuffer_, sizeof(nameBuffer_), fitting.front().filename().string());
+                copyInto(nameBuffer_, sizeof(nameBuffer_), toUtf8(fitting.front().filename()));
             }
         }
     } else {
@@ -171,10 +202,10 @@ bool FileBrowser::draw(float scale) {
     ImGui::SetNextItemWidth(-70 * scale);
     if (ImGui::InputText("##path", pathBuffer_, sizeof(pathBuffer_),
                          ImGuiInputTextFlags_EnterReturnsTrue)) {
-        setDirectory(std::filesystem::path(pathBuffer_));
+        setDirectory(fromUtf8(pathBuffer_));
     }
     ImGui::SameLine();
-    if (ImGui::Button("Go")) setDirectory(std::filesystem::path(pathBuffer_));
+    if (ImGui::Button("Go")) setDirectory(fromUtf8(pathBuffer_));
 
     if (!error_.empty()) {
         ImGui::TextColored({0.9f, 0.4f, 0.4f, 1.f}, "%s", error_.c_str());
@@ -186,14 +217,19 @@ bool FileBrowser::draw(float scale) {
 
         for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
             const auto& entry = entries_[i];
-            const std::string label = (entry.isDirectory ? "[ ] " : "    ") + entry.name;
+            const std::string label = (entry.isDirectory ? "[ ] " : "    ") + toUtf8(entry.name);
             const bool selected = selected_ == i;
             if (ImGui::Selectable(label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick)) {
                 selected_ = i;
-                if (!entry.isDirectory) copyInto(nameBuffer_, sizeof(nameBuffer_), entry.name);
+                if (!entry.isDirectory) copyInto(nameBuffer_, sizeof(nameBuffer_), toUtf8(entry.name));
                 if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                     if (entry.isDirectory) {
                         setDirectory(directory_ / entry.name);
+                        break;
+                    }
+                    // A listed file exists: saving onto it is asked below.
+                    if (mode_ == Mode::Save) {
+                        overwrite_ = directory_ / entry.name;
                         break;
                     }
                     confirm(directory_ / entry.name);
@@ -226,7 +262,7 @@ bool FileBrowser::draw(float scale) {
     }
 
     if (accept && hasName) {
-        auto chosen = directory_ / nameBuffer_;
+        auto chosen = directory_ / fromUtf8(nameBuffer_);
         std::error_code ec;
         if (std::filesystem::is_directory(chosen, ec)) {
             setDirectory(chosen);
@@ -237,11 +273,39 @@ bool FileBrowser::draw(float scale) {
             if (mode_ == Mode::Save && !extensions_.empty() && !chosen.has_extension()) {
                 chosen += extensions_.front();
             }
-            confirm(chosen);
-            ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-            return true;
+            if (mode_ == Mode::Save && std::filesystem::exists(chosen, ec)) {
+                overwrite_ = chosen;
+            } else {
+                confirm(chosen);
+                ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+                return true;
+            }
         }
+    }
+
+    // Saving over a file that is already there is asked first.
+    if (!overwrite_.empty() && !ImGui::IsPopupOpen("Replace File")) ImGui::OpenPopup("Replace File");
+    bool replace = false;
+    if (ImGui::BeginPopupModal("Replace File", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("%s already exists. Replace it?", toUtf8(overwrite_.filename()).c_str());
+        if (ImGui::Button("Replace", {110 * scale, 0})) {
+            replace = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", {110 * scale, 0})) {
+            overwrite_.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    if (replace) {
+        confirm(overwrite_);
+        overwrite_.clear();
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return true;
     }
 
     ImGui::EndPopup();

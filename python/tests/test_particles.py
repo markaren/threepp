@@ -54,6 +54,22 @@ def test_billboard_soft_distance_defaults_off_and_round_trips():
     assert field.billboard_repr.soft_distance == pytest.approx(0.8)
 
 
+def test_billboard_fog_defaults_to_all_of_it_and_round_trips():
+    """BillboardRepr.fog: the share of the camera leg's fog on the sprites, 1 (physical) until set."""
+    field = rain_field()
+    assert field.billboard_repr.fog == 1.0
+    field.billboard_repr.fog = 0.1
+    assert field.billboard_repr.fog == pytest.approx(0.1)
+
+
+def test_grid_smoke_paused_defaults_off_and_round_trips():
+    """GridSmoke.paused: the solver steps until it is held."""
+    field = tp.ParticleField.create_grid_smoke(tp.Vector3(0, 1, 0), tp.Vector3(1, 1, 1), 32)
+    assert field.grid_smoke.paused is False
+    field.grid_smoke.paused = True
+    assert field.grid_smoke.paused is True
+
+
 def test_float_texture_roundtrip():
     sky = np.full((16, 32, 3), 0.25, dtype=np.float32)
     tex = tp.float_texture(sky)

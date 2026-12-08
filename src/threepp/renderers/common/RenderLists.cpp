@@ -2,6 +2,7 @@
 #include "RenderLists.hpp"
 
 #include "threepp/materials/interfaces.hpp"
+#include "threepp/utils/TypeCast.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -102,7 +103,7 @@ void RenderList::push(
 
     auto renderItem = getNextRenderItem(object, geometry, material, groupOrder, z, group);
 
-    auto transmissionMaterial = dynamic_cast<MaterialWithTransmission*>(material);
+    auto transmissionMaterial = utils::typeCast<MaterialWithTransmission>(material);
     if (transmissionMaterial && transmissionMaterial->transmission > 0.f) {
 
         transmissive.insert(transmissive.begin(), renderItem);

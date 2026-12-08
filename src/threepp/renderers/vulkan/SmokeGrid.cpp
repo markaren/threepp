@@ -298,6 +298,8 @@ SmokePlan SmokeGrid::plan(const ParticleField& field, std::uint32_t frame, std::
         if (owed < 0.0) {// the application's clock went backwards: restart from here
             lastTime_ = gs.time;
             out.reset = true;
+        } else if (gs.paused) {// a held solver steps nothing and owes nothing for the time it held
+            lastTime_ = gs.time;
         } else {
             const std::uint32_t whole = static_cast<std::uint32_t>(std::min(owed, 1.0e6));
             out.steps                 = std::min(whole, std::max(gs.maxStepsPerFrame, 1u));
@@ -420,6 +422,43 @@ SmokePlan SmokeGrid::plan(const ParticleField& field, std::uint32_t frame, std::
         g.vel[2]      = b.velocity.z;
     }
 
+    // ── THE EMPTY FIELD SLEEPS ──────────────────────────────────────────────
+    // A field that holds nothing costs nothing: no steps, no volume written or bound (so no march), no glow. It
+    // holds nothing when its state is known to be all zero, which a clear makes it (the first frame, a reset) and
+    // which survives a frame whose steps map zero to zero: no source; no eddies (`turbulence` moves still air);
+    // the wind within the speed cap (the clamp would leave a remainder); no solid in a wind, nor a moving one
+    // (the solver stores the air relative to the wind, so a still solid's faces, the floor's included, hold minus
+    // the wind, and the advection carries that into the air beside it: the floor's boundary layer); and every
+    // coefficient finite (0 x Inf is NaN). Every pass then leaves both halves of every pair zero, so the steps a
+    // sleeping field skips change nothing, and as the clock has run on above, it wakes on the step count it would
+    // have run, its state bit for bit what it would have been (VulkanGridSmoke_test, L). A frame with no steps
+    // (`paused`, or under one step owed) changes nothing either. Otherwise the field is awake, and stays awake
+    // until a reset: smoke that has thinned out is not known to be gone without reading the grid back.
+    {
+        const auto finite = [](float v) { return std::isfinite(v); };
+        const bool coefficients = finite(gs.buoyancy) && finite(gs.weight) && finite(gs.boundaryFade) &&
+                                  finite(gs.dissipation) && finite(gs.cooling) && finite(gs.vorticity) &&
+                                  finite(gs.damping) && finite(gs.maxSpeed) && finite(gs.wind.x) &&
+                                  finite(gs.wind.y) && finite(gs.wind.z);
+        const float cap      = pc.wind[3];
+        const bool  windHeld = std::abs(gs.wind.x) <= cap && std::abs(gs.wind.y) <= cap && std::abs(gs.wind.z) <= cap;
+        const auto  still    = [](const Vector3& v) { return v.x == 0.f && v.y == 0.f && v.z == 0.f; };
+        bool solidsStill = true;
+        if (gs.solidFloor || nc + nb > 0) {
+            solidsStill = still(gs.wind);
+            for (size_t i = 0; i < nc; ++i) solidsStill = solidsStill && still(gs.colliders[i].velocity);
+            for (size_t i = 0; i < nb; ++i) solidsStill = solidsStill && still(gs.boxes[i].velocity);
+        }
+        const bool quiet   = ns == 0 && pc.turb[0] == 0.f && coefficients && windHeld && solidsStill;
+        const bool keeping = out.steps == 0 || quiet;// this frame leaves an empty state empty
+        if (out.reset) knownEmpty_ = true;// the record clears it (or owes the clear, below)
+        out.sleep = knownEmpty_ && keeping;
+        if (!keeping) knownEmpty_ = false;
+        // A reset slept through: its clear is made by the next recorded frame, and nothing reads the stale state
+        // before it (ready()).
+        if (out.sleep && out.reset && ready_) clearOwed_ = true;
+    }
+
     // ── the fire's light ────────────────────────────────────────────────────
     // Summed only while the field glows and its light is wanted; the sum is per unit of emissiveIntensity (the host
     // applies both factors when it makes the lights), so neither is in the push block.
@@ -517,7 +556,8 @@ void SmokeGrid::step(VkCommandBuffer cb, const SmokePipelines& pl, const SmokePl
 void SmokeGrid::record(VkCommandBuffer cb, const SmokePipelines& pl, const SmokePlan& plan,
                        VkDescriptorSet densitySet) {
 
-    if (!ready_ || plan.reset) {
+    if (!ready_ || plan.reset || clearOwed_) {
+        clearOwed_ = false;
         const VkImage all[8] = {vel_[0].image, vel_[1].image, sca_[0].image, sca_[1].image,
                                 p_[0].image,   p_[1].image,   aux_.image,    solid_.image};
         if (!ready_) {

@@ -163,7 +163,7 @@ namespace threepp::vulkan::impl {
         // before it reads an object), so inside a frame every MeshEntry::mesh
         // is live. Code that runs between frames (setEmissiveCastsLight,
         // setStableCorrespondence, enableVertexInterop) must only COMPARE
-        // entries, by EntrySpan::meshId or MeshEntry::lodGeomKey, and never
+        // entries, by EntrySpan::meshId or MeshEntry::geomKey, and never
         // follow the pointer.
         std::vector<MeshEntry> lastVisibleEntries_;
         // Per-mesh spans over lastVisibleEntries_ (see EntrySpan). Rebuilt at
@@ -248,13 +248,20 @@ namespace threepp::vulkan::impl {
         std::shared_ptr<Mesh> slotTombstone_;
 
 
+        // A census light's kind: the first of these a dynamic_cast finds, in the order updateLightsUbo gathers
+        // them, decided once where the census is built. Other (a LightProbe) is gathered by nothing.
+        enum class CensusLightKind : uint8_t { Other, Ambient, Hemisphere, Directional, Point, Spot, RectArea };
+        struct CensusLight {
+            Light* light;
+            CensusLightKind kind;
+        };
         // What the per-frame collectors ask of the scene graph, in scene order:
         // the lights and sprites of the visible part, and every SplatCloud,
         // hidden or not (see collectSplatClouds). Valid for one render():
         // render() clears root, so no list outlives the frame's graph.
         struct SceneCensus {
             const Object3D* root = nullptr;
-            std::vector<Light*> lights;
+            std::vector<CensusLight> lights;
             std::vector<Sprite*> sprites;
             std::vector<SplatCloud*> splats;
         };

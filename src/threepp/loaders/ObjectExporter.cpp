@@ -60,7 +60,9 @@
 #include <optional>
 #include <sstream>
 #include <set>
+#include <string_view>
 #include <unordered_set>
+#include <utility>
 
 // ordered_json keeps object keys in insertion order, so the same scene always
 // dumps to a byte-identical document (autosave/VCS diffs stay minimal).
@@ -421,6 +423,9 @@ namespace {
 
     std::optional<std::vector<unsigned char>> encodePng(const Image& image) {
 
+        // Compressed blocks are not pixels; as a PNG they come back as noise.
+        if (image.compressedFormat) return std::nullopt;
+
         const int channels = image.channels();
         if (channels < 1 || channels > 4) return std::nullopt;
         if (image.width() == 0 || image.height() == 0) return std::nullopt;
@@ -463,6 +468,113 @@ namespace {
         return "data:image/png;base64," + utils::base64Encode(*png);
     }
 
+    // A float or half-float image as an uncompressed scanline OpenEXR, which
+    // holds it exactly where a PNG clamps it to 8 bits, and which EXRLoader
+    // reads back: R, G, B and A as far as the image has them, its rows in the
+    // order it holds them (the entry says flipY: false beside it).
+    std::optional<std::vector<unsigned char>> encodeExr(const Image& image) {
+
+        const bool half = image.isHalfFloat();
+        if (!half && !image.isFloat()) return std::nullopt;
+
+        const int channels = image.channels();
+        if (channels < 1 || channels > 4 || image.depth() > 0) return std::nullopt;
+        if (image.width() == 0 || image.height() == 0) return std::nullopt;
+        const auto width = static_cast<std::int32_t>(image.width());
+        const auto height = static_cast<std::int32_t>(image.height());
+
+        std::vector<unsigned char> out;
+        const auto put = [&out](const void* data, std::size_t size) {
+            const auto* bytes = static_cast<const unsigned char*>(data);
+            out.insert(out.end(), bytes, bytes + size);
+        };
+        const auto putI32 = [&put](std::int32_t v) { put(&v, 4); };
+        const auto putString = [&put](std::string_view text) {
+            put(text.data(), text.size());
+            put("", 1);
+        };
+        const auto attribute = [&](std::string_view name, std::string_view type, std::int32_t size) {
+            putString(name);
+            putString(type);
+            putI32(size);
+        };
+
+        // The channels in the alphabetical order EXR keeps them in, each with
+        // the component of a pixel it holds.
+        std::vector<std::pair<std::string_view, int>> stored;
+        for (const auto& channel : {std::pair<std::string_view, int>{"A", 3}, {"B", 2}, {"G", 1}, {"R", 0}}) {
+            if (channel.second < channels) stored.push_back(channel);
+        }
+        const std::size_t sampleSize = half ? 2 : 4;
+
+        putI32(20000630);// magic
+        putI32(2);       // version 2: one part, scanlines
+
+        attribute("channels", "chlist", static_cast<std::int32_t>(stored.size() * 18 + 1));
+        for (const auto& [name, component] : stored) {
+            putString(name);
+            putI32(half ? 1 : 2);// HALF or FLOAT
+            putI32(0);           // pLinear and three reserved bytes
+            putI32(1);           // x sampling
+            putI32(1);           // y sampling
+        }
+        put("", 1);
+
+        const std::int32_t window[4]{0, 0, width - 1, height - 1};
+        const float one = 1.f;
+        const float center[2]{0.f, 0.f};
+        attribute("compression", "compression", 1);
+        put("", 1);// NONE
+        attribute("dataWindow", "box2i", 16);
+        put(window, sizeof(window));
+        attribute("displayWindow", "box2i", 16);
+        put(window, sizeof(window));
+        attribute("lineOrder", "lineOrder", 1);
+        put("", 1);// INCREASING_Y
+        attribute("pixelAspectRatio", "float", 4);
+        put(&one, 4);
+        attribute("screenWindowCenter", "v2f", 8);
+        put(center, sizeof(center));
+        attribute("screenWindowWidth", "float", 4);
+        put(&one, 4);
+        put("", 1);// end of the header
+
+        // One scanline per chunk; the offset table says where each one starts.
+        const std::size_t lineBytes = static_cast<std::size_t>(width) * stored.size() * sampleSize;
+        std::uint64_t offset = out.size() + static_cast<std::size_t>(height) * 8;
+        for (std::int32_t y = 0; y < height; ++y) {
+            put(&offset, 8);
+            offset += 8 + lineBytes;
+        }
+
+        for (std::int32_t y = 0; y < height; ++y) {
+            putI32(y);
+            putI32(static_cast<std::int32_t>(lineBytes));
+            for (const auto& [name, component] : stored) {
+                for (std::int32_t x = 0; x < width; ++x) {
+                    const auto i = (static_cast<std::size_t>(y) * width + x) * channels + component;
+                    if (half) {
+                        put(&image.data<std::uint16_t>()[i], 2);
+                    } else {
+                        put(&image.data<float>()[i], 4);
+                    }
+                }
+            }
+        }
+
+        return out;
+    }
+
+    std::optional<std::string> encodeImageDataUrl(const Image& image) {
+
+        if (!image.isFloat() && !image.isHalfFloat()) return encodePngDataUrl(image);
+
+        auto exr = encodeExr(image);
+        if (!exr) return std::nullopt;
+
+        return "data:image/x-exr;base64," + utils::base64Encode(*exr);
+    }
+
     // ------------------------------------------------------------ textures
 
     std::string writeTexture(Texture& texture, Meta& meta);
@@ -473,6 +585,47 @@ namespace {
     bool canReference(const Texture& texture) {
 
         return !texture.sourceFile.empty() && texture.images().size() != 6;
+    }
+
+    // A float image as a PNG comes back clamped to 8 bits, and compressed
+    // blocks not at all, so these are stored as the bytes they came from when
+    // the texture still has them (floats without them go in as an EXR).
+    bool lossyAsPng(const Image& image) {
+
+        return image.isFloat() || image.isHalfFloat() || image.compressedFormat.has_value();
+    }
+
+    struct OriginalBytes {
+        std::vector<unsigned char> bytes;
+        std::string extension;
+        bool flipY;
+    };
+
+    // The bytes a single image was decoded from, with the row order it was
+    // decoded in: its source file, else the encoded image the texture keeps.
+    std::optional<OriginalBytes> originalBytes(const Texture& texture) {
+
+        if (canReference(texture)) {
+            if (auto bytes = utils::readFileBytes(texture.sourceFile)) {
+                return OriginalBytes{std::move(*bytes), texture.sourceFile.extension().generic_string(), texture.flipY};
+            }
+        }
+        if (const auto& encoded = texture.encodedSource; !encoded.empty() && texture.images().size() != 6) {
+            return OriginalBytes{*encoded.bytes, encoded.extension, encoded.flipY};
+        }
+        return std::nullopt;
+    }
+
+    std::string mimeType(std::string extension) {
+
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (extension == ".png") return "image/png";
+        if (extension == ".jpg" || extension == ".jpeg") return "image/jpeg";
+        if (extension == ".hdr") return "image/vnd.radiance";
+        if (extension == ".exr") return "image/x-exr";
+        if (extension == ".dds") return "image/vnd-ms.dds";
+        return "application/octet-stream";
     }
 
     // Writes the texture's pixels into the archive and fills in the entry's
@@ -487,7 +640,7 @@ namespace {
     //                   does still have the encoded bytes it was decoded from.
     //                   Just as original, and just as free — but the importer
     //                   picked the row order (glTF decodes top-down), so the
-    //                   entry states it rather than taking the default.
+    //                   entry states it when it is not the default.
     //   PNG fallback    a procedural texture, or a cube map, has neither. The
     //                   rows are written in the order the texture holds them, so
     //                   the entry says flipY: false — the same contract the
@@ -523,22 +676,28 @@ namespace {
             const auto name = base + encoded.extension;
             meta.archive->add(name, std::vector<unsigned char>{encoded.bytes->begin(), encoded.bytes->end()});
             entry["url"] = name;
-            entry["flipY"] = encoded.flipY;
+            // A member decodes with flipY true unless its entry says otherwise,
+            // and a source file's member says nothing: written only when false,
+            // bytes kept from a loaded member save back to the entry they came from.
+            if (!encoded.flipY) entry["flipY"] = false;
             return true;
         }
 
         json urls = json::array();
         for (std::size_t i = 0; i < images.size(); ++i) {
 
-            auto png = encodePng(images[i]);
-            if (!png) return false;
+            // Floats go in as an EXR, which holds them exactly.
+            const bool exr = images[i].isFloat() || images[i].isHalfFloat();
+            auto bytes = exr ? encodeExr(images[i]) : encodePng(images[i]);
+            if (!bytes) return false;
+            const std::string extension = exr ? ".exr" : ".png";
 
             // A cube map is six faces behind one texture, so the face index is
             // part of the name; a plain texture keeps the bare uuid.
             const auto name = images.size() == 6
-                                      ? base + "-" + std::to_string(i) + ".png"
-                                      : base + ".png";
-            meta.archive->add(name, std::move(*png));
+                                      ? base + "-" + std::to_string(i) + extension
+                                      : base + extension;
+            meta.archive->add(name, std::move(*bytes));
             urls.push_back(name);
         }
 
@@ -589,17 +748,28 @@ namespace {
             return imageUuid;
         }
 
+        if (!isCube && lossyAsPng(images.front())) {
+            if (auto original = originalBytes(texture)) {
+                entry["url"] = "data:" + mimeType(original->extension) + ";base64," + utils::base64Encode(original->bytes);
+                // A data URI decodes with flipY false unless its entry says otherwise.
+                if (original->flipY) entry["flipY"] = true;
+                entry["threeppChannels"] = images.front().channels();
+                meta.images.push_back(entry);
+                return imageUuid;
+            }
+        }
+
         if (isCube) {
             json urls = json::array();
             for (const auto& image : images) {
-                auto url = encodePngDataUrl(image);
+                auto url = encodeImageDataUrl(image);
                 if (!url) return {};
                 urls.push_back(*url);
             }
             entry["url"] = urls;
             entry["threeppChannels"] = images.front().channels();
         } else {
-            auto url = encodePngDataUrl(images.front());
+            auto url = encodeImageDataUrl(images.front());
             if (!url) return {};
             entry["url"] = *url;
             entry["threeppChannels"] = images.front().channels();

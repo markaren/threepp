@@ -1,14 +1,31 @@
 #include "threepp/renderers/common/BC7Encode.hpp"
 
+#include "threepp/utils/ThreadPool.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <thread>
+
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#define THREEPP_BC7_SSE2 1
+#endif
 
 namespace threepp::bcn {
 
 namespace {
+
+    // fn(y) for every row of an image, on the shared pool. A thread takes rows
+    // worth at least `atLeast` units of `perRow` each, so a small image runs on
+    // the caller alone. Each row writes only its own output.
+    template<class Fn>
+    void forRows(int rows, int perRow, int atLeast, Fn&& fn) {
+        ThreadPool::shared().parallelFor(0, rows, fn, std::max(1, atLeast / std::max(1, perRow)));
+    }
+
+    constexpr int kBlocksPerChunk = 256; // BC7 blocks
+    constexpr int kTexelsPerChunk = 16384;// mip texels
 
     // 4-bit BC7 interpolation weights (x/64) — MUST match BCnDecode.cpp's w4
     // table; the encoder chooses indices assuming exactly this palette.
@@ -23,6 +40,12 @@ namespace {
     // partial edge blocks repeat the border texel instead of pulling zeros
     // (zeros would drag the endpoint line toward black and ring the edge).
     void gatherBlock(const std::uint8_t* rgba, int w, int h, int bx, int by, Block& b) {
+        if (bx * 4 + 3 < w && by * 4 + 3 < h) {// inside the image: four rows of four texels
+            for (int ty = 0; ty < 4; ++ty) {
+                std::memcpy(b.px[ty * 4], rgba + (static_cast<size_t>(by * 4 + ty) * w + bx * 4) * 4, 16);
+            }
+            return;
+        }
         for (int ty = 0; ty < 4; ++ty) {
             const int y = std::min(by * 4 + ty, h - 1);
             for (int tx = 0; tx < 4; ++tx) {
@@ -42,7 +65,11 @@ namespace {
     // 8-bit endpoint is (e7:p). For a given p, the closest e7 to v is
     // round((v - p) / 2), clamped to [0,127].
     inline int quantize7(float v, int p) {
-        const int q = static_cast<int>(std::lround((v - static_cast<float>(p)) * 0.5f));
+        // std::lround of this (halves away from zero), without the library call
+        const float x = (v - static_cast<float>(p)) * 0.5f;
+        const int t = static_cast<int>(x);
+        const float frac = x - static_cast<float>(t);
+        const int q = t + (frac >= 0.5f ? 1 : 0) - (frac <= -0.5f ? 1 : 0);
         return std::clamp(q, 0, 127);
     }
 
@@ -56,7 +83,75 @@ namespace {
     // ±1 window (the kW4 spacing is near-linear, so the true optimum is
     // always inside it). 3 candidate evaluations per texel instead of 16 —
     // this is the encoder's hot loop, and Bistro-scale transcoding runs it
-    // a few hundred million times.
+    // a few hundred million times. The SSE2 version and the plain one return
+    // the same indices and error: it is all whole numbers, and a change to one
+    // is a change to both.
+#if defined(THREEPP_BC7_SSE2)
+    std::uint64_t assignIndices(const Block& b, const int e0[4], const int e1[4], int idx[16]) {
+        const __m128i zero = _mm_setzero_si128();
+        const auto twice = [](const int e[4]) {
+            const auto r = static_cast<short>(e[0]), g = static_cast<short>(e[1]);
+            const auto bl = static_cast<short>(e[2]), a = static_cast<short>(e[3]);
+            return _mm_setr_epi16(r, g, bl, a, r, g, bl, a);
+        };
+        const __m128i base = twice(e0), top = twice(e1);
+
+        // The palette, two entries per register. Every term fits 16 bits.
+        alignas(16) std::int16_t pal[16][4];
+        for (int i = 0; i < 16; i += 2) {
+            const auto w0 = static_cast<short>(kW4[i]), w1 = static_cast<short>(kW4[i + 1]);
+            const __m128i w = _mm_setr_epi16(w0, w0, w0, w0, w1, w1, w1, w1);
+            const __m128i sum = _mm_add_epi16(_mm_mullo_epi16(base, _mm_sub_epi16(_mm_set1_epi16(64), w)),
+                                              _mm_mullo_epi16(top, w));
+            _mm_store_si128(reinterpret_cast<__m128i*>(pal[i]),
+                            _mm_srli_epi16(_mm_add_epi16(sum, _mm_set1_epi16(32)), 6));
+        }
+
+        // lane 0 + lane 1: the r,g and b,a halves of a dot product
+        const auto pairSum = [](__m128i v) {
+            return _mm_cvtsi128_si32(_mm_add_epi32(v, _mm_shuffle_epi32(v, _MM_SHUFFLE(1, 1, 1, 1))));
+        };
+        const __m128i dir = _mm_sub_epi16(top, base);
+        const int len2 = pairSum(_mm_madd_epi16(dir, dir));
+        const float invLen2 = len2 > 0 ? 1.f / static_cast<float>(len2) : 0.f;
+
+        std::uint64_t total = 0;
+        for (int t = 0; t < 16; ++t) {
+            std::int32_t texel;
+            std::memcpy(&texel, b.px[t], 4);
+            __m128i px = _mm_unpacklo_epi8(_mm_cvtsi32_si128(texel), zero);
+            px = _mm_unpacklo_epi64(px, px);
+
+            const auto proj = static_cast<float>(pairSum(_mm_madd_epi16(_mm_sub_epi16(px, base), dir)));
+            const int seed = std::clamp(static_cast<int>(proj * invLen2 * 15.f + 0.5f), 0, 15);
+            const int lo = std::max(0, seed - 1);
+            const int hi = std::min(15, seed + 1);
+
+            // two candidates at once, then the third; the first smallest wins
+            const __m128i two = _mm_sub_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(pal[lo])), px);
+            const __m128i sq = _mm_madd_epi16(two, two);
+            const __m128i sums = _mm_add_epi32(sq, _mm_shuffle_epi32(sq, _MM_SHUFFLE(2, 3, 0, 1)));
+            int best = lo;
+            int bestErr = _mm_cvtsi128_si32(sums);
+            const int second = _mm_cvtsi128_si32(_mm_shuffle_epi32(sums, _MM_SHUFFLE(2, 2, 2, 2)));
+            if (second < bestErr) {
+                bestErr = second;
+                best = lo + 1;
+            }
+            if (hi == lo + 2) {
+                const __m128i one = _mm_sub_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(pal[hi])), px);
+                const int third = pairSum(_mm_madd_epi16(one, one));
+                if (third < bestErr) {
+                    bestErr = third;
+                    best = hi;
+                }
+            }
+            idx[t] = best;
+            total += static_cast<std::uint64_t>(bestErr);
+        }
+        return total;
+    }
+#else
     std::uint64_t assignIndices(const Block& b, const int e0[4], const int e1[4], int idx[16]) {
         int pal[16][4];
         for (int i = 0; i < 16; ++i) {
@@ -99,6 +194,7 @@ namespace {
         }
         return total;
     }
+#endif
 
     // Least-squares endpoint refinement for fixed indices: each texel is a
     // linear blend p = (1-w)*e0 + w*e1, so per channel the optimal endpoints
@@ -129,10 +225,11 @@ namespace {
     }
 
     // Append `n` low bits of `v` to the 128-bit block at bit cursor `pos`.
-    inline void putBits(std::uint8_t* blk, int& pos, std::uint32_t v, int n) {
-        for (int i = 0; i < n; ++i) {
-            if ((v >> i) & 1u) blk[(pos + i) >> 3] |= static_cast<std::uint8_t>(1u << ((pos + i) & 7));
-        }
+    inline void putBits(std::uint64_t (&blk)[2], int& pos, std::uint32_t v, int n) {
+        const std::uint64_t bits = static_cast<std::uint64_t>(v) & ((1ull << n) - 1ull);
+        const int word = pos >> 6, shift = pos & 63;
+        blk[word] |= bits << shift;
+        if (shift + n > 64) blk[word + 1] |= bits >> (64 - shift);
         pos += n;
     }
 
@@ -223,19 +320,20 @@ namespace {
         // Pack mode 6: [0..6] mode marker (bit 6 set), 4x2 7-bit endpoint
         // channel pairs (R0 R1 G0 G1 B0 B1 A0 A1), P0, P1, then 63 index bits
         // (texel 0 stores 3 bits, the rest 4).
-        std::memset(out, 0, 16);
+        std::uint64_t blk[2] = {0, 0};// little-endian: bit i is bit i % 8 of byte i / 8
         int pos = 0;
-        putBits(out, pos, 1u << 6, 7);
+        putBits(blk, pos, 1u << 6, 7);
         for (int c = 0; c < 4; ++c) {
-            putBits(out, pos, static_cast<std::uint32_t>(bestE0q[c]), 7);
-            putBits(out, pos, static_cast<std::uint32_t>(bestE1q[c]), 7);
+            putBits(blk, pos, static_cast<std::uint32_t>(bestE0q[c]), 7);
+            putBits(blk, pos, static_cast<std::uint32_t>(bestE1q[c]), 7);
         }
-        putBits(out, pos, static_cast<std::uint32_t>(bestP0), 1);
-        putBits(out, pos, static_cast<std::uint32_t>(bestP1), 1);
-        putBits(out, pos, static_cast<std::uint32_t>(bestIdx[0]), 3);
+        putBits(blk, pos, static_cast<std::uint32_t>(bestP0), 1);
+        putBits(blk, pos, static_cast<std::uint32_t>(bestP1), 1);
+        putBits(blk, pos, static_cast<std::uint32_t>(bestIdx[0]), 3);
         for (int t = 1; t < 16; ++t) {
-            putBits(out, pos, static_cast<std::uint32_t>(bestIdx[t]), 4);
+            putBits(blk, pos, static_cast<std::uint32_t>(bestIdx[t]), 4);
         }
+        std::memcpy(out, blk, 16);
     }
 
     // sRGB <-> linear lookup tables for the mip filter. Decode is exact per
@@ -303,37 +401,15 @@ std::vector<std::uint8_t> bc7EncodeMode6(const std::uint8_t* rgba, int w, int h)
     const int bh = (h + 3) / 4;
     std::vector<std::uint8_t> out(static_cast<size_t>(bw) * bh * 16);
 
-    auto encodeRows = [&](int y0, int y1) {
+    // Parallel over block rows: load-time transcoding is the hot path for
+    // texture-heavy scenes (Bistro: hundreds of multi-megapixel textures).
+    forRows(bh, bw, kBlocksPerChunk, [&](int by) {
         Block b;
-        for (int by = y0; by < y1; ++by) {
-            for (int bx = 0; bx < bw; ++bx) {
-                gatherBlock(rgba, w, h, bx, by, b);
-                encodeBlock(b, out.data() + (static_cast<size_t>(by) * bw + bx) * 16);
-            }
+        for (int bx = 0; bx < bw; ++bx) {
+            gatherBlock(rgba, w, h, bx, by, b);
+            encodeBlock(b, out.data() + (static_cast<size_t>(by) * bw + bx) * 16);
         }
-    };
-
-    // Parallel over block rows. Load-time transcoding is the hot path for
-    // texture-heavy scenes (Bistro: hundreds of multi-megapixel textures), so
-    // saturate the machine; small images stay single-threaded to skip the
-    // thread spawn cost.
-    const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
-    const int rowsPerThread = 8;
-    if (hw > 1 && bh > rowsPerThread * 2) {
-        const int nThreads = static_cast<int>(std::min<unsigned>(hw, (bh + rowsPerThread - 1) / rowsPerThread));
-        std::vector<std::thread> pool;
-        pool.reserve(nThreads);
-        const int chunk = (bh + nThreads - 1) / nThreads;
-        for (int t = 0; t < nThreads; ++t) {
-            const int y0 = t * chunk;
-            const int y1 = std::min(bh, y0 + chunk);
-            if (y0 >= y1) break;
-            pool.emplace_back(encodeRows, y0, y1);
-        }
-        for (auto& th : pool) th.join();
-    } else {
-        encodeRows(0, bh);
-    }
+    });
 
     return out;
 }
@@ -349,7 +425,7 @@ namespace {
         const int nh = std::max(1, ch >> 1);
         std::vector<std::uint8_t> next(static_cast<size_t>(nw) * nh * 4);
 
-        for (int y = 0; y < nh; ++y) {
+        forRows(nh, nw, kTexelsPerChunk, [&](int y) {
             // Odd source dims: the second tap clamps to the last row/col, a
             // plain box on the floor(n/2) grid — adequate for mips.
             const int sy0 = std::min(y * 2, ch - 1);
@@ -378,7 +454,7 @@ namespace {
                     }
                 }
             }
-        }
+        });
 
         return next;
     }
@@ -435,10 +511,10 @@ std::vector<std::vector<std::uint8_t>> buildMipChainRGBA8Area(
         const double inv = 1.0 / (static_cast<double>(ax.total) * static_cast<double>(ay.total));
         const int tx = ax.taps, ty = ay.taps;
         const size_t stride = static_cast<size_t>(cw) * 4;
-        std::uint8_t* d = next.data();
-        for (int y = 0; y < nh; ++y) {
+        forRows(nh, nw, kTexelsPerChunk, [&](int y) {
             const std::uint8_t* rows = src + static_cast<size_t>(ay.first[y]) * stride;
             const std::uint32_t* wy = ay.weight[y].data();
+            std::uint8_t* d = next.data() + static_cast<size_t>(y) * nw * 4;
             for (int x = 0; x < nw; ++x, d += 4) {
                 const std::uint8_t* corner = rows + static_cast<size_t>(ax.first[x]) * 4;
                 const std::uint32_t* wx = ax.weight[x].data();
@@ -477,7 +553,7 @@ std::vector<std::vector<std::uint8_t>> buildMipChainRGBA8Area(
                 }
                 d[3] = static_cast<std::uint8_t>(static_cast<double>(sum[3]) * inv + 0.5);
             }
-        }
+        });
 
         levels.push_back(std::move(next));
         src = levels.back().data();

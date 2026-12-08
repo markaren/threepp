@@ -65,6 +65,16 @@ void VulkanRenderer::Impl::addHeadPasses(rg::RenderGraph& g) {
                 auto pass = g.addPass("drawGen", [this, f](VkCommandBuffer c) { recordDrawGen(c, f); });
                 drawGen_->declare(g, pass, f);
             }
+            // Virtualized geometry: which clusters of which records the primary view draws, and their triangles
+            // (ClusterPass); the G-buffer pass below draws what they leave.
+            if (clustersDrawThisFrame_ && clusterPass_ && clusterPass_->active()) {
+                auto pass = g.addPass("clusters", [this, f](VkCommandBuffer c) {
+                    gpuTimings_->begin(c, TP_ClusterCull, f);
+                    clusterPass_->record(c, f);
+                    gpuTimings_->end(c, TP_ClusterCull, f);
+                });
+                clusterPass_->declare(g, pass, f);
+            }
             // The GPU spans' TLAS instances (stage 5): before the "tlas" build.
             if (tlasGenActive_ && tlasGen_ && pendingTlasRefit_) {
                 auto pass = g.addPass("tlasGen", [this, f](VkCommandBuffer c) { recordTlasGen(c, f); });
@@ -239,6 +249,13 @@ void VulkanRenderer::Impl::addDeformAndTlasPasses(rg::RenderGraph& g) {
                  }).use(geom, deform);
             }
 
+            // The swaying instances' rows and, for a refit, their transforms
+            // (VulkanCoreSway.cpp), after the CPU's fill and tlas_gen.comp.
+            if (swayRowDispatch_ > 0u || swayTlasPatch_ > 0u) {
+                auto pass = g.addPass("sway", [this](VkCommandBuffer c) { recordSway(c, currentFrame); });
+                swayPass_->declare(g, pass, currentFrame);
+            }
+
             // ── Per-frame TLAS refit ────────────────────────────────────────
             // Recorded here (after every deformable BLAS rebuild above) instead
             // of a mid-frame one-shot drain in ensureSceneBuilt — this is what
@@ -258,8 +275,9 @@ void VulkanRenderer::Impl::addDeformAndTlasPasses(rg::RenderGraph& g) {
                          rg::Access{ctx->asBuildStage2(),
                                     ctx->asReadAccess2(),
                                     VK_IMAGE_LAYOUT_UNDEFINED, false});
-                // The instance buffer, when tlas_gen.comp wrote part of it.
-                if (tlasGenActive_) {
+                // The instance buffer, when tlas_gen.comp or the sway patch
+                // wrote part of it.
+                if (tlasGenActive_ || swayTlasPatch_ > 0u) {
                     pass.use(g.importBuffer("tlas.instances", tlasInstancesBuffers[currentFrame].handle),
                              rg::Access{ctx->asBuildStage2(), VK_ACCESS_2_SHADER_READ_BIT | ctx->asReadAccess2(),
                                         VK_IMAGE_LAYOUT_UNDEFINED, false});
@@ -274,9 +292,10 @@ void VulkanRenderer::Impl::addDeformAndTlasPasses(rg::RenderGraph& g) {
 
 // ── Skinned-mesh GPU pipeline ───────────────────────────────────────────────
 // ensureSceneBuilt populated pendingSkinnedRebuilds_ with the states whose
-// bones changed this frame and uploaded the new bone matrices to each state's
-// host-visible boneMatrices buffer. Recorded: prevVertex snapshot → barrier →
-// one skinning dispatch per state → barrier → one BLAS rebuild per state. The
+// bones or morph weights changed this frame and uploaded the new bone matrices
+// (and active morph targets) to each state's host-visible ring slot.
+// Recorded: prevVertex snapshot → barrier → one skinning dispatch per state
+// (morph, then skin) → barrier → one BLAS rebuild per state. The
 // BLAS rebuild reads the deformed vertex/normal buffers the dispatch just
 // wrote; the graph orders the TLAS refit and the frame's readers after it.
 void VulkanRenderer::Impl::recordSkinnedDeforms(VkCommandBuffer cb) {
@@ -317,7 +336,7 @@ void VulkanRenderer::Impl::recordSkinnedDeforms(VkCommandBuffer cb) {
             for (auto* st : pendingSkinnedRebuilds_) {
                 // The set for the slot refreshSkinnedBlas wrote this frame.
                 skinning_->recordDispatch(cb, st->skinDescSet[st->boneSlot],
-                                          st->vertexCount);
+                                          st->vertexCount, st->morphActiveCount);
             }
 
             // Compute write → AS build read + vertex attribute read +
@@ -563,7 +582,7 @@ void VulkanRenderer::Impl::recordGbufferRaster(VkCommandBuffer cb) {
                 recordRasterGbufPassInternal(cb, currentFrame, occlB, occlFb,
                                              occlMsaa,
                                              occl_->phase2Buffer(), /*clear=*/false,
-                                             /*particles=*/false);
+                                             /*particles=*/false, /*clusters=*/false);
             } else {
                 recordRasterGbufPass(cb, currentFrame);
             }
@@ -1072,6 +1091,26 @@ void VulkanRenderer::Impl::recordOverlayDepthImport(VkCommandBuffer cb) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayDepthImportPipeline_);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayDepthImportLayout_, 0, 1,
                                     &overlayDepthImportSets_[currentFrame], 0, nullptr);
+            // overlay_depth_import.frag's ImportPush. On a frame that draws virtualized geometry the depth is pushed
+            // back by the cut's error and a pixel and a half (the jitter, the resampling), at its distance; else as
+            // it is.
+            struct ImportPush {
+                float depthRow[4];
+                float pixWorld;
+                float pushPx;
+                float pad[2];
+            } ip{};
+            static_assert(sizeof(ImportPush) == 32, "overlay_depth_import.frag ImportPush drift");
+            if (overlayImportsForClusters() && view().camera) {
+                const auto& e = reverseZVk(view().camera->projectionMatrix).elements;// column-major
+                ip.depthRow[0] = e[10];
+                ip.depthRow[1] = e[14];
+                ip.depthRow[2] = e[11];
+                ip.depthRow[3] = e[15];
+                ip.pixWorld    = 2.f / (std::max(std::abs(e[5]), 1e-6f) * float(std::max(renderExtent().height, 1u)));
+                ip.pushPx      = vgeoRayLiftPx_ + 1.5f;
+            }
+            vkCmdPushConstants(cb, overlayDepthImportLayout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ip), &ip);
             vkCmdDraw(cb, 3, 1, 0, 0);
 }
 
@@ -1103,6 +1142,14 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                                          VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
                                                  VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                                          VK_IMAGE_LAYOUT_UNDEFINED, false};
+            // The swaying instances' rows, which the "sway" pass writes and the
+            // vertex stage reads (sway_rows.glsl).
+            const auto useSwayRows = [&](rg::PassBuilder& pass) {
+                if (swaySpans_.empty() || !swayPass_ || swayPass_->rows(f).handle == VK_NULL_HANDLE) return;
+                pass.use(g.importBuffer("sway.rows", swayPass_->rows(f).handle),
+                         rg::Access{VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                                    VK_IMAGE_LAYOUT_UNDEFINED, false});
+            };
             // ── Shadow maps (ShadowMode::ShadowMaps) ───────────────────────────
             // Every cascade and lamp map of this view, before the G-buffer.
             // The maps are dead between frames (imported UNDEFINED, cleared by
@@ -1144,6 +1191,7 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                          rg::Access{VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
                                     VK_IMAGE_LAYOUT_UNDEFINED, false});
                 pass.use(g.importMemory(kSceneGeometry), kVertexRead);
+                useSwayRows(pass);
             }
             {
                 auto pass = g.addPass("gbuffer", [this](VkCommandBuffer c) { recordGbufferRaster(c); });
@@ -1174,6 +1222,10 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                 // The ParticleField draws: device-written instance counts and
                 // positions pulled by address (recordParticleFieldDraws).
                 useParticleFields(g, pass, true);
+                useSwayRows(pass);
+                // The cluster draws: the triangle lists (vertex stage, by address) and their commands.
+                if (clustersDrawThisFrame_ && clusterPass_ && clusterPass_->active() && !view().secondary)
+                    clusterPass_->declareDraw(g, pass);
             }
 
             // ── MSAA dominant-sample resolve (setGbufferMsaa 2|4) ──────────
@@ -1224,6 +1276,7 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                              rg::sampled(kDepthRO, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT));
                 } else {
                     pass.use(g.importMemory(kSceneGeometry), kVertexRead);
+                    useSwayRows(pass);
                 }
             }
 }
@@ -1621,7 +1674,8 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     bloomIntensity_ / static_cast<float>(std::max(view().bloom_->levels(), 1u));
 
             // ── The post segment as a render graph ───────────────────────────────
-            // DoF → bloom → (DLSS | FSR | built-in TAA) → post composite → finalize.
+            // DoF → (DLSS | FSR → bloom → post composite → finalize
+            //        | bloom → post composite → built-in TAA).
             // Each pass declares what it reads and writes; the graph records the
             // barriers between them (the passes record only their internal ones).
             // Images are imported in the layouts they rest in between frame stages
@@ -1661,20 +1715,63 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             // confusion — every point projects sharp by construction. The CoC
             // derivation below would read a tan(fov/2) the projection never
             // carried and defocus the frame by an arbitrary amount.
-            if (!secondary && dofEnabled_ && !view().orthoFrame_ && dof_ && dof_->valid()) {
-                const float     kSensorH  = prepOut().filmHeightM;// sensor height (m)
-                constexpr float kMaxCocPx = 32.f;        // full-res radius clamp
+            //
+            // A frame DLSS ray reconstruction resolves takes its defocus after
+            // the evaluate instead (dofUpscaled_, below): ray reconstruction
+            // denoises the raw shade against sharp guides, and a picture
+            // defocused before it kept the defocused noise as specks and
+            // crawling grain. The other upscalers and the TAA get a denoised
+            // picture, which defocuses cleanly here.
+            const bool dofOn = !secondary && dofEnabled_ && !view().orthoFrame_;
+            // The defocus of `colour` (colourExt) from the render-extent depth:
+            // the CoC in the colour's pixels, its clamp the same share of the
+            // picture height at either extent (32 px of the render extent).
+            // `unjittered`: the colour has no jitter (the upscaler's output)
+            // and the depth has this frame's, which moved its content by
+            // (-jx, +jy) render pixels, y down (VulkanCoreUploads.cpp: the
+            // projection shift lands as -jClip in NDC, NDC y up).
+            const auto addDof = [&](vulkan::DofPass& dof, rg::ImageHandle colour, VkExtent2D colourExt,
+                                    bool unjittered, const char* name) {
+                // (Measured on two film shots: the other three sign pairs left
+                // 1.7 to 5 times as many flickering edge pixels as this one.)
+                const float shiftX = unjittered ? -view().taaJitterTexels_[0] : 0.f;
+                const float shiftY = unjittered ? view().taaJitterTexels_[1] : 0.f;
+                const float kSensorH = prepOut().filmHeightM;// sensor height (m)
+                const float pxScale  = static_cast<float>(colourExt.height) /
+                                      static_cast<float>(std::max(regionRenderExt_.height, 1u));
+                const float maxCocPx = 32.f * pxScale;
                 const float fl = (kSensorH * 0.5f) / std::max(prepOut().tanHalfFovY, 1e-3f);
                 const float S  = std::max(focusDistance_, fl * 2.f);
                 const float cocScale = fl * fl / (std::max(camAperture_, 0.1f) * (S - fl)) *
-                                       (static_cast<float>(regionRenderExt_.height) / kSensorH) * 0.5f;
-                auto pass = g.addPass("dof", [this, f, cocScale, S, kMaxCocPx](VkCommandBuffer c) {
+                                       (static_cast<float>(colourExt.height) / kSensorH) * 0.5f;
+                vulkan::DofPass* const dp = &dof;
+                auto pass = g.addPass(name, [this, f, dp, colourExt, cocScale, S, maxCocPx, shiftX, shiftY](VkCommandBuffer c) {
                     gpuTimings_->begin(c, TP_Dof, f);
-                    dof_->record(c, f, regionRenderExt_.width, regionRenderExt_.height,
-                                 cocScale, S, kMaxCocPx);
+                    dp->record(c, f, colourExt.width, colourExt.height, cocScale, S, maxCocPx,
+                               regionRenderExt_.width, regionRenderExt_.height, shiftX, shiftY);
                     gpuTimings_->end(c, TP_Dof, f);
                 });
-                dof_->declare(g, pass, depth, sceneHdr);
+                dof.declare(g, pass, depth, colour);
+            };
+#if defined(THREEPP_WITH_DLSS) || defined(THREEPP_WITH_FSR)
+            // External upscalers (DLSS/FSR) run full-frame only — split-screen
+            // falls through to the TAA path.
+            const bool upscalerFullFrame =
+                    regionDstX_ == 0 && regionDstY_ == 0 &&
+                    regionRenderExt_.width == ptExt.width &&
+                    regionRenderExt_.height == ptExt.height &&
+                    regionSwapExt_.width == ext.width &&
+                    regionSwapExt_.height == ext.height;
+#endif
+            // The primary's DLSS resolves this frame with ray reconstruction
+            // (the same verdict as the DLSS path below).
+            bool dofAfterUpscale = false;
+#if defined(THREEPP_WITH_DLSS)
+            dofAfterUpscale = dofOn && rrShadeActive() && useDlss() && dlss_ && dlss_->valid() &&
+                              !dlss_->failing() && upscalerFullFrame && dofUpscaled_ && dofUpscaled_->valid();
+#endif
+            if (dofOn && !dofAfterUpscale && dof_ && dof_->valid()) {
+                addDof(*dof_, sceneHdr, regionRenderExt_, /*unjittered=*/false, "dof");
             }
 
             const auto addBloom = [&] {
@@ -1684,6 +1781,19 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                                                  bloomIntensity_, bloomThreshold_, bloomClamp_);
                 });
                 view().bloom_->declare(g, pass, f, sceneHdr);
+            };
+
+            // The upscaler path's bloom, added after the upscaler: built from
+            // the UPSCALED picture, which the source pass writes into sceneHdr
+            // (the upscaler has discarded it by then) at render extent, so the
+            // pyramid keeps the levels and reach it has on the TAA path.
+            const auto addUpscaledBloom = [&](rg::ImageHandle history) {
+                if (bloomIntensity_ <= 0.0f) return;
+                auto pass = g.addPass("bloom.source", [this, f](VkCommandBuffer c) {
+                    view().bloom_->recordSource(c, f, regionSwapExt_, regionRenderExt_);
+                });
+                view().bloom_->declareSource(pass, history, sceneHdr);
+                addBloom();
             };
 
             // Tonemap at DISPLAY res, reading the upscaler output (history slot
@@ -1765,23 +1875,14 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             };
 
             bool resolved = false;
-#if defined(THREEPP_WITH_DLSS) || defined(THREEPP_WITH_FSR)
-            // External upscalers (DLSS/FSR) run full-frame only — split-screen
-            // falls through to the TAA path.
-            const bool upscalerFullFrame =
-                    regionDstX_ == 0 && regionDstY_ == 0 &&
-                    regionRenderExt_.width == ptExt.width &&
-                    regionRenderExt_.height == ptExt.height &&
-                    regionSwapExt_.width == ext.width &&
-                    regionSwapExt_.height == ext.height;
-#endif
 #if defined(THREEPP_WITH_DLSS)
             // ── DLSS SUPER RESOLUTION PATH ─────────────────────────────────────
             // Outranks FSR (useFsr() is false while DLSS runs). Identical seam:
             // linear-HDR sceneHdr (render extent) + reversed-Z depth + NDC-delta
             // motion → upscaled linear HDR into TaaResolve's history WRITE slot
-            // (display extent) → PostComposite adds bloom + tonemaps at display
-            // res → recordPostFinalize (RCAS) → swapchain. See DlssUpscaler.{hpp,cpp}.
+            // (display extent) → the bloom pyramid from it (addUpscaledBloom) →
+            // PostComposite adds bloom + tonemaps at display res →
+            // recordPostFinalize (RCAS) → swapchain. See DlssUpscaler.{hpp,cpp}.
             // The view's own DLSS: the primary's, or a fisheye side view's
             // (its pixels are the primary's picture, resolved alike).
             vulkan::DlssUpscaler* viewDlss = !secondary ? dlss_.get()
@@ -1791,7 +1892,6 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             if (!resolved && useDlss() && viewDlss && viewDlss->valid() && !viewDlss->failing() &&
                 upscalerFullFrame) {
                 resolved = true;
-                addBloom();
 
                 const uint32_t writeSlot = vulkan::TaaResolve::writeSlotFor(f);
                 const auto history = g.importImage("taa.history", view().taa_->historyImage(writeSlot),
@@ -1879,6 +1979,13 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                             .use(g.importImage("rr.normalRough", gb[f].rrNormalRough.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.hitDist", gb[f].rrHitDist.image, kColor, 1, kGeneral), discard);
                 }
+                // The lens on the resolved picture (see dofOn above), before
+                // the bloom is built from it. The upscaler hands the depth back
+                // intact (DlssUpscaler::restoreInputs).
+                if (dofAfterUpscale && dlssRr && !secondary) {
+                    addDof(*dofUpscaled_, history, regionSwapExt_, /*unjittered=*/true, "dof.upscaled");
+                }
+                addUpscaledBloom(history);
                 addHdrPostAndFinalize(history);
             }
 #endif
@@ -1889,13 +1996,12 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             // linear-HDR sceneHdr (render extent) + reversed-Z depth + NDC-delta
             // motion and writes the upscaled linear HDR into TaaResolve's history
             // WRITE slot (display extent) — PostComposite's HDR-mode binding 6
-            // already reads that slot. PostComposite then adds bloom + tonemaps
-            // at display res (FSR, unlike the TAA HDR path, does NOT fold bloom
-            // in), and recordPostFinalize sends hdrOut_ to the swapchain via
+            // already reads that slot. The bloom pyramid is built from it
+            // (addUpscaledBloom), PostComposite adds bloom + tonemaps at display
+            // res, and recordPostFinalize sends hdrOut_ to the swapchain via
             // RCAS/copy. See FsrUpscaler.{hpp,cpp}.
             if (!secondary && !resolved && useFsr() && fsr_ && fsr_->valid() && upscalerFullFrame) {
                 resolved = true;
-                addBloom();
 
                 const uint32_t writeSlot = vulkan::TaaResolve::writeSlotFor(f);
                 const auto history = g.importImage("taa.history", view().taa_->historyImage(writeSlot),
@@ -1958,6 +2064,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     gpuTimings_->end(c, TP_TAA, f);
                 });
                 declareUpscaler(pass, history);
+                addUpscaledBloom(history);
                 addHdrPostAndFinalize(history);
             }
 #endif
@@ -3880,6 +3987,16 @@ void VulkanRenderer::Impl::addSensorPasses(rg::RenderGraph& g, uint32_t imageInd
                          gpuTimings_->end(c, TP_SensorImage, currentFrame);
                      });
                     pass.use(snap, rg::sampled()).use(swap, rg::storageWrite());
+                    // The rolling shutter reads the primary's motion G-buffer,
+                    // written by the raster pass and resting in
+                    // SHADER_READ_ONLY_OPTIMAL between stages. Declared, so the
+                    // graph orders this read after that write (and hands the
+                    // image back in the layout the next frame expects).
+                    if (params.rsActive && params.motionImage != VK_NULL_HANDLE) {
+                        pass.use(g.importImage("gbuf.motion", params.motionImage, kColor, 1,
+                                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                                 rg::sampled());
+                    }
                     // The rig's side views, written by their own TAA resolves
                     // earlier in this graph; they live in GENERAL for good.
                     if (params.rigActive) {
@@ -4569,8 +4686,35 @@ void VulkanRenderer::Impl::prepareParticleLighting() {
 
 vulkan::SensorPass::Params VulkanRenderer::Impl::buildSensorParams() {
             vulkan::SensorPass::Params p{};
-            p.distortActive = lens_.active();
-            p.noiseActive   = sensorNoise_.enabled;
+            p.distortActive  = lens_.active();
+            p.noiseActive    = sensorNoise_.enabled;
+            p.vignetteActive = vignetting_.enabled;
+            p.caActive       = chromaticAberration_.enabled;
+            p.rsActive       = rollingShutter_.enabled;
+
+            // (fx/W, fy/H) = 0.5·proj[0], 0.5·proj[5]; (cx/W, cy/H) =
+            // 0.5·(1∓skew). Same derivation as cameraIntrinsics(), with the
+            // extent divided out. projP0_/projP5_ are the OUTPUT intrinsics —
+            // updateCameraUbo stashes them before applying overscan, so the
+            // lens is described by the camera the user configured, not by the
+            // widened one we rendered. The vignette's ray angle, the
+            // aberration's principal point and the rolling shutter's rows are
+            // the same camera's, lens or no lens.
+            if (p.distortActive || p.vignetteActive || p.caActive || p.rsActive) {
+                p.normK[0] = 0.5f * prepOut().projP0;
+                p.normK[1] = 0.5f * prepOut().projP5;
+                p.normK[2] = 0.5f * (1.f - prepOut().projP8);
+                p.normK[3] = 0.5f * (1.f + prepOut().projP9);
+            }
+            if (p.vignetteActive) {
+                p.vigNatural    = vignetting_.natural;
+                p.vigMechanical = vignetting_.mechanical;
+                p.vigRadius     = vignetting_.radius;
+            }
+            if (p.caActive) {
+                p.caRed  = chromaticAberration_.red;
+                p.caBlue = chromaticAberration_.blue;
+            }
 
             if (p.distortActive) {
                 p.lensModel     = static_cast<uint32_t>(lens_.model);
@@ -4580,16 +4724,6 @@ vulkan::SensorPass::Params VulkanRenderer::Impl::buildSensorParams() {
                 p.radial[3]     = lens_.k4;
                 p.tangential[0] = lens_.p1;
                 p.tangential[1] = lens_.p2;
-                // (fx/W, fy/H) = 0.5·proj[0], 0.5·proj[5]; (cx/W, cy/H) =
-                // 0.5·(1∓skew). Same derivation as cameraIntrinsics(), with
-                // the extent divided out. projP0_/projP5_ are the OUTPUT
-                // intrinsics — updateCameraUbo stashes them before applying
-                // overscan, so the lens is described by the camera the user
-                // configured, not by the widened one we rendered.
-                p.normK[0] = 0.5f * prepOut().projP0;
-                p.normK[1] = 0.5f * prepOut().projP5;
-                p.normK[2] = 0.5f * (1.f - prepOut().projP8);
-                p.normK[3] = 0.5f * (1.f + prepOut().projP9);
                 p.overscan = effectiveOverscan();
 
                 // A fisheye resamples the rig: the primary plus whichever side
@@ -4612,8 +4746,29 @@ vulkan::SensorPass::Params VulkanRenderer::Impl::buildSensorParams() {
             lensRigLastActive_ = p.rigActive;
             lensRigLast_       = p.rig;
 
+            // The rolling shutter gathers along the primary's motion G-buffer
+            // (this frame's slot, resting in SHADER_READ_ONLY_OPTIMAL between
+            // stages; a dedicated image, not transient-pool memory). Not for
+            // the fisheye: its side views' motion is not consulted.
+            if (p.rsActive) {
+                const auto& gb = primaryView().rasterGbufs;
+                if (p.rigActive) {
+                    THREEPP_LOG_ONCE(vulkan::kLogRenderer, Warn)
+                            << "setRollingShutter: not applied to a fisheye lens (LensModel::Fisheye); "
+                               "the frame keeps a global shutter";
+                    p.rsActive = false;
+                } else if (gb.empty() || gb[currentFrame % gb.size()].motion.view == VK_NULL_HANDLE) {
+                    p.rsActive = false;
+                } else {
+                    const auto& m = gb[currentFrame % gb.size()].motion;
+                    p.rsReadout   = rollingShutter_.readout;
+                    p.motionImage = m.image;
+                    p.motionView  = m.view;
+                }
+            }
+
             if (p.noiseActive) {
-                p.frameSeed      = sensorNoise_.seed * 2654435761u + sensorNoiseFrame_;
+                p.frameSeed      = sensormodel::frameSeed(sensorNoise_.seed, sensorNoiseFrame_);
                 p.fullWell       = sensorNoise_.fullWellElectrons;
                 p.readNoise      = sensorNoise_.readNoiseElectrons;
                 // Dark current is a rate; the exposure time turns it into a

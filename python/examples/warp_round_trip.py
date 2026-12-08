@@ -387,6 +387,7 @@ class RoundTrip:
         hot = standard_material(0x000000, 1.0, 0.0, emissive=tp.Color(1.0, 0.48, 0.14), emissive_intensity=8.0)
         self.proxies = tp.Mesh(g, hot)
         self.proxies.frustum_culled = False
+        self.proxies.ray_cast_shadow = False     # the glow light above stands for them, from among them
         scene.add(self.proxies)
         self.corner = wp.array(octahedron_soup(), dtype=wp.vec3, device=dev)
 

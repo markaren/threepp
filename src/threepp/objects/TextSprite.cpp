@@ -1,6 +1,7 @@
 
 #include "threepp/objects/TextSprite.hpp"
 
+#include "threepp/materials/SpriteMaterial.hpp"
 #include "threepp/utils/ImageUtils.hpp"
 
 #include <algorithm>
@@ -109,6 +110,34 @@ struct TextSprite::Impl {
         that->scale.set(imgAspect_ * height, height, 1.f);
     }
 
+    [[nodiscard]] const Font& font() const { return font_; }
+
+    // Runs after Sprite::copy, which left the sprite drawing the source's material.
+    void copyFrom(const Impl& source) {
+
+        color_ = source.color_;
+        worldScale_ = source.worldScale_;
+        box_ = source.box_;
+        text_ = source.text_;
+        rasterized_ = source.rasterized_;
+        font_ = source.font_;
+        linePixels_ = source.linePixels_;
+        imgAspect_ = source.imgAspect_;
+        lines_ = source.lines_;
+
+        const auto shared = that->materialAs<SpriteMaterial>();
+        if (!shared) return;
+
+        const auto own = shared->clone<SpriteMaterial>();
+        if (own->map) {
+            const auto atlas = Texture::create({});
+            atlas->copy(*own->map);
+            if (!atlas->images().empty()) atlas->needsUpdate();
+            own->map = atlas;
+        }
+        that->setMaterial(own);
+    }
+
 private:
     Sprite* that;
     Font font_;
@@ -190,3 +219,15 @@ void TextSprite::setVerticalAlignment(VerticalAlignment v) {
 }
 
 TextSprite::~TextSprite() = default;
+
+void TextSprite::copy(const Object3D& source, bool recursive) {
+
+    Sprite::copy(source, recursive);
+
+    if (const auto text = dynamic_cast<const TextSprite*>(&source)) pimpl_->copyFrom(*text->pimpl_);
+}
+
+std::shared_ptr<Object3D> TextSprite::createDefault() {
+
+    return create(pimpl_->font(), pimpl_->worldScale_, pimpl_->box_);
+}

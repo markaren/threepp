@@ -12,15 +12,6 @@
 namespace threepp::vulkan::impl {
 
     struct RasterState {
-        // Normal-map vMF/Toksvig specular-AA toggle (deferred G-buffer raster
-        // path only — see setNormalMapToksvig). Threaded to gbuffer.frag via
-        // the raster CameraUbo's prevJitter.z, which is otherwise dead (only
-        // prevJitter.xy is read, by nothing in gbuffer.frag/.vert — see
-        // uploadRasterCameraUbo) so no descriptor/PC layout change is needed.
-        // ON by default: it is a no-op on materials without a normal map and at
-        // mip 0 (nLen ~= 1), and strictly reduces normal-map minification
-        // shimmer otherwise.
-        bool     normalMapToksvig_ = true;
         bool     stochasticTilingIntegerHash_ = false;// setStochasticTilingIntegerHash
 
         // MSAA G-buffer dominant-sample resolve — see vulkan/GbufResolve.
@@ -38,6 +29,7 @@ namespace threepp::vulkan::impl {
         VkPipeline   rasterGbufIndirectPipelineMS = VK_NULL_HANDLE;
         VkPipeline   rasterGbufDecalPipelineMS    = VK_NULL_HANDLE;
         VkPipeline   rasterGbufParticlePipelineMS = VK_NULL_HANDLE;
+        VkPipeline   rasterGbufClusterPipelineMS  = VK_NULL_HANDLE;
         // Sample count backing the MS pipelines/render pass/images above (0
         // until first created; tracks which count they were built for, so a
         // 2→4 change knows to tear down and rebuild rather than reuse).
@@ -75,6 +67,10 @@ namespace threepp::vulkan::impl {
         // so gl_InstanceIndex is the particle index and the DrawInfo index
         // arrives by push constant.
         VkPipeline            rasterGbufParticlePipeline = VK_NULL_HANDLE;
+        // Virtualized geometry (ClusterPass): gbuffer_indirect.vert with CLUSTER_MODE = 1 over the same render pass,
+        // layout, fragment stage and state as the indirect pipeline: the vertex stage pulls from the triangle list
+        // the cluster passes wrote, whose address arrives by push constant.
+        VkPipeline            rasterGbufClusterPipeline = VK_NULL_HANDLE;
 
         // Nearest-filter sampler used by the deferred shade to read gbuffer
         // attachments. Nearest avoids bilinear smearing of normal/motion/ids

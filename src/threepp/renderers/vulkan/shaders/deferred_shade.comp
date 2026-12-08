@@ -68,6 +68,55 @@ void storeRawReflection(ivec2 px, vec4 cur, float hitT) {
     imageStore(reflAuxWrite, px, vec4(1.0, curLum * curLum, 0.0, hitT < 0.0 ? -1.0 : min(hitT, 1e4)));
 }
 
+// ── SKIN (MaterialDesc.skin > 0) ──────────────────────────────────────────
+// The G-buffer normal blurred over kSkinNormalBlurMm (x the profile's scale)
+// round this pixel, in world units: eight taps on a disc on the screen twice
+// that wide (a Vogel spiral, turned per pixel and per frame), weighted as a
+// Gaussian of that width, each a skin surface within the blur's reach of this
+// pixel's tangent plane. Under a pixel wide it is the pixel's own normal: the
+// normal map's mips have blurred the pores already. The skin's evalLight
+// (skinDiffuse) mixes it into the wide Gaussians' normals.
+vec3 skinBlurNormal(ivec2 px, vec2 ndc, float depth, vec3 viewP, vec3 P, vec3 N, float scatter) {
+    const vec4  h1      = cam.projInverse * vec4(ndc + vec2(2.0 / float(pc.width), 0.0), depth, 1.0);
+    const float pxWorld = length(h1.xyz / h1.w - viewP);// one pixel at this depth (m)
+    const float std     = kSkinNormalBlurMm * 1e-3 * scatter;
+    const float rPx     = 2.0 * std / max(pxWorld, 1e-9);
+    if (rPx < 1.0) return N;
+    const float R    = min(rPx, 24.0);
+    const float ang0 = TWO_PI * blueNoiseAnim(uvec2(px), pc.frame, 23u);
+    const ivec2 mx   = ivec2(int(pc.width), int(pc.height)) - 1;
+    const vec2  pxNdc = vec2(2.0 / float(pc.width), -2.0 / float(pc.height));
+    vec3 sum = N;// the centre, weight 1
+    for (int i = 0; i < 8; ++i) {
+        const float r = sqrt((float(i) + 0.5) * 0.125);
+        const float a = ang0 + float(i) * 2.39996323;// the golden angle
+        const ivec2 q = clamp(px + ivec2(round(vec2(cos(a), sin(a)) * (r * R))), ivec2(0), mx);
+        const uint  tid = texelFetch(gbufIdsTex, q, 0).x;
+        if (tid == 0u || mats[matIdxOf(tid - 1u)].skin <= 0.0) continue;
+        const vec4 qn = texelFetch(gbufNormalTex, q, 0);
+        if (qn.w <= 0.0) continue;
+        const vec4 qh = cam.projInverse * vec4(ndc + vec2(q - px) * pxNdc, texelFetch(gbufDepthTex, q, 0).x, 1.0);
+        const vec3 qP = (cam.viewInverse * vec4(qh.xyz / qh.w, 1.0)).xyz;
+        if (abs(dot(qP - P, N)) > 2.0 * std) continue;// another surface, in front or behind
+        sum += exp(-2.0 * r * r) * normalize(qn.xyz * 2.0 - 1.0);// a Gaussian of std R/2
+    }
+    return normalize(sum);
+}
+
+// How far a ray from just inside a skin surface goes before it meets a surface
+// (its way out of the skin, or into the next thing), or -1 when it meets none
+// within tMax. Every candidate counts as solid: hair or a lash card behind an
+// ear is the end of the ear as far as this goes.
+float skinExitDistance(vec3 origin, vec3 dir, float tMax) {
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, kRayMaskOpaque, origin, 0.0, dir, tMax);
+    while (rayQueryProceedEXT(rq)) {}
+    return rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT
+           ? -1.0 : rayQueryGetIntersectionTEXT(rq, true);
+}
+
+#include "cluster_snap.glsl"// clusterSnapTrace: a pixel's own ray against the surfaces the rays trace (virtualized geometry)
+
 void main() {
 #include "deferred_shade_05_prologue_pixel.glsl"
 
@@ -155,10 +204,13 @@ void main() {
         // same haze as everything else — no crisp unlit island in the mist. Then
         // the underwater murk on the below-surface leg portion (no-op above water).
         const float distU = length(wpU - camPos);
+        // Material::fog false: no air and no murk on it, nor their glow in front (below); dust still applies.
+        const bool unfoggedU = mats[matIdxOf(id - 1u)].unfogged > 0.5;
         vec3 outU = applyParticleFog(
-                            applyMurk((clouds.heteroActive > 0.5)
-                                      ? applyHeteroSurfaceFog(albedo, uv, distU, camPos, wpU)
-                                      : applySceneFog(albedo, camPos, wpU), camPos, wpU),
+                            unfoggedU ? albedo
+                                      : applyMurk((clouds.heteroActive > 0.5)
+                                                  ? applyHeteroSurfaceFog(albedo, uv, distU, camPos, wpU)
+                                                  : applySceneFog(albedo, camPos, wpU), camPos, wpU),
                             camPos, (wpU - camPos) / max(distU, 1e-6), distU) * domWeight;
         if (skyEdgeW > 0.0) outU += skyEdgeW * skyBackground(ndc, camPos);
         // setUnlitFogScatter (flags bit 28): the per-pixel view-ray integrals
@@ -170,16 +222,17 @@ void main() {
         if (flagOn(268435456u)) {
             const vec3 dirU = (wpU - camPos) / max(distU, 1e-6);
             outU = compositeClouds(outU, px, distU);
-            outU += froxelInscatter(uv, max(-(vhU.z / vhU.w), 0.0))
-                  + volumetricSpotScatter(camPos, dirU, distU, px)
-                  + fogDirPrimary(camPos, dirU, distU, px);
+            if (!unfoggedU)
+                outU += froxelInscatter(uv, max(-(vhU.z / vhU.w), 0.0))
+                      + volumetricSpotScatter(camPos, dirU, distU, px)
+                      + fogDirPrimary(camPos, dirU, distU, px);
         }
         // Murk sun shafts over the submerged part of this leg — a per-pixel
         // view-ray integral, so full weight, after the coverage scale. (This
         // path carries no other volumetric term; the murk march is added
         // wherever applyMurk is, or an unlit surface would sit in front of
         // shafts that stop at its silhouette.)
-        outU += murkSunScatter(camPos, (wpU - camPos) / max(distU, 1e-6), distU, px);
+        if (!unfoggedU) outU += murkSunScatter(camPos, (wpU - camPos) / max(distU, 1e-6), distU, px);
         imageStore(outImage, px, vec4(applyMeniscus(outU * uintBitsToFloat(pc.preExpBits),
                                                     uintBitsToFloat(pc.preExpBits)), 1.0));
         imageStore(indirectImage, px, vec4(0.0));
@@ -444,7 +497,7 @@ void main() {
     // GEOMETRIC normal, from the depth neighbours (probe_common.glsl), and the
     // GI gather launches its rays off it (gatherEnv): both phases, so with AO on
     // whether or not there are probes.
-    const vec3 Ng = ((probesOn || aoOn) && !glassSkip) ? depthGeometricNormal(px, msSampleIdx, ndc, id, worldPos, V, N) : N;
+    const vec3 Ng = ((probesOn || aoOn) && !glassSkip) ? depthGeometricNormal(px, msSampleIdx, ndc, id, rasterPos, V, N) : N;
     // FINAL GATHER (probeGrid.probeFlags bit 3, on by default since 2026-11-08;
     // THREEPP_VK_PROBE_FINAL_GATHER=0 brings the tap back). Without it,
     // the probe tap below is the visible surface's whole indirect wherever the
@@ -578,8 +631,10 @@ void main() {
                     float openness;
                     gGiMovFrac = 0.0;
                     rayCatSet(kRayCatGi);
+                    gHairGather = pm.hair > 0.0;// a hair card's rays pass the cards round it
                     fallE = gatherEnv(worldPos, N, Ng, px, pc.frame, shadowsOn, true, giSpp,
                                       pm.envMapIntensity, openness);
+                    gHairGather = false;
                     rayCatSet(kRayCatOther);
                     // The moving-hit dwell cut applies to the share the gather supplies.
                     gGiMovFrac *= (1.0 - conf) * gatherW;
@@ -611,7 +666,9 @@ void main() {
         rayCatSet(kRayCatGi);
         // Under RR the inline pixels (glass, blends) take the stochastic gather
         // too, one ray, in place of the deterministic 64: RR denoises them.
+        gHairGather = pm.hair > 0.0;// a hair card's rays pass the cards round it
         diffInd = gatherEnv(worldPos, N, Ng, px, pc.frame, shadowsOn, demodIndirect || kRR, giSpp, pm.envMapIntensity, openness) + (lights.ambient + hemiAmbient(N)) * rtAo;
+        gHairGather = false;
         rayCatSet(kRayCatOther);
     } else {
         diffInd = sampleEnvDiffuse(N) + lights.ambient + hemiAmbient(N);
@@ -687,6 +744,18 @@ void main() {
     // The coat lobe for THIS surface's direct lights (evalLight), cleared below
     // before anything is traced: ray hits shade with one lobe, as before.
     gCoatW = ccW; gCoatRough = ccRough; gCoatBase = ccBase;
+    gHair = pm.hair; gHairT = hairStrand;// a hair card's lobes (evalLight), cleared with the coat
+    // A skin pixel's diffuse (evalLight's skinDiffuse), cleared with the coat too. The
+    // blurred normal stays for the back-lit term below.
+    vec3 skinNb = N;
+    if (pm.skin > 0.0 && !glassSkip) {
+        skinNb   = skinBlurNormal(px, ndc, depth, viewH.xyz / viewH.w, worldPos, N, pm.skinScatter);
+        gSkin    = pm.skin;
+        gSkinNb  = skinNb;
+        gSkinK   = skinKappa * pm.skinScatter * 1e-3;// radians per mm of the profile
+        gSkinCut = skinReachCos(gSkinK);
+        gSkinM   = 1e-3 * pm.skinScatter;
+    }
     if (shadowChannel) {
         // Cluster slice by view-space -z (matches cluster_build's AABB axis).
         const float clusterDist = max(-(viewH.z / viewH.w), 0.0);
@@ -713,6 +782,8 @@ void main() {
                                   /*cheapHit=*/false);// primary: exhaustive lights + full NEE
     gSkipAnalyticDirect = false;// reflection/GI/glass hits below keep inline lights
     gCoatW = 0.0; gCoatBase = 1.0;// hits below shade without this surface's coat
+    gHair = 0.0;// ... and without the hair's lobes
+    gSkin = 0.0;// ... or the skin's
     rayCatSet(kRayCatOther);
 
     // ── Foliage translucency (MaterialWithTranslucency) — RASTER PRIMARY ONLY ──
@@ -762,6 +833,36 @@ void main() {
         // canopy interiors are dim, not dead black. Cheap env LOD tap (no rays).
         const vec3 backEnv = sampleEnvDiffuse(-N);
         lit += pm.translucency * tCol * (tSum + backEnv * kTransAmbient);
+    }
+
+    // ── Skin lit from behind (MaterialWithSkin) — RASTER PRIMARY ONLY ──────
+    // A thin part (an ear, a nostril's wing) lets the light from behind it
+    // through, red most. Per directional light behind the surface (by its
+    // blurred normal): a ray from just inside the surface toward the light
+    // measures the skin the light crosses (to the first surface it meets, at
+    // most where the profile lets nothing through), a second ray from that
+    // surface on whether the light reaches it at all (the head behind the
+    // ear, the eye behind a lid), and the profile's transmittance at that
+    // thickness (skinTransmittance) lets its share through, spread as diffuse
+    // light. A thick part has no way out within reach and pays one short ray.
+    // Paid only on skin; no shadows, no term (the rays are the shadows).
+    if (pm.skin > 0.0 && !glassSkip && shadowsOn && pc.shadeMode != 1u) {
+        rayCatSet(kRayCatTrans);
+        const float reach = 25.0 * 1e-3 * pm.skinScatter;// T(25 mm) ~ 1e-3 (red)
+        vec3 tSum = vec3(0.0);
+        for (uint i = 0u; i < lights.dirCount; ++i) {
+            const vec3  L    = normalize(lights.dirLights[i].direction);
+            const float back = -dot(skinNb, L);
+            if (back <= 0.0 || dot(Ng, L) >= 0.0) continue;// lit from the front: no way through
+            const vec3  o = worldPos - Ng * SHADOW_EPS;
+            const float d = skinExitDistance(o, L, reach);
+            if (d < 0.0) continue;
+            const vec3 T = skinTransmittance(d * 1e3 / pm.skinScatter);
+            if (max(T.r, max(T.g, T.b)) < 1e-5) continue;
+            const float vis = shadowVisOpaque(o + L * (d + SHADOW_EPS), L, 1e30);
+            tSum += lights.dirLights[i].color * T * (back * vis);
+        }
+        lit += (pm.skin * (1.0 - metalness) / PI) * albedo * tSum;
     }
 
 #include "deferred_shade_08_prologue_specular.glsl"
@@ -1051,16 +1152,16 @@ void main() {
         // the bounce-continuation guard inside traceRadiance.
         if (dot(Rd, N) <= 0.0) Rd = R;
         // ...and below the SURFACE itself: the launch takes the depth's geometric
-        // normal, as the GI gather does (gatherEnv). An auto-LOD level keeps LOD0's
-        // vertex normals on its coarser triangles, so N can lean far off the facet
-        // the ray actually leaves: on bathroom2's tub (a glazed coat, roughness
+        // normal, as the GI gather does (gatherEnv). A coarse mesh with smooth vertex
+        // normals lets N lean far off the facet
+        // the ray actually leaves: on a simplified level of bathroom2's tub (a glazed coat, roughness
         // 0.03) the mirror ray, launched off N, dived under the coarse facet into
         // the tub's own shell and the back wall went black and speckled, with LOD
         // off clean. The origin steps off along Ng, and a direction under Ng is
         // laid onto the facet ~3 degrees above it: the nearest direction the facet
         // lets out (a mirror folded about Ng, as the gather's cosine samples are,
         // would turn to look the other way).
-        const vec3 NgRefl = (probesOn || aoOn) ? Ng : depthGeometricNormal(px, msSampleIdx, ndc, id, worldPos, V, N);
+        const vec3 NgRefl = (probesOn || aoOn) ? Ng : depthGeometricNormal(px, msSampleIdx, ndc, id, rasterPos, V, N);
         const float rdNg  = dot(Rd, NgRefl);
         if (rdNg < 0.05) Rd = normalize(Rd - (rdNg - 0.05) * NgRefl);
         reflOrig = worldPos + NgRefl * SHADOW_EPS;
@@ -1232,6 +1333,21 @@ void main() {
     // reserved no weight for it (see geoMinW), so the dominant sample keeps
     // the whole pixel.
     if (pc.shadeMode == 1u && pm.transmission > 0.0) return;
+    // Material::fog false (pm.unfogged; never on real glass, the host sees to that): the air medium and the murk
+    // leave the surface's OWN light alone, as three.js leaves such a material's colour unmixed with the fog. That
+    // light is held apart in ownClear, and fogKeep is the share of the pixel that still takes the camera leg's
+    // fog: none for an opaque surface, all of what an additive blend lets through, 1 - opacity of what an alpha
+    // blend does. Particle dust and the cloud layer in front still apply to all of it. fogSkyShare is the share
+    // of what a blend lets through that is the sky (its behind ray's escape): that share is fogged as the sky
+    // is (behindSky), so the camera leg's haze goes only on the rest. Unset (every material that keeps its
+    // fog), ownClear and fogSkyShare stay 0 and fogKeep 1 and nothing below reads them.
+    vec3  ownClear    = vec3(0.0);
+    float fogKeep     = 1.0;
+    vec3  fogSkyShare = vec3(0.0);
+    if (pm.unfogged > 0.5 && pm.transmission <= 0.0) {
+        ownClear = lit;
+        fogKeep  = 0.0;
+    }
     if (pc.shadeMode != 1u) {
         // ADDITIVE blend (muzzle flashes, sparks, energy glows; transmission > 1),
         // CLEAN ALPHA blend (transparent, opacity < 1; host sets ior = 0,
@@ -1253,6 +1369,10 @@ void main() {
         // Real glass asked for its behind trace (behindReq) at its reflection,
         // in the traced lobe's block above.
         vec3 behind = vec3(0.0);
+        // An unfogged blend's sky: what the eye would see past it where its ray leaves the scene, fogged as the
+        // sky beside it is (from the eye), so a fog-free layer over the sky shows the sky as it was. In `behind`
+        // that escape would take the whole camera leg's surface fog, which a far layer turns into flat haze.
+        vec3 behindSky = vec3(0.0);
         if (behindReq.want) {
             gSeenThroughHits = true;
             if (behindReq.along) gTraceAlongView = true;
@@ -1267,11 +1387,33 @@ void main() {
                 gTraceMediaSeed.att[0]  = clamp(pm.attenuationColor, vec3(0.0), vec3(1.0));
                 gTraceMediaSeed.dist[0] = pm.attenuationDistance;
             }
+            // Along the view, what leaves the scene shows what the eye would see
+            // past the surface: the background with the sky's haze, as beside it,
+            // not the environment that lights the scene (the path tracer's camera
+            // chain does the same). So that escape is handed back and shaded
+            // here. Under water it stays the traced one.
+            gTraceDeferMiss = behindReq.along && !camUnderwater();
             behind = traceRadiance(behindReq.orig, behindReq.dir, shadowsOn, maxLod, behindReq.missLod, seed,
                                    /*cheapHits=*/false,// transmitted content is sharp
                                    /*probeHitFill=*/false,// transmitted content: lit where it stands (gSeenThroughHits)
                                    /*envInt=*/1.0);// TRANSMITTED content, not this surface's IBL
-            gSeenThroughHits  = false;
+            if (gTraceDeferMiss && any(greaterThan(gTraceMissTput, vec3(0.0)))) {
+                // Sharp past a blend and a clear sheet (no facet drawn: the
+                // threshold of shadeGlassReflect); a rough sheet keeps its blur.
+                const bool  rough   = realGlass && glassRough(roughMat, max(pm.ior, 1.0)) > 0.05;
+                const float pastLod = rough ? behindReq.missLod : 0.0;
+                const vec3  past    = sampleBackground(behindReq.dir, pastLod) + proceduralStars(behindReq.dir);
+                if (pm.unfogged > 0.5) {
+                    behindSky   = gTraceMissTput * applySkyFog(past, behindReq.dir);
+                    fogSkyShare = gTraceMissTput;
+                } else {
+                    // The haze from the surface on: the haze in front of it is put on
+                    // this pixel with the surface's own, below.
+                    behind += gTraceMissTput * applySkyFog(past, behindReq.dir, behindReq.orig.y);
+                }
+            }
+            gTraceDeferMiss  = false;
+            gSeenThroughHits = false;
             gTraceMediaSeeded = false;
             gTraceSeedFine    = false;
             if (behindReq.along) gTraceAlongView = false;
@@ -1282,13 +1424,24 @@ void main() {
                 // Host encodes strength = transmission-1 (transmission>1 is the
                 // additive marker).
                 const float strength = clamp(pm.transmission - 1.0, 0.0, 1.0);
-                lit = behind + lit * strength;
+                if (pm.unfogged > 0.5) {
+                    ownClear = lit * strength + behindSky;
+                    lit      = behind;
+                } else {
+                    lit = behind + lit * strength;
+                }
             } else {
                 // Blended by opacity: flat alpha, NO glass Fresnel/refraction
                 // darkening. (One transparent layer over opaque: the behind ray sees
                 // opaque geometry shaded as PBR; overlapping transparent isn't sorted.)
                 const float opacity = 1.0 - clamp(pm.transmission, 0.0, 1.0);
-                lit = mix(behind, lit, opacity);
+                if (pm.unfogged > 0.5) {
+                    ownClear = lit * opacity + behindSky * (1.0 - opacity);
+                    lit      = behind;
+                    fogKeep  = 1.0 - opacity;
+                } else {
+                    lit = mix(behind, lit, opacity);
+                }
             }
         } else if (realGlass) {
             // REAL glass (any real ior, 1.0 included). ONE sharp Fresnel reflect+refract
@@ -1348,11 +1501,15 @@ void main() {
     float pdCamT = 1.0;// this pixel's camera-leg dust transmittance, for the recombines (see gPdLegT)
     {
         const float distL = length(worldPos - camPos);
-        lit = applyParticleFog(
-                      applyMurk((clouds.heteroActive > 0.5)
-                                ? applyHeteroSurfaceFog(lit, uv, distL, camPos, worldPos)
-                                : applySceneFog(lit, camPos, worldPos), camPos, worldPos),
-                      camPos, (worldPos - camPos) / max(distL, 1e-6), distL);
+        // An unfogged surface's own light joins after the air and the murk. Both are affine, F(x) = x T + I; the
+        // leg's haze I is taken off the sky's share of what a blend lets through, F(0) the haze alone.
+        vec3 airLit = (fogKeep > 0.0) ? surfaceLegFog(lit, uv, distL, camPos, worldPos) : vec3(0.0);
+        if (pm.unfogged > 0.5) {
+            if (fogKeep > 0.0 && any(greaterThan(fogSkyShare, vec3(0.0))))
+                airLit -= surfaceLegFog(vec3(0.0), uv, distL, camPos, worldPos) * min(fogSkyShare, vec3(1.0));
+            airLit = airLit * fogKeep + ownClear;
+        }
+        lit = applyParticleFog(airLit, camPos, (worldPos - camPos) / max(distL, 1e-6), distL);
         pdCamT = gPdLegT;
     }
     if (pc.shadeMode == 1u) {
@@ -1396,10 +1553,12 @@ void main() {
         // coverage weighting. (It used to be folded into `lit` before the
         // domWeight scale, which silently dimmed the beams/aerial glow by the
         // minority coverage at every edge pixel — a dark fringe in fog.)
-        outC += froxelInscatter(uv, max(-(viewH.z / viewH.w), 0.0))// clustered point-light glow
+        // An unfogged surface takes them on the share of the pixel that keeps its fog (fogKeep).
+        const vec3 inscatter = froxelInscatter(uv, max(-(viewH.z / viewH.w), 0.0))// clustered point-light glow
               + volumetricSpotScatter(camPos, -V, length(worldPos - camPos), px)// crisp spot beams
               + fogDirPrimary(camPos, -V, length(worldPos - camPos), px)// sun shafts / aerial glow
               + murkSunScatter(camPos, -V, length(worldPos - camPos), px);// the same, through water
+        outC += (pm.unfogged > 0.5) ? inscatter * fogKeep : inscatter;
         imageStore(outImage, px, vec4(applyMeniscus(outC * uintBitsToFloat(pc.preExpBits),
                                                     uintBitsToFloat(pc.preExpBits)), 1.0));
     }

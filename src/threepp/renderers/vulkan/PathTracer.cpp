@@ -63,7 +63,7 @@ namespace threepp::vulkan {
         };
         static_assert(sizeof(ResolvePush) == 112);
 
-        constexpr uint32_t kNumBindings = 21;// 0-9, then 67-69, 58, 13, 78, 79, 10, 11, 99 and 12
+        constexpr uint32_t kNumBindings = 22;// 0-9, then 67-69, 58, 13, 78, 79, 10, 11, 99, 12 and 49
         // path_trace.comp's sky guide: kSgCells blocks of kSgBlock counters
         // a half, two halves (75 MB).
         constexpr VkDeviceSize kGuideCells = 65536, kGuideBlock = 144;
@@ -211,7 +211,7 @@ namespace threepp::vulkan {
         // volumes (67-69 and the solved ones' temperatures at 99,
         // particle_density.glsl), the cloud block (58,
         // cloud_ubo.glsl), the ocean's fine-cascade height (13) and its wake
-        // field and ripples (78, 79, ocean_wake.glsl).
+        // field and ripples (78, 79, ocean_wake.glsl), the cluster lights (49).
         auto setAt = [&](uint32_t slot, uint32_t binding, VkDescriptorType t, uint32_t count) {
             b[slot].binding         = binding;
             b[slot].descriptorType  = t;
@@ -240,6 +240,7 @@ namespace threepp::vulkan {
         setAt(18, 11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1);                         // their grid
         setAt(19, 99, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxDensityFields);// solved volumes' kelvin
         setAt(20, 12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1);                         // the sky guide
+        setAt(21, 49, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1);                         // GpuClusterLight[]
 
         VkDescriptorSetLayoutCreateInfo dlci{};
         dlci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -314,7 +315,7 @@ namespace threepp::vulkan {
         sizes[1].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         sizes[1].descriptorCount = framesInFlight_ * (4 + kMaxMaterialTextures + 3 * kMaxDensityFields);// env + ocean x3 + bindless + volumes
         sizes[2].type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        sizes[2].descriptorCount = framesInFlight_ * 7 + 2;// materials + geometry + emissive + accumulation + photons x2 + sky guide; the resolve's two
+        sizes[2].descriptorCount = framesInFlight_ * 8 + 2;// materials + geometry + emissive + accumulation + photons x2 + sky guide + cluster lights; the resolve's two
         sizes[3].type            = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
         sizes[3].descriptorCount = framesInFlight_ * 1;
 
@@ -371,6 +372,9 @@ namespace threepp::vulkan {
             VkDescriptorBufferInfo fogInfo{};
             fogInfo.buffer = in.fogUbo[f];
             fogInfo.range  = VK_WHOLE_SIZE;
+            VkDescriptorBufferInfo clusterInfo{};
+            clusterInfo.buffer = in.clusterLights[f];
+            clusterInfo.range  = VK_WHOLE_SIZE;
 
             VkAccelerationStructureKHR tlasLocal = in.tlas;
             VkWriteDescriptorSetAccelerationStructureKHR asInfo{};
@@ -378,7 +382,7 @@ namespace threepp::vulkan {
             asInfo.accelerationStructureCount = 1;
             asInfo.pAccelerationStructures    = &tlasLocal;
 
-            VkWriteDescriptorSet w[17]{};
+            VkWriteDescriptorSet w[18]{};
             auto setw = [&](int n, uint32_t bind, VkDescriptorType t,
                             const VkDescriptorImageInfo* img, const VkDescriptorBufferInfo* buf) {
                 w[n].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -462,6 +466,8 @@ namespace threepp::vulkan {
                 setw(static_cast<int>(nw), 79, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &rippleInfo, nullptr);
                 ++nw;
             }
+            setw(static_cast<int>(nw), 49, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &clusterInfo);
+            ++nw;
             updateDescriptorSets(ctx_.device(), nw, w, 0, nullptr);
         }
     }

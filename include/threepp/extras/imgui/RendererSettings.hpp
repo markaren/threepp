@@ -684,24 +684,6 @@ private:
         bool occ = vk_->occlusionCulling();
         if (ImGui::Checkbox("Occlusion culling", &occ)) vk_->setOcclusionCulling(occ);
 
-        bool lod = vk_->autoLod();
-        if (ImGui::Checkbox("Auto mesh LOD", &lod)) vk_->setAutoLod(lod);
-        if (lod) {
-            // Screen-space error budget: 0.75 px = visually lossless default;
-            // raising it is the perf lever (log slider — the useful range is
-            // sub-pixel to a few pixels).
-            float lodErr = vk_->autoLodError();
-            if (ImGui::SliderFloat("LOD error (px)", &lodErr, 0.25f, 4.f, "%.2f",
-                                   ImGuiSliderFlags_Logarithmic)) {
-                vk_->setAutoLodError(lodErr);
-            }
-            const auto s = vk_->autoLodStats();
-            ImGui::TextDisabled("LOD entries 0..4: %u/%u/%u/%u/%u  chains %u (+%u queued)",
-                                s.entriesPerLevel[0], s.entriesPerLevel[1], s.entriesPerLevel[2],
-                                s.entriesPerLevel[3], s.entriesPerLevel[4],
-                                s.chainsReady, s.chainsQueued);
-        }
-
         if (ImGui::TreeNode("Frame timings (ms)")) {
             const auto t = vk_->lastFrameTimings();
             ImGui::Text("shade %.2f  denoise %.2f  taa %.2f", t.pathTraceMs, t.denoiseMs, t.taaMs);
@@ -730,11 +712,6 @@ private:
         if (view < 0 || view >= IM_ARRAYSIZE(views)) view = 0;
         if (ImGui::Combo("G-buffer view", &view, views, IM_ARRAYSIZE(views))) {
             vk_->setHybridDebugView(view);
-        }
-
-        bool toksvig = vk_->normalMapToksvig();
-        if (ImGui::Checkbox("Normal-map spec AA (Toksvig)", &toksvig)) {
-            vk_->setNormalMapToksvig(toksvig);
         }
 
         int overlay = vk_->overlayLayer();

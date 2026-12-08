@@ -2,6 +2,7 @@
 #include "threepp/renderers/gl/ProgramParameters.hpp"
 
 #include "threepp/renderers/Renderer.hpp"
+#include "threepp/renderers/gl/GLMorphTargets.hpp"
 #include "threepp/renderers/gl/GLUtils.hpp"
 #include "threepp/renderers/shaders/ShaderLib.hpp"
 
@@ -40,7 +41,8 @@ ProgramParameters::ProgramParameters(
         Texture* resolvedEnvMap,
         const std::unordered_map<std::string, std::string>& shaderIDs,
         ColorSpace outputColorSpace,
-        ToneMapping toneMapping) {
+        ToneMapping toneMapping,
+        const MorphLayout& morph) {
 
     auto mapMaterial = dynamic_cast<MaterialWithMap*>(material);
     auto alphaMaterial = dynamic_cast<MaterialWithAlphaMap*>(material);
@@ -263,10 +265,10 @@ ProgramParameters::ProgramParameters(
 
     tetSkinning = material->tetSkinning;
 
-    if (auto m = material->as<MaterialWithMorphTargets>()) {
-        morphTargets = m->morphTargets;
-        morphNormals = m->morphNormals;
-    }
+    morphTargets = morph.count > 0;
+    morphNormals = morph.normals;
+    morphTargetsCount = morph.count;
+    morphTextureStride = morph.stride;
 
     numDirLights = lights.directional.size();
     numPointLights = lights.point.size();
@@ -373,6 +375,8 @@ std::string ProgramParameters::hash() const {
 
     s << std::to_string(morphTargets) << '\n';
     s << std::to_string(morphNormals) << '\n';
+    s << std::to_string(morphTargetsCount) << '\n';
+    s << std::to_string(morphTextureStride) << '\n';
 
     s << std::to_string(skinning) << '\n';
     s << std::to_string(useVertexTexture) << '\n';

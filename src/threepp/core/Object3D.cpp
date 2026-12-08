@@ -16,6 +16,10 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <mutex>
+#include <typeindex>
+#include <typeinfo>
+#include <unordered_set>
 
 #include "threepp/utils/Log.hpp"
 using namespace threepp;
@@ -635,14 +639,32 @@ void Object3D::copy(const Object3D& source, bool recursive) {
     // exactly the data a duplicate is expected to carry.
     this->userData = source.userData;
 
+    this->animations = source.animations;
+
     if (recursive) {
 
         for (const auto& child : source.children) {
+
+            if (source.isOwnPart(*child)) continue;
 
             auto clone = child->clone();
             this->add(clone);
         }
     }
+}
+
+void Object3D::checkCloneType(const Object3D& source, const Object3D& clone) {
+
+    if (typeid(source) == typeid(clone)) return;
+
+    // Once per class: a scene clone would otherwise repeat it for every such object.
+    static std::mutex mutex;
+    static std::unordered_set<std::type_index> warned;
+    std::lock_guard lock(mutex);
+    if (!warned.insert(typeid(source)).second) return;
+
+    THREEPP_LOG(kLog, Warn) << "clone: a " << source.type() << " (" << typeid(source).name() << ") comes back as a "
+                            << clone.type() << ", without what its class adds: the class does not override createDefault";
 }
 
 Object3D::Object3D(Object3D&& source) noexcept: Object3D() {

@@ -117,6 +117,16 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # exit-code shape and skip code as the golden test.
     add_vulkan_test(VulkanEnvKnobs_test)
 
+    # A glowing surface casts a shadow like any other (the sun's, and a lamp's
+    # it encloses); setRayCastShadow(false) is how a housing lets its lamp out.
+    # Twice: ray traced where the GPU can, and in the no-ray-tracing mode.
+    add_vulkan_test(VulkanGlowShadow_test NORT)
+
+    # Under DLSS or FSR the bloom is built from the upscaled picture: a small
+    # highlight glows steadily instead of pulsing with the camera jitter. Skips
+    # without an upscaler.
+    add_vulkan_test(VulkanUpscaledBloom_test)
+
     # An OrthographicCamera declared a 3D view takes the deferred path: the
     # nearest standard-material surface wins and the background shows, as
     # under a PerspectiveCamera. Same shape and skip code.
@@ -228,10 +238,6 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # packed attribute edited out of its packed range is rebuilt, not clamped.
     add_vulkan_test(VulkanGeometryRefresh_test)
 
-    # An auto-LOD chain lands with ray query and without it (a level is then
-    # its index buffer alone), and the raster draws fewer triangles at distance.
-    add_vulkan_test(VulkanAutoLod_test)
-
     # A geometry only overlay meshes draw (wireframe, overlay layer) gets no
     # acceleration structure: it still draws, no ray meets it, its edits record
     # no BLAS refit, and a solid mesh that comes to share it is traced.
@@ -274,6 +280,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
 
     # RenderGraph barrier planning; CPU only (no device needed).
     add_test_executable(RenderGraph_test)
+    # The raise of the cluster cut's error while the cull's lists run out
+    # (ClusterErrorBoost), under a made-up demand with the renderer's read-back
+    # lag: a cliff in the demand runs out a few times, not every few frames for
+    # as long as the view stands; CPU only.
+    add_test_executable(ClusterErrorBoost_test)
     # The renderer's chunked parallel loop (vulkan::par::runIf): an exception
     # from a chunk reaches the caller once the chunks have let go, where on a
     # pool worker it ended the process; CPU only.
@@ -283,6 +294,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # The displacementMap edge refinement (EdgeRefine): conforming, budgeted,
     # attributes carried. CPU only.
     add_test_executable(EdgeRefine_test)
+    # The shading normals of a displaced mesh (DisplacedNormals): they follow
+    # the displaced surface, stay smooth across seams and hard at creases. CPU only.
+    add_test_executable(DisplacedNormals_test)
+    # The ocean's traced patch triangles (water::lod::rtPatch): the drawn patch's
+    # border, so the rays find no crack between levels. CPU only.
+    add_test_executable(OceanLodProxy_test)
     # SPIR-V binding reflection against the embedded shaders; CPU only.
     add_test_executable(SpirvReflect_test)
     target_include_directories(SpirvReflect_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
@@ -343,6 +360,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # time is frozen or the distance gate freezes it, the wind's step when it
     # sways (TAA and the upscalers reproject the grass through them).
     add_vulkan_test(VulkanGrassMotion_test)
+
+    # InstancedMesh::sway on the GPU is the picture of the same shear written
+    # into the instance matrices (raster, traced or mapped shadows, motion
+    # vectors, secondary view, overlay prepass, GPU producers); calm is the
+    # scene at rest, byte for byte.
+    add_vulkan_test(VulkanInstanceSway_test SRC NORT)
 
     # The shared-memory ocean IFFT equals the butterfly path it replaces (to
     # 1e-5 relative RMS) and the transform both have always computed, at every
@@ -410,6 +433,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # the same canvas afterwards presents through a callback of its own.
     add_vulkan_test(VulkanRendererLifetime_test)
 
+    # A renderer whose construction fails (a headless canvas larger than any
+    # storage image) throws, undoes the steps it had made, and a renderer made
+    # afterwards draws (headless, validation on).
+    add_vulkan_test(VulkanConstructFailure_test)
+
     # The GPU event camera's stream and visualisation readbacks, from the first
     # frames after it is switched on, regrown or resized: no events and no
     # overflow where the GPU has written nothing yet.
@@ -418,6 +446,24 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # A SkinnedMesh with no skeleton is plain geometry to the TLAS on every
     # frame (the structural build and the lean fill agree on its instance).
     add_vulkan_test(VulkanSkinnedNoSkeleton_test)
+
+    # A SkinnedMesh's morph targets move its vertices, blended in bind space
+    # before the skin (three.js's order), in the BLAS and the raster alike,
+    # when only the weights change and when only the bones do.
+    add_vulkan_test(VulkanSkinnedMorph_test)
+
+    # A SkinnedMesh posed before its first frame and then held still is where
+    # the ray tracer looks for it (the TLAS is refit once after its first skin),
+    # not where its bind pose stood.
+    add_vulkan_test(VulkanSkinnedStillPose_test)
+
+    # A morphed or skinned mesh handed a larger geometry, the old one still
+    # alive, draws and traces the new one (its deform state is built again).
+    add_vulkan_test(VulkanDeformerGeometrySwap_test)
+
+    # A geometry whose normals compressAttributes() narrowed takes a position
+    # edit, and an edit of those normals, like any other.
+    add_vulkan_test(VulkanCompressedPositionEdit_test)
 
     # A float setter given NaN or an infinity (setRenderScale, the bloom,
     # exposure, fog and cloud settings, ...) leaves its setting as it was, says
@@ -439,6 +485,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # splat sets must follow the grown tile-range buffer (headless). Only the
     # validation layer sees a set naming a destroyed buffer, so it runs strict.
     add_vulkan_test(VulkanSplatViewGrow_test ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
+
+    # A splat cloud over the tile-expansion budget, with a small cloud drawn
+    # after it, gets the budget grown and is drawn whole (headless).
+    add_vulkan_test(VulkanSplatTwoClouds_test)
 
     # setViewSplats asked again every frame costs nothing (no boundary work, so no
     # device wait), a view refused a slot says so once, and takes the next one
@@ -472,6 +522,18 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # every reflection.
     add_vulkan_test(VulkanEmissiveCastsLight_test SRC)
 
+    # Material::fog = false keeps scene.fog / setHeightFog and the murk off a
+    # surface's own light (an additive sky layer 3 km out was fogged into one
+    # flat tint, and its emissive map blamed), what an additive layer lets
+    # through keeps the sky's own fog, and an additive emissive map is read per
+    # uv as an opaque one is (headless).
+    add_vulkan_test(VulkanUnfoggedMaterial_test)
+
+    # BillboardRepr::fog scales the camera leg's fog on a field's sprites: glow
+    # sprites 2 km out under a light haze keep ~2 % of their light at the default
+    # 1, ~70 % at 0.1, all of it at 0; with no fog the knob changes no byte.
+    add_vulkan_test(VulkanBillboardFog_test)
+
     # The wake field's sparse step (wake_tiles.comp) leaves what a step over
     # every texel leaves (THREEPP_WAKE_DENSE), texel for texel: a ship's
     # thickness, a boat that jumps, a kayak's paddles, an empty patch, breaking
@@ -499,6 +561,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # a smoked pane took a tenth of a point lamp denoised and all of it without.
     add_vulkan_test(VulkanLampGlass_test SRC)
 
+    # What a ray hits is lit by every lamp of the scene, not only the eight
+    # strongest point and spot lights of the lights UBO: a wall under a ninth
+    # lamp shows in a mirror, bounces its light (per-pixel gather and probes)
+    # and is lit in a path trace. Needs ray tracing.
+    add_vulkan_test(VulkanHitLamps_test)
+
     # The indirect rays and alpha-tested cutouts (setIndirectOpaqueCutouts): a
     # half-open checkerboard roof over grey ground under a uniform sky, the
     # ground under it read with the GI, probe and AO rays taking the cards as
@@ -512,6 +580,20 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # renderer, hence the same skip code.
     add_vulkan_test(VulkanCameraModel_test SRC)
 
+    # cameraIntrinsics() puts pixel centres on integers like OpenCV: balls put
+    # on chosen pixels through the reported intrinsics (centred, off-centre
+    # sensor, Brown-Conrady lens) must be rendered where those intrinsics
+    # project them. The check VulkanCameraModel_test's algebra cannot make: a
+    # principal point counted from the pixel edge agrees with a matrix that is
+    # counted from the edge, and is half a pixel off in every image.
+    add_vulkan_test(VulkanIntrinsicsPixelCentre_test SRC)
+
+    # The sensor pass's camera realism: vignetting (cos^4 + mechanical), lateral
+    # chromatic aberration (red/blue magnification, green bit-identical) and the
+    # rolling shutter (row lean = motion x readout, labels lean with it), each
+    # against its closed form, plus byte-identity while they are off.
+    add_vulkan_test(VulkanSensorRealism_test SRC)
+
     # A vision sensor's near/far must bound the same quantity on both backends.
     # Both backends in ONE process, the Vulkan canvas first: that is what it
     # takes to compare a GL scan against a Vulkan one without serialising
@@ -524,6 +606,18 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     target_include_directories(SensorBackendParity_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
     add_test(NAME SensorBackendParity_test COMMAND SensorBackendParity_test)
     set_tests_properties(SensorBackendParity_test PROPERTIES
+            SKIP_RETURN_CODE 42
+            SKIP_REGULAR_EXPRESSION "WGL: The driver does not appear to support OpenGL")
+
+    # The image-space camera model gives the same image on both backends: the
+    # GL sensor stage (gl/GLSensorStage) against the Vulkan sensor pass, one
+    # scene through the same lens, vignette, aberration and noise settings.
+    # Both backends in one process, the Vulkan canvas first.
+    add_executable(SensorStageParity_test SensorStageParity_test.cpp)
+    target_link_libraries(SensorStageParity_test PRIVATE threepp)
+    target_include_directories(SensorStageParity_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    add_test(NAME SensorStageParity_test COMMAND SensorStageParity_test)
+    set_tests_properties(SensorStageParity_test PROPERTIES
             SKIP_RETURN_CODE 42
             SKIP_REGULAR_EXPRESSION "WGL: The driver does not appear to support OpenGL")
 

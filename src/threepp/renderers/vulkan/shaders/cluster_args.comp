@@ -1,0 +1,34 @@
+// cluster_args.comp — virtualized geometry, step 2 (one thread): the visible-cluster count the cull left becomes
+// cluster_expand.comp's indirect dispatch, one workgroup per visible cluster, as a 32768-wide grid (a device may
+// allow only 65535 workgroups in one dimension).
+//
+// Then cluster_finalize.comp (after the expansion) turns the triangle counts into the three draw commands.
+
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+
+layout(local_size_x = 1) in;
+
+layout(set = 0, binding = 0, scalar) buffer Counters {
+    uint visible;
+    uint triCount[3];
+    uint overflowClusters;
+    uint overflowTriangles;
+    uint pad0;
+    uint pad1;
+    uvec4 expandArgs;   // VkDispatchIndirectCommand at byte 32
+    uvec4 draws[3];     // VkDrawIndirectCommand at bytes 48, 64, 80
+} counters;
+layout(set = 0, binding = 1, scalar) readonly buffer Params {
+    vec4 planes[6];
+    vec4 eyeK;
+    vec4 lod;
+    uvec4 limits;       // x: visible list capacity
+} params;
+
+void main() {
+    const uint n = min(counters.visible, params.limits.x);
+    const uint width = 32768u;
+    counters.expandArgs = uvec4(min(n, width), max((n + width - 1u) / width, 1u), 1u, 0u);
+    if (n == 0u) counters.expandArgs = uvec4(0u, 1u, 1u, 0u);
+}

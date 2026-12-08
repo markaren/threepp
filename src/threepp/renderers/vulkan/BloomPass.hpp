@@ -19,6 +19,14 @@
 // more than a mid-tone (the correct, AAA look). With bloomIntensity <= 0 the
 // pyramid is skipped entirely.
 //
+// The chain's input is sceneHdr on both paths, filled differently. The built-in
+// TAA path runs the pyramid on the frame the shade wrote: bloom is added before
+// the temporal resolve, which smooths its glow with the rest. DLSS and FSR
+// resolve first, and there the source pass (recordSource) writes their output,
+// averaged down to render extent, into sceneHdr, which the upscaler is done
+// with, and the pyramid runs after it. Built from the jittered input instead,
+// the glow of a highlight smaller than a pixel pulsed with the jitter.
+//
 // All images are per-frame-in-flight (no swapchain-image dimension).
 
 #ifndef THREEPP_VULKAN_BLOOM_PASS_HPP
@@ -86,9 +94,18 @@ namespace threepp::vulkan {
         // overall energy a single-level bloom put out for the same slider.
         [[nodiscard]] uint32_t levels() const { return levels_; }
 
-        // Rewrite the per-frame down/up descriptor sets (internal images
-        // only). Call after createImages.
-        void rewriteDescriptors();
+        // Rewrite the per-frame descriptor sets: down/up over the internal
+        // images, and the source pass's from `upscaled` (one view per frame:
+        // where that frame's upscaler writes) into sceneHdr. Call after
+        // createImages.
+        void rewriteDescriptors(const VkImageView* upscaled);
+
+        // The source pass of an upscaler path: the region `upscaled` of the
+        // frame's upscaler output, averaged into the region `render` of
+        // sceneHdr, for recordPyramid to read. declareSource names both images
+        // to the graph; the caller imports them.
+        void recordSource(VkCommandBuffer cb, uint32_t frame, VkExtent2D upscaled, VkExtent2D render) const;
+        void declareSource(rg::PassBuilder& pass, rg::ImageHandle upscaled, rg::ImageHandle sceneHdr) const;
 
         // Records the bloom pyramid; no-op when bloomIntensity <= 0.
         // width/height = render extent. bloomClamp caps the per-tap HDR input

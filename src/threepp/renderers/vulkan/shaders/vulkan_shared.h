@@ -83,15 +83,17 @@
 // attachment's .z channel (rgba32ui; flags live in bits 0..7 and the
 // semantic CLASS id in bits 8..15, bits 16..31 are zero). THE canonical bit
 // layout; shader consumers go through the instance_flags.glsl accessors
-// instead of raw masks. Bits 1..2 are reserved (documented for transmissive/
-// thin-walled in an earlier design, never packed — kept so re-introducing
-// them can't silently collide).
+// instead of raw masks. (Bit 2 was reserved for transmissive / thin-walled
+// in an earlier design and never packed; it is virtualized geometry's now.)
 #define kInstFlagWater       0x01u// DisplacedMesh (FFT water / displaced surface)
 #define kInstFlagSplat       0x02u// Gaussian-splat pixel (composited by SplatPass,
                                   // not rasterized — its motion vector comes from
                                   // an alpha-weighted EXPECTED depth, so it is
                                   // exact for an opaque cloud and approximate
                                   // wherever several depths mix)
+#define kInstFlagClusters    0x04u// drawn from a cluster cut this frame (virtualized geometry): its raster
+                                  // surface may sit off the mesh the rays trace, which the shade's ray origins
+                                  // allow for (deferred_shade_06_prologue_surface.glsl)
 #define kInstFlagSkinned     0x08u// GPU-skinned mesh
 #define kInstFlagDoubleSided 0x10u// Side::Double material (±N = same surface)
 #define kInstFlagDeformer    0x20u// persistent per-frame deformer (tet soft body)
@@ -400,12 +402,31 @@ namespace threepp::vulkan_pt {
         float flowTime;
         float flowFoam;
         float flowFoamAlbedo;
+        // Hair cards (MaterialWithHair): 0 = not hair; 0..1 the share of the hair
+        // shading (gbuffer.frag stores the strand's direction, deferred_shade's
+        // evalLight, shadowVis and the GI gather read it).
+        float hair;
+        // Skin (MaterialWithSkin): 0 = not skin; 0..1 the share of the skin
+        // shading (gbuffer.frag stores the curvature in the albedo's .a, where
+        // the metalness was; deferred_shade's evalLight and the back-lit term
+        // read it). skinScatter scales the profile's distances (1 = human skin).
+        float skin;
+        float skinScatter;
+        // Material::fog false: 1 = the air medium (scene.fog, setHeightFog) and
+        // the underwater murk leave this surface's own light alone (three.js's
+        // material.fog = false: a sky dome, a backdrop), 0 = fogged, as every
+        // record that never sets it is. What an additive or alpha blend lets
+        // through keeps its fog, and ParticleField volumes and the cloud layer
+        // in front still apply. The host leaves it 0 on real glass, whose shade
+        // cannot tell its own light from what it transmits (deferred_shade.comp,
+        // the surface fog).
+        float unfogged;
     };
 
     // Catches silent layout drift: if any field is added/removed/reordered
     // above, the size changes and this fires. Update the GLSL `MaterialDesc`
     // mirror below to match before bumping the expected size.
-    static_assert(sizeof(MaterialDesc) == 696,
+    static_assert(sizeof(MaterialDesc) == 712,
                   "MaterialDesc size changed - update the GLSL mirror in this file too.");
 }
 
@@ -485,6 +506,10 @@ struct MaterialDesc {
     float flowTime;             // the clock (s)
     float flowFoam;             // share of the transmission full foam takes
     float flowFoamAlbedo;       // the foam's albedo (linear grey)
+    float hair;                 // hair cards: 0 = not hair, 0..1 the hair shading's share
+    float skin;                 // skin: 0 = not skin, 0..1 the skin shading's share
+    float skinScatter;          // skin: the profile's distances x this (1 = human skin)
+    float unfogged;             // Material::fog false: 1 = the air and murk leave its own light alone, 0 = fogged
 };
 
 // The ground's far tint: the multiply on a terrain material's albedo `dist`
@@ -505,7 +530,7 @@ vec3 terrainFarTint(vec3 tint[4], float start, float invRange, vec4 w4, float di
 // ── ShadePush ───────────────────────────────────────────────────────────────
 // The ONE push-constant block for the deferred-shade pipeline family
 // (deferred_shade, cluster_build, froxel_inject, froxel_integrate,
-// cloud_march, cloud_shadow — all created against the same 80-byte push
+// cloud_march, cloud_shadow — all created against the same 84-byte push
 // range in DeferredShade::createPipeline). Each pass reads the fields it
 // needs and leaves the rest zero; the host fills the struct by NAME
 // (DeferredShade.cpp), so there is no positional index to drift between
@@ -551,10 +576,11 @@ namespace threepp::vulkan {
         uint32_t clusterLightCount;// # lights in the cluster buffer (0 = none)
         uint32_t shadeMode;        // 0 = dispatch A; 1 = MSAA per-sample dispatch B
         uint32_t preExpBits;       // float-bits pre-exposure baked into sceneHdr stores
+        float lodTolPx;            // pixels the raster surface of a virtualized mesh may sit off the traced one; 0 = none
     };
-    static_assert(sizeof(ShadePush) == 80,
+    static_assert(sizeof(ShadePush) == 84,
                   "ShadePush size changed - update the GLSL mirror in this file "
-                  "and the 80-byte push range in DeferredShade::createPipeline.");
+                  "and the 84-byte push range in DeferredShade::createPipeline.");
 }
 
 #else  // GLSL
@@ -580,6 +606,7 @@ struct ShadePush {
     uint  clusterLightCount;
     uint  shadeMode;
     uint  preExpBits;
+    float lodTolPx;
 };
 // Every consumer declares:
 //   layout(push_constant) uniform Pc { ShadePush pc; };

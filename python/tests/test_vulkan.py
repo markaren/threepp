@@ -38,8 +38,8 @@ def vk_renderer(vk_canvas):
 
 
 def skip_without_ray_tracing(renderer):
-    """For a test of something that traces rays (lidar, depth sensor, BLAS,
-    auto-LOD levels): skipped on a device without ray tracing, or under
+    """For a test of something that traces rays (lidar, depth sensor, BLAS):
+    skipped on a device without ray tracing, or under
     THREEPP_VULKAN_NO_RT=1, so the file also runs in that mode."""
     if not renderer.ray_tracing:
         pytest.skip("needs ray tracing (ray query + acceleration structures)")
@@ -321,6 +321,97 @@ def test_hud_pass_after_a_readback_is_dropped_with_a_hint(vk_canvas, vk_renderer
     # The next frame is whole again: the drop does not outlive its frame.
     assert vk_canvas.animate_once(
         lambda: (vk_renderer.render(scene, cam), vk_renderer.render(hud, hud_cam)))
+    assert _centre(vk_renderer.read_pixels()) == "b"
+
+
+def test_gbuffer_and_scene_reads_inside_the_frame_return_that_frame(vk_canvas, vk_renderer):
+    """read_pixels() inside the animate body finishes the frame to read it
+    (above); the G-buffer and scene-capture reads do the same. They handed back
+    the frame before: render() only records inside the canvas loop."""
+    scene, cam = make_scene()
+
+    def read():
+        return vk_renderer.read_gbuffer_aov_raw("depth").copy(), vk_renderer.read_scene_pixels()
+
+    vk_renderer.scene_capture = True
+    try:
+        for _ in range(3):
+            vk_renderer.render(scene, cam)
+        old_depth, old_colour = read()
+        cam.position.set(-3.0, 0.5, 1.0)                   # a view unlike the one before
+        cam.look_at(0, 0, 0)
+        vk_renderer.reset_temporal_history()
+        got = {}
+
+        def render_then_read():
+            vk_renderer.render(scene, cam)
+            got["depth"], got["colour"] = read()
+
+        assert vk_canvas.animate_once(render_then_read)
+        depth, colour = read()                             # the same frame, once it has ended
+    finally:
+        vk_renderer.scene_capture = False
+    assert not np.array_equal(depth, old_depth) and not np.array_equal(colour, old_colour)
+    np.testing.assert_array_equal(got["depth"], depth)
+    np.testing.assert_array_equal(got["colour"], colour)
+
+
+def test_a_views_pixels_inside_the_frame_are_that_frames(vk_canvas, vk_renderer):
+    """A secondary view is rendered in the same submission as the primary, so its
+    pixels are the frame before too until the frame is finished."""
+    scene, cam = make_scene()
+    vk_renderer.render(scene, cam)                         # a view needs a first frame
+    side = tp.PerspectiveCamera(55, W / H, 0.1, 100)
+    side.position.set(0.0, 0.0, 4.0)
+    side.look_at(0, 0, 0)
+    view = vk_renderer.add_view(side, W, H)
+    assert view
+    try:
+        for _ in range(3):
+            vk_renderer.render(scene, cam)
+        old = vk_renderer.read_view_rgb_pixels(view)
+        side.position.set(-3.0, 2.0, 1.0)
+        side.look_at(0, 0, 0)
+        got = {}
+
+        def render_then_read():
+            vk_renderer.render(scene, cam)
+            got["view"] = vk_renderer.read_view_rgb_pixels(view)
+
+        assert vk_canvas.animate_once(render_then_read)
+        want = vk_renderer.read_view_rgb_pixels(view)
+    finally:
+        vk_renderer.remove_view(view)
+        vk_renderer.render(scene, cam)                     # the removal lands between frames
+    assert not np.array_equal(want, old)
+    np.testing.assert_array_equal(got["view"], want)
+
+
+@pytest.mark.parametrize("read", [lambda r: r.read_pixels(), lambda r: r.read_gbuffer_aov_raw("depth")],
+                         ids=["pixels", "depth"])
+def test_hud_pass_after_a_readback_belongs_to_the_next_scene_render(vk_canvas, vk_renderer, read):
+    """A read inside the frame finishes it, so a HUD pass right after it has
+    nothing to draw on and is dropped. A scene render after the read opens a new
+    frame, and a HUD pass after that one is drawn."""
+    scene, cam = _flat_scene(0x00ff00)
+    hud, hud_cam = _hud_patch()
+    vk_renderer.reset_temporal_history()
+
+    def hud_right_after_the_read():
+        vk_renderer.render(scene, cam)
+        read(vk_renderer)
+        vk_renderer.render(hud, hud_cam)
+
+    assert vk_canvas.animate_once(hud_right_after_the_read)
+    assert _centre(vk_renderer.read_pixels()) == "g"
+
+    def scene_again_then_hud():
+        vk_renderer.render(scene, cam)
+        read(vk_renderer)
+        vk_renderer.render(scene, cam)
+        vk_renderer.render(hud, hud_cam)
+
+    assert vk_canvas.animate_once(scene_again_then_hud)
     assert _centre(vk_renderer.read_pixels()) == "b"
 
 
@@ -678,75 +769,6 @@ def test_sample_height_mirror_is_pacing_independent():
         renderer.sim_time = None
 
 
-def test_auto_lod_chain_lands_on_a_fixed_frame_under_a_pinned_clock():
-    """Auto-LOD simplifies each eligible geometry on a background thread, and the
-    frame loop takes the chain when it is done. On the wall clock that is whenever
-    the thread finished. With sim_time pinned it has to be a function of the scene:
-    otherwise a replayed run switches level on a different frame whenever the
-    machine is busy, and every stochastically shaded pixel near the mesh diverges
-    from there (usv_ocean --cam abeam under CPU load, 2026-10-01: ~11,000 px of
-    the still, boat, reflection and wake). So a pinned frame waits for the chains
-    queued before it, and no render() ends with a job still in the worker. The
-    sphere's ~295k triangles take many frames' worth of wall time to simplify;
-    without the wait chains_queued read 1 for all of them."""
-    canvas = tp.Canvas("vk-test-lod-pinned", width=W, height=H, headless=True, vsync=False)
-    renderer = tp.VulkanRenderer(canvas, flush_frames=1)
-    skip_without_ray_tracing(renderer)                    # its levels are BLAS builds
-    scene, cam = make_scene()
-    ball = tp.Mesh(tp.SphereGeometry(0.5, 384, 384), tp.MeshStandardMaterial())
-    ball.position.set(-1.2, 0.0, 0.0)
-    scene.add(ball)
-    try:
-        ready_at = None
-        for i in range(40):
-            renderer.sim_time = i / 60.0
-            renderer.render(scene, cam)
-            stats = renderer.auto_lod_stats
-            assert stats["chains_queued"] == 0, f"frame {i} ended with a chain still in the worker"
-            if ready_at is None and stats["chains_ready"] == 1:
-                ready_at = i
-        assert ready_at is not None, "the sphere never got a chain"
-    finally:
-        renderer.sim_time = None
-
-
-def test_auto_lod_opt_out_queues_no_chain():
-    """Object3D.auto_lod = False opts a mesh out of the automatic LOD: it draws at
-    full detail and no chain is simplified for its geometry on its account. A
-    streamed world whose cells pick their own detail (the pine forest's floor
-    plants, InstancedMeshes) must not pay the worker for chains it never draws;
-    until 2026-10-20 the flag had no binding. Three dense geometries of their
-    own: a plain mesh (gets its chain), the same opted out and an InstancedMesh
-    opted out (neither does). The pinned clock makes every queued chain land
-    inside the frames rendered, so chains_ready counts every one queued."""
-    canvas = tp.Canvas("vk-test-lod-optout", width=W, height=H, headless=True, vsync=False)
-    renderer = tp.VulkanRenderer(canvas, flush_frames=1)
-    skip_without_ray_tracing(renderer)                    # its levels are BLAS builds
-    scene, cam = make_scene()
-    on = tp.Mesh(tp.SphereGeometry(0.4, 384, 384), tp.MeshStandardMaterial())
-    on.position.set(-1.2, 0.0, 0.0)
-    assert on.auto_lod, "auto_lod is on by default"
-    off = tp.Mesh(tp.SphereGeometry(0.4, 384, 383), tp.MeshStandardMaterial())
-    off.auto_lod = False
-    inst = tp.InstancedMesh(tp.SphereGeometry(0.2, 300, 300), tp.MeshStandardMaterial(), 3)
-    for i in range(3):
-        inst.set_matrix_at(i, tp.Matrix4().make_translation(0.9 + 0.45 * i, 0.0, 0.0))
-    inst.instance_matrix_needs_update()
-    inst.auto_lod = False
-    assert not off.auto_lod and not inst.auto_lod
-    for m in (on, off, inst):
-        scene.add(m)
-    try:
-        for i in range(40):
-            renderer.sim_time = i / 60.0
-            renderer.render(scene, cam)
-        stats = renderer.auto_lod_stats
-        assert stats["chains_queued"] == 0
-        assert stats["chains_ready"] == 1, f"{stats['chains_ready']} chains: the opted-out meshes got one too"
-    finally:
-        renderer.sim_time = None
-
-
 def test_admitted_says_when_a_hidden_mesh_can_be_shown_for_free(vk_renderer):
     """renderer.admitted(mesh): whether a mesh's admission has landed, so that a
     streamed world can show a prefetched cell once it costs nothing to show. A
@@ -897,58 +919,6 @@ def test_domain_randomisation_swaps_are_slot_edits(vk_renderer):
     assert s1["structural_rebuilds"] == s0["structural_rebuilds"], "a reset rebuilt the scene"
     assert s1["swap_edits"] - s0["swap_edits"] >= 100 * 50
     assert s1["textures_pruned"] - s0["textures_pruned"] >= 98 * 50, "the replaced textures were not freed"
-
-
-def test_auto_lod_chain_lands_without_a_wait_when_the_replayable_schedule_is_off():
-    """The same sphere under the same pinned clock with replayable_lod_schedule
-    off: what a window game wants, which pins sim_time for its TAA and animation
-    timing and would otherwise pay each chain's generation time inside render()
-    (the dune buggy's race start: one ~600 ms frame). Nothing waits, so frames
-    end with the job still in the worker, and the chain lands when the worker is
-    done, as on the wall clock. drain_wait_ms (the time render() spent waiting
-    for the worker) stays 0. The control: a second sphere with the schedule back
-    on waits, and no frame ends with its job outstanding."""
-    canvas = tp.Canvas("vk-test-lod-unscheduled", width=W, height=H, headless=True, vsync=False)
-    renderer = tp.VulkanRenderer(canvas, flush_frames=1)
-    skip_without_ray_tracing(renderer)
-    assert renderer.replayable_lod_schedule is True       # the default replays
-    scene, cam = make_scene()
-    ball = tp.Mesh(tp.SphereGeometry(0.5, 384, 384), tp.MeshStandardMaterial())
-    ball.position.set(-1.2, 0.0, 0.0)
-    scene.add(ball)
-    frame = 0
-
-    def step():
-        nonlocal frame
-        renderer.sim_time = frame / 60.0
-        renderer.render(scene, cam)
-        frame += 1
-        return renderer.auto_lod_stats
-
-    try:
-        renderer.replayable_lod_schedule = False
-        assert renderer.replayable_lod_schedule is False
-        outstanding = 0
-        t0 = time.perf_counter()
-        stats = step()
-        while stats["chains_ready"] < 1 and time.perf_counter() - t0 < 60.0:
-            outstanding += stats["chains_queued"] > 0
-            stats = step()
-        assert stats["chains_ready"] == 1, "the sphere's chain never landed"
-        assert outstanding > 0, "every frame ended with the job taken: nothing showed the wait was gone"
-        assert stats["drain_wait_ms"] == 0.0
-
-        renderer.replayable_lod_schedule = True
-        ball2 = tp.Mesh(tp.SphereGeometry(0.5, 384, 384), tp.MeshStandardMaterial())
-        ball2.position.set(1.2, 0.0, 0.0)
-        scene.add(ball2)
-        for _ in range(40):
-            stats = step()
-            assert stats["chains_queued"] == 0, f"frame {frame - 1} ended with a chain still in the worker"
-        assert stats["chains_ready"] == 2, "the second sphere never got a chain"
-        assert stats["drain_wait_ms"] > 0.0
-    finally:
-        renderer.sim_time = None
 
 
 def test_aov_shapes(vk_renderer):
@@ -2345,6 +2315,61 @@ def test_frame_interop_rejects_a_stale_view(vk_frames):
         FrameTensors(renderer, 9999, ("depth",))
     with pytest.raises(ValueError):
         FrameTensors(renderer, 0, ("not_a_channel",))
+
+
+@needs_cuda_torch
+def test_frame_interop_inside_the_frame_is_that_frame(vk_canvas, vk_renderer):
+    """sync_frame_interop() inside the animate body finishes the frame, so the
+    tensors hold what was just rendered; it waited for the frame before. Right
+    after arming they hold zeros: only a later render() copies into them."""
+    from threepp.torch_frames import FrameTensors
+
+    scene, cam = make_scene()
+    vk_renderer.render(scene, cam)
+    with FrameTensors(vk_renderer, 0, ("color", "depth")) as frames:
+        assert not frames.depth.any() and not frames.color.any()
+        for _ in range(2):
+            vk_renderer.render(scene, cam)
+        cam.position.set(-3.0, 0.5, 1.0)
+        cam.look_at(0, 0, 0)
+        got = {}
+
+        def render_then_sync():
+            vk_renderer.render(scene, cam)
+            assert frames.sync()
+            got["depth"] = frames.depth.cpu().numpy().copy()
+
+        assert vk_canvas.animate_once(render_then_sync)
+        np.testing.assert_array_equal(got["depth"], _host_aov(vk_renderer, "depth", 0))
+
+
+@pytest.mark.parametrize("call", ["disable", "enable again"])
+def test_frame_interop_can_be_changed_inside_the_frame(vk_canvas, vk_renderer, call):
+    """The open frame has recorded copies into the exported buffers, so freeing
+    them there (disable, or arming again) submits that frame first. It used to
+    leave an invalid command buffer behind, and its submit lost the device."""
+    scene, cam = make_scene()
+    vk_renderer.render(scene, cam)
+    if not vk_renderer.enable_frame_interop(0, ["depth"]):
+        pytest.skip("no external-memory support")
+    try:
+        vk_renderer.render(scene, cam)
+        errors = tp.vulkan_validation_error_count()
+
+        def render_then_change():
+            vk_renderer.render(scene, cam)
+            if call == "disable":
+                vk_renderer.disable_frame_interop(0)
+            else:
+                assert vk_renderer.enable_frame_interop(0, ["depth"])
+
+        assert vk_canvas.animate_once(render_then_change)
+        for _ in range(3):
+            vk_renderer.render(scene, cam)
+        assert vk_renderer.read_pixels().any()
+        assert tp.vulkan_validation_error_count() == errors
+    finally:
+        vk_renderer.disable_frame_interop(0)
 
 
 def test_probe_cascades_follow_the_camera_and_keep_their_slots(vk_renderer):

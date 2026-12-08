@@ -22,11 +22,12 @@ namespace threepp::vulkan {
         if (pipelineLayout_) vkDestroyPipelineLayout(d, pipelineLayout_, nullptr);
         if (dsLayout_)       vkDestroyDescriptorSetLayout(d, dsLayout_, nullptr);
         if (descPool_)       vkDestroyDescriptorPool(d, descPool_, nullptr);
+        destroyBuffer(ctx_.allocator(), placeholder_);
     }
 
     void SkinningPipeline::createPipeline() {
-        // Set-0 layout: 7 storage buffers.
-        std::array<VkDescriptorSetLayoutBinding, 7> sb{};
+        // Set-0 layout: kBindingCount storage buffers.
+        std::array<VkDescriptorSetLayoutBinding, kBindingCount> sb{};
         for (uint32_t i = 0; i < sb.size(); ++i) {
             sb[i].binding         = i;
             sb[i].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -40,11 +41,11 @@ namespace threepp::vulkan {
         check(vkCreateDescriptorSetLayout(ctx_.device(), &slci, nullptr, &dsLayout_),
               "vkCreateDescriptorSetLayout(skinning)");
 
-        // Pipeline layout: set 0 + push constant (vertexCount as u32).
+        // Pipeline layout: set 0 + push constant (vertexCount, morphActiveCount as u32).
         VkPushConstantRange pcRange{};
         pcRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         pcRange.offset     = 0;
-        pcRange.size       = sizeof(uint32_t);
+        pcRange.size       = 2 * sizeof(uint32_t);
 
         VkPipelineLayoutCreateInfo plci{};
         plci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -66,7 +67,7 @@ namespace threepp::vulkan {
         // until the pool exhausts on repeated remove/re-add.
         VkDescriptorPoolSize ps{};
         ps.type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        ps.descriptorCount = kMaxSkinnedMeshes * kBoneSlots * 7;
+        ps.descriptorCount = kMaxSkinnedMeshes * kBoneSlots * kBindingCount;
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         dpci.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -75,6 +76,11 @@ namespace threepp::vulkan {
         dpci.pPoolSizes    = &ps;
         check(vkCreateDescriptorPool(ctx_.device(), &dpci, nullptr, &descPool_),
               "vkCreateDescriptorPool(skinning)");
+
+        // Never read (see placeholderBuffer), so never written either.
+        placeholder_ = createBuffer(ctx_.allocator(), ctx_.device(), 16,
+                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                    VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
     }
 
     VkDescriptorSet SkinningPipeline::allocateMeshDescriptorSet() {
@@ -111,12 +117,14 @@ namespace threepp::vulkan {
 
     void SkinningPipeline::recordDispatch(VkCommandBuffer cb,
                                           VkDescriptorSet ds,
-                                          uint32_t        vertexCount) {
+                                          uint32_t        vertexCount,
+                                          uint32_t        morphActiveCount) {
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 pipelineLayout_, 0, 1, &ds, 0, nullptr);
+        const uint32_t pc[2] = {vertexCount, morphActiveCount};
         vkCmdPushConstants(cb, pipelineLayout_,
                            VK_SHADER_STAGE_COMPUTE_BIT,
-                           0, sizeof(vertexCount), &vertexCount);
+                           0, sizeof(pc), pc);
         const uint32_t gx = (vertexCount + 63u) / 64u;
         vkCmdDispatch(cb, gx, 1u, 1u);
     }

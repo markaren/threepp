@@ -1,10 +1,9 @@
 # geodata — generated region packs (not tracked)
 
-This folder holds **region packs**: real-world terrain + road data that the
-Norway terrain viewer ([`norway_terrain`](../examples/extras/terrain/norway_terrain.cpp),
-through `terrain::GeoTerrainPack`) loads at runtime. The packs are **not committed**
+This folder holds **region packs**: real-world terrain + road data that
+`terrain::GeoTerrainPack` and `terrain::GeoScene` load at runtime. The packs are **not committed**
 — each is ~64 MB of raw elevation data (`.gitignore` keeps only this README).
-Generate them locally before running the viewer.
+Generate them locally before using them.
 
 ## Generate
 
@@ -38,11 +37,12 @@ world x = east, z = −north.
 
 ## Use
 
-The viewer defaults to `geodata/aalesund`. Point it elsewhere with a path
-argument or the `THREEPP_REGION_PACK` environment variable:
+`terrain::GeoScene` takes a pack directory; the Vulkan AOV audit's terrain
+scene runs on the Norddalsfjorden pack:
 
 ```
-norway_terrain [<pack-dir>]      # viewer  (or env THREEPP_REGION_PACK)
+python scripts/geodata/fetch_norway_terrain.py --center 62.28428672700424,7.27893000198078 --size 4000 --res 1 --canopy --preview --name norddal
+vulkan_aov_audit --scene fjord --terrain geodata/norddal
 ```
 
 ## Attribution & licensing

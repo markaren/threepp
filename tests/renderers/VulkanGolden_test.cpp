@@ -45,6 +45,7 @@
 #include "threepp/objects/Ocean.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/textures/DataTexture.hpp"
+#include "threepp/renderers/vulkan/DisplacedNormals.hpp"
 #include "threepp/renderers/vulkan/EdgeRefine.hpp"
 
 #include "capture_util.hpp"// examples/libs (shared via target include dir)
@@ -249,11 +250,12 @@ namespace {
         return tex;
     }
 
-    // A matte plane over the height field, its normals left at the
-    // undisplaced +Y (three.js's displacementMap moves positions only, and the
-    // Vulkan plan keeps the shading normal for the normal map). `onCpu`
-    // displaces the vertices here, which is the reference; otherwise the
-    // material's displacementMap is set and the renderer must do it.
+    // A matte plane over the height field. The renderer shades a displaced mesh
+    // with normals recomputed from its displaced triangles
+    // (vulkan::displacedNormals, one implementation for both), so a relief has
+    // a lit side and a dark side. `onCpu` displaces the vertices and recomputes
+    // the normals here, which is the reference; otherwise the material's
+    // displacementMap is set and the renderer must do both.
     std::shared_ptr<Mesh> displacedPlane(const std::shared_ptr<DataTexture>& tex, bool onCpu) {
         auto geom = PlaneGeometry::create(kDispSize, kDispSize, kDispTex - 1, kDispTex - 1);
         auto mat = matte(Color(0.62f, 0.6f, 0.56f), 0.85f);
@@ -261,12 +263,18 @@ namespace {
             const auto& data = tex->image().data<unsigned char>();
             auto& pos = geom->getAttribute<float>("position")->array();
             const auto& uv = geom->getAttribute<float>("uv")->array();
+            const std::vector<float> flat = pos;
             for (size_t k = 0; k < pos.size() / 3; ++k) {
                 const int i = std::min(static_cast<int>(uv[k * 2] * kDispTex), kDispTex - 1);
                 const int j = std::min(static_cast<int>(uv[k * 2 + 1] * kDispTex), kDispTex - 1);
                 const float h = data[(j * kDispTex + i) * 4] / 255.f;
                 pos[k * 3 + 2] += h * kDispScale + kDispBias;// object-space normal is +Z
             }
+            auto& nrm = geom->getAttribute<float>("normal")->array();
+            const auto& gi = geom->getIndex()->array();
+            std::vector<float> shaded;
+            vulkan::displacedNormals(flat.data(), pos.data(), nrm.data(), pos.size() / 3, gi.data(), gi.size(), shaded);
+            nrm = shaded;
         } else {
             mat->displacementMap = tex;
             mat->displacementScale = kDispScale;
@@ -274,7 +282,6 @@ namespace {
         }
         auto m = Mesh::create(geom, mat);
         m->rotation.x = -math::PI / 2.f;
-        m->autoLod = false;// the reference is the full-resolution relief
         return m;
     }
 
@@ -290,7 +297,6 @@ namespace {
         auto mat = matte(Color(0.62f, 0.6f, 0.56f), 0.85f);
         auto m = Mesh::create(geom, mat);
         m->rotation.x = -math::PI / 2.f;
-        m->autoLod = false;
         if (!onCpu) {
             mat->displacementMap = tex;
             mat->displacementScale = kDispScale;
@@ -319,11 +325,15 @@ namespace {
         const auto& data = tex->image().data<unsigned char>();
         auto& pos = attrs[0].data;
         const auto& uv = attrs[2].data;
+        const std::vector<float> flat = pos;
         for (size_t k = 0; k < pos.size() / 3; ++k) {
             const int i = std::min(static_cast<int>(std::floor(uv[k * 2] * kDispTex)), kDispTex - 1);
             const int j = std::min(static_cast<int>(std::floor(uv[k * 2 + 1] * kDispTex)), kDispTex - 1);
             pos[k * 3 + 2] += data[(j * kDispTex + i) * 4] / 255.f * kDispScale + kDispBias;// normal +Z
         }
+        std::vector<float> shaded;
+        vulkan::displacedNormals(flat.data(), pos.data(), attrs[1].data.data(), pos.size() / 3, idx.data(), idx.size(), shaded);
+        attrs[1].data = std::move(shaded);
         auto out = BufferGeometry::create();
         out->setAttribute("position", FloatBufferAttribute::create(std::move(attrs[0].data), 3));
         out->setAttribute("normal", FloatBufferAttribute::create(std::move(attrs[1].data), 3));
@@ -331,7 +341,6 @@ namespace {
         out->setIndex(std::vector<unsigned int>(idx.begin(), idx.end()));
         auto r = Mesh::create(out, mat);
         r->rotation.x = -math::PI / 2.f;
-        r->autoLod = false;
         return r;
     }
 
@@ -382,6 +391,11 @@ int main(int argc, char** argv) {
     // feature isn't built in.
     renderer.setDlss(false);
     renderer.setFsr(false);
+    // The references are the standard path's pictures. A mesh of virtualized_min_triangles or more draws from its
+    // cluster cut instead, up to a pixel off its own triangles (by design, not the same picture): displace_reference's
+    // plane of 130 000 triangles is one, and it is the ground truth displace_map is held to. The cluster path has its
+    // own tests (python/tests/test_virtualized_geometry.py).
+    renderer.setVirtualizedGeometry(false);
     renderer.toneMapping = ToneMapping::ACESFilmic;
     renderer.toneMappingExposure = 1.0f;
     renderer.setClearColor(Color(0.f, 0.f, 0.f));

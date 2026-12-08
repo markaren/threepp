@@ -51,7 +51,9 @@ jobs:
       # only who ships the library differs. The X11 dev headers stay, since that is
       # what vcpkg builds glfw3 against. python3-dev is CPython's Development.Embed:
       # the editor's scripting tests exist only if CMake finds it, so it is declared
-      # rather than left to the runner image.
+      # rather than left to the runner image. The generated locale is for the
+      # tests that switch LC_NUMERIC to a comma decimal point
+      # (GLNumericLocale_test, EditorConfigCodec_test): without one they skip.
       - name: Install prerequisites
         run: |
           sudo apt-get update && sudo apt-get install -y \
@@ -63,7 +65,9 @@ jobs:
           ninja-build \
           libgl1-mesa-dri \
           python3-dev \
+          locales \
           xvfb
+          sudo locale-gen de_DE.UTF-8
 
       - name: Checkout vcpkg
         run: |
@@ -157,7 +161,9 @@ jobs:
           libglfw3 \
           libglfw3-dev \
           libgl1-mesa-dri \
+          locales \
           xvfb
+          sudo locale-gen de_DE.UTF-8
 
       - name: Configure and build (ASan + UBSan)
         run: |

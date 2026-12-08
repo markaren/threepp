@@ -83,7 +83,9 @@ namespace threepp {
         // Per-entry bone-dirty bits. SkinnedMesh poses change without
         // touching the SkinnedMesh's worldMatrix, so the matrix-fingerprint
         // misses them. We compare current Skeleton::boneMatrices against
-        // the cached prevBoneMats for each known SkinnedMesh; first-time
+        // the cached prevBoneMats for each known SkinnedMesh (and, for one
+        // with morph targets, its morphTargetInfluences against
+        // prevInfluences); first-time
         // skinned meshes mark dirty so the structural-rebuild path skins
         // before its first ray trace. Gated on the cached isSkinned flag
         // so non-skinned entries skip the type probe entirely.
@@ -108,8 +110,8 @@ namespace threepp {
 
         // Morphed meshes — dirty when morphTargetInfluences changed.
         // Skinned meshes that also carry morph targets are handled by the
-        // bone path above (GPU-skinned BLAS rebuild) so we skip them
-        // here. Both predicates come from the cached fingerprint flags;
+        // bone path above (skinning.comp blends them before the skin) so we
+        // skip them here. Both predicates come from the cached fingerprint flags;
         // the getMorphAttributes hash lookup + SkinnedMesh dynamic_cast
         // used to run for every entry every frame.
         std::vector<bool> entryMorphDirty;

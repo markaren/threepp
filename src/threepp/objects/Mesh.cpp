@@ -90,7 +90,8 @@ namespace {
                             Vector3 _tempB;
                             Vector3 _tempC;
 
-                            for (unsigned i = 0, il = morphPosition->size(); i < il; i++) {
+                            // the object may carry fewer influences than there are targets
+                            for (unsigned i = 0, il = std::min(morphPosition->size(), morphInfluences.size()); i < il; i++) {
 
                                 float influence = morphInfluences[i];
 

@@ -13,6 +13,8 @@
 // The rotor downwash block (downwash.glsl), reached by device address.
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
 #include "vulkan_shared.h"
 
@@ -37,6 +39,9 @@
 #include "raster_camera_ubo.glsl"
 #include "downwash.glsl"
 #include "motion_prev_depth.glsl"// motionPackPrevDepth: outMotion.ba
+#include "hair_strand.glsl"// hairEncodeStrand: a hair card's strand in outUv.a
+#include "skin_profile.glsl"// skinPackOcclusionCurvature: a skin pixel's curvature in outUv.a
+#include "ocean_shore_wet.glsl"// the ground the sea wets
 
 layout(set = 0, binding = 2, scalar) readonly buffer GbufMatBuf {
     MaterialDesc gbufMats[];
@@ -101,7 +106,9 @@ layout(location = 2) out uvec4 outIds;
 // textureLod. Without this, ray-traced hits (reflection/GI bounces have no
 // implicit derivatives) would snap to mip 0 and per-frame texture shimmer
 // would survive TAA at the deferred pass's 1-2 spp/frame sample count.
-// .a = material occlusion, 1 - ao of the aoMap (0 = open; see main()).
+// .a = material occlusion, 1 - ao of the aoMap (0 = open; see main()). A hair
+// card keeps its strand there instead, a skin pixel its curvature beside the
+// occlusion (skin_profile.glsl).
 layout(location = 3) out vec4 outUv;
 
 // Attachment 4: albedo + metalness (rgba8 unorm). .rgb = linear base colour
@@ -195,7 +202,7 @@ DetailLattice detailLatticeSetup(vec2 duv, vec2 g1, vec2 g2) {
 #define DETAIL_HASH(p) fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453)
 
 // The same offset from an exact integer hash of the integer lattice id
-// (VulkanRenderer::setStochasticTilingIntegerHash, cam.prevJitter.z bit 1).
+// (VulkanRenderer::setStochasticTilingIntegerHash, cam.prevJitter.z bit 0).
 // DETAIL_HASH flips to an unrelated value on a one-ulp change of its argument,
 // and the compiler is free to round one vertex's argument differently in the
 // two triangles that share it (it may fold the + (1, 0) of `baseId + vec2(1,
@@ -224,7 +231,7 @@ uint gbufCamFlags() {
 // (albedo), or .xy + .a (normal deviation + roughness modulation).
 vec4 detailStochastic(int idx, vec2 duv, DetailLattice lt) {
     vec2 o1, o2, o3;
-    if ((gbufCamFlags() & 2u) != 0u) {
+    if ((gbufCamFlags() & 1u) != 0u) {
         o1 = detailHashExact(lt.v1);
         o2 = detailHashExact(lt.v2);
         o3 = detailHashExact(lt.v3);
@@ -382,6 +389,14 @@ void main() {
     // because dFdx/dFdy must be called from non-divergent control flow.
     const vec2 duvx = dFdx(vUv);
     const vec2 duvy = dFdy(vUv);
+    // A hair card's strand (hair_strand.glsl) is dP/dv, from these and the
+    // position's derivatives, taken here for the same reason.
+    const vec3 hairDpx = dFdx(vWorldPos);
+    const vec3 hairDpy = dFdy(vWorldPos);
+    // A skin surface's curvature (skin_profile.glsl) is how fast the vertex
+    // normal turns per unit of length: its derivatives over the position's.
+    const vec3 skinDnx = dFdx(vWorldNormal);
+    const vec3 skinDny = dFdy(vWorldNormal);
 
     // Normal map perturbation. TBN derived from screen-space derivatives:
     // (dpx, dpy) = world-space partial derivatives of position
@@ -408,45 +423,19 @@ void main() {
         m.albedo = tinted;
     }
     const bool isWater = (vFlags & 1u) != 0u;
-    // vMF/Toksvig normal-map specular AA (deferred raster G-buffer only;
-    // see project_deferred_shade_parity notes).
-    // A trilinear-minified normal-map tap's raw filtered vector is SHORTER
-    // than unit length in proportion to the sub-texel normal variance the mip
-    // already averaged away — that shortening is free, physically-grounded
-    // variance information a single re-normalized sample throws out. Recover
-    // it as a vMF concentration proxy (toksvigSigma2, below) and fold it into
-    // roughness so a highly minified high-frequency normal map shades with
-    // the stable pre-integrated lobe its pixel footprint actually spans,
-    // instead of re-aliasing every frame. Toggle packed into cam.prevJitter.z
-    // (see uploadRasterCameraUbo) — no descriptor change. Length MUST be
-    // taken from the raw `*2-1` tap, before the TBN perturbation / Z-
-    // reconstruction / normalize below destroy it.
-    //
-    // Measured on the dielectric_shimmer harness (rough dielectric sphere,
-    // high-frequency procedural normal map, jittered msaa=1): the roughness-
-    // widening term alone (kToksvigScale up to 1.0, the documented range)
-    // only recovers ~10-25% of the consecutive-frame |dLuma| (0.85 -> ~0.77),
-    // NOT the 5x target — this material is a dielectric (metalness 0), so
-    // Lambertian N.L dominates the pixel's radiance, and it is the shading
-    // NORMAL DIRECTION itself re-aliasing frame to frame (a different high-
-    // frequency texel under each jitter phase) that drives most of the
-    // measured delta, not specular lobe width. Confirmed by fully zeroing the
-    // tangent-plane perturbation (ns.xy = 0, geometric normal only): 0.85 ->
-    // 0.11, a 7.6x drop — i.e. the perturbation DIRECTION noise, not just its
-    // BRDF-visible width, is the dominant term for this stress texture.
-    // kNormalDampExp supplements the literal roughness formula with the
-    // additional damping actually needed to hit the harness's acceptance
-    // target; both terms are driven by the same measured nLen/sigma2 so a
-    // single physical quantity (vMF concentration) still gates everything,
-    // and both are no-ops at mip 0 (nLen ~= 1) by construction.
-    const bool toksvigOn = (gbufCamFlags() & 1u) != 0u;
-    float toksvigSigma2 = 0.0;
+
     // Running water (m.flow > 0) lays its normal map over world XZ below instead.
     if (m.normalTexIndex >= 0 && !isWater && m.flow <= 0.0) {
         const vec3 dpx = dFdx(vWorldPos);
         const vec3 dpy = dFdy(vWorldPos);
         const float det = duvx.x * duvy.y - duvy.x * duvx.y;
-        if (abs(det) > 1e-8) {
+        // Scale-free guard: the two derivative vectors must not run parallel, and must stand well
+        // above the fp32 rounding of vUv itself. An absolute floor on det used to drop the normal map
+        // near the camera on any big surface whose UVs span few units (a 400 m plane at UV 0..1 lost it
+        // closer than 12 m), because a pixel covers very little UV there.
+        const float duvLenX = length(duvx), duvLenY = length(duvy);
+        const float uvMag = max(1.0, max(abs(vUv.x), abs(vUv.y)));
+        if (abs(det) > 1e-5 * duvLenX * duvLenY && min(duvLenX, duvLenY) > 1e-6 * uvMag) {
             vec3 T = (dpx * duvy.y - dpy * duvx.y) / det;
             T = T - dot(T, N) * N;// Gram-Schmidt
             const float Tlen = length(T);
@@ -457,31 +446,6 @@ void main() {
                 const vec2 uvN = (m.uvTransformNormal * vec3(vUv, 1.0)).xy;
                 const vec3 nTap = texture(gbufAlbedoMaps[nonuniformEXT(nidx)], uvN).rgb * 2.0 - 1.0;
                 vec3 ns = nTap;
-                if (toksvigOn) {
-                    // Raw tap length, BEFORE normalScale/Z-reconstruction — at
-                    // mip 0 a unit-length source normal filters to length ~1
-                    // (no-op by construction); minified/averaged taps shrink.
-                    const float nLen = clamp(length(nTap), 1e-4, 1.0);
-                    toksvigSigma2 = (1.0 - nLen) / nLen;// vMF variance proxy (-> roughness, below)
-
-                    // Extra confidence-gated damping of the tangent-plane
-                    // perturbation itself (see comment block above for why
-                    // roughness alone isn't enough here). Strictly SHRINKS
-                    // the existing raw ns.xy (never rotates/renormalizes it —
-                    // renormalizing a near-zero vector was tried and measured
-                    // to amplify frame noise instead of suppressing it).
-                    // kNormalDampExp=32 calibrated on the harness's hiFreqNM
-                    // row (two operating points: renderScale 0.75 and 1.0) to
-                    // clear the >=5x consecutive-frame |dLuma| drop target at
-                    // every roughness column at scale 0.75 (6.8-11x measured)
-                    // and at all but the highest-roughness column at scale
-                    // 1.0 (4.9-9.4x measured; the 0.80-roughness column lands
-                    // just under 5x). pow(nLen,1)=nLen (the tap's own natural
-                    // length, i.e. no extra damping) was measured
-                    // insufficient (0.85->0.79 at scale 0.75).
-                    const float kNormalDampExp = 32.0;
-                    ns.xy *= pow(nLen, kNormalDampExp);
-                }
                 ns.xy *= m.normalScale;
                 ns.z = sqrt(max(0.0, 1.0 - dot(ns.xy, ns.xy)));
                 N = normalize(T * ns.x + B * ns.y + N * ns.z);
@@ -544,18 +508,12 @@ void main() {
     // vector. The win is band-limiting: screen-footprint mip selection filters
     // the normal field continuously, so adjacent tiles baked at different LOD
     // densities shade identically at their shared border, where per-vertex
-    // normals (finite-difference epsilon tied to tile resolution) jump. The
-    // raw tap length feeds the same vMF/Toksvig roughness fold as a regular
-    // normal map — minified terrain keeps a stable pre-integrated lobe.
+    // normals (finite-difference epsilon tied to tile resolution) jump.
     if (m.terrainNormalTexIndex >= 0 && !isWater) {
         const int ti = clamp(m.terrainNormalTexIndex, 0, int(kMaxMaterialTextures) - 1);
         const vec3 wTap = texture(gbufAlbedoMaps[nonuniformEXT(ti)], vUv).rgb * 2.0 - 1.0;
         const float wLen = length(wTap);
         if (wLen > 1e-3) {
-            if (toksvigOn) {
-                const float nLen = clamp(wLen, 1e-4, 1.0);
-                toksvigSigma2 = (1.0 - nLen) / nLen;
-            }
             N = wTap / wLen;
         }
     }
@@ -819,7 +777,8 @@ void main() {
     // Per-vertex color (material.vertexColors): vColor is white when the mesh
     // has no "color" attribute, so this multiply is a no-op then. Linear working
     // space — matches m.albedo.
-    const vec3 albedo = m.albedo * albedoSample * vColor;
+    // In the triangle view (cam bit 1) vColor is the drawn triangle's own colour and stands alone.
+    const vec3 albedo = (gbufCamFlags() & 2u) != 0u ? vColor : m.albedo * albedoSample * vColor;
 
     // glTF packs roughness in .g and metalness in .b; threepp's roughnessMap /
     // metalnessMap usually point at the same packed texture. Multiplicative —
@@ -867,25 +826,6 @@ void main() {
         if (terrainRoughReplace >= 0.0) roughness = terrainRoughReplace;
         roughness = clamp(roughness, 0.04, 1.0);
         metalness = clamp(metalness, 0.0,  1.0);
-
-        // Fold the vMF/Toksvig variance proxy into roughness BEFORE it is
-        // written to the G-buffer (outNormal.w), so every consumer — direct
-        // spec, env split-sum, reflections, and deferred_shade.comp's screen-
-        // space geometric spec-AA (which reads this same channel via nTap.w
-        // and widens further in quadrature) — inherits the pre-integrated
-        // lobe. kToksvigScale=0.4 is the documented v1 constant (0.25-0.5
-        // range); it stabilizes the SPECULAR contribution but, measured
-        // alone, only recovers a fraction of this harness's consecutive-
-        // frame delta for a dielectric — see the kNormalDampExp comment above
-        // (the normal-map application site) for why the direction-damping
-        // term carries most of the acceptance-gate result on this material.
-        // sqrt(...) keeps roughness (not roughness^2) as the widened
-        // quantity, matching roughMat's units downstream.
-        if (toksvigSigma2 > 0.0) {
-            const float kToksvigScale = 0.4;
-            const float a2 = roughness * roughness;
-            roughness = sqrt(clamp(a2 + kToksvigScale * toksvigSigma2, a2, 1.0));
-        }
     }
 
     // Rotor downwash rings (MeshStandardMaterial::ripples; threepp::Downwash):
@@ -935,6 +875,17 @@ void main() {
     if (m.roughness < 0.0) {
         albedoOut *= 1.0 - occlusion;
         occlusion = 0.0;
+    }
+
+    // The ground the sea wets (ocean_shore_wet.glsl): darker, and glossy where
+    // a film stands on it. Not the water itself, glass or an unlit surface, and
+    // metals keep their colour. Without an ocean the address is 0.
+    if (cam.shore.xy != uvec2(0u) && DECAL_PASS == 0u && roughness >= 0.0 && m.transmission <= 0.0) {
+        const vec2 wet = oceanShoreWet(packUint2x32(cam.shore.xy), vWorldPos, uintBitsToFloat(cam.shore.z));
+        if (wet.x > 0.0) {
+            albedoOut *= mix(1.0, kWetAlbedo, wet.x * (1.0 - metalness));
+            roughness = mix(roughness, min(roughness, kWetRough), wet.y);
+        }
     }
 
     // ── Alpha cutout / blend test. The
@@ -1022,6 +973,22 @@ void main() {
     const float fp2 = max(dot(duvx, duvx), dot(duvy, duvy));
     const float lodBias = 0.5 * log2(max(fp2, 1e-32));
 
+    // Hair cards: the strand in .a instead of the occlusion (hair_strand.glsl).
+    // dpx = Pu dux + Pv dvx and dpy = Pu duy + Pv dvy give
+    // Pv = (dpx duy - dpy dux) / (dvx duy - dvy dux); the strand runs from the
+    // root (high v) to the tip, -Pv, laid in the plane of the shading normal.
+    if (m.hair > 0.0) {
+        const float hDet   = duvx.y * duvy.x - duvy.y * duvx.x;
+        vec3        strand = (hairDpx * duvy.x - hairDpy * duvx.x) * (abs(hDet) > 1e-20 ? -1.0 / hDet : 0.0);
+        strand -= N * dot(strand, N);
+        occlusion = dot(strand, strand) > 1e-24 ? hairEncodeStrand(N, normalize(strand)) : 0.0;
+    }
+    // Skin: the curvature beside the occlusion in .a (skin_profile.glsl).
+    if (m.skin > 0.0) {
+        const float kappa = sqrt((dot(skinDnx, skinDnx) + dot(skinDny, skinDny)) /
+                                 max(dot(hairDpx, hairDpx) + dot(hairDpy, hairDpy), 1e-30));
+        occlusion = skinPackOcclusionCurvature(occlusion, kappa);
+    }
     outUv = vec4(vUv, lodBias, occlusion);
     // Running water: the deferred shade reads its foam coverage here (the material has no uv-mapped texture the
     // shade would sample with it)

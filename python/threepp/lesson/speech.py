@@ -1,5 +1,5 @@
-"""Narration: caption text as a TTS model should read it (`spoken`), read aloud by Kokoro
-(`Narration`), and a lesson's lines with their measured lengths, from which its captions
+"""Narration: caption text as a TTS model should read it (`spoken`), read aloud by Kokoro or
+by a voice cloned from a recording (`Narration`), and a lesson's lines with their measured lengths, from which its captions
 are laid out (`Speech`, `overruns`)."""
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 from types import MappingProxyType
 
 import numpy as np
@@ -42,20 +43,47 @@ def spoken(text, words=None):
     return t.replace(" ", " ")
 
 
+_PHONEME_LINK = re.compile(r"\[([^\]]+)\]\(/[^)]*/\)")      # Kokoro's [word](/phonemes/)
+
+
+def voice_profile(voice):
+    """The profile of a cloned voice, or None when `voice` is a Kokoro voice: the JSON file
+    <voice>.json in the folder THREEPP_VOICES names, else in ~/.threepp/voices. It holds
+    "python" (the interpreter of an environment with VoxCPM installed), "prompt_wav" and
+    "prompt_text" (a short recording of the speaker and exactly what it says; the voice
+    carries on from it, accent and rhythm included), and optionally "reference_wav" (a
+    longer recording of the same speaker), "denoise" (clean the recordings first, default
+    true), "env" (extra environment variables for the worker) and "words" (how this voice
+    should say a name, as in `spoken`)."""
+    folder = os.environ.get("THREEPP_VOICES") or os.path.join(os.path.expanduser("~"), ".threepp", "voices")
+    path = os.path.join(folder, voice + ".json")
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return dict(json.load(f), path=path)
+
+
 class Narration:
-    """Captions read aloud by Kokoro (offline neural TTS, hexgrad/Kokoro-82M), one clip per
-    caption, cached as WAV by (voice, speed, spoken text) so a re-render only synthesises the
-    lines that changed."""
+    """Captions read aloud, one clip per caption, cached as WAV by (voice, speed, spoken text)
+    so a re-render only synthesises the lines that changed. A voice is a Kokoro voice
+    (offline neural TTS, hexgrad/Kokoro-82M) unless a profile of that name exists (see
+    `voice_profile`): then the lines are read in the voice cloned from that profile's
+    recording, by VoxCPM2 in the profile's own Python environment. A cloned voice has no
+    `speed`, and Kokoro's [word](/phonemes/) links are read as the plain word."""
 
     RATE = 24000
 
     def __init__(self, voice="af_heart", speed=1.0, cache_dir="lesson_out/voice_cache", words=None):
         self.voice, self.speed, self.cache_dir, self.words = voice, speed, cache_dir, words
-        self._pipe = None
+        self._pipe = self._worker = None
+        self._clone = voice_profile(voice)
         os.makedirs(cache_dir, exist_ok=True)
 
     def _path(self, text):
-        say = spoken(text, self.words)
+        if self._clone:
+            say = _PHONEME_LINK.sub(r"\1", spoken(text, {**(self.words or {}), **self._clone.get("words", {})}))
+        else:
+            say = spoken(text, self.words)
         key = hashlib.sha1(f"{self.voice}|{self.speed}|{say}".encode("utf-8")).hexdigest()[:16]
         return say, os.path.join(self.cache_dir, f"{self.voice}_{key}.wav")
 
@@ -67,8 +95,9 @@ class Narration:
         return read_wav(path)[0]
 
     def word_times(self, text):
-        """[(word, start, end)] in seconds into the clip, as Kokoro aligned them (punctuation
-        dropped), so a picture can cut on a spoken word. Cached beside the clip's WAV."""
+        """[(word, start, end)] in seconds into the clip (punctuation dropped), so a picture can
+        cut on a spoken word: Kokoro's own alignment, or for a cloned voice the clip's
+        transcript laid onto the line. Cached beside the clip's WAV."""
         say, path = self._path(text)
         side = path[:-4] + ".words.json"
         if not os.path.isfile(side):
@@ -76,7 +105,41 @@ class Narration:
         with open(side, encoding="utf-8") as f:
             return [tuple(w) for w in json.load(f)]
 
+    def _synth_clone(self, say, path):
+        if self._worker is None:
+            env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}   # its own Python
+            env.update({"PYTHONIOENCODING": "utf-8", **self._clone.get("env", {})})
+            log = open(os.path.join(self.cache_dir, f"{self.voice}_worker.log"), "w", encoding="utf-8")
+            self._worker = subprocess.Popen(
+                [self._clone["python"], os.path.join(os.path.dirname(__file__), "clone_worker.py"), self._clone["path"]],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env, text=True, encoding="utf-8",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self._reply()                                    # the models are loaded
+        self._worker.stdin.write(json.dumps({"say": say, "wav": os.path.abspath(path), "rate": self.RATE}) + "\n")
+        self._worker.stdin.flush()
+        r = self._reply()
+        if not r.get("ok"):
+            raise RuntimeError(f"cloned voice {self.voice!r} failed on {say!r}: {r.get('error')}\n{r.get('trace', '')}")
+        if r["match"] < 0.9:
+            print(f"[narration] {self.voice}: check this line by ear, it was heard as {r['heard']!r}: {say!r}")
+
+    def _reply(self):
+        for line in self._worker.stdout:
+            if line.startswith("@@"):
+                return json.loads(line[2:])
+        raise RuntimeError(f"the cloned voice {self.voice!r} stopped; see "
+                           f"{os.path.join(self.cache_dir, self.voice + '_worker.log')}")
+
+    def close(self):
+        """Stop a cloned voice's worker (it also stops when this process ends)."""
+        if self._worker is not None:
+            self._worker.stdin.close()
+            self._worker.wait(timeout=30)
+            self._worker = None
+
     def _synth(self, say, path):
+        if self._clone:
+            return self._synth_clone(say, path)
         if self._pipe is None:
             try:
                 from kokoro import KPipeline

@@ -466,6 +466,7 @@ bool marchWaterReflect(vec3 origin, vec3 dir, float missLod, float envInt, bool 
         shade = aTap.rgb;// unlit
     } else {
         const vec3 diffInd = murkAmbient(sampleEnvDiffuse(N) + lights.ambient + hemiAmbient(N), P, N);
+        gShadingHit = true;// a hit, not this pixel's own surface: its lamps are those of its place (hit_lamps.glsl)
         shade = shadeDiffuseDirect(P, N, V, aTap.rgb, clamp(nTap.w, 0.04, 1.0), clamp(aTap.a, 0.0, 1.0),
                                    hm.emissive * hm.emissiveIntensity, doShadows, diffInd,
                                    hm.sheenColor, hm.sheenRoughness,
@@ -473,6 +474,7 @@ bool marchWaterReflect(vec3 origin, vec3 dir, float missLod, float envInt, bool 
                                    hm.iridescence, hm.iridescenceIOR, hm.iridescenceThicknessNm, seed,
                                    /*addEmissive=*/true,
                                    /*cheapHit=*/false);// the sun through the shadow map, not a stub ray
+        gShadingHit = false;
     }
     // The screen's edge: into the environment over the last 8 % of it.
     const vec2  eb   = min(sH, 1.0 - sH);
@@ -1212,17 +1214,46 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             }
         }
         }
+        // THE WATERLINE. Where the water is millimetres thick the ray above
+        // starts under the ground and meets nothing, which drew a thin line of
+        // deep water along every edge. There (and only on a miss over the
+        // shallows) look back up the ray from a little way down it: what stands
+        // between is the ground the water lies on.
+        if (!bottomHit && maxVis > 0.0 && fog.shoreAddr != uvec2(0u)) {
+            float wgt;
+            const float d = oceanShoreDepthAt(packUint2x32(fog.shoreAddr), P.xz, wgt);
+            if (wgt > 0.0 && d < 0.4) {
+                const float back = 0.2;
+                rayQueryEXT rq;
+                rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, kRayMaskAll,
+                                      P + dRef * back, 0.0, -dRef, back + 0.02);
+                while (rayQueryProceedEXT(rq)) {}
+                if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT &&
+                    geoms[rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)].foamAddress == 0ul) {
+                    const float t = rayQueryGetIntersectionTEXT(rq, true);
+                    uwOrigin  = P + dRef * (back - t - 0.03);
+                    dBot      = 0.03;
+                    bottomHit = true;
+                }
+            }
+        }
         if (bottomHit) {
             // doShadows=false in both media: water is opaque-masked for occlusion
             // queries (see vulkan_shared.h), so a shadow ray from the bottom would
             // read the surface overhead as a full occluder and render the floor
             // sun-black. cheapHits=false: the floor IS the subject, keep it sharp;
             // probeHitFill=false: probes cannot resolve the underwater cavity.
+            // (and passes any water: at the waterline the sheet lies within
+            // millimetres of the ground the ray is after)
+            gWetSubmerged   = true;
+            gTraceSkipWater = true;
             const vec3 bottom = traceRadiance(uwOrigin, dRef, /*doShadows=*/false,
                                               maxLod, 0.12 * maxLod, seed,
                                               /*cheapHits=*/false,
                                               /*probeHitFill=*/false,
                                               /*envInt=*/1.0);// transmitted, not IBL
+            gWetSubmerged   = false;
+            gTraceSkipWater = false;
             if (murkColumn) {
                 // murkSunCaustic on the hit's direct light is what the from-below
                 // primary gets too.
@@ -1837,6 +1868,7 @@ void traceGlassInterior(vec3 origin, vec3 dir, float maxLod, bool doShadows, ino
                 if (dot(n, -dir) < 0.0) n = -n;
                 const vec3 alb     = hitTex(hm.albedoTexIndex, hm.uvTransform, uv, hm.albedo);
                 const vec3 diffInd = sampleEnvDiffuse(n) + lights.ambient + hemiAmbient(n);
+                gShadingHit = true;// a hit, not this pixel's own surface: its lamps are those of its place (hit_lamps.glsl)
                 over  += overT * a * shadeDiffuseDirect(hitP, n, -dir, alb,
                                                         clamp(hm.roughness, 0.04, 1.0), clamp(hm.metalness, 0.0, 1.0),
                                                         hm.emissive * hm.emissiveIntensity,
@@ -1845,6 +1877,7 @@ void traceGlassInterior(vec3 origin, vec3 dir, float maxLod, bool doShadows, ino
                                                         dielectricF0(hm.ior, hm.specularIntensity, hm.specularColor),
                                                         hm.iridescence, hm.iridescenceIOR, hm.iridescenceThicknessNm, seed,
                                                         /*addEmissive=*/true, /*cheapHit=*/true);
+                gShadingHit = false;
                 overT *= (1.0 - a);
                 if (overT < 0.02) {// effectively solid — nothing left to transmit
                     blocked = true;

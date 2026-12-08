@@ -1,8 +1,8 @@
 // The raster-side camera block: what the G-buffer vertex and fragment
 // stages, the overlay depth pass, the particle-field G-buffer pass and the
 // occlusion cull read. Mirrors RasterCameraData in VulkanViewContext.hpp,
-// filled by uploadRasterCameraUbo: three mat4, then five 16-byte members;
-// std140, 272 bytes. This is the ONE declaration (until 2026-10-10 six shaders carried
+// filled by uploadRasterCameraUbo: three mat4, then six 16-byte members;
+// std140, 288 bytes. This is the ONE declaration (until 2026-10-10 six shaders carried
 // their own copies).
 //
 // Set, binding and instance name default to set 0, binding 0, `cam`. A
@@ -35,9 +35,8 @@ layout(set = RASTER_CAM_SET, binding = RASTER_CAM_BINDING) uniform RasterCameraU
                           // a (prev - curr) delta was tested there and rejected); .xy is
                           // kept for the deferred shade's hybrid reproject tap correction.
                           // .z = G-buffer switches as a small whole number: bit 0
-                          // the normal-map Toksvig toggle, bit 1 the stochastic
-                          // tiling's exact lattice hash. .w = frame counter
-                          // (alpha-hash decorrelation).
+                          // the stochastic tiling's exact lattice hash. .w = frame
+                          // counter (alpha-hash decorrelation).
     uvec4 downwash;       // .xy = this frame's DownwashGpu address (lo, hi), .z = its
                           // source count; all 0 = no downwash (gbuffer.frag)
     vec4 eye;             // .xyz = the camera's world position (gbuffer.frag: the
@@ -45,6 +44,9 @@ layout(set = RASTER_CAM_SET, binding = RASTER_CAM_BINDING) uniform RasterCameraU
     vec4 clipPlane;       // world plane (n, d): gl_ClipDistance[0] = dot(clipPlane,
                           // vec4(p, 1)) clips what lies under it. All zero (every
                           // view but the water's mirror) keeps everything.
+    uvec4 shore;          // .xy = the ocean's shore depth address (lo, hi), .z = its
+                          // rest level (float bits); all 0 = no shore (gbuffer.frag:
+                          // the ground the sea wets)
 } RASTER_CAM_NAME;
 
 #endif// RASTER_CAMERA_UBO_GLSL

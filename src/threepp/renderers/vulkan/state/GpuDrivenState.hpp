@@ -53,7 +53,6 @@ namespace threepp::vulkan::impl {
         // The frame's dispatch, filled by buildIndirectDrawData (primary view)
         // and uploaded by prepareDrawGen; drawGenActive_ gates the graph pass.
         std::vector<vulkan::DrawGen::SpanDesc> drawGenSpans_;
-        std::vector<vulkan::DrawGen::LodRow>   drawGenLodRows_;// the spans' auto-LOD levels
         uint32_t drawGenWork_   = 0;
         bool     drawGenActive_ = false;
         float    drawGenPlanes_[24]{};
@@ -77,7 +76,6 @@ namespace threepp::vulkan::impl {
         std::unique_ptr<vulkan::TlasGen> tlasGen_;
         bool gpuTlasGen_ = false;
         std::vector<vulkan::TlasGen::SpanDesc> tlasGenSpans_;
-        std::vector<uint64_t> tlasGenLodRows_;// the spans' auto-LOD level BLAS addresses
         uint32_t tlasGenWork_   = 0;
         bool     tlasGenActive_ = false;// this frame's refit carries GPU instances
         // The CPU/GPU split of the TLAS last built: a different one is a full

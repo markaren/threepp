@@ -295,6 +295,26 @@ namespace threepp::gltf {
 
         const std::vector<uint8_t>& resolveBuffer(int idx);
 
+        // Element `index` of the array `parent[key]`, or nullptr when there is no
+        // such array or the index lies outside it. Every index the document gives
+        // is looked up through here: json's non-const operator[] grows an array to
+        // reach an index past its end, and a negative int becomes a huge size_t.
+        static const json* element(const json& parent, const char* key, int index) {
+            const auto it = parent.find(key);
+            if (it == parent.end() || !it->is_array() || index < 0 ||
+                static_cast<size_t>(index) >= it->size()) return nullptr;
+            return &(*it)[static_cast<size_t>(index)];
+        }
+
+        // The same, for an element the load cannot go on without.
+        static const json& requiredElement(const json& parent, const char* key, int index) {
+            if (const json* e = element(parent, key, index)) return *e;
+            const auto it = parent.find(key);
+            const size_t size = it != parent.end() && it->is_array() ? it->size() : 0;
+            throw std::runtime_error(std::string("glTF: ") + key + " index " + std::to_string(index) +
+                                     " out of range [0, " + std::to_string(size) + ")");
+        }
+
         // A count, offset, length or stride read from the document. These are
         // non-negative integers by the schema, and they end up in pointer
         // arithmetic: a negative one read straight into a size_t becomes a
@@ -364,14 +384,8 @@ namespace threepp::gltf {
 
         const std::vector<uint8_t>& decodeMeshoptBV(int bvIdx);
 
-        // Accessors declared by the document (0 if the array is absent).
-        size_t accessorCount() const {
-            return gltf.contains("accessors") ? gltf["accessors"].size() : 0;
-        }
-
         bool accessorIndexValid(int accessorIdx) const {
-            return accessorIdx >= 0 &&
-                   static_cast<size_t>(accessorIdx) < accessorCount();
+            return element(gltf, "accessors", accessorIdx) != nullptr;
         }
 
         // Same check straight off a json value: a reference that isn't even
@@ -445,7 +459,7 @@ namespace threepp::gltf {
                 }
             }
 
-            const auto& acc = gltf["accessors"][accessorIdx];
+            const auto& acc = requiredElement(gltf, "accessors", accessorIdx);
             if (acc.contains("sparse")) {
                 const int lnc = nc;
                 applySparse(acc["sparse"], ct, nc,
@@ -486,6 +500,26 @@ namespace threepp::gltf {
         //  Image / Texture loading
         // -----------------------------------------------------------------------
 
+        // An image decoded ahead (prefetchImages), with the bytes it came from, until the first
+        // loadImageData asks for it.
+        struct PrefetchedImage {
+            std::vector<uint8_t> raw;
+            bool isEmbedded;
+            Image image;
+        };
+        std::unordered_map<int, PrefetchedImage> prefetchedImages;
+        // The first texture made from each image: another texture of the same image (a second sampler, or
+        // colour space) copies its pixels instead of decoding the file again.
+        std::unordered_map<int, std::shared_ptr<Texture>> imageTextures;
+
+        // The image a texture takes its pixels from, -1 for none; `dds` when it is MSFT_texture_dds's.
+        static int textureImageSource(const json& texDef, bool& dds);
+
+        // Decodes on ThreadPool::shared() the images the primitives' materials will ask for. Only a head
+        // start: what it leaves out, cannot read or cannot decode is loaded when asked for, with the
+        // warnings and errors that gives.
+        void prefetchImages();
+
         std::vector<uint8_t> loadImageBytes(int imageIdx, bool& isEmbedded);
 
         std::optional<Image> loadImageData(int imageIdx, std::vector<uint8_t>* embedded = nullptr);
@@ -516,6 +550,12 @@ namespace threepp::gltf {
                                      int primIdx, const json& prim) const;
 
         std::shared_ptr<Object3D> loadMesh(int meshIdx, bool hasSkin = false);
+
+        // Turns morphing on in the material of a primitive whose geometry has
+        // morph targets, as three.js r129's GLTFLoader does. A material other
+        // primitives share keeps it harmlessly: a geometry without targets
+        // does not morph.
+        static void enableMorphTargets(Material& material, const BufferGeometry& geometry);
 
         // -----------------------------------------------------------------------
         //  Node / Scene hierarchy

@@ -156,6 +156,51 @@ TEST_CASE("A scene saves and loads as one .tpz") {
 }
 
 
+TEST_CASE("A loaded archive saves the same bytes again") {
+
+    // The archive holds the texture's own file bytes. A loaded texture did not
+    // keep them, so the next save re-encoded its pixels as a PNG member under
+    // another name, and an open-then-save changed the file.
+    const auto dir = std::filesystem::temp_directory_path() / "threepp-scene-archive-resave-test";
+    std::filesystem::create_directories(dir);
+
+    const auto imageFile = dir / "rows.ppm";
+    {
+        std::ofstream out(imageFile, std::ios::binary | std::ios::trunc);
+        out << "P6\n2 2\n255\n";
+        const unsigned char rows[] = {
+                255, 0, 0, /**/ 255, 0, 0,
+                0, 0, 255, /**/ 0, 0, 255,
+        };
+        out.write(reinterpret_cast<const char*>(rows), sizeof(rows));
+    }
+
+    auto material = MeshStandardMaterial::create();
+    material->map = TextureLoader().load(imageFile);
+    REQUIRE(material->map != nullptr);
+
+    auto scene = Scene::create();
+    scene->add(Mesh::create(BoxGeometry::create(1, 2, 3), material));
+
+    const auto first = dir / "first.tpz";
+    const auto second = dir / "second.tpz";
+
+    ObjectExporter exporter;
+    exporter.save(*scene, first);
+
+    ObjectLoader loader;
+    auto loaded = loader.load(first);
+    REQUIRE(loaded != nullptr);
+    exporter.save(*loaded, second);
+
+    {
+        ZipReader archive(second);
+        CHECK(archive.has("images/" + material->map->uuid() + "-image.ppm"));
+    }
+    CHECK(fileBytes(first) == fileBytes(second));
+}
+
+
 TEST_CASE("A texture that came out of a .glb keeps the bytes it came in as") {
 
     // The texture with no file: a .glb carries its images inside itself, so the

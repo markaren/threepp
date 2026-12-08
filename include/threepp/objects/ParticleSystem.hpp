@@ -99,7 +99,16 @@ namespace threepp {
 
         void update(float dt);
 
+        // A clone is a new emitter with the same settings; it starts particles of
+        // its own when the source had been initialized.
+        void copy(const Object3D& source, bool recursive = true) override;
+
+        [[nodiscard]] bool isOwnPart(const Object3D& child) const override;
+
         ~ParticleSystem() override;
+
+    protected:
+        std::shared_ptr<Object3D> createDefault() override;
 
     private:
         struct Impl;

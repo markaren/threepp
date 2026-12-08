@@ -12,11 +12,15 @@
 // (closest-wins keeps thin foreground silhouettes in the near field
 // instead of averaging them away). CoC is stored in HALF-res pixel units
 // (×0.5) — the gather pass works entirely at half res.
+//
+// "Full res" is the colour's extent. The depth may be smaller: after DLSS ray
+// reconstruction the pass runs on the upscaled picture while the G-buffer depth
+// stays at the render extent (dof_depth.glsl reads it under a colour pixel).
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 #include "camera_ubo.glsl"// cam + viewDepth()
-layout(set = 0, binding = 1) uniform sampler2D depthTex;   // full res, reversed-Z
+layout(set = 0, binding = 1) uniform sampler2D depthTex;   // depth extent, reversed-Z
 layout(set = 0, binding = 2) uniform sampler2D sceneTex;   // full res, linear HDR
 layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D halfImg;// rgb + coc (half-res px)
 
@@ -26,7 +30,11 @@ layout(push_constant) uniform Pc {
     float focusDist; // S (m)
     float maxCoc;    // clamp, FULL-res px radius
     float _pad;
+    uint  depthW, depthH;          // the depth's extent
+    float depthShiftX, depthShiftY;// where this frame's jitter moved it (dof_depth.glsl)
 } pc;
+
+#include "dof_depth.glsl"
 
 float cocFullPx(float d) {
     return clamp(pc.cocScale * (d - pc.focusDist) / max(d, 1e-4), -pc.maxCoc, pc.maxCoc);
@@ -44,7 +52,7 @@ void main() {
     for (int i = 0; i < 4; ++i) {
         const ivec2 q = min(fp + ivec2(i & 1, i >> 1), mx);
         colorSum += texelFetch(sceneTex, q, 0).rgb;
-        dMin = min(dMin, viewDepth(texelFetch(depthTex, q, 0).x));
+        dMin = min(dMin, dofViewDepthAt(q));
     }
     const float coc = cocFullPx(dMin) * 0.5;// half-res pixel units
     imageStore(halfImg, hp, vec4(colorSum * 0.25, coc));

@@ -199,7 +199,7 @@ runs standalone too.
 | --- | --- |
 | [`examples/fireworks.py`](https://github.com/markaren/threepp/blob/master/python/examples/fireworks.py) | `FireworkShow`: a staggered firework display as one `ParticleField` plus a `PointLight` per shell, closed-form in the scene clock so any frame can be seeked. Run it for the show over water, replaying; orbit it live. Needs a Vulkan build + display. |
 | [`examples/rigs/drone_rig.py`](https://github.com/markaren/threepp/blob/master/python/examples/rigs/drone_rig.py) | `Drone` (attitude derived from the path), `Route` (authored legs, smoothed as a signal and held above terrain and canopy) and `FollowCamera` (precomputed and filtered the same way). Renderer-free smoke test. |
-| [`examples/rigs/usv_rig.py`](https://github.com/markaren/threepp/blob/master/python/examples/rigs/usv_rig.py) | A boat on the FFT ocean for any scene: `StripHull` (Bonjean-strip buoyancy and a 6-DOF rigid body, held by a soft DP or moved by a drive), the drives of the Mariner, the Otter X and the Otter (thrust, resistance, helm, actuator nodes, foam), `Wake` (hull footprint and Kelvin wake) and `Wash` (the propulsors' races, the hull's lane and the waves her weight makes, as sources of the ocean's wake field). Imports no renderer. |
+| [`examples/rigs/usv_rig.py`](https://github.com/markaren/threepp/blob/master/python/examples/rigs/usv_rig.py) | A boat on the FFT ocean for any scene: `StripHull` (Bonjean-strip buoyancy and a 6-DOF rigid body, held by a soft DP or moved by a drive), the drives of the Mariner, the Otter X and the Otter (thrust, resistance, helm, actuator nodes), `Footprint` (the water her hull displaces) and `Wash` (the propulsors' races and the hull's lane astern, as sources of the ocean's wake field). Imports no renderer. |
 | [`examples/rigs/evoque_rig.py`](https://github.com/markaren/threepp/blob/master/python/examples/rigs/evoque_rig.py) | The Range Rover Evoque for any scene: `Shell` (the model on four wheel rigs that turn, lamp materials, a paint; a box without the model) and `Car` (`PhysxVehicle` with the Evoque tuning under it, drawn between the last two physics steps), with the keyboard helm. `warp_mudsnow_drive.py` drives it. |
 
 **Inverse design** — an optimiser, not an animator, decides the shape.
@@ -372,7 +372,10 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   materials, lights and environment the frame renders; also
   `renderer.path_trace_begin()` / `path_trace_read()` for a session driven by
   your own render loop), and reads and writes PNGs with the standard library
-  alone.
+  alone. `threepp.post` does a film's per-pixel work on the GPU instead of in
+  NumPy (composite in linear light, grade, vignette, grain, fades, motion blur
+  from sub-frames; needs `warp-lang`): `fx = Post(renderer=renderer)`, then
+  after each render `fx.load()`, the passes, and `fx.read()` for the encoder.
   `threepp.lesson` is the experimental explainer-video toolkit (see below).
 
 Naming follows Python conventions (`snake_case` methods/properties), e.g.
@@ -429,6 +432,12 @@ pip install "threepp[narration]"   # Kokoro reads the captions aloud (Python 3.1
 
 On Python 3.13+, Kokoro installs only by hand; `Narration` prints the recipe. Never a plain
 `pip install kokoro`: it resolves to an old release that pins numpy 1.26.
+
+`--voice` picks the reader: a Kokoro voice (default `af_heart`), or a cloned voice. A profile
+`<name>.json` in the folder `THREEPP_VOICES` names (else `~/.threepp/voices`) points at a short
+recording of the speaker, its transcript, and the Python of an environment with VoxCPM2
+installed, and the lines are read in that voice. threepp gains no dependency for it;
+`voice_profile` in `threepp.lesson.speech` lists the profile's fields.
 
 ## Tests
 

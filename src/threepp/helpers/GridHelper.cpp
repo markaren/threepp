@@ -49,3 +49,8 @@ std::shared_ptr<GridHelper> GridHelper::create(unsigned int size, unsigned int d
 
     return std::shared_ptr<GridHelper>(new GridHelper(size, divisions, color1, color2));
 }
+
+std::shared_ptr<Object3D> GridHelper::createDefault() {
+
+    return create();
+}

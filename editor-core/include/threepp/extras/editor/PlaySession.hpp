@@ -25,6 +25,7 @@
 
 namespace threepp {
 
+    class Object3D;
     class Scene;
 
 }
@@ -98,6 +99,10 @@ namespace threepp::editor {
     private:
         void stopSessions();
 
+        // Every node of the play copy, held from Play to Stop: sessions cache raw
+        // node pointers from start() on, and a script or a session that deletes a
+        // node only detaches it. Declared first, so it outlives the sessions.
+        std::vector<std::shared_ptr<Object3D>> pinned_;
         std::vector<std::shared_ptr<PlaySession>> sessions_;
         State state_ = State::Stopped;
         float elapsed_ = 0.f;

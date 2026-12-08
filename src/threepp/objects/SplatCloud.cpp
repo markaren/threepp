@@ -465,42 +465,55 @@ void main() {
 // Object
 // ---------------------------------------------------------------------------
 
-SplatCloud::SplatCloud(SplatData data)
-    : Mesh(splatQuad(data.count()), RawShaderMaterial::create()),
-      data_(std::move(data)) {
+namespace {
 
-    std::string why;
-    if (!data_.validate(&why)) {
+    // Checked and normalised once; a cloud and its clones then only read it.
+    std::shared_ptr<const SplatData> preparedSplats(SplatData data) {
 
-        throw std::invalid_argument("SplatCloud: invalid SplatData (" + why + ")");
+        std::string why;
+        if (!data.validate(&why)) {
+
+            throw std::invalid_argument("SplatCloud: invalid SplatData (" + why + ")");
+        }
+
+        // The file's quaternions are arbitrary length; the covariance is only a
+        // rotation-times-scale if they are unit.
+        data.normalizeRotations();
+
+        return std::make_shared<const SplatData>(std::move(data));
     }
 
-    // The file's quaternions are arbitrary length; the covariance is only a
-    // rotation-times-scale if they are unit.
-    data_.normalizeRotations();
+}// namespace
+
+SplatCloud::SplatCloud(SplatData data)
+    : SplatCloud(preparedSplats(std::move(data))) {}
+
+SplatCloud::SplatCloud(std::shared_ptr<const SplatData> data)
+    : Mesh(splatQuad(data->count()), RawShaderMaterial::create()),
+      data_(std::move(data)) {
 
     // dynamic, not static: Material is a *virtual* base of ShaderMaterial, and
     // static_cast cannot walk down from a virtual base.
     splatMaterial_ = std::dynamic_pointer_cast<RawShaderMaterial>(material());
-    splatMaterial_->vertexShader = vertexShaderSource();
-    splatMaterial_->fragmentShader = fragmentShaderSource();
+    splatMaterial()->vertexShader = vertexShaderSource();
+    splatMaterial()->fragmentShader = fragmentShaderSource();
 
     // transparent = true is not cosmetic: GLState disables blending outright for
     // Blending::Normal on an opaque material, and every splat past the first
     // would overwrite instead of blending.
-    splatMaterial_->transparent = true;
-    splatMaterial_->depthTest = true;
-    splatMaterial_->depthWrite = false;
-    splatMaterial_->side = Side::Double;
+    splatMaterial()->transparent = true;
+    splatMaterial()->depthTest = true;
+    splatMaterial()->depthWrite = false;
+    splatMaterial()->side = Side::Double;
 
     // The state-carrying uniforms get their defaults HERE, before any setter
     // can run — never in the lazy build below, which would overwrite whatever
     // setViewportSize / setDebugNonFinite recorded in the meantime.
-    splatMaterial_->uniforms["splatViewport"] = Uniform(Vector2(1.f, 1.f));
-    splatMaterial_->uniforms["splatNear"] = Uniform(0.1f);
-    splatMaterial_->uniforms["splatDebugNonFinite"] = Uniform(false);
-    splatMaterial_->uniforms["splatPointMix"] = Uniform(pointMix_);
-    splatMaterial_->uniforms["splatPointSigma"] = Uniform(pointSigmaPixels());
+    splatMaterial()->uniforms["splatViewport"] = Uniform(Vector2(1.f, 1.f));
+    splatMaterial()->uniforms["splatNear"] = Uniform(0.1f);
+    splatMaterial()->uniforms["splatDebugNonFinite"] = Uniform(false);
+    splatMaterial()->uniforms["splatPointMix"] = Uniform(pointMix_);
+    splatMaterial()->uniforms["splatPointSigma"] = Uniform(pointSigmaPixels());
 
     // The DATA TEXTURES are built LAZILY, on the first GL draw or update() —
     // see ensureGlResources. Only the GL path ever gets there, so on a Vulkan
@@ -511,7 +524,7 @@ SplatCloud::SplatCloud(SplatData data)
 
     // A splat's footprint reaches well past its centre, so the bounds are the
     // means dilated by 3 sigma. frustumCulled stays on: the sphere is honest.
-    const auto box = data_.computeBounds(3.f);
+    const auto box = data_->computeBounds(3.f);
     Sphere sphere;
     if (!box.isEmpty()) {
 
@@ -531,8 +544,8 @@ SplatCloud::SplatCloud(SplatData data)
         geometry_->boundingSphere = Sphere(Vector3{}, 0.f);
     }
 
-    depths_.resize(data_.count());
-    keys_.resize(data_.count());
+    depths_.resize(data_->count());
+    keys_.resize(data_->count());
     histogram_.resize(SORT_BUCKETS);
 
     // Safety net for callers who forget update(): the renderer has already
@@ -560,6 +573,38 @@ std::shared_ptr<SplatCloud> SplatCloud::create(SplatData data) {
     return std::make_shared<SplatCloud>(std::move(data));
 }
 
+std::shared_ptr<Object3D> SplatCloud::createDefault() {
+
+    return std::shared_ptr<SplatCloud>(new SplatCloud(data_));
+}
+
+void SplatCloud::copy(const Object3D& source, bool recursive) {
+
+    // The quad carries this cloud's own draw order and the material its own
+    // uniforms, so both stay.
+    const auto geometry = geometry_;
+    const auto materials = materials_;
+    Mesh::copy(source, recursive);
+    geometry_ = geometry;
+    materials_ = materials;
+
+    if (const auto cloud = dynamic_cast<const SplatCloud*>(&source)) {
+
+        setDebugNonFinite(cloud->debugNonFinite_);
+        setPointMix(cloud->pointMix_);
+        setPointSize(cloud->pointSize_);
+        submitRanges_ = cloud->submitRanges_;
+        lodTable_ = cloud->lodTable_;
+    }
+}
+
+RawShaderMaterial* SplatCloud::splatMaterial() {
+
+    if (auto current = std::dynamic_pointer_cast<RawShaderMaterial>(material())) splatMaterial_ = current;
+
+    return splatMaterial_.get();
+}
+
 void SplatCloud::ensureGlResources() {
 
     if (glResourcesBuilt_) return;
@@ -570,8 +615,8 @@ void SplatCloud::ensureGlResources() {
 
 void SplatCloud::buildTextures() {
 
-    const size_t n = data_.count();
-    const int coeffs = data_.coeffCount();
+    const size_t n = data_->count();
+    const int coeffs = data_->coeffCount();
 
     // Allocate the texture first and fill its pixels in place, rather than
     // filling a staging vector and handing it over. DataTexture::create takes
@@ -592,10 +637,10 @@ void SplatCloud::buildTextures() {
 
         for (size_t i = 0; i < n; ++i) {
 
-            texels[i * 4 + 0] = data_.means[i].x;
-            texels[i * 4 + 1] = data_.means[i].y;
-            texels[i * 4 + 2] = data_.means[i].z;
-            texels[i * 4 + 3] = data_.opacities[i];
+            texels[i * 4 + 0] = data_->means[i].x;
+            texels[i * 4 + 1] = data_->means[i].y;
+            texels[i * 4 + 2] = data_->means[i].z;
+            texels[i * 4 + 3] = data_->opacities[i];
         }
     }
 
@@ -607,7 +652,7 @@ void SplatCloud::buildTextures() {
         for (size_t i = 0; i < n; ++i) {
 
             float cov[6];
-            data_.computeCovariance(i, cov);
+            data_->computeCovariance(i, cov);
 
             const size_t t = i * 2 * 4;
             texels[t + 0] = cov[0];// xx
@@ -643,7 +688,7 @@ void SplatCloud::buildTextures() {
 
         for (size_t i = 0; i < n; ++i) {
 
-            const float* c = data_.shAt(i);
+            const float* c = data_->shAt(i);
             for (int k = 0; k < coeffs; ++k) {
 
                 const size_t t = (i * static_cast<size_t>(coeffs) + k) * 4;
@@ -654,13 +699,13 @@ void SplatCloud::buildTextures() {
         }
     }
 
-    auto& uniforms = splatMaterial_->uniforms;
+    auto& uniforms = splatMaterial()->uniforms;
     uniforms["splatMeanTex"] = Uniform(static_cast<Texture*>(meanTexture_.get()));
     uniforms["splatCovTex"] = Uniform(static_cast<Texture*>(covTexture_.get()));
     uniforms["splatShTex"] = Uniform(static_cast<Texture*>(shTexture_.get()));
     uniforms["splatTexWidth"] = Uniform(TEX_WIDTH);
     uniforms["splatShCoeffs"] = Uniform(coeffs);
-    uniforms["splatShDegree"] = Uniform(data_.shDegree);
+    uniforms["splatShDegree"] = Uniform(data_->shDegree);
     // splatViewport / splatNear / splatDebugNonFinite are NOT set here, and
     // that is a hard rule: they carry STATE (setViewportSize, update,
     // setDebugNonFinite), this function runs LAZILY on first GL use, and a
@@ -672,7 +717,7 @@ void SplatCloud::buildTextures() {
 
 std::size_t SplatCloud::cpuBytes() const {
 
-    std::size_t bytes = sizeof(*this) + data_.byteSize();
+    std::size_t bytes = sizeof(*this) + data_->byteSize();
 
     // The sorted index, which splatQuad allocates because the renderer needs the
     // attribute to exist before it walks the scene, and the counting-sort
@@ -705,26 +750,26 @@ std::size_t SplatCloud::cpuBytes() const {
 
 void SplatCloud::setViewportSize(int width, int height) {
 
-    splatMaterial_->uniforms["splatViewport"].setValue(
+    splatMaterial()->uniforms["splatViewport"].setValue(
             Vector2(static_cast<float>(std::max(1, width)), static_cast<float>(std::max(1, height))));
 }
 
 void SplatCloud::setDebugNonFinite(bool flag) {
 
     debugNonFinite_ = flag;
-    splatMaterial_->uniforms["splatDebugNonFinite"].setValue(flag);
+    splatMaterial()->uniforms["splatDebugNonFinite"].setValue(flag);
 }
 
 void SplatCloud::setPointMix(float mix) {
 
     pointMix_ = std::isfinite(mix) ? std::clamp(mix, 0.f, 1.f) : 0.f;
-    splatMaterial_->uniforms["splatPointMix"].setValue(pointMix_);
+    splatMaterial()->uniforms["splatPointMix"].setValue(pointMix_);
 }
 
 void SplatCloud::setPointSize(float pixels) {
 
     pointSize_ = std::isfinite(pixels) ? std::max(1.f, pixels) : 2.f;
-    splatMaterial_->uniforms["splatPointSigma"].setValue(pointSigmaPixels());
+    splatMaterial()->uniforms["splatPointSigma"].setValue(pointSigmaPixels());
 }
 
 float SplatCloud::pointSigmaPixels() const {
@@ -739,7 +784,7 @@ void SplatCloud::raycast(const Raycaster& raycaster, std::vector<Intersection>& 
     // matrix takes it to where the ray is. A cloud with no splats has radius 0
     // and is not clickable, which is the honest answer for something that draws
     // nothing.
-    if (!visible || data_.count() == 0) return;
+    if (!visible || data_->count() == 0) return;
 
     const auto& bounds = geometry_->boundingSphere;
     if (!bounds || bounds->radius <= 0.f) return;
@@ -775,14 +820,14 @@ void SplatCloud::update(Camera& camera) {
     camera.updateWorldMatrix(true, false);
     this->updateWorldMatrix(true, false);
 
-    splatMaterial_->uniforms["splatNear"].setValue(camera.nearPlane);
+    splatMaterial()->uniforms["splatNear"].setValue(camera.nearPlane);
 
     sortByDepth(camera);
 }
 
 void SplatCloud::sortByDepth(Camera& camera) {
 
-    const size_t n = data_.count();
+    const size_t n = data_->count();
     if (n == 0) return;
 
     Matrix4 modelView;
@@ -799,7 +844,7 @@ void SplatCloud::sortByDepth(Camera& camera) {
 
     for (size_t i = 0; i < n; ++i) {
 
-        const auto& m = data_.means[i];
+        const auto& m = data_->means[i];
         const float z = e[2] * m.x + e[6] * m.y + e[10] * m.z + e[14];
         depths_[i] = z;
         minZ = std::min(minZ, z);

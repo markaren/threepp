@@ -3,7 +3,10 @@
 // Runs between the shade/denoise (sceneHdr final) and the bloom pyramid /
 // PostComposite, so defocused highlights still bloom and tone-map as HDR.
 // Consumes the raster G-buffer depth, which the hybrid prepass rasterizes
-// for TAA anyway.
+// for TAA anyway. Under DLSS ray reconstruction a second instance runs on the
+// upscaled picture instead, after the evaluate (VulkanCoreRecord.cpp,
+// addUpscaleAndPostPasses): there the colour is at the display extent and the
+// depth at the render extent.
 //
 // Jimenez-style half-res scatter-as-gather (4 dispatches, ~fixed cost):
 //   1. dof_coc     — half-res prefilter + signed thin-lens CoC from depth
@@ -60,25 +63,33 @@ namespace threepp::vulkan {
         DofPass(const DofPass&) = delete;
         DofPass& operator=(const DofPass&) = delete;
 
-        // (Re)create the half-res scratch for `width × height` (render
-        // extent) if it changed, and (re)write every descriptor set. One
-        // view / buffer per frame-in-flight.
+        // (Re)create the half-res scratch for `width × height` (the extent of
+        // the colour it defocuses) if it changed, and (re)write every
+        // descriptor set. One view / buffer per frame-in-flight.
         struct ResizeInputs {
             const VkBuffer*    cameraUbos       = nullptr;// [framesInFlight]
             const VkImageView* depthPerFrame    = nullptr;// [framesInFlight] raster D32, read-only layout
-            const VkImageView* sceneHdrPerFrame = nullptr;// [framesInFlight] rgba16f GENERAL
+            const VkImageView* sceneHdrPerFrame = nullptr;// [framesInFlight] the colour, rgba16f GENERAL
         };
         void resize(uint32_t width, uint32_t height, const ResizeInputs& in);
 
         [[nodiscard]] bool valid() const { return half_.image != VK_NULL_HANDLE; }
 
         // Record the 5 dispatches and the barriers between them. width/height
-        // = the frame's region render extent; cocScale/focusDist/maxCocPx as
-        // documented above. The barriers against sceneHdr's producer and
-        // consumers are the render graph's, from declare().
+        // = the extent of the colour it defocuses (the region render extent,
+        // or the display extent after DLSS ray reconstruction);
+        // depthWidth/depthHeight = the depth's extent, when that differs (0:
+        // the colour's); depthShiftX/Y = where this frame's sub-pixel jitter
+        // moved the depth's content, in depth texels, x right and y down,
+        // when the colour has none (the upscaled picture). cocScale/focusDist/
+        // maxCocPx as documented above, in the colour's pixels. The barriers
+        // against the colour's producer and consumers are the render graph's,
+        // from declare().
         void record(VkCommandBuffer cb, uint32_t frame,
                     uint32_t width, uint32_t height,
-                    float cocScale, float focusDist, float maxCocPx);
+                    float cocScale, float focusDist, float maxCocPx,
+                    uint32_t depthWidth = 0, uint32_t depthHeight = 0,
+                    float depthShiftX = 0.f, float depthShiftY = 0.f);
 
         // Render-graph declaration of record: depth sampled, sceneHdr sampled
         // and read-modify-written, the scratch images read and written. The

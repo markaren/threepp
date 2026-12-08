@@ -36,7 +36,7 @@ namespace threepp::vulkan {
     inline constinit log::Category kLogRenderGraph{"vulkan.rendergraph"};
     // GPU memory: THREEPP_VK_MEMDUMP reports, transient pools, memory placement.
     inline constinit log::Category kLogMemory{"vulkan.memory"};
-    // Geometry, BLAS and TLAS builds, auto-LOD, skinning.
+    // Geometry, BLAS and TLAS builds, skinning.
     inline constinit log::Category kLogGeometry{"vulkan.geometry"};
     // displacementMap refinement.
     inline constinit log::Category kLogDisplacement{"vulkan.displacement"};

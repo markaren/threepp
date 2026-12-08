@@ -450,6 +450,7 @@ struct Canvas::Impl {
     std::vector<std::function<void(WindowSize)>> resizeListener;
     std::vector<std::function<void(int monitor)>> monitorChangesListener;
     std::function<void()> frameEndCallback_;
+    std::function<bool()> closeRequestCallback_;
     // Frame functions running: animateOnce() can be entered from inside one.
     int animateDepth_{0};
     // Content-area position and size (x, y, w, h) when setFullscreen(true)
@@ -817,9 +818,15 @@ struct Canvas::Impl {
 
         if (!window) initWindow(params_.graphicsApi_);
 
-        if (close_ || glfwWindowShouldClose(window)) {
-            close_ = true;
-            return false;
+        if (close_) return false;
+        if (glfwWindowShouldClose(window)) {
+            // A request from the window, which the application may refuse.
+            if (closeRequestCallback_ && !closeRequestCallback_()) {
+                glfwSetWindowShouldClose(window, GLFW_FALSE);
+            } else {
+                close_ = true;
+                return false;
+            }
         }
 
         {
@@ -1128,6 +1135,10 @@ bool Canvas::fastExit() const {
 
 void Canvas::setFrameEndCallback(std::function<void()> callback) {
     pimpl_->frameEndCallback_ = std::move(callback);
+}
+
+void Canvas::setCloseRequestCallback(std::function<bool()> callback) {
+    pimpl_->closeRequestCallback_ = std::move(callback);
 }
 
 void Canvas::showWindow() {

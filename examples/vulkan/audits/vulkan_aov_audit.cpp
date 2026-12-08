@@ -152,7 +152,6 @@ int main(int argc, char** argv) {
     bool noDenoise = false; // setDenoise(false): the inline deterministic shading path
     bool noRestir = false;  // setRestirDIEnabled(false): no reservoir feedback
     bool noOccl = false;    // setOcclusionCulling(false)
-    bool noLod = false;     // setAutoLod(false)
     bool hardSun = false;   // setSunAngularRadius(0): no shadow-ray cone jitter
     bool staticScene = false;// --static: no scripted motion → no BLAS refit /
                              // TLAS update. Discriminates acceleration-structure
@@ -283,7 +282,6 @@ int main(int argc, char** argv) {
         else if (arg == "--no-denoise") noDenoise = true;
         else if (arg == "--no-restir") noRestir = true;
         else if (arg == "--no-occl") noOccl = true;
-        else if (arg == "--no-lod") noLod = true;
         else if (arg == "--hard-sun") hardSun = true;
         else if (arg == "--static") staticScene = true;
         else if (arg == "--no-probes") noProbes = true;
@@ -318,7 +316,6 @@ int main(int argc, char** argv) {
     if (noDenoise) renderer.setDenoise(false);
     if (noRestir) renderer.setRestirDIEnabled(false);
     if (noOccl) renderer.setOcclusionCulling(false);
-    if (noLod) renderer.setAutoLod(false);
     if (hardSun) renderer.setSunAngularRadius(0.f);
     if (noProbes) renderer.setProbeGI(false);
     if (noAo) renderer.setDeferredAO(false);

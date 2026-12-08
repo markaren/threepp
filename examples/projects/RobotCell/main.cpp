@@ -158,7 +158,7 @@ namespace {
             if (fill && *fill != "none") {
                 auto material = MeshBasicMaterial::create();
                 material->color.copy(data.path.color);
-                material->opacity = data.style.fillOpacity;
+                material->opacity = data.style.fillOpacity * data.style.opacity;
                 material->transparent = true;
                 material->depthTest = false;
                 material->depthWrite = false;
@@ -172,7 +172,7 @@ namespace {
             if (stroke && *stroke != "none") {
                 auto sMat = MeshBasicMaterial::create();
                 sMat->color.setStyle(*stroke);
-                sMat->opacity = data.style.strokeOpacity;
+                sMat->opacity = data.style.strokeOpacity * data.style.opacity;
                 sMat->transparent = true;
                 sMat->depthTest = false;
                 sMat->depthWrite = false;

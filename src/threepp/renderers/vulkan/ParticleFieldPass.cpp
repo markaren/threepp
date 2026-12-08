@@ -1695,7 +1695,21 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
         const auto& dr = r.field->densityRepr();
         const bool gridSmoke = r.field->gridSmoke().enabled;
         if (dr.enabled && (gridSmoke || std::min(r.field->liveCount(), st.capacity) > 0u)) {
-            if (densityVols_.size() < kMaxDensityFields && ensureDensityVolume(st, *r.field)) {
+            const bool haveVolume = densityVols_.size() < kMaxDensityFields && ensureDensityVolume(st, *r.field);
+            // A grid smoke's solver plans its frame first: an empty field sleeps (SmokeGrid::plan), and is then what
+            // a particle field with no live particles is: no volume, no dispatch, no light.
+            SmokePlan smokePlan;
+            if (haveVolume && gridSmoke && !st.smoke && !st.smokeFailed && ensureSmokePipelines()) {
+                st.smoke = SmokeGrid::create(ctx_, *smokePipes_, createImage3DFn_, st.densityRes);
+                if (!st.smoke) {
+                    st.smokeFailed = true;
+                    THREEPP_LOGF(kLogParticles, Warn, "GridSmoke: the solver's %u^3 grid could not be allocated "
+                                 "(about %u MB of device memory); this field draws no smoke",
+                                 st.densityRes, static_cast<unsigned>((std::uint64_t(st.densityRes) * st.densityRes * st.densityRes * 58u) >> 20));
+                }
+            }
+            if (haveVolume && gridSmoke && st.smoke) smokePlan = st.smoke->plan(*r.field, frame, serial);
+            if (haveVolume && !smokePlan.sleep) {
                 // Half-extent is a divisor; a degenerate axis would produce an
                 // infinity that poisons every sample in the volume.
                 const float hx = std::max(dr.halfExtent.x, 1e-4f);
@@ -1749,18 +1763,9 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
                 // multiply that turns σ per particle into fixed-point units.
                 dd.sigmaFixed = std::max(dr.sigmaPerParticle, 0.f) * kDensityFixedScale;
                 dd.attrAddr   = d.attrAddr;// the same buffer the billboards colour from
-                if (gridSmoke && !st.smoke && !st.smokeFailed && ensureSmokePipelines()) {
-                    st.smoke = SmokeGrid::create(ctx_, *smokePipes_, createImage3DFn_, st.densityRes);
-                    if (!st.smoke) {
-                        st.smokeFailed = true;
-                        THREEPP_LOGF(kLogParticles, Warn, "GridSmoke: the solver's %u^3 grid could not be allocated "
-                                     "(about %u MB of device memory); this field draws no smoke",
-                                     st.densityRes, static_cast<unsigned>((std::uint64_t(st.densityRes) * st.densityRes * st.densityRes * 58u) >> 20));
-                    }
-                }
                 if (gridSmoke && st.smoke) {
                     dd.smoke     = st.smoke.get();
-                    dd.smokePlan = st.smoke->plan(*r.field, frame, serial);
+                    dd.smokePlan = smokePlan;
                     densityVols_.back().solved   = 1.f;
                     densityVols_.back().tempView = st.smoke->temperatureView();
                     // The fire's light: the glow this slot's last frame summed (kFramesInFlight frames ago; its fence
@@ -1820,6 +1825,8 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
             // The depth fade. A NaN fails the comparison and stays off.
             bp.softDistance  = (bb.softDistance > 0.f) ? bb.softDistance : 0.f;
             if (bp.softDistance > 0.f) softActive_ = true;
+            // The share of the camera leg's fog; a NaN or a negative share is no fog at all.
+            bp.fog           = (bb.fog > 0.f) ? std::min(bb.fog, 1.0e6f) : 0.f;
             bp.fadePower     = std::max(bb.fadePower, 0.f);
             bp.brightJitter  = std::max(0.f, std::min(1.f, bb.brightJitter));
             bp.sizeTaper     = std::max(0.f, std::min(1.f, bb.sizeTaper));

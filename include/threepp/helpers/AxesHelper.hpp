@@ -15,6 +15,8 @@ namespace threepp {
 
     protected:
         explicit AxesHelper(float size);
+
+        std::shared_ptr<Object3D> createDefault() override;
     };
 
 }// namespace threepp

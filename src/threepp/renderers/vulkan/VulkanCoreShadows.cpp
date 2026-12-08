@@ -84,9 +84,17 @@ namespace threepp {
     }
 
     // The static caster set as a number: every span's hidden flag and every
-    // entry's static/dynamic bit, FNV-1a over the entry walk. A frozen cascade
-    // box is valid for one value of it: a mesh that starts or stops moving, is
-    // hidden or shown, or a scene rebuild, changes it and redraws the cache.
+    // entry's static/dynamic and casts-off bits, FNV-1a over the entry walk. A
+    // frozen cascade box is valid for one value of it: a mesh that starts or
+    // stops moving or casting, is hidden or shown, or a scene rebuild, changes
+    // it and redraws the cache. The bits alone name no caster, so each shown
+    // entry's mesh, geometry and material ids and its material's class
+    // (opacity, cutout) go in too: a slot edit can put another caster at an
+    // unchanged index with unchanged bits, and a structural rebuild can lay
+    // out another scene the same way. Only what the maps draw counts: a hidden
+    // mesh admitted, a texture landing or a ray-only class flip changes no
+    // shown caster, and each redraw of the cached maps costs a frame its
+    // shadow pass.
     uint64_t VulkanRenderer::Impl::shadowStaticHash() {
         uint64_t h = 1469598103934665603ull;
         const auto mix = [&](uint64_t v) {
@@ -94,6 +102,7 @@ namespace threepp {
             h *= 1099511628211ull;
         };
         mix(static_cast<uint64_t>(lastVisibleEntries_.size()));
+        mix(tlasStats_.structuralRebuilds);
         // A crossfade handing the shadow to its other level changes the
         // static casters without moving anything.
         mix(static_cast<uint64_t>(lodFadeCastEpoch_));
@@ -105,10 +114,25 @@ namespace threepp {
             const auto& sp = entrySpans_[s];
             mix(sp.hidden ? 0x9e3779b97f4a7c15ull : 0x7f4a7c159e3779b9ull);
             if (sp.hidden) continue;
+            // Which caster the span draws, once per span: its entries are one
+            // mesh's (its instances), with one geometry and one material.
+            if (sp.count > 0u) {
+                const uint32_t i0 = sp.first;
+                if (i0 < prevSceneFingerprint.size()) {
+                    const auto& fp = prevSceneFingerprint[i0];
+                    mix((static_cast<uint64_t>(fp.meshId) << 32) | fp.geomId);
+                    mix(fp.matId);
+                }
+                if (i0 < geomDescsCached_.size()) {
+                    const MaterialDesc& md = entryMat(i0);
+                    mix((static_cast<uint64_t>(tlasInstanceFlags(md)) << 1) | (alphaMaskGroup(md) ? 1ull : 0ull));
+                }
+            }
             for (uint32_t j = 0; j < sp.count; ++j) {
                 const uint32_t i   = sp.first + j;
                 const bool     dyn = shadowCasterDynamic(i);
-                mix(static_cast<uint64_t>(i) * 2ull + (dyn ? 1ull : 0ull));
+                const bool     off = (lastVisibleEntries_[i].rayShadowState & vulkan::impl::kRayCastOff) != 0;
+                mix(static_cast<uint64_t>(i) * 4ull + (off ? 2ull : 0ull) + (dyn ? 1ull : 0ull));
                 if (i < spanOf.size()) {
                     spanOf[i] = static_cast<uint32_t>(s);
                     if (dyn) dynamicIdx.push_back(i);
@@ -152,7 +176,8 @@ namespace threepp {
                 if (i >= n) break;
                 uint8_t&   s     = smp.casterSnap[i];
                 const bool dyn   = shadowCasterDynamic(i);
-                const bool casts = !sp.hidden && (i >= entryLodFade_.size() || lodFadeCasts(entryLodFade_[i]));
+                const bool casts = !sp.hidden && !(lastVisibleEntries_[i].rayShadowState & vulkan::impl::kRayCastOff) &&
+                                   (i >= entryLodFade_.size() || lodFadeCasts(entryLodFade_[i]));
                 if (s != 0u && (dyn || !casts)) {
                     leave(s);
                     s = 0u;
@@ -976,14 +1001,12 @@ namespace threepp {
             }
         };
 
-        // One span's constants (its record, bounds, cull bucket, LOD, draw
+        // One span's constants (its record, bounds, cull bucket, draw
         // range), then one of its entries' record and commands.
         struct SpanInfo {
             const BlasRecord* rec       = nullptr;
             bool              bounded   = false;
-            bool              lodStatic = false;
             int               bucket    = 2;
-            LodGeomSel        sel0{};
             uint32_t          drawStart = 0u, drawCount = 0xFFFFFFFFu;
         };
         const auto spanInfo = [&](const EntrySpan& sp, SpanInfo& si) -> bool {
@@ -1010,8 +1033,6 @@ namespace threepp {
             if (mat && mat->shadowSide) {
                 si.bucket = *mat->shadowSide == Side::Front ? 0 : *mat->shadowSide == Side::Back ? 1 : 2;
             }
-            si.lodStatic = si.rec->lodLevels.empty();
-            si.sel0      = selectLodGeom(*si.rec, 0);
             si.drawStart = 0u;
             si.drawCount = 0xFFFFFFFFu;
             if (auto geom = e0.mesh->geometry()) {
@@ -1024,15 +1045,17 @@ namespace threepp {
         const auto emit = [&](const EntrySpan& sp, const SpanInfo& si, uint32_t i, ShadowChunk& ch) {
             const MeshEntry& en = entries[i];
             if (en.camAttached) return;
+            // Object3D::setRayCastShadow(false) keeps a mesh out of the maps
+            // as out of the shadow rays: a lamp's own housing.
+            if (en.rayShadowState & vulkan::impl::kRayCastOff) return;
             if (en.sensorOnly && !(sensorOnlySurfaces_ && view().secondary && view().sensorSurfaces)) return;
             // One side of a LOD crossfade casts, the same one the rays see.
             if (i < entryLodFade_.size() && !lodFadeCasts(entryLodFade_[i])) return;
             if (i >= geomDescsCached_.size()) return;
             // shadowOccludes' policy (deferred_shade_10): transmission and
-            // blend never block, strong emitters never block.
+            // blend never block.
             const auto& md = entryMat(i);
             if (md.transmission > 0.f || md.alphaCutoff < 0.f) return;
-            if (std::max({md.emissive[0], md.emissive[1], md.emissive[2]}) * md.emissiveIntensity >= 1.f) return;
             // Moving casters go to every layer's `dyn` list (a cached cascade
             // draws only those); static ones to `stat`.
             const bool dynamic = shadowCasterDynamic(i);
@@ -1040,7 +1063,8 @@ namespace threepp {
             const uint8_t snap = snapAt ? *snapAt : 0u;
             uint64_t   mask[2] = {allMask[0], allMask[1]};
             if (si.bounded) {
-                const auto ws = vulkan::impl::worldSphere(en.worldMatrix.data(), sp.localCenter, sp.localRadius);
+                const auto ws = vulkan::impl::worldSphere(en.worldMatrix.data(), sp.localCenter,
+                                                          sp.localRadius + sp.swayPad);
                 reachMask(ws.center, ws.radius, dynamic, snap, mask);
             } else if (snapAt && !dynamic) {
                 mask[0] &= ~uint64_t(snap & cachedCasc);// unbounded: what its bit already holds
@@ -1061,14 +1085,11 @@ namespace threepp {
                         ch.staleMask |= static_cast<uint8_t>(1u << c);
             }
             if ((mask[0] | mask[1]) == 0u) return;
-            const BlasRecord* rec    = si.rec;
-            const auto        sel    = si.lodStatic ? si.sel0 : selectLodGeom(*rec, en.lodLevel);
-            uint32_t          vcount = sel.indexed ? sel.indexCount : rec->vertexCount;
-            uint32_t          vfirst = 0u;
-            if (en.lodLevel == 0 || si.lodStatic) {
-                vfirst = std::min(si.drawStart, vcount);
-                vcount = std::min(vcount - vfirst, si.drawCount);
-            }
+            const BlasRecord* rec     = si.rec;
+            const bool        indexed = rec->index.handle != VK_NULL_HANDLE;
+            uint32_t          vcount  = indexed ? rec->indexCount : rec->vertexCount;
+            const uint32_t    vfirst  = std::min(si.drawStart, vcount);
+            vcount = std::min(vcount - vfirst, si.drawCount);
             if (vcount == 0u) return;
             // shadow_depth.frag's alpha test, for a cutout within the cutout
             // ray distance (setCutoutRayDistance) of this view's camera. Beyond
@@ -1084,9 +1105,9 @@ namespace threepp {
             di.nrmAddr             = rec->normal.address;
             di.uvAddr              = rec->uv.handle != VK_NULL_HANDLE ? rec->uv.address : 0ull;
             di.prevPosAddr         = rec->vertex.address;
-            di.indexAddr           = sel.indexed ? sel.indexAddress : 0ull;
+            di.indexAddr           = indexed ? rec->index.address : 0ull;
             di.instanceCustomIndex = i;
-            di.indexed             = sel.indexed ? 1u : 0u;
+            di.indexed             = indexed ? 1u : 0u;
             di.packedAttrs         = rec->packedMask;
             VkDrawIndirectCommand cmd{};
             cmd.vertexCount   = vcount;
@@ -1224,7 +1245,7 @@ namespace threepp {
             fillMaterialTextureInfos(*tex);
         }
         smp.writeRasterMaterials(frame, materialDescsBuffers[frame].handle, geometryDescsBuffers[frame].handle,
-                                 texNeeded ? tex->data() : nullptr, kMaxMaterialTextures);
+                                 swayRowsBuffer(frame), texNeeded ? tex->data() : nullptr, kMaxMaterialTextures);
         view().shadowMatTexValid_[frame] = 1;
     }
 

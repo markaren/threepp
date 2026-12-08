@@ -99,6 +99,23 @@ namespace threepp {
         return value;
     }
 
+    // An attribute's items as a strided run: item i's components start at
+    // `data + i * stride`, so one loop covers a packed attribute (stride ==
+    // itemSize) and an interleaved one (whose stride steps over the attributes
+    // it shares a buffer with) alike. `count` stops where the storage ends.
+    // See TypedBufferAttribute::items().
+    //
+    // Copy data and stride into local variables before a hot loop: MSVC does
+    // not unroll a loop that reads them through the struct, or through a
+    // structured binding of it (5-10% slower over a million vertices).
+    template<class T>
+    struct AttributeItems {
+
+        T* data{};
+        size_t stride{};
+        size_t count{};
+    };
+
     class BufferAttribute {
 
     public:
@@ -182,7 +199,7 @@ namespace threepp {
 
         [[nodiscard]] int count() const override {
 
-            return count_;
+            return source_ ? source_->count_ : count_;
         }
 
         [[nodiscard]] AttributeType type() const override {
@@ -190,9 +207,7 @@ namespace threepp {
             return scalarType;
         }
 
-        // Routed through the virtual array() so InterleavedBufferAttribute, whose
-        // storage lives in the shared InterleavedBuffer rather than in array_,
-        // reports the buffer it actually reads from.
+        // For an InterleavedBufferAttribute: the whole buffer it shares.
         [[nodiscard]] const void* data() const override {
 
             return array().data();
@@ -208,14 +223,37 @@ namespace threepp {
             return clone();
         }
 
-        virtual std::vector<T>& array() {
+        // The storage the elements live in: the attribute's own array, or for
+        // an InterleavedBufferAttribute the whole buffer it shares with the
+        // attributes interleaved alongside it.
+        [[nodiscard]] std::vector<T>& array() {
 
-            return array_;
+            return source_ ? source_->array_ : array_;
         }
 
-        virtual const std::vector<T>& array() const {
+        [[nodiscard]] const std::vector<T>& array() const {
 
-            return array_;
+            return source_ ? source_->array_ : array_;
+        }
+
+        // The items as a strided run, for loops over the whole attribute: they
+        // index the storage directly instead of calling an accessor per
+        // component. count is count(), or fewer if the storage has been
+        // shrunk since.
+        [[nodiscard]] AttributeItems<T> items() {
+
+            auto& storage = array();
+            const size_t n = itemsHeld(storage.size());
+
+            return {n ? storage.data() + offset_ : nullptr, stride_, n};
+        }
+
+        [[nodiscard]] AttributeItems<const T> items() const {
+
+            const auto& storage = array();
+            const size_t n = itemsHeld(storage.size());
+
+            return {n ? storage.data() + offset_ : nullptr, stride_, n};
         }
 
         // The scratch vectors below are deliberately function-local. They used to
@@ -227,25 +265,26 @@ namespace threepp {
 
             if (this->itemSize_ == 2) {
 
-                Vector2 v;
-                for (unsigned i = 0, l = this->count_; i < l; i++) {
+                const auto items = this->items();
+                T* const data = items.data;
+                const size_t stride = items.stride;
 
-                    setFromBufferAttribute(v, i);
+                Vector2 v;
+                for (size_t i = 0, n = items.count; i < n; i++) {
+
+                    T* a = data + i * stride;
+
+                    v.x = a[0];
+                    v.y = a[1];
                     v.applyMatrix3(m);
 
-                    this->setXY(i, v.x, v.y);
+                    a[0] = static_cast<T>(v.x);
+                    a[1] = static_cast<T>(v.y);
                 }
 
             } else if (this->itemSize_ == 3) {
 
-                Vector3 v;
-                for (unsigned i = 0, l = this->count_; i < l; i++) {
-
-                    setFromBufferAttribute(v, i);
-                    v.applyMatrix3(m);
-
-                    this->setXYZ(i, v.x, v.y, v.z);
-                }
+                transformXYZ([&m](Vector3& v) { v.applyMatrix3(m); });
             }
 
             return *this;
@@ -253,143 +292,117 @@ namespace threepp {
 
         TypedBufferAttribute<T>& applyMatrix4(const Matrix4& m) {
 
-            Vector3 v;
-            for (unsigned i = 0, l = this->count_; i < l; i++) {
-
-                v.x = this->getX(i);
-                v.y = this->getY(i);
-                v.z = this->getZ(i);
-
-                v.applyMatrix4(m);
-
-                this->setXYZ(i, v.x, v.y, v.z);
-            }
+            transformXYZ([&m](Vector3& v) { v.applyMatrix4(m); });
 
             return *this;
         }
 
         TypedBufferAttribute<T>& applyNormalMatrix(const Matrix3& m) {
 
-            Vector3 v;
-            for (unsigned i = 0, l = this->count_; i < l; i++) {
-
-                v.x = this->getX(i);
-                v.y = this->getY(i);
-                v.z = this->getZ(i);
-
-                v.applyNormalMatrix(m);
-
-                this->setXYZ(i, v.x, v.y, v.z);
-            }
+            transformXYZ([&m](Vector3& v) { v.applyNormalMatrix(m); });
 
             return *this;
         }
 
         TypedBufferAttribute<T>& transformDirection(const Matrix4& m) {
 
-            Vector3 v;
-            for (unsigned i = 0, l = this->count_; i < l; i++) {
-
-                v.x = this->getX(i);
-                v.y = this->getY(i);
-                v.z = this->getZ(i);
-
-                v.transformDirection(m);
-
-                this->setXYZ(i, v.x, v.y, v.z);
-            }
+            transformXYZ([&m](Vector3& v) { v.transformDirection(m); });
 
             return *this;
         }
 
-        [[nodiscard]] virtual T getX(size_t index) const {
+        // The per-value accessors are plain inline functions: an interleaved
+        // attribute differs only in stride_, offset_ and source_. They used to
+        // be virtual (overridden for the interleaved case), which made every
+        // loop through them an indirect call per component.
+        [[nodiscard]] T getX(size_t index) const {
 
             checkAccess(index, 0);
-            return this->array_[index * this->itemSize_];
+            return element(index, 0);
         }
 
-        virtual TypedBufferAttribute<T>& setX(size_t index, T x) {
+        TypedBufferAttribute<T>& setX(size_t index, T x) {
 
             checkAccess(index, 0);
-            this->array_[index * this->itemSize_] = x;
+            element(index, 0) = x;
 
             return *this;
         }
 
-        [[nodiscard]] virtual T getY(size_t index) const {
+        [[nodiscard]] T getY(size_t index) const {
 
             checkAccess(index, 1);
-            return this->array_[index * this->itemSize_ + 1];
+            return element(index, 1);
         }
 
-        virtual TypedBufferAttribute<T>& setY(size_t index, T y) {
+        TypedBufferAttribute<T>& setY(size_t index, T y) {
 
             checkAccess(index, 1);
-            this->array_[index * this->itemSize_ + 1] = y;
+            element(index, 1) = y;
 
             return *this;
         }
 
-        [[nodiscard]] virtual T getZ(size_t index) const {
+        [[nodiscard]] T getZ(size_t index) const {
 
             checkAccess(index, 2);
-            return this->array_[index * this->itemSize_ + 2];
+            return element(index, 2);
         }
 
-        virtual TypedBufferAttribute<T>& setZ(size_t index, T z) {
+        TypedBufferAttribute<T>& setZ(size_t index, T z) {
 
             checkAccess(index, 2);
-            this->array_[index * this->itemSize_ + 2] = z;
+            element(index, 2) = z;
 
             return *this;
         }
 
-        [[nodiscard]] virtual T getW(size_t index) const {
+        [[nodiscard]] T getW(size_t index) const {
 
             checkAccess(index, 3);
-            return this->array_[index * this->itemSize_ + 3];
+            return element(index, 3);
         }
 
-        virtual TypedBufferAttribute<T>& setW(size_t index, T w) {
+        TypedBufferAttribute<T>& setW(size_t index, T w) {
 
             checkAccess(index, 3);
-            this->array_[index * this->itemSize_ + 3] = w;
+            element(index, 3) = w;
 
             return *this;
         }
 
-        virtual TypedBufferAttribute<T>& setXY(size_t index, T x, T y) {
+        TypedBufferAttribute<T>& setXY(size_t index, T x, T y) {
 
             checkAccess(index, 1);
-            index *= this->itemSize_;
+            T* e = &element(index, 0);
 
-            this->array_[index + 0] = x;
-            this->array_[index + 1] = y;
+            e[0] = x;
+            e[1] = y;
 
             return *this;
         }
 
-        virtual TypedBufferAttribute<T>& setXYZ(size_t index, T x, T y, T z) {
+        TypedBufferAttribute<T>& setXYZ(size_t index, T x, T y, T z) {
 
             checkAccess(index, 2);
-            index *= this->itemSize_;
+            T* e = &element(index, 0);
 
-            this->array_[index + 0] = x;
-            this->array_[index + 1] = y;
-            this->array_[index + 2] = z;
+            e[0] = x;
+            e[1] = y;
+            e[2] = z;
 
             return *this;
         }
 
-        virtual TypedBufferAttribute<T>& setXYZW(size_t index, T x, T y, T z, T w) {
+        TypedBufferAttribute<T>& setXYZW(size_t index, T x, T y, T z, T w) {
 
             checkAccess(index, 3);
-            index *= this->itemSize_;
+            T* e = &element(index, 0);
 
-            this->array_[index + 0] = x;
-            this->array_[index + 1] = y;
-            this->array_[index + 2] = z;
-            this->array_[index + 3] = w;
+            e[0] = x;
+            e[1] = y;
+            e[2] = z;
+            e[3] = w;
 
             return *this;
         }
@@ -425,51 +438,66 @@ namespace threepp {
             auto maxY = -Infinity<float>;
             auto maxZ = -Infinity<float>;
 
-            // The plain attribute: one strided pass over the array, not three
-            // virtual, bounds-checked reads a vertex (~15x faster: a streamed
-            // field's first bounds were 4.7 ms for 240k vertices).
-            if (typeid(*this) == typeid(TypedBufferAttribute<T>) && this->itemSize_ >= 3 &&
-                array_.size() >= static_cast<size_t>(count()) * this->itemSize_) {
-                const T* a = array_.data();
-                const size_t s = this->itemSize_;
-                for (size_t i = 0, l = count(); i < l; i++, a += s) {
+            // An attribute with fewer than three components has no z, and its
+            // box is left empty.
+            if (this->itemSize_ >= 3) {
+
+                const auto items = this->items();
+                const T* const data = items.data;
+                const size_t stride = items.stride;
+
+                for (size_t i = 0, n = items.count; i < n; i++) {
+
+                    const T* a = data + i * stride;
+
                     const auto x = a[0];
                     const auto y = a[1];
                     const auto z = a[2];
+
                     if (x < minX) minX = x;
                     if (y < minY) minY = y;
                     if (z < minZ) minZ = z;
+
                     if (x > maxX) maxX = x;
                     if (y > maxY) maxY = y;
                     if (z > maxZ) maxZ = z;
                 }
-                target.set(minX, minY, minZ, maxX, maxY, maxZ);
-                return;
-            }
-
-            for (unsigned i = 0, l = count(); i < l; i++) {
-
-                const auto x = getX(i);
-                const auto y = getY(i);
-                const auto z = getZ(i);
-
-                if (x < minX) minX = x;
-                if (y < minY) minY = y;
-                if (z < minZ) minZ = z;
-
-                if (x > maxX) maxX = x;
-                if (y > maxY) maxY = y;
-                if (z > maxZ) maxZ = z;
             }
 
             target.set(minX, minY, minZ, maxX, maxY, maxZ);
         }
 
+        // The copy owns its elements, packed, however the source stores them:
+        // an interleaved source's items are gathered out of the buffer it
+        // shares. (Copying the source's own array_, which an interleaved
+        // attribute leaves empty, is how a cloned Sprite once lost its corners.)
         void copy(const TypedBufferAttribute& source) {
-            BufferAttribute::copy(source);
 
-            this->count_ = source.count_;
-            this->array_ = source.array_;
+            if (source.source_) {
+
+                const auto items = source.items();
+                const auto size = static_cast<size_t>(source.itemSize_);
+
+                std::vector<T> packed(items.count * size);
+                for (size_t i = 0; i < items.count; i++) {
+
+                    std::copy_n(items.data + i * items.stride, size, packed.data() + i * size);
+                }
+
+                BufferAttribute::copy(source);
+                this->count_ = static_cast<int>(items.count);
+                this->array_ = std::move(packed);
+
+            } else {
+
+                BufferAttribute::copy(source);
+                this->count_ = source.count_;
+                this->array_ = source.array_;
+            }
+
+            this->source_ = nullptr;
+            this->stride_ = static_cast<size_t>(this->itemSize_);
+            this->offset_ = 0;
         }
 
         [[nodiscard]] std::unique_ptr<TypedBufferAttribute> clone() const {
@@ -505,14 +533,22 @@ namespace threepp {
         TypedBufferAttribute(const std::vector<T>& array, int count): array_(array), count_(count) {}
 
         TypedBufferAttribute(const std::vector<T>& array, int itemSize, bool normalized)
-            : BufferAttribute(itemSize, normalized), array_(array), count_(array_.size() / itemSize) {
+            : BufferAttribute(itemSize, normalized), array_(array), count_(array_.size() / itemSize),
+              stride_(static_cast<size_t>(itemSize)) {
             checkShape();
         }
 
         TypedBufferAttribute(std::vector<T>&& array, int itemSize, bool normalized)
-            : BufferAttribute(itemSize, normalized), array_(std::move(array)), count_(static_cast<int>(array_.size()) / itemSize) {
+            : BufferAttribute(itemSize, normalized), array_(std::move(array)), count_(static_cast<int>(array_.size()) / itemSize),
+              stride_(static_cast<size_t>(itemSize)) {
             checkShape();
         }
+
+        // A view of `source`'s items: item i at offset + i * stride of its
+        // array. How an InterleavedBufferAttribute reads the buffer it shares,
+        // which it also keeps alive.
+        TypedBufferAttribute(TypedBufferAttribute& source, int itemSize, size_t stride, size_t offset, bool normalized)
+            : BufferAttribute(itemSize, normalized), source_(&source), stride_(stride), offset_(offset) {}
 
         void checkShape() const {
 
@@ -525,6 +561,65 @@ namespace threepp {
         std::vector<T> array_;
         int count_{};
 
+        // Where the elements are: array_, stride_ values apart (itemSize for an
+        // attribute that owns its storage), or, for an InterleavedBufferAttribute,
+        // the array of the buffer `source_`, from offset_ on.
+        TypedBufferAttribute* source_{};
+        size_t stride_{};
+        size_t offset_{};
+
+        [[nodiscard]] T& element(size_t index, size_t component) {
+
+            return array()[index * stride_ + offset_ + component];
+        }
+
+        [[nodiscard]] const T& element(size_t index, size_t component) const {
+
+            return array()[index * stride_ + offset_ + component];
+        }
+
+        // count(), or the whole items `size` stored values hold from offset_
+        // on if that is fewer. Reads count_ directly rather than through the
+        // virtual count(), so items() stays small enough to inline.
+        [[nodiscard]] size_t itemsHeld(size_t size) const {
+
+            const auto itemSize = static_cast<size_t>(this->itemSize_);
+            if (this->itemSize_ <= 0 || stride_ == 0 || size < offset_ + itemSize) return 0;
+
+            const auto count = static_cast<size_t>(source_ ? source_->count_ : count_);
+
+            return std::min(count, (size - offset_ - itemSize) / stride_ + 1);
+        }
+
+        // Runs `f` on the first three components of every item and writes the
+        // result back. An attribute with fewer than three components has no z
+        // and is left alone.
+        template<class F>
+        void transformXYZ(F&& f) {
+
+            if (this->itemSize_ < 3) return;
+
+            const auto items = this->items();
+            T* const data = items.data;
+            const size_t stride = items.stride;
+
+            Vector3 v;
+            for (size_t i = 0, n = items.count; i < n; i++) {
+
+                T* a = data + i * stride;
+
+                v.x = a[0];
+                v.y = a[1];
+                v.z = a[2];
+
+                f(v);
+
+                a[0] = static_cast<T>(v.x);
+                a[1] = static_cast<T>(v.y);
+                a[2] = static_cast<T>(v.z);
+            }
+        }
+
         // Guards the two ways an element accessor goes wrong: reading past the
         // end of the array (undefined behaviour), and asking for a component the
         // attribute does not carry — getW() on an itemSize-3 attribute silently
@@ -535,9 +630,7 @@ namespace threepp {
 #if THREEPP_ENABLE_ASSERTS
             THREEPP_ASSERT_MSG(this->itemSize_ > component,
                                "BufferAttribute: component index >= itemSize");
-            THREEPP_ASSERT_MSG(index * static_cast<size_t>(this->itemSize_) +
-                                               static_cast<size_t>(component) <
-                                       this->array_.size(),
+            THREEPP_ASSERT_MSG(index * stride_ + offset_ + static_cast<size_t>(component) < array().size(),
                                "BufferAttribute: element index out of range");
 #endif
         }

@@ -52,7 +52,8 @@ namespace threepp {
                     Object3D* object,
                     Texture* resolvedEnvMap,
                     ColorSpace outputColorSpace,
-                    ToneMapping toneMapping);
+                    ToneMapping toneMapping,
+                    const MorphLayout& morph);
 
             static std::string getProgramCacheKey(const GLRenderer& renderer, const ProgramParameters& parameters);
 

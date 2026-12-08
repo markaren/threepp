@@ -90,3 +90,8 @@ std::shared_ptr<PolarGridHelper> PolarGridHelper::create(PolarGridHelper::Option
 
 PolarGridHelper::Options::Options(float radius, unsigned int sectors, unsigned int rings, unsigned int divisions, const Color& color1, const Color& color2)
     : radius(radius), sectors(sectors), rings(rings), divisions(divisions), color1(color1), color2(color2) {}
+
+std::shared_ptr<Object3D> PolarGridHelper::createDefault() {
+
+    return create();
+}

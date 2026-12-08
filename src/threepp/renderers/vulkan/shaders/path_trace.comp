@@ -121,6 +121,10 @@ float SHADOW_EPS   = 1e-3;// rescaled per hit from |P|
 
 #include "camera_ray.glsl"// set 0 binding 0: the view's CameraUbo, camRayOrigin / camRayDir
 #include "lights_ubo.glsl"// set 0 binding 1
+// Every point and spot light of the scene, lights.lampCount records (the block
+// above holds the strongest eight of each), at the deferred set's binding 49.
+#include "cluster_lights.glsl"// ClusterLight
+layout(set = 0, binding = 49, scalar) readonly buffer ClusterLightsBuf { ClusterLight clusterLights[]; };
 
 layout(set = 0, binding = 2) uniform sampler2D envTex;// prefiltered PMREM mip chain
 layout(set = 0, binding = 3) uniform accelerationStructureEXT topAS;
@@ -959,8 +963,9 @@ vec3 emitterNee(const Surf s, vec3 V, inout uint seed) {
 
 // gi_bounce.glsl asks the includer for these. emissiveIrradiance is the
 // Lambert-only form giHitDirect would call; this shader's own NEE
-// (emitterNee) carries the full BSDF, so only the falloff helpers and the
-// analytic-light pick are used from the include.
+// (emitterNee) carries the full BSDF, so only the falloff helpers, the
+// analytic-light pick and the lamps of a vertex (hit_lamps.glsl) are used
+// from the include.
 vec3 emissiveIrradiance(vec3 P, vec3 N, int samples, bool doShadows, inout uint seed) { return vec3(0.0); }
 vec3 giSunLeg(vec3 P, inout vec3 L) { return vec3(1.0); }
 #include "gi_bounce.glsl"// distFalloff, lightRangeWindow, pickAnalyticLight
@@ -1051,18 +1056,30 @@ float cloudSunTransmittance(vec3 x, vec3 L) {
 // Direct light from the analytic lights with the full BSDF (both sides of a
 // translucent surface). Up to eight lights are looped; past that one is
 // picked by delivered weight (pickAnalyticLight) and compensated, as
-// giHitDirect does.
+// giHitDirect does. With lit lamps past the lights UBO's eight of each type
+// the lights are the cluster buffer's, all of them, one drawn per vertex
+// (hit_lamps.glsl; the weight leaves N.L out, since the BSDF may pass light
+// from behind).
 vec3 analyticNee(const Surf s, vec3 V, inout uint seed, bool sunByPhotons) {
     vec3 lit = vec3(0.0);
     const uint nLights = lights.dirCount + lights.pointCount + lights.spotCount;
     if (nLights == 0u) return lit;
-    const bool pickOne = nLights > 8u;
+    const bool allLamps = lampsPastUbo();
+    const bool selLamps = allLamps;
+    const bool pickOne  = !allLamps && nLights > 8u;
     float wL = 1.0;
     const uint pick = pickOne ? pickAnalyticLight(s.P, seed, wL) : 0xFFFFFFFFu;
     if (pickOne && pick == 0xFFFFFFFFu) return lit;
+    HitLights sel = noHitLights();
+    if (selLamps) sel = pickHitLights(s.P, vec3(0.0), true, 0, seed);
 
     for (uint i = 0u; i < lights.dirCount; ++i) {
         if (pickOne && i != pick) continue;
+        float wDir = wL;
+        if (selLamps) {
+            wDir = hitLightComp(sel, i);
+            if (wDir <= 0.0) continue;
+        }
         if (sunByPhotons && i == pgSunLight) continue;// under the ocean in the sun's disc: its photons'
         vec3 L   = sunConeDir(normalize(lights.dirLights[i].direction), seed);
         vec3 col = lights.dirLights[i].color;
@@ -1077,9 +1094,35 @@ vec3 analyticNee(const Surf s, vec3 V, inout uint seed, bool sunByPhotons) {
         const bool  envSun = envSunLight() && i == lights.dirCount - 1u;// its caustics: the miss branch
         const float vis = (envSun ? shadowVisFindable(offsetOrigin(s, L), L, 1e30) : shadowVis(offsetOrigin(s, L), L, 1e30))
                         * cloudSunTransmittance(s.P, L) * pdSurfaceLightTransmittance(s.P, L);
-        lit += fc * col * (vis * wL);
+        lit += fc * col * (vis * wDir);
     }
-    for (uint i = 0u; i < lights.pointCount; ++i) {
+    // The selection's lamp: the spot loop below on the cluster record (a point
+    // light's cone term is exactly 1).
+    const uint lampCount = selLamps ? 4u : 0u;
+    for (uint ci = 0u; ci < lampCount; ++ci) {
+        uint  li    = ci;
+        float wLamp = 1.0;
+        if (selLamps) {
+            if (sel.comp[ci] <= 0.0 || sel.idx[ci] < lights.dirCount) continue;
+            li    = min(sel.idx[ci] - lights.dirCount, lights.lampCount - 1u);
+            wLamp = sel.comp[ci];
+        }
+        vec3        toL  = clusterLights[li].position - s.P;
+        const float dist = length(toL);
+        if (dist < 1e-4 || lampPastReach(li, dist)) continue;
+        toL /= dist;
+        const float spotAtten = smoothstep(clusterLights[li].cosAngleOuter, clusterLights[li].cosAngleInner,
+                                           dot(-toL, clusterLights[li].direction));
+        if (spotAtten <= 0.0) continue;
+        float atten = spotAtten / max(distFalloff(dist, clusterLights[li].decay), 0.01);
+        atten *= lightRangeWindow(dist, clusterLights[li].range);
+        if (atten <= 1e-6) continue;
+        const vec3 fc = evalBsdfCos(s, V, toL);
+        if (max(max(fc.r, fc.g), fc.b) <= 0.0) continue;
+        const float vis = shadowVis(offsetOrigin(s, toL), toL, dist - 1e-2);
+        lit += fc * clusterLights[li].color * (atten * vis * wLamp);
+    }
+    for (uint i = 0u; !allLamps && i < lights.pointCount; ++i) {
         if (pickOne && (lights.dirCount + i) != pick) continue;
         vec3        toL  = lights.pointLights[i].position - s.P;
         const float dist = length(toL);
@@ -1093,7 +1136,7 @@ vec3 analyticNee(const Surf s, vec3 V, inout uint seed, bool sunByPhotons) {
         const float vis = shadowVis(offsetOrigin(s, toL), toL, dist - 1e-2);
         lit += fc * lights.pointLights[i].color * (atten * vis * wL);
     }
-    for (uint i = 0u; i < lights.spotCount; ++i) {
+    for (uint i = 0u; !allLamps && i < lights.spotCount; ++i) {
         if (pickOne && (lights.dirCount + lights.pointCount + i) != pick) continue;
         vec3        toL  = lights.spotLights[i].position - s.P;
         const float dist = length(toL);

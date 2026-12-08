@@ -84,6 +84,15 @@ namespace threepp::vulkan::impl {
         // film gauge (filmHeightM_ below), focus plane at focusDistance_.
         // OFF by default (the whole pass is skipped; zero cost).
         std::unique_ptr<vulkan::DofPass> dof_;
+        // The same lens on the UPSCALED picture, for frames that DLSS ray
+        // reconstruction resolves. Ray reconstruction denoises the raw
+        // one-ray-a-pixel shade against guides (albedo, normals, hit
+        // distance) that stay sharp, so a picture defocused before it no
+        // longer matched its guides: it kept the defocused noise as bright
+        // specks and grain that crawled from frame to frame. Here the
+        // defocus runs after the evaluate, on the display-extent output
+        // (the TAA history write slot), with the render-extent depth.
+        std::unique_ptr<vulkan::DofPass> dofUpscaled_;
 
         bool  dofEnabled_    = false;
         float focusDistance_ = 10.f;

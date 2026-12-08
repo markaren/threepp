@@ -16,6 +16,7 @@
 // raster pipeline's PC layout; only `model` is consumed.
 
 #include "raster_camera_ubo.glsl"
+#include "sway_rows.glsl"
 
 layout(push_constant) uniform PC {
     mat4 model;
@@ -29,6 +30,8 @@ layout(location = 0) in vec3 inPos;
 
 void main() {
     vec4 worldPos = pc.model * vec4(inPos, 1.0);
+    SwayRow sway;
+    if (swayOf(pc.instanceCustomIndex, sway)) worldPos.xyz = swayPoint(worldPos.xyz, sway.foot.y, sway.shear.xy);
     vec4 clip     = cam.currVPunjittered * worldPos;
     // Vulkan NDC y-flip — same correction gbuffer_indirect.vert applies.
     clip.y        = -clip.y;

@@ -30,6 +30,8 @@
 // stb_image_write - implementation is compiled in utils/StbImageWrite.cpp.
 #include "stb_image_write.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 
@@ -249,7 +251,7 @@ namespace threepp {
         if (clusterLightCountThisFrame_ > 0) {
             auto pass = g.addPass("clusterBuild", [this, f](VkCommandBuffer c) {
                 view().deferredShade_->recordClusterBuild(c, f, clusterLightCountThisFrame_,
-                                                          regionRenderExt_.width, regionRenderExt_.height);
+                                                          regionRenderExt_.width, regionRenderExt_.height, lampGridThisFrame_);
             });
             shade.declare(g, pass, Stage::ClusterBuild, f);
         }
@@ -336,7 +338,8 @@ namespace threepp {
                 gpuTimings_->begin(c, TP_Rtao, f);
                 view().deferredShade_->recordRtao(c, f, regionRenderExt_.width, regionRenderExt_.height,
                                                   sampleIndex,
-                                                  /*cutoutTest=*/!indirectOpaqueCutouts_);
+                                                  /*cutoutTest=*/!indirectOpaqueCutouts_,
+                                                  view().secondary ? 0.f : vgeoRayLiftPx_);
                 gpuTimings_->end(c, TP_Rtao, f);
             });
             shade.declare(g, pass, Stage::Rtao, f);
@@ -380,6 +383,7 @@ namespace threepp {
         shadeParams.historyStale       = view().shadeHistoryStale;
         shadeParams.cutoutRayCap       = cutoutRayCap_;
         shadeParams.cutoutRayCapFrom   = cutoutRayCapFrom_;
+        shadeParams.lodTolerancePx     = view().secondary ? 0.f : vgeoRayLiftPx_;
         shadeParams.particleDensity    = densityActive;
         // ── Splats in the mirror: PRIMARY VIEW ONLY ──────────────────────────
         // The volume descriptors are world-anchored and shared by every view's
@@ -521,7 +525,7 @@ namespace threepp {
             // destructor would take that one out.
             if (link.expired() || !pimpl_) return;
             pimpl_->endFrame();
-            pimpl_->frameEndedByReadback_ = false;
+            pimpl_->frameClosed_ = Impl::FrameClosed::No;
             // An iteration of the canvas loop that rendered nothing: the
             // loop is running all the same, so the window is not kept back.
             pimpl_->revealWindow();
@@ -553,24 +557,43 @@ namespace threepp {
         // none of the census's nodes any more.
         core()->sceneCensus_.root = nullptr;
 
+        // A minimised window: no swapchain image to draw into until it is
+        // restored. Drop the frame instead of waiting for the window, so the
+        // caller's own loop (physics, ROS, Python) runs on and a close while
+        // minimised reaches the canvas loop's should-close test. The dropped
+        // frame still takes about a frame's time, once per canvas iteration
+        // (events wake it at once): with no present to pace it, the loop would
+        // otherwise spin a core for as long as the window stays minimised.
+        if (core()->frameState_ == Impl::FrameState::Idle && core()->swapchainSuspended()) {
+            const bool inLoop = core()->canvas.isInsideAnimateLoop();
+            if (!inLoop || core()->frameClosed_ != Impl::FrameClosed::Dropped) glfwWaitEventsTimeout(1.0 / 60.0);
+            if (inLoop) core()->frameClosed_ = Impl::FrameClosed::Dropped;
+            return;
+        }
+
         // The upscaler this frame goes through exists before the scene build
         // reads which one it is (it is made at the first frame that wants it).
         core()->resolveUpscalers();
 
-        // A readback already finished this canvas iteration's frame (see
-        // readRGBPixels). An ortho HUD pass or a split-screen pane only ever
-        // extends an open frame; from Idle it would open one of its own, the
-        // HUD over a cleared image, presented right after the scene. Drop the
-        // pass instead: the frame on screen stays whole, and the caller is told
-        // which two lines to swap.
-        if (core()->frameEndedByReadback_ &&
+        // This canvas iteration's frame is already over: a readback finished
+        // it (see readRGBPixels), or it was dropped. An ortho HUD pass or a
+        // split-screen pane only ever extends an open frame; from Idle it would
+        // open one of its own, the HUD over a cleared image, presented right
+        // after the scene. Drop the pass instead: the frame on screen stays
+        // whole, and after a readback the caller is told which two lines to swap.
+        // Only from Idle: a scene render() after the readback has opened a new
+        // frame, and a pass after that one belongs to it.
+        if (core()->frameClosed_ != Impl::FrameClosed::No &&
+            core()->frameState_ == Impl::FrameState::Idle &&
             (camera.is<OrthographicCamera>() ||
              (core()->scissorTest && core()->scissor.z >= 1.f && core()->scissor.w >= 1.f))) {
-            THREEPP_LOG_ONCE(vulkan::kLogOverlay, Warn)
-                    << "render() of an overlay pass (HUD camera or scissored pane) after "
-                       "readRGBPixels() / writeFramebuffer() in the same frame is skipped: the "
-                       "readback finished the frame, so there is nothing left to draw onto. "
-                       "Render it before the readback.";
+            if (core()->frameClosed_ == Impl::FrameClosed::ByReadback) {
+                THREEPP_LOG_ONCE(vulkan::kLogOverlay, Warn)
+                        << "render() of an overlay pass (HUD camera or scissored pane) after a readback "
+                           "(pixels, a G-buffer attachment or the shared frame) in the same frame is skipped: "
+                           "the readback finished the frame, so there is nothing left to draw onto. "
+                           "Render it before the readback.";
+            }
             return;
         }
 
@@ -856,6 +879,11 @@ namespace threepp {
         // says so. An ImGui panel drawn after the readback is one frame late in
         // the capture and unaffected on screen.
         //
+        // The same holds for the other reads of a rendered frame (a view's
+        // pixels, the scene capture, the G-buffer, the shared frame), where the
+        // newest submitted frame is the one before, and for a call that frees
+        // buffers the open frame has recorded into.
+        //
         // A resize due at that frame end waits for the next render() instead
         // (holdResizeForReadback_): recreating the swapchain or headless ring
         // now would destroy the image the frame was just rendered into, and the
@@ -873,7 +901,8 @@ namespace threepp {
             }
             impl.holdResizeForReadback_ = false;
             if (impl.needsResize) impl.resizeHeldByReadback_ = true;
-            impl.frameEndedByReadback_ = impl.canvas.isInsideAnimateLoop();
+            impl.frameClosed_ = impl.canvas.isInsideAnimateLoop() ? Impl::FrameClosed::ByReadback
+                                                                  : Impl::FrameClosed::No;
         }
 
     }// namespace
@@ -1046,6 +1075,7 @@ namespace threepp {
     }
 
     std::vector<unsigned char> VulkanRenderer::readViewRGBPixels(uint32_t handle) {
+        if (core()->findView(handle)) finishOpenFrameForReadback(*core());
         return core()->readViewPixelsImpl(handle);
     }
 
@@ -1092,6 +1122,7 @@ namespace threepp {
         // Wait so the most recent frame's capture is flushed before we
         // memcpy. Same trade-off as readRGBPixels — cheap unless the
         // caller hammers it back-to-back.
+        finishOpenFrameForReadback(impl);
         vkDeviceWaitIdle(impl.ctx->device());
 
         const uint32_t w = impl.sceneCaptureBufW_;
@@ -1256,9 +1287,94 @@ namespace threepp {
             }
         }
 
-        void warpAovForLens(const LensDistortion& lens, const float normK[4], float overscan,
-                            std::vector<uint8_t>& buf,
-                            uint32_t w, uint32_t h, uint32_t bpp) {
+        float finiteOrZero(float v) {
+            return std::isfinite(v) ? v : 0.f;
+        }
+
+        // The rolling shutter's input: the UNWARPED Motion AOV of the same
+        // readback (4x float16 per pixel) and the row scan time.
+        struct RollingShutterField {
+            const std::vector<uint8_t>* motion = nullptr;
+            uint32_t                    w = 0, h = 0;
+            float                       readout = 0.f;
+
+            // One tap, as sensor_image.comp's motionTap: nearest, clamped;
+            // motion in this grid's pixels (rows down), and the reverse-Z
+            // previous depth (larger = nearer).
+            void tap(float x, float y, float& mx, float& my, float& depth) const {
+                // A non-finite coordinate (a huge or non-finite motion vector,
+                // a camera teleport) reads texel 0, and the clamp happens in
+                // float, before the cast: casting an out-of-range float to int
+                // is undefined. sensor_image.comp's motionTap does the same.
+                const float fx = std::clamp(std::floor(finiteOrZero(x)), 0.f, static_cast<float>(w - 1u));
+                const float fy = std::clamp(std::floor(finiteOrZero(y)), 0.f, static_cast<float>(h - 1u));
+                const int   ix = static_cast<int>(fx);
+                const int   iy = static_cast<int>(fy);
+                uint16_t hv[4];
+                std::memcpy(hv, motion->data() + (static_cast<size_t>(iy) * w + ix) * 8u, 8);
+                mx    = DataUtils::fromHalfFloat(hv[0]) * 0.5f * static_cast<float>(w);
+                my    = -DataUtils::fromHalfFloat(hv[1]) * 0.5f * static_cast<float>(h);
+                depth = DataUtils::fromHalfFloat(hv[2]) + DataUtils::fromHalfFloat(hv[3]);
+            }
+        };
+
+        // Twin of sensor_image.comp's rollingShutterUv (same taps, same
+        // rules): the ideal position (su, sv) in uv, read `tau` frame
+        // intervals from the rendered instant, displaced to where its surface
+        // was rendered.
+        void rollingShutterSource(const RollingShutterField& rs, float tau, float& su, float& sv) {
+            if (tau == 0.f) return;
+            const float px = su * static_cast<float>(rs.w);
+            const float py = sv * static_cast<float>(rs.h);
+            float dmx = 0.f, dmy = 0.f, best = 0.f;
+            constexpr float kRadii[4] = {2.f, 6.f, 14.f, 32.f};
+            constexpr float kDir[8][2] = {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}};
+            for (int r = -1; r < 4; ++r) {
+                for (int k = 0; k < 8; ++k) {
+                    if (r < 0 && k > 0) break;
+                    const float rad = r < 0 ? 0.f : kRadii[r];
+                    float mx, my, d;
+                    rs.tap(px + kDir[k][0] * rad, py + kDir[k][1] * rad, mx, my, d);
+                    const float len = mx * mx + my * my;
+                    if (len > best) {
+                        best = len;
+                        dmx  = mx;
+                        dmy  = my;
+                    }
+                }
+            }
+            float mx, my, d;
+            rs.tap(px + dmx * tau, py + dmy * tau, mx, my, d);
+            const float xAx = px + mx * tau, xAy = py + my * tau;
+            float nAx, nAy, nAz;
+            rs.tap(xAx, xAy, nAx, nAy, nAz);
+            rs.tap(px, py, mx, my, d);
+            const float xBx = px + mx * tau, xBy = py + my * tau;
+            float nBx, nBy, nBz;
+            rs.tap(xBx, xBy, nBx, nBy, nBz);
+            const bool okA = std::hypot(xAx - nAx * tau - px, xAy - nAy * tau - py) < 1.f;
+            const bool okB = std::hypot(xBx - nBx * tau - px, xBy - nBy * tau - py) < 1.f;
+            bool pickA;
+            if (okA && okB) {
+                pickA = nAz >= nBz;// both land here: the nearer occludes
+            } else if (okA || okB) {
+                pickA = okA;
+            } else {
+                pickA = nAz <= nBz;// a disocclusion: the farther, background
+            }
+            // The solved position, finite (as the shader's): garbage motion
+            // lands on 0 rather than on an undefined conversion below.
+            su += (finiteOrZero(pickA ? xAx : xBx) - px) / static_cast<float>(rs.w);
+            sv += (finiteOrZero(pickA ? xAy : xBy) - py) / static_cast<float>(rs.h);
+        }
+
+        // The sensor pass's geometry on an AOV: the lens mapping (when `lens`
+        // is set), then the rolling shutter (when `rs` is), in the shader's
+        // order, NEAREST.
+        void warpAovForSensor(const LensDistortion* lens, const float normK[4], float overscan,
+                              const RollingShutterField* rs,
+                              std::vector<uint8_t>& buf,
+                              uint32_t w, uint32_t h, uint32_t bpp) {
             if (w == 0u || h == 0u || bpp == 0u) return;
             const std::vector<uint8_t> src = buf;
 
@@ -1267,36 +1383,48 @@ namespace threepp {
             const float nkz = normK[2];
             const float nkw = normK[3];
             if (std::abs(nkx) < 1e-8f || std::abs(nky) < 1e-8f) return;
+            // The rolling shutter's field must be this AOV's grid (every AOV
+            // of a readback shares the render extent).
+            if (rs && (rs->w != w || rs->h != h || !rs->motion)) rs = nullptr;
 
             const auto fw = static_cast<float>(w);
             const auto fh = static_cast<float>(h);
 
             for (uint32_t y = 0; y < h; ++y) {
+                // The row's read time, as the shader's (its row index over the
+                // display height; the same at render scale 1).
+                const float tau = rs ? (static_cast<float>(y) / static_cast<float>(std::max(h - 1u, 1u)) - 0.5f) * rs->readout
+                                     : 0.f;
                 for (uint32_t x = 0; x < w; ++x) {
                     const float u = (static_cast<float>(x) + 0.5f) / fw;
                     const float v = (static_cast<float>(y) + 0.5f) / fh;
-                    // pixel -> normalized distorted -> normalized ideal -> pixel
-                    const float xd = (u - nkz) / nkx;
-                    const float yd = (v - nkw) / nky;
-                    float xi = 0.f, yi = 0.f;
-                    lensUndistort(lens, xd, yd, xi, yi);
-                    float su = xi * nkx + nkz;
-                    float sv = yi * nky + nkw;
-                    // The AOV was rendered through the same overscanned
-                    // frustum as the colour image, so shrink the ideal offset
-                    // about the principal point exactly as sensor_image.comp
-                    // does — otherwise labels and pixels describe fields of
-                    // different widths.
-                    if (overscan != 1.f) {
-                        su = nkz + (su - nkz) / overscan;
-                        sv = nkw + (sv - nkw) / overscan;
+                    float su = u, sv = v;
+                    if (lens) {
+                        // pixel -> normalized distorted -> normalized ideal -> pixel
+                        const float xd = (u - nkz) / nkx;
+                        const float yd = (v - nkw) / nky;
+                        float xi = 0.f, yi = 0.f;
+                        lensUndistort(*lens, xd, yd, xi, yi);
+                        su = xi * nkx + nkz;
+                        sv = yi * nky + nkw;
+                        // The AOV was rendered through the same overscanned
+                        // frustum as the colour image, so shrink the ideal
+                        // offset about the principal point exactly as
+                        // sensor_image.comp does — otherwise labels and pixels
+                        // describe fields of different widths.
+                        if (overscan != 1.f) {
+                            su = nkz + (su - nkz) / overscan;
+                            sv = nkw + (sv - nkw) / overscan;
+                        }
                     }
+                    if (rs) rollingShutterSource(*rs, tau, su, sv);
 
                     // Clamp to edge, matching the sampler the GPU warp uses.
-                    auto sx = static_cast<int>(std::floor(su * fw));
-                    auto sy = static_cast<int>(std::floor(sv * fh));
-                    sx = std::clamp(sx, 0, static_cast<int>(w) - 1);
-                    sy = std::clamp(sy, 0, static_cast<int>(h) - 1);
+                    // Clamped in float before the cast (a float outside
+                    // int's range does not convert); identical for every
+                    // finite position.
+                    const auto sx = static_cast<int>(std::clamp(std::floor(finiteOrZero(su) * fw), 0.f, fw - 1.f));
+                    const auto sy = static_cast<int>(std::clamp(std::floor(finiteOrZero(sv) * fh), 0.f, fh - 1.f));
 
                     const size_t dstOff = (static_cast<size_t>(y) * w + x) * bpp;
                     const size_t srcOff = (static_cast<size_t>(sy) * w + sx) * bpp;
@@ -1357,6 +1485,11 @@ namespace threepp {
         auto& impl = *core();
         auto* ctx  = impl.ctx.get();
         if (!ctx) return false;
+
+        // The frame render() left open is the one asked for: submit it, or the
+        // slot read below holds the one before. A handle that names no view
+        // reads nothing and ends nothing.
+        if (viewHandle == 0u || impl.findView(viewHandle)) finishOpenFrameForReadback(impl);
 
         // Nothing has ever been rendered into the G-buffer until a frame has been
         // SUBMITTED: the attachments are allocated with the swapchain, so their
@@ -1457,6 +1590,25 @@ namespace threepp {
             total += VkDeviceSize(img->width) * img->height * bpp;
         }
         if (slots.empty()) return false;
+
+        // The rolling shutter displaces every AOV along the UNWARPED Motion
+        // AOV of this same readback: read it even when the caller did not ask
+        // for it (and hand back only what was asked). Only the primary has a
+        // rolling shutter, and not under a fisheye (see setRollingShutter).
+        const bool rollingTwin = viewHandle == 0u && impl.rollingShutter_.enabled && !impl.lensRigLastActive_;
+        bool motionAdded = false;
+        if (rollingTwin) {
+            bool have = false;
+            for (const auto& s : slots) have = have || s.aov == GBufferAOV::Motion;
+            const vulkan::Image2D* img = &g.motion;
+            if (!have && img->image != VK_NULL_HANDLE && img->width != 0 && img->height != 0) {
+                total = (total + 15) & ~VkDeviceSize(15);
+                slots.push_back({GBufferAOV::Motion, img, VK_IMAGE_ASPECT_COLOR_BIT,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 8u, total});
+                total += VkDeviceSize(img->width) * img->height * 8u;
+                motionAdded = true;
+            }
+        }
 
         // Wait so the last frame's writes to these attachments are complete and
         // no in-flight frame is still sampling them — same trade-off as
@@ -1609,16 +1761,36 @@ namespace threepp {
                         if (fr.aov == r.aov) faces[face] = &fr;
                 composeAovForRig(impl.lens_, rig, r.aov, impl.lensRigNear_, impl.lensRigFar_, r, faces);
             }
-        } else if (viewHandle == 0u && impl.lens_.active()) {
+        } else if (viewHandle == 0u && (impl.lens_.active() || rollingTwin)) {
             const float normK[4] = {0.5f * impl.prepOut_.projP0, 0.5f * impl.prepOut_.projP5,
                                     0.5f * (1.f - impl.prepOut_.projP8), 0.5f * (1.f + impl.prepOut_.projP9)};
+            // The rolling shutter follows the motion as RENDERED: a copy,
+            // taken before the Motion entry itself is warped below.
+            std::vector<uint8_t> motionCopy;
+            RollingShutterField rs;
+            if (rollingTwin) {
+                for (const auto& r : out) {
+                    if (r.aov != GBufferAOV::Motion) continue;
+                    motionCopy = r.data;
+                    rs.motion  = &motionCopy;
+                    rs.w       = static_cast<uint32_t>(r.width);
+                    rs.h       = static_cast<uint32_t>(r.height);
+                    rs.readout = impl.rollingShutter_.readout;
+                }
+            }
             for (auto& r : out) {
-                warpAovForLens(impl.lens_, normK, impl.effectiveOverscan(), r.data,
-                               static_cast<uint32_t>(r.width), static_cast<uint32_t>(r.height),
-                               static_cast<uint32_t>(r.bytesPerPixel));
+                warpAovForSensor(impl.lens_.active() ? &impl.lens_ : nullptr, normK, impl.effectiveOverscan(),
+                                 rs.motion ? &rs : nullptr, r.data,
+                                 static_cast<uint32_t>(r.width), static_cast<uint32_t>(r.height),
+                                 static_cast<uint32_t>(r.bytesPerPixel));
             }
         }
-        return true;
+        if (motionAdded) {
+            out.erase(std::remove_if(out.begin(), out.end(),
+                                     [](const AOVReadback& r) { return r.aov == GBufferAOV::Motion; }),
+                      out.end());
+        }
+        return !out.empty();
     }
 
     namespace {
@@ -2837,6 +3009,8 @@ namespace threepp {
         // chain's structure and its rebuild cadence depend on how many frames
         // preceded this call. Rebuild them once, from this frame's vertices.
         impl.forceBlasRebuild_ = true;
+        // The swaying meshes' last frame: none, so no motion from before.
+        impl.resetSwayHistory();
     }
 
     double VulkanRenderer::simTime() const {
@@ -3064,6 +3238,11 @@ namespace threepp {
         return core()->verifyTlasGen(out);
     }
 
+    bool VulkanRenderer::instanceSwayCheck(InstanceSwayCheck& out) {
+        out = {};
+        return core()->verifyInstanceSway(out);
+    }
+
     void VulkanRenderer::setBloomThreshold(float threshold) {
         threshold = vulkan::finiteOr(threshold, core()->bloomThreshold_, "setBloomThreshold");
         core()->bloomThreshold_ = threshold < 0.f ? 0.f : threshold;
@@ -3135,39 +3314,21 @@ namespace threepp {
         auto& impl = *core();
         if (!impl.ctx) return {};
         const VkExtent2D ext = impl.renderExtent();
-        if (ext.width == 0u || ext.height == 0u) return {};
-
-        // Pixel mapping of the GL-convention projection threepp builds:
-        //   x_ndc = p0·(X/−Z) − p8      u = (x_ndc·0.5 + 0.5)·W
-        //   y_ndc = p5·(Y/−Z) − p9      v = (0.5 − y_ndc·0.5)·H   (top-left origin)
-        // Rewriting in OpenCV's frame (+Z forward, +Y down) gives
-        //   u = fx·(X/Z) + cx,  v = fy·(Y/Z) + cy
-        // with the terms below. A symmetric frustum (p8 = p9 = 0) lands the
-        // principal point exactly at the centre; filmOffset / setViewOffset
-        // shift it, which is why the skew terms are carried through.
-        const float w = static_cast<float>(ext.width);
-        const float h = static_cast<float>(ext.height);
-
-        CameraIntrinsics k;
-        k.fx     = 0.5f * w * impl.prepOut_.projP0;
-        k.fy     = 0.5f * h * impl.prepOut_.projP5;
-        k.cx     = 0.5f * w * (1.f - impl.prepOut_.projP8);
-        k.cy     = 0.5f * h * (1.f + impl.prepOut_.projP9);
-        k.width  = ext.width;
-        k.height = ext.height;
-        return k;
+        // The projection -> pixel mapping, with OpenCV's half-pixel (pixel
+        // centres on integers), is intrinsicsFromProjection in
+        // cameras/SensorModel.hpp, shared with GLRenderer.
+        return intrinsicsFromProjection(impl.prepOut_.projP0, impl.prepOut_.projP5, impl.prepOut_.projP8,
+                                        impl.prepOut_.projP9, ext.width, ext.height);
     }
 
+    // The setters' clamping and finite checks are cameras/SensorModel.hpp's,
+    // shared with GLRenderer so both sanitise identically; a value that is not
+    // finite is ignored and warned about once per setter.
     void VulkanRenderer::setLensDistortion(const LensDistortion& distortion) {
         auto* c = core();
-        LensDistortion d = distortion;
-        d.k1 = vulkan::finiteOr(d.k1, c->lens_.k1, "setLensDistortion");
-        d.k2 = vulkan::finiteOr(d.k2, c->lens_.k2, "setLensDistortion");
-        d.k3 = vulkan::finiteOr(d.k3, c->lens_.k3, "setLensDistortion");
-        d.k4 = vulkan::finiteOr(d.k4, c->lens_.k4, "setLensDistortion");
-        d.p1 = vulkan::finiteOr(d.p1, c->lens_.p1, "setLensDistortion");
-        d.p2 = vulkan::finiteOr(d.p2, c->lens_.p2, "setLensDistortion");
-        c->lens_ = d;
+        bool bad = false;
+        c->lens_ = sensormodel::sanitized(distortion, c->lens_, bad);
+        if (bad) vulkan::finiteOrWarn(NAN, "setLensDistortion");
     }
 
     LensDistortion VulkanRenderer::lensDistortion() const {
@@ -3175,9 +3336,9 @@ namespace threepp {
     }
 
     void VulkanRenderer::setLensOverscan(float factor) {
-        // Below 1 would CROP the rendered field, which no lens does and which
-        // would silently discard geometry the user asked to see.
-        core()->lensOverscan_ = std::clamp(vulkan::finiteOr(factor, core()->lensOverscan_, "setLensOverscan"), 1.f, 4.f);
+        bool bad = false;
+        core()->lensOverscan_ = sensormodel::sanitizedOverscan(factor, core()->lensOverscan_, bad);
+        if (bad) vulkan::finiteOrWarn(NAN, "setLensOverscan");
     }
 
     float VulkanRenderer::lensOverscan() const {
@@ -3186,15 +3347,10 @@ namespace threepp {
 
     void VulkanRenderer::setSensorNoise(const SensorNoise& requested) {
         auto* c = core();
-        SensorNoise noise = requested;
-        noise.fullWellElectrons          = vulkan::finiteOr(noise.fullWellElectrons, c->sensorNoise_.fullWellElectrons, "setSensorNoise");
-        noise.readNoiseElectrons         = vulkan::finiteOr(noise.readNoiseElectrons, c->sensorNoise_.readNoiseElectrons, "setSensorNoise");
-        noise.darkCurrentElectronsPerSec = vulkan::finiteOr(noise.darkCurrentElectronsPerSec, c->sensorNoise_.darkCurrentElectronsPerSec, "setSensorNoise");
-        noise.prnuPercent                = vulkan::finiteOr(noise.prnuPercent, c->sensorNoise_.prnuPercent, "setSensorNoise");
-        // Re-seeding restarts the sequence; changing the sigmas alone must NOT
-        // (an interactive slider would otherwise replay frame 0 forever). Same
-        // convention as VisionSensor's RangeNoiseModel.
-        if (noise.seed != c->sensorNoise_.seed) c->sensorNoiseFrame_ = 0u;
+        bool bad = false;
+        const SensorNoise noise = sensormodel::sanitized(requested, c->sensorNoise_, bad);
+        if (bad) vulkan::finiteOrWarn(NAN, "setSensorNoise");
+        if (sensormodel::restartsNoise(noise, c->sensorNoise_)) c->sensorNoiseFrame_ = 0u;
         c->sensorNoise_ = noise;
     }
 
@@ -3204,6 +3360,39 @@ namespace threepp {
 
     void VulkanRenderer::resetSensorNoise() {
         core()->sensorNoiseFrame_ = 0u;
+    }
+
+    void VulkanRenderer::setVignetting(const Vignetting& requested) {
+        auto* c = core();
+        bool bad = false;
+        c->vignetting_ = sensormodel::sanitized(requested, c->vignetting_, bad);
+        if (bad) vulkan::finiteOrWarn(NAN, "setVignetting");
+    }
+
+    VulkanRenderer::Vignetting VulkanRenderer::vignetting() const {
+        return core()->vignetting_;
+    }
+
+    void VulkanRenderer::setChromaticAberration(const ChromaticAberration& requested) {
+        auto* c = core();
+        bool bad = false;
+        c->chromaticAberration_ = sensormodel::sanitized(requested, c->chromaticAberration_, bad);
+        if (bad) vulkan::finiteOrWarn(NAN, "setChromaticAberration");
+    }
+
+    VulkanRenderer::ChromaticAberration VulkanRenderer::chromaticAberration() const {
+        return core()->chromaticAberration_;
+    }
+
+    void VulkanRenderer::setRollingShutter(const RollingShutter& requested) {
+        auto* c = core();
+        RollingShutter s = requested;
+        s.readout = std::clamp(vulkan::finiteOr(s.readout, c->rollingShutter_.readout, "setRollingShutter"), 0.f, 4.f);
+        c->rollingShutter_ = s;
+    }
+
+    VulkanRenderer::RollingShutter VulkanRenderer::rollingShutter() const {
+        return core()->rollingShutter_;
     }
 
     void VulkanRenderer::setPhysicalLightUnits(bool enabled) {
@@ -3322,10 +3511,15 @@ namespace threepp {
     std::vector<VulkanRenderer::FrameInteropExport>
     VulkanRenderer::enableFrameInterop(uint32_t viewHandle,
                                        const std::vector<FrameChannel>& channels) {
+        // Arming again frees the old buffers (see disableFrameInterop).
+        if (core()->frameInteropActive(viewHandle)) finishOpenFrameForReadback(*core());
         return core()->enableFrameInterop(viewHandle, channels);
     }
 
     void VulkanRenderer::disableFrameInterop(uint32_t viewHandle) {
+        // An open frame has recorded copies into the buffers this frees. Freed
+        // under it, its command buffer is invalid and the submit loses the device.
+        if (core()->frameInteropActive(viewHandle)) finishOpenFrameForReadback(*core());
         core()->disableFrameInterop(viewHandle);
     }
 
@@ -3334,6 +3528,8 @@ namespace threepp {
     }
 
     bool VulkanRenderer::syncFrameInterop() {
+        // The copies are in the frame render() recorded: submit it before waiting.
+        if (!core()->frameInterops_.empty()) finishOpenFrameForReadback(*core());
         return core()->syncFrameInterop();
     }
 
@@ -3627,14 +3823,6 @@ namespace threepp {
         return core()->restirDIEnabled_;
     }
 
-    void VulkanRenderer::setNormalMapToksvig(bool enabled) {
-        core()->normalMapToksvig_ = enabled;
-    }
-
-    bool VulkanRenderer::normalMapToksvig() const {
-        return core()->normalMapToksvig_;
-    }
-
     void VulkanRenderer::setStochasticTilingIntegerHash(bool enabled) {
         core()->stochasticTilingIntegerHash_ = enabled;
     }
@@ -3657,30 +3845,6 @@ namespace threepp {
 
     bool VulkanRenderer::overlayDepthFromGbuffer() const {
         return core()->overlayDepthFromGbuffer_;
-    }
-
-    void VulkanRenderer::setAutoLod(bool enabled) {
-        core()->autoLod_ = enabled;
-    }
-
-    bool VulkanRenderer::autoLod() const {
-        return core()->autoLod_;
-    }
-
-    void VulkanRenderer::setReplayableLodSchedule(bool enabled) {
-        core()->lodReplayableSchedule_ = enabled;
-    }
-
-    bool VulkanRenderer::replayableLodSchedule() const {
-        return core()->lodReplayableSchedule_;
-    }
-
-    void VulkanRenderer::setAutoLodError(float px) {
-        core()->lodErrorPx_ = std::clamp(vulkan::finiteOr(px, core()->lodErrorPx_, "setAutoLodError"), 0.1f, 8.f);
-    }
-
-    float VulkanRenderer::autoLodError() const {
-        return core()->lodErrorPx_;
     }
 
     void VulkanRenderer::setCutoutRayDistance(float metres) {
@@ -3748,12 +3912,6 @@ namespace threepp {
         return core()->countRays_;
     }
 
-    VulkanRenderer::AutoLodStats VulkanRenderer::autoLodStats() const {
-        auto stats        = core()->autoLodStats_;
-        stats.drainWaitMs = core()->lodDrainWaitMs_;
-        return stats;
-    }
-
     VulkanRenderer::DynamicGeomStats VulkanRenderer::dynamicGeomStats() const {
         return core()->dynGeomStats_;
     }
@@ -3767,6 +3925,10 @@ namespace threepp {
         stats.spriteTextures = static_cast<uint32_t>(core()->particleTexCache_.size());
         stats.screenSpriteAtlases = core()->overlayPass_ ? core()->overlayPass_->spriteAtlasCount() : 0u;
         stats.slotCapacity = core()->slotCapacity_;
+        for (const auto& sp : core()->entrySpans_) {
+            const auto& e0 = core()->lastVisibleEntries_[sp.first];
+            if (!e0.isOverlay && !e0.isParticle) stats.entries += sp.count;
+        }
         stats.movingEntries = core()->stickyActiveCount_;
         return stats;
     }
@@ -4078,5 +4240,9 @@ namespace threepp {
             default:        return 0;
         }
     }
+
+    void VulkanRenderer::setTriangleView(bool enabled) { core()->triangleView_ = enabled; }
+
+    bool VulkanRenderer::triangleView() const { return core()->triangleView_; }
 
 } // namespace threepp

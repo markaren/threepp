@@ -68,7 +68,15 @@ namespace threepp {
         // A round puff, opaque at the centre and fading to nothing at the edge.
         static std::shared_ptr<Texture> softDisc(int size = 64);
 
+        // A clone holds sprites of its own, placed as the source's are.
+        void copy(const Object3D& source, bool recursive = true) override;
+
+        [[nodiscard]] bool isOwnPart(const Object3D& child) const override;
+
         ~ParticleSprites() override;
+
+    protected:
+        std::shared_ptr<Object3D> createDefault() override;
 
     private:
         explicit ParticleSprites(size_t capacity, std::shared_ptr<Texture> texture);

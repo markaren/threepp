@@ -57,18 +57,9 @@ int main(int argc, char** argv) {
     float camArg[3] = {8.f, 6.f, 8.f};
     float tgtArg[3] = {0.f, 4.f, 0.f};
     std::optional<GraphicsAPI> api;// unset → interactive backend menu
-    // Auto mesh LOD (Vulkan): default-on renderer feature that meshopt-simplifies
-    // static geometry by screen-space error. Foliage is a CLOUD OF CUTOUT CARDS,
-    // not a surface, so it is the content most likely to be damaged by a
-    // surface simplifier — `--lod 0|1` + `--loderr px` are the A/B that tells a
-    // generator bug from a simplifier artefact.
-    int optLod = -1;
-    float optLodErr = -1.f;
     std::string dumpTexPrefix;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--dump-tex") == 0 && i + 1 < argc) { dumpTexPrefix = argv[++i]; continue; }
-        if (std::strcmp(argv[i], "--lod") == 0 && i + 1 < argc) { optLod = std::atoi(argv[++i]); continue; }
-        if (std::strcmp(argv[i], "--loderr") == 0 && i + 1 < argc) { optLodErr = std::stof(argv[++i]); continue; }
         if (std::strcmp(argv[i], "--shot") == 0 && i + 1 < argc) shotPath = argv[++i];
         else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) shotFrames = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--preset") == 0 && i + 1 < argc) shotPreset = std::atoi(argv[++i]);
@@ -133,12 +124,6 @@ int main(int argc, char** argv) {
 
     Canvas canvas("Procedural Tree Generator", {{"vsync", !capturing}, {"aa", 4}});
     auto renderer = createRenderer(canvas, api);
-#ifdef THREEPP_WITH_VULKAN
-    if (auto* vk = dynamic_cast<VulkanRenderer*>(renderer.get())) {
-        if (optLod >= 0) vk->setAutoLod(optLod != 0);
-        if (optLodErr > 0.f) vk->setAutoLodError(optLodErr);
-    }
-#endif
     renderer->setClearColor(Color(0.18f, 0.22f, 0.28f));
     renderer->toneMapping = ToneMapping::ACESFilmic;
     renderer->toneMappingExposure = 1.0f;

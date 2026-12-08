@@ -5,6 +5,7 @@
 #include "bindings.hpp"
 
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 
 #include "threepp/extras/kinematics/InverseKinematics.hpp"
 #include "threepp/loaders/URDFLoader.hpp"
@@ -244,7 +245,7 @@ namespace threepp_py {
                 .def("set_args", [](URDFLoader& l, std::map<std::string, std::string> args) { l.setArgs(std::move(args)); },
                      py::arg("args"),
                      "xacro arg overrides (equivalent to name:=value on the xacro CLI).")
-                .def("load", [](URDFLoader& l, const std::string& path) {
+                .def("load", [](URDFLoader& l, const std::filesystem::path& path) {
                     auto robot = l.load(path);
                     // The loader spent real effort working out WHY - an xacro
                     // expansion error with a line number, an unreadable
@@ -252,7 +253,10 @@ namespace threepp_py {
                     // is where it put it. Raising without it throws that away
                     // and leaves a caller with "failed", which is the one thing
                     // they already knew.
-                    if (!robot) throw std::runtime_error(loadFailure(l, "could not load '" + path + "'"));
+                    if (!robot) {
+                        const auto u8 = path.u8string();
+                        throw std::runtime_error(loadFailure(l, "could not load '" + std::string(u8.begin(), u8.end()) + "'"));
+                    }
                     return robot;
                 }, py::arg("path"),
                    "Load a .urdf/.xacro file into a Robot (meshes via ModelLoader).\n\n"
@@ -260,7 +264,7 @@ namespace threepp_py {
                    "`last_error` holds, which for a xacro failure includes the file and LINE. "
                    "Read `diagnostics` afterwards for the warnings too, which a load that "
                    "SUCCEEDS can also produce.")
-                .def("parse", [](URDFLoader& l, const std::string& base_dir, const std::string& xml) {
+                .def("parse", [](URDFLoader& l, const std::filesystem::path& base_dir, const std::string& xml) {
                     auto robot = l.parse(base_dir, xml);
                     if (!robot) throw std::runtime_error(loadFailure(l, "could not parse the URDF XML"));
                     return robot;

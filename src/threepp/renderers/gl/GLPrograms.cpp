@@ -58,9 +58,10 @@ ProgramParameters GLPrograms::getParameters(
         Object3D* object,
         Texture* resolvedEnvMap,
         ColorSpace outputColorSpace,
-        ToneMapping toneMapping) {
+        ToneMapping toneMapping,
+        const MorphLayout& morph) {
 
-    return {renderer, shadowConfig, capabilities, clipping, lights, numShadows, object, scene, material, resolvedEnvMap, shaderIDs, outputColorSpace, toneMapping};
+    return {renderer, shadowConfig, capabilities, clipping, lights, numShadows, object, scene, material, resolvedEnvMap, shaderIDs, outputColorSpace, toneMapping, morph};
 }
 
 std::string GLPrograms::getProgramCacheKey(const GLRenderer& renderer, const ProgramParameters& parameters) {

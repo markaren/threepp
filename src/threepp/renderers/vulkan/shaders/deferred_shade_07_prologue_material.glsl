@@ -38,7 +38,8 @@
     // (e.g. the SWAT exoskeleton) glow full white. The primary UV comes from the
     // G-buffer (gbuffer.frag attachment 3). Mirrors the reflection-hit path
     // (hitTex at the hit UV); texIndex < 0 → factor unchanged (no regression).
-    const vec4 primUvTap  = (msSampleIdx >= 0) ? texelFetch(gbufUvMS, px, msSampleIdx) : texelFetch(gbufUvTex, px, 0);
+    const vec4 primUvTap  = swapSurface ? swapUvTap// another mesh's surface than the cut's (prologue 06)
+                          : (msSampleIdx >= 0) ? texelFetch(gbufUvMS, px, msSampleIdx) : texelFetch(gbufUvTex, px, 0);
     const vec2 primUv     = primUvTap.rg;
     const vec3 emissive   = hitTex(pm.emissiveTexIndex, pm.uvTransformEmissive, primUv,
                                    pm.emissive * pm.emissiveIntensity);
@@ -47,7 +48,12 @@
     // diffuse indirect with the scene ambient (diffIndW below, on the denoised
     // and the inline path alike) and the env specular (specularOcclusion, as
     // three.js's computeSpecularOcclusion). 1 exactly without a map.
-    const float matAo     = 1.0 - primUvTap.a;
+    // A hair card keeps its strand in that .a instead (hair_strand.glsl): no aoMap.
+    // A skin pixel keeps its curvature (1/m) beside the occlusion (skin_profile.glsl).
+    float skinOcclusion = 0.0, skinKappa = 0.0;
+    if (pm.skin > 0.0) skinUnpackOcclusionCurvature(primUvTap.a, skinOcclusion, skinKappa);
+    const float matAo     = pm.hair > 0.0 ? 1.0 : pm.skin > 0.0 ? 1.0 - skinOcclusion : 1.0 - primUvTap.a;
+    const vec3  hairStrand = pm.hair > 0.0 ? hairDecodeStrand(Nraster, primUvTap.a) : vec3(0.0);
 
     const float NdotV = max(dot(N, V), 1e-4);
     const vec3  dielF0 = dielectricF0(pm.ior, pm.specularIntensity, pm.specularColor);

@@ -171,10 +171,11 @@ namespace threepp::vulkan {
             VkSampler       envSampler  = VK_NULL_HANDLE;
             VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
             const VkBuffer* materialBuf = nullptr;// [framesInFlight] MaterialDesc[]
-            const VkBuffer* geomDescBuf = nullptr;// [framesInFlight] GeometryDesc[] (ringed for auto-LOD level switches)
+            const VkBuffer* geomDescBuf = nullptr;// [framesInFlight] GeometryDesc[] (ringed for lean patches)
             const VkDescriptorImageInfo* materialTex = nullptr;// bindless array
             uint32_t        materialTexCount = 0;
             const VkBuffer* emissiveTriBuf = nullptr;// [framesInFlight] EmTri[]
+            const VkBuffer* clusterLights  = nullptr;// [framesInFlight] GpuClusterLight[]
         };
         // onlyFrame >= 0 rewrites just that frame-in-flight slot's set (kept in
         // lockstep with DeferredShade's per-FIF refresh); < 0 rewrites all slots.

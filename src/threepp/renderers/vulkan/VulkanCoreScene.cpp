@@ -5,6 +5,7 @@
 #include "VulkanCpuPhaseProf.hpp"
 
 #include "threepp/core/Assert.hpp"
+#include "threepp/lights/HemisphereLight.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 
 #include <algorithm>
@@ -24,6 +25,25 @@
 namespace threepp {
 
 namespace {
+
+    // A hair material's (MaterialWithHair) foliage translucency when it sets none:
+    // light through the hair, a glow at its back-lit edges (times its hair share).
+    constexpr float kHairTranslucency = 0.25f;
+
+    // Whether a per-mesh deform state still fits what its mesh draws: the same
+    // geometry, with the vertex and index counts its buffers and structure were
+    // sized from. A mesh given another geometry while the old one lives on
+    // elsewhere would otherwise keep the state, and its next refresh write the
+    // new vertices into the old buffers.
+    template<class State>
+    bool deformStateMatches(const State& st, const Mesh& mesh) {
+        const auto geom = mesh.geometry();
+        if (!geom || !st.blas || st.liveCheck.lock() != geom) return false;
+        const auto* pos = geom->template getAttribute<float>("position");
+        const auto* idx = geom->getIndex();
+        return pos && st.blas->vertexCount == static_cast<uint32_t>(pos->count()) &&
+               st.blas->indexCount == (idx ? static_cast<uint32_t>(idx->count()) : 0u);
+    }
 
     // Pre-order walk over the scene graph, as Object3D::traverseVisible, but a
     // hidden node's subtree is entered too, a LOD's hidden levels included: a
@@ -348,10 +368,6 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                 sn.lod   = lod;
                 sn.flags = kSnapKindOther | kSnapLod;
                 w.snap.push_back(sn);
-                // Auto-LOD exemption: every level object under a manual
-                // LOD node is author-selected already; don't let auto-LOD
-                // swap index buffers underneath that choice.
-                for (Object3D* child : lod->children) manualLodLevelRoots_.insert(child);
                 return;
             }
             // Line / LineSegments: never part of the traced/rasterized
@@ -537,33 +553,22 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                     isVertexInterop = (ic != blasCache.end() && ic->second->interop);
                 }
             }
-            // Auto-LOD selection caches — once per Mesh, shared by every
-            // instance entry (see the MeshEntry field doc). manualLodLevelRoots_
-            // is complete for this mesh's ancestors: traverseVisible is
-            // pre-order, so an enclosing LOD node registered its level
-            // objects before we got here.
-            bool lodExempt = !m->autoLod;// per-object opt-out (self-managed LOD, e.g. terrain tiles)
-            // Under a level object of a manual LOD (manualLodLevelRoots_ holds
-            // them; asked of the parents themselves, so a node recorded by the
-            // edit-proportional walk, which keeps no such set, gets the same).
-            for (Object3D* p = m->parent; !lodExempt && p; p = p->parent) {
-                if (p->parent && (nodeKind(*p->parent) & kNodeLod)) lodExempt = true;
-            }
-            const MaterialWithEmissive* lodEmissive = nullptr;
+            // Cached once per Mesh, shared by every instance entry (see the
+            // MeshEntry field doc).
+            const MaterialWithEmissive* emissiveMat = nullptr;
             if (auto mat = m->material(); mat && (materialKind(*mat) & kMatEmissive)) {
-                lodEmissive = dynamic_cast<MaterialWithEmissive*>(mat.get());
+                emissiveMat = dynamic_cast<MaterialWithEmissive*>(mat.get());
             }
             if (!geom->boundingBox) geom->computeBoundingBox();
-            Vector3 lodCenter;
-            float lodRadius = 0.f;
+            Vector3 boundsCenter;
+            float boundsRadius = 0.f;
             if (geom->boundingBox) {
-                lodCenter = geom->boundingBox->getCenter();
-                lodRadius = geom->boundingBox->getSize().length() * 0.5f;
+                boundsCenter = geom->boundingBox->getCenter();
+                boundsRadius = geom->boundingBox->getSize().length() * 0.5f;
             }
             // A material displacementMap (noteDisplacement): the record's
             // positions move by up to its reach, so the bounds below grow by
-            // it, and auto-LOD, which simplifies the geometry's own positions,
-            // leaves the mesh alone.
+            // it.
             const DisplacementSpec* disp = noteDisplacement(*m);
             // The record's own box once it is built for this spec (boundsOf);
             // before that, the geometry's grown by the spec's reach.
@@ -571,16 +576,15 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             bool dispExact = false;
             float dispReach = 0.f;
             if (disp) {
-                lodExempt = true;
                 if (const auto rit = blasCache.find(geom.get());
                     rit != blasCache.end() && rit->second->dispSig == disp->signature)
                     dispExact = boundsOf(*geom, dispBox);
                 if (dispExact) {
-                    lodCenter = dispBox.getCenter();
-                    lodRadius = dispBox.getSize().length() * 0.5f;
+                    boundsCenter = dispBox.getCenter();
+                    boundsRadius = dispBox.getSize().length() * 0.5f;
                 } else {
                     dispReach = disp->reach();
-                    lodRadius += dispReach;
+                    boundsRadius += dispReach;
                 }
             }
             // First-person viewmodel probe: is this mesh parented under a
@@ -594,14 +598,13 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                     break;
                 }
             }
-            auto setLodCaches = [&](MeshEntry& e) {
-                e.lodExemptStatic = lodExempt;
-                e.lodEmissive       = lodEmissive;
-                e.lodGeomKey        = geom.get();
-                e.lodCenter[0]      = lodCenter.x;
-                e.lodCenter[1]      = lodCenter.y;
-                e.lodCenter[2]      = lodCenter.z;
-                e.lodRadius         = lodRadius;
+            auto setEntryCaches = [&](MeshEntry& e) {
+                e.emissiveMat       = emissiveMat;
+                e.geomKey           = geom.get();
+                e.boundsCenter[0]   = boundsCenter.x;
+                e.boundsCenter[1]   = boundsCenter.y;
+                e.boundsCenter[2]   = boundsCenter.z;
+                e.boundsRadius      = boundsRadius;
             };
             // Per-mesh span over the entries pushed below. Caches the
             // matrix-change-detection inputs and the object-space bounds
@@ -618,12 +621,12 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             sp.movedThisFrame = true;
             sp.meshWorld = {};
             std::memcpy(sp.meshWorld.data(), m->matrixWorld->elements.data(), 64);
-            sp.localRadius = lodRadius;
+            sp.localRadius = boundsRadius;
             if (geom->boundingBox) {
                 const Vector3 half = (dispExact ? dispBox.getSize() : geom->boundingBox->getSize()) * 0.5f;
-                sp.localCenter[0] = lodCenter.x;
-                sp.localCenter[1] = lodCenter.y;
-                sp.localCenter[2] = lodCenter.z;
+                sp.localCenter[0] = boundsCenter.x;
+                sp.localCenter[1] = boundsCenter.y;
+                sp.localCenter[2] = boundsCenter.z;
                 sp.localHalf[0]   = half.x + dispReach;
                 sp.localHalf[1]   = half.y + dispReach;
                 sp.localHalf[2]   = half.z + dispReach;
@@ -669,7 +672,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                     e.camAttached  = camAttached;
                     e.sensorOnly   = sensorOnly;
                     e.hidden       = hidden;
-                    setLodCaches(e);
+                    setEntryCaches(e);
                     std::memcpy(e.worldMatrix.data(), world.elements.data(), 64);
                     w.built.push_back(e);
                 }
@@ -690,7 +693,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                 e.camAttached  = camAttached;
                 e.sensorOnly   = sensorOnly;
                 e.hidden       = hidden;
-                setLodCaches(e);
+                setEntryCaches(e);
                 std::memcpy(e.worldMatrix.data(), m->matrixWorld->elements.data(), 64);
                 w.built.push_back(e);
             }
@@ -1355,7 +1358,7 @@ void VulkanRenderer::Impl::flushMaterialDescsIfDirty(uint32_t frame) {
         }
 
 // Same shape, 64 B/entry. Dirtied per ENTRY by the frame.B_movedSticky walk on a
-// 0↔1 sticky transition, and whole-array by an auto-LOD level switch — but the
+// 0↔1 sticky transition, and per range by a lean patch — but the
 // copy lands here, outside those phases, so it needs its own key.
 void VulkanRenderer::Impl::flushGeometryDescsIfDirty(uint32_t frame) {
             THREEPP_CPUPROF("frame.I2_uploadGeomDesc");
@@ -1436,9 +1439,9 @@ bool VulkanRenderer::Impl::refreshSpanCullBounds(EntrySpan& sp) {
                             const float s2 = M[8]*M[8] + M[9]*M[9] + M[10]*M[10];
                             const float sMax = std::max(s0, std::max(s1, s2));
                             maxScaleSq = std::max(maxScaleSq, sMax);
-                            sp.cullSpheres[j] = {cx, cy, cz, sp.localRadius * std::sqrt(sMax)};
+                            sp.cullSpheres[j] = {cx, cy, cz, (sp.localRadius + sp.swayPad) * std::sqrt(sMax)};
                         }
-                        const float r = sp.localRadius * std::sqrt(maxScaleSq);
+                        const float r = (sp.localRadius + sp.swayPad) * std::sqrt(maxScaleSq);
                         auto& bb = sp.blockAabbs[bk];
                         for (int k = 0; k < 3; ++k) {
                             bb[k]     = mn[k] - r;
@@ -1476,9 +1479,11 @@ bool VulkanRenderer::Impl::refreshSpanCullBounds(EntrySpan& sp) {
                     const float cx = M[0]*lc[0] + M[4]*lc[1] + M[8]*lc[2] + M[12];
                     const float cy = M[1]*lc[0] + M[5]*lc[1] + M[9]*lc[2] + M[13];
                     const float cz = M[2]*lc[0] + M[6]*lc[1] + M[10]*lc[2] + M[14];
-                    const float hx = std::abs(M[0])*sp.localHalf[0] + std::abs(M[4])*sp.localHalf[1] + std::abs(M[8])*sp.localHalf[2];
-                    const float hy = std::abs(M[1])*sp.localHalf[0] + std::abs(M[5])*sp.localHalf[1] + std::abs(M[9])*sp.localHalf[2];
-                    const float hz = std::abs(M[2])*sp.localHalf[0] + std::abs(M[6])*sp.localHalf[1] + std::abs(M[10])*sp.localHalf[2];
+                    const float ex = sp.localHalf[0] + sp.swayPad, ey = sp.localHalf[1] + sp.swayPad,
+                                ez = sp.localHalf[2] + sp.swayPad;
+                    const float hx = std::abs(M[0])*ex + std::abs(M[4])*ey + std::abs(M[8])*ez;
+                    const float hy = std::abs(M[1])*ex + std::abs(M[5])*ey + std::abs(M[9])*ez;
+                    const float hz = std::abs(M[2])*ex + std::abs(M[6])*ey + std::abs(M[10])*ez;
                     sp.aabbMin[0] = cx - hx; sp.aabbMin[1] = cy - hy; sp.aabbMin[2] = cz - hz;
                     sp.aabbMax[0] = cx + hx; sp.aabbMax[1] = cy + hy; sp.aabbMax[2] = cz + hz;
                 } else {
@@ -1514,9 +1519,9 @@ bool VulkanRenderer::Impl::refreshSpanCullBounds(EntrySpan& sp) {
                             const float s2 = M[8]*M[8] + M[9]*M[9] + M[10]*M[10];
                             const float sMax = std::max(s0, std::max(s1, s2));
                             maxScaleSq = std::max(maxScaleSq, sMax);
-                            sp.cullSpheres[j] = {cx, cy, cz, sp.localRadius * std::sqrt(sMax)};
+                            sp.cullSpheres[j] = {cx, cy, cz, (sp.localRadius + sp.swayPad) * std::sqrt(sMax)};
                         }
-                        const float r = sp.localRadius * std::sqrt(maxScaleSq);
+                        const float r = (sp.localRadius + sp.swayPad) * std::sqrt(maxScaleSq);
                         auto& bb = sp.blockAabbs[bk];
                         auto& cb = sp.chunkAabbs[bk * kCullBlock / kCullChunk];
                         for (int k = 0; k < 3; ++k) {
@@ -1809,7 +1814,7 @@ void VulkanRenderer::Impl::ensureSceneBuilt(Object3D& scene, Camera& camera) {
             matchSceneSnapshot(sb, scene, camera);
             refreshSceneEntries(sb, scene, camera);
             settleLeanEntries(sb);
-            selectAutoLodLevels(camera);
+            blasRefsChanged_ = false;
             captureRayCamera(sb, camera);
             diffLeanEntries(sb);
             fingerprintEntries(sb);
@@ -2001,7 +2006,6 @@ void VulkanRenderer::Impl::refreshSceneEntries(SceneBuildFrame& sb, Object3D& sc
             }// !deltaApplied
             ++snapshotGen_;
             probeGridDirty_     = true;// scene structure changed → re-fit the probe grid
-            ++lodLevelVersion_;// the entries are laid out anew
             // ...and re-bake every ParticleField surface height map (F5). The
             // set of things a flake can land on is exactly what just changed,
             // and this is the trigger the plan names ("the same trigger as
@@ -2050,10 +2054,6 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
             // added, removed or toggled is a structural change, so the
             // snapshot fast path never serves a frame where this is stale.
             skySeen_ = nullptr;
-            // Rebuilt below as the walk visits each threepp::LOD node — a
-            // mesh entry whose parent chain hits one of these is exempt from
-            // auto-LOD (see the selection pass just after this expansion).
-            manualLodLevelRoots_.clear();
             // The walk's outputs, and its record of a node (recordSceneNode).
             SceneWalkOut w{built, builtLines, builtSpans, builtFields, sceneSnapshot_};
             // Lazy rows (VulkanCoreSlots.cpp): an InstancedMesh that already
@@ -2148,25 +2148,18 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 const EntrySpan& os = entrySpans_[static_cast<size_t>(sn.spanIndex)];
                 if (os.isFree || os.mesh != m || os.meshId != m->id || os.count == 0u) return false;
                 const MeshEntry& oe = lastVisibleEntries_[os.first];
-                if (oe.isOverlay || oe.isParticleField || oe.lodSphereDirty) return false;
-                // A displacementMap mesh, before or now, takes the full walk,
-                // which widens its bounds and exempts it from auto-LOD.
+                if (oe.isOverlay || oe.isParticleField || oe.boundsDirty) return false;
+                // A displacementMap mesh, before or now, is recorded anew,
+                // which widens its bounds.
                 if (oe.isDisplacementMapped || noteDisplacement(*m)) return false;
-                // Exempt from auto-LOD: per object, or under a manual LOD level
-                // (the same ancestors as before). The old answer settles it
-                // unless it was "exempt" and the object no longer opts out.
-                bool lodExempt = !m->autoLod;
-                if (!lodExempt) {
-                    if (oe.lodExemptStatic) return false;// an ancestor or the old opt-out: re-derive
-                }
                 const bool hidden = !vis || matHidden;
 
                 SnapNode nsn = sn;
                 nsn.spanIndex = static_cast<int32_t>(builtSpans.size());
                 sceneSnapshot_.push_back(nsn);
 
-                Vector3 lodCenter = geom->boundingBox->getCenter();
-                const float lodRadius = geom->boundingBox->getSize().length() * 0.5f;
+                const Vector3 boundsCenter = geom->boundingBox->getCenter();
+                const float boundsRadius = geom->boundingBox->getSize().length() * 0.5f;
                 bool isVertexInterop = false;
                 if (!oe.isSkinned && !oe.isDisplaced && !oe.isGrass && !oe.isMorphed && !oe.isTet) {
                     auto ic = blasCache.find(geom.get());
@@ -2180,12 +2173,12 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 sp.movedThisFrame = true;
                 sp.meshWorld = {};
                 std::memcpy(sp.meshWorld.data(), m->matrixWorld->elements.data(), 64);
-                sp.localRadius = lodRadius;
+                sp.localRadius = boundsRadius;
                 {
                     const Vector3 half = geom->boundingBox->getSize() * 0.5f;
-                    sp.localCenter[0] = lodCenter.x;
-                    sp.localCenter[1] = lodCenter.y;
-                    sp.localCenter[2] = lodCenter.z;
+                    sp.localCenter[0] = boundsCenter.x;
+                    sp.localCenter[1] = boundsCenter.y;
+                    sp.localCenter[2] = boundsCenter.z;
                     sp.localHalf[0]   = half.x;
                     sp.localHalf[1]   = half.y;
                     sp.localHalf[2]   = half.z;
@@ -2206,13 +2199,12 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 e.camAttached  = oe.camAttached;
                 e.sensorOnly   = oe.sensorOnly;
                 e.hidden       = hidden;
-                e.lodExemptStatic = lodExempt;
-                e.lodEmissive  = oe.lodEmissive;
-                e.lodGeomKey   = geom.get();
-                e.lodCenter[0] = lodCenter.x;
-                e.lodCenter[1] = lodCenter.y;
-                e.lodCenter[2] = lodCenter.z;
-                e.lodRadius    = lodRadius;
+                e.emissiveMat  = oe.emissiveMat;
+                e.geomKey      = geom.get();
+                e.boundsCenter[0] = boundsCenter.x;
+                e.boundsCenter[1] = boundsCenter.y;
+                e.boundsCenter[2] = boundsCenter.z;
+                e.boundsRadius    = boundsRadius;
                 if (inst) {
                     sp.inst           = inst;
                     sp.instMatVersion = inst->instanceMatrix()->version;
@@ -2272,7 +2264,6 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 auto linesA = std::move(builtLines);
                 auto fieldsA = std::move(builtFields);
                 auto skyA = skySeen_;
-                auto rootsA = manualLodLevelRoots_;
                 const bool deferredA = anyRowsDeferred;
                 sceneSnapshot_.clear();
                 built.clear();
@@ -2280,7 +2271,6 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 builtLines.clear();
                 builtFields.clear();
                 skySeen_ = nullptr;
-                manualLodLevelRoots_.clear();
                 anyRowsDeferred = false;
                 reuseNodes = false;
                 walkSceneGraph(scene, true, false, visitRecord, postRecord);
@@ -2305,10 +2295,10 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                            a.isMorphed == b.isMorphed && a.isTet == b.isTet && a.isParticleField == b.isParticleField &&
                            a.isVertexInterop == b.isVertexInterop && a.isInstanced == b.isInstanced &&
                            a.isDisplacementMapped == b.isDisplacementMapped &&
-                           a.lodLevel == b.lodLevel && a.rayFarOpaque == b.rayFarOpaque &&
-                           a.lodExemptStatic == b.lodExemptStatic && a.lodSphereDirty == b.lodSphereDirty &&
-                           a.lodEmissive == b.lodEmissive && a.lodGeomKey == b.lodGeomKey &&
-                           std::memcmp(a.lodCenter, b.lodCenter, sizeof(a.lodCenter)) == 0 && a.lodRadius == b.lodRadius;
+                           a.rayFarOpaque == b.rayFarOpaque && a.boundsDirty == b.boundsDirty &&
+                           a.emissiveMat == b.emissiveMat && a.geomKey == b.geomKey &&
+                           std::memcmp(a.boundsCenter, b.boundsCenter, sizeof(a.boundsCenter)) == 0 &&
+                           a.boundsRadius == b.boundsRadius;
                 };
                 const auto sameSpan = [](const EntrySpan& a, const EntrySpan& b) {
                     return a.mesh == b.mesh && a.inst == b.inst && a.first == b.first && a.count == b.count &&
@@ -2316,7 +2306,7 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                            a.instMatVersion == b.instMatVersion && a.instColorVersion == b.instColorVersion &&
                            a.fadeKnown == b.fadeKnown && a.movedThisFrame == b.movedThisFrame &&
                            a.instancesMoved == b.instancesMoved &&
-                           a.lodNonZero == b.lodNonZero && a.aabbValid == b.aabbValid &&
+                           a.aabbValid == b.aabbValid &&
                            std::memcmp(a.localCenter, b.localCenter, sizeof(a.localCenter)) == 0 &&
                            std::memcmp(a.localHalf, b.localHalf, sizeof(a.localHalf)) == 0 &&
                            a.localRadius == b.localRadius && a.localBoundsValid == b.localBoundsValid &&
@@ -2335,7 +2325,6 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 if (linesA.size() != builtLines.size()) mismatch("line count", linesA.size());
                 if (fieldsA != builtFields) mismatch("fields", fieldsA.size());
                 if (skyA != skySeen_) mismatch("sky", 0);
-                if (rootsA != manualLodLevelRoots_) mismatch("manual LOD roots", rootsA.size());
                 if (deferredA != anyRowsDeferred) mismatch("deferred rows", 0);
                 sceneSnapshot_ = std::move(snapA);
                 built = std::move(builtA);
@@ -2343,7 +2332,6 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 builtLines = std::move(linesA);
                 builtFields = std::move(fieldsA);
                 skySeen_ = skyA;
-                manualLodLevelRoots_ = std::move(rootsA);
                 anyRowsDeferred = deferredA;
                 reuseNodes = true;
             }
@@ -2366,7 +2354,6 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 builtFields.clear();
                 sceneSnapshot_.clear();
                 skySeen_ = nullptr;
-                manualLodLevelRoots_.clear();
                 walkSceneGraph(scene, true, false, visitRecord, postRecord);
             }
             // The same entries as before with some hidden or shown is no
@@ -2421,267 +2408,6 @@ void VulkanRenderer::Impl::settleLeanEntries(SceneBuildFrame& sb) {
                 pumpHiddenAdmissions();
                 if (hiddenFlippedThisFrame_) stableIdsPending_ = true;
                 refreshPendingStableIds();
-            }
-
-        }
-
-// Automatic mesh LOD selection, every frame, on the entries whichever path produced
-// above: writes MeshEntry::lodLevel, lodChangedThisFrame_ and autoLodStats_ (the
-// draining of finished chains first). Both TLAS fills below read en.lodLevel.
-// Needs: the entries with this frame's world matrices.
-void VulkanRenderer::Impl::selectAutoLodLevels(Camera& camera) {
-            std::vector<MeshEntry>& entries = lastVisibleEntries_;// canonical list, cached across frames
-            // ── Automatic mesh LOD selection (setAutoLod; ON by default) ────
-            // Runs UNCONDITIONALLY every frame — camera motion alone can flip
-            // a level even when nothing else about the scene changed — right
-            // after entries got fresh world matrices from WHICHEVER path
-            // produced them above (lean in-place diff or full re-expansion),
-            // so this one spot covers both. Writes only MeshEntry::lodLevel +
-            // lodChangedThisFrame_/autoLodStats_; the BLAS-address/index-
-            // buffer swap itself happens later in this function (the lean
-            // TLAS-refit instance loop) and in the full-rebuild instance loop
-            // further down — both read en.lodLevel verbatim, never re-deriving.
-            lodChangedThisFrame_ = false;
-            if (autoLod_) {
-                THREEPP_CPUPROF("scene.4a_lodDrain");
-                drainLodResults();// budget: 2 geoms / 1 MiB of new levels per frame
-            }
-            {
-                THREEPP_CPUPROF("scene.4_lodSelect");
-                VulkanRenderer::AutoLodStats stats{};
-                stats.indexBytes   = lodIndexBytes_;
-                stats.blasBytes    = lodBlasBytes_;
-                stats.chainsReady  = lodChainsReadyCount_;
-                stats.chainsQueued = lodChainsQueuedCount_;
-                if (autoLod_) {
-                    // Hot path by design: everything type- or structure-derived
-                    // was cached on the entry at expansion (see MeshEntry doc) —
-                    // this loop is float math + one blasCache hash per entry.
-                    // The uncached version cost 2-4 ms/frame at 4k entries.
-                    auto* persp = dynamic_cast<PerspectiveCamera*>(&camera);
-                    Vector3 camPos;
-                    if (persp) camPos.setFromMatrixPosition(*camera.matrixWorld);
-                    // renderExtent() is the INTERNAL (render-scale-applied)
-                    // resolution the G-buffer rasterizes at — τ below is in
-                    // G-buffer pixels, i.e. the resolution the geometric error
-                    // is actually sampled at. (Post-TAA upscale can stretch a
-                    // render pixel to ~1.3 display pixels at scale 0.75; the
-                    // fjord/harness visual gates validated the threshold at
-                    // that operating point.)
-                    const float renderHeightPx = static_cast<float>(renderExtent().height);
-                    const float tanHalfFovY = persp
-                            ? std::tan(math::degToRad(persp->getEffectiveFOV()) * 0.5f)
-                            : 0.f;
-
-                    // Per SPAN: exemption class, emissive values, the blasCache
-                    // slot and chain eligibility are per-MESH facts — resolve
-                    // them once per span. Only spans with a READY chain pay the
-                    // per-entry projected-error math; everything else is a
-                    // constant-time skip (plus a snap-back walk gated on
-                    // lodNonZero so it runs only right after a chain retires).
-                    for (auto& sp : entrySpans_) {
-                        MeshEntry& e0 = entries[sp.first];
-                        if (e0.isOverlay || e0.isParticle) continue;// not scene geometry — no LOD concept
-                        const auto resetSpan = [&]() {
-                            if (sp.lodNonZero) {
-                                for (uint32_t j = 0; j < sp.count; ++j) {
-                                    auto& en = entries[sp.first + j];
-                                    if (en.lodLevel != 0) {
-                                        lodChangedThisFrame_ = true;
-                                        en.lodLevel          = 0;
-                                    }
-                                }
-                                sp.lodNonZero = false;
-                            }
-                            stats.entriesPerLevel[0] += sp.count;
-                        };
-                        // Deformers (stale local AABB), opted-out meshes
-                        // (Object3D::autoLod == false — self-managed LOD like
-                        // terrain tiles), authored manual-LOD subtrees, and
-                        // non-perspective cameras (SSE needs a pinhole model):
-                        // full detail.
-                        if (e0.isSkinned || e0.isDisplaced || e0.isGrass || e0.isMorphed || e0.isTet ||
-                            e0.lodExemptStatic || !persp) {
-                            resetSpan();
-                            continue;
-                        }
-                        // Emissive VALUES read live off the expansion-cached
-                        // cast — NEE's per-tri CDF (buildAndUploadEmissiveTris)
-                        // caches world-space triangles and would not notice a
-                        // silent index-buffer swap underneath it. Live values
-                        // (not a cached verdict) so a lantern whose intensity
-                        // ramps up at dusk exempts the moment it turns on.
-                        if (e0.lodEmissive &&
-                            (e0.lodEmissive->emissive.r > 0.f || e0.lodEmissive->emissive.g > 0.f ||
-                             e0.lodEmissive->emissive.b > 0.f || e0.lodEmissive->emissiveMap)) {
-                            resetSpan();
-                            continue;
-                        }
-
-                        auto blasIt = blasCache.find(e0.lodGeomKey);
-                        if (blasIt == blasCache.end()) {
-                            resetSpan();// brand-new geometry this frame — no LOD0 record to chain off yet
-                            continue;
-                        }
-                        BlasRecord& rec = *blasIt->second;
-
-                        // BufferGeometry::drawRange is honoured at the BASE level
-                        // only (buildIndirectDrawData): a simplified level's index
-                        // set has no correspondence with the range's units. A mesh
-                        // drawing a partial range must therefore stay at LOD0 —
-                        // selecting a coarser level would silently draw the WHOLE
-                        // simplified mesh, the range ignored with no warning.
-                        // lastDraw* is the always-runs enqueue loop's snapshot of
-                        // drawRange, so this hot loop stays shared_ptr-deref-free.
-                        {
-                            const auto fullElems = static_cast<int64_t>(
-                                    rec.indexCount != 0u ? rec.indexCount : rec.vertexCount);
-                            if (rec.lastDrawStart != 0 ||
-                                static_cast<int64_t>(rec.lastDrawCount) < fullElems) {
-                                resetSpan();
-                                continue;
-                            }
-                        }
-
-                        // NON-indexed soup (FBX-style loaders never call
-                        // setIndex) is eligible too: the chain generator welds
-                        // it into canonical indices, and the levels drive
-                        // INDEXED draws against the unchanged soup vertex
-                        // buffer (selectLodGeom reports the indexed-ness).
-                        const uint32_t triCount =
-                                (rec.indexCount != 0u ? rec.indexCount : rec.vertexCount) / 3u;
-                        // A chain enqueued while the geometry is being edited
-                        // is guaranteed stale on arrival: drainLodResults drops
-                        // it on the geomVersion mismatch, the dirty pass resets
-                        // lodState, selection re-enqueues — a full attribute
-                        // snapshot plus a wasted background simplification
-                        // EVERY frame, forever (the Flock churn). Wait out a
-                        // quiet window after the last edit, and never consider
-                        // a graduated per-frame deformer at all.
-                        const bool editQuiet =
-                                !rec.perFrameDynamic &&
-                                (frameSerial_ - rec.lastDirtyFrame) > BlasRecord::kLodDirtyQuietFrames;
-                        const bool eligible = triCount >= 1024u && editQuiet;
-                        if (eligible && rec.lodState == BlasRecord::LodState::None) {
-                            if ((lodIndexBytes_ + lodBlasBytes_) <= kLodByteBudget) {
-                                // The enqueue snapshots attribute data, so it needs
-                                // the live geometry — the ONLY shared_ptr deref
-                                // left in this loop, paid once per geometry
-                                // lifetime. Failed enqueue (no position attribute)
-                                // marks Failed, not Queued: no result is coming,
-                                // so Queued would strand the record forever.
-                                auto geomSp = e0.mesh->geometry();
-                                rec.lodState = (geomSp && enqueueLodJob(e0.lodGeomKey, rec.geomVersion, *geomSp,
-                                                                        lodNormalWeightFor(*e0.mesh)))
-                                        ? BlasRecord::LodState::Queued
-                                        : BlasRecord::LodState::Failed;
-                            } else if (!lodBudgetWarned_) {
-                                THREEPP_LOG(vulkan::kLogGeometry, Warn) << "auto-LOD: the 256 MiB budget is reached; no further "
-                                                                           "chains are generated this session";
-                                lodBudgetWarned_ = true;
-                            }
-                        }
-
-                        if (rec.lodState != BlasRecord::LodState::Ready || rec.lodLevels.empty()) {
-                            resetSpan();
-                            continue;
-                        }
-
-                        bool spanNonZero = false;
-                        for (uint32_t j = 0; j < sp.count; ++j) {
-                        MeshEntry& en = entries[sp.first + j];
-                        // Re-derive the cached object-space sphere after an
-                        // in-place geometry edit (flagged by the geom-dirty
-                        // detection; boundingBox was invalidated there too).
-                        if (en.lodSphereDirty) {
-                            en.lodSphereDirty = false;
-                            if (auto g = en.mesh->geometry()) {
-                                if (!g->boundingBox) g->computeBoundingBox();
-                                if (g->boundingBox) {
-                                    const Vector3 c = g->boundingBox->getCenter();
-                                    en.lodCenter[0] = c.x;
-                                    en.lodCenter[1] = c.y;
-                                    en.lodCenter[2] = c.z;
-                                    en.lodRadius = g->boundingBox->getSize().length() * 0.5f;
-                                }
-                            }
-                        }
-                        if (en.lodRadius <= 0.f) {
-                            if (en.lodLevel != 0) en.lodLevel = 0;// unknown bounds — stay at full detail
-                            ++stats.entriesPerLevel[0];
-                            continue;
-                        }
-
-                        // World bounding sphere straight off the entry's
-                        // column-major world matrix — no Matrix4 round-trip.
-                        const auto  ws          = vulkan::impl::worldSphere(en.worldMatrix.data(), en.lodCenter, en.lodRadius);
-                        const float worldScale  = ws.scale;
-                        const float worldRadius = ws.radius;
-                        const float dx = camPos.x - ws.center[0], dy = camPos.y - ws.center[1], dz = camPos.z - ws.center[2];
-                        const float distToCenter = std::sqrt(dx * dx + dy * dy + dz * dz);
-
-                        uint8_t selected = 0;// camera-inside-sphere (or degenerate FOV) default: full detail
-                        if (distToCenter > worldRadius && tanHalfFovY > 1e-6f) {
-                            const float dist = distToCenter - worldRadius;
-                            const float pxPerUnit = renderHeightPx / (2.f * tanHalfFovY * dist);
-                            auto projErrorOf = [&](uint8_t lvl) -> float {
-                                if (lvl == 0) return 0.f;
-                                return rec.lodLevels[lvl - 1].errorBound * worldScale * pxPerUnit;
-                            };
-                            // Coarsest level whose projected error still fits under the
-                            // error budget τ (setAutoLodError; default 0.75 px).
-                            const float tau = lodErrorPx_;
-                            for (uint8_t i = static_cast<uint8_t>(rec.lodLevels.size()); i >= 1; --i) {
-                                if (projErrorOf(i) <= tau) { selected = i; break; }
-                            }
-                            // Hysteresis around the entry's CURRENT level (carried across
-                            // lean frames via lastVisibleEntries_) — prevents a level right
-                            // at the threshold from flip-flopping every frame. The raise
-                            // margin scales with τ (0.8·τ keeps the validated 0.6/0.75
-                            // ratio at the default).
-                            const uint8_t cur = (en.lodLevel <= rec.lodLevels.size()) ? en.lodLevel : uint8_t{0};
-                            uint8_t next = cur;
-                            if (selected > cur && projErrorOf(selected) <= 0.8f * tau) next = selected;
-                            else if (selected < cur && projErrorOf(cur) > tau) next = selected;
-                            selected = next;
-                        }
-
-                        if (selected != en.lodLevel) {
-                            lodChangedThisFrame_ = true;
-                            en.lodLevel          = selected;
-                        }
-                        if (selected != 0) spanNonZero = true;
-                        ++stats.entriesPerLevel[std::min<uint8_t>(selected, 5)];
-                        }// per-entry (Ready-chain spans only)
-                        if (sp.lodNonZero != spanNonZero) sp.lodNonZero = spanNonZero;
-                    }
-                } else {
-                    // Feature off (or just turned off this frame): every
-                    // entry snaps straight back to LOD0. Cheap even on huge
-                    // scenes (one field compare/write per entry) and matters
-                    // for correctness — without it, an entry's level from a
-                    // prior setAutoLod(true) session would persist forever
-                    // (MeshEntry::lodLevel survives across lean frames).
-                    uint32_t nonOverlay = 0;
-                    for (auto& sp : entrySpans_) {
-                        const auto& e0 = entries[sp.first];
-                        if (e0.isOverlay || e0.isParticle) continue;
-                        if (sp.lodNonZero) {
-                            for (uint32_t j = 0; j < sp.count; ++j) {
-                                auto& en = entries[sp.first + j];
-                                if (en.lodLevel != 0) {
-                                    lodChangedThisFrame_ = true;
-                                    en.lodLevel          = 0;
-                                }
-                            }
-                            sp.lodNonZero = false;
-                        }
-                        nonOverlay += sp.count;
-                    }
-                    stats.entriesPerLevel[0] = nonOverlay;
-                }
-                autoLodStats_ = stats;
-                if (lodChangedThisFrame_) ++lodLevelVersion_;
             }
 
         }
@@ -2819,7 +2545,7 @@ void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
                             geomDirtyAny = true;
                             for (uint32_t j = 0; j < sp.count; ++j) {
                                 entryGeomDirty[sp.first + j] = true;
-                                entries[sp.first + j].lodSphereDirty = true;// auto-LOD's cached sphere follows
+                                entries[sp.first + j].boundsDirty = true;
                             }
                             // boundingBox invalidation — mirrors the generic loop.
                             if (auto gg = sp.mesh->geometry()) gg->boundingBox.reset();
@@ -2960,6 +2686,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
             {
                 Vector3 up(0.f, 1.f, 0.f), ax(1.f, 0.f, 0.f), origin;
                 bool exact = false, any = false;
+                VkDeviceAddress shore = 0;
                 for (const auto& sp : entrySpans_) {
                     if (exact || !entries[sp.first].isDisplaced) continue;
                     const auto& w = entries[sp.first].worldMatrix;
@@ -2973,6 +2700,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                         up.copy(y).normalize();
                         ax.copy(x).normalize();
                         origin.set(w[12], w[13], w[14]);
+                        shore = st && st->wake && up.y > 0.999f ? st->wake->shoreDepthAddress() : 0;
                     }
                     any = true;
                 }
@@ -2980,6 +2708,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                 oceanWaterX_      = ax;
                 oceanWaterOrigin_ = origin;
                 oceanPresent_     = any;
+                oceanShoreAddr_   = shore;
             }
             auto& bonesDirtyAny = sb.bonesDirtyAny;
             auto& displacedDirtyAny = sb.displacedDirtyAny;
@@ -3020,6 +2749,17 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                     std::memcmp(bm.data(), stIt->second->prevBoneMats.data(),
                                 bm.size() * sizeof(float)) != 0) {
                     entryBonesDirty[i] = true;
+                    continue;
+                }
+                // A face that talks while the body stands still: its morph
+                // weights alone re-skin it (skinning.comp blends them first).
+                if (!stIt->second->morphRanges.empty()) {
+                    const auto& inf  = sm->morphTargetInfluences();
+                    const auto& prev = stIt->second->prevInfluences;
+                    if (inf.size() != prev.size() ||
+                        std::memcmp(inf.data(), prev.data(), inf.size() * sizeof(float)) != 0) {
+                        entryBonesDirty[i] = true;
+                    }
                 }
                 }
             }
@@ -3072,20 +2812,15 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
 
             // Morphed meshes — dirty when morphTargetInfluences changed.
             // Skinned meshes that also carry morph targets are handled by the
-            // bone path above (GPU-skinned BLAS rebuild) so we skip them
-            // here. Both predicates come from the cached fingerprint flags;
-            // the getMorphAttributes hash lookup + SkinnedMesh dynamic_cast
-            // used to run for every entry every frame.
+            // bone path above (skinning.comp blends the targets before the
+            // skin, and the scan there compares their weights too) so we skip
+            // them here. Both predicates come from the cached fingerprint
+            // flags; the getMorphAttributes hash lookup + SkinnedMesh
+            // dynamic_cast used to run for every entry every frame.
             entryMorphDirty.assign(entries.size(), false);
             {
             THREEPP_CPUPROF("scene.6_deformerScans");
             for (const auto& sp : entrySpans_) {
-                if (entries[sp.first].isMorphed && entries[sp.first].isSkinned) {
-                    // skinning.comp reads no morph deltas, so the bone path
-                    // drops the targets: say so rather than render bind shape.
-                    THREEPP_LOG_ONCE(vulkan::kLogScene, Warn) << "morph targets on a skinned mesh are not applied "
-                                                                 "by the Vulkan renderer (skinning only)";
-                }
                 if (!entries[sp.first].isMorphed || entries[sp.first].isSkinned) continue;
                 for (size_t i = sp.first; i < size_t(sp.first) + sp.count; ++i) {
                 Mesh* m = entries[i].mesh;
@@ -3187,7 +2922,7 @@ bool VulkanRenderer::Impl::updateSceneInPlace(SceneBuildFrame& sb) {
                     // common static case) leaves the version untouched.
                     if (!matricesSame || !materialValuesSame || geomDirtyAny ||
                         bonesDirtyAny || displacedDirtyAny || grassDirtyAny ||
-                        tetDirtyAny || morphDirtyAny || lodChangedThisFrame_) {
+                        tetDirtyAny || morphDirtyAny || blasRefsChanged_) {
                         ++drawInputsVersion_;
                     }
                     // Update prevSceneFingerprint so later frames compare
@@ -3290,7 +3025,7 @@ void VulkanRenderer::Impl::compareFingerprints(SceneBuildFrame& sb) {
                 if ((geomChanged || dispMoved) && !entries[i].isParticle) {
                     geomDirtyAny = true;
                     entryGeomDirty[i] = true;
-                    entries[i].lodSphereDirty = true;// auto-LOD's cached sphere follows
+                    entries[i].boundsDirty = true;
                     // Invalidate the cached boundingBox so the next
                     // cullEntriesAgainstFrustum recomputes it from the
                     // current positions. Without this, plain meshes with
@@ -3386,6 +3121,10 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
                     auto* sm = static_cast<SkinnedMesh*>(entries[i].mesh);
                     auto stIt = skinnedMeshStates.find(sm);
                     if (stIt == skinnedMeshStates.end()) continue;
+                    // A state that no longer fits its mesh's geometry (here and
+                    // in the queues below) is left alone until a structural
+                    // rebuild's prune replaces it.
+                    if (!deformStateMatches(*stIt->second, *sm)) continue;
                     refreshSkinnedBlas(*sm, *stIt->second);
                 }
             }
@@ -3407,7 +3146,7 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
                     if (!entryDisplacedDirty[i]) continue;
                     auto* dm = static_cast<DisplacedMesh*>(entries[i].mesh);
                     auto stIt = displacedStates.find(dm);
-                    if (stIt == displacedStates.end()) continue;
+                    if (stIt == displacedStates.end() || !deformStateMatches(*stIt->second, *dm)) continue;
                     syncOceanChop(*dm, *stIt->second);
                     pendingDisplacedDeforms_.emplace_back(dm, stIt->second.get(), now);
                     ++dm->frameTick;
@@ -3436,7 +3175,7 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
                     Mesh* m = entries[i].mesh;
                     if (!refreshed.insert(m).second) continue;
                     auto mIt = morphedMeshStates.find(m);
-                    if (mIt == morphedMeshStates.end()) continue;
+                    if (mIt == morphedMeshStates.end() || !deformStateMatches(*mIt->second, *m)) continue;
                     refreshMorphedBlas(*m, *mIt->second);
                 }
             }
@@ -3459,7 +3198,7 @@ void VulkanRenderer::Impl::refreshTetMeshes(SceneBuildFrame& sb) {
                 for (size_t i = sp.first; i < size_t(sp.first) + sp.count; ++i) {
                     if (!tetRefreshed.insert(entries[i].mesh).second) continue;
                     auto tIt = tetMeshStates.find(entries[i].mesh);
-                    if (tIt == tetMeshStates.end()) continue;
+                    if (tIt == tetMeshStates.end() || !deformStateMatches(*tIt->second, *entries[i].mesh)) continue;
                     refreshTetBlas(*entries[i].mesh, *tIt->second);
                     tetDirtyAny = true;
                     const size_t w = i >> 5;
@@ -3652,8 +3391,7 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                 // everything device-wide before mutating shared BLAS
                 // buffers — skinned / displaced / morphed paths above
                 // submit on the same queue, so this one wait covers
-                // them too. Only a record with an auto-LOD chain still
-                // takes that drain (its level BLASes are freed past it).
+                // them too. Only a record without normals takes that drain.
                 // Every other edit, the first included, records its
                 // upload + refit into the frame cb via
                 // recordDynamicGeomRefits, ordered behind the in-flight
@@ -3665,7 +3403,6 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                 bool topologyChanged = false;
                 std::unordered_set<const BufferGeometry*> refreshedGeoms;
                 std::vector<GeomRefreshOp> refreshOps;
-                std::vector<BlasRecord*> lodChainDoomed;
                 refreshOps.reserve(entries.size());
                 for (size_t i = 0; i < entries.size(); ++i) {
                     if (!entryGeomDirty[i]) continue;
@@ -3692,13 +3429,19 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
 
                     const uint32_t curVtx = static_cast<uint32_t>(posAttr->count());
                     const uint32_t curIdx = idxAttr ? static_cast<uint32_t>(idxAttr->count()) : 0u;
+                    // A narrowed (compressAttributes) normal that changed: the
+                    // in-place refresh uploads float normals only, and the
+                    // rebuild widens it.
+                    const BufferGeometry& g = *entries[i].mesh->geometry();
+                    const bool narrowNormalEdited = g.hasAttribute("normal") && !g.getAttribute<float>("normal") &&
+                                                    attrVersionsOf(g).normal != rec.attrVersions.normal;
                     // A displacementMap record, or one that should now be:
                     // the in-place refits upload the geometry's own
                     // positions, so it is rebuilt whole (buildBlasFor
                     // displaces).
                     if (rec.dispSig != 0u || displacementSignatureOf(geomKey) != 0u ||
                         curVtx != rec.vertexCount || curIdx != rec.indexCount ||
-                        !refreshFitsPacking(rec, *entries[i].mesh->geometry())) {
+                        !refreshFitsPacking(rec, *entries[i].mesh->geometry()) || narrowNormalEdited) {
                         topologyChanged = true;
                         break;
                     }
@@ -3716,43 +3459,17 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
 
                     auto* nrmAttr = entries[i].mesh->geometry()->getAttribute<float>("normal");
                     // The frame-cb route needs normals (the same
-                    // requirement refreshGeomBlasBatch enforces) and no
-                    // auto-LOD chain still landing (its build batch in
-                    // flight on the GPU): the drained branch below is the
-                    // only place that one can be freed safely, so that
-                    // record stays there this frame. A landed chain is
-                    // retired below instead. The quiet-window gate in the
-                    // selection pass stops re-enqueues while a mesh
-                    // deforms, but a mesh edited every so often (a rut
-                    // chunk reused from a pool) gets a chain while it
-                    // sits still, and its next edit used to drain.
-                    // A chain still landing (a pooled rut chunk that sat still
-                    // long enough to get one) is handed to its batch to free.
-                    if (nrmAttr && !rec.lodLanding.empty()) detachLandingLod(rec);
-                    const bool frameRoute = nrmAttr && rec.lodLanding.empty();
+                    // requirement refreshGeomBlasBatch enforces).
+                    const bool frameRoute = nrmAttr != nullptr;
                     if (!frameRoute) {
                         // Diagnostics (THREEPP_VK_DRAW_STATS): which edits drain the device.
                         static const bool logDrains = vulkan::env::integer("THREEPP_VK_DRAW_STATS").value_or(0) > 0;
                         static std::unordered_set<const void*> logged;
                         if (logDrains && logged.insert(geomKey).second)
-                            THREEPP_LOGF(vulkan::kLogDrawStats, Info, "drained edit: mesh '%s', %u verts, normals %s, LOD chain landing %s",
-                                         entries[i].mesh->name.c_str(), rec.vertexCount, nrmAttr ? "yes" : "NO",
-                                         rec.lodLanding.empty() ? "no" : "YES");
+                            THREEPP_LOGF(vulkan::kLogDrawStats, Info, "drained edit: mesh '%s', %u verts, no normals",
+                                         entries[i].mesh->name.c_str(), rec.vertexCount);
                     }
                     if (frameRoute) {
-                        // An in-place vertex rewrite invalidates the chain:
-                        // its level BLASes BAKE positions and its error
-                        // bounds measured the old surface. Retired, not
-                        // destroyed: earlier frames' TLASes may still
-                        // reference a level. Selection already ran this
-                        // frame and may have left en.lodLevel > 0, so the
-                        // TLAS fill must re-read the effective level
-                        // (LOD0 from here, see destroyBlasLodLevels' caller
-                        // below).
-                        if (rec.lodState != BlasRecord::LodState::None) {
-                            retireBlasLodLevels(rec);
-                            lodChangedThisFrame_ = true;
-                        }
                         if (!rec.perFrameDynamic &&
                             rec.dirtyStreak >= BlasRecord::kDynamicGraduationStreak) {
                             // Graduate: allocate the staging ring, one
@@ -3810,17 +3527,6 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                         rec.dynPrevResyncPending = true;
                         pendingDynamicGeomRefits_.push_back({geomKey, &rec});
                     } else {
-                        // An in-place vertex rewrite invalidates any auto-LOD
-                        // chain: the level BLASes BAKE positions (a stale level
-                        // would ray-trace the pre-edit shape) and the chain's
-                        // error bounds measured the old surface. Destroyed
-                        // past the device-wide drain below — in-flight TLASes
-                        // may still reference a level BLAS. lodState=None ⇒
-                        // the selection pass re-enqueues against the new
-                        // geomVersion; selectLodGeom falls back to LOD0 for
-                        // every consumer meanwhile.
-                        if (rec.lodState != BlasRecord::LodState::None)
-                            lodChainDoomed.push_back(&rec);
                         refreshOps.push_back({geomKey, &rec});
                     }
                     refreshedGeoms.insert(geomKey);
@@ -3840,17 +3546,6 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                     THREEPP_CPUPROF("scene.6x_geomRefreshDrain");
                     check(vkDeviceWaitIdle(ctx->device()), "vkDeviceWaitIdle (pre-BLAS-refresh)");
                     ++dynGeomStats_.drains;
-                    for (BlasRecord* doomed : lodChainDoomed) {
-                        // lodChangedThisFrame_ must be forced: selection
-                        // already ran this frame and may have left
-                        // en.lodLevel > 0 — the EFFECTIVE level changes
-                        // to 0 right here, and without the flag the
-                        // geomDescs GPU patch would skip while the TLAS
-                        // falls back, leaving a stale per-level index
-                        // address behind.
-                        destroyBlasLodLevels(*doomed);
-                        lodChangedThisFrame_ = true;
-                    }
                     refreshGeomBlasBatch(refreshOps);
                     for (const auto& op : refreshOps) geomRefreshedThisFrame.insert(op.geom);
                 }
@@ -4082,6 +3777,8 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                         tlasInstanceFlags(was) != tlasInstanceFlags(md) ||
                         alphaMaskGroup(was) != alphaMaskGroup(md))
                         instClassChanged = true;
+                    // A material that turns opaque is one a cluster draw takes: the scan comes back for its geometry.
+                    if (!patchMatDescs || (clusterMaterial(md) && !clusterMaterial(was))) vgeoRescan_ = true;
                     // The emitter walk's inputs, copied verbatim from the
                     // same MaterialWithEmissive fields it reads. A change
                     // re-walks: this is how an entry that BECOMES an
@@ -4133,47 +3830,9 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
             if (classifyCutoutFar(rayCamPos)) instClassChanged = true;
             profCutout.stop();
             if (rayShadowChanged) instClassChanged = true;
-            const bool tlasRowsStale = !matricesSame || bonesDirtyAny || displacedDirtyAny || grassDirtyAny || tetDirtyAny || geomDirtyAny || morphDirtyAny || interopDirtyAny || lodChangedThisFrame_ || instClassChanged;
-            if (tlasRowsStale && !ctx->rayQuerySupported()) {
-                // No ray query: no TLAS, so no instances to fill. The
-                // fill's other duty stays, the GeometryDescs following
-                // the level an entry draws (see the fill below): only
-                // when a level or a chain changed (every such change
-                // raises lodChangedThisFrame_) or a geometry did, and
-                // only in a span whose LOD state did change.
-                THREEPP_CPUPROF("scene.7_tlasRefitFill");
-                if (lodChangedThisFrame_ || geomDirtyAny) for (auto& sp : entrySpans_) {
-                    const MeshEntry& e0 = entries[sp.first];
-                    if (e0.isOverlay || e0.isSkinned || e0.isDisplaced || e0.isGrass || e0.isTet || e0.isMorphed) continue;
-                    const BufferGeometry* geomKey = e0.mesh->geometry().get();
-                    auto it = blasCache.find(geomKey);
-                    if (it == blasCache.end()) continue;
-                    const BlasRecord* rec = it->second.get();
-                    const bool perEntryLod = !rec->lodLevels.empty();
-                    const LodGeomSel lodSel0 = selectLodGeom(*rec, 0);
-                    // What the span's rows are patched from, a word at a time.
-                    uint64_t sig = 1469598103934665603ull;
-                    const auto mixWord = [&sig](uint64_t v) { sig = (sig ^ v) * 1099511628211ull; };
-                    mixWord((uint64_t(sp.first) << 32) | sp.count);
-                    mixWord(reinterpret_cast<uintptr_t>(rec));
-                    mixWord(lodSel0.indexAddress);
-                    mixWord(rec->lodLevels.size());
-                    mixWord(perEntryLod ? lodLevelVersion_ : 0u);
-                    if (sig == sp.tlasSig) continue;
-                    sp.tlasSig = sig;
-                    for (uint32_t j = 0; j < sp.count; ++j) {
-                        const size_t i = size_t(sp.first) + j;
-                        if (i >= geomDescsCached_.size()) break;
-                        auto& gd = geomDescsCached_[i];
-                        const auto sel = perEntryLod ? selectLodGeom(*rec, entries[i].lodLevel) : lodSel0;
-                        if (gd.indexAddress != sel.indexAddress || geomFlag(gd, kGeomFlagIndexed) != sel.indexed) {
-                            gd.indexAddress = sel.indexAddress;
-                            setGeomFlag(gd, kGeomFlagIndexed, sel.indexed);
-                            markGeomDescsDirty(static_cast<uint32_t>(i));
-                        }
-                    }
-                }
-            } else if (tlasRowsStale) {
+            const bool tlasRowsStale = !matricesSame || bonesDirtyAny || displacedDirtyAny || grassDirtyAny || tetDirtyAny || geomDirtyAny || morphDirtyAny || interopDirtyAny || blasRefsChanged_ || instClassChanged;
+            // No ray query: no TLAS, so no instances to fill.
+            if (tlasRowsStale && ctx->rayQuerySupported()) {
                 THREEPP_CPUPROF("scene.7_tlasRefitFill");
                 // TLAS refit: needed when instance transforms change
                 // (matricesSame=false) AND when any skinned BLAS was
@@ -4184,10 +3843,6 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                 // BLAS handles + buffer addresses are unchanged so
                 // geomDescs / matDescs stay valid; we just rewrite the
                 // tlasInstancesBuffer in place and call MODE_UPDATE.
-                // EXCEPT auto-LOD: a level switch DOES change which
-                // BLAS (and which index buffer) an entry's instance
-                // references — see the plain-geometry branch below
-                // and the geomDescsCached_ patch after this loop.
                 // Persistent scratch (swapped with pendingTlasInstances_
                 // below) so both vectors keep their capacity — a fresh
                 // ~5 MB allocation per moving frame at 100k instances
@@ -4234,7 +3889,6 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                 size_t tlasAppendFrom = SIZE_MAX;
                 size_t tlasCursor = 0;
                 tlasGenSpans_.clear();
-                tlasGenLodRows_.clear();
                 tlasGenWork_ = 0;
                 if (gpuDrawGenCheck_) tlasGenExpected_.clear();
                 // instanceCustomIndex == entry index (matches the entries-
@@ -4242,11 +3896,9 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                 // overlay/skipped entries push no instance, exactly as
                 // their geomDescs/matDescs slots are left default.
                 //
-                // Per SPAN: the BLAS resolve, visibility mask and LOD
-                // eligibility are per-MESH — one lookup per span, not
-                // one per instance. Per-entry work is the transform
-                // write (+ per-entry LOD selection only when the span's
-                // record actually has a chain).
+                // Per SPAN: the BLAS resolve and visibility mask are per-MESH
+                // — one lookup per span, not one per instance. Per-entry work
+                // is the transform write.
                 for (const uint32_t tlasSpanIdx : tlasOrder) {
                     auto& sp = entrySpans_[tlasSpanIdx];
                     // Its rows at the last fill; reset, so a span that
@@ -4276,25 +3928,21 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                     const bool isDeformer = (e0.isSkinned && hasSkeletonBones(static_cast<const SkinnedMesh&>(*e0.mesh))) ||
                                             e0.isDisplaced || e0.isGrass || e0.isTet || e0.isMorphed;
                     BlasRecord* rec = nullptr;
-                    bool perEntryLod = false;
-                    LodGeomSel lodSel0{};
+                    VkDeviceAddress blas0 = 0;
                     if (!isDeformer) {
                         const BufferGeometry* geomKey = e0.mesh->geometry().get();
                         auto it = blasCache.find(geomKey);
                         if (it == blasCache.end()) continue;// shouldn't happen on transform-only
                         rec = it->second.get();
-                        perEntryLod = !rec->lodLevels.empty();
-                        lodSel0 = selectLodGeom(*rec, 0);
+                        blas0 = rec->address;
                     }
                     // Stage 5: one span-level descriptor instead of a
-                    // per-instance fill. The GeometryDesc LOD reconcile
-                    // the loop below does per entry still runs (a chain
-                    // destroyed since leaves a level's index address).
+                    // per-instance fill.
                     bool sinkTlas = false;
                     if (tlasGenOn && sp.inst && !sp.isFree && !isDeformer && rec && !spanCutout &&
-                        lodSel0.asAddress != 0) {
+                        blas0 != 0) {
                         vulkan::TlasGen::SpanDesc d{};
-                        d.blasAddress = lodSel0.asAddress;
+                        d.blasAddress = blas0;
                         d.firstEntry  = sp.first;
                         d.count       = sp.count;
                         d.workBase    = tlasGenWork_;
@@ -4302,40 +3950,16 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                         d.flagsWord   = static_cast<uint32_t>(spanFlags) << 24;
                         d.rayShadowDist = sp.rayShadowDist;
                         d.rayShadowFrom = sp.rayShadowFrom;
-                        std::copy(e0.lodCenter, e0.lodCenter + 3, d.center);
-                        d.radius = e0.lodRadius;
-                        // An auto-LOD chain: each level's BLAS (and the
-                        // fallback past it), as the loop below reads them.
-                        d.lodRowBase  = static_cast<uint32_t>(tlasGenLodRows_.size());
-                        if (perEntryLod) {
-                            const auto levels = static_cast<uint32_t>(rec->lodLevels.size());
-                            for (uint32_t k = 1; k <= levels + 1u; ++k)
-                                tlasGenLodRows_.push_back(selectLodGeom(*rec, static_cast<uint8_t>(k)).asAddress);
-                            d.lodRowCount = levels + 1u;
-                        }
+                        std::copy(e0.boundsCenter, e0.boundsCenter + 3, d.center);
+                        d.radius = e0.boundsRadius;
                         tlasGenSpans_.push_back(d);
                         tlasGenWork_ += sp.count;
-                        if (!gpuDrawGenCheck_) {
-                            for (uint32_t j = 0; j < sp.count; ++j) {
-                                const size_t i = size_t(sp.first) + j;
-                                if (i >= geomDescsCached_.size()) break;
-                                auto& gd = geomDescsCached_[i];
-                                const auto sel = perEntryLod ? selectLodGeom(*rec, entries[i].lodLevel)
-                                                             : lodSel0;
-                                if (gd.indexAddress != sel.indexAddress ||
-                                    geomFlag(gd, kGeomFlagIndexed) != sel.indexed) {
-                                    gd.indexAddress = sel.indexAddress;
-                                    setGeomFlag(gd, kGeomFlagIndexed, sel.indexed);
-                                    markGeomDescsDirty(static_cast<uint32_t>(i));
-                                }
-                            }
-                            continue;
-                        }
+                        if (!gpuDrawGenCheck_) continue;
                         sinkTlas = true;// check mode: the loop builds the reference
                     }
                     // Deformers are rewritten every fill (their BLAS moves under them).
                     const uint64_t tlasSig = isDeformer ? 0ull
-                            : spanTlasSig(sp, spanMask, spanFlags, spanCutout, rec, lodSel0.asAddress, perEntryLod);
+                            : spanTlasSig(sp, spanMask, spanFlags, spanCutout, rec, blas0);
                     if (tlasInPlace && !sinkTlas &&
                         (prevTlasBase != tlasCursor || (!isDeformer && prevTlasCount != sp.count))) {
                         // This span's rows moved: it and the rest are written anew from here.
@@ -4362,26 +3986,12 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                     else if (tlasChunks > 1u &&
                              (!tlasInPlace || tlasSpanBase + sp.count <= size_t(prevTlasBase) + prevTlasCount)) {
                         if (!tlasInPlace) instances.resize(tlasSpanBase + sp.count);
-                        auto& dirtyIdx = tlasChunkDirty_;
-                        if (dirtyIdx.size() < tlasChunks) dirtyIdx.resize(tlasChunks);
                         vulkan::par::run(tlasChunks, [&](unsigned c) {
-                            auto& dirty = dirtyIdx[c];
-                            dirty.clear();
                             const auto j0 = static_cast<uint32_t>(uint64_t(sp.count) * c / tlasChunks);
                             const auto j1 = static_cast<uint32_t>(uint64_t(sp.count) * (c + 1u) / tlasChunks);
                             for (uint32_t j = j0; j < j1; ++j) {
                                 const size_t     i      = size_t(sp.first) + j;
                                 const MeshEntry& en     = entries[i];
-                                const auto       lodSel = perEntryLod ? selectLodGeom(*rec, en.lodLevel) : lodSel0;
-                                if (i < geomDescsCached_.size()) {
-                                    auto& gd = geomDescsCached_[i];
-                                    if (gd.indexAddress != lodSel.indexAddress ||
-                                        geomFlag(gd, kGeomFlagIndexed) != lodSel.indexed) {
-                                        gd.indexAddress = lodSel.indexAddress;
-                                        setGeomFlag(gd, kGeomFlagIndexed, lodSel.indexed);
-                                        dirty.push_back(static_cast<uint32_t>(i));
-                                    }
-                                }
                                 VkAccelerationStructureInstanceKHR& inst = instances[tlasSpanBase + j];
                                 inst                                     = {};
                                 copyTlasTransform(inst.transform, en.worldMatrix);
@@ -4391,11 +4001,9 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                                 inst.flags = (spanCutout && en.rayFarOpaque)
                                                      ? (spanFlags | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR)
                                                      : spanFlags;
-                                inst.accelerationStructureReference = lodSel.asAddress;
+                                inst.accelerationStructureReference = blas0;
                             }
                         });
-                        for (unsigned c = 0; c < tlasChunks; ++c)
-                            for (const uint32_t i : dirtyIdx[c]) markGeomDescsDirty(i);
                         if (tlasInPlace) {// one run: every row of the span
                             tlasRunFirst = tlasSpanBase;
                             tlasRunEnd   = tlasSpanBase + sp.count;
@@ -4446,38 +4054,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                             if (mIt == morphedMeshStates.end()) continue;
                             blasAddr = mIt->second->blas->address;
                         } else {
-                            // RT secondary hits (reflections/GI/lidar/probe
-                            // update) read GeometryDesc::indexAddress keyed by
-                            // gl_PrimitiveID from whichever BLAS this instance
-                            // references — it must track the SAME level, or a
-                            // hit against a coarser BLAS misindexes the
-                            // still-LOD0 index buffer. `indexed` rides along: a
-                            // level of a non-indexed soup record IS an indexed
-                            // fetch. Reconciled on EVERY fill, not only while
-                            // the record has a chain: an in-place vertex edit
-                            // destroys the chain (lodChainDoomed), and the
-                            // mirror still held the destroyed level's index
-                            // address and indexed = 1 — every secondary hit on
-                            // the mesh then fetched its triangles through a
-                            // FREED index buffer while the raster drew LOD0.
-                            // A deforming soup that had sat still long enough
-                            // to get a chain (a film's warm-up renders) was
-                            // refracted and reflected as crumpled garbage
-                            // until the next structural rebuild. Two compares
-                            // per entry; the upload is marked per entry, only
-                            // when something differs.
-                            const auto lodSel = perEntryLod ? selectLodGeom(*rec, en.lodLevel)
-                                                            : lodSel0;
-                            blasAddr = lodSel.asAddress;
-                            if (i < geomDescsCached_.size()) {
-                                auto& gd = geomDescsCached_[i];
-                                if (gd.indexAddress != lodSel.indexAddress ||
-                                    geomFlag(gd, kGeomFlagIndexed) != lodSel.indexed) {
-                                    gd.indexAddress = lodSel.indexAddress;
-                                    setGeomFlag(gd, kGeomFlagIndexed, lodSel.indexed);
-                                    markGeomDescsDirty(static_cast<uint32_t>(i));
-                                }
-                            }
+                            blasAddr = blas0;
                         }
                         VkAccelerationStructureInstanceKHR inst{};
                         copyTlasTransform(inst.transform, en.worldMatrix);
@@ -4551,19 +4128,6 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                 } else {
                     for (const auto& r : tlasInstDirty_[currentFrame].ranges) drawStats_.tlasRewritten += r.second - r.first;
                 }
-                // On an LOD switch geomDescsCached_ was patched in place
-                // above, and the per-frame-in-flight ring carries it to the
-                // GPU stall-free: renderFrame flushes THIS frame's slot right
-                // after its fence signals (before any recording that consumes
-                // it), the other slot when its frame comes around. Same model
-                // as the material table; it replaced a vkDeviceWaitIdle per
-                // switch frame, which hitched exactly when the camera was
-                // moving. The fill above marks each entry whose level moved its
-                // index address (markGeomDescsDirty, CPU rows and GPU spans
-                // alike); a span whose LOD state changed is rewritten whole
-                // there (spanTlasSig), so the whole array (15 MB at 237k
-                // entries) is no longer sent.
-                const bool blasDeformed = bonesDirtyAny || displacedDirtyAny || grassDirtyAny || tetDirtyAny || morphDirtyAny || geomDirtyAny || lodChangedThisFrame_;
                 // Stage the refit; the frame graph's "tlas" pass records it into
                 // the frame cb after the deformable BLAS rebuilds (no drain).
                 // The GPU spans go after the CPU's instances; a new split
@@ -4588,10 +4152,9 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                 // update may change instance flags is not worth betting a
                 // traversal on, and it only happens on the flip frame.
                 // A deformer refit (bones, displaced, grass, tet, morph) keeps
-                // every BLAS handle, so the TLAS is UPDATED; a geometry or LOD
-                // change re-references BLASes and rebuilds.
-                pendingTlasFullBuild_ = geomDirtyAny || lodChangedThisFrame_ || instClassChanged || splitChanged;
-                (void)blasDeformed;
+                // every BLAS handle, so the TLAS is UPDATED; a geometry change
+                // or a moved BLAS re-references BLASes and rebuilds.
+                pendingTlasFullBuild_ = geomDirtyAny || blasRefsChanged_ || instClassChanged || splitChanged;
                 pendingTlasRefit_ = true;
             }
         }
@@ -4677,10 +4240,7 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                                 pendingDynamicPrevResyncs_.end());
                         // destroyBlasRecord, not a hand-rolled subset — this copy
                         // had already drifted (it missed dynStaging) and would
-                        // have leaked the interop exports too. The LOD chain is
-                        // still freed separately: blasCache is its only owner and
-                        // destroyBlasLodLevels keeps the lodBlasBytes_ accounting.
-                        destroyBlasLodLevels(*rec);
+                        // have leaked the interop exports too.
                         destroyBlasRecord(*rec);
                         // Drop the force-unpacked mark with the geometry it names.
                         // Same address-collision hazard this whole prune exists
@@ -4705,14 +4265,35 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                 // The per-mesh deform states go with their geometry OR their
                 // mesh (MeshOwner): a freed clone's state, keyed by an address
                 // the allocator may hand the next mesh, while the template
-                // keeps the shared geometry alive.
+                // keeps the shared geometry alive. So does one that no longer
+                // fits the mesh this build draws (deformStateMatches): the
+                // entry loop after this prune builds it again. A key is read
+                // only for a mesh drawn now: another may name a freed mesh.
+                std::unordered_set<const Mesh*> drawnDeformers;
+                for (const MeshEntry& e : lastVisibleEntries_)
+                    if (e.mesh && (e.isSkinned || e.isTet || e.isDisplaced || e.isMorphed)) drawnDeformers.insert(e.mesh);
+                const auto stale = [&](const Mesh* m, const auto& st) {
+                    return drawnDeformers.count(m) != 0u && !deformStateMatches(st, *m);
+                };
                 for (auto it = skinnedMeshStates.begin(); it != skinnedMeshStates.end(); ) {
-                    if (it->second->liveCheck.expired() || it->second->owner.gone()) {
+                    if (it->second->liveCheck.expired() || it->second->owner.gone() || stale(it->first, *it->second)) {
+                        // This frame's deform queues may name it (a rebuild
+                        // after the deformer scan queued its refresh).
+                        pendingSkinnedRebuilds_.erase(std::remove(pendingSkinnedRebuilds_.begin(), pendingSkinnedRebuilds_.end(),
+                                                                  it->second.get()),
+                                                      pendingSkinnedRebuilds_.end());
+                        pendingDynamicPrevResyncs_.erase(std::remove(pendingDynamicPrevResyncs_.begin(),
+                                                                     pendingDynamicPrevResyncs_.end(), it->second->blas.get()),
+                                                         pendingDynamicPrevResyncs_.end());
                         destroyBuffer(ctx->allocator(), it->second->baseVertex);
                         destroyBuffer(ctx->allocator(), it->second->baseNormal);
                         destroyBuffer(ctx->allocator(), it->second->skinIndex);
                         destroyBuffer(ctx->allocator(), it->second->skinWeight);
+                        destroyBuffer(ctx->allocator(), it->second->morphDelta);
                         for (auto& slot : it->second->boneMatrices) {
+                            destroyBuffer(ctx->allocator(), slot);
+                        }
+                        for (auto& slot : it->second->morphActive) {
                             destroyBuffer(ctx->allocator(), slot);
                         }
                         destroyBuffer(ctx->allocator(), it->second->blasScratch);
@@ -4734,7 +4315,10 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                     }
                 }
                 for (auto it = tetMeshStates.begin(); it != tetMeshStates.end(); ) {
-                    if (it->second->liveCheck.expired() || it->second->owner.gone()) {
+                    if (it->second->liveCheck.expired() || it->second->owner.gone() || stale(it->first, *it->second)) {
+                        pendingTetRebuilds_.erase(std::remove(pendingTetRebuilds_.begin(), pendingTetRebuilds_.end(),
+                                                              it->second.get()),
+                                                  pendingTetRebuilds_.end());
                         destroyBuffer(ctx->allocator(), it->second->tetIndex);
                         destroyBuffer(ctx->allocator(), it->second->tetWeight);
                         destroyBuffer(ctx->allocator(), it->second->baseNormal);
@@ -4758,8 +4342,12 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                     }
                 }
                 for (auto it = displacedStates.begin(); it != displacedStates.end(); ) {
-                    if (it->second->liveCheck.expired() || it->second->owner.gone()) {
+                    if (it->second->liveCheck.expired() || it->second->owner.gone() || stale(it->first, *it->second)) {
                         auto& st = it->second;
+                        pendingDisplacedDeforms_.erase(
+                                std::remove_if(pendingDisplacedDeforms_.begin(), pendingDisplacedDeforms_.end(),
+                                               [p = st.get()](const auto& d) { return std::get<1>(d) == p; }),
+                                pendingDisplacedDeforms_.end());
                         // The deferred-shade inputs (bindings 13/14) cache this
                         // state's fine-cascade height + foam views, set once in
                         // ensureDisplacedState. Those images die with the state,
@@ -4841,7 +4429,7 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                     }
                 }
                 for (auto it = morphedMeshStates.begin(); it != morphedMeshStates.end(); ) {
-                    if (it->second->liveCheck.expired() || it->second->owner.gone()) {
+                    if (it->second->liveCheck.expired() || it->second->owner.gone() || stale(it->first, *it->second)) {
                         if (auto& rec = it->second->blas) destroyBlasRecord(*rec);
                         it = morphedMeshStates.erase(it);
                     } else {
@@ -5075,6 +4663,12 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                 } else {
                     const bool traced = ctx->rayQuerySupported() && tracedGeoms.count(geomKey) != 0;
                     auto it = blasCache.find(geomKey);
+                    // A record replaced because its geometry changed hands its edit frame and its cluster back-off to the
+                    // new one (a surface rebuilt every frame is replaced every frame: virtualized geometry builds nothing
+                    // for it until it has been quiet for a while).
+                    bool replacedByEdit = false;
+                    uint64_t replacedNotBefore = 0;
+                    uint8_t replacedStale = 0;
                     if (it != blasCache.end()) {
                         const unsigned int curVer = geomVersionOf(*m->geometry());
                         // A geometry marked for the unpacked rebuild whose record
@@ -5144,7 +4738,6 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                                     fresh->interop = true;
                                     old->interop = false;
                                     fresh->perFrameDynamic = true;
-                                    destroyBlasLodLevels(*old);
                                     destroyBlasRecord(*old);// interop fields cleared above
                                     BlasRecord* freshPtr = fresh.get();
                                     it->second = std::move(fresh);
@@ -5171,19 +4764,16 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                                                            pendingDynamicGeomRefits_.end(),
                                                            [&](const auto& op) { return op.geom == geomKey; }),
                                             pendingDynamicGeomRefits_.end());
-                                    destroyBlasLodLevels(*old);
                                     destroyBlasRecord(*old);
                                     blasCache.erase(it);
                                     it = blasCache.end();
                                 }
                             } else {
                             // Topology/positions changed under this geometry
-                            // pointer — any existing LOD chain simplified the
-                            // OLD data and no longer matches. Destroy it; the
-                            // fresh BlasRecord created below starts at
-                            // LodState::None and the selection pass re-
-                            // enqueues a new chain next time it's eligible.
-                            destroyBlasLodLevels(*old);
+                            // pointer.
+                            replacedByEdit = true;
+                            replacedNotBefore = old->clusterNotBefore;
+                            replacedStale = old->clusterStale;
                             destroyBlasRecord(*old);
                             blasCache.erase(it);
                             // erase() returns the next bucket entry, not end().
@@ -5202,7 +4792,6 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                     // address. An interop record always has one.
                     if (it != blasCache.end() && traced && it->second->as == VK_NULL_HANDLE &&
                         !it->second->interop) {
-                        destroyBlasLodLevels(*it->second);
                         destroyBlasRecord(*it->second);
                         blasCache.erase(it);
                         it = blasCache.end();
@@ -5213,6 +4802,11 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                                                 nullptr, VertexWriter::Host, traced);
                         if (!rec) continue;// degenerate / unsupported geometry
                         rec->liveCheck = m->geometry();
+                        if (replacedByEdit) {
+                            rec->lastDirtyFrame = frameSerial_;
+                            rec->clusterNotBefore = replacedNotBefore;
+                            rec->clusterStale = replacedStale;
+                        }
                         it = blasCache.emplace(geomKey, std::move(rec)).first;
                     }
                     recPtr = it->second.get();
@@ -5230,17 +4824,10 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                 inst.mask = kRayMaskOpaque;// placeholder; set to Opaque/Alpha once md is built below
                 inst.instanceShaderBindingTableRecordOffset = 0;
                 inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;// + FORCE_OPAQUE below
-                // en.lodLevel==0 for every deformer/exempt entry (auto-LOD
-                // selection above only ever sets it on plain cached
-                // geometry), so this passthrough is a no-op for them —
-                // recPtr may point at a SkinnedMeshState/DisplacedMeshState/
-                // etc.'s own BlasRecord, which selectLodGeom treats
-                // identically to a LOD0 blasCache record.
-                const auto lodSel = selectLodGeom(*recPtr, en.lodLevel);
-                inst.accelerationStructureReference = lodSel.asAddress;
+                inst.accelerationStructureReference = recPtr->address;
                 instances.push_back(inst);
 
-                const GeometryDesc gdesc = buildGeometryDesc(en, *recPtr, lodSel);
+                const GeometryDesc gdesc = buildGeometryDesc(en, *recPtr);
                 geomDescs[i] = gdesc;
                 // Read-only: assignment of auto ids stays in the indirect draw
                 // builder so this cannot renumber what the Ids AOV reports.
@@ -5305,6 +4892,10 @@ void VulkanRenderer::Impl::buildRebuildTlas(SceneBuildFrame& sb) {
             rbFlush.stop();
             THREEPP_CPUPROF_NAMED(rbTlas, "scene.R3_buildTlas");
             buildTlas(instances);
+            // The refit's instance array is the TLAS's from here on too: the
+            // sway stages refits on frames the lean fill does not run
+            // (prepareSway), before its first fill after this build.
+            pendingTlasInstances_ = instances;
             rbTlas.stop();
         }
 
@@ -5315,8 +4906,8 @@ void VulkanRenderer::Impl::uploadRebuildDescs(SceneBuildFrame& sb) {
             const auto& geomDescs = sb.geomDescs;
             THREEPP_CPUPROF_NAMED(rbDescs, "scene.R4_descUpload");
             // Every per-frame GeometryDesc slot seeded fresh — same ring
-            // model as the matDescs loop below; the lean auto-LOD patch
-            // flips geomDescsDirty_ and flushGeometryDescsIfDirty carries
+            // model as the matDescs loop below; a lean patch marks
+            // geomDescsDirty_ and flushGeometryDescsIfDirty carries the
             // deltas per slot from then on.
             for (uint32_t f = 0; f < kFramesInFlight; ++f) {
                 uploadDescBuffer(geometryDescsBuffers[f], geomDescs, slotCapacity_);
@@ -5325,12 +4916,7 @@ void VulkanRenderer::Impl::uploadRebuildDescs(SceneBuildFrame& sb) {
             // including any range marked earlier in this same frame, which this
             // upload has just superseded.
             for (auto& d : geomDescsDirty_) d.clear();
-            // Host mirror for the lean-path auto-LOD patch above. geomDescs
-            // just built already reflects each entry's CURRENT en.lodLevel
-            // (the selection pass runs before this heavy rebuild, so an
-            // entry whose geometry/BLAS wasn't touched by this particular
-            // rebuild can still carry a >0 level from before) — this is
-            // just the persistent copy the lean path patches in place.
+            // Host mirror: the persistent copy the lean paths patch in place.
             geomDescsCached_ = geomDescs;
             // Seed every per-frame slot with the fresh table so the first few
             // frames don't try to flush against a half-initialised ring.
@@ -5526,19 +5112,18 @@ VkDeviceAddress VulkanRenderer::Impl::seaSurfaceFoamAddress(const Mesh& mesh) co
     return first != 0 ? first : 1ull;
 }
 
-VulkanRenderer::Impl::GeometryDesc VulkanRenderer::Impl::buildGeometryDesc(const MeshEntry& en, const BlasRecord& rec,
-                                                                         const LodGeomSel& lodSel) const {
+VulkanRenderer::Impl::GeometryDesc VulkanRenderer::Impl::buildGeometryDesc(const MeshEntry& en,
+                                                                         const BlasRecord& rec) const {
             GeometryDesc gdesc{};
             gdesc.vertexAddress = rec.vertex.address;
             gdesc.normalAddress = rec.normal.address;
-            // Must reference the SAME index buffer the selected BLAS
-            // level was built from — RT secondary hits (reflections/GI/
-            // lidar/probe update) read this keyed by gl_PrimitiveID,
-            // which only lines up against that exact index array. A
-            // record with a ray-tracing proxy (DisplacedMesh) was built
-            // over rtIndex; its `index` is the raster's.
+            // Must reference the SAME index buffer the BLAS was built from —
+            // RT secondary hits (reflections/GI/lidar/probe update) read this
+            // keyed by gl_PrimitiveID, which only lines up against that exact
+            // index array. A record with a ray-tracing proxy (DisplacedMesh)
+            // was built over rtIndex; its `index` is the raster's.
             gdesc.indexAddress  = rec.rtIndexCount ? rec.rtIndex.address
-                                                       : lodSel.indexAddress;
+                                                       : rec.index.address;
             gdesc.uvAddress     = rec.uv.address;// 0 if no UV attribute
             // 0 = not water; 1 = an FFT-displaced ocean surface; anything
             // else = one with a wake field, and this is its patch table. A
@@ -5575,13 +5160,11 @@ VulkanRenderer::Impl::GeometryDesc VulkanRenderer::Impl::buildGeometryDesc(const
             // shade moves its surface point onto it before it launches rays.
             // kGeomFlagGlowOnly: an emissive that glows but is not a light
             // (setEmissiveCastsLight): its ray hits keep their emission.
-            // kGeomFlagIndexed per SELECTION, not per record: a level of a
-            // non-indexed soup record IS indexed (welded canonical indices).
             // The material index above them is the caller's.
             gdesc.flags = (rec.packedMask << kGeomFlagPackedShift) |
                           (rec.rtIndexCount ? kGeomFlagRtProxy : 0u) |
                           (isGlowOnly(*en.mesh) ? kGeomFlagGlowOnly : 0u) |
-                          (lodSel.indexed ? kGeomFlagIndexed : 0u) |
+                          (rec.index.handle != VK_NULL_HANDLE ? kGeomFlagIndexed : 0u) |
                           (useVtxColor ? kGeomFlagVertexColor : 0u);
             return gdesc;
         }
@@ -5845,8 +5428,7 @@ bool VulkanRenderer::Impl::classifyCutoutFar(const float camPos[3]) {
 }
 
 uint64_t VulkanRenderer::Impl::spanTlasSig(const EntrySpan& sp, uint8_t mask, VkGeometryInstanceFlagsKHR flags,
-                                           bool cutout, const BlasRecord* rec, VkDeviceAddress blas0,
-                                           bool perEntryLod) const {
+                                           bool cutout, const BlasRecord* rec, VkDeviceAddress blas0) const {
     // Everything a span's TLAS rows are made from (see the fill), mixed a 64-bit
     // word at a time. It was FNV-1a a byte at a time: some 130 dependent
     // multiplies a span, the larger part of what a fill spends on each span on
@@ -5863,8 +5445,6 @@ uint64_t VulkanRenderer::Impl::spanTlasSig(const EntrySpan& sp, uint8_t mask, Vk
         (uint64_t(sp.hidden ? 1u : 0u) << 41) | (uint64_t(sp.meshFadeComplement ? 1u : 0u) << 42));
     mix(reinterpret_cast<uintptr_t>(rec));
     mix(blas0);
-    mix(perEntryLod ? lodLevelVersion_ : 0ull);
-    mix(rec ? rec->lodLevels.size() : 0u);
     // The rows' own changes (a moved instance, a fade that flips its side of
     // a crossfade, a reclassified ray shadow or cutout bit) are not in here:
     // they arrive as meshMovedBits_ / tlasRowDirty_ bits, and only those rows
@@ -5968,9 +5548,28 @@ const VulkanRenderer::Impl::SceneCensus& VulkanRenderer::Impl::sceneCensus(Objec
             c.lights.clear();
             c.sprites.clear();
             c.splats.clear();
+            // A light's kind, by the casts updateLightsUbo's gather asked of it, in that order: a
+            // cast's answer is the dynamic type's, so it is made once per type, as nodeKind does.
+            const auto lightKind = [](Light& l) -> CensusLightKind {
+                static thread_local std::unordered_map<std::type_index, CensusLightKind> kinds;
+                const std::type_index t(typeid(l));
+                if (auto it = kinds.find(t); it != kinds.end()) return it->second;
+                CensusLightKind k = CensusLightKind::Other;
+                if (dynamic_cast<AmbientLight*>(&l)) k = CensusLightKind::Ambient;
+                else if (dynamic_cast<HemisphereLight*>(&l)) k = CensusLightKind::Hemisphere;
+                else if (dynamic_cast<DirectionalLight*>(&l)) k = CensusLightKind::Directional;
+                else if (dynamic_cast<PointLight*>(&l)) k = CensusLightKind::Point;
+                else if (dynamic_cast<SpotLight*>(&l)) k = CensusLightKind::Spot;
+                else if (dynamic_cast<RectAreaLight*>(&l)) k = CensusLightKind::RectArea;
+                kinds.emplace(t, k);
+                return k;
+            };
             auto visit = [&](Object3D& o, bool vis, bool) {
                 const uint32_t kind = nodeKind(o);
-                if (vis && (kind & kNodeLight)) c.lights.push_back(dynamic_cast<Light*>(&o));
+                if (vis && (kind & kNodeLight)) {
+                    Light* const light = dynamic_cast<Light*>(&o);
+                    c.lights.push_back({light, lightKind(*light)});
+                }
                 if (vis && (kind & kNodeSprite)) c.sprites.push_back(dynamic_cast<Sprite*>(&o));
                 if (kind & kNodeSplat) c.splats.push_back(dynamic_cast<SplatCloud*>(&o));
                 return false;
@@ -6412,6 +6011,8 @@ VulkanRenderer::Impl::MaterialViews VulkanRenderer::Impl::materialViewsOf(const 
             v.terrain = dynamic_cast<const MaterialWithTerrainMaps*>(&mat);
             v.spec = dynamic_cast<const MaterialWithPbrSpecular*>(&mat);
             v.transl = dynamic_cast<const MaterialWithTranslucency*>(&mat);
+            v.hair = dynamic_cast<const MaterialWithHair*>(&mat);
+            v.skin = dynamic_cast<const MaterialWithSkin*>(&mat);
             v.sheen = dynamic_cast<const MaterialWithSheen*>(&mat);
             v.irid = dynamic_cast<const MaterialWithIridescence*>(&mat);
             v.disp = dynamic_cast<const MaterialWithDisplacementMap*>(&mat);
@@ -6496,6 +6097,10 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 d.terrainFarInvRange = 0.f;// no far tint
                 d.translucency = 0.f;             // off by default; deferred sun/ambient translucency term is skipped when 0
                 d.translucencyColor[0] = d.translucencyColor[1] = d.translucencyColor[2] = 1.0f;
+                d.hair = 0.f;                     // not hair: every hair branch in the shaders is skipped
+                d.skin = 0.f;                     // not skin: every skin branch in the shaders is skipped
+                d.skinScatter = 1.f;
+                d.unfogged = 0.f;                 // fogged, as Material::fog defaults to
                 static constexpr float kIdent[9] = {1,0,0, 0,1,0, 0,0,1};
                 std::copy(kIdent, kIdent+9, d.uvTransform);
                 std::copy(kIdent, kIdent+9, d.uvTransformNormal);
@@ -6716,6 +6321,18 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 d.translucencyColor[1] = tl->translucencyColor.g;
                 d.translucencyColor[2] = tl->translucencyColor.b;
             }
+            if (auto* hr = v.hair; hr && hr->hair > 0.f) {
+                d.hair = std::clamp(hr->hair, 0.f, 1.f);
+                // Hair lets light through: back-lit, it glows at its edges. Unless the
+                // material sets its own, it takes the foliage translucency term at this share.
+                if (d.translucency <= 0.f) d.translucency = kHairTranslucency * d.hair;
+            }
+            // Skin; a material that is hair as well is shaded as hair (both keep their
+            // own data in the G-buffer uv's .a).
+            if (auto* sk = v.skin; sk && sk->skin > 0.f && d.hair <= 0.f) {
+                d.skin        = std::clamp(sk->skin, 0.f, 1.f);
+                d.skinScatter = std::clamp(sk->skinScatter, 0.1f, 10.f);
+            }
             if (auto* sh = v.sheen) {
                 d.sheenColor[0]  = sh->sheenColor.r;
                 d.sheenColor[1]  = sh->sheenColor.g;
@@ -6737,13 +6354,19 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
             if (v.basic) {
                 d.roughness = -1.0f;
             }
+            // Material::fog = false: the air medium and the murk leave the surface's own light alone (the shade's
+            // surface fog, and the GI and reflection recombines). Not on real glass (a transmission with a real ior,
+            // neither blend marker): its shade mixes its own light with what it transmits in one value, so the
+            // setting cannot be honoured there and the glass stays fogged as a whole.
+            const bool realGlass = d.transmission > 0.0f && d.transmission <= 1.0f && d.ior >= 0.5f;
+            d.unfogged = (!mat->fog && !realGlass) ? 1.0f : 0.0f;
             return d;
         }
 
 namespace {
 
     // Whether two byte ranges differ, n a multiple of 4: a word at a time and
-    // with no early exit, so the loop vectorises (the poll compares a 696-byte
+    // with no early exit, so the loop vectorises (the poll compares a 712-byte
     // record per material per frame; memcmp calls were most of its cost).
     bool bytesDiffer(const void* a, const void* b, size_t n) {
         const auto* pa = static_cast<const unsigned char*>(a);

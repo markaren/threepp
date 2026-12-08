@@ -110,6 +110,7 @@ namespace threepp::vulkan {
             const VkDescriptorImageInfo* materialTex = nullptr;// bindless array
             uint32_t        materialTexCount = 0;
             const VkBuffer* emissiveTriBuf = nullptr;// [framesInFlight] EmTri[]
+            const VkBuffer* clusterLights  = nullptr;// [framesInFlight] GpuClusterLight[]
             const VkBuffer* fogUbo      = nullptr;// [framesInFlight] the air medium
             // ParticleField density volumes (bindings 67-69, as the deferred
             // set has them): kMaxDensityFields views each, every slot filled

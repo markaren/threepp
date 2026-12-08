@@ -196,7 +196,7 @@ namespace threepp::vulkan {
     void ProbeGI::createPipeline() {
         VkDevice d = ctx_.device();
 
-        VkDescriptorSetLayoutBinding b[12]{};
+        VkDescriptorSetLayoutBinding b[13]{};
         auto set = [&](uint32_t i, VkDescriptorType t) {
             b[i].binding = i;
             b[i].descriptorType = t;
@@ -216,10 +216,12 @@ namespace threepp::vulkan {
         set(9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);            // Chebyshev depth store (write side)
         set(10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);           // SH snapshot (read side)
         set(11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);           // depth snapshot (read side)
+        set(12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);           // GpuClusterLight[]...
+        b[12].binding = 49;                                   // ...at the deferred set's number for it
 
         VkDescriptorSetLayoutCreateInfo dlci{};
         dlci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        dlci.bindingCount = 12;
+        dlci.bindingCount = 13;
         dlci.pBindings = b;
         check(vkCreateDescriptorSetLayout(d, &dlci, nullptr, &dsLayout_),
               "vkCreateDescriptorSetLayout(probeGI)");
@@ -249,7 +251,7 @@ namespace threepp::vulkan {
         sizes[1].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         sizes[1].descriptorCount = framesInFlight_ * (1 + kMaxMaterialTextures);// env + bindless
         sizes[2].type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        sizes[2].descriptorCount = framesInFlight_ * 7;// materials + geometry + emissive + SH/depth write + SH/depth snapshot
+        sizes[2].descriptorCount = framesInFlight_ * 8;// materials + geometry + emissive + SH/depth write + SH/depth snapshot + cluster lights
         sizes[3].type            = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
         sizes[3].descriptorCount = framesInFlight_ * 1;
 
@@ -290,7 +292,7 @@ namespace threepp::vulkan {
             matInfo.buffer = in.materialBuf[f];
             matInfo.range  = VK_WHOLE_SIZE;
             VkDescriptorBufferInfo geomInfo{};
-            geomInfo.buffer = in.geomDescBuf[f];// per-FIF ring (auto-LOD level switches flush per slot)
+            geomInfo.buffer = in.geomDescBuf[f];// per-FIF ring (lean patches flush per slot)
             geomInfo.range  = VK_WHOLE_SIZE;
             VkDescriptorBufferInfo emInfo{};
             emInfo.buffer = in.emissiveTriBuf[f];
@@ -307,6 +309,9 @@ namespace threepp::vulkan {
             VkDescriptorBufferInfo depthPrevInfo{};
             depthPrevInfo.buffer = prevDepthBuf_.handle;
             depthPrevInfo.range  = VK_WHOLE_SIZE;
+            VkDescriptorBufferInfo clusterInfo{};
+            clusterInfo.buffer = in.clusterLights[f];
+            clusterInfo.range  = VK_WHOLE_SIZE;
 
             VkAccelerationStructureKHR tlasLocal = in.tlas;
             VkWriteDescriptorSetAccelerationStructureKHR asInfo{};
@@ -314,7 +319,7 @@ namespace threepp::vulkan {
             asInfo.accelerationStructureCount = 1;
             asInfo.pAccelerationStructures = &tlasLocal;
 
-            VkWriteDescriptorSet w[12]{};
+            VkWriteDescriptorSet w[13]{};
             auto setw = [&](int n, uint32_t bind, VkDescriptorType t,
                             const VkDescriptorImageInfo* img, const VkDescriptorBufferInfo* buf) {
                 w[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -343,7 +348,8 @@ namespace threepp::vulkan {
             setw(9, 9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         nullptr,  &depthInfo);
             setw(10, 10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,       nullptr,  &shPrevInfo);
             setw(11, 11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,       nullptr,  &depthPrevInfo);
-            vulkan::updateDescriptorSets(ctx_.device(), 12, w, 0, nullptr);
+            setw(12, 49, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,       nullptr,  &clusterInfo);
+            vulkan::updateDescriptorSets(ctx_.device(), 13, w, 0, nullptr);
         }
     }
 

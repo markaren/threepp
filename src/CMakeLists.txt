@@ -231,7 +231,7 @@ set(publicHeaders
 
         "threepp/utils/BufferGeometryUtils.hpp"
         "threepp/utils/BVH.hpp"
-        "threepp/utils/GeometryLod.hpp"
+        "threepp/utils/ClusterBuilder.hpp"
         "threepp/utils/ImageUtils.hpp"
         "threepp/utils/Log.hpp"
         "threepp/utils/StringUtils.hpp"
@@ -456,9 +456,12 @@ set(sources
 
         "external/pugixml/pugixml.cpp"
         "external/meshoptimizer/allocator.cpp"
+        "external/meshoptimizer/clusterizer.cpp"
         "external/meshoptimizer/indexcodec.cpp"
         "external/meshoptimizer/indexgenerator.cpp"
+        "external/meshoptimizer/partition.cpp"
         "external/meshoptimizer/simplifier.cpp"
+        "external/meshoptimizer/spatialorder.cpp"
         "external/meshoptimizer/vertexcodec.cpp"
         "external/meshoptimizer/vertexfilter.cpp"
 
@@ -693,7 +696,7 @@ set(sources
         "threepp/utils/Base64.cpp"
         "threepp/utils/BufferGeometryUtils.cpp"
         "threepp/utils/BVH.cpp"
-        "threepp/utils/GeometryLod.cpp"
+        "threepp/utils/ClusterBuilder.cpp"
         "threepp/utils/ImageUtils.cpp"
         "threepp/utils/Log.cpp"
         "threepp/utils/StbImageWrite.cpp"
@@ -754,8 +757,10 @@ set(sources
         "threepp/renderers/gl/GLProgram.cpp"
         "threepp/renderers/gl/GLPrograms.cpp"
         "threepp/renderers/gl/GLMaterials.cpp"
+        "threepp/renderers/gl/GLMorphTargets.cpp"
         "threepp/renderers/gl/GLRenderLists.cpp"
         "threepp/renderers/gl/GLShadowMap.cpp"
+        "threepp/renderers/gl/GLSensorStage.cpp"
         "threepp/renderers/gl/GLState.cpp"
         "threepp/renderers/gl/GLTextures.cpp"
         "threepp/renderers/gl/GLUniforms.cpp"
@@ -890,7 +895,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/state/TlasState.hpp"
             "threepp/renderers/vulkan/state/EnvironmentState.hpp"
             "threepp/renderers/vulkan/state/OceanState.hpp"
-            "threepp/renderers/vulkan/state/LodState.hpp"
+            "threepp/renderers/vulkan/state/LodFadeState.hpp"
             "threepp/renderers/vulkan/state/SceneState.hpp"
             "threepp/renderers/vulkan/state/SensorState.hpp"
             "threepp/renderers/vulkan/state/RasterState.hpp"
@@ -949,7 +954,9 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/VulkanCoreGeometry.cpp"
             "threepp/renderers/vulkan/VulkanCoreScene.cpp"
             "threepp/renderers/vulkan/VulkanCoreSlots.cpp"
+            "threepp/renderers/vulkan/VulkanCoreSway.cpp"
             "threepp/renderers/vulkan/VulkanCoreUploads.cpp"
+            "threepp/renderers/vulkan/VulkanCoreClusters.cpp"
             "threepp/renderers/vulkan/VulkanCoreIndirect.cpp"
             "threepp/renderers/vulkan/VulkanCorePipelines.cpp"
             "threepp/renderers/vulkan/VulkanCoreDescriptors.cpp"
@@ -985,7 +992,9 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/OcclusionCull.cpp"
             "threepp/renderers/vulkan/InstanceExpand.cpp"
             "threepp/renderers/vulkan/DrawGen.cpp"
+            "threepp/renderers/vulkan/ClusterPass.cpp"
             "threepp/renderers/vulkan/TlasGen.cpp"
+            "threepp/renderers/vulkan/SwayPass.cpp"
             "threepp/renderers/vulkan/ParticleFieldPass.cpp"
             "threepp/renderers/vulkan/SmokeGrid.cpp"
             "threepp/renderers/vulkan/LiquidGrid.cpp"
@@ -1290,6 +1299,9 @@ if (THREEPP_WITH_VULKAN)
     # HDR path (vulkan/PostComposite.{hpp,cpp}).
     compile_vulkan_shader(threepp "${_vk_shaders}/bloom_down.comp" kBloomDownCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/bloom_up.comp" kBloomUpCompSpv)
+    # Under DLSS / FSR the pyramid is built from the upscaled picture,
+    # area-averaged back onto the render grid.
+    compile_vulkan_shader(threepp "${_vk_shaders}/bloom_source.comp" kBloomSourceCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/post_composite.comp" kPostCompositeCompSpv)
     # Camera image formation: lens distortion + sensor noise on the FINISHED
     # frame, after the overlay pass so it covers everything the camera sees.
@@ -1386,9 +1398,19 @@ if (THREEPP_WITH_VULKAN)
     # The G-buffer draw records of eligible instanced spans, written from the
     # expansion's world matrices (stage 2; DrawGen.{hpp,cpp}).
     compile_vulkan_shader(threepp "${_vk_shaders}/draw_gen.comp" kDrawGenCompSpv)
+    # Virtualized geometry in the primary view (ClusterPass.{hpp,cpp},
+    # plans/virtualized-geometry.md): cluster cull, indirect args, triangle
+    # expansion, draw commands. The vertex shader is gbuffer_indirect.vert
+    # with CLUSTER_MODE.
+    compile_vulkan_shader(threepp "${_vk_shaders}/cluster_cull.comp" kClusterCullCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/cluster_args.comp" kClusterArgsCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/cluster_expand.comp" kClusterExpandCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/cluster_finalize.comp" kClusterFinalizeCompSpv)
     # The TLAS instance descriptors of eligible instanced spans (stage 5;
     # TlasGen.{hpp,cpp}).
     compile_vulkan_shader(threepp "${_vk_shaders}/tlas_gen.comp" kTlasGenCompSpv)
+    # InstancedMesh::sway: the swaying instances' shear and the TLAS patch (SwayPass.{hpp,cpp}).
+    compile_vulkan_shader(threepp "${_vk_shaders}/instance_sway.comp" kInstanceSwayCompSpv)
     # ParticleField density representation (plans/particle-field.md §3.3): one
     # thread per particle slot splats fixed-point sigma_t into a world-anchored
     # r32ui volume that every view's froxel pass then samples. See
@@ -1531,6 +1553,11 @@ if (THREEPP_WITH_VULKAN)
     # of N vkCmdDrawIndexed calls; see recordRasterGbufPass for the
     # dispatch side.
     compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_indirect.vert" kGbufferIndirectVertSpv)
+    # Virtualized geometry: the same stage reading its triangle from the list ClusterPass wrote (a push-constant
+    # address), the vertex stage of the cluster pipelines only. A define rather than a specialization constant, so
+    # the module every other pipeline uses has no push constant in it at all.
+    compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_indirect.vert" kGbufferIndirectClusterVertSpv
+        VARIANT_SUFFIX cluster DEFINES CLUSTER_MODE)
     # ParticleField mesh representation: a SIBLING of gbuffer_indirect.vert
     # over the same render pass and the same fragment stage. It is separate
     # precisely because it breaks that file's one-instance-per-draw contract —

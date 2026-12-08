@@ -7,6 +7,7 @@
 #include "threepp/postprocessing/shaders/LuminosityHighPassShader.hpp"
 #include "threepp/renderers/GLRenderer.hpp"
 #include "threepp/renderers/RenderTarget.hpp"
+#include "threepp/renderers/gl/GLUtils.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -55,7 +56,7 @@ namespace {
     void setKernel(ShaderMaterial& material, int kernelRadius, bool smooth) {
 
         material.defines["KERNEL_RADIUS"] = std::to_string(smooth ? 2 * kernelRadius : kernelRadius);
-        material.defines["SIGMA"] = smooth ? std::to_string(2.f * static_cast<float>(kernelRadius) / 3.f) : std::to_string(kernelRadius);
+        material.defines["SIGMA"] = smooth ? gl::floatToString(2.f * static_cast<float>(kernelRadius) / 3.f) : std::to_string(kernelRadius);
     }
 
     std::shared_ptr<ShaderMaterial> blurMaterial(int kernelRadius) {

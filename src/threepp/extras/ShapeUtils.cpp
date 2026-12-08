@@ -81,9 +81,8 @@ std::vector<std::vector<unsigned int>> shapeutils::triangulateShape(std::vector<
 
     std::vector<std::vector<unsigned int>> faces(triangles.size() / 3);
     for (unsigned i = 0, j = 0; i < triangles.size(); i += 3, j++) {
-        faces[j].emplace_back(triangles[i]);
-        faces[j].emplace_back(triangles[i + 1]);
-        faces[j].emplace_back(triangles[i + 2]);
+        // Assigned whole: one allocation per face instead of one per growth step.
+        faces[j] = {triangles[i], triangles[i + 1], triangles[i + 2]};
     }
 
     return faces;

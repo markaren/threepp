@@ -4,6 +4,7 @@
 #include "bindings.hpp"
 
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 
 #include <algorithm>
 #include <cmath>
@@ -33,9 +34,9 @@ namespace threepp_py {
         // default (NoColorSpace) for data maps (normal, roughness, ao, ...).
         py::class_<TextureLoader>(m, "TextureLoader")
                 .def(py::init<bool>(), py::arg("use_cache") = true)
-                .def("load", [](TextureLoader& l, const std::string& path, bool flip_y) { return l.load(path, flip_y); },
+                .def("load", [](TextureLoader& l, const std::filesystem::path& path, bool flip_y) { return l.load(path, flip_y); },
                      py::arg("path"), py::arg("flip_y") = true)
-                .def("load", [](TextureLoader& l, const std::string& path, ColorSpace cs, bool flip_y) { return l.load(path, cs, flip_y); },
+                .def("load", [](TextureLoader& l, const std::filesystem::path& path, ColorSpace cs, bool flip_y) { return l.load(path, cs, flip_y); },
                      py::arg("path"), py::arg("color_space"), py::arg("flip_y") = true)
                 .def("clear_cache", &TextureLoader::clearCache);
 
@@ -46,7 +47,7 @@ namespace threepp_py {
         // The GL renderer PMREM-prefilters it into a real image-based light.
         py::class_<RGBELoader>(m, "RGBELoader")
                 .def(py::init<>())
-                .def("load", [](RGBELoader& l, const std::string& path, bool flip_y) { return l.load(path, flip_y); },
+                .def("load", [](RGBELoader& l, const std::filesystem::path& path, bool flip_y) { return l.load(path, flip_y); },
                      py::arg("path"), py::arg("flip_y") = true,
                      "Load a Radiance .hdr equirectangular environment as a float Texture.");
 
@@ -57,7 +58,7 @@ namespace threepp_py {
         // None on a lossy codec (DWAA/B44/PXR24) rather than decoding garbage.
         py::class_<EXRLoader>(m, "EXRLoader")
                 .def(py::init<>())
-                .def("load", [](EXRLoader& l, const std::string& path, bool flip_y) { return l.load(path, flip_y); },
+                .def("load", [](EXRLoader& l, const std::filesystem::path& path, bool flip_y) { return l.load(path, flip_y); },
                      py::arg("path"), py::arg("flip_y") = true,
                      "Load an OpenEXR .exr equirectangular environment as a float Texture.");
 
@@ -144,7 +145,7 @@ namespace threepp_py {
         // ---- ModelLoader (dispatch-by-extension) -----------------------------
         py::class_<ModelLoader>(m, "ModelLoader")
                 .def(py::init<>())
-                .def("load", [](ModelLoader& l, const std::string& path) { return l.load(path); }, py::arg("path"),
+                .def("load", [](ModelLoader& l, const std::filesystem::path& path) { return l.load(path); }, py::arg("path"),
                      "Load a model (.obj/.gltf/.glb/.stl/.dae/.json) as a Group. .json is a three.js "
                      "scene document - what the threepp editor saves - with the document root "
                      "adopted as the group's child, so a Scene root keeps its environment and "
@@ -154,13 +155,13 @@ namespace threepp_py {
         // ---- OBJLoader -------------------------------------------------------
         py::class_<OBJLoader>(m, "OBJLoader")
                 .def(py::init<>())
-                .def("load", [](OBJLoader& l, const std::string& path, bool try_load_mtl) { return l.load(path, try_load_mtl); },
+                .def("load", [](OBJLoader& l, const std::filesystem::path& path, bool try_load_mtl) { return l.load(path, try_load_mtl); },
                      py::arg("path"), py::arg("try_load_mtl") = true);
 
         // ---- STLLoader (geometry only) ---------------------------------------
         py::class_<STLLoader>(m, "STLLoader")
                 .def(py::init<>())
-                .def("load", [](const STLLoader& l, const std::string& path) { return l.load(path); }, py::arg("path"));
+                .def("load", [](const STLLoader& l, const std::filesystem::path& path) { return l.load(path); }, py::arg("path"));
 
         // ---- GLTFResult ------------------------------------------------------
         // Mirrors three.js' `gltf` object: the loaded scene plus its animation
@@ -215,9 +216,12 @@ namespace threepp_py {
         // file can't be loaded.
         py::class_<GLTFLoader>(m, "GLTFLoader")
                 .def(py::init<>())
-                .def("load", [](GLTFLoader& l, const std::string& path) -> GLTFResult {
+                .def("load", [](GLTFLoader& l, const std::filesystem::path& path) -> GLTFResult {
                     auto result = l.load(path);
-                    if (!result) throw std::runtime_error("GLTFLoader: failed to load '" + path + "'");
+                    if (!result) {
+                        const auto u8 = path.u8string();
+                        throw std::runtime_error("GLTFLoader: failed to load '" + std::string(u8.begin(), u8.end()) + "'");
+                    }
                     return std::move(*result);
                 }, py::arg("path"));
 

@@ -1,10 +1,12 @@
 #version 460
 
 // GPU linear-blend skinning for SkinnedMesh. Runs once per skinned mesh
-// per frame (when bones changed), writes deformed positions/normals to
+// per frame (when its bones or morph weights changed), writes deformed positions/normals to
 // the BLAS vertex/normal buffers, then the BLAS rebuild reads them.
 //
 // Mirrors the math of VulkanRenderer.cpp's cpuSkin() (which it replaces):
+//   localPos = basePos + Σ_t w_t · dPos_t   (morph targets, when the mesh has them)
+//   localNrm = baseNrm + Σ_t w_t · dNrm_t
 //   bindPos  = bindMatrix · localPos
 //   bindNrm  = upper3x3(bindMatrix) · localNrm
 //   accPos   = Σ_b w_b · (boneMat_b · bindPos)
@@ -24,6 +26,18 @@
 // bindMatrix is constant per SkinnedMesh. bindMatrixInverse tracks the current
 // matrixWorld (attached bind mode), so it AND the bones[..] portion are
 // re-uploaded each frame; only mats[0] is truly written once.
+//
+// Morph targets come first, in the mesh's own (bind) space, then the skin:
+// three.js's order (morphtarget_vertex before skinning_vertex), and the GL
+// renderer's. The deltas are relative (absolute targets are converted at
+// upload) and stored per target over the vertex range [lo, hi) the target
+// touches: six floats per vertex (position xyz, normal xyz), the target's
+// first vertex at entry `base` of morphDelta[] (in units of six floats). The
+// host lists only the targets whose weight is non-zero this frame
+// (morphActive[k] = base, lo, hi, weight bits), so a face's shapes at rest
+// cost nothing. A mesh without morph targets dispatches with
+// morphActiveCount = 0, and its bindings 7 and 8 name a placeholder buffer
+// that is never read.
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -34,17 +48,31 @@ layout(set = 0, binding = 3, std430) readonly buffer SkinW    { vec4  skinW[]; }
 layout(set = 0, binding = 4, std430) readonly buffer MatsBuf  { mat4  mats[]; };
 layout(set = 0, binding = 5, std430)         buffer OutPos    { float outPos[]; };
 layout(set = 0, binding = 6, std430)         buffer OutNrm    { float outNrm[]; };
+layout(set = 0, binding = 7, std430) readonly buffer MorphDelta  { float morphDelta[]; };
+layout(set = 0, binding = 8, std430) readonly buffer MorphActive { uvec4 morphActive[]; };
 
 layout(push_constant) uniform Pc {
     uint vertexCount;
+    uint morphActiveCount;
 } pc;
 
 void main() {
     const uint i = gl_GlobalInvocationID.x;
     if (i >= pc.vertexCount) return;
 
-    const vec3 localPos = vec3(basePos[i * 3 + 0], basePos[i * 3 + 1], basePos[i * 3 + 2]);
-    const vec3 localNrm = vec3(baseNrm[i * 3 + 0], baseNrm[i * 3 + 1], baseNrm[i * 3 + 2]);
+    vec3 localPos = vec3(basePos[i * 3 + 0], basePos[i * 3 + 1], basePos[i * 3 + 2]);
+    vec3 localNrm = vec3(baseNrm[i * 3 + 0], baseNrm[i * 3 + 1], baseNrm[i * 3 + 2]);
+
+    // Morph first, in bind space (see the header). The normal is not
+    // renormalised here: the skinned one is, at the end, as in three.js.
+    for (uint k = 0u; k < pc.morphActiveCount; ++k) {
+        const uvec4 a = morphActive[k];
+        if (i < a.y || i >= a.z) continue;
+        const float w = uintBitsToFloat(a.w);
+        const uint  o = (a.x + (i - a.y)) * 6u;
+        localPos += w * vec3(morphDelta[o + 0u], morphDelta[o + 1u], morphDelta[o + 2u]);
+        localNrm += w * vec3(morphDelta[o + 3u], morphDelta[o + 4u], morphDelta[o + 5u]);
+    }
 
     const mat4 bindMat    = mats[0];
     const mat4 bindMatInv = mats[1];

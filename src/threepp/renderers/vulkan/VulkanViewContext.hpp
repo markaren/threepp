@@ -149,6 +149,8 @@ namespace threepp::vulkan::impl {
         std::array<DrawGroup, 4>      indirectGroups{};
         uint32_t                      indirectTotalDraws = 0;
         std::vector<ParticleDrawSlot> particleDrawSlots;
+        // The primary's records that draw cluster hierarchies (ClusterRunSpec); empty for every other view.
+        std::vector<ClusterRunSpec>   clusterRuns;
         float tanHalfFovY = 0.4142f;              // stashed in updateCameraUbo (45° default)
         float filmHeightM = 0.035f / 1.7777778f;  // the sensor height the DoF CoC assumes
         float projP0 = 1.f, projP5 = 1.f, projP8 = 0.f, projP9 = 0.f;// unjittered pinhole intrinsics
@@ -302,6 +304,9 @@ namespace threepp::vulkan::impl {
         uint32_t     first = 0, count = 0, vertexCount = 0, firstVertex = 0;
         uint32_t     runBegin = 0, runEnd = 0;
         DrawInfoGpu  tmpl{};
+        // Its rows draw a cluster hierarchy: records as ever, no commands, a ClusterRunSpec per run instead.
+        bool         virt = false;
+        ClusterRunSpec cluster{};
     };
 
     // buildShadowDrawData's scratch: every caster once, then one command
@@ -507,8 +512,8 @@ namespace threepp::vulkan::impl {
         std::array<std::array<uint64_t, 2>, kFramesInFlight> indirectBuiltSig{};
         std::array<vulkan::impl::DrawGroup, 4> cachedIndirectGroups{};
         uint32_t cachedIndirectTotal = 0;
-        uint64_t cachedIndirectTriangles = 0;// AutoLodStats::trianglesDrawn
         bool     cachedOcclActive = false;
+        std::vector<vulkan::impl::ClusterRunSpec> cachedClusterRuns;
 
         // Per-view raster descriptor POOL. The layout is shared (one set
         // shape for every view); the pool is not, because it is sized for
@@ -721,7 +726,8 @@ namespace threepp::vulkan::impl {
                                   // from the unjittered VPs — a (prev−curr) jitter delta
                                   // was tested and rejected there); .xy is kept for the
                                   // deferred shade's hybrid reproject tap correction.
-                                  // .z smuggles the normal-map Toksvig toggle.
+                                  // .z the G-buffer's switches (bit 0: the stochastic
+                                  // tiling's exact hash), .w the alpha-hash frame counter.
         uint32_t downwash[4];     // .xy = this frame's DownwashGpu address (lo, hi),
                                   // .z = its source count; all 0 = no downwash
                                   // (gbuffer.frag's rings, MeshStandardMaterial::ripples)
@@ -731,6 +737,9 @@ namespace threepp::vulkan::impl {
                                   // gl_ClipDistance[0] = dot(n, p) + d, so what lies
                                   // under it is clipped. All zero keeps everything;
                                   // only the water's mirror view sets one.
+        uint32_t shore[4];        // .xy = the ocean's shore depth address (lo, hi),
+                                  // .z = its rest level (float bits); all 0 = no
+                                  // shore (gbuffer.frag: the ground the sea wets)
     };
 
 }// namespace threepp::vulkan::impl

@@ -5,7 +5,10 @@
 // per-pixel gather shade a bounce the same way.
 //
 // The includer declares, BEFORE including this file:
-//   lights  — the LightsUbo block (at least the dir/point/spot prefix)
+//   lights  — the LightsUbo block
+//   clusterLights[] — the cluster-light buffer (ClusterLightsBuf, binding 49,
+//           cluster_lights.glsl): hit_lamps.glsl, included below, reads it;
+//           and with GI_BOUNCE_LAMP_GRID defined, clusterGrid[] (binding 48)
 //   float rnd(inout uint seed)
 //   float shadowVis(vec3 origin, vec3 dir, float tMax)
 //   vec3  emissiveIrradiance(vec3 P, vec3 N, int samples, bool doShadows, inout uint seed)
@@ -117,6 +120,9 @@ uint pickAnalyticLight(vec3 P, inout uint seed, out float wPick) {
     return 0xFFFFFFFFu;// numeric edge: treat as no pick
 }
 
+// The lights of a hit in a scene with more lamps than the UBO's lists hold.
+#include "hit_lamps.glsl"
+
 // Direct light leaving a GI ray's hit toward the ray origin: the analytic
 // lights and a 2-sample emitter NEE, times the hit's Lambert term
 // diff = albedo·(1 − metalness)/π. No emission of the hit itself, no
@@ -135,20 +141,57 @@ uint pickAnalyticLight(vec3 P, inout uint seed, out float wPick) {
 vec3 giHitDirect(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool doShadows, inout uint seed) {
     vec3 lit = vec3(0.0);
     const uint nLights = lights.dirCount + lights.pointCount + lights.spotCount;
-    const bool pickOne = nLights > 8u;
+    // With lamps past the UBO's lists the hit's lights are a selection out of
+    // the cluster buffer's, all of them (hit_lamps.glsl).
+    const bool allLamps = lampsPastUbo();
+    const bool selLamps = allLamps;
+    const bool pickOne  = !allLamps && nLights > 8u;
     float wL = 1.0;
     const uint pick = pickOne ? pickAnalyticLight(hitP, seed, wL) : 0xFFFFFFFFu;
+    HitLights sel = noHitLights();
+    if (selLamps) sel = pickHitLights(hitP, hitN, false, kGiHitLampExact, seed);
 
     for (uint i = 0u; i < lights.dirCount; ++i) {
         if (pickOne && i != pick) continue;
+        float wDir = wL;
+        if (selLamps) {
+            wDir = hitLightComp(sel, i);
+            if (wDir <= 0.0) continue;
+        }
         vec3        L   = normalize(lights.dirLights[i].direction);
         const vec3  leg = giSunLeg(hitP, L);
         const float ndl = dot(hitN, L);
         if (ndl <= 0.0) continue;
         const float vis = doShadows ? shadowVis(shadowOrig, L, 1e30) : 1.0;
-        lit += diff * ndl * lights.dirLights[i].color * (vis * wL * leg);
+        lit += diff * ndl * lights.dirLights[i].color * (vis * wDir * leg);
     }
-    for (uint i = 0u; i < lights.pointCount; ++i) {
+    // The selection's lamps: the spot loop below on the cluster record (a point
+    // light's cone term is exactly 1).
+    const uint lampCount = selLamps ? 4u : 0u;
+    for (uint ci = 0u; ci < lampCount; ++ci) {
+        uint  li    = ci;
+        float wLamp = 1.0;
+        if (selLamps) {
+            if (sel.comp[ci] <= 0.0 || sel.idx[ci] < lights.dirCount) continue;
+            li    = min(sel.idx[ci] - lights.dirCount, lights.lampCount - 1u);
+            wLamp = sel.comp[ci];
+        }
+        vec3        toL  = clusterLights[li].position - hitP;
+        const float dist = length(toL);
+        if (dist < 1e-4 || lampPastReach(li, dist)) continue;
+        toL /= dist;
+        const float ndl = dot(hitN, toL);
+        if (ndl <= 0.0) continue;
+        const float spotAtten = smoothstep(clusterLights[li].cosAngleOuter, clusterLights[li].cosAngleInner,
+                                           dot(-toL, clusterLights[li].direction));
+        if (spotAtten <= 0.0) continue;
+        float atten = spotAtten / max(distFalloff(dist, clusterLights[li].decay), 0.01);
+        atten *= lightRangeWindow(dist, clusterLights[li].range);
+        if (atten <= 1e-6) continue;
+        const float vis = doShadows ? shadowVis(shadowOrig, toL, dist - 1e-2) : 1.0;
+        lit += diff * ndl * clusterLights[li].color * (atten * vis * wLamp);
+    }
+    for (uint i = 0u; !allLamps && i < lights.pointCount; ++i) {
         if (pickOne && (lights.dirCount + i) != pick) continue;
         vec3        toL  = lights.pointLights[i].position - hitP;
         const float dist = length(toL);
@@ -162,7 +205,7 @@ vec3 giHitDirect(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool doShadow
         const float vis = doShadows ? shadowVis(shadowOrig, toL, dist - 1e-2) : 1.0;
         lit += diff * ndl * lights.pointLights[i].color * (atten * vis * wL);
     }
-    for (uint i = 0u; i < lights.spotCount; ++i) {
+    for (uint i = 0u; !allLamps && i < lights.spotCount; ++i) {
         if (pickOne && (lights.dirCount + lights.pointCount + i) != pick) continue;
         vec3        toL  = lights.spotLights[i].position - hitP;
         const float dist = length(toL);

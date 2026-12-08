@@ -11,7 +11,7 @@ std::shared_ptr<Group> buildSvg(const std::vector<SVGLoader::SVGData>& svgData) 
         if (fill && *fill != "none") {
             auto m = MeshBasicMaterial::create();
             m->color.copy(data.path.color);
-            m->opacity = data.style.fillOpacity;
+            m->opacity = data.style.fillOpacity * data.style.opacity;
             m->transparent = true;
             m->depthTest = false;
             m->depthWrite = false;
@@ -24,7 +24,7 @@ std::shared_ptr<Group> buildSvg(const std::vector<SVGLoader::SVGData>& svgData) 
         if (stroke && *stroke != "none") {
             auto sMat = MeshBasicMaterial::create();
             sMat->color.setStyle(*stroke);
-            sMat->opacity = data.style.strokeOpacity;
+            sMat->opacity = data.style.strokeOpacity * data.style.opacity;
             sMat->transparent = true;
             sMat->depthTest = false;
             sMat->depthWrite = false;

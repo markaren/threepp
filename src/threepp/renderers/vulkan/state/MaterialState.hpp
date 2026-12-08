@@ -23,15 +23,13 @@ namespace threepp::vulkan::impl {
         using MaterialDesc = threepp::vulkan_pt::MaterialDesc;
 
         // Per-frame-in-flight GeometryDesc storage — same fence-gated ring as
-        // materialDescsBuffers below. Ringed for auto-LOD: a level switch
-        // repoints GeometryDesc::indexAddress/indexed, and a single shared
-        // buffer would need a vkDeviceWaitIdle on every switch frame to patch
-        // it in place. Hot path stages in geomDescsCached_ +
-        // marks geomDescsDirty_ (markGeomDescsDirty / ...Whole); renderFrame's
+        // materialDescsBuffers below, so that a patch needs no device wait.
+        // Hot path stages in geomDescsCached_ + marks geomDescsDirty_
+        // (markGeomDescsDirty / ...Whole); renderFrame's
         // flushGeometryDescsIfDirty memcpys the marked ranges into this frame's
         // slot once its fence has signaled.
         std::array<Buffer, kFramesInFlight> geometryDescsBuffers{};
-        // A forest's moved-sticky transitions and auto-LOD switches touch a few
+        // A forest's moved-sticky transitions touch a few
         // thousand scattered entries of 200k+: ranges, not the 15 MB array.
         std::array<DescDirtyRanges, kFramesInFlight> geomDescsDirty_{DescDirtyRanges{.maxRanges = 1024},
                                                                      DescDirtyRanges{.maxRanges = 1024}};
@@ -167,9 +165,8 @@ namespace threepp::vulkan::impl {
 
         // Host mirror of the last-uploaded GeometryDesc array (entries-
         // indexed, same layout as the `geomDescs` local built in the full
-        // rebuild). The lean auto-LOD path patches indexAddress/indexed in
-        // place here; the per-frame ring flush (flushGeometryDescsIfDirty)
-        // carries it to the GPU stall-free.
+        // rebuild). The lean paths patch it in place; the per-frame ring
+        // flush (flushGeometryDescsIfDirty) carries it to the GPU stall-free.
         std::vector<GeometryDesc> geomDescsCached_;
 
         // The same upload in its two halves. prepareMaterialImage is the CPU
@@ -235,6 +232,8 @@ namespace threepp::vulkan::impl {
             const MaterialWithTerrainMaps* terrain = nullptr;
             const MaterialWithPbrSpecular* spec = nullptr;
             const MaterialWithTranslucency* transl = nullptr;
+            const MaterialWithHair* hair = nullptr;
+            const MaterialWithSkin* skin = nullptr;
             const MaterialWithSheen* sheen = nullptr;
             const MaterialWithIridescence* irid = nullptr;
             const MaterialWithDisplacementMap* disp = nullptr;

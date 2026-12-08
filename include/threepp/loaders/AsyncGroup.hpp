@@ -49,10 +49,12 @@ namespace threepp {
 
     std::shared_ptr<AsyncGroup> loadAsync(std::function<std::shared_ptr<Group>()> loadFn);
 
+    // The background load shares the loader, so it outlives the caller's copy
+    // of the pointer: loadAsync(std::make_shared<OBJLoader>(), path).
     template<typename LoaderT, typename... Args>
-    std::shared_ptr<AsyncGroup> loadAsync(LoaderT& loader, Args&&... args) {
-        return loadAsync([&loader, ...args = std::forward<Args>(args)]() -> std::shared_ptr<Group> {
-            return loader.load(args...);
+    std::shared_ptr<AsyncGroup> loadAsync(std::shared_ptr<LoaderT> loader, Args&&... args) {
+        return loadAsync([loader = std::move(loader), ...args = std::forward<Args>(args)]() -> std::shared_ptr<Group> {
+            return loader->load(args...);
         });
     }
 

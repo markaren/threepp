@@ -200,7 +200,6 @@ int main(int argc, char** argv) {
     const std::uint32_t errorsBefore = vulkan::validationErrorCount();
 
     vktest::pinNativeOutput(renderer);
-    renderer.setAutoLod(false);
     renderer.setBloomIntensity(0.f);
     renderer.toneMapping         = ToneMapping::None;
     renderer.toneMappingExposure = 1.0f;

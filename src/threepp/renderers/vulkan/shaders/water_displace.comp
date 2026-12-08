@@ -671,6 +671,7 @@ void main() {
     // arrives (a lee).
     gBend.on  = false;
     gBend.on2 = false;
+    vec2 swashTaken = vec2(0.0);// what the depth takes of the long cascades (their gains' shortfall)
     if (pc.shoreAddr != 0ul) {
         gBend     = oceanShoreBend(pc.shoreAddr, rest.xz);
         gBendRest = rest.xz;
@@ -678,6 +679,7 @@ void main() {
         // spacing its level was chosen for: read it that many times coarser.
         if (gBend.on2) gC2Lod += log2(max(gBend.n2, 1.0));
         const vec3 g = oceanShoreGainWith(pc.shoreAddr, rest.xz, gBend.amp);
+        swashTaken = vec2(gC0Gain, gC1Gain) * max(gBend.amp.xy - g.xy, vec2(0.0));
         gC0Gain *= g.x;
         gC1Gain *= g.y;
         gC2Gain *= g.z;
@@ -738,6 +740,26 @@ void main() {
         }
     } else {
         disp = sampleDisplacement(rest.xz);
+    }
+
+    // === The swash (ocean_shore_depth.glsl) ===
+    // The waterline climbs and drains with the long waves the depth took away.
+    if (pc.shoreAddr != 0ul) {
+        float wgt;
+        const float depth = oceanShoreDepthAt(pc.shoreAddr, rest.xz, wgt);
+        if (wgt > 0.0 && depth < kSwashDeep1) {
+            const vec2 keep = vec2(gC0Gain, gC1Gain);
+            gC0Gain = swashTaken.x;
+            gC1Gain = swashTaken.y;
+            const float eta = 0.25 * (sampleHeightSmooth(rest.xz + vec2( kSwashSpread, 0.0)) +
+                                      sampleHeightSmooth(rest.xz + vec2(-kSwashSpread, 0.0)) +
+                                      sampleHeightSmooth(rest.xz + vec2(0.0,  kSwashSpread)) +
+                                      sampleHeightSmooth(rest.xz + vec2(0.0, -kSwashSpread)));
+            gC0Gain = keep.x;
+            gC1Gain = keep.y;
+            const vec2 hsL = OceanShoreDepth(pc.shoreAddr).hs.xy;
+            disp.y += wgt * oceanSwashLevel(eta, length(hsL), depth);
+        }
     }
 
     OceanHullBuf hulls = OceanHullBuf(pc.hullAddr);

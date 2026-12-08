@@ -53,9 +53,6 @@
 // THREEPP_VULKAN_NO_SLOTS=1 restores the rebuild, and with it the baseline:
 // run with it, the bench expects one structural rebuild per event.
 //
-// Auto-LOD is off: its chains land asynchronously and their TLAS rebuilds
-// would land on random frames of the table.
-//
 // THREEPP_CHURN_DUMP=<dir> writes the event frames and the frame after each as
 // PPM there (churn_r* for the main rounds, churn_field_r* for the field's), for
 // looking at and for comparing against a THREEPP_VULKAN_NO_SLOTS=1 run; that
@@ -238,7 +235,6 @@ int main() {
     VulkanRenderer& renderer = *gpu.renderer;
 
     vktest::pinNativeOutput(renderer);
-    renderer.setAutoLod(false);
     renderer.setBloomIntensity(0.f);
     renderer.toneMapping = ToneMapping::ACESFilmic;
     renderer.toneMappingExposure = 1.0f;

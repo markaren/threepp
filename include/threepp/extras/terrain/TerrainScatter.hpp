@@ -222,7 +222,6 @@ namespace threepp::terrain {
             // ≤ ~0.4 m — the +2 m pad covers height spread + prop size).
             im->boundingSphere = Sphere(Vector3(x0 + cs * 0.5f, cellMidH, z0 + cs * 0.5f),
                                         cs * 0.75f + 2.f);
-            im->autoLod = false;// sub-metre props: simplification chains cost more than they save
             add(im);
             return im;
         }

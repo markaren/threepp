@@ -69,6 +69,11 @@ namespace threepp {
         // Bumped each render() so the renderer's dirty-detect always treats this
         // mesh as moved (it is — the wind advances every frame). Internal.
         uint64_t frameTick = 0;
+
+        void copy(const Object3D& source, bool recursive = true) override;
+
+    protected:
+        std::shared_ptr<Object3D> createDefault() override;
     };
 
 }// namespace threepp

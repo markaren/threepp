@@ -6,6 +6,7 @@
 #ifdef THREEPP_PY_HAS_AUDIO
 
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 
 #include "threepp/audio/Audio.hpp"
 #include "threepp/audio/WavFile.hpp"
@@ -36,7 +37,7 @@ namespace threepp_py {
         // Non-copyable, non-movable: uses unique_ptr holder (pybind11 default).
         // Must be kept alive as long as it is in use; caller owns it.
         py::class_<Audio>(m, "Audio")
-                .def(py::init([](AudioListener& listener, const std::string& file) {
+                .def(py::init([](AudioListener& listener, const std::filesystem::path& file) {
                          return std::make_unique<Audio>(listener, file);
                      }),
                      py::arg("listener"), py::arg("file"), py::keep_alive<1, 2>())
@@ -66,7 +67,7 @@ namespace threepp_py {
                 .export_values();
 
         py::class_<PositionalAudio, Object3D, std::shared_ptr<PositionalAudio>>(m, "PositionalAudio")
-                .def(py::init([](AudioListener& listener, const std::string& file) {
+                .def(py::init([](AudioListener& listener, const std::filesystem::path& file) {
                          return std::make_shared<PositionalAudio>(listener, file);
                      }),
                      py::arg("listener"), py::arg("file"), py::keep_alive<1, 2>())
@@ -93,7 +94,7 @@ namespace threepp_py {
                      "sound. Call at most once per frame with a smoothed value.");
 
         // ---- write_wav -------------------------------------------------------
-        m.def("write_wav", [](const std::string& path, const std::vector<float>& samples, int sample_rate) {
+        m.def("write_wav", [](const std::filesystem::path& path, const std::vector<float>& samples, int sample_rate) {
                   audio::writeWav(path, samples, sample_rate);
               },
               py::arg("path"), py::arg("samples"), py::arg("sample_rate") = 44100,

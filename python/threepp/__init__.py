@@ -13,6 +13,10 @@ GPU-vectorized RL helpers live in the optional `threepp.rl` subpackage (imported
 
 An experimental toolkit for explainer videos (timelines, a studio stage, a 2D overlay, captions
 read aloud, H.264 out) lives in `threepp.lesson`, also imported on demand.
+
+Machine-vision course material built on the renderer's ground truth (calibration targets,
+OpenCV <-> threepp pose conventions, YOLO / COCO labels from the id AOVs, a simulated Bayer
+RAW) lives in `threepp.vision`, imported on demand.
 """
 from .threepp import *  # noqa: F401,F403  (re-export the native module's public API)
 from . import threepp as _native  # keep the native module reachable as threepp._native

@@ -118,6 +118,8 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer Bb
     uint64_t transAddr;
     float    coreWeight;    // weight of the falloff's t^9 core; 0.85 = the old constant
     float    softDistance;  // metres of view depth the sprite fades over; 0 = hard edge
+    float    fog;           // BillboardRepr::fog: share of the camera leg's optical depth; 1 = all
+    float    pad0[3];       // the record is 272 B, a multiple of the 16 B alignment
 };
 // BbParams::flags bits.
 const uint kBbRadiusInW = 1u;
@@ -618,10 +620,13 @@ void main() {
     vec3 murkTint = vec3(1.0);// the per-channel share of the murk; see bbMurkTint
     if ((V.flags & kViewFogActive) != 0u) {
         const float partY = dot(V.viewToWorldY, vp) + V.camWorldY;
-        const float od    = bbAirOpticalDepth(V, partY, camDist) +
-                            bbMurkOpticalDepth(V, partY, camDist);
+        // BillboardRepr::fog scales the optical depth: 0 leaves the sprite unfogged, and 1 multiplies exactly, so
+        // the default is the expression it was. The water crossing and the foreshortening below are not fog.
+        const float od    = (bbAirOpticalDepth(V, partY, camDist) +
+                             bbMurkOpticalDepth(V, partY, camDist)) * P.fog;
         distFade *= exp(-od) * bbWaterCrossingT(V, partY, camDist);
         murkTint  = bbMurkTint(V, partY, camDist);
+        if (P.fog != 1.0) murkTint = exp(log(max(murkTint, vec3(1e-30))) * P.fog);
         // setUnderwaterSpriteForeshortening. A branch and not a multiply by a
         // 1.0 the flag would select: with it off the factor is never applied.
         if ((V.flags & kViewRefractFlux) != 0u) distFade *= refrFlux;

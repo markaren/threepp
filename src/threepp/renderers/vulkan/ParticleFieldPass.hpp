@@ -317,8 +317,14 @@ namespace threepp::vulkan {
         // sprite fades into the scene behind it. Took the record's last pad, so
         // the record did not grow; 0 = off, the value the pad always held.
         float softDistance;           // 252
-    };                                // 256
-    static_assert(sizeof(BillboardParamsGpu) == 256,
+        // BillboardRepr::fog: the share of the camera leg's optical depth that
+        // dims the sprites; 1 is the pre-knob output. The record grows to the
+        // next multiple of 16 (the shader's buffer_reference_align), so the
+        // array stride keeps every record 16-aligned.
+        float fog;                    // 256
+        float pad0[3];                // 260
+    };                                // 272
+    static_assert(sizeof(BillboardParamsGpu) == 272,
                   "BillboardParamsGpu drifted from particlefield_billboard.vert");
 
     // ── F4: the per-VIEW billboard record ───────────────────────────────────

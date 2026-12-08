@@ -53,14 +53,14 @@ layout(set = 0, binding = LIGHTS_UBO_BINDING, scalar) uniform LightsUbo {
     float      bgBlurriness;
     uint       envKnobFlags;
     float      airEnvIntensity;// the environment's intensity for the air (VulkanGpuLayouts.hpp)
-    float      envKnobPad;
+    uint       lampCount;// records in the cluster-light buffer this frame, 0 = none (VulkanGpuLayouts.hpp)
     // The deferred shade's ray budget (GpuLightsUbo tail): setSunSoftDistance,
     // setFogMarchSteps, setFogMarchRtRange, and the setCountRays buffer's
     // device address (0 = off).
     float      sunSoftDistance;
     uint       fogMarchSteps;
     float      fogMarchRtRange;
-    float      rayBudgetPad;
+    uint       hitLampInfo;// lamps at traced hits: hit_lamps.glsl, VulkanGpuLayouts.hpp
     uvec2      rayCountAddr;
     uvec2      rayCountPad;
     // The background when it is a colour: rgb, a = 1 (a = 0: read the environment image).

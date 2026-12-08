@@ -58,6 +58,28 @@ const float kDepthReach = 1.5;// m: the depth's tent reaches this far either way
 
 ivec2 unpackSeed(uint s) { return ivec2(int(s & 0xffffu), int(s >> 16)); }
 
+// The capture's bed at a texel, a lone miss filled in. A ray now and then finds
+// nothing where ground lies all round (-60, shore_capture.comp's kDeep), and the
+// tent below, which taps every few texels, drew each such miss as a grid of
+// bottomless spots: waves standing up through a beach. Three of the four
+// neighbours with a bed make it a miss; a real deep has deep beside it.
+const float kNoBed = 59.5;
+float bedAt(ivec2 q, int li) {
+    const float b = imageLoad(shoreMap, ivec3(q, li)).a;
+    if (b > -kNoBed) return b;
+    float s = 0.0;
+    int   n = 0;
+    for (int k = 0; k < 4; ++k) {
+        const ivec2 r = clamp(q + ivec2(k == 0 ? 1 : (k == 1 ? -1 : 0), k == 2 ? 1 : (k == 3 ? -1 : 0)), ivec2(0), ivec2(int(pc.res) - 1));
+        const float c = imageLoad(shoreMap, ivec3(r, li)).a;
+        if (c > -kNoBed) {
+            s += c;
+            ++n;
+        }
+    }
+    return n >= 3 ? s / float(n) : b;
+}
+
 void main() {
     const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     const int   res = int(pc.res);
@@ -92,7 +114,7 @@ void main() {
 
     if (pc.mode == 2u) {
         // (only the bed, .a, is read here, and nothing writes it)
-        const float bed = imageLoad(shoreMap, ivec3(px, li)).a;
+        const float bed = bedAt(px, li);
         float d = 0.0;
         if (bed <= 0.0) {
             // A tent of kDepthReach a side over the water's texels: two taps
@@ -103,7 +125,7 @@ void main() {
             for (int j = -n; j <= n; ++j) {
                 for (int i = -n; i <= n; ++i) {
                     const ivec2 q = clamp(px + ivec2(i, j) * step, ivec2(0), ivec2(res - 1));
-                    const float b = imageLoad(shoreMap, ivec3(q, li)).a;
+                    const float b = bedAt(q, li);
                     if (b > 0.0) continue;
                     const float w = float((n + 1 - abs(i)) * (n + 1 - abs(j)));
                     sw += w;
@@ -115,7 +137,7 @@ void main() {
             for (int j = -1; j <= 1; ++j) {
                 for (int i = -1; i <= 1; ++i) {
                     const ivec2 q = clamp(px + ivec2(i, j), ivec2(0), ivec2(res - 1));
-                    const float b = imageLoad(shoreMap, ivec3(q, li)).a;
+                    const float b = bedAt(q, li);
                     if (b <= 0.0) d = max(d, -b);
                 }
             }

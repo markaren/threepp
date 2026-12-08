@@ -15,6 +15,18 @@ namespace threepp {
 
 
 VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
+            // A step below that throws leaves this object unconstructed, so
+            // ~Impl never runs, and the members' own destructors would take the
+            // context (allocator, device) down under every raw handle made
+            // before the throw. Release those first, as the destructor does.
+            struct Unwind {
+                Impl& self;
+                bool  armed = true;
+                ~Unwind() {
+                    if (armed) self.releaseDeviceObjects();
+                }
+            } unwind{*this};
+
             // The PRIMARY view. Created before anything else touches a
             // per-view resource, because view() dereferences curView_
             // unconditionally — every createXxx below allocates into it.
@@ -74,6 +86,15 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
                 blasCompact_ = vulkan::env::flag("THREEPP_VK_BLAS_COMPACT", true) &&
                                ctx->rt().cmdWriteAccelerationStructuresProperties != nullptr &&
                                ctx->rt().cmdCopyAccelerationStructure != nullptr;
+            }
+
+            {
+                const char* cache = std::getenv("THREEPP_VULKAN_CLUSTER_CACHE");
+                if (cache && *cache) vgeoCacheDir_ = (std::string(cache) == "0") ? std::string() : std::string(cache);
+                else vgeoCacheDir_ = cluster::defaultCacheDir();
+                // the most the directory keeps, in MB (0 = no limit); 4 GB unless said otherwise
+                if (const auto mb = vulkan::env::number("THREEPP_VULKAN_CLUSTER_CACHE_MB"); mb && *mb >= 0.0)
+                    vgeoCacheLimitBytes_ = static_cast<uint64_t>(*mb) << 20;
             }
 
             // The scene-dependent AS build runs lazily on the first render()
@@ -160,6 +181,8 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
             // Thin-lens DoF (images/descriptors fitted in rewriteBloomDescriptors).
             dof_ = std::make_unique<vulkan::DofPass>(*ctx, cmdPool, kFramesInFlight);
             dof_->setTransientPool(transientPool_.get(), 0);
+            dofUpscaled_ = std::make_unique<vulkan::DofPass>(*ctx, cmdPool, kFramesInFlight);
+            dofUpscaled_->setTransientPool(transientPool_.get(), 0);
             vulkan::startupMark("dof");
             // Gaussian splats (images/descriptors fitted in rewriteBloomDescriptors,
             // like DoF; buffers only appear once a scene actually has a cloud).
@@ -239,6 +262,7 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
             if (vulkan::env::flag("THREEPP_VK_MEMDUMP")) {
                 dumpMemoryStats("post-init");
             }
+            unwind.armed = false;
         }
 
 namespace {
@@ -261,23 +285,11 @@ namespace {
 }// namespace
 
 VulkanRenderer::Impl::~Impl() {
+            releaseDeviceObjects();
+        }
+
+void VulkanRenderer::Impl::releaseDeviceObjects() {
             ExitTimer et;
-            // Stop the auto-LOD background worker first — it's pure CPU (no
-            // Vulkan handles touched), so this is safe even when ctx is
-            // null. Must happen before the blasCache teardown below, which
-            // destroys the same records' lodLevels AS/buffers the worker
-            // could otherwise still be racing to enqueue results against
-            // (drainLodResults only ever runs from ensureSceneBuilt, which
-            // can't run concurrently with this destructor, but the queue
-            // itself is shared state the worker thread still owns until
-            // joined).
-            {
-                std::lock_guard<std::mutex> lk(lodJobMutex_);
-                lodWorkerStop_ = true;
-            }
-            lodJobCv_.notify_all();
-            if (lodWorker_.joinable()) lodWorker_.join();
-            et.mark("lod worker join");
 
             if (!ctx) return;
             VkDevice d = ctx->device();
@@ -328,7 +340,6 @@ VulkanRenderer::Impl::~Impl() {
             // The two density handles the renderer (not the pass) owns.
             for (auto& b : particleDensityUbos_) destroyBuffer(ctx->allocator(), b);
             for (auto& b : lodFadeBuffers_) destroyBuffer(ctx->allocator(), b);
-            for (auto& b : lodLevelBuffers_) destroyBuffer(ctx->allocator(), b);
             destroyImage2D(ctx->allocator(), d, particleDensityDummy_);
             destroyImage2D(ctx->allocator(), d, particleDensityLinDummy_);
             // The splat reflection table's two renderer-owned handles, beside
@@ -360,12 +371,10 @@ VulkanRenderer::Impl::~Impl() {
             if (debugResolveDsLayout_)       vkDestroyDescriptorSetLayout(d, debugResolveDsLayout_, nullptr);
 
             for (auto& [_, rec] : blasCache) {
-                destroyBlasLodLevels(*rec);
                 destroyBlasRecord(*rec);
             }
             blasCache.clear();
             destroyBlasCompactionResources();
-            destroyLodLandingBatches();
             et.mark("blas cache");
 
             for (auto& [_, st] : skinnedMeshStates) {
@@ -375,7 +384,9 @@ VulkanRenderer::Impl::~Impl() {
                 destroyBuffer(ctx->allocator(), st->baseNormal);
                 destroyBuffer(ctx->allocator(), st->skinIndex);
                 destroyBuffer(ctx->allocator(), st->skinWeight);
+                destroyBuffer(ctx->allocator(), st->morphDelta);
                 for (auto& slot : st->boneMatrices) destroyBuffer(ctx->allocator(), slot);
+                for (auto& slot : st->morphActive) destroyBuffer(ctx->allocator(), slot);
                 destroyBuffer(ctx->allocator(), st->blasScratch);
                 if (st->blas) destroyBlasRecord(*st->blas);
             }
@@ -493,6 +504,7 @@ VulkanRenderer::Impl::~Impl() {
             // Grass-wind pipeline; per-mesh buffers freed in the grassStates
             // loop above.
             grassWind_.reset();
+            swayPass_.reset();// InstancedMesh::sway's pipeline and buffers
             // Vertex-interop sanitize pipeline (lazy — null unless a mesh armed
             // interop). Its descriptor sets live in BlasRecords, all of which the
             // blasCache/state teardown above has already destroyed, so the pool
@@ -509,6 +521,7 @@ VulkanRenderer::Impl::~Impl() {
             //  freed in the per-view loop above, alongside the camera UBOs.)
             if (rasterGbufIndirectPipeline) vkDestroyPipeline(d, rasterGbufIndirectPipeline, nullptr);
             if (rasterGbufParticlePipeline) vkDestroyPipeline(d, rasterGbufParticlePipeline, nullptr);
+            if (rasterGbufClusterPipeline)  vkDestroyPipeline(d, rasterGbufClusterPipeline, nullptr);
             if (rasterGbufDecalPipeline)    vkDestroyPipeline(d, rasterGbufDecalPipeline, nullptr);
             if (rasterPipelineLayout)   vkDestroyPipelineLayout(d, rasterPipelineLayout, nullptr);
             if (rasterDsLayout)         vkDestroyDescriptorSetLayout(d, rasterDsLayout, nullptr);

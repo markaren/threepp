@@ -5,6 +5,7 @@
 #include "threepp/lights/HemisphereLight.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -500,7 +501,7 @@ namespace threepp {
             if (sp.hidden) continue;// hidden at run time (MeshEntry::hidden)
             if (!e0.mesh) continue;
             if (isGlowOnly(*e0.mesh)) continue;// glows, is not a light (setEmissiveCastsLight)
-            const MaterialWithEmissive* em = e0.lodEmissive;
+            const MaterialWithEmissive* em = e0.emissiveMat;
             if (!em) continue;
             const float emR = em->emissive.r * em->emissiveIntensity;
             const float emG = em->emissive.g * em->emissiveIntensity;
@@ -1058,17 +1059,16 @@ namespace threepp {
         // static surfaces is exactly zero (no spurious offset on cold start).
         ubo.prevJitter[0] = view().rasterPrevJitterValid_ ? view().rasterPrevJitter_[0] : jClipX;
         ubo.prevJitter[1] = view().rasterPrevJitterValid_ ? view().rasterPrevJitter_[1] : jClipY;
-        // .z: normal-map Toksvig spec-AA toggle (gbuffer.frag), packed here
-        // because prevJitter.zw was otherwise unread by any gbuffer shader —
-        // see normalMapToksvig_. .w: frame counter for the alpha-blend
+        // .z: the G-buffer's switches (gbuffer.frag), packed here because
+        // prevJitter.zw was otherwise unread by any gbuffer shader. Bit 0: the
+        // stochastic tiling's exact lattice hash (setStochasticTilingIntegerHash).
+        // Bit 1: the triangle view (setTriangleView). .w: frame counter for the alpha-blend
         // screen-door's per-frame decorrelation (alphaHash). The hash used to
         // fold cam.jitter alone, but rasterJitterOn above zeroes the jitter in
         // exactly the msaa>1 non-upscaler case — the dither froze bit-identical
         // every frame and the screen-door never converged under TAA. Wrapped at
         // 1024 so the float is always exact.
-        // Bit 1: the stochastic tiling's exact lattice hash (gbuffer.frag,
-        // setStochasticTilingIntegerHash); off leaves .z exactly as before.
-        ubo.prevJitter[2] = (normalMapToksvig_ ? 1.f : 0.f) + (stochasticTilingIntegerHash_ ? 2.f : 0.f);
+        ubo.prevJitter[2] = (stochasticTilingIntegerHash_ ? 1.f : 0.f) + (triangleView_ ? 2.f : 0.f);
         ubo.prevJitter[3] = static_cast<float>(view().haltonFrame_ & 1023u);
         // The rotor downwash (uploadDownwash, earlier this frame): the
         // G-buffer's rings on a `ripples` material read it by address.
@@ -1081,6 +1081,12 @@ namespace threepp {
         ubo.eye[1] = camera.matrixWorld->elements[13];
         ubo.eye[2] = camera.matrixWorld->elements[14];
         ubo.eye[3] = 1.f;
+        // The ground the sea wets (gbuffer.frag): the shore's depth and the
+        // water's rest level.
+        ubo.shore[0] = static_cast<uint32_t>(oceanShoreAddr_ & 0xffffffffull);
+        ubo.shore[1] = static_cast<uint32_t>(oceanShoreAddr_ >> 32);
+        ubo.shore[2] = std::bit_cast<uint32_t>(oceanWaterOrigin_.y);
+        ubo.shore[3] = 0u;
         // The water's mirror view clips what lies under the water plane; every
         // other view keeps the zero plane (keeps everything).
         if (view().waterMirror) {
@@ -1189,7 +1195,13 @@ namespace threepp {
         geomsInfo.offset = 0;
         geomsInfo.range  = VK_WHOLE_SIZE;
 
-        VkWriteDescriptorSet writes[5]{};
+        // The swaying instances' shear rows (VulkanCoreSway.cpp).
+        VkDescriptorBufferInfo swayInfo{};
+        swayInfo.buffer = swayRowsBuffer(frame);
+        swayInfo.offset = 0;
+        swayInfo.range  = VK_WHOLE_SIZE;
+
+        VkWriteDescriptorSet writes[6]{};
         writes[0].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[0].dstSet          = view().rasterDescSets[frame];
         writes[0].dstBinding      = 0;
@@ -1214,7 +1226,13 @@ namespace threepp {
         writes[3].descriptorCount = 1;
         writes[3].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[3].pBufferInfo     = &geomsInfo;
-        uint32_t writeCount = 4;
+        writes[4].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[4].dstSet          = view().rasterDescSets[frame];
+        writes[4].dstBinding      = 6;
+        writes[4].descriptorCount = 1;
+        writes[4].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[4].pBufferInfo     = &swayInfo;
+        uint32_t writeCount = 5;
 
         // Binding 3 — the bindless material-texture array (same VkImage/
         // VkSampler handles the deferred shade sees at its own binding 8,
@@ -1228,14 +1246,14 @@ namespace threepp {
         std::array<VkDescriptorImageInfo, kMaxMaterialTextures> matTexInfos{};
         if (view().rasterMatTexValid_[frame] == 0) {
             fillMaterialTextureInfos(matTexInfos);
-            writes[4].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[4].dstSet          = view().rasterDescSets[frame];
-            writes[4].dstBinding      = 3;
-            writes[4].dstArrayElement = 0;
-            writes[4].descriptorCount = kMaxMaterialTextures;
-            writes[4].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            writes[4].pImageInfo      = matTexInfos.data();
-            writeCount = 5;
+            writes[5].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[5].dstSet          = view().rasterDescSets[frame];
+            writes[5].dstBinding      = 3;
+            writes[5].dstArrayElement = 0;
+            writes[5].descriptorCount = kMaxMaterialTextures;
+            writes[5].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[5].pImageInfo      = matTexInfos.data();
+            writeCount = 6;
             view().rasterMatTexValid_[frame] = 1;
         }
         vulkan::updateDescriptorSets(ctx->device(), writeCount, writes, 0, nullptr);
@@ -1265,7 +1283,8 @@ namespace threepp {
         for (auto& b : clusterGridBuffers) {
             b = createBuffer(
                     ctx->allocator(), ctx->device(),
-                    sizeof(uint32_t) * kClusterCells * (kClusterMaxPerCell + 1),
+                    sizeof(uint32_t) * (kClusterCells * (kClusterMaxPerCell + 1) + kLampGridHeaderWords +
+                                        kLampGridCellCount * kLampGridStride),
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                     VMA_MEMORY_USAGE_AUTO,
                     0);// device-local: GPU write (cull) → GPU read (shade)
@@ -1280,8 +1299,10 @@ namespace threepp {
     void VulkanRenderer::Impl::updateLightsUbo(uint32_t frame, Object3D& scene, Camera& camera) {
         // No scene.updateMatrixWorld() here: ensureSceneBuilt brought the graph
         // current earlier in this render(), and a second walk visits every node
-        // even when nothing moved. A light's position is read through
-        // getWorldPosition, which brings its own chain up to date.
+        // even when nothing moved. A census light is in that graph, so its
+        // position is read off its world matrix; what may be outside it (the
+        // fire lights, a light's target) is read through getWorldPosition,
+        // which brings its own chain up to date.
 
         GpuLightsUbo ubo{};
         // Dir light 0's shadow settings for the shadow maps (shadowSun_).
@@ -1293,10 +1314,10 @@ namespace threepp {
         // falloff drops below ~0.5% of the peak (range 0 = infinite in
         // three.js — a literal infinity would put every light in every
         // cell). Zero-power lights get cullRadius 0 → in no cell.
-        std::vector<GpuClusterLight> clusterCollect;
-        clusterCollect.reserve(16);
-        std::vector<Light*> clusterSrc;// each record's light (the shadow-map lamp slots)
-        clusterSrc.reserve(16);
+        auto& clusterCollect = clusterCollect_;
+        clusterCollect.clear();
+        auto& clusterSrc = clusterSrc_;// each record's light (the shadow-map lamp slots)
+        clusterSrc.clear();
         const auto clusterCullRadius = [](const GpuClusterLight& r) {
             if (r.range > 0.f) return r.range;
             const float L = std::max({r.color[0], r.color[1], r.color[2]});
@@ -1316,7 +1337,7 @@ namespace threepp {
         const float spotUnitScale  = physicalLightUnits_ ? 1.f / math::PI : 1.f;
 
         // The census's lights: a hidden parent prunes its child lights too.
-        // (A LightProbe is one and falls through the chain unhandled.)
+        // (A LightProbe is one and has no case in the switch.)
         // An AmbientLight's or HemisphereLight's colour x intensity is IRRADIANCE (three.js
         // r155+, GLRenderer): a white surface under a white 1.0 reflects 1/pi. The shading
         // here adds lights.ambient to the environment's RADIANCE, so it carries E/pi. With
@@ -1324,12 +1345,15 @@ namespace threepp {
         // as it is.
         const float ambientScale = useLegacyLights_ ? 1.f : 1.f / math::PI;
         // A point light into the uncapped list; `unitScale` turns its intensity into the one the falloff math expects.
-        const auto gatherPoint = [&](PointLight& pl, float unitScale) {
+        // `inGraph`: the light is a census light, its world matrix current (else it is read through getWorldPosition).
+        const auto gatherPoint = [&](PointLight& pl, float unitScale, bool inGraph) {
             // Point/spot lights are COLLECTED (uncapped) for the
             // clustered path; the UBO's 8-per-type slots are filled
             // from the power-sorted list after the traverse.
             GpuClusterLight rec{};
-            Vector3 wp; pl.getWorldPosition(wp);
+            Vector3 wp;
+            if (inGraph) wp.setFromMatrixPosition(*pl.matrixWorld);
+            else pl.getWorldPosition(wp);
             rec.position[0] = wp.x; rec.position[1] = wp.y; rec.position[2] = wp.z;
             rec.range = pl.distance;
             rec.color[0] = pl.color.r * pl.intensity * unitScale;
@@ -1346,12 +1370,17 @@ namespace threepp {
             clusterCollect.push_back(rec);
             clusterSrc.push_back(&pl);
         };
-        const auto gatherLight = [&](Object3D& o) {
-            if (auto* a = dynamic_cast<AmbientLight*>(&o)) {
+        const auto gatherLight = [&](Light& o, CensusLightKind kind) {
+            switch (kind) {
+            case CensusLightKind::Ambient: {
+                auto* a = static_cast<AmbientLight*>(&o);
                 ubo.ambient[0] += a->color.r * a->intensity * ambientScale;
                 ubo.ambient[1] += a->color.g * a->intensity * ambientScale;
                 ubo.ambient[2] += a->color.b * a->intensity * ambientScale;
-            } else if (auto* hl = dynamic_cast<HemisphereLight*>(&o)) {
+                break;
+            }
+            case CensusLightKind::Hemisphere: {
+                auto* hl = static_cast<HemisphereLight*>(&o);
                 // GL parity (Lights.cpp / lights_pars_begin.glsl): irradiance
                 // = mix(ground, sky, 0.5*dot(N,up)+0.5), up = the light's
                 // world position direction (three.js puts a hemi at (0,1,0)
@@ -1376,7 +1405,10 @@ namespace threepp {
                     ubo.hemiDeltaG[c] += 0.5f * (sky[1] - gnd[1]) * upv[c];
                     ubo.hemiDeltaB[c] += 0.5f * (sky[2] - gnd[2]) * upv[c];
                 }
-            } else if (auto* dl = dynamic_cast<DirectionalLight*>(&o)) {
+                break;
+            }
+            case CensusLightKind::Directional: {
+                auto* dl = static_cast<DirectionalLight*>(&o);
                 if (ubo.dirCount >= kMaxDirLights) return;
                 Vector3 lp, tp;
                 dl->getWorldPosition(lp);
@@ -1396,11 +1428,15 @@ namespace threepp {
                 g.color[0] = dl->color.r * dl->intensity;
                 g.color[1] = dl->color.g * dl->intensity;
                 g.color[2] = dl->color.b * dl->intensity;
-            } else if (auto* pl = dynamic_cast<PointLight*>(&o)) {
-                gatherPoint(*pl, pointUnitScale);
-            } else if (auto* sl = dynamic_cast<SpotLight*>(&o)) {
+                break;
+            }
+            case CensusLightKind::Point:
+                gatherPoint(*static_cast<PointLight*>(&o), pointUnitScale, true);
+                break;
+            case CensusLightKind::Spot: {
+                auto* sl = static_cast<SpotLight*>(&o);
                 Vector3 lp, tp;
-                sl->getWorldPosition(lp);
+                lp.setFromMatrixPosition(*sl->matrixWorld);
                 const_cast<Object3D&>(sl->target()).getWorldPosition(tp);
                 Vector3 emDir = tp - lp;
                 if (emDir.lengthSq() < 1e-12f) emDir.set(0.f, -1.f, 0.f);
@@ -1421,7 +1457,10 @@ namespace threepp {
                 rec.shadowSlot = -1.f;
                 clusterCollect.push_back(rec);
                 clusterSrc.push_back(sl);
-            } else if (auto* rl = dynamic_cast<RectAreaLight*>(&o)) {
+                break;
+            }
+            case CensusLightKind::RectArea: {
+                auto* rl = static_cast<RectAreaLight*>(&o);
                 if (ubo.rectCount >= kMaxRectLights) return;
                 Vector3 wp; rl->getWorldPosition(wp);
                 const auto& el = rl->matrixWorld->elements;
@@ -1440,9 +1479,13 @@ namespace threepp {
                 g.color[0] = rl->color.r * rl->intensity;
                 g.color[1] = rl->color.g * rl->intensity;
                 g.color[2] = rl->color.b * rl->intensity;
+                break;
+            }
+            case CensusLightKind::Other:
+                break;
             }
         };
-        for (Light* light : sceneCensus(scene).lights) gatherLight(*light);
+        for (const auto& census : sceneCensus(scene).lights) gatherLight(*census.light, census.kind);
         // The burning grid smokes' own light (ParticleField::GridSmoke::lightScale): the point lights the particle
         // pass made this frame from each fire's summed glow, which from here on take the path a scene PointLight
         // does (the power sort, the clusters, the UBO's eight, the shadow slots). Their intensity is the radiant
@@ -1450,26 +1493,36 @@ namespace threepp {
         // its paths pick the fire's emission up on every bounce (dustLeg), so the fire lights the scene there by
         // itself, and its lights would count that light twice.
         if (particleFieldPass_ && !(pathTracer_ && pathTracer_->active()))
-            for (PointLight* fire : particleFieldPass_->fireLights()) gatherPoint(*fire, 1.f);
+            for (PointLight* fire : particleFieldPass_->fireLights()) gatherPoint(*fire, 1.f, false);
 
         // Power-sort the point/spot list (strongest first) so BOTH the
-        // UBO's 8-per-type slots (legacy paths: PT, reflection/GI hits,
-        // volumetric beams, probes) and an overflowing cluster cell keep
-        // the most important lights. Then mirror the top 8 of each type
-        // into the UBO exactly as the pre-cluster path did.
+        // UBO's 8-per-type slots (the volumetric beams, the denoiser-off
+        // shade, and every traced hit while no lit lamp is left out of them:
+        // hit_lamps.glsl) and an overflowing cluster cell keep the most
+        // important lights. Then mirror the top 8 of each type into the UBO
+        // exactly as the pre-cluster path did.
         const auto lightLum = [](const GpuClusterLight& r) {
             return 0.2126f * r.color[0] + 0.7152f * r.color[1] + 0.0722f * r.color[2];
         };
         // Sorted through an index so each record's light comes along (the
-        // same stable order a sort of the records gives).
+        // same stable order a sort of the records gives), by a luminance
+        // worked out once per record.
         {
-            std::vector<uint32_t> order(clusterCollect.size());
-            for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
+            auto& order = clusterOrder_;
+            auto& lum   = clusterLum_;
+            order.resize(clusterCollect.size());
+            lum.resize(clusterCollect.size());
+            for (uint32_t i = 0; i < order.size(); ++i) {
+                order[i] = i;
+                lum[i]   = lightLum(clusterCollect[i]);
+            }
             std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
-                return lightLum(clusterCollect[a]) > lightLum(clusterCollect[b]);
+                return lum[a] > lum[b];
             });
-            std::vector<GpuClusterLight> recs;
-            std::vector<Light*>          srcs;
+            auto& recs = clusterSortedRecs_;
+            auto& srcs = clusterSortedSrcs_;
+            recs.clear();
+            srcs.clear();
             recs.reserve(order.size());
             srcs.reserve(order.size());
             for (const uint32_t i : order) {
@@ -1484,9 +1537,13 @@ namespace threepp {
             clusterSrc.resize(kMaxClusterLights);
         }
         assignShadowSlots(clusterCollect, clusterSrc, camera);
+        bool litLampPastUbo = false;// a lit lamp the UBO's lists have no room for
         for (const auto& rec : clusterCollect) {
             if (rec.type < 0.5f) {
-                if (ubo.pointCount >= kMaxPointLights) continue;
+                if (ubo.pointCount >= kMaxPointLights) {
+                    litLampPastUbo = litLampPastUbo || lightLum(rec) > 0.f;
+                    continue;
+                }
                 auto& g = ubo.pointLights[ubo.pointCount++];
                 std::memcpy(g.position, rec.position, sizeof(g.position));
                 g.range = rec.range;
@@ -1495,7 +1552,10 @@ namespace threepp {
                 g.radius = rec.radius;
                 g.shadowSlot = rec.shadowSlot;
             } else {
-                if (ubo.spotCount >= kMaxSpotLights) continue;
+                if (ubo.spotCount >= kMaxSpotLights) {
+                    litLampPastUbo = litLampPastUbo || lightLum(rec) > 0.f;
+                    continue;
+                }
                 auto& g = ubo.spotLights[ubo.spotCount++];
                 std::memcpy(g.position, rec.position, sizeof(g.position));
                 g.range = rec.range;
@@ -1509,6 +1569,9 @@ namespace threepp {
             }
         }
         clusterLightCountThisFrame_ = static_cast<uint32_t>(clusterCollect.size());
+        ubo.lampCount = clusterLightCountThisFrame_;
+        ubo.hitLampInfo = litLampPastUbo ? 0x100u : 0u;
+        lampGridThisFrame_ = litLampPastUbo;
         if (!clusterCollect.empty()) {
             uploadHostVisible(ctx->allocator(), clusterLightsBuffers[frame],
                               clusterCollect.data(),
@@ -1749,6 +1812,9 @@ namespace threepp {
         ubo.waterX[0]  = oceanWaterX_.x;
         ubo.waterX[1]  = oceanWaterX_.y;
         ubo.waterX[2]  = oceanWaterX_.z;
+        ubo.shoreAddr[0] = static_cast<uint32_t>(oceanShoreAddr_ & 0xffffffffull);
+        ubo.shoreAddr[1] = static_cast<uint32_t>(oceanShoreAddr_ >> 32);
+        ubo.shoreRestY   = oceanWaterOrigin_.y;
 
         // scene.fog → the homogeneous UBO fields (medium beam-σ / albedo /
         // present-flag) that the volumetric consumers read. These are the AIR
@@ -2356,8 +2422,8 @@ void VulkanRenderer::Impl::prepareParticleFields(uint32_t frame) {
             particleFieldRecs_.reserve(particleFields_.size());
             for (const auto& [field, entryIndex] : particleFields_) {
                 if (!field) continue;
-                // Vertices per proxy instance, from the SAME record and the
-                // SAME LOD level buildIndirectDrawData puts in the DrawInfo —
+                // Vertices per proxy instance, from the SAME record
+                // buildIndirectDrawData puts in the DrawInfo —
                 // a mismatch would draw the proxy's index buffer against the
                 // wrong vertex count. 0 when MeshRepr is off or the proxy has
                 // not uploaded, which parks the field's draw for the frame.
@@ -2366,8 +2432,7 @@ void VulkanRenderer::Impl::prepareParticleFields(uint32_t frame) {
                     const auto& en = lastVisibleEntries_[entryIndex];
                     if (const BlasRecord* rec = resolveBlasForEntry(en)) {
                         if (rec->vertex.handle != VK_NULL_HANDLE) {
-                            const auto sel = selectLodGeom(*rec, 0);
-                            vcount = sel.indexed ? sel.indexCount : rec->vertexCount;
+                            vcount = rec->index.handle != VK_NULL_HANDLE ? rec->indexCount : rec->vertexCount;
                         }
                     }
                 }
@@ -2830,34 +2895,6 @@ VkBuffer VulkanRenderer::Impl::uploadLodFades(uint32_t frame) {
             return b.handle;
         }
 
-VkBuffer VulkanRenderer::Impl::uploadLodLevels(uint32_t frame) {
-            const size_t n = lastVisibleEntries_.size();
-            const size_t bytes = std::max<size_t>((n + 3u) & ~size_t(3), 4u);
-            Buffer& b = lodLevelBuffers_[frame];
-            if (b.size < bytes) {
-                // This slot's fence has signaled and the sets that name the
-                // buffer are rewritten below: a plain swap.
-                destroyBuffer(ctx->allocator(), b);
-                b = createBuffer(ctx->allocator(), ctx->device(), std::max<VkDeviceSize>(VkDeviceSize(bytes) * 2, 4096u),
-                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO,
-                                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                         VMA_ALLOCATION_CREATE_MAPPED_BIT);
-                lodLevelUploaded_[frame] = lodLevelVersion_ - 1u;
-            }
-            if (lodLevelUploaded_[frame] != lodLevelVersion_ || lodLevelUploadedCount_[frame] != n) {
-                lodLevelScratch_.assign(bytes, 0u);
-                for (const EntrySpan& sp : entrySpans_) {
-                    if (sp.isFree || !sp.lodNonZero) continue;
-                    for (uint32_t j = 0; j < sp.count; ++j)
-                        lodLevelScratch_[sp.first + j] = lastVisibleEntries_[sp.first + j].lodLevel;
-                }
-                uploadHostVisible(ctx->allocator(), b, lodLevelScratch_.data(), bytes);
-                lodLevelUploaded_[frame] = lodLevelVersion_;
-                lodLevelUploadedCount_[frame] = n;
-            }
-            return b.handle;
-        }
-
 void VulkanRenderer::Impl::prepareDrawGen(uint32_t frame) {
             if (!drawGenActive_) return;
             const auto n = static_cast<uint32_t>(drawGenSpans_.size());
@@ -2880,14 +2917,11 @@ void VulkanRenderer::Impl::prepareDrawGen(uint32_t frame) {
                 drawGenActive_ = false;
                 return;
             }
-            const auto rows = static_cast<uint32_t>(drawGenLodRows_.size());
-            drawGen_->prepareFrame(frame, n, rows, instExpand_->worldBuffer(), geometryDescsBuffers[frame].handle,
+            drawGen_->prepareFrame(frame, n, instExpand_->worldBuffer(), geometryDescsBuffers[frame].handle,
                                    view().drawInfoBuffers[frame].handle, view().indirectCmdBuffers[frame].handle,
-                                   uploadLodFades(frame), uploadLodLevels(frame));
+                                   uploadLodFades(frame));
             std::memcpy(drawGen_->spanPtr(frame), drawGenSpans_.data(), size_t(n) * sizeof(vulkan::DrawGen::SpanDesc));
-            if (rows > 0u)
-                std::memcpy(drawGen_->rowPtr(frame), drawGenLodRows_.data(), size_t(rows) * sizeof(vulkan::DrawGen::LodRow));
-            drawGen_->flushSpans(frame, n, rows);
+            drawGen_->flushSpans(frame, n);
         }
 
 void VulkanRenderer::Impl::recordDrawGen(VkCommandBuffer cb, uint32_t frame) {
@@ -2922,8 +2956,6 @@ bool VulkanRenderer::Impl::verifyDrawGen(VulkanRenderer::DrawGenCheck& out) {
             const auto* draws = static_cast<const DrawInfoGpu*>(dMap);
             const auto* cmds  = static_cast<const VkDrawIndirectCommand*>(cMap);
             out.spans = drawGenSpans_.size();
-            for (const auto& d : drawGenSpans_)
-                if (d.lodRowCount > 0u) ++out.lodSpans;
             for (const auto& x : drawGenExpected_) {
                 ++out.records;
                 const VkDrawIndirectCommand& gc = cmds[x.record];
@@ -2962,12 +2994,9 @@ void VulkanRenderer::Impl::prepareTlasGen(uint32_t frame) {
                 tlasGenActive_ = false;
                 return;
             }
-            const auto rows = static_cast<uint32_t>(tlasGenLodRows_.size());
-            tlasGen_->prepareFrame(frame, n, rows, instExpand_->worldBuffer(), instBuf.handle, uploadLodFades(frame),
-                                   uploadLodLevels(frame));
+            tlasGen_->prepareFrame(frame, n, instExpand_->worldBuffer(), instBuf.handle, uploadLodFades(frame));
             std::memcpy(tlasGen_->spanPtr(frame), tlasGenSpans_.data(), size_t(n) * sizeof(vulkan::TlasGen::SpanDesc));
-            if (rows > 0u) std::memcpy(tlasGen_->rowPtr(frame), tlasGenLodRows_.data(), size_t(rows) * sizeof(uint64_t));
-            tlasGen_->flushSpans(frame, n, rows);
+            tlasGen_->flushSpans(frame, n);
         }
 
 void VulkanRenderer::Impl::recordTlasGen(VkCommandBuffer cb, uint32_t frame) {
@@ -2989,8 +3018,6 @@ bool VulkanRenderer::Impl::verifyTlasGen(VulkanRenderer::TlasGenCheck& out) {
             invalidateHostReads(ctx->allocator(), buf.alloc, 0, VK_WHOLE_SIZE);
             const auto* inst = static_cast<const VkAccelerationStructureInstanceKHR*>(mapped) + tlasGenExpectedBase_;
             out.spans = tlasGenSpans_.size();
-            for (const auto& d : tlasGenSpans_)
-                if (d.lodRowCount > 0u) ++out.lodSpans;
             for (size_t k = 0; k < tlasGenExpected_.size(); ++k) {
                 ++out.instances;
                 if (std::memcmp(&inst[k], &tlasGenExpected_[k], sizeof(VkAccelerationStructureInstanceKHR)) != 0)

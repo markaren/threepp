@@ -6,8 +6,11 @@
 #include "threepp/lights/PointLight.hpp"
 #include "threepp/lights/SpotLight.hpp"
 #include "threepp/loaders/GLTFLoader.hpp"
+#include "threepp/loaders/ImageLoader.hpp"
+#include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/Mesh.hpp"
+#include "threepp/utils/Base64.hpp"
 #include "threepp/utils/Log.hpp"
 
 #include <cmath>
@@ -930,6 +933,74 @@ TEST_CASE("GLTFLoader skips primitives with out-of-range accessors") {
     CHECK(geom->getIndex()->array().size() == 3);
 }
 
+// Morph support is a material switch here, as in three.js r129, so the loader
+// turns it on for the materials of the primitives that have targets, their
+// variant materials included.
+TEST_CASE("GLTFLoader turns morph targets on for the materials of primitives that have them") {
+    Bin bin;
+    size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+    size_t movedOff = bin.put<float>({0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f});
+    size_t turnedOff = bin.put<float>({0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f});
+
+    std::string json = R"({
+      "asset":{"version":"2.0"},
+      "extensionsUsed":["KHR_materials_variants"],
+      "extensions":{"KHR_materials_variants":{"variants":[{"name":"other"}]}},
+      "buffers":[{"byteLength":)" + std::to_string(bin.data.size()) + R"(}],
+      "bufferViews":[
+        {"buffer":0,"byteOffset":)" + std::to_string(posOff) + R"(,"byteLength":36},
+        {"buffer":0,"byteOffset":)" + std::to_string(movedOff) + R"(,"byteLength":36},
+        {"buffer":0,"byteOffset":)" + std::to_string(turnedOff) + R"(,"byteLength":36}],
+      "accessors":[
+        {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+        {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},
+        {"bufferView":2,"componentType":5126,"count":3,"type":"VEC3"}],
+      "materials":[{"name":"both"},{"name":"still"},{"name":"positions"},{"name":"variant"}],
+      "meshes":[
+        {"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":1,"NORMAL":2}],"material":0,
+          "extensions":{"KHR_materials_variants":{"mappings":[{"material":3,"variants":[0]}]}}}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":1}]},
+        {"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":1}],"material":2}]},
+        {"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":1}]}]}],
+      "nodes":[{"mesh":0},{"mesh":1},{"mesh":2},{"mesh":3}],
+      "scenes":[{"nodes":[0,1,2,3]}]
+    })";
+
+    auto path = writeTempGlb(makeGlb(json, bin.data));
+    GLTFLoader loader;
+    auto res = loader.load(path);
+    fs::remove(path);
+
+    REQUIRE(res);
+    std::vector<Mesh*> meshes;
+    collectMeshes(res->scene.get(), meshes);
+    REQUIRE(meshes.size() == 4);
+
+    const auto morphs = [](const std::shared_ptr<Material>& material) {
+        auto* m = material->as<MaterialWithMorphTargets>();
+        return m && m->morphTargets;
+    };
+    const auto morphsNormals = [](const std::shared_ptr<Material>& material) {
+        auto* m = material->as<MaterialWithMorphTargets>();
+        return m && m->morphNormals;
+    };
+
+    CHECK(morphs(meshes[0]->material()));
+    CHECK(morphsNormals(meshes[0]->material()));
+    CHECK_FALSE(morphs(meshes[1]->material()));
+    CHECK_FALSE(morphsNormals(meshes[1]->material()));
+    CHECK(morphs(meshes[2]->material()));
+    CHECK_FALSE(morphsNormals(meshes[2]->material()));
+    CHECK(morphs(meshes[3]->material()));// the default material
+
+    REQUIRE(res->variants.table.contains("other"));
+    const auto& variant = res->variants.table.at("other");
+    REQUIRE(variant.size() == 1);
+    REQUIRE(variant[0].material->name == "variant");
+    CHECK(morphs(variant[0].material));
+    CHECK(morphsNormals(variant[0].material));
+}
+
 TEST_CASE("GLTFLoader loads from memory") {
     Bin bin;
     bin.put<float>({0.f, 0.f, 0.f, 2.f, 0.f, 0.f, 0.f, 3.f, 0.f});
@@ -1254,4 +1325,456 @@ TEST_CASE("GLTFLoader loads a model whose external image is missing without that
     CHECK(present->map != nullptr);
     // the user is told which file it was
     CHECK(log.mentions("threepp_gltf_no_such_image.png"));
+}
+
+// A hair-card material (MaterialWithHair) says so in its extras: "threepp_hair",
+// 0..1, what Blender's exporter writes from a custom property of that name. A
+// value past 1 is clamped, a material without it is not hair, and a clone keeps it.
+TEST_CASE("GLTFLoader reads a material's threepp_hair extra") {
+    Bin bin;
+    size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+
+    std::string json = R"({
+      "asset":{"version":"2.0"},
+      "buffers":[{"byteLength":)" + std::to_string(bin.data.size()) + R"(}],
+      "bufferViews":[{"buffer":0,"byteOffset":)" + std::to_string(posOff) + R"(,"byteLength":36}],
+      "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+      "materials":[
+        {"name":"hair","extras":{"threepp_hair":1.0}},
+        {"name":"over","extras":{"threepp_hair":2.5,"note":"x"}},
+        {"name":"skin","extras":{"note":"x"}}],
+      "meshes":[
+        {"primitives":[{"attributes":{"POSITION":0},"material":0}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":1}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":2}]}],
+      "nodes":[{"mesh":0},{"mesh":1},{"mesh":2}],
+      "scenes":[{"nodes":[0,1,2]}]
+    })";
+
+    auto path = writeTempGlb(makeGlb(json, bin.data));
+    GLTFLoader loader;
+    auto res = loader.load(path);
+    fs::remove(path);
+
+    REQUIRE(res);
+    std::vector<Mesh*> meshes;
+    collectMeshes(res->scene.get(), meshes);
+    REQUIRE(meshes.size() == 3);
+    auto* hair = meshes[0]->material()->as<MeshStandardMaterial>();
+    auto* over = meshes[1]->material()->as<MeshStandardMaterial>();
+    auto* skin = meshes[2]->material()->as<MeshStandardMaterial>();
+    REQUIRE(hair);
+    REQUIRE(over);
+    REQUIRE(skin);
+    CHECK(hair->hair == 1.f);
+    CHECK(over->hair == 1.f);
+    CHECK(skin->hair == 0.f);
+    auto copy = hair->clone();
+    REQUIRE(copy->as<MeshStandardMaterial>());
+    CHECK(copy->as<MeshStandardMaterial>()->hair == 1.f);
+}
+
+// A skin material (MaterialWithSkin) says so in its extras: "threepp_skin", 0..1,
+// and optionally "threepp_skin_scatter", the profile's scale. Values past the ends
+// are clamped, a material without them is not skin (scale 1), a clone keeps both,
+// and a material that is hair keeps its skin value (the Vulkan renderer shades it
+// as hair).
+TEST_CASE("GLTFLoader reads a material's threepp_skin extras") {
+    Bin bin;
+    size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+
+    std::string json = R"({
+      "asset":{"version":"2.0"},
+      "buffers":[{"byteLength":)" + std::to_string(bin.data.size()) + R"(}],
+      "bufferViews":[{"buffer":0,"byteOffset":)" + std::to_string(posOff) + R"(,"byteLength":36}],
+      "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+      "materials":[
+        {"name":"face","extras":{"threepp_skin":1.0}},
+        {"name":"wide","extras":{"threepp_skin":0.5,"threepp_skin_scatter":2.0}},
+        {"name":"over","extras":{"threepp_skin":3.0,"threepp_skin_scatter":50.0}},
+        {"name":"under","extras":{"threepp_skin":-1.0,"threepp_skin_scatter":0.0}},
+        {"name":"cloth","extras":{"note":"x"}},
+        {"name":"both","extras":{"threepp_skin":1.0,"threepp_hair":1.0}}],
+      "meshes":[
+        {"primitives":[{"attributes":{"POSITION":0},"material":0}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":1}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":2}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":3}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":4}]},
+        {"primitives":[{"attributes":{"POSITION":0},"material":5}]}],
+      "nodes":[{"mesh":0},{"mesh":1},{"mesh":2},{"mesh":3},{"mesh":4},{"mesh":5}],
+      "scenes":[{"nodes":[0,1,2,3,4,5]}]
+    })";
+
+    auto path = writeTempGlb(makeGlb(json, bin.data));
+    GLTFLoader loader;
+    auto res = loader.load(path);
+    fs::remove(path);
+
+    REQUIRE(res);
+    std::vector<Mesh*> meshes;
+    collectMeshes(res->scene.get(), meshes);
+    REQUIRE(meshes.size() == 6);
+    std::vector<MeshStandardMaterial*> m;
+    for (auto* mesh : meshes) {
+        m.push_back(mesh->material()->as<MeshStandardMaterial>());
+        REQUIRE(m.back());
+    }
+    CHECK(m[0]->skin == 1.f);
+    CHECK(m[0]->skinScatter == 1.f);
+    CHECK(m[1]->skin == 0.5f);
+    CHECK(m[1]->skinScatter == 2.f);
+    CHECK(m[2]->skin == 1.f);
+    CHECK(m[2]->skinScatter == 10.f);
+    CHECK(m[3]->skin == 0.f);
+    CHECK_THAT(m[3]->skinScatter, Catch::Matchers::WithinAbs(0.1f, 1e-6f));
+    CHECK(m[4]->skin == 0.f);
+    CHECK(m[4]->skinScatter == 1.f);
+    CHECK(m[5]->skin == 1.f);
+    CHECK(m[5]->hair == 1.f);
+    auto copy = m[1]->clone();
+    REQUIRE(copy->as<MeshStandardMaterial>());
+    CHECK(copy->as<MeshStandardMaterial>()->skin == 0.5f);
+    CHECK(copy->as<MeshStandardMaterial>()->skinScatter == 2.f);
+}
+
+// Indices in a document are its word only: one outside its array (or negative)
+// must neither grow that array nor read past it. A bad mesh, material, texture,
+// image, skin or light reference is skipped with a warning; an accessor the
+// load cannot do without, or too few numbers where a fixed count is read, fails
+// the load or drops that property instead of reading out of bounds.
+TEST_CASE("GLTFLoader does not trust document indices") {
+    TriangleDoc doc({0, 1, 2});
+    GLTFLoader loader;
+    const auto withNodes = [](std::string json, const std::string& nodes) {
+        const std::string from = R"("nodes":[{"mesh":0}])";
+        json.replace(json.find(from), from.size(), nodes);
+        return json;
+    };
+    const auto load = [&](const std::string& json) { return loader.load(makeGlb(json, doc.bin.data)); };
+
+    for (const std::string idx : {"-1", "7"}) {
+        DYNAMIC_SECTION("mesh " << idx) {
+            LogCapture log;
+            auto res = load(withNodes(doc.json(doc.goodPosView()), R"("nodes":[{"mesh":)" + idx + "}]"));
+            REQUIRE(res);
+            CHECK(firstMesh(res->scene.get()) == nullptr);
+            CHECK(log.mentions("Mesh " + idx));
+        }
+        DYNAMIC_SECTION("material " << idx) {
+            LogCapture log;
+            auto res = load(doc.json(doc.goodPosView(), R"("materials":[{"name":"m"}],)", R"(,"material":)" + idx));
+            REQUIRE(res);
+            auto* mesh = firstMesh(res->scene.get());
+            REQUIRE(mesh);
+            auto* material = mesh->material()->as<MeshStandardMaterial>();
+            REQUIRE(material);
+            CHECK(material->name.empty());// the default material, not material 0
+            CHECK(log.mentions("Material " + idx));
+        }
+        DYNAMIC_SECTION("texture " << idx) {
+            LogCapture log;
+            auto res = load(doc.json(doc.goodPosView(),
+                                     R"("materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":)" + idx + "}}}],",
+                                     R"(,"material":0)"));
+            REQUIRE(res);
+            auto* mesh = firstMesh(res->scene.get());
+            REQUIRE(mesh);
+            CHECK(mesh->material()->as<MeshStandardMaterial>()->map == nullptr);
+            CHECK(log.mentions("Texture " + idx));
+        }
+        DYNAMIC_SECTION("accessor " << idx << " of an instancing attribute") {
+            auto res = load(withNodes(doc.json(doc.goodPosView()),
+                                      R"("nodes":[{"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":)" +
+                                              idx + "}}}}]"));
+            CHECK_FALSE(res.has_value());
+        }
+        DYNAMIC_SECTION("light " << idx) {
+            LogCapture log;
+            auto res = load(withNodes(doc.json(doc.goodPosView(), R"("extensions":{"KHR_lights_punctual":{"lights":[{"type":"point"}]}},)"),
+                                      R"("nodes":[{"mesh":0,"extensions":{"KHR_lights_punctual":{"light":)" + idx + "}}}]"));
+            REQUIRE(res);
+            int lights = 0;
+            res->scene->traverseType<Light>([&](Light&) { ++lights; });
+            CHECK(lights == 0);
+            CHECK(log.mentions("light " + idx));
+        }
+    }
+
+    SECTION("image past the end") {
+        LogCapture log;
+        auto res = load(doc.json(doc.goodPosView(),
+                                 R"("textures":[{"source":7}],"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],)",
+                                 R"(,"material":0)"));
+        REQUIRE(res);
+        auto* mesh = firstMesh(res->scene.get());
+        REQUIRE(mesh);
+        CHECK(mesh->material()->as<MeshStandardMaterial>()->map == nullptr);
+        CHECK(log.mentions("Image 7"));
+    }
+
+    SECTION("skin past the end") {
+        LogCapture log;
+        auto res = load(withNodes(doc.json(doc.goodPosView(), R"("skins":[{"joints":[1]}],)"),
+                                  R"("nodes":[{"mesh":0,"skin":5},{"name":"bone"}])"));
+        REQUIRE(res);
+        CHECK(firstMesh(res->scene.get()));
+        CHECK(log.mentions("skin 5"));
+    }
+
+    SECTION("a skin with fewer inverse bind matrices than joints") {
+        // accessor 0 holds 9 floats, not the 16 one joint needs
+        auto res = load(withNodes(doc.json(doc.goodPosView(), R"("skins":[{"joints":[1],"inverseBindMatrices":0}],)"),
+                                  R"("nodes":[{"mesh":0,"skin":0},{"name":"bone"}])"));
+        CHECK_FALSE(res.has_value());
+    }
+
+    SECTION("a node translation with too few numbers") {
+        LogCapture log;
+        auto res = load(withNodes(doc.json(doc.goodPosView()), R"("nodes":[{"mesh":0,"translation":[5]}])"));
+        REQUIRE(res);
+        auto* mesh = firstMesh(res->scene.get());
+        REQUIRE(mesh);
+        CHECK(mesh->position.x == 0.f);
+        CHECK(log.mentions("translation"));
+    }
+
+    SECTION("the well-formed document still loads") {
+        auto res = load(doc.json(doc.goodPosView()));
+        REQUIRE(res);
+        CHECK(firstMesh(res->scene.get()));
+    }
+}
+
+TEST_CASE("GLTFLoader does not read past a missing key or a short array") {
+    TriangleDoc doc({0, 1, 2});
+    GLTFLoader loader;
+    const auto replace = [](std::string json, const std::string& from, const std::string& to) {
+        json.replace(json.find(from), from.size(), to);
+        return json;
+    };
+    const auto load = [&](const std::string& json) { return loader.load(makeGlb(json, doc.bin.data)); };
+    const auto withMaterial = [&](const std::string& materials) {
+        return load(doc.json(doc.goodPosView(), R"("materials":)" + materials + ",", R"(,"material":0)"));
+    };
+
+    SECTION("a mesh without primitives") {
+        LogCapture log;
+        auto res = load(replace(doc.json(doc.goodPosView()),
+                                R"("meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}])",
+                                R"("meshes":[{"name":"empty"}])"));
+        REQUIRE(res);
+        CHECK(firstMesh(res->scene.get()) == nullptr);
+        CHECK(log.mentions("primitives"));
+    }
+
+    for (const std::string sampler : {R"({"output":0})", R"({"input":0})"}) {
+        DYNAMIC_SECTION("an animation sampler " << sampler) {
+            LogCapture log;
+            auto res = load(doc.json(doc.goodPosView(),
+                                     R"("animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],"samplers":[)" +
+                                             sampler + "]}],"));
+            REQUIRE(res);
+            CHECK(res->animations.empty());
+            CHECK(log.mentions("Sampler 0 of animation 0"));
+        }
+    }
+
+    SECTION("a node light without an index") {
+        LogCapture log;
+        auto res = load(replace(doc.json(doc.goodPosView(), R"("extensions":{"KHR_lights_punctual":{"lights":[{"type":"point"}]}},)"),
+                                R"("nodes":[{"mesh":0}])", R"("nodes":[{"mesh":0,"extensions":{"KHR_lights_punctual":{}}}])"));
+        REQUIRE(res);
+        int lights = 0;
+        res->scene->traverseType<Light>([&](Light&) { ++lights; });
+        CHECK(lights == 0);
+        CHECK(log.mentions("light"));
+    }
+
+    SECTION("a baseColorFactor of one number") {
+        LogCapture log;
+        auto res = withMaterial(R"([{"pbrMetallicRoughness":{"baseColorFactor":[0.5]}}])");
+        REQUIRE(res);
+        auto* mesh = firstMesh(res->scene.get());
+        REQUIRE(mesh);
+        auto* material = mesh->material()->as<MeshStandardMaterial>();
+        REQUIRE(material);
+        CHECK(material->color.r == 1.f);
+        CHECK(log.mentions("baseColorFactor"));
+    }
+
+    SECTION("an unlit material's baseColorFactor of two numbers") {
+        LogCapture log;
+        auto res = withMaterial(R"([{"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.5]},"extensions":{"KHR_materials_unlit":{}}}])");
+        REQUIRE(res);
+        auto* mesh = firstMesh(res->scene.get());
+        REQUIRE(mesh);
+        auto* material = mesh->material()->as<MeshBasicMaterial>();
+        REQUIRE(material);
+        CHECK(material->color.r == 1.f);
+        CHECK(log.mentions("baseColorFactor"));
+    }
+
+    SECTION("an emissiveFactor of one number") {
+        LogCapture log;
+        auto res = withMaterial(R"([{"emissiveFactor":[1]}])");
+        REQUIRE(res);
+        auto* mesh = firstMesh(res->scene.get());
+        REQUIRE(mesh);
+        auto* material = mesh->material()->as<MeshStandardMaterial>();
+        REQUIRE(material);
+        CHECK(material->emissive.r == 0.f);
+        CHECK(log.mentions("emissiveFactor"));
+    }
+
+    SECTION("a texture transform whose offset and scale have one number") {
+        Bin bin;
+        const size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+        const size_t uvOff = bin.put<float>({0.f, 0.f, 1.f, 0.f, 0.f, 1.f});
+        const size_t idxOff = bin.put<uint16_t>({0, 1, 2});
+        const size_t pngOff = bin.putBytes(kPng2x2);
+        const std::string json = R"({
+          "asset":{"version":"2.0"},
+          "buffers":[{"byteLength":)" + std::to_string(bin.data.size()) + R"(}],
+          "bufferViews":[
+            {"buffer":0,"byteOffset":)" + std::to_string(posOff) + R"(,"byteLength":36},
+            {"buffer":0,"byteOffset":)" + std::to_string(uvOff) + R"(,"byteLength":24},
+            {"buffer":0,"byteOffset":)" + std::to_string(idxOff) + R"(,"byteLength":6},
+            {"buffer":0,"byteOffset":)" + std::to_string(pngOff) + R"(,"byteLength":)" + std::to_string(kPng2x2.size()) + R"(}],
+          "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"},
+            {"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}],
+          "images":[{"bufferView":3,"mimeType":"image/png"}],
+          "textures":[{"source":0}],
+          "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,
+            "extensions":{"KHR_texture_transform":{"offset":[0.5],"scale":[2]}}}}}],
+          "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]}],
+          "nodes":[{"mesh":0}],
+          "scenes":[{"nodes":[0]}]
+        })";
+
+        LogCapture log;
+        auto res = loader.load(makeGlb(json, bin.data));
+        REQUIRE(res);
+        auto* mesh = firstMesh(res->scene.get());
+        REQUIRE(mesh);
+        auto* material = mesh->material()->as<MeshStandardMaterial>();
+        REQUIRE(material);
+        REQUIRE(material->map);
+        CHECK(material->map->offset.x == 0.f);
+        CHECK(material->map->repeat.x == 1.f);
+        CHECK(log.mentions("offset"));
+        CHECK(log.mentions("scale"));
+    }
+}
+
+// With two images or more they are decoded ahead, on the thread pool, and handed out as the materials ask. Each
+// texture has to come out as it would alone: its own image's pixels, its sampler and colour space, and the failures
+// reported as before.
+TEST_CASE("GLTFLoader gives each of several images to the textures that name it") {
+    Bin bin;
+    size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+    size_t uvOff = bin.put<float>({0.f, 0.f, 1.f, 0.f, 0.f, 1.f});
+    size_t idxOff = bin.put<uint16_t>({0, 1, 2});
+    size_t pngOff = bin.putBytes(kPng2x2);
+    size_t webpOff = bin.putBytes(kWebp2x2);
+
+    const auto document = [&](const std::string& webpLength) {
+        return R"({
+          "asset":{"version":"2.0"},
+          "buffers":[{"byteLength":)" +
+               std::to_string(bin.data.size()) + R"(}],
+          "bufferViews":[
+            {"buffer":0,"byteOffset":)" +
+               std::to_string(posOff) + R"(,"byteLength":36},
+            {"buffer":0,"byteOffset":)" +
+               std::to_string(uvOff) + R"(,"byteLength":24},
+            {"buffer":0,"byteOffset":)" +
+               std::to_string(idxOff) + R"(,"byteLength":6},
+            {"buffer":0,"byteOffset":)" +
+               std::to_string(pngOff) + R"(,"byteLength":)" + std::to_string(kPng2x2.size()) + R"(},
+            {"buffer":0,"byteOffset":)" +
+               std::to_string(webpOff) + R"(,"byteLength":)" + webpLength + R"(}],
+          "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"},
+            {"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}],
+          "images":[
+            {"bufferView":3,"mimeType":"image/png"},
+            {"bufferView":4,"mimeType":"image/webp"},
+            {"uri":"data:image/webp;base64,)" +
+               utils::base64Encode(kWebp2x2) + R"("},
+            {"uri":"threepp_gltf_no_such_image.png"}],
+          "samplers":[{"magFilter":9728},{"wrapS":33071,"wrapT":33071}],
+          "textures":[{"source":0,"sampler":0},{"source":1},{"source":0,"sampler":1},{"source":2},{"source":3}],
+          "materials":[
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"normalTexture":{"index":2}},
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":1}}},
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":3}}},
+            {"pbrMetallicRoughness":{"baseColorTexture":{"index":4}}}],
+          "meshes":[
+            {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]},
+            {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":1}]},
+            {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":2}]},
+            {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":3}]}],
+          "nodes":[{"mesh":0},{"mesh":1},{"mesh":2},{"mesh":3}],
+          "scenes":[{"nodes":[0,1,2,3]}]
+        })";
+    };
+
+    GLTFLoader loader;
+
+    SECTION("pixels, sampler, colour space and retained bytes") {
+        LogCapture log;
+        auto res = loader.load(makeGlb(document(std::to_string(kWebp2x2.size())), bin.data), fs::temp_directory_path());
+        REQUIRE(res);
+        std::vector<Mesh*> meshes;
+        collectMeshes(res->scene.get(), meshes);
+        REQUIRE(meshes.size() == 4);
+        std::vector<MeshStandardMaterial*> mats;
+        for (auto* mesh : meshes) mats.push_back(mesh->material()->as<MeshStandardMaterial>());
+
+        const auto png = ImageLoader().load(kPng2x2, 4, false);
+        const auto webp = ImageLoader().load(kWebp2x2, 4, false);
+        REQUIRE(png);
+        REQUIRE(webp);
+        REQUIRE(png->data<unsigned char>() != webp->data<unsigned char>());
+
+        // one image, two textures: the same pixels, each with its own sampler and colour space
+        const auto& map = mats[0]->map;
+        const auto& normal = mats[0]->normalMap;
+        REQUIRE(map);
+        REQUIRE(normal);
+        CHECK(map != normal);
+        CHECK(map->image().data<unsigned char>() == png->data<unsigned char>());
+        CHECK(normal->image().data<unsigned char>() == png->data<unsigned char>());
+        CHECK(map->colorSpace == ColorSpace::sRGB);
+        CHECK(normal->colorSpace == ColorSpace::Linear);
+        CHECK(map->magFilter == Filter::Nearest);
+        CHECK(normal->magFilter == Filter::Linear);
+        CHECK(map->wrapS == TextureWrapping::Repeat);
+        CHECK(normal->wrapS == TextureWrapping::ClampToEdge);
+        REQUIRE_FALSE(map->encodedSource.empty());
+        REQUIRE_FALSE(normal->encodedSource.empty());
+        CHECK(*map->encodedSource.bytes == kPng2x2);
+        CHECK(*normal->encodedSource.bytes == kPng2x2);
+
+        REQUIRE(mats[1]->map);
+        CHECK(mats[1]->map->image().data<unsigned char>() == webp->data<unsigned char>());
+        REQUIRE(mats[2]->map);// the data: URI
+        CHECK(mats[2]->map->image().data<unsigned char>() == webp->data<unsigned char>());
+
+        // the missing file costs its texture only, and is said once
+        CHECK(mats[3]->map == nullptr);
+        int said = 0;
+        for (const auto& message : log.messages) said += message.find("threepp_gltf_no_such_image.png") != std::string::npos;
+        CHECK(said == 1);
+    }
+
+    SECTION("an image view past the buffer still fails the load") {
+        std::optional<GLTFResult> res;
+        REQUIRE_NOTHROW(res = loader.load(makeGlb(document("100000000"), bin.data), fs::temp_directory_path()));
+        CHECK_FALSE(res.has_value());
+    }
 }

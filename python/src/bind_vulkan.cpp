@@ -19,6 +19,7 @@
 //     ids (u32, no hashing) and metric motion (f32). This is the material an ML
 //     / sensor pipeline actually trains on.
 #include "bindings.hpp"
+#include "bind_sensor_camera.hpp"
 
 #ifdef THREEPP_PY_HAS_VULKAN
 
@@ -34,6 +35,7 @@
 #include <pybind11/functional.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 
 #include "threepp/cameras/Camera.hpp"
 #include "threepp/canvas/Canvas.hpp"
@@ -674,7 +676,7 @@ namespace {
             return out;
         }
 
-        void save_frame(Object3D& scene, Camera& camera, const std::string& path) {
+        void save_frame(Object3D& scene, Camera& camera, const std::filesystem::path& path) {
             // Read back after the frame has ended, like every other capture
             // here: render() only records, and the pixels exist once the
             // frame-end callback has submitted it.
@@ -1014,7 +1016,8 @@ namespace threepp_py {
                      "of the pixel's ray: a wall facing the camera reads one value edge to edge. "
                      "An orthographic camera's depth is decoded as such (linear in the depth "
                      "buffer). For a perspective camera a point cloud follows from "
-                     "camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth; "
+                     "camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth "
+                     "(u, v = the pixel's column and row); "
                      "that pinhole recipe does not apply to an orthographic camera. Background "
                      "reads as the camera far plane. Full 32-bit precision (native D32 read).")
                 // ── Lossless float / int AOV readback (native G-buffer copy) ──
@@ -1201,7 +1204,7 @@ namespace threepp_py {
                      "dome_port: a dome port's radius about the lens (m, 0 = none): every camera ray starts where it "
                      "leaves the dome, so a camera at the waterline traces the over-under picture. "
                      "The frame on screen is untouched. Converges over a still scene only (pin the "
-                     "sim time, auto_lod off); stepping the scene between frames averages over what it does "
+                     "sim time); stepping the scene between frames averages over what it does "
                      "(motion blur). A renderer's first session compiles the trace's pipeline: about 10 s "
                      "where the driver has not cached it, a fraction of a second afterwards. "
                      "Raises RuntimeError without ray_tracing.")
@@ -1253,7 +1256,7 @@ namespace threepp_py {
                      "not the bloom) as (H, W, 3) uint8, top row first, "
                      "as read_pixels() gives a frame; (0, 0, 3) before the first sample. Drains the device.")
                 .def("path_trace_to_file",
-                     [](PyVulkanRenderer& r, Object3D& scene, Camera& camera, const std::string& path,
+                     [](PyVulkanRenderer& r, Object3D& scene, Camera& camera, const std::filesystem::path& path,
                         uint32_t samples, uint32_t samples_per_frame, uint32_t max_bounces, float firefly_clamp,
                         uint32_t width, uint32_t height, float dome_port) {
                          VulkanRenderer::PathTraceParams p;
@@ -1264,7 +1267,7 @@ namespace threepp_py {
                          p.height          = height;
                          p.domePort        = dome_port;
                          py::gil_scoped_release release;
-                         return r.native().pathTraceToFile(scene, camera, std::filesystem::path(path), samples, p);
+                         return r.native().pathTraceToFile(scene, camera, path, samples, p);
                      },
                      py::arg("scene"), py::arg("camera"), py::arg("path"), py::arg("samples") = 1024,
                      py::arg("samples_per_frame") = 16, py::arg("max_bounces") = 6, py::arg("firefly_clamp") = 0.f,
@@ -1667,6 +1670,9 @@ namespace threepp_py {
                                            d["billboard_layer_ms"] = t.billboardLayerMs;
                                            // The shadow-map pass (shadow_mode 'sm'); 0 otherwise.
                                            d["shadow_maps_ms"] = t.shadowMapsMs;
+                                           // Virtualized geometry: cluster cull + triangle expansion
+                                           // (the cluster draws are inside raster_gbuf_ms).
+                                           d["cluster_cull_ms"] = t.clusterCullMs;
                                            d["instance_expand_ms"] = t.instanceExpandMs;
                                            // Staging (or interop-export) -> vertex/normal copies +
                                            // the batched BLAS refit, for every graduated CPU
@@ -1832,7 +1838,9 @@ namespace threepp_py {
                      "G-buffer / swapchain extents, which exist only once a frame has run.\n\n"
                      "SYNC: render() -> sync_frame_interop() -> read the tensors -> next "
                      "render(). Host ordering is the only cross-API synchronization; there is "
-                     "no shared semaphore.\n\n"
+                     "no shared semaphore. The buffers hold zeros until the next render() "
+                     "copies into them. Inside canvas.animate, sync_frame_interop() ends the "
+                     "frame: render a HUD or pane before it.\n\n"
                      "SINGLE-BUFFERED: the tensors are live views of renderer memory that the "
                      "next render() overwrites. Clone what you need to keep.\n\n"
                      "INVALIDATION: a resize, render_scale, gbuffer MSAA or splat_depth_aov "
@@ -1859,7 +1867,8 @@ namespace threepp_py {
                 .def("read_gbuffer_aov_raw", &PyVulkanRenderer::read_gbuffer_aov_raw,
                      py::arg("aov"), py::arg("view") = 0u,
                      "The raw bytes of one G-buffer attachment of the last rendered frame as "
-                     "(H, W, bytes_per_pixel) uint8, or None. No decode: this is the host "
+                     "(H, W, bytes_per_pixel) uint8, or None. Inside canvas.animate the read "
+                     "ends the frame, as read_pixels() does. No decode: this is the host "
                      "readback the zero-copy frame-interop path is checked byte-for-byte "
                      "against. Applications want read_depth / read_instance_ids / "
                      "read_aovs_typed instead.")
@@ -1948,117 +1957,32 @@ namespace threepp_py {
                               [](PyVulkanRenderer& r, bool v) { r.native().setPhysicalLightUnits(v); },
                               "Interpret light intensities photometrically: directional = lux "
                               "(sun ~100000), point/spot = lumens, rect/emissive = nits. Default off.")
-                // ── Camera intrinsics readout ─────────────────────────────────
-                .def_property_readonly("camera_intrinsics",
-                                       [](PyVulkanRenderer& r) {
-                                           const auto k = r.native().cameraIntrinsics();
-                                           py::dict d;
-                                           d["fx"] = k.fx;
-                                           d["fy"] = k.fy;
-                                           d["cx"] = k.cx;
-                                           d["cy"] = k.cy;
-                                           d["width"] = k.width;
-                                           d["height"] = k.height;
-                                           return d;
-                                       },
-                                       "Pinhole intrinsics in RENDER-extent pixels (top-left "
-                                       "origin, OpenCV convention) as a dict fx/fy/cx/cy/width/"
-                                       "height. Derived from the camera's own film gauge and "
-                                       "focal length -- set a real camera with "
-                                       "`cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. "
-                                       "Valid after the first render.")
-                // ── Lens distortion ───────────────────────────────────────────
-                .def("set_lens_distortion",
-                     [](PyVulkanRenderer& r, const std::string& model, float k1, float k2,
-                        float k3, float k4, float p1, float p2) {
-                         LensDistortion d;
-                         if (model == "none") {
-                             d.model = LensModel::None;
-                         } else if (model == "brown_conrady") {
-                             d.model = LensModel::BrownConrady;
-                         } else if (model == "fisheye") {
-                             d.model = LensModel::Fisheye;
-                         } else {
-                             throw std::invalid_argument(
-                                     "set_lens_distortion: model must be 'none', "
-                                     "'brown_conrady' or 'fisheye'");
-                         }
-                         d.k1 = k1; d.k2 = k2; d.k3 = k3; d.k4 = k4;
-                         d.p1 = p1; d.p2 = p2;
-                         r.native().setLensDistortion(d);
+                .def("set_rolling_shutter",
+                     [](PyVulkanRenderer& r, bool enabled, float readout) {
+                         VulkanRenderer::RollingShutter s;
+                         s.enabled = enabled;
+                         s.readout = readout;
+                         r.native().setRollingShutter(s);
                      },
-                     py::arg("model") = "none", py::arg("k1") = 0.f, py::arg("k2") = 0.f,
-                     py::arg("k3") = 0.f, py::arg("k4") = 0.f, py::arg("p1") = 0.f,
-                     py::arg("p2") = 0.f,
-                     "OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's "
-                     "(k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). "
-                     "Applied to BOTH the displayed image and the AOV readback, so "
-                     "segmentation/depth labels stay aligned with the distorted pixels. "
-                     "'fisheye' renders the camera's own pinhole (sharp centre, the camera's "
-                     "fov sets the fisheye's focal length) plus up to four side views for the "
-                     "wider field, resampled per output ray: full resolution, past 90 degrees "
-                     "off axis, at roughly 1.7x (139 deg, 16:9) to 2.5x (180 deg) extra pixels. "
-                     "Default 'none' (pinhole, zero cost).")
-                .def_property_readonly("lens_distortion",
+                     py::arg("enabled") = true, py::arg("readout") = 1.f,
+                     "Rolling shutter: row y is read (y/(H-1) - 0.5) * readout frame intervals "
+                     "from the rendered instant, so moving things lean and propellers bend. "
+                     "readout is the row scan time as a fraction of the frame interval (0 = "
+                     "global shutter). Gathered from one frame along its motion vectors: an "
+                     "approximation that tears briefly at occlusion edges, and the sky (no "
+                     "motion vectors) does not shear. The AOV readback applies the same "
+                     "displacement, so labels stay on their pixels. Not applied to a 'fisheye' "
+                     "lens. Headless, step the scene once per render() with set_flush_frames(1): "
+                     "the repeated frames of an unchanged scene carry no motion. Default off.")
+                .def_property_readonly("rolling_shutter",
                                        [](PyVulkanRenderer& r) {
-                                           const auto d = r.native().lensDistortion();
+                                           const auto s = r.native().rollingShutter();
                                            py::dict o;
-                                           o["model"] = d.model == LensModel::BrownConrady
-                                                                ? "brown_conrady"
-                                                                : (d.model == LensModel::Fisheye ? "fisheye" : "none");
-                                           o["k1"] = d.k1; o["k2"] = d.k2;
-                                           o["k3"] = d.k3; o["k4"] = d.k4;
-                                           o["p1"] = d.p1; o["p2"] = d.p2;
+                                           o["enabled"] = s.enabled;
+                                           o["readout"] = s.readout;
                                            return o;
                                        },
-                                       "Current lens distortion as a dict (see set_lens_distortion).")
-                .def_property("lens_overscan",
-                              [](PyVulkanRenderer& r) { return r.native().lensOverscan(); },
-                              [](PyVulkanRenderer& r, float v) { r.native().setLensOverscan(v); },
-                              "Render the scene with the frustum widened by this factor so the "
-                              "lens warp has real geometry for the output corners instead of a "
-                              "clamped, smeared border. Barrel distortion (k1 < 0) needs it; "
-                              "1.15-1.3 covers typical wide lenses. Costs effective resolution "
-                              "(the same pixels cover a wider field). camera_intrinsics still "
-                              "reports the OUTPUT camera. Ignored for 'fisheye', whose wider "
-                              "field comes from side views. Default 1 (off).")
-                // ── Image-sensor noise ────────────────────────────────────────
-                .def("set_sensor_noise",
-                     [](PyVulkanRenderer& r, bool enabled, float full_well, float read_noise,
-                        float dark_current, float prnu_percent, uint32_t seed) {
-                         VulkanRenderer::SensorNoise n;
-                         n.enabled = enabled;
-                         n.fullWellElectrons = full_well;
-                         n.readNoiseElectrons = read_noise;
-                         n.darkCurrentElectronsPerSec = dark_current;
-                         n.prnuPercent = prnu_percent;
-                         n.seed = seed;
-                         r.native().setSensorNoise(n);
-                     },
-                     py::arg("enabled") = true, py::arg("full_well") = 20000.f,
-                     py::arg("read_noise") = 3.f, py::arg("dark_current") = 5.f,
-                     py::arg("prnu_percent") = 0.5f, py::arg("seed") = 1u,
-                     "Shot/read/dark-current/PRNU sensor noise, in ELECTRONS, applied after "
-                     "the temporal resolve (TAA would otherwise average it away). Noise scales "
-                     "with the ISO from set_camera_exposure, as on a real sensor. "
-                     "Deterministic: the same seed replays the same frames. Default off.")
-                .def("reset_sensor_noise",
-                     [](PyVulkanRenderer& r) { r.native().resetSensorNoise(); },
-                     "Restart the noise sequence -- call on episode reset so two episodes with "
-                     "the same seed produce the same frames.")
-                .def_property_readonly("sensor_noise",
-                                       [](PyVulkanRenderer& r) {
-                                           const auto n = r.native().sensorNoise();
-                                           py::dict o;
-                                           o["enabled"] = n.enabled;
-                                           o["full_well"] = n.fullWellElectrons;
-                                           o["read_noise"] = n.readNoiseElectrons;
-                                           o["dark_current"] = n.darkCurrentElectronsPerSec;
-                                           o["prnu_percent"] = n.prnuPercent;
-                                           o["seed"] = n.seed;
-                                           return o;
-                                       },
-                                       "Current sensor-noise settings as a dict.")
+                                       "Current rolling-shutter settings as a dict.")
                 // ── Two-phase GPU occlusion culling ───────────────────────────
                 .def_property("occlusion_culling",
                               [](PyVulkanRenderer& r) { return r.native().occlusionCulling(); },
@@ -2145,13 +2069,6 @@ namespace threepp_py {
                               "the texture then steps along that lattice edge (hard straight lines at 0, 60 and "
                               "120 degrees). On removes the lines and redraws every offset, so the texture "
                               "placement of such a scene changes. Off by default.")
-                .def_property("normal_map_toksvig",
-                              [](PyVulkanRenderer& r) { return r.native().normalMapToksvig(); },
-                              [](PyVulkanRenderer& r, bool v) { r.native().setNormalMapToksvig(v); },
-                              "Normal-map specular AA (vMF/Toksvig): a minified normal-map tap's shortened "
-                              "length widens the G-buffer roughness and damps the tap's tilt, so a fine normal "
-                              "map does not shimmer at a distance, at the cost of flattening its relief there. "
-                              "No-op at full resolution and without a normal map. On by default.")
                 .def_property_readonly("tlas_stats",
                                        [](PyVulkanRenderer& r) {
                                            const auto s = r.native().tlasStats();
@@ -2266,33 +2183,6 @@ namespace threepp_py {
                 // stop being "lit with no light" (ungated ambient/env-specular) and
                 // receive only what actually bounces in through openings. Default ON;
                 // converges over a few dozen frames after enable/scene load.
-                // Automatic mesh LOD: background-simplified index/BLAS chains
-                // selected per entry by projected screen-space error. Default ON.
-                // Exposed so a script can A/B it — chain finalization does GPU
-                // work in the frame it lands, so it is the first thing to rule
-                // out when hunting periodic hitches.
-                .def_property("auto_lod",
-                              [](PyVulkanRenderer& r) { return r.native().autoLod(); },
-                              [](PyVulkanRenderer& r, bool v) { r.native().setAutoLod(v); },
-                              "Toggle automatic mesh LOD (background-simplified chains chosen "
-                              "by projected screen-space error). Default ON; False pins every "
-                              "mesh to full detail.")
-                .def_property("replayable_lod_schedule",
-                              [](PyVulkanRenderer& r) { return r.native().replayableLodSchedule(); },
-                              [](PyVulkanRenderer& r, bool v) { r.native().setReplayableLodSchedule(v); },
-                              "With sim_time pinned, render() waits for each auto-LOD chain the\n"
-                              "background worker owes, so a chain lands on the same frame in every\n"
-                              "run (default True). Headless films, image comparisons and replayed\n"
-                              "captures leave it on: without it a level switch moves by a frame with\n"
-                              "machine load, and every stochastically shaded pixel near that mesh\n"
-                              "differs from then on. The cost is each chain's generation time inside\n"
-                              "render() on the frames the scene's chains land. A window game that pins\n"
-                              "sim_time for its TAA and animation timing pays it as hitches: the dune\n"
-                              "buggy's race start had 33 of its first 60 frames over 16.7 ms and one\n"
-                              "of ~600 ms, against 2-3 and 11 ms with the wait off. False lands chains\n"
-                              "as the wall clock does, when the worker has them; nothing else sim_time\n"
-                              "pins changes. No effect while sim_time is None. The time spent waiting\n"
-                              "is auto_lod_stats['drain_wait_ms'].")
                 // The GPU-driven instance producers (plans/gpu-driven-instances.md
                 // stages 1, 2, 4 and 5) as one switch: the expansion feeds the
                 // other two, and an A/B on real content wants all of them.
@@ -2304,6 +2194,60 @@ namespace threepp_py {
                                   r.native().setGpuTlasInstances(v);
                               },
                               "The instanced meshes' per-frame work on the GPU: their world matrices, G-buffer draw records (frustum cull included) and ray-tracing instances written by compute instead of the CPU, byte for byte the CPU's. Off by default; a script can A/B it on its own content.")
+                // Virtualized geometry (clusters of up to 128 triangles with a hierarchy of simplified levels; the primary
+                // view draws, per frame, the clusters in view at the level whose error is at most `virtualized_error_px`).
+                .def_property("virtualized_geometry",
+                              [](PyVulkanRenderer& r) { return r.native().virtualizedGeometry(); },
+                              [](PyVulkanRenderer& r, bool v) { r.native().setVirtualizedGeometry(v); },
+                              "Static opaque meshes (and instanced meshes) with enough triangles are cut into clusters with a hierarchy of simplified levels, built on worker threads, and the primary view draws only the clusters in its frustum, at the level whose error is at most virtualized_error_px: the triangles drawn follow the pixels, not the triangles in the scene. Until a mesh's hierarchy is built it draws the ordinary way. Secondary views, sensors, shadow maps and all rays keep the full-resolution mesh. Works with occlusion_culling and overlays; not with gpu_instances (virtualized_stats counts the frames drawn the ordinary way). On by default; False draws every mesh from its own triangles.")
+                .def_property("triangle_view",
+                              [](PyVulkanRenderer& r) { return r.native().triangleView(); },
+                              [](PyVulkanRenderer& r, bool v) { r.native().setTriangleView(v); },
+                              "Colour every triangle the primary view draws, in place of the materials' albedo (the lighting stays): a virtualized mesh shows the clusters' triangles, any other mesh its own. Off by default.")
+                .def_property("virtualized_error_px",
+                              [](PyVulkanRenderer& r) { return r.native().virtualizedErrorPx(); },
+                              [](PyVulkanRenderer& r, float v) { r.native().setVirtualizedErrorPx(v); },
+                              "The error a virtualized mesh's drawn cluster may show, in pixels (default 1). 0 draws level 0 only: the triangles of the mesh itself, in cluster order.")
+                .def_property("virtualized_min_triangles",
+                              [](PyVulkanRenderer& r) { return r.native().virtualizedMinTriangles(); },
+                              [](PyVulkanRenderer& r, unsigned int v) { r.native().setVirtualizedMinTriangles(v); },
+                              "A mesh is virtualized when its triangles times its instances reach this number (default 20000) and it has at least 256 triangles.")
+                .def_property("virtualized_cache_dir",
+                              [](PyVulkanRenderer& r) { return r.native().virtualizedCacheDir(); },
+                              [](PyVulkanRenderer& r, const std::string& v) { r.native().setVirtualizedCacheDir(v); },
+                              "Where finished cluster hierarchies are kept between runs: one file per content hash, builder version and parameters, so a scene that comes back finds its hierarchies in milliseconds instead of building them. The user cache dir by default (THREEPP_VULKAN_CLUSTER_CACHE=<dir> moves it, =0 turns it off); '' turns it off. Applies to hierarchies started afterwards.")
+                .def_property("virtualized_cache_limit_mb",
+                              [](PyVulkanRenderer& r) { return r.native().virtualizedCacheLimitMb(); },
+                              [](PyVulkanRenderer& r, unsigned int v) { r.native().setVirtualizedCacheLimitMb(v); },
+                              "The most the cluster cache directory keeps, in megabytes (default 4096; 0 = no limit): when a hierarchy is written, and when the directory is first used, the oldest files are deleted until the rest fit (a file that is read counts as new). THREEPP_VULKAN_CLUSTER_CACHE_MB sets the starting value.")
+                .def("wait_for_virtualization",
+                     [](PyVulkanRenderer& r) {
+                         py::gil_scoped_release release;
+                         r.native().waitForVirtualization();
+                     },
+                     "Block until every cluster hierarchy being built has landed (and been written to the cache), for tests and films that want the same picture every run. A frame never waits on its own.")
+                .def_property_readonly("virtualized_stats",
+                                       [](PyVulkanRenderer& r) {
+                                           const auto s = r.native().virtualizedStats();
+                                           py::dict d;
+                                           d["hierarchies_built"] = s.hierarchiesBuilt;
+                                           d["hierarchies_in_flight"] = s.hierarchiesInFlight;
+                                           d["hierarchies_failed"] = s.hierarchiesFailed;
+                                           d["cache_hits"] = s.cacheHits;
+                                           d["runs_drawn"] = s.meshesDrawn;
+                                           d["hierarchy_bytes"] = s.hierarchyBytes;
+                                           d["scratch_bytes"] = s.scratchBytes;
+                                           d["clusters_visible"] = s.clustersVisible;
+                                           d["triangles_drawn"] = s.trianglesDrawn;
+                                           d["threads_culled"] = s.threadsCulled;
+                                           d["list_overflows"] = s.listOverflows;
+                                           d["ceiling_fallbacks"] = s.ceilingFallbacks;
+                                           d["standard_frames"] = s.standardFrames;
+                                           d["build_seconds"] = s.buildSeconds;
+                                           d["upload_seconds"] = s.uploadSeconds;
+                                           return d;
+                                       },
+                                       "What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory the landed hierarchies hold now (hierarchy_bytes: one that was dropped or freed is not counted) and that of the pass's lists, and last frame's measurement (clusters kept, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way) and standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback).")
                 .def_property("cutout_ray_distance",
                               [](PyVulkanRenderer& r) { return r.native().cutoutRayDistance(); },
                               [](PyVulkanRenderer& r, float v) { r.native().setCutoutRayDistance(v); },
@@ -2358,24 +2302,6 @@ namespace threepp_py {
                               "rays_gi, rays_reflections, rays_other, rays_total) and the alpha-cutout tests "
                               "their shadow rays paid (shadow_alpha_tests). Off by default; off costs nothing, "
                               "on adds one atomic per subgroup per query.")
-                .def_property_readonly("auto_lod_stats",
-                                       [](PyVulkanRenderer& r) {
-                                           const auto s = r.native().autoLodStats();
-                                           py::dict d;
-                                           d["index_bytes"]   = s.indexBytes;
-                                           d["blas_bytes"]    = s.blasBytes;
-                                           d["chains_ready"]  = s.chainsReady;
-                                           d["chains_queued"] = s.chainsQueued;
-                                           d["drain_wait_ms"] = s.drainWaitMs;
-                                           py::list per;
-                                           for (unsigned i = 0; i < 6; ++i) per.append(s.entriesPerLevel[i]);
-                                           d["entries_per_level"] = per;
-                                           return d;
-                                       },
-                                       "Auto-LOD counters: resident index/BLAS bytes, chains "
-                                       "ready/queued, the per-level entry histogram, and drain_wait_ms "
-                                       "(ms render() has waited for the chain worker, cumulative; see "
-                                       "replayable_lod_schedule).")
                 // ReSTIR DI master toggle. ON by default because it is what makes
                 // many-light and emissive-geometry scenes converge at 1 spp, and it
                 // is the path the renderer is tuned and golden-tested against. A
@@ -2774,6 +2700,72 @@ namespace threepp_py {
                    "params.paired_clean_trace is set. render() the scene once first. Use this "
                    "when the beams do not follow a single pose - e.g. scoring an object "
                    "from a ring of viewpoints in one round trip.");
+        // The image-space camera model: tp.GLRenderer binds the same API
+        // (bind_sensor_camera.hpp), with its own docstrings.
+        static const threepp::pybind::SensorCameraDocs kVulkanSensorDocs{
+                /*cameraIntrinsics*/
+                "Pinhole intrinsics in RENDER-extent pixels (top-left "
+                "origin, OpenCV convention) as a dict fx/fy/cx/cy/width/"
+                "height. Pixel CENTRES are on integers, as in OpenCV and "
+                "in the AOV arrays (array[v][u]): a centred camera has "
+                "cx = (width - 1) / 2, cy = (height - 1) / 2. COLMAP / "
+                "nerfstudio / 3D Gaussian splatting count from the pixel "
+                "EDGE and want cx + 0.5, cy + 0.5. Derived from the "
+                "camera's own film gauge and "
+                "focal length -- set a real camera with "
+                "`cam.film_gauge = 6.3; cam.set_focal_length(4.8)`. "
+                "Valid after the first render.",
+                /*setLensDistortion*/
+                "OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's "
+                "(k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). "
+                "Applied to BOTH the displayed image and the AOV readback, so "
+                "segmentation/depth labels stay aligned with the distorted pixels. "
+                "'fisheye' renders the camera's own pinhole (sharp centre, the camera's "
+                "fov sets the fisheye's focal length) plus up to four side views for the "
+                "wider field, resampled per output ray: full resolution, past 90 degrees "
+                "off axis, at roughly 1.7x (139 deg, 16:9) to 2.5x (180 deg) extra pixels. "
+                "Default 'none' (pinhole, zero cost).",
+                /*lensDistortion*/
+                "Current lens distortion as a dict (see set_lens_distortion).",
+                /*lensOverscan*/
+                "Render the scene with the frustum widened by this factor so the "
+                "lens warp has real geometry for the output corners instead of a "
+                "clamped, smeared border. Barrel distortion (k1 < 0) needs it; "
+                "1.15-1.3 covers typical wide lenses. Costs effective resolution "
+                "(the same pixels cover a wider field). camera_intrinsics still "
+                "reports the OUTPUT camera. Ignored for 'fisheye', whose wider "
+                "field comes from side views. Default 1 (off).",
+                /*setSensorNoise*/
+                "Shot/read/dark-current/PRNU sensor noise, in ELECTRONS, applied after "
+                "the temporal resolve (TAA would otherwise average it away). Noise scales "
+                "with the ISO from set_camera_exposure, as on a real sensor. "
+                "Deterministic: the same seed replays the same frames. Default off.",
+                /*resetSensorNoise*/
+                "Restart the noise sequence -- call on episode reset so two episodes with "
+                "the same seed produce the same frames.",
+                /*sensorNoise*/
+                "Current sensor-noise settings as a dict.",
+                /*setVignetting*/
+                "Lens vignetting, applied in linear light before the sensor noise (a dimmer "
+                "corner carries relatively more shot noise, as on a real sensor). natural: "
+                "0..1 weight of the cos^4 law (1 = physical); mechanical: 0..1 fraction of "
+                "the light the lens barrel clips at the farthest corner; radius: 0..1 "
+                "normalised radius where that loss begins (1 = corner). Moves no pixel, so "
+                "the AOV labels are unchanged. Default off.",
+                /*vignetting*/
+                "Current vignetting settings as a dict.",
+                /*setChromaticAberration*/
+                "Lateral (transverse) chromatic aberration: the red / blue image is magnified "
+                "about the principal point by (1 + red) / (1 + blue) relative to green; typical "
+                "lenses sit around +-0.001..0.004. Composes with the lens distortion and the "
+                "fisheye. Green is untouched (bit-identical), and the AOV labels follow it. "
+                "Default off.",
+                /*chromaticAberration*/
+                "Current chromatic-aberration settings as a dict."};
+        auto vkCls = py::reinterpret_borrow<py::class_<PyVulkanRenderer>>(m.attr("VulkanRenderer"));
+        threepp::pybind::bindSensorCamera(vkCls, [](PyVulkanRenderer& r) -> VulkanRenderer& { return r.native(); },
+                                          kVulkanSensorDocs);
+
 
         // ---- PathTracedLidarSensor (helpers/PathTracedLidarSensor.hpp) -------
         // The renderer's own lidar tracer (VulkanRenderer::scanLidar), surfaced

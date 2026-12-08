@@ -52,7 +52,18 @@ namespace threepp::objectjson {
     using GeometryMap = std::unordered_map<std::string, std::shared_ptr<BufferGeometry>>;
     using MaterialMap = std::unordered_map<std::string, std::shared_ptr<Material>>;
     using TextureMap = std::unordered_map<std::string, std::shared_ptr<Texture>>;
-    using ImageMap = std::unordered_map<std::string, std::vector<Image>>;
+    // One `images` entry, decoded. A single image keeps where it came from: the
+    // file it was read from, or the bytes of the archive member or data URI it
+    // was decoded from, so a save after the load can write them again.
+    struct DocumentImage {
+
+        std::vector<Image> images;
+        std::vector<Image> mipmaps;
+        std::filesystem::path sourceFile;
+        Texture::EncodedImage encodedSource;
+    };
+
+    using ImageMap = std::unordered_map<std::string, DocumentImage>;
     using AnimationMap = std::unordered_map<std::string, std::shared_ptr<AnimationClip>>;
     using SkeletonMap = std::unordered_map<std::string, std::shared_ptr<Skeleton>>;
 

@@ -239,6 +239,108 @@ int main() {
         check(share(fb, img) < 0.3f, "it leaves no shadow behind");
     }
 
+    // ── a still spot lamp: a caster given another geometry ──
+    // The lamp's cached map holds one static caster set. A caster that keeps
+    // its entry, its flags and the entry count but draws another geometry is
+    // another set: its old shadow goes and the new one comes. A morphed mesh
+    // swaps its geometry in the same frame, which makes it a structural
+    // rebuild: the entries are numbered anew, with the same count and flags.
+    std::printf("\na still spot lamp: a caster given another geometry\n");
+    {
+        Scene lampScene;
+        lampScene.background = Color(0.2f, 0.2f, 0.2f);
+        lampScene.add(HemisphereLight::create(Color(1, 1, 1), Color(1, 1, 1), 0.3f));
+        const Vector3 lampAt(-8.f, 6.f, 0.f);
+        auto spot = SpotLight::create(Color(1, 1, 1), 300.f, 0.f, 1.f, 0.f, 2.f);
+        spot->position.copy(lampAt);
+        spot->castShadow = true;
+        auto aim = Object3D::create();
+        aim->position.set(2.5f, 0.f, 0.f);
+        lampScene.add(aim);
+        spot->setTarget(*aim);
+        lampScene.add(spot);
+        auto lampGround        = Mesh::create(PlaneGeometry::create(20.f, 20.f), groundMat);
+        lampGround->rotation.x = -math::PI / 2;
+        lampScene.add(lampGround);
+
+        // Two boxes 2 m up, as geometries placed in the mesh's own frame.
+        const Vector3 pa(-3.f, 2.f, -2.f), pb(1.f, 2.f, 2.f);
+        const auto placed = [](const Vector3& p) {
+            auto g = BoxGeometry::create(1.2f, 0.3f, 1.2f);
+            g->translate(p.x, p.y, p.z);
+            return g;
+        };
+        auto geomA  = placed(pa);
+        auto geomB  = placed(pb);
+        auto caster = Mesh::create(geomA, boxMat);
+        auto other  = Mesh::create(geomB, boxMat);// for B's footprint only
+        lampScene.add(caster);
+        lampScene.add(other);
+        // A small morphed box away from both footprints (one target that
+        // moves nothing).
+        const auto morphBox = [] {
+            auto g = BoxGeometry::create(0.4f, 0.4f, 0.4f);
+            g->translate(-6.f, 0.2f, 4.f);
+            const auto n = g->getAttribute<float>("position")->count();
+            g->getOrCreateMorphAttribute("position")->emplace_back(
+                    FloatBufferAttribute::create(std::vector<float>(n * 3, 0.f), 3));
+            g->morphTargetsRelative = true;
+            return g;
+        };
+        auto driverMat          = MeshStandardMaterial::create();
+        driverMat->morphTargets = true;
+        auto driver             = Mesh::create(morphBox(), driverMat);
+        driver->morphTargetInfluences().assign(1, 0.f);
+        lampScene.add(driver);
+
+        const auto lampFrames = [&](int n) {
+            for (int i = 0; i < n; ++i) {
+                clock += 1.0 / 60.0;
+                renderer.setSimTime(clock);
+                vk.canvas->animateOnce([&] { renderer.render(lampScene, camera); });
+            }
+        };
+        const auto lampSettled = [&] {
+            lampFrames(60);
+            return luma(renderer.readRGBPixels());
+        };
+        // Where the lamp throws a box's shadow (its centre) on the ground.
+        const auto lampShadowAt = [&](const Vector3& p) {
+            Vector3 g = p - lampAt;
+            g.multiplyScalar(lampAt.y / (lampAt.y - p.y));
+            g.add(lampAt);
+            g.project(camera);
+            return std::pair<float, float>{(g.x + 1.f) * 0.5f * float(kW), (1.f - g.y) * 0.5f * float(kH)};
+        };
+        other->visible    = false;
+        const auto lampA  = lampSettled();
+        caster->visible   = false;
+        const auto lampNo = lampSettled();
+        other->visible    = true;
+        const auto lampB  = lampSettled();
+        const auto [lax, lay] = lampShadowAt(pa);
+        const auto [lbx, lby] = lampShadowAt(pb);
+        const Footprint la = footprint(lampA, lampNo, lax, lay, kRadius), lb = footprint(lampB, lampNo, lbx, lby, kRadius);
+        std::printf("  footprints: A %zu px, B %zu px\n", la.px.size(), lb.px.size());
+        check(la.px.size() > 100 && lb.px.size() > 100, "the lamp throws each box's shadow");
+
+        // Settled with the caster at A, laid out by a structural rebuild (the
+        // morphed mesh's swap), then its geometry replaced by B's in another.
+        other->visible  = false;
+        caster->visible = true;
+        lampSettled();
+        driver->setGeometry(morphBox());
+        lampSettled();
+        auto driverWas = driver->geometry();
+        caster->setGeometry(geomB);
+        driver->setGeometry(morphBox());
+        lampFrames(4);
+        const auto img = luma(renderer.readRGBPixels());
+        std::printf("  4 frames on: A %.2f, B %.2f\n", share(la, img), share(lb, img));
+        check(share(lb, img) > 0.6f, "the new geometry casts its shadow");
+        check(share(la, img) < 0.3f, "the old geometry's shadow is gone");
+    }
+
     std::printf("%s (%d failure%s)\n", failures == 0 ? "PASS" : "FAIL", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

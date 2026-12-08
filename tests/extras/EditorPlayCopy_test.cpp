@@ -22,6 +22,7 @@
 #include "threepp/cameras/OrthographicCamera.hpp"
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
+#include "threepp/helpers/ArrowHelper.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/lights/SpotLight.hpp"
 #include "threepp/loaders/ModelLoader.hpp"
@@ -419,4 +420,22 @@ TEST_CASE("play copy timing on real models", "[.bench]") {
         std::printf("%s (%zu nodes): beginPlay %.2f ms, endPlay %.2f ms\n",
                     path.c_str(), nodes, beginMs, endMs);
     }
+}
+
+TEST_CASE("a node that builds parts of its own is copied once") {
+
+    auto scene = Scene::create();
+    auto arrow = ArrowHelper::create();
+    arrow->add(Group::create());
+    scene->add(arrow);
+
+    std::string error;
+    const auto play = PlayCopy::build(*scene, &error);
+    INFO(error);
+    REQUIRE(play);
+
+    auto* copy = play->copyOf(*arrow);
+    REQUIRE(copy);
+    CHECK(copy->as<ArrowHelper>());
+    CHECK(copy->children.size() == 3);// its own shaft and head, and the group
 }

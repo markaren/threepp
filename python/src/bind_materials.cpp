@@ -223,6 +223,16 @@ namespace threepp_py {
                 .def_readwrite("emissive_intensity", &MeshStandardMaterial::emissiveIntensity)
                 .def_readwrite("translucency", &MeshStandardMaterial::translucency)
                 .def_readwrite("translucency_color", &MeshStandardMaterial::translucencyColor)
+                .def_readwrite("hair", &MeshStandardMaterial::hair,
+                               "0..1: shade the mesh as hair cards (Vulkan deferred): a sheen along the "
+                               "strand (the card's v), light through the hair, softer self-shadow. 0 = off.")
+                .def_readwrite("skin", &MeshStandardMaterial::skin,
+                               "0..1: shade the surface as skin (Vulkan deferred): light spreads a few mm under "
+                               "it, red furthest (a softer, red edge between light and shadow, pores fade from "
+                               "the diffuse light), and thin parts glow when lit from behind. 0 = off.")
+                .def_readwrite("skin_scatter", &MeshStandardMaterial::skinScatter,
+                               "How far light spreads under a skin surface, as a multiple of human skin's "
+                               "(scene units in metres). 1 = human skin.")
                 .def_readwrite("flat_shading", &MeshStandardMaterial::flatShading)
                 .def_readwrite("wireframe", &MeshStandardMaterial::wireframe)
                 .def_readwrite("wireframe_linewidth", &MeshStandardMaterial::wireframeLinewidth)
@@ -262,7 +272,17 @@ namespace threepp_py {
                 .def_readwrite("ao_map_intensity", &MeshStandardMaterial::aoMapIntensity)
                 .def_readwrite("alpha_map", &MeshStandardMaterial::alphaMap)
                 .def_readwrite("bump_map", &MeshStandardMaterial::bumpMap)
-                .def_readwrite("displacement_map", &MeshStandardMaterial::displacementMap)
+                .def_readwrite("displacement_map", &MeshStandardMaterial::displacementMap,
+                               "Moves the mesh's vertices along their normals (three.js displacementMap): a vertex moves "
+                               "by map.r * displacement_scale + displacement_bias, in scene units. The mesh needs normals "
+                               "and uv; a 8-bit map steps in 1/255 of the scale, so give a float texture "
+                               "(float_texture) for fine relief. The Vulkan renderer displaces the real geometry (rays, "
+                               "shadows and the path tracer see it) and shades it with normals recomputed from the "
+                               "displaced triangles; see VulkanRenderer.set_displacement_detail for a coarse mesh.")
+                .def_readwrite("displacement_scale", &MeshStandardMaterial::displacementScale,
+                               "Scale of displacement_map, in scene units per unit of the map's red channel (default 1).")
+                .def_readwrite("displacement_bias", &MeshStandardMaterial::displacementBias,
+                               "Offset added to the displacement, in scene units (default 0).")
                 .def_readwrite("env_map", &MeshStandardMaterial::envMap)
                 // The world-anchored detail layer (MaterialWithDetailMap): a
                 // per-PIXEL triplanar, stochastically tiled albedo and
@@ -464,6 +484,8 @@ namespace threepp_py {
                 .def_readwrite("normal_scale", &MeshNormalMaterial::normalScale)
                 .def_readwrite("normal_map", &MeshNormalMaterial::normalMap)
                 .def_readwrite("bump_map", &MeshNormalMaterial::bumpMap)
+                .def_readwrite("displacement_scale", &MeshNormalMaterial::displacementScale)
+                .def_readwrite("displacement_bias", &MeshNormalMaterial::displacementBias)
                 .def_readwrite("displacement_map", &MeshNormalMaterial::displacementMap);
 
         // ---- MeshDepthMaterial ----------------------------------------------

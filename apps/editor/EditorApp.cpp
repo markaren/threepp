@@ -233,6 +233,26 @@ namespace {
         return params;
     }
 
+    // EditorSettings keeps folders as path::string() spells them, which on
+    // Windows is the ANSI code page. A folder that page cannot spell is not
+    // remembered, rather than throwing out of the dialog that chose it.
+    void remember(std::string& setting, const std::filesystem::path& directory) {
+
+        try {
+            setting = directory.string();
+        } catch (const std::exception&) {
+        }
+    }
+
+    // The recent-files list spells its entries the same way.
+    void rememberRecent(EditorSettings& settings, const std::filesystem::path& file) {
+
+        try {
+            settings.addRecentFile(file);
+        } catch (const std::exception&) {
+        }
+    }
+
     bool isDescription(const std::filesystem::path& path) {
 
         auto extension = path.extension().string();
@@ -888,18 +908,81 @@ int EditorApp::run() {
 
     if (options_.play) startPlay();
 
+    // Closing the window is File > Quit: unsaved changes get the same prompt.
+    canvas_.setCloseRequestCallback([this] {
+        if (!document_.dirty()) return true;
+        pendingAction_ = PendingAction::Quit;
+        // A discard given for another action does not answer this one.
+        discardConfirmed_ = false;
+        return false;
+    });
+
+    // Caught here, inside the frame, so the window still presents and polls.
+    const auto step = [this](float dt) {
+        try {
+            frame(dt);
+        } catch (const std::exception& e) {
+            frameFailed(e.what());
+        } catch (...) {
+            frameFailed("unknown exception");
+        }
+    };
+
     if (options_.maxFrames > 0) {
         for (int i = 0; i < options_.maxFrames; ++i) {
-            if (!canvas_.animateOnce([&] { frame(clock->getDelta()); })) break;
+            if (!canvas_.animateOnce([&] { step(clock->getDelta()); })) break;
         }
     } else {
-        canvas_.animate([this, clock] {
-            frame(clock->getDelta());
+        canvas_.animate([step, clock] {
+            step(clock->getDelta());
         });
     }
 
     persistSettings();
-    return 0;
+    // A --frames smoke run still fails on a frame that threw.
+    return options_.maxFrames > 0 && !lastFrameFailure_.empty() ? 1 : 0;
+}
+
+void EditorApp::frameFailed(const std::string& what) {
+
+    // Once per distinct failure: one that recurs every frame would bury the
+    // console in copies of itself.
+    if (what != lastFrameFailure_) logError("frame failed: " + what + " - the editor keeps running");
+    lastFrameFailure_ = what;
+
+    if (recoveryWritten_ || !document_.dirty()) return;
+    // While playing, the scene is the simulation's copy, not the document.
+    if (isPlaying()) return;
+    recoveryWritten_ = true;
+
+    std::filesystem::path path;
+    if (document_.hasPath()) {
+        const auto& source = document_.path();
+        path = source.parent_path() / source.stem();
+        path += ".recovered";
+        path += source.extension();
+    } else {
+        path = settingsPath_.parent_path() / "recovered";
+        path += std::filesystem::path(untitledSceneFileName()).extension();
+    }
+
+    // Written as a copy: the document keeps its path and its unsaved mark.
+    std::string error;
+    try {
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        RenderConfig::capture(*renderer_).write(document_.scene(), renderDefaults_);
+        if (!document_.exportSubtree(document_.scene(), path, &error) && error.empty()) error = "not written";
+    } catch (const std::exception& e) {
+        error = e.what();
+    } catch (...) {
+        error = "unknown exception";
+    }
+    if (error.empty()) {
+        log("unsaved changes copied to " + toUtf8(path));
+    } else {
+        logError("could not copy the unsaved changes to " + toUtf8(path) + ": " + error);
+    }
 }
 
 void EditorApp::frame(float dt) {
@@ -1121,31 +1204,31 @@ void EditorApp::drawUi() {
         const auto path = fileBrowser_.result();
         switch (pendingDialog_) {
             case PendingDialog::Open:
-                settings_.sceneDir = fileBrowser_.directory().string();
+                remember(settings_.sceneDir, fileBrowser_.directory());
                 openScene(path);
                 break;
             case PendingDialog::SaveAs:
-                settings_.sceneDir = fileBrowser_.directory().string();
+                remember(settings_.sceneDir, fileBrowser_.directory());
                 saveSceneAs(path);
                 break;
             case PendingDialog::ExportJson:
-                settings_.sceneDir = fileBrowser_.directory().string();
+                remember(settings_.sceneDir, fileBrowser_.directory());
                 exportSceneJson(path);
                 break;
             case PendingDialog::ImportModel:
-                settings_.modelDir = fileBrowser_.directory().string();
+                remember(settings_.modelDir, fileBrowser_.directory());
                 importModel(path);
                 break;
             case PendingDialog::Environment:
-                settings_.environmentDir = fileBrowser_.directory().string();
+                remember(settings_.environmentDir, fileBrowser_.directory());
                 setEnvironment(path, environmentAsBackground_);
                 break;
             case PendingDialog::Texture:
-                settings_.textureDir = fileBrowser_.directory().string();
+                remember(settings_.textureDir, fileBrowser_.directory());
                 assignTextureToSlot(path);
                 break;
             case PendingDialog::Script:
-                settings_.scriptDir = fileBrowser_.directory().string();
+                remember(settings_.scriptDir, fileBrowser_.directory());
                 // The dialog spans frames; the object it was opened for may be
                 // gone (deleted, or replaced by a play/stop) by now.
                 if (auto* target = findByUuid(document_.scene(), scriptTargetUuid_)) {
@@ -1156,7 +1239,7 @@ void EditorApp::drawUi() {
                 scriptTargetUuid_.clear();
                 break;
             case PendingDialog::Sound:
-                settings_.soundDir = fileBrowser_.directory().string();
+                remember(settings_.soundDir, fileBrowser_.directory());
                 if (auto* target = findByUuid(document_.scene(), soundTargetUuid_)) {
                     assignSound(*target, path);
                 } else {
@@ -1165,7 +1248,7 @@ void EditorApp::drawUi() {
                 soundTargetUuid_.clear();
                 break;
             case PendingDialog::SavePrefab:
-                settings_.prefabDir = fileBrowser_.directory().string();
+                remember(settings_.prefabDir, fileBrowser_.directory());
                 if (auto* source = findByUuid(document_.scene(), prefabSourceUuid_)) {
                     savePrefab(*source, path);
                 } else {
@@ -1174,7 +1257,7 @@ void EditorApp::drawUi() {
                 prefabSourceUuid_.clear();
                 break;
             case PendingDialog::AddPrefab: {
-                settings_.prefabDir = fileBrowser_.directory().string();
+                remember(settings_.prefabDir, fileBrowser_.directory());
                 // No target, or one that has gone away since the dialog opened:
                 // the scene root, which is where a prefab with nowhere else to
                 // go belongs — better than dropping it on the floor.
@@ -1193,7 +1276,7 @@ void EditorApp::drawUi() {
                 if (sessions_.sensors) {
                     const auto dir = path.has_filename() ? path.parent_path() : path;
                     sessions_.sensors->setRecordDirectory(dir);
-                    log("sensor recordings will go to " + dir.string());
+                    log("sensor recordings will go to " + toUtf8(dir));
                 }
 #endif
                 break;
@@ -1203,8 +1286,18 @@ void EditorApp::drawUi() {
         pendingDialog_ = PendingDialog::None;
     }
 
+    // The Save As that the prompt's Save put up has closed: saved, the action
+    // goes ahead below; cancelled (or failed), the document is still dirty and
+    // the action is dropped rather than asked about again.
+    if (savingForPending_ && !(pendingDialog_ == PendingDialog::SaveAs && fileBrowser_.isOpen())) {
+        savingForPending_ = false;
+        if (document_.dirty()) pendingAction_ = PendingAction::None;
+    }
+
     // Unsaved-changes guard for New / Open / Quit.
-    if (pendingAction_ != PendingAction::None && document_.dirty() && !discardConfirmed_) {
+    if (savingForPending_) {
+        // Waiting on that Save As: raising the prompt again would close it.
+    } else if (pendingAction_ != PendingAction::None && document_.dirty() && !discardConfirmed_) {
         ImGui::OpenPopup("Unsaved changes");
     } else if (pendingAction_ != PendingAction::None) {
         const auto action = pendingAction_;
@@ -1233,6 +1326,8 @@ void EditorApp::drawUi() {
         ImGui::Spacing();
         if (ImGui::Button("Save", {110 * contentScale_, 0})) {
             saveScene();
+            // An untitled scene is asked where to go first.
+            savingForPending_ = pendingDialog_ == PendingDialog::SaveAs && fileBrowser_.isOpen();
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
@@ -1334,6 +1429,7 @@ void EditorApp::newScene() {
     // where it goes back to following whatever camera the scene brings.
     dockCamera_.reset();
     document_.newScene();
+    ++documentGeneration_;
     exampleSlug_.clear();
     buildTemplateScene();
     // A new document is a document: it renders the way the editor starts,
@@ -1403,6 +1499,7 @@ void EditorApp::openScene(const std::filesystem::path& path) {
     // Only now, on the way in: a failed open leaves the document (and so the
     // dock) exactly as it was.
     dockCamera_.reset();
+    ++documentGeneration_;
     exampleSlug_.clear();
     commands_.clear();
     logWarnings();
@@ -1411,9 +1508,9 @@ void EditorApp::openScene(const std::filesystem::path& path) {
     // editor before this one did.
     applyDocumentView();
     applyDocumentRender();
-    settings_.addRecentFile(path);
-    settings_.sceneDir = path.parent_path().string();
-    log("opened " + path.filename().string());
+    rememberRecent(settings_, path);
+    remember(settings_.sceneDir, path.parent_path());
+    log("opened " + toUtf8(path.filename()));
 }
 
 void EditorApp::openExample(const std::string& slug) {
@@ -1437,6 +1534,7 @@ void EditorApp::openExample(const std::string& slug) {
         return;
     }
     dockCamera_.reset();
+    ++documentGeneration_;
     exampleSlug_ = slug;
     commands_.clear();
     logWarnings();
@@ -1583,9 +1681,9 @@ void EditorApp::saveSceneAs(const std::filesystem::path& path) {
         return;
     }
     logWarnings();
-    settings_.addRecentFile(path);
-    settings_.sceneDir = path.parent_path().string();
-    log("saved " + path.filename().string());
+    rememberRecent(settings_, path);
+    remember(settings_.sceneDir, path.parent_path());
+    log("saved " + toUtf8(path.filename()));
 #ifdef __EMSCRIPTEN__
     // Written to the page's in-memory disk; the visitor's copy is the download.
     web::offerDownload(path);
@@ -1606,7 +1704,7 @@ void EditorApp::exportSceneJson(const std::filesystem::path& path) {
         return;
     }
     logWarnings();
-    log("exported " + path.filename().string());
+    log("exported " + toUtf8(path.filename()));
 #ifdef __EMSCRIPTEN__
     web::offerDownload(path);
 #endif
@@ -1646,15 +1744,15 @@ void EditorApp::unlinkSelectedAsset() {
     document_.setDirty(true);
 
     log("unlinked " + (selected->name.empty() ? selected->type() : selected->name) +
-        " from " + source.filename().string() + " - it will be written out in full");
+        " from " + toUtf8(source.filename()) + " - it will be written out in full");
 }
 
 void EditorApp::importModel(const std::filesystem::path& path) {
 
     // Loading happens on a worker so the UI never freezes; pollImports picks
     // the queue up, shows the toast and finalizes on the main thread.
-    importQueue_.push_back({path, {}, false});
-    log("import queued: " + path.filename().string());
+    importQueue_.push_back({path, {}, false, documentGeneration_});
+    log("import queued: " + toUtf8(path.filename()));
 }
 
 void EditorApp::pollImports(float dt) {
@@ -1667,6 +1765,11 @@ void EditorApp::pollImports(float dt) {
         auto entry = importQueue_.front();
         importQueue_.pop_front();
 
+        if (entry.generation != documentGeneration_) {
+            log("import dropped: " + toUtf8(entry.path.filename()) + " - the scene it was for was closed");
+            return;
+        }
+
         // A description that declares arguments cannot be expanded until someone
         // has said what they are — UR's ur_type defaults to a deliberately
         // invalid value so that an unanswered import fails loudly. Ask first,
@@ -1676,6 +1779,7 @@ void EditorApp::pollImports(float dt) {
             if (!declared.empty() && !options_.selfTest) {
                 argPrompt_ = std::make_unique<ArgPrompt>();
                 argPrompt_->path = entry.path;
+                argPrompt_->generation = entry.generation;
                 argPrompt_->values.resize(declared.size(), std::vector<char>(1024, '\0'));
                 argPrompt_->declared = std::move(declared);
                 return;
@@ -1692,6 +1796,7 @@ void EditorApp::pollImports(float dt) {
         activeImport_ = std::make_unique<ActiveImport>();
         activeImport_->path = path;
         activeImport_->args = std::move(entry.args);
+        activeImport_->generation = entry.generation;
         // Which backend, decided HERE on the main thread and captured by value:
         // the worker must not touch renderer_, and the splat import needs to
         // know because multi-level dynamic-LOD import is Vulkan-only (the GL
@@ -1763,6 +1868,13 @@ void EditorApp::pollImports(float dt) {
     const auto path = activeImport_->path;
     const auto elapsed = activeImport_->elapsed;
     const auto args = activeImport_->args;
+    // The import was asked for in a document that New or Open has replaced
+    // since: what it loaded belongs to no scene that is open.
+    if (activeImport_->generation != documentGeneration_) {
+        activeImport_.reset();
+        log("import dropped: " + toUtf8(path.filename()) + " - the scene it was for was closed");
+        return;
+    }
     std::shared_ptr<Object3D> group;
     std::string error;
     try {
@@ -1782,11 +1894,11 @@ void EditorApp::pollImports(float dt) {
     activeImport_.reset();
 
     if (!error.empty()) {
-        logError("import failed: " + path.filename().string() + " - " + error);
+        logError("import failed: " + toUtf8(path.filename()) + " - " + error);
         // A description says why it failed, down to the file and line, and the
         // console has already said it. A modal on top of that only asks for a
         // click before you can go and fix the thing it named.
-        if (!isDescription(path)) importError_ = path.filename().string() + "\n\n" + error;
+        if (!isDescription(path)) importError_ = toUtf8(path.filename()) + "\n\n" + error;
         return;
     }
 
@@ -1827,9 +1939,9 @@ void EditorApp::pollImports(float dt) {
         robot->showColliders(config.showColliders);
     }
 
-    group->name = ObjectFactory::uniqueName(document_.scene(), path.stem().string());
-    addObject(group, document_.scene(), "Import " + path.filename().string());
-    settings_.modelDir = path.parent_path().string();
+    group->name = ObjectFactory::uniqueName(document_.scene(), toUtf8(path.stem()));
+    addObject(group, document_.scene(), "Import " + toUtf8(path.filename()));
+    remember(settings_.modelDir, path.parent_path());
 
     char message[192];
     if (splatCloud) {
@@ -1837,14 +1949,14 @@ void EditorApp::pollImports(float dt) {
         // and "1 node" is the least informative thing that could be said about
         // a quarter of a million Gaussians.
         std::snprintf(message, sizeof(message), "Imported %s (%zu splats, SH degree %d, %.1fs)",
-                      path.filename().string().c_str(), splatCloud->splatCount(),
+                      toUtf8(path.filename()).c_str(), splatCloud->splatCount(),
                       splatCloud->data().shDegree, elapsed);
     } else if (dof > 0) {
         std::snprintf(message, sizeof(message), "Imported %s (%zu nodes, %zu joints, %.1fs)",
-                      path.filename().string().c_str(), nodes, dof, elapsed);
+                      toUtf8(path.filename()).c_str(), nodes, dof, elapsed);
     } else {
         std::snprintf(message, sizeof(message), "Imported %s (%zu nodes, %.1fs)",
-                      path.filename().string().c_str(), nodes, elapsed);
+                      toUtf8(path.filename()).c_str(), nodes, elapsed);
     }
     log(message);
     flashStatus(message);
@@ -1879,13 +1991,13 @@ void EditorApp::drawArgPrompt() {
         // Dismissed with Esc, which reads as Cancel — reopening it would make the
         // dialog impossible to get out of by the one key that always means "no".
         if (!ImGui::IsPopupOpen(title)) {
-            log("import cancelled: " + argPrompt_->path.filename().string());
+            log("import cancelled: " + toUtf8(argPrompt_->path.filename()));
             argPrompt_.reset();
         }
         return;
     }
 
-    ImGui::TextUnformatted(argPrompt_->path.filename().string().c_str());
+    ImGui::TextUnformatted(toUtf8(argPrompt_->path.filename()).c_str());
     ImGui::TextDisabled("%s", "Leave a field empty to use the file's own default.");
     ImGui::Spacing();
     ImGui::Separator();
@@ -1917,6 +2029,7 @@ void EditorApp::drawArgPrompt() {
         PendingImport entry;
         entry.path = argPrompt_->path;
         entry.argsResolved = true;
+        entry.generation = argPrompt_->generation;
         for (std::size_t i = 0; i < argPrompt_->declared.size(); ++i) {
             const std::string value = argPrompt_->values[i].data();
             if (value.empty()) continue;
@@ -1935,7 +2048,7 @@ void EditorApp::drawArgPrompt() {
     if (ImGui::Button("Cancel", {110 * contentScale_, 0})) {
         // Dropped, not failed: nobody asked for a robot built out of defaults
         // they just declined to accept, and an error modal would be a lie.
-        log("import cancelled: " + argPrompt_->path.filename().string());
+        log("import cancelled: " + toUtf8(argPrompt_->path.filename()));
         argPrompt_.reset();
         ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -2065,7 +2178,7 @@ void EditorApp::drawImportToast() {
     const float s = contentScale_;
 
     std::string text = activeImport_
-                               ? "Importing " + activeImport_->path.filename().string()
+                               ? "Importing " + toUtf8(activeImport_->path.filename())
                                : std::string("Import pending");
     if (activeImport_ && activeImport_->elapsed >= 1.f) {
         char suffix[32];
@@ -2120,7 +2233,7 @@ void EditorApp::setEnvironment(const std::filesystem::path& path, bool alsoBackg
         return;
     }
     if (!texture) {
-        logError("environment failed: " + path.filename().string());
+        logError("environment failed: " + toUtf8(path.filename()));
         return;
     }
 
@@ -2130,8 +2243,8 @@ void EditorApp::setEnvironment(const std::filesystem::path& path, bool alsoBackg
     environmentPath_ = path;
     environmentTexture_ = texture;
     document_.setDirty(true);
-    settings_.environmentDir = path.parent_path().string();
-    log("environment set from " + path.filename().string());
+    remember(settings_.environmentDir, path.parent_path());
+    log("environment set from " + toUtf8(path.filename()));
 }
 
 void EditorApp::clearEnvironment() {
@@ -2201,7 +2314,7 @@ void EditorApp::assignTextureToSelection(const std::filesystem::path& path) {
         return;
     }
 
-    const auto wanted = textureSlotFromFilename(path.stem().string());
+    const auto wanted = textureSlotFromFilename(toUtf8(path.stem()));
     auto match = std::find_if(slots.begin(), slots.end(),
                               [&wanted](const MaterialTextureSlot& slot) { return slot.name == wanted; });
 
@@ -2260,15 +2373,15 @@ void EditorApp::applyTextureToSlot(const std::filesystem::path& path,
         return;
     }
     if (!texture) {
-        logError("texture failed: " + path.filename().string());
+        logError("texture failed: " + toUtf8(path.filename()));
         return;
     }
 
     commands_.execute(std::make_unique<SetMaterialMapCommand>(
             *target.material, target.slot, target.setter, target.current, texture));
     document_.setDirty(true);
-    settings_.textureDir = path.parent_path().string();
-    log(target.slot + " set from " + path.filename().string() + note);
+    remember(settings_.textureDir, path.parent_path());
+    log(target.slot + " set from " + toUtf8(path.filename()) + note);
 }
 
 void EditorApp::assignScript(Object3D& object, const std::filesystem::path& path) {
@@ -2299,8 +2412,8 @@ void EditorApp::assignScript(Object3D& object, const std::filesystem::path& path
         log("script cleared on " + (object.name.empty() ? object.type() : object.name));
         return;
     }
-    settings_.scriptDir = path.parent_path().string();
-    log("script " + path.filename().string() + " attached to " +
+    remember(settings_.scriptDir, path.parent_path());
+    log("script " + toUtf8(path.filename()) + " attached to " +
         (object.name.empty() ? object.type() : object.name));
 }
 
@@ -2333,8 +2446,8 @@ void EditorApp::assignSound(Object3D& object, const std::filesystem::path& path)
         log("sound file cleared on " + (object.name.empty() ? object.type() : object.name));
         return;
     }
-    settings_.soundDir = path.parent_path().string();
-    log("sound " + path.filename().string() + " attached to " +
+    remember(settings_.soundDir, path.parent_path());
+    log("sound " + toUtf8(path.filename()) + " attached to " +
         (object.name.empty() ? object.type() : object.name));
 }
 
@@ -2966,7 +3079,7 @@ void EditorApp::savePrefab(Object3D& object, const std::filesystem::path& path) 
         return;
     }
     logWarnings();
-    log("saved prefab " + path.filename().string());
+    log("saved prefab " + toUtf8(path.filename()));
 #ifdef __EMSCRIPTEN__
     web::offerDownload(path);
 #endif
@@ -2996,13 +3109,13 @@ void EditorApp::addPrefab(const std::filesystem::path& path, Object3D& parent) {
     }
     if (!root) {
         if (error.empty()) error = "not a scene document";
-        logError("prefab failed: " + path.filename().string() + " - " + error);
-        importError_ = path.filename().string() + "\n\n" + error;
+        logError("prefab failed: " + toUtf8(path.filename()) + " - " + error);
+        importError_ = toUtf8(path.filename()) + "\n\n" + error;
         return;
     }
     for (const auto& warning : loader.warnings()) logWarn(warning);
 
-    const auto stem = path.stem().string();
+    const auto stem = toUtf8(path.stem());
 
     // Somebody picked a whole scene, which is a perfectly good prefab — it is
     // the same document — except that a Scene cannot be a child of one. Its
@@ -3027,7 +3140,7 @@ void EditorApp::addPrefab(const std::filesystem::path& path, Object3D& parent) {
     root->name = ObjectFactory::uniqueName(document_.scene(), root->name);
 
     addObject(root, parent, "Add Prefab " + root->name);
-    log("added prefab " + path.filename().string());
+    log("added prefab " + toUtf8(path.filename()));
 }
 
 void EditorApp::focusSelected() {
@@ -3300,7 +3413,7 @@ void EditorApp::startAudition(const Object3D& object) {
     try {
         auditionSound_ = std::make_unique<Audio>(*auditionListener_, file);
     } catch (const std::exception& e) {
-        logError("could not play " + file.string() + " (" + e.what() + ")");
+        logError("could not play " + toUtf8(file) + " (" + e.what() + ")");
         return;
     }
 
@@ -4591,7 +4704,7 @@ void EditorApp::handleFileDrop(const std::vector<std::string>& paths) {
             if (SogLoader::isSog(path)) {
                 importModel(path);
             } else {
-                logWarn("ignored dropped folder " + path.filename().string() +
+                logWarn("ignored dropped folder " + toUtf8(path.filename()) +
                     " - no meta.json or lod-meta.json, so it is not a splat scan");
             }
             continue;
@@ -4613,7 +4726,7 @@ void EditorApp::handleFileDrop(const std::vector<std::string>& paths) {
             if (auto* selected = selection_.get()) {
                 assignScript(*selected, path);
             } else {
-                logWarn("no selection to attach " + path.filename().string() + " to");
+                logWarn("no selection to attach " + toUtf8(path.filename()) + " to");
             }
         } else if (formats::isImage(extension)) {
             // Deferred: which slot this belongs in depends on where the cursor
@@ -4622,7 +4735,7 @@ void EditorApp::handleFileDrop(const std::vector<std::string>& paths) {
             // frame.
             pendingTextureDrops_.push_back(path);
         } else {
-            logWarn("ignored dropped file " + path.filename().string());
+            logWarn("ignored dropped file " + toUtf8(path.filename()));
         }
     }
 }

@@ -25,7 +25,9 @@ namespace threepp {
             float strokeMiterLimit;
             std::string fillRule;
             bool visibility = true;
-            float opacity;
+            // The element's opacity times that of every ancestor. It applies to
+            // fill and stroke alike: multiply it into fillOpacity and strokeOpacity.
+            float opacity = 1;
             std::optional<std::string> stroke;
             std::string id;
         };

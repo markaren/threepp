@@ -37,6 +37,7 @@
 bool ifSkinned(uint z)     { return (z & kInstFlagSkinned) != 0u; }
 bool ifDoubleSided(uint z) { return (z & kInstFlagDoubleSided) != 0u; }
 bool ifMoving(uint z)      { return (z & kInstFlagMoving) != 0u; }
+bool ifClusters(uint z)    { return (z & kInstFlagClusters) != 0u; }
 
 float ifShadingReactivity(uint z) {
     // kInstFlagSplat is the third source of the same meaning: a Gaussian-splat

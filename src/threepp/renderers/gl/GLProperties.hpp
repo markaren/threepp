@@ -6,6 +6,7 @@
 #include "threepp/constants.hpp"
 #include "threepp/scenes/Scene.hpp"
 
+#include "GLMorphTargets.hpp"
 #include "GLUniforms.hpp"
 #include "threepp/core/Uniform.hpp"
 #include "threepp/materials/Material.hpp"
@@ -13,6 +14,7 @@
 #include "threepp/textures/Texture.hpp"
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <unordered_map>
 
@@ -63,6 +65,10 @@ namespace threepp::gl {
         bool skinning{};
         bool vertexAlphas{};
 
+        // MORPHTARGETS_COUNT and the rest are defines too, and follow the
+        // geometry drawn.
+        MorphLayout morph{};
+
         bool needsLights{};
         bool receiveShadow{};
 
@@ -89,10 +95,12 @@ namespace threepp::gl {
         // renderer switches between while the material itself is unchanged:
         // the side (a transparent double-sided material draws every object
         // twice, back faces then front, and FLIP_SIDED / DOUBLE_SIDED are
-        // defines) and the output target (the colour space and the tone
+        // defines), the output target (the colour space and the tone
         // mapping are compiled in, so a frame that draws into a render target
         // and then to the screen alternates between two programs for every
-        // material). Each entry keeps the uniforms list built for its program,
+        // material) and the geometry's morph targets (meshes sharing a
+        // material may have different numbers of them). Each entry keeps the
+        // uniforms list built for its program,
         // so a switch is a swap. A resolve through getProgram builds the
         // parameters (with copies of both shader sources), the cache key and
         // the list, about 30 us: paid twice an object it made a 70-mesh HUD
@@ -104,12 +112,15 @@ namespace threepp::gl {
             GLProgram* program = nullptr;
             std::vector<UniformObject*> uniformsList;
         };
-        std::unordered_map<unsigned int, Variant> variants;
+        std::unordered_map<std::uint64_t, Variant> variants;
         std::optional<Side> currentSide;
 
-        static unsigned int variantKey(Side side, ColorSpace encoding, ToneMapping toneMapping) {
-            return (static_cast<unsigned int>(side) * 64u + static_cast<unsigned int>(encoding)) * 64u +
-                   static_cast<unsigned int>(toneMapping);
+        static std::uint64_t variantKey(Side side, ColorSpace encoding, ToneMapping toneMapping, const MorphLayout& morph) {
+            // stride is 0, 1 or 2, so it and the flag fit three bits
+            const std::uint64_t morphKey = static_cast<std::uint64_t>(morph.count) * 8u +
+                                           static_cast<std::uint64_t>(morph.stride) * 2u + (morph.normals ? 1u : 0u);
+            return ((morphKey * 64u + static_cast<std::uint64_t>(side)) * 64u + static_cast<std::uint64_t>(encoding)) * 64u +
+                   static_cast<std::uint64_t>(toneMapping);
         }
 
         unsigned int version{};

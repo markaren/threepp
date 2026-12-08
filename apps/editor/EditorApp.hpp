@@ -223,6 +223,12 @@ namespace threepp::editor {
         void frame(float dt);
         void drawUi();
         void updateWindowTitle();
+        // A frame threw: say so in the console and keep the editor running. The
+        // first time it happens to unsaved work, a copy of the document is
+        // written beside it (or beside the settings, untitled).
+        void frameFailed(const std::string& what);
+        std::string lastFrameFailure_;
+        bool recoveryWritten_ = false;
 
         // --- panels (apps/editor/panels/*.cpp) ------------------------------
         void drawMenuBar();
@@ -1332,6 +1338,13 @@ namespace threepp::editor {
         };
         ConveyorRadiusDrag radiusDrag_;
 
+        // A terrain slider held down: the terrain as the drag found it. The drag
+        // previews with no undo entry and its release records ONE from here
+        // (drawTerrainSection). shared_ptr so this header can leave the type
+        // incomplete.
+        struct TerrainDrag;
+        std::shared_ptr<TerrainDrag> terrainDrag_;
+
         // The splat-surface bake memo, shared between the play session and the
         // inspector's "Bake now" — which is why it is the APP's and not the
         // session's (see SplatSurfaceCache.hpp). shared_ptr so this header can
@@ -1538,6 +1551,10 @@ namespace threepp::editor {
         // "Discard" was answered for the pending action. The document is still
         // dirty: the action (or the file dialog Open puts up) may yet not happen.
         bool discardConfirmed_ = false;
+        // "Save" was answered for an untitled scene, so Save As is up: the
+        // pending action waits for it, runs once it has saved, and is dropped
+        // if it is cancelled.
+        bool savingForPending_ = false;
         // Which backend that Restart is for.
         bool pendingRestartVulkan_ = false;
         std::filesystem::path pendingPath_;
@@ -1582,6 +1599,10 @@ namespace threepp::editor {
         // The example the open document came from, while it has no file of its
         // own: a restart reopens it by slug.
         std::string exampleSlug_;
+        // Bumped whenever New or Open replaces the document. An import carries
+        // the value it was asked for under, and a result that arrives after a
+        // replacement is dropped rather than added to the wrong scene.
+        unsigned documentGeneration_ = 0;
         // The last environment File > Set Environment loaded. A document cannot
         // carry a float environment, so a restart passes the path along, but
         // only while the scene is still lit by that texture.
@@ -1720,6 +1741,7 @@ namespace threepp::editor {
             // What the arg prompt collected, kept so the RobotConfig written on
             // success records it and every later rebuild can reuse it.
             std::vector<std::pair<std::string, std::string>> args;
+            unsigned generation = 0;// documentGeneration_ when it was asked for
         };
         // A queued file, and the xacro arguments it is to be expanded with.
         // `argsResolved` separates "nobody has looked yet" from "looked, and the
@@ -1729,6 +1751,7 @@ namespace threepp::editor {
             std::filesystem::path path;
             std::vector<std::pair<std::string, std::string>> args;
             bool argsResolved = false;
+            unsigned generation = 0;
         };
         std::deque<PendingImport> importQueue_;
         std::unique_ptr<ActiveImport> activeImport_;
@@ -1743,6 +1766,7 @@ namespace threepp::editor {
             std::vector<xacro::ArgDecl> declared;
             std::vector<std::vector<char>> values;
             bool opened = false;
+            unsigned generation = 0;
         };
         std::unique_ptr<ArgPrompt> argPrompt_;
         // Transient status-bar message (import results and similar).

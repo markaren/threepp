@@ -135,6 +135,65 @@ TEST_CASE("a narrow position survives a transform") {
     CHECK_THAT(position[7], WithinAbs(1.f, 1e-4f));
 }
 
+// applyMatrix4 centres the new sphere on the box it has just computed instead
+// of building that box a second time; the result must not change.
+TEST_CASE("a transform leaves the bounding sphere computeBoundingSphere gives") {
+
+    for (auto geometry : {makeTriangle(), makeMorphingTriangle()}) {
+
+        geometry->rotateX(0.7f);
+        geometry->translate(0.25f, -1.5f, 3.f);
+
+        REQUIRE(geometry->boundingSphere.has_value());
+        const Sphere sphere = *geometry->boundingSphere;
+
+        geometry->computeBoundingSphere();
+        CHECK(sphere.center == geometry->boundingSphere->center);
+        CHECK(sphere.radius == geometry->boundingSphere->radius);
+    }
+}
+
+TEST_CASE("computeVertexNormals averages shared vertices and keeps soup corners flat") {
+
+    // A bent quad: two triangles sharing the edge 1-2.
+    auto indexed = BufferGeometry::create();
+    indexed->setAttribute("position", FloatBufferAttribute::create(
+                                              std::vector<float>{0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1}, 3));
+    indexed->setIndex(std::vector<unsigned int>{0, 1, 2, 2, 1, 3});
+    indexed->computeVertexNormals();
+
+    const auto* n = indexed->getAttribute<float>("normal");
+    REQUIRE(n);
+    REQUIRE(n->count() == 4);
+    // Vertex 0 is only in the flat first triangle.
+    CHECK_THAT(n->getZ(0), WithinAbs(1.f, 1e-6f));
+    // Vertices 1 and 2 average both faces, so they lean towards the bend.
+    CHECK(n->getZ(1) < 1.f);
+    CHECK_THAT(n->getX(1) * n->getX(1) + n->getY(1) * n->getY(1) + n->getZ(1) * n->getZ(1), WithinAbs(1.f, 1e-5f));
+
+    // The triangle soup gives each corner its own face normal.
+    auto soup = indexed->toNonIndexed();
+    soup->deleteAttribute("normal");
+    soup->computeVertexNormals();
+    const auto* s = soup->getAttribute<float>("normal");
+    REQUIRE(s);
+    REQUIRE(s->count() == 6);
+    CHECK_THAT(s->getZ(0), WithinAbs(1.f, 1e-6f));
+    CHECK_THAT(s->getZ(2), WithinAbs(1.f, 1e-6f));
+    CHECK(s->getX(3) == s->getX(5));
+    CHECK(s->getZ(3) == s->getZ(5));
+}
+
+TEST_CASE("normalizeNormals on a geometry without normals does nothing") {
+
+    auto geometry = BufferGeometry::create();
+    geometry->setAttribute("position", FloatBufferAttribute::create(std::vector<float>{0, 0, 0, 1, 0, 0, 0, 1, 0}, 3));
+
+    geometry->normalizeNormals();
+
+    CHECK_FALSE(geometry->hasAttribute("normal"));
+}
+
 // ---------------------------------------------------------------------------
 // copy and clone
 // ---------------------------------------------------------------------------

@@ -108,8 +108,7 @@ VulkanRenderer::Impl::MeshEntry VulkanRenderer::Impl::slotFreeEntry() {
             e.mesh = &tomb;
             e.instanceIndex = 0u;
             e.hidden = true;
-            e.lodExemptStatic = true;
-            e.lodGeomKey = tomb.geometry().get();
+            e.geomKey = tomb.geometry().get();
             std::memcpy(e.worldMatrix.data(), kIdentity16, 64);
             return e;
         }
@@ -692,8 +691,7 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
                 const EntrySpan& bsp = builtSpans[fl.builtSpan];
                 const MeshEntry& proto = built[bsp.first];
                 const MeshRows& r = meshRows.at(proto.mesh);
-                const LodGeomSel lodSel0 = r.rec ? selectLodGeom(*r.rec, 0) : LodGeomSel{};
-                const GeometryDesc gd = r.rec ? buildGeometryDesc(proto, *r.rec, lodSel0) : GeometryDesc{};
+                const GeometryDesc gd = r.rec ? buildGeometryDesc(proto, *r.rec) : GeometryDesc{};
                 // The walk's multiply, operand for operand (bit-identical rows).
                 const std::vector<float>* instArr = (fl.derive && bsp.inst) ? &bsp.inst->instanceMatrix()->array() : nullptr;
                 const Matrix4& meshWorld = *proto.mesh->matrixWorld;
@@ -1012,8 +1010,7 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
                 const EntrySpan& bs = d.spans[b];
                 const MeshEntry& proto = d.built[bs.first];
                 const BlasRecord* rec = slotRecordOf(proto);
-                const LodGeomSel lodSel0 = rec ? selectLodGeom(*rec, 0) : LodGeomSel{};
-                const GeometryDesc gd = rec ? buildGeometryDesc(proto, *rec, lodSel0) : GeometryDesc{};
+                const GeometryDesc gd = rec ? buildGeometryDesc(proto, *rec) : GeometryDesc{};
                 for (uint32_t j = 0; j < bs.count; ++j)
                     slotFillRow(size_t(places[b].dst) + j, d.built[size_t(bs.first) + j], rows[b].fp, rec, gd,
                                 rows[b].md, rows[b].stableId);
@@ -1511,7 +1508,7 @@ void VulkanRenderer::Impl::pumpHiddenAdmissions() {
                 THREEPP_CPUPROF("scene.E3_admitRows");
                 const Material* mat = m.material().get();
                 MaterialDesc md = buildMaterialDesc(m);// takes the prepared images
-                const GeometryDesc gd = buildGeometryDesc(entries[sp.first], rec, selectLodGeom(rec, 0));
+                const GeometryDesc gd = buildGeometryDesc(entries[sp.first], rec);
                 for (uint32_t i = sp.first; i < sp.first + sp.count; ++i) {
                     const uint32_t matIdx = matTableSlot(mat, md, m);
                     assignEntryGeom(i, gd, matIdx);
@@ -1573,16 +1570,6 @@ void VulkanRenderer::Impl::reapRetiredRecords(bool all) {
                     ++keep;
                     continue;
                 }
-                // A chain still landing: its batch was submitted ahead of a frame
-                // that has completed, so its fence has signalled; wait on it all
-                // the same before freeing what it builds into.
-                if (rec->lodLandingBatch != 0) {
-                    for (const auto& b : lodLanding_)
-                        if (b.id == rec->lodLandingBatch && b.fence != VK_NULL_HANDLE)
-                            check(vkWaitForFences(ctx->device(), 1, &b.fence, VK_TRUE, UINT64_MAX),
-                                  "wait auto-LOD batch of a retired record");
-                }
-                destroyBlasLodLevels(*rec);
                 destroyBlasRecord(*rec);
             }
             retiredRecords_.resize(keep);

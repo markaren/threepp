@@ -191,6 +191,10 @@ layout(set = 0, binding = 79) uniform sampler2DArray oceanWakeRipple;
 // point, taken once in main() (the fine cascade's slope) and used again by
 // shadeWater (the crest foam). 1 off the shallows.
 #include "ocean_shore_depth.glsl"
+#include "ocean_shore_wet.glsl"
+// Set round the water's bed ray: what it hits lies under the water, soaked
+// however high the ground there stands above the rest level.
+bool gWetSubmerged = false;
 vec3 gShoreGain = vec3(1.0);
 // ... and its bend (ocean_shore_depth.glsl): cascade 1's departure W - x at
 // the pixel's rest point, where its crests came from; the crest foam, laid
@@ -308,6 +312,9 @@ layout(set = 0, binding = 33, scalar) uniform FogUbo {
     vec3  hfTopOffset;   // wind drift and evolution, in noise-space units
     vec3  waterUp;       // the water's up in the world (the ocean mesh's +Y)
     vec3  waterX;        // ... and its x (the ocean mesh's +X)
+    float hfAir;         // (declared for the offsets; read from clouds.hfAir)
+    uvec2 shoreAddr;     // the ocean's shore depth (lo, hi), 0 = none: the ground
+    float shoreRestY;    // the sea wets (ocean_shore_wet.glsl), and its rest level
 } fog;
 
 // ── World-space irradiance probe grid (multi-bounce GI, on by default) ──────
@@ -416,9 +423,11 @@ layout(set = 0, binding = 77, rgba16f) uniform writeonly image2D demodColorImage
 // ALL scene point/spot lights (power-sorted, no 8-per-type cap) + per-cell
 // index lists over a 16×8×24 screen-tile × exponential-view-Z grid. The
 // analytic direct split below loops its own cell's lights instead of the UBO
-// arrays — the UBO's 8-per-type slots (the STRONGEST 8, same sort) remain the
-// source for every other consumer (reflection hits, GI rays, volumetric
-// beams, probes), where screen-space clusters can't apply.
+// arrays. The UBO's 8-per-type slots (the STRONGEST 8, same sort) remain the
+// source for the volumetric beams and the denoiser-off shade, and for traced
+// hits (reflections, GI rays) while no lit lamp is left out of them; past
+// that a hit reads its lamps from the buffer through the lamp grid, the same
+// lamps listed by world cell after the screen cells (hit_lamps.glsl).
 #include "cluster_lights.glsl"// ClusterLight, the grid shape, the Z ladder
 layout(set = 0, binding = 48, scalar) readonly buffer ClusterGridBuf { uint clusterGrid[]; };
 layout(set = 0, binding = 49, scalar) readonly buffer ClusterLightsBuf { ClusterLight clusterLights[]; };

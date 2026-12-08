@@ -80,7 +80,7 @@ namespace threepp::vulkan {
             VkDeviceSize       fogRange   = 0;
             VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;// shared scene TLAS (shadow + reflection rays)
             const VkBuffer*    materialBuf = nullptr;// [framesInFlight] MaterialDesc[] (emissive)
-            const VkBuffer*    geomDescBuf = nullptr;// [framesInFlight] GeometryDesc[] (reflection-hit normals/UVs; ringed for auto-LOD level switches)
+            const VkBuffer*    geomDescBuf = nullptr;// [framesInFlight] GeometryDesc[] (reflection-hit normals/UVs; ringed for lean patches)
             const VkDescriptorImageInfo* materialTex = nullptr;// bindless array (reflection-hit textures)
             uint32_t           materialTexCount = 0;          // == kMaxMaterialTextures
             const VkBuffer*    emissiveTriBuf = nullptr;// [framesInFlight] EmTri[] (emissive NEE)
@@ -329,6 +329,11 @@ namespace threepp::vulkan {
             // as the hit instead of alpha-testing its texels. The renderer's
             // default is off (LightingState); this field is filled every frame.
             bool indirectOpaqueCutouts = false;
+            // ClusterPass: pixels the raster surface of a virtualized mesh may sit off the triangles the rays trace (the
+            // BLAS keeps level 0); 0 = none, no cluster draw this frame. The shade casts the pixel's own ray over what that
+            // error may show to find the traced surface and shades (and draws) from where it meets it; a ray that meets
+            // none lifts the ray origins by 1.5 x that error (cluster_snap.glsl).
+            float lodTolerancePx = 0.f;
             // Float-bits of the pre-exposure baked into every sceneHdr store
             // (physical camera keeps 100k lux in fp16). 0x3F800000 = legacy 1.
             uint32_t preExpBits = 0x3F800000u;
@@ -386,7 +391,7 @@ namespace threepp::vulkan {
         // when lightCount == 0 (the shade's cluster loop is count-gated).
         void recordClusterBuild(VkCommandBuffer cb, uint32_t frame,
                                 uint32_t lightCount,
-                                uint32_t width, uint32_t height);
+                                uint32_t width, uint32_t height, bool lampGrid);
 
         // Froxel volumetric lighting: inject (per-froxel in-scatter — RT sun
         // shafts + clustered lights, temporal EMA) + integrate (front-to-back
@@ -430,9 +435,12 @@ namespace threepp::vulkan {
         // dispatch, with a compute→compute barrier after (the shade samples
         // rtao). Only dispatch when AO is enabled. width/height = the FULL
         // render extent (the shader derives half res).
+        // lodTolPx: what the shade has (DispatchParams::lodTolerancePx): the AO rays of a pixel drawn from a cluster cut
+        // start on the surface they are traced against, as the shade's do.
         void recordRtao(VkCommandBuffer cb, uint32_t frame,
                         uint32_t width, uint32_t height,
-                        uint32_t frameCounter, bool cutoutTest);
+                        uint32_t frameCounter, bool cutoutTest,
+                        float lodTolPx = 0.f);
 
         // Particle billboard lighting (particle_light.comp): one thread per
         // live overlay particle evaluates the deferred light field at the

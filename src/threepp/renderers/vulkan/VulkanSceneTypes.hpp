@@ -138,7 +138,7 @@ namespace threepp::vulkan::impl {
         bool     isVertexInterop = false;
         // Its material's displacementMap displaces the record's positions
         // (Impl::noteDisplacement): the slot paths decline it, the geometry-
-        // edit refresh rebuilds it whole, auto-LOD leaves it alone.
+        // edit refresh rebuilds it whole.
         bool     isDisplacementMapped = false;
         bool     isInstanced = false;// entry came from an InstancedMesh expansion
                                      // (the snapshot fast path recomputes its world
@@ -148,16 +148,6 @@ namespace threepp::vulkan::impl {
         //  lastVisibleEntries_, because the answer depends on WHICH CAMERA
         //  is asking and an entry is shared by all of them. Read it through
         //  viewCulled(i).)
-        // Automatic mesh LOD (setAutoLod): 0 == the geometry's own
-        // (finest) buffers; N>0 selects BlasRecord::lodLevels[N-1].
-        // Written once per frame by the LOD selection pass in
-        // ensureSceneBuilt and read verbatim by both buildIndirectDrawData
-        // (raster) and the TLAS instance fill — never re-derived. Carries
-        // hysteresis state across lean (snapshot-fast-path) frames since
-        // entries persist in lastVisibleEntries_; resets to 0 on a full
-        // re-expansion (rare, and the selection pass re-picks it that
-        // same frame anyway).
-        uint8_t  lodLevel    = 0;
         // Cutout ray distance (setCutoutRayDistance): this entry's cutout
         // material is forced opaque for rays, its bounds being farther from
         // the camera than the distance. Written by classifyCutoutFar (lean
@@ -169,33 +159,26 @@ namespace threepp::vulkan::impl {
         // rayCastShadow as the span resolves them): kRayShadow* bits, written by
         // classifyRayShadow, read by both TLAS fills (tlasRayMask, entryRayMask).
         uint8_t  rayShadowState = 0;
-        // Auto-LOD selection caches, derived ONCE at full expansion so the
-        // per-frame selection pass is pure float math — the uncached
-        // version paid a dynamic_cast + ancestor hash-walk + shared_ptr
-        // derefs PER ENTRY PER FRAME (~2-4 ms on 4k-entry scenes; measured
-        // as the whole feature's CPU cost on Bistro/fjord).
-        //   lodExemptStatic — mesh opted out (Object3D::autoLod == false,
-        //     e.g. TileTerrain tiles, which are their own LOD system) or
-        //     sits under a threepp::LOD subtree
-        //     (structure changes force a full expansion ⇒ can't go stale).
-        //   lodEmissive — cached MaterialWithEmissive cast (material
-        //     POINTER swaps force a full expansion). VALUES are read live
-        //     each frame, so an emissive that turns on later (dusk-driven
-        //     lantern intensity) exempts immediately, cast-free.
-        //   lodGeomKey — blasCache key (geometry pointer swaps force a
-        //     full expansion). Also the key the between-frame calls match a
+        // Per-mesh facts derived ONCE at full expansion, so the per-frame
+        // loops read them without a dynamic_cast or a shared_ptr deref per
+        // entry.
+        //   emissiveMat — cached MaterialWithEmissive cast (material
+        //     POINTER swaps force a full expansion). VALUES are read live,
+        //     so an emissive that turns on later (dusk-driven lantern
+        //     intensity) is picked up, cast-free.
+        //   geomKey — blasCache key (geometry pointer swaps force a full
+        //     expansion). Also the key the between-frame calls match a
         //     geometry's entries by, without following `mesh` (see
         //     VulkanRenderer::Impl::lastVisibleEntries_).
-        //   lodCenter/lodRadius — object-space bounding sphere; radius 0 ⇒
-        //     unknown ⇒ entry stays LOD0. lodSphereDirty re-derives it
-        //     after an in-place geometry edit (set by the geom-dirty
-        //     detection, consumed lazily by the next selection pass).
-        bool lodExemptStatic = false;
-        bool lodSphereDirty    = false;
-        const MaterialWithEmissive* lodEmissive = nullptr;
-        const BufferGeometry* lodGeomKey = nullptr;
-        float lodCenter[3] = {0.f, 0.f, 0.f};
-        float lodRadius = 0.f;
+        //   boundsCenter/boundsRadius — object-space bounding sphere;
+        //     radius 0 ⇒ unknown. boundsDirty: an in-place geometry edit
+        //     since the expansion (set by the geom-dirty detection); the
+        //     delta walk then records the node anew.
+        bool boundsDirty = false;
+        const MaterialWithEmissive* emissiveMat = nullptr;
+        const BufferGeometry* geomKey = nullptr;
+        float boundsCenter[3] = {0.f, 0.f, 0.f};
+        float boundsRadius = 0.f;
     };
 
     // ── Scene-structure SNAPSHOT (ensureSceneBuilt fast path) ────────────
@@ -401,10 +384,6 @@ namespace threepp::vulkan::impl {
         // span (set when a moved span writes real deltas; the next static
         // frame resets its blocks to identity once and clears this).
         bool motionNonIdentity = false;
-        // True while any entry in the span carries lodLevel > 0 — lets the
-        // auto-LOD selection (and the feature-off reset) skip the per-entry
-        // "snap back to 0" walk for spans that were never lifted off LOD0.
-        bool lodNonZero = false;
         // Span-wide world AABB: union of the entries' world bounding spheres,
         // recomputed whenever the span's matrices are refreshed. Lets the
         // frustum cull answer fully-inside / fully-outside once per span and
@@ -431,6 +410,10 @@ namespace threepp::vulkan::impl {
         float localCenter[3]{}, localHalf[3]{};
         float localRadius = 0.f;
         bool  localBoundsValid = false;
+        // A swaying span (InstancedMesh::sway, VulkanCoreSway.cpp): how far,
+        // in object units, its geometry can lean past those bounds. Every cull
+        // widens them by it; set and kept by syncSway, 0 on a span that stands.
+        float swayPad = 0.f;
         // Object3D::rayShadowDistance / rayShadowFrom as the mesh resolves them
         // (its own, else its nearest ancestor's; classifyRayShadow).
         float  rayShadowDist = 0.f;
@@ -568,6 +551,21 @@ namespace threepp::vulkan::impl {
     };
 
     struct OcclBitRange { uint32_t base; uint32_t capacity; };
+
+    // A run of the primary view's DrawInfo records that draw one cluster hierarchy this frame (virtualized
+    // geometry, ClusterPass): records [recordFirst, recordFirst + count), and the device addresses of the
+    // hierarchy's cluster headers and vertex ids. bucket: the cull mode's bucket (0 back, 1 front, 2 none).
+    struct ClusterRunSpec {
+        uint64_t clusterAddr = 0;
+        uint64_t indexAddr = 0;
+        uint32_t recordFirst = 0;
+        uint32_t count = 0;
+        uint32_t clusterCount = 0;
+        uint32_t bucket = 0;
+        uint32_t lod0Triangles = 0;// the hierarchy's level-0 triangles: what one instance keeps at most (tau 0)
+        uint32_t lod0Clusters = 0;
+        float bounds[4] = {0.f, 0.f, 0.f, 0.f};// the mesh's bounding sphere in object space: centre xyz, radius
+    };
 
     // Per-cull-mode dispatch span into indirectCmdBuffers[frame].
     struct DrawGroup {

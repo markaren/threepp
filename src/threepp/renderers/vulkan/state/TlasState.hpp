@@ -40,6 +40,11 @@ namespace threepp::vulkan::impl {
         std::vector<VkAccelerationStructureInstanceKHR> pendingTlasInstances_;
         bool pendingTlasRefit_ = false;
         bool pendingTlasFullBuild_ = false;
+        // A structure the TLAS references moved (a record turned dynamic and
+        // took new storage, or was rebuilt for vertex interop): the instances
+        // are refilled and the TLAS fully built, since an update may not
+        // re-reference a BLAS. Reset by ensureSceneBuilt.
+        bool blasRefsChanged_ = false;
 
         // ── Cutout ray distance (setCutoutRayDistance; 0 = off, the default) ─
         // Every BLAS is non-opaque so that a cutout caster's hits come back to
@@ -93,8 +98,6 @@ namespace threepp::vulkan::impl {
         // (ViewPrepScratch::shadowChunks). Definition moved to
         // VulkanViewContext.hpp.
         using ShadowChunk = vulkan::impl::ShadowChunk;
-        // The TLAS fill's per-chunk GeometryDesc dirty rows (same chunking).
-        std::vector<std::vector<uint32_t>> tlasChunkDirty_;
     };
 
 }// namespace threepp::vulkan::impl

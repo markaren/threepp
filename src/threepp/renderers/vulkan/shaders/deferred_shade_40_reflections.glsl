@@ -233,10 +233,11 @@ int gScoutWHits = 0;
 // Escape before any reflective bounce, handed back instead of shaded. When the
 // caller sets gTraceDeferMiss, a ray that leaves the scene with b == 0 adds
 // NOTHING for the environment and leaves its throughput in gTraceMissTput
-// (zero = it hit something, or never escaped), so the caller can put in a
-// lower-variance estimate of that environment term (envLobeGGX, which says
-// why). Pass-throughs (glass, cutouts) keep b == 0 and the ray's direction,
-// so a ray that escapes through a glass bowl is handed back too, tinted.
+// (zero = it hit something, or never escaped), so the caller can put in its
+// own: a lower-variance estimate of that environment term (envLobeGGX, which
+// says why), or, for a view through a surface, the background. Pass-throughs
+// (glass, cutouts) keep b == 0 and the ray's direction, so a ray that escapes
+// through a glass bowl is handed back too, tinted.
 bool gTraceDeferMiss = false;
 vec3 gTraceMissTput  = vec3(0.0);
 
@@ -592,7 +593,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
             // still shaded with the smooth normal, bent to the horizon of
             // the ray where it leans past it (N' = N - V (N.V - e), V = -d),
             // so the face's Fresnel and mirror stay continuous across it.
-            if (kOceanWaveReflect != 0u) {
+            if (kOceanWaveReflect != 0u && !gWetSubmerged) {
                 const GeometryDesc wg = geoms[hitId];
                 const uvec3 wi = gfetchTri(wg, primId);
                 PosBuf wp = PosBuf(wg.vertexAddress);
@@ -623,7 +624,9 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                     diveId = -1;
                 }
             }
-            o = o + d * (tHit + max(1e-3, tHit * 1e-4));
+            // (the water's own bed ray goes on from just past the sheet: at
+            // the waterline the ground lies under it by less than the step)
+            o = o + d * (gWetSubmerged ? tHit - 1e-3 + 2e-5 : tHit + max(1e-3, tHit * 1e-4));
             continue;
         }
 #if SCOUT_WATER == 8
@@ -928,7 +931,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
             }
         }
 
-        const vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo, hitDuvA, hitDuvB);
+        vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo, hitDuvA, hitDuvB);
         if (hm.roughness < 0.0) {// unlit hit
             radiance += tput * hitAlpha * hAlbedo;
             if (!passThrough) break;
@@ -954,6 +957,14 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         const vec3 hEmissive = hitTex(hm.emissiveTexIndex, hm.uvTransformEmissive, hitUv,
                                       hm.emissive * hm.emissiveIntensity, hitDuvA, hitDuvB);
         const vec3 hitP = o + d * tHit;
+        // The bed through the water and the shore in a reflection are as wet
+        // as the camera sees them (gbuffer.frag, ocean_shore_wet.glsl).
+        if (fog.shoreAddr != uvec2(0u) && hm.transmission <= 0.0) {
+            const vec3 wetP = gWetSubmerged ? vec3(hitP.x, min(hitP.y, fog.shoreRestY), hitP.z) : hitP;
+            const vec2 wet  = oceanShoreWet(packUint2x32(fog.shoreAddr), wetP, fog.shoreRestY);
+            // (the colour alone: a bed under water has no film to shine)
+            hAlbedo *= mix(1.0, kWetAlbedo, wet.x * (1.0 - hMetal));
+        }
         // First shaded (non-cutout, non-transparent) hit = the visible reflected
         // content; its distance sizes the denoiser's gloss-blur footprint, and its
         // MOVED flag tells the temporal accumulator to reset (moving reflection).
@@ -1093,6 +1104,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         // in one pattern for every pixel (sunShadowVis says why, and why solid
         // glass does not yet).
         gSunFixedPattern = gTraceAlongView && !cheapHits;
+        gShadingHit      = true;
         radiance += tput * hitAlpha * shadeDiffuseDirect(hitP, hitN, hitV, hAlbedo, hRough, hMetal,
                                               hEmissive * hEmScale,
                                               doShadows, hitDiffInd,
@@ -1103,6 +1115,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                                               /*cheapHit=*/cheapHits);// caller decides (see header comment)
         gHitClusterCell  = kNoClusterCell;
         gSunFixedPattern = false;
+        gShadingHit      = false;
 
         // Pass-through hit composited — carry the remainder on along the same
         // ray (or, through a solid, the bent one). No specular continuation
@@ -1245,21 +1258,60 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool glossy, vec
     const float NdotV = max(dot(hitN, V), 1e-4);
     const float k     = (rough + 1.0) * (rough + 1.0) / 8.0;
     const uint nLights = lights.dirCount + lights.pointCount + lights.spotCount;
-    const bool pickOne = nLights > 8u;
+    // With lamps past the UBO's lists the hit's lights are a selection out of
+    // the cluster buffer's, all of them (hit_lamps.glsl says why and how).
+    const bool allLamps = lampsPastUbo();
+    const bool selLamps = allLamps;
+    const bool pickOne  = !allLamps && nLights > 8u;
     float wL = 1.0;
     const uint pick = pickOne ? pickAnalyticLight(hitP, seed, wL) : 0xFFFFFFFFu;
+    HitLights sel = noHitLights();
+    if (selLamps) sel = pickHitLights(hitP, hitN, false, kGiHitLampExact, seed);
     for (uint i = 0u; i < lights.dirCount; ++i) {
         if (pickOne && i != pick) continue;
+        float wDir = wL;
+        if (selLamps) {
+            wDir = hitLightComp(sel, i);
+            if (wDir <= 0.0) continue;
+        }
         vec3        L   = normalize(lights.dirLights[i].direction);
         const vec3  leg = giSunLeg(hitP, L);
         const float ndl = dot(hitN, L);
         if (ndl <= 0.0) continue;
         const float vis = doShadows ? shadowVis(shadowOrig, L, 1e30) : 1.0;
-        const vec3  rad = lights.dirLights[i].color * (vis * wL * leg);
+        const vec3  rad = lights.dirLights[i].color * (vis * wDir * leg);
         lit += diff * ndl * rad;
         if (glossy) lit += evalLight(hitN, V, L, NdotV, F0, vec3(0.0), rough, 0.0, k, vec3(0.0), 0.0) * rad;
     }
-    for (uint i = 0u; i < lights.pointCount; ++i) {
+    // The selection's lamps: the spot loop below on the cluster record (a point
+    // light's cone term is exactly 1).
+    const uint lampCount = selLamps ? 4u : 0u;
+    for (uint ci = 0u; ci < lampCount; ++ci) {
+        uint  li    = ci;
+        float wLamp = 1.0;
+        if (selLamps) {
+            if (sel.comp[ci] <= 0.0 || sel.idx[ci] < lights.dirCount) continue;
+            li    = min(sel.idx[ci] - lights.dirCount, pc.clusterLightCount - 1u);
+            wLamp = sel.comp[ci];
+        }
+        vec3        toL  = clusterLights[li].position - hitP;
+        const float dist = length(toL);
+        if (dist < 1e-4 || lampPastReach(li, dist)) continue;
+        toL /= dist;
+        const float ndl = dot(hitN, toL);
+        if (ndl <= 0.0) continue;
+        const float spotAtten = smoothstep(clusterLights[li].cosAngleOuter, clusterLights[li].cosAngleInner,
+                                           dot(-toL, clusterLights[li].direction));
+        if (spotAtten <= 0.0) continue;
+        float atten = spotAtten / max(distFalloff(dist, clusterLights[li].decay), 0.01);
+        atten *= lightRangeWindow(dist, clusterLights[li].range);
+        if (atten <= 1e-6) continue;
+        const float vis = doShadows ? shadowVis(shadowOrig, toL, dist - 1e-2) : 1.0;
+        const vec3  rad = clusterLights[li].color * (atten * vis * wLamp);
+        lit += diff * ndl * rad;
+        if (glossy) lit += evalLight(hitN, V, toL, NdotV, F0, vec3(0.0), rough, 0.0, k, vec3(0.0), 0.0) * rad;
+    }
+    for (uint i = 0u; !allLamps && i < lights.pointCount; ++i) {
         if (pickOne && (lights.dirCount + i) != pick) continue;
         vec3        toL  = lights.pointLights[i].position - hitP;
         const float dist = length(toL);
@@ -1275,7 +1327,7 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool glossy, vec
         lit += diff * ndl * rad;
         if (glossy) lit += evalLight(hitN, V, toL, NdotV, F0, vec3(0.0), rough, 0.0, k, vec3(0.0), 0.0) * rad;
     }
-    for (uint i = 0u; i < lights.spotCount; ++i) {
+    for (uint i = 0u; !allLamps && i < lights.spotCount; ++i) {
         if (pickOne && (lights.dirCount + lights.pointCount + i) != pick) continue;
         vec3        toL  = lights.spotLights[i].position - hitP;
         const float dist = length(toL);

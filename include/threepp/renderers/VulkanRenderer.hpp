@@ -20,6 +20,7 @@
 #define THREEPP_VULKANRENDERER_HPP
 
 #include "threepp/cameras/LensDistortion.hpp"
+#include "threepp/cameras/SensorModel.hpp"
 #include "threepp/canvas/Canvas.hpp"
 #include "threepp/helpers/LidarTypes.hpp"
 #include "threepp/math/Quaternion.hpp"
@@ -112,6 +113,11 @@ namespace threepp {
         // Scene-only swapchain capture (post-TAA / pre-overlay) into a host-visible
         // staging buffer. readSceneRGBPixels() returns it without sprite/ImGui
         // overlays — what sensor pipelines need to avoid feedback-looping.
+        //
+        // Reading a rendered frame, here and below: inside canvas.animate()
+        // render() has only recorded it, so the read finishes the frame first.
+        // That ends it for this iteration: render a HUD or a scissored pane
+        // before the read (a later scene render() starts a new frame).
         void setSceneCaptureEnabled(bool enabled);
         [[nodiscard]] bool sceneCaptureEnabled() const;
         [[nodiscard]] std::vector<unsigned char> readSceneRGBPixels();
@@ -122,7 +128,8 @@ namespace threepp {
         // from the most recently rendered frame into `out` as its NATIVE GPU
         // format — no 8-bit swapchain round-trip, no id hashing — so ML / sensor
         // pipelines get lossless depth, normals, recoverable integer instance
-        // ids and motion vectors. Call after render().
+        // ids and motion vectors. Call after render(); inside canvas.animate()
+        // the read finishes the frame, as readRGBPixels() does.
         //
         // On success `out` is resized to width*height*bytesPerPixel (tightly
         // packed, row-major, top-left origin) and true is returned. Returns
@@ -428,7 +435,8 @@ namespace threepp {
         // This view's most recent frame as tightly-packed RGB8, row-major,
         // TOP-LEFT origin — the same convention as readRGBPixels (the Vulkan
         // readback is already top-down; there is no flip). Empty on an unknown
-        // handle. Reads the view's own colour image, never the swapchain.
+        // handle. Reads the view's own colour image, never the swapchain. Inside
+        // canvas.animate() it finishes the frame first, as readRGBPixels() does.
         [[nodiscard]] std::vector<unsigned char> readViewRGBPixels(uint32_t handle);
         // Pixel size of a view's output, as passed to addView. False if unknown.
         bool viewSize(uint32_t handle, int& width, int& height) const;
@@ -507,6 +515,11 @@ namespace threepp {
         // but nothing samples it as a light. Keyed by Object3D::id like the
         // ids above, so it may be called before the object is added; takes
         // effect on the next render. castsLight = true restores the default.
+        //
+        // Shadows are separate: an emissive surface casts ray shadows like any
+        // other, whatever this flag says. A lamp placed inside its own glowing
+        // housing (a bulb, a lantern) needs Object3D::setRayCastShadow(false)
+        // on the housing to shine out of it.
         void setEmissiveCastsLight(const Object3D& obj, bool castsLight);
 
         // ── GPU event camera (DVS) detector ───────────────────────────────
@@ -571,11 +584,6 @@ namespace threepp {
         // the rendered output replayable bit-for-bit across runs (raster AOVs
         // already are; the beauty frame additionally needs this because its
         // temporal-blend weights are otherwise functions of real frame time).
-        // While pinned, auto-LOD also waits for its background chains instead
-        // of taking whichever have finished, so a level switch lands on the
-        // same frame however busy the machine is; the wait is each chain's
-        // generation time, once per geometry (see setAutoLod and
-        // setReplayableLodSchedule, which turns that wait off).
         // Negative disables and returns to the wall clock (the default).
         // Sensor pipelines should drive this with the same sim clock that
         // stamps their measurements (see extras/sensors/Sensor.hpp).
@@ -613,7 +621,10 @@ namespace threepp {
         // the render extent), BEFORE bloom and the post composite touch it.
         // taa.input diverging while sceneHdr is exact indicts bloom/post;
         // sceneHdr diverging under --no-denoise indicts the shade dispatch
-        // itself. Full device sync per call — audit instrument, not capture.
+        // itself. With DLSS or FSR drawing and bloom on, the image holds the
+        // bloom's input after a frame instead: the upscaled picture, taken
+        // down to this extent. Full device sync per call — audit instrument,
+        // not capture.
         // sceneHdr shares its memory with images live outside the shade → post
         // stretch of the frame (the tail's scratch, the other frame-in-flight
         // slot's sceneHdr) and holds nothing after a frame: this returns false
@@ -945,18 +956,6 @@ namespace threepp {
         void setRestirDIEnabled(bool enabled);
         [[nodiscard]] bool restirDIEnabled() const;
 
-        // Normal-map vMF/Toksvig specular AA (deferred G-buffer raster path).
-        // Recovers the normal-map minification variance already baked into a filtered
-        // (mip/trilinear) tap's shortened vector length and folds it into the
-        // G-buffer roughness BEFORE the geometric spec-AA pass reads it, so
-        // a high-frequency normal map shading a rough dielectric doesn't
-        // moire/shimmer under TAA jitter at a distance. No-op at mip 0
-        // (nLen ~= 1) and inert on materials without a normal map. ON by
-        // default (strictly-better, no-op-when-unused); setter is a manual
-        // override / debug escape.
-        void setNormalMapToksvig(bool enabled);
-        [[nodiscard]] bool normalMapToksvig() const;
-
         // Stochastic tiling of the detail and terrain-band layers
         // (MaterialWithDetailMap, MaterialWithTerrainMaps): give each lattice
         // vertex its random offset from an exact integer hash. The default float
@@ -998,63 +997,6 @@ namespace threepp {
         // keeps the drawn depth whatever this says. OFF by default.
         void setOverlayDepthFromGbuffer(bool enabled);
         [[nodiscard]] bool overlayDepthFromGbuffer() const;
-
-        // ── Automatic mesh LOD (ON by default) ────────────────────────────
-        // Per-geometry chains of simplified INDEX buffers (vertex positions/
-        // normals/UVs untouched — index-only), generated in the background
-        // with meshoptimizer and selected per-entry per-frame by projected
-        // screen-space error (sub-pixel at the switch, so transitions are
-        // invisible). Consumed identically by the raster G-buffer and the
-        // ray-tracing TLAS. This is a PERFORMANCE feature for geometry-bound
-        // scenes (measured: fjord flythrough +32% FPS, per-pixel-bound
-        // Bistro neutral) — measurement showed it does NOT meaningfully
-        // reduce TAA edge shimmer (that is sub-pixel coverage + the 1-spp
-        // shading floor, not triangle density).
-        // Exempt (always LOD0): skinned/displaced/grass/morphed/tet meshes,
-        // overlay/particle entries, emissive materials, meshes with
-        // Object3D::autoLod == false (self-managed LOD — TileTerrain sets it
-        // on its quadtree tiles), and anything under a manual threepp::LOD
-        // node (its levels are hand-authored already).
-        // setAutoLod(false) is the manual override / debug escape. Toggle
-        // semantics: takes effect at the next render() (every entry snaps
-        // back to full detail on disable); generated chains and in-flight
-        // background jobs are KEPT across a disable/enable cycle (results are
-        // geometry-version-guarded, so nothing stale is ever consumed), and
-        // autoLodStats() reflects the most recent render, not the setter.
-        // On the wall clock a chain becomes selectable whenever its job
-        // finishes, so the frame it lands on varies with machine load; with
-        // the clock pinned (setSimTime) the frame loop waits for the job and
-        // that frame is fixed.
-        void setAutoLod(bool enabled);
-        [[nodiscard]] bool autoLod() const;
-
-        // The replayable auto-LOD schedule; on by default. With the clock
-        // pinned (setSimTime) the frame loop waits for each chain job it has
-        // queued, up to its per-frame budget, so the frame a chain lands on
-        // is a function of the scene and a replayed run switches level on
-        // the same frame (films, image comparisons and the golden tests rely
-        // on it). The cost is each chain's generation time, paid inside
-        // render() on the frames the chains land: a game that pins the clock
-        // for its TAA and animation timing gets it as hitches while the
-        // scene's chains are made (the dune buggy's race start: 33 of its
-        // first 60 frames over 16.7 ms, one of ~600 ms). Off, a pinned clock
-        // lands chains as the wall clock does, whenever the worker has them:
-        // nothing waits, and the frame a level switch lands on varies with
-        // machine load. Everything else setSimTime pins is unchanged. No
-        // effect on the wall clock, which never waits. Takes effect at the
-        // next render().
-        void setReplayableLodSchedule(bool enabled);
-        [[nodiscard]] bool replayableLodSchedule() const;
-
-        // Auto-LOD screen-space error budget τ, in RENDER-scale pixels.
-        // Selection picks the coarsest level whose projected simplification
-        // error stays under τ (hysteresis raises a level only under 0.8·τ).
-        // Default 0.75 px — validated visually lossless under TAA. Raising
-        // it is the perf lever: 1.5-2 px trades (mostly sub-animation-noise)
-        // silhouette error for triangle throughput in geometry-bound scenes.
-        // Clamped to [0.1, 8]; takes effect at the next render().
-        void setAutoLodError(float px);
-        [[nodiscard]] float autoLodError() const;
 
         // Cutout ray distance, in world units; 0 (the default) is off.
         // A shadow ray that crosses an alpha-cutout surface (a leaf card, a
@@ -1122,27 +1064,6 @@ namespace threepp {
         void setCountRays(bool on);
         [[nodiscard]] bool countRays() const;
 
-        // Debug/harness stats snapshot from the last render()'s LOD
-        // selection pass. entriesPerLevel[0] is LOD0 (unsimplified); [1..4]
-        // are the generated chain levels; [5] is a defensive catch-all
-        // beyond the 4-level cap (should always read 0).
-        struct AutoLodStats {
-            uint32_t entriesPerLevel[6] = {};
-            uint64_t indexBytes = 0;// resident LOD index-buffer bytes (all levels, all geometries)
-            uint64_t blasBytes  = 0;// resident LOD BLAS storage bytes
-            uint32_t chainsReady  = 0;// unique geometries with a finalized chain
-            uint32_t chainsQueued = 0;// unique geometries with a chain job in flight
-            // Triangles the primary view's G-buffer draw list submitted last
-            // frame, each entry at the level selected for it (before GPU
-            // occlusion culling): what a chain saves the raster.
-            uint64_t trianglesDrawn = 0;
-            // Wall time render() has spent waiting for the chain worker, in
-            // ms, cumulative since construction: the replayable schedule's
-            // cost (setReplayableLodSchedule). Always 0 on the wall clock.
-            double drainWaitMs = 0.0;
-        };
-        [[nodiscard]] AutoLodStats autoLodStats() const;
-
         // Debug/harness stats for the graduated per-frame dynamic-geometry
         // path (a plain mesh whose attributes are rewritten + needsUpdate()ed
         // every frame graduates to a frame-cb BLAS refit after a short dirty
@@ -1154,8 +1075,8 @@ namespace threepp {
             uint64_t refitsRecorded = 0;// BLAS ops recorded into frame command buffers
             uint64_t fullRebuilds = 0;  // of those, periodic MODE_BUILD rebalances
             // Device-wide waits the in-place refresh took: only an edit of a
-            // record with an auto-LOD chain (and its prevVertex settle) still
-            // drains; every other edit records into the frame command buffer.
+            // record without normals (and its prevVertex settle) drains;
+            // every other edit records into the frame command buffer.
             uint64_t drains = 0;
             // GrassMesh wind deforms (with their BLAS refits) recorded: one per
             // shown field per frame within its distance gate; a hidden field
@@ -1223,6 +1144,10 @@ namespace threepp {
             uint64_t slotPoolGrowths = 0;
             // The entries the slot pool holds now (see reserveEntrySlots).
             uint32_t slotCapacity = 0;
+            // The rows of the scene's entry list now (one per mesh, one per
+            // InstancedMesh instance, free slots included), overlay meshes and
+            // particle sprites aside.
+            uint32_t entries = 0;
             // Records of geometries and images of textures that died, retired
             // by a slot edit (the structural rebuild prunes its own): what a
             // streamed world frees as it drops content.
@@ -1344,6 +1269,15 @@ namespace threepp {
         // readback and OpenCV, so these drop straight into a projectPoints /
         // undistort call.
         //
+        // Pixel CENTRES sit on integer coordinates, as in OpenCV and as in the
+        // AOV arrays: array[row][col] is the pixel centred on (u, v) = (col, row),
+        // the top-left pixel covers [-0.5, 0.5] and the image spans
+        // [-0.5, W - 0.5]. A centred camera therefore has cx = (W - 1) / 2 and
+        // cy = (H - 1) / 2, not W / 2 and H / 2. Formats that count from the
+        // image's top-left EDGE instead (COLMAP, nerfstudio / NeRF
+        // transforms.json, 3D Gaussian splatting: pixel i centred on i + 0.5)
+        // want cx + 0.5 and cy + 0.5. fx and fy do not depend on the origin.
+        //
         // There is no setter: the sensor and lens live on the camera, where
         // threepp already models them — set a real camera the real way,
         //   cam.filmGauge = 6.3f;        // sensor WIDTH in mm (1/2.3")
@@ -1353,11 +1287,9 @@ namespace threepp {
         // gauge, so exposure, framing and defocus finally share one sensor.
         //
         // Valid after the first render(); zero-sized before it.
-        struct CameraIntrinsics {
-            float fx = 0.f, fy = 0.f;// focal length in pixels
-            float cx = 0.f, cy = 0.f;// principal point in pixels, top-left origin
-            uint32_t width = 0, height = 0;
-        };
+        // (threepp::CameraIntrinsics, cameras/SensorModel.hpp: GLRenderer
+        // reports the same struct through the same formula.)
+        using CameraIntrinsics = threepp::CameraIntrinsics;
         [[nodiscard]] CameraIntrinsics cameraIntrinsics() const;
 
         // ── Lens distortion ──────────────────────────────────────────────
@@ -1462,19 +1394,113 @@ namespace threepp {
         // not producing.
         //
         // OFF by default — zero cost, output unchanged.
-        struct SensorNoise {
-            bool  enabled = false;
-            float fullWellElectrons = 20000.f;      // saturation capacity
-            float readNoiseElectrons = 3.0f;        // RMS floor
-            float darkCurrentElectronsPerSec = 5.0f;// × the exposure time
-            float prnuPercent = 0.5f;               // fixed-pattern gain sigma, %
-            uint32_t seed = 1u;
-        };
+        // Members (cameras/SensorModel.hpp, shared with GLRenderer):
+        //   enabled = false, fullWellElectrons = 20000 (saturation capacity),
+        //   readNoiseElectrons = 3 (RMS floor), darkCurrentElectronsPerSec = 5
+        //   (× the exposure time), prnuPercent = 0.5 (fixed-pattern gain
+        //   sigma, %), seed = 1.
+        using SensorNoise = threepp::SensorNoise;
         void setSensorNoise(const SensorNoise& noise);
         [[nodiscard]] SensorNoise sensorNoise() const;
         // Restart the noise sequence (call on episode reset so two episodes
         // with the same seed produce the same frames).
         void resetSensorNoise();
+
+        // ── Vignetting ───────────────────────────────────────────────────
+        // The light a real camera collects falls off toward the frame edge,
+        // for two separate reasons, and a detector trained only on evenly lit
+        // synthetic frames has never seen either:
+        //
+        //   * NATURAL vignetting, the cos^4 law: a ray theta off the optical
+        //     axis meets an aperture foreshortened by cos(theta), travels
+        //     1/cos(theta) farther (cos^2 by the inverse square), and lands
+        //     on the sensor at an angle (another cos). A 70 degree lens on a
+        //     4:3 sensor loses two thirds of the light in its corners.
+        //     `natural` weights it: 1 is the physical law, 0 turns it off.
+        //   * MECHANICAL vignetting: the lens barrel and hood clip the
+        //     oblique bundles. Nothing is lost inside `radius` (0..1 of the
+        //     distance from the principal point to the farthest corner), and
+        //     the loss grows smoothly to `mechanical` (0..1) at that corner.
+        //
+        //   V = mix(1, cos^4(theta), natural) * (1 - mechanical * smoothstep(radius, 1, rho))
+        //
+        // Applied in LINEAR light, before the sensor noise, as on a real
+        // sensor: the dimmer corner collects fewer electrons, so it carries
+        // relatively more shot noise. theta is the angle at which the pixel
+        // sees the exit pupil, taken at the focal length:
+        //   tan^2(theta) = ((x - cx) / fx)^2 + ((y - cy) / fy)^2
+        // in cameraIntrinsics() terms. That image-side angle is what the
+        // cos^4 law is about, so it is the same for every lens model, the
+        // distorted and the fisheye included. The labels need no change:
+        // vignetting moves no pixel.
+        //
+        // OFF by default — zero cost, output unchanged.
+        // Members (cameras/SensorModel.hpp, shared with GLRenderer):
+        //   enabled = false, natural = 1 (weight of the cos^4 law, 0..1),
+        //   mechanical = 0 (fraction lost at the corner, 0..1), radius = 0.5
+        //   (normalised radius where that loss begins, 0..1).
+        using Vignetting = threepp::Vignetting;
+        void setVignetting(const Vignetting& vignetting);
+        [[nodiscard]] Vignetting vignetting() const;
+
+        // ── Lateral chromatic aberration ─────────────────────────────────
+        // A real lens focuses each wavelength at a slightly different
+        // magnification, so off-axis edges grow red and blue fringes that
+        // widen toward the frame edge (lateral, or transverse, CA). The red
+        // and blue images are magnified about the principal point by
+        // (1 + red) and (1 + blue) relative to green; typical lenses sit
+        // around +-0.001..0.004. Composes with the lens distortion (each
+        // channel is distorted from its own magnified position) and the
+        // fisheye.
+        //
+        // GREEN IS UNTOUCHED, bit for bit. The AOV labels follow green, the
+        // channel a Bayer sensor samples twice as densely and the one a
+        // luminance edge sits on, so the readback needs no change.
+        //
+        // OFF by default — zero cost, output unchanged.
+        // Members (cameras/SensorModel.hpp, shared with GLRenderer):
+        //   enabled = false, red = 0, blue = 0 (magnification relative to
+        //   green, minus 1).
+        using ChromaticAberration = threepp::ChromaticAberration;
+        void setChromaticAberration(const ChromaticAberration& aberration);
+        [[nodiscard]] ChromaticAberration chromaticAberration() const;
+
+        // ── Rolling shutter ──────────────────────────────────────────────
+        // A CMOS sensor reads its rows one after another, so each row sees
+        // the scene at a slightly different time: a passing car leans, a
+        // spinning propeller bends, a camera panning fast shears the world.
+        // `readout` is the time to scan all rows as a fraction of the frame
+        // interval (0 = a global shutter). Row y is read at
+        //   tau(y) = (y / (H - 1) - 0.5) * readout   frame intervals,
+        // so the middle row is the rendered instant.
+        //
+        // An APPROXIMATION from one rendered frame and its motion vectors:
+        // each pixel gathers from where its surface was, tau(y) earlier or
+        // later, along that surface's motion. Exact for a surface moving
+        // uniformly over a frame; at an occlusion edge the background a row
+        // should reveal was never rendered, so it is borrowed from nearby
+        // background (a short tear), and motion is linear within the frame
+        // (a propeller's bend is right to first order). The gather searches
+        // about 32 render pixels for a moving surface, so a displacement
+        // beyond that (|motion| * readout / 2 at the top and bottom rows)
+        // leaves that edge where it was rendered. The sky carries no motion
+        // vectors, so it does not shear under a camera pan.
+        //
+        // The labels follow: readGBufferAOV applies the same displacement to
+        // every AOV (nearest sampling), so ids and depth stay on the pixels
+        // they describe. Not applied to the fisheye (LensModel::Fisheye):
+        // its side views have their own motion vectors, which the gather
+        // does not consult; a warning says so once. The zero-copy frame
+        // exports (enableFrameInterop) carry the AOVs as rendered, without
+        // the displacement: matched labels come from the host readback.
+        //
+        // OFF by default — zero cost, output unchanged.
+        struct RollingShutter {
+            bool  enabled = false;
+            float readout = 1.f;// row scan time, in frame intervals; 0 = global shutter
+        };
+        void setRollingShutter(const RollingShutter& shutter);
+        [[nodiscard]] RollingShutter rollingShutter() const;
 
         // ── Physical light units ─────────────────────────────────────────
         // When enabled, analytic light intensities are photometric:
@@ -1717,11 +1743,13 @@ namespace threepp {
         // Rows are TIGHTLY PACKED (bufferRowLength 0), row-major, top-left
         // origin — an export is exactly width*height*bytesPerPixel of image,
         // and `sizeBytes` is the ALLOCATION size, which the driver may round up
-        // past that. No conversion, no tonemapping, no lens warp: the AOV
-        // HOST readback warps its output when a lens is set (readViewGBufferAOVs)
-        // and this path deliberately does not, because the warp is a CPU
-        // resample. Exports carry the pinhole G-buffer; a lensed pipeline that
-        // needs matched labels stays on the host path.
+        // past that. No conversion, no tonemapping, no lens warp and no
+        // rolling-shutter displacement: the AOV HOST readback warps its output
+        // when a lens or a rolling shutter is set (readViewGBufferAOVs) and
+        // this path deliberately does not, because the warp is a CPU
+        // resample. Exports carry the pinhole G-buffer as rendered; a lensed
+        // or rolling-shutter pipeline that needs matched labels stays on the
+        // host path.
         enum class FrameChannel { Color, Depth, Normal, Motion, Ids, Albedo, SplatDepth };
 
         struct FrameInteropExport {
@@ -1744,9 +1772,10 @@ namespace threepp {
         // extension — in which case one line says so on stderr and the fallback
         // is the readGBufferAOVs host path everyone already has.
         //
-        // Re-enabling a view that is already armed replaces its channel set and
-        // returns fresh handles for the SAME allocations (Windows) or freshly
-        // minted fds (POSIX), so a consumer may re-import without a disable.
+        // The buffers hold zeros until the next render() copies into them.
+        //
+        // Re-enabling a view that is already armed frees its buffers and makes
+        // new ones: release the old imports first, then import the new handles.
         //
         // Import the handles once with CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32 /
         // _OPAQUE_FD and CUDA_EXTERNAL_MEMORY_DEDICATED (the exports are
@@ -1757,7 +1786,8 @@ namespace threepp {
         // Release this view's exports. Windows NT handles are closed here, so
         // the consumer must have released its imports FIRST — freeing the
         // Vulkan allocation under a live CUDA mapping reports as nothing at all.
-        // Unknown or unarmed handles are a no-op.
+        // Unknown or unarmed handles are a no-op. Inside canvas.animate() it
+        // finishes the open frame first: that frame copies into these buffers.
         void disableFrameInterop(uint32_t viewHandle);
 
         // Is this view's frame interop still armed? The one way a consumer
@@ -1772,7 +1802,9 @@ namespace threepp {
         // VkQueue signal fences in submission order, so retiring the last frame
         // retires every earlier one too. The frame loop waits the same fence
         // again later, and a fence wait is idempotent, so this costs nothing
-        // beyond the wait itself. Returns false before the first frame.
+        // beyond the wait itself. Returns false before the first frame. Inside
+        // canvas.animate() the frame render() recorded is not submitted yet, so
+        // with anything armed this finishes it first (a read, as above).
         bool syncFrameInterop();
 
         // ── Sync contract (the mirror of enableVertexInterop's) ──────────────
@@ -2046,9 +2078,8 @@ namespace threepp {
         // under the OS's GPU timeout (about 2 s on Windows), so raise the
         // per-frame count with the extent in mind: 32 at 1080p is ~0.3 s.
         //
-        // The picture converges only over a still scene: pin the sim time,
-        // keep the camera and the lights where they are, and turn auto-LOD
-        // off (a level switch mid-session changes what the rays hit). A
+        // The picture converges only over a still scene: pin the sim time and
+        // keep the camera and the lights where they are. A
         // change of the render extent restarts the accumulation (with no
         // extent of the session's own). The samples average over whatever
         // the scene does between render() calls, so motion blur is the
@@ -2230,6 +2261,9 @@ namespace threepp {
             // and the lamps' maps, rasterised. 0 in the other modes. The
             // primary view's; a secondary view's pass is in gpuTotalMs.
             float shadowMapsMs    = 0.f;
+            // Virtualized geometry: the cluster cull, the triangle expansion and the draw commands (the pass
+            // ahead of the G-buffer; the cluster draws themselves are in rasterGbufMs). 0 without virtualized meshes.
+            float clusterCullMs   = 0.f;
             // GPU execution SPAN of the whole submitted command buffer — not a sum
             // of the fields above, and not busy time. It covers the passes that
             // have no timestamp bracket at all (skinned/tet/grass deformers,
@@ -2696,9 +2730,8 @@ namespace threepp {
         // meshes from the world matrices the expansion above produced, instead
         // of the CPU writing one per visible instance every frame the camera or
         // the instances move. Stage 2 of plans/gpu-driven-instances.md. Takes
-        // the primary view's static InstancedMeshes (LOD crossfades and auto-LOD
-        // chains included: each instance draws the level the CPU selected for
-        // it), on frames without occlusion culling; the rest stays on the CPU.
+        // the primary view's static InstancedMeshes (LOD crossfades included),
+        // on frames without occlusion culling; the rest stays on the CPU.
         // OFF by default; needs setGpuInstanceExpansion(true).
         void setGpuDrawGeneration(bool enabled);
         [[nodiscard]] bool gpuDrawGeneration() const;
@@ -2711,7 +2744,6 @@ namespace threepp {
         void setGpuDrawGenerationCheck(bool keep);
         struct DrawGenCheck {
             std::size_t spans              = 0;// instanced spans written by compute
-            std::size_t lodSpans           = 0;// ... of them with an auto-LOD chain
             std::size_t records            = 0;// their records
             std::size_t drawInfoMismatches = 0;// visible instances whose DrawInfo differs
             std::size_t cmdMismatches      = 0;// commands that differ (vertex range, instance, record)
@@ -2719,13 +2751,74 @@ namespace threepp {
         };
         bool drawGenCheck(DrawGenCheck& out);
 
+        // ── Virtualized geometry ──────────────────────────────────────────────
+        // Static opaque meshes (and instanced meshes) with enough triangles are cut into clusters of at most 128
+        // triangles with a hierarchy of simplified levels above them (utils/ClusterBuilder.hpp), built on worker
+        // threads from the geometry's host arrays, and the PRIMARY view draws, per frame, the clusters in its
+        // frustum at the level whose error is at most setVirtualizedErrorPx pixels (cluster_cull.comp): the
+        // triangles drawn follow the pixels, not the triangles in the scene. Until a mesh's hierarchy is built it
+        // draws the ordinary way, and the swap happens between frames. Secondary views, sensors, shadow maps and all
+        // rays keep the full-resolution mesh, so what a ray hits is what the screen shows to within the error.
+        // With occlusion culling the clusters are drawn in its first phase (the depth it tests the rest against holds
+        // them); overlays (lines, sprites, overlay meshes) are tested against the G-buffer's depth. Not used with
+        // the GPU draw generation (setGpuDrawGeneration); a frame drawn the ordinary way for that, or for another
+        // reason, is counted in VirtualizedStats::standardFrames.
+        //
+        // On by default; false draws every mesh from its own triangles, as without it.
+        void setVirtualizedGeometry(bool enabled);
+        [[nodiscard]] bool virtualizedGeometry() const;
+        // Colours every triangle the primary view draws, its own colour, in place of the materials' albedo; the
+        // lighting stays. For looking at what is drawn: a virtualized mesh shows the clusters' triangles, any other
+        // mesh its own. Off by default.
+        void setTriangleView(bool enabled);
+        [[nodiscard]] bool triangleView() const;
+        // The error a drawn cluster may show, in pixels; 0 draws level 0 only (the triangles of the mesh itself).
+        void setVirtualizedErrorPx(float px);
+        [[nodiscard]] float virtualizedErrorPx() const;
+        // A mesh takes part when its triangles times its instances reach this (and it has at least 256).
+        void setVirtualizedMinTriangles(std::uint32_t triangles);
+        [[nodiscard]] std::uint32_t virtualizedMinTriangles() const;
+        // Where finished hierarchies are kept between runs (one file per content hash, builder version and parameters;
+        // a scene that comes back finds its hierarchies in milliseconds instead of building them). The user cache dir
+        // by default; "" turns the cache off. Applies to hierarchies started afterwards.
+        void setVirtualizedCacheDir(const std::string& dir);
+        [[nodiscard]] std::string virtualizedCacheDir() const;
+        // The most the cache directory keeps, in MB (default 4096; 0 = no limit): when a hierarchy is written, and
+        // when the directory is first used, the cache's oldest files are deleted until the rest fit (a file read
+        // counts as new). A hierarchy is written once it has landed, never when the geometry was edited under its
+        // build.
+        void setVirtualizedCacheLimitMb(std::uint32_t mb);
+        [[nodiscard]] std::uint32_t virtualizedCacheLimitMb() const;
+        // Block until every hierarchy being built has landed (and the draw uses it): for tests and films, which want
+        // the same picture every run. A frame never waits on its own.
+        void waitForVirtualization();
+        struct VirtualizedStats {
+            std::uint32_t hierarchiesBuilt = 0;     // landed so far
+            std::uint32_t hierarchiesInFlight = 0;
+            std::uint32_t hierarchiesFailed = 0;
+            std::uint32_t cacheHits = 0;            // of the landed ones, how many came from the disk cache
+            std::uint32_t meshesDrawn = 0;          // spans drawn from clusters last frame
+            std::uint64_t hierarchyBytes = 0;       // device memory the landed hierarchies hold now (not those dropped or freed)
+            std::uint64_t scratchBytes = 0;         // the pass's lists
+            std::uint64_t clustersVisible = 0;      // last frame's measurement (one frame behind)
+            std::uint64_t trianglesDrawn = 0;
+            std::uint64_t threadsCulled = 0;        // (instance, cluster) pairs the cull tested
+            std::uint32_t listOverflows = 0;        // frames the lists ran out, since the start
+            std::uint32_t ceilingFallbacks = 0;     // frames drawn the ordinary way because their cluster work passed what the cull addresses
+            std::uint32_t standardFrames = 0;       // frames with hierarchies ready that drew the ordinary way all the same (the GPU
+                                                    // draw generation, a ceiling fallback's standard frames), since the start
+            double buildSeconds = 0.0;              // summed builder time of the landed hierarchies
+            double uploadSeconds = 0.0;
+        };
+        [[nodiscard]] VirtualizedStats virtualizedStats() const;
+
         // ── GPU TLAS instances ────────────────────────────────────────────────
         // A compute pass (tlas_gen.comp) that writes the ray-tracing instance
         // descriptors of instanced meshes from the expansion's world matrices,
         // instead of the CPU refilling one per instance every frame anything in
         // the scene moves. Stage 5 of plans/gpu-driven-instances.md. Takes
-        // static InstancedMeshes without a cutout ray distance (crossfades and
-        // auto-LOD chains included). OFF by default; needs
+        // static InstancedMeshes without a cutout ray distance (crossfades
+        // included). OFF by default; needs
         // setGpuInstanceExpansion.
         void setGpuTlasInstances(bool enabled);
         [[nodiscard]] bool gpuTlasInstances() const;
@@ -2735,11 +2828,24 @@ namespace threepp {
         // device. False when no instance was generated.
         struct TlasGenCheck {
             std::size_t spans      = 0;
-            std::size_t lodSpans   = 0;// ... of them with an auto-LOD chain
             std::size_t instances  = 0;
             std::size_t mismatches = 0;// instances whose 64 bytes differ
         };
         bool tlasGenCheck(TlasGenCheck& out);
+
+        // Test/debug, for InstancedMesh::sway: the GPU's shear rows of the last
+        // frame against the CPU reference of the same formula, and the TLAS
+        // instances the sway patched against the entries' rest transforms
+        // sheared by those rows. Finalizes the frame and drains the device.
+        // False when no mesh sways.
+        struct InstanceSwayCheck {
+            std::size_t entries          = 0;// swaying entries compared
+            std::size_t instances        = 0;// their TLAS instances compared (0 without ray query)
+            float       maxShearDiff     = 0.f;// shear per metre above the foot
+            float       maxShear         = 0.f;// the largest shear compared against
+            float       maxTransformDiff = 0.f;// TLAS transform elements (m)
+        };
+        bool instanceSwayCheck(InstanceSwayCheck& out);
 
     private:
         // The one implementation struct, defined in vulkan/VulkanCoreImpl.hpp

@@ -101,19 +101,7 @@ struct GLGeometries::Impl {
             attributes_.update(attribute.get(), GL_ARRAY_BUFFER);
         }
 
-        // morph targets
-
-        auto& morphAttributes = geometry->getMorphAttributes();
-
-        for (auto& [name, value] : morphAttributes) {
-
-            auto& array = morphAttributes.at(name);
-
-            for (const auto& attribute : array) {
-
-                attributes_.update(attribute.get(), GL_ARRAY_BUFFER);
-            }
-        }
+        // Morph attributes get no buffers: GLMorphTargets reads them into a texture.
     }
 
     void updateWireframeAttribute(BufferGeometry* geometry) {

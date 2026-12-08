@@ -113,6 +113,16 @@ void AudioPlaySession::start(Scene& scene) {
 
     if (authored.empty()) return;
 
+    // A start that throws is never stopped by the controller: undo it here, or
+    // its autoplay sounds play on in edit mode, parented to a dropped play copy.
+    struct StopOnThrow {
+        AudioPlaySession& session;
+        int uncaught = std::uncaught_exceptions();
+        ~StopOnThrow() {
+            if (std::uncaught_exceptions() > uncaught) session.stop();
+        }
+    } stopOnThrow{*this};
+
     // One engine for the whole session, opened only once there is something to
     // play — a scene with no sounds must not grab the audio device.
     if (!listener_) {

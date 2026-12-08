@@ -102,7 +102,7 @@ std::shared_ptr<Group> ModelLoader::load(const std::filesystem::path& path) {
 }
 
 std::shared_ptr<AsyncGroup> ModelLoader::loadAsync(const std::filesystem::path& path) {
-    return threepp::loadAsync(*this, path);
+    return threepp::loadAsync(std::make_shared<ModelLoader>(*this), path);
 }
 
 ModelLoader& ModelLoader::setIgnoreUpDirection(bool ignore) {
