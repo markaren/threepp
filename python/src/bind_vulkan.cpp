@@ -43,6 +43,7 @@
 #include "threepp/math/Color.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/ParticleField.hpp"
+#include "threepp/objects/Plot.hpp"
 #include "threepp/helpers/PathTracedLidarSensor.hpp"
 #include "threepp/helpers/SonarSensor.hpp"
 #include "threepp/helpers/ImagingSonar.hpp"
@@ -703,6 +704,9 @@ namespace {
 
         // Underlying threepp renderer — used to attach the ImGui Vulkan overlay.
         VulkanRenderer& native() { return renderer_; }
+
+        // Whether a canvas frame is open, which a second, overlay render() needs.
+        bool inside_frame() const { return canvas_.isInsideAnimateLoop(); }
 
         // A renderer that dies with the interpreter leaves its device to the
         // OS. vkDestroyDevice would otherwise block ~20 s on Windows/NVIDIA
@@ -2759,6 +2763,17 @@ namespace threepp_py {
                 "Default off.",
                 /*chromaticAberration*/
                 "Current chromatic-aberration settings as a dict."};
+        // PlotOverlay is bound by init_text, which runs first.
+        auto overlayCls = py::reinterpret_borrow<py::class_<PlotOverlay>>(m.attr("PlotOverlay"));
+        overlayCls.def("render", [](PlotOverlay& o, PyVulkanRenderer& r) {
+            if (!r.inside_frame()) {
+                throw std::runtime_error("PlotOverlay.render with a VulkanRenderer draws onto an open frame: call it, "
+                                         "after renderer.render(scene, camera), inside canvas.animate or canvas.animate_once");
+            }
+            py::gil_scoped_release release;
+            o.render(r.native());
+        }, py::arg("renderer"));
+
         auto vkCls = py::reinterpret_borrow<py::class_<PyVulkanRenderer>>(m.attr("VulkanRenderer"));
         threepp::pybind::bindSensorCamera(vkCls, [](PyVulkanRenderer& r) -> VulkanRenderer& { return r.native(); },
                                           kVulkanSensorDocs);

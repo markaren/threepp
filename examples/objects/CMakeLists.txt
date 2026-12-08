@@ -11,6 +11,7 @@ add_example(NAME "lod" WEB WEB_EMBED
         "${THREEPP_DATA_DIR}/fonts@data/fonts"
 )
 add_example(NAME "points" LINK_IMGUI WEB)
+add_example(NAME "plot" WEB)
 
 # Not WEB: SplatCloud's material is a RawShaderMaterial carrying its own
 # "#version 330 core", which a WebGL2 build cannot compile.

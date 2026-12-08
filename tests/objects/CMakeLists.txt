@@ -1,4 +1,5 @@
 add_test_executable(Clone_test)
 add_test_executable(InstancedMesh_test)
+add_test_executable(Plot_test)
 add_test_executable(Robot_test)
 add_test_executable(SkinnedMeshRaycast_test)
