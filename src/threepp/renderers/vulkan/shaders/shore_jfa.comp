@@ -39,7 +39,7 @@ layout(set = 0, binding = 0, r32ui)   uniform readonly  uimage2DArray seedsIn;
 layout(set = 0, binding = 1, r32ui)   uniform writeonly uimage2DArray seedsOut;
 layout(set = 0, binding = 2, rgba16f) uniform image2DArray shoreMap;
 
-// 40 bytes, mirrored by WakeFieldPipeline::ShoreJfaPush.
+// 48 bytes, mirrored by WakeFieldPipeline::ShoreJfaPush.
 layout(push_constant, scalar) uniform Pc {
     uint     res;
     uint     layer;
@@ -50,7 +50,15 @@ layout(push_constant, scalar) uniform Pc {
     float    originZ;
     uint     _pad;
     uint64_t depthAddr;// OceanShoreDepth (mode 2)
+    uint64_t landAddr; // OceanShoreLand (mode 2)
 } pc;
+
+// A bit a texel of each window: the solid stands in it above the water. The
+// depth gives such a texel its neighbours' water (so a shoreline reads smooth),
+// so what needs to know where a wall is (shore_refract.comp) reads this.
+layout(buffer_reference, scalar, buffer_reference_align = 4) buffer OceanShoreLand {
+    uint bits[];// texel (layer * res + y) * res + x: word >> 5, bit & 31
+};
 
 const uint  kNoSeed = 0xffffffffu;
 const float kFar    = 1.0e4;// m: no seed within reach
@@ -143,7 +151,9 @@ void main() {
             }
         }
         OceanShoreDepth sd = OceanShoreDepth(pc.depthAddr);
-        sd.depth[(pc.layer * pc.res + uint(px.y)) * pc.res + uint(px.x)] = d;
+        const uint at = (pc.layer * pc.res + uint(px.y)) * pc.res + uint(px.x);
+        sd.depth[at] = d;
+        if (bed > 0.0) atomicOr(OceanShoreLand(pc.landAddr).bits[at >> 5u], 1u << (at & 31u));
         if (px == ivec2(0)) {
             sd.win[pc.layer] = OceanShoreWindow(pc.originX, pc.originZ, pc.texel, 1.0);
             sd.res           = pc.res;

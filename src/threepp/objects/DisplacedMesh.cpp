@@ -207,6 +207,195 @@ namespace threepp {
             return i < 2;
         }
 
+        // The beaches' surf at a point: ocean_shore_depth.glsl's oceanSurfAt,
+        // line for line, over the shore's mirror (the depths, the bend's
+        // windows and the surf's table after them).
+        struct Surf {
+            float eta = 0.f, raw = 0.f, dx = 0.f, dz = 0.f, env = 0.f;
+        };
+
+        float surfHash(int32_t x, int32_t y) {
+            uint32_t h = static_cast<uint32_t>(x) * 0x8da6b343u ^ static_cast<uint32_t>(y) * 0xd8163841u;
+            h ^= h >> 15u;
+            h *= 0x2c1b3c6du;
+            h ^= h >> 12u;
+            h *= 0x297a2d39u;
+            h ^= h >> 15u;
+            return static_cast<float>(h >> 8u) * (1.f / 16777216.f);
+        }
+
+        float surfNoise(float x, float y) {
+            const float fx = std::floor(x), fy = std::floor(y);
+            const auto i = static_cast<int32_t>(fx), j = static_cast<int32_t>(fy);
+            const float tx = x - fx, ty = y - fy;
+            const float ux = tx * tx * (3.f - 2.f * tx), uy = ty * ty * (3.f - 2.f * ty);
+            const float lo = surfHash(i, j) + (surfHash(i + 1, j) - surfHash(i, j)) * ux;
+            const float hi = surfHash(i, j + 1) + (surfHash(i + 1, j + 1) - surfHash(i, j + 1)) * ux;
+            return lo + (hi - lo) * uy;
+        }
+
+        // The far window's depth at a point (ocean_shore_depth.glsl's
+        // oceanShoreFarDepth) and its weight.
+        float farDepth(const std::vector<float>& v, float x, float z, float& wgt) {
+            wgt = 0.f;
+            constexpr size_t kHeaderWords = 20;
+            if (v.size() < kHeaderWords) return 0.f;
+            uint32_t res = 0;
+            std::memcpy(&res, &v[16], sizeof(res));
+            if (res < 2u || v.size() < kHeaderWords + 2u * size_t(res) * res) return 0.f;
+            const float n = static_cast<float>(res);
+            const float* w = &v[4u];// window 1
+            if (w[3] < 0.5f) return 0.f;
+            const float u = (x - w[0]) / (w[2] * n);
+            const float t = (z - w[1]) / (w[2] * n);
+            wgt = smoothstepf(0.f, 1.f / 16.f, std::min(std::min(u, 1.f - u), std::min(t, 1.f - t)));
+            if (wgt <= 0.f) return 0.f;
+            const float fx = std::clamp(u * n - 0.5f, 0.f, n - 1.f);
+            const float fz = std::clamp(t * n - 0.5f, 0.f, n - 1.f);
+            const uint32_t i0 = std::min(static_cast<uint32_t>(fx), res - 2u);
+            const uint32_t j0 = std::min(static_cast<uint32_t>(fz), res - 2u);
+            const float tx = fx - float(i0), tz = fz - float(j0);
+            const float* D = &v[kHeaderWords + size_t(res) * res];
+            const size_t a = size_t(j0) * res + i0;
+            const float lo = D[a] + (D[a + 1] - D[a]) * tx;
+            const float hi = D[a + res] + (D[a + res + 1] - D[a + res]) * tx;
+            return lo + (hi - lo) * tz;
+        }
+
+        // A half float's value (unpackHalf2x16).
+        float halfFloat(uint32_t h) {
+            const uint32_t sign = (h >> 15u) & 1u, exp = (h >> 10u) & 31u, man = h & 1023u;
+            float f;
+            if (exp == 0u) f = std::ldexp(float(man), -24);
+            else if (exp == 31u) f = man ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
+            else f = std::ldexp(float(man | 1024u), int(exp) - 25);
+            return sign ? -f : f;
+        }
+
+        // How much of what goes with the camera is drawn at a point
+        // (oceanShoreNearness): the camera is the header's eye past window 0's
+        // origin.
+        float shoreNearness(const std::vector<float>& v, float x, float z) {
+            uint32_t u = 0;
+            std::memcpy(&u, &v[15], sizeof(u));
+            const float ex = v[0] + halfFloat(u & 0xffffu), ez = v[1] + halfFloat(u >> 16u);
+            return 1.f - smoothstepf(40.f, 80.f, std::hypot(x - ex, z - ez));
+        }
+
+        // The chop's factor for its lee (oceanShoreLeeAt): the far window's
+        // deficit, after the surf's table.
+        float leeAt(const std::vector<float>& v, float x, float z) {
+            constexpr size_t kHeaderWords = 20, kBendHeaderWords = 12, kSurfHeaderWords = 4;
+            if (v.size() < kHeaderWords) return 1.f;
+            uint32_t res = 0, n = 0;
+            std::memcpy(&res, &v[16], sizeof(res));
+            std::memcpy(&n, &v[17], sizeof(n));
+            const size_t base = kHeaderWords + 2u * size_t(res) * res;
+            const size_t leeBase = base + kBendHeaderWords + 11u * size_t(n) * n + kSurfHeaderWords;
+            if (n < 2u || v.size() < leeBase + size_t(n) * n) return 1.f;
+            const float* w = &v[base + 4u];
+            if (w[3] < 0.5f) return 1.f;
+            const float fn = static_cast<float>(n);
+            const float u = (x - w[0]) / (w[2] * fn), t = (z - w[1]) / (w[2] * fn);
+            const float ww = smoothstepf(0.f, 1.f / 16.f, std::min(std::min(u, 1.f - u), std::min(t, 1.f - t)));
+            if (ww <= 0.f) return 1.f;
+            const float fx = std::clamp(u * fn - 0.5f, 0.f, fn - 1.f), fz = std::clamp(t * fn - 0.5f, 0.f, fn - 1.f);
+            const uint32_t i0 = std::min(static_cast<uint32_t>(fx), n - 2u);
+            const uint32_t j0 = std::min(static_cast<uint32_t>(fz), n - 2u);
+            const float qx = fx - float(i0), qz = fz - float(j0);
+            const float* L = &v[leeBase + size_t(j0) * n + i0];
+            const float lo = L[0] + (L[1] - L[0]) * qx, hi = L[n] + (L[n + 1] - L[n]) * qx;
+            return 1.f - ww * (lo + (hi - lo) * qz);
+        }
+
+        Surf surfAt(const std::vector<float>& v, float x, float z, const std::array<float, 3>& amp, float depth) {
+            constexpr float kOn = 1.5f, kOff = 4.5f, kOnK = 0.6f, kOffK = 1.8f, kShortK0 = 0.63f;
+            constexpr float kGain = 1.3f, kBreak = 0.75f, kSkew = 0.5f, kDraw = 0.45f;
+            constexpr size_t kHeaderWords = 20, kBendHeaderWords = 12, kSurfHeaderWords = 4;
+            Surf out;
+            if (depth < 0.f || depth >= kOff || v.size() < kHeaderWords) return out;
+            uint32_t res = 0, n = 0;
+            std::memcpy(&res, &v[16], sizeof(res));
+            std::memcpy(&n, &v[17], sizeof(n));
+            const size_t base = kHeaderWords + 2u * size_t(res) * res;
+            const size_t surfBase = base + kBendHeaderWords + 9u * size_t(n) * n;
+            if (n < 2u || v.size() < surfBase + kSurfHeaderWords + 2u * size_t(n) * n) return out;
+            const float k0 = v[surfBase];
+            if (!(k0 > 0.f)) return out;
+            const float off = std::min(kOff, kOffK / k0);
+            if (depth >= off) return out;
+            const float hin = std::sqrt(v[8] * amp[0] * v[8] * amp[0] + v[9] * amp[1] * v[9] * amp[1] +
+                                        v[10] * amp[2] * v[10] * amp[2]);
+            if (hin < 0.02f) return out;
+            const float fn = static_cast<float>(n);
+            // A long surf is the far window's, a short one the near window's.
+            const bool shortSurf = k0 > kShortK0;
+            uint32_t chopLaid = 0;
+            std::memcpy(&chopLaid, &v[base + 11u], sizeof(chopLaid));
+            if (shortSurf && chopLaid == 0u) return out;
+            const uint32_t wk = shortSurf ? 0u : 1u;
+            // Its S, gradient and weight.
+            auto windowS = [&](float blend, float& gx, float& gz, float& wgt) {
+                gx = gz = wgt = 0.f;
+                const float* w = &v[base + wk * 4u];
+                if (w[3] < 0.5f) return 0.f;
+                const float u = (x - w[0]) / (w[2] * fn);
+                const float t = (z - w[1]) / (w[2] * fn);
+                const float ww = smoothstepf(0.f, blend, std::min(std::min(u, 1.f - u), std::min(t, 1.f - t)));
+                if (ww <= 0.f) return 0.f;
+                const float fx = std::clamp(u * fn - 0.5f, 0.f, fn - 1.f);
+                const float fz = std::clamp(t * fn - 0.5f, 0.f, fn - 1.f);
+                const uint32_t i0 = std::min(static_cast<uint32_t>(fx), n - 2u);
+                const uint32_t j0 = std::min(static_cast<uint32_t>(fz), n - 2u);
+                const float qx = fx - float(i0), qz = fz - float(j0);
+                const float* S = &v[surfBase + kSurfHeaderWords + (size_t(wk) * n + j0) * n + i0];
+                float c[4] = {S[0], S[1], S[n], S[n + 1]};
+                float sum = 0.f, cnt = 0.f;
+                for (float value : c) {
+                    if (value >= 0.f) {
+                        sum += value;
+                        cnt += 1.f;
+                    }
+                }
+                if (cnt < 0.5f) return 0.f;
+                for (float& value : c) {
+                    if (value < 0.f) value = sum / cnt;
+                }
+                wgt = ww;
+                gx = ((c[1] - c[0]) + ((c[3] - c[2]) - (c[1] - c[0])) * qz) / w[2];
+                gz = ((c[2] - c[0]) + ((c[3] - c[1]) - (c[2] - c[0])) * qx) / w[2];
+                const float lo = c[0] + (c[1] - c[0]) * qx, hi = c[2] + (c[3] - c[2]) * qx;
+                return lo + (hi - lo) * qz;
+            };
+            float gx, gz, live;
+            const float S = windowS(1.f / 16.f, gx, gz, live);
+            if (shortSurf) live *= shoreNearness(v, x, z);
+            if (live <= 0.f) return out;
+
+            const float l0 = 6.2831853f / k0;
+            const float s1 = std::min(31.f, 2.5f * l0), s2 = std::min(47.f, 4.f * l0);
+            const float n1 = surfNoise(x / s1, z / s1);
+            const float n2 = surfNoise(x / s2 + 7.3f, z / s2 + 7.3f);
+            const float sets = 0.8f + 0.2f * std::sin(v[19] + k0 * S / 6.3f + 5.f * n2);
+            const float hRaw = kGain * hin * sets * (0.75f + 0.5f * n1);
+            const float h = std::min(hRaw, kBreak * depth);
+            const float phi = v[18] + k0 * S + 4.f * (n2 - 0.5f);
+            const float psi = phi + kSkew * (std::cos(phi) - 1.f);
+            const float c = 0.5f + 0.5f * std::cos(psi);
+            const float f = c * c * c - 0.3125f;
+            const float env = live * (1.f - smoothstepf(std::min(kOn, kOnK / k0), off, depth));
+            out.env = env;
+            out.eta = env * h * f;
+            out.raw = env * hRaw * f;
+            const float g2 = gx * gx + gz * gz;
+            if (g2 > 1e-6f) {
+                const float len = env * h * kDraw * std::sin(psi) / std::sqrt(g2);
+                out.dx = -gx * len;
+                out.dz = -gz * len;
+            }
+            return out;
+        }
+
         // The swash at a rest point (m), water_displace.comp's: the waterline
         // climbs and drains with the long cascades' height the depth limit took
         // away (ocean_shore_depth.glsl, oceanShoreDepthAt and oceanSwashLevel).
@@ -214,37 +403,9 @@ namespace threepp {
         float swashAt(const DisplacedMesh& m, float x, float z, const DisplacedMesh::ShoreBend& b,
                       const std::array<float, 3>& gq, uint32_t cascadeMask) {
             constexpr float kUp = 0.85f, kDown = 0.45f, kSetup = 0.10f, kDeep0 = 0.10f, kDeep1 = 1.00f, kSpread = 2.5f;
-            constexpr size_t kHeaderWords = 20;
             const std::vector<float>& v = m.shoreDepth.data;
-            if (v.size() < kHeaderWords) return 0.f;
-            uint32_t res = 0;
-            std::memcpy(&res, &v[16], sizeof(res));
-            if (res < 2u || v.size() < kHeaderWords + 2u * size_t(res) * res) return 0.f;
-            const float n = static_cast<float>(res);
-            auto depthIn = [&](uint32_t k, float& wgt) {
-                wgt = 0.f;
-                const float* w = &v[k * 4u];
-                if (w[3] < 0.5f) return 0.f;
-                const float u = (x - w[0]) / (w[2] * n);
-                const float t = (z - w[1]) / (w[2] * n);
-                wgt = smoothstepf(0.f, 1.f / 16.f, std::min(std::min(u, 1.f - u), std::min(t, 1.f - t)));
-                if (wgt <= 0.f) return 0.f;
-                const float fx = std::clamp(u * n - 0.5f, 0.f, n - 1.f);
-                const float fz = std::clamp(t * n - 0.5f, 0.f, n - 1.f);
-                const uint32_t i0 = std::min(static_cast<uint32_t>(fx), res - 2u);
-                const uint32_t j0 = std::min(static_cast<uint32_t>(fz), res - 2u);
-                const float tx = fx - float(i0), tz = fz - float(j0);
-                const float* D = &v[kHeaderWords + size_t(k) * res * res];
-                const size_t a = size_t(j0) * res + i0;
-                const float lo = D[a] + (D[a + 1] - D[a]) * tx;
-                const float hi = D[a + res] + (D[a + res + 1] - D[a + res]) * tx;
-                return lo + (hi - lo) * tz;
-            };
-            float wN = 0.f, wF = 0.f;
-            const float dN = depthIn(0u, wN);
-            const float dF = depthIn(1u, wF);
-            const float wgt = std::max(wN, wF);
-            const float depth = wN <= 0.f ? dF : (wF > 0.f ? dF + (dN - dF) * wN : dN);
+            float wgt = 0.f;
+            const float depth = farDepth(v, x, z, wgt);
             if (wgt <= 0.f || depth >= kDeep1) return 0.f;
             const std::array<float, 3> cl = m.hasWaveClimate() ? m.waveClimateGain(x, z)
                                                                : std::array<float, 3>{1.f, 1.f, 1.f};
@@ -265,7 +426,9 @@ namespace threepp {
                 eta += h * invTile * std::max(cl[i] * b.amp[i] - gq[i], 0.f);
             }
             eta *= m.params.waveScale;
-            const float hsLong = std::hypot(v[8], v[9]);
+            // ... and each of the surf's crests runs up as it arrives.
+            eta += surfAt(v, x, z, b.amp, 0.35f).raw;
+            const float hsLong = std::sqrt(v[8] * v[8] + v[9] * v[9] + v[10] * v[10]);
             const float k = std::max(0.1f * hsLong, 1e-3f);
             const float share = kDown + (kUp - kDown) * smoothstepf(-k, k, eta);
             return wgt * (1.f - smoothstepf(kDeep0, kDeep1, depth)) * (share * eta + kSetup * hsLong);
@@ -315,12 +478,27 @@ namespace threepp {
         // and the bend changes over many metres (it was five table reads at
         // every step of the iteration).
         const ShoreBend b = shoreDepth.data.empty() ? ShoreBend{} : shoreBend(worldX, worldZ);
+        // The beaches' surf there, taken once as the bend is; the long
+        // cascades give way to it (kSurfCalm).
+        float surfWgt = 0.f;
+        const float surfDepth = farDepth(shoreDepth.data, worldX, worldZ, surfWgt);
+        const Surf surf = surfWgt > 0.f ? surfAt(shoreDepth.data, worldX, worldZ, b.amp, surfDepth) : Surf{};
+        const float calm = 1.f - 0.7f * surf.env;
+        float calm2 = 1.f;// ... and the chop its share of the sea
+        if (surf.env > 0.f) {
+            const std::vector<float>& v = shoreDepth.data;
+            const float h0 = v[8] * b.amp[0], h1 = v[9] * b.amp[1], h2 = v[10] * b.amp[2];
+            calm2 = 1.f - 0.7f * surf.env * h2 * h2 / std::max(h0 * h0 + h1 * h1 + h2 * h2, 1e-8f);
+        }
         auto gains = [&](float qx, float qz) {
             std::array<float, 3> g = hasWaveClimate() ? waveClimateGain(qx, qz) : std::array<float, 3>{1.f, 1.f, 1.f};
             if (!shoreDepth.data.empty()) {
                 const std::array<float, 3> s = shoreGainWith(qx, qz, b.amp);
                 for (int c = 0; c < 3; ++c) g[c] *= s[c];
             }
+            g[0] *= calm;
+            g[1] *= calm;
+            g[2] *= calm2;
             return g;
         };
         // The steep-crest gate at rest point q: water_displace.comp's
@@ -374,6 +552,8 @@ namespace threepp {
             }
             d.x *= chop;
             d.y *= chop;
+            d.x += surf.dx;
+            d.y += surf.dz;
             return d;
         };
 
@@ -446,7 +626,7 @@ namespace threepp {
                 bound += 0.5f * ke * cap * (e * e - rx * rx - rz * rz);
             }
         }
-        return total * params.waveScale + bound + swashAt(*this, bestX, bestZ, b, gq, cascadeMask);
+        return total * params.waveScale + bound + swashAt(*this, bestX, bestZ, b, gq, cascadeMask) + surf.eta;
     }
 
     void DisplacedMesh::setWaveClimate(std::vector<float> data, uint32_t width, uint32_t height,
@@ -582,9 +762,9 @@ namespace threepp {
 
     DisplacedMesh::ShoreBend DisplacedMesh::shoreBend(float x, float z) const {
         // ocean_shore_depth.glsl's oceanShoreBendAt and oceanShoreBend: the
-        // bend's table after the depths, the near window's over the far
-        // one's (over a quarter of its side), the far one's over the open sea
-        // (over a sixteenth).
+        // bend's table after the depths; the long cascades from the far
+        // window over the open sea (over a sixteenth of its side), the chop
+        // from the near one.
         ShoreBend out;
         constexpr size_t kHeaderWords = 20, kBendHeaderWords = 12;
         const std::vector<float>& v = shoreDepth.data;
@@ -606,16 +786,8 @@ namespace threepp {
         auto halves = [&](size_t cell, float& lo, float& hi) {
             uint32_t u = 0;
             std::memcpy(&u, &v[chopBase + cell], sizeof(u));
-            auto half = [](uint32_t h) {
-                const uint32_t sign = (h >> 15u) & 1u, exp = (h >> 10u) & 31u, man = h & 1023u;
-                float f;
-                if (exp == 0u) f = std::ldexp(float(man), -24);
-                else if (exp == 31u) f = man ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
-                else f = std::ldexp(float(man | 1024u), int(exp) - 25);
-                return sign ? -f : f;
-            };
-            lo = half(u & 0xffffu);
-            hi = half(u >> 16u);
+            lo = halfFloat(u & 0xffffu);
+            hi = halfFloat(u >> 16u);
             return u;
         };
         // Window k's (dP0, dP1, A0, A1) and its weight.
@@ -646,15 +818,17 @@ namespace threepp {
         };
         auto at = [&](float px, float pz, float* P, float* A) {
             float vN[4], vF[4];
-            const float wN = windowAt(0u, px, pz, 0.25f, vN);
+            // The chop's weight (oceanShoreChopWeight): by the distance from
+            // the camera, and nothing at the near table's own edge.
+            const float wN = windowAt(0u, px, pz, 1.f / 16.f, vN) * shoreNearness(v, px, pz);
             const float wF = windowAt(1u, px, pz, 1.f / 16.f, vF);
+            // The long cascades: the far window's alone (oceanShoreBendAt says why).
             for (int c = 0; c < 2; ++c) {
                 P[c] = wF * vF[c];
                 A[c] = 1.f + wF * (vF[2 + c] - 1.f);
-                P[c] = P[c] + wN * (vN[c] - P[c]);
-                A[c] = A[c] + wN * (vN[2 + c] - A[c]);
             }
-            // The chop: the near window's alone (ocean_shore_depth.glsl's oceanShoreChopIn).
+            // The chop: its bend the near window's alone (ocean_shore_depth.glsl's
+            // oceanShoreChopIn), its lee the far window's.
             P[2] = 0.f;
             A[2] = 1.f;
             if (chopOn && wN > 0.f) {
@@ -678,17 +852,26 @@ namespace threepp {
                 P[2] = wN * vp;
                 A[2] = 1.f + wN * (va - 1.f);
             }
-            const float cF = T[7] > 0.5f ? T[6] : T[2];
-            const float cN = T[3] > 0.5f ? T[2] : cF;
-            return std::max(cF + (cN - cF) * wN, 0.05f);
+            A[2] *= leeAt(v, px, pz);
+            return std::max(T[7] > 0.5f ? T[6] : T[2], 0.05f);
         };
         float P[3], A[3], xp[3], xm[3], zp[3], zm[3], aT[3];
-        const float h = at(x, z, P, A);
+        float cxp[3], cxm[3], czp[3], czm[3];
+        const float h  = at(x, z, P, A);
+        const float h2 = std::max(T[2], 0.05f);// the chop's own cell, the near window's
         out.amp = {A[0], A[1], A[2]};
         at(x + h, z, xp, aT);
         at(x - h, z, xm, aT);
         at(x, z + h, zp, aT);
         at(x, z - h, zm, aT);
+        at(x + h2, z, cxp, aT);
+        at(x - h2, z, cxm, aT);
+        at(x, z + h2, czp, aT);
+        at(x, z - h2, czm, aT);
+        xp[2] = cxp[2];
+        xm[2] = cxm[2];
+        zp[2] = czp[2];
+        zm[2] = czm[2];
         for (int c = 0; c < 3; ++c) {
             const bool any = P[c] != 0.f || xp[c] != 0.f || xm[c] != 0.f || zp[c] != 0.f || zm[c] != 0.f;
             if (c < 2) out.on = out.on || any;
@@ -697,8 +880,9 @@ namespace threepp {
         for (int c = 0; c < 3; ++c) {
             if (!(c < 2 ? out.on : out.on2)) continue;
             // The waves' own heading here, grad P = w + grad dP, against the sea's.
-            const float nx = wx + (xp[c] - xm[c]) / (2.f * h);
-            const float nz = wz + (zp[c] - zm[c]) / (2.f * h);
+            const float hc = c < 2 ? h : h2;
+            const float nx = wx + (xp[c] - xm[c]) / (2.f * hc);
+            const float nz = wz + (zp[c] - zm[c]) / (2.f * hc);
             const float l  = std::hypot(nx, nz);
             const float tc = l > 1e-6f ? (nx * wx + nz * wz) / l : 1.f;
             const float ts = l > 1e-6f ? (wx * nz - wz * nx) / l : 0.f;

@@ -276,6 +276,9 @@ float gC2Gain = 1.0;
 // back to the world turned with its crests (gBend.turn). Off it, gBend.on is
 // false and every read is the plain one.
 OceanShoreBend gBend;
+// The beaches' surf at this vertex (ocean_shore_depth.glsl, oceanSurfAt): its
+// slope goes on the normal.
+vec2 gSurfSlope = vec2(0.0);
 vec2           gBendRest = vec2(0.0);
 vec2 bendW0(vec2 y) { return gBend.on ? gBendRest + gBend.d.xy + gBend.j0 * (y - gBendRest) : y; }
 vec2 bendW1(vec2 y) { return gBend.on ? gBendRest + gBend.d.zw + gBend.j1 * (y - gBendRest) : y; }
@@ -672,6 +675,7 @@ void main() {
     gBend.on  = false;
     gBend.on2 = false;
     vec2 swashTaken = vec2(0.0);// what the depth takes of the long cascades (their gains' shortfall)
+    OceanSurf surf = OceanSurf(0.0, 0.0, vec2(0.0), vec2(0.0), 0.0);
     if (pc.shoreAddr != 0ul) {
         gBend     = oceanShoreBend(pc.shoreAddr, rest.xz);
         gBendRest = rest.xz;
@@ -683,6 +687,17 @@ void main() {
         gC0Gain *= g.x;
         gC1Gain *= g.y;
         gC2Gain *= g.z;
+        // Over a beach's shallows the surf takes the long waves' place.
+        float wgt;
+        const float depth = oceanShoreFarDepth(pc.shoreAddr, rest.xz, wgt);
+        if (wgt > 0.0) surf = oceanSurfAt(pc.shoreAddr, rest.xz, gBend.amp, depth);
+        gSurfSlope = surf.slope;
+        gC0Gain *= 1.0 - kSurfCalm * surf.env;
+        gC1Gain *= 1.0 - kSurfCalm * surf.env;
+        if (surf.env > 0.0) {// ... and the chop its share of the sea, where it is what the surf is made of
+            const vec3 hs = OceanShoreDepth(pc.shoreAddr).hs.xyz * gBend.amp;
+            gC2Gain *= 1.0 - kSurfCalm * surf.env * hs.z * hs.z / max(dot(hs, hs), 1e-8);
+        }
     }
 
     // Wave-model switches: one 4-tap stencil of cascades 0 and 1 at the
@@ -746,21 +761,25 @@ void main() {
     // The waterline climbs and drains with the long waves the depth took away.
     if (pc.shoreAddr != 0ul) {
         float wgt;
-        const float depth = oceanShoreDepthAt(pc.shoreAddr, rest.xz, wgt);
+        const float depth = oceanShoreFarDepth(pc.shoreAddr, rest.xz, wgt);
         if (wgt > 0.0 && depth < kSwashDeep1) {
             const vec2 keep = vec2(gC0Gain, gC1Gain);
             gC0Gain = swashTaken.x;
             gC1Gain = swashTaken.y;
-            const float eta = 0.25 * (sampleHeightSmooth(rest.xz + vec2( kSwashSpread, 0.0)) +
+            float eta = 0.25 * (sampleHeightSmooth(rest.xz + vec2( kSwashSpread, 0.0)) +
                                       sampleHeightSmooth(rest.xz + vec2(-kSwashSpread, 0.0)) +
                                       sampleHeightSmooth(rest.xz + vec2(0.0,  kSwashSpread)) +
                                       sampleHeightSmooth(rest.xz + vec2(0.0, -kSwashSpread)));
             gC0Gain = keep.x;
             gC1Gain = keep.y;
-            const vec2 hsL = OceanShoreDepth(pc.shoreAddr).hs.xy;
+            // ... and each of the surf's crests runs up as it arrives.
+            eta += oceanSurfAt(pc.shoreAddr, rest.xz, gBend.amp, 0.35).raw;
+            const vec3 hsL = OceanShoreDepth(pc.shoreAddr).hs.xyz;
             disp.y += wgt * oceanSwashLevel(eta, length(hsL), depth);
         }
     }
+    disp.y  += surf.eta;
+    disp.xz += surf.d;
 
     OceanHullBuf hulls = OceanHullBuf(pc.hullAddr);
 
@@ -950,7 +969,7 @@ void main() {
         // switches the choppiness is the drawn one (the CWM limiter's) and
         // the slope carries the bound harmonic's (stencil, cascades 0+1);
         // with them off these are pc.choppiness and zero.
-        const vec2 sd = oceanChopSlope(sl * pc.waveScale + vec2(bGX, bGZ),
+        const vec2 sd = oceanChopSlope(sl * pc.waveScale + vec2(bGX, bGZ) + gSurfSlope,
                                        jxx * wmLambda, jzz * wmLambda, jxz * wmLambda).xy;
         vec3 nc = normalize(vec3(-sd.x, 1.0, -sd.y));
         if (gHoleW > 0.0) nc = normalize(mix(nc, gHoleN, gHoleW));
@@ -974,13 +993,13 @@ void main() {
         // limited map, dX/dq_x = (1 + l Dxx, h_x, l Dzx) and
         // dX/dq_z = (l Dxz, h_z, 1 + l Dzz). (The historical normal is the
         // rest-space height gradient, the un-chopped slope.)
-        const vec3 tx = vec3(1.0 + wmLambda * aXX, hGX, wmLambda * aZX);
-        const vec3 tz = vec3(wmLambda * aXZ, hGZ, 1.0 + wmLambda * aZZ);
+        const vec3 tx = vec3(1.0 + wmLambda * aXX, hGX + gSurfSlope.x, wmLambda * aZX);
+        const vec3 tz = vec3(wmLambda * aXZ, hGZ + gSurfSlope.y, 1.0 + wmLambda * aZZ);
         n = normalize(cross(tz, tx));
     } else if ((pc.waveModel & 2u) != 0u) {
         // Bound waves alone: the historical rest-space height gradient, the
         // bound harmonic included.
-        n = normalize(vec3(-hGX, 1.0, -hGZ));
+        n = normalize(vec3(-hGX - gSurfSlope.x, 1.0, -hGZ - gSurfSlope.y));
     } else {
         const float epsX = patchMesh ? gSpacing : pc.planeSizeX / float(pc.gridDimX - 1u);
         const float epsZ = patchMesh ? gSpacing : pc.planeSizeZ / float(pc.gridDimZ - 1u);
@@ -988,9 +1007,9 @@ void main() {
         const float hR = sampleHeightSmooth(rest.xz + vec2( epsX, 0.0));
         const float hD = sampleHeightSmooth(rest.xz + vec2(0.0, -epsZ));
         const float hU = sampleHeightSmooth(rest.xz + vec2(0.0,  epsZ));
-        n = normalize(vec3((hL - hR) / (2.0 * epsX),
+        n = normalize(vec3((hL - hR) / (2.0 * epsX) - gSurfSlope.x,
                            1.0,
-                           (hD - hU) / (2.0 * epsZ)));
+                           (hD - hU) / (2.0 * epsZ) - gSurfSlope.y));
     }
     if (gHoleW > 0.0) n = normalize(mix(n, gHoleN, gHoleW));
 

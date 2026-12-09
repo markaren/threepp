@@ -24,8 +24,8 @@ namespace threepp::vulkan {
                   "WakeFieldPipeline::PushConstants must match the Pc of wake_field.comp and wake_ripple.comp (32 bytes)");
     static_assert(sizeof(WakeFieldPipeline::TilesPush) == 64, "wake_tiles.comp's Pc");
     static_assert(sizeof(WakeFieldPipeline::ShoreCapturePush) == 56, "shore_capture.comp's Pc");
-    static_assert(sizeof(WakeFieldPipeline::ShoreJfaPush) == 40, "shore_jfa.comp's Pc");
-    static_assert(sizeof(WakeFieldPipeline::ShoreSourcePush) == 112, "shore_source.comp's Pc");
+    static_assert(sizeof(WakeFieldPipeline::ShoreJfaPush) == 48, "shore_jfa.comp's Pc");
+    static_assert(sizeof(WakeFieldPipeline::ShoreSourcePush) == 120, "shore_source.comp's Pc");
 
     namespace {
 
@@ -652,21 +652,32 @@ namespace threepp::vulkan {
                                                   VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                                           VMA_MEMORY_USAGE_AUTO);
             ctx_.setObjectName(st->shoreDepth.handle, "ocean.shore.depth");
-            // The bend's solve (a slot a window: 5 floats a cell after the k0
-            // it took, 5.2 MB at 512; then the chop's, the near window's: 2
-            // floats a cell, 2.1 MB) and its raw fields (4 floats a cell of
-            // one window and 2 of the chop's: 6.3 MB).
+            // The bend's solve (a slot a window: 8 floats a cell after the k0
+            // it took, 8.4 MB at 512; then the chop's, the near window's: 2
+            // floats a cell, 2.1 MB), its raw fields (8 floats a cell of one
+            // window, 2 of the chop's and the surf's S: 11.5 MB) and the far
+            // window's fetch marches (9.4 MB).
             st->bendRes  = shoreBendRes(st->res);
             const VkDeviceSize cells = VkDeviceSize(st->bendRes) * st->bendRes;
             st->bendWork = createBuffer(ctx_.allocator(), ctx_.device(),
-                                        kShoreLayers * (16u + cells * 5u * sizeof(float)) + cells * 2u * sizeof(float),
+                                        kShoreLayers * (16u + cells * 8u * sizeof(float)) + cells * 2u * sizeof(float),
                                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                                         VMA_MEMORY_USAGE_AUTO);
             ctx_.setObjectName(st->bendWork.handle, "ocean.shore.bendWork");
-            st->bendTemp = createBuffer(ctx_.allocator(), ctx_.device(), cells * 6u * sizeof(float),
+            st->bendTemp = createBuffer(ctx_.allocator(), ctx_.device(), cells * 11u * sizeof(float),
                                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                                         VMA_MEMORY_USAGE_AUTO);
             ctx_.setObjectName(st->bendTemp.handle, "ocean.shore.bendTemp");
+            st->bendFetch = createBuffer(ctx_.allocator(), ctx_.device(), cells * kShoreFetchDirs * sizeof(float),
+                                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                         VMA_MEMORY_USAGE_AUTO);
+            ctx_.setObjectName(st->bendFetch.handle, "ocean.shore.bendFetch");
+            st->landMask = createBuffer(ctx_.allocator(), ctx_.device(),
+                                        kShoreLayers * (VkDeviceSize(st->res) * st->res / 32u) * sizeof(uint32_t),
+                                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                                VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                        VMA_MEMORY_USAGE_AUTO);
+            ctx_.setObjectName(st->landMask.handle, "ocean.shore.land");
         }
 
         // The producers' tiles (the shore's windows are stepped whole): 1.3 MB
@@ -698,6 +709,7 @@ namespace threepp::vulkan {
         if (st.tiles.handle) vkCmdFillBuffer(cb, st.tiles.handle, 0, VK_WHOLE_SIZE, 0u);
         // No window's depth laid (live 0, res 0): the gains are 1 until one is.
         if (st.shoreDepth.handle) vkCmdFillBuffer(cb, st.shoreDepth.handle, 0, VK_WHOLE_SIZE, 0u);
+        if (st.landMask.handle) vkCmdFillBuffer(cb, st.landMask.handle, 0, VK_WHOLE_SIZE, 0u);
         if (st.rippleRes > 0u) {
             clearToGeneral(cb, st.ampImage);
             clearToGeneral(cb, st.slopeImage);
@@ -739,6 +751,8 @@ namespace threepp::vulkan {
             destroyBuffer(ctx_.allocator(), st.shoreDepth);
             destroyBuffer(ctx_.allocator(), st.bendWork);
             destroyBuffer(ctx_.allocator(), st.bendTemp);
+            destroyBuffer(ctx_.allocator(), st.bendFetch);
+            destroyBuffer(ctx_.allocator(), st.landMask);
             for (uint32_t i = 0; i < 4; ++i) {
                 if (st.shoreView[i])  vkDestroyImageView(d, st.shoreView[i], nullptr);
                 if (st.shoreImage[i]) vmaDestroyImage(ctx_.allocator(), st.shoreImage[i], st.shoreAlloc[i]);
@@ -1401,7 +1415,16 @@ namespace threepp::vulkan {
             // The depth over each window taken (mode 2, from the bed the
             // capture left), with its placement: the frame's displace has
             // already read the last depth with its own placement, and the
-            // shade and the source read this one.
+            // shade and the source read this one. The window's land bits are
+            // cleared first (mode 2 sets them; last frame's solve read them).
+            const VkDeviceSize landBytes = (VkDeviceSize(st.res) * st.res / 32u) * sizeof(uint32_t);
+            memoryBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+            for (uint32_t k = 0; k < kShoreLayers; ++k) {
+                if (captureMask & (1u << k)) vkCmdFillBuffer(cb, st.landMask.handle, k * landBytes, landBytes, 0u);
+            }
+            memoryBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
             for (uint32_t k = 0; k < kShoreLayers; ++k) {
                 if (!(captureMask & (1u << k))) continue;
                 ShoreJfaPush jp{};
@@ -1412,6 +1435,7 @@ namespace threepp::vulkan {
                 jp.originX   = ox[k];
                 jp.originZ   = oz[k];
                 jp.depthAddr = st.shoreDepth.address;
+                jp.landAddr  = st.landMask.address;
                 vkCmdPushConstants(cb, jfaPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(jp), &jp);
                 vkCmdDispatch(cb, groups, groups, 1);
             }
@@ -1451,6 +1475,13 @@ namespace threepp::vulkan {
             mp.cascadeMask = in.cascadeMask;
             mp.mode        = 1u;
             mp.depthAddr   = st.shoreDepth.address;
+            mp.keepX       = st.eyeX;// the camera (mode 1 lays it beside the depth)
+            mp.keepZ       = st.eyeZ;
+            // The surf's phase at its beaches, taken in double so a long run
+            // loses nothing (and its sets', a wave in six or so the biggest).
+            const double omega = 6.283185307179586 / std::max(double(in.surfPeriod), 1.0);
+            mp.surfPhase    = static_cast<float>(std::fmod(omega * nowSec, 6.283185307179586));
+            mp.surfSetPhase = static_cast<float>(std::fmod(omega * nowSec / 6.3, 6.283185307179586));
             vkCmdPushConstants(cb, sourcePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(mp), &mp);
             vkCmdDispatch(cb, 1, 1, 1);
             computeBarrier(cb);
@@ -1551,9 +1582,11 @@ namespace threepp::vulkan {
         // heading and its wavenumbers; the sea's statistics, measured this
         // step above, are what a solve's start takes). A solve whose window's
         // depth was laid again since it started starts over.
-        if (in.windTheta != st.bendWindTheta || in.windSpeed != st.bendWindSpeed) {
-            st.bendWindTheta = in.windTheta;
-            st.bendWindSpeed = in.windSpeed;
+        if (in.windTheta != st.bendWindTheta || in.windSpeed != st.bendWindSpeed ||
+            in.surfPeriod != st.bendSurfPeriod) {
+            st.bendWindTheta  = in.windTheta;
+            st.bendWindSpeed  = in.windSpeed;
+            st.bendSurfPeriod = in.surfPeriod;
             st.bendDirty.fill(true);
         }
         for (uint32_t k = 0; k < kShoreLayers; ++k) {
@@ -1580,10 +1613,12 @@ namespace threepp::vulkan {
         const uint32_t ratio  = st.res / G;
         const uint32_t chunks = (G - 1u + kShoreBendRows - 1u) / kShoreBendRows;// a sweep's
         const uint32_t sweeps = kShoreBendSweeps * chunks;
-        const uint32_t total  = sweeps + kShoreBendRawChunks;
+        // The far window marches its fetch first (a chunk of rows a frame).
+        const uint32_t fetch  = k == 1u ? (G + kShoreBendRows - 1u) / kShoreBendRows : 0u;
+        const uint32_t total  = fetch + sweeps + kShoreBendRawChunks;
         const float    cwx    = std::cos(st.bendWindTheta);
         const float    cwz    = std::sin(st.bendWindTheta);
-        const VkDeviceSize slot = 16u + VkDeviceSize(G) * G * 5u * sizeof(float);
+        const VkDeviceSize slot = 16u + VkDeviceSize(G) * G * 8u * sizeof(float);
 
         ShoreRefractPush rp{};
         rp.depthAddr = st.shoreDepth.address;
@@ -1600,6 +1635,11 @@ namespace threepp::vulkan {
         // The chop (cascade 2) is bent over the near window alone.
         rp.chopAddr  = st.bendWork.address + kShoreLayers * slot;
         rp.cascades  = k == 0u ? 3u : 2u;
+        rp.fetchAddr   = st.bendFetch.address;
+        rp.landAddr    = st.landMask.address;
+        const float surfOmega = 6.2831853f / std::max(st.bendSurfPeriod, 1.f);
+        rp.surfK0      = surfOmega * surfOmega / 9.81f;// deep water: w^2 = g k
+        rp.windSpeed   = st.bendWindSpeed;
         const uint32_t cellGroups = (G * G + 511u) / 512u;
         auto dispatch = [&](uint32_t mode, uint32_t groups) {
             rp.mode = mode;
@@ -1608,8 +1648,17 @@ namespace threepp::vulkan {
             computeBarrier(cb);
         };
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, refractPipeline_);
-        if (st.bendStep == 0u) dispatch(0u, cellGroups);
-        if (st.bendStep < sweeps) {
+        if (st.bendStep == 0u) dispatch(0u, cellGroups);// the depth
+        if (st.bendStep < fetch) {
+            rp.row0 = st.bendStep * kShoreBendRows;
+            rp.rows = kShoreBendRows;
+            dispatch(4u, kShoreFetchDirs);// a workgroup a heading
+            ++st.bendStep;
+            return;
+        }
+        const uint32_t step = st.bendStep - fetch;
+        if (step == 0u) dispatch(5u, cellGroups);// the sources
+        if (step < sweeps) {
             // The sweeps' order: along the waves first, then across both
             // ways, then against them (0 +x, 1 -x, 2 +z, 3 -z).
             uint32_t order[4];
@@ -1620,16 +1669,16 @@ namespace threepp::vulkan {
                 const uint32_t a = cwz >= 0.f ? 2u : 3u;
                 order[0] = a, order[1] = 0u, order[2] = 1u, order[3] = a ^ 1u;
             }
-            const uint32_t sweep = st.bendStep / chunks;
-            const uint32_t chunk = st.bendStep % chunks;
+            const uint32_t sweep = step / chunks;
+            const uint32_t chunk = step % chunks;
             rp.sweep = order[sweep % 4u];
             rp.row0  = 1u + chunk * kShoreBendRows;
             rp.rows  = kShoreBendRows;
-            dispatch(1u, rp.cascades);// a workgroup a cascade
+            dispatch(1u, rp.cascades + 1u);// a workgroup a cascade, and the surf's
         } else {
             // The raw fields, a chunk of rows a frame (the lee's marches upwind are the cost).
             const uint32_t rows = (G + kShoreBendRawChunks - 1u) / kShoreBendRawChunks;
-            rp.row0 = (st.bendStep - sweeps) * rows;
+            rp.row0 = (step - sweeps) * rows;
             rp.rows = rows;
             dispatch(2u, (rows * G + 511u) / 512u);
         }

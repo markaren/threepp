@@ -108,7 +108,7 @@ layout(set = 1, binding = 2, rg16f)   uniform image2DArray fieldVel;
 // Each parcel's (eta, D) at the last step, a layer a window; .a 1 once written.
 layout(set = 1, binding = 3, rgba16f) uniform image2DArray lastSurface;
 
-// 112 bytes, mirrored by WakeFieldPipeline::ShoreSourcePush.
+// 120 bytes, mirrored by WakeFieldPipeline::ShoreSourcePush.
 layout(push_constant, scalar) uniform Pc {
     float tileSize0;
     float tileSize1;
@@ -137,6 +137,8 @@ layout(push_constant, scalar) uniform Pc {
     float fineTexel;  // (mode 0), and mode 2 reads the near window's field
     uint  fineLayer;
     uint64_t depthAddr;// OceanShoreDepth (the depth, the sea's statistics)
+    float surfPhase;  // mode 1: the surf's phase at its beaches now (rad) ...
+    float surfSetPhase;// ... and its sets'
 } pc;
 
 // The far window's statistic of the near one's texels (see THE TWO WINDOWS).
@@ -280,8 +282,13 @@ void seaStatistics() {
     }
     hs.w = length(hs.xyz);
     OceanShoreDepth b = OceanShoreDepth(pc.depthAddr);
-    b.hs = hs;
-    b.km = km;
+    b.hs  = hs;
+    b.km  = km.xyz;
+    // The camera past window 0's origin, for the chop's fade (kept relative so
+    // half floats hold it to centimetres).
+    b.eye = packHalf2x16(vec2(pc.keepX, pc.keepZ) - vec2(b.win[0].originX, b.win[0].originZ));
+    b.surfPhase = pc.surfPhase;
+    b.surfSets  = pc.surfSetPhase;
 }
 
 // ── MODE 2: the far window inside the near one, from the near one ────────
@@ -347,9 +354,21 @@ void main() {
     // sea by breaking it. Kept from step to step is the incoming surface.
     const vec2  q   = vec2(pc.originX, pc.originZ) + (vec2(px) + 0.5) * pc.texel;
     const OceanShoreBend bd = oceanShoreBend(pc.depthAddr, q);
-    const vec3  g   = oceanShoreGainWith(pc.depthAddr, q, bd.amp);
+    vec3        g   = oceanShoreGainWith(pc.depthAddr, q, bd.amp);
+    // The beaches' surf, taking the long waves' place over the shallows: what
+    // breaks is its wave before the depth held it (raw).
+    float wFar;
+    const float depthFar = oceanShoreFarDepth(pc.depthAddr, q, wFar);
+    const OceanSurf sf = oceanSurfAt(pc.depthAddr, q, bd.amp, wFar > 0.0 ? depthFar : 60.0);
+    // (a beach however far the camera is: what is laid here stays on the water)
+    const float beach = max(sf.env, oceanSurfBeach(pc.depthAddr, q, wFar > 0.0 ? depthFar : 60.0));
+    g.xy *= 1.0 - kSurfCalm * sf.env;
     vec3        s0;
-    const vec3  s3  = surfaceAt(q, g, bd, s0);
+    vec3        s3  = surfaceAt(q, g, bd, s0);
+    s3 += vec3(sf.d.x, sf.eta, sf.d.y);
+    // (the incoming long waves give way to the surf too, or both would break)
+    s0 *= 1.0 - kSurfCalm * sf.env;
+    s0 += vec3(sf.d.x, sf.raw, sf.d.y);
     const vec2  D   = s3.xz;
     const float eta = s0.y;// the incoming crest
     const ivec3 dstL = ivec3(px, int(pc.shoreLayer));
@@ -359,11 +378,15 @@ void main() {
 
     const vec2  u = (s0.xz - last.gb) / pc.dt;// the incoming parcel's horizontal speed
     const float w = (s0.y - last.r) / pc.dt;  // ... and its rise
-    // The drawn sea's significant height over the incoming one's, here: the
-    // waterline moves with the drawn water (the swash below).
+    // The drawn sea's significant height over the incoming one's, here: what
+    // the depth holds back. The incoming sea has its lee and its spread (the
+    // bend's amp, which g has too): without them here a sheltered shallow
+    // would read as a surf zone, and run bores into its walls that feed their
+    // own foam. The waterline moves with the drawn water (the swash below).
     const vec4  hs4 = sd.hs;
-    const float hh  = dot(hs4.xyz, hs4.xyz);
-    const float gH  = hh > 1e-8 ? sqrt(dot(g * g, hs4.xyz * hs4.xyz) / hh) : 1.0;
+    const vec3  hsIn = bd.amp * hs4.xyz;
+    const float hh  = dot(hsIn, hsIn);
+    const float gH  = hh > 1e-8 ? length(g * hs4.xyz) / sqrt(hh) : 1.0;
 
     // Where it is drawn, and the solid from there (outside the window: none).
     const vec2 x  = q + D;
@@ -404,7 +427,10 @@ void main() {
     // fine texels it covers, the face read through the far map (bilinear),
     // the gulps at the near window's scales. `dep` is the surge's share (its
     // air, its churn, its throw) and `film` the foam it lays.
-    const float imp    = kept ? 0.0 : pc.gain * clamp((impact - kImpact0) / (kImpact1 - kImpact0), 0.0, 1.0);
+    // (no collar on a beach: its water runs up and drains, and its white is the
+    // surf's, drawn in the shade; the collar's air lay there as a grey haze)
+    const float imp    = kept ? 0.0 : pc.gain * clamp((impact - kImpact0) / (kImpact1 - kImpact0), 0.0, 1.0) *
+                                      (1.0 - min(1.0, 1.5 * beach));
     float dep  = 0.0;
     float film = 0.0;
     if (imp > 0.0 && !coarse) {
@@ -442,6 +468,8 @@ void main() {
         const float b = eta / (kCrestShare * depth);
         brk = smoothstep(kBreak0, kBreak1, b) * smoothstep(kSea0, kSea1, sd.hs.w) *
               smoothstep(kCrestMin, 2.0 * kCrestMin, eta) * smoothstep(-0.05, 0.05, w);
+        // A beach's surf breaks in the shade (oceanSurfFoam), not here.
+        brk *= 1.0 - min(1.0, 1.5 * beach);
     }
 
     if (dep > 1e-3) {

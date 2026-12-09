@@ -29,27 +29,50 @@
 //   sea's variance over the depth is shared out from the SHORTEST cascade up:
 //   the short wind waves a flat keeps, the long ones are what break on it.
 //
-//   THE BEND (shore_refract.comp). The two long cascades are read through a
-//   warp worked out from the depth by the ray method over the shore windows,
+//   THE BEND AND THE SHELTER (shore_refract.comp). The two long cascades are
+//   read through a warp worked out from the depth by the ray method over the
+//   shore windows,
 //   W(x) = x + w dP(x) (w the sea's heading, dP the departure of the waves'
 //   phase from the open sea's plane wave, in metres): their crests turn
 //   toward the shore, wrap round points and shoals, shorten and slow over the
 //   bed (each wave keeps its frequency; the local wavenumber is the
 //   dispersion relation's); where the rays spread they are a little lower
 //   and where they gather a little higher (refraction's Kr = sqrt(b0 / b),
-//   much UNDERSTATED), and in the lee of land, by the open water upwind (a
-//   wind sea's fetch-limited growth, understated), lower: one factor a
-//   cascade, which multiplies the cascade's height before the depth limit
-//   takes its share. In the open sea W = x and the factor is 1, exactly. Every reader of the cascades reads
+//   much UNDERSTATED), and where the sea does not get in (behind a mole,
+//   inside a harbour, in the lee of land) lower, by the share of it that
+//   arrives and what diffracts in: one factor a cascade, which multiplies the
+//   cascade's height before the depth limit takes its share. There the waves
+//   spread from the openings. In the open sea W = x and the factor is 1, exactly. Every reader of the cascades reads
 //   the warped cascade alike: the position, the displacement turned with the
 //   crests (to the local heading J^T w), the slopes by the chain rule (J^T),
 //   the crest foam at W, the surf's incoming crest, sampleHeight. The chop
 //   (cascade 2, metres and less) is bent alike near the camera only (the
 //   near window's own table, OceanShoreChopTable): it feels the bed only in
-//   the last metre or two, and has no lee (the local wind remakes it).
+//   the last metre or two. It has a lee of its own (OceanShoreLeeTable): the
+//   local wind remakes it, so it is as high as the open water upwind lets it
+//   grow, calm behind a wall or a rock and in a harbour.
 //
 // Reflection is left out.
 //
+//   THE SURF (shore_refract.comp's third solve). A beach brings its own waves
+//   in, whatever the wind does: a long swell has turned by the time it gets
+//   there, so its crests lie along the shore and roll in. S is the optical
+//   distance from the beach shorelines out over the water (deep-water metres:
+//   |grad S| = n(d)), solved from them alone: a quay's face or a cliff with
+//   deep water at its foot is no beach. The surf is then
+//
+//       eta = H shape(psi),  phi = phase0 + k0 S,  psi = phi + a (cos phi - 1)
+//
+//   a peaked crest with a steep front, travelling toward falling S, shortening
+//   and slowing as the water shoals. Its period is the swell's, or without one
+//   the wind sea's peak, so a fjord's short sea laps its beaches in short
+//   waves; H comes from the sea's height as it arrives (the cascades'
+//   statistics times their factors, so a sheltered beach has little),
+//   swelling and falling in sets and along the crest, held under kSurfBreak of
+//   the depth; the waves it is made of give way to it. A surf shorter than
+//   kSurfShortK0 is solved over the near window (0.5 m cells) and goes with the
+//   distance from the camera, as the chop's bend does. oceanSurfAt below;
+//   DisplacedMesh::heightAt mirrors it.
 // The windows overlap and move (WakeFieldPipeline::setShoreWindows): each
 // window's texels lie on the same world lattice wherever it stands, so a
 // still bed gives the same depth, texel for texel, after a move; the near
@@ -72,11 +95,12 @@ struct OceanShoreWindow {
 layout(buffer_reference, scalar, buffer_reference_align = 16) buffer OceanShoreDepth {
     OceanShoreWindow win[2];
     vec4  hs;     // each cascade's drawn significant height (m, 4 sigma), .w the sea's
-    vec4  km;     // each cascade's rms wavenumber (rad/m)
+    vec3  km;     // each cascade's rms wavenumber (rad/m)
+    uint  eye;    // the camera past window 0's origin, packHalf2x16 (m; shore_source.comp)
     uint  res;    // texels a side of a window
     uint  bendRes;// cells a side of the bend's table, 0 before the first is published
-    uint  _pad1;
-    uint  _pad2;
+    float surfPhase;// the surf's phase at S = 0 this step (rad, shore_source.comp mode 1)
+    float surfSets; // ... and its sets' (rad)
     float depth[];// window k's texel (i, j) at (k * res + j) * res + i: m under the rest level, 0 on land
 };
 
@@ -99,7 +123,7 @@ OceanShoreBendTable oceanShoreBendTable(uint64_t addr, uint depthRes) {
 // last metre or two): after both windows' cells, a uint a cell of the near
 // window, packHalf2x16(dP2, A2) (half floats: a centimetre at 30 m of
 // departure, a hundredth of the chop's wavelength). It goes to the open sea
-// over the near window's outer quarter, as the near window's bend does.
+// to the open sea by the distance from the camera (oceanShoreChopWeight).
 layout(buffer_reference, scalar, buffer_reference_align = 16) buffer OceanShoreChopTable {
     uint v[];// the near window's cell (i, j) at j * res + i
 };
@@ -107,13 +131,26 @@ OceanShoreChopTable oceanShoreChopTable(uint64_t addr, uint depthRes, uint n) {
     return OceanShoreChopTable(addr + 80ul + uint64_t(depthRes) * uint64_t(depthRes) * 8ul + 48ul +
                                uint64_t(n) * uint64_t(n) * 32ul);
 }
-// The near window's bend goes over to the far one's over this share of its
-// side from each edge (a quarter: the two solves agree in slope and differ by
-// their resolution's few metres of phase after a wide flat, and spread over a
-// quarter of 256 m that is a few per cent of a wavelength); the far one's to
-// the open sea over a sixteenth.
-const float kShoreBendNearBlend = 0.25;
-
+// THE SURF's table, after the chop's: 16 bytes, then S per cell of each window
+// (-1 where no beach is reached). Mirrored by WakeFieldPipeline::kShoreSurfHeader.
+layout(buffer_reference, scalar, buffer_reference_align = 16) buffer OceanShoreSurfTable {
+    float k0;// the surf's deep-water wavenumber (rad/m), 0 before the first is published
+    float _p0, _p1, _p2;
+    float s[];// window k's cell (i, j) at (k * res + j) * res + i
+};
+OceanShoreSurfTable oceanShoreSurfTable(uint64_t addr, uint depthRes, uint n) {
+    return OceanShoreSurfTable(addr + 80ul + uint64_t(depthRes) * uint64_t(depthRes) * 8ul + 48ul +
+                               uint64_t(n) * uint64_t(n) * 36ul);
+}
+// THE CHOP's SHELTER, after the surf's: the share of the chop's height the
+// lee takes (0 in the open sea), a float a cell of the far window.
+layout(buffer_reference, scalar, buffer_reference_align = 4) buffer OceanShoreLeeTable {
+    float v[];// the far window's cell (i, j) at j * res + i
+};
+OceanShoreLeeTable oceanShoreLeeTable(uint64_t addr, uint depthRes, uint n) {
+    return OceanShoreLeeTable(addr + 80ul + uint64_t(depthRes) * uint64_t(depthRes) * 8ul + 48ul +
+                              uint64_t(n) * uint64_t(n) * 44ul + 16ul);
+}
 const float kShoreGamma = 0.42;// the sea's significant height over a depth d is at most this times d
 const float kShoalShare = 0.5; // the share of linear shoaling drawn
 const float kShoalMax   = 1.15;// ... and its most
@@ -187,9 +224,13 @@ void oceanShoreBendIn(OceanShoreBendTable t, uint k, uint n, vec2 xz, float blen
 }
 
 // The bend at a world xz: the long cascades' phase departures dP (m) and
-// their factors A, the near window's over the far one's and the far one's over
-// the open sea's (0 and 1, exactly where neither has anything); the heading,
-// and the cell (m) of the table that holds it.
+// their factors A, the far window's over the open sea's (0 and 1, exactly
+// where it has nothing); the heading, and the cell (m) of that table. The long
+// cascades come from the far window alone: a second, finer solve round the
+// camera answered metres of phase differently, and the water jumped as the
+// camera moved it. The far window's cells lie on one world lattice, so what it
+// holds at a point does not change when it moves. The chop's dP and factor
+// (z) are the near window's.
 // The chop's (dP2, A2) at a world xz, the near window's weight wN taken
 // (its bilinear read of the half floats; (0, 1) exactly where it has none).
 vec2 oceanShoreChopIn(OceanShoreBendTable t, uint64_t addr, uint depthRes, uint n, vec2 xz, float wN) {
@@ -210,6 +251,44 @@ vec2 oceanShoreChopIn(OceanShoreBendTable t, uint64_t addr, uint depthRes, uint 
     return vec2(wN * v.x, 1.0 + wN * (v.y - 1.0));
 }
 
+// How much of the chop's bend is drawn at a world xz, from the near window's
+// table w: by the distance from the camera, which goes over smoothly as it moves
+// (by the window's edge it stepped each time the window did, and the water at
+// the shore jumped with it), and nothing at the table's own edge (it may lag
+// the camera while the window is solved again).
+const float kChopNear = 40.0;// m: all of it within this of the camera ...
+const float kChopFar  = 80.0;// m: ... none beyond this (inside the window's reach)
+float oceanShoreNearness(OceanShoreDepth b, vec2 xz) {
+    const vec2 eye = vec2(b.win[0].originX, b.win[0].originZ) + unpackHalf2x16(b.eye);
+    return 1.0 - smoothstep(kChopNear, kChopFar, length(xz - eye));
+}
+float oceanShoreChopWeight(OceanShoreDepth b, OceanShoreWindow w, uint n, vec2 xz) {
+    if (w.live < 0.5) return 0.0;
+    const vec2 uv = (xz - vec2(w.originX, w.originZ)) / (w.texel * float(n));
+    const vec2 e  = min(uv, 1.0 - uv);
+    return oceanShoreNearness(b, xz) * smoothstep(0.0, 1.0 / 16.0, min(e.x, e.y));
+}
+
+// The chop's factor for its lee at a world xz: 1 less the far window's deficit
+// (bilinear between cell centres, over the outer sixteenth of its side), 1
+// exactly in the open sea.
+float oceanShoreLeeAt(uint64_t addr, uint depthRes, uint n, vec2 xz) {
+    const OceanShoreWindow w = oceanShoreBendTable(addr, depthRes).win[1];
+    if (w.live < 0.5) return 1.0;
+    const float fn = float(n);
+    const vec2  uv = (xz - vec2(w.originX, w.originZ)) / (w.texel * fn);
+    const vec2  e  = min(uv, 1.0 - uv);
+    const float ww = smoothstep(0.0, 1.0 / 16.0, min(e.x, e.y));
+    if (ww <= 0.0) return 1.0;
+    OceanShoreLeeTable t = oceanShoreLeeTable(addr, depthRes, n);
+    const vec2  f  = clamp(uv * fn - 0.5, vec2(0.0), vec2(fn - 1.0));
+    const uvec2 i0 = uvec2(min(floor(f), vec2(fn - 2.0)));
+    const vec2  q  = f - vec2(i0);
+    const uint  a  = i0.y * n + i0.x;
+    const float d  = mix(mix(t.v[a], t.v[a + 1u], q.x), mix(t.v[a + n], t.v[a + n + 1u], q.x), q.y);
+    return 1.0 - ww * d;
+}
+
 void oceanShoreBendAt(uint64_t addr, vec2 xz, out vec3 dP, out vec3 A, out vec2 heading, out float cellM) {
     dP      = vec3(0.0);
     A       = vec3(1.0);
@@ -220,22 +299,18 @@ void oceanShoreBendAt(uint64_t addr, vec2 xz, out vec3 dP, out vec3 A, out vec2 
     const uint n = b.bendRes;
     if (n < 2u) return;
     OceanShoreBendTable t = oceanShoreBendTable(addr, b.res);
-    vec4  vN, vF;
-    float wN, wF;
-    oceanShoreBendIn(t, 0u, n, xz, kShoreBendNearBlend, vN, wN);
+    vec4  vF;
+    float wF;
     oceanShoreBendIn(t, 1u, n, xz, 1.0 / 16.0, vF, wF);
     heading = t.heading;
     dP.xy = wF * vF.xy;
     A.xy  = 1.0 + wF * (vF.zw - 1.0);
-    dP.xy = dP.xy + wN * (vN.xy - dP.xy);
-    A.xy  = A.xy + wN * (vN.zw - A.xy);
-    // The chop: the near window's alone.
-    const vec2 c2 = oceanShoreChopIn(t, addr, b.res, n, xz, wN);
+    // The chop: its bend the near window's alone (oceanShoreBend reads its
+    // slope apart), its lee the far window's.
+    const vec2 c2 = oceanShoreChopIn(t, addr, b.res, n, xz, oceanShoreChopWeight(b, t.win[0], n, xz));
     dP.z = c2.x;
-    A.z  = c2.y;
-    const float cF = t.win[1].live > 0.5 ? t.win[1].texel : t.win[0].texel;
-    const float cN = t.win[0].live > 0.5 ? t.win[0].texel : cF;
-    cellM = max(mix(cF, cN, wN), 0.05);
+    A.z  = c2.y * oceanShoreLeeAt(addr, b.res, n, xz);
+    cellM = max(t.win[1].live > 0.5 ? t.win[1].texel : t.win[0].texel, 0.05);
 }
 
 struct OceanShoreBend {
@@ -258,51 +333,6 @@ vec2 oceanShoreTurnOf(vec2 w, vec2 g) {
     const vec2 u = n / l;
     return vec2(dot(u, w), w.x * u.y - w.y * u.x);
 }
-OceanShoreBend oceanShoreBend(uint64_t addr, vec2 xz) {
-    OceanShoreBend s;
-    s.d     = vec4(0.0);
-    s.d2    = vec2(0.0);
-    s.j0    = mat2(1.0);
-    s.j1    = mat2(1.0);
-    s.j2    = mat2(1.0);
-    s.turn  = vec4(1.0, 0.0, 1.0, 0.0);
-    s.turn2 = vec2(1.0, 0.0);
-    s.n2    = 1.0;
-    vec3  dP, aT, pXp, pXm, pZp, pZm;
-    vec2  w, wT;
-    float h, hT;
-    oceanShoreBendAt(addr, xz, dP, s.amp, w, h);
-    oceanShoreBendAt(addr, xz + vec2(h, 0.0), pXp, aT, wT, hT);
-    oceanShoreBendAt(addr, xz - vec2(h, 0.0), pXm, aT, wT, hT);
-    oceanShoreBendAt(addr, xz + vec2(0.0, h), pZp, aT, wT, hT);
-    oceanShoreBendAt(addr, xz - vec2(0.0, h), pZm, aT, wT, hT);
-    s.on  = any(notEqual(vec4(dP.xy, pXp.xy), vec4(0.0))) || any(notEqual(vec4(pXm.xy, pZp.xy), vec4(0.0))) ||
-            any(notEqual(pZm.xy, vec2(0.0)));
-    s.on2 = any(notEqual(vec4(dP.z, pXp.z, pXm.z, pZp.z), vec4(0.0))) || pZm.z != 0.0;
-    const vec3 gx = (pXp - pXm) / (2.0 * h);// d dP_c / dx
-    const vec3 gz = (pZp - pZm) / (2.0 * h);
-    if (s.on) {
-        s.d    = vec4(w * dP.x, w * dP.y);
-        s.j0   = mat2(1.0) + mat2(w * gx.x, w * gz.x);
-        s.j1   = mat2(1.0) + mat2(w * gx.y, w * gz.y);
-        s.turn = vec4(oceanShoreTurnOf(w, vec2(gx.x, gz.x)), oceanShoreTurnOf(w, vec2(gx.y, gz.y)));
-    }
-    if (s.on2) {
-        s.d2    = w * dP.z;
-        s.j2    = mat2(1.0) + mat2(w * gx.z, w * gz.z);
-        s.turn2 = oceanShoreTurnOf(w, vec2(gx.z, gz.z));
-        s.n2    = length(w + vec2(gx.z, gz.z));
-    }
-    return s;
-}
-// The near window's weight at a world xz (oceanShoreBendIn's, without its read).
-float oceanShoreNearWeight(OceanShoreWindow w, uint n, vec2 xz) {
-    if (w.live < 0.5) return 0.0;
-    const vec2 uv = (xz - vec2(w.originX, w.originZ)) / (w.texel * float(n));
-    const vec2 e  = min(uv, 1.0 - uv);
-    return smoothstep(0.0, kShoreBendNearBlend, min(e.x, e.y));
-}
-
 // The chop's bend alone (oceanShoreBend's d2, j2, turn2, n2, on2 and amp.z;
 // the long cascades' left as the open sea): what the shade's per-pixel fine
 // cascade needs, from the near window's half-float table only.
@@ -323,16 +353,17 @@ OceanShoreBend oceanShoreChopBend(uint64_t addr, vec2 xz) {
     OceanShoreDepth b = OceanShoreDepth(addr);
     const uint n = b.bendRes;
     if (n < 2u) return s;
+    s.amp.z = oceanShoreLeeAt(addr, b.res, n, xz);// (with or without the near window)
     OceanShoreBendTable t = oceanShoreBendTable(addr, b.res);
     if (t.chop == 0u || t.win[0].live < 0.5) return s;
     const OceanShoreWindow nw = t.win[0];
     const float h = max(nw.texel, 0.05);
-    const vec2 c  = oceanShoreChopIn(t, addr, b.res, n, xz, oceanShoreNearWeight(nw, n, xz));
-    const float xp = oceanShoreChopIn(t, addr, b.res, n, xz + vec2(h, 0.0), oceanShoreNearWeight(nw, n, xz + vec2(h, 0.0))).x;
-    const float xm = oceanShoreChopIn(t, addr, b.res, n, xz - vec2(h, 0.0), oceanShoreNearWeight(nw, n, xz - vec2(h, 0.0))).x;
-    const float zp = oceanShoreChopIn(t, addr, b.res, n, xz + vec2(0.0, h), oceanShoreNearWeight(nw, n, xz + vec2(0.0, h))).x;
-    const float zm = oceanShoreChopIn(t, addr, b.res, n, xz - vec2(0.0, h), oceanShoreNearWeight(nw, n, xz - vec2(0.0, h))).x;
-    s.amp.z = c.y;
+    const vec2 c  = oceanShoreChopIn(t, addr, b.res, n, xz, oceanShoreChopWeight(b, nw, n, xz));
+    const float xp = oceanShoreChopIn(t, addr, b.res, n, xz + vec2(h, 0.0), oceanShoreChopWeight(b, nw, n, xz + vec2(h, 0.0))).x;
+    const float xm = oceanShoreChopIn(t, addr, b.res, n, xz - vec2(h, 0.0), oceanShoreChopWeight(b, nw, n, xz - vec2(h, 0.0))).x;
+    const float zp = oceanShoreChopIn(t, addr, b.res, n, xz + vec2(0.0, h), oceanShoreChopWeight(b, nw, n, xz + vec2(0.0, h))).x;
+    const float zm = oceanShoreChopIn(t, addr, b.res, n, xz - vec2(0.0, h), oceanShoreChopWeight(b, nw, n, xz - vec2(0.0, h))).x;
+    s.amp.z *= c.y;
     s.on2   = c.x != 0.0 || xp != 0.0 || xm != 0.0 || zp != 0.0 || zm != 0.0;
     if (!s.on2) return s;
     const vec2 w = t.heading;
@@ -341,6 +372,34 @@ OceanShoreBend oceanShoreChopBend(uint64_t addr, vec2 xz) {
     s.j2    = mat2(1.0) + mat2(w * g.x, w * g.y);
     s.turn2 = oceanShoreTurnOf(w, g);
     s.n2    = length(w + g);
+    return s;
+}
+
+// Everything the sea's readers take of the bend at a world xz: the long
+// cascades' from the far window (differences over its cell), the chop's from
+// the near one (over its own, finer cell).
+OceanShoreBend oceanShoreBend(uint64_t addr, vec2 xz) {
+    OceanShoreBend s = oceanShoreChopBend(addr, xz);
+    vec3  dP, aT, pXp, pXm, pZp, pZm;
+    vec2  w, wT;
+    float h, hT;
+    const float chopAmp = s.amp.z;
+    oceanShoreBendAt(addr, xz, dP, s.amp, w, h);
+    s.amp.z = chopAmp;
+    oceanShoreBendAt(addr, xz + vec2(h, 0.0), pXp, aT, wT, hT);
+    oceanShoreBendAt(addr, xz - vec2(h, 0.0), pXm, aT, wT, hT);
+    oceanShoreBendAt(addr, xz + vec2(0.0, h), pZp, aT, wT, hT);
+    oceanShoreBendAt(addr, xz - vec2(0.0, h), pZm, aT, wT, hT);
+    s.on = any(notEqual(vec4(dP.xy, pXp.xy), vec4(0.0))) || any(notEqual(vec4(pXm.xy, pZp.xy), vec4(0.0))) ||
+           any(notEqual(pZm.xy, vec2(0.0)));
+    if (s.on) {
+        const vec2 gx = (pXp.xy - pXm.xy) / (2.0 * h);// d dP_c / dx
+        const vec2 gz = (pZp.xy - pZm.xy) / (2.0 * h);
+        s.d    = vec4(w * dP.x, w * dP.y);
+        s.j0   = mat2(1.0) + mat2(w * gx.x, w * gz.x);
+        s.j1   = mat2(1.0) + mat2(w * gx.y, w * gz.y);
+        s.turn = vec4(oceanShoreTurnOf(w, vec2(gx.x, gz.x)), oceanShoreTurnOf(w, vec2(gx.y, gz.y)));
+    }
     return s;
 }
 
@@ -363,7 +422,7 @@ vec3 oceanShoreGainWith(uint64_t addr, vec2 xz, vec3 amp) {
     const float dF = oceanShoreDepthIn(b, 1u, res, xz, wF);
     if (wN <= 0.0 && wF <= 0.0) return a3;
     const vec4 hs = b.hs;
-    const vec4 km = b.km;
+    const vec4 km = vec4(b.km, 0.0);
     const vec3 gF = wF > 0.0 ? mix(a3, oceanShoreGainAt(dF, hs, km, a3), wF) : a3;
     return wN > 0.0 ? mix(gF, oceanShoreGainAt(dN, hs, km, a3), wN) : gF;
 }
@@ -382,6 +441,17 @@ float oceanShoreDepthAt(uint64_t addr, vec2 xz, out float wgt) {
     wgt = max(wN, wF);
     if (wN <= 0.0) return dF;
     return wF > 0.0 ? mix(dF, dN, wN) : dN;
+}
+
+// The far window's depth alone at a world xz, and its weight: what the surf and
+// the swash read, so the water's edge does not step as the finer near window
+// moves with the camera.
+float oceanShoreFarDepth(uint64_t addr, vec2 xz, out float wgt) {
+    wgt = 0.0;
+    if (addr == 0ul) return 0.0;
+    OceanShoreDepth b = OceanShoreDepth(addr);
+    if (b.res == 0u) return 0.0;
+    return oceanShoreDepthIn(b, 1u, b.res, xz, wgt);
 }
 
 // THE SWASH. The depth limit takes the drawn waves down to nothing at the
@@ -407,6 +477,205 @@ float oceanSwashLevel(float eta, float hsLong, float depth) {
     const float k = max(0.1 * hsLong, 1e-3);
     const float share = mix(kSwashDown, kSwashUp, smoothstep(-k, k, eta));
     return (1.0 - smoothstep(kSwashDeep0, kSwashDeep1, depth)) * (share * eta + kSwashSetup * hsLong);
+}
+
+// ── THE SURF ─────────────────────────────────────────────────────────────
+const float kSurfOn    = 1.5; // m: a long surf has taken over from here in ...
+const float kSurfOff   = 4.5; // m: ... and is nothing over water deeper than this
+const float kSurfOnK   = 0.6; // ... a short one's from k0 d = this ...
+const float kSurfOffK  = 1.8; // ... and none over k0 d = this
+const float kSurfShortK0 = 0.63;// rad/m: a surf shorter than this (10 m) is the near window's
+const float kSurfGain  = 1.3; // its height against the long waves' significant height as they arrive (shoaled)
+const float kSurfBreak = 0.75;// it breaks at this share of the depth
+const float kSurfSkew  = 0.5; // the steep front (a of psi = phi + a (cos phi - 1))
+const float kSurfDraw  = 0.45;// the water drawn toward the crest, a share of H
+const float kSurfCalm  = 0.7; // the long cascades give way to the surf by this much
+
+struct OceanSurf {
+    float eta;  // the surf's rise (m), held under the breaking limit
+    float raw;  // ... before that: what the wave would stand (breaking)
+    vec2  d;    // horizontal displacement (m)
+    vec2  slope;// d eta / dx, dz
+    float env;  // how far the surf has taken over (0..1)
+};
+
+float oceanSurfHash(ivec2 p) {
+    uint h = uint(p.x) * 0x8da6b343u ^ uint(p.y) * 0xd8163841u;
+    h ^= h >> 15; h *= 0x2c1b3c6du;
+    h ^= h >> 12; h *= 0x297a2d39u;
+    h ^= h >> 15;
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+// Value noise over the plane in 0..1.
+float oceanSurfNoise(vec2 p) {
+    const ivec2 i = ivec2(floor(p));
+    const vec2  f = p - vec2(i);
+    const vec2  u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(oceanSurfHash(i), oceanSurfHash(i + ivec2(1, 0)), u.x),
+               mix(oceanSurfHash(i + ivec2(0, 1)), oceanSurfHash(i + ivec2(1, 1)), u.x), u.y);
+}
+
+// S at a world xz and its gradient (bilinear over the cells that have one) in
+// window k, with the window's weight (0 outside it or off any beach).
+float oceanSurfSIn(OceanShoreSurfTable t, OceanShoreWindow w, uint k, uint n, vec2 xz, float blend,
+                   out vec2 grad, out float wgt) {
+    grad = vec2(0.0);
+    wgt  = 0.0;
+    if (w.live < 0.5) return 0.0;
+    const float fn = float(n);
+    const vec2  uv = (xz - vec2(w.originX, w.originZ)) / (w.texel * fn);
+    const vec2  e  = min(uv, 1.0 - uv);
+    const float ww = smoothstep(0.0, blend, min(e.x, e.y));
+    if (ww <= 0.0) return 0.0;
+    const vec2  f  = clamp(uv * fn - 0.5, vec2(0.0), vec2(fn - 1.0));
+    const uvec2 i0 = uvec2(min(floor(f), vec2(fn - 2.0)));
+    const vec2  q  = f - vec2(i0);
+    const uint  a  = (k * n + i0.y) * n + i0.x;
+    vec4 v = vec4(t.s[a], t.s[a + 1u], t.s[a + n], t.s[a + n + 1u]);
+    // A cell without one (no beach reached) takes its neighbours' mean.
+    const vec4  has = vec4(greaterThanEqual(v, vec4(0.0)));
+    const float cnt = dot(has, vec4(1.0));
+    if (cnt < 0.5) return 0.0;
+    v   = mix(vec4(dot(v, has) / cnt), v, has);
+    wgt = ww;
+    grad = vec2(mix(v.y - v.x, v.w - v.z, q.y), mix(v.z - v.x, v.w - v.y, q.x)) / w.texel;
+    return mix(mix(v.x, v.y, q.x), mix(v.z, v.w, q.x), q.y);
+}
+
+// The surf's wave at a world xz over water `depth` deep (m), its height from
+// the cascades' statistics and their factors `amp` there: what
+// oceanSurfAt draws and oceanSurfFoam breaks, so the two keep step. env is 0
+// where no beach is near, over deep water, and in a calm.
+struct OceanSurfWave {
+    float env;  // how far the surf has taken over (0..1)
+    float Hraw; // the height it arrives with (m)
+    float k0;   // rad/m, deep water
+    float phi;  // its phase (rad): the crest at 0, mod 2 pi, rising with time
+    vec2  gradS;// of S, toward the sea
+};
+
+OceanSurfWave oceanSurfWave(uint64_t addr, vec2 xz, vec3 amp, float depth) {
+    OceanSurfWave o = OceanSurfWave(0.0, 0.0, 0.0, 0.0, vec2(0.0));
+    if (addr == 0ul || depth >= kSurfOff) return o;
+    OceanShoreDepth b = OceanShoreDepth(addr);
+    const uint n = b.bendRes;
+    if (n < 2u) return o;
+    OceanShoreBendTable bt = oceanShoreBendTable(addr, b.res);
+    OceanShoreSurfTable st = oceanShoreSurfTable(addr, b.res, n);
+    const float k0 = st.k0;
+    if (k0 <= 0.0) return o;
+    const float off = min(kSurfOff, kSurfOffK / k0);
+    if (depth >= off) return o;
+    const float hin = length(b.hs.xyz * amp);
+    if (hin < 0.02) return o;
+    // A long surf is the far window's (oceanShoreBendAt says why); a short one
+    // wants the near window's fine cells, and goes with the camera.
+    const bool shortSurf = k0 > kSurfShortK0;
+    if (shortSurf && bt.chop == 0u) return o;
+    const uint wk = shortSurf ? 0u : 1u;
+    vec2  gS;
+    float live;
+    const float S = oceanSurfSIn(st, bt.win[wk], wk, n, xz, 1.0 / 16.0, gS, live);
+    if (shortSurf) live *= oceanShoreNearness(b, xz);
+    if (live <= 0.0) return o;
+
+    // (broken up along the crest over a few of its wavelengths)
+    const float l0   = 6.2831853 / k0;
+    const float n1   = oceanSurfNoise(xz / min(31.0, 2.5 * l0));
+    const float n2   = oceanSurfNoise(xz / min(47.0, 4.0 * l0) + 7.3);
+    const float sets = 0.8 + 0.2 * sin(b.surfSets + k0 * S / 6.3 + 5.0 * n2);
+    o.env   = live * (1.0 - smoothstep(min(kSurfOn, kSurfOnK / k0), off, depth));
+    o.Hraw  = kSurfGain * hin * sets * (0.75 + 0.5 * n1);
+    o.k0    = k0;
+    o.phi   = b.surfPhase + k0 * S + 4.0 * (n2 - 0.5);
+    o.gradS = gS;
+    return o;
+}
+
+// The surf at a world xz over water `depth` deep (m).
+OceanSurf oceanSurfAt(uint64_t addr, vec2 xz, vec3 amp, float depth) {
+    OceanSurf o = OceanSurf(0.0, 0.0, vec2(0.0), vec2(0.0), 0.0);
+    const OceanSurfWave w = oceanSurfWave(addr, xz, amp, depth);
+    if (w.env <= 0.0) return o;
+    const float H    = min(w.Hraw, kSurfBreak * depth);
+    const float psi  = w.phi + kSurfSkew * (cos(w.phi) - 1.0);
+    const float c    = 0.5 + 0.5 * cos(psi);
+    const float f    = c * c * c - 0.3125;// (its mean over a wave taken off)
+    o.env = w.env;
+    o.eta = w.env * H * f;
+    o.raw = w.env * w.Hraw * f;
+    const float g2 = dot(w.gradS, w.gradS);
+    if (g2 > 1e-6) {
+        const vec2 shoreward = -w.gradS * inversesqrt(g2);
+        o.d     = shoreward * (w.env * H * kSurfDraw * sin(psi));
+        o.slope = (w.env * H * (-1.5 * c * c * sin(psi)) * (1.0 - kSurfSkew * sin(w.phi)) * w.k0) * w.gradS;
+    }
+    return o;
+}
+
+// How far a spot is a beach the surf takes, wherever the camera is. A short
+// surf is drawn near the camera only (oceanSurfWave), but what outlives the
+// frame (shore_source.comp's foam) must not follow it: a far beach would be
+// stamped like a wall, and show it when the camera arrives. From the far
+// window's solve; until there is one, any water shallow enough.
+float oceanSurfBeach(uint64_t addr, vec2 xz, float depth) {
+    if (addr == 0ul || depth >= kSurfOff) return 0.0;
+    OceanShoreDepth b = OceanShoreDepth(addr);
+    const uint  n       = b.bendRes;
+    const float shallow = 1.0 - smoothstep(kSurfOn, kSurfOff, depth);
+    if (n < 2u) return shallow;
+    OceanShoreBendTable bt = oceanShoreBendTable(addr, b.res);
+    OceanShoreSurfTable st = oceanShoreSurfTable(addr, b.res, n);
+    const float k0 = st.k0;
+    if (k0 <= 0.0 || bt.win[1].live < 0.5) return shallow;
+    vec2  gS;
+    float wgt;
+    oceanSurfSIn(st, bt.win[1], 1u, n, xz, 1.0 / 16.0, gS, wgt);
+    return wgt * (1.0 - smoothstep(min(kSurfOn, kSurfOnK / k0), min(kSurfOff, kSurfOffK / k0), depth));
+}
+
+// THE SURF'S FOAM, drawn from the wave itself, so it comes and goes with each
+// crest: a ragged bright front where the crest has broken, the wash behind it
+// thinning into lace as it ages, carried on toward the shore. `a` is the share
+// of a wave's period since the front passed.
+struct OceanSurfFoam {
+    float cover;// coverage 0..1 (what the foam photo is cut at)
+    float fresh;// how new: the breaking front's white
+    vec2  drift;// how far the foam here has been carried since it was laid (m)
+    float env;  // how far the surf has taken over (0..1)
+    float lip;  // how much white the waterline's edge gets: less for a small wave
+};
+
+const float kFoamFront  = 0.45;// rad: the front runs this far ahead of the crest, down its face
+const float kFoamRoller = 0.22;// of a period: the thick white behind the front thins over this ...
+const float kFoamLace   = 0.45;// ... and the lace it leaves over this
+const float kFoamCarry  = 1.4; // m: how far the bore carries it on
+
+OceanSurfFoam oceanSurfFoam(uint64_t addr, vec2 xz, vec3 amp, float depth) {
+    OceanSurfFoam o = OceanSurfFoam(0.0, 0.0, vec2(0.0), 0.0, 0.0);
+    const OceanSurfWave w = oceanSurfWave(addr, xz, amp, depth);
+    if (w.env <= 0.0) return o;
+    o.env = w.env;
+    o.lip = clamp(w.Hraw / 0.4, 0.3, 1.0);
+    // Broken where the crest stands past what the depth holds, and every
+    // shallower point after it (the bore runs on).
+    const float broke = smoothstep(0.5, 0.75, w.Hraw / (kSurfBreak * max(depth, 0.05)));
+    if (broke <= 0.0) return o;
+    // A ragged front: the crest line broken up over ten metres, three and one.
+    const float ragged = 1.1 * (oceanSurfNoise(xz / 11.0 + 31.7) - 0.5) + 0.8 * (oceanSurfNoise(xz / 3.1 + 5.1) - 0.5) +
+                         0.45 * (oceanSurfNoise(xz / 1.15 + 17.3) - 0.5);
+    const float a      = fract((w.phi + kFoamFront + ragged) / 6.2831853);
+    const float roller = max(exp(-a / kFoamRoller), smoothstep(0.975, 1.0, a));
+    // (the lace left behind lies in patches, not an even net)
+    const float lace   = exp(-a / kFoamLace) * (0.25 + 1.25 * oceanSurfNoise(xz / 4.5 + 11.0));
+    // (a wavelet makes little white: only its lip at the water's edge)
+    const float k      = broke * min(1.0, 1.5 * w.env) * smoothstep(0.05, 0.3, w.Hraw);
+    o.cover = k * max(roller, 0.42 * lace);
+    o.fresh = k * roller;
+    const float carry  = kFoamCarry * min(1.0, 0.4 / w.k0);
+    const float g2 = dot(w.gradS, w.gradS);
+    if (g2 > 1e-6) o.drift = -w.gradS * (inversesqrt(g2) * carry * (1.0 - exp(-a / 0.2)));
+    return o;
 }
 
 #endif// THREEPP_OCEAN_SHORE_DEPTH_GLSL

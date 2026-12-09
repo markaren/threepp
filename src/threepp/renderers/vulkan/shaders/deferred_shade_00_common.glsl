@@ -196,6 +196,12 @@ layout(set = 0, binding = 79) uniform sampler2DArray oceanWakeRipple;
 // however high the ground there stands above the rest level.
 bool gWetSubmerged = false;
 vec3 gShoreGain = vec3(1.0);
+// ... the cascades' factors from the bend's table alone (the rays' spread and
+// the shelter: ocean_shore_depth.glsl), which say how much of the sea gets here.
+vec3 gShoreAmp = vec3(1.0);
+// ... and how deep the water under this pixel is (m, straight down), by the
+// bed ray: the surf's foam rims the water where it runs out over the ground.
+float gShoreThick = 1.0e3;
 // ... and its bend (ocean_shore_depth.glsl): cascade 1's departure W - x at
 // the pixel's rest point, where its crests came from; the crest foam, laid
 // over the unbent cascades' rest coordinates (foam_crest.comp), is read there

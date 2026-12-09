@@ -306,6 +306,7 @@
                 float bendH;
                 oceanShoreBendAt(packUint2x32(sa), wPos - gCrestDisp, bendP, bendA, bendW, bendH);
                 gShoreGain    = oceanShoreGainWith(packUint2x32(sa), wPos - gCrestDisp, bendA);
+                gShoreAmp     = bendA;
                 gShoreBend1   = bendW * bendP.y;
                 const float s = sqrt(gShoreGain.z);
                 gKept   *= s;

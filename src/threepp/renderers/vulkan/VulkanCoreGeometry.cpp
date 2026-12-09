@@ -3824,6 +3824,15 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
                 si.cascadeMask    = st.cascadeMask;
                 si.windSpeed      = dm.params.windSpeed;
                 si.windTheta      = dm.params.windTheta;
+                // The beaches' surf comes at the swell's period, or without
+                // one the wind sea's peak (a fjord's short sea laps in short
+                // waves), held to a surf's range.
+                {
+                    const float peak = DisplacedMesh::peakWavelength(dm.params.windSpeed, dm.params.fetch);
+                    const float T    = dm.params.swellHeight > 0.f ? dm.params.swellPeriod
+                                                                   : std::sqrt(6.2831853f * peak / 9.81f);
+                    si.surfPeriod    = std::clamp(T, 1.5f, 14.f);
+                }
                 si.frame          = currentFrame;
                 if (timed) gpuTimings_->begin(cb, vulkan::TP_OceanShore, currentFrame);
                 wakeField_->recordShore(cb, *st.wake, si, waterNowSec);

@@ -114,7 +114,7 @@ namespace threepp::vulkan {
     // The shore's depth buffer's header (ocean_shore_depth.glsl's OceanShoreDepth
     // up to its depths): two windows' placements, the sea's statistics, res.
     constexpr uint32_t kShoreDepthHeader = 80;
-    // THE BEND (shore_refract.comp): the long cascades' turn over the bed,
+    // THE BEND (shore_refract.comp): the long cascades' turn and shelter,
     // solved over each shore window on a lattice of at most kShoreBendRes
     // cells a side (a whole number of its texels: 0.5 m and 4 m at the
     // default 1024) and published after the depths in the same buffer, its
@@ -126,6 +126,14 @@ namespace threepp::vulkan {
     constexpr uint32_t kShoreBendSweeps    = 8;// four directions, twice
     constexpr uint32_t kShoreBendRawChunks = 4;
     constexpr uint32_t kShoreBendHeader    = 48;
+    // The far window's fetch is marched this many headings about the sea's own
+    // (shore_refract.comp's kDirs).
+    constexpr uint32_t kShoreFetchDirs = 9;
+    // The surf's distance from the beaches (ocean_shore_depth.glsl's
+    // OceanShoreSurfTable), after the chop's table: this header, then a float a
+    // cell of each window. After it the chop's shelter (OceanShoreLeeTable), a
+    // float a cell of the far window.
+    constexpr uint32_t kShoreSurfHeader = 16;
     // The bend's cells a side for a field of `res` texels a side.
     constexpr uint32_t shoreBendRes(uint32_t res) {
         return res / ((res + kShoreBendRes - 1u) / kShoreBendRes);
@@ -135,7 +143,9 @@ namespace threepp::vulkan {
         const VkDeviceSize b = shoreBendRes(res);
         return VkDeviceSize(kShoreDepthHeader) + VkDeviceSize(kShoreLayers) * res * res * sizeof(float) +
                kShoreBendHeader + VkDeviceSize(kShoreLayers) * b * b * 4u * sizeof(float) +
-               b * b * sizeof(uint32_t);// the chop's, the near window's (packHalf2x16)
+               b * b * sizeof(uint32_t) +// the chop's, the near window's (packHalf2x16)
+               kShoreSurfHeader + kShoreLayers * b * b * sizeof(float) +// the surf's
+               b * b * sizeof(float);// the chop's shelter
     }
     // = OCEAN_WAKE_MAX_PATCHES
     constexpr uint32_t kWakeTablePatches = DisplacedMesh::kMaxWakePatches + kShoreLayers;
@@ -225,7 +235,7 @@ namespace threepp::vulkan {
             float    originX, originZ, texel, restY;
             uint32_t res, layer, hullCount, _pad;
         };
-        // shore_jfa.comp's (40 bytes).
+        // shore_jfa.comp's (48 bytes).
         struct ShoreJfaPush {
             uint32_t res, layer, mode;
             int32_t  step;
@@ -233,6 +243,7 @@ namespace threepp::vulkan {
             float    originX, originZ;// the window's world min corner (mode 2, the depth)
             uint32_t _pad;
             VkDeviceAddress depthAddr;// State::shoreDepth (mode 2)
+            VkDeviceAddress landAddr; // State::landMask (mode 2)
         };
         // shore_source.comp's (112 bytes).
         struct ShoreSourcePush {
@@ -252,6 +263,7 @@ namespace threepp::vulkan {
             float    fineX, fineZ, fineTexel;
             uint32_t fineLayer;
             VkDeviceAddress depthAddr;// State::shoreDepth
+            float    surfPhase, surfSetPhase;// mode 1: the surf's phase at its beaches now, and its sets'
         };
 
         // shore_refract.comp's (88 bytes).
@@ -266,8 +278,12 @@ namespace threepp::vulkan {
             VkDeviceAddress chopAddr; // State::bendWork's chop region (the near window's)
             uint32_t cascades;        // 2, 3 with the chop
             uint32_t _pad;
+            VkDeviceAddress fetchAddr;  // State::bendFetch
+            VkDeviceAddress landAddr;   // State::landMask
+            float    surfK0;            // the surf's deep-water wavenumber (rad/m)
+            float    windSpeed;         // m/s: the chop's lee
         };
-        static_assert(sizeof(ShoreRefractPush) == 88, "ShoreRefractPush must match shore_refract.comp's Pc");
+        static_assert(sizeof(ShoreRefractPush) == 112, "ShoreRefractPush must match shore_refract.comp's Pc");
 
         // What the shore's step needs of the frame and of its ocean.
         struct ShoreInputs {
@@ -285,6 +301,7 @@ namespace threepp::vulkan {
             uint32_t        cascadeMask   = 0;
             float           windSpeed     = 0.f;
             float           windTheta     = 0.f;
+            float           surfPeriod    = 8.f;            // s: of the waves the beaches bring in
             uint32_t        frame         = 0;              // the frame in flight
         };
 
@@ -359,6 +376,9 @@ namespace threepp::vulkan {
             // placement.
             Buffer   bendWork{};// a slot a window
             Buffer   bendTemp{};
+            Buffer   bendFetch{};   // the far window's fetch, a float a cell a heading
+            Buffer   landMask{};    // a bit a texel of each window: the solid above the water (shore_jfa.comp)
+            float    bendSurfPeriod = 0.f;// the surf period (s) the windows were last solved for
             uint32_t bendRes   = 0;
             std::array<bool, kShoreLayers>  bendDirty{};// window k wants solving (its depth was laid again, the sea changed)
             std::array<float, kShoreLayers> bendX{}, bendZ{};// the placement window k's solve is of

@@ -1068,6 +1068,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         // after it.
         const bool murkColumn = murkLive() && fog.murkDensity >= kMurkIsWater;
         bool  bottomHit = false;// the probe met something that is not a wave crest
+        gShoreThick     = 1.0e3;
         vec3  uwOrigin  = vec3(0.0);
         vec3  dRef      = vec3(0.0);
         float dBot      = 0.0;
@@ -1245,6 +1246,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             // probeHitFill=false: probes cannot resolve the underwater cavity.
             // (and passes any water: at the waterline the sheet lies within
             // millimetres of the ground the ray is after)
+            gShoreThick     = dBot * max(-dRef.y, 0.0);
             gWetSubmerged   = true;
             gTraceSkipWater = true;
             const vec3 bottom = traceRadiance(uwOrigin, dRef, /*doShadows=*/false,
@@ -1561,6 +1563,35 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         }
     }
 
+    // ── THE SURF'S FOAM (ocean_shore_depth.glsl, oceanSurfFoam) ─────────────
+    // Broken off the beaches' surf wave itself, and the thin white rim where the
+    // water runs out over the ground.
+    float surfF = 0.0, surfFresh = 0.0;
+    vec2  surfDrift = vec2(0.0);
+    if (!below && geoms[instIdx].foamAddress > 1ul) {
+        const uvec2 sa = WakeTable(geoms[instIdx].foamAddress).shoreDepth;
+        if (sa != uvec2(0u)) {
+            const vec2  qs = wP - gCrestDisp;
+            float       wgt;
+            const float dFar = oceanShoreFarDepth(packUint2x32(sa), qs, wgt);
+            if (wgt > 0.0) {
+                const OceanSurfFoam sfm = oceanSurfFoam(packUint2x32(sa), qs, gShoreAmp, dFar);
+                surfF     = sfm.cover;
+                surfFresh = sfm.fresh;
+                surfDrift = sfm.drift;
+                if (sfm.env > 0.0 && gShoreThick < 0.15) {
+                    const float edge = (0.035 + 0.06 * oceanSurfNoise(qs / 0.7 + 2.9)) * sfm.lip;
+                    const float rim  = sfm.env * (1.0 - smoothstep(0.4 * edge, edge, gShoreThick)) *
+                                       (0.55 + 0.4 * oceanSurfNoise(qs / 0.23));
+                    surfF     = max(surfF, rim);
+                    surfFresh = max(surfFresh, rim);
+                }
+            }
+        }
+    }
+    // (a trace too faint to see would still run the whole foam path)
+    if (surfF < 0.03) surfF = 0.0;
+
     // ── CREST FOAM (DisplacedMesh::Params::crestFoam) ────────────────────────
     // Compiled in only for a frame that has it on (spec constant 8). The foam
     // is a field F on the water's REST coordinates q (foam_crest.comp: laid
@@ -1583,7 +1614,8 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // some of the water through. From below it is a dull raft: foam seen
     // from underneath.
     if (kOceanCrestFoam != 0u && pc.oceanFoamTileSize > 0.0 && geoms[instIdx].foamAddress != 0ul) {
-        const vec2  q        = wP - gCrestDisp;
+        // (the surf's foam has been carried on since it was laid: its photo with it)
+        const vec2  q        = wP - gCrestDisp - surfDrift;
         const float distF    = length(P - gPrimaryOrigin);
         const float pixWorld = (cam.camAux.x > 0.5 ? 1.0 : distF) * 2.0 * cam.projInverse[1][1]
                              / max(float(pc.height), 1.0);// world m / pixel across the view
@@ -1614,9 +1646,10 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         // (ocean_shore_depth.glsl): their cover by the square of the middle
         // cascade's gain, whose waves the fold foam mostly counts. Where the
         // water is shallow enough to break, the surf's own white is the shore
-        // windows' (shore_source.comp).
+        // windows' (shore_source.comp). And in sheltered water (a harbour, a
+        // lee) there are none: a sea cut to half its height does not break.
         {
-            const float cover = gShoreGain.y * gShoreGain.y;
+            const float cover = gShoreGain.y * gShoreGain.y * smoothstep(0.5, 0.9, min(gShoreAmp.y, gShoreAmp.z));
             foamF     *= cover;
             foamFresh *= cover;
         }
@@ -1650,6 +1683,15 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                 filmShare = filmF / max(filmF + c, 1e-4);
                 foamF     = max(foamF, 1.0 - (1.0 - c) * (1.0 - filmF));
             }
+        }
+        // The surf's wash, drawn as a film is: masses with a veil round them.
+        float surfShare = 0.0;
+        if (surfF > 0.0) {
+            const float c = clamp(foamF, 0.0, 1.0);
+            surfShare = surfF / max(surfF + c, 1e-4);
+            filmShare = max(filmShare, 0.8 * surfShare);
+            foamF     = max(foamF, 1.0 - (1.0 - c) * (1.0 - surfF));
+            foamFresh = max(foamFresh, surfFresh);
         }
 #if CREST_FOAM_SCOUT == 1
         // A 4 m checker on q under the raw F: the checker must ride the waves
@@ -1745,14 +1787,36 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                 cfAlbedo = mix(cfAlbedo, 0.85 * gWakeAlbedo * mix(0.45, 1.0, thick), filmShare);
                 layer    = mix(layer, mix(0.55, 0.95, thick), filmShare);
             }
+            if (surfShare > 0.0) {
+                // The surf's own white: the broken front nearly closed and
+                // bright, the lace it leaves paler and more open.
+                const float white = max(clamp(surfFresh, 0.0, 1.0), 0.5 * smoothstep(0.3, 1.0, inside));
+                layer    = mix(layer, mix(0.62, 0.98, white), surfShare);
+                cfAlbedo = mix(cfAlbedo, mix(0.75, 0.98, white), surfShare);
+            }
             const float cover  = inside * layer * (below ? 0.12 : 1.0);
 #if CREST_FOAM_SCOUT == 2
             return vec3(cover);
 #endif
             if (cover > 0.0) {
-                const vec3 cfAmb = sampleEnvDiffuse(N) + lights.ambient + hemiAmbient(N);
-                const vec3 cfLit = shadeDiffuseDirect(P, N, V, vec3(cfAlbedo), 1.0, 0.0,
-                                                      vec3(0.0), doShadows, cfAmb,
+                // The surf's white is a heap of bubbles, not a coat of paint:
+                // its light falls on the lumps the photo shows (its thick parts
+                // stand highest), over the same footprint, so they fade out
+                // where a pixel no longer holds them.
+                vec3 Nf = N;
+                if (surfShare > 0.0) {
+                    const float e  = 0.2;// m
+                    const float hx = textureGrad(oceanCrestFoamPattern, (q + vec2(e, 0.0)) / kTileA, gA / kTileA,
+                                                 gX / kTileA).r - nA;
+                    const float hz = textureGrad(oceanCrestFoamPattern, (q + vec2(0.0, e)) / kTileA, gA / kTileA,
+                                                 gX / kTileA).r - nA;
+                    const float k  = surfShare * (0.6 + 0.8 * clamp(surfFresh, 0.0, 1.0));
+                    Nf = normalize(N - k * vec3(hx, 0.0, hz));
+                }
+                const vec3 cfAmb = sampleEnvDiffuse(Nf) + lights.ambient + hemiAmbient(Nf);
+                // (no shadow ray for a thin veil: its shadow would not show)
+                const vec3 cfLit = shadeDiffuseDirect(P, Nf, V, vec3(cfAlbedo), 1.0, 0.0,
+                                                      vec3(0.0), doShadows && cover > 0.2, cfAmb,
                                                       vec3(0.0), 0.0,
                                                       vec3(0.02),
                                                       0.0, 1.3, 0.0, seed,
@@ -1772,8 +1836,8 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // it and nothing is cut into it here: coverage is a soft step on the
     // density, thin film grey and wet, thick film white. Lit as the whitecaps
     // above are. From below it is the dull raft the whitecaps are too.
-    if (gWake.r > 4e-3 && kOceanCrestFoam == 0u) {// crest foam draws the film itself (above)
-        const float cover = smoothstep(0.10, 0.45, gWake.r) * (below ? 0.12 : 1.0);
+    if (kOceanCrestFoam == 0u && (gWake.r > 4e-3 || surfF > 0.0)) {// crest foam draws the film itself (above)
+        const float cover = max(smoothstep(0.10, 0.45, gWake.r), 0.8 * surfF) * (below ? 0.12 : 1.0);
         const vec3  filmCol  = gWakeAlbedo * mix(vec3(0.66, 0.72, 0.75), vec3(0.97, 0.99, 1.00), smoothstep(0.15, 0.85, gWake.r));
         const vec3  filmDiff = sampleEnvDiffuse(N) + lights.ambient + hemiAmbient(N);
         const vec3  filmLit  = shadeDiffuseDirect(P, N, V, filmCol, 0.8, 0.0,
