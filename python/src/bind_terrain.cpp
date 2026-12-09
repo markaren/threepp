@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,11 +29,14 @@ namespace threepp_py {
         py::enum_<NoiseType>(m, "NoiseType")
                 .value("fBm",    NoiseType::fBm)
                 .value("Ridged", NoiseType::Ridged)
-                .value("Hybrid", NoiseType::Hybrid);
+                .value("Hybrid", NoiseType::Hybrid)
+                .value("Ranges", NoiseType::Ranges)
+                .value("Mesas",  NoiseType::Mesas);
 
         py::enum_<Falloff>(m, "TerrainFalloff")
                 .value("Off",    Falloff::None)   // 'None' is a Python keyword
-                .value("Radial", Falloff::Radial);
+                .value("Radial", Falloff::Radial)
+                .value("Cone",   Falloff::Cone);
 
         py::enum_<ErosionType>(m, "ErosionType")
                 .value("Off",       ErosionType::None)  // 'None' is a Python keyword
@@ -57,40 +62,55 @@ namespace threepp_py {
                 .def_readwrite("terraces",          &TerrainParams::terraces)
                 .def_readwrite("falloff",           &TerrainParams::falloff)
                 .def_readwrite("falloff_start",     &TerrainParams::falloffStart)
-                .def_readwrite("erosion",           &TerrainParams::erosion)
-                .def_readwrite("droplets",          &TerrainParams::droplets)
-                .def_readwrite("droplet_lifetime",  &TerrainParams::dropletLifetime)
-                .def_readwrite("inertia",           &TerrainParams::inertia)
-                .def_readwrite("sediment_capacity", &TerrainParams::sedimentCapacity)
-                .def_readwrite("min_slope",         &TerrainParams::minSlope)
-                .def_readwrite("erode_speed",       &TerrainParams::erodeSpeed)
-                .def_readwrite("deposit_speed",     &TerrainParams::depositSpeed)
-                .def_readwrite("evaporation",       &TerrainParams::evaporation)
-                .def_readwrite("gravity",           &TerrainParams::gravity)
-                .def_readwrite("erosion_radius",    &TerrainParams::erosionRadius)
-                .def_readwrite("talus_angle",       &TerrainParams::talusAngle)
-                .def_readwrite("thermal_iterations",&TerrainParams::thermalIterations)
-                .def_readwrite("thermal_rate",      &TerrainParams::thermalRate)
-                .def_readwrite("snow_line",         &TerrainParams::snowLine)
-                .def_readwrite("snow_noise_amp",    &TerrainParams::snowNoiseAmp)
-                .def_readwrite("snow_slope_max",    &TerrainParams::snowSlopeMax)
-                .def_readwrite("slope_grass_max",   &TerrainParams::slopeGrassMax)
-                .def_readwrite("slope_rock_min",    &TerrainParams::slopeRockMin)
-                .def_readwrite("band_edge",         &TerrainParams::bandEdge)
-                .def_readwrite("ao_strength",       &TerrainParams::aoStrength)
-                .def_readwrite("ao_max",            &TerrainParams::aoMax)
+                .def_readwrite("erosion", &TerrainParams::erosion)
+                .def_readwrite("river_strength", &TerrainParams::riverStrength)
+                .def_readwrite("erosion_age", &TerrainParams::erosionAge)
+                .def_readwrite("carve", &TerrainParams::carve)
+                .def_readwrite("soil_creep", &TerrainParams::soilCreep)
+                .def_readwrite("valley_fill", &TerrainParams::valleyFill)
+                .def_readwrite("talus_angle", &TerrainParams::talusAngle)
+                .def_readwrite("cliff_angle", &TerrainParams::cliffAngle)
+                .def_readwrite("cliff_amount", &TerrainParams::cliffAmount)
+                .def_readwrite("cliff_floor", &TerrainParams::cliffFloor)
+                .def_readwrite("strata_thickness", &TerrainParams::strataThickness)
+                .def_readwrite("strata_tilt", &TerrainParams::strataTilt)
+                .def_readwrite("snow_line", &TerrainParams::snowLine)
+                .def_readwrite("snow_noise_amp", &TerrainParams::snowNoiseAmp)
+                .def_readwrite("snow_slope", &TerrainParams::snowSlope)
+                .def_readwrite("forest_line", &TerrainParams::forestLine)
+                .def_readwrite("forest_cover", &TerrainParams::forestCover)
+                .def_readwrite("turf_line", &TerrainParams::turfLine)
+                .def_readwrite("turf_slope", &TerrainParams::turfSlope)
+                .def_readwrite("scree_slope", &TerrainParams::screeSlope)
+                .def_readwrite("ao_strength", &TerrainParams::aoStrength)
+                .def_readwrite("ao_max", &TerrainParams::aoMax)
                 .def_property("rock_color",
-                        [](const TerrainParams& p) { return std::vector<float>(p.rockColor.begin(),  p.rockColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.rockColor  = {c[0],c[1],c[2]}; })
-                .def_property("grass_color",
-                        [](const TerrainParams& p) { return std::vector<float>(p.grassColor.begin(), p.grassColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.grassColor = {c[0],c[1],c[2]}; })
+                        [](const TerrainParams& p) { return std::vector<float>(p.rockColor.begin(), p.rockColor.end()); },
+                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.rockColor = {c[0], c[1], c[2]}; })
+                .def_property("rock_band_color",
+                        [](const TerrainParams& p) { return std::vector<float>(p.rockBandColor.begin(), p.rockBandColor.end()); },
+                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.rockBandColor = {c[0], c[1], c[2]}; })
+                .def_property("stain_color",
+                        [](const TerrainParams& p) { return std::vector<float>(p.stainColor.begin(), p.stainColor.end()); },
+                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.stainColor = {c[0], c[1], c[2]}; })
                 .def_property("scree_color",
                         [](const TerrainParams& p) { return std::vector<float>(p.screeColor.begin(), p.screeColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.screeColor = {c[0],c[1],c[2]}; })
+                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.screeColor = {c[0], c[1], c[2]}; })
+                .def_property("grass_color",
+                        [](const TerrainParams& p) { return std::vector<float>(p.grassColor.begin(), p.grassColor.end()); },
+                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.grassColor = {c[0], c[1], c[2]}; })
+                .def_property("dry_color",
+                        [](const TerrainParams& p) { return std::vector<float>(p.dryColor.begin(), p.dryColor.end()); },
+                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.dryColor = {c[0], c[1], c[2]}; })
+                .def_property("forest_color",
+                        [](const TerrainParams& p) { return std::vector<float>(p.forestColor.begin(), p.forestColor.end()); },
+                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.forestColor = {c[0], c[1], c[2]}; })
+                .def_property("gravel_color",
+                        [](const TerrainParams& p) { return std::vector<float>(p.gravelColor.begin(), p.gravelColor.end()); },
+                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.gravelColor = {c[0], c[1], c[2]}; })
                 .def_property("snow_color",
-                        [](const TerrainParams& p) { return std::vector<float>(p.snowColor.begin(),  p.snowColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.snowColor  = {c[0],c[1],c[2]}; });
+                        [](const TerrainParams& p) { return std::vector<float>(p.snowColor.begin(), p.snowColor.end()); },
+                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.snowColor = {c[0], c[1], c[2]}; });
 
         // ── TerrainGenerator ──────────────────────────────────────────────────
         py::class_<TerrainGenerator>(m, "TerrainGenerator")
@@ -134,6 +154,43 @@ namespace threepp_py {
                          return arr;
                      },
                      "Height field as float32 numpy array of shape (dim, dim), values in [0,1].")
+                // Albedo and normal maps from the current field
+                .def("bake_surface_maps", [](const TerrainGenerator& g, const TerrainParams& p, int size, bool normal,
+                                             const std::optional<float>& waterLevel) {
+                         TerrainSurfaceMaps maps;
+                         {
+                             py::gil_scoped_release r;
+                             maps = g.bakeSurfaceMaps(p, size, normal,
+                                                      waterLevel.value_or(std::numeric_limits<float>::quiet_NaN()));
+                         }
+                         const auto image = [&](const std::vector<unsigned char>& pixels) -> py::object {
+                             if (pixels.empty()) return py::none();
+                             py::array_t<uint8_t> arr({maps.size, maps.size, 4});
+                             std::memcpy(arr.mutable_data(), pixels.data(), pixels.size());
+                             return std::move(arr);
+                         };
+                         return py::make_tuple(image(maps.albedo), image(maps.normal));
+                     },
+                     py::arg("params"), py::arg("size") = 0, py::arg("normal") = true,
+                     py::arg("water_level") = py::none(),
+                     "(albedo, normal) as RGBA8 arrays of shape (size, size, 4), laid out for make_geometry's UVs: "
+                     "rock beds, scree, turf, forest floor, river gravel and snow, and a tangent-space normal map "
+                     "of the broken ground. size 0 = one texel per vertex; normal is None when not asked for; "
+                     "water_level (metres) lays a beach round water you add there.")
+                .def("forest_density", [](const TerrainGenerator& g, const TerrainParams& p) {
+                         std::vector<float> density;
+                         {
+                             py::gil_scoped_release r;
+                             density = g.forestDensity(p);
+                         }
+                         const int d = g.dim();
+                         py::array_t<float> arr({d, d});
+                         if (!density.empty()) std::memcpy(arr.mutable_data(), density.data(), density.size() * sizeof(float));
+                         return arr;
+                     },
+                     py::arg("params"),
+                     "Where trees stand, [0,1] per field cell (dim, dim): below the forest line, on slopes soil holds, "
+                     "off exposed crests and avalanche chutes.")
                 // Bake slope/altitude splat → RGBA8 numpy array of shape (dim, dim, 4)
                 .def("bake_splat_colors", [](TerrainGenerator& g, const TerrainParams& p) {
                          std::vector<unsigned char> buf;

@@ -8040,10 +8040,16 @@ class NoiseType:
       Ridged
     
       Hybrid
+    
+      Ranges
+    
+      Mesas
     """
     Hybrid: typing.ClassVar[NoiseType]  # value = <NoiseType.Hybrid: 2>
+    Mesas: typing.ClassVar[NoiseType]  # value = <NoiseType.Mesas: 4>
+    Ranges: typing.ClassVar[NoiseType]  # value = <NoiseType.Ranges: 3>
     Ridged: typing.ClassVar[NoiseType]  # value = <NoiseType.Ridged: 1>
-    __members__: typing.ClassVar[dict[str, NoiseType]]  # value = {'fBm': <NoiseType.fBm: 0>, 'Ridged': <NoiseType.Ridged: 1>, 'Hybrid': <NoiseType.Hybrid: 2>}
+    __members__: typing.ClassVar[dict[str, NoiseType]]  # value = {'fBm': <NoiseType.fBm: 0>, 'Ridged': <NoiseType.Ridged: 1>, 'Hybrid': <NoiseType.Hybrid: 2>, 'Ranges': <NoiseType.Ranges: 3>, 'Mesas': <NoiseType.Mesas: 4>}
     fBm: typing.ClassVar[NoiseType]  # value = <NoiseType.fBm: 0>
     def __eq__(self, other: typing.Any) -> bool:
         ...
@@ -12904,10 +12910,13 @@ class TerrainFalloff:
       Off
     
       Radial
+    
+      Cone
     """
+    Cone: typing.ClassVar[TerrainFalloff]  # value = <TerrainFalloff.Cone: 2>
     Off: typing.ClassVar[TerrainFalloff]  # value = <TerrainFalloff.Off: 0>
     Radial: typing.ClassVar[TerrainFalloff]  # value = <TerrainFalloff.Radial: 1>
-    __members__: typing.ClassVar[dict[str, TerrainFalloff]]  # value = {'Off': <TerrainFalloff.Off: 0>, 'Radial': <TerrainFalloff.Radial: 1>}
+    __members__: typing.ClassVar[dict[str, TerrainFalloff]]  # value = {'Off': <TerrainFalloff.Off: 0>, 'Radial': <TerrainFalloff.Radial: 1>, 'Cone': <TerrainFalloff.Cone: 2>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -12945,6 +12954,10 @@ class TerrainGenerator:
         """
         Bake splat colours into a sRGB DataTexture ready for material.map.
         """
+    def bake_surface_maps(self, params: TerrainParams, size: typing.SupportsInt | typing.SupportsIndex = 0, normal: bool = True, water_level: typing.SupportsFloat | typing.SupportsIndex | None = None) -> tuple[typing.Any, typing.Any]:
+        """
+        (albedo, normal) as RGBA8 arrays of shape (size, size, 4), laid out for make_geometry's UVs: rock beds, scree, turf, forest floor, river gravel and snow, and a tangent-space normal map of the broken ground. size 0 = one texel per vertex; normal is None when not asked for; water_level (metres) lays a beach round water you add there.
+        """
     def build_field(self, params: TerrainParams) -> None:
         ...
     def create_geometry(self, params: TerrainParams, with_erosion: bool = False) -> BufferGeometry:
@@ -12953,6 +12966,10 @@ class TerrainGenerator:
         ...
     def erode(self, params: TerrainParams) -> None:
         ...
+    def forest_density(self, params: TerrainParams) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        Where trees stand, [0,1] per field cell (dim, dim): below the forest line, on slopes soil holds, off exposed crests and avalanche chutes.
+        """
     def get_field(self) -> numpy.typing.NDArray[numpy.float32]:
         """
         Height field as float32 numpy array of shape (dim, dim), values in [0,1].
@@ -12994,46 +13011,40 @@ class TerrainParams:
     def ao_strength(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def band_edge(self) -> float:
+    def carve(self) -> float:
         ...
-    @band_edge.setter
-    def band_edge(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
-        ...
-    @property
-    def deposit_speed(self) -> float:
-        ...
-    @deposit_speed.setter
-    def deposit_speed(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+    @carve.setter
+    def carve(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def droplet_lifetime(self) -> int:
+    def cliff_amount(self) -> float:
         ...
-    @droplet_lifetime.setter
-    def droplet_lifetime(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
-        ...
-    @property
-    def droplets(self) -> int:
-        ...
-    @droplets.setter
-    def droplets(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+    @cliff_amount.setter
+    def cliff_amount(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def erode_speed(self) -> float:
+    def cliff_angle(self) -> float:
         ...
-    @erode_speed.setter
-    def erode_speed(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
-        ...
-    @property
-    def erosion_radius(self) -> int:
-        ...
-    @erosion_radius.setter
-    def erosion_radius(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+    @cliff_angle.setter
+    def cliff_angle(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def evaporation(self) -> float:
+    def cliff_floor(self) -> float:
         ...
-    @evaporation.setter
-    def evaporation(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+    @cliff_floor.setter
+    def cliff_floor(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def dry_color(self) -> list[float]:
+        ...
+    @dry_color.setter
+    def dry_color(self, arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def erosion_age(self) -> int:
+        ...
+    @erosion_age.setter
+    def erosion_age(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
     def falloff_start(self) -> float:
@@ -13048,6 +13059,24 @@ class TerrainParams:
     def feature_scale(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def forest_color(self) -> list[float]:
+        ...
+    @forest_color.setter
+    def forest_color(self, arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def forest_cover(self) -> float:
+        ...
+    @forest_cover.setter
+    def forest_cover(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def forest_line(self) -> float:
+        ...
+    @forest_line.setter
+    def forest_line(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
     def gain(self) -> float:
         ...
     @gain.setter
@@ -13060,10 +13089,10 @@ class TerrainParams:
     def grass_color(self, arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
     @property
-    def gravity(self) -> float:
+    def gravel_color(self) -> list[float]:
         ...
-    @gravity.setter
-    def gravity(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+    @gravel_color.setter
+    def gravel_color(self, arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
     @property
     def height_exponent(self) -> float:
@@ -13072,22 +13101,10 @@ class TerrainParams:
     def height_exponent(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def inertia(self) -> float:
-        ...
-    @inertia.setter
-    def inertia(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
-        ...
-    @property
     def lacunarity(self) -> float:
         ...
     @lacunarity.setter
     def lacunarity(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
-        ...
-    @property
-    def min_slope(self) -> float:
-        ...
-    @min_slope.setter
-    def min_slope(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def octaves(self) -> int:
@@ -13108,6 +13125,18 @@ class TerrainParams:
     def ridge_sharpness(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def river_strength(self) -> float:
+        ...
+    @river_strength.setter
+    def river_strength(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def rock_band_color(self) -> list[float]:
+        ...
+    @rock_band_color.setter
+    def rock_band_color(self, arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
     def rock_color(self) -> list[float]:
         ...
     @rock_color.setter
@@ -13120,28 +13149,16 @@ class TerrainParams:
     def scree_color(self, arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
     @property
-    def sediment_capacity(self) -> float:
+    def scree_slope(self) -> float:
         ...
-    @sediment_capacity.setter
-    def sediment_capacity(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+    @scree_slope.setter
+    def scree_slope(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def seed(self) -> int:
         ...
     @seed.setter
     def seed(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
-        ...
-    @property
-    def slope_grass_max(self) -> float:
-        ...
-    @slope_grass_max.setter
-    def slope_grass_max(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
-        ...
-    @property
-    def slope_rock_min(self) -> float:
-        ...
-    @slope_rock_min.setter
-    def slope_rock_min(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def snow_color(self) -> list[float]:
@@ -13162,10 +13179,34 @@ class TerrainParams:
     def snow_noise_amp(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def snow_slope_max(self) -> float:
+    def snow_slope(self) -> float:
         ...
-    @snow_slope_max.setter
-    def snow_slope_max(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+    @snow_slope.setter
+    def snow_slope(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def soil_creep(self) -> float:
+        ...
+    @soil_creep.setter
+    def soil_creep(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def stain_color(self) -> list[float]:
+        ...
+    @stain_color.setter
+    def stain_color(self, arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def strata_thickness(self) -> float:
+        ...
+    @strata_thickness.setter
+    def strata_thickness(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def strata_tilt(self) -> float:
+        ...
+    @strata_tilt.setter
+    def strata_tilt(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def talus_angle(self) -> float:
@@ -13180,16 +13221,22 @@ class TerrainParams:
     def terraces(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
-    def thermal_iterations(self) -> int:
+    def turf_line(self) -> float:
         ...
-    @thermal_iterations.setter
-    def thermal_iterations(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+    @turf_line.setter
+    def turf_line(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def thermal_rate(self) -> float:
+    def turf_slope(self) -> float:
         ...
-    @thermal_rate.setter
-    def thermal_rate(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+    @turf_slope.setter
+    def turf_slope(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def valley_fill(self) -> float:
+        ...
+    @valley_fill.setter
+    def valley_fill(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def warp(self) -> float:

@@ -64,9 +64,10 @@ def main():
     params = tp.TerrainParams()
     tp.apply_terrain_preset(0, params)      # start as Alpine
     params.resolution = 512                  # higher res → smoother splat
-    params.ao_strength = 10.0               # GL has no IBL fill; baked AO must be subtle
+    params.ao_strength = 1.0                # GL has no IBL fill: darken the hollows a little
 
     pending   = [None]   # result from worker: (geometry, texture) or None
+    built     = [24000.0]  # world size of what was built last
     rebuilding = [False]
     status     = [""]
 
@@ -81,6 +82,7 @@ def main():
             g.erode(p)
         geo = g.make_geometry(p)
         tex = g.bake_splat_texture(p)
+        built[0] = p.world_size
         pending[0] = (geo, tex)
         rebuilding[0] = False
         status[0] = ""
@@ -95,47 +97,7 @@ def main():
 
     def _copy_params(src):
         dst = tp.TerrainParams()
-        dst.seed              = src.seed
-        dst.world_size        = src.world_size
-        dst.resolution        = src.resolution
-        dst.noise_type        = src.noise_type
-        dst.feature_scale     = src.feature_scale
-        dst.octaves           = src.octaves
-        dst.lacunarity        = src.lacunarity
-        dst.gain              = src.gain
-        dst.amplitude         = src.amplitude
-        dst.warp              = src.warp
-        dst.ridge_sharpness   = src.ridge_sharpness
-        dst.height_exponent   = src.height_exponent
-        dst.terraces          = src.terraces
-        dst.falloff           = src.falloff
-        dst.falloff_start     = src.falloff_start
-        dst.erosion           = src.erosion
-        dst.droplets          = src.droplets
-        dst.droplet_lifetime  = src.droplet_lifetime
-        dst.inertia           = src.inertia
-        dst.sediment_capacity = src.sediment_capacity
-        dst.min_slope         = src.min_slope
-        dst.erode_speed       = src.erode_speed
-        dst.deposit_speed     = src.deposit_speed
-        dst.evaporation       = src.evaporation
-        dst.gravity           = src.gravity
-        dst.erosion_radius    = src.erosion_radius
-        dst.talus_angle       = src.talus_angle
-        dst.thermal_iterations= src.thermal_iterations
-        dst.thermal_rate      = src.thermal_rate
-        dst.snow_line         = src.snow_line
-        dst.snow_noise_amp    = src.snow_noise_amp
-        dst.snow_slope_max    = src.snow_slope_max
-        dst.slope_grass_max   = src.slope_grass_max
-        dst.slope_rock_min    = src.slope_rock_min
-        dst.band_edge         = src.band_edge
-        dst.ao_strength       = src.ao_strength
-        dst.ao_max            = src.ao_max
-        dst.rock_color        = list(src.rock_color)
-        dst.grass_color       = list(src.grass_color)
-        dst.scree_color       = list(src.scree_color)
-        dst.snow_color        = list(src.snow_color)
+        tp.terrain_from_json(tp.terrain_to_json(src), dst)
         return dst
 
     def apply_pending():
@@ -152,6 +114,17 @@ def main():
         mesh = tp.Mesh(geo, mat)
         mesh.cast_shadow    = True
         mesh.receive_shadow = True
+
+        # frame the landscape just built: the presets run from 6 to 24 km across
+        size = built[0]
+        camera.position.set(0, size * 0.28, size * 0.62)
+        controls.target = tp.Vector3(0, 0, 0)
+        controls.max_distance = size * 3
+        camera.far = size * 6
+        camera.near = size * 0.001
+        camera.update_projection_matrix()
+        sun.position.set(size * 0.5, size * 0.67, size * 0.33)
+        sun.set_shadow_frustum(-size * 0.75, size * 0.75, size * 0.75, -size * 0.75)
 
         if terrain_mesh[0] is not None:
             scene.remove(terrain_mesh[0])
@@ -179,7 +152,7 @@ def main():
             if imgui.button(name):
                 tp.apply_terrain_preset(i, params)
                 params.resolution  = 512
-                params.ao_strength = 10.0
+                params.ao_strength = 1.0
                 trigger_rebuild()
             if i < len(PRESET_NAMES) - 1:
                 imgui.same_line()
@@ -216,21 +189,25 @@ def main():
         if ch:
             params.erosion = [tp.ErosionType.Off, tp.ErosionType.Hydraulic,
                               tp.ErosionType.Thermal, tp.ErosionType.Both][er_idx]
-        ch, v = imgui.slider_int("Droplets", params.droplets, 10000, 200000)
-        if ch: params.droplets = v
-        ch, v = imgui.slider_float("Erode speed", params.erode_speed, 0.05, 0.8)
-        if ch: params.erode_speed = v
-        ch, v = imgui.slider_int("Talus iters", params.thermal_iterations, 0, 80)
-        if ch: params.thermal_iterations = v
+        ch, v = imgui.slider_float("River strength", params.river_strength, 0.0, 3.0)
+        if ch: params.river_strength = v
+        ch, v = imgui.slider_int("Age", params.erosion_age, 0, 400)
+        if ch: params.erosion_age = v
+        ch, v = imgui.slider_float("Talus angle", params.talus_angle, 15, 55)
+        if ch: params.talus_angle = v
+        ch, v = imgui.slider_float("Cliffs", params.cliff_amount, 0, 1)
+        if ch: params.cliff_amount = v
         imgui.spacing()
 
         # Texturing
         imgui.text("Texturing")
         imgui.separator()
-        ch, v = imgui.slider_float("Snow line", params.snow_line, 0, 1.2)
+        ch, v = imgui.slider_float("Snow line", params.snow_line, 0, 2.0)
         if ch: params.snow_line = v
-        ch, v = imgui.slider_float("Grass max slope", params.slope_grass_max, 0.05, 0.6)
-        if ch: params.slope_grass_max = v
+        ch, v = imgui.slider_float("Forest line", params.forest_line, 0, 1.2)
+        if ch: params.forest_line = v
+        ch, v = imgui.slider_float("Turf slope", params.turf_slope, 10, 60)
+        if ch: params.turf_slope = v
         imgui.spacing()
 
         # Generate button

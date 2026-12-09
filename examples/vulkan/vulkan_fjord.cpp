@@ -1003,8 +1003,10 @@ int main(int argc, char** argv) {
     tp.ridgeSharpness = 0.72f;
     tp.heightExponent = 1.22f;
     tp.erosion = terrain::ErosionType::Both;
-    tp.droplets = 110000;
-    tp.thermalIterations = 26;
+    // fjord walls: hard rock that stands steep, cut by rivers
+    tp.talusAngle = 46.f;
+    tp.cliffAngle = 74.f;
+    tp.valleyFill = 0.f;
 
     terrain::TerrainGenerator terrainGen(tp.seed);
     terrainGen.buildField(tp);

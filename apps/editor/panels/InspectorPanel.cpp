@@ -3888,11 +3888,11 @@ void EditorApp::drawTerrainSection(Object3D& object) {
     sliderInt("Resolution", &TerrainParams::resolution, 16, 512);
     sliderFloat("Amplitude", &TerrainParams::amplitude, 0.5f, 600.f, "%.1f m");
     {
-        static const char* kinds = "fBm\0Ridged\0Hybrid\0";
+        static const char* kinds = "fBm\0Ridged\0Hybrid\0Ranges\0Mesas\0";
         int value = static_cast<int>(config.params.noiseType);
         if (ImGui::Combo("Noise", &value, kinds)) {
             auto after = config;
-            after.params.noiseType = static_cast<NoiseType>(std::clamp(value, 0, 2));
+            after.params.noiseType = static_cast<NoiseType>(std::clamp(value, 0, 4));
             commit(std::move(after), "Terrain Noise");
         }
     }
@@ -3905,26 +3905,27 @@ void EditorApp::drawTerrainSection(Object3D& object) {
     sliderFloat("Height Exponent", &TerrainParams::heightExponent, 0.5f, 3.f);
     sliderInt("Terraces", &TerrainParams::terraces, 0, 24);
     {
-        static const char* kinds = "None\0Radial\0";
+        static const char* kinds = "None\0Radial\0Cone\0";
         int value = static_cast<int>(config.params.falloff);
         if (ImGui::Combo("Falloff", &value, kinds)) {
             auto after = config;
-            after.params.falloff = static_cast<Falloff>(std::clamp(value, 0, 1));
+            after.params.falloff = static_cast<Falloff>(std::clamp(value, 0, 2));
             commit(std::move(after), "Terrain Falloff");
         }
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Radial fades the patch into a plain and tucks its rim\n"
-                              "under the surrounding ground instead of leaving a lip.");
+                              "under the surrounding ground instead of leaving a lip.\n"
+                              "Cone is a volcano's flank with a crater.");
         }
     }
-    if (config.params.falloff == Falloff::Radial) {
+    if (config.params.falloff != Falloff::None) {
         sliderFloat("Falloff Start", &TerrainParams::falloffStart, 0.05f, 0.95f);
     }
 
     // --- erosion -----------------------------------------------------------
     ImGui::SeparatorText("Erosion");
     {
-        static const char* kinds = "None\0Hydraulic\0Thermal\0Both\0";
+        static const char* kinds = "None\0Rivers\0Rock\0Both\0";
         int value = static_cast<int>(config.params.erosion);
         if (ImGui::Combo("Type", &value, kinds)) {
             auto after = config;
@@ -3932,28 +3933,38 @@ void EditorApp::drawTerrainSection(Object3D& object) {
             commit(std::move(after), "Terrain Erosion Type");
         }
     }
-    sliderInt("Droplets", &TerrainParams::droplets, 0, 250000);
-    sliderInt("Talus Sweeps", &TerrainParams::thermalIterations, 0, 80);
+    sliderFloat("River Strength", &TerrainParams::riverStrength, 0.f, 3.f);
+    sliderInt("Age", &TerrainParams::erosionAge, 0, 400);
+    sliderFloat("Carve", &TerrainParams::carve, 0.f, 1.f);
+    sliderFloat("Talus Angle", &TerrainParams::talusAngle, 15.f, 55.f, "%.0f deg");
+    sliderFloat("Cliff Angle", &TerrainParams::cliffAngle, 25.f, 85.f, "%.0f deg");
+    sliderFloat("Cliffs", &TerrainParams::cliffAmount, 0.f, 1.f);
+    sliderFloat("Soil Creep", &TerrainParams::soilCreep, 0.f, 1.f);
+    sliderFloat("Valley Fill", &TerrainParams::valleyFill, 0.f, 1.f);
     if (ImGui::Button("Generate (erode)", {-1.f, 0.f})) {
         auto after = config;
         after.eroded = after.params.erosion != ErosionType::None;
         commitTerrain(object, config, after, "Terrain Erode");
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Runs the erosion pass - about a second at this resolution.\n"
+        ImGui::SetTooltip("Runs the erosion pass - a few seconds.\n"
                           "Slider edits re-bake the RAW field, never this.");
     }
     ImGui::TextColored(theme::muted(), config.eroded ? "Baked: eroded" : "Baked: raw noise");
 
     // --- splat -------------------------------------------------------------
     ImGui::SeparatorText("Surface");
-    sliderFloat("Snow Line", &TerrainParams::snowLine, 0.f, 1.2f);
-    sliderFloat("Snow Slope Max", &TerrainParams::snowSlopeMax, 0.f, 1.f);
-    sliderFloat("Grass Slope Max", &TerrainParams::slopeGrassMax, 0.f, 1.f);
-    sliderFloat("Rock Slope Min", &TerrainParams::slopeRockMin, 0.f, 1.f);
-    colorEdit("Grass", &TerrainParams::grassColor);
+    sliderFloat("Snow Line", &TerrainParams::snowLine, 0.f, 2.f);
+    sliderFloat("Snow Slope", &TerrainParams::snowSlope, 20.f, 70.f, "%.0f deg");
+    sliderFloat("Forest Line", &TerrainParams::forestLine, 0.f, 1.2f);
+    sliderFloat("Forest Cover", &TerrainParams::forestCover, 0.f, 1.f);
+    sliderFloat("Turf Line", &TerrainParams::turfLine, 0.f, 2.f);
+    sliderFloat("Turf Slope", &TerrainParams::turfSlope, 10.f, 60.f, "%.0f deg");
+    colorEdit("Turf", &TerrainParams::grassColor);
     colorEdit("Scree", &TerrainParams::screeColor);
     colorEdit("Rock", &TerrainParams::rockColor);
+    colorEdit("Rock Bands", &TerrainParams::rockBandColor);
+    colorEdit("Forest", &TerrainParams::forestColor);
     colorEdit("Snow", &TerrainParams::snowColor);
 
     // --- sculpt ------------------------------------------------------------

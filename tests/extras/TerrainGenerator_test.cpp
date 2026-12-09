@@ -49,3 +49,76 @@ TEST_CASE("displaceTo gives every vertex the height heightAt gives its point") {
     CHECK(wrong == 0);
     CHECK(hi - lo > 1.f);// a relief, not one constant
 }
+
+namespace {
+
+    std::vector<float> eroded(int preset, int resolution) {
+        TerrainParams tp;
+        tp.resolution = resolution;
+        applyPreset(preset, tp);
+        TerrainGenerator gen(tp.seed);
+        gen.buildField(tp);
+        gen.erode(tp);
+        return gen.getField();
+    }
+
+}// namespace
+
+TEST_CASE("erosion makes the same landscape at every resolution") {
+
+    const auto coarse = eroded(0, 256);
+    const auto fine = eroded(0, 512);
+    REQUIRE(coarse.size() == 257u * 257u);
+    REQUIRE(fine.size() == 513u * 513u);
+
+    double difference = 0, relief = 0;
+    for (int z = 0; z < 257; ++z) {
+        for (int x = 0; x < 257; ++x) {
+            const float a = coarse[static_cast<size_t>(z) * 257 + x];
+            difference += std::abs(a - fine[static_cast<size_t>(z) * 2 * 513 + x * 2]);
+            relief += a;
+        }
+    }
+    // the finer grid adds gullies; it does not move the mountains
+    CHECK(difference < 0.15 * relief);
+    CHECK(eroded(0, 256) == coarse);// and the same one every time
+}
+
+TEST_CASE("every preset keeps its relief through erosion") {
+
+    for (int preset = 0; preset < 4; ++preset) {
+        INFO("preset " << preset);
+        TerrainParams tp;
+        tp.resolution = 128;
+        applyPreset(preset, tp);
+        TerrainGenerator gen(tp.seed);
+        gen.buildField(tp);
+        const float before = *std::max_element(gen.getField().begin(), gen.getField().end());
+        gen.erode(tp);
+        const float after = *std::max_element(gen.getField().begin(), gen.getField().end());
+        // carving with nothing to rebuild it once flattened the volcano
+        CHECK(after > 0.6f * before);
+        CHECK(after < 1.4f * before);
+    }
+}
+
+TEST_CASE("trees stand below the forest line only") {
+
+    TerrainParams tp;
+    tp.resolution = 256;
+    applyPreset(0, tp);
+    TerrainGenerator gen(tp.seed);
+    gen.buildField(tp);
+    gen.erode(tp);
+
+    const auto density = gen.forestDensity(tp);
+    const auto& field = gen.getField();
+    REQUIRE(density.size() == field.size());
+    int stands = 0, high = 0;
+    for (size_t i = 0; i < field.size(); ++i) {
+        if (density[i] > 0.5f) ++stands;
+        if (density[i] > 0.f && field[i] > tp.forestLine + 0.1f) ++high;
+    }
+    CHECK(stands > 1000);
+    CHECK(high == 0);
+}

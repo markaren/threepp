@@ -26,50 +26,52 @@ namespace {
     // Every knob, once. The three lists below are walked by both encode() and
     // decode(), so a parameter cannot be saved and not loaded (or the reverse) —
     // the failure mode of forty hand-written if-chains.
-#define THREEPP_TERRAIN_FLOATS(X)     \
-    X(worldSize)                      \
-    X(featureScale)                   \
-    X(lacunarity)                     \
-    X(gain)                           \
-    X(amplitude)                      \
-    X(warp)                           \
-    X(ridgeSharpness)                 \
-    X(heightExponent)                 \
-    X(falloffStart)                   \
-    X(inertia)                        \
-    X(sedimentCapacity)               \
-    X(minSlope)                       \
-    X(erodeSpeed)                     \
-    X(depositSpeed)                   \
-    X(evaporation)                    \
-    X(gravity)                        \
-    X(talusAngle)                     \
-    X(thermalRate)                    \
-    X(snowLine)                       \
-    X(snowNoiseAmp)                   \
-    X(snowSlopeMax)                   \
-    X(slopeGrassMax)                  \
-    X(slopeRockMin)                   \
-    X(bandEdge)                       \
-    X(aoStrength)                     \
-    X(aoMax)                          \
-    X(aoCurvScale)                    \
-    X(aoLo)                           \
-    X(aoHi)
+#define THREEPP_TERRAIN_FLOATS(X)   \
+    X(worldSize)                    \
+    X(featureScale)                 \
+    X(lacunarity)                   \
+    X(gain)                         \
+    X(amplitude)                    \
+    X(warp)                         \
+    X(ridgeSharpness)               \
+    X(heightExponent)               \
+    X(falloffStart)                 \
+    X(riverStrength)                \
+    X(carve)                        \
+    X(soilCreep)                    \
+    X(valleyFill)                   \
+    X(talusAngle)                   \
+    X(cliffAngle)                   \
+    X(cliffAmount)                  \
+    X(cliffFloor)                   \
+    X(strataThickness)              \
+    X(strataTilt)                   \
+    X(snowLine)                     \
+    X(snowNoiseAmp)                 \
+    X(snowSlope)                    \
+    X(forestLine)                   \
+    X(forestCover)                  \
+    X(turfLine)                     \
+    X(turfSlope)                    \
+    X(screeSlope)                   \
+    X(aoStrength)                   \
+    X(aoMax)
 
-#define THREEPP_TERRAIN_INTS(X)       \
-    X(resolution)                     \
-    X(octaves)                        \
-    X(terraces)                       \
-    X(droplets)                       \
-    X(dropletLifetime)                \
-    X(erosionRadius)                  \
-    X(thermalIterations)
+#define THREEPP_TERRAIN_INTS(X)     \
+    X(resolution)                   \
+    X(octaves)                      \
+    X(terraces)                     \
+    X(erosionAge)
 
-#define THREEPP_TERRAIN_COLORS(X)     \
-    X(rockColor)                      \
-    X(grassColor)                     \
-    X(screeColor)                     \
+#define THREEPP_TERRAIN_COLORS(X)   \
+    X(rockColor)                    \
+    X(rockBandColor)                \
+    X(stainColor)                   \
+    X(screeColor)                   \
+    X(grassColor)                   \
+    X(dryColor)                     \
+    X(forestColor)                  \
+    X(gravelColor)                  \
     X(snowColor)
 
     constexpr float kEditorWorldSize = 160.f;
@@ -154,15 +156,16 @@ TerrainConfig TerrainConfig::makeDefault() {
     p.falloff = Falloff::None;
 
     // Erosion is configured but NOT baked — Add Terrain has to be instant, and
-    // there is nothing on a two-metre swell for a droplet to carve anyway.
+    // there is nothing on a two-metre swell for a river to carve anyway.
     p.erosion = ErosionType::None;
 
-    // Above 1.0 the snow band can never open: at this relief a snowline would
-    // be costume. Grass to a generous slope, so the whole canvas reads as one
-    // continuous ground rather than a patchwork of bands.
-    p.snowLine = 1.2f;
-    p.slopeGrassMax = 0.45f;
-    p.slopeRockMin = 0.65f;
+    // A canvas is one continuous grass ground: no snow (above 1.5 there is
+    // none), no forest floor, turf to a generous slope.
+    p.snowLine = 2.f;
+    p.forestLine = 0.f;
+    p.turfLine = 2.f;
+    p.turfSlope = 48.f;
+    p.screeSlope = 55.f;
 
     config.eroded = false;
     return config;
@@ -241,10 +244,10 @@ std::optional<TerrainConfig> TerrainConfig::decode(const std::string& text) {
 #undef X
         if (key == "noiseType") {
             config.params.noiseType = static_cast<NoiseType>(
-                    std::clamp(toInt(value, static_cast<int>(config.params.noiseType)), 0, 2));
+                    std::clamp(toInt(value, static_cast<int>(config.params.noiseType)), 0, 4));
         } else if (key == "falloff") {
             config.params.falloff = static_cast<Falloff>(
-                    std::clamp(toInt(value, static_cast<int>(config.params.falloff)), 0, 1));
+                    std::clamp(toInt(value, static_cast<int>(config.params.falloff)), 0, 2));
         } else if (key == "erosion") {
             config.params.erosion = static_cast<ErosionType>(
                     std::clamp(toInt(value, static_cast<int>(config.params.erosion)), 0, 3));

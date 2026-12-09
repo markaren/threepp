@@ -243,7 +243,7 @@ int main(int argc, char** argv) {
     terr.screeColor = {0.45f, 0.42f, 0.34f};
     terr.rockColor = {0.40f, 0.37f, 0.33f};
     terr.snowLine = 3.0f;// effectively no snow
-    terr.slopeGrassMax = 0.5f;
+    terr.turfSlope = 60.f;
 
     terrain::TerrainGenerator terrainGen(terr.seed);
     terrainGen.buildField(terr);// populate field for heightAt + splat bake

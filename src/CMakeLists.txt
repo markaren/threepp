@@ -495,6 +495,8 @@ set(sources
 
         "threepp/extras/ShapeUtils.cpp"
         "threepp/extras/terrain/TerrainGenerator.cpp"
+        "threepp/extras/terrain/TerrainErosion.cpp"
+        "threepp/extras/terrain/TerrainSurface.cpp"
         "threepp/extras/terrain/MountainBackdrop.cpp"
         "threepp/extras/terrain/GeoTerrainPack.cpp"
         "threepp/extras/uav/DownwashEffect.cpp"

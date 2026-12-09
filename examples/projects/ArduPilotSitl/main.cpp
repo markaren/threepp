@@ -559,6 +559,11 @@ int main(int argc, char** argv) {
     tp.octaves = 6;
     tp.falloff = terrain::Falloff::Radial;
     tp.erosion = terrain::ErosionType::Hydraulic;
+    // gentle: shallow drainage cut into the hills as they are
+    tp.carve = 1.f;
+    tp.riverStrength = 0.5f;
+    tp.erosionAge = 20;
+    tp.soilCreep = 1.f;
     // The radial island puts HOME on the height field's top, and the default
     // snowline (0.5) is below it — so the whole landing area baked as SNOW and
     // the scene read as arctic (and tan rotor-wash dust vanished, white on
@@ -654,7 +659,7 @@ int main(int argc, char** argv) {
         // Half-widths ~70 m down to ~12 m. Measured on this terrain (seed 1337,
         // 1500 m island, hydraulic erosion): NOTHING within 175 m of home holds
         // more than 0.6 m of water — fluvial erosion carves open drainage and
-        // its droplets FILL hollows, so a young eroded massif has no ponds near
+        // rivers cut open outlets, so a young eroded massif has no ponds near
         // its crown. The real water is down the flank, and it is a proper tarn.
         for (int rad : {24, 20, 16, 13, 10, 8, 6, 5, 4}) {
             const float W = rad * step;

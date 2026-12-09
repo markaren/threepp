@@ -947,6 +947,8 @@ def main():
     tparams.falloff       = tp.TerrainFalloff.Off# preset's radial bowl looks wrong at 80 m
     tparams.erosion       = tp.ErosionType.Off   # thermal grooves are too fine at this scale
     tparams.ao_strength   = 8.0
+    tparams.height_exponent = 1.0
+    tparams.forest_line     = 0.0
 
     gen  = tp.TerrainGenerator(args.seed)
     gen.build_field(tparams)

@@ -1,24 +1,22 @@
 // Procedural terrain heightfield generator (CPU).
 //
 // Pipeline:
-//   1. buildField()  — evaluate a multifractal noise stack (fBm / ridged /
-//                      hybrid + domain warp + radial falloff) into a dense
-//                      [0,1] heightfield grid, one cell per mesh vertex.
-//   2. erode()       — optional droplet-hydraulic + thermal/talus erosion that
-//                      carves drainage networks, V-valleys and scree slopes
-//                      (the single biggest realism lever). Deterministic for a
-//                      fixed seed.
-//   3. makeGeometry()/displaceTo() — bake the field into a horizontal
-//                      PlaneGeometry (Y = field*amplitude − rim sink) and
-//                      recompute normals.
+//   1. buildField()  — evaluate the shape (fBm / ridged / hybrid / ranges noise, domain
+//                      warp, falloff) into a dense [0,1] heightfield, one cell per vertex.
+//   2. erode()       — optional: rivers carve it (stream-power incision against uplift)
+//                      and rock stands no steeper than it can, hard beds as cliffs and
+//                      soft ones as scree. Solved on a coarse grid and refined, so a
+//                      landscape is the same at every resolution. Deterministic.
+//   3. makeGeometry()/displaceTo() — bake the field into a horizontal PlaneGeometry
+//                      (Y = field*amplitude − rim sink) and recompute normals.
+//   4. bakeSurfaceMaps() — rock beds, scree, turf, forest floor, river gravel and snow
+//                      as an albedo map, with a normal map of the broken ground.
 //
-// Header-only, dependency-free beyond threepp core, so it can be reused from
-// examples and later as the CPU reference / fallback for a GPU compute port.
+// Dependency-free beyond threepp core. erode(), the surface bake and the JSON round trip
+// are compiled into the library; the rest is here.
 //
 // Coordinate convention: the geometry lies in the XZ plane (rotated flat, +Y
 // up), centred on the origin, spanning [-worldSize/2, +worldSize/2] per axis.
-// Heights are eroded in normalised [0,1] space with unit cell spacing (so the
-// erosion is scale-invariant) and de-normalised by `amplitude` at bake time.
 
 #ifndef THREEPP_EXTRAS_TERRAIN_TERRAINGENERATOR_HPP
 #define THREEPP_EXTRAS_TERRAIN_TERRAINGENERATOR_HPP
@@ -34,6 +32,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -43,15 +42,18 @@ namespace threepp::terrain {
 
     enum class NoiseType { fBm = 0,
                            Ridged = 1,
-                           Hybrid = 2 };
+                           Hybrid = 2,
+                           Ranges = 3, // long mountain ranges round a low basin, laid out by the seed
+                           Mesas = 4 };// flat-topped tables in two tiers on a flat floor
 
     enum class Falloff { None = 0,
-                         Radial = 1 };// radial fade to base: grounds the massif on a plain
-                                      // (high falloffStart = gentle round base; low = tight cone)
+                         Radial = 1,// radial fade to base: grounds the massif on a plain
+                                    // (high falloffStart = gentle round base; low = tight cone)
+                         Cone = 2 };// a stratovolcano's flank with a crater; falloffStart = how broad
 
     enum class ErosionType { None = 0,
-                             Hydraulic = 1,// droplet simulation — drainage networks, V-valleys
-                             Thermal = 2,  // talus / angle-of-repose slumping
+                             Hydraulic = 1,// rivers: valleys, drainage networks, sharp divides
+                             Thermal = 2,  // rock fails to the slope it can stand at: cliffs and scree
                              Both = 3 };
 
     // Configurator-facing knobs. Mapped 1:1 onto ImGui controls in the example.
@@ -62,7 +64,7 @@ namespace threepp::terrain {
         int resolution = 256;    // grid segments per side (verts = resolution+1 squared)
 
         NoiseType noiseType = NoiseType::Ridged;
-        float featureScale = 420.f;// metres per base-noise period (macro wavelength)
+        float featureScale = 420.f;// metres per base-noise period (Ranges: peak spacing)
         int octaves = 7;
         float lacunarity = 2.0f;// frequency multiplier per octave
         float gain = 0.5f;      // amplitude persistence per octave
@@ -78,63 +80,56 @@ namespace threepp::terrain {
 
         // ── Erosion ──────────────────────────────────────────────────────────
         ErosionType erosion = ErosionType::None;
-        // Hydraulic (droplet) parameters — Beyer/Lague model. Heights are in
-        // normalised [0,1] units with unit cell spacing, so these are tuned
-        // once and are independent of worldSize / amplitude.
-        int droplets = 80000;       // total droplets (≈ 0.3 / cell at 512²)
-        int dropletLifetime = 30;   // max steps before a droplet evaporates
-        float inertia = 0.05f;      // 0 = follow gradient exactly, 1 = keep direction
-        float sedimentCapacity = 4.0f;// carry-capacity factor
-        float minSlope = 0.01f;     // floors capacity on flats so droplets still carry
-        float erodeSpeed = 0.3f;    // fraction of (capacity − load) dissolved per step
-        float depositSpeed = 0.3f;  // fraction of excess sediment dropped per step
-        float evaporation = 0.01f;  // water lost per step
-        float gravity = 4.0f;       // speed gain factor with descent
-        int erosionRadius = 3;      // erosion brush radius in cells (spreads cuts → no 1px ravines)
-        // Thermal (talus) parameters. Kept light by default so the talus passes
-        // relax over-steep noise spikes without rounding ridgelines into clay.
-        float talusAngle = 38.f;    // degrees — slopes steeper than this slump
-        int thermalIterations = 30; // slump sweeps
-        float thermalRate = 0.5f;   // fraction of the excess moved per sweep
+        // Rivers.
+        float riverStrength = 1.f;// how hard they cut against the uplift
+        int erosionAge = 150;     // iterations on the coarsest grid: young and massive → dissected
+        float carve = 0.f;        // 0 = relief grows with the field as uplift (mountains);
+                                  // 1 = rivers cut into the field as it stands (mesas, cones)
+        float soilCreep = 0.f;    // 0..1 — rounds hills; low ground is always smoothed
+        float valleyFill = 1.f;   // 0..1 — sediment flattens the lowest ground
+        // Rock.
+        float talusAngle = 33.f;      // degrees: the steepest soft rock and scree stands
+        float cliffAngle = 54.f;      // degrees: the steepest a hard bed stands
+        float cliffAmount = 1.f;      // 0..1 — how much of the rock is hard enough for that
+        float cliffFloor = 0.11f;     // altitude fraction where cliffs begin
+        float strataThickness = 0.128f;// one hard-soft cycle, as a fraction of amplitude
+        float strataTilt = 1.f;       // dip and folding of the beds (0 = flat lying)
 
-        // ── Texturing (slope / altitude splat baked into an albedo map) ───────
-        float snowLine = 0.5f;      // altitude fraction (0..1) where snow begins
-        float snowNoiseAmp = 0.08f; // snowline wiggle (breaks the iso-contour)
-        float snowSlopeMax = 0.72f; // slope (0 flat..1 vertical) above which snow sheds (cliffs go bare)
-        float slopeGrassMax = 0.28f;// grass → scree slope
-        float slopeRockMin = 0.55f; // scree → rock slope
-        float bandEdge = 0.07f;     // transition softness
-        // Baked AO: darkens genuinely concave folds (gullies, terrace insets).
-        //
-        // OFF by default, and TerrainSplat's runtime twin has always been. The
-        // term was tuned for a path-traced scene with strong ambient fill, and
-        // everywhere else it reads as dirt painted into the albedo — occlusion
-        // the renderer is already computing, baked in a second time and immune
-        // to the light moving. Callers that want it back set it (the mountains
-        // demo and GeoTerrain both do, and are unaffected by this default).
-        //
-        // The concavity measure is DUAL-SCALE + deadbanded (mirrors the hardened
-        // treatment in TerrainSplat.hpp's aoConcavity; see the AO block in
-        // bakeSplatColors below). A naive single-cell Laplacian is a band-pass:
-        // it stipples cell-scale noise bumps into a dark dot field and rings at
-        // sharp slope breaks (concave centre + convex shoulders → parallel dark
-        // companion lines). Requiring concavity at BOTH 1 and 2 cells, then
-        // deadbanding the weaker response at low gain, gates those off while
-        // keeping broad hollows. aoStrength now multiplies a [0,1] concavity (cf.
-        // the old raw-Laplacian ×40), so its scale changed — 0 disables the term.
-        float aoStrength = 0.f;     // multiplies the [0,1] gated concavity (0 = off)
-        float aoMax = 0.30f;        // maximum darkening fraction (0..1)
-        float aoCurvScale = 60.f;   // curvature→response gain (low, avoids tanh saturation)
-        float aoLo = 0.25f;         // deadband: no darkening below this response
-        float aoHi = 0.80f;         // full response above this
-        std::array<float, 3> rockColor = {0.39f, 0.36f, 0.33f};// neutral grey-brown
-        std::array<float, 3> grassColor = {0.29f, 0.33f, 0.19f};// muted olive ("low+flat" band; sand/ash for other presets)
+        // ── Texturing (altitudes are fractions of amplitude, slopes degrees) ──
+        float snowLine = 0.5f;       // where snow begins; 1.5 and above = none
+        float snowNoiseAmp = 0.074f; // snowline wiggle
+        float snowSlope = 47.f;      // steeper faces shed their snow
+        float forestLine = 0.f;      // forest grows below; 0 = none
+        float forestCover = 0.825f;  // 0..1: scattered clumps to unbroken forest
+        float turfLine = 2.f;        // soil and turf lie below, on gentle ground
+        float turfSlope = 40.f;      // steepest ground that holds soil
+        float screeSlope = 41.f;     // steepest ground that holds loose rock
+        // Darkening of broad hollows; 0 = off (the renderer's own occlusion is
+        // usually enough).
+        float aoStrength = 0.f;
+        float aoMax = 0.30f;// maximum darkening fraction (0..1)
+        // sRGB.
+        std::array<float, 3> rockColor = {0.39f, 0.36f, 0.33f};    // darker beds
+        std::array<float, 3> rockBandColor = {0.47f, 0.44f, 0.40f};// lighter beds
+        std::array<float, 3> stainColor = {0.45f, 0.374f, 0.30f};  // weathered patches
         std::array<float, 3> screeColor = {0.49f, 0.46f, 0.42f};
-        std::array<float, 3> snowColor = {0.90f, 0.91f, 0.93f};// faintly off-white (pure white reads plastic)
+        std::array<float, 3> grassColor = {0.29f, 0.33f, 0.19f};   // turf (sand or ash in other presets)
+        std::array<float, 3> dryColor = {0.45f, 0.396f, 0.275f};   // its drier patches
+        std::array<float, 3> forestColor = {0.14f, 0.193f, 0.134f};
+        std::array<float, 3> gravelColor = {0.484f, 0.468f, 0.437f};// river beds and beaches
+        std::array<float, 3> snowColor = {0.90f, 0.91f, 0.93f};
 
         // Value semantics: an editor holding a before/after pair of these needs
         // to know whether an edit actually changed anything.
         bool operator==(const TerrainParams&) const = default;
+    };
+
+    // Albedo (sRGB) and tangent-space normal maps, size×size RGBA8, laid out for the
+    // UVs of makeGeometry()'s plane. `normal` is empty unless it was asked for.
+    struct TerrainSurfaceMaps {
+        int size = 0;
+        std::vector<unsigned char> albedo;
+        std::vector<unsigned char> normal;
     };
 
     class TerrainGenerator {
@@ -151,6 +146,7 @@ namespace threepp::terrain {
             }
             for (int i = 0; i < 512; ++i) perm_[i] = p[i & 255];
             seed_ = seed;
+            layOutRanges();
         }
 
         [[nodiscard]] unsigned int seed() const { return seed_; }
@@ -177,13 +173,9 @@ namespace threepp::terrain {
         }
 
         // ── Step 2: erode the current field in place ─────────────────────────
-        void erode(const TerrainParams& tp) {
-            if (dim_ < 4) return;
-            if (tp.erosion == ErosionType::Hydraulic || tp.erosion == ErosionType::Both)
-                erodeHydraulic(tp);
-            if (tp.erosion == ErosionType::Thermal || tp.erosion == ErosionType::Both)
-                erodeThermal(tp);
-        }
+        // The field is the uplift (and, by tp.carve, the starting surface); the
+        // result keeps its peak height. Seconds at 1024.
+        void erode(const TerrainParams& tp);
 
         // ── Step 3: bake the field into geometry ─────────────────────────────
         [[nodiscard]] std::shared_ptr<BufferGeometry> makeGeometry(const TerrainParams& tp) const {
@@ -252,99 +244,20 @@ namespace threepp::terrain {
             return shape01(wx, wz, tp) * falloffMul(wx, wz, tp) * tp.amplitude - baseSink(wx, wz, tp);
         }
 
-        // Bake a slope/altitude/snow splat into an sRGB RGBA8 albedo image
-        // (dim×dim, row-major, one texel per mesh vertex — the PlaneGeometry UVs
-        // map it 1:1). Reads the CURRENT (eroded) field, so call after buildField
-        // /erode. Blends four bands — grass (low+flat), scree (mid slope), rock
-        // (steep), snow (high, slope-shed, noise-perturbed snowline). Returns the
-        // byte buffer; the caller wraps it in a DataTexture (no texture
-        // dependency here keeps the generator header lean).
+        // ── Step 4: surface maps from the CURRENT (eroded) field ─────────────
+        // `size` texels per side (0 = one per vertex). `waterLevel` (metres) lays a
+        // beach round a lake or sea the caller adds there; NaN = no water.
+        [[nodiscard]] TerrainSurfaceMaps bakeSurfaceMaps(const TerrainParams& tp, int size = 0, bool withNormal = true,
+                                                         float waterLevel = std::numeric_limits<float>::quiet_NaN()) const;
+
+        // The albedo alone, one texel per vertex.
         [[nodiscard]] std::vector<unsigned char> bakeSplatColors(const TerrainParams& tp) const {
-            const int dim = dim_;
-            std::vector<unsigned char> out(static_cast<size_t>(std::max(dim, 1)) * std::max(dim, 1) * 4, 255u);
-            if (dim < 2 || static_cast<size_t>(dim) * dim != field_.size()) return out;
-
-            const float cellWorld = tp.worldSize / static_cast<float>(dim - 1);
-            const float e = std::max(tp.bandEdge, 1e-3f);
-            const auto at = [dim](int x, int y) { return static_cast<size_t>(y) * dim + x; };
-            const auto band = [](float x, float lo, float hi, float ee) {
-                return math::smoothstep(lo - ee, lo + ee, x) * (1.f - math::smoothstep(hi - ee, hi + ee, x));
-            };
-
-            std::vector<int> rows(static_cast<size_t>(dim));
-            std::iota(rows.begin(), rows.end(), 0);
-            parallelForEach(rows.begin(), rows.end(), [&](int z) {
-                for (int x = 0; x < dim; ++x) {
-                    const int xm = std::max(x - 1, 0), xp = std::min(x + 1, dim - 1);
-                    const int zm = std::max(z - 1, 0), zp = std::min(z + 1, dim - 1);
-                    const float hC = field_[at(x, z)];
-                    const float dHdx = (field_[at(xp, z)] - field_[at(xm, z)]) * tp.amplitude / (2.f * cellWorld);
-                    const float dHdz = (field_[at(x, zp)] - field_[at(x, zm)]) * tp.amplitude / (2.f * cellWorld);
-                    const float ny = 1.f / std::sqrt(dHdx * dHdx + dHdz * dHdz + 1.f);
-                    const float slope = 1.f - ny;             // 0 flat .. 1 vertical
-                    const float alt = std::clamp(hC, 0.f, 1.f);
-                    const float wig = noise2(static_cast<float>(x) * 0.06f, static_cast<float>(z) * 0.06f);
-
-                    float wGrass = band(slope, 0.f, tp.slopeGrassMax, e) * band(alt, 0.f, tp.snowLine, e);
-                    float wScree = band(slope, tp.slopeGrassMax, tp.slopeRockMin, e);
-                    float wRock = math::smoothstep(tp.slopeRockMin - 0.05f, tp.slopeRockMin + 0.2f, slope);
-                    float wSnow = math::smoothstep(tp.snowLine - 0.06f, tp.snowLine + 0.06f, alt + wig * tp.snowNoiseAmp) *
-                                  (1.f - math::smoothstep(tp.snowSlopeMax - 0.1f, tp.snowSlopeMax + 0.1f, slope));
-
-                    float total = wGrass + wScree + wRock + wSnow;
-                    if (total < 1e-4f) {
-                        wRock = 1.f;
-                        total = 1.f;
-                    }
-                    // De-plastic: break flat band fills with multi-scale albedo
-                    // variation and darken concave creases (cheap baked AO). A
-                    // pure per-band flat colour reads as painted plastic; real
-                    // ground has grain and occlusion in the folds.
-                    const float n1 = fbm(static_cast<float>(x) * 0.16f, static_cast<float>(z) * 0.16f, 4, 2.f, 0.5f);
-                    const float n2 = noise2(static_cast<float>(x) * 0.8f, static_cast<float>(z) * 0.8f);
-                    const float varia = std::clamp(1.f + 0.15f * n1 + 0.08f * n2, 0.65f, 1.25f);
-                    // Dual-scale gated concavity (grid analogue of TerrainSplat's
-                    // aoConcavity). A single-cell Laplacian band-passes cell-scale
-                    // noise into a dark dot field and RINGS at slope breaks (concave
-                    // centre + convex shoulders → companion dark lines). Instead
-                    // take the discrete Laplacian (normalised field, border-clamped)
-                    // at ε = 1 cell AND 2ε = 2 cells, each /step² so they compare on
-                    // equal footing. Positive = concave hollow. Pits and ringing
-                    // shoulders flip sign (or collapse) between the two scales and
-                    // are gated off; broad hollows stay concave at both. Keep the
-                    // WEAKER magnitude only when both agree, then deadband it at low
-                    // gain so only genuinely broad concavity darkens.
-                    const auto lap = [&](int s) {
-                        const int xa = std::max(x - s, 0), xb = std::min(x + s, dim - 1);
-                        const int za = std::max(z - s, 0), zb = std::min(z + s, dim - 1);
-                        return (field_[at(xa, z)] + field_[at(xb, z)] +
-                                field_[at(x, za)] + field_[at(x, zb)] - 4.f * hC) /
-                               static_cast<float>(s * s);
-                    };
-                    const float l1 = lap(1), l2 = lap(2);
-                    float cc = 0.f;
-                    if (l1 > 0.f && l2 > 0.f) {
-                        const float r = std::tanh(std::min(l1, l2) * tp.aoCurvScale);
-                        cc = math::smoothstep(tp.aoLo, tp.aoHi, r);
-                    }
-                    const float ao = 1.f - std::clamp(cc * tp.aoStrength, 0.f, tp.aoMax);
-
-                    const float inv = (varia * ao) / total;
-                    const float r = (tp.grassColor[0] * wGrass + tp.screeColor[0] * wScree + tp.rockColor[0] * wRock + tp.snowColor[0] * wSnow) * inv;
-                    const float g = (tp.grassColor[1] * wGrass + tp.screeColor[1] * wScree + tp.rockColor[1] * wRock + tp.snowColor[1] * wSnow) * inv;
-                    const float b = (tp.grassColor[2] * wGrass + tp.screeColor[2] * wScree + tp.rockColor[2] * wRock + tp.snowColor[2] * wSnow) * inv;
-
-                    // Z-flip: the albedo map's rows run opposite to world Z vs the
-                    // PlaneGeometry UV v-axis, so store this cell at the mirrored row.
-                    const size_t o = at(x, dim - 1 - z) * 4;
-                    out[o + 0] = static_cast<unsigned char>(std::clamp(r, 0.f, 1.f) * 255.f + 0.5f);
-                    out[o + 1] = static_cast<unsigned char>(std::clamp(g, 0.f, 1.f) * 255.f + 0.5f);
-                    out[o + 2] = static_cast<unsigned char>(std::clamp(b, 0.f, 1.f) * 255.f + 0.5f);
-                    out[o + 3] = 255u;
-                }
-            });
-            return out;
+            return bakeSurfaceMaps(tp, 0, false).albedo;
         }
+
+        // Where trees stand: [0,1] per field cell (dim×dim, row = z). Below the forest
+        // line, on slopes soil holds, off exposed crests and avalanche chutes.
+        [[nodiscard]] std::vector<float> forestDensity(const TerrainParams& tp) const;
 
         // ── field ↔ world-height mapping ─────────────────────────────────────
         // Y = field·amplitude − baseSink(x,z), so a caller holding displaced
@@ -355,10 +268,19 @@ namespace threepp::terrain {
 
         // Radial fade multiplier (1 = full height, 0 = base plane). 1 if None.
         [[nodiscard]] static float falloffMul(float wx, float wz, const TerrainParams& tp) {
-            if (tp.falloff != Falloff::Radial) return 1.f;
+            if (tp.falloff == Falloff::None) return 1.f;
             const float half = tp.worldSize * 0.5f;
             const float r = std::sqrt(wx * wx + wz * wz) / std::max(half, 1e-3f);
-            return math::smoothstep(1.0f, tp.falloffStart, r);
+            if (tp.falloff == Falloff::Radial) return math::smoothstep(1.0f, tp.falloffStart, r);
+
+            // Cone: concave flanks (steepening upward), a crater inside the rim.
+            const float k = std::max(tp.falloffStart, 0.1f);
+            const float edge = std::exp(-1.f / k);
+            const auto flank = [&](float q) { return std::max(0.f, std::exp(-q / k) - edge) / (1.f - edge); };
+            constexpr float rim = 0.07f;
+            if (r >= rim) return flank(r) / flank(rim);
+            const float in = r / rim;
+            return 1.f - 0.16f * (1.f - in * in * in * in);
         }
 
         // Rim sink: drops the faded border below the surrounding ground plane so
@@ -375,6 +297,7 @@ namespace threepp::terrain {
         // ── shaping ──────────────────────────────────────────────────────────
         // [0,1] noise shape (no falloff, no amplitude).
         [[nodiscard]] float shape01(float wx, float wz, const TerrainParams& tp) const {
+            if (tp.noiseType == NoiseType::Ranges) return shaped(ranges(wx, wz, tp), tp);
             float nx = wx / tp.featureScale;
             float nz = wz / tp.featureScale;
             if (tp.warp > 0.f) {
@@ -385,12 +308,22 @@ namespace threepp::terrain {
                 nz += w * qz;
             }
             float h;
+            if (tp.noiseType == NoiseType::Mesas) {
+                const float n = fbm(nx, nz, tp.octaves, tp.lacunarity, tp.gain) * 0.5f + 0.5f;
+                h = 0.08f + 0.07f * math::smoothstep(0.40f, 0.52f, n) +
+                    0.50f * math::smoothstep(0.527f, 0.537f, n) + 0.35f * math::smoothstep(0.572f, 0.580f, n);
+                return shaped(h, tp);
+            }
             switch (tp.noiseType) {
                 case NoiseType::Ridged: h = ridged(nx, nz, tp.octaves, tp.lacunarity, tp.gain, tp.ridgeSharpness); break;
                 case NoiseType::Hybrid: h = hybrid(nx, nz, tp.octaves, tp.lacunarity, tp.gain, tp.ridgeSharpness); break;
                 case NoiseType::fBm:
                 default: h = fbm(nx, nz, tp.octaves, tp.lacunarity, tp.gain) * 0.5f + 0.5f; break;
             }
+            return shaped(h, tp);
+        }
+
+        [[nodiscard]] static float shaped(float h, const TerrainParams& tp) {
             h = std::clamp(h, 0.f, 1.f);
             if (tp.terraces > 1) {
                 const float steps = static_cast<float>(tp.terraces);
@@ -400,174 +333,56 @@ namespace threepp::terrain {
             return h;
         }
 
-        // ── hydraulic (droplet) erosion ──────────────────────────────────────
-        void erodeHydraulic(const TerrainParams& tp) {
-            const int dim = dim_;
-            const int radius = std::clamp(tp.erosionRadius, 1, 8);
+        // ── mountain ranges ──────────────────────────────────────────────────
+        // Crooked spines in tile units (u, v in [-0.5, 0.5]): a main range across
+        // the middle, spurs and foothills coming down toward +v, a back range, and
+        // a low basin between them and the +v edge.
+        struct Spine {
+            float au, av, bu, bv, width, strength;
+        };
 
-            // Precompute the erosion brush (relative offsets + normalised weights):
-            // eroding over a disc instead of a point prevents 1-pixel ravines.
-            std::vector<int> brushDX, brushDY;
-            std::vector<float> brushW;
-            float wsum = 0.f;
-            for (int by = -radius; by <= radius; ++by)
-                for (int bx = -radius; bx <= radius; ++bx) {
-                    const float dist = std::sqrt(static_cast<float>(bx * bx + by * by));
-                    if (dist <= static_cast<float>(radius)) {
-                        const float w = 1.f - dist / static_cast<float>(radius);
-                        brushDX.push_back(bx);
-                        brushDY.push_back(by);
-                        brushW.push_back(w);
-                        wsum += w;
-                    }
-                }
-            for (auto& w : brushW) w /= wsum;
-
-            // A fork, not the reseed stream: droplet spawns must not shift the
-            // permutation table, and vice versa.
-            math::Rng rng = math::Rng(seed_).fork(1);
-            const float spawnMax = static_cast<float>(dim - 1);
-            const auto at = [dim](int x, int y) { return static_cast<size_t>(y) * dim + x; };
-
-            const float inertia = tp.inertia, capF = tp.sedimentCapacity, minSlope = tp.minSlope;
-            const float erodeSpeed = tp.erodeSpeed, depositSpeed = tp.depositSpeed;
-            const float evap = tp.evaporation, gravity = tp.gravity;
-            const int maxLife = std::max(tp.dropletLifetime, 1);
-            const int n = std::max(tp.droplets, 0);
-
-            for (int d = 0; d < n; ++d) {
-                float posX = rng.nextFloat(0.f, spawnMax);
-                float posY = rng.nextFloat(0.f, spawnMax);
-                float dirX = 0.f, dirY = 0.f, speed = 1.f, water = 1.f, sediment = 0.f;
-
-                for (int life = 0; life < maxLife; ++life) {
-                    const int nodeX = static_cast<int>(posX);
-                    const int nodeY = static_cast<int>(posY);
-                    if (nodeX < 0 || nodeX >= dim - 1 || nodeY < 0 || nodeY >= dim - 1) break;
-                    const float fx = posX - static_cast<float>(nodeX);
-                    const float fy = posY - static_cast<float>(nodeY);
-
-                    const float hNW = field_[at(nodeX, nodeY)];
-                    const float hNE = field_[at(nodeX + 1, nodeY)];
-                    const float hSW = field_[at(nodeX, nodeY + 1)];
-                    const float hSE = field_[at(nodeX + 1, nodeY + 1)];
-
-                    // Bilinear gradient + height at the droplet.
-                    const float gradX = (hNE - hNW) * (1.f - fy) + (hSE - hSW) * fy;
-                    const float gradY = (hSW - hNW) * (1.f - fx) + (hSE - hNE) * fx;
-                    const float oldH = hNW * (1 - fx) * (1 - fy) + hNE * fx * (1 - fy) +
-                                       hSW * (1 - fx) * fy + hSE * fx * fy;
-
-                    // Steer: blend momentum with the downhill gradient.
-                    dirX = dirX * inertia - gradX * (1.f - inertia);
-                    dirY = dirY * inertia - gradY * (1.f - inertia);
-                    const float len = std::sqrt(dirX * dirX + dirY * dirY);
-                    if (len < 1e-6f) break;// settled in a pit
-                    dirX /= len;
-                    dirY /= len;
-                    posX += dirX;
-                    posY += dirY;
-
-                    const int nX = static_cast<int>(posX);
-                    const int nY = static_cast<int>(posY);
-                    if (nX < 0 || nX >= dim - 1 || nY < 0 || nY >= dim - 1) break;
-                    const float nfx = posX - static_cast<float>(nX);
-                    const float nfy = posY - static_cast<float>(nY);
-                    const float newH = field_[at(nX, nY)] * (1 - nfx) * (1 - nfy) +
-                                       field_[at(nX + 1, nY)] * nfx * (1 - nfy) +
-                                       field_[at(nX, nY + 1)] * (1 - nfx) * nfy +
-                                       field_[at(nX + 1, nY + 1)] * nfx * nfy;
-                    const float deltaH = newH - oldH;
-
-                    const float capacity = std::max(-deltaH, minSlope) * speed * water * capF;
-
-                    if (sediment > capacity || deltaH > 0.f) {
-                        // Deposit (bilinear, at the OLD position — fills pits and
-                        // builds sediment fans). Uphill: drop just enough to fill.
-                        const float deposit = (deltaH > 0.f) ? std::min(deltaH, sediment)
-                                                             : (sediment - capacity) * depositSpeed;
-                        sediment -= deposit;
-                        field_[at(nodeX, nodeY)] += deposit * (1 - fx) * (1 - fy);
-                        field_[at(nodeX + 1, nodeY)] += deposit * fx * (1 - fy);
-                        field_[at(nodeX, nodeY + 1)] += deposit * (1 - fx) * fy;
-                        field_[at(nodeX + 1, nodeY + 1)] += deposit * fx * fy;
-                    } else {
-                        // Erode (over the brush, capped at the local relief so we
-                        // never dig below the cell we are flowing toward).
-                        const float erode = std::min((capacity - sediment) * erodeSpeed, -deltaH);
-                        for (size_t b = 0; b < brushW.size(); ++b) {
-                            const int cx = nodeX + brushDX[b];
-                            const int cy = nodeY + brushDY[b];
-                            if (cx < 0 || cx >= dim || cy < 0 || cy >= dim) continue;
-                            const float we = erode * brushW[b];
-                            field_[at(cx, cy)] -= we;
-                            sediment += we;
-                        }
-                    }
-
-                    speed = std::sqrt(std::max(0.f, speed * speed + deltaH * gravity));
-                    water *= (1.f - evap);
-                    if (water < 1e-4f) break;
+        void layOutRanges() {
+            math::Rng rng = math::Rng(seed_ ? seed_ : 1u).fork(2);
+            const auto j = [&](float x, float spread) { return x + rng.nextFloat(-spread, spread); };
+            const float v1 = j(-0.12f, 0.05f), v2 = j(-0.20f, 0.05f), v3 = j(-0.13f, 0.05f), v4 = j(-0.25f, 0.05f);
+            const float u2 = j(-0.14f, 0.05f), u3 = j(0.12f, 0.05f);
+            spines_ = {
+                    {-0.46f, v1, u2, v2, 0.100f, j(0.95f, 0.07f)},
+                    {u2, v2, u3, v3, 0.085f, j(1.00f, 0.07f)},
+                    {u3, v3, 0.46f, v4, 0.110f, j(0.85f, 0.07f)},
+                    {u2, v2, j(-0.22f, 0.05f), j(0.04f, 0.04f), 0.060f, j(0.60f, 0.08f)},
+                    {u3, v3, j(0.29f, 0.05f), j(0.10f, 0.04f), 0.065f, j(0.60f, 0.08f)},
+                    {-0.40f, j(-0.39f, 0.04f), 0.30f, j(-0.41f, 0.04f), 0.090f, j(0.80f, 0.08f)},
+                    {j(-0.44f, 0.03f), 0.18f, -0.30f, j(0.34f, 0.04f), 0.055f, j(0.38f, 0.07f)},
+                    {j(0.34f, 0.03f), 0.24f, 0.46f, j(0.05f, 0.04f), 0.060f, j(0.42f, 0.07f)},
+                    {j(-0.25f, 0.03f), -0.02f, j(-0.10f, 0.03f), j(0.11f, 0.03f), 0.045f, j(0.55f, 0.07f)},
+                    {j(0.12f, 0.03f), 0.00f, j(0.22f, 0.03f), j(0.13f, 0.03f), 0.042f, j(0.48f, 0.07f)},
+            };
+            if (rng.nextInt(0, 1) == 1 && seed_ != 1337u) {// the other way round
+                for (auto& s : spines_) {
+                    s.au = -s.au;
+                    s.bu = -s.bu;
                 }
             }
         }
 
-        // ── thermal (talus) erosion ──────────────────────────────────────────
-        // Material on slopes steeper than the angle of repose slumps to lower
-        // neighbours until the slope relaxes. Carves scree benches and softens
-        // the over-steep ridges raw noise produces.
-        void erodeThermal(const TerrainParams& tp) {
-            const int dim = dim_;
-            const float cellWorld = tp.worldSize / static_cast<float>(dim - 1);
-            // Height step (in [0,1] field units) that corresponds to the repose
-            // angle over one cell: tan(angle)·cellWorld / amplitude.
-            const float talus = std::tan(tp.talusAngle * (kHalfPi / 90.f)) *
-                                cellWorld / std::max(tp.amplitude, 1e-3f);
-            const float rate = std::clamp(tp.thermalRate, 0.f, 1.f);
-            const auto at = [dim](int x, int y) { return static_cast<size_t>(y) * dim + x; };
-
-            std::vector<float> delta(field_.size(), 0.f);
-
-            static constexpr int dx8[8] = {-1, 1, 0, 0, -1, -1, 1, 1};
-            static constexpr int dy8[8] = {0, 0, -1, 1, -1, 1, -1, 1};
-
-            for (int it = 0; it < std::max(tp.thermalIterations, 0); ++it) {
-                std::fill(delta.begin(), delta.end(), 0.f);
-                // Accumulate slumps (read field, write delta). Serial: each cell
-                // writes delta into its neighbours (across row boundaries), so a
-                // row-parallel split would race on the shared border rows.
-                for (int y = 0; y < dim; ++y) {
-                    for (int x = 0; x < dim; ++x) {
-                        const float h = field_[at(x, y)];
-                        float dTotal = 0.f, dMax = 0.f;
-                        float diff[8];
-                        for (int k = 0; k < 8; ++k) {
-                            const int nx = x + dx8[k], ny = y + dy8[k];
-                            float dh = 0.f;
-                            if (nx >= 0 && nx < dim && ny >= 0 && ny < dim) {
-                                dh = h - field_[at(nx, ny)];
-                                if (dh > talus) {
-                                    dTotal += dh;
-                                    dMax = std::max(dMax, dh);
-                                } else
-                                    dh = 0.f;
-                            }
-                            diff[k] = std::max(dh, 0.f);
-                        }
-                        if (dTotal <= 0.f) continue;
-                        // Move a fraction of the worst over-steepness, split among
-                        // the lower neighbours in proportion to their drop.
-                        const float move = rate * 0.5f * (dMax - talus);
-                        for (int k = 0; k < 8; ++k) {
-                            if (diff[k] <= 0.f) continue;
-                            const int nx = x + dx8[k], ny = y + dy8[k];
-                            delta[at(nx, ny)] += move * (diff[k] / dTotal);
-                        }
-                        delta[at(x, y)] -= move;
-                    }
-                }
-                for (size_t i = 0; i < field_.size(); ++i) field_[i] += delta[i];
+        [[nodiscard]] float ranges(float wx, float wz, const TerrainParams& tp) const {
+            const float u = wx / tp.worldSize, v = wz / tp.worldSize;
+            const float bend = 0.45f * tp.warp;
+            const float wu = u + bend * fbm(u * 3.1f, v * 3.1f, 4, 2.f, 0.5f);
+            const float wv = v + bend * fbm(u * 3.1f + 9.2f, v * 3.1f, 4, 2.f, 0.5f);
+            float m = 0.f;
+            for (const auto& s : spines_) {
+                const float du = s.bu - s.au, dv = s.bv - s.av;
+                const float t = std::clamp(((wu - s.au) * du + (wv - s.av) * dv) / std::max(du * du + dv * dv, 1e-6f), 0.f, 1.f);
+                const float d = std::hypot(wu - s.au - du * t, wv - s.av - dv * t) / s.width;
+                m = std::max(m, s.strength * std::exp(-d * d));
             }
+            // peaks and saddles along the spines
+            const float knot = 0.5f + fbm(wx / tp.featureScale, wz / tp.featureScale, std::max(tp.octaves - 1, 1), tp.lacunarity, tp.gain);
+            m *= 0.22f + 1.30f * std::clamp(knot, 0.f, 1.2f);
+            const float floor = 0.002f + 0.012f * std::max(0.f, fbm(u * 6.f + 4.7f, v * 6.f, 4, 2.f, 0.5f));
+            return std::max(m, floor * (1.f - 0.6f * math::smoothstep(0.1f, 0.45f, v))) / 1.5f;
         }
 
         // ── noise primitives ─────────────────────────────────────────────────
@@ -631,6 +446,7 @@ namespace threepp::terrain {
 
         std::array<int, 512> perm_{};
         unsigned int seed_ = 0;
+        std::vector<Spine> spines_;
         std::vector<float> field_;// [0,1] faded base height per vertex (eroded in place)
         int dim_ = 0;
     };

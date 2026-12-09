@@ -1,28 +1,26 @@
-// Procedural mountain configurator.
+// Procedural mountain landscapes.
 //
-// A single hero mountain massif rendered through the deferred VulkanRenderer, with a
-// live ImGui panel that re-rolls and re-shapes the terrain. The heightfield is
-// generated on the CPU by threepp::terrain::TerrainGenerator (fBm / ridged /
-// hybrid multifractal + domain warp), optionally carved by droplet-hydraulic +
-// thermal/talus EROSION, and baked into a horizontal PlaneGeometry; the renderer
-// rebuilds the mesh BLAS automatically when the displaced vertex positions
-// change (the plain dynamic-geometry path — no special mesh type, no renderer
-// surgery). Lighting is HDRI image-based + a directional sun.
+// threepp::terrain::TerrainGenerator shapes a heightfield, rivers and rock carve it
+// (erode) and bakeSurfaceMaps dresses it: rock beds, scree, turf, forest floor, gravel
+// and snow. The demo adds what a heightfield has not got: water, conifers where
+// forestDensity says trees stand, haze and a sky. Four landscape types, re-shaped live;
+// the look is made for the deferred VulkanRenderer.
 //
-// Noise/shape edits re-roll a fast RAW preview on release; the (slower) erosion
-// pass runs on demand via the Generate button. Presets bake fully eroded.
+// Shape edits show the raw field at once; Generate runs the erosion (a few seconds).
+// Presets come eroded.
 //
+//   --shot <name.png> [--preset 0..3] [--seed S] [--frames N] [--topdown]
+//          [--cam px py pz tx ty tz]     headless capture into aaa_caps/
 
 #include "capture_util.hpp"
 #include "renderer_factory.hpp"
 
 #include "threepp/extras/imgui/RendererSettings.hpp"
-#include "threepp/extras/terrain/DetailTexture.hpp"
+#include "threepp/extras/terrain/MountainBackdrop.hpp"
 #include "threepp/extras/terrain/TerrainGenerator.hpp"
-#include "threepp/extras/terrain/TerrainSplat.hpp"
-#include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/loaders/RGBELoader.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/scenes/FogExp2.hpp"
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/threepp.hpp"
 
@@ -33,6 +31,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <string>
@@ -44,13 +43,18 @@ using namespace threepp::terrain;
 namespace {
 
     constexpr float kDeg2Rad = 3.14159265358979323846f / 180.f;
+    constexpr float kNoWater = std::numeric_limits<float>::quiet_NaN();
+
+    // The sky's own sun, and the turn that puts it on the right of the preset views.
+    constexpr float kSunElevation = 47.9f * kDeg2Rad;
+    constexpr float kSunAzimuth = 34.2f * kDeg2Rad;
+    constexpr float kLandTurn = -46.f * kDeg2Rad;
 
     // Full path for a named config slot under the repo's terrain_configs/. The
     // save/load + JSON themselves live in the generator
     // (threepp::terrain::saveConfig / loadConfig).
-    std::string configPath(const std::string& name) {
-        const std::string n = name.empty() ? "terrain" : name;
-        return (std::filesystem::path(PROJECT_FOLDER) / "terrain_configs" / (n + ".json")).string();
+    std::filesystem::path configDirectory() {
+        return std::filesystem::path(PROJECT_FOLDER) / "terrain_configs";
     }
 
     // Minimal, dependency-free ImGui file selector (owned — no native-dialog
@@ -139,165 +143,274 @@ namespace {
         }
     };
 
-    // Build data-driven splat rules from the configurator params. The ImGui
-    // sliders drive `params`; this maps them onto ordered SplatLayers (grass →
-    // scree → rock → snow) plus curvature response and macro variation. Heights
-    // are in world metres (evaluate's `h`, the layer windows, and the curvature
-    // height fn all share that unit); slope is 0 flat .. 1 vertical.
-    terrain::SplatRules makeMountainRules(const TerrainParams& p, const std::vector<float>& field, int dim) {
-        using namespace terrain;
-        const float amp = p.amplitude;
-        const float cellWorld = p.worldSize / static_cast<float>(std::max(dim - 1, 1));
+    // Where each landscape type is looked at from, in shares of the world size
+    // (x, z) and of the amplitude (height above the water, or above zero).
+    struct View {
+        float eyeX, eyeZ, eyeUp;
+        float atX, atZ, atUp;
+        float fov;
+    };
 
-        SplatRules r;
-        // Curvature height field: the eroded [0,1] field scaled to metres,
-        // wrapped in a HeightGrid so curvature reads the SAME surface the mesh
-        // shows (gullies, ridges). Fixed eps → LOD-agnostic (mountains is a
-        // single mesh, but keeps the helper honest for tiled users).
-        std::vector<float> hm(field.size());
-        for (size_t i = 0; i < field.size(); ++i) hm[i] = field[i] * amp;
-        HeightGrid grid(std::move(hm), dim, p.worldSize);
-        r.height = [grid = std::move(grid)](float x, float z) { return grid.sampleBilinear(x, z); };
-        r.curvEps = std::max(cellWorld * 1.5f, 2.5f);
-        r.curvScale = 60.f;
-        r.aoStrength = 0.45f;// gentle occlusion in concave folds
-        r.aoMax = std::clamp(p.aoMax, 0.f, 0.6f);
+    constexpr std::array<View, 4> kViews{{
+            {0.0375f, 0.317f, 0.06f, -0.029f, -0.125f, 0.35f, 29.f},// Alpine: across the valley lake
+            {0.06f, 0.47f, 0.42f, -0.03f, -0.05f, 0.28f, 34.f},     // Rolling Hills
+            {0.10f, 0.46f, 0.95f, -0.04f, -0.05f, 0.40f, 34.f},     // Desert Mesa
+            {0.08f, 0.47f, 0.10f, 0.00f, 0.00f, 0.40f, 34.f},       // Volcanic: the cone from the sea
+    }};
 
-        const float snowH = p.snowLine * amp;
-        const float e = std::max(p.bandEdge, 0.02f);
+    // The water a landscape type stands in, from its own heights; NaN = dry.
+    float waterFor(int view, const TerrainGenerator& gen, const TerrainParams& p) {
+        const auto& field = gen.getField();
+        const int n = gen.dim();
+        if (view == 2 || n < 4) return kNoWater;
+        if (view == 3) return 0.015f * p.amplitude;
 
-        SplatLayer grass;
-        grass.color = p.grassColor;
-        grass.slopeLo = 0.f;
-        grass.slopeHi = p.slopeGrassMax;
-        grass.slopeFeather = e;
-        grass.heightHi = snowH;
-        grass.heightFeather = amp * 0.05f;
-        grass.concaveBias = 0.25f;// grass/soil catches in hollows
-        grass.noiseAmpSlope = 0.03f;
-
-        SplatLayer scree;
-        scree.color = p.screeColor;
-        scree.slopeLo = p.slopeGrassMax;
-        scree.slopeHi = p.slopeRockMin;
-        scree.slopeFeather = e;
-        scree.concaveBias = 0.9f;// talus/scree collects in gullies & benches
-        scree.noiseAmpSlope = 0.03f;
-
-        SplatLayer rock;
-        rock.color = p.rockColor;
-        rock.slopeLo = p.slopeRockMin;
-        rock.slopeHi = 1.f;
-        rock.slopeFeather = 0.08f;
-        rock.convexBias = 0.8f;// bare rock on convex ridge crests
-        rock.weightFloor = 0.02f;// fallback so no texel resolves to grey
-
-        SplatLayer snow;
-        snow.color = p.snowColor;
-        snow.slopeLo = 0.f;
-        snow.slopeHi = p.snowSlopeMax;
-        snow.slopeFeather = 0.1f;
-        snow.heightLo = snowH;
-        snow.heightFeather = amp * 0.05f;
-        snow.noiseAmpHeight = p.snowNoiseAmp * amp;// noisy snowline
-        snow.noiseFreq = 0.06f;
-
-        r.layers = {grass, scree, rock, snow};
-        return r;
+        // Alpine: most of the valley floor in front of the ranges; hills: the lowest quarter.
+        const float x0 = view == 0 ? 0.36f : 0.f, x1 = view == 0 ? 0.66f : 1.f;
+        const float z0 = view == 0 ? 0.66f : 0.f, z1 = view == 0 ? 0.86f : 1.f;
+        const float share = view == 0 ? 0.90f : 0.08f;
+        std::vector<float> heights;
+        for (int z = static_cast<int>(z0 * (n - 1)); z <= static_cast<int>(z1 * (n - 1)); z += 2)
+            for (int x = static_cast<int>(x0 * (n - 1)); x <= static_cast<int>(x1 * (n - 1)); x += 2)
+                heights.push_back(field[static_cast<size_t>(z) * n + x]);
+        if (heights.empty()) return kNoWater;
+        const auto at = heights.begin() + static_cast<std::ptrdiff_t>(share * static_cast<float>(heights.size() - 1));
+        std::nth_element(heights.begin(), at, heights.end());
+        return *at * p.amplitude;
     }
 
-    // Bake the slope/curvature/altitude splat into an sRGB RGBA8 albedo image
-    // (dim×dim, one texel per mesh vertex). Replaces TerrainGenerator's built-in
-    // bakeSplatColors with the reusable, curvature-aware SplatRules helper.
-    std::vector<unsigned char> bakeMountainSplat(const TerrainGenerator& gen, const TerrainParams& p) {
-        const int dim = gen.dim();
-        std::vector<unsigned char> out(static_cast<size_t>(std::max(dim, 1)) * std::max(dim, 1) * 4, 255u);
+    // Conifers (and, on the hills, rounded broadleaves) where forestDensity has them,
+    // merged into a few meshes of one colour each. Plain material colours, not vertex
+    // colours: Vulkan's ray hits do not read those, and the lake would show white trees.
+    std::shared_ptr<Group> plantTrees(const TerrainGenerator& gen, const TerrainParams& p, int view,
+                                      float water, float broadleaves) {
+        auto group = Group::create();
+        if (p.forestLine <= 0.f) return group;
+        const auto density = gen.forestDensity(p);
         const auto& field = gen.getField();
-        if (dim < 2 || static_cast<size_t>(dim) * dim != field.size()) return out;
+        const int n = gen.dim();
+        const float L = p.worldSize, half = L * 0.5f;
 
-        const terrain::SplatRules rules = makeMountainRules(p, field, dim);
-        const float amp = p.amplitude;
-        const float cellWorld = p.worldSize / static_cast<float>(dim - 1);
-        const float half = p.worldSize * 0.5f;
-        const auto at = [dim](int x, int y) { return static_cast<size_t>(y) * dim + x; };
+        const auto sample = [&](const std::vector<float>& f, float x, float z) {
+            const float fx = std::clamp((x + half) / L * (n - 1), 0.f, static_cast<float>(n - 1));
+            const float fz = std::clamp((z + half) / L * (n - 1), 0.f, static_cast<float>(n - 1));
+            const int ix = std::min(static_cast<int>(fx), n - 2), iz = std::min(static_cast<int>(fz), n - 2);
+            const float tx = fx - ix, tz = fz - iz;
+            const float* d = f.data() + static_cast<size_t>(iz) * n + ix;
+            return (d[0] * (1 - tx) + d[1] * tx) * (1 - tz) + (d[n] * (1 - tx) + d[n + 1] * tx) * tz;
+        };
 
-        std::vector<int> rows(static_cast<size_t>(dim));
-        std::iota(rows.begin(), rows.end(), 0);
-        parallelForEach(rows.begin(), rows.end(), [&](int z) {
-            const float wz = -half + static_cast<float>(z) * cellWorld;
-            for (int x = 0; x < dim; ++x) {
-                const float wx = -half + static_cast<float>(x) * cellWorld;
-                const int xm = std::max(x - 1, 0), xp = std::min(x + 1, dim - 1);
-                const int zm = std::max(z - 1, 0), zp = std::min(z + 1, dim - 1);
-                const float hC = field[at(x, z)];
-                const float dHdx = (field[at(xp, z)] - field[at(xm, z)]) * amp / (2.f * cellWorld);
-                const float dHdz = (field[at(x, zp)] - field[at(x, zm)]) * amp / (2.f * cellWorld);
-                const float ny = 1.f / std::sqrt(dHdx * dHdx + dHdz * dHdz + 1.f);
-                const float slope = 1.f - ny;
-                const terrain::Rgb col = rules.evaluate(wx, wz, hC * amp, slope);
-
-                // Z-flip: the albedo map's rows run opposite to world Z vs the
-                // PlaneGeometry UV v-axis (matches TerrainGenerator::bakeSplatColors).
-                const size_t o = at(x, dim - 1 - z) * 4;
-                out[o + 0] = static_cast<unsigned char>(std::clamp(col[0], 0.f, 1.f) * 255.f + 0.5f);
-                out[o + 1] = static_cast<unsigned char>(std::clamp(col[1], 0.f, 1.f) * 255.f + 0.5f);
-                out[o + 2] = static_cast<unsigned char>(std::clamp(col[2], 0.f, 1.f) * 255.f + 0.5f);
-                out[o + 3] = 255u;
+        // unit shapes: height 0..1, radius 1
+        struct Shape {
+            std::vector<Vector3> position, normal;
+            std::vector<unsigned int> index;
+        };
+        const auto conifer = [] {
+            Shape s;
+            for (const auto& [base, radius, top] : {std::array{0.06f, 1.f, 0.72f}, std::array{0.42f, 0.70f, 1.f}}) {
+                const auto o = static_cast<unsigned int>(s.position.size());
+                for (int k = 0; k < 6; ++k) {
+                    const float a = static_cast<float>(k) / 6.f * math::TWO_PI;
+                    s.position.emplace_back(std::cos(a) * radius, base, std::sin(a) * radius);
+                    s.normal.push_back(Vector3(std::cos(a) * 0.9f, 0.45f, std::sin(a) * 0.9f).normalize());
+                }
+                s.position.emplace_back(0.f, top, 0.f);
+                s.normal.emplace_back(0.f, 1.f, 0.f);
+                for (unsigned int k = 0; k < 6; ++k) s.index.insert(s.index.end(), {o + k, o + 6, o + (k + 1) % 6});
             }
-        });
-        return out;
+            return s;
+        }();
+        const auto broadleaf = [] {
+            Shape s;
+            constexpr int sides = 8;
+            // a rounded crown: three rings, an apex and a foot
+            for (const auto& [height, radius] : {std::array{0.30f, 1.35f}, std::array{0.55f, 1.85f}, std::array{0.80f, 1.35f}}) {
+                for (int k = 0; k < sides; ++k) {
+                    const float a = (static_cast<float>(k) + height * 2.f) / sides * math::TWO_PI;
+                    s.position.emplace_back(std::cos(a) * radius, height, std::sin(a) * radius);
+                    s.normal.push_back(Vector3(std::cos(a), (height - 0.55f) * 3.f, std::sin(a)).normalize());
+                }
+            }
+            const auto apex = static_cast<unsigned int>(s.position.size());
+            s.position.emplace_back(0.f, 0.96f, 0.f);
+            s.normal.emplace_back(0.f, 1.f, 0.f);
+            s.position.emplace_back(0.f, 0.10f, 0.f);
+            s.normal.emplace_back(0.f, -1.f, 0.f);
+            for (unsigned int k = 0; k < sides; ++k) {
+                const unsigned int next = (k + 1) % sides;
+                for (unsigned int ring = 0; ring < 2; ++ring) {
+                    const unsigned int low = ring * sides, high = low + sides;
+                    s.index.insert(s.index.end(), {low + k, high + k, low + next, low + next, high + k, high + next});
+                }
+                s.index.insert(s.index.end(), {2 * sides + k, apex, 2 * sides + next});
+                s.index.insert(s.index.end(), {next, apex + 1, k});
+            }
+            return s;
+        }();
+
+        constexpr int shades = 5;
+        const std::array<Color, shades> dark{Color(0.008f, 0.019f, 0.011f), Color(0.012f, 0.026f, 0.014f),
+                                             Color(0.018f, 0.032f, 0.015f), Color(0.026f, 0.037f, 0.013f),
+                                             Color(0.011f, 0.024f, 0.019f)};
+        const std::array<Color, shades> light{Color(0.030f, 0.055f, 0.016f), Color(0.044f, 0.068f, 0.018f),
+                                              Color(0.060f, 0.075f, 0.020f), Color(0.036f, 0.062f, 0.022f),
+                                              Color(0.075f, 0.070f, 0.018f)};
+        struct Pile {
+            std::vector<float> position, normal;
+            std::vector<unsigned int> index;
+        };
+        std::array<Pile, shades * 2> piles;
+
+        const View& v = kViews[view];
+        const float ex = v.eyeX * L, ez = v.eyeZ * L;
+        float ax = v.atX * L - ex, az = v.atZ * L - ez;
+        const float al = std::max(std::hypot(ax, az), 1.f);
+        ax /= al;
+        az /= al;
+
+        std::mt19937 rng(p.seed ^ 0x5eedu);
+        std::uniform_real_distribution<float> unit(0.f, 1.f);
+        constexpr float spacing = 13.f, reach = 10000.f;
+        for (float gz = -half + spacing; gz < half - spacing; gz += spacing) {
+            for (float gx = -half + spacing; gx < half - spacing; gx += spacing) {
+                // trees stand in what the preset view and its neighbourhood can see
+                const float dx = gx - ex, dz = gz - ez;
+                const float distance = std::hypot(dx, dz);
+                if (distance > reach || distance < 40.f || dx * ax + dz * az < 0.34f * distance) continue;
+                const float x = gx + (unit(rng) - 0.5f) * 0.9f * spacing;
+                const float z = gz + (unit(rng) - 0.5f) * 0.9f * spacing;
+                const float thin = std::clamp((reach - distance) / 2000.f, 0.f, 1.f);
+                if (unit(rng) >= sample(density, x, z) * thin) continue;
+                const float ground = sample(field, x, z) * p.amplitude - TerrainGenerator::baseSink(x, z, p);
+                if (!std::isnan(water) && ground < water + 0.8f) continue;
+
+                const bool round = unit(rng) < broadleaves;
+                const Shape& shape = round ? broadleaf : conifer;
+                Pile& pile = piles[(round ? shades : 0) + static_cast<int>(unit(rng) * (shades - 0.001f))];
+                const float height = round ? 7.f + 8.f * unit(rng) : 9.f + 12.f * std::pow(unit(rng), 1.6f);
+                const float radius = height * (0.17f + 0.07f * unit(rng));
+                const float spin = unit(rng) * 1.05f, cs = std::cos(spin), sn = std::sin(spin);
+                const auto first = static_cast<unsigned int>(pile.position.size() / 3);
+                for (size_t k = 0; k < shape.position.size(); ++k) {
+                    const Vector3& q = shape.position[k];
+                    const Vector3& m = shape.normal[k];
+                    pile.position.insert(pile.position.end(), {x + (q.x * cs - q.z * sn) * radius, ground - 0.6f + q.y * height,
+                                                               z + (q.x * sn + q.z * cs) * radius});
+                    pile.normal.insert(pile.normal.end(), {m.x * cs - m.z * sn, m.y, m.x * sn + m.z * cs});
+                }
+                for (const unsigned int k : shape.index) pile.index.push_back(first + k);
+            }
+        }
+
+        for (int i = 0; i < shades * 2; ++i) {
+            Pile& pile = piles[i];
+            if (pile.index.empty()) continue;
+            auto geometry = BufferGeometry::create();
+            geometry->setAttribute("position", FloatBufferAttribute::create(std::move(pile.position), 3));
+            geometry->setAttribute("normal", FloatBufferAttribute::create(std::move(pile.normal), 3));
+            geometry->setIndex(std::move(pile.index));
+            auto material = MeshStandardMaterial::create();
+            material->color = i < shades ? dark[i] : light[i - shades];
+            material->roughness = 0.95f;
+            material->metalness = 0.f;
+            group->add(Mesh::create(geometry, material));
+        }
+        return group;
+    }
+
+    // Flat country from the tile's edge to the horizon, in the ground colour at that edge,
+    // so hills and mesas do not end in mid-air.
+    float surround(Mesh& ring, MeshStandardMaterial& material, const TerrainGenerator& gen, const TerrainParams& p,
+                   const std::vector<unsigned char>& albedo, int size, float water) {
+        const int n = gen.dim();
+        const auto& field = gen.getField();
+        std::vector<float> border;
+        for (int i = 0; i < n; ++i) {
+            for (const size_t at : {static_cast<size_t>(i), static_cast<size_t>(n - 1) * n + i,
+                                    static_cast<size_t>(i) * n, static_cast<size_t>(i) * n + n - 1})
+                border.push_back(field[at]);
+        }
+        std::sort(border.begin(), border.end());
+        float level = border[border.size() / 4] * p.amplitude;
+        if (!std::isnan(water)) level = std::max(level, water + 1.f);
+
+        double sum[3] = {};
+        long long count = 0;
+        const auto add = [&](int x, int y) {
+            const size_t k = (static_cast<size_t>(y) * size + x) * 4;
+            for (int c = 0; c < 3; ++c) sum[c] += std::pow(albedo[k + c] / 255.0, 2.2);
+            ++count;
+        };
+        for (int i = 0; i < size; i += 3) {
+            add(i, 1);
+            add(i, size - 2);
+            add(1, i);
+            add(size - 2, i);
+        }
+        material.color.setRGB(static_cast<float>(sum[0] / count), static_cast<float>(sum[1] / count),
+                              static_cast<float>(sum[2] / count));
+
+        const float in = p.worldSize * 0.5f, out = 90000.f;
+        const std::vector<float> positions{-in, level, -in, in, level, -in, in, level, in, -in, level, in,
+                                           -out, level, -out, out, level, -out, out, level, out, -out, level, out};
+        std::vector<float> normals;
+        for (int i = 0; i < 8; ++i) normals.insert(normals.end(), {0.f, 1.f, 0.f});
+        auto geometry = BufferGeometry::create();
+        geometry->setAttribute("position", FloatBufferAttribute::create(positions, 3));
+        geometry->setAttribute("normal", FloatBufferAttribute::create(normals, 3));
+        geometry->setIndex(std::vector<unsigned int>{4, 1, 5, 4, 0, 1, 5, 2, 6, 5, 1, 2,
+                                                     6, 3, 7, 6, 2, 3, 7, 0, 4, 7, 3, 0});
+        ring.setGeometry(geometry);
+        return level;
+    }
+
+    std::shared_ptr<Texture> mapTexture(std::vector<unsigned char> pixels, int size, ColorSpace space) {
+        auto texture = DataTexture::create(ImageData{std::move(pixels)}, static_cast<unsigned int>(size),
+                                           static_cast<unsigned int>(size));
+        texture->colorSpace = space;
+        texture->magFilter = Filter::Linear;
+        texture->minFilter = Filter::LinearMipmapLinear;
+        texture->generateMipmaps = true;
+        texture->anisotropy = 8;
+        texture->needsUpdate();
+        return texture;
     }
 
 }// namespace
 
 int main(int argc, char** argv) {
 
-    bool stress = false;// re-roll repeatedly to exercise the runtime regen / BLAS-rebuild path
-    bool rerollOnce = false;// single in-place re-roll at frame 20, then settle (motion-vector test)
-    bool noErode = false;// force erosion off (capture the pre-erosion baseline)
-    bool topDown = false;// overhead camera (inspect drainage channels)
-    bool retex = false;// mid-run live texturing change (verify live recolor reaches the GPU)
-    bool cfgTest = false;// headless config save/load round-trip self-test
-    int startPreset = 0;// 0 Alpine, 1 Rolling, 2 Mesa, 3 Volcanic
-    float sceneScale = 1.f;     // debug: scale world/amplitude/feature (precision A/B)
-    float ovSunAz = -1, ovSunEl = -1;// debug: override sun azimuth/elevation
-
-    // Headless capture: --shot <name.png> [--frames N] [--preset P]
-    // [--topdown] [--closeup]. Renders a settled frame (TAA/auto-exposure
-    // converge) then writes PROJECT_FOLDER/aaa_caps/<name> and exits.
-    bool closeUp = false;// low camera near a rock face (inspect detail relief)
+    int preset = 0;// 0 Alpine, 1 Rolling Hills, 2 Desert Mesa, 3 Volcanic
+    unsigned int seed = 1337;
     std::string shotPath;
-    int shotFrames = 140;
-    // --cam px py pz tx ty tz: fixed camera (close-up rock-face / grazing-terrain
-    // shots for the RTAO validation gate). Overrides the orbit controls.
+    int shotFrames = 80;
+    bool topDown = false;
     bool camSet = false;
     float camV[6] = {};
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--shot" && i + 1 < argc) shotPath = argv[++i];
         else if (a == "--frames" && i + 1 < argc) shotFrames = std::atoi(argv[++i]);
-        else if (a == "--preset" && i + 1 < argc) startPreset = std::atoi(argv[++i]);
+        else if (a == "--preset" && i + 1 < argc) preset = std::clamp(std::atoi(argv[++i]), 0, 3);
+        else if (a == "--seed" && i + 1 < argc) seed = static_cast<unsigned int>(std::atoi(argv[++i]));
         else if (a == "--topdown") topDown = true;
-        else if (a == "--noerode") noErode = true;
-        else if (a == "--closeup") closeUp = true;
         else if (a == "--cam" && i + 6 < argc) {
             for (int k = 0; k < 6; ++k) camV[k] = static_cast<float>(std::atof(argv[++i]));
             camSet = true;
         }
     }
 
-    Canvas canvas("Vulkan Deferred - Mountains", {{"vsync", false}});
-    // Headless capture forces the Vulkan deferred renderer (the detail
-    // normal/roughness + triplanar layer is Vulkan-only); interactive runs keep
-    // the renderer-select menu.
+    // A capture opens no window: it would take the keyboard from whoever is typing.
+    Canvas canvas("Vulkan Deferred - Mountains",
+                  {{"vsync", false}, {"headless", !shotPath.empty()}, {"size", WindowSize{1920, 1080}}});
     auto renderer = shotPath.empty() ? createRenderer(canvas)
                                      : createRenderer(canvas, GraphicsAPI::Vulkan);
     renderer->toneMapping = ToneMapping::ACESFilmic;
-    renderer->toneMappingExposure = 1.0f;
+    renderer->toneMappingExposure = 0.95f;
 
     Scene scene;
     RGBELoader rgbe;
-    if (auto env = rgbe.load(std::string(DATA_FOLDER) + "/textures/env/autumn_field_puresky_2k.hdr")) {
+    if (auto env = rgbe.load(std::string(DATA_FOLDER) + "/textures/env/kloofendal_48d_partly_cloudy_puresky_2k.hdr")) {
         scene.background = env;
         scene.environment = env;// image-based lighting
     } else {
@@ -305,275 +418,241 @@ int main(int argc, char** argv) {
         std::cerr << "[mountains] HDRI not found - falling back to flat sky background\n";
     }
 
-    // Directional sun. Driven each frame from azimuth/elevation sliders; the
-    // HDRI already carries a sun, so this mostly rakes the ridges for clear
-    // relief and drives the shadow direction.
-    auto sun = DirectionalLight::create(Color(1.0f, 0.96f, 0.88f), 2.6f);
-    Object3D sunTarget;
-    sunTarget.position.set(0.f, 0.f, 0.f);
-    sun->setTarget(sunTarget);
+    auto sun = DirectionalLight::create(Color(1.0f, 0.94f, 0.86f), 3.4f);
+    sun->position.set(std::cos(kSunElevation) * std::cos(kSunAzimuth), std::sin(kSunElevation),
+                      std::cos(kSunElevation) * std::sin(kSunAzimuth));
     scene.add(sun);
 
-    // Terrain.
-    TerrainParams params;
-    startPreset = std::clamp(startPreset, 0, 3);
-    applyPreset(startPreset, params);
-    params.resolution = 1024;// default detail; 256/512 for snappier re-rolls, 2048/4096 for a final bake
-    if (sceneScale != 1.f) {// keep terrain shape identical, just change world-coordinate magnitude
-        params.worldSize *= sceneScale;
-        params.amplitude *= sceneScale;
-        params.featureScale *= sceneScale;
-    }
-    if (noErode) params.erosion = ErosionType::None;
+    // Everything that stands on the ground turns together.
+    auto land = Group::create();
+    land->rotation.y = kLandTurn;
+    scene.add(land);
 
-    if (cfgTest) {// save → load into fresh params → compare (no renderer needed)
-        const TerrainParams orig = params;
-        const std::string path = configPath("cfgtest");
-        TerrainParams loaded;// defaults
-        const bool io = saveConfig(path, orig) && loadConfig(path, loaded);
-        const bool ok = io && loaded.seed == orig.seed && loaded.noiseType == orig.noiseType &&
-                        loaded.erosion == orig.erosion && loaded.droplets == orig.droplets &&
-                        loaded.octaves == orig.octaves && loaded.terraces == orig.terraces &&
-                        std::abs(loaded.worldSize - orig.worldSize) < 0.5f &&
-                        std::abs(loaded.amplitude - orig.amplitude) < 0.5f &&
-                        std::abs(loaded.snowLine - orig.snowLine) < 1e-3f &&
-                        std::abs(loaded.rockColor[0] - orig.rockColor[0]) < 1e-3f &&
-                        std::abs(loaded.snowColor[2] - orig.snowColor[2]) < 1e-3f;
-        std::cout << "[cfgtest] round-trip " << (ok ? "PASS" : "FAIL") << std::endl;
-        std::exit(ok ? 0 : 1);
-    }
+    TerrainParams params;
+    params.seed = seed;
+    params.resolution = 1024;
+    applyPreset(preset, params);
+    int textureSize = 4096;
+    bool showTrees = true;
+    float haze = 1.f;
 
     TerrainGenerator gen(params.seed);
-    auto terrainMat = MeshStandardMaterial::create(MeshStandardMaterial::Params{}
-                                                           .color(Color(0.46f, 0.43f, 0.40f))
-                                                           .roughness(0.93f)
-                                                           .metalness(0.0f));
-    // Initial bake runs erosion if the preset calls for it (a ~1s one-off).
-    auto terrain = Mesh::create(gen.createGeometry(params, params.erosion != ErosionType::None), terrainMat);
 
-    // Slope/altitude/snow splat baked into an sRGB albedo map — one texel per
-    // mesh vertex, so the PlaneGeometry UVs map it 1:1. Re-baked whenever the
-    // field or the texturing params change (see rebakeColors below).
-    auto terrainTex = DataTexture::create(ImageData{bakeMountainSplat(gen, params)},
-                                          static_cast<unsigned int>(gen.dim()),
-                                          static_cast<unsigned int>(gen.dim()));
-    terrainTex->colorSpace = ColorSpace::sRGB;
-    terrainTex->magFilter = Filter::Linear;
-    terrainTex->minFilter = Filter::Linear;
-    terrainMat->map = terrainTex;
-    terrainMat->color = Color::white;// albedo comes from the map now
-    // Cm-scale tiled detail (Vulkan deferred only): albedo breakup + normal
-    // relief + roughness, world-XZ anchored and distance-faded. The per-vertex
-    // splat is ~sub-metre/texel — mush up close; this sharpens the near ground.
-    {
-        const terrain::DetailMaps dm = terrain::makeDetailMaps({});
-        terrainMat->detailMap = dm.albedo;
-        terrainMat->detailNormalMap = dm.normalRough;
-        terrainMat->detailRepeat = 0.5f;// one repeat per 2 m
-        terrainMat->detailStrength = 0.5f;
-        terrainMat->detailNormalScale = 1.2f;
-        terrainMat->detailRoughStrength = 0.5f;
-    }
-    terrainMat->needsUpdate();
-    int builtTexDim = gen.dim();
-    scene.add(terrain);
+    auto terrainMat = MeshStandardMaterial::create();
+    terrainMat->roughness = 0.9f;
+    terrainMat->metalness = 0.f;
+    auto terrain = Mesh::create(BufferGeometry::create(), terrainMat);
+    land->add(terrain);
 
-    auto rebakeColors = [&] {
-        if (gen.dim() == builtTexDim) {
-            terrainTex->setData(ImageData{bakeMountainSplat(gen, params)});
-            terrainTex->needsUpdate();
-        } else {// resolution changed → new texture dimensions
-            terrainTex = DataTexture::create(ImageData{bakeMountainSplat(gen, params)},
-                                             static_cast<unsigned int>(gen.dim()),
-                                             static_cast<unsigned int>(gen.dim()));
-            terrainTex->colorSpace = ColorSpace::sRGB;
-            terrainTex->magFilter = Filter::Linear;
-            terrainTex->minFilter = Filter::Linear;
-            terrainMat->map = terrainTex;
-            terrainMat->needsUpdate();
-            builtTexDim = gen.dim();
-        }
+    auto ringMat = MeshStandardMaterial::create();
+    ringMat->roughness = 0.95f;
+    ringMat->metalness = 0.f;
+    auto ring = Mesh::create(BufferGeometry::create(), ringMat);
+    land->add(ring);
+
+    auto waterMat = MeshStandardMaterial::create();
+    waterMat->color = Color(0x0b1a1f);
+    waterMat->roughness = 0.04f;
+    waterMat->metalness = 0.f;
+    auto water = Mesh::create(PlaneGeometry::create(160000.f, 160000.f), waterMat);
+    water->rotation.x = -math::PI / 2.f;
+    scene.add(water);
+
+    std::shared_ptr<Group> trees;
+    std::shared_ptr<MountainBackdrop> backdrop;// wooded ridges beyond the hills
+    float ringLevel = 0.f;
+    float waterLevel = kNoWater;
+    int viewIndex = preset;
+
+    const auto plant = [&] {
+        if (trees) land->remove(*trees);
+        trees = plantTrees(gen, params, viewIndex, waterLevel, viewIndex == 1 ? 0.6f : 0.f);
+        trees->visible = showTrees;
+        land->add(trees);
     };
 
-    // Surrounding plain — a large flat ground a touch below the base so the
-    // EdgeFade'd massif rises out of it instead of floating. Sits just under
-    // y=0 (terrain valley floors) to avoid a coplanar z-fight at the seam.
-    auto groundMat = MeshStandardMaterial::create(MeshStandardMaterial::Params{}
-                                                          .color(Color(0.34f, 0.35f, 0.30f))
-                                                          .roughness(1.0f)
-                                                          .metalness(0.0f));
-    auto ground = Mesh::create(PlaneGeometry::create(params.worldSize * 12.f, params.worldSize * 12.f), groundMat);
-    ground->rotation.x = -math::PI / 2.f;
-    ground->position.y = -2.0f;// terrain rim sinks below this and is occluded by the plain
-    scene.add(ground);
+    const auto dress = [&] {
+        auto maps = gen.bakeSurfaceMaps(params, textureSize, true, waterLevel);
+        ring->visible = viewIndex == 1 || viewIndex == 2;
+        if (ring->visible) ringLevel = surround(*ring, *ringMat, gen, params, maps.albedo, maps.size, waterLevel);
+        if (backdrop) {
+            scene.remove(*backdrop);
+            backdrop.reset();
+        }
+        if (viewIndex == 1) {
+            MountainBackdropOptions o;
+            o.shading = MountainBackdropOptions::Shading::Textured;
+            o.seed = params.seed;
+            o.innerRadius = params.worldSize * 0.78f;
+            o.fullRadius = params.worldSize * 1.6f;
+            o.outerRadius = params.worldSize * 6.f;
+            o.segments = 1024;
+            o.texelsPerSegment = 2;
+            o.height = params.amplitude * 0.8f;
+            o.crestHeight = 0.f;
+            o.featureScale = 3000.f;
+            o.snowSlope = 0.5f;// its "snow" is the woods, its rock the open ground
+            o.snowColor = Color(0.030f, 0.055f, 0.022f);
+            o.rockColor = ringMat->color;
+            o.rockBandColor = ringMat->color;
+            o.ground = [level = ringLevel](float, float) { return level; };
+            backdrop = MountainBackdrop::create(o);
+            scene.add(backdrop);
+        }
+        terrainMat->map = mapTexture(std::move(maps.albedo), maps.size, ColorSpace::sRGB);
+        terrainMat->normalMap = mapTexture(std::move(maps.normal), maps.size, ColorSpace::NoColorSpace);
+        terrainMat->needsUpdate();
+    };
 
-    int builtResolution = params.resolution;
-    float builtWorldSize = params.worldSize;
+    const auto rebuild = [&](bool erode) {
+        Clock watch;
+        watch.getDelta();// starts it
+        if (params.seed != gen.seed()) gen.reseed(params.seed);
+        gen.buildField(params);
+        if (erode) gen.erode(params);
+        terrain->setGeometry(gen.makeGeometry(params));
+        waterLevel = waterFor(viewIndex, gen, params);
+        water->visible = !std::isnan(waterLevel);
+        if (water->visible) water->position.y = waterLevel;
+        // lakes in the hills end with the tile; the valley lake and the sea run on
+        const float reach = viewIndex == 1 ? params.worldSize / 160000.f : 1.f;
+        water->scale.set(reach, reach, 1.f);
+        water->rotation.z = viewIndex == 1 ? kLandTurn : 0.f;
+        dress();
+        plant();
+        scene.fog = FogExp2(Color(0.52f, 0.64f, 0.82f), 2.6e-5f * haze * std::sqrt(24000.f / params.worldSize));
+        std::cout << "[mountains] built in " << watch.getElapsedTime() << " s" << std::endl;
+    };
+    rebuild(params.erosion != ErosionType::None);
 
-    // Side-on 3/4 view: ridges read against the sky rather than as a top-down
-    // spike field, and the finite-patch edges sit closer to the horizon.
-    PerspectiveCamera camera(50.f, canvas.aspect(), 1.f, 10000.f);
-    camera.position.set(params.worldSize * 0.95f, params.amplitude * 0.85f, params.worldSize * 0.95f);
+    PerspectiveCamera camera(kViews[preset].fov, canvas.aspect(), 4.f, 120000.f);
     OrbitControls controls{camera, canvas};
-    controls.target.set(0.f, params.amplitude * 0.45f, 0.f);
-    if (topDown) {// overhead — reveals the drainage network on the surface
-        camera.position.set(0.f, params.worldSize * 1.3f, 0.1f);
-        controls.target.set(0.f, 0.f, 0.f);
+
+    const auto frameView = [&] {
+        const View& v = kViews[viewIndex];
+        const float L = params.worldSize, A = params.amplitude;
+        const float base = std::isnan(waterLevel) ? 0.f : waterLevel;
+        const float c = std::cos(kLandTurn), s = std::sin(kLandTurn);
+        const auto turned = [&](float x, float y, float z) { return Vector3(x * c + z * s, y, -x * s + z * c); };
+        camera.position.copy(turned(v.eyeX * L, base + v.eyeUp * A, v.eyeZ * L));
+        controls.target.copy(turned(v.atX * L, v.atUp * A, v.atZ * L));
+        if (topDown) {
+            camera.position.set(0.f, L * 1.45f, 1.f);
+            controls.target.set(0.f, 0.f, 0.f);
+        }
+        camera.fov = v.fov;
+        camera.updateProjectionMatrix();
+        controls.update();
+    };
+    frameView();
+    if (camSet) {
+        camera.position.set(camV[0], camV[1], camV[2]);
+        controls.target.set(camV[3], camV[4], camV[5]);
+        controls.update();
     }
-    if (closeUp) {// low, near a mid-slope face — inspect detail relief / roughness
-        camera.position.set(params.worldSize * 0.18f, params.amplitude * 0.42f, params.worldSize * 0.18f);
-        controls.target.set(0.f, params.amplitude * 0.30f, 0.f);
-    }
-    controls.update();
 
     // ---- Configurator state ----
-    int preset = startPreset;// 0 Alpine, 1 Rolling, 2 Mesa, 3 Volcanic, 4 Custom
-    int noiseTypeIdx = static_cast<int>(params.noiseType);
-    int falloffIdx = static_cast<int>(params.falloff);
-    int erosionIdx = static_cast<int>(params.erosion);
-    float sunAzimuth = ovSunAz >= 0 ? ovSunAz : 135.f;
-    float sunElevation = ovSunEl >= 0 ? ovSunEl : 32.f;
-    FileDialog fileDlg;// config save/load file selector
-    const std::filesystem::path configDir = std::filesystem::path(PROJECT_FOLDER) / "terrain_configs";
-
+    FileDialog fileDlg;
     bool regenRequested = false;
-    bool regenErode = false;// when servicing a regen, also run the (slow) erosion pass
-    bool recolorRequested = false;// texturing params changed; re-bake the splat map only
+    bool regenErode = false;// also run the (slow) erosion pass
+    bool redressRequested = false;
+    bool reframe = false;
     float fps = 0.f, fpsAccum = 0.f;
     int fpsFrames = 0;
 
-    // Noise/shape edits re-roll a fast RAW preview (no erosion); the eroded
-    // result is produced on demand by the Generate button (erosion is the
-    // expensive pass, ~1s, so it must not run on every slider release).
-    auto markCustom = [&](bool changed) { if (changed) { preset = 4; regenRequested = true; } };
+    // Shape edits preview the raw field; Generate erodes it.
+    const auto reshaped = [&](bool changed) { regenRequested |= changed; };
+    const auto full = [&] { regenRequested = regenErode = true; };
 
-    // Generic renderer settings (tone map, exposure, upscaler, ...) come from
-    // the shared panel; the terrain configurator widgets are the extra lambda.
     RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::Text("verts: %d",
-                    terrain->geometry() && terrain->geometry()->getAttribute<float>("position")
-                            ? terrain->geometry()->getAttribute<float>("position")->count()
-                            : 0);
+        ImGui::Text("fps: %.0f", fps);
         ImGui::Separator();
 
-        // Preset + seed.
-        if (ImGui::Combo("Preset", &preset, "Alpine\0Rolling Hills\0Desert Mesa\0Volcanic\0Custom\0")) {
-            if (preset < 4) {
-                applyPreset(preset, params);
-                noiseTypeIdx = static_cast<int>(params.noiseType);
-                falloffIdx = static_cast<int>(params.falloff);
-                erosionIdx = static_cast<int>(params.erosion);
-                regenRequested = true;
-                regenErode = (params.erosion != ErosionType::None);// presets define a complete eroded look
-            }
+        if (ImGui::Combo("Preset", &preset, "Alpine\0Rolling Hills\0Desert Mesa\0Volcanic\0")) {
+            applyPreset(preset, params);
+            viewIndex = preset;
+            reframe = true;
+            full();
         }
         {
-            int seedI = static_cast<int>(params.seed);
-            if (ImGui::InputInt("Seed", &seedI)) {
-                params.seed = static_cast<unsigned int>(std::max(seedI, 0));
-                regenRequested = true;
+            int s = static_cast<int>(params.seed);
+            if (ImGui::InputInt("Seed", &s, 1, 100, ImGuiInputTextFlags_EnterReturnsTrue)) {
+                params.seed = static_cast<unsigned int>(std::max(s, 0));
+                full();
             }
             ImGui::SameLine();
             if (ImGui::Button("Randomize")) {
-                params.seed = std::random_device{}();
-                regenRequested = true;
+                params.seed = std::random_device{}() % 100000u;
+                full();
             }
         }
 
-        // Config save/load — writes/reads terrain_configs/<name>.json. Because
-        // generation is deterministic, a loaded config reproduces the exact
-        // terrain (erosion + texturing included).
         ImGui::SeparatorText("Config");
-        if (ImGui::Button("Save...##cfg")) fileDlg.open(configDir, true, "my_terrain");
+        if (ImGui::Button("Save...##cfg")) fileDlg.open(configDirectory(), true, "my_terrain");
         ImGui::SameLine();
-        if (ImGui::Button("Load...##cfg")) fileDlg.open(configDir, false);
-        ImGui::SameLine();
-        ImGui::TextDisabled("(.json)");
+        if (ImGui::Button("Load...##cfg")) fileDlg.open(configDirectory(), false);
 
-        ImGui::SeparatorText("Grid");
+        ImGui::SeparatorText("Detail");
         {
-            static const int resVals[] = {128, 256, 512, 1024, 2048, 4096};
-            constexpr int resCount = static_cast<int>(std::size(resVals));
-            int resIdx = 3;// fallback highlight = 1024
-            for (int i = 0; i < resCount; ++i)
-                if (resVals[i] == params.resolution) resIdx = i;
-            if (ImGui::Combo("Resolution", &resIdx, "128\0" "256\0" "512\0" "1024\0" "2048\0" "4096\0")) {
-                params.resolution = resVals[resIdx];
-                regenRequested = true;
+            int res = params.resolution >= 2048 ? 2 : params.resolution >= 1024 ? 1
+                                                                                : 0;
+            if (ImGui::Combo("Mesh", &res, "512\0" "1024\0" "2048\0")) {
+                params.resolution = 512 << res;
+                full();
             }
-            markCustom(ImGui::SliderFloat("World size (m)", &params.worldSize, 200.f, 4000.f, "%.0f"));
+            int tex = textureSize >= 4096 ? 1 : 0;
+            if (ImGui::Combo("Texture", &tex, "2048\0" "4096\0")) {
+                textureSize = 2048 << tex;
+                redressRequested = true;
+            }
         }
-
-        ImGui::SeparatorText("Base noise");
-        if (ImGui::Combo("Type", &noiseTypeIdx, "fBm\0Ridged\0Hybrid\0")) {
-            params.noiseType = static_cast<NoiseType>(noiseTypeIdx);
-            preset = 4;
-            regenRequested = true;
-        }
-        markCustom(ImGui::SliderFloat("Feature scale (m)", &params.featureScale, 40.f, 2000.f, "%.0f"));
-        markCustom(ImGui::SliderInt("Octaves", &params.octaves, 1, 11));
-        markCustom(ImGui::SliderFloat("Lacunarity", &params.lacunarity, 1.5f, 3.0f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Gain", &params.gain, 0.2f, 0.8f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Amplitude (m)", &params.amplitude, 0.f, 1500.f, "%.0f"));
-        markCustom(ImGui::SliderFloat("Domain warp", &params.warp, 0.f, 1.f, "%.2f"));
 
         ImGui::SeparatorText("Shape");
-        if (params.noiseType != NoiseType::fBm)
-            markCustom(ImGui::SliderFloat("Ridge sharpness", &params.ridgeSharpness, 0.f, 1.f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Height exponent", &params.heightExponent, 0.6f, 2.0f, "%.2f"));
-        markCustom(ImGui::SliderInt("Terraces", &params.terraces, 0, 16));
-        if (ImGui::Combo("Falloff", &falloffIdx, "None\0Radial\0")) {
-            params.falloff = static_cast<Falloff>(falloffIdx);
-            preset = 4;
-            regenRequested = true;
+        {
+            int noise = static_cast<int>(params.noiseType);
+            if (ImGui::Combo("Type", &noise, "fBm\0Ridged\0Hybrid\0Ranges\0Mesas\0")) {
+                params.noiseType = static_cast<NoiseType>(noise);
+                regenRequested = true;
+            }
         }
+        reshaped(ImGui::SliderFloat("World size (m)", &params.worldSize, 500.f, 40000.f, "%.0f", ImGuiSliderFlags_Logarithmic));
+        reshaped(ImGui::SliderFloat("Amplitude (m)", &params.amplitude, 10.f, 4000.f, "%.0f", ImGuiSliderFlags_Logarithmic));
+        reshaped(ImGui::SliderFloat("Feature scale (m)", &params.featureScale, 100.f, 8000.f, "%.0f", ImGuiSliderFlags_Logarithmic));
+        reshaped(ImGui::SliderInt("Octaves", &params.octaves, 1, 10));
+        reshaped(ImGui::SliderFloat("Domain warp", &params.warp, 0.f, 1.f, "%.2f"));
+        reshaped(ImGui::SliderFloat("Height exponent", &params.heightExponent, 0.3f, 3.0f, "%.2f"));
+        reshaped(ImGui::SliderInt("Terraces", &params.terraces, 0, 16));
 
         ImGui::SeparatorText("Erosion");
-        // Erosion knobs only take effect on the next Generate (it's the slow
-        // pass). Noise/shape edits above show the raw, un-eroded shape live.
-        if (ImGui::Combo("Erosion type", &erosionIdx, "None\0Hydraulic\0Thermal\0Both\0")) {
-            params.erosion = static_cast<ErosionType>(erosionIdx);
-            preset = 4;
+        {
+            int erosion = static_cast<int>(params.erosion);
+            if (ImGui::Combo("Erosion type", &erosion, "None\0Rivers\0Rock\0Both\0"))
+                params.erosion = static_cast<ErosionType>(erosion);
         }
-        ImGui::SliderInt("Droplets", &params.droplets, 0, 400000);
-        ImGui::SliderFloat("Erode rate", &params.erodeSpeed, 0.f, 1.f, "%.2f");
-        ImGui::SliderFloat("Deposit rate", &params.depositSpeed, 0.f, 1.f, "%.2f");
-        ImGui::SliderInt("Erosion radius", &params.erosionRadius, 1, 6);
-        ImGui::SliderFloat("Talus angle", &params.talusAngle, 20.f, 60.f, "%.0f");
-        ImGui::SliderInt("Thermal iters", &params.thermalIterations, 0, 200);
-        if (ImGui::Button("Generate (erode)")) {
-            preset = 4;
-            regenRequested = true;
-            regenErode = true;
-        }
-        ImGui::SameLine();
-        ImGui::TextDisabled("~1s pass");
+        ImGui::SliderFloat("River strength", &params.riverStrength, 0.f, 3.f, "%.2f");
+        ImGui::SliderInt("Age", &params.erosionAge, 0, 400);
+        ImGui::SliderFloat("Carve", &params.carve, 0.f, 1.f, "%.2f");
+        ImGui::SliderFloat("Talus angle", &params.talusAngle, 15.f, 55.f, "%.0f");
+        ImGui::SliderFloat("Cliff angle", &params.cliffAngle, 25.f, 85.f, "%.0f");
+        ImGui::SliderFloat("Cliffs", &params.cliffAmount, 0.f, 1.f, "%.2f");
+        ImGui::SliderFloat("Soil creep", &params.soilCreep, 0.f, 1.f, "%.2f");
+        ImGui::SliderFloat("Valley fill", &params.valleyFill, 0.f, 1.f, "%.2f");
+        if (ImGui::Button("Generate (erode)")) full();
 
-        ImGui::SeparatorText("Texturing");
-        // Cheap — re-bakes only the albedo map (no geometry rebuild), on release.
-        recolorRequested |= ImGui::SliderFloat("Snow line", &params.snowLine, 0.f, 1.f, "%.2f");
-        recolorRequested |= ImGui::SliderFloat("Snow wiggle", &params.snowNoiseAmp, 0.f, 0.2f, "%.2f");
-        recolorRequested |= ImGui::SliderFloat("Snow slope max", &params.snowSlopeMax, 0.f, 1.f, "%.2f");
-        recolorRequested |= ImGui::SliderFloat("Grass/scree slope", &params.slopeGrassMax, 0.f, 1.f, "%.2f");
-        recolorRequested |= ImGui::SliderFloat("Scree/rock slope", &params.slopeRockMin, 0.f, 1.f, "%.2f");
-        recolorRequested |= ImGui::SliderFloat("Band softness", &params.bandEdge, 0.01f, 0.2f, "%.2f");
-        recolorRequested |= ImGui::ColorEdit3("Rock", params.rockColor.data());
-        recolorRequested |= ImGui::ColorEdit3("Grass/base", params.grassColor.data());
-        recolorRequested |= ImGui::ColorEdit3("Scree", params.screeColor.data());
-        recolorRequested |= ImGui::ColorEdit3("Snow", params.snowColor.data());
+        ImGui::SeparatorText("Surface");
+        redressRequested |= ImGui::SliderFloat("Snow line", &params.snowLine, 0.f, 2.f, "%.2f");
+        redressRequested |= ImGui::SliderFloat("Forest line", &params.forestLine, 0.f, 1.2f, "%.2f");
+        redressRequested |= ImGui::SliderFloat("Forest cover", &params.forestCover, 0.f, 1.f, "%.2f");
+        redressRequested |= ImGui::SliderFloat("Turf line", &params.turfLine, 0.f, 2.f, "%.2f");
+        redressRequested |= ImGui::ColorEdit3("Rock", params.rockColor.data());
+        redressRequested |= ImGui::ColorEdit3("Rock bands", params.rockBandColor.data());
+        redressRequested |= ImGui::ColorEdit3("Turf", params.grassColor.data());
+        redressRequested |= ImGui::ColorEdit3("Scree", params.screeColor.data());
+        redressRequested |= ImGui::ColorEdit3("Snow", params.snowColor.data());
+        if (ImGui::Checkbox("Trees", &showTrees) && trees) trees->visible = showTrees;
+        if (ImGui::SliderFloat("Haze", &haze, 0.f, 3.f, "%.2f"))
+            scene.fog = FogExp2(Color(0.52f, 0.64f, 0.82f), 2.6e-5f * haze * std::sqrt(24000.f / params.worldSize));
 
-        ImGui::SeparatorText("Sun");
-        ImGui::SliderFloat("Sun azimuth", &sunAzimuth, 0.f, 360.f, "%.0f");
-        ImGui::SliderFloat("Sun elevation", &sunElevation, 1.f, 89.f, "%.0f");
-        ImGui::SliderFloat("Sun intensity", &sun->intensity, 0.f, 8.f, "%.2f");
-
-        ImGui::Separator();
-        ImGui::TextDisabled("Drag = orbit, scroll = zoom");
-        ImGui::TextDisabled("Noise edits preview raw on release;");
-        ImGui::TextDisabled("press Generate to erode.");
-
-        // File selector (modal). Confirms into fileDlg.result; save or load
-        // accordingly.
         if (fileDlg.draw("Terrain config")) {
             if (fileDlg.saveMode) {
                 if (saveConfig(fileDlg.result, params))
@@ -581,12 +660,7 @@ int main(int argc, char** argv) {
                 else
                     std::cerr << "[config] save failed: " << fileDlg.result << std::endl;
             } else if (loadConfig(fileDlg.result, params)) {
-                noiseTypeIdx = static_cast<int>(params.noiseType);
-                falloffIdx = static_cast<int>(params.falloff);
-                erosionIdx = static_cast<int>(params.erosion);
-                preset = 4;// custom
-                regenRequested = true;
-                regenErode = (params.erosion != ErosionType::None);
+                full();
                 std::cout << "[config] loaded " << fileDlg.result << std::endl;
             } else {
                 std::cerr << "[config] load failed: " << fileDlg.result << std::endl;
@@ -611,98 +685,23 @@ int main(int argc, char** argv) {
             fpsFrames = 0;
         }
 
-        if (camSet) {// fixed close-up camera overrides the orbit controls
-            camera.position.set(camV[0], camV[1], camV[2]);
-            controls.target.set(camV[3], camV[4], camV[5]);
-            camera.lookAt(controls.target);
-        } else {
-            controls.update();
-        }
-
-        // Single in-place re-roll at frame 20 (then settle): exercises the
-        // applyTo path and lets the motion vector settle for the prevVertex
-        // re-sync test. With the bug, the re-rolled mesh shows constant nonzero
-        // motion forever; fixed, it returns to zero a frame after the re-roll.
-        {
-            static int loopFrame = 0;
-            ++loopFrame;
-            if (rerollOnce && loopFrame == 20) {
-                params.seed += 24601u;
-                regenRequested = true;
-                rerollOnce = false;
-                std::cout << "[reroll] in-place re-roll, seed=" << params.seed << std::endl;
-            }
-        }
-
-        // Live texturing test: at frame 30, drop the snow line via the recolor
-        // path only (no geometry change). With the renderer's material-texture
-        // version refresh, the terrain should turn much snowier; without it the
-        // colour would never update.
-        {
-            static int rtFrame = 0;
-            if (retex && ++rtFrame == 30) {
-                params.snowLine = 0.1f;
-                recolorRequested = true;
-                std::cout << "[retex] snowLine -> 0.1 (live recolor only)" << std::endl;
-            }
-        }
-
-        // Stress mode: drive the same regen path the UI uses, alternating
-        // resolution so both the same-topology refit and the topology-change
-        // rebuild get exercised at runtime. Headless validation of "re-roll".
-        if (stress) {
-            static int sTick = 0;
-            if (++sTick % 25 == 0) {
-                params.seed += 7919u;
-                params.resolution = (params.resolution == 512 ? 256 : 512);
-                regenRequested = true;
-                std::cout << "[stress] re-roll seed=" << params.seed
-                          << " res=" << params.resolution << std::endl;
-            }
-        }
-
-        // Sun direction from azimuth/elevation. position = direction * range
-        // (DirectionalLight points from position toward its target at origin).
-        const float az = sunAzimuth * kDeg2Rad;
-        const float el = sunElevation * kDeg2Rad;
-        sun->position.set(std::cos(el) * std::sin(az),
-                          std::sin(el),
-                          std::cos(el) * std::cos(az));
-        sun->position.multiplyScalar(std::max(params.worldSize, 1000.f));
-
-        // Regenerate the terrain once the user releases the control (avoids a
-        // per-frame BLAS rebuild while a slider is being dragged). In headless
-        // capture/stress mode there is no live UI, so regenerate immediately.
-        const bool uiBusy = ImGui::IsAnyItemActive();
+        // Rebuild once the user lets go of the control.
+        const bool uiBusy = shotPath.empty() && ImGui::IsAnyItemActive();
         if (regenRequested && !uiBusy) {
-            if (params.seed != gen.seed()) gen.reseed(params.seed);
-            gen.buildField(params);              // noise heightfield (fast)
-            if (regenErode) gen.erode(params);   // droplet + thermal (the ~1s pass)
-            if (params.resolution != builtResolution || params.worldSize != builtWorldSize) {
-                terrain->setGeometry(gen.makeGeometry(params));
-                builtResolution = params.resolution;
-                builtWorldSize = params.worldSize;
-            } else {
-                gen.displaceTo(*terrain->geometry(), params);
-            }
-            rebakeColors();// slope/altitude changed → re-bake the splat albedo
-            regenRequested = false;
-            regenErode = false;
-            recolorRequested = false;
-        } else if (recolorRequested && !uiBusy) {
-            rebakeColors();// texturing params changed; geometry is unchanged
-            recolorRequested = false;
+            rebuild(regenErode);
+            if (reframe) frameView();
+            regenRequested = regenErode = redressRequested = reframe = false;
+        } else if (redressRequested && !uiBusy) {
+            dress();
+            plant();
+            redressRequested = false;
         }
 
         renderer->render(scene, camera);
 
         if (!shotPath.empty()) {
             static int shotFrame = 0;
-            if (++shotFrame >= shotFrames) {
-                std::ostringstream stats;
-                stats << " (" << fps << " fps)";
-                capture::finishShot(*renderer, shotPath, stats.str());
-            }
+            if (++shotFrame >= shotFrames) capture::finishShot(*renderer, shotPath);
         } else {
             ui.render();
         }

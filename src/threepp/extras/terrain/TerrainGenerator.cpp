@@ -14,59 +14,61 @@
 namespace threepp::terrain {
 
     void applyPreset(int preset, TerrainParams& p) {
+        // A preset is the whole landscape; the seed and the grid resolution stay.
+        const unsigned int seed = p.seed;
+        const int resolution = p.resolution;
+        p = TerrainParams{};
+        p.seed = seed;
+        p.resolution = resolution;
+        p.erosion = ErosionType::Both;
+        // what the four share
+        p.octaves = 5; p.warp = 0.4f; p.ridgeSharpness = 0.5f; p.heightExponent = 1.f;
+        p.snowSlope = 47.5f; p.turfSlope = 38.f; p.screeSlope = 41.f;
+        p.rockColor = {0.32f, 0.31f, 0.30f}; p.rockBandColor = {0.455f, 0.437f, 0.41f};
+        p.screeColor = {0.484f, 0.464f, 0.43f}; p.grassColor = {0.30f, 0.322f, 0.181f};
+        p.snowColor = {0.906f, 0.92f, 0.945f};
+
         switch (preset) {
-            case 0:// Alpine — ridged peaks
-                p.noiseType = NoiseType::Ridged;
-                p.worldSize = 1200.f; p.featureScale = 520.f; p.octaves = 6;
-                p.lacunarity = 2.0f; p.gain = 0.5f; p.amplitude = 480.f;
-                p.warp = 0.45f; p.ridgeSharpness = 0.5f; p.heightExponent = 1.25f;
-                p.terraces = 0; p.falloff = Falloff::Radial; p.falloffStart = 0.62f;
-                p.erosion = ErosionType::Both;
-                p.droplets = 110000; p.erodeSpeed = 0.4f; p.erosionRadius = 3;
-                p.talusAngle = 42.f; p.thermalIterations = 22;
-                p.rockColor = {0.39f,0.36f,0.33f}; p.grassColor = {0.29f,0.33f,0.19f};
-                p.screeColor = {0.49f,0.46f,0.42f}; p.snowColor = {0.90f,0.91f,0.93f};
-                p.snowLine = 0.5f; p.slopeGrassMax = 0.28f; p.slopeRockMin = 0.55f;
+            case 0:// Alpine — long snow-capped ranges round a valley
+                p.noiseType = NoiseType::Ranges;
+                p.worldSize = 24000.f; p.featureScale = 2700.f; p.amplitude = 2300.f;
+                p.snowLine = 0.5f; p.forestLine = 0.29f; p.turfLine = 0.54f;
                 break;
-            case 1:// Rolling Hills — soft fBm
+            case 1:// Rolling Hills — old, rounded country with shallow valleys
                 p.noiseType = NoiseType::fBm;
-                p.worldSize = 1600.f; p.featureScale = 430.f; p.octaves = 6;
-                p.lacunarity = 2.0f; p.gain = 0.5f; p.amplitude = 300.f;
-                p.warp = 0.3f; p.ridgeSharpness = 0.0f; p.heightExponent = 1.0f;
-                p.terraces = 0; p.falloff = Falloff::Radial; p.falloffStart = 0.8f;
-                p.erosion = ErosionType::Thermal;
-                p.talusAngle = 32.f; p.thermalIterations = 40;
-                p.snowLine = 0.9f; p.slopeGrassMax = 0.4f;
-                p.rockColor = {0.39f,0.36f,0.33f}; p.grassColor = {0.30f,0.40f,0.18f};
-                p.screeColor = {0.49f,0.46f,0.42f}; p.snowColor = {0.90f,0.91f,0.93f};
-                p.slopeRockMin = 0.55f;
+                p.worldSize = 6000.f; p.featureScale = 1500.f; p.amplitude = 700.f;
+                p.octaves = 4; p.warp = 0.25f; p.heightExponent = 1.5f;
+                p.riverStrength = 0.5f; p.erosionAge = 20; p.carve = 1.f;
+                p.soilCreep = 1.f; p.valleyFill = 0.6f;
+                p.talusAngle = 28.f; p.cliffAmount = 0.f;
+                p.snowLine = 2.f; p.forestLine = 0.9f; p.forestCover = 0.45f; p.turfLine = 2.f; p.turfSlope = 42.f;
+                p.grassColor = {0.30f, 0.37f, 0.17f}; p.dryColor = {0.50f, 0.46f, 0.25f};
+                p.forestColor = {0.13f, 0.21f, 0.12f};
                 break;
-            case 2:// Desert Mesa — terraced strata
-                p.noiseType = NoiseType::Hybrid;
-                p.worldSize = 1400.f; p.featureScale = 520.f; p.octaves = 6;
-                p.lacunarity = 2.0f; p.gain = 0.45f; p.amplitude = 320.f;
-                p.warp = 0.25f; p.ridgeSharpness = 0.2f; p.heightExponent = 1.0f;
-                p.terraces = 10; p.falloff = Falloff::Radial; p.falloffStart = 0.72f;
-                p.erosion = ErosionType::Hydraulic;
-                p.droplets = 60000; p.erodeSpeed = 0.3f; p.depositSpeed = 0.4f;
-                p.snowLine = 1.1f;
-                p.rockColor = {0.46f,0.31f,0.22f}; p.grassColor = {0.60f,0.49f,0.33f};
-                p.screeColor = {0.66f,0.52f,0.38f}; p.snowColor = {0.90f,0.91f,0.93f};
-                p.slopeGrassMax = 0.28f; p.slopeRockMin = 0.55f;
+            case 2:// Desert Mesa — flat-lying red beds, cliffs and talus over a sand floor
+                p.noiseType = NoiseType::Mesas;
+                p.worldSize = 12000.f; p.featureScale = 3200.f; p.amplitude = 650.f;
+                p.warp = 0.5f;
+                p.riverStrength = 0.06f; p.erosionAge = 10; p.carve = 1.f;
+                p.talusAngle = 52.f; p.cliffAngle = 85.f; p.cliffFloor = 0.f;
+                p.strataThickness = 0.17f; p.strataTilt = 0.1f;
+                p.snowLine = 2.f; p.forestLine = 0.f; p.turfLine = 2.f; p.turfSlope = 20.f; p.screeSlope = 38.f;
+                p.rockColor = {0.55f, 0.30f, 0.20f}; p.rockBandColor = {0.74f, 0.52f, 0.36f};
+                p.stainColor = {0.45f, 0.22f, 0.15f}; p.screeColor = {0.68f, 0.47f, 0.32f};
+                p.grassColor = {0.74f, 0.57f, 0.40f}; p.dryColor = {0.80f, 0.66f, 0.48f};
+                p.gravelColor = {0.78f, 0.64f, 0.48f};
                 break;
-            case 3:// Volcanic — single radial cone
-                p.noiseType = NoiseType::Ridged;
-                p.worldSize = 1200.f; p.featureScale = 360.f; p.octaves = 6;
-                p.lacunarity = 2.2f; p.gain = 0.55f; p.amplitude = 600.f;
-                p.warp = 0.35f; p.ridgeSharpness = 0.45f; p.heightExponent = 1.4f;
-                p.terraces = 0; p.falloff = Falloff::Radial; p.falloffStart = 0.5f;
-                p.erosion = ErosionType::Both;
-                p.droplets = 100000; p.erodeSpeed = 0.45f; p.erosionRadius = 2;
-                p.talusAngle = 40.f; p.thermalIterations = 22;
-                p.snowLine = 1.1f;
-                p.rockColor = {0.20f,0.18f,0.17f}; p.screeColor = {0.30f,0.27f,0.25f};
-                p.grassColor = {0.24f,0.23f,0.21f}; p.snowColor = {0.90f,0.91f,0.93f};
-                p.slopeGrassMax = 0.28f; p.slopeRockMin = 0.55f;
+            case 3:// Volcanic — one stratovolcano, gullied, with a crater and a snow cap
+                p.noiseType = NoiseType::fBm;
+                p.worldSize = 14000.f; p.featureScale = 3000.f; p.amplitude = 2200.f;
+                p.heightExponent = 0.3f; p.falloff = Falloff::Cone; p.falloffStart = 0.27f;
+                p.riverStrength = 0.6f; p.erosionAge = 35; p.carve = 1.f; p.valleyFill = 0.5f;
+                p.talusAngle = 35.f; p.cliffAngle = 46.f; p.cliffAmount = 0.5f; p.cliffFloor = 0.3f;
+                p.strataThickness = 0.09f; p.strataTilt = 0.3f;
+                p.snowLine = 0.54f; p.forestLine = 0.22f; p.turfLine = 0.36f;
+                p.rockColor = {0.22f, 0.19f, 0.18f}; p.rockBandColor = {0.33f, 0.26f, 0.22f};
+                p.stainColor = {0.40f, 0.24f, 0.18f}; p.screeColor = {0.30f, 0.27f, 0.25f};
+                p.gravelColor = {0.28f, 0.26f, 0.25f}; p.forestColor = {0.12f, 0.18f, 0.12f};
                 break;
             default: break;
         }
@@ -91,28 +93,35 @@ namespace threepp::terrain {
         j["falloff"] = static_cast<int>(p.falloff);
         j["falloffStart"] = p.falloffStart;
         j["erosion"] = static_cast<int>(p.erosion);
-        j["droplets"] = p.droplets;
-        j["dropletLifetime"] = p.dropletLifetime;
-        j["inertia"] = p.inertia;
-        j["sedimentCapacity"] = p.sedimentCapacity;
-        j["minSlope"] = p.minSlope;
-        j["erodeSpeed"] = p.erodeSpeed;
-        j["depositSpeed"] = p.depositSpeed;
-        j["evaporation"] = p.evaporation;
-        j["gravity"] = p.gravity;
-        j["erosionRadius"] = p.erosionRadius;
+        j["riverStrength"] = p.riverStrength;
+        j["erosionAge"] = p.erosionAge;
+        j["carve"] = p.carve;
+        j["soilCreep"] = p.soilCreep;
+        j["valleyFill"] = p.valleyFill;
         j["talusAngle"] = p.talusAngle;
-        j["thermalIterations"] = p.thermalIterations;
-        j["thermalRate"] = p.thermalRate;
+        j["cliffAngle"] = p.cliffAngle;
+        j["cliffAmount"] = p.cliffAmount;
+        j["cliffFloor"] = p.cliffFloor;
+        j["strataThickness"] = p.strataThickness;
+        j["strataTilt"] = p.strataTilt;
         j["snowLine"] = p.snowLine;
         j["snowNoiseAmp"] = p.snowNoiseAmp;
-        j["snowSlopeMax"] = p.snowSlopeMax;
-        j["slopeGrassMax"] = p.slopeGrassMax;
-        j["slopeRockMin"] = p.slopeRockMin;
-        j["bandEdge"] = p.bandEdge;
+        j["snowSlope"] = p.snowSlope;
+        j["forestLine"] = p.forestLine;
+        j["forestCover"] = p.forestCover;
+        j["turfLine"] = p.turfLine;
+        j["turfSlope"] = p.turfSlope;
+        j["screeSlope"] = p.screeSlope;
+        j["aoStrength"] = p.aoStrength;
+        j["aoMax"] = p.aoMax;
         j["rockColor"] = p.rockColor;
-        j["grassColor"] = p.grassColor;
+        j["rockBandColor"] = p.rockBandColor;
+        j["stainColor"] = p.stainColor;
         j["screeColor"] = p.screeColor;
+        j["grassColor"] = p.grassColor;
+        j["dryColor"] = p.dryColor;
+        j["forestColor"] = p.forestColor;
+        j["gravelColor"] = p.gravelColor;
         j["snowColor"] = p.snowColor;
         return j.dump(2);
     }
@@ -139,28 +148,35 @@ namespace threepp::terrain {
         p.falloff = static_cast<Falloff>(j.value("falloff", static_cast<int>(p.falloff)));
         p.falloffStart = j.value("falloffStart", p.falloffStart);
         p.erosion = static_cast<ErosionType>(j.value("erosion", static_cast<int>(p.erosion)));
-        p.droplets = j.value("droplets", p.droplets);
-        p.dropletLifetime = j.value("dropletLifetime", p.dropletLifetime);
-        p.inertia = j.value("inertia", p.inertia);
-        p.sedimentCapacity = j.value("sedimentCapacity", p.sedimentCapacity);
-        p.minSlope = j.value("minSlope", p.minSlope);
-        p.erodeSpeed = j.value("erodeSpeed", p.erodeSpeed);
-        p.depositSpeed = j.value("depositSpeed", p.depositSpeed);
-        p.evaporation = j.value("evaporation", p.evaporation);
-        p.gravity = j.value("gravity", p.gravity);
-        p.erosionRadius = j.value("erosionRadius", p.erosionRadius);
+        p.riverStrength = j.value("riverStrength", p.riverStrength);
+        p.erosionAge = j.value("erosionAge", p.erosionAge);
+        p.carve = j.value("carve", p.carve);
+        p.soilCreep = j.value("soilCreep", p.soilCreep);
+        p.valleyFill = j.value("valleyFill", p.valleyFill);
         p.talusAngle = j.value("talusAngle", p.talusAngle);
-        p.thermalIterations = j.value("thermalIterations", p.thermalIterations);
-        p.thermalRate = j.value("thermalRate", p.thermalRate);
+        p.cliffAngle = j.value("cliffAngle", p.cliffAngle);
+        p.cliffAmount = j.value("cliffAmount", p.cliffAmount);
+        p.cliffFloor = j.value("cliffFloor", p.cliffFloor);
+        p.strataThickness = j.value("strataThickness", p.strataThickness);
+        p.strataTilt = j.value("strataTilt", p.strataTilt);
         p.snowLine = j.value("snowLine", p.snowLine);
         p.snowNoiseAmp = j.value("snowNoiseAmp", p.snowNoiseAmp);
-        p.snowSlopeMax = j.value("snowSlopeMax", p.snowSlopeMax);
-        p.slopeGrassMax = j.value("slopeGrassMax", p.slopeGrassMax);
-        p.slopeRockMin = j.value("slopeRockMin", p.slopeRockMin);
-        p.bandEdge = j.value("bandEdge", p.bandEdge);
+        p.snowSlope = j.value("snowSlope", p.snowSlope);
+        p.forestLine = j.value("forestLine", p.forestLine);
+        p.forestCover = j.value("forestCover", p.forestCover);
+        p.turfLine = j.value("turfLine", p.turfLine);
+        p.turfSlope = j.value("turfSlope", p.turfSlope);
+        p.screeSlope = j.value("screeSlope", p.screeSlope);
+        p.aoStrength = j.value("aoStrength", p.aoStrength);
+        p.aoMax = j.value("aoMax", p.aoMax);
         p.rockColor = j.value("rockColor", p.rockColor);
-        p.grassColor = j.value("grassColor", p.grassColor);
+        p.rockBandColor = j.value("rockBandColor", p.rockBandColor);
+        p.stainColor = j.value("stainColor", p.stainColor);
         p.screeColor = j.value("screeColor", p.screeColor);
+        p.grassColor = j.value("grassColor", p.grassColor);
+        p.dryColor = j.value("dryColor", p.dryColor);
+        p.forestColor = j.value("forestColor", p.forestColor);
+        p.gravelColor = j.value("gravelColor", p.gravelColor);
         p.snowColor = j.value("snowColor", p.snowColor);
         return true;
     }
