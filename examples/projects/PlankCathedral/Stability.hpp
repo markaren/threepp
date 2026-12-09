@@ -1,10 +1,11 @@
 // The cathedral in PhysX: one rigid body per plank, at real size and real
 // gravity, on a floor.
 //
-// A design is proven before it is shown: every plank is kept awake for three
+// A design is proven before it is filmed: every plank is kept awake for three
 // seconds of simulated time. It passes when it has come to rest, no plank
 // moving more than 0.1 mm during the last half second, and no plank has moved
-// more than 3 mm from where the design put it. Then every plank is put to
+// more than 3 mm from where the design put it. (That takes minutes, so the
+// window does it only when asked.) Proven or not, every plank is then put to
 // sleep, so that a standing cathedral costs next to nothing, and a blow wakes
 // only the planks it reaches, by contact.
 //

@@ -9,6 +9,11 @@
 //   mouse   orbit and zoom
 //   B       let the wrecking ball go
 //
+// The window opens with the design as generated, unproven (the proof takes
+// minutes). Its physics runs on a thread of its own: the ball swings in real
+// time, the collapse as fast as PhysX manages, some hundred times slower, and
+// the camera stays free all along.
+//
 // Flags:
 //   --seed N          which cathedral (default 1)
 //   --design N        start from the seed's Nth design (the same kind of building, its sizes drawn again)
@@ -23,15 +28,16 @@
 //   --physics         design and settle on the CPU, report, and exit (no window, no GPU)
 //   --collapse T      with --physics: also run T seconds after the ball hits, and report
 //   --dump-final f    with --collapse: every plank's final pose, one line each
-//   --settle T        seconds of awake settling (default 3; 0 skips the proof). A design passes when no
-//                     plank moved more than 0.1 mm in the last 0.5 s and none more than 3 mm in all;
-//                     otherwise the next design of the seed is tried, up to three
+//   --settle T        seconds of awake settling (default 3, and 0 in the window; 0 skips the proof). A design
+//                     passes when no plank moved more than 0.1 mm in the last 0.5 s and none more than 3 mm
+//                     in all; otherwise the next design of the seed is tried, up to three
 //   --record file     CPU only: prove the design, let the ball go, and write every plank's pose and the
 //                     ball's from the release on (a small header, then raw floats per frame)
 //   --record-fps F    frames a second in the recording (default 60)
 //   --record-time T   seconds recorded from the release (default 7.5)
-//   --replay file     render from a recording: no physics at all (with --probe, --shot, --sequence)
-//   --threads N       PhysX worker threads
+//   --replay file     render from a recording: no physics at all (in the window, over and over in real time;
+//                     or with --probe, --shot, --sequence)
+//   --threads N       PhysX worker threads (default all cores but four, half of them in the window)
 //   --hz N, --iters N the step rate (default 960) and solver position iterations (default 64) of the proof
 //   --scene-hz N, --scene-iters N  the same once it is proven, for the ball and the collapse (default 960, 24:
 //                     at 480 Hz and 12 iterations a woken wall sags on its own, which would not be honest)
@@ -87,6 +93,7 @@
 #include "Stability.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -97,6 +104,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -958,10 +966,12 @@ int run(int argc, char** argv) {
     int width = 1920, height = 1080, fps = 30;
     std::optional<Vector3> camArg, targetArg;
     std::optional<float> fovArg;
-    bool ballOn = false, physicsOnly = false;
+    std::atomic<bool> ballOn = false;// B in the window sets it while the simulation's thread reads it
+    bool physicsOnly = false;
     float ballSpeed = 4.5f, ballRadius = 0.1f, ropeLength = 6.f, ballHeight = 0.16f, ballOffset = 0.f;
     Vector3 ballAim(0.80f, 0, -0.60f);
-    float settleSeconds = 3.f, collapseSeconds = 0;
+    std::optional<float> settleArg;// --settle, when given
+    float collapseSeconds = 0;
     float recordFps = 60, recordTime = 7.5f;
     float exposure = 1.18f;
     int ssaa = 4;
@@ -980,7 +990,7 @@ int run(int argc, char** argv) {
     std::string filmStillsDir;
     FilmLook look;
     if (const char* env = std::getenv("FFMPEG")) ffmpegPath = env;
-    unsigned threads = std::max(2u, std::thread::hardware_concurrency() > 4 ? std::thread::hardware_concurrency() - 4 : 2u);
+    std::optional<unsigned> threadsArg;// --threads, when given
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const bool more = i + 1 < argc;
@@ -1063,8 +1073,8 @@ int run(int argc, char** argv) {
             testCourses = std::atoi(argv[++i]);
         }
         else if (a == "--collapse" && more) collapseSeconds = std::stof(argv[++i]);
-        else if (a == "--settle" && more) settleSeconds = std::stof(argv[++i]);
-        else if (a == "--threads" && more) threads = static_cast<unsigned>(std::max(0, std::atoi(argv[++i])));
+        else if (a == "--settle" && more) settleArg = std::stof(argv[++i]);
+        else if (a == "--threads" && more) threadsArg = static_cast<unsigned>(std::max(0, std::atoi(argv[++i])));
         else if ((a == "--cam" || a == "--target") && i + 3 < argc) {
             const Vector3 v(std::stof(argv[i + 1]), std::stof(argv[i + 2]), std::stof(argv[i + 3]));
             (a == "--cam" ? camArg : targetArg) = v;
@@ -1082,7 +1092,6 @@ int run(int argc, char** argv) {
         seed = replay.header.seed;
         firstDesign = replay.header.design;
         scale = replay.header.scale;
-        settleSeconds = 0;
         ballOn = true;
         std::printf("replaying %s: seed %llu design %d, %u planks, %u frames at %.0f fps, the ball hit at %.3f s\n", replayPath.c_str(),
                     static_cast<unsigned long long>(seed), firstDesign, replay.header.planks, replay.header.frames, replay.header.fps, replay.header.hitTime);
@@ -1099,6 +1108,14 @@ int run(int argc, char** argv) {
     if (!probeDir.empty() || recording) ballOn = true;
     if (physicsOnly && collapseSeconds > 0) ballOn = true;
     const bool headless = !shotPath.empty() || !sequenceDir.empty() || !stillsDir.empty() || !probeDir.empty() || !heroPath.empty() || filming;
+    const bool windowed = !headless && !physicsOnly && !recording;
+    // A replay has nothing to prove, and the window should not be minutes in
+    // opening: there the proof runs only when --settle asks for it.
+    const float settleSeconds = replaying ? 0.f : settleArg.value_or(windowed ? 0.f : 3.f);
+    // In the window half the cores are left to the picture: PhysX on nearly all
+    // of them stalls the camera in the collapse, and steps no faster for it.
+    const unsigned cores = std::thread::hardware_concurrency();
+    const unsigned threads = threadsArg.value_or(std::max(2u, windowed ? cores / 2 : cores > 4 ? cores - 4 : 2u));
     const float aspect = static_cast<float>(width) / static_cast<float>(height);
 
     // ------------------------------------------------------------ design + proof
@@ -1146,7 +1163,10 @@ int run(int argc, char** argv) {
         physics.reset();// PhysX allows one foundation at a time
         physics = std::make_unique<Physics>(design, dt, threads);
         std::printf("  physics built in %.2f s (%u threads)\n", since(t1), threads);
-        if (settleSeconds <= 0) break;
+        if (settleSeconds <= 0) {
+            if (windowed) std::printf("  not proven here: --settle 3 proves it first (minutes)\n");
+            break;
+        }
 
         const auto r = physics->settle(settleSeconds);
         const auto nameOf = [&](int i) { return i >= 0 ? design.elements[design.planks[i].element].c_str() : "-"; };
@@ -1502,14 +1522,16 @@ int run(int argc, char** argv) {
     }
     scene.add(planksMesh);
 
-    // where the planks and the ball are: from PhysX, or from a recording
-    std::vector<float> replayPlanks;
-    float replayBall[7] = {swing.start.x, swing.start.y, swing.start.z, 0, 0, 0, 1};
+    // where the planks and the ball are: read from PhysX, or taken from these,
+    // which a recording fills, or in the window the simulation's thread
+    std::vector<float> shownPlanks;
+    float shownBall[7] = {swing.start.x, swing.start.y, swing.start.z, 0, 0, 0, 1};
+    bool fromShown = replaying;
     const auto syncPlanks = [&] {
         Matrix4 m;
         for (size_t i = 0; i < design.planks.size(); ++i) {
-            if (replaying) {
-                const float* p = replayPlanks.data() + 7 * i;
+            if (fromShown) {
+                const float* p = shownPlanks.data() + 7 * i;
                 m.compose(Vector3(p[0], p[1], p[2]), Quaternion(p[3], p[4], p[5], p[6]), Vector3(1, 1, 1));
             } else {
                 const auto p = physics->pose(i);
@@ -1524,13 +1546,13 @@ int run(int argc, char** argv) {
         int n = 0;
         for (size_t i = 0; i < design.planks.size(); ++i) {
             const auto& d = design.planks[i];
-            const float* p = replayPlanks.data() + 7 * i;
+            const float* p = shownPlanks.data() + 7 * i;
             const float dx = p[0] - d.x, dy = p[1] - courseY(d.course), dz = p[2] - d.z;
             n += dx * dx + dy * dy + dz * dz > by * by ? 1 : 0;
         }
         return n;
     };
-    if (replaying) replay.at(0, replayPlanks, replayBall);
+    if (replaying) replay.at(0, shownPlanks, shownBall);
     syncPlanks();
 
     // the wrecking ball, dark worn steel, and its rope, in the same sun
@@ -1642,9 +1664,9 @@ int run(int argc, char** argv) {
     const auto showBall = [&] {
         if (!ballOn) return;
         Vector3 at = swing.start;
-        if (replaying) {
-            at.set(replayBall[0], replayBall[1], replayBall[2]);
-            ballMesh->quaternion.set(replayBall[3], replayBall[4], replayBall[5], replayBall[6]);
+        if (fromShown) {
+            at.set(shownBall[0], shownBall[1], shownBall[2]);
+            ballMesh->quaternion.set(shownBall[3], shownBall[4], shownBall[5], shownBall[6]);
         } else if (physics->ball) {
             const auto p = physics->ball->getGlobalPose();
             at.set(p.p.x, p.p.y, p.p.z);
@@ -1747,7 +1769,7 @@ int run(int argc, char** argv) {
                 else if (s.mode == 0) setPoses(*planksMesh, restA, nullptr, 0);
                 else if (s.mode == 1) setPoses(*planksMesh, restA, &riseA, s.t);
                 else {
-                    replay.at(s.t, poses, replayBall);
+                    replay.at(s.t, poses, shownBall);
                     setPoses(*planksMesh, poses, nullptr, 0);
                 }
                 poseScene = s.scene, poseMode = s.mode, poseT = s.t;
@@ -2010,7 +2032,7 @@ int run(int argc, char** argv) {
             if (replaying) {
                 when = !c.afterHit ? c.time : hitTime.value_or(predicted) + c.time;
                 if (synced != when) {
-                    replay.at(when, replayPlanks, replayBall);
+                    replay.at(when, shownPlanks, shownBall);
                     syncPlanks();
                     synced = when;
                 }
@@ -2051,30 +2073,86 @@ int run(int argc, char** argv) {
     // ------------------------------------------------------------ windowed
 
     canvas.onKeyPressed([&](KeyEvent evt) {
-        if (evt.key == Key::B && !ballOn) ballOn = true;
+        if (evt.key == Key::B) ballOn = true;
     });
 
-    WallClock::time_point last = WallClock::now();
-    const WallClock::time_point started = last;
-    float pending = 0;
+    // The physics has a thread of its own: once the ball has woken the building
+    // a step takes a tenth of a second, and the camera must not wait for it.
+    // Only that thread touches PhysX from here on; it hands over the poses of
+    // its last step, and the window draws those.
+    struct Poses {
+        std::vector<float> planks;
+        float ball[7];
+    };
+    Poses filled, handed;// the thread fills the one, then swaps it for the other
+    bool fresh = false;  // handed has not been drawn yet
+    std::mutex handOver; // guards handed and fresh
+
+    const auto publish = [&] {
+        filled.planks.resize(7 * design.planks.size());
+        const auto put = [](const auto& p, float* out) {
+            out[0] = p.p.x, out[1] = p.p.y, out[2] = p.p.z, out[3] = p.q.x, out[4] = p.q.y, out[5] = p.q.z, out[6] = p.q.w;
+        };
+        for (size_t i = 0; i < design.planks.size(); ++i) put(physics->pose(i), filled.planks.data() + 7 * i);
+        if (physics->ball) put(physics->ball->getGlobalPose(), filled.ball);
+        const std::lock_guard lock(handOver);
+        std::swap(filled, handed);
+        fresh = true;
+    };
+
+    const auto simulate = [&](const std::stop_token& stop) {
+        const auto begun = WallClock::now();
+        auto published = begun;
+        double simulated = 0;// of the scene's clock, against the wall's
+        bool unpublished = false;
+        while (!stop.stop_requested()) {
+            // The scene follows the wall clock while it can; what slow steps
+            // cannot catch up on is dropped, and it runs in slow motion.
+            const double wall = since(begun);
+            simulated = std::max(simulated, wall - 0.05);
+            const bool due = wall - simulated >= sceneDt;
+            if (unpublished && (!due || since(published) > 1.0 / 60)) {
+                publish();
+                published = WallClock::now();
+                unpublished = false;
+            }
+            if (!due) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+            stepPhysics();
+            simulated += sceneDt;
+            unpublished = true;
+        }
+    };
+
+    std::jthread simulation;// stops and joins before anything it uses goes
+    if (!replaying) {
+        std::copy(std::begin(shownBall), std::end(shownBall), filled.ball);
+        std::copy(std::begin(shownBall), std::end(shownBall), handed.ball);
+        fromShown = true;
+        simulation = std::jthread(simulate);
+    }
+
+    const WallClock::time_point started = WallClock::now();
     canvas.animate([&] {
         if (replaying) {
             // the recording over and over, in real time
             const float t = std::fmod(static_cast<float>(since(started)), replay.duration() + 1.f);
-            replay.at(t, replayPlanks, replayBall);
+            replay.at(t, shownPlanks, shownBall);
             syncPlanks();
         } else {
-            const float elapsed = std::min(static_cast<float>(since(last)), 0.1f);
-            last = WallClock::now();
-            pending += elapsed;
-            int steps = 0;
-            while (pending >= sceneDt && steps < 16) {
-                stepPhysics();
-                pending -= sceneDt;
-                ++steps;
+            bool moved = false;
+            {
+                const std::lock_guard lock(handOver);
+                if (fresh) {
+                    shownPlanks.swap(handed.planks);
+                    std::copy(std::begin(handed.ball), std::end(handed.ball), shownBall);
+                    fresh = false;
+                    moved = true;
+                }
             }
-            if (steps >= 16) pending = 0;
-            if (steps > 0) syncPlanks();
+            if (moved) syncPlanks();
         }
         showBall();
         controls.update();
