@@ -19,6 +19,9 @@
 //         deck's or a cabin floor's underside) it is open water under a roof.
 //   DOWN  from the rest level, 60 m: the bed under the water (its height is
 //         kept for the surf on shallow beaches), or, met from behind, inside.
+//   HIGH  where neither met anything, on up to kHigh: ground is often a single
+//         surface with nothing under it, and a hill taller than UP reaches
+//         would read as deep open sea, with the wind blowing through it.
 //   FOUR  level rays to the texel's edges (+-x, +-z): any surface they meet
 //         crosses the water's plane inside this texel, a pile's side or a
 //         quay's face, which neither vertical ray can see.
@@ -82,30 +85,30 @@ const float kAwash      = 0.2;
 // so such texels count as the window's shore too, though they seed no flood.
 const float kShallow    = 6.0;
 const float kDeep       = 60.0;
+// How far up ground is looked for over a point with nothing below it (m): over
+// any hill or fjord side, and short of a sky dome.
+const float kHigh       = 1500.0;
 const uint  kNoSeed     = 0xffffffffu;
 
 // The first solid, still surface along a ray: t (< 0 = none) and whether it was
-// met from its front. The water and whatever has moved of late are walked past
-// (up to three of them: the sea, a folded crest, one moving thing).
+// met from its front. Every triangle met is a candidate and only the solid,
+// still ones are taken, so the water and whatever has moved of late are passed
+// through in place. (Starting the ray again a millimetre past each water hit
+// stepped over a bed lying that close under it: holes in the shore's depth
+// wherever the water crossed the ground as the slice was taken.)
 float traceSolid(vec3 o, vec3 d, float tMax, out bool front) {
     front = true;
-    float tFrom = 0.0;
-    for (int i = 0; i < 4; ++i) {
-        rayQueryEXT rq;
-        rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, kRayMaskOpaque, o, tFrom, d, tMax);
-        while (rayQueryProceedEXT(rq)) {}
-        if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) return -1.0;
-        const int   id = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
-        const float t  = rayQueryGetIntersectionTEXT(rq, true);
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoOpaqueEXT, kRayMaskOpaque, o, 0.0, d, tMax);
+    while (rayQueryProceedEXT(rq)) {
+        if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+        const int id = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
         const GeometryDesc gd = GeomBuf(pc.geomAddr).g[id];
-        if (gd.foamAddress != 0ul || (gd.flags & kGeomFlagMoved) != 0u) {
-            tFrom = t + max(1e-3, t * 1e-4);
-            continue;
-        }
-        front = rayQueryGetIntersectionFrontFaceEXT(rq, true);
-        return t;
+        if (gd.foamAddress == 0ul && (gd.flags & kGeomFlagMoved) == 0u) rayQueryConfirmIntersectionEXT(rq);
     }
-    return -1.0;
+    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) return -1.0;
+    front = rayQueryGetIntersectionFrontFaceEXT(rq, true);
+    return rayQueryGetIntersectionTEXT(rq, true);
 }
 
 // This texel's slice; true where it is a seed, or its bed is shallow (kShallow).
@@ -133,6 +136,11 @@ bool capture(uvec2 px) {
     const bool  roofed = tUp >= 0.0 && front;
     const float tDown = traceSolid(o, vec3(0.0, -1.0, 0.0), kDeep, front);
     if (tDown >= 0.0 && !front) inside = true;
+    // High ground (HIGH above): from under, its surface faces away.
+    if (tUp < 0.0 && tDown < 0.0) {
+        const float t = traceSolid(o + vec3(0.0, 6.0 - 2e-3, 0.0), vec3(0.0, 1.0, 0.0), kHigh, front);
+        if (t >= 0.0 && !front) inside = true;
+    }
     // Something above and nothing below: a deck over deep water, or a boulder
     // half sunk in a beach, whose underside lies between the rest level and the
     // ground over this point (it was read as the open sea). Walk on up and
