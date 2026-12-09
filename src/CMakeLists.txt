@@ -846,6 +846,10 @@ These can be installed on Ubuntu systems via sudo apt install libxinerama-dev li
 
 
     endif ()
+else ()
+    list(APPEND sources
+            "threepp/canvas/NoFrontend.cpp"
+    )
 endif ()
 
 if (THREEPP_WITH_VULKAN)
