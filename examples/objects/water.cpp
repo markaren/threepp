@@ -20,45 +20,37 @@ int main() {
     renderer.toneMappingExposure = 0.5f;
 
     auto scene = Scene::create();
-    auto camera = PerspectiveCamera::create(55, canvas.aspect(), 1, 2000);
-    camera->position.set(-50, 120, 500);
+    auto camera = PerspectiveCamera::create(55, canvas.aspect(), 1, 20000);
+    camera->position.set(-12, 11, 42);
 
     OrbitControls controls{*camera, canvas};
-    controls.maxPolarAngle = math::PI * 0.495f;
-    controls.target.set(0, 10, 0);
-    controls.minDistance = 40;
-    controls.maxDistance = 400;
+    controls.maxPolarAngle = math::PI * 0.48f;
+    controls.target.set(0, 2, 0);
+    controls.minDistance = 10;
+    controls.maxDistance = 300;
     controls.update();
 
     auto light = DirectionalLight::create(0xffffff);
     scene->add(light);
 
-    const auto sphereGeometry = SphereGeometry::create(30);
+    const auto sphereGeometry = SphereGeometry::create(3);
     const auto sphereMaterial = MeshBasicMaterial::create();
     sphereMaterial->color.setHex(0x0000ff);
     sphereMaterial->wireframe = true;
     auto sphere = Mesh::create(sphereGeometry, sphereMaterial);
     scene->add(sphere);
 
-    TextureLoader textureLoader{};
-    auto texture = textureLoader.load(std::string(DATA_FOLDER) + "/textures/waternormals.jpg");
-    texture->wrapS = TextureWrapping::Repeat;
-    texture->wrapT = TextureWrapping::Repeat;
-
     Water::Options opt;
     opt.textureHeight = 512;
     opt.textureWidth = 512;
-    opt.alpha = 0.8f;
-    opt.waterNormals = texture;
-    opt.distortionScale = 3.7f;
+    opt.windSpeed = 8.f;
     opt.sunDirection = light->position.clone().normalize();
     opt.sunColor = light->color;
-    opt.waterColor = 0x001e0f;
+    opt.waterColor = 0x00323c;
+    opt.visibility = 8.f;// the buoy shows under the surface as far as this
     opt.fog = scene->fog.has_value();
 
-    auto waterGeometry = PlaneGeometry::create(10000, 10000);
-
-    auto water = Water::create(waterGeometry, opt);
+    auto water = Water::create(Water::seaGeometry(), opt);
     water->rotateX(math::degToRad(-90));
     scene->add(water);
 
@@ -89,7 +81,13 @@ int main() {
         renderer.setSize(size);
     });
 
+    auto& waterUniforms = water->materialAs<ShaderMaterial>()->uniforms;
+
     RendererSettingsUi ui(canvas, renderer, [&] {
+        ImGui::SliderFloat("wind speed", &waterUniforms.at("windSpeed").value<float>(), 0, 18);
+        ImGui::SliderFloat("wind direction", &waterUniforms.at("windDirection").value<float>(), -math::PI, math::PI);
+        ImGui::SliderFloat("choppiness", &waterUniforms.at("choppiness").value<float>(), 0, 1);
+        ImGui::SliderFloat("visibility", &waterUniforms.at("visibility").value<float>(), 0, 60);
         ImGui::SliderFloat("turbidity", &shaderUniforms.at("turbidity").value<float>(), 0, 20);
         ImGui::SliderFloat("rayleigh", &shaderUniforms.at("rayleigh").value<float>(), 0, 4);
         ImGui::SliderFloat("mieCoefficient", &shaderUniforms.at("mieCoefficient").value<float>(), 0, 0.1);
@@ -103,15 +101,15 @@ int main() {
     }, "Controls");
 
     Clock clock;
-    auto& timeUniform = water->materialAs<ShaderMaterial>()->uniforms.at("time");
+    auto& timeUniform = waterUniforms.at("time");
     canvas.animate([&] {
         const auto t = clock.getElapsedTime();
 
-        sphere->position.y = std::sin(t) * 20 + 5;
+        timeUniform.setValue(t);
+
+        sphere->position.y = water->sampleHeight(0, 0) + 1;
         sphere->rotation.x = t * 0.05f;
         sphere->rotation.z = t * 0.051f;
-
-        timeUniform.setValue(t);
 
         renderer.render(*scene, *camera);
 

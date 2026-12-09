@@ -197,7 +197,6 @@ TEST_CASE("Water: a throw from inside its mirror's render puts back what it set 
     camera.lookAt(Vector3(0, 0, -1));
 
     Water::Options options;
-    options.waterNormals = makeUniformTexture(128, 128, 255);
     options.textureWidth = RT_WIDTH;
     options.textureHeight = RT_HEIGHT;
     auto water = Water::create(PlaneGeometry::create(60, 60), options);
@@ -256,7 +255,6 @@ TEST_CASE("Water: a clone draws the same picture, with the source gone", "[objec
     camera.lookAt(Vector3(0, 0, -1));
 
     Water::Options options;
-    options.waterNormals = makeUniformTexture(128, 128, 255);
     options.textureWidth = RT_WIDTH;
     options.textureHeight = RT_HEIGHT;
     auto water = Water::create(PlaneGeometry::create(60, 60), options);

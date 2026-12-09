@@ -1,5 +1,9 @@
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "threepp/objects/Water.hpp"
 
@@ -13,25 +17,74 @@
 #include "threepp/renderers/shaders/UniformsUtil.hpp"
 #include "threepp/utils/ScopeExit.hpp"
 
+#include "WaterWaves.hpp"
 
 using namespace threepp;
 
 namespace {
 
-    Shader mirrorShader() {
+    // The mean length of the edges at each vertex: how short a wave the mesh can
+    // carry there.
+    void addVertexSpacing(BufferGeometry& geometry) {
+
+        if (geometry.hasAttribute("waveSpacing")) return;
+        const auto position = geometry.getAttribute<float>("position");
+        if (!position) return;
+
+        const auto index = geometry.getIndex();
+        const auto vertices = static_cast<size_t>(position->count());
+        const auto corners = index ? static_cast<size_t>(index->count()) : vertices;
+
+        std::vector<float> spacing(vertices, 0.f), edges(vertices, 0.f);
+        Vector3 a, b;
+        for (size_t face = 0; face + 2 < corners; face += 3) {
+            for (size_t edge = 0; edge < 3; ++edge) {
+                const size_t i = face + edge, j = face + (edge + 1) % 3;
+                const size_t from = index ? index->getX(i) : i;
+                const size_t to = index ? index->getX(j) : j;
+                position->setFromBufferAttribute(a, from);
+                position->setFromBufferAttribute(b, to);
+                const float length = a.distanceTo(b);
+                for (const size_t v : {from, to}) {
+                    spacing[v] += length;
+                    edges[v] += 1.f;
+                }
+            }
+        }
+        for (size_t v = 0; v < vertices; ++v) spacing[v] /= std::max(edges[v], 1.f);
+
+        geometry.setAttribute("waveSpacing", FloatBufferAttribute::create(std::move(spacing), 1));
+    }
+
+    Shader waterShader() {
 
         auto& uniformsLib = shaders::UniformsLib::instance();
 
-        static Shader mirrorShader{
+        static Shader waterShader{
 
                 shaders::mergeUniforms({uniformsLib.fog, uniformsLib.lights,
                                         UniformMap{
-                                                {"normalSampler", Uniform()},
+                                                {"displacementMap0", Uniform()},
+                                                {"displacementMap1", Uniform()},
+                                                {"displacementMap2", Uniform()},
+                                                {"derivativeMap0", Uniform()},
+                                                {"derivativeMap1", Uniform()},
+                                                {"derivativeMap2", Uniform()},
+                                                {"waveTiles", Uniform(Vector3(250.f, 37.f, 5.5f))},
+                                                {"windSpeed", Uniform(6.f)},
+                                                {"windDirection", Uniform(0.f)},
+                                                {"choppiness", Uniform(0.8f)},
                                                 {"mirrorSampler", Uniform()},
+                                                {"mirrorDepth", Uniform()},
+                                                {"mirrorProjectionInverse", Uniform(Matrix4())},
+                                                {"refractionSampler", Uniform()},
+                                                {"refractionDepth", Uniform()},
+                                                {"refractionProjection", Uniform(Matrix4())},
+                                                {"refractionProjectionInverse", Uniform(Matrix4())},
+                                                {"visibility", Uniform(6.f)},
                                                 {"alpha", Uniform(1.f)},
                                                 {"time", Uniform(0.f)},
-                                                {"size", Uniform(1.f)},
-                                                {"distortionScale", Uniform(20.f)},
+                                                {"distortionScale", Uniform(3.7f)},
                                                 {"textureMatrix", Uniform(Matrix4())},
                                                 {"sunColor", Uniform(Color{0x7F7F7F})},
                                                 {"sunDirection", Uniform(Vector3{0.70707f, 0.70707f, 0})},
@@ -40,20 +93,39 @@ namespace {
                                         }}),
 
                 R"(
-                uniform mat4 textureMatrix;
-                uniform float time;
-                varying vec4 mirrorCoord;
+                attribute float waveSpacing;
+                uniform highp sampler2D displacementMap0;
+                uniform highp sampler2D displacementMap1;
+                uniform highp sampler2D displacementMap2;
+                uniform vec3 waveTiles;
                 varying vec4 worldPosition;
+                varying vec2 restPosition;
+                varying vec4 clipPosition;
+                varying vec3 surfaceViewPosition;
                 #include <common>
                 #include <fog_pars_vertex>
                 #include <shadowmap_pars_vertex>
                 #include <logdepthbuf_pars_vertex>
+
+                // One grid's displacement, from the mip whose texel is as wide as
+                // the vertices are apart: the mesh is only given waves it can draw.
+                vec3 displacementFrom( highp sampler2D map, float tile, float spacing ) {
+                    float level = log2( max( spacing * 256.0 / tile, 1.0 ) );
+                    return textureLod( map, restPosition / tile + 0.5 / 256.0, level ).xyz;
+                }
+
                 void main() {
-                    mirrorCoord = modelMatrix * vec4( position, 1.0 );
-                    worldPosition = mirrorCoord.xyzw;
-                    mirrorCoord = textureMatrix * mirrorCoord;
-                    vec4 mvPosition =  modelViewMatrix * vec4( position, 1.0 );
+                    worldPosition = modelMatrix * vec4( position, 1.0 );
+                    restPosition = worldPosition.xz;
+                    // No spacing (a geometry put on the water later) draws it flat.
+                    float spacing = waveSpacing > 0.0 ? waveSpacing * length( modelMatrix[ 0 ].xyz ) : 1e9;
+                    worldPosition.xyz += displacementFrom( displacementMap0, waveTiles.x, spacing )
+                        + displacementFrom( displacementMap1, waveTiles.y, spacing )
+                        + displacementFrom( displacementMap2, waveTiles.z, spacing );
+                    vec4 mvPosition = viewMatrix * worldPosition;
+                    surfaceViewPosition = mvPosition.xyz;
                     gl_Position = projectionMatrix * mvPosition;
+                    clipPosition = gl_Position;
                     #include <beginnormal_vertex>
                     #include <defaultnormal_vertex>
                     #include <logdepthbuf_vertex>
@@ -63,34 +135,32 @@ namespace {
 
                 R"(
                 uniform sampler2D mirrorSampler;
+                uniform highp sampler2D mirrorDepth;
+                uniform mat4 mirrorProjectionInverse;
+                uniform sampler2D refractionSampler;
+                uniform highp sampler2D refractionDepth;
+                uniform mat4 refractionProjection;
+                uniform mat4 refractionProjectionInverse;
+                uniform mat4 textureMatrix;
+                uniform float visibility;
                 uniform float alpha;
-                uniform float time;
-                uniform float size;
                 uniform float distortionScale;
-                uniform sampler2D normalSampler;
+                uniform highp sampler2D displacementMap0;
+                uniform highp sampler2D displacementMap1;
+                uniform highp sampler2D displacementMap2;
+                uniform highp sampler2D derivativeMap0;
+                uniform highp sampler2D derivativeMap1;
+                uniform highp sampler2D derivativeMap2;
+                uniform vec3 waveTiles;
+                uniform float windSpeed;
                 uniform vec3 sunColor;
                 uniform vec3 sunDirection;
                 uniform vec3 eye;
                 uniform vec3 waterColor;
-                varying vec4 mirrorCoord;
                 varying vec4 worldPosition;
-                vec4 getNoise( vec2 uv ) {
-                    vec2 uv0 = ( uv / 103.0 ) + vec2(time / 17.0, time / 29.0);
-                    vec2 uv1 = uv / 107.0-vec2( time / -19.0, time / 31.0 );
-                    vec2 uv2 = uv / vec2( 8907.0, 9803.0 ) + vec2( time / 101.0, time / 97.0 );
-                    vec2 uv3 = uv / vec2( 1091.0, 1027.0 ) - vec2( time / 109.0, time / -113.0 );
-                    vec4 noise = texture2D( normalSampler, uv0 ) +
-                    texture2D( normalSampler, uv1 ) +
-                    texture2D( normalSampler, uv2 ) +
-                    texture2D( normalSampler, uv3 );
-                    return noise * 0.5 - 1.0;
-                }
-                void sunLight( const vec3 surfaceNormal, const vec3 eyeDirection, float shiny, float spec, float diffuse, inout vec3 diffuseColor, inout vec3 specularColor ) {
-                    vec3 reflection = normalize( reflect( -sunDirection, surfaceNormal ) );
-                    float direction = max( 0.0, dot( eyeDirection, reflection ) );
-                    specularColor += pow( direction, shiny ) * sunColor * spec;
-                    diffuseColor += max( dot( sunDirection, surfaceNormal ), 0.0 ) * sunColor * diffuse;
-                }
+                varying vec2 restPosition;
+                varying vec4 clipPosition;
+                varying vec3 surfaceViewPosition;
                 #include <common>
                 #include <packing>
                 #include <bsdfs>
@@ -99,25 +169,135 @@ namespace {
                 #include <lights_pars_begin>
                 #include <shadowmap_pars_fragment>
                 #include <shadowmask_pars_fragment>
+
+                // What one of the two passes saw at uv, in its camera's view space.
+                vec3 viewPositionAt( highp sampler2D depthMap, mat4 projectionInverse, vec2 uv ) {
+                    float depth = texture2D( depthMap, uv ).x;
+                    vec4 p = projectionInverse * vec4( vec3( uv, depth ) * 2.0 - 1.0, 1.0 );
+                    return p.xyz / p.w;
+                }
+
+                // One mirror sample. Something nearer than this point of the water
+                // cannot show in it, so the level mirror's sample stands in. The
+                // sun comes from the glint; its disk here would only add fireflies.
+                vec3 mirrorSample( vec2 uv, vec2 levelUv, float viewDistance ) {
+                    if ( length( viewPositionAt( mirrorDepth, mirrorProjectionInverse, uv ) ) < viewDistance * 0.98 ) uv = levelUv;
+                    return min( texture2D( mirrorSampler, uv ).rgb, vec3( 6.0 ) );
+                }
+
+                vec3 sceneViewPosition( vec2 uv ) {
+                    return viewPositionAt( refractionDepth, refractionProjectionInverse, uv );
+                }
+
+                // How far a point in view space lies under the water surface.
+                float depthUnderSurface( vec3 viewPoint ) {
+                    return worldPosition.y - ( cameraPosition.y + dot( viewMatrix[ 1 ].xyz, viewPoint ) );
+                }
+
+                // Adds one grid's slopes and squeeze, and the slope variance its
+                // mip has averaged away under this pixel (LEAN mapping).
+                void addWaves( highp sampler2D derivatives, highp sampler2D displacement, float tile,
+                               inout vec4 field, inout float variance ) {
+                    vec2 uv = restPosition / tile + 0.5 / 256.0;
+                    vec4 here = texture2D( derivatives, uv );
+                    field += here;
+                    variance += max( texture2D( displacement, uv ).a - dot( here.xy, here.xy ), 0.0 );
+                }
+
                 void main() {
                     #include <logdepthbuf_fragment>
-                    vec4 noise = getNoise( worldPosition.xz * size );
-                    vec3 surfaceNormal = normalize( noise.xzy * vec3( 1.5, 1.0, 1.5 ) );
-                    vec3 diffuseLight = vec3(0.0);
-                    vec3 specularLight = vec3(0.0);
-                    vec3 worldToEye = eye-worldPosition.xyz;
-                    vec3 eyeDirection = normalize( worldToEye );
-                    sunLight( surfaceNormal, eyeDirection, 100.0, 2.0, 0.5, diffuseLight, specularLight );
-                    float distance = length(worldToEye);
-                    vec2 distortion = surfaceNormal.xz * ( 0.001 + 1.0 / distance ) * distortionScale;
-                    vec3 reflectionSample = vec3( texture2D( mirrorSampler, mirrorCoord.xy / mirrorCoord.w + distortion ) );
-                    float theta = max( dot( eyeDirection, surfaceNormal ), 0.0 );
-                    float rf0 = 0.3;
-                    float reflectance = rf0 + ( 1.0 - rf0 ) * pow( ( 1.0 - theta ), 5.0 );
-                    vec3 scatter = max( 0.0, dot( surfaceNormal, eyeDirection ) ) * waterColor;
-                    vec3 albedo = mix( ( sunColor * diffuseLight * 0.3 + scatter ) * getShadowMask(), ( vec3( 0.1 ) + reflectionSample * 0.9 + reflectionSample * specularLight ), reflectance);
-                    vec3 outgoingLight = albedo;
-                    gl_FragColor = vec4( outgoingLight, alpha );
+
+                    vec3 worldToEye = eye - worldPosition.xyz;
+                    float viewDistance = length( worldToEye );
+                    vec3 eyeDirection = worldToEye / viewDistance;
+
+                    // Slope along x and z, then squeeze along each. The variance
+                    // starts at that of the capillaries no grid holds.
+                    vec4 field = vec4( 0.0 );
+                    float slopeVariance = 0.0008 + 0.0002 * windSpeed;
+                    addWaves( derivativeMap0, displacementMap0, waveTiles.x, field, slopeVariance );
+                    addWaves( derivativeMap1, displacementMap1, waveTiles.y, field, slopeVariance );
+                    addWaves( derivativeMap2, displacementMap2, waveTiles.z, field, slopeVariance );
+                    vec3 surfaceNormal = normalize( vec3( - field.x / max( 1.0 + field.z, 0.2 ), 1.0, - field.y / max( 1.0 + field.w, 0.2 ) ) );
+                    float slopeDeviation = sqrt( slopeVariance );
+
+                    float NdotV = max( dot( surfaceNormal, eyeDirection ), 0.0 );
+
+                    // Fresnel of water (F0 = 0.02), flattened at grazing angles by
+                    // the roughness (Bruneton et al. 2010).
+                    float reflectance = 0.02 + 0.98 * pow( 1.0 - NdotV, 5.0 * exp( -2.69 * slopeDeviation ) )
+                        / ( 1.0 + 22.7 * pow( slopeDeviation, 1.5 ) );
+
+                    // Mirror: look along the ray this wave actually reflects. It
+                    // cannot go down into the sea.
+                    vec3 reflected = reflect( - eyeDirection, surfaceNormal );
+                    reflected.y = max( reflected.y, 0.02 );
+                    vec4 mirrorCoord = textureMatrix * vec4( worldPosition.xyz + normalize( reflected ) * viewDistance * distortionScale * 0.25, 1.0 );
+                    vec2 mirrorUv = mirrorCoord.xy / mirrorCoord.w;
+                    vec4 level = textureMatrix * worldPosition;
+                    vec2 levelUv = level.xy / level.w;
+                    // The waves within a pixel stretch the image up and down.
+                    float stretch = slopeDeviation * 0.2;
+                    vec3 reflection = vec3( 0.0 );
+                    for ( int i = -2; i <= 2; i ++ ) {
+                        vec2 offset = vec2( 0.0, float( i ) * 0.5 * stretch );
+                        reflection += mirrorSample( mirrorUv + offset, levelUv, viewDistance ) * ( 3.0 - abs( float( i ) ) ) / 9.0;
+                    }
+
+                    float shadow = getShadowMask();
+                    vec3 body = waterColor * sunColor * ( 0.35 + 0.65 * max( sunDirection.y, 0.0 ) * shadow );
+
+                    // What is seen through the surface.
+                    vec3 transmitted = body;
+                    float coverage = 1.0;
+
+                    if ( visibility > 0.0 ) {
+
+                        vec2 uv = clipPosition.xy / clipPosition.w * 0.5 + 0.5;
+                        vec3 scene = sceneViewPosition( uv );
+                        float depthBelow = depthUnderSurface( scene );
+                        float shore = visibility * 0.02;
+
+                        // A sample well above the water is the silhouette of
+                        // something standing in it: keep the deep colour there.
+                        if ( depthBelow > - shore ) {
+
+                            coverage = smoothstep( 0.0, shore, abs( depthBelow ) );
+
+                            // Bend the view ray by the wave, less in the shallows.
+                            vec3 bend = vec3( - surfaceNormal.x, 0.0, - surfaceNormal.z ) * 0.25 * clamp( depthBelow, 0.0, visibility * 0.5 );
+                            vec4 bent = refractionProjection * vec4( scene + mat3( viewMatrix ) * bend, 1.0 );
+                            vec2 bentUv = bent.xy / bent.w * 0.5 + 0.5;
+                            vec3 bentScene = sceneViewPosition( bentUv );
+                            float bentDepth = depthUnderSurface( bentScene );
+
+                            if ( bentDepth > 0.0 ) {
+                                uv = bentUv;
+                                scene = bentScene;
+                                depthBelow = bentDepth;
+                            }
+
+                            // Beer-Lambert along the way down and back to the eye,
+                            // red first.
+                            float path = max( length( scene ) - length( surfaceViewPosition ), 0.0 ) + max( depthBelow, 0.0 );
+                            vec3 transmittance = exp( - path / visibility * vec3( 2.4, 0.9, 0.7 ) );
+                            transmitted = mix( body, texture2D( refractionSampler, uv ).rgb, transmittance );
+                        }
+                    }
+
+                    // Sun glitter: GGX over the same slopes.
+                    vec3 halfway = normalize( sunDirection + eyeDirection );
+                    float NdotH = max( dot( surfaceNormal, halfway ), 0.0 );
+                    float d = NdotH * NdotH * ( slopeVariance - 1.0 ) + 1.0;
+                    float distribution = slopeVariance / ( PI * d * d );
+                    float sunFresnel = 0.02 + 0.98 * pow( 1.0 - max( dot( eyeDirection, halfway ), 0.0 ), 5.0 );
+                    float glint = min( distribution * sunFresnel / ( 4.0 * max( NdotV, 0.15 ) ), 12.0 )
+                        * smoothstep( 0.0, 0.05, dot( surfaceNormal, sunDirection ) )
+                        * smoothstep( -0.01, 0.03, sunDirection.y );
+
+                    vec3 outgoingLight = mix( transmitted, reflection, reflectance ) + sunColor * glint * 3.0 * shadow;
+
+                    gl_FragColor = vec4( outgoingLight, alpha * coverage );
                     #include <tonemapping_fragment>
                     #include <encodings_fragment>
                     #include <fog_fragment>
@@ -125,7 +305,7 @@ namespace {
 
         };
 
-        return mirrorShader;
+        return waterShader;
     }
 
 }// namespace
@@ -144,16 +324,18 @@ struct Water::Impl {
 
         float alpha = options.alpha.value_or(1.f);
         float time = options.time.value_or(0.f);
-        float distortionScale = options.distortionScale.value_or(20.f);
+        float distortionScale = options.distortionScale.value_or(3.7f);
 
         Vector3 sunDirection = options.sunDirection.value_or(Vector3{0.70707f, 0.70707f, 0.f});
+        float windSpeed = options.windSpeed.value_or(6.f);
+        float windDirection = options.windDirection.value_or(0.f);
+        float choppiness = options.choppiness.value_or(0.8f);
+        float visibility = options.visibility.value_or(6.f);
 
         Color sunColor{options.sunColor.value_or(0xffffff)};
-        Color waterColor{options.waterColor.value_or(0x7f7f7f)};
+        Color waterColor{options.waterColor.value_or(0x06303a)};
 
-        waterNormals = options.waterNormals;
-
-        Shader shader = mirrorShader();
+        Shader shader = waterShader();
 
         RenderTarget::Options parameters;
         parameters.minFilter = Filter::Linear;
@@ -164,12 +346,25 @@ struct Water::Impl {
         parameters.format = Format::RGBA;
         parameters.type = Type::HalfFloat;
 
+        parameters.depthTexture = DepthTexture::create(Type::UnsignedInt);
+
         renderTarget = RenderTarget::create(textureWidth, textureHeight, parameters);
 
         if (!math::isPowerOfTwo(static_cast<int>(textureWidth)) || !math::isPowerOfTwo(static_cast<int>(textureHeight))) {
 
             renderTarget->texture->generateMipmaps = false;
         }
+
+        // What lies under the water, with its depth.
+        RenderTarget::Options refractionParameters;
+        refractionParameters.minFilter = Filter::Linear;
+        refractionParameters.magFilter = Filter::Linear;
+        refractionParameters.format = Format::RGBA;
+        refractionParameters.type = Type::HalfFloat;
+        refractionParameters.depthTexture = DepthTexture::create(Type::UnsignedInt);
+
+        // Sized to the viewport on first use.
+        refractionTarget = RenderTarget::create(1, 1, refractionParameters);
 
         auto material = ShaderMaterial::create();
         material->uniforms = shader.uniforms;
@@ -180,18 +375,27 @@ struct Water::Impl {
         material->side = options.side.value_or(Side::Front);
         material->fog = options.fog.value_or(false);
 
-        material->uniforms["mirrorSampler"].setValue(renderTarget->texture.get());
-        material->uniforms["textureMatrix"].setValue(&textureMatrix);
+        bindOwn(*material);
+        material->uniforms["visibility"].setValue(visibility);
+        material->uniforms["windSpeed"].setValue(windSpeed);
+        material->uniforms["windDirection"].setValue(windDirection);
+        material->uniforms["choppiness"].setValue(choppiness);
         material->uniforms["alpha"].setValue(alpha);
         material->uniforms["time"].setValue(time);
-        material->uniforms["normalSampler"].setValue(waterNormals.get());
         material->uniforms["sunColor"].setValue(sunColor);
         material->uniforms["waterColor"].setValue(waterColor);
         material->uniforms["sunDirection"].setValue(sunDirection);
         material->uniforms["distortionScale"].setValue(distortionScale);
-        material->uniforms["eye"].setValue(&eye);
 
         water_.onBeforeRender = RenderCallback([this, material](void* renderer, auto scene, auto camera, auto, auto, auto) {
+            auto _renderer = static_cast<Renderer*>(renderer);
+            const auto own = std::dynamic_pointer_cast<ShaderMaterial>(water_.material());
+            // The waves move even when the mirror below has nothing to show.
+            if (own) {
+                updateWaves(*own);
+                waves_.simulate(*_renderer, own->uniforms.at("time").value<float>(), own->uniforms.at("choppiness").value<float>());
+            }
+
             mirrorWorldPosition.setFromMatrixPosition(*water_.matrixWorld);
             cameraWorldPosition.setFromMatrixPosition(*camera->matrixWorld);
             rotationMatrix.extractRotation(*water_.matrixWorld);
@@ -219,7 +423,10 @@ struct Water::Impl {
             mirrorCamera->updateMatrixWorld();
             mirrorCamera->projectionMatrix.copy(camera->projectionMatrix);// Update the texture matrix
 
-            auto _renderer = static_cast<Renderer*>(renderer);
+            // Zero visibility is opaque water: nothing to draw beneath it.
+            const bool seeThrough = own && own->uniforms.at("visibility").value<float>() > 0.f;
+            Vector4 viewport;
+            _renderer->getCurrentViewport(viewport);
 
             textureMatrix.set(0.5f, 0.f, 0.f, 0.5f,
                               0.f, 0.5f, 0.f, 0.5f,
@@ -258,6 +465,7 @@ struct Water::Impl {
             projectionMatrix.elements[6] = clipPlane.y;
             projectionMatrix.elements[10] = clipPlane.z + 1.f - clipBias;
             projectionMatrix.elements[14] = clipPlane.w;
+            mirrorProjectionInverse.copy(projectionMatrix).invert();
             eye.setFromMatrixPosition(*camera->matrixWorld);// Render
 
             const auto currentRenderTarget = _renderer->getRenderTarget();
@@ -277,17 +485,61 @@ struct Water::Impl {
 
             if (!_renderer->autoClear) _renderer->clear();
             _renderer->render(*scene, *mirrorCamera);
+
+            if (!seeThrough) return;
+
+            const auto width = static_cast<unsigned int>(std::max(viewport.z, 1.f));
+            const auto height = static_cast<unsigned int>(std::max(viewport.w, 1.f));
+            if (width != refractionTarget->width || height != refractionTarget->height) {
+                refractionTarget->setSize(width, height);
+            }
+            refractionProjection.copy(camera->projectionMatrix);
+            refractionProjectionInverse.copy(camera->projectionMatrix).invert();
+
+            _renderer->setRenderTarget(refractionTarget.get());
+            if (!_renderer->autoClear) _renderer->clear();
+            _renderer->render(*scene, *camera);
         });
 
         water_.materials_[0] = material;
     }
 
-    // The uniforms that read this water's own mirror.
-    void bindMirror(ShaderMaterial& material) {
+    // The spectrum of the wind the uniforms ask for.
+    void updateWaves(ShaderMaterial& material) {
+
+        waves_.setWind(material.uniforms.at("windSpeed").value<float>(), material.uniforms.at("windDirection").value<float>());
+        material.uniforms.at("waveTiles").setValue(waves_.tiles());
+    }
+
+    float sampleHeight(float x, float z) {
+
+        const auto material = std::dynamic_pointer_cast<ShaderMaterial>(water_.material());
+        if (!material) return 0.f;
+
+        updateWaves(*material);
+        Vector3 level;
+        water_.getWorldPosition(level);
+        return level.y + waves_.height(x, z, material->uniforms.at("time").value<float>(),
+                                       material->uniforms.at("choppiness").value<float>());
+    }
+
+    // The uniforms that read this water's own render targets and cameras.
+    void bindOwn(ShaderMaterial& material) {
 
         material.uniforms["mirrorSampler"].setValue(renderTarget->texture.get());
+        material.uniforms["mirrorDepth"].setValue(static_cast<Texture*>(renderTarget->depthTexture.get()));
+        material.uniforms["mirrorProjectionInverse"].setValue(&mirrorProjectionInverse);
+        material.uniforms["refractionSampler"].setValue(refractionTarget->texture.get());
+        material.uniforms["refractionDepth"].setValue(static_cast<Texture*>(refractionTarget->depthTexture.get()));
+        material.uniforms["refractionProjection"].setValue(&refractionProjection);
+        material.uniforms["refractionProjectionInverse"].setValue(&refractionProjectionInverse);
         material.uniforms["textureMatrix"].setValue(&textureMatrix);
         material.uniforms["eye"].setValue(&eye);
+        for (int cascade = 0; cascade < WaterWaves::kCascades; ++cascade) {
+            const auto number = std::to_string(cascade);
+            material.uniforms["displacementMap" + number].setValue(waves_.displacement(cascade));
+            material.uniforms["derivativeMap" + number].setValue(waves_.derivatives(cascade));
+        }
     }
 
     // Runs after Mesh::copy, which left the water drawing the source's material.
@@ -295,14 +547,13 @@ struct Water::Impl {
 
         options_ = source.options_;
         clipBias = source.clipBias;
-        waterNormals = source.waterNormals;
         renderTarget->setSize(source.renderTarget->width, source.renderTarget->height);
         renderTarget->texture->generateMipmaps = source.renderTarget->texture->generateMipmaps;
 
         if (const auto shared = std::dynamic_pointer_cast<ShaderMaterial>(water_.material())) {
 
             const auto own = shared->clone<ShaderMaterial>();
-            bindMirror(*own);
+            bindOwn(*own);
             water_.setMaterial(own);
         }
     }
@@ -328,14 +579,74 @@ private:
     Vector3 target;
     Vector4 q;
     Matrix4 textureMatrix;
-    std::shared_ptr<Texture> waterNormals;
+    Matrix4 refractionProjection;
+    Matrix4 refractionProjectionInverse;
+    Matrix4 mirrorProjectionInverse;
+    WaterWaves waves_;
 
     std::shared_ptr<PerspectiveCamera> mirrorCamera = PerspectiveCamera::create();
     std::shared_ptr<RenderTarget> renderTarget;
+    std::shared_ptr<RenderTarget> refractionTarget;
 };
 
 Water::Water(const std::shared_ptr<BufferGeometry>& geometry, const Water::Options& options)
-    : Mesh(geometry, nullptr), pimpl_(std::make_unique<Impl>(*this, options)) {}
+    : Mesh(geometry, nullptr), pimpl_(std::make_unique<Impl>(*this, options)) {
+
+    addVertexSpacing(*geometry);
+}
+
+float Water::sampleHeight(float x, float z) const {
+
+    return pimpl_->sampleHeight(x, z);
+}
+
+std::shared_ptr<BufferGeometry> Water::seaGeometry(float radius) {
+
+    constexpr unsigned int segments = 384;
+    constexpr float finest = 0.4f;
+    constexpr float step = math::TWO_PI / segments;
+
+    std::vector<float> positions{0.f, 0.f, 0.f};
+    std::vector<unsigned int> indices;
+
+    // Rings of vertices, as far apart as the vertices along them, every other
+    // one turned half a step so that the triangles stay even.
+    float r = 0.f;
+    for (unsigned int ring = 0; r < radius; ++ring) {
+
+        r = std::min(r + std::max(finest, r * step), radius);
+        const float turn = ring % 2 ? 0.5f : 0.f;
+        for (unsigned int s = 0; s < segments; ++s) {
+            const float angle = (static_cast<float>(s) + turn) * step;
+            positions.insert(positions.end(), {r * std::cos(angle), r * std::sin(angle), 0.f});
+        }
+
+        const unsigned int outer = 1 + ring * segments;
+        for (unsigned int s = 0; s < segments; ++s) {
+
+            const unsigned int next = (s + 1) % segments;
+            if (ring == 0) {
+                indices.insert(indices.end(), {0u, outer + s, outer + next});
+                continue;
+            }
+            const unsigned int inner = outer - segments;
+            if (ring % 2) {
+                indices.insert(indices.end(), {inner + s, outer + s, inner + next, inner + next, outer + s, outer + next});
+            } else {
+                indices.insert(indices.end(), {inner + s, outer + s, outer + next, inner + s, outer + next, inner + next});
+            }
+        }
+    }
+
+    std::vector<float> normals(positions.size(), 0.f);
+    for (size_t i = 2; i < normals.size(); i += 3) normals[i] = 1.f;
+
+    auto geometry = BufferGeometry::create();
+    geometry->setIndex(std::move(indices));
+    geometry->setAttribute("position", FloatBufferAttribute::create(std::move(positions), 3));
+    geometry->setAttribute("normal", FloatBufferAttribute::create(std::move(normals), 3));
+    return geometry;
+}
 
 const std::string& threepp::Water::type() const {
 

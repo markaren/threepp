@@ -504,7 +504,10 @@ TEST_CASE("a Water or Reflector clone draws its own mirror") {
     CHECK(copy != source);
     CHECK(waterClone->geometry() == water->geometry());
     CHECK(copy->uniforms.at("distortionScale").value<float>() == 3.f);
-    CHECK(copy->uniforms.at("mirrorSampler").value<Texture*>() != source->uniforms.at("mirrorSampler").value<Texture*>());
+    for (const auto name : {"mirrorSampler", "mirrorDepth", "refractionSampler", "refractionDepth", "displacementMap0", "derivativeMap2"}) {
+        INFO(name);
+        CHECK(copy->uniforms.at(name).value<Texture*>() != source->uniforms.at(name).value<Texture*>());
+    }
 
     auto reflector = Reflector::create(PlaneGeometry::create());
     const auto reflectorClone = reflector->clone<Reflector>();
