@@ -581,6 +581,7 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
             // descs below admit (a queue wait for that work, not a drain, and
             // none when the new content shares its assets).
             beginOneShotBatch();
+            const OneShotBatchScope batch(*this);
             THREEPP_CPUPROF_NAMED(seBlas, "scene.S3a_slotBlas");
             for (const auto& [gk, mesh] : toBuild) {
                 const auto geomSp = mesh->geometry();
@@ -950,6 +951,7 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
             THREEPP_CPUPROF_NAMED(dAssets, "scene.D3_deltaAssets");
             // ── 3. The new spans' records and maps (trySlotEdit's step 3) ──────
             beginOneShotBatch();
+            const OneShotBatchScope batchScope(*this);
             for (const auto& [gk, mesh] : toBuild) {
                 const auto geomSp = mesh->geometry();
                 noteGpuSurface(*mesh);
@@ -1464,6 +1466,7 @@ void VulkanRenderer::Impl::pumpHiddenAdmissions() {
             auto& entries = lastVisibleEntries_;
             uint32_t pending = 0u, landed = 0u;
             bool batch = false;
+            const OneShotBatchScope batchScope(*this);
             matTableBeginPass();// the landed spans' records are derived afresh
             // Called on a frame that ends lean (its walk matched, or its slot
             // edit took the change): every live span's mesh is alive.

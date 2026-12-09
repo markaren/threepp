@@ -154,7 +154,7 @@
       "name": "ci-linux-vulkan-lavapipe",
       "inherits": "ci-linux-vulkan",
       "displayName": "CI: Linux, Vulkan RUNTIME tests on lavapipe",
-      "description": "As 'ci-linux-vulkan' but with the tests built, so the Vulkan backend can be RUN — on Mesa's lavapipe software rasteriser, which needs no GPU. Only VulkanValidation_test is a cross-hardware gate: it asserts zero validation errors, which any conformant driver must agree on. The pixel goldens are references captured on one GPU and cannot pass here, so the job selects tests by name rather than running everything this preset builds.",
+      "description": "As 'ci-linux-vulkan' but with the tests built, so the Vulkan backend can be RUN — on Mesa's lavapipe software rasteriser, which needs no GPU. VulkanValidation_test is the cross-hardware gate for the renderer: it asserts zero validation errors, which any conformant driver must agree on. Beside it run the backend's device-free Catch2 tests (render graph, SPIR-V reflection, transient placement and the like). The pixel goldens are references captured on one GPU and cannot pass here, so the job selects tests by name rather than running everything this preset builds.",
       "cacheVariables": {
         "THREEPP_BUILD_TESTS": "ON"
       }
@@ -310,7 +310,18 @@
       "configuration": "Release",
       "targets": [
         "VulkanValidation_test",
-        "VulkanCameraModel_test"
+        "VulkanCameraModel_test",
+        "ClusterErrorBoost_test",
+        "CpuPar_test",
+        "DisplacedMeshSampleHeight_test",
+        "DisplacedNormals_test",
+        "EdgeRefine_test",
+        "OceanLodProxy_test",
+        "RenderGraph_test",
+        "SpirvNoContraction_test",
+        "SpirvReflect_test",
+        "TransientPool_test",
+        "VesselWash_test"
       ]
     },
     {
@@ -405,7 +416,7 @@
       "configuration": "Release",
       "filter": {
         "include": {
-          "name": "^(VulkanValidation_nort|VulkanCameraModel)_test$"
+          "name": "^(VulkanValidation_nort|VulkanCameraModel|ClusterErrorBoost|CpuPar|DisplacedMeshSampleHeight|DisplacedNormals|EdgeRefine|OceanLodProxy|RenderGraph|SpirvNoContraction|SpirvReflect|TransientPool|VesselWash)_test$"
         },
         "exclude": {
           "fixtures": {

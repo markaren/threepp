@@ -172,6 +172,13 @@ void VulkanRenderer::Impl::addDeformAndTlasPasses(rg::RenderGraph& g) {
                         .use(geom, deform);
             }
 
+            // ── Morphed meshes without a skeleton ──────────────────────────
+            // The CPU-blended pose: staging copies + one BLAS build each.
+            if (!pendingMorphUploads_.empty()) {
+                g.addPass("deform.morph", [this](VkCommandBuffer c) { recordMorphUploads(c); })
+                        .use(geom, deform);
+            }
+
             // ── Skinned meshes / PhysX soft bodies (tet skinning) ──────────
             if (!pendingSkinnedRebuilds_.empty() && skinning_) {
                 g.addPass("deform.skin", [this](VkCommandBuffer c) { recordSkinnedDeforms(c); })

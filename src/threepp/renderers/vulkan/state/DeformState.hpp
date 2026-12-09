@@ -21,6 +21,14 @@ namespace threepp::vulkan::impl {
 
         std::vector<TetMeshState*> pendingTetRebuilds_;
 
+        // Morphed (unskinned) meshes whose blended pose is not on the GPU yet:
+        // queued by refreshMorphedBlas, uploaded and their BLASes built by
+        // recordMorphUploads (the "deform.morph" pass, or at once before a
+        // structural rebuild builds its TLAS). Keyed by mesh and looked up in
+        // morphedMeshStates when recorded, so an entry outlives a frame that
+        // never records and one whose state was pruned is skipped.
+        std::vector<const Mesh*> pendingMorphUploads_;
+
         // GrassMesh deforms queued in ensureSceneBuilt, recorded into the frame
         // command buffer by the frame graph's "deform.grass" pass (no blocking
         // submit), which clears it — same pattern as pendingSkinnedRebuilds_.

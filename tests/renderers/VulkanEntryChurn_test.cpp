@@ -32,7 +32,10 @@
 //
 // The assertion is the per-kind expectation in kExpect: the structural
 // rebuilds one event of that kind costs (the baseline was one for every kind;
-// now none). A kind expecting none must also, when kFrameAsserted says so,
+// now none). Every limit on milliseconds below is printed on every run and
+// asserted only with --bench, which is for a machine doing nothing else: on a
+// busy one a scheduler hiccup is longer than a quiet frame. With --bench a kind
+// expecting none must also, when kFrameAsserted says so,
 // keep what an event costs (the slower of its frame and the frame after: a
 // cost moved one frame later is no fix) within kHitchRatio of the quiet median
 // over its events, and within kHitchMaxRatio on its worst one. Each ratio has
@@ -97,6 +100,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -213,7 +217,7 @@ namespace {
 
 }// namespace
 
-int main() {
+int main(int argc, char** argv) {
 
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 
@@ -348,6 +352,17 @@ int main() {
     const auto check = [&](const std::string& what, bool ok) {
         std::printf("  %-74s %s\n", what.c_str(), ok ? "ok" : "FAIL");
         if (!ok) ++failures;
+    };
+    // Wall-clock limits fail on a machine that is busy with something else, so
+    // they gate only a run made for them (--bench, the GPU to itself). Any other
+    // run prints them.
+    const bool bench = argc > 1 && std::strcmp(argv[1], "--bench") == 0;
+    const auto checkTime = [&](const std::string& what, bool ok) {
+        if (bench) {
+            check(what, ok);
+        } else {
+            std::printf("  %-74s %s\n", what.c_str(), ok ? "(time) ok" : "(time) over, not gated");
+        }
     };
 
     // The ParticleField phase's field, fed every frame it is in the scene: a
@@ -546,10 +561,10 @@ int main() {
                     char what[112];
                     std::snprintf(what, sizeof(what), "%s: events within %.0fx the quiet median (%.2f ms)",
                                   kKindName[kind], kHitchRatio, costMed);
-                    check(what, costMed <= std::max(kHitchRatio * quietMedian, quietMedian + kHitchSlackMs));
+                    checkTime(what, costMed <= std::max(kHitchRatio * quietMedian, quietMedian + kHitchSlackMs));
                     std::snprintf(what, sizeof(what), "%s: worst event within %.0fx (%.2f ms)",
                                   kKindName[kind], kHitchMaxRatio, costMax);
-                    check(what, costMax <= std::max(kHitchMaxRatio * quietMedian, quietMedian + kHitchMaxSlackMs));
+                    checkTime(what, costMax <= std::max(kHitchMaxRatio * quietMedian, quietMedian + kHitchMaxSlackMs));
                 }
             }
             check(std::string(kKindName[kind]) + ": no temporal history reset", history == 0);
@@ -600,9 +615,9 @@ int main() {
             check("around a live ParticleField: " + std::to_string(expect) + " structural rebuilds",
                   structural == expect);
             if (!slotsOff) {
-                check("around a live ParticleField: events within 2x the quiet median",
+                checkTime("around a live ParticleField: events within 2x the quiet median",
                       fMed <= std::max(kHitchRatio * fq, fq + kHitchSlackMs));
-                check("around a live ParticleField: worst event within 4x",
+                checkTime("around a live ParticleField: worst event within 4x",
                       fMax <= std::max(kHitchMaxRatio * fq, fq + kHitchMaxSlackMs));
             }
             check("around a live ParticleField: no temporal history reset", f1.historyResets == f0.historyResets);
@@ -698,7 +713,7 @@ int main() {
                 check("a reservation: what fits in it grows nothing", g3.slotPoolGrowths == g2.slotPoolGrowths);
                 // A growth is tens of MB of buffers made anew: bounded against
                 // the same event without one, not against a quiet frame.
-                check("the slot pool outgrown: the growth's worst frame within 2x the same event's + 5 ms",
+                checkTime("the slot pool outgrown: the growth's worst frame within 2x the same event's + 5 ms",
                       growWorst <= 2.0 * sameWorst + 5.0);
             }
             forest->setCount(countBefore);
@@ -796,12 +811,12 @@ int main() {
                           admittedAtAdd == 0);
                     check("a cell admitted hidden: admitted() true for each mesh before its show",
                           admittedBeforeShow == kAhead);
-                    check("a cell admitted hidden: the add frame within 4x the quiet median (one event)",
+                    checkTime("a cell admitted hidden: the add frame within 4x the quiet median (one event)",
                           std::max(addMs, afterAddMs) <= std::max(kHitchMaxRatio * q, q + kHitchMaxSlackMs));
-                    check("a cell admitted hidden: the frames it lands on within 4x",
+                    checkTime("a cell admitted hidden: the frames it lands on within 4x",
                           betweenMax <= std::max(kHitchMaxRatio * q, q + kHitchMaxSlackMs));
                 }
-                check("a cell admitted hidden: the show within 4x the quiet median (one event)",
+                checkTime("a cell admitted hidden: the show within 4x the quiet median (one event)",
                       std::max(showMs, afterShowMs) <= std::max(kHitchMaxRatio * q, q + kHitchMaxSlackMs));
             }
             check("a cell admitted hidden: no temporal history reset", a2.historyResets == a0.historyResets);
@@ -1042,7 +1057,7 @@ int main() {
                 // (The frames they land on carry their uploads and builds on the
                 // GPU, which the synchronous lane pays on its add frame: printed.)
                 if (!syncAdmit)
-                    check("four hidden wind fields: the add frame within 1 ms of quiet", addMs <= q4 + 1.0);
+                    checkTime("four hidden wind fields: the add frame within 1 ms of quiet", addMs <= q4 + 1.0);
                 check("four hidden wind fields: admitted before the show", fourAdmitted);
             }
             check("four hidden wind fields: each primed on its show frame", primesAtShow == 4u);
@@ -1079,7 +1094,7 @@ int main() {
                           aheadAdmittedBeforeShow);
                 }
                 check("grass fields: every field's state freed with it", r1.recordsPruned - r0.recordsPruned >= 5u);
-                check("grass fields: the worst event within 4x the quiet median",
+                checkTime("grass fields: the worst event within 4x the quiet median",
                       percentile(cost, 1.0) <= std::max(kHitchMaxRatio * q, q + kHitchMaxSlackMs));
             }
             check("grass fields: a shown field deforms every frame", allShown == 16u);

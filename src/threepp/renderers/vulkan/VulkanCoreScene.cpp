@@ -3389,9 +3389,7 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                 // vertex buffer). Memcpying into those buffers
                 // mid-flight is a device-lost on NVIDIA. Drain
                 // everything device-wide before mutating shared BLAS
-                // buffers — skinned / displaced / morphed paths above
-                // submit on the same queue, so this one wait covers
-                // them too. Only a record without normals takes that drain.
+                // buffers. Only a record without normals takes that drain.
                 // Every other edit, the first included, records its
                 // upload + refit into the frame cb via
                 // recordDynamicGeomRefits, ordered behind the in-flight
@@ -4165,6 +4163,8 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
 // Needs: every phase above; updateSceneInPlace did not finish the build.
 void VulkanRenderer::Impl::rebuildScene(SceneBuildFrame& sb, Camera& camera) {
             pruneDeadSceneResources();
+            // admitRebuildEntries opens a batch that buildRebuildTlas flushes.
+            const OneShotBatchScope batch(*this);
             admitRebuildEntries(sb, camera);
             buildRebuildTlas(sb);
             uploadRebuildDescs(sb);
@@ -4890,6 +4890,9 @@ void VulkanRenderer::Impl::buildRebuildTlas(SceneBuildFrame& sb) {
             // above with their build-size addresses.
             applyBlasCompactionRemap(instances);
             rbFlush.stop();
+            // The TLAS takes the BLASes' bounds as they are now: morph poses
+            // still queued go up first.
+            flushMorphUploads();
             THREEPP_CPUPROF_NAMED(rbTlas, "scene.R3_buildTlas");
             buildTlas(instances);
             // The refit's instance array is the TLAS's from here on too: the

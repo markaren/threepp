@@ -635,10 +635,10 @@ bool VulkanRenderer::Impl::prepareBlas(const BufferGeometry& geom, bool allowPac
             updatable = updatable || interopTarget;
             // A static record's buffers are device-local, filled by staging
             // copies recorded ahead of its BLAS build (see StagedUploads). A
-            // deformer whose vertex and normal only compute shaders rewrite
-            // (skinning, tet skinning, grass wind: VertexWriter::Gpu) gets
-            // them device-local too. A host-rewritten deformer's (morph, the
-            // displaced ocean) or an interop record's vertex and normal stay
+            // deformer whose vertex and normal only the GPU rewrites (skinning,
+            // tet skinning, grass wind, morph: VertexWriter::Gpu) gets them
+            // device-local too. A host-rewritten deformer's (the displaced
+            // ocean) or an interop record's vertex and normal stay
             // host-visible: those are what its per-frame paths rewrite. Its
             // uv, color, index and rtIndex are device-local like a static
             // record's: no deformer (skinning, tet, morph, grass, the
@@ -2891,101 +2891,162 @@ void VulkanRenderer::Impl::refreshMorphedBlas(Mesh& mesh, MorphedMeshState& st) 
             cpuMorphBlend(mesh, st.blendedPositions, st.blendedNormals);
             if (st.blendedPositions.empty() || !st.blas) return;
 
-            // Drain before the host write. The raster and the BLAS read these
-            // same host-visible buffers, and this runs in ensureSceneBuilt,
-            // ahead of the frame's fence wait, so the previous frame may still
-            // be on the GPU. Writing under it drew that frame's raster with
-            // THIS pose while its rays traced the BLAS of the pose before: the
-            // drawn surface one blend step ahead of the traced one. While the
-            // morph contracts, every lit pixel then sits just inside its own
-            // BLAS and its shadow ray hits it, so the surface turns black in
-            // triangle-stepped blotches (morphtargets_sphere). Next to free:
-            // the one-shot below waits the queue idle anyway, so this moves
-            // that stall ahead of the write rather than adding one.
-            check(vkQueueWaitIdle(ctx->graphicsQueue()), "wait idle (refreshMorphedBlas)");
-
-            uploadHostVisible(ctx->allocator(), st.blas->vertex, st.blendedPositions.data(),
-                              st.blendedPositions.size() * sizeof(float));
-            uploadHostVisible(ctx->allocator(), st.blas->normal, st.blendedNormals.data(),
-                              st.blendedNormals.size() * sizeof(float));
-
-            auto* posAttr = mesh.geometry()->getAttribute<float>("position");
-            auto* idxAttr = mesh.geometry()->getIndex();
-            const uint32_t vertexCount = static_cast<uint32_t>(posAttr->count());
-            const bool indexed = idxAttr != nullptr;
-            const uint32_t primitiveCount = indexed
-                    ? static_cast<uint32_t>(idxAttr->count() / 3)
-                    : vertexCount / 3;
-
-            VkAccelerationStructureGeometryTrianglesDataKHR triData{};
-            triData.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-            triData.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-            triData.vertexData.deviceAddress = st.blas->vertex.address;
-            triData.vertexStride = 3 * sizeof(float);
-            triData.maxVertex = vertexCount - 1;
-            if (indexed) {
-                triData.indexType = VK_INDEX_TYPE_UINT32;
-                triData.indexData.deviceAddress = st.blas->index.address;
-            } else {
-                triData.indexType = VK_INDEX_TYPE_NONE_KHR;
+            // Nothing touches the vertex buffers here. This runs in
+            // ensureSceneBuilt, ahead of the frame's fence wait, so the frames
+            // in flight still draw and trace them: recordMorphUploads writes
+            // them from the command buffer instead, behind those frames, and
+            // each frame's raster and rays see the same pose.
+            BlasRecord& rec = *st.blas;
+            const VkDeviceSize bytes =
+                    (st.blendedPositions.size() + st.blendedNormals.size()) * sizeof(float);
+            if (rec.dynStagingSlotBytes < bytes) {
+                retire(std::move(rec.dynStaging));
+                rec.dynStaging = createBuffer(
+                        ctx->allocator(), ctx->device(), bytes * kFramesInFlight,
+                        VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO,
+                        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+                rec.dynStagingSlotBytes = bytes;
+            }
+            if (std::find(pendingMorphUploads_.begin(), pendingMorphUploads_.end(), &mesh) ==
+                pendingMorphUploads_.end()) {
+                pendingMorphUploads_.push_back(&mesh);
             }
 
-            VkAccelerationStructureGeometryKHR blasGeom{};
-            blasGeom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
-            blasGeom.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-            blasGeom.geometry.triangles = triData;
-            blasGeom.flags = 0;
+            auto* morphObj = mesh.as<ObjectWithMorphTargetInfluences>();
+            if (morphObj) st.prevInfluences = morphObj->morphTargetInfluences();
+        }
 
-            VkAccelerationStructureBuildGeometryInfoKHR blasBuild{};
-            blasBuild.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
-            blasBuild.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-            blasBuild.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
-                              VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
-            blasBuild.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-            blasBuild.geometryCount = 1;
-            blasBuild.pGeometries = &blasGeom;
-            blasBuild.dstAccelerationStructure = st.blas->as;
+void VulkanRenderer::Impl::recordMorphUploads(VkCommandBuffer cb) {
+            THREEPP_CPUPROF("frame.morphUpload");
+            std::vector<std::pair<MorphedMeshState*, std::shared_ptr<BufferGeometry>>> live;
+            live.reserve(pendingMorphUploads_.size());
+            for (const Mesh* mesh : pendingMorphUploads_) {
+                const auto it = morphedMeshStates.find(mesh);
+                if (it == morphedMeshStates.end()) continue;// pruned since it was queued
+                if (auto geom = it->second->liveCheck.lock()) live.emplace_back(it->second.get(), std::move(geom));
+            }
+            pendingMorphUploads_.clear();
+            if (live.empty()) return;
 
-            const bool rt = ctx->rayQuerySupported();
-            Buffer scratch{};
-            if (rt) {
+            for (const auto& [st, geom] : live) {
+                BlasRecord& rec = *st->blas;
+                const VkDeviceSize slot = rec.dynStagingSlotBytes * currentFrame;
+                const VkDeviceSize posBytes = st->blendedPositions.size() * sizeof(float);
+                const VkDeviceSize nrmBytes = st->blendedNormals.size() * sizeof(float);
+
+                uploadHostVisible(ctx->allocator(), rec.dynStaging, st->blendedPositions.data(), posBytes, slot);
+                const VkBufferCopy pos{slot, 0, posBytes};
+                vkCmdCopyBuffer(cb, rec.dynStaging.handle, rec.vertex.handle, 1, &pos);
+                // Motion-vector prev-pose: buildBlasFor seeded prevVertex with
+                // the REST (unmorphed) positions. Left there, the G-buffer
+                // vertex stage reads prevPos = rest while pos = blended → a
+                // permanent rest→blend motion vector on an otherwise static
+                // morph, so TAA reprojects history from the wrong pixel every
+                // frame and the surface shakes. prevVertex takes the same pose,
+                // so the morph reports zero per-vertex motion (transform and
+                // camera motion still flow through motionMat), exactly like the
+                // static-mesh prevPosAddr == posAddr fallback.
+                if (rec.prevVertex.handle != VK_NULL_HANDLE) {
+                    vkCmdCopyBuffer(cb, rec.dynStaging.handle, rec.prevVertex.handle, 1, &pos);
+                }
+                if (nrmBytes != 0) {
+                    uploadHostVisible(ctx->allocator(), rec.dynStaging, st->blendedNormals.data(), nrmBytes,
+                                      slot + posBytes);
+                    const VkBufferCopy nrm{slot + posBytes, 0, nrmBytes};
+                    vkCmdCopyBuffer(cb, rec.dynStaging.handle, rec.normal.handle, 1, &nrm);
+                }
+            }
+
+            // Publish the copies, as recordDynamicGeomRefits does: the BLAS
+            // build reads vertex, the raster reads vertex/normal/prevVertex as
+            // attributes, the ray-query hits fetch them as storage.
+            {
+                VkMemoryBarrier2 mb{};
+                mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+                mb.srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+                mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                mb.dstStageMask  = ctx->asBuildStage2() |
+                                   VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT |
+                                   ctx->rtShaderStage2() |
+                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                mb.dstAccessMask = ctx->asReadAccess2() |
+                                   VK_ACCESS_2_SHADER_READ_BIT |
+                                   VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT |
+                                   VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+                VkDependencyInfo dep{};
+                dep.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                dep.memoryBarrierCount = 1;
+                dep.pMemoryBarriers    = &mb;
+                vkCmdPipelineBarrier2(cb, &dep);
+            }
+            if (!ctx->rayQuerySupported()) return;
+
+            for (const auto& [st, geom] : live) {
+                BlasRecord& rec = *st->blas;
+                auto* posAttr = geom->getAttribute<float>("position");
+                auto* idxAttr = geom->getIndex();
+                const uint32_t vertexCount = static_cast<uint32_t>(posAttr->count());
+                const bool indexed = idxAttr != nullptr;
+                const uint32_t primitiveCount = indexed
+                        ? static_cast<uint32_t>(idxAttr->count() / 3)
+                        : vertexCount / 3;
+
+                VkAccelerationStructureGeometryTrianglesDataKHR triData{};
+                triData.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+                triData.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+                triData.vertexData.deviceAddress = rec.vertex.address;
+                triData.vertexStride = 3 * sizeof(float);
+                triData.maxVertex = vertexCount - 1;
+                if (indexed) {
+                    triData.indexType = VK_INDEX_TYPE_UINT32;
+                    triData.indexData.deviceAddress = rec.index.address;
+                } else {
+                    triData.indexType = VK_INDEX_TYPE_NONE_KHR;
+                }
+
+                VkAccelerationStructureGeometryKHR blasGeom{};
+                blasGeom.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+                blasGeom.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+                blasGeom.geometry.triangles = triData;
+                blasGeom.flags = 0;
+
+                VkAccelerationStructureBuildGeometryInfoKHR blasBuild{};
+                blasBuild.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+                blasBuild.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+                blasBuild.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
+                                  VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+                blasBuild.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+                blasBuild.geometryCount = 1;
+                blasBuild.pGeometries = &blasGeom;
+                blasBuild.dstAccelerationStructure = rec.as;
+
                 VkAccelerationStructureBuildSizesInfoKHR blasSizes{};
                 blasSizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
                 ctx->rt().getAccelerationStructureBuildSizes(
                         ctx->device(),
                         VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
                         &blasBuild, &primitiveCount, &blasSizes);
+                if (rec.blasScratch.handle == VK_NULL_HANDLE ||
+                    rec.blasScratchSize < blasSizes.buildScratchSize) {
+                    retire(std::move(rec.blasScratch));
+                    rec.blasScratch = createAsScratchBuffer(ctx->allocator(), ctx->device(),
+                                                            blasSizes.buildScratchSize);
+                    rec.blasScratchSize = blasSizes.buildScratchSize;
+                }
+                blasBuild.scratchData.deviceAddress = rec.blasScratch.address;
 
-                scratch = createAsScratchBuffer(ctx->allocator(), ctx->device(), blasSizes.buildScratchSize);
-                blasBuild.scratchData.deviceAddress = scratch.address;
+                VkAccelerationStructureBuildRangeInfoKHR range{};
+                range.primitiveCount = primitiveCount;
+                const VkAccelerationStructureBuildRangeInfoKHR* pRange = &range;
+                ctx->rt().cmdBuildAccelerationStructures(cb, 1, &blasBuild, &pRange);
             }
+        }
 
-            VkAccelerationStructureBuildRangeInfoKHR range{};
-            range.primitiveCount = primitiveCount;
-            const VkAccelerationStructureBuildRangeInfoKHR* pRange = &range;
-
+void VulkanRenderer::Impl::flushMorphUploads() {
+            if (pendingMorphUploads_.empty()) return;
             VkCommandBuffer cb = beginOneShot();
-            // Motion-vector prev-pose: buildBlasFor seeded prevVertex with the
-            // REST (unmorphed) positions, but we just overwrote vertex with the
-            // BLENDED positions. Left as-is, the G-buffer vertex stage reads
-            // prevPos = rest while pos = blended → a permanent rest→blend motion
-            // vector on an otherwise static morph, so TAA reprojects history
-            // from the wrong pixel every frame and the surface shakes. Sync
-            // prevVertex := vertex here so the morph reports zero per-vertex
-            // motion (transform/camera motion still flows through motionMat),
-            // exactly like the static-mesh prevPosAddr == posAddr fallback.
-            if (st.blas->prevVertex.handle != VK_NULL_HANDLE) {
-                VkBufferCopy region{};
-                region.size = st.blendedPositions.size() * sizeof(float);
-                vkCmdCopyBuffer(cb, st.blas->vertex.handle,
-                                st.blas->prevVertex.handle, 1, &region);
-            }
-            if (rt) ctx->rt().cmdBuildAccelerationStructures(cb, 1, &blasBuild, &pRange);
-            endAndSubmitOneShot(cb);
-            if (rt) destroyBuffer(ctx->allocator(), scratch);
-
-            auto* morphObj = mesh.as<ObjectWithMorphTargetInfluences>();
-            if (morphObj) st.prevInfluences = morphObj->morphTargetInfluences();
+            recordMorphUploads(cb);
+            endAndSubmitOneShot(cb, "morph upload");
         }
 
 void VulkanRenderer::Impl::recordDisplacedDeform(VkCommandBuffer cb, DisplacedMesh& dm, DisplacedMeshState& st, float elapsedSeconds, bool timed) {

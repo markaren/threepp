@@ -227,6 +227,7 @@ void VulkanRenderer::Impl::refreshDirtyMaterialTextures() {
             // after it on the same queue, as the slot path's uploads are.
             const bool ownBatch = !oneShotBatch_;
             if (ownBatch) beginOneShotBatch();
+            const OneShotBatchScope batch(*this);
             for (auto& kv : textureCache) {
                 const auto sp = kv.second.ref.lock();
                 if (!sp || sp->version() == kv.second.version) continue;

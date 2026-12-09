@@ -10,6 +10,8 @@
 #include "state/StateCommon.hpp"
 #include "VulkanLog.hpp"
 
+#include <exception>// std::uncaught_exceptions (OneShotBatchScope)
+
 // The state groups Impl inherits (one header each, see the map at Impl).
 #include "state/CoreState.hpp"
 #include "state/GeometryState.hpp"
@@ -1577,6 +1579,26 @@ namespace threepp {
 
         void beginOneShotBatch() { oneShotBatch_ = true; }
         void flushOneShotBatch();
+        // Declared where a batch is opened (or around the calls that open and
+        // close it). The normal path flushes the batch itself; on the way out
+        // of a throw this submits what was recorded and waits, because a batch
+        // left open takes every later one-shot (uploads, readbacks) into a
+        // command buffer nobody submits.
+        struct OneShotBatchScope {
+            explicit OneShotBatchScope(Impl& owner): impl(owner) {}
+            OneShotBatchScope(const OneShotBatchScope&) = delete;
+            OneShotBatchScope& operator=(const OneShotBatchScope&) = delete;
+            ~OneShotBatchScope() {
+                if (std::uncaught_exceptions() <= uncaught) return;
+                // Compaction would move structures nothing is going to remap.
+                impl.blasCompactPending_.clear();
+                try {
+                    impl.flushOneShotBatch();
+                } catch (...) {}// the first error is the one to report
+            }
+            Impl& impl;
+            const int uncaught = std::uncaught_exceptions();
+        };
         // The batch submitted WITHOUT a host wait, for work the frame about
         // to be recorded consumes (the slot path's BLAS builds and texture
         // uploads): the frame's command buffer is submitted after it on the
@@ -1692,10 +1714,11 @@ namespace threepp {
         void submitStagedUploads(StagedUploads& up, const char* label);
 
         // Who rewrites an updatable record's vertex and normal after its
-        // build. Host: a per-frame host path writes them (morph blend, the
-        // displaced ocean's existing placement), so they stay host-visible.
-        // Gpu: only compute shaders write them (skinning, tet skinning, grass
-        // wind), so they are device-local like a static record's: a
+        // build. Host: a per-frame host path writes them (the displaced
+        // ocean's existing placement), so they stay host-visible.
+        // Gpu: only the GPU writes them (compute skinning, tet skinning and
+        // grass wind; the morph pose's staging copies), so they are
+        // device-local like a static record's: a
         // host-visible deformer buffer that spills out of the 256 MiB BAR
         // window lands in system memory and its deform pass crosses PCIe
         // every frame.
@@ -1956,7 +1979,8 @@ namespace threepp {
             auto it = morphedMeshStates.find(&mesh);
             if (it != morphedMeshStates.end()) return it->second.get();
 
-            auto rec = buildBlasFor(*mesh.geometry(), /*allowPacked=*/false, /*updatable=*/true);
+            auto rec = buildBlasFor(*mesh.geometry(), /*allowPacked=*/false, /*updatable=*/true,
+                                    /*rtIndices=*/nullptr, VertexWriter::Gpu);
             if (!rec) return nullptr;
             rec->liveCheck = mesh.geometry();
 
@@ -1972,7 +1996,16 @@ namespace threepp {
             return raw;
         }
 
+        // Blends mesh's pose on the CPU and queues it; recordMorphUploads puts
+        // it on the GPU. No wait.
         void refreshMorphedBlas(Mesh& mesh, MorphedMeshState& st);
+        // The queued poses: staging -> vertex, normal and prevVertex, then one
+        // BLAS build each. Writes this frame slot's staging, so cb is the
+        // frame's own (past the slot's fence), or nothing is in flight.
+        void recordMorphUploads(VkCommandBuffer cb);
+        // The same in a one-shot, for the structural rebuild (device drained),
+        // which builds its TLAS from the BLASes as they are.
+        void flushMorphUploads();
 
         // ── DisplacedMesh helpers ────────────────────────────────────────
         // Lazy create + initialize the per-DisplacedMesh state. Builds the

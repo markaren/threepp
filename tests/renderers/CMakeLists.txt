@@ -261,6 +261,8 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # count grown and shrunk, a never-shown mesh shown): what each event costs
     # its frame in structural rebuilds, history resets and milliseconds. The
     # gate of plans/gpu-driven-instances.md stage 2a (stable entry slots).
+    # The milliseconds are printed here and asserted only with --bench, run by
+    # hand with the GPU to itself.
     # Twice: ray traced where the GPU can, and in the no-ray-tracing mode.
     add_vulkan_test(VulkanEntryChurn_test NORT)
 
@@ -451,6 +453,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # before the skin (three.js's order), in the BLAS and the raster alike,
     # when only the weights change and when only the bones do.
     add_vulkan_test(VulkanSkinnedMorph_test)
+
+    # An unskinned morphed Mesh is drawn and traced at the new pose in the frame
+    # that changes its weights, also when that frame rebuilds the scene.
+    add_vulkan_test(VulkanMorphPose_test)
 
     # A SkinnedMesh posed before its first frame and then held still is where
     # the ray tracer looks for it (the TLAS is refit once after its first skin),

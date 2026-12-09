@@ -272,6 +272,12 @@ jobs:
   # so they cannot be a cross-hardware gate and are excluded here (see the
   # ci-linux-vulkan-lavapipe TEST preset's filter — it selects by name).
   #
+  # The job also builds and runs the backend's device-free Catch2 tests (render
+  # graph barriers, SPIR-V binding reflection, transient placement and the rest
+  # of the preset's list): no other job configures Vulkan with tests on, so they
+  # run here or nowhere. A new one goes in both the build preset's targets and
+  # the test preset's filter.
+  #
   # What CAN be gated on any conformant driver is spec-cleanliness, and that is
   # what VulkanValidation_test asserts: zero VK_LAYER_KHRONOS_validation errors
   # across a sequence of reconfigurations — AOV resolves, secondary-view
@@ -541,7 +547,7 @@ jobs:
             echo "::error::A Vulkan test skipped itself (exit 42) — no device or no validation layer, so this job asserted nothing."
             exit 1
           fi
-          echo "Both gate tests ran for real."
+          echo "Every gate test ran."
 
 
   # MSVC, static and shared. The shared leg links every example, test and the
