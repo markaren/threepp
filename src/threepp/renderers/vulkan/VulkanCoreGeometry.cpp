@@ -3619,10 +3619,15 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
             if (st.wake && st.wake->shoreOn) {
                 vulkan::WakeFieldPipeline::setShoreWindows(*st.wake, oceanLodEye_.x, oceanLodEye_.z);
             }
+            // One reading of the clock for the water's step and the shore's. In a
+            // window the clock is real time, no two readings alike, and the
+            // shore runs only for a field stepped at its own instant (recordShore):
+            // read twice, it never ran there.
+            const double waterNowSec = frameNowSec();
             // The wake field's step, then its ripples, each timed apart.
             const auto recordWake = [&] {
                 if (timed) gpuTimings_->begin(cb, vulkan::TP_OceanWake, currentFrame);
-                const auto ripples = wakeField_->record(cb, *st.wake, dm, frameNowSec());
+                const auto ripples = wakeField_->record(cb, *st.wake, dm, waterNowSec);
                 if (timed) gpuTimings_->end(cb, vulkan::TP_OceanWake, currentFrame);
                 if (timed) gpuTimings_->begin(cb, vulkan::TP_OceanRipples, currentFrame);
                 wakeField_->recordRipples(cb, *st.wake, ripples);
@@ -3760,7 +3765,7 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
                 si.windTheta      = dm.params.windTheta;
                 si.frame          = currentFrame;
                 if (timed) gpuTimings_->begin(cb, vulkan::TP_OceanShore, currentFrame);
-                wakeField_->recordShore(cb, *st.wake, si, frameNowSec());
+                wakeField_->recordShore(cb, *st.wake, si, waterNowSec);
                 if (timed) gpuTimings_->end(cb, vulkan::TP_OceanShore, currentFrame);
                 // The G-buffer's fragments read the shore's depth too (the ground
                 // the sea wets), beside the compute readers.
