@@ -2,22 +2,19 @@
 // round the meadow, so the course reads as a clearing rather than a bowl of
 // bare hills against the sky.
 //
-// The trees are the card trees from threepp_data
-// (models/fjord/trees): Poly Haven's scanned fir_tree_01, pine_tree_01 and
-// tree_small_02 (CC0), rebuilt as trunks and leaf cards of the real needles
-// and leaves, read by examples/vulkan/fjord_forest.hpp. They are visual only:
-// nothing here is a PhysX static, so the policy's height scan never sees them.
+// The trees are threepp_data's card trees, read by SpotTrees.hpp. They are
+// visual only: nothing here is a PhysX static, so the policy's height scan
+// never sees them.
 //
-// Where they stand follows the rule the fjord demo took from its reference
-// photographs: forest closes over the slopes, thins at a ragged edge, and
-// birch stands at the margin with the conifers behind it.
+// Where they stand follows what a west-Norwegian valley does: forest closes
+// over the slopes, thins at a ragged edge, and birch stands at the margin with
+// the conifers behind it.
 
 #ifndef THREEPP_EXAMPLES_SPOT_FLORA_HPP
 #define THREEPP_EXAMPLES_SPOT_FLORA_HPP
 
 #include "SpotCourse.hpp"
-
-#include "../../vulkan/fjord_forest.hpp"
+#include "SpotTrees.hpp"
 
 #include "threepp/objects/InstancedMesh.hpp"
 
@@ -47,13 +44,11 @@ namespace spot::flora {
         using course::smoothstep;
 
         const std::filesystem::path dir = std::filesystem::path(data) / "models" / "fjord" / "trees";
-        // Slots 0 spruce, 1 pine, 2 birch. Bark tiling and the leaf cut-off (0.4) as the
-        // twin's kit has them: the atlases pad every card with alpha just under 0.4, so a
-        // lower cut-off shows the cards as rectangles.
+        // Slots 0 spruce, 1 pine, 2 birch, each with its bark tiling.
         const std::array<vegetation::SpeciesVariants, 3> species{
-                fjord::loadKitSpecies(dir, fjord::KitLook{"spruce", {1.2f, 0.1f}}),
-                fjord::loadKitSpecies(dir, fjord::KitLook{"pine", {1.2f, 0.1f}}),
-                fjord::loadKitSpecies(dir, fjord::KitLook{"birch", {1.f, 1.f}}),
+                loadSpecies(dir, "spruce", {1.2f, 0.1f}),
+                loadSpecies(dir, "pine", {1.2f, 0.1f}),
+                loadSpecies(dir, "birch", {1.f, 1.f}),
         };
         // Heights in metres (min, max): a grown spruce and pine stand, younger birch at the edge.
         constexpr std::array<std::array<float, 2>, 3> HEIGHT{{{11.f, 19.f}, {10.f, 16.f}, {6.f, 11.f}}};
