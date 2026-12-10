@@ -1,4 +1,17 @@
 
+#ifdef USE_LOD_FADE
+
+	if ( ! lodFadeShadow ) {
+
+		// A fixed screen-door (interleaved gradient noise, Jimenez 2014): the two
+		// sides of a pair read the same value at a pixel and split the pixels.
+		float lodNoise = floor( 16383.0 * fract( 52.9829189 * fract( dot( floor( gl_FragCoord.xy ), vec2( 0.06711056, 0.00583715 ) ) ) ) );
+		if ( vLodFade.y > 0.5 ? lodNoise < vLodFade.x : lodNoise >= vLodFade.x ) discard;
+
+	}
+
+#endif
+
 #if NUM_CLIPPING_PLANES > 0
 
 	vec4 plane;

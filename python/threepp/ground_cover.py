@@ -22,8 +22,8 @@ gets the far levels.
 Wind: give a population ``sway=tp.InstanceSway(...)`` and set ``scene.wind`` each frame. The sway belongs to
 the plant's place, so the levels move together and a reused row takes its new plant's motion.
 
-Vulkan renderer: the cross-fade is its LOD dither, and exactly one of the two levels in a band is seen by
-rays (shadows, reflections, ray-traced lidar).
+The cross-fade is the renderer's LOD dither: blended over frames on Vulkan, a fixed screen-door on GL. Exactly one
+of the two levels in a band casts a shadow (and, on Vulkan, is seen by rays).
 """
 from __future__ import annotations
 

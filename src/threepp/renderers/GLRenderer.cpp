@@ -134,6 +134,8 @@ struct GLRenderer::Impl {
             }
         }
     } wind_;
+    // Set while the shadow maps are drawn: a LOD fade is whole instances there.
+    bool shadowPass_ = false;
 
     // The oceans of the renders under way, which wait for their render's lights.
     std::vector<gl::GLOcean*> oceans_;
@@ -480,7 +482,11 @@ struct GLRenderer::Impl {
 
         auto& shadowsArray = currentRenderState->getShadowsArray();
 
-        shadowMap.render(scope, shadowsArray, scene, camera);
+        {
+            shadowPass_ = true;
+            utils::ScopeExit leave([this] { shadowPass_ = false; });
+            shadowMap.render(scope, shadowsArray, scene, camera);
+        }
 
         currentRenderState->setupLights();
         currentRenderState->setupLightsView(camera);
@@ -1161,6 +1167,7 @@ struct GLRenderer::Impl {
         materialProperties->instancing = parameters.instancing;
         materialProperties->instanceSway = parameters.instanceSway;
         materialProperties->grassWind = parameters.grassWind;
+        materialProperties->lodFade = parameters.lodFade;
         materialProperties->skinning = parameters.skinning;
         materialProperties->numClippingPlanes = parameters.numClippingPlanes;
         materialProperties->numIntersection = parameters.numClipIntersection;
@@ -1252,7 +1259,8 @@ struct GLRenderer::Impl {
                 needsProgramChange = true;
 
             } else if (materialProperties->instanceSway != gl::ProgramParameters::sways(object, material) ||
-                       materialProperties->grassWind != gl::ProgramParameters::bends(object, material)) {
+                       materialProperties->grassWind != gl::ProgramParameters::bends(object, material) ||
+                       materialProperties->lodFade != gl::ProgramParameters::fades(object, material)) {
 
                 needsProgramChange = true;
 
@@ -1485,6 +1493,15 @@ struct GLRenderer::Impl {
             p_uniforms->setValue("swayStrength", wind_.strength);
             p_uniforms->setValue("swayWaves", wind_.waves);
             p_uniforms->setValue("swayPivot", instanced->sway->pivot);
+        }
+
+        if (materialProperties->lodFade) {
+
+            p_uniforms->setValue("lodFadeShadow", shadowPass_);
+            if (materialProperties->lodFade == 1) {
+                const auto mesh = utils::typeCast<Mesh>(object);
+                p_uniforms->setValue("meshFade", Vector2(mesh->fade(), mesh->fadeComplement() ? 1.f : 0.f));
+            }
         }
 
         if (materialProperties->grassWind) {

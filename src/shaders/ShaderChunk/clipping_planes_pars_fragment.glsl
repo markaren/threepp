@@ -7,3 +7,10 @@
 
 #endif
 
+
+#ifdef USE_LOD_FADE
+
+	uniform bool lodFadeShadow;
+	flat varying vec2 vLodFade; // cut, complement
+
+#endif

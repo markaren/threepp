@@ -419,6 +419,8 @@ GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const Pro
                     parameters->instancingColor ? "#define USE_INSTANCING_COLOR" : "",
                     parameters->instanceSway ? "#define USE_INSTANCE_SWAY" : "",
                     parameters->grassWind ? "#define USE_GRASS_WIND" : "",
+                    parameters->lodFade ? "#define USE_LOD_FADE" : "",
+                    parameters->lodFade == 2 ? "#define USE_INSTANCING_FADE" : "",
 
                     parameters->supportsVertexTextures ? "#define VERTEX_TEXTURES" : "",
 
@@ -573,6 +575,8 @@ GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const Pro
                     customDefines,
 
                     (parameters->alphaTest != 0) ? "#define ALPHATEST " + floatToString(parameters->alphaTest) + (!(std::isnan(std::fmod(parameters->alphaTest, 1.f))) ? "" : ".0") : "",// add ".0" if integer
+
+                    parameters->lodFade ? "#define USE_LOD_FADE" : "",
 
                     (parameters->useFog && parameters->fog) ? "#define USE_FOG" : "",
                     (parameters->useFog && parameters->fogExp2) ? "#define FOG_EXP2" : "",

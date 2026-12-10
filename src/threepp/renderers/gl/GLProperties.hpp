@@ -64,6 +64,7 @@ namespace threepp::gl {
         bool instancing{};
         bool instanceSway{};
         bool grassWind{};
+        int lodFade{};
         bool skinning{};
         bool vertexAlphas{};
 

@@ -12,6 +12,7 @@
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/utils/TypeCast.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -31,10 +32,10 @@ namespace {
 
 namespace {
 
-    // Whether `drawing` may move the vertices of `mesh`: both it and the mesh's
-    // own material are the renderer's shading. A shader of the application's
-    // places its vertices itself, and the shadow must not leave that picture.
-    bool windMoves(const Mesh& mesh, Material* drawing) {
+    // Whether `drawing` may move or thin out `mesh`: both it and the mesh's own
+    // material are the renderer's shading. A shader of the application's places
+    // and discards for itself, and the shadow must not leave that picture.
+    bool ownShading(const Mesh& mesh, Material* drawing) {
 
         const auto builtIn = [](Material* m) { return !m->is<ShaderMaterial>() && !m->is<RawShaderMaterial>(); };
         const auto own = mesh.material();
@@ -45,16 +46,25 @@ namespace {
 
 bool ProgramParameters::sways(Object3D* object, Material* material) {
 
-    const auto instanced = dynamic_cast<InstancedMesh*>(object);
-    return instanced && instanced->sway.has_value() && windMoves(*instanced, material);
+    const auto instanced = utils::typeCast<InstancedMesh>(object);
+    return instanced && instanced->sway.has_value() && ownShading(*instanced, material);
 }
 
 bool ProgramParameters::bends(Object3D* object, Material* material) {
 
-    const auto grass = dynamic_cast<GrassMesh*>(object);
-    if (!grass || !windMoves(*grass, material)) return false;
+    const auto grass = utils::typeCast<GrassMesh>(object);
+    if (!grass || !ownShading(*grass, material)) return false;
     const auto geometry = grass->geometry();
     return geometry && geometry->hasAttribute("heightFrac");
+}
+
+int ProgramParameters::fades(Object3D* object, Material* material) {
+
+    const auto mesh = utils::typeCast<Mesh>(object);
+    if (!mesh) return 0;
+    const auto instanced = utils::typeCast<InstancedMesh>(object);
+    const int fade = instanced && instanced->instanceFade() ? 2 : mesh->fade() < 1.f ? 1 : 0;
+    return fade && ownShading(*mesh, material) ? fade : 0;
 }
 
 ProgramParameters::ProgramParameters(
@@ -144,6 +154,7 @@ ProgramParameters::ProgramParameters(
     instancingColor = instancedMesh != nullptr && instancedMesh->instanceColor() != nullptr;
     instanceSway = sways(object, material);
     grassWind = bends(object, material);
+    lodFade = fades(object, material);
 
     supportsVertexTextures = capabilities.vertexTextures;
 
@@ -346,6 +357,7 @@ std::string ProgramParameters::hash() const {
     s << std::to_string(instancingColor) << '\n';
     s << std::to_string(instanceSway) << '\n';
     s << std::to_string(grassWind) << '\n';
+    s << std::to_string(lodFade) << '\n';
 
     s << std::to_string(supportsVertexTextures) << '\n';
     s << std::to_string(as_integer(outputEncoding)) << '\n';

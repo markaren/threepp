@@ -29,11 +29,12 @@ namespace threepp {
 
         void copy(const Object3D& source, bool recursive = true) override;
 
-        // Dithered LOD crossfade (Vulkan G-buffer; the GL renderer ignores it).
-        // `fade` in [0, 1] is the share of this mesh's pixels that are drawn:
-        // 1 (the default) all of them, 0 none. Which pixels comes from a
-        // screen-space hash that changes every frame, so the temporal resolve
-        // (TAA, DLSS, FSR) turns the pattern into a blend. Two levels of one
+        // Dithered LOD crossfade. `fade` in [0, 1] is the share of this mesh's
+        // pixels that are drawn: 1 (the default) all of them, 0 none. On Vulkan
+        // which pixels comes from a screen-space hash that changes every frame,
+        // so the temporal resolve (TAA, DLSS, FSR) turns the pattern into a
+        // blend; GLRenderer, with no such pass, keeps one fixed screen-door and
+        // applies it to its built-in materials. Two levels of one
         // object crossfade with no holes and no overlap when the outgoing one
         // has fade f and the incoming one fade 1 - f with complement = true:
         // the complement draws exactly the pixels the plain side leaves out.

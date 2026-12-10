@@ -321,6 +321,19 @@ struct GLBindingStates::Impl {
                     glVertexAttribPointer(programAttribute + 2, 4, type, false, 64, reinterpret_cast<void*>(32));
                     glVertexAttribPointer(programAttribute + 3, 4, type, false, 64, reinterpret_cast<void*>(48));
 
+                } else if (name == "instanceFade") {
+
+                    // Uploaded here too: the first fade may be newer than the collect.
+                    const auto fades = utils::typeCast<InstancedMesh>(object)->instanceFade();
+                    attributes_.update(fades, GL_ARRAY_BUFFER);
+                    auto attribute = attributes_.get(fades);
+
+                    enableAttributeAndDivisor(programAttribute, 1);
+
+                    glBindBuffer(GL_ARRAY_BUFFER, attribute.buffer);
+
+                    glVertexAttribPointer(programAttribute, 2, attribute.type, false, 8, nullptr);
+
                 } else if (name == "instanceSway") {
 
                     // Uploaded here too: `sway` may have been set since the object was collected.

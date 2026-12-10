@@ -81,8 +81,8 @@ struct GLShadowMap::Impl {
     Vector4 _viewport;
 
     // The shared depth materials: odd ones for casters that morph, one pair for
-    // each kind of wind (getDepthMaterialVariant).
-    std::array<std::shared_ptr<MeshDepthMaterial>, 6> _depthMaterials;
+    // each kind of wind, and that for each kind of fade (getDepthMaterialVariant).
+    std::array<std::shared_ptr<MeshDepthMaterial>, 18> _depthMaterials;
 
     std::unordered_map<std::string, std::unordered_map<std::string, std::shared_ptr<Material>>> _materialCache;
 
@@ -202,11 +202,12 @@ struct GLShadowMap::Impl {
         _textures.updateRenderTargetMipmap(shadow->map.get());
     }
 
-    // `wind`: 0 still, 1 swaying instances, 2 grass. Each its own material, so
-    // that casters of different kinds do not switch one material's program in turn.
-    MeshDepthMaterial* getDepthMaterialVariant(bool useMorphing, int wind) {
+    // `wind`: 0 still, 1 swaying instances, 2 grass; `fade`: ProgramParameters'
+    // lodFade. Each its own material, so that casters of different kinds do not
+    // switch one material's program in turn.
+    MeshDepthMaterial* getDepthMaterialVariant(bool useMorphing, int wind, int fade) {
 
-        auto& material = _depthMaterials[(useMorphing ? 1 : 0) + 2 * wind];
+        auto& material = _depthMaterials[(useMorphing ? 1 : 0) + 2 * wind + 6 * fade];
 
         if (!material) {
 
@@ -280,7 +281,7 @@ struct GLShadowMap::Impl {
             const int wind = ProgramParameters::sways(object, material)   ? 1
                              : ProgramParameters::bends(object, material) ? 2
                                                                           : 0;
-            result = getDepthMaterialVariant(morphing, wind);
+            result = getDepthMaterialVariant(morphing, wind, ProgramParameters::fades(object, material));
         }
 
         if (_renderer.localClippingEnabled && material->clipShadows && !material->clippingPlanes.empty()) {

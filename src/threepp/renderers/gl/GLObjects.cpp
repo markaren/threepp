@@ -36,6 +36,7 @@ struct GLObjects::Impl {
 
             if (instancedMesh->instanceColor()) scope->attributes_.remove(instancedMesh->instanceColor());
             if (instancedMesh->swayDraws()) scope->attributes_.remove(instancedMesh->swayDraws());
+            if (instancedMesh->instanceFade()) scope->attributes_.remove(instancedMesh->instanceFade());
         }
 
     private:
@@ -91,6 +92,11 @@ struct GLObjects::Impl {
             if (auto* draws = instancedMesh->updateSwayDraws()) {
 
                 attributes_.update(draws, GL_ARRAY_BUFFER);
+            }
+
+            if (instancedMesh->instanceFade() != nullptr) {
+
+                attributes_.update(instancedMesh->instanceFade(), GL_ARRAY_BUFFER);
             }
         }
 

@@ -44,12 +44,16 @@ namespace threepp {
             // Wind in the vertex shader (wind_pars_vertex.glsl).
             bool instanceSway{};
             bool grassWind{};
+            // The LOD fade: 0 none, 1 the mesh's (Mesh::setFade), 2 each instance's.
+            int lodFade{};
 
             // Whether `material` draws `object` with its instances swaying
             // (InstancedMesh::sway), or its blades bending (GrassMesh). Not for
             // an object that wears a ShaderMaterial or RawShaderMaterial.
             static bool sways(Object3D* object, Material* material);
             static bool bends(Object3D* object, Material* material);
+            // lodFade for `material` drawing `object`.
+            static int fades(Object3D* object, Material* material);
 
             bool supportsVertexTextures;
             ColorSpace outputEncoding{};
