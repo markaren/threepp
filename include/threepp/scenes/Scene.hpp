@@ -19,8 +19,8 @@ namespace threepp {
     class CubeTexture;
     typedef std::variant<Fog, FogExp2> FogVariant;
 
-    // The wind that swaying instanced meshes lean with (InstancedMesh::sway,
-    // Vulkan renderer): gusts travelling downwind over the scene, a breath that
+    // The wind that swaying instanced meshes lean with (InstancedMesh::sway):
+    // gusts travelling downwind over the scene, a breath that
     // freshens and falls off over some seconds and a direction that wanders a
     // little. `time` is the caller's clock in seconds, as
     // GrassMesh::Params::time: held, the plants stand still, so films and path

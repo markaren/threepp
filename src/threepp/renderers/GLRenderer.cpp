@@ -38,7 +38,9 @@
 #include "threepp/materials/RawShaderMaterial.hpp"
 #include "threepp/postprocessing/Pass.hpp"
 
+#include "threepp/objects/GrassMesh.hpp"
 #include "threepp/objects/Group.hpp"
+#include "threepp/objects/SwayMotion.hpp"
 #include "threepp/core/InstancedBufferGeometry.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/LOD.hpp"
@@ -112,6 +114,26 @@ struct GLRenderer::Impl {
     // created on first use; bounds rebuilt each frame from getSize() so
     // window resize is implicit.
     std::shared_ptr<OrthographicCamera> screenSpaceCam_;
+
+    // Scene::wind of the render under way, as the shaders take it (wind_pars_vertex.glsl).
+    struct Wind {
+        Vector4 gustSin, gustCos, air;
+        Matrix4 waves;
+        float strength = 0.f;
+
+        void set(const SceneWind& wind) {
+            const auto now = sway::instantAt(wind);
+            gustSin.set(now.gustSin[0], now.gustSin[1], now.gustSin[2], now.gustSin[3]);
+            gustCos.set(now.gustCos[0], now.gustCos[1], now.gustCos[2], now.gustCos[3]);
+            air.set(now.dir[0], now.dir[1], now.push, now.quiver);
+            strength = now.strength;
+            float gusts[4][4];
+            sway::waves(wind, gusts);
+            for (int j = 0; j < 4; ++j) {
+                for (int k = 0; k < 4; ++k) waves.elements[j * 4 + k] = gusts[j][k];
+            }
+        }
+    } wind_;
 
     // The oceans of the renders under way, which wait for their render's lights.
     std::vector<gl::GLOcean*> oceans_;
@@ -392,7 +414,11 @@ struct GLRenderer::Impl {
         const auto stateDepth = renderStateStack.size();
         const auto listDepth = renderListStack.size();
         const auto firstOcean = oceans_.size();
-        utils::ScopeExit finish([this, stateDepth, listDepth, firstOcean] {
+        // A render nested in this one (a pass of its own scene) leaves this wind as it was.
+        const Wind outerWind = wind_;
+        if (const auto* asScene = scene->as<Scene>()) wind_.set(asScene->wind);
+        utils::ScopeExit finish([this, stateDepth, listDepth, firstOcean, outerWind] {
+            wind_ = outerWind;
             oceans_.resize(firstOcean);
 
             // Ensure depth buffer writing is enabled so it can be cleared on next render
@@ -1133,6 +1159,8 @@ struct GLRenderer::Impl {
 
         materialProperties->outputEncoding = parameters.outputEncoding;
         materialProperties->instancing = parameters.instancing;
+        materialProperties->instanceSway = parameters.instanceSway;
+        materialProperties->grassWind = parameters.grassWind;
         materialProperties->skinning = parameters.skinning;
         materialProperties->numClippingPlanes = parameters.numClippingPlanes;
         materialProperties->numIntersection = parameters.numClipIntersection;
@@ -1220,6 +1248,11 @@ struct GLRenderer::Impl {
                 needsProgramChange = true;
 
             } else if (!isInstancedMesh && materialProperties->instancing) {
+
+                needsProgramChange = true;
+
+            } else if (materialProperties->instanceSway != gl::ProgramParameters::sways(object, material) ||
+                       materialProperties->grassWind != gl::ProgramParameters::bends(object, material)) {
 
                 needsProgramChange = true;
 
@@ -1439,6 +1472,25 @@ struct GLRenderer::Impl {
 
                 p_uniforms->setValue("viewMatrix", camera->matrixWorldInverse);
             }
+        }
+
+        // The wind's, like the skinning ones, change with the object and not the material.
+        if (materialProperties->instanceSway) {
+
+            const auto instanced = utils::typeCast<InstancedMesh>(object);
+            p_uniforms->setValue("viewMatrix", camera->matrixWorldInverse);
+            p_uniforms->setValue("swayGustSin", wind_.gustSin);
+            p_uniforms->setValue("swayGustCos", wind_.gustCos);
+            p_uniforms->setValue("swayAir", wind_.air);
+            p_uniforms->setValue("swayStrength", wind_.strength);
+            p_uniforms->setValue("swayWaves", wind_.waves);
+            p_uniforms->setValue("swayPivot", instanced->sway->pivot);
+        }
+
+        if (materialProperties->grassWind) {
+
+            const auto& p = utils::typeCast<GrassMesh>(object)->params;
+            p_uniforms->setValue("grassWind", Vector4(p.windDir.x, p.windDir.y, p.windStrength, p.time));
         }
 
         // skinning uniforms must be set even if material didn't change

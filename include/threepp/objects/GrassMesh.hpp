@@ -15,8 +15,9 @@
 // shader can read the rest pose while writing the displaced pose into the same
 // BLAS vertex buffer.
 //
-// On the GL raster backend this type renders as a plain static Mesh
-// (no wind); those backends animate grass via their own cheaper paths.
+// GLRenderer does the same sway in the vertex shader of its built-in materials,
+// shadows included (no downwash, and maxAnimDistance is not read). A
+// ShaderMaterial draws the mesh as its own vertex shader says.
 
 #ifndef THREEPP_GRASSMESH_HPP
 #define THREEPP_GRASSMESH_HPP

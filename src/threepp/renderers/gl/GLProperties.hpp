@@ -62,6 +62,8 @@ namespace threepp::gl {
 
         std::optional<ColorSpace> outputEncoding;
         bool instancing{};
+        bool instanceSway{};
+        bool grassWind{};
         bool skinning{};
         bool vertexAlphas{};
 

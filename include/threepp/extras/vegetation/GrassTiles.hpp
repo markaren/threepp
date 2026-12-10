@@ -14,9 +14,8 @@
 // visible seam. Each tile is otherwise a standalone GrassMesh (its own merged
 // geometry + BLAS + one TLAS instance).
 //
-// Backends: the wind + per-tile culling/freeze are Vulkan-path features. On the
-// GL raster backend a GrassMesh renders as a plain static Mesh, so the
-// tiles simply draw as static grass there (no wind, no per-tile freeze).
+// Backends: the tiles sway on both (GLRenderer runs the same wind in the vertex
+// shader of a built-in material). The distance freeze is Vulkan's alone.
 
 #ifndef THREEPP_GRASSTILES_HPP
 #define THREEPP_GRASSTILES_HPP

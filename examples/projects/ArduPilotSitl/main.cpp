@@ -811,8 +811,8 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Meadow grass around home — merged GrassMesh tiles (Vulkan animates the
-    // sway and culls/freezes far tiles; GL draws them as static grass).
+    // Meadow grass around home — merged GrassMesh tiles, bent by their wind.
+    // Nothing here advances its clock, so the blades hold one pose.
     // spot_slam's grass, transplanted: blades grow in TUFTS (real grass
     // clumps; a uniform scatter reads as green static), SHORT (0.10-0.24 m
     // meadow blades, not the knee-high 0.3-0.66 the first pass had), and stay

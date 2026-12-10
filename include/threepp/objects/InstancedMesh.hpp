@@ -15,10 +15,12 @@ namespace threepp {
     // How the instances of a mesh lean with the scene's wind (Scene::wind): a
     // shear about each instance's foot, the foot staying put and the rest moving
     // in proportion to its height above it, by the gust passing where it stands
-    // and a quicker flutter of its own. The Vulkan renderer applies it on the
-    // GPU to what it draws and to what its rays hit alike. The instance matrices
-    // keep the pose at rest: picking, bounds and level of detail see the plant
-    // standing still. Other renderers draw it still.
+    // and a quicker flutter of its own. The same motion on both renderers:
+    // Vulkan applies it to what it draws and to what its rays hit alike,
+    // GLRenderer in the vertex shader of its built-in materials, shadows
+    // included (a ShaderMaterial places its vertices itself and stands). The
+    // instance matrices keep the pose at rest: picking, bounds and level of
+    // detail see the plant standing still.
     struct InstanceSway {
         float lean    = 0.f;// sideways travel per metre of height above the foot, in a gust
         float flutter = 0.f;// the instance's own quiver, per metre of height
@@ -35,8 +37,8 @@ namespace threepp {
         std::optional<Sphere> boundingSphere;
         std::optional<Box3> boundingBox;
 
-        // Set to make the instances sway with Scene::wind (Vulkan renderer).
-        // Read every frame, so it can be changed at any time.
+        // Set to make the instances sway with Scene::wind. Read every frame, so
+        // it can be changed at any time.
         std::optional<InstanceSway> sway;
 
         InstancedMesh(
@@ -122,6 +124,14 @@ namespace threepp {
         [[nodiscard]] bool matrixRowsSince(unsigned int seen, RowEdits& out) const;
         [[nodiscard]] bool fadeRowsSince(unsigned int seen, RowEdits& out) const;
 
+        // For a renderer that sways in the vertex shader (GLRenderer): each
+        // instance's own lean, flutter, flutter rate (rad/s) and phase, four
+        // floats an instance, drawn from where its foot stands. Brought up to
+        // date with `sway` and the instance matrices; null without a sway.
+        FloatBufferAttribute* updateSwayDraws();
+        // The same attribute as last made, null if never.
+        [[nodiscard]] FloatBufferAttribute* swayDraws() const { return swayDraws_.get(); }
+
         void computeBoundingBox();
 
         void computeBoundingSphere();
@@ -153,6 +163,10 @@ namespace threepp {
         std::unique_ptr<FloatBufferAttribute> instanceMatrix_;
         std::unique_ptr<FloatBufferAttribute> instanceColor_ = nullptr;
         std::unique_ptr<FloatBufferAttribute> instanceFade_ = nullptr;
+        std::unique_ptr<FloatBufferAttribute> swayDraws_ = nullptr;
+        // What swayDraws_ was drawn from.
+        InstanceSway drawnSway_;
+        unsigned int drawnMatrixVersion_ = 0;
 
         void ensureInstanceFade();
 

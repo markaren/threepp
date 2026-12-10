@@ -8,6 +8,7 @@
 
 #include "threepp/materials/RawShaderMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/objects/GrassMesh.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/scenes/Scene.hpp"
@@ -27,6 +28,34 @@ namespace {
     }
 
 }// namespace
+
+namespace {
+
+    // Whether `drawing` may move the vertices of `mesh`: both it and the mesh's
+    // own material are the renderer's shading. A shader of the application's
+    // places its vertices itself, and the shadow must not leave that picture.
+    bool windMoves(const Mesh& mesh, Material* drawing) {
+
+        const auto builtIn = [](Material* m) { return !m->is<ShaderMaterial>() && !m->is<RawShaderMaterial>(); };
+        const auto own = mesh.material();
+        return builtIn(drawing) && (!own || builtIn(own.get()));
+    }
+
+}// namespace
+
+bool ProgramParameters::sways(Object3D* object, Material* material) {
+
+    const auto instanced = dynamic_cast<InstancedMesh*>(object);
+    return instanced && instanced->sway.has_value() && windMoves(*instanced, material);
+}
+
+bool ProgramParameters::bends(Object3D* object, Material* material) {
+
+    const auto grass = dynamic_cast<GrassMesh*>(object);
+    if (!grass || !windMoves(*grass, material)) return false;
+    const auto geometry = grass->geometry();
+    return geometry && geometry->hasAttribute("heightFrac");
+}
 
 ProgramParameters::ProgramParameters(
         const Renderer& renderer,
@@ -113,6 +142,8 @@ ProgramParameters::ProgramParameters(
     auto instancedMesh = dynamic_cast<InstancedMesh*>(object);
     instancing = instancedMesh != nullptr;
     instancingColor = instancedMesh != nullptr && instancedMesh->instanceColor() != nullptr;
+    instanceSway = sways(object, material);
+    grassWind = bends(object, material);
 
     supportsVertexTextures = capabilities.vertexTextures;
 
@@ -313,6 +344,8 @@ std::string ProgramParameters::hash() const {
 
     s << std::to_string(instancing) << '\n';
     s << std::to_string(instancingColor) << '\n';
+    s << std::to_string(instanceSway) << '\n';
+    s << std::to_string(grassWind) << '\n';
 
     s << std::to_string(supportsVertexTextures) << '\n';
     s << std::to_string(as_integer(outputEncoding)) << '\n';

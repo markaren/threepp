@@ -3,6 +3,8 @@
 
 #include "threepp/core/Raycaster.hpp"
 
+#include "SwayMotion.hpp"
+
 #include <algorithm>
 #include <stdexcept>
 
@@ -129,6 +131,44 @@ namespace {
     }
 
 }// namespace
+
+FloatBufferAttribute* InstancedMesh::updateSwayDraws() {
+
+    if (!sway) return nullptr;
+    const InstanceSway& s = *sway;
+
+    const bool made = swayDraws_ != nullptr;
+    const bool edited = !made || s.lean != drawnSway_.lean || s.flutter != drawnSway_.flutter ||
+                        s.flutterHz != drawnSway_.flutterHz || !s.pivot.equals(drawnSway_.pivot);
+
+    // Every row, or only those the instance matrices' edits wrote.
+    RowEdits rows{0, static_cast<uint32_t>(maxCount_)};
+    if (!edited) {
+        if (instanceMatrix_->version == drawnMatrixVersion_) return swayDraws_.get();
+        if (!matrixRowsSince(drawnMatrixVersion_, rows)) rows = {0, static_cast<uint32_t>(maxCount_)};
+    }
+    if (!made) swayDraws_ = FloatBufferAttribute::create(std::vector<float>(maxCount_ * 4), 4);
+
+    const auto& matrices = instanceMatrix_->array();
+    auto& draws = swayDraws_->array();
+    Matrix4 matrix;
+    for (size_t i = rows.lo; i < rows.hi; ++i) {
+        matrix.fromArray(matrices, i * 16);
+        Vector3 foot = s.pivot;
+        foot.applyMatrix4(matrix);
+        float own[4];
+        sway::ownOf(s, foot, own);
+        std::copy_n(own, 4, draws.data() + i * 4);
+    }
+
+    drawnSway_ = s;
+    drawnMatrixVersion_ = instanceMatrix_->version;
+    if (made && rows.hi > rows.lo) {
+        swayDraws_->updateRange = {static_cast<int>(rows.lo * 4), static_cast<int>((rows.hi - rows.lo) * 4)};
+        swayDraws_->needsUpdate();
+    }
+    return swayDraws_.get();
+}
 
 void InstancedMesh::ensureInstanceFade() {
 

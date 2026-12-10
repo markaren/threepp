@@ -417,6 +417,8 @@ GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const Pro
 
                     parameters->instancing ? "#define USE_INSTANCING" : "",
                     parameters->instancingColor ? "#define USE_INSTANCING_COLOR" : "",
+                    parameters->instanceSway ? "#define USE_INSTANCE_SWAY" : "",
+                    parameters->grassWind ? "#define USE_GRASS_WIND" : "",
 
                     parameters->supportsVertexTextures ? "#define VERTEX_TEXTURES" : "",
 
@@ -545,6 +547,9 @@ GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const Pro
                     "	attribute vec3 tetRestInv2;",
 
                     "#endif",
+
+                    // Its functions read the matrices and instanceMatrix declared above.
+                    parameters->instanceSway || parameters->grassWind ? shaders::ShaderChunk::instance().get("wind_pars_vertex") : "",
 
                     "\n"
 

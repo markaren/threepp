@@ -16,6 +16,12 @@ vec3 transformedNormal = objectNormal;
 
 transformedNormal = normalMatrix * transformedNormal;
 
+#ifdef USE_INSTANCE_SWAY
+
+	transformedNormal = swayNormal( transformedNormal );
+
+#endif
+
 #ifdef FLIP_SIDED
 
 	transformedNormal = - transformedNormal;

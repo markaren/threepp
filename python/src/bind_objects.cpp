@@ -278,10 +278,10 @@ namespace threepp_py {
             return Vector3(s[0], s[1], s[2]);
         };
         py::class_<InstanceSway>(m, "InstanceSway",
-                                 "How an InstancedMesh's instances lean with scene.wind (Vulkan renderer): a shear "
-                                 "about each instance's foot, so the foot stays put and the rest moves in proportion "
-                                 "to its height. Applied on the GPU to the picture and the rays alike; the instance "
-                                 "matrices keep the rest pose.")
+                                 "How an InstancedMesh's instances lean with scene.wind: a shear about each "
+                                 "instance's foot, so the foot stays put and the rest moves in proportion to its "
+                                 "height. The same motion on both renderers (on Vulkan the rays see it too); the "
+                                 "instance matrices keep the rest pose.")
                 .def(py::init([vector3Of](float lean, float flutter, float flutterHz, const py::object& pivot) {
                          InstanceSway s{lean, flutter, flutterHz, {}};
                          if (!pivot.is_none()) s.pivot = vector3Of(pivot);
@@ -442,8 +442,8 @@ namespace threepp_py {
 
         // ---- GrassMesh -------------------------------------------------------
         // Mesh subclass whose vertices are GPU wind-displaced by the Vulkan path
-        // tracer's grass-wind compute pass (renders as a plain static Mesh on
-        // GL). Inherits Mesh's concrete Object3D API via its non-virtual
+        // tracer's grass-wind compute pass (GL sways it in the vertex shader of
+        // a built-in material). Inherits Mesh's concrete Object3D API via its non-virtual
         // Mesh parent (same as InstancedMesh). The geometry must be ONE merged
         // blade field carrying a per-vertex float "heightFrac" attribute (0 at a
         // blade's base, 1 at its tip) that drives the wind sway weighting.

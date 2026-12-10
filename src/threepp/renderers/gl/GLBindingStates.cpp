@@ -321,6 +321,19 @@ struct GLBindingStates::Impl {
                     glVertexAttribPointer(programAttribute + 2, 4, type, false, 64, reinterpret_cast<void*>(32));
                     glVertexAttribPointer(programAttribute + 3, 4, type, false, 64, reinterpret_cast<void*>(48));
 
+                } else if (name == "instanceSway") {
+
+                    // Uploaded here too: `sway` may have been set since the object was collected.
+                    const auto draws = utils::typeCast<InstancedMesh>(object)->updateSwayDraws();
+                    attributes_.update(draws, GL_ARRAY_BUFFER);
+                    auto attribute = attributes_.get(draws);
+
+                    enableAttributeAndDivisor(programAttribute, 1);
+
+                    glBindBuffer(GL_ARRAY_BUFFER, attribute.buffer);
+
+                    glVertexAttribPointer(programAttribute, 4, attribute.type, false, 16, nullptr);
+
                 } else if (name == "instanceColor") {
 
                     auto attribute = attributes_.get(utils::typeCast<InstancedMesh>(object)->instanceColor());

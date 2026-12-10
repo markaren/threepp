@@ -4947,7 +4947,7 @@ class ImuSample:
         ...
 class InstanceSway:
     """
-    How an InstancedMesh's instances lean with scene.wind (Vulkan renderer): a shear about each instance's foot, so the foot stays put and the rest moves in proportion to its height. Applied on the GPU to the picture and the rays alike; the instance matrices keep the rest pose.
+    How an InstancedMesh's instances lean with scene.wind: a shear about each instance's foot, so the foot stays put and the rest moves in proportion to its height. The same motion on both renderers (on Vulkan the rays see it too); the instance matrices keep the rest pose.
     """
     def __init__(self, lean: typing.SupportsFloat | typing.SupportsIndex = 0.0, flutter: typing.SupportsFloat | typing.SupportsIndex = 0.0, flutter_hz: typing.SupportsFloat | typing.SupportsIndex = 1.0, pivot: typing.Any = None) -> None:
         ...

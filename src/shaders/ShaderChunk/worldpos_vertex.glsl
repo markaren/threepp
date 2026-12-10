@@ -11,5 +11,11 @@
 
 	worldPosition = modelMatrix * worldPosition;
 
+	#ifdef USE_INSTANCE_SWAY
+
+		worldPosition.xyz += swayOffset( transformed );
+
+	#endif
+
 #endif
 

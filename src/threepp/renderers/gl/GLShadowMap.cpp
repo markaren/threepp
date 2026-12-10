@@ -21,6 +21,7 @@
 
 #include "threepp/renderers/gl/GLCapabilities.hpp"
 #include "threepp/renderers/gl/GLObjects.hpp"
+#include "threepp/renderers/gl/ProgramParameters.hpp"
 #include "threepp/renderers/gl/GLTextures.hpp"
 #include "threepp/renderers/gl/GLUtils.hpp"
 
@@ -79,8 +80,9 @@ struct GLShadowMap::Impl {
 
     Vector4 _viewport;
 
-    // The shared depth materials: [1] is for casters that morph.
-    std::array<std::shared_ptr<MeshDepthMaterial>, 2> _depthMaterials;
+    // The shared depth materials: odd ones for casters that morph, one pair for
+    // each kind of wind (getDepthMaterialVariant).
+    std::array<std::shared_ptr<MeshDepthMaterial>, 6> _depthMaterials;
 
     std::unordered_map<std::string, std::unordered_map<std::string, std::shared_ptr<Material>>> _materialCache;
 
@@ -200,9 +202,11 @@ struct GLShadowMap::Impl {
         _textures.updateRenderTargetMipmap(shadow->map.get());
     }
 
-    MeshDepthMaterial* getDepthMaterialVariant(bool useMorphing) {
+    // `wind`: 0 still, 1 swaying instances, 2 grass. Each its own material, so
+    // that casters of different kinds do not switch one material's program in turn.
+    MeshDepthMaterial* getDepthMaterialVariant(bool useMorphing, int wind) {
 
-        auto& material = _depthMaterials[useMorphing ? 1 : 0];
+        auto& material = _depthMaterials[(useMorphing ? 1 : 0) + 2 * wind];
 
         if (!material) {
 
@@ -260,7 +264,7 @@ struct GLShadowMap::Impl {
     // caster writes only matters for VSM, and point lights never use VSM here.
     // That also gives point-light shadows the alpha-cutout path, which the old
     // distance material never had.
-    Material* getDepthMaterial(GLRenderer& _renderer, Material* material, bool vsmCaster) {
+    Material* getDepthMaterial(GLRenderer& _renderer, Object3D* object, Material* material, bool vsmCaster) {
 
         Material* result;
 
@@ -273,7 +277,10 @@ struct GLShadowMap::Impl {
 
         } else {
 
-            result = getDepthMaterialVariant(morphing);
+            const int wind = ProgramParameters::sways(object, material)   ? 1
+                             : ProgramParameters::bends(object, material) ? 2
+                                                                          : 0;
+            result = getDepthMaterialVariant(morphing, wind);
         }
 
         if (_renderer.localClippingEnabled && material->clipShadows && !material->clippingPlanes.empty()) {
@@ -361,7 +368,7 @@ struct GLShadowMap::Impl {
 
                             if (groupMaterial && groupMaterial->visible) {
 
-                                const auto depthMaterial = getDepthMaterial(_renderer, groupMaterial, vsmCaster);
+                                const auto depthMaterial = getDepthMaterial(_renderer, object, groupMaterial, vsmCaster);
 
                                 _renderer.renderBufferDirect(shadowCamera, nullptr, geometry, depthMaterial, object, group);
                             }
@@ -370,7 +377,7 @@ struct GLShadowMap::Impl {
 
                 } else if (material.front()->visible) {
 
-                    const auto depthMaterial = getDepthMaterial(_renderer, material.front().get(), vsmCaster);
+                    const auto depthMaterial = getDepthMaterial(_renderer, object, material.front().get(), vsmCaster);
 
                     _renderer.renderBufferDirect(shadowCamera, nullptr, geometry, depthMaterial, object, std::nullopt);
                 }

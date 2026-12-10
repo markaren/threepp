@@ -41,6 +41,15 @@ namespace threepp {
 
             bool instancing{};
             bool instancingColor{};
+            // Wind in the vertex shader (wind_pars_vertex.glsl).
+            bool instanceSway{};
+            bool grassWind{};
+
+            // Whether `material` draws `object` with its instances swaying
+            // (InstancedMesh::sway), or its blades bending (GrassMesh). Not for
+            // an object that wears a ShaderMaterial or RawShaderMaterial.
+            static bool sways(Object3D* object, Material* material);
+            static bool bends(Object3D* object, Material* material);
 
             bool supportsVertexTextures;
             ColorSpace outputEncoding{};
