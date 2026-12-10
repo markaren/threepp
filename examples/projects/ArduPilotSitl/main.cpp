@@ -744,7 +744,7 @@ int main(int argc, char** argv) {
     // dm-scale ripples, traced reflections of the sky/forest, and shallow
     // freshwater shading veiled into a green-brown murk (the bottom is the
     // natural basin floor, genuinely visible through the surface). GL keeps the
-    // flat disc: Ocean is a Vulkan-renderer object.
+    // flat disc.
     if (pondR > 0.f) {
 #ifdef THREEPP_WITH_VULKAN
         if (vulkan) {

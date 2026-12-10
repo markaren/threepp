@@ -15,6 +15,7 @@
 #include "threepp/renderers/gl/GLMaterials.hpp"
 #include "threepp/renderers/gl/GLMorphTargets.hpp"
 #include "threepp/renderers/gl/GLObjects.hpp"
+#include "threepp/renderers/gl/GLOcean.hpp"
 #include "threepp/renderers/gl/GLPrograms.hpp"
 #include "threepp/renderers/gl/GLRenderLists.hpp"
 #include "threepp/renderers/gl/GLSensorStage.hpp"
@@ -32,6 +33,7 @@
 #include "threepp/cameras/OrthographicCamera.hpp"
 #include "threepp/canvas/Canvas.hpp"
 #include "threepp/canvas/Monitor.hpp"
+#include "threepp/core/Clock.hpp"
 #include "threepp/lights/RectAreaLightUniformsLib.hpp"
 #include "threepp/materials/RawShaderMaterial.hpp"
 #include "threepp/postprocessing/Pass.hpp"
@@ -43,9 +45,11 @@
 #include "threepp/objects/Line.hpp"
 #include "threepp/objects/LineLoop.hpp"
 #include "threepp/objects/LineSegments.hpp"
+#include "threepp/objects/Ocean.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/objects/Sprite.hpp"
+#include "threepp/objects/Water.hpp"
 
 #include "threepp/utils/ImageUtils.hpp"
 #include "threepp/utils/ScopeExit.hpp"
@@ -108,6 +112,11 @@ struct GLRenderer::Impl {
     // created on first use; bounds rebuilt each frame from getSize() so
     // window resize is implicit.
     std::shared_ptr<OrthographicCamera> screenSpaceCam_;
+
+    // The oceans of the renders under way, which wait for their render's lights.
+    std::vector<gl::GLOcean*> oceans_;
+    // The waves' clock while no sim time is set.
+    Clock oceanClock_;
 
     std::vector<gl::GLRenderList*> renderListStack;
     std::vector<RenderState*> renderStateStack;
@@ -382,7 +391,10 @@ struct GLRenderer::Impl {
         // writes masked off, or with this frame's overlay queue.
         const auto stateDepth = renderStateStack.size();
         const auto listDepth = renderListStack.size();
-        utils::ScopeExit finish([this, stateDepth, listDepth] {
+        const auto firstOcean = oceans_.size();
+        utils::ScopeExit finish([this, stateDepth, listDepth, firstOcean] {
+            oceans_.resize(firstOcean);
+
             // Ensure depth buffer writing is enabled so it can be cleared on next render
 
             state.depthBuffer.setTest(true);
@@ -433,6 +445,8 @@ struct GLRenderer::Impl {
         // setupLights and never into shadowsArray, so the shadow pass below
         // stays untouched.
         injectEnvSunLight();
+
+        for (auto i = firstOcean; i < oceans_.size(); ++i) oceans_[i]->light(currentRenderState->getLightsArray());
 
         //
 
@@ -648,6 +662,20 @@ struct GLRenderer::Impl {
             if (utils::typeCast<Group>(object)) {
 
                 groupOrder = object->renderOrder;
+
+            } else if (auto ocean = utils::typeCast<Ocean>(object)) {
+
+                // GL displaces no mesh: a Water stands in for the ocean. It is
+                // laid by the outermost render, and a mirror's render nested in
+                // that one draws it as it lies.
+                auto& standIn = gl::GLOcean::of(*ocean);
+                if (renderListStack.size() == 1 || !standIn.surface()) {
+                    const double pinned = scope.simTime();
+                    const float time = pinned >= 0 ? static_cast<float>(pinned) : oceanClock_.getElapsedTime();
+                    standIn.update(*ocean, *camera, time);
+                    oceans_.push_back(&standIn);
+                }
+                projectObject(standIn.surface(), camera, groupOrder, sortObjects);
 
             } else if (auto lod = utils::typeCast<LOD>(object)) {
 

@@ -26,6 +26,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace threepp {
@@ -746,6 +747,15 @@ namespace threepp {
         // never query wave height pay nothing for it. Internal; do not mutate
         // from user code.
         mutable bool wantsHeightReadback = false;
+
+        // What a renderer that does not displace this mesh draws in its place
+        // (GLRenderer, for an Ocean). It holds the wave field then drawn, so
+        // sampleHeight asks it (all cascades, whatever the mask). Internal.
+        struct StandIn {
+            virtual ~StandIn() = default;
+            virtual void sampleHeights(const float* x, const float* z, float* out, size_t count) const = 0;
+        };
+        std::shared_ptr<StandIn> standIn;
 
         // Renderer-filled spatial-domain wave fields, one per cascade,
         // copied back from GPU each frame after the IFFT pass (only while

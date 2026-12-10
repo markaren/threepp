@@ -29,6 +29,7 @@
 #include <complex>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace threepp {
@@ -40,15 +41,39 @@ namespace threepp {
         static constexpr int kStages = 8;// log2(kSize)
         static constexpr int kCascades = 3;
 
-        // The sea a wind raises (Pierson-Moskowitz: significant height
-        // 0.21 U^2 / g), running toward `direction` radians in the world XZ
-        // plane. Free when the wind is the one already set.
-        void setWind(float speed, float direction) {
+        // The sea to raise. Water sets the wind alone; the rest is what
+        // threepp::Ocean also describes (DisplacedMesh::Params), by the formulas
+        // of the Vulkan renderer's phillips_spectrum.comp, so that
+        // Weather::significantWaveHeight holds for both.
+        struct Sea {
+            // m/s, and the direction the waves run, radians in the world XZ
+            // plane. Pierson-Moskowitz: significant height 0.21 U^2 / g.
+            float windSpeed = 6.f, windDirection = 0.f;
+            // Metres of open water upwind (JONSWAP); 0 is a fully developed sea.
+            float fetch = 0.f;
+            // A second wave system from a distant storm: significant height
+            // (m), peak period (s), direction and the s of cos^2s(theta/2).
+            float swellHeight = 0.f, swellPeriod = 12.f, swellDirection = 0.f, swellSpread = 50.f;
+            // Multiplies every height.
+            float waveScale = 1.f;
+            // The longest wave the water holds, m; 0 is no limit.
+            float longestWave = 0.f;
+            // A wind under 4.5 m/s has not grown all of its sea.
+            bool lightAir = false;
 
-            speed = std::max(speed, 0.f);
-            if (speed == speed_ && direction == direction_) return;
-            speed_ = speed;
-            direction_ = direction;
+            [[nodiscard]] auto values() const {
+                return std::tie(windSpeed, windDirection, fetch, swellHeight, swellPeriod, swellDirection,
+                                swellSpread, waveScale, longestWave, lightAir);
+            }
+        };
+
+        // Free when the sea is the one already set.
+        void setSea(Sea sea) {
+
+            sea.windSpeed = std::max(sea.windSpeed, 0.f);
+            if (generated_ && sea.values() == sea_.values()) return;
+            sea_ = sea;
+            generated_ = true;
             generate();
         }
 
@@ -114,17 +139,23 @@ namespace threepp {
         // The length in metres each grid repeats after.
         [[nodiscard]] const Vector3& tiles() const { return tiles_; }
 
+        // Turns the waves height() sums to `time`. After it, height() at that
+        // time writes nothing, so several threads may ask at once.
+        void prepare(float time) const {
+
+            if (time == nowTime_ && now_.size() == modes_.size()) return;
+            nowTime_ = time;
+            now_.resize(modes_.size());
+            for (size_t i = 0; i < modes_.size(); ++i) {
+                const auto turn = std::polar(1.f, modes_[i].omega * time);
+                now_[i] = modes_[i].forward * std::conj(turn) + modes_[i].backward * turn;
+            }
+        }
+
         // The water's height above its rest level over a world x, z.
         [[nodiscard]] float height(float x, float z, float time, float choppiness) const {
 
-            if (time != nowTime_ || now_.size() != modes_.size()) {
-                nowTime_ = time;
-                now_.resize(modes_.size());
-                for (size_t i = 0; i < modes_.size(); ++i) {
-                    const auto turn = std::polar(1.f, modes_[i].omega * time);
-                    now_[i] = modes_[i].forward * std::conj(turn) + modes_[i].backward * turn;
-                }
-            }
+            prepare(time);
 
             // The surface point over (x, z) started somewhere else: waves drag
             // the water sideways. Walk back to where.
@@ -151,8 +182,10 @@ namespace threepp {
             float height = 0, x = 0, z = 0;
         };
 
-        float speed_ = -1.f;
-        float direction_ = 0.f;
+        Sea sea_;
+        bool generated_ = false;
+        // The swell's shape times this holds its variance.
+        float swellLevel_ = 0.f;
         float time_ = 0.f;
         float choppiness_ = 0.f;
         bool spectrumChanged_ = true;
@@ -186,37 +219,116 @@ namespace threepp {
             return sample;
         }
 
-        // Variance of height per unit area of the wavenumber plane.
-        [[nodiscard]] float density(float kx, float kz) const {
+        // How much of a fully developed sea's fetch this one has had.
+        [[nodiscard]] float fetchRatio() const {
 
-            if (speed_ < 0.1f) return 0.f;
+            if (sea_.fetch <= 0.f || sea_.windSpeed <= 0.f) return 1.f;
+            return std::clamp(sea_.fetch / (1609.f * sea_.windSpeed * sea_.windSpeed), 0.005f, 1.f);
+        }
+
+        // Whether the water is long enough to hold a wave of wavenumber k.
+        [[nodiscard]] bool holds(float k) const {
+
+            return sea_.longestWave <= 0.f || k >= math::TWO_PI / sea_.longestWave * 0.999f;
+        }
+
+        // Variance of height per unit area of the wavenumber plane, from the wind.
+        [[nodiscard]] float windDensity(float kx, float kz) const {
+
+            const float speed = sea_.windSpeed;
+            if (speed < 0.1f) return 0.f;
 
             const float k = std::hypot(kx, kz);
             const float omega = std::sqrt(kGravity * k);
-            const float peak = 0.877f * kGravity / speed_;
+            // A short fetch moves the peak up and lifts and sharpens it.
+            const float r = fetchRatio();
+            const float peak = 0.877f * kGravity / speed * std::pow(r, -1.f / 3.f);
             const float ratio = peak / omega;
-            const float frequency = 0.0081f * kGravity * kGravity / std::pow(omega, 5.f) *
-                                    std::exp(-1.25f * ratio * ratio * ratio * ratio);
+            float frequency = 0.0081f * std::pow(r, -0.22f) * kGravity * kGravity / std::pow(omega, 5.f) *
+                              std::exp(-1.25f * ratio * ratio * ratio * ratio);
+            if (r < 1.f) {
+                const float gamma = 1.f + 2.3f * std::sqrt(1.f - r);
+                const float d = (omega - peak) / ((omega <= peak ? 0.07f : 0.09f) * peak);
+                frequency *= std::pow(gamma, std::exp(-0.5f * d * d));
+            }
+            if (sea_.lightAir) frequency *= windGrowth(k, peak * peak / kGravity);
 
             // cos^2s spreading about the wind (Mitsuyasu), narrowest at the peak.
             const float s = std::max(12.f * std::pow(omega / peak, omega < peak ? 5.f : -2.5f), 0.5f);
             const float norm = std::exp(std::lgamma(s + 1.f) - std::lgamma(s + 0.5f)) / (2.f * std::sqrt(math::PI));
-            const float half = 0.5f * (std::atan2(kz, kx) - direction_);
+            const float half = 0.5f * (std::atan2(kz, kx) - sea_.windDirection);
             const float spread = norm * std::pow(std::abs(std::cos(half)), 2.f * s);
 
             // S(omega) -> S(k): d omega / dk, over k for the polar area.
-            return frequency * spread * kGravity / (2.f * omega) / k * std::exp(-k * k * 1e-4f);
+            return frequency * spread * kGravity / (2.f * omega) / k;
+        }
+
+        // phillips_spectrum.comp's windGrowth, kp the wavenumber of the peak.
+        [[nodiscard]] float windGrowth(float k, float kp) const {
+
+            const auto smooth = [](float from, float to, float x) {
+                const float t = std::clamp((x - from) / (to - from), 0.f, 1.f);
+                return t * t * (3.f - 2.f * t);
+            };
+            const float speed = sea_.windSpeed;
+            const float onset = std::clamp(0.36f * std::sqrt(std::sqrt(kGravity * k)), 1.f, 3.4f);
+            const float grown = smooth(onset, 4.5f, speed);
+            const float air = 0.25f * smooth(0.4f, 0.8f, speed) * (1.f - smooth(1.f, 2.5f, speed));
+            const float nearPeak = 1.f - smooth(std::log(1.5f), std::log(3.f), std::log(k / kp));
+            return std::max(grown, air * nearPeak);
+        }
+
+        // The swell's shape, to a constant (phillips_spectrum.comp's swellShape).
+        [[nodiscard]] float swellShape(float kx, float kz) const {
+
+            const float k = std::hypot(kx, kz);
+            const float omega = std::sqrt(kGravity * k);
+            const float x = sea_.swellPeriod * omega / math::TWO_PI;// f / fp
+            const float d = (x - 1.f) / (x <= 1.f ? 0.07f : 0.09f);
+            const float x4 = x * x * x * x;
+            const float frequency = std::exp(-1.25f / x4) * std::pow(6.f, std::exp(-0.5f * d * d)) / (x4 * x);
+            const float half = 0.5f * (std::atan2(kz, kx) - sea_.swellDirection);
+            const float halfCos = std::max(std::abs(std::cos(half)), 1e-4f);
+            return frequency * std::pow(halfCos, 2.f * std::max(sea_.swellSpread, 1.f)) / (omega * k);
+        }
+
+        [[nodiscard]] float density(float kx, float kz) const {
+
+            const float k = std::hypot(kx, kz);
+            if (!holds(k)) return 0.f;
+            float variance = windDensity(kx, kz);
+            if (swellLevel_ > 0.f) variance += swellLevel_ * swellShape(kx, kz);
+            return variance * sea_.waveScale * sea_.waveScale * std::exp(-k * k * 1e-4f);
         }
 
         void generate() {
 
-            // A strong wind's long waves need a longer tile to repeat in.
-            const float peakWavelength = math::TWO_PI * speed_ * speed_ / (0.877f * 0.877f * kGravity);
+            // The longest waves need a tile long enough to repeat in.
+            const float speed = sea_.windSpeed;
+            float peakWavelength = math::TWO_PI * speed * speed / (0.877f * 0.877f * kGravity) * std::pow(fetchRatio(), 2.f / 3.f);
+            const bool swell = sea_.swellHeight > 0.f && sea_.swellPeriod > 0.f;
+            if (swell) peakWavelength = std::max(peakWavelength, kGravity * sea_.swellPeriod * sea_.swellPeriod / math::TWO_PI);
             tiles_.x = 250.f * std::max(1.f, std::ceil(6.f * peakWavelength / 250.f));
 
             // The wavelengths, in metres, where one grid hands over to the next.
             const std::array<float, kCascades + 1> bands{0.f, math::TWO_PI / 12.f, math::TWO_PI / 1.8f, 1e9f};
             const std::array<float, kCascades> tiles{tiles_.x, tiles_.y, tiles_.z};
+
+            // The swell lives on the longest grid: scale its shape to the height asked for.
+            swellLevel_ = 0.f;
+            if (swell) {
+                const float dk = math::TWO_PI / tiles_.x;
+                double sum = 0;
+                for (int j = -kSize / 2 + 1; j < kSize / 2; ++j) {
+                    for (int i = -kSize / 2 + 1; i < kSize / 2; ++i) {
+                        const float kx = dk * static_cast<float>(i), kz = dk * static_cast<float>(j);
+                        const float k = std::hypot(kx, kz);
+                        if (k > 0.f && k < bands[1] && holds(k)) sum += swellShape(kx, kz) * std::exp(-k * k * 1e-4f);
+                    }
+                }
+                const double variance = sea_.swellHeight * sea_.swellHeight / 16.0;
+                if (sum > 0) swellLevel_ = static_cast<float>(variance / (sum * dk * dk));
+            }
 
             auto& data = initial_->image().data<float>();
             std::vector<Mode> modes;

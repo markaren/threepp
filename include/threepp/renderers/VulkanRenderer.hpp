@@ -591,7 +591,7 @@ namespace threepp {
         // Negative disables and returns to the wall clock (the default).
         // Sensor pipelines should drive this with the same sim clock that
         // stamps their measurements (see extras/sensors/Sensor.hpp).
-        void setSimTime(double seconds);
+        void setSimTime(double seconds) override;
 
         // Hard restart of every temporal accumulator, on every live view: the
         // TAA history, the reprojection validity of the deferred shade's
@@ -605,7 +605,7 @@ namespace threepp {
         // Costs one frame of temporal convergence. Takes effect on the next
         // render().
         void resetTemporalHistory();
-        [[nodiscard]] double simTime() const;
+        [[nodiscard]] double simTime() const override;
 
         // Debug/audit readback of the temporal-resolve endpoints for the LAST
         // completed frame: `input` = the TAA input image (the shade → bloom →

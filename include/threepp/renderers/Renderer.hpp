@@ -168,6 +168,15 @@ namespace threepp {
         // on it).
         [[nodiscard]] virtual bool renderTargetFlipY() const { return false; }
 
+        // --- Scene clock ---
+
+        // Pins the clock of what the renderer itself animates to a simulation
+        // time in seconds, so a run can be replayed; negative (the default) is
+        // the wall clock. GLRenderer runs threepp::Ocean's waves by it,
+        // VulkanRenderer its whole frame (see there).
+        virtual void setSimTime(double seconds) { simTime_ = seconds; }
+        [[nodiscard]] virtual double simTime() const { return simTime_; }
+
         // --- Depth state ---
 
         virtual void setDepthMask(bool /*flag*/) {}
@@ -180,6 +189,7 @@ namespace threepp {
 
     protected:
         ShadowMapConfig shadowMapConfig_;
+        double simTime_ = -1.0;
     };
 
 }// namespace threepp

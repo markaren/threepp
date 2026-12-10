@@ -1,4 +1,4 @@
-// A ready-to-use FFT-displaced ocean surface for the Vulkan renderer.
+// A ready-to-use FFT-displaced ocean surface.
 //
 // Ocean is a thin convenience layer over DisplacedMesh: its create() factory
 // builds the patch mesh (DisplacedMesh::Lod: a quadtree of patches round the
@@ -8,10 +8,18 @@
 //
 //   scene->add(Ocean::create());
 //
-// The surface only animates under the Vulkan backend, which recognises any
-// DisplacedMesh (Ocean derives from it) and runs the FFT / displace / foam /
-// BLAS pipeline every frame in both deferred and path-traced modes. On other
-// renderers it is an inert flat plane wearing the water material.
+// The Vulkan renderer recognises any DisplacedMesh (Ocean derives from it) and
+// runs the FFT / displace / foam / BLAS pipeline on it every frame.
+//
+// GLRenderer draws a threepp::Water in the ocean's place: the same wind, fetch,
+// swell, wave scale and extent in the same Pierson-Moskowitz / JONSWAP sea
+// (Weather::significantWaveHeight holds for both), in the colours of the
+// ocean's material, lit by the strongest directional light, and sampleHeight
+// follows the sea it draws. It has no whitecaps or shore foam, no wakes or
+// vessel footprints (the water stands inside an open hull), no shoaling or
+// other shore behaviour, none of the crest controls, and no view from under
+// water. It assumes a level, Y-up ocean: yaw and translation are followed,
+// a tilt is not. The waves run by Renderer::setSimTime, or the wall clock.
 //
 // It is NOT tied to any "hero" object: the adaptive-density warp, the vessels'
 // footprints and the wake field all take world coordinates. Point the warp at

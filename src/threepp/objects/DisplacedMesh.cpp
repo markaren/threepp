@@ -438,6 +438,11 @@ namespace threepp {
 
     float DisplacedMesh::sampleHeight(float worldX, float worldZ,
                                       uint32_t cascadeMask) const {
+        if (standIn) {
+            float height = 0.f;
+            standIn->sampleHeights(&worldX, &worldZ, &height, 1);
+            return height;
+        }
         // Sticky opt-in: the Vulkan renderer only records the GPU→host height
         // copies (and the per-frame mirror memcpy) once something actually
         // queries the CPU wave field. First-ever call may return 0 until a
@@ -449,6 +454,10 @@ namespace threepp {
 
     void DisplacedMesh::sampleHeights(const float* x, const float* z, float* out, size_t count,
                                       uint32_t cascadeMask) const {
+        if (standIn) {
+            standIn->sampleHeights(x, z, out, count);
+            return;
+        }
         // the opt-in once, here: heightAt runs on several threads and writes nothing shared
         wantsHeightReadback = true;
         ThreadPool::shared().parallelFor(0, static_cast<int>(count), [&](int i) {

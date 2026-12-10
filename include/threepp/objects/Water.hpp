@@ -66,6 +66,9 @@ namespace threepp {
         // CPU, so the smallest ripples are left out.
         [[nodiscard]] float sampleHeight(float x, float z) const;
 
+        // sampleHeight at `count` points at once: out[i] = sampleHeight(x[i], z[i]).
+        void sampleHeights(const float* x, const float* z, float* out, size_t count) const;
+
         // A disc of water out to `radius`, fine in the middle (0.4 m) and coarser
         // outwards (about a sixtieth of the distance from the centre), laid in
         // the XY plane like a PlaneGeometry. Move the water's x and z with a

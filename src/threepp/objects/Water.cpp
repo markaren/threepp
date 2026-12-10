@@ -16,6 +16,7 @@
 #include "threepp/renderers/shaders/UniformsLib.hpp"
 #include "threepp/renderers/shaders/UniformsUtil.hpp"
 #include "threepp/utils/ScopeExit.hpp"
+#include "threepp/utils/ThreadPool.hpp"
 
 #include "WaterWaves.hpp"
 
@@ -74,6 +75,23 @@ namespace {
                                                 {"windSpeed", Uniform(6.f)},
                                                 {"windDirection", Uniform(0.f)},
                                                 {"choppiness", Uniform(0.8f)},
+                                                // The rest of WaterWaves::Sea, which only an Ocean's stand-in sets.
+                                                {"fetch", Uniform(0.f)},
+                                                {"swellHeight", Uniform(0.f)},
+                                                {"swellPeriod", Uniform(12.f)},
+                                                {"swellDirection", Uniform(0.f)},
+                                                {"swellSpread", Uniform(50.f)},
+                                                {"waveScale", Uniform(1.f)},
+                                                {"longestWave", Uniform(0.f)},
+                                                {"lightAir", Uniform(0.f)},
+                                                // Half the water's x and z in the frame boundsInverse leads
+                                                // into; zero or less is water without an edge.
+                                                {"boundsHalf", Uniform(Vector2(0.f, 0.f))},
+                                                {"boundsInverse", Uniform(Matrix4())},
+                                                // Per channel, how fast light dies in the water over "visibility".
+                                                {"absorption", Uniform(Vector3(2.4f, 0.9f, 0.7f))},
+                                                // How much of the deep colour is lost looking straight down.
+                                                {"bodyFade", Uniform(0.f)},
                                                 {"mirrorSampler", Uniform()},
                                                 {"mirrorDepth", Uniform()},
                                                 {"mirrorProjectionInverse", Uniform(Matrix4())},
@@ -143,6 +161,10 @@ namespace {
                 uniform mat4 refractionProjectionInverse;
                 uniform mat4 textureMatrix;
                 uniform float visibility;
+                uniform vec3 absorption;
+                uniform float bodyFade;
+                uniform vec2 boundsHalf;
+                uniform mat4 boundsInverse;
                 uniform float alpha;
                 uniform float distortionScale;
                 uniform highp sampler2D displacementMap0;
@@ -205,6 +227,11 @@ namespace {
                 }
 
                 void main() {
+                    // Water with an edge ends where its rest position does.
+                    if ( boundsHalf.x > 0.0 ) {
+                        vec3 local = ( boundsInverse * vec4( restPosition.x, 0.0, restPosition.y, 1.0 ) ).xyz;
+                        if ( abs( local.x ) > boundsHalf.x || abs( local.z ) > boundsHalf.y ) discard;
+                    }
                     #include <logdepthbuf_fragment>
 
                     vec3 worldToEye = eye - worldPosition.xyz;
@@ -245,7 +272,8 @@ namespace {
                     }
 
                     float shadow = getShadowMask();
-                    vec3 body = waterColor * sunColor * ( 0.35 + 0.65 * max( sunDirection.y, 0.0 ) * shadow );
+                    vec3 body = waterColor * sunColor * ( 0.35 + 0.65 * max( sunDirection.y, 0.0 ) * shadow )
+                        * ( 1.0 - bodyFade * clamp( eyeDirection.y, 0.0, 1.0 ) );
 
                     // What is seen through the surface.
                     vec3 transmitted = body;
@@ -280,7 +308,7 @@ namespace {
                             // Beer-Lambert along the way down and back to the eye,
                             // red first.
                             float path = max( length( scene ) - length( surfaceViewPosition ), 0.0 ) + max( depthBelow, 0.0 );
-                            vec3 transmittance = exp( - path / visibility * vec3( 2.4, 0.9, 0.7 ) );
+                            vec3 transmittance = exp( - path / visibility * absorption );
                             transmitted = mix( body, texture2D( refractionSampler, uv ).rgb, transmittance );
                         }
                     }
@@ -504,23 +532,47 @@ struct Water::Impl {
         water_.materials_[0] = material;
     }
 
-    // The spectrum of the wind the uniforms ask for.
+    // The spectrum of the sea the uniforms ask for.
     void updateWaves(ShaderMaterial& material) {
 
-        waves_.setWind(material.uniforms.at("windSpeed").value<float>(), material.uniforms.at("windDirection").value<float>());
+        const auto value = [&](const char* name) { return material.uniforms.at(name).value<float>(); };
+        WaterWaves::Sea sea;
+        sea.windSpeed = value("windSpeed");
+        sea.windDirection = value("windDirection");
+        sea.fetch = value("fetch");
+        sea.swellHeight = value("swellHeight");
+        sea.swellPeriod = value("swellPeriod");
+        sea.swellDirection = value("swellDirection");
+        sea.swellSpread = value("swellSpread");
+        sea.waveScale = value("waveScale");
+        sea.longestWave = value("longestWave");
+        sea.lightAir = value("lightAir") > 0.f;
+        waves_.setSea(sea);
         material.uniforms.at("waveTiles").setValue(waves_.tiles());
     }
 
-    float sampleHeight(float x, float z) {
+    void sampleHeights(const float* x, const float* z, float* out, size_t count) {
 
         const auto material = std::dynamic_pointer_cast<ShaderMaterial>(water_.material());
-        if (!material) return 0.f;
+        if (!material) {
+            std::fill(out, out + count, 0.f);
+            return;
+        }
 
         updateWaves(*material);
         Vector3 level;
         water_.getWorldPosition(level);
-        return level.y + waves_.height(x, z, material->uniforms.at("time").value<float>(),
-                                       material->uniforms.at("choppiness").value<float>());
+        const float time = material->uniforms.at("time").value<float>();
+        const float choppiness = material->uniforms.at("choppiness").value<float>();
+        const auto at = [&](size_t i) { out[i] = level.y + waves_.height(x[i], z[i], time, choppiness); };
+
+        // Each point sums a thousand waves: a hull's worth goes to the pool.
+        waves_.prepare(time);
+        if (count < 4) {
+            for (size_t i = 0; i < count; ++i) at(i);
+        } else {
+            ThreadPool::shared().parallelFor(0, static_cast<int>(count), [&](int i) { at(static_cast<size_t>(i)); });
+        }
     }
 
     // The uniforms that read this water's own render targets and cameras.
@@ -597,7 +649,14 @@ Water::Water(const std::shared_ptr<BufferGeometry>& geometry, const Water::Optio
 
 float Water::sampleHeight(float x, float z) const {
 
-    return pimpl_->sampleHeight(x, z);
+    float height = 0.f;
+    pimpl_->sampleHeights(&x, &z, &height, 1);
+    return height;
+}
+
+void Water::sampleHeights(const float* x, const float* z, float* out, size_t count) const {
+
+    pimpl_->sampleHeights(x, z, out, count);
 }
 
 std::shared_ptr<BufferGeometry> Water::seaGeometry(float radius) {
