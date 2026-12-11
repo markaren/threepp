@@ -654,6 +654,7 @@ int main(int argc, char** argv) {
     int staticScene = 0;
     int frames = 48, W = 640, H = 400;
     int ptSpp = 0;// --pt N: also path trace the view, N samples a pixel, to <out>/pt.png
+    bool countRays = false;// --rays: print the last frame's ray counts (frame_timings rays_*)
     for (int i = 1; i < argc; ++i) {
         auto val = [&](const char* f) -> const char* { return (std::strcmp(argv[i], f) == 0 && i + 1 < argc) ? argv[++i] : nullptr; };
         if (const char* s = val("--scene")) sceneName = s;
@@ -674,6 +675,7 @@ int main(int argc, char** argv) {
         else if (const char* s = val("--rr")) rayRecon = std::atoi(s);
         else if (const char* s = val("--dlss")) dlss = std::atoi(s);
         else if (const char* s = val("--time")) timeFrames = std::atoi(s);
+        else if (std::strcmp(argv[i], "--rays") == 0) countRays = true;
         else if (const char* s = val("--aa")) aa = std::atoi(s);
         else if (const char* s = val("--noviews")) noViews = std::atoi(s) != 0;
         else if (std::strcmp(argv[i], "--compare") == 0 && i + 2 < argc) { cmpA = argv[++i]; cmpB = argv[++i]; }
@@ -840,6 +842,7 @@ int main(int argc, char** argv) {
     auto fireObj = scene.getObjectByName("fire");
     auto fire = fireObj ? std::dynamic_pointer_cast<FireEffect>(fireObj->shared_from_this()) : nullptr;
 
+    if (countRays) renderer.setCountRays(true);
     for (int i = 0; i < frames; ++i) {
         const double t = i / 60.0;
         renderer.setSimTime(t);
@@ -857,6 +860,13 @@ int main(int argc, char** argv) {
             for (const auto& [name, h] : renderer.debugHashShadeImages())
                 audit << i << ' ' << name << ' ' << std::hex << h << std::dec << '\n';
         }
+    }
+
+    if (countRays) {
+        const auto t = renderer.lastFrameTimings();
+        std::printf("RAYS %s", sceneName.c_str());
+        for (const auto n : t.rays) std::printf(" %u", n);
+        std::printf(" alpha %u\n", t.shadowAlphaTests);
     }
 
     if (const char* e = std::getenv("RG_AUDIT_END")) {

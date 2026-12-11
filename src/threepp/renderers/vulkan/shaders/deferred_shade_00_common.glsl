@@ -103,18 +103,24 @@ uint rayCatSet(uint c) {
     return was;
 }
 layout(buffer_reference, scalar) buffer RayCountBuf { uint n[]; };
+// Each invocation counts into gRayCounts; main() adds them into the buffer once,
+// at the end (rayCountFlush). Every ray site used to do the subgroup aggregation
+// itself, a loop of subgroup ops inlined into hundreds of places: the driver's
+// compile paid for each one, counting or not.
+uint gRayCounts[kRayCountSlots] = uint[kRayCountSlots](0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
+bool rayCounting() { return (kRayBudget & kRayBudgetCount) != 0u && lights.rayCountAddr != uvec2(0u); }
 void rayCountSlot(uint cat) {
-    if ((kRayBudget & kRayBudgetCount) == 0u || lights.rayCountAddr == uvec2(0u)) return;
-    RayCountBuf buf = RayCountBuf(packUint2x32(lights.rayCountAddr));
-    for (;;) {
-        if (subgroupBroadcastFirst(cat) == cat) {
-            const uint n = subgroupBallotBitCount(subgroupBallot(true));
-            if (subgroupElect()) atomicAdd(buf.n[cat], n);
-            break;
-        }
-    }
+    if (rayCounting()) ++gRayCounts[cat];
 }
 void rayCount() { rayCountSlot(gRayCat); }
+void rayCountFlush() {
+    if (!rayCounting()) return;
+    RayCountBuf buf = RayCountBuf(packUint2x32(lights.rayCountAddr));
+    for (uint cat = 0u; cat < kRayCountSlots; ++cat) {
+        const uint n = subgroupAdd(gRayCounts[cat]);
+        if (subgroupElect() && n != 0u) atomicAdd(buf.n[cat], n);
+    }
+}
 
 layout(set = 0, binding = 2) uniform sampler2D  envTex;        // prefiltered PMREM mip chain
 layout(set = 0, binding = 3) uniform sampler2D  gbufNormalTex; // .xyz = n*0.5+0.5, .w = roughness (<0 = unlit)

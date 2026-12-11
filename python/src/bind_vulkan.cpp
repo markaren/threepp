@@ -2305,7 +2305,7 @@ namespace threepp_py {
                               "frame_timings (rays_sun, rays_soft_sun, rays_translucency, rays_fog, "
                               "rays_gi, rays_reflections, rays_other, rays_total) and the alpha-cutout tests "
                               "their shadow rays paid (shadow_alpha_tests). Off by default; off costs nothing, "
-                              "on adds one atomic per subgroup per query.")
+                              "on, each pixel counts its rays and adds them up once at the end.")
                 // ReSTIR DI master toggle. ON by default because it is what makes
                 // many-light and emissive-geometry scenes converge at 1 spp, and it
                 // is the path the renderer is tuned and golden-tested against. A

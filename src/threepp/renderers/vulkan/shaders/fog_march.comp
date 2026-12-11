@@ -6,6 +6,7 @@
 #extension GL_GOOGLE_include_directive : enable
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_KHR_shader_subgroup_vote : require
+#extension GL_KHR_shader_subgroup_arithmetic : require// rayCountFlush (renderer.count_rays)
 #extension GL_KHR_shader_subgroup_ballot : require
 
 // The sun's volumetric fog march (volumetricDirScatter) at HALF resolution,
@@ -87,4 +88,5 @@ void main() {
         }
     }
     imageStore(fogHalfImage, hp, vec4(fog, dist));
+    rayCountFlush();
 }
