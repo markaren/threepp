@@ -435,12 +435,11 @@ namespace threepp::vulkan {
         // to process exit (below) leaves the compile with it. The finished ones
         // are merged for the cache save.
         const bool leaveDevice = leaveDeviceAtExit_ || processExiting();
-        if (backgroundPipelines_.busy()) {
-            if (leaveDevice) {
-                THREEPP_LOG(kLogExit, Debug) << "context: a shade variant still compiling is left to process exit";
-            } else {
-                THREEPP_LOG(kLogExit, Info) << "waiting for a shade variant still compiling before destroying the device";
-            }
+        const bool leftRunning = leaveDevice && backgroundPipelines_.busy();
+        if (leftRunning) {
+            THREEPP_LOG(kLogExit, Debug) << "context: a shade variant still compiling is left to process exit";
+        } else if (backgroundPipelines_.busy()) {
+            THREEPP_LOG(kLogExit, Info) << "waiting for a shade variant still compiling before destroying the device";
         }
         backgroundPipelines_.shutdown(device_, compiledCache_, leaveDevice);
         if (device_ != VK_NULL_HANDLE) vkDeviceWaitIdle(device_);
@@ -463,8 +462,11 @@ namespace threepp::vulkan {
         if (pipelineCache_ != VK_NULL_HANDLE) {
             savePipelineCache();
             mark("pipeline cache save");
-            vkDestroyPipelineCache(device_, pipelineCache_, nullptr);
-            if (secondCache_ != VK_NULL_HANDLE) vkDestroyPipelineCache(device_, secondCache_, nullptr);
+            // A compile left running looks these two up: they stay with it.
+            if (!leftRunning) {
+                vkDestroyPipelineCache(device_, pipelineCache_, nullptr);
+                if (secondCache_ != VK_NULL_HANDLE) vkDestroyPipelineCache(device_, secondCache_, nullptr);
+            }
             if (compiledCache_ != VK_NULL_HANDLE) vkDestroyPipelineCache(device_, compiledCache_, nullptr);
             mark("pipeline cache destroy");
         }

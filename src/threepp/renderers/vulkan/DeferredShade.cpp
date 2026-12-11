@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <initializer_list>
 #include <mutex>
 #include <stdexcept>
 #include <system_error>
@@ -163,6 +164,23 @@ namespace threepp::vulkan {
             cpci.stage.pSpecializationInfo = &si;
             cpci.layout                    = layout;
             return vkCreateComputePipelines(device, cache, 1, &cpci, nullptr, out);
+        }
+
+        // The key's pipeline from the first of `caches` that serves it, without
+        // compiling: VK_NULL_HANDLE when each says a compile is needed.
+        VkPipeline servedShadePipeline(VkDevice device, VkShaderModule mod, VkPipelineLayout layout, uint32_t specMask,
+                                       uint64_t key, std::initializer_list<VkPipelineCache> caches) {
+            for (const VkPipelineCache cache : caches) {
+                VkPipeline perm = VK_NULL_HANDLE;
+                const VkResult served = createShadeComputePipeline(
+                        device, mod, layout, specMask, key, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT,
+                        cache, &perm);
+                if (served == VK_SUCCESS) return perm;
+                if (served != VK_PIPELINE_COMPILE_REQUIRED) {
+                    check(served, "vkCreateComputePipelines(deferred_shade permutation)");
+                }
+            }
+            return VK_NULL_HANDLE;
         }
 
         // The shade module and layouts, destroyed with the last holder: the
@@ -1262,9 +1280,11 @@ namespace threepp::vulkan {
     // set of ray-budget knobs it turns on.
     //
     // A compile takes about a minute. On a canvas that shows its frames a
-    // variant first needed mid-run compiles on a worker thread, and frames draw
+    // variant first needed mid-run comes from a worker thread, and frames draw
     // with the closest built kernel that can (standInCost) until it is ready; a
-    // frame none can draw waits, as a headless canvas always does.
+    // frame none can draw waits, as a headless canvas always does. The worker
+    // does the cache lookups too: under the validation layer every create call
+    // takes seconds, whatever serves it.
     VkPipeline DeferredShade::shadePipeline(uint32_t flags, bool probeGi, bool shadowMaps, uint32_t rayBudget,
                                             bool rayRecon, bool oceanChop, bool oceanCrestFoam,
                                             bool oceanWaveReflect, uint32_t oceanClimate, bool sceneBare) {
@@ -1291,13 +1311,9 @@ namespace threepp::vulkan {
         // waits for comes first.
         BackgroundPipelines& worker = ctx_.backgroundPipelines();
         if (sceneBare && ctx_.backgroundShadeCompile() && now - wantedSince_ >= kShadeTwinDelay &&
-            !findShadePipeline(general) && !hasFailed(general) && !worker.has(general) && !worker.busy()) {
-            if (const VkPipeline full = cachedShadePipeline(general)) {
-                noteShadePipeline(general, full, 0.0);
-                addShadePipeline(general, full);
-            } else if (!compileInBackground(general, "for the first rect light or emitter")) {
-                failed_.push_back(general);
-            }
+            !findShadePipeline(general) && !hasFailed(general) && !worker.has(general) && !worker.busy() &&
+            !compileInBackground(general, "for the first rect light or emitter")) {
+            failed_.push_back(general);
         }
         return pipe;
     }
@@ -1315,15 +1331,10 @@ namespace threepp::vulkan {
         if (job.state == State::Failed) reportFailed(want, job.error);
         if (job.state != State::Ready && ctx_.backgroundShadeCompile() && !hasFailed(want)) {
             if (const VkPipeline standIn = standInShadePipeline(want)) {
-                if (job.state == State::Compiling) return standIn;
-                // A cache may serve it at once; if not, it is compiled behind
-                // the stand-in.
-                if (const VkPipeline p = cachedShadePipeline(want)) {
-                    noteShadePipeline(want, p, 0.0);
-                    addShadePipeline(want, p);
-                    return p;
+                if (job.state == State::Compiling ||
+                    compileInBackground(want, "frames draw without what it adds until it is ready")) {
+                    return standIn;
                 }
-                if (compileInBackground(want, "frames draw without what it adds until it is ready")) return standIn;
             } else if (job.state == State::Compiling) {
                 // Nothing built draws this frame: wait for the compile under way
                 // rather than start it a second time.
@@ -1361,11 +1372,6 @@ namespace threepp::vulkan {
         }
         if (job.state == State::Failed) reportFailed(key, job.error);
         if (hasFailed(key)) return true;// the render thread compiles it and reports
-        if (const VkPipeline p = cachedShadePipeline(key)) {
-            noteShadePipeline(key, p, 0.0);
-            addShadePipeline(key, p);
-            return true;
-        }
         return !compileInBackground(key, "the switch waits for it");
     }
 
@@ -1394,18 +1400,25 @@ namespace threepp::vulkan {
         const VkShaderModule   mod    = shadeMod_;
         const VkPipelineLayout layout = pipeLayout_;
         const uint32_t         mask   = specMask_;
+        // The worker reads the blob and the second file's cache, which nothing
+        // merges into; this run's own compiles it gets as a copy.
+        const VkPipelineCache blob   = ctx_.pipelineCache();
+        const VkPipelineCache second = ctx_.secondCache();
         if (!ctx_.backgroundPipelines().start(
-                    device, key, shadeHandles_, [device, mod, layout, mask, key](VkPipelineCache cache) {
-                        VkPipeline perm = VK_NULL_HANDLE;
-                        check(createShadeComputePipeline(device, mod, layout, mask, key, 0, cache, &perm),
-                              "vkCreateComputePipelines(deferred_shade permutation)");
+                    device, key, shadeHandles_, ctx_.compiledCache(),
+                    [device, mod, layout, mask, key, blob, second](VkPipelineCache own) {
+                        VkPipeline perm = servedShadePipeline(device, mod, layout, mask, key, {blob, second, own});
+                        if (perm == VK_NULL_HANDLE) {
+                            check(createShadeComputePipeline(device, mod, layout, mask, key, 0, own, &perm),
+                                  "vkCreateComputePipelines(deferred_shade permutation)");
+                        }
                         return perm;
                     })) {
             return false;
         }
         pending_.push_back(key);
-        THREEPP_LOGF(kLogShade, Info, "compiling the deferred shade variant 0x%llx on a worker thread, %s",
-                     static_cast<unsigned long long>(key), why);
+        THREEPP_LOGF(kLogShade, Info, "building the deferred shade variant 0x%llx on a worker thread, %s "
+                     "(about a minute if no cache holds it)", static_cast<unsigned long long>(key), why);
         return true;
     }
 
@@ -1598,19 +1611,9 @@ namespace threepp::vulkan {
     VkPipeline DeferredShade::cachedShadePipeline(uint64_t key) const {
         if (ctx_.pipelineStatsEnabled()) return VK_NULL_HANDLE;
         // The blob, the second file, then what this run has compiled (for
-        // another view). Each serves the pipeline or says that a compile is
-        // needed.
-        for (const VkPipelineCache cache : {ctx_.pipelineCache(), ctx_.secondCache(), ctx_.compiledCache()}) {
-            VkPipeline perm = VK_NULL_HANDLE;
-            const VkResult served = createShadeComputePipeline(
-                    ctx_.device(), shadeMod_, pipeLayout_, specMask_, key,
-                    VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, cache, &perm);
-            if (served == VK_SUCCESS) return perm;
-            if (served != VK_PIPELINE_COMPILE_REQUIRED) {
-                check(served, "vkCreateComputePipelines(deferred_shade permutation)");
-            }
-        }
-        return VK_NULL_HANDLE;
+        // another view).
+        return servedShadePipeline(ctx_.device(), shadeMod_, pipeLayout_, specMask_, key,
+                                   {ctx_.pipelineCache(), ctx_.secondCache(), ctx_.compiledCache()});
     }
 
     void DeferredShade::noteShadePipeline(uint64_t key, VkPipeline perm, double ms, bool background) {

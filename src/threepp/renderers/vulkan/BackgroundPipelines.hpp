@@ -3,10 +3,10 @@
 // A driver compiles a pipeline on the thread that asks for it, and the deferred
 // shade takes about a minute: a variant first needed mid-run (a rect light, an
 // ocean feature, MSAA) froze the app for that long. start() asks on a thread of
-// its own, into a pipeline cache of its own — the run's caches are looked up and
-// merged on the render thread, so the worker touches none of them. take() hands
-// the finished pipeline to the render thread and merges that cache into the
-// run's, from which the save writes it to disk.
+// its own, with a pipeline cache of its own: a copy of the run's compiles, which
+// the render thread merges into and so a worker may not read. take() hands the
+// finished pipeline to the render thread and merges that cache back, from which
+// the save writes it to disk.
 //
 // A compile cannot be cancelled. A teardown while one runs either waits for it,
 // or leaves it to the process exit (shutdown): the thread is detached, and what
@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -36,8 +37,9 @@ namespace threepp::vulkan {
     class BackgroundPipelines {
 
     public:
-        // The compile, into `cache`. Runs on the worker: it may read only the
-        // device and what the job's `keepAlive` holds. Throws on failure.
+        // The create, into `cache`. Runs on the worker: it may read only that,
+        // the device, what the job's `keepAlive` holds and caches that nothing
+        // merges into or destroys while it runs. Throws on failure.
         using Build = std::function<VkPipeline(VkPipelineCache cache)>;
 
         enum class State { None,
@@ -62,16 +64,28 @@ namespace threepp::vulkan {
             }
         }
 
-        // Compiles `build` for `key` on a thread of its own. False when there is
-        // a job for the key already, or no thread or cache could be made.
-        bool start(VkDevice device, uint64_t key, std::shared_ptr<const void> keepAlive, Build build) {
+        // Runs `build` for `key` on a thread of its own, with a cache that starts
+        // as a copy of `seed`. False when there is a job for the key already, or
+        // no thread or cache could be made.
+        bool start(VkDevice device, uint64_t key, std::shared_ptr<const void> keepAlive, VkPipelineCache seed,
+                   Build build) {
             if (find(key) != jobs_.end()) return false;
             auto job       = std::make_shared<Job>();
             job->key       = key;
             job->keepAlive = std::move(keepAlive);
             job->build     = std::move(build);
+            std::vector<char> data;
+            std::size_t size = 0;
+            if (seed != VK_NULL_HANDLE && vkGetPipelineCacheData(device, seed, &size, nullptr) == VK_SUCCESS) {
+                data.resize(size);
+                // VK_INCOMPLETE (it grew meanwhile) leaves a usable prefix.
+                if (vkGetPipelineCacheData(device, seed, &size, data.data()) < 0) size = 0;
+                data.resize(size);
+            }
             VkPipelineCacheCreateInfo ci{};
-            ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+            ci.sType           = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+            ci.initialDataSize = data.size();
+            ci.pInitialData    = data.data();
             if (vkCreatePipelineCache(device, &ci, nullptr, &job->cache) != VK_SUCCESS) return false;
             jobs_.reserve(jobs_.size() + 1u);
             try {
