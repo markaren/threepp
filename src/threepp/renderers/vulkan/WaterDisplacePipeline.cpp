@@ -64,8 +64,8 @@ namespace threepp::vulkan {
         check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &pipelineLayout_),
               "vkCreatePipelineLayout(displace)");
 
-        pipeline_ = createComputePipeline(ctx_.device(), ctx_.pipelineCache(), pipelineLayout_, kWaterDisplaceCompSpv,
-                                          sizeof(kWaterDisplaceCompSpv), "displace");
+        queueComputePipeline(ctx_, pipeline_, pipelineLayout_, kWaterDisplaceCompSpv,
+                             sizeof(kWaterDisplaceCompSpv), "displace");
 
         // Pool sized for up to kMaxOceans DisplacedMesh instances at once.
         // No FREE_DESCRIPTOR_SET_BIT: sets are released when the pool is

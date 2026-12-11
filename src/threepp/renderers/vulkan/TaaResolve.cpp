@@ -239,8 +239,8 @@ namespace threepp::vulkan {
         check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &pipelineLayout_),
               "vkCreatePipelineLayout(taa)");
 
-        pipeline_ = createComputePipeline(ctx_.device(), ctx_.pipelineCache(), pipelineLayout_, kTaaResolveCompSpv,
-                                          sizeof(kTaaResolveCompSpv), "taa");
+        queueComputePipeline(ctx_, pipeline_, pipelineLayout_, kTaaResolveCompSpv,
+                             sizeof(kTaaResolveCompSpv), "taa");
 
         // ── RCAS sharpen pipeline: sampled resolved @0, storage swapchain @1;
         //    16-byte PC (width, height, amount, pad). ──────────────────────
@@ -274,8 +274,8 @@ namespace threepp::vulkan {
             check(vkCreatePipelineLayout(ctx_.device(), &rplci, nullptr, &rcasPipeLayout_),
                   "vkCreatePipelineLayout(rcas)");
 
-            rcasPipe_ = createComputePipeline(ctx_.device(), ctx_.pipelineCache(), rcasPipeLayout_, kRcasCompSpv,
-                                              sizeof(kRcasCompSpv), "rcas");
+            queueComputePipeline(ctx_, rcasPipe_, rcasPipeLayout_, kRcasCompSpv,
+                                 sizeof(kRcasCompSpv), "rcas");
         }
 
         // ── Motion blur pipelines (McGuire 2012). TileMax shares the RCAS
@@ -296,9 +296,9 @@ namespace threepp::vulkan {
             check(vkCreatePipelineLayout(ctx_.device(), &tplci, nullptr, &tilemaxPipeLayout_),
                   "vkCreatePipelineLayout(mblur.tilemax)");
 
-            tilemaxPipe_ = createComputePipeline(ctx_.device(), ctx_.pipelineCache(), tilemaxPipeLayout_,
-                                                 kMotionTilemaxCompSpv, sizeof(kMotionTilemaxCompSpv),
-                                                 "mblur.tilemax");
+            queueComputePipeline(ctx_, tilemaxPipe_, tilemaxPipeLayout_,
+                                 kMotionTilemaxCompSpv, sizeof(kMotionTilemaxCompSpv),
+                                 "mblur.tilemax");
 
             VkDescriptorSetLayoutBinding mb[4]{};
             for (int i = 0; i < 3; ++i) {
@@ -331,8 +331,8 @@ namespace threepp::vulkan {
             check(vkCreatePipelineLayout(ctx_.device(), &mplci, nullptr, &mblurPipeLayout_),
                   "vkCreatePipelineLayout(mblur)");
 
-            mblurPipe_ = createComputePipeline(ctx_.device(), ctx_.pipelineCache(), mblurPipeLayout_,
-                                               kMotionBlurCompSpv, sizeof(kMotionBlurCompSpv), "mblur");
+            queueComputePipeline(ctx_, mblurPipe_, mblurPipeLayout_,
+                                 kMotionBlurCompSpv, sizeof(kMotionBlurCompSpv), "mblur");
         }
     }
 

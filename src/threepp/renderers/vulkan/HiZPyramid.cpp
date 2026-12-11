@@ -97,8 +97,8 @@ namespace threepp::vulkan {
         check(vkCreatePipelineLayout(d, &plci, nullptr, &pipeLayout_),
               "vkCreatePipelineLayout(hiz)");
 
-        pipe_ = createComputePipeline(d, ctx_.pipelineCache(), pipeLayout_, kHizBuildCompSpv,
-                                      sizeof(kHizBuildCompSpv), "hiz_build");
+        queueComputePipeline(ctx_, pipe_, pipeLayout_, kHizBuildCompSpv,
+                             sizeof(kHizBuildCompSpv), "hiz_build");
     }
 
     void HiZPyramid::resize(VkExtent2D extent, const VkImageView* depthViews,

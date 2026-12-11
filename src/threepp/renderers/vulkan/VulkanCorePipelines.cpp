@@ -25,6 +25,8 @@
 #include "threepp/renderers/vulkan/shaders/particle.frag.spv.h"
 #include "threepp/renderers/vulkan/shaders/sprite3d.vert.spv.h"
 
+#include <future>
+
 namespace threepp {
 
 void VulkanRenderer::Impl::clearGbufImages() {
@@ -1327,10 +1329,6 @@ void VulkanRenderer::Impl::createRasterGbufPipeline() {
             gpciInd.pStages           = stagesInd;
             gpciInd.pVertexInputState = &viInd;
 
-            check(vkCreateGraphicsPipelines(ctx->device(), ctx->pipelineCache(), 1, &gpciInd, nullptr,
-                                            &rasterGbufIndirectPipeline),
-                  "vkCreateGraphicsPipelines(rasterGbufIndirect)");
-
             // Virtualized geometry: the same vertex shader compiled with CLUSTER_MODE: the draw is a compacted triangle
             // list (ClusterPass), and from the triangle on the shader is the one above.
             VkShaderModule vertClusterModule = createShaderModule(ctx->device(), kGbufferIndirectClusterVertSpv, sizeof(kGbufferIndirectClusterVertSpv), "vkCreateShaderModule(gbuffer_indirect.vert CLUSTER_MODE)");
@@ -1338,10 +1336,6 @@ void VulkanRenderer::Impl::createRasterGbufPipeline() {
             stagesCluster[0].module = vertClusterModule;
             VkGraphicsPipelineCreateInfo gpciCluster = gpciInd;
             gpciCluster.pStages = stagesCluster;
-            check(vkCreateGraphicsPipelines(ctx->device(), ctx->pipelineCache(), 1, &gpciCluster, nullptr,
-                                            &rasterGbufClusterPipeline),
-                  "vkCreateGraphicsPipelines(rasterGbufCluster)");
-            vkDestroyShaderModule(ctx->device(), vertClusterModule, nullptr);
 
             // Decal variant (same shaders/layout/render pass): blend-decal
             // meshes (MaterialDesc.alphaCutoff == -2) draw AFTER the opaque
@@ -1384,9 +1378,6 @@ void VulkanRenderer::Impl::createRasterGbufPipeline() {
             gpciDecal.pStages            = stagesDecal;
             gpciDecal.pDepthStencilState = &dsDecal;
             gpciDecal.pColorBlendState   = &cbDecal;
-            check(vkCreateGraphicsPipelines(ctx->device(), ctx->pipelineCache(), 1, &gpciDecal, nullptr,
-                                            &rasterGbufDecalPipeline),
-                  "vkCreateGraphicsPipelines(rasterGbufDecal)");
 
             // ParticleField variant: same render pass, layout, fragment stage
             // and depth/blend state as the indirect pipeline — only the vertex
@@ -1398,11 +1389,28 @@ void VulkanRenderer::Impl::createRasterGbufPipeline() {
             stagesPf[0].module = vertPfModule;
             VkGraphicsPipelineCreateInfo gpciPf = gpciInd;
             gpciPf.pStages = stagesPf;
-            check(vkCreateGraphicsPipelines(ctx->device(), ctx->pipelineCache(), 1, &gpciPf, nullptr,
-                                            &rasterGbufParticlePipeline),
-                  "vkCreateGraphicsPipelines(rasterGbufParticle)");
-            vkDestroyShaderModule(ctx->device(), vertPfModule, nullptr);
 
+            // The four compile side by side (a driver compiles a pipeline on the
+            // thread that asks for it); everything they read lives to the end
+            // of this function.
+            const auto build = [&](const VkGraphicsPipelineCreateInfo& ci, VkPipeline& out) {
+                return vkCreateGraphicsPipelines(ctx->device(), ctx->pipelineCache(), 1, &ci, nullptr, &out);
+            };
+            const auto policy = vulkan::kThreadedPipelineBuilds ? std::launch::async : std::launch::deferred;
+            auto cluster  = std::async(policy, [&] { return build(gpciCluster, rasterGbufClusterPipeline); });
+            auto decal    = std::async(policy, [&] { return build(gpciDecal, rasterGbufDecalPipeline); });
+            auto particle = std::async(policy, [&] { return build(gpciPf, rasterGbufParticlePipeline); });
+            const VkResult indirect = build(gpciInd, rasterGbufIndirectPipeline);
+            const VkResult clusterResult  = cluster.get();
+            const VkResult decalResult    = decal.get();
+            const VkResult particleResult = particle.get();
+            check(indirect, "vkCreateGraphicsPipelines(rasterGbufIndirect)");
+            check(clusterResult, "vkCreateGraphicsPipelines(rasterGbufCluster)");
+            check(decalResult, "vkCreateGraphicsPipelines(rasterGbufDecal)");
+            check(particleResult, "vkCreateGraphicsPipelines(rasterGbufParticle)");
+
+            vkDestroyShaderModule(ctx->device(), vertClusterModule, nullptr);
+            vkDestroyShaderModule(ctx->device(), vertPfModule, nullptr);
             vkDestroyShaderModule(ctx->device(), vertIndirectModule, nullptr);
             vkDestroyShaderModule(ctx->device(), fragIndModule, nullptr);
         }

@@ -100,6 +100,23 @@ namespace threepp::vulkan {
         return pipe;
     }
 
+    void queueComputePipeline(VulkanContext& ctx, VkPipeline& out, VkPipelineLayout layout, const uint32_t* spv,
+                              size_t spvBytes, const char* what) {
+        ctx.pipelineJobs().add(out, [device = ctx.device(), cache = ctx.pipelineCache(), layout, spv, spvBytes,
+                                     name = std::string(what)] {
+            return createComputePipeline(device, cache, layout, spv, spvBytes, name.c_str());
+        });
+    }
+
+    void queueComputePipeline(VulkanContext& ctx, VkPipeline& out, VkPipelineLayout layout,
+                              std::vector<uint32_t> words, const char* what) {
+        ctx.pipelineJobs().add(out, [device = ctx.device(), cache = ctx.pipelineCache(), layout,
+                                     words = std::move(words), name = std::string(what)] {
+            return createComputePipeline(device, cache, layout, words.data(), words.size() * sizeof(uint32_t),
+                                         name.c_str());
+        });
+    }
+
     namespace {
         // The live-buffer registry behind forEachLiveBuffer (memory dump only).
         bool registryOn() {

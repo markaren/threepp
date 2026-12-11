@@ -374,7 +374,6 @@ namespace threepp::vulkan {
         check(vkCreatePipelineLayout(d, &plci, nullptr, &pipeLayout_),
               "vkCreatePipelineLayout(splat)");
 
-        VkPipelineCache cache = ctx_.pipelineCache();
         // Render-graph declaration (declare): what the frame pipelines use of
         // their shared set, readonly/writeonly merged across them.
         refl_.clear();
@@ -395,26 +394,26 @@ namespace threepp::vulkan {
                 if (!found) refl_.push_back(x);
             }
         }
-        projectPipe_  = createComputePipeline(d, cache, pipeLayout_, kSplatProjectCompSpv,
-                                              sizeof(kSplatProjectCompSpv), "splat_project");
-        scanPipe_     = createComputePipeline(d, cache, pipeLayout_, kSplatScanCompSpv, sizeof(kSplatScanCompSpv),
-                                              "splat_scan");
-        scanAddPipe_  = createComputePipeline(d, cache, pipeLayout_, kSplatScanAddCompSpv,
-                                              sizeof(kSplatScanAddCompSpv), "splat_scan_add");
-        expandPipe_   = createComputePipeline(d, cache, pipeLayout_, kSplatExpandCompSpv, sizeof(kSplatExpandCompSpv),
-                                              "splat_expand");
-        indirectPipe_ = createComputePipeline(d, cache, pipeLayout_, kSplatIndirectCompSpv,
-                                              sizeof(kSplatIndirectCompSpv), "splat_indirect");
-        histPipe_     = createComputePipeline(d, cache, pipeLayout_, kSplatRadixHistCompSpv,
-                                              sizeof(kSplatRadixHistCompSpv), "splat_radix_hist");
-        scatterPipe_  = createComputePipeline(d, cache, pipeLayout_, kSplatRadixScatterCompSpv,
-                                              sizeof(kSplatRadixScatterCompSpv), "splat_radix_scatter");
-        rangePipe_    = createComputePipeline(d, cache, pipeLayout_, kSplatRangeCompSpv, sizeof(kSplatRangeCompSpv),
-                                              "splat_range");
-        rasterPipe_   = createComputePipeline(d, cache, pipeLayout_, kSplatRasterCompSpv, sizeof(kSplatRasterCompSpv),
-                                              "splat_raster");
-        checksumPipe_ = createComputePipeline(d, cache, pipeLayout_, kSplatChecksumCompSpv,
-                                              sizeof(kSplatChecksumCompSpv), "splat_checksum");
+        queueComputePipeline(ctx_, projectPipe_, pipeLayout_, kSplatProjectCompSpv,
+                             sizeof(kSplatProjectCompSpv), "splat_project");
+        queueComputePipeline(ctx_, scanPipe_, pipeLayout_, kSplatScanCompSpv, sizeof(kSplatScanCompSpv),
+                             "splat_scan");
+        queueComputePipeline(ctx_, scanAddPipe_, pipeLayout_, kSplatScanAddCompSpv,
+                             sizeof(kSplatScanAddCompSpv), "splat_scan_add");
+        queueComputePipeline(ctx_, expandPipe_, pipeLayout_, kSplatExpandCompSpv, sizeof(kSplatExpandCompSpv),
+                             "splat_expand");
+        queueComputePipeline(ctx_, indirectPipe_, pipeLayout_, kSplatIndirectCompSpv,
+                             sizeof(kSplatIndirectCompSpv), "splat_indirect");
+        queueComputePipeline(ctx_, histPipe_, pipeLayout_, kSplatRadixHistCompSpv,
+                             sizeof(kSplatRadixHistCompSpv), "splat_radix_hist");
+        queueComputePipeline(ctx_, scatterPipe_, pipeLayout_, kSplatRadixScatterCompSpv,
+                             sizeof(kSplatRadixScatterCompSpv), "splat_radix_scatter");
+        queueComputePipeline(ctx_, rangePipe_, pipeLayout_, kSplatRangeCompSpv, sizeof(kSplatRangeCompSpv),
+                             "splat_range");
+        queueComputePipeline(ctx_, rasterPipe_, pipeLayout_, kSplatRasterCompSpv, sizeof(kSplatRasterCompSpv),
+                             "splat_raster");
+        queueComputePipeline(ctx_, checksumPipe_, pipeLayout_, kSplatChecksumCompSpv,
+                             sizeof(kSplatChecksumCompSpv), "splat_checksum");
 
         // ── the volume bake's own layout ─────────────────────────────────────
         // Four bindings, none of them one the frame binds. Under
@@ -451,10 +450,10 @@ namespace threepp::vulkan {
         check(vkCreatePipelineLayout(d, &bplci, nullptr, &bakePipeLayout_),
               "vkCreatePipelineLayout(splat bake)");
 
-        bakeScatterPipe_ = createComputePipeline(d, cache, bakePipeLayout_, kSplatBakeScatterCompSpv,
-                                                 sizeof(kSplatBakeScatterCompSpv), "splat_bake_scatter");
-        bakeResolvePipe_ = createComputePipeline(d, cache, bakePipeLayout_, kSplatBakeResolveCompSpv,
-                                                 sizeof(kSplatBakeResolveCompSpv), "splat_bake_resolve");
+        queueComputePipeline(ctx_, bakeScatterPipe_, bakePipeLayout_, kSplatBakeScatterCompSpv,
+                             sizeof(kSplatBakeScatterCompSpv), "splat_bake_scatter");
+        queueComputePipeline(ctx_, bakeResolvePipe_, bakePipeLayout_, kSplatBakeResolveCompSpv,
+                             sizeof(kSplatBakeResolveCompSpv), "splat_bake_resolve");
     }
 
     void SplatPass::createDescriptorPool() {

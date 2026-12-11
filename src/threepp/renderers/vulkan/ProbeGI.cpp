@@ -240,8 +240,8 @@ namespace threepp::vulkan {
               "vkCreatePipelineLayout(probeGI)");
 
         refl_ = reflectSpirvBindings(kProbeUpdateCompSpv);
-        pipe_ = createComputePipeline(d, ctx_.pipelineCache(), pipeLayout_, kProbeUpdateCompSpv,
-                                      sizeof(kProbeUpdateCompSpv), "probe_update");
+        queueComputePipeline(ctx_, pipe_, pipeLayout_, kProbeUpdateCompSpv,
+                             sizeof(kProbeUpdateCompSpv), "probe_update");
     }
 
     void ProbeGI::createDescriptorPool() {

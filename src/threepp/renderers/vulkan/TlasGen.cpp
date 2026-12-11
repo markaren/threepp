@@ -71,8 +71,8 @@ namespace threepp::vulkan {
         plci.pPushConstantRanges    = &pc;
         check(vkCreatePipelineLayout(d, &plci, nullptr, &pipeLayout_), "vkCreatePipelineLayout(tlas_gen)");
 
-        pipe_ = createComputePipeline(d, ctx_.pipelineCache(), pipeLayout_, kTlasGenCompSpv, sizeof(kTlasGenCompSpv),
-                                      "tlas_gen");
+        queueComputePipeline(ctx_, pipe_, pipeLayout_, kTlasGenCompSpv, sizeof(kTlasGenCompSpv),
+                             "tlas_gen");
 
         VkDescriptorPoolSize size{};
         size.type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;

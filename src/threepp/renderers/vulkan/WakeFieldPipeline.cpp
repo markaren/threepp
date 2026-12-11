@@ -214,11 +214,9 @@ namespace threepp::vulkan {
         // (with it on, the backend's own pass finds them decorated and adds
         // nothing).
         template<size_t N>
-        VkPipeline createFieldPipeline(VulkanContext& ctx, VkPipelineLayout layout, const uint32_t (&spv)[N],
-                                       const char* what) {
-            const std::vector<uint32_t> words = addNoContraction(spv);
-            return createComputePipeline(ctx.device(), ctx.pipelineCache(), layout, words.data(),
-                                         words.size() * sizeof(uint32_t), what);
+        void queueFieldPipeline(VulkanContext& ctx, VkPipeline& out, VkPipelineLayout layout,
+                                const uint32_t (&spv)[N], const char* what) {
+            queueComputePipeline(ctx, out, layout, addNoContraction(spv), what);
         }
 
     }// namespace
@@ -291,7 +289,7 @@ namespace threepp::vulkan {
             plci.pPushConstantRanges    = &pcr;
             check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &pipelineLayout_),
                   "vkCreatePipelineLayout(wakeField)");
-            pipeline_ = createFieldPipeline(ctx_, pipelineLayout_, kWakeFieldCompSpv, "wakeField");
+            queueFieldPipeline(ctx_, pipeline_, pipelineLayout_, kWakeFieldCompSpv, "wakeField");
         }
 
         // wake_ripple.comp. Bindings: 0 = the spectra (array), 1 = the patch's
@@ -319,7 +317,7 @@ namespace threepp::vulkan {
             plci.pPushConstantRanges    = &pcr;
             check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &ripplePipelineLayout_),
                   "vkCreatePipelineLayout(wakeRipple)");
-            ripplePipeline_ = createFieldPipeline(ctx_, ripplePipelineLayout_, kWakeRippleCompSpv, "wakeRipple");
+            queueFieldPipeline(ctx_, ripplePipeline_, ripplePipelineLayout_, kWakeRippleCompSpv, "wakeRipple");
         }
 
         // wake_tiles.comp: a producer's tiles, all through buffer addresses.
@@ -333,7 +331,7 @@ namespace threepp::vulkan {
             plci.pPushConstantRanges    = &tr;
             check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &tilesPipelineLayout_),
                   "vkCreatePipelineLayout(wakeTiles)");
-            tilesPipeline_ = createFieldPipeline(ctx_, tilesPipelineLayout_, kWakeTilesCompSpv, "wakeTiles");
+            queueFieldPipeline(ctx_, tilesPipeline_, tilesPipelineLayout_, kWakeTilesCompSpv, "wakeTiles");
         }
 
         // An ocean: three sets for the field (one per dispatch of a step) and
@@ -432,11 +430,11 @@ namespace threepp::vulkan {
         captureDsLayout_   = setLayout({VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kStorage, kStorage},
                                        "vkCreateDescriptorSetLayout(shoreCapture)");
         capturePipeLayout_ = pipeLayout(&captureDsLayout_, 1, sizeof(ShoreCapturePush), "vkCreatePipelineLayout(shoreCapture)");
-        capturePipeline_   = createFieldPipeline(ctx_, capturePipeLayout_, kShoreCaptureCompSpv, "shoreCapture");
+        queueFieldPipeline(ctx_, capturePipeline_, capturePipeLayout_, kShoreCaptureCompSpv, "shoreCapture");
         // shore_jfa.comp: seeds in, seeds out, the map.
         jfaDsLayout_   = setLayout({kStorage, kStorage, kStorage}, "vkCreateDescriptorSetLayout(shoreJfa)");
         jfaPipeLayout_ = pipeLayout(&jfaDsLayout_, 1, sizeof(ShoreJfaPush), "vkCreatePipelineLayout(shoreJfa)");
-        jfaPipeline_   = createFieldPipeline(ctx_, jfaPipeLayout_, kShoreJfaCompSpv, "shoreJfa");
+        queueFieldPipeline(ctx_, jfaPipeline_, jfaPipeLayout_, kShoreJfaCompSpv, "shoreJfa");
         // shore_source.comp's own set (its set 1; set 0 is the ocean's displace
         // set, whose layout it is made with on first use): the map (sampled),
         // the field's state and flow, the parcels' last surface.
@@ -444,7 +442,7 @@ namespace threepp::vulkan {
                                     "vkCreateDescriptorSetLayout(shoreSource)");
         // shore_refract.comp: the bend, everything through buffer addresses.
         refractPipeLayout_ = pipeLayout(nullptr, 0, sizeof(ShoreRefractPush), "vkCreatePipelineLayout(shoreRefract)");
-        refractPipeline_   = createFieldPipeline(ctx_, refractPipeLayout_, kShoreRefractCompSpv, "shoreRefract");
+        queueFieldPipeline(ctx_, refractPipeline_, refractPipeLayout_, kShoreRefractCompSpv, "shoreRefract");
 
         // An ocean: a capture set a frame in flight, two flood sets, a source set.
         std::array<VkDescriptorPoolSize, 3> ps{};
@@ -1316,7 +1314,7 @@ namespace threepp::vulkan {
             plci.pPushConstantRanges    = &pcr;
             check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &sourcePipeLayout_),
                   "vkCreatePipelineLayout(shoreSource)");
-            sourcePipeline_ = createFieldPipeline(ctx_, sourcePipeLayout_, kShoreSourceCompSpv, "shoreSource");
+            queueFieldPipeline(ctx_, sourcePipeline_, sourcePipeLayout_, kShoreSourceCompSpv, "shoreSource");
             sourceDisplaceLayout_ = in.displaceLayout;
         }
 

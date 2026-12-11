@@ -55,8 +55,8 @@ namespace threepp::vulkan {
         check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &pipelineLayout_),
               "vkCreatePipelineLayout(tetSkinning)");
 
-        pipeline_ = createComputePipeline(ctx_.device(), ctx_.pipelineCache(), pipelineLayout_, kTetSkinningCompSpv,
-                                          sizeof(kTetSkinningCompSpv), "tetSkinning");
+        queueComputePipeline(ctx_, pipeline_, pipelineLayout_, kTetSkinningCompSpv,
+                             sizeof(kTetSkinningCompSpv), "tetSkinning");
 
         // Descriptor pool sized for up to kMaxTetMeshes meshes, kPosSlots sets
         // each (one per tet-position ring slot). FREE_DESCRIPTOR_SET_BIT

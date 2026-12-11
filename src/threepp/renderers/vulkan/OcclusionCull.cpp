@@ -142,8 +142,8 @@ namespace threepp::vulkan {
         check(vkCreatePipelineLayout(d, &plci, nullptr, &pipeLayout_),
               "vkCreatePipelineLayout(occl)");
 
-        pipe_ = createComputePipeline(d, ctx_.pipelineCache(), pipeLayout_, kOcclCullCompSpv,
-                                      sizeof(kOcclCullCompSpv), "occl_cull");
+        queueComputePipeline(ctx_, pipe_, pipeLayout_, kOcclCullCompSpv,
+                             sizeof(kOcclCullCompSpv), "occl_cull");
 
         VkDescriptorPoolSize sizes[3]{};
         sizes[0].type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;

@@ -170,8 +170,8 @@ namespace threepp::vulkan {
         check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &pipeLayout_),
               "vkCreatePipelineLayout(sensorPass)");
 
-        pipe_ = createComputePipeline(ctx_.device(), ctx_.pipelineCache(), pipeLayout_, kSensorImageCompSpv,
-                                      sizeof(kSensorImageCompSpv), "sensorPass");
+        queueComputePipeline(ctx_, pipe_, pipeLayout_, kSensorImageCompSpv,
+                             sizeof(kSensorImageCompSpv), "sensorPass");
     }
 
     void SensorPass::createDescriptorPool() {

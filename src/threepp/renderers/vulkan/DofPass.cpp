@@ -164,14 +164,14 @@ namespace threepp::vulkan {
         makeLayout({S, S, I, I},    16, gatherLayout_, gatherPipeLayout_);  // half, tiles → far, near
         makeLayout({U, S, S, S, I}, 48, combineLayout_, combinePipeLayout_);// cam, depth, far, near → scene
 
-        cocPipe_     = createComputePipeline(d, ctx_.pipelineCache(), cocPipeLayout_, kDofCocCompSpv,
-                                             sizeof(kDofCocCompSpv), "dof_coc");
-        tilePipe_    = createComputePipeline(d, ctx_.pipelineCache(), tilePipeLayout_, kDofTileCompSpv,
-                                             sizeof(kDofTileCompSpv), "dof_tile");
-        gatherPipe_  = createComputePipeline(d, ctx_.pipelineCache(), gatherPipeLayout_, kDofGatherCompSpv,
-                                             sizeof(kDofGatherCompSpv), "dof_gather");
-        combinePipe_ = createComputePipeline(d, ctx_.pipelineCache(), combinePipeLayout_, kDofCombineCompSpv,
-                                             sizeof(kDofCombineCompSpv), "dof_combine");
+        queueComputePipeline(ctx_, cocPipe_, cocPipeLayout_, kDofCocCompSpv,
+                             sizeof(kDofCocCompSpv), "dof_coc");
+        queueComputePipeline(ctx_, tilePipe_, tilePipeLayout_, kDofTileCompSpv,
+                             sizeof(kDofTileCompSpv), "dof_tile");
+        queueComputePipeline(ctx_, gatherPipe_, gatherPipeLayout_, kDofGatherCompSpv,
+                             sizeof(kDofGatherCompSpv), "dof_gather");
+        queueComputePipeline(ctx_, combinePipe_, combinePipeLayout_, kDofCombineCompSpv,
+                             sizeof(kDofCombineCompSpv), "dof_combine");
     }
 
     void DofPass::createDescriptorPool() {

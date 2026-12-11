@@ -69,14 +69,14 @@ namespace threepp::vulkan {
         plci.pPushConstantRanges    = &pc;
         check(vkCreatePipelineLayout(d, &plci, nullptr, &pipeLayout_), what("vkCreatePipelineLayout").c_str());
 
-        downPipe_ = createComputePipeline(d, ctx_.pipelineCache(), pipeLayout_, kBloomDownCompSpv,
-                                          sizeof(kBloomDownCompSpv), (label_ + "_down").c_str());
-        upPipe_   = createComputePipeline(d, ctx_.pipelineCache(), pipeLayout_, kBloomUpCompSpv,
-                                          sizeof(kBloomUpCompSpv), (label_ + "_up").c_str());
+        queueComputePipeline(ctx_, downPipe_, pipeLayout_, kBloomDownCompSpv,
+                             sizeof(kBloomDownCompSpv), (label_ + "_down").c_str());
+        queueComputePipeline(ctx_, upPipe_, pipeLayout_, kBloomUpCompSpv,
+                             sizeof(kBloomUpCompSpv), (label_ + "_up").c_str());
 
         if (withSource)
-            sourcePipe_ = createComputePipeline(d, ctx_.pipelineCache(), pipeLayout_, kBloomSourceCompSpv,
-                                                sizeof(kBloomSourceCompSpv), (label_ + "_source").c_str());
+            queueComputePipeline(ctx_, sourcePipe_, pipeLayout_, kBloomSourceCompSpv,
+                                 sizeof(kBloomSourceCompSpv), (label_ + "_source").c_str());
 
         const uint32_t perChain   = framesInFlight_ * maxLevels_;
         const uint32_t sourceSets = withSource ? framesInFlight_ : 0u;
