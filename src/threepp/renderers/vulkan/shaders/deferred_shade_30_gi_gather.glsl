@@ -288,112 +288,122 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         lit += evalLight(N, V, L, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
                * lights.dirLights[i].color * (vis * caus * leg);
     }
-    for (uint i = 0u; !gSkipAnalyticDirect && !cellLights && !allLamps && i < lights.pointCount; ++i) {
-        if (pickOne && (lights.dirCount + i) != pickIdx) continue;
-        vec3        toL  = lights.pointLights[i].position - P;
-        const float dist = length(toL);
-        if (dist < 1e-4) continue;
-        toL /= dist;
-        if (dot(N, toL) <= 0.0 && !skinReaches(toL)) continue;
-        // Attenuation and the range window BEFORE the shadow ray, as the
-        // cell-list loop below and giHitDirect do it: a lamp past its range
-        // contributes exactly zero, so its ray is never traced.
-        const float decay = lights.pointLights[i].decay;
-        float atten = 1.0 / max(distFalloff(dist, decay), 0.01);
-        const float range = lights.pointLights[i].range;
-        if (range > 0.0) {
-            const float t  = dist / range;
-            const float t4 = t * t * t * t;
-            const float wnd = max(1.0 - t4, 0.0);
-            atten *= wnd * wnd;
-        }
-        if (atten <= 0.0) continue;
-        const float smV = (kSM && doShadows && !cheapHit)
-                ? smLampVis(lights.pointLights[i].shadowSlot, false, P, N, lights.pointLights[i].position,
-                            vec2(gl_GlobalInvocationID.xy)) : -1.0;
-        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(skinWrapOrigin(shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * wPick;
-        if (vis <= 0.0) continue;
-        lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
-               * lights.pointLights[i].color * atten * vis;
-    }
-    for (uint i = 0u; !gSkipAnalyticDirect && !cellLights && !allLamps && i < lights.spotCount; ++i) {
-        if (pickOne && (lights.dirCount + lights.pointCount + i) != pickIdx) continue;
-        vec3        toL  = lights.spotLights[i].position - P;
-        const float dist = length(toL);
-        if (dist < 1e-4) continue;
-        toL /= dist;
-        if (dot(N, toL) <= 0.0 && !skinReaches(toL)) continue;
-        const float spotCos   = dot(-toL, lights.spotLights[i].direction);
-        const float spotAtten = smoothstep(lights.spotLights[i].cosAngleOuter,
-                                           lights.spotLights[i].cosAngleInner, spotCos);
-        if (spotAtten <= 0.0) continue;
-        const float decay = lights.spotLights[i].decay;
-        float atten = 1.0 / max(distFalloff(dist, decay), 0.01);
-        const float range = lights.spotLights[i].range;
-        if (range > 0.0) {
-            const float t  = dist / range;
-            const float t4 = t * t * t * t;
-            const float wnd = max(1.0 - t4, 0.0);
-            atten *= wnd * wnd;
-        }
-        atten *= spotAtten;
-        if (atten <= 0.0) continue;// past the range window: no ray for a zero term
-        const float smV = (kSM && doShadows && !cheapHit)
-                ? smLampVis(lights.spotLights[i].shadowSlot, true, P, N, lights.spotLights[i].position,
-                            vec2(gl_GlobalInvocationID.xy)) : -1.0;
-        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(skinWrapOrigin(shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * wPick;
-        if (vis <= 0.0) continue;
-        lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
-               * lights.spotLights[i].color * atten * vis;
-    }
-    // The same two loops over the cell's unified records (a point light carries
-    // the cone sentinel, its spotAtten is exactly 1). One shadow ray for a
-    // light that reaches the point, none for one that does not. The records
-    // are a screen cell's, or (allLamps) the lamps of the hit's selection, or
-    // a sharp hit's lamp-grid record (kNoLampCell: the buffer itself is
-    // walked).
+    // The UBO's point and spot lamps, then the cell's unified records (a point
+    // light there carries the cone sentinel, its spotAtten is exactly 1; the
+    // records are a screen cell's, or (allLamps) the lamps of the hit's
+    // selection, or a sharp hit's lamp-grid record, kNoLampCell: the buffer
+    // itself is walked). One shadow ray for a light that reaches the point,
+    // none for one that does not. One loop over all three, so one shadow ray,
+    // one shadow-map tap and one lobe in the code: each inline ray-query site
+    // costs the driver's compile on its own, and this function is inlined nine
+    // times.
     const uint lampCell  = gridLamps ? lampGridCell(P) : kNoLampCell;
     const uint cellCount = selLamps ? 4u
                          : pc.clusterLightCount == 0u ? 0u
                          : cellLights ? min(clusterGrid[gHitClusterCell], kClusterMaxPerCell)
                          : gridLamps ? lampListCount(lampCell) : 0u;
-    for (uint ci = 0u; ci < cellCount; ++ci) {
-        uint  li    = ci;
-        float wLamp = 1.0;
-        if (selLamps) {
-            if (sel.comp[ci] <= 0.0 || sel.idx[ci] < lights.dirCount) continue;
-            li    = min(sel.idx[ci] - lights.dirCount, pc.clusterLightCount - 1u);
-            wLamp = sel.comp[ci];
-        } else if (cellLights) {
-            li = min(clusterGrid[gHitClusterCell + 1u + ci], pc.clusterLightCount - 1u);
-        } else if (gridLamps) {
-            li = lampListAt(lampCell, ci);
+    const bool uboLamps = !gSkipAnalyticDirect && !cellLights && !allLamps;
+    const uint nPoint   = uboLamps ? lights.pointCount : 0u;
+    const uint nSpot    = uboLamps ? lights.spotCount : 0u;
+    const uint nLamps   = nPoint + nSpot + cellCount;
+    for (uint j = 0u; j < nLamps; ++j) {
+        vec3  toL     = vec3(0.0);
+        float dist    = 0.0;
+        float atten   = 0.0;
+        float w       = wPick;
+        vec3  color   = vec3(0.0);
+        float slot    = 0.0;
+        bool  isSpot  = false;
+        vec3  lampPos = vec3(0.0);
+        if (j < nPoint) {
+            const uint i = j;
+            if (pickOne && (lights.dirCount + i) != pickIdx) continue;
+            toL  = lights.pointLights[i].position - P;
+            dist = length(toL);
+            if (dist < 1e-4) continue;
+            toL /= dist;
+            if (dot(N, toL) <= 0.0 && !skinReaches(toL)) continue;
+            // Attenuation and the range window BEFORE the shadow ray, as the
+            // cell records below and giHitDirect do it: a lamp past its range
+            // contributes exactly zero, so its ray is never traced.
+            const float decay = lights.pointLights[i].decay;
+            atten = 1.0 / max(distFalloff(dist, decay), 0.01);
+            const float range = lights.pointLights[i].range;
+            if (range > 0.0) {
+                const float t  = dist / range;
+                const float t4 = t * t * t * t;
+                const float wnd = max(1.0 - t4, 0.0);
+                atten *= wnd * wnd;
+            }
+            if (atten <= 0.0) continue;
+            slot = lights.pointLights[i].shadowSlot; isSpot = false; lampPos = lights.pointLights[i].position;
+            color = lights.pointLights[i].color;
+        } else if (j < nPoint + nSpot) {
+            const uint i = j - nPoint;
+            if (pickOne && (lights.dirCount + lights.pointCount + i) != pickIdx) continue;
+            toL  = lights.spotLights[i].position - P;
+            dist = length(toL);
+            if (dist < 1e-4) continue;
+            toL /= dist;
+            if (dot(N, toL) <= 0.0 && !skinReaches(toL)) continue;
+            const float spotCos   = dot(-toL, lights.spotLights[i].direction);
+            const float spotAtten = smoothstep(lights.spotLights[i].cosAngleOuter,
+                                               lights.spotLights[i].cosAngleInner, spotCos);
+            if (spotAtten <= 0.0) continue;
+            const float decay = lights.spotLights[i].decay;
+            atten = 1.0 / max(distFalloff(dist, decay), 0.01);
+            const float range = lights.spotLights[i].range;
+            if (range > 0.0) {
+                const float t  = dist / range;
+                const float t4 = t * t * t * t;
+                const float wnd = max(1.0 - t4, 0.0);
+                atten *= wnd * wnd;
+            }
+            atten *= spotAtten;
+            if (atten <= 0.0) continue;// past the range window: no ray for a zero term
+            slot = lights.spotLights[i].shadowSlot; isSpot = true; lampPos = lights.spotLights[i].position;
+            color = lights.spotLights[i].color;
+        } else {
+            const uint ci    = j - nPoint - nSpot;
+            uint       li    = ci;
+            float      wLamp = 1.0;
+            if (selLamps) {
+                if (sel.comp[ci] <= 0.0 || sel.idx[ci] < lights.dirCount) continue;
+                li    = min(sel.idx[ci] - lights.dirCount, pc.clusterLightCount - 1u);
+                wLamp = sel.comp[ci];
+            } else if (cellLights) {
+                li = min(clusterGrid[gHitClusterCell + 1u + ci], pc.clusterLightCount - 1u);
+            } else if (gridLamps) {
+                li = lampListAt(lampCell, ci);
+            }
+            toL  = clusterLights[li].position - P;
+            dist = length(toL);
+            if (dist < 1e-4) continue;
+            if (allLamps && lampPastReach(li, dist)) continue;// hit_lamps.glsl: where a lamp ends for a hit
+            toL /= dist;
+            if (dot(N, toL) <= 0.0 && !skinReaches(toL)) continue;
+            const float spotAtten = smoothstep(clusterLights[li].cosAngleOuter, clusterLights[li].cosAngleInner,
+                                               dot(-toL, clusterLights[li].direction));
+            if (spotAtten <= 0.0) continue;
+            atten = spotAtten / max(distFalloff(dist, clusterLights[li].decay), 0.01);
+            const float range = clusterLights[li].range;
+            if (range > 0.0) {
+                const float t  = dist / range;
+                const float t4 = t * t * t * t;
+                const float wnd = max(1.0 - t4, 0.0);
+                atten *= wnd * wnd;
+            }
+            if (atten <= 0.0) continue;
+            slot = clusterLights[li].shadowSlot; isSpot = clusterLights[li].type > 0.5;
+            lampPos = clusterLights[li].position;
+            color = clusterLights[li].color; w = wLamp;
         }
-        vec3        toL  = clusterLights[li].position - P;
-        const float dist = length(toL);
-        if (dist < 1e-4) continue;
-        if (allLamps && lampPastReach(li, dist)) continue;// hit_lamps.glsl: where a lamp ends for a hit
-        toL /= dist;
-        if (dot(N, toL) <= 0.0 && !skinReaches(toL)) continue;
-        const float spotAtten = smoothstep(clusterLights[li].cosAngleOuter, clusterLights[li].cosAngleInner,
-                                           dot(-toL, clusterLights[li].direction));
-        if (spotAtten <= 0.0) continue;
-        float atten = spotAtten / max(distFalloff(dist, clusterLights[li].decay), 0.01);
-        const float range = clusterLights[li].range;
-        if (range > 0.0) {
-            const float t  = dist / range;
-            const float t4 = t * t * t * t;
-            const float wnd = max(1.0 - t4, 0.0);
-            atten *= wnd * wnd;
-        }
-        if (atten <= 0.0) continue;
         const float smV = (kSM && doShadows && !cheapHit)
-                ? smLampVis(clusterLights[li].shadowSlot, clusterLights[li].type > 0.5, P, N,
-                            clusterLights[li].position, vec2(gl_GlobalInvocationID.xy)) : -1.0;
-        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(skinWrapOrigin(shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * wLamp;
+                ? smLampVis(slot, isSpot, P, N, lampPos, vec2(gl_GlobalInvocationID.xy)) : -1.0;
+        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(skinWrapOrigin(shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * w;
         if (vis <= 0.0) continue;
         lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
-               * clusterLights[li].color * atten * vis;
+               * color * atten * vis;
     }
 
     // Rect area lights (analytic, representative-point — Karis 2013). RectAreaLights are

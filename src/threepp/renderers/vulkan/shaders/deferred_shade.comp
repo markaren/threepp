@@ -529,6 +529,25 @@ void main() {
     // cascade window, starved probes). A pixel the probes cover is a cheap
     // smooth tap, never skipped; with AO off there is no gather to skip.
     if (!aoOn || (probesOn && !(demodIndirect && probeGatherW > 0.0 && probeFarW < 1.0))) giSkip = false;
+    // THE STOCHASTIC GATHER, for the two paths below that run one (the probe
+    // path's unmeasured share, and the path with no probes): one gatherEnv site,
+    // as each inline ray-query site costs the driver's compile on its own. The
+    // chain's conditions, restated.
+    const bool gatherPath    = pc.shadeMode != 1u && !giSkip && !glassSkip && aoOn;
+    const bool gatherProbeOn = gatherPath && probesOn && demodIndirect && probeGatherW > 0.0 && probeFarW < 1.0;
+    vec3       gathered      = vec3(0.0);
+    if (gatherProbeOn || (gatherPath && !probesOn)) {
+        float openness;
+        gGiMovFrac = 0.0;// set by gatherEnv: fraction of GI rays hitting moving geometry
+        rayCatSet(kRayCatGi);
+        gHairGather = pm.hair > 0.0;// a hair card's rays pass the cards round it
+        // Under RR the inline pixels (glass, blends) take the stochastic gather
+        // too, one ray, in place of the deterministic 64: RR denoises them.
+        gathered = gatherEnv(worldPos, N, Ng, px, pc.frame, shadowsOn, demodIndirect || kRR, giSpp,
+                             pm.envMapIntensity, openness);
+        gHairGather = false;
+        rayCatSet(kRayCatOther);
+    }
     vec3 diffInd;
     if (pc.shadeMode == 1u) {
         // Dispatch B: cheap deterministic fill only — no RT gather, no
@@ -628,14 +647,7 @@ void main() {
             if (gatherW > 0.0) {
                 vec3 fallE = vec3(0.0);
                 if (probeFarW < 1.0) {
-                    float openness;
-                    gGiMovFrac = 0.0;
-                    rayCatSet(kRayCatGi);
-                    gHairGather = pm.hair > 0.0;// a hair card's rays pass the cards round it
-                    fallE = gatherEnv(worldPos, N, Ng, px, pc.frame, shadowsOn, true, giSpp,
-                                      pm.envMapIntensity, openness);
-                    gHairGather = false;
-                    rayCatSet(kRayCatOther);
+                    fallE = gathered;// (gatherProbeOn above)
                     // The moving-hit dwell cut applies to the share the gather supplies.
                     gGiMovFrac *= (1.0 - conf) * gatherW;
                 }
@@ -661,15 +673,7 @@ void main() {
         // ── Phase A: no probe field — keep the stochastic 1-bounce GI gather
         // for the sky/indirect term (nothing else supplies the near-field), but
         // occlude the scene ambient with RT AO instead of the gather's openness.
-        float openness;
-        gGiMovFrac = 0.0;// set by gatherEnv: fraction of GI rays hitting moving geometry
-        rayCatSet(kRayCatGi);
-        // Under RR the inline pixels (glass, blends) take the stochastic gather
-        // too, one ray, in place of the deterministic 64: RR denoises them.
-        gHairGather = pm.hair > 0.0;// a hair card's rays pass the cards round it
-        diffInd = gatherEnv(worldPos, N, Ng, px, pc.frame, shadowsOn, demodIndirect || kRR, giSpp, pm.envMapIntensity, openness) + (lights.ambient + hemiAmbient(N)) * rtAo;
-        gHairGather = false;
-        rayCatSet(kRayCatOther);
+        diffInd = gathered + (lights.ambient + hemiAmbient(N)) * rtAo;
     } else {
         diffInd = sampleEnvDiffuse(N) + lights.ambient + hemiAmbient(N);
     }
@@ -1240,15 +1244,19 @@ void main() {
         // apart, and its blur hides the leg) and only with the air medium on
         // (heteroActive): a scene without height fog is unchanged.
         if (clouds.heteroActive > 0.5 && roughness < kReflStochastic) {
-            if (gTraceHitT > 0.0) {
+            // One site for the two legs' march and scatter (each inline
+            // ray-query site costs the driver's compile on its own).
+            const bool  legHit = gTraceHitT > 0.0;
+            const float legT   = legHit ? gTraceHitT : 2000.0;
+            vec3 legCol;
+            if (legHit) {
                 const vec3 Ph = reflOrig + Rd * gTraceHitT;
-                r = applyParticleFog(applyHeteroSurfaceFog(r, vec2(0.0), gTraceHitT, reflOrig, Ph),
-                                     reflOrig, Rd, gTraceHitT)
-                  + volumetricDirScatter(reflOrig, Rd, gTraceHitT, px);
+                legCol = applyHeteroSurfaceFog(r, vec2(0.0), gTraceHitT, reflOrig, Ph);
             } else {
-                r = applyParticleFog(applySkyFog(r, Rd), reflOrig, Rd, 2000.0)
-                  + volumetricDirScatter(reflOrig, Rd, 2000.0, px);
+                legCol = applySkyFog(r, Rd);
             }
+            r = applyParticleFog(legCol, reflOrig, Rd, legT)
+              + volumetricDirScatter(reflOrig, Rd, legT, px);
         }
         // Reflected-content distance for the denoiser's gloss-blur footprint:
         // env miss → 0 (already lobe-filtered via missLod — no extra blur),

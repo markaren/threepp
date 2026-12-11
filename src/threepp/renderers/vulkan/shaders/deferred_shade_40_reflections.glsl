@@ -320,7 +320,7 @@ bool gTraceAlongView = false;
 // 0.3 ms. Whether more hits gather there or each ray is dearer through
 // foliage was not separated.
 const int kPaneFillRays = 4;
-vec3 paneHitGather(vec3 hitP, vec3 hitN, bool doShadows, float maxLod, inout uint seed, out float open) {
+vec3 paneFillDir(vec3 hitN, int s, uint rrSeed) {
     // A tangent frame that turns smoothly with the normal (Frisvad 2012, its
     // pole put at -y). With the directions fixed in it, a frame that flips
     // where the ground tilts past some angle (the up/right pick of the other
@@ -333,30 +333,14 @@ vec3 paneHitGather(vec3 hitP, vec3 hitN, bool doShadows, float maxLod, inout uin
         fT = vec3(1.0 - hitN.x * hitN.x * a, -hitN.x, b);
         fB = vec3(b, -hitN.z, 1.0 - hitN.z * hitN.z * a);
     }
-    const vec3 fOrg = hitP + hitN * SHADOW_EPS;
-    vec3  sum   = vec3(0.0);
-    float missN = 0.0;
-    // Under DLSS Ray Reconstruction (kRR) the fixed set's reason is gone: RR
-    // is the history the pane lacked. One cosine-distributed ray, its
-    // direction drawn fresh per pixel and per frame.
-    const int nRays = kRR ? 1 : kPaneFillRays;
-    const uint rrSeed = pcgHash(uint(gl_GlobalInvocationID.x) + pcgHash(uint(gl_GlobalInvocationID.y) +
-                                                                       pcgHash(pc.frame * 2654435761u + 11u)));
-    for (int s = 0; s < nRays; ++s) {
-        // A Fibonacci spiral on the cosine-weighted disc, as gatherEnv's
-        // deterministic path lays its rays out.
-        const float u1  = kRR ? float(rrSeed & 0xFFFFu) / 65536.0 : (float(s) + 0.5) / float(kPaneFillRays);
-        const float phi = kRR ? TWO_PI * float(rrSeed >> 16u) / 65536.0 : float(s) * 2.39996323;
-        const float r   = sqrt(u1);
-        const vec3  fd  = normalize(fT * (r * cos(phi)) + fB * (r * sin(phi))
-                                    + hitN * sqrt(max(0.0, 1.0 - u1)));
-        bool fMissed;
-        // envInt 1.0: transmitted light, not the pane's IBL.
-        sum += giRadiance(fOrg, hitN, fd, doShadows, maxLod, seed, fMissed, 1.0);// uncapped, as the gather
-        if (fMissed) missN += 1.0;
-    }
-    open = missN / float(nRays);
-    return sum * (1.0 / float(nRays));
+    // A Fibonacci spiral on the cosine-weighted disc, as gatherEnv's
+    // deterministic path lays its rays out. Under DLSS Ray Reconstruction
+    // (kRR) one ray, drawn from rrSeed.
+    const float u1  = kRR ? float(rrSeed & 0xFFFFu) / 65536.0 : (float(s) + 0.5) / float(kPaneFillRays);
+    const float phi = kRR ? TWO_PI * float(rrSeed >> 16u) / 65536.0 : float(s) * 2.39996323;
+    const float r   = sqrt(u1);
+    return normalize(fT * (r * cos(phi)) + fB * (r * sin(phi))
+                     + hitN * sqrt(max(0.0, 1.0 - u1)));
 }
 
 // Weight of the traced fill at a FIRST-bounce reflection hit whose probe
@@ -988,10 +972,21 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         // Scale of the rough hit's split-sum env cap-off further down: the sky
         // level the seen-through rule gives the hit, 1 for every other one.
         float hitEnvVis  = 1.0;
+        // THE TRACED FILL at a hit, two kinds of it: the starved share of a
+        // reflection hit and what is seen through glass (below). Its rays go
+        // through ONE giRadiance site: each inline ray-query site costs the
+        // driver's compile on its own, and this function is inlined four times.
+        int   fillRays = 0;// rays this hit traces (0: none)
+        bool  paneFill = false;// the pane's fixed spiral, else the starved fill's random pair
+        vec3  starvedT = vec3(0.0), starvedB = vec3(0.0);
+        uint  paneSeed = 0u;
+        float probeTrust = 0.0, starvedW = 0.0, conf = 0.0, gatherW = 0.0, skyVis = 1.0;
+        vec3  probeFill = vec3(0.0);
+        bool  paneShade = false;// seen through, and within kPaneGatherHits
         if (probesEnabled()) {
             if (probeHitFill) {
                 float probeConf;
-                const vec3 probeFill = probeIrradianceConf(hitP, hitN, probeConf) * (1.0 / PI);
+                probeFill = probeIrradianceConf(hitP, hitN, probeConf) * (1.0 / PI);
                 // SATURATED confidence: interior walls have partially-valid probe
                 // neighbourhoods (some of the 8 sit inside the wall), and a linear
                 // blend re-admitted (1−conf) of the full-sky fill — re-brightening
@@ -999,7 +994,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                 // reasonably-measured neighbourhood (conf ≥ 0.25) is trusted
                 // outright; only a truly starved one (all 8 probes inside
                 // geometry) falls back to the env fill instead of black.
-                const float probeTrust = smoothstep(0.0, 0.25, probeConf);
+                probeTrust = smoothstep(0.0, 0.25, probeConf);
                 // The starved share is filled by two cosine-sampled giRadiance
                 // rays from the hit, the reflected counterpart of the primary
                 // Phase B gather fallback. The env fill is sky only; in an
@@ -1009,48 +1004,77 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                 // (vulkan_showcase). Reflection hits are temporally accumulated
                 // like the emitter NEE they already sample stochastically.
                 // First bounce of a smooth reflector only (gReflStarvedFill).
-                const float starvedW = (b == 0) ? gReflStarvedFill : 0.0;
+                starvedW = (b == 0) ? gReflStarvedFill : 0.0;
                 if (starvedW > 0.0 && probeTrust < 0.99) {
-                    const vec3 up   = abs(hitN.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-                    const vec3 fT   = normalize(cross(up, hitN));
-                    const vec3 fB   = cross(hitN, fT);
-                    const vec3 fOrg = hitP + hitN * SHADOW_EPS;
-                    vec3 gSum = vec3(0.0);
-                    const int kStarvedRays = kRR ? 1 : 2;// RR integrates one
-                    for (int s = 0; s < kStarvedRays; ++s) {
-                        const float u1  = rnd(seed);
-                        const float phi = TWO_PI * rnd(seed);
-                        const float r   = sqrt(u1);
-                        const vec3  fd  = normalize(fT * (r * cos(phi)) + fB * (r * sin(phi))
-                                                    + hitN * sqrt(max(0.0, 1.0 - u1)));
-                        bool fMissed;
-                        // envInt 1.0: the replaced env fill is unscaled as well.
-                        gSum += giRadiance(fOrg, hitN, fd, doShadows, maxLod, seed, fMissed, 1.0);// uncapped, as the gather
-                    }
-                    hitDiffInd = mix(hitDiffInd, gSum * (1.0 / float(kStarvedRays)) + lights.ambient + hemiAmbient(hitN), starvedW);
+                    const vec3 up = abs(hitN.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+                    starvedT = normalize(cross(up, hitN));
+                    starvedB = cross(hitN, starvedT);
+                    fillRays = kRR ? 1 : 2;// RR integrates one
                 }
-                hitDiffInd = mix(hitDiffInd, probeFill, probeTrust);
             } else if (gSeenThroughHits) {
                 // Seen through glass or a blend surface: lit as seen beside it.
                 const vec3 LUMW = vec3(0.2126, 0.7152, 0.0722);
-                float conf;
-                const vec3 probeFill = probeIrradianceConf(hitP + hitN * SHADOW_EPS, hitN, conf) * (1.0 / PI);
+                probeFill = probeIrradianceConf(hitP + hitN * SHADOW_EPS, hitN, conf) * (1.0 / PI);
                 if (b == 0 && paneGathers < kPaneGatherHits) {
                     // The primary shade's rule (Phase B in main()), its numbers:
                     // the probes' estimate stands from conf 0.5, the hit's own
                     // gather takes over under it, fully below 0.25.
                     ++paneGathers;
-                    const float gatherW = 1.0 - smoothstep(0.25, 0.5, conf);
+                    paneShade = true;
+                    gatherW = 1.0 - smoothstep(0.25, 0.5, conf);
                     // How much sky the hit has, for the scene ambient and the
                     // env cap-off: the probe/env ratio where the probes
                     // measured (the envSpecVis construction, 1 where they
                     // did not), the gather's escaped share where it ran.
-                    float skyVis = mix(1.0, clamp(dot(probeFill, LUMW) / max(dot(hitEnvFill, LUMW), 1e-5), 0.0, 1.0),
-                                       smoothstep(0.0, 0.1, conf));
-                    vec3  fill   = probeFill;
+                    skyVis = mix(1.0, clamp(dot(probeFill, LUMW) / max(dot(hitEnvFill, LUMW), 1e-5), 0.0, 1.0),
+                                 smoothstep(0.0, 0.1, conf));
                     if (gatherW > 0.0) {
-                        float open;
-                        const vec3 gathered = paneHitGather(hitP, hitN, doShadows, maxLod, seed, open);
+                        // The traced share of that fill: kPaneFillRays rays from the
+                        // hit (sky where they escape, the sunlit bounce and the probe
+                        // field where they land). Under DLSS Ray Reconstruction the
+                        // fixed set's reason is gone: RR is the history the pane
+                        // lacked, one ray drawn fresh per pixel and per frame.
+                        paneFill = true;
+                        fillRays = kRR ? 1 : kPaneFillRays;
+                        paneSeed = pcgHash(uint(gl_GlobalInvocationID.x) + pcgHash(uint(gl_GlobalInvocationID.y) +
+                                                                                   pcgHash(pc.frame * 2654435761u + 11u)));
+                    }
+                }
+            }
+            // else: the water's floor (shadeWater's refracted ray), the env
+            // fill's shape; the probes measure the air, not the column.
+        }
+        vec3  fillSum  = vec3(0.0);
+        float fillMiss = 0.0;
+        const vec3 fillOrg = hitP + hitN * SHADOW_EPS;
+        for (int s = 0; s < fillRays; ++s) {
+            vec3 fd;
+            if (paneFill) {
+                fd = paneFillDir(hitN, s, paneSeed);
+            } else {
+                const float u1  = rnd(seed);
+                const float phi = TWO_PI * rnd(seed);
+                const float r   = sqrt(u1);
+                fd = normalize(starvedT * (r * cos(phi)) + starvedB * (r * sin(phi))
+                               + hitN * sqrt(max(0.0, 1.0 - u1)));
+            }
+            bool fMissed;
+            // envInt 1.0: the replaced env fill is unscaled as well (and through
+            // glass it is transmitted light, not the pane's IBL).
+            fillSum += giRadiance(fillOrg, hitN, fd, doShadows, maxLod, seed, fMissed, 1.0);// uncapped, as the gather
+            if (fMissed) fillMiss += 1.0;
+        }
+        if (probesEnabled()) {
+            if (probeHitFill) {
+                if (fillRays > 0)
+                    hitDiffInd = mix(hitDiffInd, fillSum * (1.0 / float(fillRays)) + lights.ambient + hemiAmbient(hitN), starvedW);
+                hitDiffInd = mix(hitDiffInd, probeFill, probeTrust);
+            } else if (gSeenThroughHits) {
+                if (paneShade) {
+                    vec3 fill = probeFill;
+                    if (paneFill) {
+                        const vec3  gathered = fillSum * (1.0 / float(fillRays));
+                        const float open     = fillMiss / float(fillRays);
                         fill   = mix(probeFill, gathered, gatherW);
                         skyVis = mix(skyVis, open, gatherW);
                     }
@@ -1064,8 +1088,6 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                     hitEnvVis  = 1.0;
                 }
             }
-            // else: the water's floor (shadeWater's refracted ray), the env
-            // fill's shape; the probes measure the air, not the column.
         }
         // A hit UNDER the water gets the sky through the column over it. This
         // is the hull seen from the air: shadeWater's refracted ray lands here,
@@ -1267,84 +1289,95 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool glossy, vec
     const uint pick = pickOne ? pickAnalyticLight(hitP, seed, wL) : 0xFFFFFFFFu;
     HitLights sel = noHitLights();
     if (selLamps) sel = pickHitLights(hitP, hitN, false, kGiHitLampExact, seed);
-    for (uint i = 0u; i < lights.dirCount; ++i) {
-        if (pickOne && i != pick) continue;
-        float wDir = wL;
-        if (selLamps) {
-            wDir = hitLightComp(sel, i);
-            if (wDir <= 0.0) continue;
+    // One loop over the four kinds, in the order they were four loops (the sun
+    // and the other directional lights, the selection's lamps, the UBO's point
+    // and spot lists), so one shadow ray and one lobe: each inline ray-query
+    // site costs the driver's compile on its own, and giHitLit is inlined ten
+    // times.
+    const uint nDir   = lights.dirCount;
+    const uint nLamp  = selLamps ? 4u : 0u;
+    const uint nPoint = allLamps ? 0u : lights.pointCount;
+    const uint nSpot  = allLamps ? 0u : lights.spotCount;
+    const uint nAll   = nDir + nLamp + nPoint + nSpot;
+    for (uint j = 0u; j < nAll; ++j) {
+        const bool sun   = j < nDir;
+        vec3       L     = vec3(0.0);
+        float      tMax  = 1e30;
+        float      ndl   = 0.0;
+        float      atten = 1.0;
+        float      w     = wL;
+        vec3       color = vec3(0.0);
+        vec3       leg   = vec3(1.0);
+        if (sun) {
+            const uint i = j;
+            if (pickOne && i != pick) continue;
+            if (selLamps) {
+                w = hitLightComp(sel, i);
+                if (w <= 0.0) continue;
+            }
+            L   = normalize(lights.dirLights[i].direction);
+            leg = giSunLeg(hitP, L);
+            ndl = dot(hitN, L);
+            if (ndl <= 0.0) continue;
+            color = lights.dirLights[i].color;
+        } else if (j < nDir + nLamp) {
+            // The selection's lamps: the spot case below on the cluster record (a
+            // point light's cone term is exactly 1).
+            const uint ci    = j - nDir;
+            uint       li    = ci;
+            float      wLamp = 1.0;
+            if (selLamps) {
+                if (sel.comp[ci] <= 0.0 || sel.idx[ci] < lights.dirCount) continue;
+                li    = min(sel.idx[ci] - lights.dirCount, pc.clusterLightCount - 1u);
+                wLamp = sel.comp[ci];
+            }
+            vec3        toL  = clusterLights[li].position - hitP;
+            const float dist = length(toL);
+            if (dist < 1e-4 || lampPastReach(li, dist)) continue;
+            toL /= dist;
+            ndl = dot(hitN, toL);
+            if (ndl <= 0.0) continue;
+            const float spotAtten = smoothstep(clusterLights[li].cosAngleOuter, clusterLights[li].cosAngleInner,
+                                               dot(-toL, clusterLights[li].direction));
+            if (spotAtten <= 0.0) continue;
+            atten = spotAtten / max(distFalloff(dist, clusterLights[li].decay), 0.01);
+            atten *= lightRangeWindow(dist, clusterLights[li].range);
+            if (atten <= 1e-6) continue;
+            L = toL; tMax = dist - 1e-2; color = clusterLights[li].color; w = wLamp;
+        } else if (j < nDir + nLamp + nPoint) {
+            const uint i = j - nDir - nLamp;
+            if (pickOne && (lights.dirCount + i) != pick) continue;
+            vec3        toL  = lights.pointLights[i].position - hitP;
+            const float dist = length(toL);
+            if (dist < 1e-4) continue;
+            toL /= dist;
+            ndl = dot(hitN, toL);
+            if (ndl <= 0.0) continue;
+            atten = 1.0 / max(distFalloff(dist, lights.pointLights[i].decay), 0.01);
+            atten *= lightRangeWindow(dist, lights.pointLights[i].range);
+            if (atten <= 1e-6) continue;
+            L = toL; tMax = dist - 1e-2; color = lights.pointLights[i].color;
+        } else {
+            const uint i = j - nDir - nLamp - nPoint;
+            if (pickOne && (lights.dirCount + lights.pointCount + i) != pick) continue;
+            vec3        toL  = lights.spotLights[i].position - hitP;
+            const float dist = length(toL);
+            if (dist < 1e-4) continue;
+            toL /= dist;
+            ndl = dot(hitN, toL);
+            if (ndl <= 0.0) continue;
+            const float spotAtten = smoothstep(lights.spotLights[i].cosAngleOuter, lights.spotLights[i].cosAngleInner,
+                                               dot(-toL, lights.spotLights[i].direction));
+            if (spotAtten <= 0.0) continue;
+            atten = spotAtten / max(distFalloff(dist, lights.spotLights[i].decay), 0.01);
+            atten *= lightRangeWindow(dist, lights.spotLights[i].range);
+            if (atten <= 1e-6) continue;
+            L = toL; tMax = dist - 1e-2; color = lights.spotLights[i].color;
         }
-        vec3        L   = normalize(lights.dirLights[i].direction);
-        const vec3  leg = giSunLeg(hitP, L);
-        const float ndl = dot(hitN, L);
-        if (ndl <= 0.0) continue;
-        const float vis = doShadows ? shadowVis(shadowOrig, L, 1e30) : 1.0;
-        const vec3  rad = lights.dirLights[i].color * (vis * wDir * leg);
+        const float vis = doShadows ? shadowVis(shadowOrig, L, tMax) : 1.0;
+        const vec3  rad = sun ? color * (vis * w * leg) : color * (atten * vis * w);
         lit += diff * ndl * rad;
         if (glossy) lit += evalLight(hitN, V, L, NdotV, F0, vec3(0.0), rough, 0.0, k, vec3(0.0), 0.0) * rad;
-    }
-    // The selection's lamps: the spot loop below on the cluster record (a point
-    // light's cone term is exactly 1).
-    const uint lampCount = selLamps ? 4u : 0u;
-    for (uint ci = 0u; ci < lampCount; ++ci) {
-        uint  li    = ci;
-        float wLamp = 1.0;
-        if (selLamps) {
-            if (sel.comp[ci] <= 0.0 || sel.idx[ci] < lights.dirCount) continue;
-            li    = min(sel.idx[ci] - lights.dirCount, pc.clusterLightCount - 1u);
-            wLamp = sel.comp[ci];
-        }
-        vec3        toL  = clusterLights[li].position - hitP;
-        const float dist = length(toL);
-        if (dist < 1e-4 || lampPastReach(li, dist)) continue;
-        toL /= dist;
-        const float ndl = dot(hitN, toL);
-        if (ndl <= 0.0) continue;
-        const float spotAtten = smoothstep(clusterLights[li].cosAngleOuter, clusterLights[li].cosAngleInner,
-                                           dot(-toL, clusterLights[li].direction));
-        if (spotAtten <= 0.0) continue;
-        float atten = spotAtten / max(distFalloff(dist, clusterLights[li].decay), 0.01);
-        atten *= lightRangeWindow(dist, clusterLights[li].range);
-        if (atten <= 1e-6) continue;
-        const float vis = doShadows ? shadowVis(shadowOrig, toL, dist - 1e-2) : 1.0;
-        const vec3  rad = clusterLights[li].color * (atten * vis * wLamp);
-        lit += diff * ndl * rad;
-        if (glossy) lit += evalLight(hitN, V, toL, NdotV, F0, vec3(0.0), rough, 0.0, k, vec3(0.0), 0.0) * rad;
-    }
-    for (uint i = 0u; !allLamps && i < lights.pointCount; ++i) {
-        if (pickOne && (lights.dirCount + i) != pick) continue;
-        vec3        toL  = lights.pointLights[i].position - hitP;
-        const float dist = length(toL);
-        if (dist < 1e-4) continue;
-        toL /= dist;
-        const float ndl = dot(hitN, toL);
-        if (ndl <= 0.0) continue;
-        float atten = 1.0 / max(distFalloff(dist, lights.pointLights[i].decay), 0.01);
-        atten *= lightRangeWindow(dist, lights.pointLights[i].range);
-        if (atten <= 1e-6) continue;
-        const float vis = doShadows ? shadowVis(shadowOrig, toL, dist - 1e-2) : 1.0;
-        const vec3  rad = lights.pointLights[i].color * (atten * vis * wL);
-        lit += diff * ndl * rad;
-        if (glossy) lit += evalLight(hitN, V, toL, NdotV, F0, vec3(0.0), rough, 0.0, k, vec3(0.0), 0.0) * rad;
-    }
-    for (uint i = 0u; !allLamps && i < lights.spotCount; ++i) {
-        if (pickOne && (lights.dirCount + lights.pointCount + i) != pick) continue;
-        vec3        toL  = lights.spotLights[i].position - hitP;
-        const float dist = length(toL);
-        if (dist < 1e-4) continue;
-        toL /= dist;
-        const float ndl = dot(hitN, toL);
-        if (ndl <= 0.0) continue;
-        const float spotAtten = smoothstep(lights.spotLights[i].cosAngleOuter, lights.spotLights[i].cosAngleInner,
-                                           dot(-toL, lights.spotLights[i].direction));
-        if (spotAtten <= 0.0) continue;
-        float atten = spotAtten / max(distFalloff(dist, lights.spotLights[i].decay), 0.01);
-        atten *= lightRangeWindow(dist, lights.spotLights[i].range);
-        if (atten <= 1e-6) continue;
-        const float vis = doShadows ? shadowVis(shadowOrig, toL, dist - 1e-2) : 1.0;
-        const vec3  rad = lights.spotLights[i].color * (atten * vis * wL);
-        lit += diff * ndl * rad;
-        if (glossy) lit += evalLight(hitN, V, toL, NdotV, F0, vec3(0.0), rough, 0.0, k, vec3(0.0), 0.0) * rad;
     }
     lit += diff * emissiveIrradiance(hitP, hitN, 2, doShadows, seed);
     return lit;
