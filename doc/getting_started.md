@@ -822,8 +822,8 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
   for perception work. `extras/sensors/` adds IMU, joint encoder, contact, force/torque and
   vision sensors.
 - `loaders/URDFLoader` + `objects/Robot` — robot descriptions with articulated joints.
-- `extras/uav/` — `QuadSim` multirotor dynamics and `SitlBridge`, the lock-step link that lets an
-  unmodified ArduPilot fly a threepp airframe ([ardupilot_sitl.md](ardupilot_sitl.md)).
+- `extras/uav/` — `DownwashEffect`, the brownout dust a drone's rotors raise from the ground
+  (Vulkan).
 
 **World building**
 - `extras/terrain/` — `TerrainGenerator`, quadtree-LOD `TileTerrain`, splat maps, and real-world

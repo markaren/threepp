@@ -10,7 +10,7 @@ and two backends behind one scene graph: portable OpenGL, and a deferred Vulkan 
 ray-traced shadows, reflections, AO and GI.
 
 On top of that: a scene editor, PhysX robot simulation, simulated sensors with ground-truth labels
-for synthetic data, hardware-in-the-loop flight with ArduPilot, and Python bindings on PyPI.
+for synthetic data, and Python bindings on PyPI.
 
 ![An Otter X sea drone in a digital twin of a waterfront in Ålesund](doc/screenshots/norvasundet_otter.jpg)<br>
 *An Otter X sea drone under way in a digital twin of a real waterfront in Ålesund, Norway, modelled
@@ -64,8 +64,6 @@ controls, material fixes, the newer post-processing passes).
   damped-least-squares IK solver
 * Soft and granular ground from Python on NVIDIA Warp: Bekker-Wong mud and snow, and MLS-MPM grains
   that carry a wheel, checked against terramechanics data
-* Hardware-in-the-loop: an unmodified ArduPilot flies a threepp airframe in lock-step
-  ([doc/ardupilot_sitl.md](doc/ardupilot_sitl.md))
 * Zero-copy CUDA interop: an external producer such as NVIDIA Warp writes vertex buffers in place,
   and rendered frames come back as CUDA tensors
 

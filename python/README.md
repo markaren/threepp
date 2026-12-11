@@ -744,8 +744,7 @@ the `Imu`. A sensor **rides the scene graph**: you attach it to an
 `Object3D`, and that node's world frame *is* the measurement frame. Register it
 with the world and it is sampled from the physics step loop — one clean sample
 per fixed substep, timestamped with the accumulated sim time — so the sampling
-fidelity is right for lock-step co-simulation (the ArduPilot SITL link's IMU
-reply comes from this sensor).
+fidelity is right for lock-step co-simulation.
 
 ```python
 import threepp as tp

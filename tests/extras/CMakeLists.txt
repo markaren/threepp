@@ -52,18 +52,6 @@ endif ()
 add_test_executable(TerrainGenerator_test)
 add_test_executable(TerrainTilesShutdown_test)
 
-# extras/uav: SITL wire codec, loopback socket path, and the NED<->threepp
-# frame mapping — PhysX-free. The test drives its own raw UDP sender against
-# the bridge, hence ws2_32 (the bridge's own socket links inside libthreepp).
-add_test_executable(SitlBridge_test)
-if (WIN32)
-    target_link_libraries(SitlBridge_test PRIVATE ws2_32)
-endif ()
-
-# The MAVLink v2 framer and the sector geometry that feeds it — both pinned by
-# golden bytes / a synthetic caster, so no socket and no PhysX here.
-add_test_executable(MavlinkOut_test)
-
 # Imu_test needs the PhysX SDK, which is an optional vcpkg dependency (feature
 # "physx"). Look for it here rather than relying on the examples having already
 # done so — tests must configure standalone.
@@ -73,7 +61,7 @@ endif ()
 threepp_fix_physx_static_link_order()
 
 if (TARGET unofficial::omniverse-physx-sdk::sdk)
-    foreach (name Articulation_test Imu_test JointEncoder_test ContactSensor_test ForceTorqueSensor_test QuadSim_test EditorPhysicsPlay_test EditorArticulationPlay_test EditorJointPlay_test EditorVehiclePlay_test EditorSensorPlay_test SoftBody_test EditorConveyor_test EditorGranular_test PhysxWorld_test PhysxVehicle_test PbdParticles_test)
+    foreach (name Articulation_test Imu_test JointEncoder_test ContactSensor_test ForceTorqueSensor_test EditorPhysicsPlay_test EditorArticulationPlay_test EditorJointPlay_test EditorVehiclePlay_test EditorSensorPlay_test SoftBody_test EditorConveyor_test EditorGranular_test PhysxWorld_test PhysxVehicle_test PbdParticles_test)
         add_test_executable(${name})
         target_link_libraries(${name} PRIVATE unofficial::omniverse-physx-sdk::sdk)
     endforeach ()

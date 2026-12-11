@@ -119,9 +119,9 @@ namespace threepp::uav {
 
             // ── Entrainment gate ────────────────────────────────────────────
             // strength = min(1.3, thrust01·thrustGain) · proximity, with
-            // proximity ramping from 0 at engageAgl to 1 at fullAgl. Hover
-            // throttle on the QuadSim defaults is ~0.41, so gain 2.4 puts a
-            // low hover at strength ~1 — a landing IS the full effect.
+            // proximity ramping from 0 at engageAgl to 1 at fullAgl. A gain
+            // of 2.4 puts a low hover (throttle ~0.41) at strength ~1 — a
+            // landing IS the full effect.
             float engageAgl  = 6.0f;
             float fullAgl    = 1.4f;
             float thrustGain = 2.4f;
@@ -173,7 +173,7 @@ namespace threepp::uav {
 
         // Advance to ABSOLUTE sim time t and feed the vehicle state:
         //   dronePosWorld — vehicle position, world space
-        //   thrust01      — mean filtered throttle, [0,1] (QuadSim::motorLevel)
+        //   thrust01      — mean filtered throttle, [0,1]
         //   aglMetres     — height of the vehicle above the ground under it;
         //                   pass a large value (or +inf) when out of range.
         // The ground the dust lives on is dronePosWorld.y − aglMetres.
@@ -232,14 +232,11 @@ namespace threepp::uav {
 
         // What a downward lidar altimeter measures through the cloud: the
         // true range in clean air, an EARLY return off the dust itself as the
-        // two-way optical depth climbs, and NaN (a dropout — the JSON bridge
-        // omits NaN fields, so ArduPilot's rangefinder driver genuinely times
-        // out) when the cloud is opaque. `tick` seeds the per-measurement
-        // hash: pass the physics frame counter and two runs of the same
-        // flight degrade identically. NaN in = NaN out.
-        //
-        // This is the first sensor the dust closes the loop on: ArduPilot's
-        // landing logic and EKF experience the brownout, not just the viewer.
+        // two-way optical depth climbs, and NaN (a dropout) when the cloud is
+        // opaque. `tick` seeds the per-measurement hash: pass the physics
+        // frame counter and two runs of the same flight degrade identically.
+        // NaN in = NaN out. Fed to an autopilot, its landing logic experiences
+        // the brownout, not just the viewer.
         [[nodiscard]] double degradedRange(double trueRangeM, std::uint32_t tick) const;
 
         [[nodiscard]] const std::shared_ptr<ParticleField>& field() const { return field_; }

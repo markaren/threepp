@@ -19,8 +19,7 @@ jobs:
   #   * 14 test executables — the four proprioceptive sensors, every play
   #     session (physics, articulation, joint, vehicle, sensor, conveyor),
   #     SoftBody, PhysxWorld, and (via v-hacd) the convex decomposition;
-  #   * 7 example directories — Physics, RobotCell, Vehicle, Drive, FPS, Spot,
-  #     ArduPilotSitl.
+  #   * 6 example directories — Physics, RobotCell, Vehicle, Drive, FPS, Spot.
   #
   # CPU only. PhysX GPU dynamics is opt-in (PhysxWorld::Settings::enableGpuDynamics)
   # and the runners have no CUDA device; SoftBody_test asks for a GPU world, gets

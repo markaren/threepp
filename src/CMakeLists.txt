@@ -501,8 +501,6 @@ set(sources
         "threepp/extras/terrain/MountainBackdrop.cpp"
         "threepp/extras/terrain/GeoTerrainPack.cpp"
         "threepp/extras/uav/DownwashEffect.cpp"
-        "threepp/extras/uav/MavlinkOut.cpp"
-        "threepp/extras/uav/SitlBridge.cpp"
         "threepp/extras/sensors/RealSenseL515.cpp"
         "threepp/extras/core/Curve.cpp"
         "threepp/extras/core/CurvePath.cpp"
@@ -1080,10 +1078,6 @@ if (UNIX)
 endif ()
 
 if (WIN32)
-    # extras/uav/SitlBridge.cpp and MavlinkOut.cpp keep their winsock usage
-    # inside the library, so consumers of the headers need neither
-    # <winsock2.h> nor this link.
-    target_link_libraries(threepp PRIVATE ws2_32)
     # extras/sensors/RealSenseL515.cpp reads the L515's UVC interfaces through
     # Media Foundation and its calibration through WinUSB; these are Windows
     # system libraries.
