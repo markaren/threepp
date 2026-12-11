@@ -444,8 +444,8 @@ namespace threepp::vulkan {
         check(vkCreatePipelineLayout(d, &plci, nullptr, &pipeLayout_),
               "vkCreatePipelineLayout(postComposite)");
 
-        pipe_ = createComputePipeline(d, ctx_.pipelineCache(), pipeLayout_, kPostCompositeCompSpv,
-                                      sizeof(kPostCompositeCompSpv), "post_composite");
+        queueComputePipeline(ctx_, pipe_, pipeLayout_, kPostCompositeCompSpv,
+                             sizeof(kPostCompositeCompSpv), "post_composite");
     }
 
     void PostComposite::createDescriptorPool() {

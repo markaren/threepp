@@ -56,8 +56,8 @@ namespace threepp::vulkan {
         check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &pipelineLayout_),
               "vkCreatePipelineLayout(skinning)");
 
-        pipeline_ = createComputePipeline(ctx_.device(), ctx_.pipelineCache(), pipelineLayout_, kSkinningCompSpv,
-                                          sizeof(kSkinningCompSpv), "skinning");
+        queueComputePipeline(ctx_, pipeline_, pipelineLayout_, kSkinningCompSpv,
+                             sizeof(kSkinningCompSpv), "skinning");
 
         // Descriptor pool sized for up to kMaxSkinnedMeshes meshes, kBoneSlots
         // sets each — the ring's slots differ only in which bone-matrix buffer

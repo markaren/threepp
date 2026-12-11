@@ -43,6 +43,9 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
                     /*requestedExtent*/ VkExtent2D{static_cast<uint32_t>(std::max(canvas.size().width(), 1)),
                                                   static_cast<uint32_t>(std::max(canvas.size().height(), 1))});
             vulkan::startupMark("context");
+            // The passes below queue their compute pipelines; they compile side
+            // by side and are all here by the end of this constructor.
+            ctx->pipelineJobs().begin();
 
             // Pin `size` to the extent the surface actually granted. The
             // canvas's size is what was asked for; the swapchain's is what
@@ -254,6 +257,8 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
                     // frames-in-flight may still be drawing from them.
                     [this](Buffer&& b) { retire(std::move(b)); });
             vulkan::startupMark("timings, overlay pass");
+            ctx->pipelineJobs().finish();
+            vulkan::startupMark("pipeline jobs");
 
             // Optional one-shot fixed-footprint dump. Everything constructed above
             // is scene-independent, so this is the renderer's baseline cost — the
@@ -293,6 +298,9 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
 
             if (!ctx) return;
             VkDevice d = ctx->device();
+            // A start-up that threw can still be compiling: joined before any
+            // layout a compile reads goes.
+            ctx->pipelineJobs().abandon(d);
             // If a frame was mid-record when the renderer was destroyed (the
             // canvas frame-end callback never got to fire, or the user tore
             // down the renderer from inside the animate lambda), close the

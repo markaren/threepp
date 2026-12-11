@@ -878,6 +878,7 @@ if (THREEPP_WITH_VULKAN)
     list(APPEND privateHeaders
             "threepp/renderers/vulkan/VulkanContext.hpp"
             "threepp/renderers/vulkan/VulkanResources.hpp"
+            "threepp/renderers/vulkan/PipelineJobs.hpp"
             "threepp/renderers/vulkan/AutoExposure.hpp"
             "threepp/renderers/vulkan/GbufResolve.hpp"
             "threepp/renderers/vulkan/LidarScanner.hpp"

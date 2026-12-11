@@ -425,6 +425,7 @@ namespace threepp::vulkan {
     }
 
     VulkanContext::~VulkanContext() {
+        pipelineJobs_.abandon(device_);// nothing left to join after a start-up that finished
         if (device_ != VK_NULL_HANDLE) vkDeviceWaitIdle(device_);
 
         destroySwapchainResources();

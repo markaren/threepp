@@ -17,8 +17,11 @@
 #include <cstring>
 #include <functional>
 #include <source_location>
+#include <vector>
 
 namespace threepp::vulkan {
+
+    class VulkanContext;
 
     // Throws std::runtime_error with a descriptive prefix when `r != VK_SUCCESS`.
     // Used pervasively as `check(vkXxx(...), "vkXxx")` to keep call sites short.
@@ -47,6 +50,15 @@ namespace threepp::vulkan {
     [[nodiscard]] VkPipeline createComputePipeline(VkDevice device, VkPipelineCache cache, VkPipelineLayout layout,
                                                    const uint32_t* spv, size_t spvBytes, const char* what,
                                                    const VkSpecializationInfo* spec = nullptr);
+
+    // The same through ctx's start-up jobs (PipelineJobs.hpp): while the
+    // renderer starts, `out` is filled when its pipeline jobs finish; at any
+    // other time, before this returns. `spv` must live that long (the
+    // embedded blobs do); the words form owns its own.
+    void queueComputePipeline(VulkanContext& ctx, VkPipeline& out, VkPipelineLayout layout, const uint32_t* spv,
+                              size_t spvBytes, const char* what);
+    void queueComputePipeline(VulkanContext& ctx, VkPipeline& out, VkPipelineLayout layout,
+                              std::vector<uint32_t> words, const char* what);
 
     // Round x up to the nearest multiple of `align` (align must be a power of two).
     [[nodiscard]] inline uint32_t alignUp(uint32_t x, uint32_t align) {

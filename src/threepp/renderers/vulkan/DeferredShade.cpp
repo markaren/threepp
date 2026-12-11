@@ -425,30 +425,29 @@ namespace threepp::vulkan {
         // and reflection gloss filters (formerly the two channels of
         // deferred_denoise), the clustered light culling, the froxel inject +
         // integrate, the half-res cloud march and the cloud shadow map.
-        const VkPipelineCache cache = ctx_.pipelineCache();
-        giFilterPipe_   = createComputePipeline(d, cache, pipeLayout_, kDeferredGiFilterCompSpv,
-                                                sizeof(kDeferredGiFilterCompSpv), "deferred_gi_filter");
-        reflFilterPipe_ = createComputePipeline(d, cache, pipeLayout_, kDeferredReflFilterCompSpv,
-                                                sizeof(kDeferredReflFilterCompSpv), "deferred_refl_filter");
-        clusterPipe_    = createComputePipeline(d, cache, pipeLayout_, kClusterBuildCompSpv,
-                                                sizeof(kClusterBuildCompSpv), "cluster_build");
-        froxelInjectPipe_ = createComputePipeline(d, cache, pipeLayout_, froxelSpv.words,
-                                                  froxelSpv.count * sizeof(uint32_t), "froxel_inject");
-        froxelIntegratePipe_ = createComputePipeline(d, cache, pipeLayout_, kFroxelIntegrateCompSpv,
-                                                     sizeof(kFroxelIntegrateCompSpv), "froxel_integrate");
-        cloudMarchPipe_  = createComputePipeline(d, cache, pipeLayout_, kCloudMarchCompSpv,
-                                                 sizeof(kCloudMarchCompSpv), "cloud_march");
-        cloudShadowPipe_ = createComputePipeline(d, cache, pipeLayout_, kCloudShadowCompSpv,
-                                                 sizeof(kCloudShadowCompSpv), "cloud_shadow");
+        queueComputePipeline(ctx_, giFilterPipe_, pipeLayout_, kDeferredGiFilterCompSpv,
+                             sizeof(kDeferredGiFilterCompSpv), "deferred_gi_filter");
+        queueComputePipeline(ctx_, reflFilterPipe_, pipeLayout_, kDeferredReflFilterCompSpv,
+                             sizeof(kDeferredReflFilterCompSpv), "deferred_refl_filter");
+        queueComputePipeline(ctx_, clusterPipe_, pipeLayout_, kClusterBuildCompSpv,
+                             sizeof(kClusterBuildCompSpv), "cluster_build");
+        queueComputePipeline(ctx_, froxelInjectPipe_, pipeLayout_, froxelSpv.words,
+                             froxelSpv.count * sizeof(uint32_t), "froxel_inject");
+        queueComputePipeline(ctx_, froxelIntegratePipe_, pipeLayout_, kFroxelIntegrateCompSpv,
+                             sizeof(kFroxelIntegrateCompSpv), "froxel_integrate");
+        queueComputePipeline(ctx_, cloudMarchPipe_, pipeLayout_, kCloudMarchCompSpv,
+                             sizeof(kCloudMarchCompSpv), "cloud_march");
+        queueComputePipeline(ctx_, cloudShadowPipe_, pipeLayout_, kCloudShadowCompSpv,
+                             sizeof(kCloudShadowCompSpv), "cloud_shadow");
 
         // Half-res ray-traced AO + bent normals (rtao.comp) and the half-res
         // sun fog march, on the same set and push range. Not without ray
         // query: both stay null and are never recorded (the shade's AO term is
         // then 1).
         if (rt) {
-            rtaoPipe_    = createComputePipeline(d, cache, pipeLayout_, kRtaoCompSpv, sizeof(kRtaoCompSpv), "rtao");
-            fogMarchPipe_ = createComputePipeline(d, cache, pipeLayout_, kFogMarchCompSpv,
-                                                  sizeof(kFogMarchCompSpv), "fog_march");
+            queueComputePipeline(ctx_, rtaoPipe_, pipeLayout_, kRtaoCompSpv, sizeof(kRtaoCompSpv), "rtao");
+            queueComputePipeline(ctx_, fogMarchPipe_, pipeLayout_, kFogMarchCompSpv,
+                                 sizeof(kFogMarchCompSpv), "fog_march");
         }
 
         // Particle billboard lighting — set 0 is the shared deferred set; set 1
@@ -483,8 +482,8 @@ namespace threepp::vulkan {
             check(vkCreatePipelineLayout(d, &pplci, nullptr, &particlePipeLayout_),
                   "vkCreatePipelineLayout(particle_light)");
 
-            particleLightPipe_ = createComputePipeline(d, cache, particlePipeLayout_, particleSpv.words,
-                                                       particleSpv.count * sizeof(uint32_t), "particle_light");
+            queueComputePipeline(ctx_, particleLightPipe_, particlePipeLayout_, particleSpv.words,
+                                 particleSpv.count * sizeof(uint32_t), "particle_light");
         }
     }
 

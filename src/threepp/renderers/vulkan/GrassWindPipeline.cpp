@@ -41,8 +41,8 @@ namespace threepp::vulkan {
         check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &pipelineLayout_),
               "vkCreatePipelineLayout(grass_wind)");
 
-        pipeline_ = createComputePipeline(ctx_.device(), ctx_.pipelineCache(), pipelineLayout_, kGrassWindCompSpv,
-                                          sizeof(kGrassWindCompSpv), "grass_wind");
+        queueComputePipeline(ctx_, pipeline_, pipelineLayout_, kGrassWindCompSpv,
+                             sizeof(kGrassWindCompSpv), "grass_wind");
     }
 
     void GrassWindPipeline::recordDispatch(VkCommandBuffer cb, const PushConstants& pc) {

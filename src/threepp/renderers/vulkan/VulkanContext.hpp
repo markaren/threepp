@@ -9,6 +9,8 @@
 #ifndef THREEPP_VULKAN_CONTEXT_HPP
 #define THREEPP_VULKAN_CONTEXT_HPP
 
+#include "PipelineJobs.hpp"
+
 #include <vk_mem_alloc.h>
 #include <vulkan/vulkan.h>
 
@@ -104,6 +106,10 @@ namespace threepp::vulkan {
         // The same save, now and unthrottled (still a no-op when the size has
         // not moved): for a caller that has just compiled a batch on purpose.
         void savePipelineCacheNow() { savePipelineCache(); }
+
+        // The start-up's pipelines, compiled side by side (PipelineJobs.hpp):
+        // the renderer begins before its first pass and finishes after its last.
+        PipelineJobs& pipelineJobs() { return pipelineJobs_; }
 
         VkSurfaceKHR surface() const { return surface_; }
         VkQueue graphicsQueue() const { return graphicsQueue_; }
@@ -306,6 +312,7 @@ namespace threepp::vulkan {
         VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
         VkPipelineCache secondCache_ = VK_NULL_HANDLE;
         VkPipelineCache compiledCache_ = VK_NULL_HANDLE;
+        PipelineJobs pipelineJobs_;
         // pipelineCache_'s and compiledCache_'s sizes at the last successful
         // save (or keyed load), so a save is skipped when the driver reports
         // the same ones back.
