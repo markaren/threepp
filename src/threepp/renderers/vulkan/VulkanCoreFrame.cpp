@@ -1367,6 +1367,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 beginCommandRecording(cmdBuffers[currentFrame]);
                 overlayPass_->beginFrame(currentFrame);
                 log::setFrame(frameSerial_);
+                logShadowModeIfChanged();
                 // The Sky's bake, when refreshEnvTextureFromScene marked one:
                 // mip 0 and the prefiltered mips of the env image, rewritten
                 // in place ahead of every pass of this frame that samples it

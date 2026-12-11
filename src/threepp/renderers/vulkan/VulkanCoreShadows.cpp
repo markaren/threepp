@@ -196,6 +196,67 @@ namespace threepp {
         }
     }
 
+    // One line per change of what runs, e.g.
+    //   shadows: ray traced (requested: auto, the default; this device traces rays)
+    //   shadows: shadow maps for the sun (4 cascades) and up to 4 spot / 8 point
+    //            lamps with castShadow; other lamps, and the sun past the last
+    //            cascade, ray traced (requested: sm, THREEPP_VK_SHADOW_MODE=sm)
+    // In map mode a change of the cascade or lamp counts logs again too.
+    void VulkanRenderer::Impl::logShadowModeIfChanged() {
+        using M        = VulkanRenderer::ShadowMode;
+        const M active = activeShadowMode();
+        int     key    = static_cast<int>(active);// 2 bits
+        if (active == M::ShadowMaps) {
+            key |= static_cast<int>(shadowCascades_) << 2   // 1..4
+                 | static_cast<int>(shadowedSpots_) << 5    // 0..8
+                 | static_cast<int>(shadowedPoints_) << 9;  // 0..16
+        }
+        if (key == shadowModeLogged_) return;
+        shadowModeLogged_ = key;
+
+        const bool traces = ctx->rayQuerySupported();
+        std::string what;
+        if (active == M::Off) {
+            what = "off";
+        } else if (active == M::RayTraced) {
+            what = "ray traced";
+        } else {
+            // The maps, then what the maps leave out: traced on a device that
+            // traces rays (a lamp's slot -1, the sun past the cascades),
+            // unshadowed on one that does not.
+            what = "shadow maps for the sun (" + std::to_string(shadowCascades_) +
+                   (shadowCascades_ == 1u ? " cascade)" : " cascades)");
+            const bool lamps = shadowedSpots_ > 0u || shadowedPoints_ > 0u;
+            if (lamps) {
+                what += " and up to " + std::to_string(shadowedSpots_) + " spot / " +
+                        std::to_string(shadowedPoints_) + " point lamps with castShadow";
+            }
+            what += lamps ? "; other lamps" : "; every lamp";
+            what += ", and the sun past the last cascade, ";
+            what += traces ? "ray traced" : "cast no shadow";
+        }
+        const char* req = shadowModeReq_ == M::RayTraced    ? "rt"
+                          : shadowModeReq_ == M::ShadowMaps ? "sm"
+                          : shadowModeReq_ == M::Off        ? "off"
+                                                            : "auto";
+        std::string from;
+        if (shadowModeFromApi_) {
+            from = "setShadowMode";
+        } else if (const char* e = std::getenv("THREEPP_VK_SHADOW_MODE")) {
+            from = std::string("THREEPP_VK_SHADOW_MODE=") + e;
+        } else {
+            from = "the default";
+        }
+        // Why the request resolved as it did, where the device decided it.
+        const char* device = "";
+        if (shadowModeReq_ == M::Auto) {
+            device = traces ? "; this device traces rays" : "; this device has no ray tracing";
+        } else if (shadowModeReq_ == M::RayTraced && !traces) {
+            device = "; this device has no ray tracing";
+        }
+        THREEPP_LOG(vulkan::kLogShadow, Info) << "shadows: " << what << " (requested: " << req << ", " << from << device << ")";
+    }
+
     void VulkanRenderer::Impl::ensureShadowDummies() {
         if (shadowDummyUbo_.handle != VK_NULL_HANDLE) return;
         shadowDummyArray_ = vulkan::createShadowDepthArray(*ctx, 1, 1, false, false, "shadowDummy.array");

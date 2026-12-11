@@ -3864,6 +3864,13 @@ namespace threepp {
         static VulkanRenderer::ShadowMode shadowModeFromEnv();
         static uint32_t shadowMapSizeCapFromEnv();
         [[nodiscard]] VulkanRenderer::ShadowMode activeShadowMode() const;
+        // Says on the log (vulkan.shadow, Info) which shadows run and what
+        // asked for them, on the first frame and whenever activeShadowMode()
+        // changes (in map mode, the cascade and lamp counts too). Called once
+        // a frame, on the render thread.
+        void logShadowModeIfChanged();
+        int  shadowModeLogged_   = -1;   // the mode (+ map counts) last logged; -1 = none yet
+        bool shadowModeFromApi_  = false;// setShadowMode was called: it, not the env var, set the request
         [[nodiscard]] bool shadowMapsActive() const {
             return activeShadowMode() == VulkanRenderer::ShadowMode::ShadowMaps;
         }
