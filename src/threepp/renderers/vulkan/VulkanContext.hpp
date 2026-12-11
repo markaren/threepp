@@ -9,6 +9,7 @@
 #ifndef THREEPP_VULKAN_CONTEXT_HPP
 #define THREEPP_VULKAN_CONTEXT_HPP
 
+#include "BackgroundPipelines.hpp"
 #include "PipelineJobs.hpp"
 
 #include <vk_mem_alloc.h>
@@ -110,6 +111,16 @@ namespace threepp::vulkan {
         // The start-up's pipelines, compiled side by side (PipelineJobs.hpp):
         // the renderer begins before its first pass and finishes after its last.
         PipelineJobs& pipelineJobs() { return pipelineJobs_; }
+
+        // Shade variants compiled while frames keep drawing
+        // (BackgroundPipelines.hpp), shared by the views.
+        BackgroundPipelines& backgroundPipelines() { return backgroundPipelines_; }
+        // Whether a shade variant first needed mid-run compiles there: on a
+        // canvas that shows its frames. A headless one (films, tests, sensors)
+        // compiles it where it is asked for, so every frame it reads back is
+        // drawn with the kernel it asked for. THREEPP_VK_SHADE_BACKGROUND=0/1
+        // overrides.
+        bool backgroundShadeCompile() const { return backgroundShadeCompile_; }
 
         VkSurfaceKHR surface() const { return surface_; }
         VkQueue graphicsQueue() const { return graphicsQueue_; }
@@ -313,6 +324,8 @@ namespace threepp::vulkan {
         VkPipelineCache secondCache_ = VK_NULL_HANDLE;
         VkPipelineCache compiledCache_ = VK_NULL_HANDLE;
         PipelineJobs pipelineJobs_;
+        BackgroundPipelines backgroundPipelines_;
+        bool backgroundShadeCompile_ = false;
         // pipelineCache_'s and compiledCache_'s sizes at the last successful
         // save (or keyed load), so a save is skipped when the driver reports
         // the same ones back.

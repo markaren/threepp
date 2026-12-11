@@ -820,17 +820,25 @@ void VulkanRenderer::Impl::setGbufferMsaa(uint32_t samples) {
             // 2x is the one count the spec doesn't guarantee (lavapipe: 1|4
             // only). Promote to 4x rather than dropping to 1x — the caller
             // asked for MSAA, and 4x is the mandatory multisample count. The
-            // clamp must land in gbufMsaaSamples_ itself: the resolve/shade
-            // dispatches loop over this value, so images built at one count
-            // with shaders reading another would be silently wrong even where
-            // it didn't crash.
+            // clamp must land in the value gbufMsaaSamples_ takes: the
+            // resolve/shade dispatches loop over it, so images built at one
+            // count with shaders reading another would be silently wrong even
+            // where it didn't crash.
             if (clamped == 2 && !gbufMsaaCountSupported(2)) {
                 THREEPP_LOG(vulkan::kLogRenderer, Warn) << "gbuffer MSAA 2x is not supported by this device "
                                                            "(only 1x and 4x are guaranteed); using 4x";
                 clamped = 4;
             }
-            if (clamped == gbufMsaaSamples_) return;
-            gbufMsaaSamples_ = clamped;
+            gbufMsaaRequested_ = clamped;
+            applyGbufferMsaa();
+        }
+
+void VulkanRenderer::Impl::applyGbufferMsaa() {
+            if (gbufMsaaRequested_ == gbufMsaaSamples_) return;
+            // The primary's shade: only it draws a multisampled G-buffer.
+            const auto& shade = primaryView().deferredShade_;
+            if (shade && !shade->switchReady(gbufMsaaRequested_, std::nullopt)) return;
+            gbufMsaaSamples_ = gbufMsaaRequested_;
             // The material sampler is 16x aniso regardless of jitter now, so
             // this mark only matters when a setTextureAnisotropy override is
             // active; kept for that path (rebuild is descriptor-cheap).
@@ -1847,6 +1855,28 @@ void VulkanRenderer::Impl::resolveUpscalers() {
             curView_ = saved;
         }
 
+void VulkanRenderer::Impl::applyDlssRayReconstruction() {
+#if defined(THREEPP_WITH_DLSS)
+            const auto& shade = primaryView().deferredShade_;
+            // Whether RR would run if the knob said so.
+            const bool canRun = denoiseEnabled_ && useDlss() && dlss_ && dlss_->rayReconstructionAvailable();
+            if (dlssRrRequested_ && canRun && !dlss_->rayReconstructionValid()) {
+                // About to start: DLSS SR draws until the RR shade is compiled.
+                if (shade && !shade->switchReady(std::nullopt, true)) {
+                    dlssRrEnabled_ = false;
+                    return;
+                }
+            } else if (!dlssRrRequested_ && useDlssRayReconstruction()) {
+                // Turned off: RR runs on until the plain shade is compiled.
+                if (shade && !shade->switchReady(std::nullopt, false)) return;
+            }
+            if (dlssRrEnabled_ == dlssRrRequested_) return;
+            dlssRrEnabled_ = dlssRrRequested_;
+            dlssResetNext_ = true;
+            if (primaryView().taa_) primaryView().taa_->invalidateHistory();
+#endif
+        }
+
 void VulkanRenderer::Impl::syncDlssRayReconstruction() {
 #if defined(THREEPP_WITH_DLSS)
             if (!dlss_ || !dlssActive_) return;
@@ -1914,6 +1944,9 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
 
             if (frameState_ == FrameState::Idle) {
                 resolveUpscalers();
+                // Switches held back while their shade compiles.
+                applyGbufferMsaa();
+                applyDlssRayReconstruction();
                 if (isOrtho) {
                     if (!beginFrameOrthoOnly(scene)) {
                         if (canvas.isInsideAnimateLoop()) frameClosed_ = FrameClosed::Dropped;

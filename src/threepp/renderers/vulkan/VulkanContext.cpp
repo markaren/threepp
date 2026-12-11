@@ -414,6 +414,10 @@ namespace threepp::vulkan {
         startupMark("context: pick device");
         createLogicalDevice();
         startupMark("context: logical device");
+        // preferHeadlessSurface is the canvas's headless flag. Not on Apple, as
+        // PipelineJobs; the statistics mode builds without the caches.
+        backgroundShadeCompile_ = kThreadedPipelineBuilds && !pipelineStatsEnabled_ &&
+                                  env::flag("THREEPP_VK_SHADE_BACKGROUND", !preferHeadlessSurface);
         createPipelineCache();
         startupMark("context: pipeline cache");
         createAllocator();
@@ -426,6 +430,19 @@ namespace threepp::vulkan {
 
     VulkanContext::~VulkanContext() {
         pipelineJobs_.abandon(device_);// nothing left to join after a start-up that finished
+        // A shade variant still compiling cannot be cancelled. A teardown that
+        // goes on to destroy the device waits for it; one that leaves the device
+        // to process exit (below) leaves the compile with it. The finished ones
+        // are merged for the cache save.
+        const bool leaveDevice = leaveDeviceAtExit_ || processExiting();
+        if (backgroundPipelines_.busy()) {
+            if (leaveDevice) {
+                THREEPP_LOG(kLogExit, Debug) << "context: a shade variant still compiling is left to process exit";
+            } else {
+                THREEPP_LOG(kLogExit, Info) << "waiting for a shade variant still compiling before destroying the device";
+            }
+        }
+        backgroundPipelines_.shutdown(device_, compiledCache_, leaveDevice);
         if (device_ != VK_NULL_HANDLE) vkDeviceWaitIdle(device_);
 
         destroySwapchainResources();
@@ -463,7 +480,7 @@ namespace threepp::vulkan {
         // renderer in one script) still destroys properly. The whole wait is
         // inside vkDestroyDevice: process teardown, DLL detach included, does
         // not pay it. THREEPP_LOG=vulkan.exit:debug shows it as "context: device".
-        if (leaveDeviceAtExit_ || processExiting()) {
+        if (leaveDevice) {
             THREEPP_LOG(kLogExit, Debug) << "context: device left to process exit";
             return;
         }

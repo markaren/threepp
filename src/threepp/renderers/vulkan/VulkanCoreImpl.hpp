@@ -1078,18 +1078,22 @@ namespace threepp {
         // like setDlss: RR and SR keep separate histories.
         void setDlssRayReconstruction(bool enabled) {
 #if defined(THREEPP_WITH_DLSS)
-            if (dlssRrEnabled_ == enabled) return;
-            dlssRrEnabled_ = enabled;
-            dlssResetNext_ = true;
-            if (view().taa_) view().taa_->invalidateHistory();
+            if (dlssRrRequested_ == enabled) return;
+            dlssRrRequested_ = enabled;
             if (enabled && dlssActive_ && dlss_ && !dlss_->rayReconstructionAvailable()) {
                 THREEPP_LOGF(vulkan::kLogUpscale, Warn, "DLSS Ray Reconstruction is requested, but NGX reports it unavailable "
                                                         "(nvngx_dlssd.dll missing, or the GPU or driver refused it); DLSS SR runs");
             }
+            applyDlssRayReconstruction();
 #else
             (void) enabled;
 #endif
         }
+        // dlssRrEnabled_ moves to the knob, or holds RR off, so that no frame
+        // waits for the shade: turned on, DLSS SR draws until the RR shade is
+        // compiled; turned off, RR runs on until the plain one is. Called by the
+        // setter and by every frame. Defined in VulkanCoreFrame.cpp.
+        void applyDlssRayReconstruction();
         // RR is the DLSS evaluate this frame: knob on, DLSS running, the
         // denoiser on, the DLSSD feature live and not in a failure streak.
         [[nodiscard]] bool useDlssRayReconstruction() const {
@@ -3723,10 +3727,14 @@ namespace threepp {
         // majority-covering surface is what a G-buffer needs. Reallocates
         // render-extent resources (render pass + pipelines + MS images),
         // same idle-gate as setRenderScale — safe to call from inside the
-        // user's animate lambda.
+        // user's animate lambda. Where shade variants compile on a worker thread,
+        // frames keep the old sample count until the new one's is ready.
         void setGbufferMsaa(uint32_t samples);
+        // gbufMsaaSamples_ moves to what the setter asked for, once the shade can
+        // draw it; called by the setter and by every frame.
+        void applyGbufferMsaa();
 
-        [[nodiscard]] uint32_t gbufferMsaa() const { return gbufMsaaSamples_; }
+        [[nodiscard]] uint32_t gbufferMsaa() const { return gbufMsaaRequested_; }
 
         // VulkanRenderer::setProbeCascades. Growing the probe stores rewrites
         // the deferred sets of every view, so it shares setRenderScale's idle

@@ -150,8 +150,21 @@ These variables were replaced by categories and are no longer read:
 
 ## Deferred shading and probe GI
 
+The deferred shade is one compute pipeline per specialisation (MSAA sample
+count, Ray Reconstruction, shadow maps, ocean features, ray-budget knobs, no
+rect light or emitter), and a cold compile of one takes about a minute. On a
+canvas that shows its frames a variant first needed mid-run compiles on a worker
+thread, and frames draw with a built one that can until it is ready: a first rect
+light or emitter, an ocean or a shadow mode appears then, and `setGbufferMsaa`
+and `setDlssRayReconstruction` take effect then. A frame no built one can draw
+(for example DLSS or the denoiser turned off while Ray Reconstruction runs) waits
+for the compile, as a headless canvas does for all of them. A compile cannot be
+cancelled: a renderer destroyed while one runs leaves it to process exit, or with
+`Canvas::Parameters::fastExit(false)` waits for it.
+
 | Variable | Kind | Default | Effect | Read | Notes |
 |---|---|---|---|---|---|
+| `THREEPP_VK_SHADE_BACKGROUND` | flag | on for a canvas that shows its frames, off headless | Compiles a shade variant first needed mid-run on a worker thread, as above. `1` does so on a headless canvas too; `0` always compiles where the variant is asked for. | per renderer | A/B hatch |
 | `THREEPP_VK_SHADE_SPEC_MASK` | integer (decimal or `0x` hex) | 0 | Extra shade push-constant flag bits made compile-time specialisation constants, ORed onto the MSAA bits, so the driver drops the code they turn off. | per renderer | diagnostic |
 | `THREEPP_VK_SHADE_SPEC_PROBE` | flag | off | Makes the probe GI gate of the deferred shade a compile-time constant. | per renderer | diagnostic |
 | `THREEPP_VK_DIAG_NOGATHER` | flag | off | The probe path never runs its stochastic gather (measures the gather's cost ceiling). | once | diagnostic |

@@ -61,7 +61,11 @@ namespace threepp::vulkan::impl {
         // runs only while DLSS itself runs (useDlss) and the denoiser is on
         // (denoiseEnabled_: RR takes the denoiser's place), and renderFrame
         // creates and releases its NGX feature to follow (syncDlssRayReconstruction).
-        bool   dlssRrEnabled_ = true;
+        // dlssRrRequested_ is the setter's, dlssRrEnabled_ what the frames run:
+        // they differ while the shade for the requested state compiles
+        // (applyDlssRayReconstruction).
+        bool   dlssRrEnabled_   = true;
+        bool   dlssRrRequested_ = true;
 #endif
         // The upscalers are made when a frame first needs them, not by the
         // constructor. NGX's init runs on its own thread from there
