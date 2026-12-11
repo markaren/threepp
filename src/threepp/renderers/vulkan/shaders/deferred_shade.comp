@@ -19,8 +19,6 @@
 // mover itself, so without the vote those pixels keep their long stale history
 // and trail the swept shadow as a faint ghost ring.
 #extension GL_KHR_shader_subgroup_vote : require
-#extension GL_KHR_shader_subgroup_arithmetic : require// rayCountFlush (renderer.count_rays)
-#extension GL_KHR_shader_subgroup_ballot : require
 
 // Raster-first deferred shading. Shades the material G-buffer
 // from the raster prepass into a clean, analytic base + adds ray-traced

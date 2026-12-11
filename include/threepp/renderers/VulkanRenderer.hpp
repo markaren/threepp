@@ -1063,8 +1063,8 @@ namespace threepp {
         void setFogMarchHalfRes(bool on);
         [[nodiscard]] bool fogMarchHalfRes() const;
         // Count the deferred shade's ray queries by category into
-        // FrameTimings::rays (off by default; off costs nothing). One atomic
-        // per subgroup per query, so the counted frames run a little slower.
+        // FrameTimings::rays (off by default; off costs nothing). Each pixel
+        // adds its counts atomically, so the counted frames run a little slower.
         void setCountRays(bool on);
         [[nodiscard]] bool countRays() const;
 

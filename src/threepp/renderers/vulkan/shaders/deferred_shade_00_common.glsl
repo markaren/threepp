@@ -94,8 +94,8 @@ const bool kRR = kRayRecon != 0u;
 
 // Ray-query counters (VulkanRenderer::setCountRays, frame_timings rays_*):
 // lights.rayCountAddr names this frame's kRayCountSlots uints (0 = off). Every
-// rayQueryInitializeEXT below bumps the category the shade is in, one atomic
-// per subgroup per category; shadowOccludes bumps kRayCountAlphaTests.
+// rayQueryInitializeEXT below bumps the category the shade is in;
+// shadowOccludes bumps kRayCountAlphaTests.
 uint gRayCat = kRayCatOther;
 uint rayCatSet(uint c) {
     const uint was = gRayCat;
@@ -104,9 +104,10 @@ uint rayCatSet(uint c) {
 }
 layout(buffer_reference, scalar) buffer RayCountBuf { uint n[]; };
 // Each invocation counts into gRayCounts; main() adds them into the buffer once,
-// at the end (rayCountFlush). Every ray site used to do the subgroup aggregation
+// at the end (rayCountFlush). Every ray site used to do a subgroup aggregation
 // itself, a loop of subgroup ops inlined into hundreds of places: the driver's
-// compile paid for each one, counting or not.
+// compile paid for each one, counting or not. Plain atomics here, so counting
+// asks nothing of a device's subgroup support.
 uint gRayCounts[kRayCountSlots] = uint[kRayCountSlots](0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u);
 bool rayCounting() { return (kRayBudget & kRayBudgetCount) != 0u && lights.rayCountAddr != uvec2(0u); }
 void rayCountSlot(uint cat) {
@@ -117,8 +118,7 @@ void rayCountFlush() {
     if (!rayCounting()) return;
     RayCountBuf buf = RayCountBuf(packUint2x32(lights.rayCountAddr));
     for (uint cat = 0u; cat < kRayCountSlots; ++cat) {
-        const uint n = subgroupAdd(gRayCounts[cat]);
-        if (subgroupElect() && n != 0u) atomicAdd(buf.n[cat], n);
+        if (gRayCounts[cat] != 0u) atomicAdd(buf.n[cat], gRayCounts[cat]);
     }
 }
 
