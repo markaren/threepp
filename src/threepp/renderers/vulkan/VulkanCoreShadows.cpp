@@ -527,7 +527,7 @@ namespace threepp {
         }
 
         // ── The sun's cascades ───────────────────────────────────────────────
-        // Practical split (lambda 0.75) of [near, distance] into N slices; each
+        // Practical split (kSplitLambda) of [near, distance] into N slices; each
         // slice's bounding sphere (its size depends on the camera's projection
         // alone, so it holds still while the camera turns) is an ortho box of
         // half extent r around its centre in the sun's frame, the centre
@@ -618,12 +618,17 @@ namespace threepp {
             // this high above the receiver gets from it.
             constexpr float kSunPenumbraHeight = 1.f;// metres
             const float     sunTan = std::tan(sunAngularRadiusDeg_ * 0.017453292519943295f);
-            float          split[kMaxShadowCascades + 1];
+            // How logarithmic the split is (0 = even slices, 1 = logarithmic). At
+            // 0.9 the first of 4 cascades over 2 km ends at 51 m (0.75: 126 m), so
+            // thin casters near the camera keep a shadow; more takes the texels
+            // from the small shadows past the third cascade.
+            constexpr float kSplitLambda = 0.9f;
+            float           split[kMaxShadowCascades + 1];
             for (uint32_t i = 0; i <= n; ++i) {
                 const float t   = float(i) / float(n);
                 const float lg  = camNear * std::pow(dist / camNear, t);
                 const float lin = camNear + (dist - camNear) * t;
-                split[i]        = 0.75f * lg + 0.25f * lin;
+                split[i]        = kSplitLambda * lg + (1.f - kSplitLambda) * lin;
             }
             const auto& P    = camera.projectionMatrix.elements;
             const auto  ndcZ = [&](float d) {// GL NDC z of the view-space point (0, 0, -d)
