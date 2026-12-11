@@ -162,7 +162,23 @@ vec4 oceanWakeBicubic(vec2 uv, float layer, float res) {
                    g1.x * textureLod(OCEAN_WAKE_SAMPLER, vec3(c1.x, c1.y, layer), 0.0));
 }
 
-vec4 oceanWakeSample(uint64_t tableAddr, vec2 xz, float footprint) {
+// What the water shade draws from one read of the field, where the two are
+// curved functions of it: (the foam level, the share of the deep water the
+// bubbles hide before their plumes thin it). The film reads as a level short
+// of a closed sheet; and water a propeller or a breaking sea has filled with
+// air has foam on it for as long as the bubbles keep coming up, a lace of
+// `lace` of the photo's range at most. LOOK constants.
+vec2 oceanWakeDrawn(vec4 s, float lace) {
+    return vec2(max(clamp((s.r - 0.05) / 0.35, 0.0, 0.9), lace * smoothstep(0.03, 0.30, s.g)),
+                1.0 - exp(-2.5 * max(s.g, 0.0)));
+}
+
+// `drawn` is oceanWakeDrawn's mean over the footprint: taken at every tap and
+// averaged, not taken of the average, so a wake seen from far off keeps the
+// white and the blue it has close up.
+vec4 oceanWakeSample(uint64_t tableAddr, vec2 xz, float footprint, out vec2 drawn) {
+    drawn = vec2(0.0);
+    vec2 shoreDN = vec2(0.0), shoreDF = vec2(0.0);
     WakeTable tb = WakeTable(tableAddr);
     vec4 acc = vec4(0.0);
     const uint n = min(tb.patchCount, uint(OCEAN_WAKE_MAX_PATCHES));
@@ -184,31 +200,63 @@ vec4 oceanWakeSample(uint64_t tableAddr, vec2 xz, float footprint) {
             if (edge <= 0.0) continue;
         }
         vec4 s;
+        vec2 d;
         if (footprint <= p.texel) {
             s = oceanWakeBicubic(uv, float(k), res);
+            d = oceanWakeDrawn(near ? s : s * edge, tb.lace);
         } else {
             // n x n bilinear taps over the footprint (a tap spans two texels)
             const int   m    = int(clamp(ceil(0.5 * footprint / p.texel), 1.0, 4.0));
             const float step = footprint / (float(m) * p.size);
             s = vec4(0.0);
+            d = vec2(0.0);
             for (int a = 0; a < m; ++a)
-                for (int b = 0; b < m; ++b)
-                    s += textureLod(OCEAN_WAKE_SAMPLER,
+                for (int b = 0; b < m; ++b) {
+                    const vec4 tap = textureLod(OCEAN_WAKE_SAMPLER,
                                     vec3(uv + (vec2(float(a), float(b)) - 0.5 * float(m - 1)) * step, float(k)), 0.0);
+                    s += tap;
+                    d += oceanWakeDrawn(near ? tap : tap * edge, tb.lace);
+                }
             s /= float(m * m);
+            d /= float(m * m);
         }
         if (near) {
-            shoreN = s;
-            wN     = edge;
+            shoreN  = s;
+            shoreDN = d;
+            wN      = edge;
         } else if (p.shore > 1.5) {
-            shoreF = s * edge;
+            shoreF  = s * edge;
+            shoreDF = d;
         } else {
-            acc = max(acc, s * edge);
+            acc   = max(acc, s * edge);
+            drawn = max(drawn, d);
         }
     }
+    drawn = max(drawn, mix(shoreDF, shoreDN, wN));
     return max(acc, mix(shoreF, shoreN, wN));
 }
 #endif// OCEAN_WAKE_SAMPLER
+
+// A wake wave's slope g as the eye sees it. The mesh holds a wake's waves only
+// as far as its cells reach (smoothed up close, not at all from a few hundred
+// metres off) while the normal takes their whole slope, so a face that leans
+// away from the eye, a near mirror, was drawn as wide as one that leans toward
+// it. On the water such a face is hardly seen: a slope that nears the line of
+// sight's own hides behind its crest. Drawn at full width the wake was ruled
+// with white lines up close at a low view, several times the light its waves
+// turn back, and they went out as the camera drew off. So the part of the
+// slope that leans away is held under half the line of sight's, smoothly: the
+// mean light is then within the flat water's own of what the seen area gives,
+// for waves up to Stokes' limit from 10 to 60 degrees over the water (it was
+// up to five times it over).
+// toEye: the unit direction to the eye on the water; c: the cosine of the line
+// of sight to the water's normal.
+vec2 oceanWakeSeen(vec2 g, vec2 toEye, float c) {
+    const float s = dot(g, toEye);
+    if (s <= 0.0) return g;
+    const float lim = 0.5 * max(c, 0.02) / sqrt(max(1.0 - c * c, 1e-4));
+    return g - toEye * (s * s / (s + lim));
+}
 
 #ifdef OCEAN_WAKE_RIPPLE_SAMPLER
 // The patches' ripples at a world XZ: (slope x, slope z, the slope variance

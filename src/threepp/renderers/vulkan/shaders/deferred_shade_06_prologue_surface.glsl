@@ -321,6 +321,7 @@
         // fine cascade's slope down and the turbulence adds its own slope.
         float wakeCalm    = 1.0;
         float wakeBoilVar = 0.0;// slope variance of the boil that went under a pixel
+        vec3  wakeRip     = vec3(0.0);// the producers' waves: slope, and the variance under the pixel
         if (geoms[id - 1u].foamAddress > 1ul) {
             gWakeAlbedo = WakeTable(geoms[id - 1u].foamAddress).albedo;
             gWakeLace   = WakeTable(geoms[id - 1u].foamAddress).lace;
@@ -329,7 +330,7 @@
             // and churn, so it rides the waves' orbital motion as the sea's
             // own foam does and the two never slide over each other.
             gWake = oceanWakeSample(geoms[id - 1u].foamAddress, wPos - gCrestDisp,
-                                    clamp(sqrt(pixWorld * pixAlong), pixWorld, 8.0 * pixWorld));
+                                    clamp(sqrt(pixWorld * pixAlong), pixWorld, 8.0 * pixWorld), gWakeDrawn);
             wakeCalm = 1.0 - 0.9 * oceanWakeLane(geoms[id - 1u].foamAddress, gWake.a, gWake.b);
             gKept *= wakeCalm;
             if (gWake.b > 2e-3) {
@@ -354,11 +355,12 @@
             {
                 const float vl    = length(wV);
                 const vec2  along = vl > 1e-4 ? wV / vl : vec2(1.0, 0.0);
-                const vec3  rp    = oceanWakeRipples(geoms[id - 1u].foamAddress, wPos,
+                wakeRip = oceanWakeRipples(geoms[id - 1u].foamAddress, wPos,
                                                      vec2(-along.y, along.x) * pixWorld,
                                                      along * min(pixAlong, 64.0 * pixWorld));
-                gKept       += rp.xy;
-                wakeBoilVar += rp.z;
+                if (vl > 1e-4) wakeRip.xy = oceanWakeSeen(wakeRip.xy, along, abs(dot(Nmacro, V)));
+                gKept       += wakeRip.xy;
+                wakeBoilVar += wakeRip.z;
             }
         }
         N = normalize(N - gKept.x * wAxisX - gKept.y * wAxisZ);
@@ -606,6 +608,7 @@
         // fine cascade's slope down and the turbulence adds its own slope.
         float wakeCalm    = 1.0;
         float wakeBoilVar = 0.0;// slope variance of the boil that went under a pixel
+        vec3  wakeRip     = vec3(0.0);// the producers' waves: slope, and the variance under the pixel
         if (geoms[id - 1u].foamAddress > 1ul) {
             gWakeAlbedo = WakeTable(geoms[id - 1u].foamAddress).albedo;
             gWakeLace   = WakeTable(geoms[id - 1u].foamAddress).lace;
@@ -614,7 +617,7 @@
             // and churn, so it rides the waves' orbital motion as the sea's
             // own foam does and the two never slide over each other.
             gWake = oceanWakeSample(geoms[id - 1u].foamAddress, wPos - gCrestDisp,
-                                    clamp(sqrt(pixWorld * pixAlong), pixWorld, 8.0 * pixWorld));
+                                    clamp(sqrt(pixWorld * pixAlong), pixWorld, 8.0 * pixWorld), gWakeDrawn);
             wakeCalm = 1.0 - 0.9 * oceanWakeLane(geoms[id - 1u].foamAddress, gWake.a, gWake.b);
             gKept *= wakeCalm;
             if (gWake.b > 2e-3) {
@@ -639,11 +642,12 @@
             {
                 const float vl    = length(wV);
                 const vec2  along = vl > 1e-4 ? wV / vl : vec2(1.0, 0.0);
-                const vec3  rp    = oceanWakeRipples(geoms[id - 1u].foamAddress, wPos,
+                wakeRip = oceanWakeRipples(geoms[id - 1u].foamAddress, wPos,
                                                      vec2(-along.y, along.x) * pixWorld,
                                                      along * min(pixAlong, 64.0 * pixWorld));
-                gKept       += rp.xy;
-                wakeBoilVar += rp.z;
+                if (vl > 1e-4) wakeRip.xy = oceanWakeSeen(wakeRip.xy, along, abs(dot(Nmacro, V)));
+                gKept       += wakeRip.xy;
+                wakeBoilVar += wakeRip.z;
             }
         }
         // Full physical slope: N ∝ up − ∇h. Until 2026-08 this carried a 0.5

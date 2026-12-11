@@ -572,6 +572,37 @@ float oceanRasterSlopeVar(ivec2 px, vec3 nRaster) {
     return v;
 }
 
+// ── The foam's photograph ─────────────────────────────────────────────────────
+// Metres across one tile of each placement: the photo's holes are then a few
+// decimetres to a metre, and the third placement's masses a few metres.
+const float kFoamTileA = 6.0;
+const float kFoamTileB = 8.3;
+const float kFoamTileC = 24.0;
+
+// The photo at p (m) over the footprint ga, gx: .x its fine pattern, one of two
+// placements of their own size and angle by `sel` (their mean would not do:
+// two foams averaged are neither), .y the same photo much larger.
+vec2 foamPhoto(vec2 p, vec2 ga, vec2 gx, float sel) {
+    const mat2  rB = mat2(0.6216100, 0.7833269, -0.7833269, 0.6216100);// 0.9 rad
+    const mat2  rC = mat2(0.8253356, 0.5646425, -0.5646425, 0.8253356);// 0.6 rad
+    const float nA = textureGrad(oceanCrestFoamPattern, p / kFoamTileA, ga / kFoamTileA, gx / kFoamTileA).r;
+    const float nB = textureGrad(oceanCrestFoamPattern, (rB * p + vec2(3.1, -1.7)) / kFoamTileB,
+                                 rB * ga / kFoamTileB, rB * gx / kFoamTileB).r;
+    const float nC = textureGrad(oceanCrestFoamPattern, rC * p / kFoamTileC + vec2(0.31, 0.77),
+                                 rC * ga / kFoamTileC, rC * gx / kFoamTileC).r;
+    return vec2(mix(nA, nB, sel), nC);
+}
+
+// The contrast a footprint leaves in the photo laid at `tile` m: its structure
+// runs from about an eighth to a fiftieth of the tile, and each scale keeps
+// about 1 / sqrt(1 + (footprint / size)^2) along each axis.
+float foamPhotoKept(float tile, float pixWorld, float pixAlong) {
+    const vec3 sizes = vec3(1.0 / 8.0, 1.0 / 20.0, 1.0 / 50.0) * tile;
+    const vec3 kx = inversesqrt(1.0 + (pixWorld / sizes) * (pixWorld / sizes));
+    const vec3 ka = inversesqrt(1.0 + (pixAlong / sizes) * (pixAlong / sizes));
+    return dot(vec3(0.4, 0.35, 0.25), kx * ka);
+}
+
 vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                 bool doShadows, float maxLod, uint frame, inout uint seed,
                 float slopeVarSq, vec3 Nmacro, ivec2 px, float clusterDist) {
@@ -1417,7 +1448,8 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             const float lodA = log2(max(1.0, pxA / max(dot(Nmacro, V), 0.05) * 512.0 / 13.0));
             plumes = mix(0.33, 1.0, smoothstep(0.15, 0.85, textureLod(oceanCrestFoamPattern, qA / 13.0 + 0.37, lodA + 1.5).r));
         }
-        transmitColor = mix(transmitColor, aerLit, 1.0 - exp(-2.5 * gWake.g * plumes));
+        // (the cover's mean over the pixel, as a thickness, thinned by the plumes)
+        transmitColor = mix(transmitColor, aerLit, 1.0 - pow(max(1.0 - gWakeDrawn.y, 1e-4), plumes));
     }
 
 #if SCOUT_WATER == 6
@@ -1592,27 +1624,24 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // (a trace too faint to see would still run the whole foam path)
     if (surfF < 0.03) surfF = 0.0;
 
-    // ── CREST FOAM (DisplacedMesh::Params::crestFoam) ────────────────────────
-    // Compiled in only for a frame that has it on (spec constant 8). The foam
-    // is a field F on the water's REST coordinates q (foam_crest.comp: laid
-    // down where the surface folds, decaying on the parcels that took it), and
-    // a pixel's q is its position minus the displacement it was drawn with.
-    // min(F, 1) is the fraction of the water covered. What covers it is read
-    // off a photograph of sea foam (binding 92), laid on q too, so it rides
-    // and stretches with the water and never slides over it: a point is foam
-    // where photo > 1 - F. The photo is rank-equalised, so the covered
-    // fraction is F, and what goes first as F falls is what was thinnest in
-    // the real foam: holes open, then a lace, then threads.
-    // Both fetches are over the pixel's footprint on the water, a strip along
-    // the line of sight. Where the footprint has averaged the photo's
-    // contrast away, the step widens by exactly what was lost (the values
-    // under a pixel then span about that much around the fetched mean), so
-    // far foam tends to F itself, a covered fraction, with no speckle.
-    // Lit as foam is: a Lambertian reflector of albedo 0.55 where it is thick
-    // (Whitlock, Bartlett and Gurganus 1982), under water's own interface
-    // (F0 = 0.02); where it has only just closed it is a thin layer and lets
-    // some of the water through. From below it is a dull raft: foam seen
-    // from underneath.
+    // ── FOAM ON THE WATER (DisplacedMesh::Params::crestFoam) ─────────────────
+    // Compiled in only for a frame that has it on (spec constant 8). Two
+    // layers, lit as one: the sea's own whitecaps, and the wash, what the
+    // vessels and the surf have left. Both open against a photograph of sea
+    // foam (binding 92; rank-equalised, so foam of level F shows where
+    // photo > 1 - F) laid on the water's REST coordinates q, a pixel's
+    // position minus the displacement it was drawn with, so the foam rides
+    // and stretches with the water and never slides over it.
+    //
+    // THE SAME FROM EVERY DISTANCE. What a pixel shows is the mean of what is
+    // under it, and the foam's opacity is a curved function of its level and
+    // of the photo, so it is the opacity that is averaged, never its inputs:
+    // the levels are averaged as drawn (foam_crest.comp's .g, gWakeDrawn), and
+    // over the photo the opacity is integrated across the span of values the
+    // pixel holds, which is what the fetch averaged away.
+    //
+    // Lit as foam is: a Lambertian reflector under water's own interface (F0 =
+    // 0.02). From below it is a dull raft: foam seen from underneath.
     if (kOceanCrestFoam != 0u && pc.oceanFoamTileSize > 0.0 && geoms[instIdx].foamAddress != 0ul) {
         // (the surf's foam has been carried on since it was laid: its photo with it)
         const vec2  q        = wP - gCrestDisp - surfDrift;
@@ -1625,209 +1654,155 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         const vec2  gA       = along * pixAlong;
         const vec2  gX       = vec2(-along.y, along.x) * pixWorld;
         const float invTile  = 1.0 / pc.oceanFoamTileSize;
-        float       foamF;
-        float       foamFresh = 0.0;// foam_crest.comp's .g: 1 on a breaking crest, gone soon after
-        if ((kOceanClimate & 2u) != 0u) {
-            // The wave climate: the texture keeps the foam this water would
-            // have with cascades 0 and 1 at 1, 2/3 and 1/3 of the sea
-            // (foam_crest.comp, OCEAN_CLIMATE_LEVELS); take it at the map's
-            // level here, cascade 1's (the waves the fold foam counts are
-            // mostly its), linearly between levels and to none at 0.
-            const vec4  lv = textureGrad(oceanCrestFoam, (q + gShoreBend1) * invTile, gA * invTile, gX * invTile);
-            const float L  = clamp(oceanClimate(oceanClimateMap, q).y, 0.0, 1.0) * 3.0;
-            foamF = L >= 2.0 ? mix(lv.b, lv.r, L - 2.0) : L >= 1.0 ? mix(lv.a, lv.b, L - 1.0) : lv.a * L;
-            foamFresh = lv.g * clamp(L / 3.0, 0.0, 1.0);
-        } else {
-            const vec2 cf = textureGrad(oceanCrestFoam, (q + gShoreBend1) * invTile, gA * invTile, gX * invTile).rg;
-            foamF     = cf.r;
-            foamFresh = cf.g;
-        }
-        // Over shallow water the deep sea's whitecaps go with its waves
-        // (ocean_shore_depth.glsl): their cover by the square of the middle
-        // cascade's gain, whose waves the fold foam mostly counts. Where the
-        // water is shallow enough to break, the surf's own white is the shore
-        // windows' (shore_source.comp). And in sheltered water (a harbour, a
-        // lee) there are none: a sea cut to half its height does not break.
+        // The whitecaps' level here: the one whose cover is the mean cover of
+        // the foam under the pixel.
+        float crestF;
         {
-            const float cover = gShoreGain.y * gShoreGain.y * smoothstep(0.5, 0.9, min(gShoreAmp.y, gShoreAmp.z));
-            foamF     *= cover;
-            foamFresh *= cover;
-        }
-        // How much of the foam here is a vessel's (the rest is the sea's own).
-        // The two are ONE foam on one water: their levels add as covers do,
-        // and the drawing goes over from one's look to the other's by this
-        // share, so a whitecap running into a wash joins it.
-        float       filmShare = 0.0;
-        const float crestF    = foamF;
-        // What the vessels left on the water is the same stuff, so it is
-        // drawn the same way: the wake field's film (how much foam its flow
-        // has carried here) reads as a foam level. It stops just short of a
-        // closed sheet: a race is churned water, never a lid, and the last
-        // tenth of the photo's range stays open so it shows as foam with
-        // water in it rather than as a white shape. Its lit colour takes the
-        // field's albedo scale.
-        float cfAlbedo = kOceanFoamAlbedoWhitlock;
-        if (geoms[instIdx].foamAddress > 1ul) {
-            float filmF = clamp((gWake.r - 0.05) / 0.35, 0.0, 0.9);
-            // Water a propeller or a breaking sea has filled with air does
-            // not lie under a clean surface: the bubbles keep coming up and
-            // each leaves foam where it bursts, so a wash is a lace of white
-            // over paler water for as long as there is air in it (the bubbles
-            // under it are the block above). The field's air reads as a foam
-            // level too, short of the film's own: a boil is open water with
-            // foam on it, never a sheet, so WakeField::lace of the photo's
-            // range at most. LOOK constants.
-            filmF = max(filmF, gWakeLace * smoothstep(0.03, 0.30, gWake.g));
-            if (filmF > 0.0) {
-                const float c = clamp(crestF, 0.0, 1.0);
-                filmShare = filmF / max(filmF + c, 1e-4);
-                foamF     = max(foamF, 1.0 - (1.0 - c) * (1.0 - filmF));
+            const vec4 cf = textureGrad(oceanCrestFoam, (q + gShoreBend1) * invTile, gA * invTile, gX * invTile);
+            crestF = foamLevel(cf.g);
+            if ((kOceanClimate & 2u) != 0u) {
+                // The wave climate: the texture keeps the foam this water would
+                // have with cascades 0 and 1 at 1, 2/3 and 1/3 of the sea
+                // (foam_crest.comp, OCEAN_CLIMATE_LEVELS); take it at the map's
+                // level here, cascade 1's (the waves the fold foam counts are
+                // mostly its), linearly between levels and to none at 0.
+                const float L  = clamp(oceanClimate(oceanClimateMap, q).y, 0.0, 1.0) * 3.0;
+                const float fL = L >= 2.0 ? mix(cf.b, cf.r, L - 2.0) : L >= 1.0 ? mix(cf.a, cf.b, L - 1.0) : cf.a * L;
+                crestF *= clamp(fL / max(cf.r, 1e-4), 0.0, 1.0);
             }
-        }
-        // The surf's wash, drawn as a film is: masses with a veil round them.
-        float surfShare = 0.0;
-        if (surfF > 0.0) {
-            const float c = clamp(foamF, 0.0, 1.0);
-            surfShare = surfF / max(surfF + c, 1e-4);
-            filmShare = max(filmShare, 0.8 * surfShare);
-            foamF     = max(foamF, 1.0 - (1.0 - c) * (1.0 - surfF));
-            foamFresh = max(foamFresh, surfFresh);
+            // Over shallow water the deep sea's whitecaps go with its waves
+            // (ocean_shore_depth.glsl): by the square of the middle cascade's
+            // gain, whose waves the fold foam mostly counts. Where the water is
+            // shallow enough to break, the surf's own white is the shore
+            // windows' (shore_source.comp). And in sheltered water (a harbour,
+            // a lee) there are none: a sea cut to half its height does not
+            // break.
+            crestF *= gShoreGain.y * gShoreGain.y * smoothstep(0.5, 0.9, min(gShoreAmp.y, gShoreAmp.z));
         }
 #if CREST_FOAM_SCOUT == 1
-        // A 4 m checker on q under the raw F: the checker must ride the waves
+        // A 4 m checker on q under the raw level: the checker must ride the waves
         // (squeezed on crests, stretched in troughs) and never slide.
         return vec3(0.12 + 0.30 * mod(floor(q.x * 0.25) + floor(q.y * 0.25), 2.0)) +
-               vec3(1.0, 0.35, 0.05) * min(foamF, 2.0);
+               vec3(1.0, 0.35, 0.05) * min(crestF, 2.0);
 #endif
-        if (foamF > 1.0 / 512.0) {
-            // The photo twice, at two sizes and angles; a slow selector on q
-            // keeps one or the other, so neither placement's period shows
-            // across a patch (their mean would not do: two foams averaged are
-            // neither). kTile is metres across one tile: the photo's holes
-            // are then a few decimetres to a metre, as they were.
-            const float kTileA = 6.0;
-            const float kTileB = 8.3;
-            const vec2  rB  = vec2(0.6216100, 0.7833269);// cos, sin of 0.9 rad
-            const vec2  qB  = vec2(rB.x * q.x - rB.y * q.y, rB.y * q.x + rB.x * q.y) + vec2(3.1, -1.7);
-            const vec2  aB  = vec2(rB.x * gA.x - rB.y * gA.y, rB.y * gA.x + rB.x * gA.y);
-            const vec2  xB  = vec2(rB.x * gX.x - rB.y * gX.y, rB.y * gX.x + rB.x * gX.y);
-            const float nA  = textureGrad(oceanCrestFoamPattern, q / kTileA, gA / kTileA, gX / kTileA).r;
-            const float nB  = textureGrad(oceanCrestFoamPattern, qB / kTileB, aB / kTileB, xB / kTileB).r;
-            const float sel = smoothstep(-0.3, 0.3, sin(dot(q, vec2(0.17, 0.09)) +
-                                                        1.7 * sin(dot(q, vec2(-0.07, 0.12)))));
-            const float n   = mix(nA, nB, sel);
-            // Contrast the footprint left in the photo: its structure runs
-            // from about an eighth to a fiftieth of the tile, and each scale
-            // keeps about 1 / sqrt(1 + (footprint / size)^2) along each axis.
-            float kept = 0.0;
-            {
-                const vec3 sizes = vec3(1.0 / 8.0, 1.0 / 20.0, 1.0 / 50.0) * mix(kTileA, kTileB, sel);
-                const vec3 kx = inversesqrt(1.0 + (pixWorld / sizes) * (pixWorld / sizes));
-                const vec3 ka = inversesqrt(1.0 + (pixAlong / sizes) * (pixAlong / sizes));
-                kept = dot(vec3(0.4, 0.35, 0.25), kx * ka);
-            }
-            // How far this point is inside the covered set, in the photo's own
-            // units. Half-width of the edge: what the average took, never less
-            // than a thin edge, which itself closes with F (no foam is no foam).
-            float nUse  = n;
-            float halfW = max(0.5 * (1.0 - kept), min(0.04, foamF));
-            if (filmShare > 0.0) {
-                // A wash is not whitecap foam cut to a stencil. It has foam of
-                // every thickness: dense white where the air comes up, and
-                // round that a veil thin enough to see the water through. So
-                // its edge is wide (the photo's values near the threshold are
-                // the veil: 0.22 of the photo's range either way), and the
-                // photo is laid a second time much larger (24 m a tile, a
-                // little over half the pattern), which gathers the foam into
-                // masses metres across with open water between. By the wash's
-                // share of the foam here, so a whitecap keeps its own look and
-                // the two join without a seam. LOOK constants, the middle of
-                // four settings compared by eye (2026-11-12).
-                {
-                    const float T  = 24.0;
-                    const vec2  rC = vec2(0.8253356, 0.5646425);// cos, sin of 0.6 rad
-                    const vec2  qC = vec2(rC.x * q.x - rC.y * q.y, rC.y * q.x + rC.x * q.y) / T + vec2(0.31, 0.77);
-                    const vec2  aC = vec2(rC.x * gA.x - rC.y * gA.y, rC.y * gA.x + rC.x * gA.y) / T;
-                    const vec2  xC = vec2(rC.x * gX.x - rC.y * gX.y, rC.y * gX.x + rC.x * gX.y) / T;
-                    const float nC = textureGrad(oceanCrestFoamPattern, qC, aC, xC).r;
-                    // (two equalised patterns mixed are less spread than one: put it back)
-                    const float w  = 0.55 * filmShare;
-                    nUse = 0.5 + (mix(n, nC, w) - 0.5) * inversesqrt(w * w + (1.0 - w) * (1.0 - w));
-                }
-                halfW = max(halfW, 0.22 * filmShare);
-            }
-            const float excess = nUse - (1.0 - foamF);
-            // Foam on open water is a layer of bubbles a few deep, not a
-            // lid: the water shows through it, and it is less white than a
-            // closed sheet. LOOK constants (2026-11-10): a third opaque where
-            // it is thinnest, three quarters where a crest has just broken.
-            float layer = mix(0.35, 0.75, clamp(foamF, 0.0, 1.0));
-            // A crest's foam AGES. While the crest breaks it is a thick white
-            // mass of bubbles on the crest; the crest then runs on and leaves
-            // a patch on the water behind it that breaks up and clears, which
-            // is most of the foam on the sea at any moment. Drawn alike, the
-            // sea's white lay in the troughs. So the fresh part is nearly
-            // closed, and what is left behind stays white but SHRINKS (the
-            // photo's holes open as F falls, above) and goes TRANSPARENT with
-            // it, as F squared: gone well before F is. Foam that only greys
-            // as it ages reads wrong; it has to shrink and clear. LOOK
-            // constants (2026-11-11).
-            {
-                const float fresh = clamp(foamFresh, 0.0, 1.0);
-                const float left  = clamp(crestF, 0.0, 1.0);
-                layer    = 0.95 * max(fresh, left * left);
-                cfAlbedo = 0.85;
-            }
-            const float inside = clamp(excess / (2.0 * halfW) + 0.5, 0.0, 1.0);
-            if (filmShare > 0.0) {
-                // A wash's thick foam is white and nearly closed, the veil
-                // round it greyer (0.45 of the white) and half open; by the
-                // wash's share of the foam here.
+        // A slow selector on q keeps one or the other of the photo's two
+        // placements (foamPhoto), so neither one's period shows.
+        const float sel = smoothstep(-0.3, 0.3, sin(dot(q, vec2(0.17, 0.09)) + 1.7 * sin(dot(q, vec2(-0.07, 0.12)))));
+
+        // ── The whitecaps ────────────────────────────────────────────────────
+        // A breaking crest lays a thick layer, white and nearly closed. The
+        // crest runs on, the layer stays on the water behind it and thins: its
+        // holes open, then it is a lace, then threads (ocean_foam_cover.glsl).
+        // It thins unevenly, in masses a few metres across (the photo laid a
+        // second time at 24 m a tile, a little over half the pattern), and it
+        // is drawn out along the wind, 1.8 to 1, as the breaker that ran over
+        // it left it. LOOK constants (2026-12-11).
+        float capCover = 0.0;
+        float capSpan  = 1.0;
+        const float kWind = 1.8;
+        const vec2  wDir  = vec2(cos(pc.oceanWindTheta), sin(pc.oceanWindTheta));
+        const mat2  toW   = mat2(wDir.x / kWind, -wDir.y, wDir.y / kWind, wDir.x);// q -> (along the wind / kWind, across it)
+        if (crestF > 1.0 / 512.0) {
+            const float w = 0.55;
+            const vec2  n = foamPhoto(toW * q, toW * gA, toW * gX, sel);
+            const float u = foamUniformMix(n.x, n.y, w);
+            // the span of photo values under the pixel, never less than a thin edge
+            const float tile = mix(kFoamTileA, kFoamTileB, sel) * sqrt(kWind);
+            const float kAB  = (1.0 - w) * foamPhotoKept(tile, pixWorld, pixAlong);
+            const float kC   = w * foamPhotoKept(kFoamTileC * sqrt(kWind), pixWorld, pixAlong);
+            capSpan = clamp(1.0 - sqrt((kAB * kAB + kC * kC) / (w * w + (1.0 - w) * (1.0 - w))), 0.06, 1.0);
+            const float mid = clamp(u, 0.5 * capSpan, 1.0 - 0.5 * capSpan) - 1.0 + crestF;
+            capCover = (foamLayerInt(mid + 0.5 * capSpan) - foamLayerInt(mid - 0.5 * capSpan)) / capSpan;
+        }
+
+        // ── The wash ─────────────────────────────────────────────────────────
+        // The wake field's film and the surf. The film stops just short of a
+        // closed sheet: a race is churned water, never a lid, and the last
+        // tenth of the photo's range stays open so it shows as foam with water
+        // in it rather than as a white shape (oceanWakeDrawn).
+        float washCover = 0.0, washAlbedo = 0.0;
+        const float filmF = geoms[instIdx].foamAddress > 1ul ? gWakeDrawn.x : 0.0;
+        const float washF = 1.0 - (1.0 - filmF) * (1.0 - clamp(surfF, 0.0, 1.0));
+        const float surfShare = surfF > 0.0 ? surfF / max(surfF + filmF, 1e-4) : 0.0;
+        if (washF > 1.0 / 512.0) {
+            const float filmShare = max(filmF > 0.0 ? 1.0 : 0.0, 0.8 * surfShare);
+            // A wash is not a stencil. It has foam of every thickness: dense
+            // white where the air comes up, and round that a veil thin enough
+            // to see the water through. So its edge is wide (the photo's
+            // values near the threshold are the veil: 0.22 of the photo's
+            // range either way), and the photo is laid a second time much
+            // larger (a little over half the pattern), which gathers the foam
+            // into masses metres across with open water between. LOOK
+            // constants, the middle of four settings compared by eye
+            // (2026-11-12).
+            const vec2  n    = foamPhoto(q, gA, gX, sel);
+            const float w    = 0.55 * filmShare;
+            const float norm = inversesqrt(w * w + (1.0 - w) * (1.0 - w));// (two equalised patterns mixed are less spread than one: put it back)
+            const float nUse = 0.5 + (mix(n.x, n.y, w) - 0.5) * norm;
+            const float kAB  = (1.0 - w) * foamPhotoKept(mix(kFoamTileA, kFoamTileB, sel), pixWorld, pixAlong);
+            const float kC   = w * foamPhotoKept(kFoamTileC, pixWorld, pixAlong);
+            const float span = 1.0 - sqrt(kAB * kAB + kC * kC) * norm;
+            const float halfW = max(min(0.04, washF), 0.22 * filmShare);
+            // Four places across the span of photo values under the pixel,
+            // each drawn as it would be close up, and their mean.
+            for (int i = 0; i < 4; ++i) {
+                const float ni     = nUse + span * (0.25 * float(i) - 0.375);
+                const float inside = clamp((ni - (1.0 - washF)) / (2.0 * halfW) + 0.5, 0.0, 1.0);
+                // thick foam is white and nearly closed, the veil round it
+                // greyer (0.45 of the white) and half open
                 const float thick = smoothstep(0.35, 1.0, inside);
-                cfAlbedo = mix(cfAlbedo, 0.85 * gWakeAlbedo * mix(0.45, 1.0, thick), filmShare);
-                layer    = mix(layer, mix(0.55, 0.95, thick), filmShare);
-            }
-            if (surfShare > 0.0) {
+                float albedo = mix(0.85, 0.85 * gWakeAlbedo * mix(0.45, 1.0, thick), filmShare);
+                float layer  = mix(0.95 * clamp(surfFresh, 0.0, 1.0), mix(0.55, 0.95, thick), filmShare);
                 // The surf's own white: the broken front nearly closed and
                 // bright, the lace it leaves paler and more open.
                 const float white = max(clamp(surfFresh, 0.0, 1.0), 0.5 * smoothstep(0.3, 1.0, inside));
-                layer    = mix(layer, mix(0.62, 0.98, white), surfShare);
-                cfAlbedo = mix(cfAlbedo, mix(0.75, 0.98, white), surfShare);
+                layer  = mix(layer, mix(0.62, 0.98, white), surfShare);
+                albedo = mix(albedo, mix(0.75, 0.98, white), surfShare);
+                washCover  += 0.25 * inside * layer;
+                washAlbedo += 0.25 * inside * layer * albedo;
             }
-            const float cover  = inside * layer * (below ? 0.12 : 1.0);
-#if CREST_FOAM_SCOUT == 2
-            return vec3(cover);
-#endif
-            if (cover > 0.0) {
-                // The surf's white is a heap of bubbles, not a coat of paint:
-                // its light falls on the lumps the photo shows (its thick parts
-                // stand highest), over the same footprint, so they fade out
-                // where a pixel no longer holds them.
-                vec3 Nf = N;
-                if (surfShare > 0.0) {
-                    const float e  = 0.2;// m
-                    const float hx = textureGrad(oceanCrestFoamPattern, (q + vec2(e, 0.0)) / kTileA, gA / kTileA,
-                                                 gX / kTileA).r - nA;
-                    const float hz = textureGrad(oceanCrestFoamPattern, (q + vec2(0.0, e)) / kTileA, gA / kTileA,
-                                                 gX / kTileA).r - nA;
-                    const float k  = surfShare * (0.6 + 0.8 * clamp(surfFresh, 0.0, 1.0));
-                    Nf = normalize(N - k * vec3(hx, 0.0, hz));
-                }
-                const vec3 cfAmb = sampleEnvDiffuse(Nf) + lights.ambient + hemiAmbient(Nf);
-                // (no shadow ray for a thin veil: its shadow would not show)
-                const vec3 cfLit = shadeDiffuseDirect(P, Nf, V, vec3(cfAlbedo), 1.0, 0.0,
-                                                      vec3(0.0), doShadows && cover > 0.2, cfAmb,
-                                                      vec3(0.0), 0.0,
-                                                      vec3(0.02),
-                                                      0.0, 1.3, 0.0, seed,
-                                                      /*addEmissive=*/true,
-                                                      /*cheapHit=*/false);
-                col = mix(col, cfLit, cover);
-            }
+            washAlbedo /= max(washCover, 1e-4);
         }
+
+        // ── The two as one ───────────────────────────────────────────────────
+        // Their covers add as covers do, so a whitecap running into a wash
+        // joins it.
+        const float both  = 1.0 - (1.0 - capCover) * (1.0 - washCover);
+        const float cover = both * (below ? 0.12 : 1.0);
 #if CREST_FOAM_SCOUT == 2
-        return vec3(0.0);
+        return vec3(cover);
 #endif
+        if (cover > 1.0 / 512.0) {
+            const float capShare = capCover / max(capCover + washCover, 1e-4);
+            const float albedo   = mix(washAlbedo, 0.85, capShare);
+            // Thick foam is a heap of bubbles, not a coat of paint: its light
+            // falls on the lumps the photo shows (its thick parts stand
+            // highest), over the same footprint, so they fade out where a
+            // pixel no longer holds them.
+            vec3 Nf = N;
+            const float kCap  = capCover > 0.05 ? 0.45 * capShare * capCover * (1.0 - capSpan) : 0.0;
+            const float kSurf = surfShare * (1.0 - capShare) * (0.6 + 0.8 * clamp(surfFresh, 0.0, 1.0));
+            if (kCap > 0.02 || kSurf > 0.0) {
+                const float e  = 0.2;// m
+                const bool  cp = kCap > kSurf;
+                const mat2  m  = cp ? toW : mat2(1.0);
+                const vec2  ga = m * gA / kFoamTileA, gx = m * gX / kFoamTileA;
+                const float h0 = textureGrad(oceanCrestFoamPattern, m * q / kFoamTileA, ga, gx).r;
+                const float hx = textureGrad(oceanCrestFoamPattern, m * (q + vec2(e, 0.0)) / kFoamTileA, ga, gx).r - h0;
+                const float hz = textureGrad(oceanCrestFoamPattern, m * (q + vec2(0.0, e)) / kFoamTileA, ga, gx).r - h0;
+                Nf = normalize(N - max(kCap, kSurf) * (hx * wAxisX + hz * wAxisZ));
+            }
+            const vec3 cfAmb = sampleEnvDiffuse(Nf) + lights.ambient + hemiAmbient(Nf);
+            // (no shadow ray for a thin veil: its shadow would not show)
+            const vec3 cfLit = shadeDiffuseDirect(P, Nf, V, vec3(albedo), 1.0, 0.0,
+                                                  vec3(0.0), doShadows && cover > 0.05, cfAmb,
+                                                  vec3(0.0), 0.0,
+                                                  vec3(0.02),
+                                                  0.0, 1.3, 0.0, seed,
+                                                  /*addEmissive=*/true,
+                                                  /*cheapHit=*/false);
+            col = mix(col, cfLit, cover);
+        }
     }
 
     // ── WAKE FIELD: the film on top ──────────────────────────────────────────

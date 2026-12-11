@@ -250,23 +250,20 @@ static_assert(((kGeomFlagMoved | kGeomFlagPackedAll | kGeomFlagRtProxy | kGeomFl
 #define kOceanCascade1RotSin   0.4472135954999579f
 #define kOceanCascade1RotCos   0.8944271909999159f
 
-// Foam's diffuse reflectance in the visible, Whitlock, Bartlett and Gurganus
-// (1982): about 0.55 for thick fresh foam, flat from 0.4 to 0.7 um.
-#define kOceanFoamAlbedoWhitlock 0.55f
-
 // Crest foam (foam_crest.comp). A texel of
 // the foam texture is a water parcel, named by its rest position q. Each frame
 //   F = max(F * exp(-dt / tau), max * clamp((threshold - J) / ramp, 0, 1))
 // with J the Jacobian of the drawn map, from the exact derivative fields of
 // cascades 0 and 1 (no stencil); threshold, ramp and the shortest wave that
-// counts are DisplacedMesh::kFoldFoam*. The shade draws min(F, 1) as the
-// covered fraction.
-//  - max: a deposit above 1 is foam thicker than one covering layer; it
-//    stays a closed sheet for tau * ln(max) before it starts to open.
+// counts are DisplacedMesh::kFoldFoam*. F is the level of a layer of foam
+// (ocean_foam_cover.glsl).
+//  - max: the level on a breaking crest. Above 1 no hole in the foam is open
+//    to the water; 1.2 hides 86 % of it. Higher keeps a cap a closed white
+//    slab for as long as tau * ln(max), tens of metres behind a fast crest.
 //  - tau: the e-folding time of the foam a breaker leaves. Field studies
 //    give a whitecap's foam area a few seconds (Callaghan, Deane, Stokes
 //    and Ward 2012, JGR 117); 2.5 s is inside that.
-#define kOceanCrestFoamMax       1.5f
+#define kOceanCrestFoamMax       1.2f
 #define kOceanCrestFoamTau       2.5f
 
 #ifdef __cplusplus
@@ -577,10 +574,11 @@ namespace threepp::vulkan {
         uint32_t shadeMode;        // 0 = dispatch A; 1 = MSAA per-sample dispatch B
         uint32_t preExpBits;       // float-bits pre-exposure baked into sceneHdr stores
         float lodTolPx;            // pixels the raster surface of a virtualized mesh may sit off the traced one; 0 = none
+        float oceanWindTheta;      // DisplacedMesh::Params::windTheta: the whitecaps' foam is drawn out along it
     };
-    static_assert(sizeof(ShadePush) == 84,
+    static_assert(sizeof(ShadePush) == 88,
                   "ShadePush size changed - update the GLSL mirror in this file "
-                  "and the 84-byte push range in DeferredShade::createPipeline.");
+                  "and the 88-byte push range in DeferredShade::createPipeline.");
 }
 
 #else  // GLSL
@@ -607,6 +605,7 @@ struct ShadePush {
     uint  shadeMode;
     uint  preExpBits;
     float lodTolPx;
+    float oceanWindTheta;
 };
 // Every consumer declares:
 //   layout(push_constant) uniform Pc { ShadePush pc; };

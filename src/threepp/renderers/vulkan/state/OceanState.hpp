@@ -31,6 +31,7 @@ namespace threepp::vulkan::impl {
         // The tile the crest foam's texture covers (the ocean's cascade-0
         // tile; its rest coordinates repeat with it). 0 = no ocean.
         float       oceanFoamTileSize = 0.f;
+        float       oceanWindTheta    = 0.f;// that ocean's params.windTheta
         // Crest foam (deferred shade bindings 91 and 92): the live ocean's
         // foam texture over its rest coordinates (water::CrestFoam), or the
         // foam dummy, and the foam photograph old foam opens against, uploaded

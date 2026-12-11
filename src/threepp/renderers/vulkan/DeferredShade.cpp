@@ -488,7 +488,7 @@ namespace threepp::vulkan {
         VkPushConstantRange pc{};
         pc.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         pc.offset = 0;
-        pc.size = 84;// 21×u32 (…, clusterLightCount, shadeMode, preExpBits, lodTolPx)
+        pc.size = sizeof(ShadePush);
         VkPipelineLayoutCreateInfo plci{};
         plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         plci.setLayoutCount = 1;
@@ -1707,6 +1707,7 @@ namespace threepp::vulkan {
         push.fireflyClamp       = p.fireflyClamp;
         push.oceanFineTileSize  = p.oceanFineTileSize;
         push.oceanFoamTileSize  = p.oceanFoamTileSize;
+        push.oceanWindTheta     = p.oceanWindTheta;
         push.volDensity         = p.volDensity;
         push.volAniso           = p.volAniso;
         push.starIntensity      = p.starIntensity;

@@ -618,6 +618,7 @@ namespace threepp::vulkan::impl {
         uint64_t climateVersion = 0;
         float    climateBanked  = -1.f;// the shortWaveBankedMss its header row holds
         double   crestFoamPrevTimeSec = -1.0;// its previous pass, for the decay step (-1 = none yet)
+        bool     crestFoamWindSet = false;   // its photograph has been laid along the wind (OceanState::oceanWindTheta)
         // Wind + fetch actually baked into the cascades' h0 spectra. When
         // dm.params drifts from these, recordDisplacedDeform rewrites the
         // Phillips params and re-dispatches the (normally one-shot) h0

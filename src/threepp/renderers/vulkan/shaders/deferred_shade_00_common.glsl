@@ -192,6 +192,7 @@ layout(set = 0, binding = 78) uniform sampler2DArray oceanWakeField;
 layout(set = 0, binding = 79) uniform sampler2DArray oceanWakeRipple;
 #define OCEAN_WAKE_RIPPLE_SAMPLER oceanWakeRipple
 #include "ocean_wake.glsl"
+#include "ocean_foam_cover.glsl"
 // The shore's depth (ocean_shore_depth.glsl), reached through the wake table's
 // shoreDepth: the cascades' gains over shallow water at a water pixel's rest
 // point, taken once in main() (the fine cascade's slope) and used again by
@@ -216,6 +217,9 @@ vec2 gShoreBend1 = vec2(0.0);
 // This pixel's read of it, taken once in main() where the ocean's fine normal
 // is built and used again by shadeWater (bubbles, film). Zero off a wake.
 vec4 gWake = vec4(0.0);
+// ... and what is drawn from it: the foam level and the bubbles' cover, each the
+// mean over the pixel (oceanWakeDrawn).
+vec2 gWakeDrawn = vec2(0.0);
 // The field's own scale on what its film and bubbles turn back (WakeField::albedo).
 float gWakeAlbedo = 1.0;
 // The foam level its aerated water carries (WakeField::lace).
@@ -240,8 +244,9 @@ float gWaterLobeShare = 1.0;
 float gWaterCapUndrawn = 0.0;
 // Crest foam (DisplacedMesh::Params::crestFoam; read only where kOceanCrestFoam
 // is set, stand-ins bound otherwise). oceanCrestFoam is the foam on the water's
-// REST coordinates (foam_crest.comp): R16F over one oceanFoamTileSize, REPEAT,
-// mipped by box averages, so a footprint fetch is the mean foam under a pixel.
+// REST coordinates (foam_crest.comp: .r the level, .g the cover it has), over one
+// oceanFoamTileSize, REPEAT, mipped by box averages, so a footprint fetch of .g is
+// the share of the water the foam under a pixel hides.
 // oceanCrestFoamPattern is the photograph of sea foam it opens against (R8,
 // rank equalised: the fraction of it above a level is that level; mipped,
 // REPEAT).

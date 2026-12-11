@@ -5868,7 +5868,17 @@ void VulkanRenderer::Impl::syncOceanCrestFoam(DisplacedMesh& dm, DisplacedMeshSt
             }
             // The shade compiles its crest-foam branch in only for a frame
             // that has it on (spec constant 8).
-            if (oceanCrestFoamView == mine) oceanCrestFoam = st.crestFoamOn;
+            if (oceanCrestFoamView == mine) {
+                oceanCrestFoam = st.crestFoamOn;
+                // The foam's photograph is laid along the wind, over rest
+                // coordinates that reach kilometres: turning it with every
+                // small change of the wind would slide the pattern over the
+                // water. It is turned only once the wind has gone 30 degrees
+                // off it.
+                const float off = std::remainder(dm.params.windTheta - oceanWindTheta, math::PI);// (a line: either way is the same)
+                if (std::abs(off) > math::PI / 6.f || !st.crestFoamWindSet) oceanWindTheta = dm.params.windTheta;
+                st.crestFoamWindSet = true;
+            }
         }
 
 VulkanRenderer::Impl::GrassMeshState* VulkanRenderer::Impl::ensureGrassState(GrassMesh& gm) {

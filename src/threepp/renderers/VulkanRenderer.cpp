@@ -358,6 +358,7 @@ namespace threepp {
         shadeParams.oceanFineTileSize  = oceanFineTileSize;
         shadeParams.oceanChopNormals   = oceanChopNormals;
         shadeParams.oceanFoamTileSize  = oceanFoamTileSize;
+        shadeParams.oceanWindTheta     = oceanWindTheta;
         shadeParams.oceanCrestFoam     = oceanCrestFoam;
         shadeParams.oceanWaveReflections = oceanWaveReflections;
         shadeParams.oceanClimate       = (oceanChopNormals ? (oceanClimate & 1u) : 0u) |
