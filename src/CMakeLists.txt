@@ -1345,12 +1345,13 @@ if (THREEPP_WITH_VULKAN)
     compile_vulkan_shader(threepp "${_vk_shaders}/splat_bake_resolve.comp" kSplatBakeResolveCompSpv)
     # Auto-exposure: log2-luma histogram over sceneHdr. See AutoExposure.{hpp,cpp}.
     compile_vulkan_shader(threepp "${_vk_shaders}/lum_histogram.comp" kLumHistogramCompSpv)
-    compile_vulkan_shader(threepp "${_vk_shaders}/deferred_shade.comp" kDeferredShadeCompSpv)
+    # LOCAL_CSE: the shade is the one shader whose optimization a build waits for.
+    compile_vulkan_shader(threepp "${_vk_shaders}/deferred_shade.comp" kDeferredShadeCompSpv LOCAL_CSE)
     # No-ray-query variants (THREEPP_NO_RAY_QUERY, ray_query_stub.glsl): every
     # ray misses, for a device without VK_KHR_ray_query. DeferredShade picks
     # the set from VulkanContext::rayQuerySupported().
     compile_vulkan_shader(threepp "${_vk_shaders}/deferred_shade.comp" kDeferredShadeNoRtCompSpv
-        VARIANT_SUFFIX nort DEFINES THREEPP_NO_RAY_QUERY)
+        VARIANT_SUFFIX nort DEFINES THREEPP_NO_RAY_QUERY LOCAL_CSE)
     # Demodulated-lighting filter + composite stages (formerly the two channels
     # of deferred_denoise.comp; shared pieces in deferred_filter_common.glsl,
     # picked up automatically by compile_vulkan_shader's *.glsl DEPENDS glob):

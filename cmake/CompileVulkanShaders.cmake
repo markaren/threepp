@@ -1,5 +1,5 @@
 # compile_vulkan_shader(<target> <shader_src> <var_name>
-#                       [VARIANT_SUFFIX <suffix>] [DEFINES <macro>...])
+#                       [VARIANT_SUFFIX <suffix>] [DEFINES <macro>...] [LOCAL_CSE])
 #
 # Compile a GLSL shader to SPIR-V with glslangValidator (from VULKAN_SDK or
 # vcpkg's glslang port), optimize it with spirv-opt (same SDK / vcpkg's
@@ -12,7 +12,8 @@
 #
 # VARIANT_SUFFIX names a second compile of the same source (deferred_shade.comp
 # with and without ray query, say) so the outputs do not collide; DEFINES become
-# -D<macro> flags to glslangValidator.
+# -D<macro> flags to glslangValidator. LOCAL_CSE swaps the optimizer's global
+# redundancy elimination for the local one (see the pass list).
 
 if (NOT GLSLANG_VALIDATOR)
     find_program(GLSLANG_VALIDATOR
@@ -84,6 +85,14 @@ set(_THREEPP_EMBED_SPIRV "${CMAKE_CURRENT_LIST_DIR}/EmbedSpirv.cmake")
 # 3.7 MB, 160 s; unoptimized 0.6 MB, 405 s; the output is byte-identical
 # either way. So the smaller module is not the cheaper one, and -Os stays.
 #
+# LOCAL_CSE (the deferred shade): local redundancy elimination in place of the
+# global one. There the global pass takes 10 of spirv-opt's 30 s and the driver
+# compiles either output as fast (2026-12-11, RTX 5080: 65.7 s and 67.9 s,
+# within its run-to-run spread). It is not bit-exact (the golden fog_froxels
+# moves one level on a few pixels), and no other shader has build time worth
+# that. Shorter lists cost the driver: inlining, SSA and DCE alone 81 s,
+# inlining alone 84 s.
+#
 # Skipped for Debug builds so shader stepping in Nsight / RenderDoc sees
 # unoptimized SPIR-V (spirv-opt with no passes writes the module unchanged);
 # enabled for the optimized configs (Release, RelWithDebInfo, MinSizeRel).
@@ -129,7 +138,7 @@ set(_THREEPP_SPIRV_OPT_PASSES
     --cfg-cleanup)
 
 function(compile_vulkan_shader target shader_src var_name)
-    cmake_parse_arguments(ARG "" "VARIANT_SUFFIX" "DEFINES" ${ARGN})
+    cmake_parse_arguments(ARG "LOCAL_CSE" "VARIANT_SUFFIX" "DEFINES" ${ARGN})
     if (ARG_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "compile_vulkan_shader(${shader_src}): unexpected arguments "
                 "'${ARG_UNPARSED_ARGUMENTS}' (the output-header argument was removed)")
@@ -156,7 +165,11 @@ function(compile_vulkan_shader target shader_src var_name)
     # $<SEMICOLON> keeps the list inside the genex until it is evaluated;
     # a bare ';' is split by COMMAND_EXPAND_LISTS first and tears the genex
     # apart ("$<1:--wrap-opkill" ... "--cfg-cleanup>").
-    string(REPLACE ";" "$<SEMICOLON>" _opt_pass_list "${_THREEPP_SPIRV_OPT_PASSES}")
+    set(_passes ${_THREEPP_SPIRV_OPT_PASSES})
+    if (ARG_LOCAL_CSE)
+        list(TRANSFORM _passes REPLACE "^--redundancy-elimination$" "--local-redundancy-elimination")
+    endif ()
+    string(REPLACE ";" "$<SEMICOLON>" _opt_pass_list "${_passes}")
     set(_opt_passes "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:${_opt_pass_list}>")
 
     # Two steps, so that an edit reaches only what it changes.
