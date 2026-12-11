@@ -373,7 +373,8 @@ namespace threepp::vulkan {
             // shade's kShadowMaps permutation (constant_id 3).
             bool shadowMaps = false;
             // No rect area light and no emissive triangle in the frame: the
-            // shade's kSceneBare permutation (constant_id 10).
+            // shade's kSceneBare permutation (constant_id 10), on a headless
+            // canvas (see shadePipeline).
             bool sceneBare = false;
             // The kRayBudget* features whose knobs are on (vulkan_shared.h):
             // the shade's kRayBudget permutation (constant_id 4).
@@ -571,7 +572,6 @@ namespace threepp::vulkan {
         // holds too: destroyed with the last holder.
         std::shared_ptr<const void> shadeHandles_;
         std::optional<uint64_t> wantedKey_;// the last frame's
-        std::chrono::steady_clock::time_point wantedSince_{};
         bool water_ = false;// the last frame had an ocean (see standInShadePipeline)
         VkPipeline boundShade_ = VK_NULL_HANDLE;// dispatch A's, which B reuses
         std::vector<uint64_t> pending_;         // keys this instance gave the worker

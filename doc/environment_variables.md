@@ -150,12 +150,13 @@ These variables were replaced by categories and are no longer read:
 ## Deferred shading and probe GI
 
 The deferred shade is one compute pipeline per specialisation (MSAA sample
-count, Ray Reconstruction, shadow maps, ocean features, ray-budget knobs, no
-rect light or emitter), and a cold compile of one takes about a minute. On a
-canvas that shows its frames a variant first needed mid-run compiles on a worker
-thread, and frames draw with a built one that can until it is ready: a first rect
-light or emitter, an ocean or a shadow mode appears then, and `setGbufferMsaa`
-and `setDlssRayReconstruction` take effect then. A frame no built one can draw
+count, Ray Reconstruction, shadow maps, ocean features, ray-budget knobs, and on
+a headless canvas, no rect light or emitter), and a cold compile of one takes
+about a minute. On a canvas that shows its frames a variant first needed mid-run
+compiles on a worker thread, and frames draw with a built one that can until it
+is ready: an ocean or a shadow mode appears then, and `setGbufferMsaa` and
+`setDlssRayReconstruction` take effect then. Lamps never wait: there every
+variant draws rect lights and emitters. A frame no built one can draw
 (for example DLSS or the denoiser turned off while Ray Reconstruction runs) waits
 for the compile, as a headless canvas does for all of them. A compile cannot be
 cancelled: a renderer destroyed while one runs leaves it to process exit, or with

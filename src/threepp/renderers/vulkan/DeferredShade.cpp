@@ -80,10 +80,6 @@ namespace threepp::vulkan {
     constexpr uint64_t kShadeKeyWaveReflect = 1ull << 56u;
     constexpr uint32_t kShadeKeyClimate     = 59u;// two bits, from here
 
-    // How long a lean key has to be the frame's before its full twin compiles
-    // behind it: not for the passing states of a scene being set up.
-    constexpr std::chrono::seconds kShadeTwinDelay{2};
-
     namespace {
 
         // setGbufferMsaa's sample count as pc.flags bits 5-6: 0 = 1x, 1 = 2x,
@@ -109,6 +105,9 @@ namespace threepp::vulkan {
             constexpr uint64_t kSame = ((1ull << 40u) - 1u) | kShadeKeyRayRecon;
             constexpr uint64_t kData = kShadeKeyOceanChop | kShadeKeyCrestFoam | (3ull << kShadeKeyClimate);
             if (((want ^ have) & kSame) != 0u || (water && (have & ~want & kData) != 0u)) return std::nullopt;
+            // A lean kernel draws no rect light and no emitter, so it never
+            // draws a frame that has one.
+            if ((have & ~want & kShadeKeyBare) != 0u) return std::nullopt;
             // Bare is the one bit that takes a feature away.
             const uint64_t w = want ^ kShadeKeyBare, h = have ^ kShadeKeyBare;
             return std::pair{std::popcount(w & ~h), std::popcount(h & ~w)};
@@ -1297,25 +1296,15 @@ namespace threepp::vulkan {
                              (oceanCrestFoam ? kShadeKeyCrestFoam : 0ull) |
                              (oceanWaveReflect ? kShadeKeyWaveReflect : 0ull) |
                              (static_cast<uint64_t>(oceanClimate & 3u) << kShadeKeyClimate);
-        const uint64_t want = sceneBare ? general | kShadeKeyBare : general;
-        const auto now = std::chrono::steady_clock::now();
-        if (wantedKey_ != want) {
-            wantedKey_   = want;
-            wantedSince_ = now;
-        }
-        const VkPipeline pipe = resolveShadePipeline(want);
-
-        // A frame with no rect light and no emitter draws with the lean kernel.
-        // The full one compiles behind it, so that the first of either lights the
-        // scene as it appears. One compile at a time here: a variant a frame
-        // waits for comes first.
-        BackgroundPipelines& worker = ctx_.backgroundPipelines();
-        if (sceneBare && ctx_.backgroundShadeCompile() && now - wantedSince_ >= kShadeTwinDelay &&
-            !findShadePipeline(general) && !hasFailed(general) && !worker.has(general) && !worker.busy() &&
-            !compileInBackground(general, "for the first rect light or emitter")) {
-            failed_.push_back(general);
-        }
-        return pipe;
+        // The lean kernel only where a variant compiles when it is asked for (a
+        // headless canvas). Where frames draw while one compiles, lamps that
+        // arrive after the first frame (a model loading in the background)
+        // would stay dark until the full one was ready, so a window compiles
+        // the full one from the start.
+        const bool     lean = sceneBare && !ctx_.backgroundShadeCompile();
+        const uint64_t want = lean ? general | kShadeKeyBare : general;
+        wantedKey_ = want;
+        return resolveShadePipeline(want);
     }
 
     VkPipeline DeferredShade::resolveShadePipeline(uint64_t want) {
@@ -1517,9 +1506,12 @@ namespace threepp::vulkan {
         for (const auto& e : shadeHistory_) {
             if (e.rt != shadeModuleRt_ || e.mask != specMask_ || e.probe != probe) continue;
             // A lean kernel whose full twin this machine has built too is not
-            // worth building: once the twin is here it serves every frame.
+            // worth building: once the twin is here it serves every frame. Nor
+            // is one where no frame asks for it (see shadePipeline).
             const ShadeHistoryEntry twin{e.rt, e.mask, e.probe, e.key & ~kShadeKeyBare};
-            if (twin.key != e.key && std::find(shadeHistory_.begin(), shadeHistory_.end(), twin) != shadeHistory_.end())
+            if (twin.key != e.key &&
+                (ctx_.backgroundShadeCompile() ||
+                 std::find(shadeHistory_.begin(), shadeHistory_.end(), twin) != shadeHistory_.end()))
                 continue;
             const bool built = findShadePipeline(e.key) != VK_NULL_HANDLE ||
                                ctx_.backgroundPipelines().compiling(e.key);
