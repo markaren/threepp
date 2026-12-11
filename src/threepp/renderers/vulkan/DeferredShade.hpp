@@ -22,8 +22,12 @@
 
 #include <vulkan/vulkan.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -368,6 +372,9 @@ namespace threepp::vulkan {
             // This view's shadow maps are live (ShadowMode::ShadowMaps): the
             // shade's kShadowMaps permutation (constant_id 3).
             bool shadowMaps = false;
+            // No rect area light and no emissive triangle in the frame: the
+            // shade's kSceneBare permutation (constant_id 10).
+            bool sceneBare = false;
             // The kRayBudget* features whose knobs are on (vulkan_shared.h):
             // the shade's kRayBudget permutation (constant_id 4).
             uint32_t rayBudget = 0;
@@ -377,6 +384,13 @@ namespace threepp::vulkan {
         };
         // Dispatch the deferred shade over the render extent.
         void recordDispatch(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p);
+        // Whether the next frames could be drawn with this G-buffer sample count
+        // or Ray Reconstruction state (the one not given: as the last frame had
+        // it) without waiting for a compile. False: the kernel they need is
+        // compiling on a worker thread, and the caller keeps drawing as before.
+        // Always true where nothing compiles in the background, and before the
+        // first frame, which compiles what it needs on its own.
+        [[nodiscard]] bool switchReady(std::optional<uint32_t> msaaSamples, std::optional<bool> rayRecon);
         // The sun's fog march at half resolution with temporal accumulation
         // (fog_march.comp), for the shade dispatch `p` describes (its flags,
         // extent and frame; p.fogHalf set). Record before that dispatch, as its
@@ -528,7 +542,8 @@ namespace threepp::vulkan {
         VkShaderModule        shadeMod_     = VK_NULL_HANDLE;// kept for the lazy creates
         std::vector<std::pair<uint64_t, VkPipeline>> shadePerms_;// key -> permutation
         VkPipeline shadePipeline(uint32_t flags, bool probeGi, bool shadowMaps, uint32_t rayBudget, bool rayRecon,
-                                 bool oceanChop, bool oceanCrestFoam, bool oceanWaveReflect, uint32_t oceanClimate);
+                                 bool oceanChop, bool oceanCrestFoam, bool oceanWaveReflect, uint32_t oceanClimate,
+                                 bool sceneBare);
         VkPipeline createShadePipeline(uint64_t key);
         // The create itself. It reads only the module, the layout, the masks
         // and the context's pipeline caches (internally synchronised), so
@@ -536,9 +551,31 @@ namespace threepp::vulkan {
         // no cache can serve is compiled into compiledCache(), and says so
         // before it starts.
         VkPipeline buildShadePipeline(uint64_t key) const;
+        // The same without compiling: VK_NULL_HANDLE when no cache serves it.
+        VkPipeline cachedShadePipeline(uint64_t key) const;
         // A create's bookkeeping, on the calling thread: the history line, the
         // timing line and the pipeline statistics.
-        void noteShadePipeline(uint64_t key, VkPipeline perm, double ms);
+        void noteShadePipeline(uint64_t key, VkPipeline perm, double ms, bool background = false);
+        // A variant first needed mid-run (see shadePipeline): the pipeline to
+        // draw `want` with now, the ones built, being built or failed.
+        VkPipeline resolveShadePipeline(uint64_t want);
+        [[nodiscard]] VkPipeline findShadePipeline(uint64_t key) const;
+        // The built kernel closest to `want` that draws a frame of it.
+        [[nodiscard]] VkPipeline standInShadePipeline(uint64_t want) const;
+        bool compileInBackground(uint64_t key, const char* meanwhile);
+        void takeFinished();// the worker's, into shadePerms_
+        void addShadePipeline(uint64_t key, VkPipeline perm);
+        void reportFailed(uint64_t key, const std::exception_ptr& error);
+        [[nodiscard]] bool hasFailed(uint64_t key) const;
+        // shadeMod_, pipeLayout_ and dsLayout_, which a background compile
+        // holds too: destroyed with the last holder.
+        std::shared_ptr<const void> shadeHandles_;
+        std::optional<uint64_t> wantedKey_;// the last frame's
+        std::chrono::steady_clock::time_point wantedSince_{};
+        bool water_ = false;// the last frame had an ocean (see standInShadePipeline)
+        VkPipeline boundShade_ = VK_NULL_HANDLE;// dispatch A's, which B reuses
+        std::vector<uint64_t> pending_;         // keys this instance gave the worker
+        std::vector<uint64_t> failed_;          // failed there: built on this thread, which reports it
         // <blob stem><suffix> beside the pipeline cache; empty without one.
         std::string shadeCacheSidecar(const char* suffix) const;
         // Every permutation this machine has built, in <blob stem>.shade_history.txt:

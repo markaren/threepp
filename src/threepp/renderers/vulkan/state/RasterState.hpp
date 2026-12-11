@@ -82,6 +82,9 @@ namespace threepp::vulkan::impl {
         // (render pass + pipelines + MS images) is render-extent-resource work,
         // so it reuses the exact same idle-gate as renderScale.
         uint32_t gbufMsaaSamples_        = 1;
+        // What setGbufferMsaa last asked for: gbufMsaaSamples_ moves to it once
+        // the shade can draw it (applyGbufferMsaa).
+        uint32_t gbufMsaaRequested_      = 1;
     };
 
 }// namespace threepp::vulkan::impl

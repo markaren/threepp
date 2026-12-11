@@ -26,10 +26,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <initializer_list>
 #include <mutex>
 #include <stdexcept>
 #include <system_error>
@@ -67,16 +69,155 @@ namespace threepp::vulkan {
     // of its register cliff (deferred_shade.comp, the specialization constants).
     constexpr uint32_t kShadeSpecMsaa = 0x60u;
 
+    // The shade key's parts above the pc.flags bits and the probe gate (see
+    // shadePipeline).
+    constexpr uint64_t kShadeKeyShadowMaps  = 1ull << 40u;
+    constexpr uint32_t kShadeKeyRayBudget   = 41u;// its first bit
+    constexpr uint64_t kShadeKeyRayRecon    = 1ull << 45u;
+    constexpr uint64_t kShadeKeyOceanChop   = 1ull << 46u;
+    constexpr uint64_t kShadeKeyCrestFoam   = 1ull << 47u;
+    constexpr uint64_t kShadeKeyBare        = 1ull << 48u;// no rect light and no emitter
+    constexpr uint64_t kShadeKeyWaveReflect = 1ull << 56u;
+    constexpr uint32_t kShadeKeyClimate     = 59u;// two bits, from here
+
+    // How long a lean key has to be the frame's before its full twin compiles
+    // behind it: not for the passing states of a scene being set up.
+    constexpr std::chrono::seconds kShadeTwinDelay{2};
+
+    namespace {
+
+        // setGbufferMsaa's sample count as pc.flags bits 5-6: 0 = 1x, 1 = 2x,
+        // 2 = 4x.
+        constexpr uint32_t shadeMsaaFlags(uint32_t samples) {
+            return (samples >= 4u ? 2u : (samples >= 2u ? 1u : 0u)) << 5u;
+        }
+
+        // What drawing a frame that wants `want` with a kernel built for `have`
+        // costs, or nothing when it cannot: first the features the frame goes
+        // without until its own kernel arrives, then the ones this one carries
+        // unused. `water`: an ocean is in the frame.
+        std::optional<std::pair<int, int>> standInCost(uint64_t want, uint64_t have, bool water) {
+            // The compile-time pc.flags (the MSAA sample count, diagnostics), the
+            // probe gate and Ray Reconstruction change what the pipeline reads and
+            // writes: only the same will do. The ocean's chop normals, crest foam
+            // and wave climate change what bindings 13, 91 and 93 and the ocean's
+            // UVs hold, so with water in the frame a kernel must not read one the
+            // frame has not got (without, no pixel reaches that code). Every other
+            // bit is a feature a frame can be drawn without, or with idle (without
+            // live maps the shadow-map kernel traces, a ray-budget knob's code
+            // asks the knob's value, the full kernel finds no rect light).
+            constexpr uint64_t kSame = ((1ull << 40u) - 1u) | kShadeKeyRayRecon;
+            constexpr uint64_t kData = kShadeKeyOceanChop | kShadeKeyCrestFoam | (3ull << kShadeKeyClimate);
+            if (((want ^ have) & kSame) != 0u || (water && (have & ~want & kData) != 0u)) return std::nullopt;
+            // Bare is the one bit that takes a feature away.
+            const uint64_t w = want ^ kShadeKeyBare, h = have ^ kShadeKeyBare;
+            return std::pair{std::popcount(w & ~h), std::popcount(h & ~w)};
+        }
+
+        // The create itself, from the key's specialization. It reads only what it
+        // is given, so a worker thread may run it.
+        VkResult createShadeComputePipeline(VkDevice device, VkShaderModule mod, VkPipelineLayout layout,
+                                            uint32_t specMask, uint64_t key, VkPipelineCreateFlags flags,
+                                            VkPipelineCache cache, VkPipeline* out) {
+            const std::array<uint32_t, 13> values{static_cast<uint32_t>(key & 0xFFFFFFFFu), specMask,
+                                                  static_cast<uint32_t>((key >> 32u) & 0xFFu),
+                                                  static_cast<uint32_t>((key & kShadeKeyShadowMaps) != 0u),
+                                                  static_cast<uint32_t>((key >> kShadeKeyRayBudget) & kRayBudgetAll),
+                                                  static_cast<uint32_t>((key & kShadeKeyRayRecon) != 0u),
+                                                  0u,// spec constant 6 is retired
+                                                  static_cast<uint32_t>((key & kShadeKeyOceanChop) != 0u),
+                                                  static_cast<uint32_t>((key & kShadeKeyCrestFoam) != 0u),
+                                                  static_cast<uint32_t>((key & kShadeKeyWaveReflect) != 0u),
+                                                  static_cast<uint32_t>((key & kShadeKeyBare) != 0u),
+                                                  0u,// spec constant 11 is retired
+                                                  static_cast<uint32_t>((key >> kShadeKeyClimate) & 3u)};
+            std::array<VkSpecializationMapEntry, 13> entries{};
+            // kSpecFlags, kSpecMask, kProbeGi, kShadowMaps, kRayBudget and
+            // kRayRecon (0..5) always; kOceanChop (7), kOceanCrestFoam (8),
+            // kOceanWaveReflect (9), kSceneBare (10) and kOceanClimate (12, two
+            // bits) are specialised only for a pipeline that has them on, so every
+            // other one passes the six entries it always did (the constants keep
+            // their default 0; 6 and 11 are retired).
+            uint32_t entryCount = 0;
+            uint32_t dataWords  = 0;
+            for (uint32_t i = 0; i < 13; ++i) {
+                if (i >= 6u && values[i] == 0u) continue;
+                entries[entryCount].constantID = i;
+                entries[entryCount].offset     = i * sizeof(uint32_t);
+                entries[entryCount].size       = sizeof(uint32_t);
+                ++entryCount;
+                dataWords = i + 1u;
+            }
+            VkSpecializationInfo si{};
+            si.mapEntryCount = entryCount;
+            si.pMapEntries   = entries.data();
+            si.dataSize      = dataWords * sizeof(uint32_t);
+            si.pData         = values.data();
+
+            VkComputePipelineCreateInfo cpci{};
+            cpci.sType                     = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            cpci.flags                     = flags;
+            cpci.stage.sType               = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            cpci.stage.stage               = VK_SHADER_STAGE_COMPUTE_BIT;
+            cpci.stage.module              = mod;
+            cpci.stage.pName               = "main";
+            cpci.stage.pSpecializationInfo = &si;
+            cpci.layout                    = layout;
+            return vkCreateComputePipelines(device, cache, 1, &cpci, nullptr, out);
+        }
+
+        // The key's pipeline from the first of `caches` that serves it, without
+        // compiling: VK_NULL_HANDLE when each says a compile is needed.
+        VkPipeline servedShadePipeline(VkDevice device, VkShaderModule mod, VkPipelineLayout layout, uint32_t specMask,
+                                       uint64_t key, std::initializer_list<VkPipelineCache> caches) {
+            for (const VkPipelineCache cache : caches) {
+                VkPipeline perm = VK_NULL_HANDLE;
+                const VkResult served = createShadeComputePipeline(
+                        device, mod, layout, specMask, key, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT,
+                        cache, &perm);
+                if (served == VK_SUCCESS) return perm;
+                if (served != VK_PIPELINE_COMPILE_REQUIRED) {
+                    check(served, "vkCreateComputePipelines(deferred_shade permutation)");
+                }
+            }
+            return VK_NULL_HANDLE;
+        }
+
+        // The shade module and layouts, destroyed with the last holder: the
+        // pass, or a background compile that reads them.
+        struct ShadeHandles {
+            VkDevice device              = VK_NULL_HANDLE;
+            VkShaderModule mod           = VK_NULL_HANDLE;
+            VkPipelineLayout layout      = VK_NULL_HANDLE;
+            VkDescriptorSetLayout set    = VK_NULL_HANDLE;
+
+            ~ShadeHandles() {
+                if (mod) vkDestroyShaderModule(device, mod, nullptr);
+                if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
+                if (set) vkDestroyDescriptorSetLayout(device, set, nullptr);
+            }
+        };
+
+    }// namespace
+
     DeferredShade::DeferredShade(VulkanContext& ctx, uint32_t framesInFlight)
         : ctx_(ctx), framesInFlight_(framesInFlight) {
         createPipeline();
         createDescriptorPool();
+        // Last: a construction that throws before this leaves them be, as the
+        // start-up's queued pipelines read the layout.
+        auto handles    = std::make_shared<ShadeHandles>();
+        handles->device = ctx_.device();
+        handles->mod    = shadeMod_;
+        handles->layout = pipeLayout_;
+        handles->set    = dsLayout_;
+        shadeHandles_   = std::move(handles);
     }
 
     DeferredShade::~DeferredShade() {
         VkDevice d = ctx_.device();
         for (auto& [key, perm] : shadePerms_) vkDestroyPipeline(d, perm, nullptr);
-        if (shadeMod_)      vkDestroyShaderModule(d, shadeMod_, nullptr);
+        // shadeMod_, pipeLayout_ and dsLayout_ go with shadeHandles_.
         if (giFilterPipe_)   vkDestroyPipeline(d, giFilterPipe_, nullptr);
         if (reflFilterPipe_) vkDestroyPipeline(d, reflFilterPipe_, nullptr);
         if (clusterPipe_) vkDestroyPipeline(d, clusterPipe_, nullptr);
@@ -91,8 +232,6 @@ namespace threepp::vulkan {
         if (particleIoLayout_)    vkDestroyDescriptorSetLayout(d, particleIoLayout_, nullptr);
         if (lutSampler_) vkDestroySampler(d, lutSampler_, nullptr);
         if (shadowSampler_) vkDestroySampler(d, shadowSampler_, nullptr);
-        if (pipeLayout_) vkDestroyPipelineLayout(d, pipeLayout_, nullptr);
-        if (dsLayout_)   vkDestroyDescriptorSetLayout(d, dsLayout_, nullptr);
         if (descPool_)   vkDestroyDescriptorPool(d, descPool_, nullptr);
         if (gbufSampler_) vkDestroySampler(d, gbufSampler_, nullptr);
     }
@@ -1133,29 +1272,189 @@ namespace threepp::vulkan {
     // budget features << 41 | Ray Reconstruction << 45 | the ocean's
     // switches, each specialised only for a pipeline that has it on: chop
     // normals << 46 (spec constant 7), crest foam << 47 (8), wave reflections
-    // << 56 (9) and the wave climate's two bits << 59 (12); bits 48-55, 57
-    // and 58 are free. Built on first use (see createPipeline). With no knob set the key is the MSAA code and the
-    // shadow mode alone, so an app holds one pipeline per G-buffer sample count
-    // and shadow mode its views use, and one more for each set of ray-budget
-    // knobs it turns on.
+    // << 56 (9) and the wave climate's two bits << 59 (12); a frame with no
+    // rect light and no emitter << 48 (10); bits 49-55, 57 and 58 are free.
+    // Built on first use (see createPipeline). With no knob set the key is the
+    // MSAA code and the shadow mode alone, so an app holds one pipeline per
+    // G-buffer sample count and shadow mode its views use, and one more for each
+    // set of ray-budget knobs it turns on.
+    //
+    // A compile takes about a minute. On a canvas that shows its frames a
+    // variant first needed mid-run comes from a worker thread, and frames draw
+    // with the closest built kernel that can (standInCost) until it is ready; a
+    // frame none can draw waits, as a headless canvas always does. The worker
+    // does the cache lookups too: under the validation layer every create call
+    // takes seconds, whatever serves it.
     VkPipeline DeferredShade::shadePipeline(uint32_t flags, bool probeGi, bool shadowMaps, uint32_t rayBudget,
                                             bool rayRecon, bool oceanChop, bool oceanCrestFoam,
-                                            bool oceanWaveReflect, uint32_t oceanClimate) {
+                                            bool oceanWaveReflect, uint32_t oceanClimate, bool sceneBare) {
         const uint64_t probeState = specProbe_ ? (probeGi ? 2u : 1u) : 0u;
-        const uint64_t key = static_cast<uint64_t>(flags & specMask_) | (probeState << 32u) |
-                             (shadowMaps ? (1ull << 40u) : 0ull) |
-                             (static_cast<uint64_t>(rayBudget & kRayBudgetAll) << 41u) |
-                             (rayRecon ? (1ull << 45u) : 0ull) |
-                             (oceanChop ? (1ull << 46u) : 0ull) |
-                             (oceanCrestFoam ? (1ull << 47u) : 0ull) |
-                             (oceanWaveReflect ? (1ull << 56u) : 0ull) |
-                             (static_cast<uint64_t>(oceanClimate & 3u) << 59u);
+        const uint64_t general = static_cast<uint64_t>(flags & specMask_) | (probeState << 32u) |
+                             (shadowMaps ? kShadeKeyShadowMaps : 0ull) |
+                             (static_cast<uint64_t>(rayBudget & kRayBudgetAll) << kShadeKeyRayBudget) |
+                             (rayRecon ? kShadeKeyRayRecon : 0ull) |
+                             (oceanChop ? kShadeKeyOceanChop : 0ull) |
+                             (oceanCrestFoam ? kShadeKeyCrestFoam : 0ull) |
+                             (oceanWaveReflect ? kShadeKeyWaveReflect : 0ull) |
+                             (static_cast<uint64_t>(oceanClimate & 3u) << kShadeKeyClimate);
+        const uint64_t want = sceneBare ? general | kShadeKeyBare : general;
+        const auto now = std::chrono::steady_clock::now();
+        if (wantedKey_ != want) {
+            wantedKey_   = want;
+            wantedSince_ = now;
+        }
+        const VkPipeline pipe = resolveShadePipeline(want);
+
+        // A frame with no rect light and no emitter draws with the lean kernel.
+        // The full one compiles behind it, so that the first of either lights the
+        // scene as it appears. One compile at a time here: a variant a frame
+        // waits for comes first.
+        BackgroundPipelines& worker = ctx_.backgroundPipelines();
+        if (sceneBare && ctx_.backgroundShadeCompile() && now - wantedSince_ >= kShadeTwinDelay &&
+            !findShadePipeline(general) && !hasFailed(general) && !worker.has(general) && !worker.busy() &&
+            !compileInBackground(general, "for the first rect light or emitter")) {
+            failed_.push_back(general);
+        }
+        return pipe;
+    }
+
+    VkPipeline DeferredShade::resolveShadePipeline(uint64_t want) {
+        using State = BackgroundPipelines::State;
+        if (const VkPipeline p = findShadePipeline(want)) return p;
+        // The full kernel serves a bare frame too: with it built, a lean one is
+        // not worth a compile, so a light coming and going costs at most one.
+        if ((want & kShadeKeyBare) != 0u) {
+            if (const VkPipeline p = findShadePipeline(want & ~kShadeKeyBare)) return p;
+        }
+        BackgroundPipelines& worker = ctx_.backgroundPipelines();
+        auto job = worker.take(ctx_.device(), ctx_.compiledCache(), want);
+        if (job.state == State::Failed) reportFailed(want, job.error);
+        if (job.state != State::Ready && ctx_.backgroundShadeCompile() && !hasFailed(want)) {
+            if (const VkPipeline standIn = standInShadePipeline(want)) {
+                if (job.state == State::Compiling ||
+                    compileInBackground(want, "frames draw without what it adds until it is ready")) {
+                    return standIn;
+                }
+            } else if (job.state == State::Compiling) {
+                // Nothing built draws this frame: wait for the compile under way
+                // rather than start it a second time.
+                worker.wait(want);
+                job = worker.take(ctx_.device(), ctx_.compiledCache(), want);
+                if (job.state == State::Failed) reportFailed(want, job.error);
+            }
+        }
+        if (job.state == State::Ready) {
+            noteShadePipeline(want, job.pipeline, job.ms, true);
+            addShadePipeline(want, job.pipeline);
+            return job.pipeline;
+        }
+        const VkPipeline p = createShadePipeline(want);// from a cache, or compiled here
+        addShadePipeline(want, p);
+        return p;
+    }
+
+    bool DeferredShade::switchReady(std::optional<uint32_t> msaaSamples, std::optional<bool> rayRecon) {
+        using State = BackgroundPipelines::State;
+        if (!ctx_.backgroundShadeCompile() || !wantedKey_) return true;
+        uint64_t key = *wantedKey_;
+        if (msaaSamples) key = (key & ~uint64_t{kShadeSpecMsaa}) | shadeMsaaFlags(*msaaSamples);
+        if (rayRecon) key = *rayRecon ? key | kShadeKeyRayRecon : key & ~kShadeKeyRayRecon;
+        takeFinished();
+        // Anything that can draw it, the kernel itself included.
+        if (standInShadePipeline(key)) return true;
+        BackgroundPipelines& worker = ctx_.backgroundPipelines();
+        const auto job = worker.take(ctx_.device(), ctx_.compiledCache(), key);
+        if (job.state == State::Compiling) return false;
+        if (job.state == State::Ready) {
+            noteShadePipeline(key, job.pipeline, job.ms, true);
+            addShadePipeline(key, job.pipeline);
+            return true;
+        }
+        if (job.state == State::Failed) reportFailed(key, job.error);
+        if (hasFailed(key)) return true;// the render thread compiles it and reports
+        return !compileInBackground(key, "the switch waits for it");
+    }
+
+    VkPipeline DeferredShade::findShadePipeline(uint64_t key) const {
         for (const auto& [k, perm] : shadePerms_) {
             if (k == key) return perm;
         }
-        VkPipeline perm = createShadePipeline(key);
+        return VK_NULL_HANDLE;
+    }
+
+    VkPipeline DeferredShade::standInShadePipeline(uint64_t want) const {
+        VkPipeline best = VK_NULL_HANDLE;
+        std::pair<int, int> bestCost{};
+        for (const auto& [k, perm] : shadePerms_) {
+            const auto cost = standInCost(want, k, water_);
+            if (cost && (best == VK_NULL_HANDLE || *cost < bestCost)) {
+                best     = perm;
+                bestCost = *cost;
+            }
+        }
+        return best;
+    }
+
+    bool DeferredShade::compileInBackground(uint64_t key, const char* why) {
+        const VkDevice         device = ctx_.device();
+        const VkShaderModule   mod    = shadeMod_;
+        const VkPipelineLayout layout = pipeLayout_;
+        const uint32_t         mask   = specMask_;
+        // The worker reads the blob and the second file's cache, which nothing
+        // merges into; this run's own compiles it gets as a copy.
+        const VkPipelineCache blob   = ctx_.pipelineCache();
+        const VkPipelineCache second = ctx_.secondCache();
+        if (!ctx_.backgroundPipelines().start(
+                    device, key, shadeHandles_, ctx_.compiledCache(),
+                    [device, mod, layout, mask, key, blob, second](VkPipelineCache own) {
+                        VkPipeline perm = servedShadePipeline(device, mod, layout, mask, key, {blob, second, own});
+                        if (perm == VK_NULL_HANDLE) {
+                            check(createShadeComputePipeline(device, mod, layout, mask, key, 0, own, &perm),
+                                  "vkCreateComputePipelines(deferred_shade permutation)");
+                        }
+                        return perm;
+                    })) {
+            return false;
+        }
+        pending_.push_back(key);
+        THREEPP_LOGF(kLogShade, Info, "building the deferred shade variant 0x%llx on a worker thread, %s "
+                     "(about a minute if no cache holds it)", static_cast<unsigned long long>(key), why);
+        return true;
+    }
+
+    void DeferredShade::takeFinished() {
+        std::erase_if(pending_, [this](uint64_t key) {
+            const auto job = ctx_.backgroundPipelines().take(ctx_.device(), ctx_.compiledCache(), key);
+            if (job.state == BackgroundPipelines::State::Compiling) return false;
+            if (job.state == BackgroundPipelines::State::Ready) {
+                noteShadePipeline(key, job.pipeline, job.ms, true);
+                addShadePipeline(key, job.pipeline);
+            } else if (job.state == BackgroundPipelines::State::Failed) {
+                reportFailed(key, job.error);
+            }
+            return true;// None: another view has taken it
+        });
+    }
+
+    void DeferredShade::addShadePipeline(uint64_t key, VkPipeline perm) {
         shadePerms_.emplace_back(key, perm);
-        return perm;
+    }
+
+    void DeferredShade::reportFailed(uint64_t key, const std::exception_ptr& error) {
+        failed_.push_back(key);
+        std::string what = "unknown error";
+        try {
+            std::rethrow_exception(error);
+        } catch (const std::exception& e) {
+            what = e.what();
+        } catch (...) {
+        }
+        THREEPP_LOGF(kLogShade, Warn, "the background compile of the deferred shade variant 0x%llx failed: %s",
+                     static_cast<unsigned long long>(key), what.c_str());
+    }
+
+    bool DeferredShade::hasFailed(uint64_t key) const {
+        return std::find(failed_.begin(), failed_.end(), key) != failed_.end();
     }
 
     VkPipeline DeferredShade::createShadePipeline(uint64_t key) {
@@ -1217,8 +1516,13 @@ namespace threepp::vulkan {
         std::vector<uint64_t> keys;
         for (const auto& e : shadeHistory_) {
             if (e.rt != shadeModuleRt_ || e.mask != specMask_ || e.probe != probe) continue;
-            const bool built = std::any_of(shadePerms_.begin(), shadePerms_.end(),
-                                           [&](const auto& p) { return p.first == e.key; });
+            // A lean kernel whose full twin this machine has built too is not
+            // worth building: once the twin is here it serves every frame.
+            const ShadeHistoryEntry twin{e.rt, e.mask, e.probe, e.key & ~kShadeKeyBare};
+            if (twin.key != e.key && std::find(shadeHistory_.begin(), shadeHistory_.end(), twin) != shadeHistory_.end())
+                continue;
+            const bool built = findShadePipeline(e.key) != VK_NULL_HANDLE ||
+                               ctx_.backgroundPipelines().compiling(e.key);
             if (!built && std::find(keys.begin(), keys.end(), e.key) == keys.end()) keys.push_back(e.key);
         }
         if (keys.empty()) return 0;
@@ -1280,71 +1584,14 @@ namespace threepp::vulkan {
     }
 
     VkPipeline DeferredShade::buildShadePipeline(uint64_t key) const {
-        const std::array<uint32_t, 13> values{static_cast<uint32_t>(key & 0xFFFFFFFFu), specMask_,
-                                            static_cast<uint32_t>((key >> 32u) & 0xFFu),
-                                            static_cast<uint32_t>((key >> 40u) & 1u),
-                                            static_cast<uint32_t>((key >> 41u) & kRayBudgetAll),
-                                            static_cast<uint32_t>((key >> 45u) & 1u),
-                                            0u,// spec constant 6 is retired
-                                            static_cast<uint32_t>((key >> 46u) & 1u),
-                                            static_cast<uint32_t>((key >> 47u) & 1u),
-                                            static_cast<uint32_t>((key >> 56u) & 1u),
-                                            0u,// spec constants 10 and 11 are retired
-                                            0u,
-                                            static_cast<uint32_t>((key >> 59u) & 3u)};
-        std::array<VkSpecializationMapEntry, 13> entries{};
-        // kSpecFlags, kSpecMask, kProbeGi, kShadowMaps, kRayBudget and
-        // kRayRecon (0..5) always; kOceanChop (7), kOceanCrestFoam (8),
-        // kOceanWaveReflect (9) and kOceanClimate (12, two bits) are
-        // specialised only for a pipeline that has them on, so every other
-        // one passes the six entries it always did (the constants keep their
-        // default 0; 6, 10 and 11 are retired).
-        uint32_t entryCount = 0;
-        uint32_t dataWords  = 0;
-        for (uint32_t i = 0; i < 13; ++i) {
-            if (i >= 6u && values[i] == 0u) continue;
-            entries[entryCount].constantID = i;
-            entries[entryCount].offset     = i * sizeof(uint32_t);
-            entries[entryCount].size       = sizeof(uint32_t);
-            ++entryCount;
-            dataWords = i + 1u;
-        }
-        VkSpecializationInfo si{};
-        si.mapEntryCount = entryCount;
-        si.pMapEntries   = entries.data();
-        si.dataSize      = dataWords * sizeof(uint32_t);
-        si.pData         = values.data();
-
-        VkComputePipelineCreateInfo cpci{};
-        cpci.sType                     = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-        cpci.stage.sType               = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        cpci.stage.stage               = VK_SHADER_STAGE_COMPUTE_BIT;
-        cpci.stage.module              = shadeMod_;
-        cpci.stage.pName               = "main";
-        cpci.stage.pSpecializationInfo = &si;
-        cpci.layout                    = pipeLayout_;
         // Diagnostic mode only (THREEPP_VULKAN_PIPELINE_STATS): ask the driver
         // to keep per-executable statistics — register count, spill/scratch
         // bytes, occupancy — so a shader change can be judged on what it did to
         // the hardware rather than on wall-clock alone. The cache is bypassed
         // then, because a cached pipeline has no statistics to report.
         const bool wantStats = ctx_.pipelineStatsEnabled();
-        if (wantStats) cpci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
-
-        VkPipeline perm = VK_NULL_HANDLE;
         if (!wantStats) {
-            // Without compiling first: the blob, the second file, then what
-            // this run has compiled (for another view). Each serves the
-            // pipeline or says that a compile is needed.
-            cpci.flags = VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
-            for (const VkPipelineCache cache : {ctx_.pipelineCache(), ctx_.secondCache(), ctx_.compiledCache()}) {
-                const VkResult served = vkCreateComputePipelines(ctx_.device(), cache, 1, &cpci, nullptr, &perm);
-                if (served == VK_SUCCESS) return perm;
-                if (served != VK_PIPELINE_COMPILE_REQUIRED) {
-                    check(served, "vkCreateComputePipelines(deferred_shade permutation)");
-                }
-            }
-            cpci.flags = 0;
+            if (const VkPipeline served = cachedShadePipeline(key)) return served;
             // Said before it starts: the window is not shown until the first
             // frame, so this line is all there is to see for the duration.
             THREEPP_LOGF(kLogShade, Info, "compiling the deferred shade variant 0x%llx: about two "
@@ -1353,13 +1600,23 @@ namespace threepp::vulkan {
             std::fflush(stderr);
         }
         // Into the run's own cache, from which the save fills both files.
-        check(vkCreateComputePipelines(ctx_.device(), wantStats ? VK_NULL_HANDLE : ctx_.compiledCache(),
-                                       1, &cpci, nullptr, &perm),
+        VkPipeline perm = VK_NULL_HANDLE;
+        check(createShadeComputePipeline(ctx_.device(), shadeMod_, pipeLayout_, specMask_, key,
+                                         wantStats ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0,
+                                         wantStats ? VK_NULL_HANDLE : ctx_.compiledCache(), &perm),
               "vkCreateComputePipelines(deferred_shade permutation)");
         return perm;
     }
 
-    void DeferredShade::noteShadePipeline(uint64_t key, VkPipeline perm, double ms) {
+    VkPipeline DeferredShade::cachedShadePipeline(uint64_t key) const {
+        if (ctx_.pipelineStatsEnabled()) return VK_NULL_HANDLE;
+        // The blob, the second file, then what this run has compiled (for
+        // another view).
+        return servedShadePipeline(ctx_.device(), shadeMod_, pipeLayout_, specMask_, key,
+                                   {ctx_.pipelineCache(), ctx_.secondCache(), ctx_.compiledCache()});
+    }
+
+    void DeferredShade::noteShadePipeline(uint64_t key, VkPipeline perm, double ms, bool background) {
         recordShadeHistory(key);
 
         char label[96];
@@ -1375,9 +1632,10 @@ namespace threepp::vulkan {
             if (const int64_t n = ctx_.pipelineStat(perm, "Register Count"); n >= 0) {
                 std::snprintf(regs, sizeof(regs), ", %lld registers", static_cast<long long>(n));
             }
-            THREEPP_LOGF(kLogShade, Info, "%s flags=0x%x mask=0x%x probe=%u: %.0f ms%s", label,
+            THREEPP_LOGF(kLogShade, Info, "%s flags=0x%x mask=0x%x probe=%u: %.0f ms%s%s", label,
                          static_cast<uint32_t>(key & 0xFFFFFFFFu), specMask_,
-                         static_cast<uint32_t>((key >> 32u) & 0xFFu), ms, regs);
+                         static_cast<uint32_t>((key >> 32u) & 0xFFu), ms, regs,
+                         background ? " on a worker thread" : "");
         }
         ctx_.dumpPipelineStats(perm, label);
     }
@@ -1386,9 +1644,15 @@ namespace threepp::vulkan {
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 pipeLayout_, 0, 1, &sets_[frame], 0, nullptr);
         const ShadePush push = shadePush(p);
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
-                          shadePipeline(push.flags, p.probeGi, p.shadowMaps, p.rayBudget, p.rayRecon, p.oceanChopNormals,
-                                        p.oceanCrestFoam, p.oceanWaveReflections, p.oceanClimate));
+        // Dispatch B draws with A's kernel: a compile that finishes between the
+        // two must not split the frame.
+        if (p.shadeMode == 0u || boundShade_ == VK_NULL_HANDLE) {
+            water_ = p.oceanFineTileSize > 0.f || p.oceanFoamTileSize > 0.f;
+            takeFinished();
+            boundShade_ = shadePipeline(push.flags, p.probeGi, p.shadowMaps, p.rayBudget, p.rayRecon, p.oceanChopNormals,
+                                        p.oceanCrestFoam, p.oceanWaveReflections, p.oceanClimate, p.sceneBare);
+        }
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, boundShade_);
         vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
         vkCmdDispatch(cb, (p.width + 7u) / 8u, (p.height + 7u) / 8u, 1);
     }
@@ -1410,7 +1674,7 @@ namespace threepp::vulkan {
         // geometry-minority coverage weight for it; with bit 7 clear that
         // weight folds back into the dominant surface (no energy loss). Sky
         // minority coverage is ALWAYS blended by dispatch A itself.
-        const uint32_t msaaCode = p.gbufMsaaSamples >= 4u ? 2u : (p.gbufMsaaSamples >= 2u ? 1u : 0u);
+        const uint32_t msaaFlags = shadeMsaaFlags(p.gbufMsaaSamples);
         // THREEPP_VK_SHADOW_DWELL=0: kill switch for the moving-caster shadow
         // dwell/top-up machinery (perf-triage instrument — if FPS recovers with
         // it set, the cost is the top-up RAYS; if not, it's deferred_shade
@@ -1428,7 +1692,7 @@ namespace threepp::vulkan {
         push.width              = p.width;
         push.height             = p.height;
         push.flags = (p.shadows ? 1u : 0u) | (p.ao ? 2u : 0u) | (p.denoise ? 4u : 0u)
-                   | (p.restirDI ? 8u : 0u) | (p.volFog ? 16u : 0u) | (msaaCode << 5u)
+                   | (p.restirDI ? 8u : 0u) | (p.volFog ? 16u : 0u) | msaaFlags
                    | (p.shadeBActive ? 128u : 0u)
                    | (p.froxelsActive ? 256u : 0u)  // froxel LUT valid this frame
                    | (shadowDwellOff ? 512u : 0u)   // bit 9: shadow dwell kill switch (was SSR)
