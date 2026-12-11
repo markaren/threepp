@@ -1228,6 +1228,11 @@ namespace threepp::vulkan {
         std::vector<uint64_t> keys;
         for (const auto& e : shadeHistory_) {
             if (e.rt != shadeModuleRt_ || e.mask != specMask_ || e.probe != probe) continue;
+            // A lean kernel whose full twin this machine has built too is not
+            // worth building: once the twin is here it serves every frame.
+            const ShadeHistoryEntry twin{e.rt, e.mask, e.probe, e.key & ~kShadeKeyBare};
+            if (twin.key != e.key && std::find(shadeHistory_.begin(), shadeHistory_.end(), twin) != shadeHistory_.end())
+                continue;
             const bool built = std::any_of(shadePerms_.begin(), shadePerms_.end(),
                                            [&](const auto& p) { return p.first == e.key; });
             if (!built && std::find(keys.begin(), keys.end(), e.key) == keys.end()) keys.push_back(e.key);
