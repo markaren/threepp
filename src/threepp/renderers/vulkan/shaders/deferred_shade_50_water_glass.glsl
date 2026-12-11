@@ -574,10 +574,12 @@ float oceanRasterSlopeVar(ivec2 px, vec3 nRaster) {
 
 // ── The foam's photograph ─────────────────────────────────────────────────────
 // Metres across one tile of each placement: the photo's holes are then a few
-// decimetres to a metre, and the third placement's masses a few metres.
+// decimetres to a metre, the third placement's masses a few metres, and the
+// fourth's the bubbles of a raft, for the water near the camera (THE NEAR FOAM).
 const float kFoamTileA = 6.0;
 const float kFoamTileB = 8.3;
 const float kFoamTileC = 24.0;
+const float kFoamTileD = 1.1;
 
 // The photo at p (m) over the footprint ga, gx: .x its fine pattern, one of two
 // placements of their own size and angle by `sel` (their mean would not do:
@@ -1689,6 +1691,32 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         // placements (foamPhoto), so neither one's period shows.
         const float sel = smoothstep(-0.3, 0.3, sin(dot(q, vec2(0.17, 0.09)) + 1.7 * sin(dot(q, vec2(-0.07, 0.12)))));
 
+        // ── THE NEAR FOAM ────────────────────────────────────────────────────
+        // A texel of the photo is one to two centimetres of water as laid
+        // above, so within some ten metres of the camera it was a smear. Foam
+        // looks alike over a wide range of sizes, so the same photo is laid
+        // once more at 1.1 m a tile (2 mm a texel) and mixed into the pattern
+        // with a share that goes with what the pixel can hold of it: in a
+        // 900-line picture 45 degrees high, full within ten metres and gone by
+        // forty, or sixty looking straight down. Mixed as the other placements
+        // are, it moves foam about and adds none, so the cover is what it was
+        // and the water farther off is untouched. Its slope lights the
+        // raft's own relief (below), which is all a closed sheet shows.
+        // LOOK constants (2026-12-12).
+        const float nearKept = foamPhotoKept(kFoamTileD, pixWorld, pixAlong);
+        const float nearW    = 0.38 * smoothstep(0.55, 0.9, nearKept);
+        float nearN = 0.5;
+        vec2  nearG = vec2(0.0);// its rise over 12 mm, along q's axes
+        if (nearW > 0.0 && (crestF > 1.0 / 512.0 || surfF > 0.0 || gWakeDrawn.x > 1.0 / 512.0)) {
+            const mat2  rD = mat2(0.2674988, 0.9635582, -0.9635582, 0.2674988);// 1.3 rad
+            const vec2  pD = rD * q / kFoamTileD + vec2(0.19, 0.53);
+            const vec2  aD = rD * gA / kFoamTileD, xD = rD * gX / kFoamTileD;
+            const float e  = 0.012;
+            nearN   = textureGrad(oceanCrestFoamPattern, pD, aD, xD).r;
+            nearG.x = textureGrad(oceanCrestFoamPattern, pD + rD * vec2(e, 0.0) / kFoamTileD, aD, xD).r - nearN;
+            nearG.y = textureGrad(oceanCrestFoamPattern, pD + rD * vec2(0.0, e) / kFoamTileD, aD, xD).r - nearN;
+        }
+
         // ── The whitecaps ────────────────────────────────────────────────────
         // A breaking crest lays a thick layer, white and nearly closed. The
         // crest runs on, the layer stays on the water behind it and thins: its
@@ -1705,12 +1733,14 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         if (crestF > 1.0 / 512.0) {
             const float w = 0.55;
             const vec2  n = foamPhoto(toW * q, toW * gA, toW * gX, sel);
-            const float u = foamUniformMix(n.x, n.y, w);
+            const float u = foamUniformMix(foamUniformMix(n.x, n.y, w), nearN, nearW);
             // the span of photo values under the pixel, never less than a thin edge
             const float tile = mix(kFoamTileA, kFoamTileB, sel) * sqrt(kWind);
             const float kAB  = (1.0 - w) * foamPhotoKept(tile, pixWorld, pixAlong);
             const float kC   = w * foamPhotoKept(kFoamTileC * sqrt(kWind), pixWorld, pixAlong);
-            capSpan = clamp(1.0 - sqrt((kAB * kAB + kC * kC) / (w * w + (1.0 - w) * (1.0 - w))), 0.06, 1.0);
+            float kept = sqrt((kAB * kAB + kC * kC) / (w * w + (1.0 - w) * (1.0 - w)));
+            kept    = length(vec2((1.0 - nearW) * kept, nearW * nearKept)) / length(vec2(1.0 - nearW, nearW));
+            capSpan = clamp(1.0 - kept, 0.06, 1.0);
             const float mid = clamp(u, 0.5 * capSpan, 1.0 - 0.5 * capSpan) - 1.0 + crestF;
             capCover = (foamLayerInt(mid + 0.5 * capSpan) - foamLayerInt(mid - 0.5 * capSpan)) / capSpan;
         }
@@ -1738,7 +1768,8 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             const vec2  n    = foamPhoto(q, gA, gX, sel);
             const float w    = 0.55 * filmShare;
             const float norm = inversesqrt(w * w + (1.0 - w) * (1.0 - w));// (two equalised patterns mixed are less spread than one: put it back)
-            const float nUse = 0.5 + (mix(n.x, n.y, w) - 0.5) * norm;
+            const float nFar = 0.5 + (mix(n.x, n.y, w) - 0.5) * norm;
+            const float nUse = 0.5 + mix(nFar - 0.5, nearN - 0.5, nearW) / length(vec2(1.0 - nearW, nearW));
             const float kAB  = (1.0 - w) * foamPhotoKept(mix(kFoamTileA, kFoamTileB, sel), pixWorld, pixAlong);
             const float kC   = w * foamPhotoKept(kFoamTileC, pixWorld, pixAlong);
             const float span = 1.0 - sqrt(kAB * kAB + kC * kC) * norm;
@@ -1792,6 +1823,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                 const float hz = textureGrad(oceanCrestFoamPattern, m * (q + vec2(0.0, e)) / kFoamTileA, ga, gx).r - h0;
                 Nf = normalize(N - max(kCap, kSurf) * (hx * wAxisX + hz * wAxisZ));
             }
+            if (nearW > 0.0) Nf = normalize(Nf - 1.2 * nearW * both * (nearG.x * wAxisX + nearG.y * wAxisZ));
             const vec3 cfAmb = sampleEnvDiffuse(Nf) + lights.ambient + hemiAmbient(Nf);
             // (no shadow ray for a thin veil: its shadow would not show)
             const vec3 cfLit = shadeDiffuseDirect(P, Nf, V, vec3(albedo), 1.0, 0.0,
