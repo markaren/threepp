@@ -413,7 +413,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     // a metal facing the rect shows its highlight). Noise-free (no sampling): the rect is
     // approximated by its closest point to P for diffuse and its closest point to the
     // reflection ray (the most-representative-point) for specular.
-    for (uint i = 0u; i < lights.rectCount; ++i) {
+    for (uint i = 0u; kSceneBare == 0u && i < lights.rectCount; ++i) {
         const RectLight rl = lights.rectLights[i];
         const float uLen = length(rl.halfU);
         const float vLen = length(rl.halfV);

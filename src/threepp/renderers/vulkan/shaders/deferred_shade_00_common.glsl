@@ -385,6 +385,10 @@ layout(constant_id = 9) const uint kOceanWaveReflect = 0u;
 // normals), bit 1 the crest foam is read at the map's level (its texture
 // keeps the foam of the sea at 1, 2/3 and 1/3 in .r, .b, .a). 0 = no map.
 layout(constant_id = 12) const uint kOceanClimate = 0u;
+// 1 = no rect area light and no emissive triangle in the frame (the host's
+// counts): the loops and tests that would find none are compiled out, which
+// is about a sixth of the shade's compile (DeferredShade::shadePipeline).
+layout(constant_id = 10) const uint kSceneBare = 0u;
 const bool kSM = kShadowMaps != 0u;
 bool probesEnabled() { return kProbeGi == 0u ? probeGrid.enabled > 0.5 : kProbeGi == 2u; }
 // probe_common.glsl's own gate, made the same test here (its default is the UBO).

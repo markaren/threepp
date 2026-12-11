@@ -74,7 +74,7 @@ bool restirOccluded(vec3 shadowOrig, vec3 dir, float maxDist) {
 // the kitchen's bounce-lit areas (+5 %) that took ~4 s to settle. Without it the cut
 // settles in ~30 frames.
 vec3 restirEmissiveDI(vec3 P, vec3 N, float NdotV, vec3 F0, bool doShadows) {
-    if (pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return vec3(0.0);
+    if (kSceneBare != 0u || pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return vec3(0.0);
     if (emGateBound(P) < 1.0) return vec3(0.0);// out of every emitter's range: no candidates, no rays
     const vec3 shadowOrig = P + N * SHADOW_EPS;
     const int  emIters    = findMSB(max(pc.emissiveCount - 1u, 1u)) + 1;
@@ -145,7 +145,7 @@ vec3 restirEmissiveDI(vec3 P, vec3 N, float NdotV, vec3 F0, bool doShadows) {
 // extra noise (it's temporally accumulated + à-trous denoised). Shares the
 // emitter sample plan of emissiveNEE (emissive_lights.glsl).
 vec3 emissiveIrradiance(vec3 P, vec3 N, int EM_SAMPLES, bool doShadows, inout uint seed) {
-    if (pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return vec3(0.0);
+    if (kSceneBare != 0u || pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return vec3(0.0);
     if (emGateBound(P) < 1.0) return vec3(0.0);// out of every emitter's range
     // The pick (global strata, or per-light COVERAGE with point proxies for small
     // lights) is emissive_lights.glsl's; this loop owns the cosine term and the plain

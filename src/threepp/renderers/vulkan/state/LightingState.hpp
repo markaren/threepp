@@ -97,6 +97,8 @@ namespace threepp::vulkan::impl {
         std::array<Buffer, kFramesInFlight> emissiveTriBuffers{};
         std::array<VkDeviceSize, kFramesInFlight> emissiveTriBufferCapacity{};
         uint32_t emissiveTriCountThisFrame_ = 0;
+        // Rect area lights in the lights UBO this frame (updateLightsUbo).
+        uint32_t rectLightCountThisFrame_ = 0;
         float    emissiveTotalPowerThisFrame_ = 0.0f;
         // Per-NEE firefly clamp; ShadePush::fireflyClamp.
         // 1e30f sentinel disables the clamp (set via setFireflyClamp(0)).
