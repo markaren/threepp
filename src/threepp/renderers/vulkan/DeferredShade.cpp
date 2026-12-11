@@ -67,6 +67,9 @@ namespace threepp::vulkan {
     // of its register cliff (deferred_shade.comp, the specialization constants).
     constexpr uint32_t kShadeSpecMsaa = 0x60u;
 
+    // The shade key's bit for a frame with no rect light and no emitter.
+    constexpr uint64_t kShadeKeyBare = 1ull << 48u;
+
     DeferredShade::DeferredShade(VulkanContext& ctx, uint32_t framesInFlight)
         : ctx_(ctx), framesInFlight_(framesInFlight) {
         createPipeline();
@@ -1134,16 +1137,19 @@ namespace threepp::vulkan {
     // budget features << 41 | Ray Reconstruction << 45 | the ocean's
     // switches, each specialised only for a pipeline that has it on: chop
     // normals << 46 (spec constant 7), crest foam << 47 (8), wave reflections
-    // << 56 (9) and the wave climate's two bits << 59 (12); bits 48-55, 57
-    // and 58 are free. Built on first use (see createPipeline). With no knob set the key is the MSAA code and the
+    // << 56 (9) and the wave climate's two bits << 59 (12); a frame with no
+    // rect light and no emitter << 48 (10); bits 49-55, 57 and 58 are free.
+    // That last one is only used while the pipeline without it is not built:
+    // the general kernel serves a bare frame too, so a light coming and going
+    // costs at most one compile. Built on first use (see createPipeline). With no knob set the key is the MSAA code and the
     // shadow mode alone, so an app holds one pipeline per G-buffer sample count
     // and shadow mode its views use, and one more for each set of ray-budget
     // knobs it turns on.
     VkPipeline DeferredShade::shadePipeline(uint32_t flags, bool probeGi, bool shadowMaps, uint32_t rayBudget,
                                             bool rayRecon, bool oceanChop, bool oceanCrestFoam,
-                                            bool oceanWaveReflect, uint32_t oceanClimate) {
+                                            bool oceanWaveReflect, uint32_t oceanClimate, bool sceneBare) {
         const uint64_t probeState = specProbe_ ? (probeGi ? 2u : 1u) : 0u;
-        const uint64_t key = static_cast<uint64_t>(flags & specMask_) | (probeState << 32u) |
+        const uint64_t general = static_cast<uint64_t>(flags & specMask_) | (probeState << 32u) |
                              (shadowMaps ? (1ull << 40u) : 0ull) |
                              (static_cast<uint64_t>(rayBudget & kRayBudgetAll) << 41u) |
                              (rayRecon ? (1ull << 45u) : 0ull) |
@@ -1151,6 +1157,10 @@ namespace threepp::vulkan {
                              (oceanCrestFoam ? (1ull << 47u) : 0ull) |
                              (oceanWaveReflect ? (1ull << 56u) : 0ull) |
                              (static_cast<uint64_t>(oceanClimate & 3u) << 59u);
+        for (const auto& [k, perm] : shadePerms_) {
+            if (k == general) return perm;
+        }
+        const uint64_t key = sceneBare ? general | kShadeKeyBare : general;
         for (const auto& [k, perm] : shadePerms_) {
             if (k == key) return perm;
         }
@@ -1290,16 +1300,16 @@ namespace threepp::vulkan {
                                             static_cast<uint32_t>((key >> 46u) & 1u),
                                             static_cast<uint32_t>((key >> 47u) & 1u),
                                             static_cast<uint32_t>((key >> 56u) & 1u),
-                                            0u,// spec constants 10 and 11 are retired
-                                            0u,
+                                            (key & kShadeKeyBare) != 0u ? 1u : 0u,
+                                            0u,// spec constant 11 is retired
                                             static_cast<uint32_t>((key >> 59u) & 3u)};
         std::array<VkSpecializationMapEntry, 13> entries{};
         // kSpecFlags, kSpecMask, kProbeGi, kShadowMaps, kRayBudget and
         // kRayRecon (0..5) always; kOceanChop (7), kOceanCrestFoam (8),
-        // kOceanWaveReflect (9) and kOceanClimate (12, two bits) are
-        // specialised only for a pipeline that has them on, so every other
+        // kOceanWaveReflect (9), kSceneBare (10) and kOceanClimate (12, two
+        // bits) are specialised only for a pipeline that has them on, so every other
         // one passes the six entries it always did (the constants keep their
-        // default 0; 6, 10 and 11 are retired).
+        // default 0; 6 and 11 are retired).
         uint32_t entryCount = 0;
         uint32_t dataWords  = 0;
         for (uint32_t i = 0; i < 13; ++i) {
@@ -1389,7 +1399,7 @@ namespace threepp::vulkan {
         const ShadePush push = shadePush(p);
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                           shadePipeline(push.flags, p.probeGi, p.shadowMaps, p.rayBudget, p.rayRecon, p.oceanChopNormals,
-                                        p.oceanCrestFoam, p.oceanWaveReflections, p.oceanClimate));
+                                        p.oceanCrestFoam, p.oceanWaveReflections, p.oceanClimate, p.sceneBare));
         vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
         vkCmdDispatch(cb, (p.width + 7u) / 8u, (p.height + 7u) / 8u, 1);
     }

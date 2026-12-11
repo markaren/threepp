@@ -362,6 +362,7 @@ namespace threepp {
         shadeParams.oceanWaveReflections = oceanWaveReflections;
         shadeParams.oceanClimate       = (oceanChopNormals ? (oceanClimate & 1u) : 0u) |
                                          (oceanCrestFoam && oceanChopNormals ? (oceanClimate & 2u) : 0u);
+        shadeParams.sceneBare          = rectLightCountThisFrame_ == 0u && emissiveTriCountThisFrame_ == 0u;
         shadeParams.denoise            = denoiseEnabled_;
         shadeParams.restirDI           = restirDIEnabled_;
         shadeParams.volFog             = deferredVolFog_;

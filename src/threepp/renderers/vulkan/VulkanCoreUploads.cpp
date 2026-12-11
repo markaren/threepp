@@ -1706,6 +1706,7 @@ namespace threepp {
         }
 
         uploadHostVisible(ctx->allocator(), lightsUbos[frame], &ubo, sizeof(ubo));
+        rectLightCountThisFrame_ = ubo.rectCount;
     }
 
     void VulkanRenderer::Impl::readRayCounts(uint32_t frame) {
