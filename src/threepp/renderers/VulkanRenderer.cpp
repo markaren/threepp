@@ -3648,7 +3648,8 @@ namespace threepp {
             THREEPP_LOG_ONCE(vulkan::kLogShadow, Warn)
                     << "shadow mode RayTraced needs ray tracing, which this device lacks; shadow maps are used instead";
         }
-        pimpl_->shadowModeReq_ = mode;
+        pimpl_->shadowModeReq_     = mode;
+        pimpl_->shadowModeFromApi_ = true;
     }
 
     VulkanRenderer::ShadowMode VulkanRenderer::shadowMode() const {

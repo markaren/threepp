@@ -196,6 +196,67 @@ namespace threepp {
         }
     }
 
+    // One line per change of what runs, e.g.
+    //   shadows: ray traced (requested: auto, the default; this device traces rays)
+    //   shadows: shadow maps for the sun (4 cascades) and up to 4 spot / 8 point
+    //            lamps with castShadow; other lamps, and the sun past the last
+    //            cascade, ray traced (requested: sm, THREEPP_VK_SHADOW_MODE=sm)
+    // In map mode a change of the cascade or lamp counts logs again too.
+    void VulkanRenderer::Impl::logShadowModeIfChanged() {
+        using M        = VulkanRenderer::ShadowMode;
+        const M active = activeShadowMode();
+        int     key    = static_cast<int>(active);// 2 bits
+        if (active == M::ShadowMaps) {
+            key |= static_cast<int>(shadowCascades_) << 2   // 1..4
+                 | static_cast<int>(shadowedSpots_) << 5    // 0..8
+                 | static_cast<int>(shadowedPoints_) << 9;  // 0..16
+        }
+        if (key == shadowModeLogged_) return;
+        shadowModeLogged_ = key;
+
+        const bool traces = ctx->rayQuerySupported();
+        std::string what;
+        if (active == M::Off) {
+            what = "off";
+        } else if (active == M::RayTraced) {
+            what = "ray traced";
+        } else {
+            // The maps, then what the maps leave out: traced on a device that
+            // traces rays (a lamp's slot -1, the sun past the cascades),
+            // unshadowed on one that does not.
+            what = "shadow maps for the sun (" + std::to_string(shadowCascades_) +
+                   (shadowCascades_ == 1u ? " cascade)" : " cascades)");
+            const bool lamps = shadowedSpots_ > 0u || shadowedPoints_ > 0u;
+            if (lamps) {
+                what += " and up to " + std::to_string(shadowedSpots_) + " spot / " +
+                        std::to_string(shadowedPoints_) + " point lamps with castShadow";
+            }
+            what += lamps ? "; other lamps" : "; every lamp";
+            what += ", and the sun past the last cascade, ";
+            what += traces ? "ray traced" : "cast no shadow";
+        }
+        const char* req = shadowModeReq_ == M::RayTraced    ? "rt"
+                          : shadowModeReq_ == M::ShadowMaps ? "sm"
+                          : shadowModeReq_ == M::Off        ? "off"
+                                                            : "auto";
+        std::string from;
+        if (shadowModeFromApi_) {
+            from = "setShadowMode";
+        } else if (const char* e = std::getenv("THREEPP_VK_SHADOW_MODE")) {
+            from = std::string("THREEPP_VK_SHADOW_MODE=") + e;
+        } else {
+            from = "the default";
+        }
+        // Why the request resolved as it did, where the device decided it.
+        const char* device = "";
+        if (shadowModeReq_ == M::Auto) {
+            device = traces ? "; this device traces rays" : "; this device has no ray tracing";
+        } else if (shadowModeReq_ == M::RayTraced && !traces) {
+            device = "; this device has no ray tracing";
+        }
+        THREEPP_LOG(vulkan::kLogShadow, Info) << "shadows: " << what << " (requested: " << req << ", " << from << device << ")";
+    }
+
     void VulkanRenderer::Impl::ensureShadowDummies() {
         if (shadowDummyUbo_.handle != VK_NULL_HANDLE) return;
         shadowDummyArray_ = vulkan::createShadowDepthArray(*ctx, 1, 1, false, false, "shadowDummy.array");
@@ -466,7 +527,7 @@ namespace threepp {
         }
 
         // ── The sun's cascades ───────────────────────────────────────────────
-        // Practical split (lambda 0.75) of [near, distance] into N slices; each
+        // Practical split (kSplitLambda) of [near, distance] into N slices; each
         // slice's bounding sphere (its size depends on the camera's projection
         // alone, so it holds still while the camera turns) is an ortho box of
         // half extent r around its centre in the sun's frame, the centre
@@ -557,12 +618,17 @@ namespace threepp {
             // this high above the receiver gets from it.
             constexpr float kSunPenumbraHeight = 1.f;// metres
             const float     sunTan = std::tan(sunAngularRadiusDeg_ * 0.017453292519943295f);
-            float          split[kMaxShadowCascades + 1];
+            // How logarithmic the split is (0 = even slices, 1 = logarithmic). At
+            // 0.9 the first of 4 cascades over 2 km ends at 51 m (0.75: 126 m), so
+            // thin casters near the camera keep a shadow; more takes the texels
+            // from the small shadows past the third cascade.
+            constexpr float kSplitLambda = 0.9f;
+            float           split[kMaxShadowCascades + 1];
             for (uint32_t i = 0; i <= n; ++i) {
                 const float t   = float(i) / float(n);
                 const float lg  = camNear * std::pow(dist / camNear, t);
                 const float lin = camNear + (dist - camNear) * t;
-                split[i]        = 0.75f * lg + 0.25f * lin;
+                split[i]        = kSplitLambda * lg + (1.f - kSplitLambda) * lin;
             }
             const auto& P    = camera.projectionMatrix.elements;
             const auto  ndcZ = [&](float d) {// GL NDC z of the view-space point (0, 0, -d)

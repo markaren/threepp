@@ -196,7 +196,7 @@ These four are parsed by hand: on unless the value is exactly `0`.
 
 | Variable | Kind | Default | Effect | Read | Notes |
 |---|---|---|---|---|---|
-| `THREEPP_VK_SHADOW_MODE` | string | `auto` | Seeds the shadow mode: `auto`, `rt` (ray traced), `sm` (shadow maps) or `off`; anything else prints a warning and uses `auto`. The setter wins. | per renderer | |
+| `THREEPP_VK_SHADOW_MODE` | string | `auto` | Seeds the shadow mode: `auto`, `rt` (ray traced), `sm` (shadow maps) or `off`; anything else prints a warning and uses `auto`. The setter wins. The first frame logs the shadows that run and what asked for them (`[vulkan.shadow] shadows: ...`), and logs again when that changes. | per renderer | |
 | `THREEPP_VK_SHADOW_MAPSIZE` | integer | 0 (no cap) | Cap on the shadow map size. | per renderer | |
 | `THREEPP_VK_SHADOW_CASCADES` | integer | 4 | Number of directional shadow map cascades, clamped to 1..4; the setter wins. | per renderer | A/B hatch |
 | `THREEPP_VK_SHADOW_LAMPS` | string `<spots>,<points>` | 4 spots, 8 points | Number of shadowed spot and point lights, each clamped to the maximum; the points part is optional. The setters win. | per renderer | A/B hatch |
