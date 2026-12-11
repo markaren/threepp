@@ -1292,8 +1292,8 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool glossy, vec
     // One loop over the four kinds, in the order they were four loops (the sun
     // and the other directional lights, the selection's lamps, the UBO's point
     // and spot lists), so one shadow ray and one lobe: each inline ray-query
-    // site costs the driver's compile on its own, and giHitLit is inlined ten
-    // times.
+    // site costs the driver's compile on its own, and giHitLit is inlined into
+    // every copy of giRadiance.
     const uint nDir   = lights.dirCount;
     const uint nLamp  = selLamps ? 4u : 0u;
     const uint nPoint = allLamps ? 0u : lights.pointCount;
