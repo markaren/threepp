@@ -1845,9 +1845,9 @@ BELLY_FMAX = 6.0e3                  # per point cap, N
 
 
 def gravel_material():
-    """warp_wheel_testbed.py's material() at E = 3 MPa: the phase-1 loose soil
-    (Drucker-Prager 36 deg + a compaction cap) that the four-patch gate measured
-    (probes/granular_patch_gate.py, since removed; in git history).
+    """Loose soil at E = 3 MPa (Drucker-Prager 36 deg + a compaction cap), the one
+    the four-patch gate measured (probes/granular_patch_gate.py, since removed; in
+    git history).
     With --sand: the dune sand calibrated above."""
     if SAND:
         return gm.Material(E=1.0e6, nu=0.3, rho=1650.0, phi_deg=32.0, cohesion=0.0,

@@ -3,7 +3,7 @@
 The arm is the KUKA LBR iiwa 14 R820 loaded from a **combined URDF** that this module generates at
 runtime: the stock `lbr_iiwa_14_r820.urdf` with two prismatic finger links bolted onto `link_7`
 (the flange). We must use a combined URDF because `world.load_articulation` finalizes the
-articulation internally — you cannot `add_link` a gripper after loading (see SPIKE_FINDINGS.md).
+articulation internally — you cannot `add_link` a gripper after loading.
 
 The cube is a free-base single-link articulation (0 joint-DOF, read via its root pose) with a
 high-friction "max"-combine material so a parallel-jaw squeeze holds it by friction.
