@@ -1064,8 +1064,8 @@ TEST_CASE("Expand instantiates macros") {
 TEST_CASE("Expand binds and inserts blocks") {
 
     const auto xml = requireOk(process(
-            R"XML(<xacro:macro name="mount" params="name *origin **extras">
-                    <xacro:property name="off" value="0.25"/>
+            R"XML(<xacro:property name="off" value="0.25"/>
+                  <xacro:macro name="mount" params="name *origin **extras">
                     <joint name="${name}">
                       <xacro:insert_block name="origin"/>
                       <extra><xacro:insert_block name="extras"/></extra>
@@ -1082,6 +1082,72 @@ TEST_CASE("Expand binds and inserts blocks") {
     REQUIRE(contains(xml, R"XML(<p1 v="1" />)XML"));
     REQUIRE(contains(xml, R"XML(<p2 v="2" />)XML"));
     REQUIRE_FALSE(contains(xml, "<bag"));
+}
+
+TEST_CASE("Expand hands a macro's block on to another macro") {
+
+    // `inner` has one block parameter, and `outer` passes it the block it was given.
+    const auto nested = [](const std::string& innerParam) {
+        return R"XML(<xacro:macro name="inner" params="name *)XML" + innerParam + R"XML(">
+                       <joint name="${name}"><xacro:insert_block name=")XML" + innerParam + R"XML("/></joint>
+                     </xacro:macro>
+                     <xacro:macro name="outer" params="name *origin">
+                       <xacro:inner name="${name}_inner"><xacro:insert_block name="origin"/></xacro:inner>
+                     </xacro:macro>
+                     <xacro:outer name="j"><origin xyz="1 2 3"/></xacro:outer>)XML";
+    };
+
+    for (const std::string param : {"origin", "pose"}) {
+
+        INFO("inner's block is called '" << param << "'");
+        const auto xml = requireOk(process(nested(param)));
+        REQUIRE(contains(xml, R"XML(<joint name="j_inner">)XML"));
+        REQUIRE(contains(xml, R"XML(<origin xyz="1 2 3" />)XML"));
+        REQUIRE_FALSE(contains(xml, "insert_block"));
+    }
+}
+
+TEST_CASE("Expand reads a block argument in the caller's scope") {
+
+    // Both the caller and the macro have a `name`: the block is the caller's.
+    const auto xml = requireOk(process(
+            R"XML(<xacro:macro name="mount" params="name *body">
+                    <link name="${name}"><xacro:insert_block name="body"/></link>
+                  </xacro:macro>
+                  <xacro:property name="name" value="caller"/>
+                  <xacro:mount name="callee">
+                    <xacro:if value="false"><skipped/></xacro:if>
+                    <visual name="${name}"/>
+                  </xacro:mount>)XML"));
+
+    REQUIRE(contains(xml, R"XML(<link name="callee">)XML"));
+    REQUIRE(contains(xml, R"XML(<visual name="caller" />)XML"));
+
+    SECTION("which does not see what the macro defines") {
+
+        const auto result = process(
+                R"XML(<xacro:macro name="mount" params="*body">
+                        <xacro:property name="off" value="1"/><xacro:insert_block name="body"/>
+                      </xacro:macro>
+                      <xacro:mount><origin xyz="${off}"/></xacro:mount>)XML");
+        REQUIRE_FALSE(result.ok);
+        REQUIRE(contains(result.errors.front(), "off"));
+    }
+}
+
+TEST_CASE("Expand stops a block that doubles at every level") {
+
+    std::string body = R"XML(<xacro:macro name="m0" params="*b"><xacro:insert_block name="b"/></xacro:macro>)XML";
+    for (int i = 1; i <= 40; ++i) {
+        const auto n = std::to_string(i);
+        body += "<xacro:macro name=\"m" + n + "\" params=\"*b\"><xacro:m" + std::to_string(i - 1) +
+                R"XML(><w><xacro:insert_block name="b"/><xacro:insert_block name="b"/></w></xacro:m)XML" +
+                std::to_string(i - 1) + "></xacro:macro>";
+    }
+    const auto result = process(body + "<xacro:m40><x/></xacro:m40>");
+
+    REQUIRE_FALSE(result.ok);
+    REQUIRE(contains(result.errors.front(), "elements"));
 }
 
 TEST_CASE("Expand reports block arguments that are not there") {

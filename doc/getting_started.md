@@ -682,7 +682,8 @@ guessed at. Also unsupported next to python xacro: namespaced includes (`<xacro:
 `<xacro:element>` / `<xacro:attribute>`, property block bodies, and the parts of `$(eval)` that
 need a real python interpreter (comprehensions, imports, attribute access on values). Block
 parameters (`*origin`) are visible only inside the macro they were passed to — a nested macro
-cannot `insert_block` its caller's block, where python xacro would let it through.
+cannot `insert_block` its caller's block, where python xacro would let it through. A macro can hand
+its block on in a call it makes itself: the children of a call are expanded in the caller's scope.
 
 `tests/loaders/Xacro_test.cpp` covers the engine on inline documents. `XacroUr_test.cpp`
 expands the Universal Robots ROS 2 description end to end; that clone is not vendored, so
