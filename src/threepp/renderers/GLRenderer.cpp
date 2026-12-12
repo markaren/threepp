@@ -2116,16 +2116,30 @@ struct GLRenderer::Impl {
         glPixelStorei(GL_PACK_ALIGNMENT, prevAlign);
     }
 
+#ifndef __EMSCRIPTEN__
+    // `image`'s buffer as exactly `bytes` bytes of T, for GL to write into. `holdsT`
+    // says whether it is a buffer of T already; a render target starts with an empty
+    // byte buffer whatever its type.
+    template<class T>
+    static void* readbackBuffer(Image& image, bool holdsT, size_t bytes) {
+
+        if (!holdsT) image.setData(std::vector<T>{});
+        auto& data = image.data<T>();
+        data.resize(bytes / sizeof(T));
+        return data.data();
+    }
+#endif
+
     void copyTextureToImage(Texture& texture) {
         textures.setTexture2D(texture, 0);
 
         auto& image = texture.image();
-        auto& data = image.data();
-        const auto channels = gl::numChannels(texture.format);
-        const auto newSize = static_cast<size_t>(image.width()) * image.height() * channels;
-        data.resize(newSize);
 
 #ifdef __EMSCRIPTEN__
+        auto& data = image.data();
+        const auto channels = gl::numChannels(texture.format);
+        data.resize(static_cast<size_t>(image.width()) * image.height() * channels);
+
         // WebGL lacks glGetTexImage; use a temporary FBO and glReadPixels instead.
         // glReadPixels in WebGL only reliably supports GL_RGBA/GL_UNSIGNED_BYTE.
         const auto texId = textures.getGlTexture(texture);
@@ -2179,16 +2193,26 @@ struct GLRenderer::Impl {
         state.bindFramebuffer(GL_FRAMEBUFFER, prevFbo);
         glDeleteFramebuffers(1, &fbo);
 #else
-        // Same trap readPixels documents above, and worse here: `data` was just
-        // resized to exactly width * height * channels, so with the default
-        // GL_PACK_ALIGNMENT of 4 any row stride that is not 4-aligned (RGB at any
-        // odd width) makes glGetTexImage pad every row and write PAST the end of
-        // the vector, as well as skewing what does land in it.
+        // glGetTexImage is asked for the texture's own type, so the buffer has to be
+        // sized by it, and held the way the upload path takes that type: floats, raw
+        // half bits, or bytes. The types nothing uploads from the CPU
+        // (the integer, packed and depth-stencil ones) come back as raw bytes.
+        const size_t bytes = static_cast<size_t>(image.width()) * image.height() *
+                             gl::bytesPerTexel(texture.format, texture.type);
+        const bool holdsBytes = !image.isFloat() && !image.isHalfFloat();
+        void* pixels = texture.type == Type::Float       ? readbackBuffer<float>(image, image.isFloat(), bytes)
+                       : texture.type == Type::HalfFloat ? readbackBuffer<std::uint16_t>(image, image.isHalfFloat(), bytes)
+                                                         : readbackBuffer<unsigned char>(image, holdsBytes, bytes);
+
+        // Same trap readPixels documents above, and worse here: the buffer is tightly
+        // packed, so with the default GL_PACK_ALIGNMENT of 4 any row stride that is
+        // not 4-aligned (RGB at any odd width) makes glGetTexImage pad every row and
+        // write PAST the end of the vector, as well as skewing what does land in it.
         GLint prevAlign = 4;
         glGetIntegerv(GL_PACK_ALIGNMENT, &prevAlign);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
 
-        glGetTexImage(GL_TEXTURE_2D, 0, gl::toGLFormat(texture.format), gl::toGLType(texture.type), data.data());
+        glGetTexImage(GL_TEXTURE_2D, 0, gl::toGLFormat(texture.format), gl::toGLType(texture.type), pixels);
 
         glPixelStorei(GL_PACK_ALIGNMENT, prevAlign);
 #endif

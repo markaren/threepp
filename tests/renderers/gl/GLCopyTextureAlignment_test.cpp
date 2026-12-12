@@ -15,6 +15,14 @@
 
 #include "gl_test_helpers.hpp"
 
+#include "threepp/extras/DataUtils.hpp"
+#include "threepp/textures/DataTexture.hpp"
+#include "threepp/textures/DepthTexture.hpp"
+
+#include <catch2/generators/catch_generators.hpp>
+
+#include <cstdint>
+
 namespace {
 
     constexpr int W = 5, H = 4, C = 3;
@@ -61,6 +69,122 @@ TEST_CASE("copyTextureToImage round-trips a non-4-aligned row stride") {
 
     INFO("bytes differing after the round trip: " << wrong << " / " << expected.size());
     CHECK(wrong == 0);
+}
+
+// The same call on texels wider than a byte. The buffer was sized as if every
+// channel were one byte, and always as bytes, while glGetTexImage was asked for the
+// texture's own type: a float target wrote four times the buffer it was given, a
+// half-float one twice. An image that already held floats threw instead.
+//
+// The image now comes back in the type the texture has, as the upload side reads it:
+// floats for Type::Float, raw half bits for Type::HalfFloat.
+
+TEST_CASE("copyTextureToImage round-trips a float texture") {
+
+    constexpr int w = 5, h = 3, channels = 3;
+
+    // Outside 0..1 and negative: nothing on the way may clamp or quantise.
+    std::vector<float> expected;
+    for (int i = 0; i < w * h * channels; ++i) expected.push_back(static_cast<float>(i) * 1.5f - 20.f);
+
+    auto tex = DataTexture::create(expected, w, h);
+    tex->format = Format::RGB;
+    tex->type = Type::Float;
+    tex->needsUpdate();
+
+    GLRenderer renderer(glCanvas());
+    renderer.copyTextureToImage(*tex);
+
+    REQUIRE(tex->image().isFloat());
+    CHECK(tex->image().data<float>() == expected);
+}
+
+TEST_CASE("copyTextureToImage round-trips a half-float texture on an unaligned row") {
+
+    // One 16-bit channel, five wide: rows are 10 bytes, which GL would pad to 12.
+    constexpr int w = 5, h = 3;
+
+    std::vector<std::uint16_t> expected;
+    for (int i = 0; i < w * h; ++i) expected.push_back(DataUtils::toHalfFloat(static_cast<float>(i) * 0.75f - 4.f));
+
+    auto tex = DataTexture::create(expected, w, h);
+    tex->format = Format::Red;
+    tex->type = Type::HalfFloat;
+    tex->needsUpdate();
+
+    GLRenderer renderer(glCanvas());
+    renderer.copyTextureToImage(*tex);
+
+    REQUIRE(tex->image().isHalfFloat());
+    CHECK(tex->image().data<std::uint16_t>() == expected);
+}
+
+TEST_CASE("copyTextureToImage sizes a render target's image by the target's type") {
+
+    // A render target starts with an empty byte image whatever its type, so this is
+    // the path that overran: the texture is float, the image is not.
+    constexpr int w = 5, h = 3;
+
+    const auto type = GENERATE(Type::UnsignedByte, Type::HalfFloat, Type::Float);
+    INFO("texture type " << static_cast<int>(type));
+
+    RenderTarget::Options options;
+    options.format = Format::RGBA;
+    options.type = type;
+    options.minFilter = Filter::Nearest;
+    options.magFilter = Filter::Nearest;
+    auto target = RenderTarget::create(w, h, options);
+
+    GLRenderer renderer(glCanvas());
+    renderer.outputColorSpace = ColorSpace::NoColorSpace;
+    renderer.setClearColor(Color(0.25f, 0.5f, 1.f), 1.f);
+    renderer.setRenderTarget(target.get());
+    renderer.clear();
+    renderer.copyTextureToImage(*target->texture);
+    renderer.setRenderTarget(nullptr);
+
+    const auto& image = target->texture->image();
+    constexpr size_t count = static_cast<size_t>(w) * h * 4;
+
+    std::vector<float> got;
+    if (type == Type::Float) {
+        REQUIRE(image.isFloat());
+        got = image.data<float>();
+    } else if (type == Type::HalfFloat) {
+        REQUIRE(image.isHalfFloat());
+        for (const auto v : image.data<std::uint16_t>()) got.push_back(DataUtils::fromHalfFloat(v));
+    } else {
+        for (const auto v : image.data()) got.push_back(static_cast<float>(v) / 255.f);
+    }
+    REQUIRE(got.size() == count);
+
+    const float expected[4] = {0.25f, 0.5f, 1.f, 1.f};
+    int wrong = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (std::abs(got[i] - expected[i % 4]) > 0.003f) ++wrong;
+    }
+    INFO("channels off the clear colour: " << wrong << " / " << count);
+    CHECK(wrong == 0);
+}
+
+TEST_CASE("copyTextureToImage reads a 32-bit integer depth texture as raw bytes") {
+
+    constexpr int w = 5, h = 3;
+
+    RenderTarget::Options options;
+    options.depthTexture = DepthTexture::create(Type::UnsignedInt);
+    auto target = RenderTarget::create(w, h, options);
+
+    GLRenderer renderer(glCanvas());
+    renderer.setRenderTarget(target.get());
+    renderer.clear();
+    renderer.copyTextureToImage(*target->depthTexture);
+    renderer.setRenderTarget(nullptr);
+
+    // Four bytes a texel, and a cleared depth of 1 sets every bit of them.
+    const auto& got = target->depthTexture->image().data();
+    REQUIRE(got.size() == static_cast<size_t>(w) * h * 4);
+    CHECK(std::all_of(got.begin(), got.end(), [](unsigned char v) { return v == 255; }));
 }
 
 // The upload side. A Texture or Image built by hand keeps unpackAlignment's default of 4

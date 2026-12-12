@@ -11,6 +11,7 @@
 
 #include "threepp/constants.hpp"
 
+#include <cstddef>
 #include <iomanip>
 #include <locale>
 #include <sstream>
@@ -131,6 +132,33 @@ namespace threepp::gl {
                 return 3;
             default:
                 return 4;
+        }
+    }
+
+    // Bytes one tightly packed texel takes in client memory, for buffers handed to
+    // or filled by GL. The packed types hold a whole texel in one value, so the
+    // format's channel count does not enter.
+    constexpr std::size_t bytesPerTexel(Format f, Type p) {
+
+        const auto channels = static_cast<std::size_t>(numChannels(f));
+
+        switch (p) {
+            case Type::UnsignedShort4444:
+            case Type::UnsignedShort5551:
+            case Type::UnsignedShort565:
+                return 2;
+            case Type::UnsignedInt248:
+                return 4;
+            case Type::Short:
+            case Type::UnsignedShort:
+            case Type::HalfFloat:
+                return channels * 2;
+            case Type::Int:
+            case Type::UnsignedInt:
+            case Type::Float:
+                return channels * 4;
+            default:
+                return channels;
         }
     }
 
