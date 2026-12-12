@@ -5,11 +5,11 @@
 // plus full manual control. The tree is drawn at four levels of detail by
 // distance (TreeLod.hpp); the panel can hold one.
 //
-//   tree_demo [--vulkan | --gl] [--preset 0..4] [--seed N] [--skins DIR]
+//   tree_demo [--vulkan | --gl] [--preset 0..4] [--seed N] [--skins DIR | --painted]
 //             [--forest N] [--level 0..3]
 //
-// --skins takes bark and leaf images from DIR/<species>_bark.png and so on (see
-// loadTreeSkin); without it they are drawn in code.
+// Bark and leaves come from scans in threepp_data (textures/trees; another
+// folder with --skins, see loadTreeSkin). --painted draws them in code.
 
 #include "renderer_factory.hpp"
 
@@ -67,7 +67,8 @@ int main(int argc, char** argv) {
     float tgtArg[3] = {0.f, 5.2f, 0.f};
     std::optional<GraphicsAPI> api;// unset → interactive backend menu
     std::string dumpTexPrefix;
-    std::string skinFolder;
+    std::string skinFolder = std::string(DATA_FOLDER) + "/textures/trees";
+    bool painted = false;// bark and leaves drawn in code, not from the scans
     int forest = 0;    // trees in the wood; 0 = the one tree
     int levelArg = -1; // <0 → by distance
     for (int i = 1; i < argc; ++i) {
@@ -77,6 +78,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--preset") == 0 && i + 1 < argc) shotPreset = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--seed") == 0 && i + 1 < argc) shotSeed = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--skins") == 0 && i + 1 < argc) skinFolder = argv[++i];
+        else if (std::strcmp(argv[i], "--painted") == 0) painted = true;
         else if (std::strcmp(argv[i], "--forest") == 0 && i + 1 < argc) forest = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--level") == 0 && i + 1 < argc) levelArg = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--ao") == 0 && i + 1 < argc) aoArg = std::stof(argv[++i]);
@@ -179,8 +181,9 @@ int main(int argc, char** argv) {
     if (densityArg >= 0.f) params.leafDensity = densityArg;
 
     constexpr const char* speciesNames[]{"oak", "spruce", "birch", "willow", "pine"};
+    bool scanned = !painted;
     auto makeSkin = [&](int species, const TreeParams& p) {
-        if (skinFolder.empty() || species < 0 || species >= kTreePresetCount) return makeTreeSkin(p);
+        if (!scanned || species < 0 || species >= kTreePresetCount) return makeTreeSkin(p);
         return loadTreeSkin(skinFolder, speciesNames[species], p);
     };
 
@@ -319,6 +322,7 @@ int main(int argc, char** argv) {
         if (ImGui::Combo("Preset", &preset, "Oak\0Spruce\0Birch\0Willow\0Pine\0Custom\0")) {
             if (preset < kTreePresetCount) {
                 species = preset;
+                scanned = !painted;
                 applyPreset(preset, params);
                 crownShapeIdx = static_cast<int>(params.crownShape);
                 leafStyleIdx = static_cast<int>(params.leafStyle);
@@ -408,6 +412,7 @@ int main(int argc, char** argv) {
         if (ImGui::Combo("Leaf style", &leafStyleIdx, "Quad\0Cluster\0CrossQuad\0Blob\0Frond\0Blade\0Tuft\0")) {
             params.leafStyle = static_cast<LeafStyle>(leafStyleIdx);
             preset = kTreePresetCount;
+            scanned = false;// a scan is laid out for its species' own style
             regenRequested = true;
         }
         markCustom(ImGui::SliderFloat("Leaf size", &params.leafSize, 0.02f, 1.0f, "%.3f"));
@@ -422,9 +427,24 @@ int main(int argc, char** argv) {
             for (auto& l : levels) l.foliageMaterial->translucency = translucency;
         }
 
+        // A scan has its own colours; these are for what is drawn in code.
         ImGui::SeparatorText("Colors");
-        if (ImGui::ColorEdit3("Bark", params.barkColor.data())) { preset = kTreePresetCount; regenRequested = true; }
-        if (ImGui::ColorEdit3("Leaf", params.leafColor.data())) { preset = kTreePresetCount; regenRequested = true; }
+        if (ImGui::Checkbox("Scanned bark and leaves", &scanned)) {
+            if (scanned) {
+                TreeParams own;
+                applyPreset(species, own);
+                params.leafStyle = own.leafStyle;
+                leafStyleIdx = static_cast<int>(own.leafStyle);
+            }
+            regenRequested = true;
+        }
+        for (auto& [label, color] : {std::pair{"Bark", &params.barkColor}, std::pair{"Leaf", &params.leafColor}}) {
+            if (ImGui::ColorEdit3(label, color->data())) {
+                preset = kTreePresetCount;
+                scanned = false;
+                regenRequested = true;
+            }
+        }
 
         if (ImGui::Button("Generate", ImVec2(-1, 0))) regenRequested = true;
     }, "Tree Configurator");
