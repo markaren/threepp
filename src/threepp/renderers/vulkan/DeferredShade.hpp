@@ -120,6 +120,7 @@ namespace threepp::vulkan {
             VkBuffer           probeShBuf    = VK_NULL_HANDLE;// SH-L1 store
             const VkBuffer*    probeGridUbo  = nullptr;       // [framesInFlight]
             VkBuffer           probeDepthBuf = VK_NULL_HANDLE;// Chebyshev depth store
+            VkImageView        probeDepthAtlas = VK_NULL_HANDLE;// the same as a texture, GENERAL (binding 100)
             // Raster camera UBOs (binding 57, forward jittered VP + prevVP) —
             // cloud_march.comp's temporal reprojection reads rcam.prevVP.
             const VkBuffer*    rasterCamUbo = nullptr;        // [framesInFlight]

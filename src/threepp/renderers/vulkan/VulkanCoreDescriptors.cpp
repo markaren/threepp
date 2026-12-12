@@ -400,6 +400,7 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
             in.probeShBuf       = probeGI_->shBuffer();
             in.probeGridUbo     = probeGI_->gridUbos();
             in.probeDepthBuf    = probeGI_->depthBuffer();
+            in.probeDepthAtlas  = probeGI_->depthAtlasView();
             // Raster camera UBOs (binding 57) — cloud_march.comp's temporal
             // reprojection reads last frame's view-proj from them.
             std::array<VkBuffer, kFramesInFlight> rasterCamBufs{};

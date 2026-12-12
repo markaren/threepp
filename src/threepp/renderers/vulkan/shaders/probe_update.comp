@@ -102,6 +102,29 @@ layout(set = 0, binding = 11, scalar) readonly buffer ProbeDepthBuf { uint probe
 
 #include "probe_common.glsl"// probeIrradiance() — the multi-bounce feedback tap
 
+// The atlas the shade samples (probe_common.glsl): this dispatch writes its
+// probes' tiles beside the stores. The feedback tap reads the snapshot buffers.
+layout(set = 0, binding = 12, rg16f)   writeonly uniform image2D probeDepthAtlasOut;
+
+// The border texels that repeat octahedral texel t (octWrapTexel the other way
+// round): up to three for a corner texel. Entry 0 is the texel itself; unused
+// entries repeat it.
+void probeTileCopies(ivec2 t, out ivec2 at[4]) {
+    const int R = kProbeDepthRes;
+    at[0] = t;
+    at[1] = (t.x == 0) ? ivec2(-1, R - 1 - t.y) : ((t.x == R - 1) ? ivec2(R, R - 1 - t.y) : t);
+    at[2] = (t.y == 0) ? ivec2(R - 1 - t.x, -1) : ((t.y == R - 1) ? ivec2(R - 1 - t.x, R) : t);
+    const bool cx = t.x == 0 || t.x == R - 1, cy = t.y == 0 || t.y == R - 1;
+    at[3] = (cx && cy) ? ivec2(t.x == 0 ? R : -1, t.y == 0 ? R : -1) : t;
+}
+void storeDepthTexel(uint pIdx, ivec2 t, vec2 m) {
+    ivec2 at[4];
+    probeTileCopies(t, at);
+    const ivec2 org = probeTileOrigin(pIdx) + 1;
+    for (int i = 0; i < 4; ++i)
+        if (i == 0 || at[i] != t) imageStore(probeDepthAtlasOut, org + at[i], vec4(m, 0.0, 0.0));
+}
+
 layout(push_constant) uniform Pc {
     uint  probeOffset;       // round-robin window start (probe index)
     uint  probeCount;        // probes this dispatch (== workgroup count)
@@ -364,6 +387,8 @@ void main() {
                       probeWorldCellOfSlot(sc, s, probeGrid.cPrevBase[sc].xyz)))) return;
         const uint p = uint(probeGrid.cBase[sc].w) + slot;
         probeDepthOut[p * uint(kProbeDepthTexels) + gl_LocalInvocationID.x] = 0u;
+        const ivec2 st = ivec2(int(gl_LocalInvocationID.x) % kProbeDepthRes, int(gl_LocalInvocationID.x) / kProbeDepthRes);
+        storeDepthTexel(p, st, vec2(1.0));
         if (gl_LocalInvocationID.x == 0u) {
             probeShOut[p * 4u + 0u] = vec4(0.0);
             probeShOut[p * 4u + 1u] = vec4(0.0);
@@ -510,7 +535,9 @@ void main() {
             // SH's α=1 bootstrap; blending against the sentinel would smear
             // "all clear" into real walls for a whole EMA tail.
             const vec2 dOld = (bits == 0u) ? dNew : unpackHalf2x16(bits);
-            probeDepthOut[di] = packHalf2x16(mix(dOld, dNew, alpha * trust));
+            const uint bitsOut = packHalf2x16(mix(dOld, dNew, alpha * trust));
+            probeDepthOut[di] = bitsOut;
+            storeDepthTexel(pIdx, tc, (bitsOut == 0u) ? vec2(1.0) : unpackHalf2x16(bitsOut));// 0u reads as no data
         }
     }
 

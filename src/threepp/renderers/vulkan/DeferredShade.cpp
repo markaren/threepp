@@ -48,7 +48,7 @@ namespace threepp::vulkan {
     // that no validation layer can see). Both tables are std::array of this
     // size now, filled through .at(), and the fill count is checked, so the
     // failure mode is a loud throw at init instead.
-    constexpr uint32_t kDeferredBindingCount = 93;
+    constexpr uint32_t kDeferredBindingCount = 94;
 
     // ParticleField density volumes bound at once (binding 67 is an array of
     // this many). KEEP IN SYNC with kMaxDensityFields in
@@ -453,6 +453,7 @@ namespace threepp::vulkan {
         // every slot that is not a solved volume.
         set(99, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER); // particle density temperatures...
         b[nb - 1].descriptorCount = kMaxDensityVolumes;     // ...the density table's fixed-size array
+        set(100, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// probe depth atlas (ProbeGI, rg16f, LINEAR)
 
         // Exact fit is the contract: a new binding must bump
         // kDeferredBindingCount, and rewriteDescriptors must gain the matching
@@ -1205,6 +1206,8 @@ namespace threepp::vulkan {
             w[92].descriptorCount = kMaxDensityVolumes;
             w[92].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             w[92].pImageInfo      = pdTempInfos.data();
+            VkDescriptorImageInfo probeDepthAtlasInfo{lutSampler_, in.probeDepthAtlas, VK_IMAGE_LAYOUT_GENERAL};
+            setw(93, 100, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &probeDepthAtlasInfo, nullptr);
             // Without ray query the layout has no binding 8: drop its write.
             uint32_t writeCount = static_cast<uint32_t>(w.size());
             if (!ctx_.rayQuerySupported()) {

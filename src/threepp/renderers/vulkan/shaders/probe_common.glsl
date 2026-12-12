@@ -106,6 +106,7 @@ float probeBiasLength(vec3 sp, vec3 Ng) {
 const int   kProbeDepthRes       = 8;   // must match ProbeGI::kDepthRes
 const int   kProbeDepthTexels    = kProbeDepthRes * kProbeDepthRes;
 const float kProbeDepthSharpness = 50.0;// power-cosine blend kernel (paper value)
+vec2 probeAtlasTexel() { return vec2(1.0 / 1280.0, probeGrid.atlasInvH); }// 1280 = kProbeTilesPerRow × kProbeTile
 
 // Depth rays saturate here; probes never test points beyond one cell diagonal
 // (+ the lookup bias), so 1.5× keeps every real query inside the linear range.
@@ -144,9 +145,30 @@ ivec2 octWrapTexel(ivec2 c) {
     return c;
 }
 
+// ── Probe depth atlas: the same maps as a texture, for the hardware to filter ────
+// One tile per probe, kProbeTilesPerRow to a row, every cascade's rows below the
+// last one's: the 8×8 octahedral texels plus a one-texel border that repeats the
+// texels octWrapTexel names, so a bilinear tap needs no wrap and no neighbour.
+//   probeDepthAtlas (rg16f)   probeDepth's moments; a texel never updated is 1
+// probe_update.comp writes it beside the store. An includer that declares the
+// sampler defines PROBE_DEPTH_ATLAS.
+const int kProbeTile        = kProbeDepthRes + 2;
+const int kProbeTilesPerRow = 128;// must match ProbeGI::kTilesPerRow
+ivec2 probeTileOrigin(uint pIdx) {// of the border's corner texel
+    return ivec2(int(pIdx) % kProbeTilesPerRow, int(pIdx) / kProbeTilesPerRow) * kProbeTile;
+}
+// Atlas UV of unit direction d in a tile at the atlas' origin; add probeTileUv.
+vec2 probeDirUv(vec3 d) {
+    return (octEncode(d) * (0.5 * float(kProbeDepthRes)) + (0.5 * float(kProbeDepthRes) + 1.0)) * probeAtlasTexel();
+}
+vec2 probeTileUv(uint pIdx) { return vec2(probeTileOrigin(pIdx)) * probeAtlasTexel(); }
+
 // (mean, mean²) of probe pIdx's ray-hit distance around dirFromProbe, still
 // NORMALIZED by probeMaxDistC(). Manual 4-tap bilinear with octahedral wrap.
 vec2 probeDepthMoments(uint pIdx, vec3 dirFromProbe) {
+#ifdef PROBE_DEPTH_ATLAS
+    return textureLod(probeDepthAtlas, probeTileUv(pIdx) + probeDirUv(dirFromProbe), 0.0).rg;
+#endif
     const vec2  p    = (octEncode(dirFromProbe) * 0.5 + 0.5) * float(kProbeDepthRes) - 0.5;
     const ivec2 base = ivec2(floor(p));
     const vec2  f    = p - vec2(base);

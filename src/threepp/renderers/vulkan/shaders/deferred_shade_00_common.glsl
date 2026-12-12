@@ -347,6 +347,9 @@ layout(set = 0, binding = 36, scalar) readonly buffer ProbeShBuf { vec4 probeSh[
 #include "probe_grid_ubo.glsl"// probeGrid: the scene-fit grid or the camera-centred cascades
 // Octahedral depth store (Chebyshev visibility — see probe_common.glsl).
 layout(set = 0, binding = 54, scalar) readonly buffer ProbeDepthBuf { uint probeDepth[]; };
+// The same store as a texture (probe_common.glsl, "Probe depth atlas").
+#define PROBE_DEPTH_ATLAS
+layout(set = 0, binding = 100) uniform sampler2D probeDepthAtlas;
 
 // ── Specialization constants (DeferredShade picks the pipeline per dispatch) ──
 // kSpecMask names the pc.flags bits that are compile-time in this pipeline and

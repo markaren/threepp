@@ -36,6 +36,7 @@
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace threepp::vulkan {
@@ -56,6 +57,12 @@ namespace threepp::vulkan {
         // kRaysPerProbe (one thread per texel in the update's blend).
         static constexpr uint32_t kDepthRes    = 8;
         static constexpr uint32_t kDepthTexels = kDepthRes * kDepthRes;
+        // The atlas the shade samples (probe_common.glsl, "Probe depth atlas"):
+        // a bordered tile per probe, kTilesPerRow to a row, 128 rows a window.
+        static constexpr uint32_t kTile        = kDepthRes + 2;
+        static constexpr uint32_t kTilesPerRow = 128;
+        static constexpr uint32_t kAtlasWidth  = kTilesPerRow * kTile;
+        static constexpr uint32_t kAtlasHeight = kProbeCount / kTilesPerRow * kTile;// of one window
         // Round-robin budget: the full grid refreshes every
         // kProbeCount / kProbesPerFrame = 8 frames. 2048 × 64 = 131 k rays
         // per frame — well inside the ~1 ms probe budget on an RTX 4070.
@@ -156,7 +163,10 @@ namespace threepp::vulkan {
         static constexpr float kFitShapeDefault  = 2.f;
         static constexpr bool  kFinalGatherDefault = true;
 
-        ProbeGI(VulkanContext& ctx, uint32_t framesInFlight);
+        // Makes a storage + sampled image and leaves it in GENERAL.
+        using MakeImageFn = std::function<Image2D(uint32_t w, uint32_t h, VkFormat format, const char* name)>;
+
+        ProbeGI(VulkanContext& ctx, uint32_t framesInFlight, MakeImageFn makeImage);
         ~ProbeGI();
         ProbeGI(const ProbeGI&) = delete;
         ProbeGI& operator=(const ProbeGI&) = delete;
@@ -281,6 +291,8 @@ namespace threepp::vulkan {
         [[nodiscard]] VkBuffer shBuffer() const { return shBuf_.handle; }
         [[nodiscard]] const VkBuffer* gridUbos() const { return gridUboHandles_.data(); }
         [[nodiscard]] VkBuffer depthBuffer() const { return depthBuf_.handle; }
+        // For DeferredShade's binding 100, in GENERAL; replaced with the stores.
+        [[nodiscard]] VkImageView depthAtlasView() const { return depthAtlas_.view; }
 
     private:
         VulkanContext& ctx_;
@@ -301,6 +313,8 @@ namespace threepp::vulkan {
         // reading the canonical stores; no plumbing outside this class.
         Buffer                prevShBuf_{};
         Buffer                prevDepthBuf_{};
+        MakeImageFn           makeImage_;
+        Image2D               depthAtlas_{};// rg16f: the depth store, bordered
         std::vector<SpirvBinding> refl_;// probe_update.comp's bindings
         std::vector<Buffer>   gridUbos_;        // [framesInFlight]
         std::vector<VkBuffer> gridUboHandles_;  // handles view for DeferredShade
