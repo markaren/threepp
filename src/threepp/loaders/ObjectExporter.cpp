@@ -209,12 +209,31 @@ namespace {
         }
     }
 
-    // The splats of a cloud as the bytes of a .ply, for an archive or a sidecar.
-    std::string encodeSplatPly(const SplatCloud& cloud) {
+    // The splats of a cloud as a .ply, for an archive or a sidecar. Of a cloud
+    // with several detail levels, the finest: they are alternatives, which a
+    // .ply has no way to say.
+    void writeSplatPly(const SplatCloud& cloud, std::ostream& out) {
 
-        std::ostringstream out(std::ios::binary);
-        SplatLoader::writePly(cloud.data(), out);
-        return out.str();
+        const auto& data = cloud.data();
+        if (cloud.lodTable().empty()) {
+
+            SplatLoader::writePly(data, out);
+            return;
+        }
+
+        const auto& level = cloud.lodTable().levels.front();
+        const auto part = [&](const auto& values, std::size_t perSplat) {
+            const auto begin = values.begin() + static_cast<std::ptrdiff_t>(level.base * perSplat);
+            return std::decay_t<decltype(values)>(begin, begin + static_cast<std::ptrdiff_t>(level.count * perSplat));
+        };
+        SplatData finest;
+        finest.shDegree = data.shDegree;
+        finest.means = part(data.means, 1);
+        finest.scales = part(data.scales, 1);
+        finest.rotations = part(data.rotations, 1);
+        finest.opacities = part(data.opacities, 1);
+        finest.sh = part(data.sh, static_cast<std::size_t>(data.coeffCount()) * 3);
+        SplatLoader::writePly(finest, out);
     }
 
     // Writes the `threeppSplat` block: WHERE the splats come from and what to do
@@ -269,7 +288,9 @@ namespace {
                               "its splats are written as a .ply member instead");
                 }
                 path = std::string(archiveSplatDir) + object.uuid + ".ply";
-                const auto ply = encodeSplatPly(*cloud);
+                std::ostringstream out(std::ios::binary);
+                writeSplatPly(*cloud, out);
+                const auto ply = out.view();
                 meta.archive->add(path, std::vector<unsigned char>(ply.begin(), ply.end()));
                 embedded = true;
             }
@@ -283,13 +304,14 @@ namespace {
             const auto dir = meta.resourcePath / splatSidecarDir;
             std::filesystem::create_directories(dir, ec);
             const auto file = dir / (object.uuid + ".ply");
-            try {
-                SplatLoader::writePly(cloud->data(), file);
+            std::ofstream out(file, std::ios::binary);
+            writeSplatPly(*cloud, out);
+            if (out) {
                 path = std::string(splatSidecarDir) + object.uuid + ".ply";
                 embedded = true;
-            } catch (const std::exception& e) {
+            } else {
                 meta.warn("'" + (object.name.empty() ? object.uuid : object.name) +
-                          "' has no source file and its sidecar could not be written: " + e.what());
+                          "' has no source file and its sidecar could not be written: '" + file.string() + "'");
             }
         }
         // else: pathless, see above.

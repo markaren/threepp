@@ -902,7 +902,9 @@ namespace {
                 if (lod >= 0) {
                     data = SogLoader::load(path, {lod});
                 } else {
-                    auto loaded = splats::loadSogWithLod(path);
+                    // A document opens on either renderer, so no more
+                    // levels than GL can hold.
+                    auto loaded = splats::loadSogWithLod(path, SplatCloud::maxGlSplats(SogLoader::describe(path).shDegree));
                     data = std::move(loaded.data);
                     table = std::move(loaded.table);
                 }

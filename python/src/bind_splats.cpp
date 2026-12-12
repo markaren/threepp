@@ -181,9 +181,8 @@ namespace threepp_py {
                      "need a second cloud.")
                 .def("update", &SplatCloud::update, py::arg("camera"),
                      "Sort splats back-to-front for this camera and refresh per-frame state. "
-                     "Cheap when nothing moved. The object's own pre-render hook also calls "
-                     "this, but one frame LATE for single-shot captures — call it explicitly "
-                     "before render() when grabbing a single frame headless.")
+                     "Cheap when nothing moved. The GL renderer calls it for every draw, so "
+                     "there is no need to.")
                 .def_property_readonly("splat_count", &SplatCloud::splatCount,
                                        "Number of splats in the cloud.")
                 .def_property_readonly("cpu_bytes", &SplatCloud::cpuBytes,
@@ -214,8 +213,8 @@ namespace threepp_py {
                               },
                               "Partial submission: a list of (offset, count) ranges into this cloud's "
                               "splats to draw this frame, in order; empty (default) draws all. The "
-                              "chunk-LOD/culling mechanism. VULKAN ONLY today — the GL path draws "
-                              "every splat regardless. At most 64 ranges are honoured.")
+                              "chunk-LOD/culling mechanism, on both renderers. At most 64 ranges "
+                              "are honoured.")
                 .def_static(
                         "from_sog_lod",
                         [](const std::filesystem::path& path) {
@@ -236,8 +235,8 @@ namespace threepp_py {
                         "2x, and keeping level 0 is what the close-up invariant needs.\n\n"
                         "Then call select_lod(cloud, camera, viewport_h) once per frame: it "
                         "writes submit_ranges for the level and chunks that frame should draw. "
-                        "A single-level asset comes back with an EMPTY table — it renders "
-                        "plainly and select_lod is a no-op returning 0.")
+                        "Until then the finest level draws. A single-level asset comes back "
+                        "with an EMPTY table — it renders plainly and select_lod is a no-op returning 0.")
                 .def_property_readonly(
                         "lod_levels",
                         [](const SplatCloud& c) {

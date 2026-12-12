@@ -65,6 +65,7 @@
 #ifndef THREEPP_SOG_WRITER_HPP
 #define THREEPP_SOG_WRITER_HPP
 
+#include "threepp/math/Box3.hpp"
 #include "threepp/splats/SplatData.hpp"
 
 // Spelled for a TEST target, which only gets ${PROJECT_SOURCE_DIR}/src on its
@@ -531,6 +532,67 @@ namespace splattest {
         out << meta.dump(1);
 
         return width;
+    }
+
+    // One leaf of a multi-level scan: the same place at every level, finest first.
+    struct SogLodLeaf {
+        threepp::Box3 bound;
+        std::vector<threepp::SplatData> lods;
+    };
+
+    // A whole scan: lod-meta.json with a flat tree of `leaves`, and one chunk per
+    // level for every `leavesPerChunk` of them, so leaves share a chunk at offsets.
+    inline void writeSogLod(const std::filesystem::path& dir, const std::vector<SogLodLeaf>& leaves,
+                            std::size_t leavesPerChunk) {
+
+        using namespace threepp;
+
+        const std::size_t levels = leaves.front().lods.size();
+        std::vector<std::size_t> counts(levels, 0);
+        std::vector<std::string> filenames;
+        std::vector<nlohmann::ordered_json> lods(leaves.size(), nlohmann::ordered_json::object());
+        const auto boundJson = [](const Box3& b) {
+            return nlohmann::ordered_json{{"min", {b.min().x, b.min().y, b.min().z}},
+                                          {"max", {b.max().x, b.max().y, b.max().z}}};
+        };
+
+        Box3 whole;
+        for (const auto& leaf : leaves) whole.union_(leaf.bound);
+
+        for (std::size_t l = 0; l < levels; ++l) {
+            for (std::size_t first = 0; first < leaves.size(); first += leavesPerChunk) {
+
+                SplatData chunk;
+                chunk.resize(0, leaves.front().lods[l].shDegree);
+                for (std::size_t i = first; i < std::min(first + leavesPerChunk, leaves.size()); ++i) {
+
+                    const auto& d = leaves[i].lods[l];
+                    lods[i][std::to_string(l)] = {{"file", filenames.size()}, {"offset", chunk.count()}, {"count", d.count()}};
+                    chunk.means.insert(chunk.means.end(), d.means.begin(), d.means.end());
+                    chunk.scales.insert(chunk.scales.end(), d.scales.begin(), d.scales.end());
+                    chunk.rotations.insert(chunk.rotations.end(), d.rotations.begin(), d.rotations.end());
+                    chunk.opacities.insert(chunk.opacities.end(), d.opacities.begin(), d.opacities.end());
+                    chunk.sh.insert(chunk.sh.end(), d.sh.begin(), d.sh.end());
+                }
+                counts[l] += chunk.count();
+                const auto name = std::to_string(l) + "_" + std::to_string(first / leavesPerChunk);
+                (void) writeSogChunk(dir / name, chunk);
+                filenames.push_back(name + "/meta.json");
+            }
+        }
+
+        nlohmann::ordered_json children = nlohmann::ordered_json::array();
+        for (std::size_t i = 0; i < leaves.size(); ++i) {
+            children.push_back({{"bound", boundJson(leaves[i].bound)}, {"lods", lods[i]}});
+        }
+        nlohmann::ordered_json meta;
+        meta["lodLevels"] = levels;
+        meta["counts"] = counts;
+        meta["filenames"] = filenames;
+        meta["tree"] = {{"bound", boundJson(whole)}, {"children", children}};
+
+        std::ofstream out(dir / "lod-meta.json");
+        out << meta.dump(1);
     }
 
 }// namespace splattest

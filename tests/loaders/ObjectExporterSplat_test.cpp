@@ -12,6 +12,7 @@
 // The size assertion is kept from the days the type was refused outright: a
 // cloud must never cost the document anything like its splat count.
 
+#include "sog_writer.hpp"
 #include "splat_ply_writer.hpp"
 
 #include "threepp/core/Object3D.hpp"
@@ -21,6 +22,7 @@
 #include "threepp/objects/SplatCloud.hpp"
 #include "threepp/scenes/Scene.hpp"
 #include "threepp/splats/SplatData.hpp"
+#include "threepp/splats/SplatLod.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -254,6 +256,54 @@ TEST_CASE("a cloud with no source file gets a sidecar next to the document", "[s
     auto* backEmpty = restored2->children.front()->as<SplatCloud>();
     REQUIRE(backEmpty);
     CHECK(backEmpty->splatCount() == 0);
+}
+
+TEST_CASE("a scan with detail levels keeps them by reference, and its finest as a .ply", "[splats]") {
+
+    const auto dir = scratch("levels");
+    splattest::SogLodLeaf leaf;
+    leaf.bound.set({-10, -10, -10}, {10, 10, 10});
+    for (const std::size_t count : {400, 200, 100}) leaf.lods.push_back(generated(count, 9u));
+    splattest::writeSogLod(dir / "scan", {leaf}, 1);
+
+    const auto makeScan = [&] {
+        auto loaded = splats::loadSogWithLod(dir / "scan");
+        auto cloud = SplatCloud::create(std::move(loaded.data));
+        cloud->setLodTable(std::move(loaded.table));
+        return cloud;
+    };
+    ObjectExporterOptions options;
+    options.resourcePath = dir;
+    const auto reopen = [&](const std::shared_ptr<SplatCloud>& cloud) {
+        auto scene = Scene::create();
+        scene->add(cloud);
+        ObjectLoader loader;
+        loader.setResourcePath(dir);
+        auto restored = loader.parse(ObjectExporter().toJson(*scene, options));
+        REQUIRE(restored);
+        CHECK(loader.warnings().empty());
+        return std::dynamic_pointer_cast<SplatCloud>(restored->children.front()->shared_from_this());
+    };
+    using Ranges = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+
+    // The file is there to read again: both levels, and until something selects,
+    // the finest is what draws.
+    auto scan = makeScan();
+    REQUIRE(scan->splatCount() == 500);
+    CHECK(scan->submitRanges() == Ranges{{0, 400}});
+    scan->userData["splatSource"] = (dir / "scan").string();
+    const auto back = reopen(scan);
+    REQUIRE(back);
+    CHECK(back->splatCount() == 500);
+    CHECK(back->lodTable().levels.size() == 2);
+    CHECK(back->submitRanges() == Ranges{{0, 400}});
+
+    // No file: the sidecar .ply holds one level, not the two on top of each other.
+    const auto flat = reopen(makeScan());
+    REQUIRE(flat);
+    CHECK(flat->splatCount() == 400);
+    CHECK(flat->lodTable().empty());
+    CHECK(flat->submitRanges().empty());
 }
 
 TEST_CASE("a pathless block loads as a placeholder", "[splats]") {

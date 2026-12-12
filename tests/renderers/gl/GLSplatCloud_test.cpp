@@ -53,10 +53,6 @@ namespace {
         auto scene = Scene::create();
         scene->add(cloud);
 
-        // Explicit, before render(): the renderer uploads splatIndex while
-        // building the render list, which is earlier than onBeforeRender, so
-        // the fallback path inside the object would land the sort a frame late.
-        //
         // explicitUpdate == false is the OTHER caller — an app that just adds a
         // cloud to a scene and renders, which is what the editor does. Everything
         // the shader binds has to already exist by then; see the case at the
@@ -558,4 +554,128 @@ TEST_CASE("GL splats: a clone draws the same picture, with the source gone") {
     cloud.reset();
 
     CHECK(renderSplats(clone, *camera, Color(0x000000)) == expected);
+}
+
+namespace {
+
+    // Four splats in a row, each its own colour, and where each lands.
+    const std::vector<SplatSpec> kRow{
+            {{-1.2f, 0, 0}, {1.f, 0.f, 0.f}, 0.1f, 1.f},
+            {{-0.4f, 0, 0}, {0.f, 1.f, 0.f}, 0.1f, 1.f},
+            {{0.4f, 0, 0}, {0.f, 0.f, 1.f}, 0.1f, 1.f},
+            {{1.2f, 0, 0}, {1.f, 1.f, 0.f}, 0.1f, 1.f}};
+
+    std::string drawnOfRow(const std::vector<unsigned char>& pixels) {
+
+        std::string drawn;
+        for (size_t i = 0; i < kRow.size(); ++i) {
+
+            const double ndc = kRow[i].position.x / (4.0 * std::tan(25.0 * 3.14159265 / 180.0));
+            const auto px = pixelAt(pixels, static_cast<int>((ndc * 0.5 + 0.5) * RT_WIDTH), RT_HEIGHT / 2);
+            drawn += (px.r + px.g + px.b > 100.0) ? static_cast<char>('0' + i) : '-';
+        }
+        return drawn;
+    }
+
+}// namespace
+
+TEST_CASE("GL splats: only the submitted ranges draw") {
+
+    auto camera = PerspectiveCamera::create(50, 1.0f, 0.1f, 100);
+    camera->position.set(0, 0, 4);
+
+    const auto drawn = [&](std::vector<std::pair<uint32_t, uint32_t>> ranges, bool explicitUpdate) {
+        auto cloud = makeCloud(kRow);
+        cloud->setSubmitRanges(std::move(ranges));
+        return drawnOfRow(renderSplats(cloud, *camera, Color(0x000000), explicitUpdate));
+    };
+
+    for (const bool explicitUpdate : {true, false}) {
+
+        INFO("explicit update " << explicitUpdate);
+        CHECK(drawn({}, explicitUpdate) == "0123");
+        CHECK(drawn({{2, 1}}, explicitUpdate) == "--2-");
+        CHECK(drawn({{0, 1}, {3, 1}}, explicitUpdate) == "0--3");
+        CHECK(drawn({{3, 1}, {1, 1}}, explicitUpdate) == "-1-3");
+
+        // What splats::selectLod submits for "nothing in view".
+        CHECK(drawn({{0, 0}}, explicitUpdate) == "----");
+
+        // Past the end: dropped, and clamped. Over itself: no more slots than
+        // splats, and no crash.
+        CHECK(drawn({{7, 2}, {3, 100}}, explicitUpdate) == "---3");
+        CHECK(drawn({{1, 3}, {1, 3}}, explicitUpdate) == "-123");
+    }
+}
+
+TEST_CASE("GL splats: ranges that cover the cloud in order are the whole cloud") {
+
+    SplatGenerator::Options options;
+    options.count = 4000;
+    options.shDegree = 1;
+    auto cloud = SplatCloud::create(SplatGenerator::generate(options));
+
+    auto camera = PerspectiveCamera::create(50, 1.0f, 0.1f, 100);
+    camera->position.set(0.5f, 0.8f, 4);
+    camera->lookAt(Vector3{0, 0, 0});
+
+    const auto whole = renderSplats(cloud, *camera, Color(0x000000));
+    REQUIRE(countNonBlack(whole) > 100);
+    cloud->setSubmitRanges({{0, 1500}, {1500, 1}, {1501, 2499}});
+    CHECK(renderSplats(cloud, *camera, Color(0x000000)) == whole);
+}
+
+TEST_CASE("GL splats: a new range or a new camera shows in the very next frame") {
+
+    // One renderer throughout: the GPU holds the previous frame's order, which
+    // is what a late upload would draw.
+    auto cloud = makeCloud(kRow);
+    auto scene = Scene::create();
+    scene->add(cloud);
+
+    auto camera = PerspectiveCamera::create(50, 1.0f, 0.1f, 100);
+    camera->position.set(0, 0, 4);
+
+    GLRenderer renderer(glCanvas());
+    renderer.setClearColor(0x000000);
+    auto target = GLRenderTarget::create(RT_WIDTH, RT_HEIGHT, GLRenderTarget::Options{});
+    renderer.setRenderTarget(target.get());
+
+    const auto frame = [&](Camera& view) {
+        renderer.render(*scene, view);
+        return renderer.readRGBPixels();
+    };
+    const auto drawn = [&](std::vector<std::pair<uint32_t, uint32_t>> ranges) {
+        cloud->setSubmitRanges(std::move(ranges));
+        return drawnOfRow(frame(*camera));
+    };
+
+    // The camera stands still.
+    CHECK(drawn({{1, 1}}) == "-1--");
+    CHECK(drawn({{2, 2}}) == "--23");
+    CHECK(drawn({{0, 0}}) == "----");
+    CHECK(drawn({{0, 1}, {2, 1}}) == "0-2-");
+    CHECK(drawn({}) == "0123");
+
+    // Two views of one cloud, in turn: each in its own order.
+    scene->remove(*cloud);
+    auto pair = makeCloud({
+            {{0, 0, 1.0f}, {1.f, 0.f, 0.f}, 0.30f, 0.95f},
+            {{0, 0, -1.0f}, {0.f, 0.f, 1.f}, 0.30f, 0.95f}});
+    scene->add(pair);
+    auto front = PerspectiveCamera::create(50, 1.0f, 0.1f, 100);
+    front->position.set(0, 0, 5);
+    auto back = PerspectiveCamera::create(50, 1.0f, 0.1f, 100);
+    back->position.set(0, 0, -5);
+    back->lookAt(Vector3{0, 0, 0});
+    for (int i = 0; i < 2; ++i) {
+
+        const auto f = pixelAt(frame(*front), RT_WIDTH / 2, RT_HEIGHT / 2);
+        const auto b = pixelAt(frame(*back), RT_WIDTH / 2, RT_HEIGHT / 2);
+        CHECK(f.r > f.b);
+        CHECK(b.b > b.r);
+    }
+
+    renderer.setRenderTarget(nullptr);
+    renderer.dispose();
 }

@@ -37,6 +37,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -216,11 +217,16 @@ namespace threepp::splats {
     // sum. The leaves of one chunk are CHECKED to tile it exactly — sorted by
     // offset they must run 0..count with no gap and no overlap — because a
     // tree that only nearly tiles would render a subset and look merely thin.
+    //
+    // `maxSplats` bounds the sum of the resident levels: a coarser level that
+    // would take the cloud past it is left out. Level 0 always loads. The GL
+    // renderer has such a bound (SplatCloud::maxGlSplats).
     struct SogLodResult {
         SplatData data;
         LodTable table;
     };
-    [[nodiscard]] SogLodResult loadSogWithLod(const std::filesystem::path& path);
+    [[nodiscard]] SogLodResult loadSogWithLod(const std::filesystem::path& path,
+                                              std::size_t maxSplats = std::numeric_limits<std::size_t>::max());
 
 }// namespace threepp::splats
 

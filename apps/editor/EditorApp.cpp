@@ -286,9 +286,8 @@ namespace {
     // basilica on its roof. Measured, not reasoned: the first import without it
     // came out upside down.
     //
-    // A multi-level asset is read at level 0, its finest — "import my scan"
-    // means the scan, not a proxy — with the level recorded so a future
-    // serialization pass can reproduce the choice.
+    // A multi-level asset keeps its levels, here and when the saved scene is
+    // opened again (ObjectLoader loads it the same way).
     std::shared_ptr<Object3D> loadSplatSog(const std::filesystem::path& path, bool vulkanBackend) {
 
         const auto info = SogLoader::describe(path);
@@ -296,27 +295,16 @@ namespace {
         // A multi-level asset imports for DYNAMIC LOD: every other level in one
         // cloud (splats::loadSogWithLod says why every other), with the level
         // table travelling on the cloud so the per-frame policy in render()
-        // finds it. A single-level asset imports exactly as before.
-        //
-        // VULKAN ONLY. The GL path ignores submission ranges, so a multi-level
-        // cloud there draws every resident level stacked — the scan two or
-        // three times over, fatter and slower, with no way to select. On a GL
-        // editor a multi-level asset imports at its finest level, exactly as it
-        // did before dynamic LOD existed. (The editor DEFAULTS to GL; --vulkan
-        // is the flag, and it is where all of the splat perf work lives.)
-        splats::SogLodResult loaded;
-        if (vulkanBackend) {
-            loaded = splats::loadSogWithLod(path);
-        } else {
-            loaded.data = SogLoader::load(path);
-        }
+        // finds it. A single-level asset imports exactly as before. On GL the
+        // levels together have to fit what one cloud's textures hold.
+        auto loaded = vulkanBackend ? splats::loadSogWithLod(path)
+                                    : splats::loadSogWithLod(path, SplatCloud::maxGlSplats(info.shDegree));
         auto& data = loaded.data;
         auto& lodTable = loaded.table;
 
         editor::SplatImportConfig config;
         const auto srcU8 = path.u8string();
         config.source = std::string(srcU8.begin(), srcU8.end());
-        config.lod = info.lodLevels > 1 ? 0 : -1;
 
         // The same cull the .ply path applies, and for the same reason: a scan
         // is a scan whatever container it arrived in. NOT under dynamic LOD
@@ -1044,14 +1032,11 @@ void EditorApp::frame(float dt) {
     // the cloud's projected footprint — so leaning in is always the finest
     // level — and frustum-culls its chunks. Uses the same camera the frame
     // renders with, which during Play is the play camera.
-    {
-        auto& cam = viewCamera();
-        const int viewH = canvas_.size().height();
-        document_.scene().traverse([&](Object3D& o) {
-            if (auto* sc = dynamic_cast<SplatCloud*>(&o); sc && !sc->lodTable().empty())
-                splats::selectLod(*sc, sc->lodTable(), cam, viewH);
-        });
-    }
+    std::vector<SplatCloud*> levelled;
+    document_.scene().traverse([&](Object3D& o) {
+        if (auto* sc = dynamic_cast<SplatCloud*>(&o); sc && !sc->lodTable().empty()) levelled.push_back(sc);
+    });
+    for (auto* sc : levelled) splats::selectLod(*sc, sc->lodTable(), viewCamera(), canvas_.size().height());
 
     // Before the render, not after: on Vulkan the camera dock is a secondary
     // view that the renderer records INSIDE render(), and the camera it points
@@ -1059,6 +1044,9 @@ void EditorApp::frame(float dt) {
     // with it every camera object in it.)
     syncCameraDockPane();
     renderer_->render(document_.scene(), viewCamera());
+    // The choice was this view's: chunks outside it are missing. Whoever renders
+    // the scene from elsewhere next (a sensor, a surface bake) gets the scan whole.
+    for (auto* sc : levelled) sc->submitFinestLevel();
     dockPane_.endFrame();
     renderCameraPreview();
     if (!benchSkipUi_) ui_->render();
@@ -1799,8 +1787,7 @@ void EditorApp::pollImports(float dt) {
         activeImport_->generation = entry.generation;
         // Which backend, decided HERE on the main thread and captured by value:
         // the worker must not touch renderer_, and the splat import needs to
-        // know because multi-level dynamic-LOD import is Vulkan-only (the GL
-        // path ignores submission ranges and would draw every level stacked).
+        // know how large a cloud may be.
 #ifdef THREEPP_WITH_VULKAN
         const bool vulkanBackend = dynamic_cast<VulkanRenderer*>(renderer_.get()) != nullptr;
 #else
@@ -3651,10 +3638,23 @@ void EditorApp::renderCameraPreview() {
     const int glW = static_cast<int>(w);
     const int glH = static_cast<int>(h);
 
+    // Splat levels for this camera, in a copy of the table: the main view's
+    // hysteresis is its own.
+    std::vector<SplatCloud*> levelled;
+    document_.scene().traverse([&](Object3D& o) {
+        if (auto* sc = dynamic_cast<SplatCloud*>(&o); sc && !sc->lodTable().empty()) levelled.push_back(sc);
+    });
+    for (auto* sc : levelled) {
+        auto table = sc->lodTable();
+        for (auto& node : table.nodes) node.heldLevel = -1;
+        splats::selectLod(*sc, table, *cam, glH);
+    }
+
     renderer_->setScissorTest(true);
     renderer_->setScissor(glX, glY, glW, glH);
     renderer_->setViewport(glX, glY, glW, glH);
     renderer_->render(document_.scene(), *cam);
+    for (auto* sc : levelled) sc->submitFinestLevel();
     renderer_->setScissorTest(false);
     renderer_->setScissor(0, 0, size.width(), size.height());
     renderer_->setViewport(0, 0, size.width(), size.height());

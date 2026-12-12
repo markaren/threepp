@@ -311,7 +311,8 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   PlayCanvas SOG scans, and `SplatCloud` puts the result in the scene graph like
   any mesh — rendered by **both** the GL and
   Vulkan backends. `is_splat_ply()` discriminates splat files from mesh PLYs;
-  `submit_ranges` exposes the chunk-LOD/culling mechanism (Vulkan).
+  `SplatCloud.from_sog_lod()` and `select_lod()` draw a scan at the detail its
+  size on screen calls for, through `submit_ranges`.
 - **Mesh collision queries**: `BVH` — `BVH.intersects(a, b)` (exact
   triangle-triangle, early-exit), `BVH.intersect(a, b)` → an `(N, 3)` array of
   points on both surfaces, `BVH.distance(a, b, max_distance=...)`, and `raycast`.

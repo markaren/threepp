@@ -335,16 +335,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Dynamic LOD is a VULKAN feature: the GL path ignores submission ranges,
-    // so it would draw every resident level stacked on top of each other — the
-    // town two or three times over, fatter and slower. Refuse the combination
-    // rather than render it.
-    if (lodDynamic && !useVulkan) {
-        std::cerr << "--lod-dynamic needs --vulkan (the GL path draws every resident level);"
-                     " loading level 0 only" << std::endl;
-        lodDynamic = false;
-    }
-
     // The pond exists to exercise the deferred water's traced reflection leg,
     // which is a Vulkan pass; on GL there is no reflection to put the cloud in.
     if (water && !useVulkan) {
@@ -378,7 +368,8 @@ int main(int argc, char** argv) {
             // loading, the every-other-level memory compromise and the chunk
             // table all live in splats::loadSogWithLod, shared with the editor
             // so the two cannot drift.
-            auto loaded = splats::loadSogWithLod(plyPath);
+            auto loaded = useVulkan ? splats::loadSogWithLod(plyPath)
+                                    : splats::loadSogWithLod(plyPath, SplatCloud::maxGlSplats(SogLoader::describe(plyPath).shDegree));
             data = std::move(loaded.data);
             lodTable = std::move(loaded.table);
             std::cout << "  SOG asset, dynamic LOD, " << lodTable.levels.size()
@@ -940,16 +931,6 @@ int main(int argc, char** argv) {
         // chunk culling there is. Same code the editor runs.
         if (!lodTable.empty())
             splats::selectLod(*cloud, lodTable, *camera, canvas.size().height());
-
-        // Before render(), not inside onBeforeRender: the renderer uploads the
-        // sorted-index attribute while it builds the render list, which is
-        // earlier than the hook, so the hook's sort would show up a frame late.
-        // GL only. The Vulkan backend sorts on the GPU per tile, so the CPU
-        // counting sort and the instanceColor upload it drives are pure waste
-        // there — and worse than waste at 216k splats, since they would dominate
-        // the frame the pass is supposed to be measured on.
-        if (!useVulkan)
-            for (auto& p : parts) p->update(*camera);
 
         renderer->render(*scene, *camera);
 

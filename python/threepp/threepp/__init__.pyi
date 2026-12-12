@@ -12788,7 +12788,7 @@ class SplatCloud(Mesh):
         """
         Load a multi-level SOG asset for DYNAMIC LOD: every other level (0, 2, 4, ...) resident in one cloud, with the LOD table set on it. Every other because residency is the sum of the levels and it is paid twice (GL textures + the Vulkan pass); adjacent levels differ by only 2x, and keeping level 0 is what the close-up invariant needs.
         
-        Then call select_lod(cloud, camera, viewport_h) once per frame: it writes submit_ranges for the level and chunks that frame should draw. A single-level asset comes back with an EMPTY table — it renders plainly and select_lod is a no-op returning 0.
+        Then call select_lod(cloud, camera, viewport_h) once per frame: it writes submit_ranges for the level and chunks that frame should draw. Until then the finest level draws. A single-level asset comes back with an EMPTY table — it renders plainly and select_lod is a no-op returning 0.
         """
     def __init__(self, data: SplatData) -> None:
         """
@@ -12800,7 +12800,7 @@ class SplatCloud(Mesh):
         """
     def update(self, camera: Camera) -> None:
         """
-        Sort splats back-to-front for this camera and refresh per-frame state. Cheap when nothing moved. The object's own pre-render hook also calls this, but one frame LATE for single-shot captures — call it explicitly before render() when grabbing a single frame headless.
+        Sort splats back-to-front for this camera and refresh per-frame state. Cheap when nothing moved. The GL renderer calls it for every draw, so there is no need to.
         """
     @property
     def cpu_bytes(self) -> int:
@@ -12859,7 +12859,7 @@ class SplatCloud(Mesh):
     @property
     def submit_ranges(self) -> list[tuple[int, int]]:
         """
-        Partial submission: a list of (offset, count) ranges into this cloud's splats to draw this frame, in order; empty (default) draws all. The chunk-LOD/culling mechanism. VULKAN ONLY today — the GL path draws every splat regardless. At most 64 ranges are honoured.
+        Partial submission: a list of (offset, count) ranges into this cloud's splats to draw this frame, in order; empty (default) draws all. The chunk-LOD/culling mechanism, on both renderers. At most 64 ranges are honoured.
         """
     @submit_ranges.setter
     def submit_ranges(self, arg1: collections.abc.Sequence[tuple[typing.SupportsInt | typing.SupportsIndex, typing.SupportsInt | typing.SupportsIndex]]) -> None:

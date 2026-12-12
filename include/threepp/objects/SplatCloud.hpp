@@ -53,10 +53,8 @@
 // spreading 65536 buckets over that leaves the subject with a few hundred.
 // The shader reads that one float and fetches everything else by it.
 //
-// CALL update(camera) BEFORE Renderer::render(). If you don't, the object's own
-// onBeforeRender hook does it, but the renderer has already uploaded
-// splatIndex for this frame by then, so the sort lands one frame late — fine
-// in an animation loop, wrong for a single-frame capture or a pixel test.
+// The GL renderer sorts as it draws: the object's onBeforeRender hook calls
+// update(camera), and what the hook wrote is uploaded before the draw.
 //
 // GL 3.3 core only for now: the material is a RawShaderMaterial carrying its own
 // "#version 330 core", which is not what a WebGL2 / Emscripten build needs.
@@ -98,14 +96,12 @@ namespace threepp {
         [[nodiscard]] size_t splatCount() const { return data_->count(); }
 
         // Sorts back-to-front for this camera and refreshes the per-frame
-        // uniforms. Cheap to call redundantly: it early-outs when neither the
-        // camera nor the cloud has moved since the last sort.
+        // uniforms. Cheap to call redundantly: it early-outs when the camera,
+        // the cloud and the submitted ranges are those of the last sort.
         //
-        // One order at a time. Drawing the same cloud from two cameras in one
-        // frame re-sorts for each, but there is a single splatIndex buffer,
-        // so both views end up drawn in whichever order was uploaded last. A
-        // split-screen or multi-view setup needs one SplatCloud per view until
-        // the ordering moves onto the GPU.
+        // The GL renderer calls it for every draw, so calling it yourself only
+        // chooses when the sort happens. Two cameras in one frame each get
+        // their own order, at the price of a sort and an upload per view.
         void update(Camera& camera);
 
         // Pixel size of the framebuffer being drawn into. Set automatically
@@ -159,6 +155,11 @@ namespace threepp {
         // this one number; the Vulkan collector reads it from here.
         [[nodiscard]] float pointSigmaPixels() const;
 
+        // The most splats of this SH degree one cloud can hold on GL, where the
+        // data lies in textures of limited size: 8.4 M at degree 3, 33 M at
+        // degree 1. Drawing a larger cloud there throws std::length_error.
+        [[nodiscard]] static std::size_t maxGlSplats(int shDegree);
+
         // Whether the GL-side data textures exist yet — the assertable form of
         // "a Vulkan-only cloud never pays the GL copy" (see ensureGlResources).
         [[nodiscard]] bool glResourcesBuilt() const { return glResourcesBuilt_; }
@@ -204,9 +205,8 @@ namespace threepp {
         // exactly equivalent to an empty one. Offsets past the end are dropped
         // and counts are clamped by the backend; at most 64 ranges are honoured.
         //
-        // VULKAN ONLY today — the GL path draws every splat regardless. Setting
-        // this changes nothing there rather than silently disagreeing between
-        // backends, which is why the example prints which backend is running.
+        // Both backends read it. On GL the chosen splats are what is sorted,
+        // uploaded and drawn, so the cost follows the list and not the cloud.
         void setSubmitRanges(std::vector<std::pair<uint32_t, uint32_t>> ranges) {
 
             submitRanges_ = std::move(ranges);
@@ -223,9 +223,25 @@ namespace threepp {
         // threads (imports build it on a worker), and nothing has to remember
         // to clean up an entry when the cloud dies — today's residency-cache
         // lesson, applied at the layer above.
-        void setLodTable(splats::LodTable table) { lodTable_ = std::move(table); }
+        //
+        // The levels are alternatives, so a cloud that has them never draws them
+        // all: setting the table submits the finest, until selectLod chooses.
+        void setLodTable(splats::LodTable table) {
+
+            lodTable_ = std::move(table);
+            submitFinestLevel();
+        }
         [[nodiscard]] splats::LodTable& lodTable() { return lodTable_; }
         [[nodiscard]] const splats::LodTable& lodTable() const { return lodTable_; }
+
+        // The finest level, whole: what to draw in a view selectLod has not
+        // chosen for. Does nothing to a cloud without levels.
+        void submitFinestLevel() {
+
+            if (lodTable_.empty()) return;
+            const auto& finest = lodTable_.levels.front();
+            submitRanges_ = {{static_cast<uint32_t>(finest.base), static_cast<uint32_t>(finest.count)}};
+        }
 
         // Ray against the cloud's own 3-sigma bounding sphere, and nothing
         // finer. What it replaces is the reason it exists: the inherited raycast
@@ -292,12 +308,14 @@ namespace threepp {
         // The modelView the last sort used, so a redundant update() — the
         // common case, since onBeforeRender calls it too — costs 16 compares.
         std::array<float, 16> lastSortMatrix_{};
+        std::vector<std::pair<uint32_t, uint32_t>> lastSortSlices_;
         bool sorted_{false};
         bool debugNonFinite_{false};
         bool glResourcesBuilt_{false};
         float pointMix_{0.f};
         float pointSize_{2.f};
         std::vector<std::pair<uint32_t, uint32_t>> submitRanges_;
+        std::vector<std::pair<uint32_t, uint32_t>> slices_;// submitRanges_, resolved against the cloud
         splats::LodTable lodTable_;
 
         // The data textures, built on first GL use (update(), which the object's
@@ -311,6 +329,8 @@ namespace threepp {
         // at length; it cost an editor crash to learn.
         void ensureGlResources();
         void buildTextures();
+        // Fills slices_ with what submitRanges_ asks for; returns how many splats.
+        size_t resolveRanges();
         void sortByDepth(Camera& camera);
     };
 

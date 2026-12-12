@@ -62,7 +62,6 @@ def test_splat_cloud_renders_on_gl(renderer, tmp_path):
     camera.look_at(0, 0, 0)
 
     renderer.set_clear_color(0x000000)
-    cloud.update(camera)  # explicit: the pre-render hook sorts one frame late
     renderer.render(scene, camera)
     img = renderer.read_pixels()
     renderer.set_clear_color(0x202830)  # restore session default

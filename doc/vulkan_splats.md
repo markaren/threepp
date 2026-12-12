@@ -1,7 +1,7 @@
 # Gaussian splats on the Vulkan backend
 
 `SplatCloud` renders on both backends. The GL path draws it as an
-`InstancedMesh` over a unit quad with a CPU depth sort; the Vulkan path is a
+instanced unit quad with a CPU depth sort; the Vulkan path is a
 **compute tile rasterizer** — `src/threepp/renderers/vulkan/SplatPass.{hpp,cpp}`
 plus nine `splat_*.comp` shaders — that composites into the linear-HDR scene
 buffer between the deferred shade and the depth of field.
@@ -180,6 +180,31 @@ shadow, GI, emissive NEE — carries it in its cull mask, so the picture stays
 the splats' own. And the opt-in defaults OFF: until it is taken, the mesh's
 TLAS instance carries mask 0, nothing renders or senses it, and a scene that
 never asks is byte-unchanged.
+
+## Detail levels, on both backends
+
+A SOG scan may come with several detail levels. `splats::loadSogWithLod` keeps
+every other one in a single cloud, and `splats::selectLod(cloud, table, camera,
+height)` writes the part of it this view needs into
+`SplatCloud::setSubmitRanges`, once a frame: a level per tree node by its size on
+screen, and nothing for a node outside the view. Both backends draw exactly
+those ranges. Until something selects, a cloud with levels draws its finest, and
+`submitFinestLevel()` goes back to that, for a view the selection was not made
+for. `gaussian_splats <scan> --lod-dynamic`, the editor and Python's
+`select_lod` all run this one policy.
+
+On GL the CPU sort is most of a moving frame, about 10 ms per million splats
+drawn, so the selection pays there too. A generated landscape of 3.0 M splats
+(3.75 M with its coarser level), SH degree 1, 1280×720, RTX 5080, moving camera:
+
+| view | splats drawn, all / selected | GL frame, all / selected |
+|---|---|---|
+| on the ground | 3.0 M / 0.66 M | 27.2 / 7.4 ms |
+| from above, all in view | 3.0 M / 1.75 M | 27.3 / 21.1 ms |
+
+GL holds a cloud in textures of limited size: 8.4 M splats at SH degree 3
+(`SplatCloud::maxGlSplats`). `loadSogWithLod` takes that as its `maxSplats` and
+leaves out a coarser level that would not fit.
 
 ## Splats in a secondary view (`setViewSplats`, the consumers default it ON)
 

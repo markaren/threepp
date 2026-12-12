@@ -1235,6 +1235,14 @@ struct GLRenderer::Impl {
         if (object->onBeforeRender) {
 
             object->onBeforeRender.value()(&scope, scene, camera, geometry, material, group);
+
+            // The attributes went up when the object was collected. What the
+            // callback wrote since goes up now: a SplatCloud's draw order is
+            // for this camera, and decides how many splats there are to draw.
+            for (const auto& [name, attribute] : geometry->getAttributes()) {
+
+                attributes.update(attribute.get(), GL_ARRAY_BUFFER);
+            }
         }
 
         object->modelViewMatrix.multiplyMatrices(camera->matrixWorldInverse, *object->matrixWorld);

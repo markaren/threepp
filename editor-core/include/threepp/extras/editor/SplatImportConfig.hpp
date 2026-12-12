@@ -68,10 +68,9 @@ namespace threepp::editor {
         // +Y down exactly like the .ply it came from.
         bool flippedX = false;
 
-        // Which detail level was read, for a SOG asset that declares several.
-        // -1 for a .ply and for a lone SOG chunk, neither of which has levels —
-        // a re-import has to be able to tell "level 0" from "no levels at all",
-        // and 0 cannot say both.
+        // The one detail level that was read, of a SOG asset that declares
+        // several. -1 when there was no such choice: a .ply and a lone SOG chunk
+        // have no levels, and the editor's import keeps a scan's levels.
         int lod = -1;
 
         // The file held a colour-only point cloud (no f_dc_0), imported

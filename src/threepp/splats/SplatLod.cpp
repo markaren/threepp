@@ -314,7 +314,7 @@ namespace threepp::splats {
         return table.heldLevel;
     }
 
-    SogLodResult loadSogWithLod(const std::filesystem::path& path) {
+    SogLodResult loadSogWithLod(const std::filesystem::path& path, std::size_t maxSplats) {
 
         SogLodResult out;
         const auto info = SogLoader::describe(path);
@@ -330,6 +330,8 @@ namespace threepp::splats {
         std::vector<std::vector<std::size_t>> chunkBase(static_cast<std::size_t>(info.lodLevels));
 
         for (int l = 0; l < info.lodLevels; l += 2) {
+
+            if (l > 0 && out.data.count() + info.levels[static_cast<std::size_t>(l)].count > maxSplats) continue;
 
             SplatData d = SogLoader::load(path, {l});
             LodLevel lvl;
@@ -414,6 +416,7 @@ namespace threepp::splats {
             for (int l = 0; l < info.lodLevels; l += 2) {
 
                 const auto ll = static_cast<std::size_t>(l);
+                if (levelIndex[ll] < 0) continue;// left out above
                 const auto& chunks = info.levels[ll].chunks;
                 for (std::size_t c = 0; c < chunks.size(); ++c) {
 

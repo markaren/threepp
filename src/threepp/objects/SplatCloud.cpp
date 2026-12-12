@@ -548,9 +548,10 @@ SplatCloud::SplatCloud(std::shared_ptr<const SplatData> data)
     keys_.resize(data_->count());
     histogram_.resize(SORT_BUCKETS);
 
-    // Safety net for callers who forget update(): the renderer has already
-    // uploaded splatIndex by the time this runs, so the sort lands one frame
-    // late — but the viewport uniform is read at draw time, so that is current.
+    // Every draw sorts for its own camera, whoever else did before: a mirror's
+    // render nested in this one, or an update() for another view. The renderer
+    // uploads splatIndex again after this, and reads the uniforms and the
+    // instance count later still, so all of it is this frame's.
     onBeforeRender = RenderCallback(
             [this](void* renderer, Object3D*, Camera* camera, BufferGeometry*, Material*, std::optional<GeometryGroup>) {
                 if (auto* base = static_cast<Renderer*>(renderer)) {
@@ -603,6 +604,14 @@ RawShaderMaterial* SplatCloud::splatMaterial() {
     if (auto current = std::dynamic_pointer_cast<RawShaderMaterial>(material())) splatMaterial_ = current;
 
     return splatMaterial_.get();
+}
+
+std::size_t SplatCloud::maxGlSplats(int shDegree) {
+
+    // The widest of the textures: two texels a splat for the covariance, or
+    // one per SH coefficient.
+    const int texels = std::max(2, splats::shCoeffCount(shDegree));
+    return static_cast<std::size_t>(TEX_WIDTH) * MAX_TEX_HEIGHT / static_cast<std::size_t>(texels);
 }
 
 void SplatCloud::ensureGlResources() {
@@ -810,9 +819,7 @@ void SplatCloud::raycast(const Raycaster& raycaster, std::vector<Intersection>& 
 
 void SplatCloud::update(Camera& camera) {
 
-    // update() is the GL path's documented per-frame entry, so it is the other
-    // legitimate trigger for the lazy GL resources (onBeforeRender being the
-    // first — a caller that renders without ever calling update() still draws).
+    // Only GL comes here: from onBeforeRender, or from a caller sorting ahead.
     ensureGlResources();
 
     // Both matrices must be current before the sort reads them; a caller that
@@ -825,30 +832,71 @@ void SplatCloud::update(Camera& camera) {
     sortByDepth(camera);
 }
 
+size_t SplatCloud::resolveRanges() {
+
+    const size_t total = data_->count();
+
+    slices_.clear();
+    if (submitRanges_.empty()) {
+        slices_.emplace_back(0u, static_cast<std::uint32_t>(total));
+        return total;
+    }
+
+    // The Vulkan pass's own reading of the list: ranges past the end drop out,
+    // counts are clamped, and the list stops at kMaxSubmitRanges.
+    size_t chosen = 0;
+    for (const auto& [offset, count] : submitRanges_) {
+
+        if (slices_.size() >= splats::kMaxSubmitRanges) break;
+        if (count == 0 || offset >= total) continue;
+
+        // The draw slots are one per splat, so a list that overlaps itself ends
+        // where they do.
+        const size_t n = std::min({static_cast<size_t>(count), total - offset, total - chosen});
+        if (n == 0) break;
+        slices_.emplace_back(offset, static_cast<std::uint32_t>(n));
+        chosen += n;
+    }
+    return chosen;
+}
+
 void SplatCloud::sortByDepth(Camera& camera) {
 
-    const size_t n = data_->count();
-    if (n == 0) return;
+    if (data_->count() == 0) return;
+
+    const size_t n = resolveRanges();
 
     Matrix4 modelView;
     modelView.multiplyMatrices(camera.matrixWorldInverse, *matrixWorld);
     const auto& e = modelView.elements;
 
-    if (sorted_ && std::equal(e.begin(), e.end(), lastSortMatrix_.begin())) return;
+    if (sorted_ && slices_ == lastSortSlices_ && std::equal(e.begin(), e.end(), lastSortMatrix_.begin())) return;
     std::copy(e.begin(), e.end(), lastSortMatrix_.begin());
+    lastSortSlices_ = slices_;
+    sorted_ = true;
+
+    splatGeometry()->instanceCount = n;
+    if (n == 0) return;
 
     // View-space z of each mean. Column-major elements, so row 2 is
     // (e[2], e[6], e[10], e[14]).
     float minZ = std::numeric_limits<float>::max();
     float maxZ = std::numeric_limits<float>::lowest();
 
-    for (size_t i = 0; i < n; ++i) {
+    // The scratch arrays are packed: entry i is the i-th chosen splat.
+    const float ex = e[2], ey = e[6], ez = e[10], ew = e[14];
+    float* depths = depths_.data();
+    for (const auto& [offset, count] : slices_) {
 
-        const auto& m = data_->means[i];
-        const float z = e[2] * m.x + e[6] * m.y + e[10] * m.z + e[14];
-        depths_[i] = z;
-        minZ = std::min(minZ, z);
-        maxZ = std::max(maxZ, z);
+        const auto* means = data_->means.data() + offset;
+        for (size_t i = 0; i < count; ++i) {
+
+            const float z = ex * means[i].x + ey * means[i].y + ez * means[i].z + ew;
+            depths[i] = z;
+            minZ = std::min(minZ, z);
+            maxZ = std::max(maxZ, z);
+        }
+        depths += count;
     }
 
     // GL view space looks down -z, so the farthest splat has the most negative
@@ -963,12 +1011,18 @@ void SplatCloud::sortByDepth(Camera& camera) {
     }
 
     auto* index = splatIndexAttribute();
-    auto& slots = index->array();
-    for (size_t i = 0; i < n; ++i) {
+    float* slots = index->array().data();
+    const std::uint16_t* keys = keys_.data();
+    for (const auto& [offset, count] : slices_) {
 
-        slots[static_cast<size_t>(histogram_[keys_[i]]++)] = static_cast<float>(i);
+        for (size_t i = 0; i < count; ++i) {
+
+            slots[histogram_[keys[i]]++] = static_cast<float>(offset + i);
+        }
+        keys += count;
     }
 
+    // Only the slots that draw are worth sending.
+    index->updateRange = {0, static_cast<int>(n)};
     index->needsUpdate();
-    sorted_ = true;
 }

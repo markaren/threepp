@@ -9769,14 +9769,10 @@ int EditorApp::runSelfTest() {
                 check(std::abs(imported->rotation.x - math::PI) < 1e-5f,
                       "which puts the node a half-turn about X");
 
-                // Multi-level import is BACKEND-CONDITIONAL, and each backend
-                // has its own contract to assert. Vulkan: several levels
-                // resident plus the wiring — after frames run, the policy must
-                // have written a non-empty range list (an empty one means the
-                // table exists and nothing consumes it, the gap that shipped
-                // once already). GL: the guard must have refused — ONE level,
-                // no table, no ranges — because the GL path ignores ranges and
-                // a multi-level cloud there draws every level stacked.
+                // Multi-level import: several levels resident plus the wiring —
+                // after frames run, the policy must have chosen for the view (a
+                // table nothing consumes is the gap that shipped once already),
+                // and left the finest level for whoever renders next.
 #ifdef THREEPP_WITH_VULKAN
                 const bool vulkanBackend =
                         dynamic_cast<VulkanRenderer*>(renderer_.get()) != nullptr;
@@ -9789,20 +9785,74 @@ int EditorApp::runSelfTest() {
                 if (vulkanBackend) {
                     check(!imported->glResourcesBuilt(),
                           "a Vulkan editor never builds the scan's GL-side textures");
-                    check(imported->lodTable().levels.size() >= 2,
-                          "a multi-level scan keeps several levels resident (Vulkan)");
-                    stepFixed(4);
-                    check(!imported->submitRanges().empty(),
-                          "and the per-frame policy is actually driving its ranges");
-                    std::cout << "[selftest] SOG dynamic LOD: level "
-                              << imported->lodTable().heldLevel << " held, "
-                              << imported->submitRanges().size() << " range(s)" << std::endl;
-                } else {
-                    check(imported->lodTable().empty(),
-                          "a GL editor imports ONE level, no LOD table");
-                    stepFixed(4);
-                    check(imported->submitRanges().empty(),
-                          "and nothing writes ranges the GL path would ignore");
+                }
+                check(imported->lodTable().levels.size() >= 2,
+                      "a multi-level scan keeps several levels resident");
+                stepFixed(4);
+                const auto& table = imported->lodTable();
+                std::size_t chosen = 0;
+                for (const auto& node : table.nodes) {
+                    for (const auto& range : node.ranges) {
+                        if (range.level == node.frameLevel) chosen += range.count;
+                    }
+                }
+                check(table.nodes.empty() || chosen > 0,
+                      "and the per-frame policy is actually choosing among them");
+                check(!table.empty() && imported->submitRanges().size() == 1 &&
+                              imported->submitRanges()[0].second == table.levels[0].count,
+                      "and the scan is left whole, at its finest, for other views");
+                std::cout << "[selftest] SOG dynamic LOD: level " << table.heldLevel << " held, "
+                          << chosen << " of " << imported->splatCount() << " splats chosen" << std::endl;
+                if (!vulkanBackend) {
+                    const auto* quad = dynamic_cast<InstancedBufferGeometry*>(imported->geometry().get());
+                    check(quad && quad->instanceCount > 0 && quad->instanceCount < imported->splatCount(),
+                          "and GL draws the chosen splats, not every level at once");
+
+                    // The main view looks away, so it culls the whole scan; the
+                    // camera dock looks at it and chooses for itself.
+                    const Vector3 middle = Vector3(table.center).applyMatrix4(*imported->matrixWorld);
+                    auto dockCam = PerspectiveCamera::create(50, 1.f, 0.1f, 20.f * table.radius);
+                    dockCam->position.copy(middle).add({0.f, table.radius, 1.5f * table.radius});
+                    dockCam->lookAt(middle);
+                    addObject(dockCam, document_.scene(), "Add Camera");
+                    setDockCamera(dockCam.get());
+                    selectObject(nullptr);
+                    const Vector3 cameraWas = camera_.position, targetWas = orbit_->target;
+                    camera_.position.copy(middle).add({0.f, 3.f * table.radius, 0.f});
+                    orbit_->target.copy(middle).add({0.1f, 4.f * table.radius, 0.f});
+                    stepFixed(8);
+
+                    float dx = 0, dy = 0, dw = 0, dh = 0;
+                    const bool docked = cameraDockRect(dx, dy, dw, dh);
+                    const auto with = renderer_->readRGBPixels();
+                    const bool mainCulled = std::all_of(table.nodes.begin(), table.nodes.end(),
+                                                        [](const auto& node) { return node.frameLevel < 0; });
+                    imported->visible = false;
+                    stepFixed(1);
+                    const auto without = renderer_->readRGBPixels();
+                    imported->visible = true;
+
+                    const int w = canvas_.size().width(), h = canvas_.size().height();
+                    std::size_t inDock = 0, covered = 0;
+                    if (docked && with.size() == without.size() && with.size() == static_cast<std::size_t>(w) * h * 3) {
+                        for (int y = static_cast<int>(dy) + 3; y < static_cast<int>(dy + dh) - 3; ++y) {
+                            for (int x = static_cast<int>(dx) + 3; x < static_cast<int>(dx + dw) - 3; ++x) {
+                                const std::size_t i = (static_cast<std::size_t>(h - 1 - y) * w + x) * 3;
+                                ++inDock;
+                                if (std::abs(with[i] - without[i]) + std::abs(with[i + 1] - without[i + 1]) > 6) ++covered;
+                            }
+                        }
+                    }
+                    std::cout << "[selftest] the dock shows the scan on " << covered << " of " << inDock
+                              << " pixels" << std::endl;
+                    check(mainCulled && inDock > 0 && covered > inDock / 10,
+                          "and the camera dock shows what the main view has culled");
+
+                    camera_.position.copy(cameraWas);
+                    orbit_->target.copy(targetWas);
+                    selectObject(dockCam.get());
+                    deleteSelected();
+                    selectObject(nullptr);
                 }
 
                 // The user-reported sequence, verbatim: import a scan, DELETE
