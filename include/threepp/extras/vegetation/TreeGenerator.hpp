@@ -2533,6 +2533,7 @@ namespace threepp::vegetation {
     inline float foliageAlphaTest(const TreeParams& p) {
         if (p.leafStyle == LeafStyle::Blob) return 0.f;
         if (p.leafStyle == LeafStyle::Tuft) return 0.20f;
+        if (p.leafStyle == LeafStyle::Frond && p.sprayWidth < 0.6f) return 0.20f;
         if (p.leafStyle == LeafStyle::Blade) return p.leafShape == LeafShape::Lobed ? 0.28f : 0.f;
         return kLeafAlphaTest;
     }

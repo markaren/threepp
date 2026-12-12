@@ -73,9 +73,12 @@ namespace threepp::vegetation {
         skin.leaf = makeFoliageTexture(params);
         skin.alphaTest = foliageAlphaTest(params);
         // Crisper than a tree without levels can be: these hand over to the
-        // impostor before their mips fade.
+        // impostor before their mips fade. Fitted to the sky a tree hides when
+        // drawn at four times the pixels: higher, and a pine stands bare at
+        // 25 m in a 720p window, its needles averaged away.
         if (params.leafStyle == LeafStyle::Frond || params.leafStyle == LeafStyle::Blade || params.leafStyle == LeafStyle::Tuft) {
-            skin.alphaTest = skin.alphaTest > 0.f ? 0.42f : 0.f;
+            const bool brushes = params.leafStyle == LeafStyle::Frond && params.sprayWidth < 0.6f;
+            skin.alphaTest = skin.alphaTest > 0.f ? (brushes ? 0.27f : 0.34f) : 0.f;
         }
         if (params.leafStyle == LeafStyle::Frond) skin.specular = 0.2f;
         return skin;
@@ -548,7 +551,7 @@ namespace threepp::vegetation {
         // averaged toward its coverage: the threshold of the full level would
         // take a pine's needles off at 70 m.
         const bool brushes = params.leafStyle == LeafStyle::Frond && params.sprayWidth < 0.6f;
-        auto leafFarther = leafMaterial(skin.leaf, skin.leafNormal, skin.alphaTest * (brushes ? 0.52f : 0.76f));
+        auto leafFarther = leafMaterial(skin.leaf, skin.leafNormal, skin.alphaTest * (brushes ? 0.74f : 0.80f));
         leafFarther->vertexColors = true;
         TreeDetail reduced = options.reduced;
         TreeParams farther = params;
