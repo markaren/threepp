@@ -901,7 +901,8 @@ void main() {
     // (drawnD: the foam's own place is taken from where the water is drawn).
     // The sheet is not cut, so a strip of it still crosses her from side to side. Three rows of vertices on either hand of
     // her middle are it: the outer ones lie along her planking, the inner ones go down just inside it (`aboard`, below), and
-    // no triangle reaches from the sea on one side of her to anything on the other.
+    // no triangle reaches from the sea on one side of her to anything on the other. Only where the water stands near her
+    // decks: lower down the sheet is out of sight in her, or passes whole beneath her keel.
     uint  aboardOf = 0xffffffffu;
     const float row = patchMesh ? gSpacing : max(pc.planeSizeX / float(pc.gridDimX - 1u), pc.planeSizeZ / float(pc.gridDimZ - 1u));
     for (uint k = 0u; k < pc.hullCount; ++k) {
@@ -911,11 +912,12 @@ void main() {
         const float lX = hu.cosYaw * dx - hu.sinYaw * dz;
         const float lZ = hu.sinYaw * dx + hu.cosYaw * dz;
         const float u  = lZ / hu.halfLength, rest1 = max(1.0 - u * u, 0.0);
-        const float strip = min(3.3 * row, hu.halfBeam) * (1.0 - smoothstep(-0.3, 1.2, abs(lZ) - hu.halfLength));
-        if (strip <= 0.0 || abs(lX) > 12.0 * hu.halfBeam) continue;
+        const float ends = 1.0 - smoothstep(-0.3, 1.2, abs(lZ) - hu.halfLength);
+        if (ends <= 0.0 || abs(lX) > 12.0 * hu.halfBeam) continue;
         const float b  = rest1 <= 0.0 ? 0.0 : hu.halfBeam * (lZ >= 0.0 ? pow(rest1, hu.bowPower) : 1.0 - (1.0 - hu.sternBeam) * u * u);
         const float lean = tan(clamp(hu.roll, -1.0, 1.0));
         const float up = clamp(outPos.y - (hu.centerY + tan(clamp(hu.pitch, -1.0, 1.0)) * lZ + lean * lX), -1.0, 1.0);
+        const float strip = min(3.3 * row, hu.halfBeam) * ends * smoothstep(-0.35, -0.12, up / hu.halfBeam);
         const float bw = rest1 <= 0.0 ? 0.0 : max(b + hullFlare(hu, up), 0.0), x = lX + lean * up;
         float to = sqrt(max(x * x - strip * strip, 0.0) + bw * bw);
         if (abs(x) < 0.5 * strip && rest1 > 0.0) {
