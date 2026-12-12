@@ -232,6 +232,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # An instance-matrix edit makes only the changed instances moving
     # (TlasStats::movingEntries), not the whole InstancedMesh.
     add_vulkan_test(VulkanMovedInstances_test)
+    # The same with the rows shared out between threads, which at its 1024
+    # instances they otherwise are not (CpuPar.hpp).
+    add_test(NAME VulkanMovedInstances_chunks_test COMMAND VulkanMovedInstances_test)
+    set_tests_properties(VulkanMovedInstances_chunks_test PROPERTIES SKIP_RETURN_CODE 42
+            ENVIRONMENT "THREEPP_VK_CPU_PAR_MIN=4")
 
     # A large span's draw records, kept between frames, stay true to the entries
     # through every kind of row edit (THREEPP_VK_SPAN_RECORDS_CHECK).

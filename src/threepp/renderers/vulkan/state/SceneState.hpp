@@ -172,6 +172,48 @@ namespace threepp::vulkan::impl {
         using EntrySpan = vulkan::impl::EntrySpan;
         using DrawFacts = vulkan::impl::DrawFacts;
         std::vector<EntrySpan> entrySpans_;
+        // refreshSpanMatrices' work: the instanced spans whose rows are read
+        // again this frame, rows [j0, j0 + n) each (n: matrixRows_), walked in
+        // chunks. A chunk writes its own rows; a word of the moved bits that
+        // also holds another run's entries goes through the chunk's list.
+        struct MatrixJob {
+            EntrySpan*   span = nullptr;
+            const float* rows = nullptr;// the instance matrices, 16 floats a row
+            uint32_t     j0   = 0;
+            bool diffed   = false;// compare with span->rawRows, and bring it up to date
+            bool recorded = false;// edit holds the rows the mesh recorded
+            InstancedMesh::RowEdits edit;
+        };
+        struct MovedWord {
+            uint32_t word, moved, placed;
+        };
+        std::vector<MatrixJob> matrixJobs_;
+        vulkan::par::RowLists  matrixRows_;
+        std::vector<std::vector<MovedWord>> matrixChunkWords_;
+        // computeAndUploadMotionMatrices' work, likewise: the long spans that
+        // moved or stopped moving, and what each chunk's runs found in their
+        // rows. A short span is done on the spot, its change noted as a job
+        // without a span so that the ranges are marked in entry order.
+        struct MotionJob {
+            EntrySpan* span = nullptr;
+            uint32_t   first = 0, count = 0;// the entries to write
+        };
+        struct MotionFound {
+            uint32_t nonLo = ~0u, nonHi = 0u;// the entries left non-identity, none when nonLo >= nonHi
+            bool     changed = false;
+            void add(const MotionFound& f) {
+                nonLo   = std::min(nonLo, f.nonLo);
+                nonHi   = std::max(nonHi, f.nonHi);
+                changed = changed || f.changed;
+            }
+        };
+        struct MotionRun {
+            size_t      job;
+            MotionFound found;
+        };
+        std::vector<MotionJob> motionJobs_;
+        vulkan::par::RowLists  motionRows_;
+        std::vector<std::vector<MotionRun>> motionChunkRuns_;
         // Bumped wherever entrySpans_ is laid out anew (the rebuild, a slot
         // edit): VulkanRenderer::admitted's mesh-id index is rebuilt from it
         // only when it moved, so a streamer asking about every pending mesh

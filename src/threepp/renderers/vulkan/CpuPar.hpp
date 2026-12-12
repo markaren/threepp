@@ -130,6 +130,36 @@ namespace threepp::vulkan::par {
         bounds.push_back(static_cast<uint32_t>(n));
     }
 
+    // Several lists of rows walked as one: the chunks cut the whole into runs
+    // of equal length, inside a list where a cut falls there, so one long list
+    // and many short ones share out alike. forRuns visits a chunk's runs in
+    // order, and chunk after chunk they are every row of every list in order.
+    class RowLists {
+    public:
+        void clear() { ends_.clear(); }
+        void add(uint32_t rows) { ends_.push_back(rowCount() + rows); }
+        [[nodiscard]] size_t rowCount() const { return ends_.empty() ? 0u : ends_.back(); }
+
+        // fn(list, lo, hi) for each run [lo, hi) of chunk c of `chunks`; none is empty.
+        template<class Fn>
+        void forRuns(unsigned c, unsigned chunks, Fn&& fn) const {
+            const size_t total = rowCount();
+            size_t       at    = total * c / chunks;
+            const size_t end   = total * (c + 1u) / chunks;
+            auto         k     = static_cast<size_t>(std::upper_bound(ends_.begin(), ends_.end(), at) - ends_.begin());
+            for (; at < end; ++k) {
+                const size_t begin = k == 0u ? 0u : ends_[k - 1u];
+                const size_t stop  = std::min(end, ends_[k]);
+                if (stop == at) continue;// a list of no rows
+                fn(k, static_cast<uint32_t>(at - begin), static_cast<uint32_t>(stop - begin));
+                at = stop;
+            }
+        }
+
+    private:
+        std::vector<size_t> ends_;// rows up to and including each list
+    };
+
     // Runs fn(chunk) for chunk in [0, chunks): in parallel when `parallel`
     // and there is more than one chunk, else in order on this thread. The
     // first exception a chunk throws is rethrown here once every chunk has
