@@ -162,8 +162,8 @@ namespace {
         tp.crownRadiusX = 2.8f;
         tp.crownRadiusZ = 2.8f;
         tp.crownHeight = 4.2f;
-        tp.attractorCount = 380;// modest: the bake builds a BVH per trunk
-        tp.leafSize = 0.55f;
+        tp.crownClumps = 18;
+        tp.attractorCount = 700;// modest: the bake builds a BVH per trunk
 
         vegetation::TreeGenerator gen(tp.seed);
         gen.buildSkeleton(tp);
@@ -179,8 +179,8 @@ namespace {
 
         auto leafMat = MeshPhongMaterial::create(
                 MeshPhongMaterial::Params{}.color(Color::white).shininess(2.f));
-        leafMat->map = vegetation::makeLeafClusterTexture(256, tp.seed, tp.leafColor, tp.leafShape);
-        leafMat->alphaTest = vegetation::kLeafAlphaTest;
+        leafMat->map = vegetation::makeFoliageTexture(tp);
+        leafMat->alphaTest = vegetation::foliageAlphaTest(tp);
         leafMat->side = Side::Double;
         leafMat->vertexColors = true;// baked canopy occlusion
 

@@ -27,8 +27,6 @@ namespace {
     // Bark tiles several times around the trunk and stretches up it — the
     // generator's trunk UVs are unit-scaled, so the repeat is where the ridge
     // spacing actually gets set. Matches examples/extras/vegetation/tree_demo.
-    constexpr float kBarkRepeatU = 3.f;
-    constexpr float kBarkRepeatV = 0.5f;
 
     // ── enum tokens ──────────────────────────────────────────────────────
     // Tokens rather than ordinals, so a saved document reads as English and
@@ -62,7 +60,8 @@ namespace {
             {"ellipsoid", static_cast<int>(CrownShape::Ellipsoid)},
             {"cone", static_cast<int>(CrownShape::Cone)},
             {"hemisphere", static_cast<int>(CrownShape::Hemisphere)},
-            {"cylinder", static_cast<int>(CrownShape::Cylinder)}};
+            {"cylinder", static_cast<int>(CrownShape::Cylinder)},
+            {"ovoid", static_cast<int>(CrownShape::Ovoid)}};
 
     constexpr Token kBranchingModes[]{
             {"colonise", static_cast<int>(BranchingMode::Colonise)},
@@ -78,7 +77,9 @@ namespace {
             {"cluster", static_cast<int>(LeafStyle::Cluster)},
             {"crossQuad", static_cast<int>(LeafStyle::CrossQuad)},
             {"blob", static_cast<int>(LeafStyle::Blob)},
-            {"frond", static_cast<int>(LeafStyle::Frond)}};
+            {"frond", static_cast<int>(LeafStyle::Frond)},
+            {"blade", static_cast<int>(LeafStyle::Blade)},
+            {"tuft", static_cast<int>(LeafStyle::Tuft)}};
 
     constexpr Token kLeafShapes[]{
             {"ovate", static_cast<int>(LeafShape::Ovate)},
@@ -144,9 +145,10 @@ const char* TreeConfig::presetLabel(int preset) {
 
     switch (preset) {
         case 0: return "Oak";
-        case 1: return "Pine";
+        case 1: return "Spruce";
         case 2: return "Birch";
         case 3: return "Willow";
+        case 4: return "Pine";
         default: break;
     }
     return "Custom";
@@ -186,6 +188,15 @@ std::string TreeConfig::encode() const {
     addF("crownRadiusX", p.crownRadiusX);
     addF("crownRadiusZ", p.crownRadiusZ);
     addF("crownHeight", p.crownHeight);
+    addI("crownClumps", p.crownClumps);
+    addF("clumpHeight", p.clumpHeight);
+
+    addF("leaderFraction", p.leaderFraction);
+    addF("limbSpacing", p.limbSpacing);
+    addF("limbPitch", p.limbPitch);
+    addF("limbRise", p.limbRise);
+    addF("limbSag", p.limbSag);
+    addI("deadLimbs", p.deadLimbs);
 
     addI("attractorCount", p.attractorCount);
     addF("influenceDistance", p.influenceDistance);
@@ -208,6 +219,7 @@ std::string TreeConfig::encode() const {
     addF("crownProfileExponent", p.crownProfileExponent);
     addF("sideTwigDensity", p.sideTwigDensity);
     addF("branchLength", p.branchLength);
+    addF("bareInner", p.bareInner);
 
     addF("trunkLean", p.trunkLean);
     addF("trunkBend", p.trunkBend);
@@ -223,6 +235,7 @@ std::string TreeConfig::encode() const {
     add("leafStyle", tokenOf(p.leafStyle, kLeafStyles));
     add("leafShape", tokenOf(p.leafShape, kLeafShapes));
     addF("leafSize", p.leafSize);
+    addF("sprayWidth", p.sprayWidth);
     addF("leafDensity", p.leafDensity);
     addI("leavesPerCluster", p.leavesPerCluster);
     addF("leafSpread", p.leafSpread);
@@ -235,6 +248,9 @@ std::string TreeConfig::encode() const {
     addF("foliageOcclusion", p.foliageOcclusion);
 
     add("barkColor", encodeColor(p.barkColor));
+    add("upperBark", encodeColor(p.upperBark));
+    add("footBark", encodeColor(p.footBark));
+    addF("footHeight", p.footHeight);
     add("leafColor", encodeColor(p.leafColor));
 
     return out;
@@ -260,6 +276,22 @@ std::optional<TreeConfig> TreeConfig::decode(const std::string& text) {
             p.crownRadiusZ = toFloat(value, p.crownRadiusZ);
         } else if (key == "crownHeight") {
             p.crownHeight = toFloat(value, p.crownHeight);
+        } else if (key == "crownClumps") {
+            p.crownClumps = toInt(value, p.crownClumps);
+        } else if (key == "clumpHeight") {
+            p.clumpHeight = toFloat(value, p.clumpHeight);
+        } else if (key == "leaderFraction") {
+            p.leaderFraction = toFloat(value, p.leaderFraction);
+        } else if (key == "limbSpacing") {
+            p.limbSpacing = toFloat(value, p.limbSpacing);
+        } else if (key == "limbPitch") {
+            p.limbPitch = toFloat(value, p.limbPitch);
+        } else if (key == "limbSag") {
+            p.limbSag = toFloat(value, p.limbSag);
+        } else if (key == "limbRise") {
+            p.limbRise = toFloat(value, p.limbRise);
+        } else if (key == "deadLimbs") {
+            p.deadLimbs = toInt(value, p.deadLimbs);
         } else if (key == "attractorCount") {
             p.attractorCount = toInt(value, p.attractorCount);
         } else if (key == "influenceDistance") {
@@ -298,6 +330,8 @@ std::optional<TreeConfig> TreeConfig::decode(const std::string& text) {
             p.sideTwigDensity = toFloat(value, p.sideTwigDensity);
         } else if (key == "branchLength") {
             p.branchLength = toFloat(value, p.branchLength);
+        } else if (key == "bareInner") {
+            p.bareInner = toFloat(value, p.bareInner);
         } else if (key == "trunkLean") {
             p.trunkLean = toFloat(value, p.trunkLean);
         } else if (key == "trunkBend") {
@@ -322,6 +356,8 @@ std::optional<TreeConfig> TreeConfig::decode(const std::string& text) {
             p.leafShape = tokenTo(value, kLeafShapes, p.leafShape);
         } else if (key == "leafSize") {
             p.leafSize = toFloat(value, p.leafSize);
+        } else if (key == "sprayWidth") {
+            p.sprayWidth = toFloat(value, p.sprayWidth);
         } else if (key == "leafDensity") {
             p.leafDensity = toFloat(value, p.leafDensity);
         } else if (key == "leavesPerCluster") {
@@ -344,6 +380,12 @@ std::optional<TreeConfig> TreeConfig::decode(const std::string& text) {
             p.foliageOcclusion = toFloat(value, p.foliageOcclusion);
         } else if (key == "barkColor") {
             decodeColor(value, p.barkColor);
+        } else if (key == "upperBark") {
+            decodeColor(value, p.upperBark);
+        } else if (key == "footBark") {
+            decodeColor(value, p.footBark);
+        } else if (key == "footHeight") {
+            p.footHeight = toFloat(value, p.footHeight);
         } else if (key == "leafColor") {
             decodeColor(value, p.leafColor);
         }
@@ -424,6 +466,10 @@ std::string TreeConfig::textureKey() const {
     out += '|';
     out += tokenOf(p.leafShape, kLeafShapes);
     out += '|';
+    out += std::to_string(p.leafAtlasCells);
+    out += '|';
+    out += p.sprayWidth < 0.6f ? "brush" : "spray";
+    out += '|';
     out += encodeColor(p.leafColor);
     return out;
 }
@@ -448,14 +494,7 @@ TreeConfig::Textures TreeConfig::textures() const {
         return pair.second;
     });
     out.leaf = cached(key + "|leaf", [&] {
-        // Conifer fronds want the elongated needle cutout; every other style
-        // the round leaf-cluster atlas.
-        // The atlas grid has to be the one the cards were UV'd for, or every
-        // card samples a fraction of the wrong variant.
-        return p.leafStyle == LeafStyle::Frond
-                       ? makeNeedleFrondTexture(kTextureSize, p.seed, p.leafColor, p.leafAtlasCells)
-                       : makeLeafClusterTexture(kTextureSize, p.seed, p.leafColor, p.leafShape,
-                                                8, p.leafAtlasCells);
+        return makeFoliageTexture(p, kTextureSize);
     });
 
     return out;
@@ -485,15 +524,13 @@ std::shared_ptr<MeshStandardMaterial> TreeConfig::makeLeafMaterial() const {
                     .metalness(0.f));
 
     material->map = textures().leaf;
-    // Below the antialiased margin of the thin leaflets the atlases are drawn
-    // with — at 0.5 a mipped distant card loses whole leaves.
-    material->alphaTest = kLeafAlphaTest;
+    material->alphaTest = foliageAlphaTest(params);
     material->side = Side::Double;
     // makeLeafGeometry bakes the canopy occlusion into the vertex colours;
     // without this the foliage is flat and has no interior depth.
     material->vertexColors = true;
     material->translucency = 0.45f;
-    material->translucencyColor = Color(0.55f, 0.85f, 0.30f);
+    material->translucencyColor = Color(0.90f, 1.00f, 0.42f);
     return material;
 }
 
@@ -509,8 +546,10 @@ void TreeConfig::applyTextures(Material* bark, Material* leaves, const TreeConfi
         }
     }
     if (auto* standard = leaves ? leaves->as<MeshStandardMaterial>() : nullptr) {
-        if (standard->map != maps.leaf) {
+        const float alphaTest = foliageAlphaTest(config.params);
+        if (standard->map != maps.leaf || standard->alphaTest != alphaTest) {
             standard->map = maps.leaf;
+            standard->alphaTest = alphaTest;
             standard->needsUpdate();
         }
     }

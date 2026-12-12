@@ -1,6 +1,7 @@
 #include "bindings.hpp"
 
 #include "threepp/extras/vegetation/TreeGenerator.hpp"
+#include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/extras/vegetation/TreeTextures.hpp"
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/textures/Texture.hpp"
@@ -20,6 +21,7 @@ namespace threepp_py {
                 .value("Cone",       CrownShape::Cone)
                 .value("Hemisphere", CrownShape::Hemisphere)
                 .value("Cylinder",   CrownShape::Cylinder)
+                .value("Ovoid",      CrownShape::Ovoid)
                 .export_values();
 
         py::enum_<LeafStyle>(m, "LeafStyle")
@@ -28,6 +30,8 @@ namespace threepp_py {
                 .value("CrossQuad", LeafStyle::CrossQuad)
                 .value("Blob",      LeafStyle::Blob)
                 .value("Frond",     LeafStyle::Frond)
+                .value("Blade",     LeafStyle::Blade)
+                .value("Tuft",      LeafStyle::Tuft)
                 .export_values();
 
         py::enum_<LeafShape>(m, "LeafShape")
@@ -57,6 +61,16 @@ namespace threepp_py {
                 .def_readwrite("crown_radius_x",     &TreeParams::crownRadiusX)
                 .def_readwrite("crown_radius_z",     &TreeParams::crownRadiusZ)
                 .def_readwrite("crown_height",       &TreeParams::crownHeight)
+                .def_readwrite("crown_clumps",       &TreeParams::crownClumps)
+                .def_readwrite("leader_fraction",    &TreeParams::leaderFraction)
+                .def_readwrite("limb_spacing",       &TreeParams::limbSpacing)
+                .def_readwrite("limb_pitch",         &TreeParams::limbPitch)
+                .def_readwrite("limb_rise",          &TreeParams::limbRise)
+                .def_readwrite("limb_sag",           &TreeParams::limbSag)
+                .def_readwrite("dead_limbs",         &TreeParams::deadLimbs)
+                .def_readwrite("clump_height",       &TreeParams::clumpHeight)
+                .def_readwrite("foot_height",        &TreeParams::footHeight)
+                .def_readwrite("spray_width",        &TreeParams::sprayWidth)
                 .def_readwrite("attractor_count",    &TreeParams::attractorCount)
                 .def_readwrite("influence_distance", &TreeParams::influenceDistance)
                 .def_readwrite("kill_distance",      &TreeParams::killDistance)
@@ -89,6 +103,7 @@ namespace threepp_py {
                 .def_readwrite("crown_profile_exponent", &TreeParams::crownProfileExponent)
                 .def_readwrite("side_twig_density",      &TreeParams::sideTwigDensity)
                 .def_readwrite("branch_length",          &TreeParams::branchLength)
+                .def_readwrite("bare_inner",             &TreeParams::bareInner)
                 .def_readwrite("trunk_lean",             &TreeParams::trunkLean)
                 .def_readwrite("trunk_bend",             &TreeParams::trunkBend)
                 .def_readwrite("trunk_twist",            &TreeParams::trunkTwist)
@@ -104,6 +119,20 @@ namespace threepp_py {
                         },
                         [](TreeParams& p, const std::vector<float>& c) {
                             if (c.size() >= 3) p.barkColor = {c[0], c[1], c[2]};
+                        })
+                .def_property("upper_bark",
+                        [](const TreeParams& p) {
+                            return std::vector<float>(p.upperBark.begin(), p.upperBark.end());
+                        },
+                        [](TreeParams& p, const std::vector<float>& c) {
+                            if (c.size() >= 3) p.upperBark = {c[0], c[1], c[2]};
+                        })
+                .def_property("foot_bark",
+                        [](const TreeParams& p) {
+                            return std::vector<float>(p.footBark.begin(), p.footBark.end());
+                        },
+                        [](TreeParams& p, const std::vector<float>& c) {
+                            if (c.size() >= 3) p.footBark = {c[0], c[1], c[2]};
                         })
                 .def_property("leaf_color",
                         [](const TreeParams& p) {
@@ -141,11 +170,49 @@ namespace threepp_py {
                          return self.createLeafGeometry(tp);
                      }, py::arg("params"));
 
-        // apply_preset(0..3, params) — Oak / Pine(Spruce, whorl conifer) / Birch / Willow
         m.def("apply_tree_preset", [](int preset, TreeParams& p) {
                   applyPreset(preset, p);
               }, py::arg("preset"), py::arg("params"),
-              "Apply species preset: 0=Oak, 1=Pine/Spruce (whorl conifer, Frond leaves), 2=Birch, 3=Willow.");
+              "Apply species preset: 0=Oak, 1=Norway spruce, 2=Silver birch, 3=Weeping willow, 4=Scots pine.");
+
+        // ── Levels of detail ─────────────────────────────────────────────
+        m.def("make_tree",
+              [](const TreeParams& params, const std::string& skinFolder, const std::string& skinName) {
+                  std::vector<TreeLevel> levels;
+                  {
+                      py::gil_scoped_release release;
+                      levels = buildTreeLevels(params, skinName.empty() ? makeTreeSkin(params)
+                                                                        : loadTreeSkin(skinFolder, skinName, params));
+                  }
+                  py::list out;
+                  for (const auto& l : levels) {
+                      py::dict d;
+                      d["trunk"] = l.trunk;
+                      d["trunk_material"] = std::static_pointer_cast<Material>(l.trunkMaterial);
+                      d["foliage"] = l.foliage;
+                      d["foliage_material"] = std::static_pointer_cast<Material>(l.foliageMaterial);
+                      d["distance"] = l.distance;
+                      d["triangles"] = l.triangles();
+                      out.append(d);
+                  }
+                  return out;
+              },
+              py::arg("params"), py::arg("skin_folder") = "", py::arg("skin_name") = "",
+              "One tree at four levels of detail, nearest first: the full mesh, a reduced one, a baked "
+              "impostor of a few hundred triangles and a coarser one of about a hundred. Each is a dict with trunk, trunk_material, "
+              "foliage, foliage_material, distance (metres from which to draw it) and triangles. "
+              "skin_folder and skin_name take the textures from <folder>/<name>_bark.png, _bark_n.png, "
+              "_leaf.png and _leaf_n.png; without them they are drawn in code.");
+
+        m.def("make_foliage_texture",
+              [](const TreeParams& params, unsigned int size) -> std::shared_ptr<Texture> {
+                  py::gil_scoped_release release;
+                  return makeFoliageTexture(params, size);
+              },
+              py::arg("params"), py::arg("size") = 256u,
+              "The leaf map that matches params.leaf_style, shape, colour and atlas cells. Use it with "
+              "mat.alpha_test = foliage_alpha_test(params).");
+        m.def("foliage_alpha_test", &foliageAlphaTest, py::arg("params"));
 
         // ── Procedural textures ──────────────────────────────────────────
 

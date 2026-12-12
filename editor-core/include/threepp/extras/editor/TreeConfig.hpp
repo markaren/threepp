@@ -65,11 +65,11 @@ namespace threepp::editor {
         static constexpr const char* derivedKey = "treeDerived";
 
         // --- species presets -------------------------------------------------
-        // vegetation::applyPreset's four, by the same index. A preset RESETS
+        // vegetation::applyPreset's, by the same index. A preset RESETS
         // every field but the seed (see its note), which is why this is an
         // action the inspector offers rather than a stored mode: after applying
         // one, the params alone describe the tree.
-        static constexpr int presetCount = 4;
+        static constexpr int presetCount = vegetation::kTreePresetCount;
         static const char* presetLabel(int preset);
 
         // --- document round trip ---------------------------------------------

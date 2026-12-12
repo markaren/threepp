@@ -9,7 +9,7 @@ import os
 import typing
 from . import editor
 from . import imgui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkOptions', 'IkResult', 'IkSolver', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'PMREMGenerator', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'SurfaceMesh', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_leaf_texture', 'make_needle_frond_texture', 'make_sensor_mesh', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkOptions', 'IkResult', 'IkSolver', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PMREMGenerator', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'SurfaceMesh', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_needle_frond_texture', 'make_sensor_mesh', 'make_tree', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -1823,13 +1823,16 @@ class CrownShape:
       Hemisphere
     
       Cylinder
+    
+      Ovoid
     """
     Cone: typing.ClassVar[CrownShape]  # value = <CrownShape.Cone: 2>
     Cylinder: typing.ClassVar[CrownShape]  # value = <CrownShape.Cylinder: 4>
     Ellipsoid: typing.ClassVar[CrownShape]  # value = <CrownShape.Ellipsoid: 1>
     Hemisphere: typing.ClassVar[CrownShape]  # value = <CrownShape.Hemisphere: 3>
+    Ovoid: typing.ClassVar[CrownShape]  # value = <CrownShape.Ovoid: 5>
     Sphere: typing.ClassVar[CrownShape]  # value = <CrownShape.Sphere: 0>
-    __members__: typing.ClassVar[dict[str, CrownShape]]  # value = {'Sphere': <CrownShape.Sphere: 0>, 'Ellipsoid': <CrownShape.Ellipsoid: 1>, 'Cone': <CrownShape.Cone: 2>, 'Hemisphere': <CrownShape.Hemisphere: 3>, 'Cylinder': <CrownShape.Cylinder: 4>}
+    __members__: typing.ClassVar[dict[str, CrownShape]]  # value = {'Sphere': <CrownShape.Sphere: 0>, 'Ellipsoid': <CrownShape.Ellipsoid: 1>, 'Cone': <CrownShape.Cone: 2>, 'Hemisphere': <CrownShape.Hemisphere: 3>, 'Cylinder': <CrownShape.Cylinder: 4>, 'Ovoid': <CrownShape.Ovoid: 5>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -5589,13 +5592,19 @@ class LeafStyle:
       Blob
     
       Frond
+    
+      Blade
+    
+      Tuft
     """
+    Blade: typing.ClassVar[LeafStyle]  # value = <LeafStyle.Blade: 5>
     Blob: typing.ClassVar[LeafStyle]  # value = <LeafStyle.Blob: 3>
     Cluster: typing.ClassVar[LeafStyle]  # value = <LeafStyle.Cluster: 1>
     CrossQuad: typing.ClassVar[LeafStyle]  # value = <LeafStyle.CrossQuad: 2>
     Frond: typing.ClassVar[LeafStyle]  # value = <LeafStyle.Frond: 4>
     Quad: typing.ClassVar[LeafStyle]  # value = <LeafStyle.Quad: 0>
-    __members__: typing.ClassVar[dict[str, LeafStyle]]  # value = {'Quad': <LeafStyle.Quad: 0>, 'Cluster': <LeafStyle.Cluster: 1>, 'CrossQuad': <LeafStyle.CrossQuad: 2>, 'Blob': <LeafStyle.Blob: 3>, 'Frond': <LeafStyle.Frond: 4>}
+    Tuft: typing.ClassVar[LeafStyle]  # value = <LeafStyle.Tuft: 6>
+    __members__: typing.ClassVar[dict[str, LeafStyle]]  # value = {'Quad': <LeafStyle.Quad: 0>, 'Cluster': <LeafStyle.Cluster: 1>, 'CrossQuad': <LeafStyle.CrossQuad: 2>, 'Blob': <LeafStyle.Blob: 3>, 'Frond': <LeafStyle.Frond: 4>, 'Blade': <LeafStyle.Blade: 5>, 'Tuft': <LeafStyle.Tuft: 6>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -13581,6 +13590,12 @@ class TreeParams:
     def attractor_count(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
+    def bare_inner(self) -> float:
+        ...
+    @bare_inner.setter
+    def bare_inner(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
     def bark_bump_amp(self) -> float:
         ...
     @bark_bump_amp.setter
@@ -13635,6 +13650,18 @@ class TreeParams:
     def branches_per_whorl(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
+    def clump_height(self) -> float:
+        ...
+    @clump_height.setter
+    def clump_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def crown_clumps(self) -> int:
+        ...
+    @crown_clumps.setter
+    def crown_clumps(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
     def crown_height(self) -> float:
         ...
     @crown_height.setter
@@ -13659,10 +13686,28 @@ class TreeParams:
     def crown_radius_z(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def dead_limbs(self) -> int:
+        ...
+    @dead_limbs.setter
+    def dead_limbs(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
     def foliage_occlusion(self) -> float:
         ...
     @foliage_occlusion.setter
     def foliage_occlusion(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def foot_bark(self) -> list[float]:
+        ...
+    @foot_bark.setter
+    def foot_bark(self, arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
+    def foot_height(self) -> float:
+        ...
+    @foot_height.setter
+    def foot_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def influence_distance(self) -> float:
@@ -13675,6 +13720,12 @@ class TreeParams:
         ...
     @kill_distance.setter
     def kill_distance(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def leader_fraction(self) -> float:
+        ...
+    @leader_fraction.setter
+    def leader_fraction(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def leaf_atlas_cells(self) -> int:
@@ -13723,6 +13774,30 @@ class TreeParams:
         ...
     @leaves_per_cluster.setter
     def leaves_per_cluster(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def limb_pitch(self) -> float:
+        ...
+    @limb_pitch.setter
+    def limb_pitch(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def limb_rise(self) -> float:
+        ...
+    @limb_rise.setter
+    def limb_rise(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def limb_sag(self) -> float:
+        ...
+    @limb_sag.setter
+    def limb_sag(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def limb_spacing(self) -> float:
+        ...
+    @limb_spacing.setter
+    def limb_spacing(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def max_iterations(self) -> int:
@@ -13791,6 +13866,12 @@ class TreeParams:
     def side_twig_density(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def spray_width(self) -> float:
+        ...
+    @spray_width.setter
+    def spray_width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
     def tropism(self) -> float:
         ...
     @tropism.setter
@@ -13831,6 +13912,12 @@ class TreeParams:
         ...
     @twig_shade.setter
     def twig_shade(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def upper_bark(self) -> list[float]:
+        ...
+    @upper_bark.setter
+    def upper_bark(self, arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
         ...
     @property
     def whorl_jitter(self) -> float:
@@ -15459,7 +15546,7 @@ def apply_terrain_preset(preset: typing.SupportsInt | typing.SupportsIndex, para
     """
 def apply_tree_preset(preset: typing.SupportsInt | typing.SupportsIndex, params: TreeParams) -> None:
     """
-    Apply species preset: 0=Oak, 1=Pine/Spruce (whorl conifer, Frond leaves), 2=Birch, 3=Willow.
+    Apply species preset: 0=Oak, 1=Norway spruce, 2=Silver birch, 3=Weeping willow, 4=Scots pine.
     """
 def bake_surface(renderer: typing.Any, cloud: SplatCloud, voxel_size: typing.SupportsFloat | typing.SupportsIndex = 0.0, truncation: typing.SupportsFloat | typing.SupportsIndex = 0.0, truncation_voxels: typing.SupportsFloat | typing.SupportsIndex = 4.0, max_weight: typing.SupportsFloat | typing.SupportsIndex = 32.0, weight_floor: typing.SupportsFloat | typing.SupportsIndex = 2.0, max_depth: typing.SupportsFloat | typing.SupportsIndex = 0.0, carve_fast_paths: bool = True, max_block_bytes: typing.SupportsInt | typing.SupportsIndex = 1073741824, pose_set: SplatPoseSet = SplatPoseSet.Orbit, poses: collections.abc.Sequence[BakePose] = [], pose_count: typing.SupportsInt | typing.SupportsIndex = 26, pose_distance: typing.SupportsFloat | typing.SupportsIndex = 0.0, min_component_voxels: typing.SupportsInt | typing.SupportsIndex = 256, fringe_erode: typing.SupportsInt | typing.SupportsIndex = 1, outlier_tolerance: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> SurfaceMesh:
     """
@@ -15504,6 +15591,8 @@ def float_texture(data: typing.Annotated[numpy.typing.ArrayLike, numpy.float32])
     """
     Build a float (HDR) Texture from a (height, width, 3|4) float32 numpy array: RGBA, linear, equirectangular. This is the sky/IBL texture type — assign it to scene.environment and scene.background. Row 0 is the NADIR (elevation -90 deg) and the last row the zenith, so row i sits at elevation ((i + 0.5) / height - 0.5) * 180 deg; column 0 is u = 0. This is the reverse of a Radiance .hdr file, whose first row is the zenith: an array read from one (demo_common.read_radiance_hdr) needs [::-1] before it comes here. Use Texture.update_float to re-bake one in place.
     """
+def foliage_alpha_test(params: TreeParams) -> float:
+    ...
 def generate_uuid() -> str:
     ...
 def icp_point_to_point(source: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], target: VoxelGrid, pose: Matrix4, opts: IcpOptions = ...) -> IcpResult:
@@ -15528,6 +15617,10 @@ def make_flower_texture(size: typing.SupportsInt | typing.SupportsIndex = 128, s
     """
     RGBA wildflower alpha-cutout Texture. seed % 5 selects petal colour.
     """
+def make_foliage_texture(params: TreeParams, size: typing.SupportsInt | typing.SupportsIndex = 256) -> Texture:
+    """
+    The leaf map that matches params.leaf_style, shape, colour and atlas cells. Use it with mat.alpha_test = foliage_alpha_test(params).
+    """
 def make_leaf_texture(size: typing.SupportsInt | typing.SupportsIndex = 256, seed: typing.SupportsInt | typing.SupportsIndex = 1337, base_color: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [0.25999999046325684, 0.44999998807907104, 0.14000000059604645], shape: LeafShape = LeafShape.Ovate, leaflets_per_twig: typing.SupportsInt | typing.SupportsIndex = 8, variants: typing.SupportsInt | typing.SupportsIndex = 2) -> Texture:
     """
     RGBA leaf-sprig alpha-cutout DataTexture: a branchlet of small leaflets with the given blade outline. `variants` is the atlas grid side and must match TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.4.
@@ -15543,6 +15636,10 @@ def make_sensor_mesh(surface: SurfaceMesh) -> Mesh:
     It is inert until the scene opts in with VulkanRenderer.set_sensor_only_surfaces(True); after that a lidar scan hits it, and so does any secondary view that also asks (set_view_sensor_surfaces(handle, True)). The primary camera NEVER draws it and no radiance trace sees it — the real splats render there, which is the whole point. Returns None for an empty surface.
     
     It is also an ordinary triangle Mesh, so PhysxWorld.add_static_trimesh(mesh) takes it directly: one bake is the ground for the feet and the ground for the sensors.
+    """
+def make_tree(params: TreeParams, skin_folder: str = '', skin_name: str = '') -> list:
+    """
+    One tree at four levels of detail, nearest first: the full mesh, a reduced one, a baked impostor of a few hundred triangles and a coarser one of about a hundred. Each is a dict with trunk, trunk_material, foliage, foliage_material, distance (metres from which to draw it) and triangles. skin_folder and skin_name take the textures from <folder>/<name>_bark.png, _bark_n.png, _leaf.png and _leaf_n.png; without them they are drawn in code.
     """
 def map_linear(x: typing.SupportsFloat | typing.SupportsIndex, a1: typing.SupportsFloat | typing.SupportsIndex, a2: typing.SupportsFloat | typing.SupportsIndex, b1: typing.SupportsFloat | typing.SupportsIndex, b2: typing.SupportsFloat | typing.SupportsIndex) -> float:
     ...
@@ -15657,6 +15754,7 @@ def write_wav(path: os.PathLike | str | bytes, samples: collections.abc.Sequence
     Write a mono 16-bit PCM WAV file from normalised float samples in [-1, 1].
     """
 Approach: BirdState  # value = <BirdState.Approach: 1>
+Blade: LeafStyle  # value = <LeafStyle.Blade: 5>
 Blob: LeafStyle  # value = <LeafStyle.Blob: 3>
 Cluster: LeafStyle  # value = <LeafStyle.Cluster: 1>
 Colonise: BranchingMode  # value = <BranchingMode.Colonise: 0>
@@ -15691,6 +15789,7 @@ Lobed: LeafShape  # value = <LeafShape.Lobed: 1>
 Loner: BirdRole  # value = <BirdRole.Loner: 2>
 NONE: AudioDistanceModel  # value = <AudioDistanceModel.NONE: 0>
 Ovate: LeafShape  # value = <LeafShape.Ovate: 0>
+Ovoid: CrownShape  # value = <CrownShape.Ovoid: 5>
 Papery: BarkStyle  # value = <BarkStyle.Papery: 2>
 Perched: BirdState  # value = <BirdState.Perched: 3>
 Plated: BarkStyle  # value = <BarkStyle.Plated: 1>
@@ -15698,5 +15797,6 @@ Quad: LeafStyle  # value = <LeafStyle.Quad: 0>
 SENSOR_ONLY_LAYER: int = 31
 Serrate: LeafShape  # value = <LeafShape.Serrate: 2>
 Sphere: CrownShape  # value = <CrownShape.Sphere: 0>
+Tuft: LeafStyle  # value = <LeafStyle.Tuft: 6>
 Walk: Gait  # value = <Gait.Walk: 1>
 Whorl: BranchingMode  # value = <BranchingMode.Whorl: 1>

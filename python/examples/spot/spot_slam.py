@@ -71,13 +71,13 @@ AMPLITUDE  = 10.8
 TREE_COUNT = 60
 CLEAR_R    = 7.0     # no trees within this radius of spawn
 
-# Species mix for scatter_trees: (preset, name, weight, needs_frond, translucency, translucency_color)
-# preset indices match apply_tree_preset: 0=Oak, 1=Pine/Spruce (whorl conifer), 2=Birch, 3=Willow.
+# Species mix for scatter_trees: (preset, name, weight, translucency, translucency_color)
+# preset indices match apply_tree_preset: 0=Oak, 1=Norway spruce, 2=Silver birch, 3=Weeping willow.
 TREE_SPECIES = [
-    (0, "oak",    0.30, False, 0.40, (0.55, 0.85, 0.30)),
-    (1, "spruce", 0.35, True,  0.45, (0.50, 0.80, 0.28)),
-    (2, "birch",  0.20, False, 0.42, (0.60, 0.85, 0.35)),
-    (3, "willow", 0.15, False, 0.40, (0.55, 0.85, 0.32)),
+    (0, "oak",    0.30, 0.40, (0.55, 0.85, 0.30)),
+    (1, "spruce", 0.35, 0.45, (0.50, 0.80, 0.28)),
+    (2, "birch",  0.20, 0.42, (0.60, 0.85, 0.35)),
+    (3, "willow", 0.15, 0.40, (0.55, 0.85, 0.32)),
 ]
 VARIANTS_PER_SPECIES = 5   # a handful of distinct seeds per species (like fjord/forest_demo);
                            # placements reuse these prototypes so the pool stays cheap
@@ -172,7 +172,7 @@ def build_tree_variants(seed):
     rng  = np.random.default_rng(seed + 9001)
     tgen = tp.TreeGenerator(0)        # reseeded per variant
     variants = []
-    for preset, name, weight, needs_frond, translucency, t_color in TREE_SPECIES:
+    for preset, name, weight, translucency, t_color in TREE_SPECIES:
         for _ in range(VARIANTS_PER_SPECIES):
             vseed = int(rng.integers(0, 1_000_000))
             tpar = tp.TreeParams()
@@ -185,20 +185,21 @@ def build_tree_variants(seed):
             trunk_geo = tgen.make_trunk_geometry(tpar)
             leaf_geo  = tgen.make_leaf_geometry(tpar)
 
-            bark_alb, bark_nrm = tp.make_bark_textures(192, vseed, tpar.bark_color)
+            bark_alb, bark_nrm = tp.make_bark_textures(192, vseed, tpar.bark_color, tpar.bark_style)
+            for bark in (bark_alb, bark_nrm):
+                bark.repeat.set(3, 0.5)     # one tile is then 0.5 x 1 m of bark
             trunk_mat = tp.MeshStandardMaterial()
             trunk_mat.map          = bark_alb
             trunk_mat.normal_map   = bark_nrm
             trunk_mat.normal_scale = tp.Vector2(0.7, 0.7)
             trunk_mat.roughness    = 0.88
+            trunk_mat.vertex_colors = True      # twigs, foot and top of the trunk have their own shade
 
-            # Conifer fronds want the elongated needle cutout; broadleaf species the
-            # round leaf-cluster atlas (mirrors vulkan_fjord.cpp's makeLeafTex).
-            leaf_tex = (tp.make_needle_frond_texture(224, vseed, tpar.leaf_color) if needs_frond
-                       else tp.make_leaf_texture(224, vseed, tpar.leaf_color))
+            # Needles, single leaves or short shoots: the map has to show what the
+            # species' leaf style lays out.
             leaf_mat = tp.MeshStandardMaterial()
-            leaf_mat.map                = leaf_tex
-            leaf_mat.alpha_test         = 0.5   # discard the transparent gaps → leafy silhouette
+            leaf_mat.map                = tp.make_foliage_texture(tpar)
+            leaf_mat.alpha_test         = tp.foliage_alpha_test(tpar)
             leaf_mat.roughness          = 0.88
             leaf_mat.side               = tp.Side.Double
             leaf_mat.vertex_colors      = True  # per-leaf tint variation baked into the geometry

@@ -769,8 +769,8 @@ namespace threepp::terrain {
             const auto sites = vegetation::detectTreeSites(pack_.canopy, pack_.grid, so);
             if (sites.empty()) return;
 
-            // Two prototypes per species for the near tier (card/frond canopies),
-            // three for the far tier (cheap blob puffs) — enough silhouette
+            // Two prototypes per species for the near tier (leafy crowns),
+            // three for the far tier (baked impostors) — enough silhouette
             // variety that a hillside does not read as one stamp repeated.
             std::array<vegetation::SpeciesVariants, 3> species;
             for (int s = 0; s < 3; ++s) {
@@ -778,9 +778,9 @@ namespace threepp::terrain {
                 const auto base = static_cast<unsigned int>(100 + s * 37);
                 species[s].near = {vegetation::makeForestTreeVariant(sp, base + 1u, false),
                                    vegetation::makeForestTreeVariant(sp, base + 2u, false)};
-                species[s].far = {vegetation::makeForestTreeVariant(sp, base + 11u, true, true),
-                                  vegetation::makeForestTreeVariant(sp, base + 12u, true, true),
-                                  vegetation::makeForestTreeVariant(sp, base + 13u, true, true)};
+                species[s].far = {vegetation::makeForestTreeVariant(sp, base + 11u, true),
+                                  vegetation::makeForestTreeVariant(sp, base + 12u, true),
+                                  vegetation::makeForestTreeVariant(sp, base + 13u, true)};
             }
 
             // The canopy-surface material. The leaf atlas is a GRAIN map, not

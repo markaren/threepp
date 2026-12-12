@@ -51,6 +51,7 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
 endif ()
 add_test_executable(TerrainGenerator_test)
 add_test_executable(TerrainTilesShutdown_test)
+add_test_executable(TreeGenerator_test)
 
 # Imu_test needs the PhysX SDK, which is an optional vcpkg dependency (feature
 # "physx"). Look for it here rather than relying on the examples having already
