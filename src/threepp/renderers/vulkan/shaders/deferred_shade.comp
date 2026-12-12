@@ -374,75 +374,25 @@ void shadeMain() {
         giSpp  = 1;
         nSRays = 1;
     }
+    // Where this surface was last frame, and the texels that hold its history
+    // (surface_history.glsl): one answer for the ray counts here and for every
+    // accumulation below, so no channel spends rays on a history it keeps or
+    // skips them on one it drops. Ray Reconstruction keeps no history.
+    SurfHistory hist = noSurfHistory();
+    if (denoiseOn && !kRR && pc.shadeMode != 1u) hist = surfaceHistory(uv, N, idsTap);
     if (demodIndirect && !kRR) {
-        // ONE motion tap for both halves of the reproject: .rg is the NDC delta and
-        // .ba this surface's prev NDC depth, and the depth gate below samples the
-        // same texel at the same uv, so a second fetch returns the same bits.
-        const vec4 mot  = texture(gbufMotionTex, paneToPhys(gbufMotionTex, uv));
-        const vec2 mv   = mot.rg;
-        const vec2 pNdc = vec2(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0)) + mv;
-        const vec2 pUv  = vec2(pNdc.x * 0.5 + 0.5, 0.5 - pNdc.y * 0.5);
-        float ph = 0.0;// prev histLen at the reprojected pixel (0 = off-screen / disoccluded ⇒ fresh)
-        if (all(greaterThanEqual(pUv, vec2(0.0))) && all(lessThanEqual(pUv, vec2(1.0)))) {
-            const vec3  pn = texture(gbufNormalPrevTex, paneToPhys(gbufNormalPrevTex, pUv)).xyz * 2.0 - 1.0;
-            const float surfD = motionPrevDepth(mot);// this surface's prev NDC depth
-            const float bufD  = texture(gbufDepthPrevTex, paneToPhys(gbufDepthPrevTex, pUv)).x;// prev depth buffer at the reproject
-            const vec4  svh = cam.projInverse * vec4(pNdc, surfD, 1.0);
-            const vec4  bvh = cam.projInverse * vec4(pNdc, bufD, 1.0);
-            const float svz = svh.z / svh.w;
-            // same surface = loose normal match AND its own prev depth matches the
-            // buffer (depth is primary; loose normal avoids treating a deforming
-            // skinned surface as fresh → keeps its history → no dust).
-            if (dot(N, normalize(pn)) > 0.7 &&
-                abs(svz - bvh.z / bvh.w) <= 0.1 * max(abs(svz), 1e-3)) {
-                ph = texture(giPrevTex, paneToPhys(giPrevTex, pUv)).a;
-                // Shadow-channel adaptive rays: a CONVERGED pixel outside any
-                // penumbra (long history, near-zero temporal variance of the
-                // visibility ratio) coasts on 1 ray/frame; fresh/disoccluded
-                // and penumbra pixels (where E[R²]−R² stays > 0) keep 2 so
-                // they converge with samples instead of blur.
-                const vec4 sPrev = texture(shadowVisPrevTex, paneToPhys(shadowVisPrevTex, pUv));
-                if (sPrev.z >= 8.0 && (sPrev.y - sPrev.x * sPrev.x) < 0.005) nSRays = 1;
-            } else {
-                // The GI accumulation below KEEPS its history when this surface
-                // (normal within 90°, either side when double-sided, and its own
-                // prev view-Z) is anywhere in the 3×3 at the reproject. The
-                // single-tap test above fails frame after frame on sub-pixel
-                // foliage and detail-normal terrain under the jitter, so those
-                // pixels drew the fresh tier's 6 rays into a history the
-                // accumulation was keeping all along. The ray tier now takes
-                // the accumulation's verdict: same history, fewer rays.
-                const uvec4 tIds = (msSampleIdx >= 0) ? texelFetch(gbufIdsMS, px, msSampleIdx)
-                                                      : texelFetch(gbufIdsTex, px, 0);
-                const bool  tDs  = ifDoubleSided(tIds.z);
-                const ivec2 ip   = ivec2(pUv * vec2(float(pc.width), float(pc.height)));
-                const ivec2 mx   = ivec2(int(pc.width), int(pc.height)) - 1;
-                bool found = false;
-                for (int dy = -1; dy <= 1 && !found; ++dy) {
-                    for (int dx = -1; dx <= 1 && !found; ++dx) {
-                        const ivec2 tp = clamp(ip + ivec2(dx, dy), ivec2(0), mx);
-                        float nd = dot(N, normalize(texelFetch(gbufNormalPrevTex, tp, 0).xyz * 2.0 - 1.0));
-                        if (tDs) nd = abs(nd);
-                        if (nd <= 0.0) continue;
-                        const vec4 tb = cam.projInverse * vec4(pNdc, texelFetch(gbufDepthPrevTex, tp, 0).x, 1.0);
-                        if (abs(svz - tb.z / tb.w) <= 0.1 * max(abs(svz), 1e-3)) found = true;
-                    }
-                }
-                // ...and its trailing-edge id guard over the history read's
-                // 2×2 footprint, so a pixel the accumulation restarts behind a
-                // mover or under camera translation keeps the fresh tier.
-                if (found) {
-                    const ivec2 fb = ivec2(floor(pUv * vec2(float(pc.width), float(pc.height)) - 0.5));
-                    const bool camMoved = pc.camDelta > 0.001;
-                    for (int dy = 0; dy <= 1 && found; ++dy)
-                        for (int dx = 0; dx <= 1 && found; ++dx) {
-                            const uvec4 pids = texelFetch(gbufIdsPrevTex, clamp(fb + ivec2(dx, dy), ivec2(0), mx), 0);
-                            if ((pids.x == 0u && camMoved) ||
-                                (pids.x > 0u && pids.y != tIds.y && (ifMoving(pids.z) || camMoved))) found = false;
-                        }
-                }
-                if (found) ph = texture(giPrevTex, paneToPhys(giPrevTex, pUv)).a;
-            }
+        const int giTap = histNearest(hist, kHistWide);
+        const float ph  = giTap >= 0 ? texelFetch(giPrevTex, histTexel(hist, giTap), 0).a
+                                     : 0.0;// prev histLen (0 = off-screen / disoccluded ⇒ fresh)
+        // Shadow-channel adaptive rays: a CONVERGED pixel outside any
+        // penumbra (long history, near-zero temporal variance of the
+        // visibility ratio) coasts on 1 ray/frame; fresh/disoccluded
+        // and penumbra pixels (where E[R²]−R² stays > 0) keep 2 so
+        // they converge with samples instead of blur.
+        const int shTap = histNearest(hist, kHistNarrow);
+        if (shTap >= 0) {
+            const vec4 sPrev = texelFetch(shadowVisPrevTex, histTexel(hist, shTap), 0);
+            if (sPrev.z >= 8.0 && (sPrev.y - sPrev.x * sPrev.x) < 0.005) nSRays = 1;
         }
         // EFFECTIVE history = min(prev history, the motion-scaled cap this pixel will
         // get in the accumulation). So a fast camera PAN (no disocclusion, but a
@@ -453,12 +403,12 @@ void shadeMain() {
         // every frame as the surrounding trees/road/grass sweep past. A screen-only
         // cap pins history at 48 and the 1/48 EMA chases a non-stationary signal
         // forever (colour boil + lag), AND keeps the pixel in the 1-ray static tier.
-        // Fold in camera world motion (the chase-cam proxy reflReproject already
+        // Fold in camera world motion (the chase-cam proxy reflHistCap already
         // uses) so these surfaces get a shorter responsive history and drop into the
         // 2-ray tier — more samples on a tracking mean = less boil. Collapses to
-        // length(mv) when the camera is still (byte-identical static-settle).
+        // hist.motion when the camera is still (byte-identical static-settle).
         const float giCamNdc = pc.camRot * 1.7 + 1.7 * pc.camDelta / max(length(worldPos - camPos), 0.25);
-        const float capF  = mix(48.0, 6.0, smoothstep(0.002, 0.03, max(length(mv), giCamNdc)));
+        const float capF  = mix(48.0, 6.0, smoothstep(0.002, 0.03, max(hist.motion, giCamNdc)));
         const float effPh = min(ph, capF);
         // Tiers 8/3/1 (was 8/4/2): converged static pixels ride 1 ray/frame —
         // the TAA now actually converges statics, so the long-history tier can
@@ -1041,7 +991,7 @@ void shadeMain() {
     // CHECKERBOARD reflections (OPPOSITE parity to giSkip → an eligible pixel
     // traces exactly ONE indirect channel per frame): with ≥4 frames of usable
     // history, skip the whole traceRadiance chain and HOLD the accumulation.
-    // reflReproject's policy vetoes holding under CAMERA motion (near-mirror
+    // reflHistCap's policy vetoes holding under CAMERA motion (near-mirror
     // hard-resets, histCap < 1.5) — but that is NOT the only way a held reflection
     // goes stale. At a STATIC camera reflecting MOVING content (an orbiting lamp /
     // gem, a car driving past a parked mirror) the reproject succeeds, so the held
@@ -1056,9 +1006,9 @@ void shadeMain() {
     bool reflSkip = false;
     if (!kRR && demodIndirect && reflBlend > 0.0 && opaqueRefl && roughness >= 0.25 &&
         ((((px.x ^ px.y) ^ int(pc.frame)) & 1) == 0)) {
-        vec2 rUv; float rCap;
-        if (reflReproject(uv, N, roughness, length(worldPos - camPos), rUv, rCap))
-            reflSkip = rCap >= 4.0 && texture(reflAuxPrevTex, paneToPhys(reflAuxPrevTex, rUv)).x >= 4.0;
+        const int rTap = histNearest(hist, kHistNarrow);
+        if (rTap >= 0 && reflHistCap(hist.motion, roughness, length(worldPos - camPos)) >= 4.0)
+            reflSkip = texelFetch(reflAuxPrevTex, histTexel(hist, rTap), 0).x >= 4.0;
     }
     // The reflection ray: the opaque surface's (below), or real glass's, which
     // shadeGlassReflect draws. A pixel is at most one of the two (opaqueRefl
@@ -1108,7 +1058,7 @@ void shadeMain() {
         // kReflStochastic is defined in the specular prologue (deferred_shade_08);
         // the emitter NEE keys on it too.
         reflSeed = pcgHash(uint(px.x) + pcgHash(uint(px.y) + pcgHash(pc.frame * 2654435761u + 7u)));
-        // MOTION proxy (mirrors reflReproject's mvLen: screen-space surface
+        // MOTION proxy (mirrors reflHistCap's mvLen: screen-space surface
         // motion OR camera world motion) — drives the miss-LOD floor and the
         // radiance clamp below. It USED to also swap the GGX sample for the
         // deterministic mirror ray while moving (the boil guard for a SCREEN-
@@ -1311,12 +1261,12 @@ void shadeMain() {
         // Denoise ON: temporally AA the sharp reflection, then hand it to the
         // roughness-blur denoise pass. (Matte pixels run this too with cur=0 —
         // keeping their history alive through per-frame roughness-map
-        // classification flips; the moving-mesh ID guard inside reflReproject
+        // classification flips; the moving-mesh ID guard of surface_history.glsl
         // is what keeps a moving glossy object's reflection from leaking into
         // the matte ground it just vacated. A hard zero-store here instead
         // cold-restarted every straddling pixel = "the car blinks".)
         if (kRR) storeRawReflection(px, vec4(reflOut, roughness), reflHitT);
-        else imageStore(reflectImage, px, reflSVGFTemporal(vec4(reflOut, roughness), px, uv, N, length(worldPos - camPos), reflSkip, reflHitT, gTraceHitMoved));
+        else imageStore(reflectImage, px, reflSVGFTemporal(vec4(reflOut, roughness), px, hist, length(worldPos - camPos), reflSkip, reflHitT, gTraceHitMoved));
     } else {
         // Denoise OFF (or glass, where reflOut==0): inline sharp reflection.
         lit += reflOut;
@@ -1479,7 +1429,7 @@ void shadeMain() {
                 // curved surface — refraction is far more normal-sensitive than
                 // reflection, so 1 ray aliases into blocky speckles without it.
                 if (kRR) storeRawReflection(px, vec4(glassCol * gt, -gr), -1.0);
-                else imageStore(reflectImage, px, reflSVGFTemporal(vec4(glassCol * gt, -gr), px, uv, N, length(worldPos - camPos), /*hold=*/false, /*hitT=*/-1.0, /*hitMoved=*/gTraceHitMoved));// glass: full rate (refraction aliases at half)
+                else imageStore(reflectImage, px, reflSVGFTemporal(vec4(glassCol * gt, -gr), px, hist, length(worldPos - camPos), /*hold=*/false, /*hitT=*/-1.0, /*hitMoved=*/gTraceHitMoved));// glass: full rate (refraction aliases at half)
                 lit = lit * (1.0 - gt);
             } else {
                 lit = mix(lit, glassCol, gt);// denoise off → inline (sharp, no frost)
@@ -1583,15 +1533,12 @@ void shadeMain() {
     // bias at edges, not fixed in this pass.
     if (pc.shadeMode == 1u) return;
 
-    // SVGF TEMPORAL stage for the demod GI — now with REPROJECTION (kills motion
-    // ghosting). Read the 1-frame GI history (the OTHER fif index, giPrevTex) at
-    // the MOTION-REPROJECTED pixel, exp-moving-average the current stochastic GI
-    // into it with a history-length α (1/histLen → converged pixels barely change),
-    // and write the result for the denoise + next frame. DISOCCLUSION RESET: if the
-    // reprojected pixel is off-screen OR its prev mesh-ID ≠ this surface's, the
-    // history is stale → start fresh (α=1) so a moving / newly-revealed surface
-    // doesn't drag a ghost. NaN-guard the feedback. Motion convention matches
-    // taa_resolve exactly.
+    // SVGF TEMPORAL stage for the demod GI: last frame's accumulated GI of this
+    // surface (hist) takes the current stochastic sample with a history-length α
+    // (1/histLen → converged pixels barely change), and the result goes to the
+    // denoise and the next frame. Where the surface was not in the picture, or
+    // another stood in front of it, there is no history and the pixel starts fresh
+    // (α=1), so a moving or newly revealed surface drags no ghost.
     if (demodIndirect && kRR) {
         // Ray Reconstruction: no history at all. This frame's GI sample and
         // shadow ratio go to the recombine as they are (deferred_gi_filter's
@@ -1605,146 +1552,19 @@ void shadeMain() {
         else if (visEst < 0.0) imageStore(shadowVisImage, px, vec4(-1.0, 0.0, 0.0, 0.0));
         else                  imageStore(shadowVisImage, px, vec4(visEst, visEst * visEst, 1.0, 0.0));
     } else if (demodIndirect) {
-        const vec2 motionGL = texture(gbufMotionTex, paneToPhys(gbufMotionTex, uv)).rg;
-        const vec2 currNDC  = vec2(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0));
-        const vec2 prevNDC  = currNDC + motionGL;
-        const vec2 prevUv   = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
-        bool valid = all(greaterThanEqual(prevUv, vec2(0.0))) &&
-                     all(lessThanEqual(prevUv, vec2(1.0)));
-        // Per-instance ids texel: .y = stable per-object id (trailing-edge
-        // guard below), .z = flag bits (double-sided normal test + the
-        // persistent-deformer history cap at the bottom of this block).
-        const uvec4 giIds = (msSampleIdx >= 0) ? texelFetch(gbufIdsMS, px, msSampleIdx)
-                                               : texelFetch(gbufIdsTex, px, 0);
-        const uint giFlagsZ = giIds.z;
-        // GEOMETRIC (normal-based) JITTER-ROBUST DISOCCLUSION: the current surface's
-        // world normal must match SOMEWHERE in the 3×3 prev-normal neighbourhood at
-        // the reprojected pixel. Normals are draw-order-INDEPENDENT (so firing —
-        // which spawns a tracer and renumbers every instanceCustomIndex — does NOT
-        // false-reset, the bug an ID test had) AND camera-INDEPENDENT (so camera
-        // motion doesn't false-reset). The 3×3 absorbs the sub-pixel jitter coverage
-        // flip; a MOVING object that vacated this pixel reveals a differently-facing
-        // surface → no match → reset → the stale GI is cleared instead of trailing
-        // as a "dust cloud".
-        if (valid) {
-            const ivec2 ip = ivec2(prevUv * vec2(float(pc.width), float(pc.height)));
-            const ivec2 mx = ivec2(int(pc.width), int(pc.height)) - 1;
-            // DOUBLE-SIDED surfaces (ids flags bit 4): the raster flips N to
-            // face the viewer, so on cutout foliage the jittered coverage
-            // flips a pixel's normal SIGN frame to frame — a signed test then
-            // cold-starts the GI history EVERY frame (1-spp boil across a
-            // tree canopy, read as "flickering shadows"; single-siding the
-            // leaves measured 8× less frame-to-frame diff). ±N is the same
-            // surface for irradiance-history purposes, so compare
-            // orientation-agnostically. Single-sided geometry keeps the
-            // signed test (a wall's two faces ARE different surfaces).
-            const bool dsided = ifDoubleSided(giFlagsZ);
-            // JOINT normal+depth neighbourhood test. The depth check is the
-            // primary disocclusion (a view-Z jump = a different surface — kills
-            // the object-trail "dust" a normal test alone leaves), but sampled
-            // at a SINGLE texel it alternates valid/invalid with the sub-pixel
-            // jitter at every DEPTH EDGE (road-ribbon edges over their cut
-            // bench, silhouettes, grazing relief): the reproject rounds onto
-            // the neighbouring surface every other frame, resetting the GI
-            // history → permanent 1-spp edge flicker on ALL backends (measured
-            // p99 26/255 at a static converged camera; the exact mechanism of
-            // the "everything shakes" reports). So ask the same question the
-            // normal test already asks, jointly, over the 3×3: was THIS
-            // surface (normal AND my own prev view-Z) anywhere in the
-            // reprojected neighbourhood last frame? A truly vacated pixel has
-            // no matching texel → still resets; a jitter-rounded edge finds
-            // its surface one texel over → history survives.
-            const float surfD = motionPrevDepth(texture(gbufMotionTex, paneToPhys(gbufMotionTex, uv)));// this surface's prev NDC depth
-            const vec4  svh   = cam.projInverse * vec4(prevNDC, surfD, 1.0);
-            const float svz   = svh.z / svh.w;
-            bool found = false;
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dx = -1; dx <= 1; ++dx) {
-                    const ivec2 tp = clamp(ip + ivec2(dx, dy), ivec2(0), mx);
-                    const vec3 pn = texelFetch(gbufNormalPrevTex, tp, 0).xyz * 2.0 - 1.0;
-                    float nd = dot(N, normalize(pn));
-                    if (dsided) nd = abs(nd);
-                    if (nd <= 0.0) continue;// reject only GROSS (>90°) flips: a 45°
-                                            // threshold false-reset every frame on
-                                            // sloped/detail-normal terrain (jittered
-                                            // shading normal aliases past 45°) →
-                                            // distant-terrain boil. >0 still catches
-                                            // a wall's opposite face; depth (below)
-                                            // does the real surface discrimination.
-                    const float bufD = texelFetch(gbufDepthPrevTex, tp, 0).x;
-                    const vec4  bvh  = cam.projInverse * vec4(prevNDC, bufD, 1.0);
-                    if (abs(svz - bvh.z / bvh.w) <= 0.1 * max(abs(svz), 1e-3)) found = true;
-                }
-            }
-            valid = found;
-            // MOVING-MESH TRAILING-EDGE GUARD: the joint test above is deliberately
-            // permissive ("was my surface ANYWHERE in the 3×3?") and its depth
-            // tolerance is RELATIVE (10% of view-Z) — a low-profile moving object
-            // over ground (car over road: Δz≈1.2 m at 14 m view-Z → tolerance 1.4 m;
-            // feet over floor: Δz≈0.2 m) passes BOTH gates at its trailing edge, so
-            // the bilinear giPrevTex read blends the departed object's bright/dark
-            // GI history into the revealed ground = the "history edge smear" behind
-            // every moving car / the character's dust-trail feet. The ID compare is
-            // exact where depth is proportionally blind. Compares the STABLE
-            // per-object id (.y) and reads the prev texel's OWN moved-sticky bit
-            // (.z, kInstFlagMoving, stamped at draw time) — both identity-stable —
-            // NOT prev ids .x, which indexes the PREV frame's draw list and names
-            // the wrong entry in geoms[] after any topology renumber (terrain tile
-            // streaming removes a parent mid-list every few frames; the old
-            // geoms[pid-1] read went stale or out of range for the whole burst).
-            // Static scenes can't fire this (no moved bit), and a static tile
-            // swap keeps history because the departed parent was never moving.
-            // All 4 texels of the history read's bilinear footprint are checked —
-            // the snap texel alone leaves a 1-px bleed.
-            if (valid) {
-                const vec2  fpx = prevUv * vec2(float(pc.width), float(pc.height)) - 0.5;
-                const ivec2 fb  = ivec2(floor(fpx));
-                // Fire on OBJECT motion (prev texel's moved bit) or CAMERA
-                // TRANSLATION (pc.camDelta): parallax past a STATIC occluder
-                // (tree, pole) reveals ground with no moved bit anywhere, and
-                // the depth/normal gates are proportionally blind at driving
-                // distances — before the identity-stable ids, the global
-                // topology resets were accidentally masking this leak (history
-                // never lived long enough to smear); now the id mismatch IS a
-                // true surface change whenever the camera actually moved.
-                // Pure rotation reprojects exactly (no parallax) and stays
-                // lenient, so static contact edges don't churn.
-                const bool camMoved = pc.camDelta > 0.001;
-                for (int dy = 0; dy <= 1 && valid; ++dy)
-                    for (int dx = 0; dx <= 1 && valid; ++dx) {
-                        const uvec4 pids = texelFetch(gbufIdsPrevTex, clamp(fb + ivec2(dx, dy), ivec2(0), mx), 0);
-                        // Prev-SKY texels (.x == 0) are not "safe": sky pixels
-                        // stop accumulating, so their history holds whatever
-                        // surface last covered the texel — with history now
-                        // surviving topology changes, that can be many frames
-                        // old. A camera translating past a feathery silhouette
-                        // (fjord trees: most canopy pixels have mixed tree/sky
-                        // footprints) kept blending that STALE canopy back in —
-                        // the subtle "smooshing" on trees under motion. Reject
-                        // sky-footprint texels when the camera moved; a static
-                        // camera keeps its converged edge mix (same texel, same
-                        // blend, every frame — rejecting there would just make
-                        // silhouettes permanently noisy).
-                        const bool skyStale = pids.x == 0u && camMoved;
-                        const bool objChange = pids.x > 0u && pids.y != giIds.y && (ifMoving(pids.z) || camMoved);
-                        if (skyStale || objChange) valid = false;
-                    }
-            }
+        const uint giFlagsZ = idsTap.z;// the persistent-deformer cap below
+        vec4       prevT;
+        vec2       prevM;
+        const bool valid = histReadGi(hist, prevT, prevM);
+        // Checkerboard carry: if this skip-frame pixel has no history to read
+        // (rare: the ray count above saw one), carry the same-pixel history
+        // rather than cold-starting on no data.
+        if (!valid && giSkip) {
+            prevT = texelFetch(giPrevTex, px, 0);
+            prevM = texelFetch(momentsPrevTex, px, 0).rg;
+            if (!all(lessThan(abs(prevT), vec4(1e6)))) prevT = vec4(0.0);
         }
-        // Checkerboard carry: prefer the reprojected history; if this skip-
-        // frame pixel's reproject fails (rare gate mismatch), carry the
-        // same-pixel history rather than cold-starting on no data.
-        // STALE-HISTORY FRAME (flags bit 13: the histories were cleared since
-        // the previous frame). The prev G-buffer slot belongs to a frame the
-        // histories never saw, so the disocclusion verdict above is about the
-        // wrong frame; it must not choose the branch. Every temporal path in
-        // this shader starts fresh on such a frame (also the shadow ratio and
-        // the reflection, below and in reflSVGFTemporal).
-        if (flagOn(8192u)) valid = false;
-        const vec4  prevT = valid ? texture(giPrevTex, paneToPhys(giPrevTex, prevUv))
-                                  : (giSkip ? texture(giPrevTex, paneToPhys(giPrevTex, uv)) : vec4(0.0));
-        const vec3  prev  = prevT.rgb;
-        valid = valid && all(lessThan(abs(prev), vec3(1e6)));// NaN/garbage guard
+        const vec3 prev = prevT.rgb;
         // fp16-SAFE clamp on the NEW sample: indirect + the à-trous ping-pongs
         // are rgba16f (max 65504) and NOT pre-exposed (pre-exposure applies at
         // the sceneHdr store). Physical light units (sun in klux) push the
@@ -1761,15 +1581,15 @@ void shadeMain() {
         // keep the long clean history; moving pixels get a short responsive one.
         // Temporal analogue of the TAA velocity bump: decouples static cleanliness
         // from motion lag (so we don't have to trade one for the other).
-        // Same camera-world-motion term as the adaptive-tier cap above (:2607): a
+        // Same camera-world-motion term as the adaptive-tier cap above: a
         // screen-static / world-moving surface (chase-cam car paint) must NOT pin
         // its history at 48 and chase a non-stationary GI integrand — fold in the
-        // camera world flow so it tracks. Collapses to length(motionGL) when the
+        // camera world flow so it tracks. Collapses to hist.motion when the
         // camera is still.
         const float giCamNdc = pc.camRot * 1.7 + 1.7 * pc.camDelta / max(length(worldPos - camPos), 0.25);
         // IRRADIANCE-REACTIVE content (sources + channel semantics:
         // instance_flags.glsl — today: persistent per-frame deformers): the
-        // surface deforms EVERY frame, so |motionGL| swings across the
+        // surface deforms EVERY frame, so its motion swings across the
         // smoothstep window with the wobble and the motion-scaled cap
         // oscillates with it — dragging the blend alpha, the despeckle gate
         // (histLen<8) and the variance fallback (histLen<4) along. That reads
@@ -1782,7 +1602,7 @@ void shadeMain() {
         // bodies) — while staying above the spatial variance fallback (4).
         // mix() on the [0..1] reactivity: exact motion-scaled cap at 0; at 1
         // the pin may sit an ULP off 6.0 — both gates have miles of margin.
-        const float capF = mix(mix(48.0, 6.0, smoothstep(0.002, 0.03, max(length(motionGL), giCamNdc))),
+        const float capF = mix(mix(48.0, 6.0, smoothstep(0.002, 0.03, max(hist.motion, giCamNdc))),
                                6.0, ifIrradianceReactivity(giFlagsZ));
         // CONTENT-CHANGE TREND ANTILAG (moments .g) — the reflection/shadow
         // channels' mechanism, applied to the GI accumulator (previously the only
@@ -1812,8 +1632,7 @@ void shadeMain() {
         // exact behaviour the clean bisect reference had.
         const float curLum  = dot(diffInd, vec3(0.2126, 0.7152, 0.0722));
         const float prevLum = dot(prev, vec3(0.2126, 0.7152, 0.0722));
-        const vec2  prevM   = valid ? texture(momentsPrevTex, paneToPhys(momentsPrevTex, prevUv)).rg
-                                    : (giSkip ? texture(momentsPrevTex, paneToPhys(momentsPrevTex, uv)).rg : vec2(curLum * curLum, 0.0));
+        if (!valid && !giSkip) prevM = vec2(curLum * curLum, 0.0);
         const float prevTr  = prevM.g;
         const float prevSig = sqrt(max(prevM.r - prevLum * prevLum, 0.0));
         const float sdev    = clamp((curLum - prevLum) / (0.05 + 0.25 * max(curLum, prevLum) + 2.0 * prevSig), -1.0, 1.0);
@@ -1854,9 +1673,8 @@ void shadeMain() {
         imageStore(momentsImage, px, vec4(accSq, trend, 0.0, 0.0));
 
         // ── Shadow-ratio temporal accumulation ───────────────────────────────
-        // Same reproject + disocclusion gates as the GI above (prevUv/valid are
-        // exactly the surface-identity tests the ratio needs). Two extra
-        // history cuts the GI doesn't have:
+        // Read through the same surface test as the GI above (histReadShadow).
+        // Two extra history cuts the GI doesn't have:
         //   • TREND antilag (.w): the receiver's motion vectors can't see a
         //     MOVING OCCLUDER, so a shadow sweeping across a static floor
         //     reprojects "valid" and a long EMA would trail it as a smear.
@@ -1866,105 +1684,8 @@ void shadeMain() {
         //   • The motion-scaled cap (same term as the GI) for camera/receiver
         //     motion. Static, settled penumbras keep the long clean history.
         if (shadowChannel) {
-            // EDGE-AWARE 4-TAP (2×2) HISTORY FETCH — replaces the old history
-            // fetch's single-texel snap. NOTE: shadowVisPrevTex (like giPrevTex/
-            // gbufNormalPrevTex/gbufDepthPrevTex) is bound through gbufSampler_,
-            // which this pass creates NEAREST (DeferredShade.cpp ~line 46: "the
-            // shader uses texelFetch, sampler ignored, still required") — so the
-            // OLD `texture(shadowVisPrevTex, prevUv)` was already a nearest snap,
-            // not hardware bilinear. Under motion prevUv drifts continuously, and
-            // at a shadow boundary the nearest-neighbour rounding OCCASIONALLY
-            // snaps a shadowed pixel onto a LIT neighbour's full history value
-            // (R̃≈1) instead of its own — a 100%-weight contamination event that
-            // frame (vs. a small blended sliver), which then compounds through
-            // the EMA frame after frame (measured up to 7.5× at deep-shadow
-            // pixels). Manually gather the 4 integer-texel neighbours with their
-            // bilinear proximity weights so a genuine sub-pixel reproject blends
-            // a SMALL, bounded fraction of a neighbour instead of an all-or-
-            // nothing snap, then edge-stop each tap two ways before accepting it:
-            //   1) GEOMETRIC consistency — same predicates/thresholds as the GI
-            //      reproject above (depth-plane test via cam.projInverse, normal
-            //      dot with the same double-sided abs(dot) handling) — this is
-            //      what the GI reuses to reject a tap that landed on a DIFFERENT
-            //      surface (disocclusion / silhouette crossing).
-            //   2) VALUE-range consistency — geometry alone can't separate "same
-            //      floor, different shadow state" (a penumbra boundary on a flat
-            //      surface has NO depth/normal discontinuity to key off). The
-            //      spatial à-trous filter below (deferred_gi_filter.comp:
-            //      `wlS = exp(-abs(cS.x - sqS.x) / visPhi)`) already range-
-            //      stops this exact ratio signal by its own temporal variance —
-            //      reused here verbatim (same exp/variance-scale form). The
-            //      reference for "what value should this pixel's history be" is
-            //      the NEAREST tap's own stored ratio (nearV.x below) — the exact
-            //      value the OLD nearest-snap fetch would have used alone — NOT
-            //      this frame's visEst (1-2 ray Monte Carlo estimate, too noisy
-            //      per-frame to anchor a gate on). Anchoring on the nearest tap
-            //      means: agreeing neighbours blend in for a genuinely smoother
-            //      sub-pixel reproject; a neighbour on the OTHER side of a
-            //      shadow boundary disagrees with the nearest tap and is cut,
-            //      so the result degrades to (at worst) the same single-tap
-            //      value the old code already used — never worse, only smoother
-            //      when the 2×2 neighbourhood agrees.
-            // Renormalize by the surviving weight; if every tap is out (or
-            // off-screen), fall through to sValid=false below, matching how the
-            // GI path cold-starts on total invalidity.
-            vec4 sPrev = vec4(0.0);
-            bool sAnyTap = false;
-            if (valid) {
-                const vec2  texel   = prevUv * vec2(float(pc.width), float(pc.height)) - 0.5;
-                const ivec2 base    = ivec2(floor(texel));
-                const vec2  frac    = texel - vec2(base);
-                const ivec2 mx      = ivec2(int(pc.width), int(pc.height)) - 1;
-                // Re-derive dsided locally — the GI 3×3 pass above scopes its own
-                // copy inside its `if (valid)` block; giFlagsZ (the source flag) is
-                // still in scope here so this is the same bit test, not a new heuristic.
-                const bool  dsided  = ifDoubleSided(giFlagsZ);
-                const float surfD   = motionPrevDepth(texture(gbufMotionTex, paneToPhys(gbufMotionTex, uv)));// this surface's prev NDC depth (shared by all 4 taps)
-                const vec4  svh     = cam.projInverse * vec4(prevNDC, surfD, 1.0);
-                const float svz     = svh.z / svh.w;
-                // Nearest tap = what the old `texture()` NEAREST fetch would have
-                // picked (GL/Vulkan NEAREST samples texel floor(uv*size), no
-                // half-texel offset) — the value anchor below.
-                const ivec2 nearTp  = clamp(ivec2(floor(prevUv * vec2(float(pc.width), float(pc.height)))), ivec2(0), mx);
-                const vec4  nearV   = texelFetch(shadowVisPrevTex, nearTp, 0);
-                const float nearVar = max(nearV.y - nearV.x * nearV.x, 0.0);
-                // Tight floor (measured: a looser 4x-of-variance floor matching
-                // deferred_gi_filter.comp's own visPhi scale left a residual bleed —
-                // this is a TEMPORAL accumulator, where a small per-frame leak
-                // compounds every frame instead of being re-filtered from a clean
-                // source each time like the spatial à-trous is, so it needs a much
-                // tighter stop than the one-shot spatial blur to stay put-together
-                // over hundreds of frames of camera motion).
-                const float nearPhi = 0.25 * sqrt(nearVar) + 1e-4;
-                float wSum = 0.0;
-                vec4  accTap = vec4(0.0);
-                for (int ty = 0; ty <= 1; ++ty) {
-                    for (int tx = 0; tx <= 1; ++tx) {
-                        const ivec2 tp = clamp(base + ivec2(tx, ty), ivec2(0), mx);
-                        const float bw = (tx == 0 ? (1.0 - frac.x) : frac.x) *
-                                         (ty == 0 ? (1.0 - frac.y) : frac.y);
-                        if (bw <= 0.0) continue;
-                        const vec3 pn = texelFetch(gbufNormalPrevTex, tp, 0).xyz * 2.0 - 1.0;
-                        float nd = dot(N, normalize(pn));
-                        if (dsided) nd = abs(nd);
-                        if (nd <= 0.7) continue;// same 45° gate as the GI 3×3 normal test
-                        const float bufD = texelFetch(gbufDepthPrevTex, tp, 0).x;
-                        const vec4  bvh  = cam.projInverse * vec4(prevNDC, bufD, 1.0);
-                        if (abs(svz - bvh.z / bvh.w) > 0.1 * max(abs(svz), 1e-3)) continue;// same depth-plane gate as the GI
-                        const vec4  tapV = texelFetch(shadowVisPrevTex, tp, 0);
-                        if (tapV.x < 0.0) continue;// no-ratio marker (unlit last frame): not a vote
-                        // Value-range stop vs the nearest tap (see comment above);
-                        // same exp/variance form as deferred_gi_filter.comp's wlS.
-                        // A no-ratio nearest tap gives no range reference: accept the tap on geometry alone.
-                        const float wl = (nearV.x < 0.0) ? 1.0 : exp(-abs(nearV.x - tapV.x) / nearPhi);
-                        const float w  = bw * wl;
-                        if (w <= 1e-5) continue;
-                        accTap += w * tapV;
-                        wSum   += w;
-                    }
-                }
-                if (wSum > 1e-4) { sPrev = accTap / wSum; sAnyTap = true; }
-            }
+            vec4       sPrev;
+            const bool sRead = histReadShadow(hist, sPrev);
             if (visEst < 0.0) {
                 // NO DIRECT LIGHT here (analyticDirectSplit's no-ratio marker):
                 // nothing to accumulate. Store the marker with histLen 0 so the
@@ -1983,8 +1704,7 @@ void shadeMain() {
             } else {
                 // .z==0 = cold-start marker (sky/glass/off); the magnitude guards
                 // reject first-frame / garbage fp16 history (NaN compares false).
-                const bool sValid = !flagOn(8192u) &&// stale-history frame: fresh
-                                    sAnyTap && sPrev.z > 0.5 && sPrev.z < 4096.0 &&
+                const bool sValid = sRead && sPrev.z > 0.5 && sPrev.z < 4096.0 &&
                                     abs(sPrev.x) <= 1.5 && abs(sPrev.w) <= 1.5;
                 const float dev      = visEst - sPrev.x;
                 const float trend    = sValid ? mix(sPrev.w, dev, 0.34) : 0.0;
@@ -2013,7 +1733,7 @@ void shadeMain() {
                 // where the σ-step actually fires.
                 const float sSigma   = sqrt(max(sPrev.y - sPrev.x * sPrev.x, 0.0)) + 0.08;
                 const float stepCut  = sValid ? smoothstep(2.0, 4.0, abs(dev) / sSigma) : 0.0;
-                const float sCapMot  = mix(32.0, 8.0, smoothstep(0.002, 0.03, max(length(motionGL), giCamNdc)));
+                const float sCapMot  = mix(32.0, 8.0, smoothstep(0.002, 0.03, max(hist.motion, giCamNdc)));
                 // Compose the trend + step reductions as a MIN so neither can raise
                 // the cap above the other (a nested mix could: mix(4, floor, step)
                 // rises to `floor` when floor>4). Both collapse to sCapMot when idle.

@@ -1,7 +1,7 @@
 // Everything the deferred shade's kernels share, ahead of their main(): the
 // descriptor set (set 0, the same layout for every kernel), the push and
 // specialization constants, the per-pixel globals and the stage includes
-// _10 to _60. deferred_shade.comp and shade_reflect.comp each include it
+// _10 to _60. deferred_shade.comp and fog_march.comp each include it
 // once, right after their extensions, so the functions a stage calls are
 // the same text in both and evaluate the same way.
 
@@ -662,6 +662,7 @@ bool  gGiRayHitMoved = false;
 float gGiMovFrac     = 0.0;
 
 #include "pane_uv.glsl"// paneToPhys / paneHalfSize: split-screen pane lookups
+#include "surface_history.glsl"// SurfHistory: this pixel's surface in last frame's images
 
 #include "emissive_lights.glsl"// emitter light table + coverage sample plan (the NEE loops below)
 // DEPTH-AWARE 2×2 bilateral upsample of the half-res RTAO at this full-res
