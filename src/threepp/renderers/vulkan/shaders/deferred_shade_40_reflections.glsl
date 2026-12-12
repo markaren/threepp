@@ -300,7 +300,7 @@ bool gTraceAlongView = false;
 // carries instead is a step of 1/kPaneFillRays of the fill wherever one ray
 // starts to clear an occluder. A pane has no history to average a random
 // direction over: clear glass is taken as its temporal pass leaves it (no
-// spatial filter), and reflReproject resets a near-mirror surface whenever the
+// spatial filter), and reflHistCap resets a near-mirror surface whenever the
 // camera moves, which a windscreen's camera always does. Measured on the fill
 // alone from the moving car (Trollstigen, render scale 0.6; grain after the
 // upscaler as a share of the mean fill, over the grain eight fixed rays

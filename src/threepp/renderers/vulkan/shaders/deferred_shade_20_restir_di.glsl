@@ -268,7 +268,7 @@ float blueNoiseAnim(uvec2 px, uint frame, uint salt) {
 // (46.0 dB and maxD 33 where 32 is allowed; 55.9 dB and 16 without), and a
 // baseline is not moved to make room for a fix. The turned pattern is right for a
 // primary, whose pixels the TAA resolves where they stand. Behind clear glass
-// nothing resolves it (no spatial filter, and reflReproject drops the history
+// nothing resolves it (no spatial filter, and reflHistCap drops the history
 // of a near-mirror surface whenever the camera moves), and the turn does two
 // things there. The three probes, on a diameter that differs from pixel to
 // pixel, agree here and disagree next door, so a pixel that returns an exact
