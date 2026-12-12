@@ -1683,6 +1683,13 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
 
     // The pressure: red, black, red, ... over the water cells diverge listed, each colour's dispatch sized on the
     // device from its count.
+    // THE DENSITY'S PROJECTION (Kugelstadt et al. 2019) is solved beside it: the potential whose laplacian is the
+    // cells' excess density (liquid_diverge.comp), on the same lists (air and the sea at 0, the solids walls), whose
+    // gradient is a displacement on the faces that G2P adds to the particles' positions alone. The water keeps its
+    // volume without being given the velocity of it. Neither solve reads what the other writes, so a half-sweep of
+    // each runs between two barriers: on a small list a half-sweep is mostly its launch and the wait after it.
+    const bool          density       = plan.globals.corr[0] > 0.f;
+    const std::uint32_t densitySweeps = density ? std::max(plan.iterations / 2u, 10u) : 0u;
     bind(pl.pressureArgs);
     push();
     vkCmdDispatch(cb, 1, 1, 1);
@@ -1690,14 +1697,19 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
             VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | kRW);
     bind(pl.pressure);
-    for (std::uint32_t i = 0; i < plan.iterations; ++i) {
+    for (std::uint32_t i = 0; i < std::max(plan.iterations, densitySweeps); ++i) {
         for (std::uint32_t colour = 0; colour < 2; ++colour) {
             pc.parity = colour;
-            push();
-            vkCmdDispatchIndirect(cb, pArgs_.handle, VkDeviceSize(colour) * 16);
+            for (std::uint32_t solve = 0; solve < 2; ++solve) {// 0 the pressure's, 1 the density's
+                if (i >= (solve == 0 ? plan.iterations : densitySweeps)) continue;
+                pc.n = solve;
+                push();
+                vkCmdDispatchIndirect(cb, pArgs_.handle, VkDeviceSize(colour) * 16);
+            }
             computeBarrier(cb);
         }
     }
+    pc.n = 0;
 
     // The projection (vel0 -> vel1), then the extrapolation into the air, ping-pong.
     bind(pl.project);
@@ -1727,23 +1739,9 @@ void LiquidGrid::step(VkCommandBuffer cb, const LiquidPipelines& pl, const Liqui
         pc.a0 = 0;
     }
 
-    // THE DENSITY'S PROJECTION (Kugelstadt et al. 2019): the potential whose laplacian is the cells' excess density
-    // (liquid_diverge.comp), solved on the sweeps' lists like the pressure (air and the sea at 0, the solids walls),
-    // its gradient a displacement on the faces (into the velocity buffer the extrapolation left free), which G2P adds
-    // to the particles' positions alone. The water keeps its volume without being given the velocity of it.
-    const bool density = plan.globals.corr[0] > 0.f;
+    // The density's potential's gradient, the displacement on the faces, into the velocity buffer the extrapolation
+    // left free.
     if (density) {
-        bind(pl.pressure);
-        pc.n = 1;
-        for (std::uint32_t i = 0; i < std::max(plan.iterations / 2u, 10u); ++i) {
-            for (std::uint32_t colour = 0; colour < 2; ++colour) {
-                pc.parity = colour;
-                push();
-                vkCmdDispatchIndirect(cb, pArgs_.handle, VkDeviceSize(colour) * 16);
-                computeBarrier(cb);
-            }
-        }
-        pc.n  = 0;
         pc.a2 = vel_[1 - par].address;
         bind(pl.densityProject);
         push();
