@@ -18,6 +18,7 @@
 #include "threepp/extras/terrain/RockGeometry.hpp"
 #include "threepp/extras/terrain/TerrainGenerator.hpp"
 #include "threepp/extras/vegetation/TreeGenerator.hpp"
+#include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/extras/vegetation/TreeTextures.hpp"
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
@@ -85,11 +86,12 @@ namespace {
     constexpr float kFoliageAlphaTest = 0.4f;
 
     // Foliage material shared by trees and shrubs.
-    std::shared_ptr<MeshStandardMaterial> makeLeafMaterial(const std::shared_ptr<Texture>& map) {
+    std::shared_ptr<MeshStandardMaterial> makeLeafMaterial(const std::shared_ptr<Texture>& map,
+                                                           float alphaTest = kFoliageAlphaTest) {
         auto m = MeshStandardMaterial::create(
                 MeshStandardMaterial::Params{}.color(Color::white).roughness(0.85f).metalness(0.f));
         m->map = map;
-        m->alphaTest = kFoliageAlphaTest;
+        m->alphaTest = alphaTest;
         m->side = Side::Double;
         m->vertexColors = true;
         // Thin-leaf subsurface: a canopy lit from behind glows rather than going
@@ -118,20 +120,15 @@ namespace {
                         std::clamp(tp.leafColor[1] * (1.f - hue * 0.16f) + lift, 0.f, 1.f),
                         std::clamp(tp.leafColor[2] * (1.f + hue * 0.75f) + lift * 0.6f, 0.f, 1.f)};
 
-        if (preset == 2) {
-            // Birch: the pure-white preset bark reads as a bare pole at forest
-            // distance — mute it to a soft grey-birch and fill the crown more.
-            tp.barkColor = {0.70f, 0.69f, 0.66f};
-            tp.leafDensity = 0.97f;
-            tp.leafClumping = 0.35f;
-        }
-
         vegetation::TreeGenerator gen(seed);
         gen.buildSkeleton(tp);
 
         TreeVariant v;
-        v.trunkGeo = gen.makeTrunkGeometry(tp);
-        v.leafGeo = gen.makeLeafGeometry(tp);
+        // Every tree of the stand is drawn from one of these, so they are the
+        // reduced form and not the full one (see TreeLod.hpp).
+        const auto detail = vegetation::TreeLodOptions{}.reduced;
+        v.trunkGeo = gen.makeTrunkGeometry(tp, detail);
+        v.leafGeo = gen.makeLeafGeometry(tp, detail);
 
         auto bark = vegetation::makeBarkTextures(256, seed, tp.barkColor, tp.barkStyle);
         bark.first->repeat.set(3.f, 0.5f);
@@ -142,13 +139,7 @@ namespace {
         v.barkMat->normalMap = bark.second;
         v.barkMat->vertexColors = true;// twig darkening, baked per-vertex
 
-        // Conifers want the needle spray, broadleaves the leaf sprig drawn with
-        // that species' blade outline.
-        v.leafMat = makeLeafMaterial(
-                tp.leafStyle == vegetation::LeafStyle::Frond
-                        ? vegetation::makeNeedleFrondTexture(256, seed, tp.leafColor, tp.leafAtlasCells)
-                        : vegetation::makeLeafClusterTexture(256, seed, tp.leafColor, tp.leafShape,
-                                                             8, tp.leafAtlasCells));
+        v.leafMat = makeLeafMaterial(vegetation::makeFoliageTexture(tp), vegetation::foliageAlphaTest(tp));
         return v;
     }
 
@@ -328,7 +319,7 @@ int main(int argc, char** argv) {
     }
     const bool capturing = !shotPath.empty();
 
-    Canvas canvas("Procedural Forest", {{"vsync", !capturing}, {"aa", 4}});
+    Canvas canvas("Procedural Forest", {{"vsync", !capturing}, {"aa", 4}, {"headless", capturing}});
     auto renderer = createRenderer(canvas, api);
 
     bool vulkanBackend = false;

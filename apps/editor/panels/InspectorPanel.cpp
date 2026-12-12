@@ -4129,7 +4129,7 @@ void EditorApp::drawTreeSection(Object3D& object) {
 
     ImGui::SeparatorText("Crown");
     combo("Shape", static_cast<int>(config.params.crownShape),
-          "Sphere\0Ellipsoid\0Cone\0Hemisphere\0Cylinder\0",
+          "Sphere\0Ellipsoid\0Cone\0Hemisphere\0Cylinder\0Ovoid\0",
           [](TreeConfig& c, int v) { c.params.crownShape = static_cast<CrownShape>(v); });
     sliderFloat("Radius X", &TreeParams::crownRadiusX, 0.5f, 10.f, "%.1f");
     sliderFloat("Radius Z", &TreeParams::crownRadiusZ, 0.5f, 10.f, "%.1f");
@@ -4142,9 +4142,19 @@ void EditorApp::drawTreeSection(Object3D& object) {
     // The two skeleton builders take disjoint parameter sets, so showing both
     // at once would be forty knobs of which half do nothing.
     if (config.params.branchingMode == BranchingMode::Colonise) {
-        sliderInt("Attractors", &TreeParams::attractorCount, 100, 3000);
+        sliderFloat("Leader", &TreeParams::leaderFraction, 0.f, 1.f);
+        if (config.params.leaderFraction > 0.f) {
+            sliderFloat("Limb Spacing", &TreeParams::limbSpacing, 0.15f, 1.5f);
+            sliderFloat("Limb Pitch", &TreeParams::limbPitch, -0.3f, 1.4f);
+        }
+        sliderFloat("Limb Rise", &TreeParams::limbRise, -0.5f, 1.5f);
+        sliderFloat("Limb Sag", &TreeParams::limbSag, -0.1f, 0.3f, "%.3f");
+        sliderInt("Dead Limbs", &TreeParams::deadLimbs, 0, 30);
+        sliderInt("Crown Clumps", &TreeParams::crownClumps, 0, 100);
+        sliderFloat("Clump Height", &TreeParams::clumpHeight, 0.2f, 1.2f);
+        sliderInt("Attractors", &TreeParams::attractorCount, 100, 10000);
         sliderFloat("Influence Dist", &TreeParams::influenceDistance, 1.f, 10.f, "%.1f");
-        sliderFloat("Kill Dist", &TreeParams::killDistance, 0.2f, 3.f);
+        sliderFloat("Kill Dist", &TreeParams::killDistance, 0.15f, 3.f);
         sliderFloat("Segment Length", &TreeParams::segmentLength, 0.1f, 1.5f);
         sliderInt("Max Iterations", &TreeParams::maxIterations, 50, 500);
         sliderFloat("Randomness", &TreeParams::randomness, 0.f, 0.3f, "%.3f");
@@ -4157,6 +4167,7 @@ void EditorApp::drawTreeSection(Object3D& object) {
         sliderFloat("Tip Upturn", &TreeParams::branchTipUpturn, 0.f, 1.f);
         sliderFloat("Crown Profile", &TreeParams::crownProfileExponent, 0.5f, 3.f);
         sliderFloat("Side Twigs", &TreeParams::sideTwigDensity, 0.f, 1.f);
+        sliderFloat("Bare Inner", &TreeParams::bareInner, 0.f, 0.9f);
         sliderFloat("Segment Length", &TreeParams::segmentLength, 0.1f, 1.5f);
     }
 
@@ -4170,10 +4181,11 @@ void EditorApp::drawTreeSection(Object3D& object) {
     sliderFloat("Bark Bump", &TreeParams::barkBumpAmp, 0.f, 0.3f, "%.3f");
     sliderInt("Bark Lobes", &TreeParams::barkBumpLobes, 2, 12);
     sliderFloat("Root Flare", &TreeParams::rootFlareAsym, 0.f, 1.f);
+    sliderFloat("Foot Height", &TreeParams::footHeight, 0.f, 5.f);
 
     ImGui::SeparatorText("Leaves");
     combo("Leaf Style", static_cast<int>(config.params.leafStyle),
-          "Quad\0Cluster\0CrossQuad\0Blob\0Frond\0",
+          "Quad\0Cluster\0CrossQuad\0Blob\0Frond\0Blade\0Tuft\0",
           [](TreeConfig& c, int v) { c.params.leafStyle = static_cast<LeafStyle>(v); });
     // Frond draws the needle atlas, which has no blade outline to pick.
     if (config.params.leafStyle != LeafStyle::Frond) {
@@ -4181,15 +4193,17 @@ void EditorApp::drawTreeSection(Object3D& object) {
               "Ovate\0Lobed\0Serrate\0Lanceolate\0",
               [](TreeConfig& c, int v) { c.params.leafShape = static_cast<LeafShape>(v); });
     }
-    sliderFloat("Leaf Size", &TreeParams::leafSize, 0.05f, 1.f);
+    sliderFloat("Leaf Size", &TreeParams::leafSize, 0.02f, 1.f, "%.3f");
+    if (config.params.leafStyle == LeafStyle::Frond) sliderFloat("Spray Width", &TreeParams::sprayWidth, 0.15f, 1.f);
     sliderFloat("Leaf Density", &TreeParams::leafDensity, 0.f, 1.f);
     sliderFloat("Clumping", &TreeParams::leafClumping, 0.f, 0.9f);
-    sliderInt("Per Cluster", &TreeParams::leavesPerCluster, 1, 10);
+    sliderInt("Per Cluster", &TreeParams::leavesPerCluster, 1, 24);
     sliderFloat("Leaf Spread", &TreeParams::leafSpread, 0.f, 1.f);
     sliderFloat("Foliage AO", &TreeParams::foliageOcclusion, 0.f, 1.f);
 
     ImGui::SeparatorText("Colors");
     colorEdit("Bark Color", &TreeParams::barkColor);
+    if (config.params.footHeight > 0.f) colorEdit("Foot Tint", &TreeParams::footBark);
     colorEdit("Leaf Color", &TreeParams::leafColor);
 
     ImGui::PopItemWidth();

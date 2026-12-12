@@ -1,8 +1,8 @@
 """Procedural tree generator — Python demo.
 
-Generates trunk + leaf geometry via space colonisation (TreeGenerator) with
-procedural bark and leaf textures (no external files). An ImGui panel exposes
-all TreeParams knobs and four species presets.
+Grows a trunk and its foliage (TreeGenerator) with bark and leaf textures drawn
+in code (no external files). An ImGui panel exposes the main TreeParams knobs and
+five species presets. For a tree with levels of detail, see tp.make_tree.
 
     python tree_demo.py
     python tree_demo.py --shot out.png
@@ -16,7 +16,7 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import threepp as tp
 
-PRESETS = ["Oak", "Pine", "Birch", "Willow", "Custom"]
+PRESETS = ["Oak", "Spruce", "Birch", "Willow", "Pine", "Custom"]
 
 
 def make_tree(params, bark_seed=None):
@@ -28,9 +28,9 @@ def make_tree(params, bark_seed=None):
 
     bseed = bark_seed if bark_seed is not None else params.seed
     bark_alb, bark_nrm = tp.make_bark_textures(256, bseed,
-                                                base_color=params.bark_color)
-    bark_alb.repeat.set(2, 4)
-    bark_nrm.repeat.set(2, 4)
+                                                base_color=params.bark_color, style=params.bark_style)
+    bark_alb.repeat.set(3, 0.5)     # one tile is then 0.5 x 1 m of bark
+    bark_nrm.repeat.set(3, 0.5)
 
     trunk_mat = tp.MeshStandardMaterial()
     trunk_mat.map          = bark_alb
@@ -38,14 +38,14 @@ def make_tree(params, bark_seed=None):
     trunk_mat.normal_scale = tp.Vector2(0.8, 0.8)
     trunk_mat.roughness    = 0.9
     trunk_mat.metalness    = 0.0
+    trunk_mat.vertex_colors = True  # twigs darker than the trunk
 
-    leaf_tex = tp.make_leaf_texture(256, params.seed ^ 0xABCD,
-                                    base_color=params.leaf_color)
     leaf_mat = tp.MeshStandardMaterial()
-    leaf_mat.map        = leaf_tex
-    leaf_mat.alpha_test = 0.45
+    leaf_mat.map        = tp.make_foliage_texture(params)
+    leaf_mat.alpha_test = tp.foliage_alpha_test(params)
     leaf_mat.side       = tp.Side.Double
-    leaf_mat.roughness  = 0.85
+    leaf_mat.roughness  = 0.75
+    leaf_mat.vertex_colors = True   # the crown's own shade, baked per leaf
 
     return trunk_geo, trunk_mat, leaf_geo, leaf_mat
 
@@ -123,6 +123,7 @@ def main():
             return
         state["rebuilding"] = True
         p = tp.TreeParams()
+        tp.apply_tree_preset(state["preset"], p)    # what the panel has no slider for
         p.seed             = state["seed"]
         p.trunk_height     = state["trunk_height"]
         p.trunk_radius     = state["trunk_radius"]
@@ -185,8 +186,8 @@ def main():
     canvas.on_window_resize(on_resize)
 
     ui = tp.ImguiContext(canvas, renderer) if tp.HAS_IMGUI else None
-    CROWN_NAMES  = ["Sphere", "Ellipsoid", "Cone", "Hemisphere", "Cylinder"]
-    LEAF_NAMES   = ["Quad", "Cluster", "CrossQuad", "Blob"]
+    CROWN_NAMES  = ["Sphere", "Ellipsoid", "Cone", "Hemisphere", "Cylinder", "Ovoid"]
+    LEAF_NAMES   = ["Quad", "Cluster", "CrossQuad", "Blob", "Frond", "Blade", "Tuft"]
 
     def draw_ui():
         tp.imgui.set_next_window_pos(12, 12)
@@ -216,7 +217,7 @@ def main():
                 state["leaf_density"] = p.leaf_density
                 state["leaf_clump"]   = p.leaf_clumping
                 state["dirty"]        = True
-            if i < 3:
+            if i < len(PRESETS) - 2:
                 tp.imgui.same_line()
 
         tp.imgui.separator()
@@ -241,7 +242,7 @@ def main():
         if ch: state["crown_h"] = v; state["dirty"] = True
 
         tp.imgui.text("Growth")
-        ch, v = tp.imgui.slider_int("attractors", state["attractors"], 100, 2000)
+        ch, v = tp.imgui.slider_int("attractors", state["attractors"], 100, 10000)
         if ch: state["attractors"] = v; state["dirty"] = True
         ch, v = tp.imgui.slider_float("seg length", state["seg_len"], 0.1, 0.8)
         if ch: state["seg_len"] = v; state["dirty"] = True
@@ -253,7 +254,7 @@ def main():
         tp.imgui.text("Leaves")
         ch, v = tp.imgui.combo("style", state["leaf_style"], LEAF_NAMES)
         if ch: state["leaf_style"] = v; state["dirty"] = True
-        ch, v = tp.imgui.slider_float("size",    state["leaf_size"],    0.1, 1.5)
+        ch, v = tp.imgui.slider_float("size",    state["leaf_size"],    0.02, 1.5)
         if ch: state["leaf_size"] = v; state["dirty"] = True
         ch, v = tp.imgui.slider_float("density", state["leaf_density"], 0.1, 1.0)
         if ch: state["leaf_density"] = v; state["dirty"] = True
