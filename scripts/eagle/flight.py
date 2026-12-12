@@ -128,7 +128,7 @@ def wing(side, seed):
     for off, shift, count in ((0.0000, 0.000, 15), (0.0022, 0.007, 14)):
         _row(b, side, rng, [(0.500 - shift, 0.088), (0.400, 0.048), (0.292 - shift, 0.024)],
              [(0.548 - shift, -0.178), (0.432, -0.230), (0.312 - shift, -0.250)],
-             count, 0.052, "secondary", (66, 50, 41), camber, off, spread=0.14, group="sec")
+             count, 0.052, "secondary", (53, 42, 35), camber, off, spread=0.14, group="sec")
     _row(b, side, rng, [(0.288, 0.026), (0.200, 0.028), (0.112, 0.068)],
          [(0.286, -0.250), (0.172, -0.236), (0.072, -0.170)],
          9, 0.060, "secondary", (82, 63, 47), camber, 0.0052, spread=0.2, group="tert")
@@ -157,7 +157,7 @@ def wing(side, seed):
         base = np.array((x, lead(x) - 0.040))
         L = 0.150 - 0.045 * a
         _blade(b, side, base, base + L * np.array((math.sin(ang), -math.cos(ang))), 0.030, "secondary",
-               lin(74, 57, 45) * rng.uniform(0.8, 1.2), top, 0.0045 - 0.0001 * i, rng=rng, tag=("hand", a, i))
+               lin(58, 46, 38) * rng.uniform(0.8, 1.2), top, 0.0045 - 0.0001 * i, rng=rng, tag=("hand", a, i))
     for i in range(26):
         a = i / 25
         x = 0.505 + 0.200 * a
@@ -192,7 +192,7 @@ def wing(side, seed):
         base = np.array((0.502 + 0.188 * a, 0.100 - 0.012 * a))
         ang = math.radians(deg)
         tip = base + L * np.array((math.sin(ang), -math.cos(ang)))
-        _blade(one, side, base, tip, w * 1.1, "primary", lin(54, 43, 39) * rng.uniform(0.85, 1.2), camber,
+        _blade(one, side, base, tip, w * 1.32, "primary", lin(41, 34, 32) * rng.uniform(0.85, 1.2), camber,
                -0.0010 - 0.0007 * i, rise=rise, droop=0.016 * flex, sag=-0.02, roll=-0.10, camb=0.26, k=18, tag=("prim", a, i))
         primaries.append((one, flex))
     return arm, b, primaries
@@ -354,8 +354,8 @@ def build(verbose=True):
     contour = B.plumage(loft, colour, hidden=hidden)
     contour.extend(B.bristles(loft))
     core = B.core(loft, colour)
-    eagle.greyer(contour, 0.12)
-    eagle.greyer(core, 0.10)
+    eagle.greyer(contour, 0.24)
+    eagle.greyer(core, 0.20)
     pieces["plumage"].add(contour, lambda p, uv: np.repeat(head_weights(p[:4, 2].mean()), len(p), 0))
     pieces["skin"].add(core, lambda p, uv: head_weights(p[:, 2]))
     up, low = P.beak(loft)
@@ -364,11 +364,11 @@ def build(verbose=True):
 
     for side, seed in ((1, 5), (-1, 6)):
         arm, feathers, primaries = wing(side, seed)
-        eagle.greyer(feathers, 0.12)
+        eagle.greyer(feathers, 0.24)
         pieces["skin"].add(arm, lambda p, uv, side=side: span_weights(p[:, 0], side))
         pieces["plumage"].add(feathers, _rigid_span(side))
         for one, flex in primaries:
-            eagle.greyer(one, 0.12)
+            eagle.greyer(one, 0.24)
             pieces["plumage"].add(one, _flex(side, flex))
 
     fan, cover = tail()
@@ -394,12 +394,22 @@ GLIDE = dict(shoulder=(0.0, 4.0, 5.0), elbow=(0.0, -1.0, 1.0), wrist=(0.0, 2.0, 
              lift=0.0, pitch=0.0, tail=0.0)
 
 
+def stroke_angle(phase):
+    """0 at the top of the stroke, pi at the bottom, reached after 0.56 of it; it never changes speed abruptly."""
+    p = 2 * math.pi * (phase % 1.0)
+    return p - 0.195 * (1 - math.cos(p))
+
+
+def half(s):
+    """The positive half of a swing, 0..1, rounded where it begins: a wing turns over, it does not bounce."""
+    soft = lambda v: 0.5 * (v + math.sqrt(v * v + 0.06))
+    return (soft(s) - soft(-1.0)) / (soft(1.0) - soft(-1.0))
+
+
 def beat(phase):
     """Joint angles (twist, sweep back, raise) in degrees at a point of the wingbeat; 0 = wings up."""
-    phase = phase % 1.0
-    down_share = 0.56
-    a = math.pi * phase / down_share if phase < down_share else math.pi * (1 + (phase - down_share) / (1 - down_share))
-    down, rise = max(math.sin(a), 0.0) ** 1.4, max(-math.sin(a), 0.0) ** 1.4  # eased in: no snap at the turns
+    a = stroke_angle(phase)
+    down, rise = half(math.sin(a)), half(-math.sin(a))
     return dict(
         shoulder=(8 * down - 7 * rise, 3 + 11 * rise, 6 + 33 * math.cos(a)),
         elbow=(2 * down, -9 * rise, 5 * math.cos(a - 0.5)),

@@ -258,7 +258,7 @@ def build(verbose=True):
 
     # ---- trunk skin and contour feathers
     core_p, core_f = B.core(Lp, colour), B.core(Lf, B.Colour(Lf))
-    eagle.greyer(core_p, 0.10)
+    eagle.greyer(core_p, 0.20)
     core = Pair(Card(core_f, 0), Card(core_p, 0))
     part("skin", "body").add(core, FL.head_weights(core.Pf[:, 2])[:, :FL.NJ])
     a = B.layout(Lp)
@@ -270,7 +270,7 @@ def build(verbose=True):
     a = {k: v[keep] for k, v in a.items()}
     contour_p = B.cards(Lp, colour, a, tuck=hidden_p[keep])
     contour_f = B.cards(Lf, colour, dict(a, s=sf[keep]), tuck=hidden_f[keep])
-    eagle.greyer(contour_p, 0.12)
+    eagle.greyer(contour_p, 0.24)
     for f, p in zip(cards_of(contour_f), cards_of(contour_p)):
         pair = Pair(f, p)
         part("plumage", "body").add(pair, np.repeat(FL.head_weights(pair.Pf[:4, 2].mean()), len(pair.Pf), 0))
@@ -288,9 +288,9 @@ def build(verbose=True):
     wings, only_flying, arms = [], [], []
     for side, seed in ((1, 5), (-1, 6)):
         arm_f, spread, primaries = FL.wing(side, seed)
-        eagle.greyer(spread, 0.12)
+        eagle.greyer(spread, 0.24)
         folded = W.folded_wing(shell, side, seed)
-        eagle.greyer(folded, 0.12)
+        eagle.greyer(folded, 0.24)
         have = cards_of(folded)
         flying = cards_of(spread)
         group = lambda cards, name: [c for c in cards if c.tag[0] == name]
@@ -300,7 +300,7 @@ def build(verbose=True):
             for pair in match(sorted(group(flying, name), key=fkey), sorted(group(have, name), key=lambda c: -c.root[2])):
                 wings.append((pair, side, None))
         for i, (one, flex) in enumerate(primaries):
-            eagle.greyer(one, 0.12)
+            eagle.greyer(one, 0.24)
             wings.append((Pair(Card(one, 0), group(have, f"prim{PRIMARY_PARTNER[i]}")[0]), side, flex))
         only_flying += [(c, side) for c in flying if c.tag[0] in ("hand", "under")]
         arms.append((Card(arm_f, 0), group(have, "patch")[0], side))

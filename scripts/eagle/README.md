@@ -15,8 +15,8 @@ The same code gives the same files.
 
 | file | what |
 | --- | --- |
-| `eagle.glb` (33 MB, 390k triangles) | one rig: 15 joints, one shape target `Perched` per mesh, opens perched |
-| `eagle_perched.glb` (18 MB) | the perched bird alone, no skeleton or shape targets |
+| `eagle.glb` (42 MB, 535k triangles) | one rig: 15 joints, one shape target `Perched` per mesh, opens perched |
+| `eagle_perched.glb` (25 MB) | the perched bird alone, no skeleton or shape targets |
 
 | clip in `eagle.glb` | length | |
 | --- | --- | --- |

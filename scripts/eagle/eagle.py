@@ -27,9 +27,9 @@ def materials(tex):
         skin=dict(roughness=0.85, double=True, specular=0.3),
         beak_upper=dict(bill, map=tex["up"], rough_map=tex["up_rough"]),
         beak_lower=dict(bill, map=tex["low"], rough_map=tex["low_rough"]),
-        eyes=dict(map=tex["iris"], roughness=0.30, vertex=False, clearcoat=(1.0, 0.02), env=1.6),
+        eyes=dict(map=tex["iris"], roughness=0.30, vertex=False, clearcoat=(1.0, 0.07), env=1.0),
         lids=dict(roughness=0.5, double=True),
-        feet=dict(map=tex["scales"], normal=tex["scales_normal"], normal_scale=0.55, roughness=0.44, double=True,
+        feet=dict(map=tex["scales"], normal=tex["scales_normal"], normal_scale=1.0, roughness=0.50, double=True,
                   repeat=True),
         talons=dict(roughness=0.22, double=True, clearcoat=(0.6, 0.1)),
     )
@@ -63,9 +63,9 @@ def build(verbose=True):
     say("wings")
     plumage.extend(W.tail())
     plumage.extend(W.trousers())
-    greyer(plumage, 0.12)
+    greyer(plumage, 0.24)
     core = B.core(loft, colour)
-    greyer(core, 0.10)
+    greyer(core, 0.20)
     up, low = P.beak(loft)
     up_map, up_rough = P.beak_textures(True)
     low_map, low_rough = P.beak_textures(False)

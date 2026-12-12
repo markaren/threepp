@@ -5,12 +5,10 @@ The last pose is the take-off's first. Landing.pose(t) poses the rig.
 from __future__ import annotations
 
 import numpy as np
-from scipy.interpolate import PchipInterpolator
-
 import flight as FL
 import takeoff as TO
 from rig import J, from_trunk, slerp
-from takeoff import LEGS, ease
+from takeoff import LEGS, ease, path
 
 LENGTH = 6.0  # s
 BRAKE = 2.15  # the first braking stroke starts, wings up
@@ -26,7 +24,7 @@ def brake(phase):
     """A back-pedalling stroke: with the trunk upright, down in body terms is forward in the world."""
     base = FL.beat(phase)
     a = 2 * np.pi * (phase % 1.0)
-    c, down, rise = np.cos(a), max(np.sin(a), 0.0) ** 1.4, max(-np.sin(a), 0.0) ** 1.4
+    c, down, rise = np.cos(a), FL.half(np.sin(a)), FL.half(-np.sin(a))
     base.update(shoulder=(-19 + 8 * down, 3 - 12 * down + 6 * rise, 16 + 33 * c),
                 elbow=(0.0, -6 * rise, 5 * np.cos(a - 0.5)),
                 wrist=(0.0, 13 * rise - 5, 5 + 7 * down - 14 * rise),
@@ -38,9 +36,9 @@ class Landing:
     def __init__(self, takeoff):
         self.to = takeoff
         t = [k[0] for k in TRUNK]
-        self.angle = PchipInterpolator(t, [takeoff.tip if k[1] is None else k[1] for k in TRUNK])
-        self.rise = PchipInterpolator(t, [k[2] for k in TRUNK])
-        self.run = PchipInterpolator(t, [k[3] for k in TRUNK])
+        self.angle = path(t, [takeoff.tip if k[1] is None else k[1] for k in TRUNK])
+        self.rise = path(t, [k[2] for k in TRUNK], 0.045)      # a landing is allowed some thump
+        self.run = path(t, [k[3] for k in TRUNK], 0.045)
         R_touch, p_touch = self.root(TOUCH)
         # held this way relative to the trunk, the feet arrive exactly on the grip
         self.reach = {foot: takeoff.planted(foot, R_touch, p_touch) for _, foot in LEGS}
@@ -55,8 +53,9 @@ class Landing:
         cruise = FL.mix(cruise, FL.GLIDE, glide)
         if t < 3.15:
             braking = brake((t - BRAKE) / 0.50)
-        elif t < 3.65:  # one more stroke to catch its balance
-            braking = brake((t - 3.15) / 0.50)
+        elif t < 3.66:  # one more stroke to catch its balance, coming to rest with the wings up
+            u = (t - 3.15) / 0.51
+            braking = brake(1.02 * (u ** 3 - 2 * u ** 2 + u) + 3 * u ** 2 - 2 * u ** 3)
         else:
             braking = brake(0.0)
         return FL.mix(cruise, braking, ease(1.98, 2.28, t))
@@ -119,6 +118,11 @@ class Landing:
             if t < TOUCH:
                 held_R, held_T = self.reach[foot]
                 R[foot], T[foot] = slerp(np.eye(3), held_R, out), held_T * out
+                # the talons reach the rock a moment ahead of the body's weight
+                grab = ease(TOUCH - 0.16, TOUCH, t)
+                if grab > 0:
+                    on_R, on_T = to.planted(foot, R_root, p_root)
+                    R[foot], T[foot] = slerp(R[foot], on_R, grab), T[foot] * (1 - grab) + on_T * grab
             else:
                 R[foot], T[foot] = to.planted(foot, R_root, p_root)
             to.thigh(R, T, R_root, p_root, thigh, foot, 1 - out)

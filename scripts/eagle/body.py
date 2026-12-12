@@ -6,7 +6,7 @@ Head parts are written in head coordinates (x left, y up, z to the bill), origin
 from __future__ import annotations
 
 import numpy as np
-from scipy.interpolate import PchipInterpolator
+from scipy.interpolate import LinearNDInterpolator, PchipInterpolator
 from scipy.ndimage import gaussian_filter1d
 
 import feathers as F
@@ -16,8 +16,8 @@ EYE_X = 0.0258  # eye centres in head coordinates: (+-EYE_X, 0, 0)
 
 # z, y, rx, ry dorsal, ry ventral, x offset (head turn)
 PERCH = [
-    (0.1715, 0.4490, 0.0172, 0.0236, 0.0245, 0.0110),  # 0 face, wrapping the beak root
-    (0.1655, 0.4505, 0.0250, 0.0290, 0.0305, 0.0102),
+    (0.2010, 0.4530, 0.0100, 0.0165, 0.0165, 0.0158),  # 0 the face funnels into the bill
+    (0.1800, 0.4500, 0.0212, 0.0250, 0.0275, 0.0125),  # 1 the lores: bill and eye stand well apart
     (0.1555, 0.4515, 0.0316, 0.0325, 0.0352, 0.0088),  # 2 eye
     (0.1260, 0.4455, 0.0374, 0.0357, 0.0460, 0.0042),  # 3 back of skull
     (0.0975, 0.4210, 0.0425, 0.0408, 0.0540, 0.0012),  # 4 nape
@@ -33,8 +33,8 @@ PERCH = [
 
 # the same bird stretched out level for flight (same stations as PERCH)
 FLIGHT = [
-    (0.3800, 0.0300, 0.0172, 0.0236, 0.0245, 0.0),
-    (0.3740, 0.0314, 0.0250, 0.0290, 0.0305, 0.0),
+    (0.4095, 0.0347, 0.0100, 0.0165, 0.0165, 0.0),
+    (0.3885, 0.0313, 0.0212, 0.0250, 0.0275, 0.0),
     (0.3640, 0.0325, 0.0316, 0.0325, 0.0352, 0.0),
     (0.3345, 0.0290, 0.0366, 0.0350, 0.0430, 0.0),
     (0.3030, 0.0210, 0.0385, 0.0378, 0.0465, 0.0),
@@ -120,15 +120,17 @@ class Loft:
         near = (np.asarray(s) < self.keys[4]) & (np.abs(x) > 0.008)
         side = np.sign(x) * smoothstep(0.008, 0.022, np.abs(x))
         d_eye = np.hypot(z - 0.0005, (y - 0.0) * 1.08)
-        socket = -0.0045 * np.exp(-(d_eye / 0.0098) ** 4)
-        brow = 0.0078 * np.exp(-((((z - 0.0005) / 0.0180) ** 2 + ((y - 0.0112) / 0.0048) ** 2) ** 2))
-        lore = -0.0022 * np.exp(-(((z - 0.019) / 0.012) ** 2 + ((y + 0.001) / 0.0095) ** 2))
+        socket = -0.0050 * np.exp(-(d_eye / 0.0114) ** 4)
+        # the shelf over the eye runs down toward the bill: it is what makes an eagle scowl
+        over = y - (0.0115 - 0.15 * (z - 0.002))
+        brow = 0.0092 * np.exp(-((((z - 0.005) / 0.0230) ** 2 + (over / 0.0046) ** 2) ** 2))
+        lore = -0.0030 * np.exp(-(((z - 0.025) / 0.014) ** 2 + ((y + 0.001) / 0.0095) ** 2))
         cheek = 0.0016 * np.exp(-(((z + 0.008) / 0.016) ** 2 + ((y + 0.018) / 0.010) ** 2))
         push = np.where(near, (socket + brow + lore + cheek) * side, 0.0)
         # the brow also hangs a little over the eye
-        drop = np.where(near, -0.0022 * np.exp(-(((z + 0.001) / 0.014) ** 2 + ((y - 0.0105) / 0.004) ** 2))
+        drop = np.where(near, -0.0042 * np.exp(-(((z - 0.004) / 0.019) ** 2 + (over / 0.0044) ** 2))
                         * np.abs(side), 0.0)
-        notch = np.where(near, -0.0050 * np.exp(-((y + 0.0175) / 0.0065) ** 2) * smoothstep(0.004, 0.015, z), 0.0)
+        notch = np.where(near, -0.0050 * np.exp(-((y + 0.0175) / 0.0065) ** 2) * smoothstep(0.028, 0.040, z), 0.0)
         return p + push[..., None] * self.R[0] + drop[..., None] * self.R[1] + notch[..., None] * self.R[2]
 
     def point(self, s, th):
@@ -148,9 +150,9 @@ class Loft:
 
 # ------------------------------------------------------------------ colour
 # per control point: ventral and dorsal sRGB
-VENTRAL = [(178, 152, 112), (192, 166, 124), (200, 174, 132), (198, 172, 132), (176, 148, 110), (148, 118, 86),
+VENTRAL = [(206, 194, 170), (206, 192, 166), (204, 188, 160), (198, 180, 150), (176, 154, 122), (148, 121, 92),
            (116, 90, 66), (88, 66, 48), (66, 48, 35), (56, 41, 31), (54, 40, 30), (54, 40, 30)]
-DORSAL = [(142, 116, 84), (154, 128, 94), (160, 134, 100), (168, 143, 108), (166, 140, 106), (138, 112, 84),
+DORSAL = [(168, 152, 126), (170, 152, 124), (170, 150, 122), (172, 150, 120), (166, 142, 112), (138, 114, 88),
           (108, 85, 64), (92, 72, 55), (82, 64, 50), (80, 62, 48), (82, 64, 49), (84, 66, 50)]
 
 
@@ -180,9 +182,10 @@ def core(loft, colour):
     y, z = q[..., 1], q[..., 2]
     head = S < loft.keys[3]
     # bare skin of the lores and round the eye
-    bare = np.exp(-((((z - 0.016) / 0.020) ** 2 + ((y + 0.001) / 0.0125) ** 2) ** 2))
-    bare = np.maximum(bare, np.exp(-(np.hypot(z, y) / 0.0112) ** 4)) * head
-    skin = lin(178, 158, 108) * (1 + 0.22 * noise(P, 0.0016, 3))[..., None]
+    bare = np.exp(-((((z - 0.026) / 0.020) ** 2 + ((y + 0.001) / 0.0125) ** 2) ** 2))
+    bare = np.maximum(bare, np.exp(-(np.hypot(z, y) / 0.0128) ** 4)) * head
+    skin = lin(150, 138, 108) * (1 + 0.22 * noise(P, 0.0016, 3))[..., None]
+    skin = skin * (1 - 0.72 * smoothstep(0.004, 0.009, y))[..., None]          # in the shade of the brow
     C = C * (1 - bare[..., None]) + skin * bare[..., None]
     # close the two ends
     _, f0, _, _ = loft.frame(np.array(0.0))
@@ -216,6 +219,12 @@ def inside(poly, z, y):
         cross = (y0 > y) != (y1 > y)
         hit ^= cross & (z < z0 + (z1 - z0) * (y - y0) / (y1 - y0 + 1e-12))
     return hit
+
+
+def gape_y(z):
+    """Height of the mouth line in head coordinates: from under the eye forward to the bill."""
+    return np.interp(z, (-0.0090, 0.0015, 0.012, 0.024, 0.034, 0.040, 0.046, 0.052),
+                     (-0.0262, -0.0238, -0.0203, -0.0162, -0.0125, -0.0105, -0.0090, -0.0078))
 
 
 def layout(loft, seed=11):
@@ -267,13 +276,15 @@ def layout(loft, seed=11):
     q = loft.to_head(loft.point(a["s"], a["th"]))
     x, y, z = q[:, 0], q[:, 1], q[:, 2]
     head = a["s"] < loft.keys[3]
-    eye = head & (np.hypot(z - 0.0015, (y + 0.0004) * 1.1) < 0.0108) & (np.abs(x) > 0.012)
-    lore = head & (((z - 0.020) / 0.015) ** 2 + ((y + 0.002) / 0.0115) ** 2 < 1.0) & (np.abs(x) > 0.006)
-    a = {k: v[~(eye | lore)] for k, v in a.items()}
+    eye = head & (np.hypot(z - 0.0015, (y + 0.0004) * 1.1) < 0.0122) & (np.abs(x) > 0.012)
+    lore = head & (((z - 0.027) / 0.017) ** 2 + ((y + 0.001) / 0.0105) ** 2 < 1.0) & (np.abs(x) > 0.006)
+    mouth = head & (z > 0.0) & (np.abs(y - gape_y(z)) < 0.0042) & (np.abs(x) > 0.004)
+    a = {k: v[~(eye | lore | mouth)] for k, v in a.items()}
     # feathers that start close behind the eye must not reach across it
     q = loft.to_head(loft.point(a["s"], a["th"]))
-    a["L"] = np.where((a["s"] < loft.keys[3]) & (q[:, 2] > 0.004) & (np.abs(q[:, 1]) < 0.02),
-                      np.minimum(a["L"], 0.010), a["L"])
+    front = (a["s"] < loft.keys[3]) & (q[:, 2] > 0.004)
+    a["L"] = np.where(front & (np.abs(q[:, 1]) < 0.02), np.minimum(a["L"], 0.010), a["L"])
+    a["L"] = np.where(front & (np.abs(q[:, 1] - gape_y(q[:, 2]) - 0.004) < 0.007), np.minimum(a["L"], 0.0065), a["L"])
     return a
 
 
@@ -299,6 +310,7 @@ def cards(loft, colour, a, tuck=None):
     out = a["sink"][:, None] + a["lift"][:, None] * a["L"][:, None] * u[None, :] ** 1.5
     spine = Q + N * out[..., None]
     col = colour(a["s"] + a["L"] * 0.5, a["th"], P0) * a["tone"][:, None]
+    col = col * np.where(a["kind"] == "hackle", 1.22, 1.08)[:, None]          # their tiles darken toward the root
 
     b = Builder()
     grow = smoothstep(0.0, 0.35, u) * 0.35 + 0.65
@@ -312,6 +324,16 @@ def plumage(loft, colour, seed=11, hidden=None):
     a = layout(loft, seed)
     covered = under_folded_wing(loft, a) if hidden is None else hidden(loft.point(a["s"], a["th"]))
     return cards(loft, colour, {k: v[~covered] for k, v in a.items()})
+
+
+def true_skin(loft):
+    """(side, y, z) -> the skin's sideways position with brows, lores and cheeks, in head coordinates."""
+    S, T = np.meshgrid(np.linspace(0.0, loft.eye_s + 0.03, 90), np.linspace(-1.5, 1.4, 90), indexing="ij")
+    f = {}
+    for sx in (1, -1):
+        q = loft.to_head(loft.point(S, T if sx > 0 else np.pi - T)).reshape(-1, 3)
+        f[sx] = LinearNDInterpolator(q[:, 1:], q[:, 0])
+    return lambda sx, y, z: f[sx](np.stack(np.broadcast_arrays(y, z), -1))
 
 
 def skin_x(loft, sx, y, z):
@@ -328,21 +350,36 @@ def bristles(loft, seed=3):
     """Fine bristles over the bare lores and a fringe that laps the root of the bill."""
     rng = np.random.default_rng(seed)
     b = Builder()
-    for sx in (1, -1):
-        for _ in range(170):
-            z, y = rng.uniform(0.007, 0.018), rng.uniform(-0.012, 0.012)
-            x = skin_x(loft, sx, y, z)
-            if x is None:
-                continue
-            L = rng.uniform(0.005, 0.009)
-            d = norm((sx * rng.uniform(0.05, 0.35), rng.uniform(-0.40, 0.15), rng.uniform(0.5, 1.0)))
-            spine = loft.to_world(np.array((x - sx * 0.0004, y, z)) + d * np.linspace(0, L, 4)[:, None])
-            F.card(b, spine, np.tile(norm((sx, 0.2, 0.2)) @ loft.R, (4, 1)), 0.00036, "hackle",
-                   lin(150, 130, 94) * rng.uniform(0.7, 1.35), camber=0.0, nv=3)
+    # fine down over the lores, round the eye and along the brow, laid on the skin as it is shaped there
+    n = 9000
+    s = loft.eye_s + np.where(rng.random(n) < 0.22, rng.uniform(-0.0475, -0.034, n), rng.uniform(-0.047, 0.022, n))
+    th = np.where(rng.random(n) < 0.5, 0.0, np.pi) + rng.uniform(-0.85, 1.05, n)
+    th = np.where(np.cos(th) < 0, np.pi - (th - np.pi), th)
+    s = np.maximum(s, 0.0005)
+    P0, N0 = loft.point(s, th), loft.normal(s, th)
+    q = loft.to_head(P0)
+    z, y = q[:, 2], q[:, 1]
+    gap = np.hypot(z - 0.0012, y * 1.04) - 0.0117
+    keep = (gap > np.where(y > 0.0062, -0.0034, 0.0)) & (y > gape_y(z) + 0.0030) & (y < 0.0235) & (np.abs(q[:, 0]) > 0.006)
+    fwd = loft.R[2]
+    for i in np.nonzero(keep)[0]:
+        sx = np.sign(q[i, 0])
+        lore = smoothstep(0.004, 0.016, z[i]) * smoothstep(0.0125, 0.0070, y[i] + 0.13 * z[i])
+        dark = rng.random() < 0.05
+        L = rng.uniform(0.0050, 0.0090) * float(np.clip(0.35 + gap[i] / 0.009, 0.35, 1.0))
+        away = np.array((0.0, y[i], z[i])) / max(np.hypot(y[i], z[i]), 1e-6)     # off the eye, then back along the head
+        near = float(np.exp(-(gap[i] / 0.004) ** 2)) * 0.8
+        t = away @ loft.R * near + fwd * -(1 - 0.55 * near) - loft.R[1] * rng.uniform(0.0, 0.30)
+        t = norm(t - N0[i] * (t @ N0[i]) + N0[i] * rng.uniform(0.03, 0.16) + rng.normal(0, 0.10, 3))
+        pale = lin(214, 206, 186) * lore + lin(186, 170, 142) * (1 - lore)
+        tone = lin(96, 82, 64) if dark else pale * (0.78 + 0.34 * smoothstep(-0.02, 0.012, -y[i]))
+        F.card(b, P0[i] + N0[i] * 0.0002 + t * np.linspace(0, L, 4)[:, None], np.tile(N0[i], (4, 1)),
+               0.00035 if dark else rng.uniform(0.0007, 0.0011), "hackle", tone * rng.uniform(0.72, 1.15), camber=0.1, nv=3)
     # small feathers lapping over the corner of the mouth
     for sx in (1, -1):
         for _ in range(70):
-            z, y = rng.uniform(-0.008, 0.011), rng.uniform(-0.0170, -0.0115)
+            z = rng.uniform(-0.010, 0.034)
+            y = gape_y(z) - rng.uniform(0.0036, 0.0085)
             x = skin_x(loft, sx, y, z)
             if x is None:
                 continue
@@ -351,16 +388,33 @@ def bristles(loft, seed=3):
             spine = loft.to_world(np.array((x + sx * 0.0006, y, z)) + d * np.linspace(0, L, 4)[:, None])
             F.card(b, spine, np.tile(norm((sx, 0.15, 0.0)) @ loft.R, (4, 1)), 0.0011, "hackle",
                    lin(184, 158, 116) * rng.uniform(0.75, 1.15), camber=0.1, nv=3)
+    # the corners of the mouth run out under the cheek: feathers lap them from both sides, more and more toward the end
+    n = 9000
+    s = loft.eye_s + rng.uniform(-0.036, 0.018, n)
+    left = rng.random(n) < 0.5
+    th = np.where(left, 0.0, np.pi) + np.where(left, 1, -1) * rng.uniform(-1.35, -0.25, n)
+    P0, N0 = loft.point(s, th), loft.normal(s, th)
+    q = loft.to_head(P0)
+    z, y = q[:, 2], q[:, 1]
+    off = y - gape_y(z)
+    bare = 0.0036 * smoothstep(0.001, 0.016, z)               # half height of the skin left showing
+    keep = (np.abs(off) > bare) & (np.abs(off) < bare + 0.0042) & (z > -0.016) & (z < 0.033)
+    for i in np.nonzero(keep)[0]:
+        L = rng.uniform(0.0050, 0.0095) * (1 - 0.35 * smoothstep(0.004, 0.02, z[i]))
+        t = -loft.R[2] - loft.R[1] * (0.30 + 0.16 * np.sign(off[i]) * rng.random())
+        t = norm(t - N0[i] * (t @ N0[i]) + N0[i] * rng.uniform(0.02, 0.10) + rng.normal(0, 0.07, 3))
+        F.card(b, P0[i] + N0[i] * 0.0013 + t * np.linspace(0, L, 4)[:, None], np.tile(N0[i], (4, 1)),
+               rng.uniform(0.0008, 0.0013), "hackle", lin(204, 190, 164) * rng.uniform(0.62, 1.12), camber=0.15, nv=3)
     # the fringe where feathers meet the bill
-    n = 420
-    s = rng.uniform(0.0015, 0.0075, n)
+    n = 560
+    s = rng.uniform(0.0055, 0.0125, n)
     th = rng.uniform(0, 2 * np.pi, n)
     base = loft.point(s, th)
     N = loft.normal(s, th)
     f = loft.R[2]
     for i in range(n):
         L = rng.uniform(0.0035, 0.0080)
-        forward = rng.random() < 0.28
+        forward = rng.random() < 0.04
         d = f * (0.8 if forward else -1.0) + N[i] * rng.uniform(0.02, 0.12)
         d = norm(d + rng.normal(0, 0.12, 3))
         spine = base[i] + N[i] * 0.0004 + d * np.linspace(0, L, 4)[:, None]
