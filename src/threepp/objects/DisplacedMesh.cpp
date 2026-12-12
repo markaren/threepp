@@ -465,7 +465,27 @@ namespace threepp {
         });
     }
 
-    float DisplacedMesh::heightAt(float worldX, float worldZ, uint32_t cascadeMask) const {
+    void DisplacedMesh::sampleDisplacements(const float* restX, const float* restZ, float* out, size_t count,
+                                            uint32_t cascadeMask) const {
+        if (standIn) {
+            std::vector<float> heights(count);
+            standIn->sampleHeights(restX, restZ, heights.data(), count);
+            for (size_t i = 0; i < count; ++i) {
+                out[3 * i] = out[3 * i + 2] = 0.f;
+                out[3 * i + 1] = heights[i];
+            }
+            return;
+        }
+        wantsHeightReadback = true;
+        ThreadPool::shared().parallelFor(0, static_cast<int>(count), [&](int i) {
+            float d[2] = {0.f, 0.f};
+            out[3 * i + 1] = heightAt(restX[i], restZ[i], cascadeMask, d);
+            out[3 * i]     = d[0];
+            out[3 * i + 2] = d[1];
+        });
+    }
+
+    float DisplacedMesh::heightAt(float worldX, float worldZ, uint32_t cascadeMask, float* carried) const {
         // World-space horizontal displacement D(q) of the selected cascades at
         // rest position q, choppiness applied. Under the Choppy Wave Model it
         // is the full displacement (choppiness 1); the shader's per-vertex
@@ -575,7 +595,11 @@ namespace threepp {
         // default choppiness, 14 at choppiness 1 on a steep (ak = 0.59) wave.
         float bestX = worldX;
         float bestZ = worldZ;
-        if (chop != 0.f) {
+        if (carried) {
+            const Vec2f d = displacement(worldX, worldZ);
+            carried[0] = d.x;
+            carried[1] = d.y;
+        } else if (chop != 0.f) {
             constexpr int kMaxIterations = 16;
             constexpr float kTolerance = 1e-3f;// metres
             float qx = worldX;

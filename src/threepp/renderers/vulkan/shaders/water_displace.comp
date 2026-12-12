@@ -894,6 +894,29 @@ void main() {
         }
     }
 
+    // An open boat pushes the sea aside. In every section across her the surface opens from its middle to her planking,
+    // x -> sqrt(x^2 + b^2), b her half breadth where the water stands on her there (less of it low on her side, and off to
+    // one side of her keel when she heels): all of it at her side, next to nothing a few beams off. As she goes through it
+    // the water parts at her stem, slides aft along her side and closes behind her, with the foam that lies on it
+    // (drawnD: the foam's own place is taken from where the water is drawn).
+    for (uint k = 0u; k < pc.hullCount; ++k) {
+        const OceanHull hu = hulls.h[k];
+        if (hu.flare < 0.0) continue;
+        const float dx = outPos.x - hu.centerX, dz = outPos.z - hu.centerZ;
+        const float lX = hu.cosYaw * dx - hu.sinYaw * dz;
+        const float lZ = hu.sinYaw * dx + hu.cosYaw * dz;
+        const float u  = lZ / hu.halfLength, rest1 = 1.0 - u * u;
+        if (rest1 <= 0.0 || abs(lX) > 12.0 * hu.halfBeam) continue;
+        const float b  = hu.halfBeam * (lZ >= 0.0 ? pow(rest1, hu.bowPower) : 1.0 - (1.0 - hu.sternBeam) * u * u);
+        const float lean = tan(clamp(hu.roll, -1.0, 1.0));
+        const float up = clamp(outPos.y - (hu.centerY + tan(clamp(hu.pitch, -1.0, 1.0)) * lZ + lean * lX), -1.0, 1.0);
+        const float bw = max(b + hullFlare(hu, up), 0.0), x = lX + lean * up;
+        const float by = (sqrt(x * x + bw * bw) - abs(x)) * (1.0 - smoothstep(8.0, 12.0, abs(lX) / hu.halfBeam));
+        const vec2  go = vec2(hu.cosYaw, -hu.sinYaw) * (x < 0.0 ? -by : by);
+        outPos.xz += go;
+        drawnD    += go;
+    }
+
     // An open boat (HullExclusion::open): what is inside her planking, where everything above has put it, stands no
     // higher than a hand's breadths under her waterline (at it, its edge would show through her side where a crest runs
     // away from under her), and what is beside her no higher than her rail. Her half breadth is the footprint's

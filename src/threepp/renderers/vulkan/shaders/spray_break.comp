@@ -46,7 +46,7 @@ void main() {
             w = m * smoothstep(-0.1, 0.35, p.y) * (0.35 + 1.5 * smoothstep(0.4, 3.0, p.y));
             for (uint k = 0u; k < G.sea3.y; ++k) {
                 const vec4 a = G.hull[3u * k], b = G.hull[3u * k + 1u], c = G.hull[3u * k + 2u];
-                w *= hullLocal(OceanHull(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y, c.z, c.w, 0.0), q).z;
+                w *= hullLocal(OceanHull(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y, c.z, c.w, 0.0), q + p.xz).z;
             }
             // Fewer, larger parcels with distance: the drawn detail is the pixel's, not the sea's.
             const vec3  x = vec3(q.x + p.x, p.y, q.y + p.z) + G.seaAt.xyz;

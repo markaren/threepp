@@ -2703,6 +2703,10 @@ class DisplacedMesh(Mesh):
         """
         Combined wave height (m) at a world XZ. cascade_mask selects cascades (bit i = cascade i). Returns 0 until a Vulkan render() has run.
         """
+    def sample_displacements(self, rest_x: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], rest_z: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], cascade_mask: typing.SupportsInt | typing.SupportsIndex = 7) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        Where the waves have carried the water that lies at rest at each point: an N x 3 float32 array of (dx, height, dz) in metres, so it is now at (rest_x + dx, height, rest_z + dz). sample_heights asks what is at a place; this follows the same water, as the foam on it does. 0 until a Vulkan render() has run.
+        """
     def sample_heights(self, world_x: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], world_z: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], cascade_mask: typing.SupportsInt | typing.SupportsIndex = 7) -> numpy.typing.NDArray[numpy.float32]:
         """
         sample_height at many points in one call: world_x and world_z are 1-D arrays of one length, and the result is a float32 array of the heights (m), each exactly what sample_height returns at its point. The points are shared out over threepp's thread pool, so a hull's or a fleet's points cost one call instead of one each.

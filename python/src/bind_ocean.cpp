@@ -489,6 +489,22 @@ namespace threepp_py {
                         "at its point. The points are shared out over threepp's thread pool, so a hull's or a fleet's "
                         "points cost one call instead of one each.")
                 .def(
+                        "sample_displacements",
+                        [](const DisplacedMesh& o, py::array_t<float, py::array::c_style | py::array::forcecast> x,
+                           py::array_t<float, py::array::c_style | py::array::forcecast> z, uint32_t cascadeMask) {
+                            if (x.ndim() != 1 || z.ndim() != 1 || x.shape(0) != z.shape(0))
+                                throw py::value_error("sample_displacements: rest_x and rest_z must be 1-D arrays of one length");
+                            const auto n = static_cast<size_t>(x.shape(0));
+                            py::array_t<float> out({static_cast<py::ssize_t>(n), py::ssize_t{3}});
+                            o.sampleDisplacements(x.data(), z.data(), out.mutable_data(), n, cascadeMask);
+                            return out;
+                        },
+                        py::arg("rest_x"), py::arg("rest_z"), py::arg("cascade_mask") = 0b111u,
+                        "Where the waves have carried the water that lies at rest at each point: an N x 3 float32 array "
+                        "of (dx, height, dz) in metres, so it is now at (rest_x + dx, height, rest_z + dz). sample_heights "
+                        "asks what is at a place; this follows the same water, as the foam on it does. 0 until a Vulkan "
+                        "render() has run.")
+                .def(
                         "set_wave_climate",
                         [](DisplacedMesh& o, py::array_t<float, py::array::c_style | py::array::forcecast> a,
                            float originX, float originZ, float sizeX, float sizeZ) {

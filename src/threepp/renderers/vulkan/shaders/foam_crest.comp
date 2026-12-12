@@ -278,7 +278,8 @@ void main() {
     float hullFade = 1.0;
     if (pc.hullCount > 0u) {
         OceanHullBuf hulls = OceanHullBuf(pc.hullAddr);
-        for (uint k = 0u; k < pc.hullCount; ++k) hullFade *= hullLocal(hulls.h[k], q).z;
+        // (an open boat's sea is not flattened: it parts for her, and keeps its foam)
+        for (uint k = 0u; k < pc.hullCount; ++k) if (hulls.h[k].flare < 0.0) hullFade *= hullLocal(hulls.h[k], q).z;
     }
 
     // The measure is the drawn

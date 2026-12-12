@@ -390,6 +390,8 @@ namespace threepp {
             // high her rail is over it amidships (it sweeps up to her ends):
             // beside her no crest stands higher, as it would come down on deck
             // in a curtain; what would have is spray by then. 0 = no limit.
+            // She pushes the sea aside: the surface parts at her stem, slides aft
+            // along her planking and closes behind her, and its foam goes with it.
             bool  open       = false;
             float flare      = 0.f;
             float freeboard  = 0.f;
@@ -978,12 +980,26 @@ namespace threepp {
         void sampleHeights(const float* x, const float* z, float* out, size_t count,
                            uint32_t cascadeMask = 0b111u) const;
 
+        // Where the waves have carried the water that lies at rest at
+        // (restX, restZ): out[3 i ..] its displacement (dx, height, dz), m, so
+        // it is now at (restX + dx, height, restZ + dz). The other way round
+        // from sampleHeights, which asks what is at a place: here one follows
+        // the same water. Foam lies on it, so what drifts (a raft, a hull that
+        // is let go) keeps its place among the foam when it is moved as the
+        // water at its own rest point is. Same mirror, same latency. Where a
+        // stand-in draws the sea (GL) the displacement is 0 and the height is
+        // the height there.
+        void sampleDisplacements(const float* restX, const float* restZ, float* out, size_t count,
+                                 uint32_t cascadeMask = 0b111u) const;
+
     private:
         WaveClimate waveClimate_;
 
         // sampleHeight's work at one point, without its opt-in write, so
-        // that sampleHeights can run it from several threads at once.
-        [[nodiscard]] float heightAt(float worldX, float worldZ, uint32_t cascadeMask) const;
+        // that sampleHeights can run it from several threads at once. With
+        // `carried` the point is a rest point: no search, and the
+        // displacement there (x, z) goes into it.
+        [[nodiscard]] float heightAt(float worldX, float worldZ, uint32_t cascadeMask, float* carried = nullptr) const;
     };
 
 }// namespace threepp

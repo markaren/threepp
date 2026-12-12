@@ -172,3 +172,35 @@ TEST_CASE("sampleHeights is sampleHeight at every point, bit for bit") {
     // No points: nothing written, nothing read.
     mesh->sampleHeights(nullptr, nullptr, nullptr, 0);
 }
+
+TEST_CASE("sampleDisplacements follows the water sampleHeight finds where it went") {
+    auto mesh = makeMesh();
+    mesh->params.choppiness = 0.6f;
+    fillGerstner(mesh->heightFields[0], 1.2);
+
+    std::vector<float> x, z;
+    for (int i = 0; i < 600; ++i) {
+        x.push_back(-60.f + 0.2f * float(i));
+        z.push_back(25.f * std::sin(0.05f * float(i)));
+    }
+    std::vector<float> d(3 * x.size(), -1.f);
+    mesh->sampleDisplacements(x.data(), z.data(), d.data(), x.size());
+
+    // The water at rest at q is drawn at q + D(q): looked up there, it is the same water, at the same height.
+    float worst = 0.f, most = 0.f;
+    for (size_t i = 0; i < x.size(); ++i) {
+        most  = std::max(most, std::hypot(d[3 * i], d[3 * i + 2]));
+        worst = std::max(worst, std::abs(mesh->sampleHeight(x[i] + d[3 * i], z[i] + d[3 * i + 2]) - d[3 * i + 1]));
+    }
+    CHECK(most > 0.3f);// it does go somewhere
+    CHECK(worst < 5e-3f);
+
+    // No choppiness: the water only goes up and down.
+    mesh->params.cwm = false;// the Choppy Wave Model always draws choppiness 1
+    mesh->params.choppiness = 0.f;
+    mesh->sampleDisplacements(x.data(), z.data(), d.data(), x.size());
+    int moved = 0;
+    for (size_t i = 0; i < x.size(); ++i) moved += d[3 * i] != 0.f || d[3 * i + 2] != 0.f;
+    CHECK(moved == 0);
+    CHECK(d[1] == mesh->sampleHeight(x[0], z[0]));
+}

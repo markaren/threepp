@@ -355,7 +355,7 @@
             {
                 const float vl    = length(wV);
                 const vec2  along = vl > 1e-4 ? wV / vl : vec2(1.0, 0.0);
-                wakeRip = oceanWakeRipples(geoms[id - 1u].foamAddress, wPos,
+                wakeRip = oceanWakeRipples(geoms[id - 1u].foamAddress, wPos - gCrestDisp,
                                                      vec2(-along.y, along.x) * pixWorld,
                                                      along * min(pixAlong, 64.0 * pixWorld));
                 if (vl > 1e-4) wakeRip.xy = oceanWakeSeen(wakeRip.xy, along, abs(dot(Nmacro, V)));
@@ -642,7 +642,7 @@
             {
                 const float vl    = length(wV);
                 const vec2  along = vl > 1e-4 ? wV / vl : vec2(1.0, 0.0);
-                wakeRip = oceanWakeRipples(geoms[id - 1u].foamAddress, wPos,
+                wakeRip = oceanWakeRipples(geoms[id - 1u].foamAddress, wPos - gCrestDisp,
                                                      vec2(-along.y, along.x) * pixWorld,
                                                      along * min(pixAlong, 64.0 * pixWorld));
                 if (vl > 1e-4) wakeRip.xy = oceanWakeSeen(wakeRip.xy, along, abs(dot(Nmacro, V)));
