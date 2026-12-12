@@ -66,7 +66,7 @@ def main():
     scene = tp.Scene()
     scene.background = 0x8ab4d4
 
-    scene.add(tp.HemisphereLight(0xcfe8ff, 0x304020, 0.9))
+    scene.add(tp.HemisphereLight(0xcfe8ff, 0x5a6040, 2.6))
     sun = tp.DirectionalLight(0xfff5e0, 3.5)
     sun.position.set(8, 14, 6)
     sun.cast_shadow = True
