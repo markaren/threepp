@@ -87,7 +87,7 @@ float Plane::distanceToSphere(const Sphere& sphere) const {
 
 void Plane::projectPoint(const Vector3& point, Vector3& target) const {
 
-    target.copy(point).addScaledVector(this->normal, this->distanceToPoint(point));
+    target.copy(point).addScaledVector(this->normal, -this->distanceToPoint(point));
 }
 
 void Plane::intersectLine(const Line3& line, Vector3& target) const {
@@ -103,7 +103,7 @@ void Plane::intersectLine(const Line3& line, Vector3& target) const {
         // line is coplanar, return origin
         if (this->distanceToPoint(line.start()) == 0) {
 
-            target.copy(line.end());
+            target.copy(line.start());
         }
 
         // Unsure if this is the correct method to handle this case.
