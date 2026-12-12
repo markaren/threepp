@@ -9606,11 +9606,15 @@ int EditorApp::runSelfTest() {
                           << mesh->stats.fuseMs << " ms, mesh " << mesh->stats.meshMs << " ms"
                           << std::endl;
             }
-            const double rest = ball->position.y;
+            // The body falls in the scene Play runs on, which is a copy (PlayCopy):
+            // `ball` is the authored node and keeps its drop height. The rock
+            // above is read directly because a splat cloud is lent, not copied.
+            const auto* played = findByUuid(document_.scene(), ball->uuid);
+            const double rest = played ? played->position.y : 0.0;
             std::cout << "[selftest] ball rests at y " << rest << " (plane " << meanY
                       << " + r 0.15 -> err " << std::abs(rest - (meanY + 0.15))
                       << ", voxel 0.05)" << std::endl;
-            check(verts > 0 && std::abs(rest - (meanY + 0.15)) < 0.05,
+            check(played && verts > 0 && std::abs(rest - (meanY + 0.15)) < 0.05,
                   "and a dropped ball rests on the baked scan, within a voxel");
             check(sessions_.splatSurfaces && sessions_.splatSurfaces->sensorSurfaces(),
                   "the sensor-only master is on while the surface plays");
