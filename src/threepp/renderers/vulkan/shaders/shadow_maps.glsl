@@ -62,12 +62,41 @@ vec2 smVogel(int i, int n, float phi) {
     return vec2(cos(t), sin(t)) * r;
 }
 
-float smPcf2D(sampler2DArrayShadow tex, float layer, vec2 uv, float ref, float radiusUv, float phi) {
+// dRef: how the reference depth changes per unit of uv (0: one depth for every tap).
+float smPcf2D(sampler2DArrayShadow tex, float layer, vec2 uv, float ref, vec2 dRef, float radiusUv, float phi) {
     float s = 0.0;
     for (int i = 0; i < 5; ++i) {
-        s += texture(tex, vec4(uv + smVogel(i, 5, phi) * radiusUv, layer, ref));
+        const vec2 o = smVogel(i, 5, phi) * radiusUv;
+        s += texture(tex, vec4(uv + o, layer, ref + dot(o, dRef)));
     }
     return s * 0.2;
+}
+
+// The GEOMETRIC normal of the surface smSunVis is asked about, for the taps of
+// a wide kernel: each then compares with the depth the surface itself has
+// there. One depth for all taps holds a lit plane clear of itself only while
+// the kernel stays within the normal offset, about 3 texels under a 45 degree
+// sun; a sun with a size (cascadeParams.z) goes past that, and the ground
+// shadowed itself in a grain. The shade sets it around its primary surface's
+// own lighting; vec3(0), everywhere else, keeps the one depth. Never the
+// shading normal: a normal map's slope is not the surface's.
+vec3 gSmPlaneN = vec3(0.0);
+// Whether the sun's kernel is wide enough to need it (the finest cascade's is the widest, in texels).
+bool smSunKernelWide() { return (smU.flags & 1u) != 0u && smU.cascadeParams[0].z > 2.0; }
+
+// That depth's change per unit of uv in cascade ci: the plane through the
+// receiver, over the light's frame (the rows of its orthographic matrix).
+vec2 smPlaneSlope(int ci) {
+    const float ndl = dot(gSmPlaneN, smU.sunDir);
+    if (dot(gSmPlaneN, gSmPlaneN) < 0.25) return vec2(0.0);
+    const mat4  m  = smU.cascadeVP[ci];
+    const vec3  rx = vec3(m[0][0], m[1][0], m[2][0]);
+    const vec3  ry = vec3(m[0][1], m[1][1], m[2][1]);
+    // No steeper than a plane 80 degrees from the sun: past that the sun gives
+    // it next to nothing, and the slope of a normal from depth runs away.
+    const float d  = (ndl < 0.0 ? -1.0 : 1.0) * max(abs(ndl), 0.17);
+    return vec2(-dot(gSmPlaneN, rx) / dot(rx, rx), dot(gSmPlaneN, ry) / dot(ry, ry)) *
+           (2.0 * smU.cascadeParams[ci].y / d);
 }
 
 // The sun (dir light 0). N: the surface normal for the receiver offset, or
@@ -110,7 +139,7 @@ float smSunVis(vec3 P, vec3 N, vec2 pixel) {
     // A point in a medium (the fog and shaft marches, a particle) takes one
     // hardware 2x2 tap: those march many jittered steps and blur by
     // themselves, and five taps a step cost the fog more than its rays did.
-    const float s = surface ? smPcf2D(smCascadeTex, float(ci), uv, ref,
+    const float s = surface ? smPcf2D(smCascadeTex, float(ci), uv, ref, smPlaneSlope(ci),
                                       max(smU.cascadeParams[ci].z, 0.0) / max(smU.cascadeMapSize, 1.0),
                                       smIgn(pixel) * 6.283185307)
                             : texture(smCascadeTex, vec4(uv, float(ci), ref));
@@ -139,7 +168,7 @@ float smLampVis(float slot, bool spot, vec3 P, vec3 N, vec3 lightPos, vec2 pixel
         const vec4  cb  = smU.spotVP[k] * vec4(Pb + toL * (texel / max(length(toL), 1e-4)), 1.0);
         const float ref = cb.z / cb.w - prm.x;
         const vec2  uv  = vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
-        return mix(1.0, smPcf2D(smSpotTex, float(k), uv, ref, prm.z / max(tx.w, 1.0), phi), prm.w);
+        return mix(1.0, smPcf2D(smSpotTex, float(k), uv, ref, vec2(0.0), prm.z / max(tx.w, 1.0), phi), prm.w);
     }
     // getPointShadow (three.js r186) on the cube array: the direction picks the
     // face in hardware, the depth is the largest |component| (the face's view

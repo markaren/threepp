@@ -748,6 +748,9 @@ void shadeMain() {
     // before anything is traced: ray hits shade with one lobe, as before.
     gCoatW = ccW; gCoatRough = ccRough; gCoatBase = ccBase;
     gHair = pm.hair; gHairT = hairStrand;// a hair card's lobes (evalLight), cleared with the coat
+    // The surface's plane for the sun's map (shadow_maps.glsl), cleared after its back-lit term.
+    if (kSM && !glassSkip && smSunKernelWide())
+        gSmPlaneN = (probesOn || aoOn) ? Ng : depthGeometricNormal(px, msSampleIdx, ndc, id, rasterPos, V, vec3(0.0));
     // A skin pixel's diffuse (evalLight's skinDiffuse), cleared with the coat too. The
     // blurred normal stays for the back-lit term below.
     vec3 skinNb = N;
@@ -837,6 +840,7 @@ void shadeMain() {
         const vec3 backEnv = sampleEnvDiffuse(-N);
         lit += pm.translucency * tCol * (tSum + backEnv * kTransAmbient);
     }
+    gSmPlaneN = vec3(0.0);// the points below are other surfaces'
 
     // ── Skin lit from behind (MaterialWithSkin) — RASTER PRIMARY ONLY ──────
     // A thin part (an ear, a nostril's wing) lets the light from behind it
