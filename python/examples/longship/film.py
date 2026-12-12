@@ -1,4 +1,4 @@
-"""The film: one voyage, seen from seven places.
+"""The film: one voyage, seen from eight places.
 
     python film.py                     # out/longship.mp4, 1920 x 1080 at 60
     python film.py --rough             # half the size, 30 a second
@@ -87,7 +87,11 @@ class Beside:
         a = math.pi / 2 - w.v.heading
         port, ahead = np.array([math.cos(a), 0, -math.sin(a)]), np.array([math.sin(a), 0, math.cos(a)])
         # (a little behind her in all she does: she moves in the picture, not the world behind her)
-        self.at = w.eagle.at.copy() if self.at is None else self.at + w.eagle.base_step + (w.eagle.at - self.at) * (1 - math.exp(-dt / 0.8))
+        if self.at is None:
+            self.at, self.way = w.eagle.at.copy(), w.eagle.way.copy()
+        self.way += (w.eagle.way - self.way) * (1 - math.exp(-dt / 0.6))
+        self.at += self.way * dt
+        self.at += (w.eagle.at - self.at) * (1 - math.exp(-dt / 0.7))
         k = ease(min(max(u, 0.0), 1.0))
         e, f = self.p[0] * (1 - k) + self.p[1] * k, self.p[2] * (1 - k) + self.p[3] * k
         put = lambda q: self.at + port * q[0] + np.array([0, q[1], 0]) + ahead * q[2]
@@ -98,12 +102,13 @@ class Beside:
 # of her, in metres. Last, how far the lens is opened: a little more where it is dark, a little less into the light, or
 # the cuts flash.
 SHOTS = [
-    (6.9, 5.4, Beside((4.4, -0.5, 2.4), (6.6, 2.2, 4.6), (0.0, 0.15, 0.0), (-2.2, -1.5, -1.6), 33, 42), 1.18),  # the eagle, and then the ship under her
+    (6.9, 5.4, Beside((3.9, -0.4, 2.2), (5.6, 2.0, 3.7), (-0.4, 0.2, 0.1), (-2.0, -1.7, -1.2), 34, 46), 1.18),  # the eagle, and then the ship under her
     (13.4, 4.6, Boat((78, 20, -30), (54, 12, -6), (-26, 6, 10), (-10, 5, 4), 40, 38, sway=0.3), 0.93),  # the lee shore, and her under it
-    (37.2, 4.2, Boat((21, 3.4, 15), (19, 3.4, 8), (-4, 4.2, 2), (-4, 4.4, 1), 42), 1.00),  # to windward, low
-    (57.2, 3.9, Aboard((1.25, 3.2, -9.3), (-0.35, 3.1, 6.0), 62), 1.07),  # at the helm
+    (43.4, 4.9, Boat((24, 3.6, 5), (23, 3.6, 1), (-2, 4.2, 0), (-2, 4.2, 0), 42), 1.00),  # to windward, low: a sea breaks on her bow
+    (66.7, 4.1, Aboard((1.25, 3.2, -9.3), (-0.35, 3.1, 6.0), 62), 1.07),  # at the helm as one comes aboard
+    (52.1, 4.6, Boat((15, 5.0, 17), (15, 5.0, 12), (-1, 2.4, 2), (-1, 2.4, 1), 50), 1.00),  # off her weather bow: thrown aside
     (73.2, 4.6, Boat((-25, 4.5, -5), (-24, 4.3, 0), (6, 4.6, 3.5), (6, 4.6, 4.5), 38), 0.80),  # the light behind her
-    (78.4, 4.0, Boat((-9.5, 2.8, 22.5), (-10.5, 2.8, 20), (0.5, 4.0, 4), (0.5, 4.0, 3), 44), 0.88),  # off her lee bow
+    (83.6, 4.4, Boat((-12.5, 3.0, 24.0), (-14, 3.0, 22), (0.2, 4.0, 4), (-0.5, 4.0, 4), 42), 0.88),  # off her lee bow, the blow beyond her
     (99.6, 5.8, Boat((13, 7, -28), (34, 19, -48), (-3, 3.5, 8), (-8, 4, 24), 42, 40, sway=0.3), 1.00),  # astern: away she goes
 ]
 
