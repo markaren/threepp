@@ -833,8 +833,8 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
 - `extras/fauna/` (`Flock`, bird flocks), `extras/conveyor/`.
 - `extras/pointcloud/` — `VoxelGrid`, marching cubes (`IsoMesh`), ICP registration.
 
-**Rendering extras** — `Ocean` (Vulkan: FFT water with foam), `ParticleField` (Vulkan: GPU
-particles), `SplatCloud` (Gaussian splats; `splats/` bakes a scan into a triangle surface), `Sky`,
+**Rendering extras** — `Ocean` (Vulkan: FFT water with foam), `ParticleField` (GPU
+particles; OpenGL draws the sprites of its emitters), `SplatCloud` (Gaussian splats; `splats/` bakes a scan into a triangle surface), `Sky`,
 `Water`, `Reflector`, `ParticleSystem`, `GrassMesh`, `DisplacedMesh`, `extras/effects/FireEffect`
 and `extras/environments/RoomEnvironment`.
 

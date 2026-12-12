@@ -1,8 +1,8 @@
 """ParticleField (weather fields) + the float/HDR texture that carries a sky.
 
-The field class exists on every build, but only the Vulkan backend draws it, so
-the render assertions skip on a GL-only build (or without a Vulkan GPU) the same
-way test_vulkan.py does.
+The field class exists on every build. The render assertions here are the Vulkan
+backend's, so they skip on a GL-only build (or without a Vulkan GPU) the same way
+test_vulkan.py does; what GL draws of a field is tests/renderers/gl/GLParticleField_test.
 """
 import math
 

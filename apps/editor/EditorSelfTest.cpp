@@ -4705,18 +4705,12 @@ int EditorApp::runSelfTest() {
         check(particles && particles->position.y > 1.f,
               "lifted to the top of one lifetime of fall");
 
-        // The Vulkan gate, asserted in BOTH directions: a GL session must build
-        // no field at all (and must not crash for not having one), a Vulkan
-        // session must build exactly one.
-        const bool previewable = particlePreviewAvailable();
-        check(particlePreviews_.size() == (previewable ? 1u : 0u),
-              previewable ? "a preview field is built on the Vulkan backend"
-                          : "no preview field is built on the OpenGL backend");
+        check(particlePreviews_.size() == 1u, "a preview field is built");
         check(particleDensityCount() == 1,
               "and its density volume is counted against the scene-wide budget");
 
-        // Selecting it shows the spawn slab — the only picture there is on GL,
-        // and the marker icon is the selection path since a field is unpickable.
+        // Selecting it shows the spawn slab; the marker icon is the selection
+        // path since a field is unpickable.
         selectObject(particlesNow(particlesUuid));
         step();
         check(particleHelper_ && particleHelper_->visible,
@@ -4744,12 +4738,9 @@ int EditorApp::runSelfTest() {
                       ParticleFieldConfig::read(*particlesNow(particlesUuid)) ==
                               ParticleFieldConfig::rain(),
               "a preset button replaces every field in one undo step");
-        if (previewable && !particlePreviews_.empty()) {
-            check(particlePreviews_.begin()->second.structuralKey != structuralBefore,
-                  "and a structural change rebuilds the preview field");
-        } else {
-            check(particlePreviews_.empty(), "with still no preview field on OpenGL");
-        }
+        check(!particlePreviews_.empty() &&
+                      particlePreviews_.begin()->second.structuralKey != structuralBefore,
+              "and a structural change rebuilds the preview field");
 
         commands_.undo();
         step();
@@ -4761,7 +4752,7 @@ int EditorApp::runSelfTest() {
         // A mutable edit must NOT rebuild: that is the whole point of the
         // two-tier split (a rebuild is a vkDeviceWaitIdle and a cleared TAA
         // history, and a slider drag must not pay it).
-        if (previewable && !particlePreviews_.empty()) {
+        if (!particlePreviews_.empty()) {
             const auto key = particlePreviews_.begin()->second.structuralKey;
             if (auto* live = particlesNow(particlesUuid)) {
                 auto config = ParticleFieldConfig::read(*live).value_or(ParticleFieldConfig{});
@@ -4809,41 +4800,31 @@ int EditorApp::runSelfTest() {
             check(sessions_.particles && sessions_.particles->emitterTime() > 0.4f,
                   "and runs its own deterministic clock from zero");
 
-            if (previewable) {
-                const auto* played = sessions_.particles->fieldFor(particlesUuid);
-                check(played != nullptr && fieldsInDocument() == 1,
-                      "a session field is built and added to the played scene");
-                check(played && played->emitterTime() > 0.4f,
-                      "with its emitter advanced by the session's clock");
-                // Placement is pushed in from the authored node, which is what
-                // makes the node's transform the emitter frame. The field's own
-                // matrix IS its world matrix (matrixAutoUpdate is off).
-                Vector3 nodeAt, fieldAt;
-                if (auto* live = particlesNow(particlesUuid)) live->getWorldPosition(nodeAt);
-                if (played) fieldAt.setFromMatrixPosition(*played->matrix);
-                check(played && fieldAt.distanceTo(nodeAt) < 1e-4f,
-                      "placed on the authored node it was built from");
-                check(!particlePreviews_.empty() &&
-                              particlePreviews_.begin()->second.field->liveCount() == 0,
-                      "and the edit-mode preview is parked while it plays");
-            } else {
-                check(sessions_.particles && sessions_.particles->liveFieldCount() == 0 &&
-                              fieldsInDocument() == 0,
-                      "no session field is built on the OpenGL backend");
-                check(particlePreviews_.empty() && particlesNow(particlesUuid) != nullptr,
-                      "and the scene it declined to draw plays on regardless");
-            }
+            const auto* played = sessions_.particles ? sessions_.particles->fieldFor(particlesUuid) : nullptr;
+            check(played != nullptr && fieldsInDocument() == 1,
+                  "a session field is built and added to the played scene");
+            check(played && played->emitterTime() > 0.4f,
+                  "with its emitter advanced by the session's clock");
+            // Placement is pushed in from the authored node, which is what
+            // makes the node's transform the emitter frame. The field's own
+            // matrix IS its world matrix (matrixAutoUpdate is off).
+            Vector3 nodeAt, fieldAt;
+            if (auto* live = particlesNow(particlesUuid)) live->getWorldPosition(nodeAt);
+            if (played) fieldAt.setFromMatrixPosition(*played->matrix);
+            check(played && fieldAt.distanceTo(nodeAt) < 1e-4f,
+                  "placed on the authored node it was built from");
+            check(!particlePreviews_.empty() &&
+                          particlePreviews_.begin()->second.field->liveCount() == 0,
+                  "and the edit-mode preview is parked while it plays");
 
             stopPlay();
             step();
             check(fieldsInDocument() == 0 &&
                           (!sessions_.particles || sessions_.particles->liveFieldCount() == 0),
                   "Stop takes the session's fields with the play copy");
-            if (previewable) {
-                check(!particlePreviews_.empty() &&
-                              particlePreviews_.begin()->second.field->liveCount() > 0,
-                      "and the preview un-parks where it left off");
-            }
+            check(!particlePreviews_.empty() &&
+                          particlePreviews_.begin()->second.field->liveCount() > 0,
+                  "and the preview un-parks where it left off");
         }
 
         // Save and reload: what the document carries is one userData string,

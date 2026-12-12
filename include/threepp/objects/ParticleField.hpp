@@ -14,13 +14,23 @@
 // buffer or in optional device-side side buffers, and the per-particle work is
 // done by shaders that dispatch over a CPU-constant domain.
 //
-// ── VULKAN ONLY ──────────────────────────────────────────────────────────────
-// Decided 2026-08-10 (plans/particle-field.md R10). This type has NO GL
-// implementation and never will: GL keeps the InstancedMesh path, which was
-// measured at 500k moving grains and is a first-class capability there. On the
-// GL backend a ParticleField holds a zero-area placeholder triangle, so it is
-// a valid Mesh that draws no pixels and crashes nothing — but it renders no
-// particles. Use an InstancedMesh under `--api gl`.
+// ── ON GL ────────────────────────────────────────────────────────────────────
+// GLRenderer draws the BILLBOARDS of an Ownership::Renderer field, and nothing
+// else of this type. That emitter is closed form, so the vertex shader evaluates
+// it per slot and the particles are where the Vulkan backend has them, with the
+// same streaks, colours, fades, lighting and camera follow. Not on GL:
+//
+//   • MeshRepr and DensityRepr. A field that hands over from proxies to quads
+//     with distance (BillboardRepr::lodNear) draws quads all the way in.
+//   • EmitterParams::surface. Particles fall through what they would land on.
+//   • glow, softDistance, the volume terms, Config::attributes, Downwash.
+//   • HostRing and Interop fields, GridSmoke and GridLiquid. Grains a simulation
+//     owns are an InstancedMesh there, measured at 500k moving ones.
+//
+// `fog` applies to Scene::fog. Into a linear render target (an EffectComposer) the
+// sprites join the scene's light as they do on Vulkan. Drawn straight to the screen
+// each is tone-mapped on its own and blended as a picture: a dense, bright cloud
+// burns to white sooner, and thin alpha-over sprites show less over dark ground.
 //
 // ── OWNERSHIP: WHO WRITES THE POSITIONS ──────────────────────────────────────
 // Two modes are implemented, and they divide the API cleanly in half. Calling
@@ -354,7 +364,7 @@ namespace threepp {
             // kilometres away): the sky behind them is fogged as a sky, by a
             // horizon band and not by its distance, while a sprite 3 km out in
             // a haze of 0.002 1/m keeps exp(-6) of its light at fog 1, and
-            // about half of it at fog 0.1. Vulkan only.
+            // about half of it at fog 0.1.
             float fog = 1.f;
             // ── F4: distance LOD, the NEAR half of the split ────────────────
             // Quads CLOSER than this many metres collapse to zero area, on the
@@ -1398,7 +1408,7 @@ namespace threepp {
 
         // Turn the billboard representation on: every live particle draws one
         // camera-facing additive quad, sized from its own radius times
-        // `sizeScale`, composited after the upscalers (Vulkan only).
+        // `sizeScale`, composited after the upscalers on Vulkan.
         //
         // Use this rather than setting billboardRepr().enabled by hand — it is
         // the call that makes the two colours explicit, and they are what the
@@ -1591,6 +1601,12 @@ namespace threepp {
         }
 
         // ── Renderer-internal ───────────────────────────────────────────────
+        // What GLRenderer draws in the field's place (gl/GLParticleField).
+        struct StandIn {
+            virtual ~StandIn() = default;
+        };
+        std::shared_ptr<StandIn> standIn;
+
         // The staging block submit() writes. Sized to capacity once, at create,
         // and never reallocated. The Vulkan backend copies the live prefix into
         // the current ring slot inside its post-fence window; the serial is what
