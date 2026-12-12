@@ -212,7 +212,8 @@ foreach (name
         EditorScript_test EditorSensorConfig_test EditorSensorPlay_test
         EditorShadowFit_test EditorSpline_test EditorTextureSlots_test
         EditorUndoRebind_test EditorVehicleConfig_test EditorVehiclePlay_test
-        EditorVisionPlay_test EditorXacroArgs_test PlayerCore_test)
+        EditorVisionPlay_test EditorXacroArgs_test PlayerCore_test
+        TreeGenerator_test)
     if (TARGET ${name})
         target_link_libraries(${name} PRIVATE threepp_editor_core)
     endif ()
