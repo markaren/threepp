@@ -41,11 +41,12 @@ class Boat:
 
     def __call__(self, w, u, dt):
         v = w.v
-        here = np.array([v.pos[0], 0.0, v.pos[2]])
+        here = v.course()
         if self.base is None:
-            self.base, self.way = here.copy(), np.array([v.vel[0], 0.0, v.vel[2]])
+            self.base, self.way, self.was = here.copy(), v.speed * np.array([math.sin(v.yaw), 0.0, math.cos(v.yaw)]), here
         # After her place and her way, a second behind.
-        self.way += (np.array([v.vel[0], 0.0, v.vel[2]]) - self.way) * (1 - math.exp(-dt / 1.6))
+        self.way += ((here - self.was) / max(dt, 1e-4) - self.way) * (1 - math.exp(-dt / 1.6))
+        self.was = here
         self.base += self.way * dt
         self.base += (here - self.base) * (1 - math.exp(-dt / 1.1))
         yaw = math.pi / 2 - w.v.heading

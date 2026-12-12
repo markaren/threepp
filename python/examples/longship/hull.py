@@ -165,7 +165,7 @@ def inside(kit, rng):
                     k = np.array([[s * (at_height(y, z) - 0.05 - 0.16 * (1 - t) ** 2), y, z] for y, t in zip(ys, np.linspace(0, 1, 9))])
                     kit.sweep("timber", k, [(-0.04, -0.05), (0.04, -0.05), (0.04, 0.05), (-0.04, 0.05)], up=(0, 0, 1), tile=1.6, C=tone())
     # Under the deck: the bilge, ballast stones and bottom boards in the dark (a closed floor: what is under it is the sea).
-    for z0, z1, y in ((-7.02, 7.02, DECK - 0.045), (-10.2, -6.98, DECK + 0.255), (6.98, 10.2, DECK + 0.255)):
+    for z0, z1, y in ((-7.02, 7.02, DECK - 0.045), (-10.95, -6.98, DECK + 0.255), (6.98, 10.95, DECK + 0.255)):
         z = np.linspace(z0, z1, 60)
         b = np.array([at_height(y, q) for q in z]) + 0.02
         across = np.linspace(-1, 1, 7)

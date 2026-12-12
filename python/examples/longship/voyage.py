@@ -2,8 +2,9 @@
 she throws spray and foam.
 
 Her planking is cut into stations, and the water's height is read at each one on both sides (Ocean.sample_heights). The
-buoyancy of the part of each half section under water, at its own lever, moves her in heave, pitch and roll; the seas
-carry her to and fro, and her crew holds her way and her course. A crest that breaks against her side does not carry her:
+buoyancy of the part of each half section under water, at its own lever, moves her in heave, pitch and roll. She sails
+through the water, and the water goes to and fro with the waves and takes her along: up with the crest and down into the
+trough after it, toward the next one (Ocean.sample_displacements). So the foam about her goes by at her own speed. A crest that breaks against her side does not carry her:
 it comes at the speed of the wave, strikes (strike()), shoves her bodily to leeward, leans her over and knocks her head
 about, and what it loses to her stands up against her planking and is thrown back. The same water says how fast it and the
 planking close on each other, and that is the throw; where she has been, the water is white and stirred (trail()).
@@ -17,6 +18,7 @@ import threepp as tp
 import hull
 
 G, RHO = 9.81, 1025.0
+HALF_LENGTH, HALF_BEAM = 10.5, 2.10       # m: her plan at the waterline, sharp at both ends
 REACH = 3.0                               # m: how far off her side a crest is looked for
 SURF = 6.5                                # m/s: how fast the broken top of one comes
 PILE = 0.5                                # how much of its head the water that meets her side keeps (they lie close: 0.7 of it in all)
@@ -61,7 +63,11 @@ class Voyage:
         self.yaw, self.yaw_rate = math.pi / 2 - heading, 0.0
         self.pitch = self.roll = self.pitch_rate = self.roll_rate = 0.0
         self.roll = heel
-        self.sway, self.shove, self.blow = np.zeros(3), 0.0, 0.0
+        self.shove, self.blow = 0.0, 0.0
+        # Where she would be on a flat sea, which is where she is in the water; how far the waves have it from there now;
+        # and how far round they have turned her.
+        self.rest, self.carried, self.turned = np.zeros(2), np.zeros(2), 0.0
+        self.far, self.through = np.zeros((len(self.z), 2)), np.zeros(3)
         self.speed, self.t = speed, 0.0
         self.h_was = None
         # What the planking meets: points along both bows and sides, the waterline's, and her waves' footprint.
@@ -145,16 +151,26 @@ class Voyage:
         # her bow is in the one and her stern in the other they turn her, until the helmsman has her again.
         self.speed += ((self.speed0 - self.speed) * 0.30 - 4.2 * self.pitch) * dt
         self.speed = float(np.clip(self.speed, 0.5 * self.speed0, 1.6 * self.speed0))
-        wd = self.wind / np.linalg.norm(self.wind)
-        self.sway += (0.50 * float(h.mean()) * wd - self.sway) * (1 - math.exp(-dt / 1.1))
         self.shove += float(force.sum()) / (1.8 * self.mass) * dt
         self.shove *= math.exp(-dt * (0.45 + 0.5 * abs(self.shove)))      # her keel and her side in the water stop her again
-        turn = 0.75 * float(h[:, -7:].mean() - h[:, :7].mean()) / 15.6 * float(wd @ p)
+        # Her way through the water, with a little leeway; and the water's own, the mean along her (a short wave under a part
+        # of her does not move her), with what it has her bow and her stern apart turning her.
+        go, across = f[[0, 2]], p[[0, 2]]
+        self.through[[0, 2]] = go * self.speed + across * (self.shove - 0.35)
+        self.rest += self.through[[0, 2]] * dt
+        at = self.rest[None] + self.z[:, None] * go[None]
+        far = self.ocean.sample_displacements(at[:, 0].astype(np.float32), at[:, 1].astype(np.float32), 0b011)[:, [0, 2]].astype(float)
+        self.far = far
+        k = 1 - math.exp(-dt / 0.12)
+        self.carried += (far.mean(0) - self.carried) * (k if self.t > 0.5 else 1.0)
+        was = self.turned
+        self.turned += (0.8 * math.atan2(float((far[-7:].mean(0) - far[:7].mean(0)) @ across), 15.6) - self.turned) * k
         self.yaw_rate += 0.55 * float((force * self.z).sum()) / (1.8 * self.mass * 36.0) * dt
-        self.yaw_rate += ((0.8 * turn - self.yaw_rate) * 1.3 + (math.pi / 2 - self.heading - self.yaw) * 0.42) * dt
-        self.yaw += self.yaw_rate * dt
-        self.vel[[0, 2]] = f[[0, 2]] * self.speed + p[[0, 2]] * (self.shove - 0.35) + self.sway[[0, 2]]      # (a little leeway)
-        self.pos[[0, 2]] += self.vel[[0, 2]] * dt
+        self.yaw_rate += (-0.9 * self.yaw_rate + (math.pi / 2 - self.heading - self.yaw) * 0.30) * dt      # the helmsman
+        self.yaw += self.yaw_rate * dt + self.turned - was
+        old = self.pos[[0, 2]].copy()
+        self.pos[[0, 2]] = self.rest + self.carried
+        self.vel[[0, 2]] += ((self.pos[[0, 2]] - old) / max(dt, 1e-4) - self.vel[[0, 2]]) * (1 - math.exp(-dt / 0.05))
 
     def strike(self, at_side, x, z, p):
         """How hard the sea breaks against her at each place, 0 .. 1: where it stands steep on her weather side, a few
@@ -172,10 +188,27 @@ class Voyage:
         e = exclusion
         c = self.world([0, 0, 0])
         e.center_x, e.center_z, e.center_y = float(c[0]), float(c[2]), float(c[1])
-        e.half_length, e.half_beam, e.stern_beam, e.bow_power = 10.5, 2.10, 0.0, 1.0
+        e.half_length, e.half_beam, e.stern_beam, e.bow_power = HALF_LENGTH, HALF_BEAM, 0.0, 1.0
         e.open, e.flare, e.freeboard = True, 0.78, 1.10
         e.sin_yaw, e.cos_yaw = math.sin(self.yaw), math.cos(self.yaw)
         e.pitch, e.roll = float(self.pitch), float(self.roll)
+
+    def on_water(self, P):
+        """Which water lies at the places P (..., 3) about her: its own rest point, where what is laid on it belongs
+        (Ocean's wake field, as its foam, goes with the water). Off with what she has pushed it aside, off with the waves."""
+        go, across = np.array([math.sin(self.yaw), math.cos(self.yaw)]), np.array([math.cos(self.yaw), -math.sin(self.yaw)])
+        d = np.asarray(P, float)[..., [0, 2]] - self.pos[[0, 2]]
+        x, z = d @ across, d @ go
+        b = HALF_BEAM * np.clip(1 - (z / HALF_LENGTH) ** 2, 0, 1)
+        x = np.sign(x) * np.sqrt(np.maximum(x * x - b * b, 0.0))
+        far = np.stack([np.interp(z, self.z, self.far[:, i]) for i in (0, 1)], -1)
+        q = self.pos[[0, 2]] + x[..., None] * across + z[..., None] * go - far
+        return np.stack([q[..., 0], np.zeros_like(x), q[..., 1]], -1)
+
+    def course(self):
+        """Where a companion of hers would be (a camera, a bird): level with the sea and going her way, without what the
+        waves do to her. So she is seen to move, and not the world round her."""
+        return np.array([self.rest[0], 0.0, self.rest[1]])
 
     def wind_in_ship(self):
         return (self.wind - self.vel) @ self.basis()
@@ -217,10 +250,11 @@ class Voyage:
         own = np.array([self.vel[0], self.vel[1], self.vel[2]]) + np.cross(om, P - self.pos)
         # The water's own way: up and down as read, along with the waves by their height (deep water: omega eta).
         wd = self.wind / np.linalg.norm(self.wind)
-        eta = h - 0.0
+        eta, f2 = h - h.mean(), np.array([math.sin(self.yaw), math.cos(self.yaw)])
         water = np.zeros_like(P)
-        water[..., 1] = rise + 0.0
-        water += (0.85 * eta)[..., None] * wd
+        water[..., 1] = rise
+        water[..., [0, 2]] = self.vel[[0, 2]] - f2 * self.speed      # (the long waves take her and it alike)
+        water += (0.35 * eta)[..., None] * wd
         water += (SURF * struck)[..., None] * wd                 # a breaker comes at its wave's speed, not its water's
         rel = own - water
         c = (rel * n).sum(-1)                                    # how fast they close
@@ -235,7 +269,8 @@ class Voyage:
         # (no higher than a metre, and not at all where it stands at her rail already: the rest of it is spray)
         meets = np.clip(c, -3.0, 4.2)
         stand = np.sign(meets) * meets ** 2 / (2 * G) * np.where(meets > 0, np.clip((1.25 - y) / 0.8, 0, 1), 1.0)
-        self.pile = [(f"pile{s}{i}", P[s, i] + n[s, i] * 0.6, 0.95, -PILE * RHO * G * math.pi * 0.95 ** 2 * float(stand[s, i:i + 2].mean()))
+        heap = self.on_water(P + n * 0.6)
+        self.pile = [(f"pile{s}{i}", heap[s, i], 0.95, -PILE * RHO * G * math.pi * 0.95 ** 2 * float(stand[s, i:i + 2].mean()))
                      for s in range(2) for i in range(0, len(zs), 2)]
         # The throw: up the planking and out, faster than they closed, carrying her way.
         jet = (1.6 + 7.6 * np.tanh(np.clip(c, 0, None) / 4.2))[..., None] * (0.95 * t + 0.62 * n + np.array([0, 0.30, 0]))
@@ -253,7 +288,8 @@ class Voyage:
                 q = 50000.0 * rate * g * long_
                 rows.append([*lift[s, i], *lift[s, i + 1], *self.was["P"][s, i], *self.was["P"][s, i + 1], *V[s, i], *V[s, i + 1],
                              q, 0.00095, 0.07, 0.13, 1.0, 0.13 + 0.16 * g, 1.3 + 0.4 * min(g, 1.0), 1.0])
-        foam = [(f"{s}{i}", P[s, i], own[s, i] * 0.25 + n[s, i] * 1.4, float(self.hit[s, i])) for s in range(2) for i in range(len(zs)) if self.hit[s, i] > 0.05]
+        there, way = self.on_water(P + n * 0.3), own - self.vel + self.through
+        foam = [(f"{s}{i}", there[s, i], way[s, i] * 0.25 + n[s, i] * 1.4, float(self.hit[s, i])) for s in range(2) for i in range(len(zs)) if self.hit[s, i] > 0.05]
         self.was = dict(h=h, P=lift, V=V)
         return np.array(rows, np.float32).reshape(-1, 26), foam
 
@@ -273,11 +309,11 @@ class Voyage:
                 a = under * go * rough(k + 4 * side, 2.3) * (1.15 if side < 0 else 0.9)      # (more to leeward, where she leans)
                 a *= 0.75 + 0.55 * math.tanh(0.5 * abs(float(np.interp(z, self.throw_z[::-1], self.close[0 if side > 0 else 1][::-1]))))
                 q = self.world([side * (near(z) + 0.5 * r + 0.10), 0.0, z])
-                out.append((f"side{k}{side}", q, p * side * out_ * go + 0.18 * self.vel, r, white * a, 0.40 * a, 0.9 * a))
+                out.append((f"side{k}{side}", self.on_water(q), p * side * out_ * go + 0.18 * self.through, r, white * a, 0.40 * a, 0.9 * a))
         # Astern the two sides close over the hollow she leaves, with her keel's and her steering oar's eddies in it.
         for k, (x, z, r, white, stir) in enumerate(((0.0, -10.9, 0.85, 0.80, 1.5), (0.75, -10.2, 0.55, 0.60, 1.1), (-0.75, -10.2, 0.55, 0.62, 1.1), (-1.55, -8.9, 0.38, 0.55, 1.2))):
             a = go * rough(k + 11, 1.7)
-            out.append((f"stern{k}", self.world([x, 0.0, z]), 0.30 * self.vel - p * x * 0.5, r, white * a, 0.55 * a, stir * a))
+            out.append((f"stern{k}", self.on_water(self.world([x, 0.0, z])), 0.30 * self.through - p * x * 0.5, r, white * a, 0.55 * a, stir * a))
         return out
 
     def _girth(self, y, z):

@@ -25,7 +25,7 @@ builds the eagle (twenty seconds) and fetches a sky and two textures from Poly H
 | `carve.py` | the dragon and the crew, as signed distance fields and marching cubes |
 | `paint.py` | wood, iron, rope, wool, shields, the striped sail |
 | `rig.py` | yard, shrouds, sheets, bowline, and the sail: a `ClothMesh` that is pressed full over the crests and goes soft in the troughs, where there is less wind |
-| `voyage.py` | how she goes: the water's height is read along both sides and pushes on each station, the sail leans her over, and a crest that breaks on her side shoves her, heels her and is thrown back off her planking as spray and as a wave. Astern she leaves a wake |
+| `voyage.py` | how she goes: the water's height is read along both sides and pushes on each station, and the water takes her along as the waves move it, so the foam goes by at her own speed. The sail leans her over, and a crest that breaks on her side shoves her, heels her and is thrown back off her planking as spray and as a wave. Astern she leaves a wake |
 | `bird.py` | the sea eagle that keeps her company, from [`scripts/eagle`](../../../scripts/eagle): how she hangs on the gale, banks and beats |
 | `mountains.py` | cuts the wall by Reine out of a 1 m elevation model (10 m outside it), as fine as a pixel is at each distance: four million points, with snow, rock, scree and heath by height, slope and shelter |
 | `weather.py` | the sky, darker where it is heavy and open low over the sea |

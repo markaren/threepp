@@ -55,11 +55,12 @@ class Eagle:
         return np.array([x + 0.5 * math.sin(0.83 * t), 9.5 + 5.5 * over + 0.7 * math.sin(0.61 * t) + 0.25 * math.sin(1.37 * t + 1), z + 0.6 * math.sin(0.47 * t + 2)])
 
     def update(self, dt, v, t):
-        here = np.array([v.pos[0], 0.0, v.pos[2]])
+        here = v.course()
         if self.base is None:
-            self.base, self.sped = here.copy(), np.array([v.vel[0], 0.0, v.vel[2]])
+            self.base, self.sped, self.last = here.copy(), v.speed * np.array([math.sin(v.yaw), 0.0, math.cos(v.yaw)]), here
         # She follows the ship's way over the ground, not her tossing.
-        self.sped += (np.array([v.vel[0], 0.0, v.vel[2]]) - self.sped) * (1 - math.exp(-dt / 3.0))
+        self.sped += ((here - self.last) / max(dt, 1e-4) - self.sped) * (1 - math.exp(-dt / 3.0))
+        self.last = here
         went = self.base.copy()
         self.base += self.sped * dt
         self.base += (here - self.base) * (1 - math.exp(-dt / 2.5))

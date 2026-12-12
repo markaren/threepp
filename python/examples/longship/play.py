@@ -46,7 +46,7 @@ def main():
     controls.enable_pan = False
     controls.min_distance, controls.max_distance = 4.0, 260.0
     v = world.v
-    s = dict(helm=False, at=v.pos.copy(), dt=1 / 60, held=set(), still=False, shown=0.0, frames=0, lift=0.0)
+    s = dict(helm=False, at=v.course(), dt=1 / 60, held=set(), still=False, shown=0.0, frames=0, lift=0.0)
 
     def resized(nw, nh):
         cam.aspect = nw / max(nh, 1)
@@ -67,7 +67,7 @@ def main():
             return
         eye, aim, f = VIEWS[key]
         port, ahead = np.array([math.cos(v.yaw), 0, -math.sin(v.yaw)]), np.array([math.sin(v.yaw), 0, math.cos(v.yaw)])
-        base = np.array([v.pos[0], 0, v.pos[2]])
+        base = v.course()
         put = lambda p: base + port * p[0] + np.array([0, p[1], 0]) + ahead * p[2]
         cam.position.set(*map(float, put(eye)))
         controls.target = tp.Vector3(*map(float, put(aim)))
@@ -99,7 +99,7 @@ def main():
             cam.look_at(tp.Vector3(*map(float, v.world(list(HELM[1])))))
         else:
             cam.up = tp.Vector3(0, 1, 0)
-            move = v.pos - s["at"]
+            move = v.course() - s["at"]
             cam.position.x, cam.position.z = cam.position.x + float(move[0]), cam.position.z + float(move[2])
             t = controls.target
             controls.target = tp.Vector3(t.x + float(move[0]), t.y, t.z + float(move[2]))
@@ -110,7 +110,7 @@ def main():
             want = max(float(np.asarray(sea).ravel()[0]) + 1.3 - cam.position.y, 0.0)
             s["lift"] += (want - s["lift"]) * (1 - math.exp(-dt / (0.10 if want > s["lift"] else 0.7)))
             cam.position.y += s["lift"]
-        s["at"] = v.pos.copy()
+        s["at"] = v.course()
         world.render(cam)
         s["frames"] += 1
         s["shown"] += dt

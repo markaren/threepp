@@ -105,7 +105,8 @@ class World:
         self.spray.spray.focus = tp.Vector3(*map(float, c))
         o.clear_wake_sources()
         f = (math.sin(v.yaw), 0.0, math.cos(v.yaw))
-        self.wash.update(dt, (float(v.pos[0]), float(v.pos[1]), float(v.pos[2])), f, (float(v.vel[0]), 0.0, float(v.vel[2])))
+        here = v.course()                     # (a wake lies on the water, and goes where the waves take it)
+        self.wash.update(dt, (float(here[0]), float(v.pos[1]), float(here[2])), f, (float(v.through[0]), 0.0, float(v.through[2])))
         for name, p, u, a in foam:
             a = min(a, 1.2) * self.foam
             self.wash.put(name, (float(p[0]), 0.0, float(p[2])), (float(u[0]), 0.0, float(u[2])), 0.45 + 0.5 * a, foam=0.62 * min(a, 1.0), aeration=0.7 * a, turbulence=1.0 * a)
