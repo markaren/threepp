@@ -204,7 +204,6 @@ set(publicHeaders
         "threepp/objects/ObjectWithMorphTargetInfluences.hpp"
         "threepp/objects/Ocean.hpp"
         "threepp/objects/ParticleSprites.hpp"
-        "threepp/objects/ParticleSystem.hpp"
         "threepp/objects/Plot.hpp"
         "threepp/objects/Sky.hpp"
         "threepp/objects/Skeleton.hpp"
@@ -679,7 +678,6 @@ set(sources
         "threepp/objects/ObjectWithMaterials.cpp"
         "threepp/objects/Ocean.cpp"
         "threepp/objects/ParticleSprites.cpp"
-        "threepp/objects/ParticleSystem.cpp"
         "threepp/objects/Plot.cpp"
         "threepp/objects/Points.cpp"
         "threepp/objects/Skeleton.cpp"
@@ -1711,7 +1709,7 @@ if (THREEPP_WITH_VULKAN)
     # the ortho overlay pass, after TAA, depth disabled.
     compile_vulkan_shader(threepp "${_vk_shaders}/overlay_sprite.vert" kOverlaySpriteVertSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/overlay_sprite.frag" kOverlaySpriteFragSpv)
-    # World-space particle billboards (ParticleSystem). The Vulkan backend has no
+    # World-space particle billboards (ParticleSprites). The Vulkan backend has no
     # generic ShaderMaterial path, so the particle Mesh is drawn by a dedicated
     # billboard pass in the post-TAA overlay block — depth-tested against the
     # G-buffer depth, composited onto the swapchain. Two blend variants (alpha /

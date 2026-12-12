@@ -2799,11 +2799,7 @@ void VulkanRenderer::Impl::createParticlePipeline() {
                                             &particlePipelineNormal_),
                   "vkCreateGraphicsPipelines(particleNormal)");
 
-            // ── Additive variant: src·srcAlpha + dst, depth-test OFF ───────────
-            // Matches ParticleSystem's depthTest=false for non-Normal blending
-            // (fireball / firework draw over the scene).
-            VkPipelineDepthStencilStateCreateInfo dsAdd = dsNormal;
-            dsAdd.depthTestEnable = VK_FALSE;
+            // ── Additive variant: src·srcAlpha + dst ───────────────────────────
             VkPipelineColorBlendAttachmentState cbasAdd[1] = {cbasAlpha[0]};
             cbasAdd[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
             cbasAdd[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -2815,9 +2811,8 @@ void VulkanRenderer::Impl::createParticlePipeline() {
             VkPipelineShaderStageCreateInfo stagesAdd[2] = {stages[0], stages[1]};
             stagesAdd[1].pSpecializationInfo = &particleSpecAdd;
             VkGraphicsPipelineCreateInfo gpciAdd = gpci;
-            gpciAdd.pStages            = stagesAdd;
-            gpciAdd.pDepthStencilState = &dsAdd;
-            gpciAdd.pColorBlendState   = &cbAdd;
+            gpciAdd.pStages          = stagesAdd;
+            gpciAdd.pColorBlendState = &cbAdd;
             check(vkCreateGraphicsPipelines(ctx->device(), ctx->pipelineCache(), 1, &gpciAdd, nullptr,
                                             &particlePipelineAdditive_),
                   "vkCreateGraphicsPipelines(particleAdditive)");

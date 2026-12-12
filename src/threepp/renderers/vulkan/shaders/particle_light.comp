@@ -6,7 +6,7 @@
 #extension GL_GOOGLE_include_directive : enable
 
 // Particle billboard lighting — one thread per LIVE particle. The overlay
-// billboards (ParticleSystem smoke/dust) were UNLIT: flat vertex color × texture,
+// billboards (ParticleSprites smoke/dust) were UNLIT: flat vertex color × texture,
 // identical in a cave and in noon sun. This pass evaluates, at each particle's
 // world-space CENTER, the same light field the froxel/deferred stack shades the
 // scene with —
@@ -330,9 +330,7 @@ void main() {
     // grown applyParticleFog; this path had not, and the difference was on
     // screen the moment a scene put both kinds of medium in one frame.
     //
-    // WHY THIS IS A BUG FIX AND NOT A NEW FEATURE — which matters, because the
-    // parent plan (plans/particle-field.md §3.2) requires the legacy
-    // ParticleSystem path untouched. The model here was INCOMPLETE, not
+    // The model here was INCOMPLETE, not
     // different: it already composes extinction and in-scatter for every other
     // medium in the scene, sequentially, and this is the third medium composed
     // the same way. The guard is byte identity when no

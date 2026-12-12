@@ -154,6 +154,27 @@ TEST_CASE("A scene with a point light still draws its sprites") {
     CHECK(with == without);
 }
 
+TEST_CASE("A sprite shows its sRGB texture as it is") {
+
+    const auto centre = [](ColorSpace colorSpace) {
+        auto texture = DataTexture::create(std::vector<unsigned char>{128, 128, 128, 255}, 1, 1);
+        texture->colorSpace = colorSpace;
+        texture->needsUpdate();
+        Setup s(1.f);
+        s.scene->add(AmbientLight::create(Color(1, 1, 1), math::PI));// lit colour = albedo
+        auto sprites = ParticleSprites::create(1, texture);
+        sprites->set(0, Vector3(), 2.f, 1.f);
+        sprites->commit();
+        s.scene->add(sprites);
+        GLRenderer renderer(glCanvas());
+        renderer.render(*s.scene, *s.camera);
+        return lum(renderer.readRGBPixels(), 32, 32) / 3;
+    };
+
+    CHECK(std::abs(centre(ColorSpace::sRGB) - 128) <= 2);
+    CHECK(centre(ColorSpace::Linear) > 170);// linear 0.5 is 188
+}
+
 TEST_CASE("ParticleSprites keeps its settings in range") {
 
     auto s = ParticleSprites::create(3);

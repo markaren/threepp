@@ -2,8 +2,11 @@
 // dust behind a wheel, drifting snow, smoke. Write each sprite's centre, size, opacity and
 // colour as often as you like, then commit() once per frame.
 //
-// It is the same billboard as ParticleSystem (whose emitter makes its own particles), so both
-// renderers draw it: GLRenderer with the material below, VulkanRenderer with its particle
+// It starts and ends no particles by itself: examples/objects/particle_system.cpp has an
+// emitter with bursts and curves over a particle's life. Weather and other effects that run on
+// without end are cheaper as a ParticleField, whose particles the CPU never walks.
+//
+// Both renderers draw it: GLRenderer with the material below, VulkanRenderer with its particle
 // pass. With Normal blending the sprites are lit by the scene's lights on both (colour is the
 // albedo, and the anisotropy below says how the light depends on the view). With Additive
 // blending they are emissive.
@@ -22,6 +25,10 @@ namespace threepp {
     class Mesh;
     class Texture;
     class BufferGeometry;
+
+    // The name of the billboard mesh's material. VulkanRenderer has no general ShaderMaterial
+    // path: it knows the mesh by this name and draws it in its particle pass.
+    inline constexpr const char* kParticleMaterialName = "__threepp_particle__";
 
     class ParticleSprites: public Object3D {
 

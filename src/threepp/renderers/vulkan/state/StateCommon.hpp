@@ -92,7 +92,7 @@
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/ParticleField.hpp"
-#include "threepp/objects/ParticleSystem.hpp"
+#include "threepp/objects/ParticleSprites.hpp"
 #include "threepp/objects/Skeleton.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/objects/Sky.hpp"

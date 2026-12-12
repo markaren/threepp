@@ -249,7 +249,7 @@ namespace threepp {
         // in the post-upscaler overlay slot. Two things are deliberately NOT
         // done and are not oversights:
         //
-        //   • NO PER-QUAD LIGHTING. The legacy ParticleSystem billboards run
+        //   • NO PER-QUAD LIGHTING. The ParticleSprites billboards run
         //     particle_light.comp, which casts an RT shadow ray and walks the
         //     cluster list per particle. For emissive content that is µs-class
         //     work to answer a question whose answer does not matter — an

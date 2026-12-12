@@ -155,7 +155,7 @@ namespace threepp {
     //                             grid's camera, light signature and fast-blend state
     //   OcclusionState.hpp        occlusion culling: the cull pass and its Hi-Z pyramid, the occlusion
     //                             render passes, and the per-mesh cull-bit ranges
-    //   ParticleState.hpp         particles: ParticleSystem billboards (pipelines, textures, lit-
+    //   ParticleState.hpp         particles: ParticleSprites billboards (pipelines, textures, lit-
     //                             particle buffers), world-space sprites, and the ParticleField pass
     //                             with its density volume
     //   GpuDrivenState.hpp        GPU-driven work generation: instance expansion, the draw generator and
@@ -944,7 +944,7 @@ namespace threepp {
         // written exactly once.
         void ensureParticleIoSets();
 
-        // Gather every visible ParticleSystem's particle centers (model → world,
+        // Gather every visible ParticleSprites' particle centers (model → world,
         // every 4th vertex of the coincident-quad layout) into this frame's
         // centers buffer and assign each mesh its base index, in the SAME order
         // the overlay loop draws them. Runs in addPrimaryViewPasses BEFORE the
@@ -3105,7 +3105,7 @@ namespace threepp {
                                     const char* debugName,
                                     Buffer& stagingOut);
 
-        // ── ParticleSystem billboard resources ──────────────────────────────
+        // ── ParticleSprites billboard resources ─────────────────────────────
 
         // Lazily build the 1×1 white texel bound for untextured particle
         // systems (matches the GL path, where an unset `tex` sampler reads
@@ -3261,7 +3261,7 @@ namespace threepp {
         // vertex buffer, also built below.
         void createOverlayPipeline();
 
-        // ParticleSystem billboard pipelines. Two variants (alpha-blended /
+        // ParticleSprites billboard pipelines. Two variants (alpha-blended /
         // additive) that differ only in blend + depth-test state. Both: 4 vertex
         // bindings (pos/normal/uv/color), a combined-image-sampler set 0, a 128B
         // push constant (modelView + proj), dynamic viewport/scissor, dynamic

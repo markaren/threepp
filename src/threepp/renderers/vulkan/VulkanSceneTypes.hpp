@@ -69,7 +69,7 @@ namespace threepp::vulkan::impl {
         // scene can't see/shadow them; drawn instead by the post-TAA
         // overlay pass.
         bool     isOverlay = false;
-        // ParticleSystem billboard mesh (material name == kParticleMaterialName).
+        // ParticleSprites billboard mesh (material name == kParticleMaterialName).
         // Implies isOverlay (so all the scene-exclusion guards apply), but is
         // drawn by the dedicated billboard particle pass — NOT the wireframe/
         // basic overlay-mesh loop, which would render its un-expanded quads as

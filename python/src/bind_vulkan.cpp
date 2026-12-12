@@ -2114,7 +2114,7 @@ namespace threepp_py {
                                        "freed by a slot edit without a rebuild), texture_slots_in_use (of 2048), "
                                        "texture_slot_fallbacks (textures that found no slot and drew without "
                                        "their map), sprite_textures and screen_sprite_atlases (images held now "
-                                       "for world-space Sprite, ParticleSystem and ParticleField billboard "
+                                       "for world-space Sprite, ParticleSprites and ParticleField billboard "
                                        "textures, and for screen-space Sprites; each goes when its texture is "
                                        "disposed of), admissions_deferred (meshes that arrived hidden and were "
                                        "admitted over the following frames), admissions_landed (of those, "

@@ -1059,7 +1059,7 @@ bool VulkanRenderer::Impl::prepareBlas(const BufferGeometry& geom, bool allowPac
                 // source (DrawInfo::prevPosAddr). Skinned / displaced / morphed
                 // meshes own their own prev buffer in their state struct; plain
                 // meshes that go through refreshGeomBlasBatch (PhysX soft bodies,
-                // ParticleSystems updating vertices in place) need one here too —
+                // meshes updating vertices in place) need one here too —
                 // without it the draw reads the current positions twice, motion
                 // is zero, and freshly-spawned dynamic bodies look noisy because
                 // the temporal accumulator blends mismatched history. Static
