@@ -37,8 +37,8 @@ float giBlueNoiseRR(uvec2 px, uint frame, uint salt) {
 // inside and came back unlit, and once the gather lit the visible surface
 // (the probe final gather) that was a black band along the rim. Normal maps and
 // smooth-shaded low-poly meshes lean the same way. Where N and Ng agree the
-// mirror never fires.
-vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, ivec2 px, uint frame, bool doShadows, bool stochastic, int nGI, float envInt, out float openness) {
+// mirror never fires. toEye = from P to the eye (giRadiance's orgClear).
+vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool doShadows, bool stochastic, int nGI, float envInt, out float openness) {
     const float maxLod  = float(max(pc.envMipCount, 1u) - 1u);
     const vec3 up = abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     const vec3 T  = normalize(cross(up, N));
@@ -78,7 +78,7 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, ivec2 px, uint frame, bool doShadows, bo
             const float dg   = dot(dir, Ng);
             if (dg < 0.0) dir -= (2.0 * dg) * Ng;// under the traced surface: mirror above it
             bool missed;
-            vec3 gi = giRadiance(orig, Ng, dir, doShadows, maxLod, seed, missed, envInt);// cheap 1-bounce; cosine pdf cancels
+            vec3 gi = giRadiance(orig, Ng, toEye, dir, doShadows, maxLod, seed, missed, envInt);// cheap 1-bounce; cosine pdf cancels
             if (gHairGather) gi *= hairGatherScale(gHairCrossed);// a hair pixel's ray past the cards round it
             if (missed) missN += 1.0;
             // No cap on the ray: giRadiance shades a hit's diffuse lobe only and its

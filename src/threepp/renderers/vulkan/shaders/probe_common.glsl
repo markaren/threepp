@@ -106,6 +106,7 @@ float probeBiasLength(vec3 sp, vec3 Ng) {
 const int   kProbeDepthRes       = 8;   // must match ProbeGI::kDepthRes
 const int   kProbeDepthTexels    = kProbeDepthRes * kProbeDepthRes;
 const float kProbeDepthSharpness = 50.0;// power-cosine blend kernel (paper value)
+vec2 probeAtlasTexel() { return vec2(1.0 / 1280.0, probeGrid.atlasInvH); }// 1280 = kProbeTilesPerRow × kProbeTile
 
 // Depth rays saturate here; probes never test points beyond one cell diagonal
 // (+ the lookup bias), so 1.5× keeps every real query inside the linear range.
@@ -144,9 +145,30 @@ ivec2 octWrapTexel(ivec2 c) {
     return c;
 }
 
+// ── Probe depth atlas: the same maps as a texture, for the hardware to filter ────
+// One tile per probe, kProbeTilesPerRow to a row, every cascade's rows below the
+// last one's: the 8×8 octahedral texels plus a one-texel border that repeats the
+// texels octWrapTexel names, so a bilinear tap needs no wrap and no neighbour.
+//   probeDepthAtlas (rg16f)   probeDepth's moments; a texel never updated is 1
+// probe_update.comp writes it beside the store. An includer that declares the
+// sampler defines PROBE_DEPTH_ATLAS.
+const int kProbeTile        = kProbeDepthRes + 2;
+const int kProbeTilesPerRow = 128;// must match ProbeGI::kTilesPerRow
+ivec2 probeTileOrigin(uint pIdx) {// of the border's corner texel
+    return ivec2(int(pIdx) % kProbeTilesPerRow, int(pIdx) / kProbeTilesPerRow) * kProbeTile;
+}
+// Atlas UV of unit direction d in a tile at the atlas' origin; add probeTileUv.
+vec2 probeDirUv(vec3 d) {
+    return (octEncode(d) * (0.5 * float(kProbeDepthRes)) + (0.5 * float(kProbeDepthRes) + 1.0)) * probeAtlasTexel();
+}
+vec2 probeTileUv(uint pIdx) { return vec2(probeTileOrigin(pIdx)) * probeAtlasTexel(); }
+
 // (mean, mean²) of probe pIdx's ray-hit distance around dirFromProbe, still
 // NORMALIZED by probeMaxDistC(). Manual 4-tap bilinear with octahedral wrap.
 vec2 probeDepthMoments(uint pIdx, vec3 dirFromProbe) {
+#ifdef PROBE_DEPTH_ATLAS
+    return textureLod(probeDepthAtlas, probeTileUv(pIdx) + probeDirUv(dirFromProbe), 0.0).rg;
+#endif
     const vec2  p    = (octEncode(dirFromProbe) * 0.5 + 0.5) * float(kProbeDepthRes) - 0.5;
     const ivec2 base = ivec2(floor(p));
     const vec2  f    = p - vec2(base);
@@ -182,6 +204,13 @@ float probeChebyshev(uint pIdx, vec3 pPos, vec3 Pb, float maxDist) {
     return cheb * cheb * cheb;
 }
 
+// The surface a gather ray left, for the lookup at its hit (probeIrradianceAtHit):
+// a plane through orgP with geometric normal orgN, the way from orgP that is known
+// to be clear (a vector: its whole length is), and how much they count (0 = not
+// at all, what every other lookup passes).
+struct ProbeSide { vec3 orgP; vec3 orgN; vec3 clear; float w; };
+const ProbeSide kProbeNoSide = ProbeSide(vec3(0.0), vec3(0.0), vec3(0.0), 0.0);
+
 // Trilinear-interpolated indirect irradiance at surface point P with normal N
 // from ONE cascade's window. Leak handling:
 //   • normal-offset bias: the lookup point moves 0.25·min(spacing) off the
@@ -194,6 +223,9 @@ float probeChebyshev(uint pIdx, vec3 pPos, vec3 Pb, float maxDist) {
 //     test, and the primary wall-leak stop. Combined with the backface term
 //     through the RTXGI floor + crush curve so barely-visible probes fade
 //     smoothly instead of popping at the threshold,
+//   • the side of the surface a gather ray left (ProbeSide): beside a concave
+//     corner the probes behind that surface are dropped, and the lookup point
+//     moves towards where the surface is seen from (probeIrradianceAtHit),
 //   • validity: probes whose update rays mostly hit interior backfaces are
 //     inside geometry; their stored (black) SH is excluded.
 // All-invalid neighbourhoods return vec3(0) — the caller's direct terms stand.
@@ -220,10 +252,14 @@ float probeChebyshev(uint pIdx, vec3 pPos, vec3 Pb, float maxDist) {
 // wall, no probe could see it, conf collapsed and those pixels fell back to
 // the 1-spp gather as dark specks. Callers without a geometric normal pass N
 // (the 3-argument probeIrradianceConf).
-vec3 probeIrradianceCascadeConf(int c, vec3 P, vec3 N, vec3 Ng, out float conf, out float edge) {
+vec3 probeIrradianceCascadeConf(int c, vec3 P, vec3 N, vec3 Ng, ProbeSide side, out float conf, out float edge) {
     conf = 0.0;
     const vec3  sp    = probeGrid.cSpacing[c].xyz;
-    const vec3 Pb = P + Ng * probeBiasLength(sp, Ng);
+    vec3 Pb = P + Ng * probeBiasLength(sp, Ng);
+    if (side.w > 0.0) {// a quarter cell down the clear way, at most half of it
+        const float len = length(side.clear);
+        if (len > 1e-4) Pb += side.clear * (side.w * min(0.25 * min(sp.x, min(sp.y, sp.z)) / len, 0.5));
+    }
     vec3 g = (Pb - probeGrid.cOrigin[c].xyz) / sp;
     const vec3 dm1 = vec3(probeGrid.dims) - 1.0;
     const vec3 ein = min(g, dm1 - g);
@@ -250,6 +286,9 @@ vec3 probeIrradianceCascadeConf(int c, vec3 P, vec3 N, vec3 Ng, out float conf, 
         // least-occluded probe should win over pure black) and crushed below
         // 0.2 (RTXGI curve: w²/0.2² — continuous fade instead of a hard cut).
         float ws = (ndp * ndp) * probeChebyshev(pIdx, pPos, Pb, maxDist);
+        // Full weight from a tenth of a cell in front of the ray's origin surface.
+        if (side.w > 0.0)
+            ws *= mix(1.0, smoothstep(0.0, 0.1 * min(sp.x, min(sp.y, sp.z)), dot(pPos - side.orgP, side.orgN)), side.w);
         ws = max(ws, 1e-4);
         if (ws < 0.2) ws *= ws * ws * (1.0 / (0.2 * 0.2));
         const float wg   = w3.x * w3.y * w3.z * ws;// position × shading weight
@@ -303,14 +342,14 @@ int probeWindowAt(vec3 P) {
     return c;
 }
 
-vec3 probeIrradianceConf(vec3 P, vec3 N, vec3 Ng, out float conf) {
+vec3 probeIrradianceSideConf(vec3 P, vec3 N, vec3 Ng, ProbeSide side, out float conf) {
     conf = 0.0;
     if (PROBE_GRID_OFF) return vec3(0.0);
     float edge;
-    if (probeGrid.cascadeCount <= 1) return probeIrradianceCascadeConf(0, P, N, Ng, conf, edge);
+    if (probeGrid.cascadeCount <= 1) return probeIrradianceCascadeConf(0, P, N, Ng, side, conf, edge);
     const int c = probeWindowAt(P);
     float confF;
-    const vec3 eF = probeIrradianceCascadeConf(c, P, N, Ng, confF, edge);
+    const vec3 eF = probeIrradianceCascadeConf(c, P, N, Ng, side, confF, edge);
     if (c + 1 >= probeGrid.cascadeCount) {
         conf = confF * edge;
         return eF;
@@ -324,9 +363,13 @@ vec3 probeIrradianceConf(vec3 P, vec3 N, vec3 Ng, out float conf) {
         return eF;
     }
     float confP, edgeP;
-    const vec3  eP = probeIrradianceCascadeConf(c + 1, P, N, Ng, confP, edgeP);
+    const vec3  eP = probeIrradianceCascadeConf(c + 1, P, N, Ng, side, confP, edgeP);
     conf = mix(confP * edgeP, confF, wF);
     return mix(eP, eF, wF);
+}
+
+vec3 probeIrradianceConf(vec3 P, vec3 N, vec3 Ng, out float conf) {
+    return probeIrradianceSideConf(P, N, Ng, kProbeNoSide, conf);
 }
 
 vec3 probeIrradianceConf(vec3 P, vec3 N, out float conf) {
@@ -376,21 +419,37 @@ vec3 probeIrradiance(vec3 P, vec3 N) {
 // lower and the gap stays dark, as a 16k-sample path trace has it (the
 // origin's alone lit the wall along the mirror's edge).
 //
-// Only a facing hit: in a concave corner (hitN along the origin's surface)
-// half the hit's own probes are on the origin's side and its lookup stands.
-// Taking the origin's there as well moved every room corner of the classroom,
-// against the path trace as often away from it as toward it. The hit's own
-// lookup takes over between a quarter and a whole cell, where the grid starts
-// to resolve the distance (the classroom's cells are 0.4 m).
-vec3 probeIrradianceAtHit(vec3 hitP, vec3 hitN, vec3 orgP, vec3 orgN, float tHit) {
+// Only a facing hit. In a CONCAVE CORNER (hitN along the origin's surface) half
+// the hit's own probes are on the origin's side and its lookup stands, without
+// the other half: those sit behind the surface the ray left, and the Chebyshev
+// test cannot be left to stop them. A probe 10 cm above a roof looks down past
+// its edge at a slant; the 8x8 map averages the roof with the open sky there, the
+// variance is large and the test passes it. Such a probe stands in the sun, so a
+// wall point 3 cm under the ceiling took 69 % of its light through the roof (1 m
+// cells; CPU model of a row of rooms), and since a pixel beside the edge sends
+// half its rays to such points, every edge of the room drew as a bright seam, 2
+// to 3 times the path trace. The ray is proof that the hit is in front of the
+// plane it left; the closer the hit, the surer that a probe behind it is not.
+// Where THREE surfaces meet, the third is not known to the ray, and the probes
+// behind it kept a bright spot in every such corner. What is known is the way to
+// the eye: orgClear, from orgP to where it is seen from, crosses nothing, so a
+// quarter of a cell down it the lookup point is in the open, off all three.
+// Taking the origin's whole lookup in the corner as well moved every room corner
+// of the classroom, against the path trace as often away from it as toward it.
+//
+// Both hand over between a quarter and a whole cell, where the grid starts to
+// resolve the distance (the classroom's cells are 0.4 m).
+vec3 probeIrradianceAtHit(vec3 hitP, vec3 hitN, vec3 orgP, vec3 orgN, vec3 orgClear, float tHit) {
     if (PROBE_GRID_OFF) return vec3(0.0);
-    const vec3  eHit = probeIrradiance(hitP, hitN);
-    const vec3  sp   = probeGrid.cSpacing[probeWindowAt(hitP)].xyz;
-    const float cell = min(sp.x, min(sp.y, sp.z));
-    // 1 = the hit's own lookup alone; below it the gap's lower estimate.
-    const float w = max(smoothstep(0.25 * cell, cell, tHit), 1.0 - smoothstep(0.5, 0.85, -dot(hitN, orgN)));
-    if (w >= 1.0) return eHit;
+    const vec3  sp     = probeGrid.cSpacing[probeWindowAt(hitP)].xyz;
+    const float cell   = min(sp.x, min(sp.y, sp.z));
+    const float near   = 1.0 - smoothstep(0.25 * cell, cell, tHit);
+    const float facing = smoothstep(0.5, 0.85, -dot(hitN, orgN));
     float conf;
+    const vec3  eHit = probeIrradianceSideConf(hitP, hitN, hitN, ProbeSide(orgP, orgN, orgClear, near * (1.0 - facing)), conf);
+    // 1 = the hit's own lookup alone; below it the gap's lower estimate.
+    const float w = max(1.0 - near, 1.0 - facing);
+    if (w >= 1.0) return eHit;
     const vec3 eOrg = probeIrradianceConf(orgP, hitN, orgN, conf);
     return mix(min(eHit, eOrg), eHit, w);
 }

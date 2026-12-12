@@ -22,7 +22,7 @@ namespace threepp::vulkan {
             float   origin[3];
             float   enabled;
             float   spacing[3];
-            float   _pad0;
+            float   atlasInvH;// 1 / height of the probe depth atlas
             int32_t dims[3];
             int32_t cascadeCount;
             float   cOrigin[ProbeGI::kCascadesMax][4];  // xyz; w unused
@@ -75,8 +75,8 @@ namespace threepp::vulkan {
         }
     }// namespace
 
-    ProbeGI::ProbeGI(VulkanContext& ctx, uint32_t framesInFlight)
-        : ctx_(ctx), framesInFlight_(framesInFlight) {
+    ProbeGI::ProbeGI(VulkanContext& ctx, uint32_t framesInFlight, MakeImageFn makeImage)
+        : ctx_(ctx), framesInFlight_(framesInFlight), makeImage_(std::move(makeImage)) {
         if (const auto n = env::integer("THREEPP_VK_PROBE_CASCADES")) {
             cascadesWanted_ = static_cast<uint32_t>(std::clamp<long long>(*n, 0, kCascadesMax));
             cascadesPinned_ = true;
@@ -148,9 +148,11 @@ namespace threepp::vulkan {
                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                              VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                      VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+        depthAtlas_ = makeImage_(kAtlasWidth, kAtlasHeight * cascades, VK_FORMAT_R16G16_SFLOAT, "probe.depthAtlas");
     }
 
     void ProbeGI::destroyStores() {
+        destroyImage2D(ctx_.allocator(), ctx_.device(), depthAtlas_);
         destroyBuffer(ctx_.allocator(), shBuf_);
         destroyBuffer(ctx_.allocator(), depthBuf_);
         destroyBuffer(ctx_.allocator(), prevShBuf_);
@@ -196,7 +198,7 @@ namespace threepp::vulkan {
     void ProbeGI::createPipeline() {
         VkDevice d = ctx_.device();
 
-        VkDescriptorSetLayoutBinding b[13]{};
+        VkDescriptorSetLayoutBinding b[14]{};
         auto set = [&](uint32_t i, VkDescriptorType t) {
             b[i].binding = i;
             b[i].descriptorType = t;
@@ -218,10 +220,12 @@ namespace threepp::vulkan {
         set(11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);           // depth snapshot (read side)
         set(12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);           // GpuClusterLight[]...
         b[12].binding = 49;                                   // ...at the deferred set's number for it
+        set(13, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);            // depth atlas (write side)
+        b[13].binding = 12;
 
         VkDescriptorSetLayoutCreateInfo dlci{};
         dlci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        dlci.bindingCount = 13;
+        dlci.bindingCount = 14;
         dlci.pBindings = b;
         check(vkCreateDescriptorSetLayout(d, &dlci, nullptr, &dsLayout_),
               "vkCreateDescriptorSetLayout(probeGI)");
@@ -245,7 +249,7 @@ namespace threepp::vulkan {
     }
 
     void ProbeGI::createDescriptorPool() {
-        VkDescriptorPoolSize sizes[4]{};
+        VkDescriptorPoolSize sizes[5]{};
         sizes[0].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         sizes[0].descriptorCount = framesInFlight_ * 2;// grid + lights
         sizes[1].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -254,11 +258,13 @@ namespace threepp::vulkan {
         sizes[2].descriptorCount = framesInFlight_ * 8;// materials + geometry + emissive + SH/depth write + SH/depth snapshot + cluster lights
         sizes[3].type            = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
         sizes[3].descriptorCount = framesInFlight_ * 1;
+        sizes[4].type            = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        sizes[4].descriptorCount = framesInFlight_;// the depth atlas
 
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         dpci.maxSets       = framesInFlight_;
-        dpci.poolSizeCount = 4;
+        dpci.poolSizeCount = 5;
         dpci.pPoolSizes    = sizes;
         check(vkCreateDescriptorPool(ctx_.device(), &dpci, nullptr, &descPool_),
               "vkCreateDescriptorPool(probeGI)");
@@ -319,7 +325,7 @@ namespace threepp::vulkan {
             asInfo.accelerationStructureCount = 1;
             asInfo.pAccelerationStructures = &tlasLocal;
 
-            VkWriteDescriptorSet w[13]{};
+            VkWriteDescriptorSet w[14]{};
             auto setw = [&](int n, uint32_t bind, VkDescriptorType t,
                             const VkDescriptorImageInfo* img, const VkDescriptorBufferInfo* buf) {
                 w[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -349,7 +355,9 @@ namespace threepp::vulkan {
             setw(10, 10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,       nullptr,  &shPrevInfo);
             setw(11, 11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,       nullptr,  &depthPrevInfo);
             setw(12, 49, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,       nullptr,  &clusterInfo);
-            vulkan::updateDescriptorSets(ctx_.device(), 13, w, 0, nullptr);
+            VkDescriptorImageInfo depthAtlasInfo{VK_NULL_HANDLE, depthAtlas_.view, VK_IMAGE_LAYOUT_GENERAL};
+            setw(13, 12, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,        &depthAtlasInfo, nullptr);
+            vulkan::updateDescriptorSets(ctx_.device(), 14, w, 0, nullptr);
         }
     }
 
@@ -507,6 +515,7 @@ namespace threepp::vulkan {
         GridUboData d{};
         std::memcpy(d.origin,  gridOrigin_,  sizeof(gridOrigin_));
         std::memcpy(d.spacing, gridSpacing_, sizeof(gridSpacing_));
+        d.atlasInvH = 1.f / static_cast<float>(kAtlasHeight * storeCascades_);
         d.dims[0] = static_cast<int32_t>(gridDims_[0]);
         d.dims[1] = static_cast<int32_t>(gridDims_[1]);
         d.dims[2] = static_cast<int32_t>(gridDims_[2]);
@@ -552,6 +561,12 @@ namespace threepp::vulkan {
         pass.use(graph.importBuffer("probe.depth", depthBuf_.handle), rw);
         pass.use(graph.importBuffer("probe.sh.prev", prevShBuf_.handle), rw);
         pass.use(graph.importBuffer("probe.depth.prev", prevDepthBuf_.handle), rw);
+        // The atlas: cleared with the stores (transfer), written by the dispatch.
+        const rg::Access atlas{rg::kCompute | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                               VK_IMAGE_LAYOUT_GENERAL, true};
+        pass.use(graph.importImage("probe.depthAtlas", depthAtlas_.image, VK_IMAGE_ASPECT_COLOR_BIT, 1,
+                                   VK_IMAGE_LAYOUT_GENERAL), atlas);
         declareDescriptorSet(graph, pass, sets_[frame], 0, refl_, rg::kCompute);
     }
 
@@ -572,6 +587,10 @@ namespace threepp::vulkan {
             // visible, so bootstrap can't Chebyshev-reject every probe).
             vkCmdFillBuffer(cb, shBuf_.handle, 0, VK_WHOLE_SIZE, 0u);
             vkCmdFillBuffer(cb, depthBuf_.handle, 0, VK_WHOLE_SIZE, 0u);
+            // The atlas says the same: no data reads as all clear.
+            const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            const VkClearColorValue clear{{1.f, 1.f, 0.f, 0.f}};
+            vkCmdClearColorImage(cb, depthAtlas_.image, VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &all);
             VkMemoryBarrier2 bar{};
             bar.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
             bar.srcStageMask  = VK_PIPELINE_STAGE_2_TRANSFER_BIT;

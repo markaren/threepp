@@ -492,7 +492,7 @@ void shadeMain() {
         gHairGather = pm.hair > 0.0;// a hair card's rays pass the cards round it
         // Under RR the inline pixels (glass, blends) take the stochastic gather
         // too, one ray, in place of the deterministic 64: RR denoises them.
-        gathered = gatherEnv(worldPos, N, Ng, px, pc.frame, shadowsOn, demodIndirect || kRR, giSpp,
+        gathered = gatherEnv(worldPos, N, Ng, camPos - worldPos, px, pc.frame, shadowsOn, demodIndirect || kRR, giSpp,
                              pm.envMapIntensity, openness);
         gHairGather = false;
         rayCatSet(kRayCatOther);

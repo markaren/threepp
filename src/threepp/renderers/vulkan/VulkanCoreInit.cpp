@@ -210,7 +210,10 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
             // grid UBO's enable flag until setProbeGI(true)). Without ray
             // query it holds the buffers only: its update traces, so the
             // probes stay off.
-            probeGI_ = std::make_unique<vulkan::ProbeGI>(*ctx, kFramesInFlight);
+            probeGI_ = std::make_unique<vulkan::ProbeGI>(
+                    *ctx, kFramesInFlight, [this](uint32_t w, uint32_t h, VkFormat format, const char* name) {
+                        return createStorageImage2D(w, h, format, VK_IMAGE_USAGE_SAMPLED_BIT, name);
+                    });
             vulkan::startupMark("probe gi");
             if (!ctx->rayQuerySupported()) probeGIEnabled_ = false;
             // The path-trace feature over the same scene state (nothing
