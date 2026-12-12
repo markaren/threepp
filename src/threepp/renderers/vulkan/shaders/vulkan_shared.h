@@ -562,7 +562,7 @@ namespace threepp::vulkan {
         float emissiveTotalPower;  // emissive power-CDF total (denominator)
         float fireflyClamp;        // luminance cap for emissive NEE (large = disabled)
         float oceanFineTileSize;   // FFT fine-cascade tile (m); 0 = no ocean fine normal
-        float oceanFoamTileSize;   // the crest foam texture's tile (m, cascade 0); 0 = no ocean
+        float oceanFoamTileSize;   // the crest foam texture's extent (m); 0 = no ocean
         float volDensity;          // spot-beam scattering σ (1/m); 0 = beams off
         float volAniso;            // Henyey-Greenstein g for the beam phase
         float starIntensity;       // procedural sky star field; 0 = off

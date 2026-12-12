@@ -557,6 +557,7 @@ namespace threepp::water {
             float           sharpness = 0.f;// the drawn choppiness is 1 + this
             float           c1Lod     = 0.f;// cascade 1's mip level
             float           crestHalf = 0.f;// reach along the crest either way (m)
+            float           extent    = 0.f;// rest-space extent of the texture (m)
         };
 
         // After the cascades' IFFTs, same command buffer; fills p.res itself.

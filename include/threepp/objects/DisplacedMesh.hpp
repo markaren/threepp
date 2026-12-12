@@ -297,6 +297,16 @@ namespace threepp {
         static constexpr float kFoldFoamRamp     = 0.2f;
         static constexpr float kFoldFoamLength   = 3.0f;// metres
         static constexpr float kCrestLineFoamReach = 1.0f;
+        // How much water (m a side) the crest foam's texture stands for: a
+        // bounded water's own extent (cascade 0's tile); on an open sea a
+        // window round the camera, at least kCrestFoamWindow whatever the
+        // tiles are, past which caps lie where the window's lie and not on
+        // the crests there.
+        static constexpr float kCrestFoamWindow = 1000.f;
+        [[nodiscard]] bool  openSea() const { return lod.slots > 0u && !(lod.halfX > 0.f && lod.halfZ > 0.f); }
+        [[nodiscard]] float crestFoamExtent() const {
+            return openSea() && params.tileSize0 < kCrestFoamWindow ? kCrestFoamWindow : params.tileSize0;
+        }
 
         // The CWM limiter's floor on the Jacobian of the drawn map.
         static constexpr float kCwmMinJacobian = 0.1f;

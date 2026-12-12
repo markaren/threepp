@@ -3753,12 +3753,22 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
                 cp.hullCount   = hullCount;
                 cp.decay       = decay;
                 cp.maxFoam     = kMaxFoam * std::clamp(dm.params.foamAmount, 0.0f, 1.0f);// Params::foamAmount: 0 = no whitecaps
-                // Where the mesh sits in rest space: its warp centre (the
-                // warp recentres the grid there, and the bounded patch mesh's
-                // water with it), else its own origin.
-                const bool warped = dm.warp.halfRange > 0.0f;
-                cp.centerX     = warped ? dm.warp.centerX : 0.f;
-                cp.centerZ     = warped ? dm.warp.centerZ : 0.f;
+                // The middle of the water the texture stands for: a bounded
+                // water's warp centre (the warp recentres the grid there, and
+                // the bounded patch mesh's water with it), else its own origin;
+                // on an open sea, the camera's place over it.
+                cp.extent = dm.crestFoamExtent();
+                if (dm.openSea()) {
+                    Matrix4 inv;
+                    inv.copy(*dm.matrixWorld).invert();
+                    Vector3 eye = oceanLodEye_;
+                    eye.applyMatrix4(inv);
+                    cp.centerX = eye.x;
+                    cp.centerZ = eye.z;
+                } else if (dm.warp.halfRange > 0.0f) {
+                    cp.centerX = dm.warp.centerX;
+                    cp.centerZ = dm.warp.centerZ;
+                }
                 {
                     // Fold foam: the J under which the drawn surface takes
                     // foam, its ramp, and the shortest wave that counts (m).
@@ -3793,7 +3803,14 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
                         cp.crestHalf = kReach * kFoldLength;
                     }
                 }
-                st.crestFoam->record(cb, cp, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | ctx->rtShaderStage());
+                // A sea whose whitecaps are off (Params::foamAmount 0) has the
+                // pass until what it held has decayed away, then none: the
+                // texture stays clear until they are turned on again.
+                if (cp.maxFoam > 0.f) st.crestFoamLastSec = nowSec;
+                if (!st.crestFoamCleared || (cp.maxFoam > 0.f) || nowSec < st.crestFoamLastSec + 8.0 * kTau) {
+                    st.crestFoam->record(cb, cp, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | ctx->rtShaderStage());
+                    st.crestFoamCleared = true;
+                }
             } else {
                 st.crestFoamPrevTimeSec = -1.0;
             }
@@ -5537,9 +5554,8 @@ VulkanRenderer::Impl::DisplacedMeshState* VulkanRenderer::Impl::ensureDisplacedS
                 }
             }
 
-            // The tile the crest foam's texture covers (its rest coordinates
-            // repeat with cascade 0).
-            oceanFoamTileSize = dm.params.tileSize0;
+            // What the crest foam's texture covers of its rest coordinates.
+            oceanFoamTileSize = dm.crestFoamExtent();
 
             // The wake field: the producers' patches if the mesh has them
             // switched on (resolution and patch count are latched here), and on
@@ -5832,7 +5848,7 @@ void VulkanRenderer::Impl::syncOceanCrestFoam(DisplacedMesh& dm, DisplacedMeshSt
                 static const uint32_t kResCap = static_cast<uint32_t>(
                         std::clamp(vulkan::env::integer("THREEPP_OCEAN_CREST_FOAM_RES").value_or(2048), 256LL, 4096LL));
                 uint32_t res = 256u;
-                while (res < kResCap && float(res) * 0.5f < dm.params.tileSize0) res *= 2u;
+                while (res < kResCap && float(res) * 0.5f < dm.crestFoamExtent()) res *= 2u;
                 auto& c0 = st.cascades[0];
                 auto& c1 = st.cascades[(st.cascadeMask & 2u) ? 1u : 0u];
                 // Fold foam reads cascade 1 band-limited, through the mipped

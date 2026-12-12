@@ -28,8 +28,8 @@ namespace threepp::vulkan::impl {
         // A 1×1 R32F stand-in for the ocean's sampled inputs (crest foam,
         // wave climate) while no DisplacedMesh provides them.
         Image2D oceanFoamDummy{};
-        // The tile the crest foam's texture covers (the ocean's cascade-0
-        // tile; its rest coordinates repeat with it). 0 = no ocean.
+        // What the crest foam's texture covers of the ocean's rest coordinates
+        // (m a side; DisplacedMesh::crestFoamExtent). 0 = no ocean.
         float       oceanFoamTileSize = 0.f;
         float       oceanWindTheta    = 0.f;// that ocean's params.windTheta
         // Crest foam (deferred shade bindings 91 and 92): the live ocean's

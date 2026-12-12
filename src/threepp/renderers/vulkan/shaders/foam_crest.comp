@@ -57,8 +57,8 @@ layout(set = 0, binding = 3) uniform sampler2D height1;
 // OCEAN_CLIMATE_LEVELS=1 and run for an ocean that had a climate map when its
 // crest foam was made): .b and .a are the foam of the same water with
 // cascades 0 and 1 scaled by 2/3 and by 1/3, each formed and aged as .r is.
-// This texture is laid over rest space and repeats with cascade 0's tile, so
-// a texel is the same parcel of every tile and cannot hold one place's foam;
+// This texture is laid over rest space and repeats, so a texel stands for
+// other water as the sea's window moves and cannot hold one place's foam;
 // the levels hold the foam each sea state would have, and the shade picks
 // between them by the climate where it is drawn. Scaling cascades 0 and 1 by
 // L scales grad D by L: the fold measure is J = det(I + l L A) with the CWM
@@ -70,11 +70,11 @@ layout(set = 0, binding = 4, rg16f) uniform image2D foam;
 
 layout(buffer_reference, scalar) buffer OceanHullBuf { OceanHull h[]; };
 
-// 64 bytes, mirrored field for field by water::CrestFoam::PushParams.
+// 72 bytes, mirrored field for field by water::CrestFoam::PushParams.
 layout(push_constant, scalar) uniform Pc {
     uint64_t hullAddr;  // OceanHull[hullCount], the buffer water_displace reads
     uint  res;          // texels per side
-    float tileSize;     // rest-space extent of the texture (m) = cascade 0's tile
+    float tileSize;     // cascade 0's tile (m)
     float tileSize1;    // cascade 1's tile
     float steepScale;   // the surface's height scale (waveScale)
     uint  cascadeMask;
@@ -83,11 +83,12 @@ layout(push_constant, scalar) uniform Pc {
     float threshold;
     float invRamp;
     float maxFoam;
-    float centerX;      // where the mesh is centred in rest space (its warp
-    float centerZ;      // centre): each texel stands for the copy of q nearest it
+    float centerX;      // the middle of the water the texture stands for, in rest
+    float centerZ;      // space: each texel is the copy of q nearest it
     float sharpness;    // DisplacedMesh::effectiveCrestSharpness (the drawn choppiness is 1 + s)
     float c1Lod;        // the mip level cascade 1 is read at (its fields are mipped then)
     float crestHalf;    // how far along the crest a cap reaches either way (m)
+    float extent;       // rest-space extent of the texture (m)
 } pc;
 
 // The Choppy Wave Model's limiter, as water_displace.comp's cwmLimit: the
@@ -223,13 +224,18 @@ void main() {
     const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= int(pc.res) || px.y >= int(pc.res)) return;
 
-    // The texture repeats over the tile, cascade 1 (rotated, a tile of its
-    // own) does not: of the parcels a texel could stand for, take the one
-    // inside the tile-sized window centred on the mesh, so that across a mesh
-    // one tile wide every texel is one parcel and the seam lies on its edge.
+    // The texture repeats over its extent, the sea does not (cascade 1 is
+    // rotated, with a tile of its own): of the parcels a texel could stand
+    // for, take the one inside the window of that extent round the centre. A
+    // bounded water's window is the water itself. An open sea's goes with the
+    // camera, so the foam lies on the crests it broke from wherever in the
+    // world that is; a parcel keeps its texel for as long as the window holds
+    // it, and the ones that change stand half an extent from the eye. What
+    // such a texel held is let decay: foam in the wrong place for a second or
+    // two out there, and after a cut to another place a sea that is not bare.
     const vec2 c  = vec2(pc.centerX, pc.centerZ);
-    const vec2 d0 = (vec2(px) + 0.5) / float(pc.res) * pc.tileSize - c;
-    const vec2 q  = c + d0 - pc.tileSize * floor(d0 / pc.tileSize + 0.5);
+    const vec2 d0 = (vec2(px) + 0.5) / float(pc.res) * pc.extent - c;
+    const vec2 q  = c + d0 - pc.extent * floor(d0 / pc.extent + 0.5);
 
     float jxx, jzz, jxz;
     gradD(q, jxx, jzz, jxz);
