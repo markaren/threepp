@@ -204,7 +204,6 @@ set(publicHeaders
         "threepp/objects/ObjectWithMorphTargetInfluences.hpp"
         "threepp/objects/Ocean.hpp"
         "threepp/objects/ParticleSprites.hpp"
-        "threepp/objects/ParticleSystem.hpp"
         "threepp/objects/Plot.hpp"
         "threepp/objects/Sky.hpp"
         "threepp/objects/Skeleton.hpp"
@@ -332,6 +331,7 @@ set(privateHeaders
         "threepp/renderers/gl/GLMorphTargets.hpp"
         "threepp/renderers/gl/GLObjects.hpp"
         "threepp/renderers/gl/GLOcean.hpp"
+        "threepp/renderers/gl/GLParticleField.hpp"
         "threepp/renderers/gl/GLPMREM.hpp"
         "threepp/renderers/gl/GLProperties.hpp"
         "threepp/renderers/gl/GLProgram.hpp"
@@ -678,7 +678,6 @@ set(sources
         "threepp/objects/ObjectWithMaterials.cpp"
         "threepp/objects/Ocean.cpp"
         "threepp/objects/ParticleSprites.cpp"
-        "threepp/objects/ParticleSystem.cpp"
         "threepp/objects/Plot.cpp"
         "threepp/objects/Points.cpp"
         "threepp/objects/Skeleton.cpp"
@@ -761,6 +760,7 @@ set(sources
         "threepp/renderers/gl/GLInfo.cpp"
         "threepp/renderers/gl/GLObjects.cpp"
         "threepp/renderers/gl/GLOcean.cpp"
+        "threepp/renderers/gl/GLParticleField.cpp"
         "threepp/renderers/gl/GLPMREM.cpp"
         "threepp/renderers/gl/GLProgram.cpp"
         "threepp/renderers/gl/GLPrograms.cpp"
@@ -1709,7 +1709,7 @@ if (THREEPP_WITH_VULKAN)
     # the ortho overlay pass, after TAA, depth disabled.
     compile_vulkan_shader(threepp "${_vk_shaders}/overlay_sprite.vert" kOverlaySpriteVertSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/overlay_sprite.frag" kOverlaySpriteFragSpv)
-    # World-space particle billboards (ParticleSystem). The Vulkan backend has no
+    # World-space particle billboards (ParticleSprites). The Vulkan backend has no
     # generic ShaderMaterial path, so the particle Mesh is drawn by a dedicated
     # billboard pass in the post-TAA overlay block — depth-tested against the
     # G-buffer depth, composited onto the swapchain. Two blend variants (alpha /

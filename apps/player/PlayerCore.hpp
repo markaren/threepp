@@ -93,9 +93,8 @@ namespace threepp::player {
         // zero for a document with none — but a document that HAS one and
         // reports zero is the regression this exists to make visible in a log.
         std::size_t conveyorCount = 0;
-        // Authored particle-field nodes the play session saw. Counted on EVERY
-        // backend, including the ones that draw no particles at all (the type is
-        // Vulkan-only): what this reports is what the DOCUMENT contains, and a
+        // Authored particle-field nodes the play session saw. Counted whether or
+        // not anything draws them: what this reports is what the DOCUMENT contains, and a
         // headless run that reports zero for a scene full of snow is the same
         // regression as above.
         std::size_t particleFieldCount = 0;

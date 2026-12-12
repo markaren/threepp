@@ -16,11 +16,10 @@
 // under the editor-only overlay and are dropped with it; what a save carries
 // is the userData string and nothing else.
 //
-// VULKAN ONLY. The type renders no particles on OpenGL by decision, so on a GL
-// editor no field is built at all — the map stays empty, the inspector says so
-// in as many words, and the spawn-box helper below is the whole picture. That
-// helper is also the only part that draws for a granular node, whose grains
-// are a PhysX PBD simulation that exists only while playing.
+// On OpenGL a field draws its sprites and nothing else of it (ParticleField.hpp,
+// ON GL); the inspector says so. The spawn-box helper below is the only part
+// that draws for a granular node, whose grains are a PhysX PBD simulation that
+// exists only while playing.
 
 #include "EditorApp.hpp"
 #include "EditorTheme.hpp"
@@ -35,10 +34,6 @@
 #include "threepp/objects/LineSegments.hpp"
 #include "threepp/objects/ParticleField.hpp"
 #include "threepp/scenes/Scene.hpp"
-
-#ifdef THREEPP_WITH_VULKAN
-#include "threepp/renderers/VulkanRenderer.hpp"
-#endif
 
 #include <imgui.h>// theme colours are ImVec4
 
@@ -112,15 +107,6 @@ namespace {
 }// namespace
 
 
-bool EditorApp::particlePreviewAvailable() const {
-
-#ifdef THREEPP_WITH_VULKAN
-    return dynamic_cast<const VulkanRenderer*>(renderer_.get()) != nullptr;
-#else
-    return false;
-#endif
-}
-
 void EditorApp::syncParticleOverlays(float dt) {
 
     if (!particles_) return;
@@ -146,8 +132,6 @@ void EditorApp::syncParticleOverlays(float dt) {
     particleDensityCount_ = densityFields;
 
     syncParticleHelper();
-
-    if (!particlePreviewAvailable()) return;
 
     // --- retire previews whose node or entry is gone ----------------------
     // Undo of an Add lands here, and so does erasing the userData entry: both

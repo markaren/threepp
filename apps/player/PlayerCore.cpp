@@ -103,11 +103,9 @@ void PlayerCore::setLogger(std::function<void(const std::string&)> logger) {
 
 void PlayerCore::setRenderer(Renderer* renderer) {
 
-    // The particle session only ever asks the renderer WHICH BACKEND it is:
-    // ParticleField draws on Vulkan and nowhere else, so a headless run (null)
-    // and a GL run both take the skip-visuals path. The granular session asks
-    // the same question with a different answer: it has an InstancedMesh to
-    // fall back on, so the backend picks which visual, not whether.
+    // The particle session builds its fields for any renderer, and none for a
+    // headless run (null). The granular session asks which BACKEND it is: off
+    // Vulkan it has an InstancedMesh to fall back on.
     editor::setPlayRenderer(sessions_, renderer);
 }
 

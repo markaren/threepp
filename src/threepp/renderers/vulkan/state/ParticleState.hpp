@@ -1,5 +1,5 @@
 // ParticleState: one of the state groups VulkanRenderer::Impl inherits (VulkanCoreImpl.hpp).
-// Owns particles: ParticleSystem billboards (pipelines, textures, lit-particle buffers), world-space sprites,
+// Owns particles: ParticleSprites billboards (pipelines, textures, lit-particle buffers), world-space sprites,
 // and the ParticleField pass with its density volume.
 //
 // The members, their comments and their relative order are as they were in Impl;
@@ -12,7 +12,7 @@
 namespace threepp::vulkan::impl {
 
     struct ParticleState {
-        // ── ParticleSystem billboard pass ───────────────────────────────────
+        // ── ParticleSprites billboard pass ──────────────────────────────────
         // The Vulkan backend has no generic ShaderMaterial path, so the particle
         // Mesh (a custom billboard ShaderMaterial whose quad is expanded in the
         // vertex shader) is drawn here, in the post-TAA overlay block: depth-

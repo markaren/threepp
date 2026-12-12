@@ -3486,7 +3486,7 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                     THREEPP_CPUPROF_NAMED(profParticleSys, "frame.O3_particleSystems");
 
                     // ── Particle billboards ────────────────────────────────
-                    // ParticleSystem meshes (isParticle) are drawn here, after
+                    // ParticleSprites meshes (isParticle) are drawn here, after
                     // the wireframe/line/point overlays, in the same render-pass
                     // instance (reuses the viewport/scissor set above — split-
                     // screen aware). Each is a billboard quad expanded in
@@ -3759,7 +3759,7 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                     // On the DLSS/FSR path the layer was already blended into
                     // the scene by the post composite, BEFORE this pass. So
                     // there the sprites lie UNDER everything drawn here (lines,
-                    // wireframes, overlay meshes, legacy ParticleSystem
+                    // wireframes, overlay meshes, ParticleSprites
                     // billboards, world sprites), where they used to be drawn
                     // last, on top. Known, kept as built pending a decision.
                     if (billboardHdrLayerThisFrame_ && bbLayerInPost_) {
@@ -4038,8 +4038,8 @@ void VulkanRenderer::Impl::addPrimaryViewPasses(rg::RenderGraph& g, uint32_t ima
 
             // ── The shared billboard texture pool, reset ONCE for the frame ──
             // F3 note 4 is the cautionary tale and this is its second act. That
-            // pool is allocated from by FOUR consumers now — the legacy
-            // ParticleSystem billboards, world sprites, ParticleField billboards
+            // pool is allocated from by FOUR consumers now — the
+            // ParticleSprites billboards, world sprites, ParticleField billboards
             // in the overlay, and (F4) the same fields again in the glow pass —
             // and the failure mode of running it dry is a silent `continue` on
             // vkAllocateDescriptorSets that looks exactly like the feature not

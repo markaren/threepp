@@ -12,9 +12,12 @@
 // when no Vulkan GPU is available. Headless: no window opens.
 
 #include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/geometries/PlaneGeometry.hpp"
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
+#include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
+#include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/ParticleSprites.hpp"
 #include "threepp/scenes/Scene.hpp"
 
@@ -119,6 +122,22 @@ int main() {
     const int ambOpen = selfShadowed(0.f), ambDense = selfShadowed(0.9f);
     check(ambOpen > 30 && std::abs(ambOpen - ambDense) <= 3,
           "ambient: open " + std::to_string(ambOpen) + ", self-shadowed " + std::to_string(ambDense) + " (the same)");
+
+    std::printf("a glowing sprite in front of a wall and behind it\n");
+    scene.remove(*fill);
+    auto wall = Mesh::create(PlaneGeometry::create(20, 20), MeshBasicMaterial::create({{"color", Color(Color::black)}}));
+    scene.add(wall);
+    sprites->mesh().material()->blending = Blending::Additive;
+    const auto glow = [&](float wallZ) {
+        wall->position.z = wallZ;
+        sprites->set(0, Vector3(), 2.f, 1.f);
+        sprites->commit();
+        frames(6);
+        return lum(r.readRGBPixels(), kW / 2, kH / 2);
+    };
+    const int inFront = glow(-1.f), hidden = glow(1.f);
+    check(inFront > 300, "in front: " + std::to_string(inFront));
+    check(hidden < 10, "behind: " + std::to_string(hidden));
 
     std::printf("%s (%d failure%s)\n", failures ? "FAILED" : "PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

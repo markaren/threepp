@@ -4,8 +4,8 @@
 // from the same entry through these functions, so what a scene looks like
 // while it is authored and what it looks like when it runs cannot drift into
 // two implementations of "snow". Header-only and PhysX-free: the only thing it
-// needs is the ParticleField type, which compiles on every backend (it simply
-// draws nothing outside Vulkan).
+// needs is the ParticleField type, which compiles on every backend (OpenGL
+// draws the sprites of it only).
 //
 // The split between create() and apply() IS the churn contract
 // (ParticleField.hpp): a field is created once at its final capacity and never

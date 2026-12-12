@@ -15,11 +15,12 @@
 // stateless closed form f(seed, slot, t) (ParticleField.hpp), so nothing else is
 // needed to make an episode reproducible.
 //
-// VULKAN ONLY, and it says so out loud. The type draws nothing on OpenGL by
-// decision, so on a GL session no field is built at all — but the authored nodes
-// are COUNTED regardless, because "the document has three fields and this
-// backend drew none of them" is a fact worth reporting and "reports zero" is the
-// regression the count exists to make visible (PlayerCore.hpp).
+// A run without a renderer builds no field and says so out loud — but the
+// authored nodes are COUNTED regardless, because "the document has three fields
+// and this run drew none of them" is a fact worth reporting and "reports zero" is
+// the regression the count exists to make visible (PlayerCore.hpp). OpenGL draws
+// a field's sprites and nothing else of it (ParticleField.hpp, ON GL), so a field
+// authored without them is named in the log there.
 //
 // The fields are added to the SCENE ROOT, not under the authored node, for the
 // same reason ConveyorPlaySession's travelling bars are: their world pose is
@@ -48,6 +49,7 @@
 #include "threepp/renderers/VulkanRenderer.hpp"
 #endif
 
+#include <algorithm>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -69,9 +71,8 @@ namespace threepp::editor {
 
         // --- wiring (set once, before the first Play) ------------------------
 
-        // The renderer whose BACKEND decides whether there are visuals at all.
-        // Borrowed and only ever asked what it is; null is a supported state and
-        // reads as "not Vulkan", which is what a headless run is.
+        // The renderer that will draw the fields. Borrowed and only ever asked
+        // what it is; null is a supported state, a headless run, and builds none.
         void setRenderer(Renderer* renderer) { renderer_ = renderer; }
 
         // Where the camera is, for the toroidal follow box (EmitterParams::
@@ -93,19 +94,11 @@ namespace threepp::editor {
         // of fields built — see the header note.
         [[nodiscard]] std::size_t fieldNodeCount() const { return fieldNodeCount_; }
 
-        // Fields actually built, i.e. zero unless this session is drawing on
-        // Vulkan.
+        // Fields actually built, i.e. zero without a renderer.
         [[nodiscard]] std::size_t liveFieldCount() const { return entries_.size(); }
 
-        // Whether a field would be drawn if one were authored: the backend gate,
-        // asked the same way the editor's preview asks it.
-        [[nodiscard]] bool visualsAvailable() const {
-#ifdef THREEPP_WITH_VULKAN
-            return dynamic_cast<const VulkanRenderer*>(renderer_) != nullptr;
-#else
-            return false;
-#endif
-        }
+        // Whether a field would be drawn if one were authored.
+        [[nodiscard]] bool visualsAvailable() const { return renderer_ != nullptr; }
 
         // Seconds of THIS episode. Zero at every start(), and the number every
         // field's emitter is evaluated at.
@@ -150,11 +143,19 @@ namespace threepp::editor {
 
             if (!visualsAvailable()) {
                 // Once per Play, at the moment the user is looking, and then
-                // never again: the backend is a fact about the run, not a
+                // never again: the renderer is a fact about the run, not a
                 // per-frame event. The nodes are still counted above.
                 logWarn("particles: " + std::to_string(authored.size()) +
-                    " field(s) need the Vulkan backend - skipping visuals");
+                        " field(s) and no renderer - skipping visuals");
                 return;
+            }
+            if (!drawsMoreThanSprites()) {
+                const auto unseen = std::count_if(authored.begin(), authored.end(),
+                                                  [](const Authored& a) { return !a.config.billboard; });
+                if (unseen > 0) {
+                    logWarn("particles: " + std::to_string(unseen) +
+                            " field(s) without sprites need the Vulkan backend");
+                }
             }
 
             for (const auto& owner : authored) {
@@ -211,6 +212,15 @@ namespace threepp::editor {
             std::shared_ptr<ParticleField> field;
             bool follow = false;
         };
+
+        // The proxies and the haze of a field, which are Vulkan's.
+        [[nodiscard]] bool drawsMoreThanSprites() const {
+#ifdef THREEPP_WITH_VULKAN
+            return dynamic_cast<const VulkanRenderer*>(renderer_) != nullptr;
+#else
+            return false;
+#endif
+        }
 
         // Let go of the fields. Stop drops the play copy they were added to, so
         // this is not what cleans the document up — it is what

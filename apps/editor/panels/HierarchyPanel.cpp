@@ -125,7 +125,7 @@ void EditorApp::drawAddMenu(Object3D& parent) {
     }
     // Neither of these is gated on a build option: authoring is a userData
     // entry and works everywhere. Only what they DO degrades — a particle field
-    // previews and renders on Vulkan, granular grains need a CUDA PhysX world —
+    // is its sprites alone on OpenGL, granular grains need a CUDA PhysX world —
     // and both say so in the inspector.
     if (ImGui::MenuItem("Particle Field")) {
         deferred_ = [this, target] {

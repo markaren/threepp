@@ -310,7 +310,7 @@ uint32_t VulkanRenderer::Impl::snapMeshFlags(Mesh& m, const MaterialWithWirefram
                 if (auto* mb = dynamic_cast<MeshBasicMaterial*>(mat.get());
                     mb && mb->transparent && !mb->map) fl |= kSnapUiBlend;
             }
-            // ParticleSystem billboard mesh — detected by the unique material-name
+            // ParticleSprites billboard mesh — detected by the unique material-name
             // marker (cheap: a length-mismatch reject for the empty-named common
             // case). Routed to the dedicated billboard pass and excluded from the
             // traced/rasterized scene.
@@ -4948,7 +4948,7 @@ void VulkanRenderer::Impl::uploadRebuildDescs(SceneBuildFrame& sb) {
             // meshMovedSticky_. The
             // per-pixel depth/normal gates then cold-start exactly the pixels
             // whose surface really changed. So neither an APPEND (spawned
-            // PhysX body, grown ParticleSystem) nor a mid-list REMOVAL /
+            // PhysX body) nor a mid-list REMOVAL /
             // REORDER (a terrain tile split/merge swaps the parent for its
             // children every few frames for seconds at a stretch) needs a
             // global reset. The old positional stable-prefix check fell back

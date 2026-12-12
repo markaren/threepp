@@ -130,7 +130,7 @@ namespace threepp::vulkan::impl {
         VkPipeline            overlayInjectPipeline_       = VK_NULL_HANDLE;
 
         // ── Overlay-pass fog (Phase 2b) ─────────────────────────────────────
-        // The post-TAA overlay draws world-space ParticleSystem billboards
+        // The post-TAA overlay draws world-space ParticleSprites billboards
         // (chimney smoke etc.) that never saw the unified air-fog / murk medium.
         // particle.frag now binds this per-frame snapshot at SET 1 (the texture
         // stays at set 0) and applies the closed-form fog per fragment. The

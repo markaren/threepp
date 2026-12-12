@@ -529,13 +529,9 @@ int main(int argc, char** argv) {
     std::string shotPath;
     int   shotFrames = 260;
     float shotTime   = -1.f;// >= 0: freeze the effect at this absolute t
-    // --no-embers used to be MANDATORY for any capture that had to be compared:
-    // the embers were a legacy ParticleSystem with its own RNG and per-frame
-    // integration, so no two runs of the same command produced the same image
-    // (F1 as-built amendment, point 4). Since F3 they are a third
-    // ParticleField, device-emitted from a closed form, and the WHOLE scene is
-    // reproducible with them on — so the flag is now a look/perf switch, not a
-    // determinism requirement.
+    // --no-embers is a look/perf switch: the embers are a third ParticleField,
+    // device-emitted from a closed form, so the whole scene is reproducible
+    // with them on.
     bool  noEmbers     = false;
     // F4: the ember field's own bloom pyramid. --no-glow is the A/B leg for its
     // cost, and the leg the 0.5 ms budget is re-checked against both ways.
@@ -763,8 +759,7 @@ int main(int argc, char** argv) {
         row("deferred shade", offA.shade, onA.shade);
         row("froxel inj+int", offA.froxel, onA.froxel);
         row("density scatter", offA.density, onA.density);
-        // F3: the embers moved off the legacy ParticleSystem onto a THIRD
-        // ParticleField, so two new lines appear in the effect's bill — the
+        // The embers are a THIRD ParticleField, so two lines appear in the effect's bill — the
         // device emitter that writes the sparks' positions, and the overlay
         // pass that draws their quads. Both read zero on the parked leg (a
         // parked field records no dispatch and contributes no overlay content),

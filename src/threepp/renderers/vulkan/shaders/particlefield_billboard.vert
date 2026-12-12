@@ -9,7 +9,7 @@
 // by plans/particle-atmosphere.md F-D to the additive / emissive-unlit slice.
 //
 // ── WHY VERTEX-LESS ─────────────────────────────────────────────────────────
-// The legacy ParticleSystem path (particle.vert + ParticleGeomRec) stores FOUR
+// The ParticleSprites path (particle.vert + ParticleGeomRec) stores FOUR
 // coincident vertices per particle — position, a {size,angle,opacity} normal, a
 // uv and a colour — and re-uploads all of it every frame from a CPU walk. That
 // is 44 B/particle/frame across the bus and a hard cap (kMaxLitParticles =

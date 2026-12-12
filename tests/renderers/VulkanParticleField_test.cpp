@@ -53,7 +53,7 @@
 #include "threepp/helpers/LidarTypes.hpp"
 #include "threepp/objects/Ocean.hpp"
 #include "threepp/objects/ParticleField.hpp"
-#include "threepp/objects/ParticleSystem.hpp"
+#include "threepp/objects/ParticleSprites.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/renderers/vulkan/ValidationReport.hpp"
 
@@ -2882,22 +2882,11 @@ int main(int argc, char** argv) {
         // carried the height fog and the murk only. It now marches the density
         // volumes over the same camera leg.
         //
-        // DELIBERATE DEVIATION, recorded here as well as in the plan: the
-        // parent plan requires the legacy ParticleSystem path UNTOUCHED, and
-        // this fix touches it. The model was INCOMPLETE, not different — it
-        // already composes extinction and in-scatter for every other medium in
-        // the scene, sequentially, and this is a third medium composed the same
-        // way. What keeps that honest is the first assertion below.
-        //
-        // WHY THE FIRST ASSERTION IS AGAINST A CONTROL AND NOT AGAINST ZERO:
-        // the legacy path owns an RNG and integrates per frame (F1 note 4), so
-        // it is the ONE non-reproducible element in this subsystem and an exact
-        // byte claim about it is not available to any test. The claim is
-        // therefore the F0 amendment's: adding a ParticleField whose volume is
-        // NOT bound must not move the image more than re-rendering the same
-        // scene does. (The exact claim lives in the shader, where the whole
-        // zero-density path is textually the pre-fix expression behind a
-        // uniform branch.)
+        // The first assertion is against a control and not against zero: adding
+        // a ParticleField whose volume is NOT bound must not move the image
+        // more than re-rendering the same scene does. (The exact claim lives in
+        // the shader, where the whole zero-density path is textually the
+        // pre-fix expression behind a uniform branch.)
         {
             const Vector3 camWas4 = camera->position;
             const float   sunWas4 = light->intensity;
@@ -2923,31 +2912,24 @@ int main(int argc, char** argv) {
             camera->position.set(0.f, 1.2f, 5.0f);
             camera->lookAt(Vector3(0.f, 1.2f, 0.f));
 
-            auto puffs = std::make_shared<ParticleSystem>();
-            {
-                auto& s = puffs->settings();
-                s.makeDefault();
-                s.positionStyle  = ParticleSystem::Type::BOX;
-                s.positionBase   = Vector3(0.f, 1.2f, -1.0f);
-                s.positionSpread = Vector3(0.8f, 0.5f, 0.3f);
-                s.velocityStyle  = ParticleSystem::Type::BOX;
-                s.velocityBase   = Vector3(0.f, 0.05f, 0.f);
-                s.velocitySpread = Vector3(0.05f, 0.05f, 0.05f);
-                s.particlesPerSecond = 400;
-                s.particleDeathAge   = 4.0f;
-                s.emitterDeathAge    = 1e9f;
-                s.colorBase          = Vector3(0.f, 0.f, 0.85f);// HSL: pale grey
-                s.setOpacityTween({0.f, 0.4f, 4.0f}, {0.f, 0.9f, 0.9f})
-                        .setSizeTween({0.f, 4.0f}, {0.5f, 0.7f});
-                puffs->initialize();
+            // A pale grey cloud, spread by a low-discrepancy sequence.
+            constexpr std::size_t kPuffs = 1600;
+            auto puffs = ParticleSprites::create(kPuffs);
+            for (std::size_t i = 0; i < kPuffs; ++i) {
+                const auto spread = [i](double step) {
+                    const double v = static_cast<double>(i) * step;
+                    return static_cast<float>(v - std::floor(v)) - 0.5f;
+                };
+                puffs->set(i, Vector3(0.8f * spread(0.8191725134), 1.2f + 0.5f * spread(0.6710436067),
+                                      -1.f + 0.3f * spread(0.5497004779)),
+                           0.6f, 0.9f, Color().setHSL(0.f, 0.f, 0.85f));
             }
+            puffs->commit();
             scene.add(puffs);
             const auto warm = [&](int n) {
-                for (int i = 0; i < n; ++i) { puffs->update(1.f / 60.f); frame(); }
+                for (int i = 0; i < n; ++i) frame();
             };
-            // Long warm: the legacy emitter integrates, so the puff cloud only
-            // reaches steady state after particleDeathAge worth of frames.
-            warm(300);
+            warm(60);
             const auto lumaOf = [&](const std::vector<unsigned char>& px) {
                 double s = 0.0;
                 for (std::size_t i = 0; i + 2 < px.size(); i += 3)

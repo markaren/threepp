@@ -1,7 +1,7 @@
 #version 460
 #extension GL_GOOGLE_include_directive : enable
 
-// Particle billboard fragment shader. Mirrors the GL ParticleSystem fragment
+// Particle billboard fragment shader. Mirrors the GL ParticleSprites fragment
 // shader (modulate per-particle vertex color × particle texture) and the HUD
 // overlay_sprite.frag color convention.
 //
@@ -30,7 +30,7 @@
 //
 // ── Phase 2b: unified fog on world-space particles (legacy/unlit path) ──────
 // The overlay pass runs POST-TAA / POST-composite and never saw the fog, so a
-// chimney smoke puff (or any ParticleSystem billboard) punched through dense
+// chimney smoke puff (or any ParticleSprites billboard) punched through dense
 // mist unattenuated. We bind the unified air-fog + underwater-murk medium
 // (set 1) and, per fragment, compute the closed-form optical depth over the
 // camera→particle leg and let the mist attenuate the puff. Closed-form only —
