@@ -64,6 +64,7 @@
 #include "VulkanResources.hpp"
 #include "SmokeGrid.hpp"
 #include "LiquidGrid.hpp"
+#include "SpraySolver.hpp"
 
 #include <vulkan/vulkan.h>
 
@@ -79,6 +80,7 @@ namespace threepp {
     class BufferGeometry;
     class Mesh;
     class Object3D;
+    class DisplacedMesh;
     class ParticleField;
     class PointLight;
 }// namespace threepp
@@ -324,7 +326,9 @@ namespace threepp::vulkan {
         // next multiple of 16 (the shader's buffer_reference_align), so the
         // array stride keeps every record 16-aligned.
         float fog;                    // 256
-        float pad0[3];                // 260
+        float pad0;                   // 260
+        // A spray's globals (SpraySolver), whose sky light its sprites read (flags bit 64); 0 for any other field.
+        VkDeviceAddress sprayAddr;    // 264
     };                                // 272
     static_assert(sizeof(BillboardParamsGpu) == 272,
                   "BillboardParamsGpu drifted from particlefield_billboard.vert");
@@ -817,6 +821,20 @@ namespace threepp::vulkan {
         using SurfaceTargetFn =
                 std::function<bool(const BufferGeometry&, std::uint64_t&, std::uint64_t&, std::uint32_t&)>;
         void setSurfaceTarget(SurfaceTargetFn fn) { surfaceTarget_ = std::move(fn); }
+        // ── Spray ───────────────────────────────────────────────────────────
+        // Every spray field's solver this frame (SpraySolver.hpp): its own pass, after the water's deform (it reads
+        // the cascades) and ahead of every view's draws. The renderer hands over the view and the clock before
+        // prepareFrame, and describes an ocean when a spray names one; false when it draws no such ocean.
+        using SpraySeaFn = std::function<bool(const DisplacedMesh&, SpraySea&)>;
+        void setSpraySea(SpraySeaFn fn) { spraySea_ = std::move(fn); }
+        void setSprayView(const SprayView& v) { sprayView_ = v; }
+        // `env`, its sampler and its levels: the environment map as it is when the pass is recorded.
+        void recordSpray(VkCommandBuffer cb, VkImageView env, VkSampler envSampler, std::uint32_t envMips);
+        void declareSpray(rg::RenderGraph& g, rg::PassBuilder& pass, rg::BufferHandle fields) const;
+        [[nodiscard]] bool sprayActive() const { return !sprayDispatch_.empty(); }
+        // The parcels a spray field had in the air two frames ago; 0 for any other field.
+        [[nodiscard]] std::uint32_t sprayAlive(const ParticleField& field) const;
+
         // This frame's liquids write a mesh's buffers: their pass writes scene geometry.
         [[nodiscard]] bool liquidWritesGeometry() const { return liquidWritesGeometry_; }
 
@@ -1008,6 +1026,10 @@ namespace threepp::vulkan {
             bool                        liquidFailed = false;
             bool surfaceWarned = false;// said once: its surface mesh is too small for the water
 
+            // ── Spray: the field's pool of thrown water (ParticleField::Spray) ──
+            std::unique_ptr<SpraySolver> spray;
+            bool                         sprayFailed = false;
+
             // ── F5: the baked height map ────────────────────────────────────
             // RINGED over the frames in flight, unlike the density volume,
             // because a bake is a WRITE and the previous frames' emit dispatches
@@ -1079,7 +1101,7 @@ namespace threepp::vulkan {
         // recordTransmittance and are patched into the push block there, which
         // is what makes re-dispatching for the next view free of any host work.
         struct TransDispatch {
-            VkDescriptorSet set     = VK_NULL_HANDLE;// the r16f mirror, sampled
+            VkDescriptorSet set     = VK_NULL_HANDLE;// the r16f mirror, sampled; null: no march, every slot set to 1
             std::uint32_t   groups  = 0;             // ceil(capacity / 64)
             unsigned char   pc[120]{};               // TransmitPc, prebuilt
             // The sun-occlusion follow-up, when the field asked for it and the
@@ -1089,6 +1111,9 @@ namespace threepp::vulkan {
             // to disagree about which field they mean.
             bool            occlude = false;
             unsigned char   opc[88]{};               // OccludePc, prebuilt
+            // Without a set: this field's slice of the frame's buffer.
+            VkBuffer        fill = VK_NULL_HANDLE;
+            VkDeviceSize    fillOffset = 0, fillBytes = 0;
         };
 
         VulkanContext&  ctx_;
@@ -1259,6 +1284,22 @@ namespace threepp::vulkan {
             LiquidPlan  plan;
         };
         std::vector<LiquidDispatch> liquidDispatch_;
+        // Spray: the same rules (SpraySolver.hpp).
+        std::unique_ptr<SprayPipelines> sprayPipes_;
+        bool                            sprayPipesFailed_ = false;
+        struct RetiredSpray {
+            std::unique_ptr<SpraySolver> solver;
+            std::uint64_t                serial;
+        };
+        std::vector<RetiredSpray> sprayRetire_;
+        struct SprayDispatch {
+            SpraySolver* solver = nullptr;
+            std::shared_ptr<DisplacedMesh> ocean;
+            SprayPlan    plan;
+        };
+        std::vector<SprayDispatch> sprayDispatch_;
+        SpraySeaFn                 spraySea_;
+        SprayView                  sprayView_{};
         // The surface as a mesh: where the renderer keeps it, and whether this frame writes one.
         SurfaceTargetFn surfaceTarget_;
         bool            liquidWritesGeometry_ = false;
@@ -1313,6 +1354,7 @@ namespace threepp::vulkan {
         void   ensureDensityPipeline();
         bool   ensureSmokePipelines();
         bool   ensureLiquidPipelines();
+        bool   ensureSprayPipelines();
         // R8. False when the pipeline could not be created, which leaves the
         // field's kBbVolume bit clear and its sprites flat rather than wrong.
         bool   ensureTransmittancePipeline();

@@ -1209,6 +1209,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // ParticleField position rings + FieldDesc SSBO. Same site for the
             // same reason (R6): this writes this slot's host-visible buffers,
             // and phase 1's descriptor write lands here too.
+            aimSpray(camera);
             prepareParticleFields(currentFrame);
             // Splat reflection volumes (plans/splat-volume-reflections.md).
             // Beside prepareParticleFields because it is the same kind of work

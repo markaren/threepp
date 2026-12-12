@@ -119,14 +119,16 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer Bb
     float    coreWeight;    // weight of the falloff's t^9 core; 0.85 = the old constant
     float    softDistance;  // metres of view depth the sprite fades over; 0 = hard edge
     float    fog;           // BillboardRepr::fog: share of the camera leg's optical depth; 1 = all
-    float    pad0[3];       // the record is 272 B, a multiple of the 16 B alignment
-};
+    float    pad0;
+    uint64_t sprayAddr;     // kBbSpray: the spray's globals (spray_globals.glsl), for the sky's light
+};                          // the record is 272 B, a multiple of the 16 B alignment
 // BbParams::flags bits.
 const uint kBbRadiusInW = 1u;
 const uint kBbAlphaOver = 2u;
 const uint kBbLit       = 4u;
 const uint kBbAttrs     = 8u; // rgb comes from the attribute buffer, not the ramp
 const uint kBbVolume    = 16u;// at least one of the two marches is live
+const uint kBbSpray     = 64u;// a spray's parcels (ParticleField::Spray, spray_publish.comp): lit by their own depths
 const uint kBbAttrCover = 32u;// alpha-over coverage *= attribute.a (BillboardRepr::attributeCoverage)
 
 // Per-particle appearance, Config::attributes. rgb = linear HDR radiance in the
@@ -252,7 +254,12 @@ layout(location = 8) flat out vec2  vRot;
 // attribute interpolates exactly.
 layout(location = 9)  flat out float vSoftInv;
 layout(location = 10) out float      vViewDepth;
+// kBbSpray: the sprite's column in the spray's atlas, its age's two rows and the mix between them, and which way the
+// sun lies in it (particlefield_billboard.frag).
+layout(location = 11) flat out vec4 vSpray;
+layout(location = 12) flat out vec2 vSpraySun;
 const uint kModeAlphaOver = 1u;
+const uint kModeSpray     = 2u;
 
 // ── The hash ────────────────────────────────────────────────────────────────
 // The same hashU as particle_emit.comp (particle_hash.glsl) and a bit-for-bit
@@ -264,6 +271,7 @@ const uint kModeAlphaOver = 1u;
 // KEEP IN SYNC with particle_emit.comp: streams 0 (birth phase) and
 // 4 (period jitter) must mean there exactly what they mean here.
 #include "particle_hash.glsl"// hashU
+#include "spray_globals.glsl"
 float rnd01(uint slot, uint stream, uint seed) {
     return float(hashU(slot * 0x9e3779b9u + stream * 0x85ebca6bu + seed) >> 8) *
            (1.0 / 16777216.0);
@@ -512,6 +520,14 @@ void main() {
             // to an arbitrarily long segment and one 2000-px streak across the
             // frame is a bug the eye reads instantly.
             halfMajor = radius + min(len, radius * P.stretchMax);
+            if ((P.flags & kBbSpray) != 0u) {
+                // Fine spray is drawn out by the wind it hangs in as well, faster above than below and every gust its
+                // own pace (ParticleField::Spray::drawnOut): a wisp gets longer along the way it blows.
+                const vec4  step3 = pw - pp;
+                const float went  = length(step3.xyz);
+                const float aged  = fract(pp.w), fine = 1.0 - fract(AttrBuf(P.attrAddr).v[pi].w);
+                halfMajor += radius * SprayGlobals(P.sprayAddr).puff.w * fine * smoothstep(0.02, 0.5, aged) * min(len / max(went * P.stretchOverDt, 1e-6), 1.0);
+            }
         }
     }
 
@@ -762,6 +778,52 @@ void main() {
     vRot = alphaOver ? vec2(cos(ra), sin(ra)) : vec2(1.0, 0.0);
     vLocal = c;
     vSoft  = vec2(clamp(P.softness, 0.0, 1.0), max(P.coreWeight, 0.0));
+    vSpray    = vec4(0.0);
+    vSpraySun = vec2(0.0);
+    if ((P.flags & kBbSpray) != 0u && !cull) {
+        // A parcel of drops, lit as a piece of cloud. The sun comes to it through the spray between (A.x, the solver's
+        // own march) and past the scene's geometry (the sun-occlusion prepass); it scatters hard forward in a thin
+        // veil, which is why spray blazes against the sun and goes grey with it, and every way in a dense sheet, which
+        // is white like foam from any side. The sky's light comes from above through what lies over it (A.y).
+        const vec4  A     = AttrBuf(P.attrAddr).v[pi];
+        const float own   = PosBuf(P.prevPosAddr).v[pi].w;
+        const float num   = floor(own), part = own - num;
+        const float big   = fract(A.w);
+        // A clot of water is dense by itself, whatever hangs round it.
+        const float dense = 1.0 - (1.0 - floor(A.w) / 255.0) * exp(-0.8 * A.z);
+        const vec3  rd    = (camDist > 1e-6) ? (vp / camDist) : vec3(0.0, 0.0, -1.0);
+        const float ct    = clamp(dot(rd, V.sunDir), -1.0, 1.0);
+        const float g1 = P.litPhaseG, g2 = 0.3;
+        const float p1 = (1.0 - g1 * g1) / pow(max(1.0 + g1 * g1 - 2.0 * g1 * ct, 1e-3), 1.5);
+        const float p2 = (1.0 - g2 * g2) / pow(max(1.0 + g2 * g2 - 2.0 * g2 * ct, 1e-3), 1.5);
+        const float geo   = P.transAddr != 0ul ? unpackHalf2x16(TransBuf(P.transAddr).v[pi]).y : 1.0;
+        // Once scattered, and then many times: water takes next to nothing of the light, so what a dense sheet keeps
+        // from its inside falls off as diffusion does (1 / (1 + 3/4 (1 - g) tau)), not as a shadow. Real spray has no
+        // dark heart.
+        const float once  = (0.30 * p1 + 0.40 * p2) * exp(-A.x) * (1.0 - 0.55 * dense);
+        const float many  = (0.14 + 0.86 * dense) / (1.0 + 0.45 * A.x);
+        SprayGlobals G    = SprayGlobals(P.sprayAddr);
+        // A dense sheet has the sky's light as the foam on the water has it (deferred_shade_50_water_glass.glsl: the
+        // same white under the same sky); a thin veil only scatters what comes from all round.
+        const vec3  sky   = mix(G.sky[1].rgb, G.sky[0].rgb, dense) * 1.30 / (1.0 + 0.22 * A.y);
+        const vec3  light = V.sunRadiance * (geo * (once + many) / 3.14159265) + V.ambient + vec3(P.litAmbient) + sky;
+        // (no two handfuls alike: the light between neighbours is finer than the solver's grid holds)
+        vColor.rgb = P.colorHot * light * (P.intensity * outScale * (0.78 + 0.44 * fract(num * 0.61803399))) * murkTint;
+        // The water over its disc picks the picture's row (4 .. 0.01, ParticleField::sprayAtlas), and the mist it is
+        // seen through; the smear of the shutter draws both out.
+        const float drawn = radius / max(halfMajor, 1e-6);
+        vCover = P.opacity * distFade;
+        vMode  = kModeAlphaOver | kModeSpray;
+        vSoft  = vec2(big, A.z);
+        vRing  = drawn;
+        const float row = clamp(7.0 * log(4.0 / max(A.z, 1e-4)) / log(400.0), 0.0, 7.0), row0 = min(floor(row), 6.0);
+        vSpray = vec4(mod(num, 4.0) + (big > 0.5 ? 0.0 : 4.0), row0, row0 + 1.0, row - row0) * vec4(0.125, 0.125, 0.125, 1.0);
+        const float sa = (num / 4096.0 * 37.0 + 0.4 * part) * 6.2831853 * (mod(num, 2.0) < 0.5 ? 1.0 : -1.0);
+        vRot = vec2(cos(sa), sin(sa));
+        // The sun's direction across the screen, in the quad's axes and then the picture's (turned as the picture is).
+        const vec2 sl = vec2(dot(V.sunDir.xy, axisMinor), dot(V.sunDir.xy, axisMajor)) * 0.22;
+        vSpraySun = vec2(vRot.x * sl.x - vRot.y * sl.y, vRot.y * sl.x + vRot.x * sl.y);
+    }
     // The depth fade compares against the position the quad is DRAWN at (vpos:
     // after the waterline bend and the streak), which is what the depth test
     // that cut the hard line compared.

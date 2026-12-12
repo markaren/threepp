@@ -1,0 +1,40 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "spray_common.glsl"
+
+// One pass of the order (spray_sort_hist.comp): every key of a block to its place, equal digits as they stood.
+
+layout(local_size_x = 128) in;
+
+shared uint sCount[16 * 128];
+
+void main() {
+    SprayGlobals G = SprayGlobals(pc.globals);
+    SprayUint    K = SprayUint(pc.flip == 0u ? G.keysA : G.keysB), Q = SprayUint(pc.flip == 0u ? G.keysB : G.keysA);
+    SprayUint    H = SprayUint(G.hist);
+    const uint   t = gl_LocalInvocationID.x, block = gl_WorkGroupID.x, base = block * 1024u + t * 8u;
+    uint key[8], mine[16];
+    for (uint b = 0u; b < 16u; ++b) mine[b] = 0u;
+    for (uint k = 0u; k < 8u; ++k) {
+        const uint i = base + k;
+        if (i >= G.pool.x) break;
+        key[k] = K.v[i];
+        ++mine[(key[k] >> pc.shift) & 15u];
+    }
+    for (uint b = 0u; b < 16u; ++b) sCount[b * 128u + t] = mine[b];
+    barrier();
+    for (uint o = 1u; o < 128u; o <<= 1u) {
+        uint add[16];
+        for (uint b = 0u; b < 16u; ++b) add[b] = t >= o ? sCount[b * 128u + t - o] : 0u;
+        barrier();
+        for (uint b = 0u; b < 16u; ++b) sCount[b * 128u + t] += add[b];
+        barrier();
+    }
+    uint at[16];
+    for (uint b = 0u; b < 16u; ++b) at[b] = H.v[b * pc.n + block] + sCount[b * 128u + t] - mine[b];
+    for (uint k = 0u; k < 8u; ++k) {
+        if (base + k >= G.pool.x) break;
+        const uint b = (key[k] >> pc.shift) & 15u;
+        Q.v[at[b]++] = key[k];
+    }
+}

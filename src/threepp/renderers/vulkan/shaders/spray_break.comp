@@ -1,0 +1,91 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "spray_sea.glsl"
+
+// Where the sea breaks now, round the eye, and how many parcels its crests throw this frame.
+//
+// mode 0: one workgroup a block of 16 x 16 texels of the window: each texel's share of a full break (the measure
+//   foam_crest.comp lays foam by, on the upper half of a wave), times the share of the parcels its distance gets
+//   (a crest far off is drawn with fewer, larger ones), summed along the block: G.weights[block * 256 + i] is the sum
+//   up to texel i, and the block's total goes to G.weights[65536 + block].
+// mode 1: the blocks' totals summed the same way, the crests' parcels of this frame counted from the total, and the
+//   ring moved on past everything this frame throws. So a parcel of rank r is found by two binary searches and every
+//   one thrown is thrown: no rejection, no atomics, the same parcels every run.
+// mode 2: no sea: the ring alone.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+shared float sW[256];
+
+void sumShared(uint t) {
+    for (uint o = 1u; o < 256u; o <<= 1u) {
+        const float a = t >= o ? sW[t - o] : 0.0;
+        barrier();
+        sW[t] += a;
+        barrier();
+    }
+}
+
+void main() {
+    SprayGlobals G = SprayGlobals(pc.globals);
+    const uint   t = gl_LocalInvocationIndex;
+    if (pc.mode == 0u) {
+        const uvec2 px    = gl_WorkGroupID.xy * 16u + gl_LocalInvocationID.xy;
+        const float texel = G.window.z / float(kSprayWindow);
+        const vec2  q     = G.window.xy + (vec2(px) + 0.5) * texel - 0.5 * G.window.z;
+        float w = 0.0;
+        float jxx, jzz, jxz;
+        seaGradD(G, q, jxx, jzz, jxz);
+        const float tr = (jxx + jzz) * G.sea0.z, det = (jxx * jzz - jxz * jxz) * G.sea0.z * G.sea0.z;
+        const float mid = 0.5 * tr, kappa = max(sqrt(max(mid * mid - det, 0.0)) - mid, 0.0);
+        const float l = seaCwmLimit(tr, det, 1.0 + G.sea0.w * smoothstep(0.055, 0.11, kappa));
+        const float m = clamp((G.sea1.z - (1.0 + l * tr + l * l * det)) * G.sea1.w, 0.0, 1.0);
+        if (m > 0.0) {
+            const vec3 p = seaPoint(G, q);
+            // (a high crest falls further, and on more: it throws several times what a low one of the same steepness does)
+            w = m * smoothstep(-0.1, 0.35, p.y) * (0.35 + 1.5 * smoothstep(0.4, 3.0, p.y));
+            for (uint k = 0u; k < G.sea3.y; ++k) {
+                const vec4 a = G.hull[3u * k], b = G.hull[3u * k + 1u], c = G.hull[3u * k + 2u];
+                w *= hullLocal(OceanHull(a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y, c.z, c.w, 0.0), q).z;
+            }
+            // Fewer, larger parcels with distance: the drawn detail is the pixel's, not the sea's.
+            const vec3  x = vec3(q.x + p.x, p.y, q.y + p.z) + G.seaAt.xyz;
+            const float far = max(length(x - G.eye.xyz) / G.window.w, 1.0);
+            // (what fades fades half by their number and half by what each one carries: spray_spawn.comp)
+            const float seen = sprayFarSeen(G, length(x - G.eye.xyz));
+            w *= pow(far, -1.8) * (seen > 0.02 ? sqrt(seen) : 0.0);
+            // ... and none at the window's edge, which moves with the eye.
+            const vec2 e = abs(q - G.window.xy) / (0.5 * G.window.z);
+            w *= 1.0 - smoothstep(0.85, 1.0, max(e.x, e.y));
+        }
+        sW[t] = w;
+        barrier();
+        sumShared(t);
+        const uint block = gl_WorkGroupID.x + 16u * gl_WorkGroupID.y;
+        SprayFloat(G.weights).v[block * 256u + t] = sW[t];
+        if (t == 255u) SprayFloat(G.weights).v[65536u + block] = sW[255];
+        return;
+    }
+    if (pc.mode == 1u) {
+        sW[t] = SprayFloat(G.weights).v[65536u + t];
+        barrier();
+        sumShared(t);
+        SprayFloat(G.weights).v[65536u + t] = sW[t];
+        barrier();
+    }
+    if (t == 0u) {
+        SprayUint  R     = SprayUint(G.ring);
+        const uint cap   = max(G.pool.x, 1u);
+        uint       crest = 0u;
+        if (pc.mode == 1u) {
+            const float texel = G.window.z / float(kSprayWindow);
+            const float want  = sW[255] * texel * texel * G.crest.x * G.clock.x;
+            crest = min(uint(want + sprayRnd3(uvec3(G.pool.w, 17u, 3u)).x), G.pool.z);
+        }
+        const uint head   = R.v[kRingHead];
+        R.v[kRingBase]    = head;
+        R.v[kRingCrest]   = crest;
+        R.v[kRingHead]    = (head + G.pool.y + crest) % cap;
+        R.v[kRingAlive]   = 0u;
+    }
+}

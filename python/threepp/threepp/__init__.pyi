@@ -2163,6 +2163,14 @@ class DisplacedMesh(Mesh):
             One-call per-frame update: world XZ, waterline height, heading (rad, 0 = +Z) and the two plane angles. half_length/half_beam are left alone when negative, so the usual pattern is to set them once and then call set_pose(x, z, y, yaw, pitch, roll) every frame.
             """
         @property
+        def bow_power(self) -> float:
+            """
+            How her bow runs out: half_beam (1 - (z / half_length)^2) ^ bow_power (default 0.6, a full bow; 1 with stern_beam 0 = the two sharp ends of a longship).
+            """
+        @bow_power.setter
+        def bow_power(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
         def center_x(self) -> float:
             """
             World X of the hull's centre (the exclusion origin).
@@ -2191,6 +2199,22 @@ class DisplacedMesh(Mesh):
         def cos_yaw(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
             ...
         @property
+        def flare(self) -> float:
+            """
+            open: how much wider she is, a side, for each metre over her waterline.
+            """
+        @flare.setter
+        def flare(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def freeboard(self) -> float:
+            """
+            open: how high her rail is over the waterline amidships (m). No crest beside her stands higher. 0 (the default) = no limit.
+            """
+        @freeboard.setter
+        def freeboard(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
         def half_beam(self) -> float:
             """
             Half the beam (m).
@@ -2205,6 +2229,14 @@ class DisplacedMesh(Mesh):
             """
         @half_length.setter
         def half_length(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def open(self) -> bool:
+            """
+            An open boat, her inside in sight (default False): the sea comes to her planking as high as it stands, and none of it is over her waterline inside.
+            """
+        @open.setter
+        def open(self, arg0: bool) -> None:
             ...
         @property
         def pitch(self) -> float:
@@ -9453,6 +9485,377 @@ class ParticleField(Mesh):
         @property
         def value(self) -> int:
             ...
+    class Spray:
+        """
+        Water thrown into the air: parcels of drops the renderer throws, moves, lights and draws far to near. `sources` are lines in the world, given afresh every frame (set_sources, or clear_sources and add_source); with an `ocean`, its breaking crests throw too (`crests`). The wind (`wind`, or the ocean's own) has a boundary layer, gusts and turbulence; a parcel leaves as sheets that keep the throw, is torn into drops in `breakup` seconds and carried off, the big drops falling out. It runs by the renderer's frame clock. Make one with ParticleField.create_spray. Vulkan only.
+        """
+        class Crests:
+            """
+            What the sea's breaking crests throw.
+            """
+            enabled: bool
+            @property
+            def detail(self) -> float:
+                """
+                m: past this it is drawn finer and thinner, until it is gone.
+                """
+            @detail.setter
+            def detail(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def extent(self) -> float:
+                """
+                m: the side of the square round the view it looks for them in.
+                """
+            @extent.setter
+            def extent(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def drops(self) -> float:
+                """
+                A scale on drop_size.
+                """
+            @drops.setter
+            def drops(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def lift(self) -> float:
+                """
+                m/s, up off the lip of a high crest.
+                """
+            @lift.setter
+            def lift(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def max_per_frame(self) -> int:
+                ...
+            @max_per_frame.setter
+            def max_per_frame(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def rate(self) -> float:
+                """
+                Parcels a second from a square metre that breaks in full, in a gale (20 m/s).
+                """
+            @rate.setter
+            def rate(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def water(self) -> float:
+                """
+                m^2 each.
+                """
+            @water.setter
+            def water(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+        class Source:
+            """
+            A line that throws water during one frame.
+            """
+            b: Vector3
+            prev_b: Vector3 | None
+            def __init__(self) -> None:
+                ...
+            @property
+            def a(self) -> Vector3:
+                """
+                The line's ends, world.
+                """
+            @a.setter
+            def a(self, arg0: Vector3) -> None:
+                ...
+            @property
+            def drops(self) -> float:
+                """
+                A scale on drop_size.
+                """
+            @drops.setter
+            def drops(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def jet_width(self) -> float:
+                """
+                m
+                """
+            @jet_width.setter
+            def jet_width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def life(self) -> float:
+                """
+                A scale on lifetime.
+                """
+            @life.setter
+            def life(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def prev_a(self) -> Vector3 | None:
+                """
+                ... and a frame ago; None: the same.
+                """
+            @prev_a.setter
+            def prev_a(self, arg0: Vector3 | None) -> None:
+                ...
+            @property
+            def ragged(self) -> float:
+                """
+                0 an even sheet .. 1 jets and strands.
+                """
+            @ragged.setter
+            def ragged(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def rate(self) -> float:
+                """
+                Parcels a second, the whole line's.
+                """
+            @rate.setter
+            def rate(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def spread(self) -> float:
+                """
+                A share of the speed, thrown any way.
+                """
+            @spread.setter
+            def spread(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def thickness(self) -> float:
+                """
+                m: how far from the line they start.
+                """
+            @thickness.setter
+            def thickness(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def velocity(self) -> Vector3:
+                """
+                m/s, world: the throw at a
+                """
+            @velocity.setter
+            def velocity(self, arg0: Vector3) -> None:
+                ...
+            @property
+            def velocity_b(self) -> Vector3:
+                """
+                ... and at b.
+                """
+            @velocity_b.setter
+            def velocity_b(self, arg0: Vector3) -> None:
+                ...
+            @property
+            def water(self) -> float:
+                """
+                m^2: the area one parcel's drops hide.
+                """
+            @water.setter
+            def water(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+        enabled: bool
+        def add_source(self, source: ParticleField.Spray.Source) -> None:
+            ...
+        def clear_sources(self) -> None:
+            ...
+        def set_panels(self, rows: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
+            """
+            What stands in the water's way this frame (a sail, a deck, a wall), at most 16 flat pieces, a row each: centre, u and v (from the centre to the middle of two edges), velocity (m/s), three each. What comes against one stays on the side it came from and runs off.
+            """
+        def set_sources(self, rows: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
+            """
+            This frame's lines as an (n, 26) array, a row each: a, b, prev_a, prev_b, velocity, velocity_b (three each), rate, water, thickness, spread, ragged, jet_width, drops, life.
+            """
+        @property
+        def breakup(self) -> float:
+            """
+            s
+            """
+        @breakup.setter
+        def breakup(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def crests(self) -> ParticleField.Spray.Crests:
+            ...
+        @property
+        def drawn_out(self) -> float:
+            """
+            How far the wind draws fine spray out: radii added to each end of a wisp by half its life.
+            """
+        @drawn_out.setter
+        def drawn_out(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def drop_growth(self) -> float:
+            """
+            m/s, the heavy ones.
+            """
+        @drop_growth.setter
+        def drop_growth(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def drop_size(self) -> float:
+            """
+            mm, the median once torn up.
+            """
+        @drop_size.setter
+        def drop_size(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def drop_spread(self) -> float:
+            """
+            Of its logarithm.
+            """
+        @drop_spread.setter
+        def drop_spread(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def focus(self) -> Vector3 | None:
+            """
+            The middle of the light grid, world; None: where the sources are, else ahead of the view.
+            """
+        @focus.setter
+        def focus(self, arg0: Vector3 | None) -> None:
+            ...
+        @property
+        def gravity(self) -> float:
+            ...
+        @gravity.setter
+        def gravity(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def gusts(self) -> float:
+            """
+            A share of the wind.
+            """
+        @gusts.setter
+        def gusts(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def lifetime(self) -> float:
+            """
+            s
+            """
+        @lifetime.setter
+        def lifetime(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def lifetime_jitter(self) -> float:
+            ...
+        @lifetime_jitter.setter
+        def lifetime_jitter(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def light_extent(self) -> Vector3:
+            """
+            m, the grid's sides.
+            """
+        @light_extent.setter
+        def light_extent(self, arg0: Vector3) -> None:
+            ...
+        @property
+        def light_resolution(self) -> int:
+            """
+            Voxels along the longest side (latched).
+            """
+        @light_resolution.setter
+        def light_resolution(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def min_pixels(self) -> float:
+            """
+            The least a sprite is drawn across.
+            """
+        @min_pixels.setter
+        def min_pixels(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def mist_growth(self) -> float:
+            """
+            m/s, the fine ones spreading.
+            """
+        @mist_growth.setter
+        def mist_growth(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def ocean(self) -> DisplacedMesh:
+            """
+            The sea it leaves and falls back on; None: water_level.
+            """
+        @ocean.setter
+        def ocean(self, arg0: DisplacedMesh) -> None:
+            ...
+        @property
+        def radius(self) -> float:
+            """
+            m, a parcel as it leaves.
+            """
+        @radius.setter
+        def radius(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def sheet_size(self) -> float:
+            """
+            mm: what it leaves as.
+            """
+        @sheet_size.setter
+        def sheet_size(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def shelter(self) -> float:
+            """
+            Drag / (1 + shelter x the spray's extinction, 1/m).
+            """
+        @shelter.setter
+        def shelter(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def shutter(self) -> float:
+            """
+            s a drop is drawn out over along its way (default 1/250).
+            """
+        @shutter.setter
+        def shutter(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def sources(self) -> list[ParticleField.Spray.Source]:
+            """
+            This frame's lines (a copy: assign the list, or set_sources).
+            """
+        @sources.setter
+        def sources(self, arg0: collections.abc.Sequence[ParticleField.Spray.Source]) -> None:
+            ...
+        @property
+        def turbulence(self) -> float:
+            """
+            A share of the wind.
+            """
+        @turbulence.setter
+        def turbulence(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def turbulence_length(self) -> float:
+            """
+            m, the larger swirls.
+            """
+        @turbulence_length.setter
+        def turbulence_length(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def water_level(self) -> float:
+            """
+            World y, where there is no ocean.
+            """
+        @water_level.setter
+        def water_level(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def wind(self) -> Vector3:
+            """
+            m/s at 10 m; zero: the ocean's.
+            """
+        @wind.setter
+        def wind(self, arg0: Vector3) -> None:
+            ...
     class WSemantic:
         """
         Members:
@@ -9500,11 +9903,20 @@ class ParticleField(Mesh):
         """
         A field whose density is a smoke solved on the device (see GridSmoke) over the world box center +- half_extent, `resolution` smoke cells per axis over half as many air cells (latched at the first frame; 192 is a good plume, 256 a hero shot at about 0.6 GB). The box, albedo, phase function and the glow's intensity stay in density_repr. Vulkan only.
         """
+    @staticmethod
+    def create_spray(capacity: typing.SupportsInt | typing.SupportsIndex = 400000) -> ParticleField:
+        """
+        Water thrown into the air (see Spray): a device-side pool of at most `capacity` parcels of drops, thrown by the lines in spray.sources and by the breaking crests of spray.ocean, torn up and carried by the wind, lit by the sun through itself and drawn far to near. Vulkan only.
+        """
     def __repr__(self) -> str:
         ...
     def reset_grid_smoke(self) -> None:
         """
         Throw the solved state away (zero density, velocity and pressure) and restart the clock at grid_smoke.time.
+        """
+    def reset_spray(self) -> None:
+        """
+        Every parcel gone, and the random streams from the start.
         """
     def set_attributes(self, rgba: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
         """
@@ -9594,6 +10006,11 @@ class ParticleField(Mesh):
     @property
     def mesh_repr(self) -> ParticleField.MeshRepr:
         ...
+    @property
+    def spray(self) -> ParticleField.Spray:
+        """
+        The spray's settings, live (a reference, not a copy).
+        """
 class Pass:
     """
     One step of an EffectComposer chain.
@@ -14246,6 +14663,14 @@ class VesselWash:
     def height_mask(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
+    def lanes(self) -> bool:
+        """
+        The lane of turbulent water each hull drags astern, smooth among the chop (default True).
+        """
+    @lanes.setter
+    def lanes(self, arg0: bool) -> None:
+        ...
+    @property
     def report(self) -> dict:
         """
         Each propulsor's figures at the last update.
@@ -14693,6 +15118,10 @@ class VulkanRenderer:
         """
     def size(self) -> tuple[int, int]:
         ...
+    def spray_parcels(self, field: ParticleField) -> int:
+        """
+        The parcels a spray (ParticleField.create_spray) had in the air two frames ago; 0 for any other field.
+        """
     def sync_frame_interop(self) -> bool:
         """
         Block until the last submitted frame's interop copies have completed. Waits ONE frame fence, not the whole device: a single queue signals fences in submission order, so this retires every earlier frame too. False before the first frame.

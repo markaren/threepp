@@ -656,6 +656,8 @@ void VulkanRenderer::Impl::ensureParticleFieldPass() {
     particleFieldPass_->setSurfaceTarget([this](const BufferGeometry& g, uint64_t& v, uint64_t& n, uint32_t& c) {
         return gpuSurfaceTarget(g, v, n, c);
     });
+    // The ocean a spray is thrown from (ParticleField::Spray::ocean), as its whitecaps read it.
+    particleFieldPass_->setSpraySea([this](const DisplacedMesh& dm, vulkan::SpraySea& s) { return describeSpraySea(dm, s); });
 }
 
 void VulkanRenderer::Impl::ensureGbufDummyMS() {

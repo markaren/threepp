@@ -1,0 +1,37 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "spray_common.glsl"
+
+// Where each block's parcels of each digit go: the exclusive sums over spray_sort_hist.comp's counts, in one
+// workgroup (256 threads of 64: 16384 counts, a pool of 1048576).
+
+layout(local_size_x = 256) in;
+
+shared uint sTotal[256];
+
+void main() {
+    SprayGlobals G = SprayGlobals(pc.globals);
+    SprayUint    H = SprayUint(G.hist);
+    const uint   t = gl_LocalInvocationID.x, n = 16u * pc.n, per = (n + 255u) / 256u;
+    uint sum = 0u;
+    for (uint k = 0u; k < per; ++k) {
+        const uint i = t * per + k;
+        if (i < n) sum += H.v[i];
+    }
+    sTotal[t] = sum;
+    barrier();
+    for (uint o = 1u; o < 256u; o <<= 1u) {
+        const uint a = t >= o ? sTotal[t - o] : 0u;
+        barrier();
+        sTotal[t] += a;
+        barrier();
+    }
+    uint run = sTotal[t] - sum;
+    for (uint k = 0u; k < per; ++k) {
+        const uint i = t * per + k;
+        if (i >= n) break;
+        const uint v = H.v[i];
+        H.v[i] = run;
+        run += v;
+    }
+}

@@ -205,6 +205,17 @@ namespace threepp_py {
                 .def_readwrite("stern_beam", &DisplacedMesh::HullExclusion::sternBeam,
                                "The share of her beam the footprint keeps at her stern (default 0.75; about 0.95 for a "
                                "square transom as wide as she is).")
+                .def_readwrite("bow_power", &DisplacedMesh::HullExclusion::bowPower,
+                               "How her bow runs out: half_beam (1 - (z / half_length)^2) ^ bow_power (default 0.6, a "
+                               "full bow; 1 with stern_beam 0 = the two sharp ends of a longship).")
+                .def_readwrite("open", &DisplacedMesh::HullExclusion::open,
+                               "An open boat, her inside in sight (default False): the sea comes to her planking as high "
+                               "as it stands, and none of it is over her waterline inside.")
+                .def_readwrite("freeboard", &DisplacedMesh::HullExclusion::freeboard,
+                               "open: how high her rail is over the waterline amidships (m). No crest beside her stands "
+                               "higher. 0 (the default) = no limit.")
+                .def_readwrite("flare", &DisplacedMesh::HullExclusion::flare,
+                               "open: how much wider she is, a side, for each metre over her waterline.")
                 .def_readwrite("sin_yaw", &DisplacedMesh::HullExclusion::sinYaw,
                                "sin/cos of the heading: forward = (sin_yaw, cos_yaw), starboard = (cos_yaw, -sin_yaw).")
                 .def_readwrite("cos_yaw", &DisplacedMesh::HullExclusion::cosYaw)
@@ -744,6 +755,8 @@ namespace threepp_py {
                         "unsteady (else overturning), landing (m/s, the speed its broken water meets the sea at), "
                         "breaking (0..1, as drawn).")
                 .def_readwrite("air", &VesselWash::air, "Scales the air her propulsors take down (1 = as computed).")
+                .def_readwrite("lanes", &VesselWash::lanes,
+                               "The lane of turbulent water each hull drags astern, smooth among the chop (default True).")
                 .def_readwrite("height_mask", &VesselWash::heightMask,
                                "The ocean cascades a propulsor's depth is read against (default 0b011).")
                 .def_property_readonly("size", &VesselWash::size)

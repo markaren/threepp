@@ -50,7 +50,10 @@ layout(location = 8) flat in vec2  vRot;
 // view depth in metres. See softFade().
 layout(location = 9)  flat in float vSoftInv;
 layout(location = 10) in float      vViewDepth;
+layout(location = 11) flat in vec4 vSpray;   // x column, y and z the two rows (texture units), w the mix between them
+layout(location = 12) flat in vec2 vSpraySun;// toward the sun across the picture, in half widths
 const uint kModeAlphaOver = 1u;
+const uint kModeSpray     = 2u;
 
 layout(push_constant, scalar) uniform Pc {
     mat4     proj;
@@ -117,8 +120,53 @@ float softFade() {
     return k * k * (3.0 - 2.0 * k);
 }
 
+// A spray's picture (ParticleField::sprayAtlas) at p, in the parcel's radii, between the two rows its water lies
+// between: x the mist's thickness, 1 in the mean, y the share its drops and sheets cover. `across` and `along` are the
+// footprint it is averaged over, in the same units.
+vec2 sprayWater(vec2 p, vec2 across, vec2 along) {
+    const vec2 uv = clamp(p * 0.5 + 0.5, 0.004, 0.996) * 0.125, gx = across * 0.0625, gy = along * 0.0625;
+    const vec2 a = textureGrad(tex, vec2(vSpray.x, vSpray.y) + uv, gx, gy).ra, b = textureGrad(tex, vec2(vSpray.x, vSpray.z) + uv, gx, gy).ra;
+    return mix(a, b, vSpray.w) * vec2(4.0, 1.0);
+}
+vec2 sprayTurn(vec2 p) { return vec2(vRot.x * p.x - vRot.y * p.y, vRot.y * p.x + vRot.x * p.y); }
+
 void main() {
     const bool alphaOver = (vMode & kModeAlphaOver) != 0u;
+    if ((vMode & kModeSpray) != 0u) {
+        // The shutter is open while the parcel goes 2 s of its own radii along the quad's long axis. A point of the
+        // frame sees the part of the picture that passes over it in that time, from t0 to t1, and nothing for the rest:
+        // the mean along a line of it, which is the sampler's own anisotropic footprint. So a drop is a streak and a
+        // sheet a smear, as in any film of water.
+        const vec2  at  = vec2(vLocal.x, vLocal.y / vRing);
+        const float s   = 1.0 / vRing - 1.0;
+        const float t0  = s > 1e-3 ? max((at.y - 1.0) / s, -1.0) : -1.0, t1 = s > 1e-3 ? min((at.y + 1.0) / s, 1.0) : 1.0;
+        const float seen = 0.5 * (t1 - t0);
+        // (at most six footprints side by side along it, three where the water is too thick to tell its drops apart: a
+        // longer streak is a little softer across)
+        const float way = 2.0 * seen * s;
+        const float px  = max(max(max(abs(dFdx(at.x)) + abs(dFdy(at.x)), 1e-5), 0.7 * (abs(dFdx(at.y)) + abs(dFdy(at.y)))),
+                              way / mix(6.0, 3.0, smoothstep(0.1, 0.5, vSoft.y)));
+        if (!(seen > 0.0)) discard;
+        const vec2  q   = sprayTurn(vec2(at.x, at.y - 0.5 * (t0 + t1) * s));
+        const vec2  gx  = sprayTurn(vec2(px, 0.0)), gy = sprayTurn(vec2(0.0, max(px, way)));
+        const vec2  w   = sprayWater(q, gx, gy) * seen;
+        const float big = vSoft.x, tau = vSoft.y;// heavy drops or mist; its water over its disc
+        // What hides the scene behind: the mist by its thickness, the drops where they are.
+        float cv = 1.0 - (1.0 - w.y * mix(0.85, 0.95, big)) * exp(-tau * w.x * mix(0.22, 0.10, big));
+        cv *= vCover;
+        if (vSoftInv > 0.0) cv *= softFade();
+        if (!(cv > 1.0 / 1024.0)) discard;
+        // The parcel's own shade: what of it stands between this point and the sun.
+        const vec2  l   = textureLod(tex, vec2(vSpray.x, vSpray.y) + clamp((q + vSpraySun) * 0.5 + 0.5, 0.03, 0.97) * 0.125, 2.0).ra * vec2(4.0, 1.0);
+        const vec3  col = vColor.rgb * mix(1.0, exp(-0.5 * tau * l.x - 0.7 * l.y), 0.40);
+#ifdef BB_HDR_LAYER
+        outColor = vec4(layerValue(col) * cv, cv);
+        outAdd   = vec4(0.0, 0.0, 0.0, cv);
+#else
+        outColor = vec4(col * cv, cv);
+#endif
+        return;
+    }
     const float r = length(vLocal);
     // Outside the inscribed disc there is nothing to add. Discarding rather
     // than adding zero matters at 300k: this content is fill-bound, and the

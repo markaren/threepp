@@ -1664,6 +1664,9 @@ namespace threepp_py {
                                            // the wake field's step, and its ripples apart
                                            d["ocean_wake_ms"] = t.oceanWakeMs;
                                            d["ocean_ripples_ms"] = t.oceanRipplesMs;
+                                           // thrown water (ParticleField.create_spray): its step, light and
+                                           // depth order; its sprites' fill is in billboard_layer_ms
+                                           d["spray_ms"] = t.sprayMs;
                                            // Half-res RT AO + bent normals (rtao.comp);
                                            // 0 unless deferred AO is enabled.
                                            d["rtao_ms"] = t.rtaoMs;
@@ -2573,6 +2576,11 @@ namespace threepp_py {
                      "wind m/s xz drift; evolve_speed shape churn rate.")
                 .def("disable_clouds", [](PyVulkanRenderer& r) { r.native().setClouds(std::nullopt); },
                      "Turn the volumetric cloud layer off (default).")
+                .def("spray_parcels",
+                     [](PyVulkanRenderer& r, const ParticleField& f) { return r.native().sprayParcels(f); },
+                     py::arg("field"),
+                     "The parcels a spray (ParticleField.create_spray) had in the air two frames ago; 0 for any "
+                     "other field.")
                 .def("dump_memory_stats",
                      [](PyVulkanRenderer& r, const std::string& tag) { r.native().dumpMemoryStats(tag); },
                      py::arg("tag") = "python",

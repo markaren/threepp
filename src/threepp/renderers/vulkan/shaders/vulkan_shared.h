@@ -575,10 +575,11 @@ namespace threepp::vulkan {
         uint32_t preExpBits;       // float-bits pre-exposure baked into sceneHdr stores
         float lodTolPx;            // pixels the raster surface of a virtualized mesh may sit off the traced one; 0 = none
         float oceanWindTheta;      // DisplacedMesh::Params::windTheta: the whitecaps' foam is drawn out along it
+        float oceanPlume;          // the share of the deep water a fresh breaker's bubbles hide
     };
-    static_assert(sizeof(ShadePush) == 88,
+    static_assert(sizeof(ShadePush) == 92,
                   "ShadePush size changed - update the GLSL mirror in this file "
-                  "and the 88-byte push range in DeferredShade::createPipeline.");
+                  "(the push range in DeferredShade::createPipeline is its size).");
 }
 
 #else  // GLSL
@@ -606,6 +607,7 @@ struct ShadePush {
     uint  preExpBits;
     float lodTolPx;
     float oceanWindTheta;
+    float oceanPlume;
 };
 // Every consumer declares:
 //   layout(push_constant) uniform Pc { ShadePush pc; };

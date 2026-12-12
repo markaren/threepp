@@ -24,7 +24,7 @@ namespace threepp::vulkan {
 
     // One vessel's footprint as the ocean passes read it: the
     // DisplacedMesh::HullExclusion pose. Mirrors `OceanHull` in
-    // ocean_cascade.glsl field for field (scalar layout, 40 bytes).
+    // ocean_cascade.glsl field for field (scalar layout, 52 bytes).
     struct OceanHullGpu {
         float    centerX;
         float    centerZ;
@@ -36,8 +36,11 @@ namespace threepp::vulkan {
         float    pitch;
         float    roll;
         float    sternBeam;   // HullExclusion::sternBeam
+        float    bowPower;    // HullExclusion::bowPower
+        float    flare;       // HullExclusion::flare, or -1 for a boat that is not open
+        float    freeboard;   // HullExclusion::freeboard
     };
-    static_assert(sizeof(OceanHullGpu) == 40, "OceanHullGpu must match ocean_cascade.glsl's OceanHull");
+    static_assert(sizeof(OceanHullGpu) == 52, "OceanHullGpu must match ocean_cascade.glsl's OceanHull");
 
     class WaterDisplacePipeline {
 

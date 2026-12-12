@@ -895,6 +895,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/ParticleFieldPass.hpp"
             "threepp/renderers/vulkan/SmokeGrid.hpp"
             "threepp/renderers/vulkan/LiquidGrid.hpp"
+            "threepp/renderers/vulkan/SpraySolver.hpp"
             "threepp/renderers/vulkan/VulkanViewContext.hpp"
             "threepp/renderers/vulkan/SceneBuildFrame.hpp"
             # The state groups VulkanRenderer::Impl inherits (state/*.hpp).
@@ -1007,6 +1008,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/ParticleFieldPass.cpp"
             "threepp/renderers/vulkan/SmokeGrid.cpp"
             "threepp/renderers/vulkan/LiquidGrid.cpp"
+            "threepp/renderers/vulkan/SpraySolver.cpp"
             "threepp/renderers/vulkan/WaterDisplacePipeline.cpp"
             "threepp/renderers/vulkan/WakeFieldPipeline.cpp"
             "threepp/renderers/vulkan/GrassWindPipeline.cpp"
@@ -1470,6 +1472,16 @@ if (THREEPP_WITH_VULKAN)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_surface_splat.comp" kLiquidSurfaceSplatCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_surface_band.comp" kLiquidSurfaceBandCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_sort.comp" kLiquidSortCompSpv)
+
+    # Thrown water (ParticleField::Spray): SpraySolver.{hpp,cpp} and shaders/spray_common.glsl.
+    compile_vulkan_shader(threepp "${_vk_shaders}/spray_break.comp" kSprayBreakCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/spray_spawn.comp" kSpraySpawnCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/spray_update.comp" kSprayUpdateCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/spray_light.comp" kSprayLightCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/spray_sort_hist.comp" kSpraySortHistCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/spray_sort_scan.comp" kSpraySortScanCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/spray_sort_scatter.comp" kSpraySortScatterCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/spray_publish.comp" kSprayPublishCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_surface_resolve.comp" kLiquidSurfaceResolveCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_surface_smooth.comp" kLiquidSurfaceSmoothCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/liquid_surface_redistance.comp" kLiquidSurfaceRedistanceCompSpv)

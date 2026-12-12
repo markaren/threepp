@@ -1,0 +1,131 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "spray_sea.glsl"
+
+// The parcels thrown this frame.
+//
+// mode 0: by the sources: a line (a bow, a propeller's rim, the foot of a fall) that moved through the frame. Each
+//   parcel leaves it at its own place along the line and its own instant, and what makes the sheet look like water is
+//   what parcels near each other have in common: the throw is ragged along the line and in time (sprayNoise2), so it
+//   leaves in jets a hand's breadth to a metre wide that pull apart into strands.
+// mode 1: by the breaking crests: the parcel of rank r leaves the texel the r-th share of the break is in
+//   (spray_break.comp), off the crest's lip, going the way the crest goes.
+
+layout(local_size_x = 64) in;
+
+void store(SprayGlobals G, uint g, vec3 x, vec3 v, float ago, float life, float drop, float water, float r, float own) {
+    const uint slot = (SprayUint(G.ring).v[kRingBase] + g) % max(G.pool.x, 1u);
+    SprayVec4  S    = SprayVec4(G.state);
+    S.v[3u * slot]      = vec4(x, r);
+    S.v[3u * slot + 1u] = vec4(v, -max(ago, 1e-5));
+    S.v[3u * slot + 2u] = vec4(life, drop, water, own);
+}
+
+// A drop's diameter (mm): log-normal about the median.
+float dropSize(SprayGlobals G, vec2 u, float scale) {
+    const float n = sqrt(-2.0 * log(max(u.x, 1e-6))) * cos(6.2831853 * u.y);
+    return clamp(G.drops.y * scale * exp(G.drops.z * n), 0.05, 6.0);
+}
+
+void main() {
+    SprayGlobals G  = SprayGlobals(pc.globals);
+    const uint   id = gl_GlobalInvocationID.x;
+    const float  dt = G.clock.x;
+    const uint   fr = G.pool.w;
+    if (pc.mode == 0u) {
+        if (id >= G.pool.y) return;
+        SpraySources L = SpraySources(G.sources);
+        uint lo = 0u, hi = pc.n - 1u;// the last source whose first parcel is not past this one
+        while (lo < hi) {
+            const uint mid = (lo + hi + 1u) >> 1u;
+            if (uint(L.v[mid].a1.w) <= id) lo = mid; else hi = mid - 1u;
+        }
+        const SpraySource s  = L.v[lo];
+        const vec3 r1 = sprayRnd3(uvec3(id, fr, 1u)), r2 = sprayRnd3(uvec3(id, fr, 2u)), r3 = sprayRnd3(uvec3(id, fr, 3u)),
+                   r4 = sprayRnd3(uvec3(id, fr, 4u));
+        const float u    = (float(id) - s.a1.w + r1.x) / max(s.b0.w, 1.0);// along the line, spread evenly
+        const float ago  = r1.y * dt;
+        const float w    = dt > 0.0 ? 1.0 - r1.y : 1.0;                   // 1 = now, 0 = a frame ago
+        const vec3  a    = mix(s.a0.xyz, s.a1.xyz, w), b = mix(s.b0.xyz, s.b1.xyz, w);
+        const float lenL = length(b - a);
+        const vec3  v    = mix(s.va.xyz, s.vb.xyz, u);
+        const float spd  = length(v);
+        // The jets: how hard, which way and how much, in patches jets.y metres wide along the line that hold for a third
+        // of a second: what leaves one patch follows one path, and stands up as a finger. Within a finger the water
+        // comes in gouts, as long as the time it takes to clear its own width.
+        const uint  str  = uint(s.jets.z) * 7919u + 11u;
+        const float tw   = max(s.jets.y, 0.02);
+        const float beat = G.clock.y - ago;
+        const vec2  n0   = vec2(u * lenL / tw, beat * 3.0);
+        const float j1 = sprayNoise2(n0, str), j2 = sprayNoise2(n0 * vec2(2.7, 1.6) + 13.0, str + 1u);
+        const float j3 = sprayNoise2(vec2(n0.x * 1.7, beat * clamp(spd / tw, 4.0, 26.0)) + 5.0, str + 2u);
+        const float lean1 = sprayNoise2(n0 * vec2(1.2, 1.1) + 31.0, str + 3u), lean2 = sprayNoise2(n0 * vec2(1.4, 1.0) + 57.0, str + 4u);
+        const float k    = s.jets.x;
+        const float gain = exp(k * (1.3 * j1 + 0.9 * j2 + 1.0 * j3) - 0.45 * k * k);// the water's, about 1 in the mean
+        const vec3  fwd  = spd > 1e-4 ? v / spd : vec3(0.0, 1.0, 0.0);
+        const vec3  side = lenL > 1e-4 ? (b - a) / lenL : normalize(cross(fwd, abs(fwd.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+        const vec3  up2  = normalize(cross(side, fwd) + vec3(1e-5));
+        const float qz   = 2.0 * r2.x - 1.0, qa = 6.2831853 * r2.y, qs = sqrt(max(1.0 - qz * qz, 0.0));
+        const vec3  ball = vec3(qs * cos(qa), qz, qs * sin(qa)) * pow(r2.z, 1.0 / 3.0);
+        vec3 vel = v * (1.0 + k * (0.46 * j1 + 0.28 * j2 + 0.06 * j3)) + spd * k * (0.24 * lean1 * side + 0.20 * lean2 * up2) +
+                   spd * s.va.w * ball;
+        // A jet is drawn out along its own way: its head is fast, the rest trails.
+        vel *= 1.0 - 0.55 * r3.x * r3.x;
+        const float qa2 = 6.2831853 * r3.y;
+        vec3 x = mix(a, b, u) + s.a0.w * sqrt(r3.z) * (cos(qa2) * up2 + sin(qa2) * fwd);
+        const float life = G.life.x * s.jets.w * (1.0 + G.life.y * (2.0 * r4.x - 1.0));
+        const float drop = dropSize(G, r4.yz, s.vb.w);
+        store(G, id, x, vel, ago, life, drop, s.b1.w * gain * (0.6 + 0.8 * r1.z),
+              G.puff.x * (0.7 + 0.6 * r1.z) * mix(1.0, 0.55, smoothstep(0.4, 1.6, drop)), sprayRnd3(uvec3(id, fr, 5u)).x);
+        return;
+    }
+    const uint count = SprayUint(G.ring).v[kRingCrest];
+    if (id >= count) return;
+    const vec3  r1 = sprayRnd3(uvec3(id, fr, 21u)), r2 = sprayRnd3(uvec3(id, fr, 22u)), r3 = sprayRnd3(uvec3(id, fr, 23u)),
+                r4 = sprayRnd3(uvec3(id, fr, 24u));
+    SprayFloat  W    = SprayFloat(G.weights);
+    const float rank = (float(id) + r1.x) / float(count) * W.v[65536u + 255u];
+    uint lo = 0u, hi = 255u;
+    while (lo < hi) {
+        const uint mid = (lo + hi) >> 1u;
+        if (W.v[65536u + mid] < rank) lo = mid + 1u; else hi = mid;
+    }
+    const uint  block = lo;
+    const float rest  = rank - (block > 0u ? W.v[65536u + block - 1u] : 0.0);
+    lo = 0u; hi = 255u;
+    while (lo < hi) {
+        const uint mid = (lo + hi) >> 1u;
+        if (W.v[block * 256u + mid] < rest) lo = mid + 1u; else hi = mid;
+    }
+    const float texel = G.window.z / float(kSprayWindow);
+    const vec2  px    = vec2(16u * (block % 16u) + lo % 16u, 16u * (block / 16u) + lo / 16u);
+    const vec2  q     = G.window.xy + (px + r2.xy) * texel - 0.5 * G.window.z;
+    const vec3  p     = seaPoint(G, q);
+    float jxx, jzz, jxz;
+    seaGradD(G, q, jxx, jzz, jxz);
+    // Across the crest: grad D's most compressive direction, turned the way the wind blows.
+    const float mid2 = 0.5 * (jxx + jzz), rad = sqrt(0.25 * (jxx - jzz) * (jxx - jzz) + jxz * jxz);
+    vec2 e = abs(jxz) > 1e-6 ? vec2(jxz, mid2 - rad - jxx) : (jxx < jzz ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+    e = normalize(e);
+    if (dot(e, G.sea2.zw) < 0.0) e = -e;
+    const vec3  x    = vec3(q.x + p.x, p.y, q.y + p.z) + G.seaAt.xyz;
+    const float far  = max(length(x - G.eye.xyz) / G.window.w, 1.0), many = pow(far, 1.8);// one parcel stands for so many there
+    const float ago  = r1.y * G.clock.x;
+    // Torn off in spurts: patches along the crest let go together, harder here than there, and what leaves hard goes
+    // high: a plume stands up as fingers, as the sheet off a bow does, not as a fence. The higher the crest the higher.
+    const float along = dot(q, vec2(-e.y, e.x));
+    const vec2  n0    = vec2(along / 1.3, (G.clock.y - ago) * 1.9 + dot(q, e) * 0.35);
+    const float j1 = sprayNoise2(n0, 101u), j2 = sprayNoise2(n0 * vec2(3.1, 1.7) + 9.0, 102u);
+    const float gain = exp(1.0 * j1 + 0.9 * j2 - 0.35);
+    const float spd  = G.crest.w * (0.85 + 0.35 * r2.z + 0.2 * j1);
+    const float up  = (0.12 + 0.88 * r3.x) * (0.40 + 0.75 * smoothstep(0.3, 2.8, p.y)) * exp(0.60 * j1 + 0.40 * j2);
+    vec3 v = vec3(e.x * spd, G.crest.z * up, e.y * spd);
+    v += 0.12 * G.crest.w * (r4 - 0.5);
+    const float life = G.life.x * (0.55 + 0.45 * r3.y) * (1.0 + G.life.y * (2.0 * r3.z - 1.0));
+    // Far off a crest's spume is a breath over the white, whatever it is close by: finer, never larger in the picture
+    // than near at hand, and thinner the farther, until there is none. (Kept as thick and drawn ever wider to save on
+    // their number, the parcels were blobs lying on the sea.)
+    const float drop = dropSize(G, r4.yz, G.clock.z / pow(far, 0.6));
+    store(G, G.pool.y + id, x + vec3(0.0, 0.03 + 0.08 * r3.y, 0.0), v, ago, life, drop, G.crest.y * gain * many * sqrt(sprayFarSeen(G, length(x - G.eye.xyz))),
+          G.puff.x * (0.6 + 0.8 * r4.x) * mix(1.0, 0.6, smoothstep(0.4, 1.6, drop)) * pow(far, 0.9), sprayRnd3(uvec3(id, fr, 25u)).x);
+}

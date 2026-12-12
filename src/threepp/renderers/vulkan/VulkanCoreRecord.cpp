@@ -241,6 +241,20 @@ void VulkanRenderer::Impl::addDeformAndTlasPasses(rg::RenderGraph& g) {
                 }
             }
 
+            // ── Thrown water (ParticleField::Spray) ─────────────────────────
+            // After the sea it is thrown from and falls back on: it samples the cascades the deform pass left.
+            if (particleFieldPass_ && particleFieldPass_->sprayActive()) {
+                auto pass = g.addPass("fields.spray", [this](VkCommandBuffer c) {
+                    gpuTimings_->begin(c, vulkan::TP_Spray, currentFrame);
+                    particleFieldPass_->recordSpray(c, envImage.view, envImage.sampler, envImage.mipLevels);
+                    gpuTimings_->end(c, vulkan::TP_Spray, currentFrame);
+                });
+                particleFieldPass_->declareSpray(g, pass, g.importMemory(kParticleFields));
+                pass.use(geom, rg::Access{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                          VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                                          VK_IMAGE_LAYOUT_UNDEFINED, false});
+            }
+
             // ── GrassMesh wind deform (GPU) + BLAS refit ────────────────────
             // recordGrassDeform issues the grass_wind dispatch + a compute→AS
             // barrier + the in-place BLAS refit per mesh. (The TLAS sees last

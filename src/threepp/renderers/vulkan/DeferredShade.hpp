@@ -263,6 +263,7 @@ namespace threepp::vulkan {
             bool  oceanChopNormals   = false;// chop normals on this frame: oceanFineHeight is a ChopMoments chain
             float oceanFoamTileSize  = 0.f;
             float oceanWindTheta     = 0.f;
+            float oceanPlume         = 0.f;
             bool  oceanCrestFoam     = false;// crest foam on this frame: bindings 91 and 92 are live
             bool  oceanWaveReflections = false;// the water's mirror ray sees the column of a wave it dives into
             // The wave climate (spec constant 12): bit 0 the fine cascade's

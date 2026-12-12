@@ -1708,6 +1708,7 @@ namespace threepp::vulkan {
         push.oceanFineTileSize  = p.oceanFineTileSize;
         push.oceanFoamTileSize  = p.oceanFoamTileSize;
         push.oceanWindTheta     = p.oceanWindTheta;
+        push.oceanPlume         = p.oceanPlume;
         push.volDensity         = p.volDensity;
         push.volAniso           = p.volAniso;
         push.starIntensity      = p.starIntensity;

@@ -23,69 +23,7 @@ vec2 oceanC1World(vec2 v) {
                 -kOceanCascade1RotSin * v.x + kOceanCascade1RotCos * v.y);
 }
 
-// Bicubic B-spline RG fetch (4 bilinear taps, Sigg & Hadwiger). The kernel is
-// C1, so neither a derivative of the fetched field nor a mesh finer than its
-// texels finds a kink at a texel boundary, as both do in a bilinear fetch:
-// foam_crest's Jacobian and water_displace's displacement say what that broke.
-vec2 sampleBicubicRG(sampler2D tex, vec2 uv) {
-    const vec2 res = vec2(textureSize(tex, 0));
-    const vec2 st  = uv * res - 0.5;
-    const vec2 i   = floor(st);
-    const vec2 f   = st - i;
-    const vec2 f2  = f * f;
-    const vec2 f3  = f2 * f;
-    const vec2 w0  = (-f3 + 3.0 * f2 - 3.0 * f + 1.0) * (1.0 / 6.0);
-    const vec2 w1  = (3.0 * f3 - 6.0 * f2 + 4.0)       * (1.0 / 6.0);
-    const vec2 w2  = (-3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0) * (1.0 / 6.0);
-    const vec2 w3  = f3 * (1.0 / 6.0);
-    const vec2 g0  = w0 + w1;
-    const vec2 g1  = w2 + w3;
-    const vec2 c0  = (i - 0.5 + w1 / g0) / res;
-    const vec2 c1  = (i + 1.5 + w3 / g1) / res;
-    const vec2 t00 = texture(tex, vec2(c0.x, c0.y)).rg;
-    const vec2 t10 = texture(tex, vec2(c1.x, c0.y)).rg;
-    const vec2 t01 = texture(tex, vec2(c0.x, c1.y)).rg;
-    const vec2 t11 = texture(tex, vec2(c1.x, c1.y)).rg;
-    return g0.y * (g0.x * t00 + g1.x * t10) + g1.y * (g0.x * t01 + g1.x * t11);
-}
-
-// The same B-spline at one mip level, at that level's resolution.
-vec2 sampleBicubicRGLevel(sampler2D tex, vec2 uv, int level) {
-    const vec2 res = vec2(textureSize(tex, level));
-    const vec2 st  = uv * res - 0.5;
-    const vec2 i   = floor(st);
-    const vec2 f   = st - i;
-    const vec2 f2  = f * f;
-    const vec2 f3  = f2 * f;
-    const vec2 w0  = (-f3 + 3.0 * f2 - 3.0 * f + 1.0) * (1.0 / 6.0);
-    const vec2 w1  = (3.0 * f3 - 6.0 * f2 + 4.0)       * (1.0 / 6.0);
-    const vec2 w2  = (-3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0) * (1.0 / 6.0);
-    const vec2 w3  = f3 * (1.0 / 6.0);
-    const vec2 g0  = w0 + w1;
-    const vec2 g1  = w2 + w3;
-    const vec2 c0  = (i - 0.5 + w1 / g0) / res;
-    const vec2 c1  = (i + 1.5 + w3 / g1) / res;
-    const float l  = float(level);
-    const vec2 t00 = textureLod(tex, vec2(c0.x, c0.y), l).rg;
-    const vec2 t10 = textureLod(tex, vec2(c1.x, c0.y), l).rg;
-    const vec2 t01 = textureLod(tex, vec2(c0.x, c1.y), l).rg;
-    const vec2 t11 = textureLod(tex, vec2(c1.x, c1.y), l).rg;
-    return g0.y * (g0.x * t00 + g1.x * t10) + g1.y * (g0.x * t01 + g1.x * t11);
-}
-
-// The B-spline read through a mip chain at a fractional level: its two
-// integer levels, blended. A bilinear read there is piecewise linear, and a
-// threshold on what is made of it (foam_crest's fold measure) draws the
-// level's texels as polygon edges.
-vec2 sampleBicubicRGLod(sampler2D tex, vec2 uv, float lod) {
-    const int   top = textureQueryLevels(tex) - 1;
-    const float lc  = clamp(lod, 0.0, float(top));
-    const int   l0  = int(floor(lc));
-    const float fr  = lc - float(l0);
-    const vec2  a   = sampleBicubicRGLevel(tex, uv, l0);
-    if (fr < 1e-3 || l0 >= top) return a;
-    return mix(a, sampleBicubicRGLevel(tex, uv, l0 + 1), fr);
-}
+#include "ocean_bicubic.glsl"// sampleBicubicRG, sampleBicubicRGLevel, sampleBicubicRGLod
 
 // Width (m) of the band outside a hull's footprint over which the sea blends from
 // the vessel's waterline plane back to the wave field. It scales with the hull,
@@ -97,7 +35,7 @@ float oceanHullMargin(float halfBeam) {
 }
 
 // One vessel's footprint as the ocean passes read it: DisplacedMesh::
-// HullExclusion. The host packs only the active vessels (halfLength > 0). 40
+// HullExclusion. The host packs only the active vessels (halfLength > 0). 52
 // bytes, mirrored field for field by vulkan::OceanHullGpu
 // (WaterDisplacePipeline.hpp).
 struct OceanHull {
@@ -111,6 +49,9 @@ struct OceanHull {
     float pitch;        // +bow up (+localZ),
     float roll;         // +starboard up (+localX)
     float sternBeam;    // the share of her beam the footprint keeps at her stern (HullExclusion::sternBeam)
+    float bowPower;     // how her bow runs out (HullExclusion::bowPower)
+    float flare;        // an open boat's flare (HullExclusion::flare); < 0: she is not open
+    float freeboard;    // and how high her rail is amidships (HullExclusion::freeboard); 0 no limit
 };
 
 // A rest point in vessel `hu`'s frame, and how far outside its footprint it
@@ -123,7 +64,7 @@ vec3 hullLocal(OceanHull hu, vec2 p) {
     const float lX = hu.cosYaw * dx - hu.sinYaw * dz;
     const float lZ = hu.sinYaw * dx + hu.cosYaw * dz;
     // Hull plan-form half-width at this length fraction.
-    // Bow tapers sharply (≈ elliptical with exponent 0.6) so wave
+    // Bow tapers sharply (≈ elliptical with exponent bowPower, 0.6 by default) so wave
     // suppression follows the actual prow instead of the rectangular
     // bbox corner; stern keeps sternBeam of the beam (0.75 by default: a transom-style aft form).
     // Without this taper the ocean was flattened in the empty
@@ -132,7 +73,7 @@ vec3 hullLocal(OceanHull hu, vec2 p) {
     const float u = clamp(-lZ / hu.halfLength, -1.0, 1.0);
     float halfBeamAtLZ;
     if (u <= 0.0) {
-        halfBeamAtLZ = hu.halfBeam * pow(max(1.0 - u * u, 0.0), 0.6);
+        halfBeamAtLZ = hu.halfBeam * pow(max(1.0 - u * u, 0.0), hu.bowPower);
     } else {
         halfBeamAtLZ = hu.halfBeam * (1.0 - (1.0 - hu.sternBeam) * u * u);
     }

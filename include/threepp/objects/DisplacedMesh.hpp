@@ -374,6 +374,25 @@ namespace threepp {
             // the sea comes in over her quarters where the footprint is
             // narrower than her deck.
             float sternBeam  = 0.75f;
+            // How her bow runs out: her half breadth there is
+            // halfBeam (1 - (z / halfLength)^2) ^ bowPower. 0.6 is a full
+            // bow; 1, with sternBeam 0, the two sharp ends of a longship.
+            float bowPower   = 0.6f;
+            // An open boat: her inside is in sight, and no deck or hold hides
+            // the sea in it. She does not press the sea flat round her then:
+            // it comes to her planking as high as it stands, and is kept out
+            // of her whatever carries it there (the chop moves water sideways,
+            // her own waves stand against her side): inside her plan no part
+            // of it is over her waterline. `flare` is how much wider she is, a
+            // side, for each metre over that waterline where she leaves the water
+            // (her side stands up above it, as a ship's does: two thirds of that
+            // for the first metre), and `freeboard` how
+            // high her rail is over it amidships (it sweeps up to her ends):
+            // beside her no crest stands higher, as it would come down on deck
+            // in a curtain; what would have is spray by then. 0 = no limit.
+            bool  open       = false;
+            float flare      = 0.f;
+            float freeboard  = 0.f;
         };
         HullExclusion hullExclusion;
 

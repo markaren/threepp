@@ -2561,6 +2561,8 @@ namespace threepp {
         // FieldDesc SSBO. Same window and same reason as
         // prepareInstanceExpansion: post-fence, pre-record.
         void prepareParticleFields(uint32_t frame);
+        void aimSpray(const Camera& camera);
+        bool describeSpraySea(const DisplacedMesh& dm, vulkan::SpraySea& s);
         // Bring up the ParticleField pass if it does not exist yet. Called from
         // ensureHybridResources on the ordinary path and from
         // enableParticleFieldInterop, which must work before the first frame.

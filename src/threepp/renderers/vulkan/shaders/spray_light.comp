@@ -1,0 +1,78 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "spray_common.glsl"
+
+// The light through the spray, on the grid the parcels put their water on.
+//
+// mode 0: that water as an extinction (1/m: the area the drops hide from straight on in a voxel, over its volume; a
+//   drop much larger than the light's wavelength takes out twice its own area, half of it bent by a hair and as good
+//   as not touched, so once its area is what counts), a little smoothed.
+// mode 1: from every voxel with spray at it or beside it, the optical depth toward the sun and straight up, by steps
+//   that grow with the way: two halves in G.light.
+// mode 2: the sky: its mean radiance from above and from all round, off the environment map's roughest levels.
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+layout(set = 0, binding = 6) uniform sampler2D sprayEnv;
+
+vec3 envLight(SprayGlobals G, vec3 dir, float level) {
+    const vec3  d = vec3(dot(G.envRow[0].xyz, dir), dot(G.envRow[1].xyz, dir), dot(G.envRow[2].xyz, dir));
+    const float u = 0.5 + atan(d.z, d.x) / 6.28318531, v = 0.5 + asin(clamp(d.y, -1.0, 1.0)) / 3.14159265;
+    return textureLod(sprayEnv, vec2(u, v), level).rgb * G.envRow[0].w;
+}
+
+void main() {
+    SprayGlobals G = SprayGlobals(pc.globals);
+    if (pc.mode == 2u) {
+        if (gl_GlobalInvocationID != uvec3(0)) return;
+        const float top = max(G.envRow[1].w - 1.0, 0.0);
+        vec3 up = envLight(G, vec3(0.0, 1.0, 0.0), top), side = vec3(0.0);
+        for (int k = 0; k < 6; ++k) {
+            const float a = 1.0471976 * float(k);
+            up += envLight(G, normalize(vec3(cos(a), 1.0, sin(a))), top);
+            side += envLight(G, normalize(vec3(cos(a), 0.12, sin(a))), top);
+        }
+        G.sky[0] = vec4(up / 7.0, 0.0);
+        // All round: the upper half as the sky has it, the lower the sea's dark share of it.
+        G.sky[1] = vec4(0.5 * (0.5 * up / 7.0 + 0.5 * side / 6.0) * 1.12 + 0.08 * side / 6.0, 0.0);
+        return;
+    }
+    const ivec3 n = ivec3(G.gridN.xyz), c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, n))) return;
+    const int i = c.x + n.x * (c.y + n.y * c.z), dy = n.x, dz = n.x * n.y;
+    if (pc.mode == 0u) {
+        SprayUint D = SprayUint(G.density);
+        float     s = 0.4 * float(D.v[i]);
+        if (c.x > 0) s += 0.1 * float(D.v[i - 1]);
+        if (c.x < n.x - 1) s += 0.1 * float(D.v[i + 1]);
+        if (c.y > 0) s += 0.1 * float(D.v[i - dy]);
+        if (c.y < n.y - 1) s += 0.1 * float(D.v[i + dy]);
+        if (c.z > 0) s += 0.1 * float(D.v[i - dz]);
+        if (c.z < n.z - 1) s += 0.1 * float(D.v[i + dz]);
+        SprayFloat(G.sigma).v[i] = s * 1e-5 * G.gridLo.w * G.gridLo.w * G.gridLo.w;
+        return;
+    }
+    SprayFloat S = SprayFloat(G.sigma);
+    float near = S.v[i];
+    if (c.x > 0) near += S.v[i - 1];
+    if (c.x < n.x - 1) near += S.v[i + 1];
+    if (c.y > 0) near += S.v[i - dy];
+    if (c.y < n.y - 1) near += S.v[i + dy];
+    if (c.z > 0) near += S.v[i - dz];
+    if (c.z < n.z - 1) near += S.v[i + dz];
+    if (!(near > 1e-5)) {
+        SprayUint(G.light).v[i] = 0u;
+        return;
+    }
+    const float h = 1.0 / G.gridLo.w;
+    const vec3  x = G.gridLo.xyz + (vec3(c) + 0.5) * h;
+    float sun = 0.0, up = 0.0, t = 0.35 * h, step = 0.7 * h;
+    for (int k = 0; k < 11; ++k) {
+        sun += spraySigma(G, x + G.sun.xyz * t, G.gridLo.xyz) * step;
+        if (k < 8) up += spraySigma(G, x + vec3(0.0, t, 0.0), G.gridLo.xyz) * step;
+        t += 0.5 * step;
+        step *= 1.32;
+        t += 0.5 * step;
+    }
+    SprayUint(G.light).v[i] = packHalf2x16(vec2(min(sun, 60.0), min(up, 60.0)));
+}

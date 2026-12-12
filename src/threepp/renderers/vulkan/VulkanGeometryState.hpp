@@ -766,7 +766,7 @@ namespace threepp::vulkan::impl {
         // an active vessel, never reallocated; null handles until then.
         static constexpr uint32_t kMaxVessels     = 8;// = DisplacedMesh::kMaxVessels (asserted at the upload)
         // The vessels, then the holes (DisplacedMesh::kMaxHoles of them).
-        static constexpr VkDeviceSize kVesselHullBytes  = (kMaxVessels + 3u) * 40u;// vulkan::OceanHullGpu
+        static constexpr VkDeviceSize kVesselHullBytes  = (kMaxVessels + 3u) * 52u;// vulkan::OceanHullGpu
         Buffer    vesselBuffer[kFramesInFlight] = {};
         // The holes' surfaces (DisplacedMesh::Hole::heights): this frame's slot of a ring, rewritten each frame a hole
         // has one, grown (in that slot only) when a frame's maps need more than it holds.

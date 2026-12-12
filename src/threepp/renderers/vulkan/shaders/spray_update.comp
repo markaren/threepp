@@ -1,0 +1,122 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "spray_sea.glsl"
+
+// One step of every parcel, its water put on the light grid, and its place in the drawing order.
+//
+// What moves a parcel is the drag of the air on its drops and gravity. Thrown water starts as sheets and lumps
+// (drops.x millimetres), which keep the throw; the air tears them into drops of the parcel's own size within
+// drops.w seconds, and those go with the wind, the big ones falling out of it and the small ones carried. A dense
+// sheet shelters itself: the air inside it already moves with it, so its drag is divided by 1 + air.w x the grid's
+// extinction. Together: a burst that hangs, then is torn off.
+//
+// The wind is the logarithmic profile over the water the parcel is above, with gusts and two scales of turbulence
+// (curl noise, so it swirls and does not gather) that blow along with it.
+
+layout(local_size_x = 64) in;
+
+// The curl of a smooth random vector potential: no sources or sinks. About 1 in the mean square.
+vec3 sprayCurl(vec3 p, uint stream) {
+    const vec3  fi = floor(p), f = p - fi;
+    const vec3  u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0), du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    const ivec3 i = ivec3(fi);
+    vec3 c[8];
+    for (int k = 0; k < 8; ++k)
+        c[k] = 2.0 * sprayRnd3(uvec3(i + ivec3(k & 1, (k >> 1) & 1, k >> 2)) + uvec3(stream * 4099u)) - 1.0;
+    const vec3 dx = du.x * mix(mix(c[1] - c[0], c[3] - c[2], u.y), mix(c[5] - c[4], c[7] - c[6], u.y), u.z);
+    const vec3 dy = du.y * mix(mix(c[2] - c[0], c[3] - c[1], u.x), mix(c[6] - c[4], c[7] - c[5], u.x), u.z);
+    const vec3 dz = du.z * mix(mix(c[4] - c[0], c[5] - c[1], u.x), mix(c[6] - c[2], c[7] - c[3], u.x), u.y);
+    return 0.8 * vec3(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x);
+}
+
+void main() {
+    SprayGlobals G  = SprayGlobals(pc.globals);
+    const uint   id = gl_GlobalInvocationID.x;
+    if (id >= G.pool.x) return;
+    SprayVec4 S = SprayVec4(G.state);
+    SprayUint K = SprayUint(G.keysA);
+    vec4      s2 = S.v[3u * id + 2u];
+    if (!(s2.x > 0.0)) {
+        K.v[id] = 0xfff00000u | id;// no parcel: after every one there is
+        return;
+    }
+    vec4  s0 = S.v[3u * id], s1 = S.v[3u * id + 1u];
+    vec3  x = s0.xyz, v = s1.xyz;
+    float age = s1.w, dt = G.clock.x;
+    if (age < 0.0) {// thrown within this frame
+        dt  = -age;
+        age = 0.0;
+    }
+    const float sea  = (G.sea3.z != 0u && x.y > G.seaAt.y + G.sea2.y) ? G.seaAt.y + G.sea2.y : seaHeightAt(G, x.xz);
+    const float tAge = age + 0.5 * dt;
+    const float d    = s2.y + max(G.drops.x - s2.y, 0.0) * exp(-tAge / max(G.drops.w, 1e-3));// mm, as it is now
+    const float big  = smoothstep(0.35, 1.1, s2.y);
+    {
+        const float z    = max(x.y - sea, 0.0);
+        const float prof = clamp(log(1.0 + z / G.wind.w) / log(1.0 + 10.0 / G.wind.w), 0.0, 1.2);
+        const vec3  U    = G.wind.xyz;
+        const float U10  = length(U);
+        const vec3  p    = x - 0.8 * U * G.clock.y;// what blows along with the wind
+        const float gust = 1.0 + G.air.x * (sprayNoise2(p.xz / 31.0, 201u) + 0.5 * sprayNoise2(p.xz / 11.0, 202u));
+        vec3 u = U * prof * max(gust, 0.1);
+        const float L = max(G.air.z, 0.1), amp = G.air.y * U10 * min(1.0, 0.35 + 0.35 * z);
+        u += amp * (sprayCurl(p / L + vec3(0.0, 0.21 * G.clock.y, 0.0), 301u) +
+                    0.55 * sprayCurl(p / (0.29 * L) + vec3(0.0, 0.83 * G.clock.y, 0.0), 302u));
+        const float vt    = sprayFallSpeed(d);
+        const float slip  = length(u - v) / vt;
+        float       rate  = G.clock.w / vt * mix(1.0, 0.5 + 0.5 * slip, smoothstep(0.1, 0.8, d));// 1/s
+        rate /= 1.0 + G.air.w * spraySigma(G, x, G.gridWas.xyz) * step(0.5, G.gridWas.w);
+        const vec3 w = (v + dt * (rate * u - vec3(0.0, G.clock.w, 0.0))) / (1.0 + dt * rate);
+        x += 0.5 * dt * (v + w);
+        v = w;
+    }
+    age += dt;
+    // What stands in its way: a parcel that would have gone through a panel in this step is put back on the side it came
+    // from, with a quarter of its speed along it, and has run off in a third of a second.
+    for (uint k = 0u; k < G.sea3.w; ++k) {
+        const SprayPanel w = SprayPanels(G.sources + kSprayPanelsAt).v[k];
+        const vec3  n   = normalize(cross(w.u.xyz, w.v.xyz));
+        const vec3  rel = v - w.velocity.xyz, at = x - w.centre.xyz;
+        const float d1  = dot(at, n), d0 = d1 - dt * dot(rel, n);
+        if (d0 * d1 >= 0.0) continue;
+        const vec3  hit = at - rel * (dt * d1 / (d1 - d0));
+        const float uu = dot(w.u.xyz, w.u.xyz), vv = dot(w.v.xyz, w.v.xyz), uv = dot(w.u.xyz, w.v.xyz);
+        const float hu = dot(hit, w.u.xyz), hv = dot(hit, w.v.xyz), det = max(uu * vv - uv * uv, 1e-9);
+        if (abs(hu * vv - hv * uv) > det || abs(hv * uu - hu * uv) > det) continue;
+        x    = w.centre.xyz + hit + n * (d0 > 0.0 ? 0.05 : -0.05);
+        v    = w.velocity.xyz + 0.25 * (rel - dot(rel, n) * n) - 0.08 * dot(rel, n) * n;
+        s2.x = min(s2.x, age + 0.35);
+        S.v[3u * id + 2u].x = s2.x;
+        break;
+    }
+    // It spreads: mist quickly, heavy drops little; sheltered or not yet torn, hardly.
+    const float torn = 1.0 - exp(-age / max(G.drops.w, 1e-3));
+    s0.w += dt * mix(G.puff.y, G.puff.z, big) * mix(0.25, 1.0, torn);
+    if (age > s2.x || (x.y < sea - 0.25 * s0.w && age > 0.04)) {
+        S.v[3u * id + 2u] = vec4(0.0);
+        K.v[id] = 0xfff00000u | id;
+        return;
+    }
+    S.v[3u * id]      = vec4(x, s0.w);
+    S.v[3u * id + 1u] = vec4(v, age);
+
+    // Its water, on the light grid (the eight voxels round it), as hundred-thousandths of a square metre.
+    const vec3  g = (x - G.gridLo.xyz) * G.gridLo.w - 0.5;
+    const ivec3 b = ivec3(floor(g)), n = ivec3(G.gridN.xyz);
+    if (all(greaterThanEqual(b, ivec3(0))) && all(lessThan(b, n - 1))) {
+        const vec3  f    = g - vec3(b);
+        const float fade = 1.0 - smoothstep(1.0 - G.life.z, 1.0, age / s2.x);
+        SprayUint   D    = SprayUint(G.density);
+        for (int k = 0; k < 8; ++k) {
+            const ivec3 o = ivec3(k & 1, (k >> 1) & 1, k >> 2);
+            const vec3  w = mix(1.0 - f, f, vec3(o));
+            const uint  q = uint(1e5 * s2.z * fade * w.x * w.y * w.z + 0.5);
+            const ivec3 c = b + o;
+            if (q != 0u) atomicAdd(D.v[c.x + n.x * (c.y + n.y * c.z)], q);
+        }
+    }
+    const float depth = dot(x - G.eye.xyz, G.fwd.xyz);
+    const uint  key   = uint(4094.0 * (1.0 - clamp(log(max(depth, 0.3) / 0.3) / G.fwd.w, 0.0, 1.0)));
+    K.v[id] = (key << 20u) | id;
+    atomicAdd(SprayUint(G.ring).v[kRingAlive], 1u);
+}

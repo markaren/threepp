@@ -640,6 +640,13 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     const vec3 wAxisZ = cross(fog.waterX, fog.waterUp);
     const vec2 wP     = vec2(dot(P, wAxisX), dot(P, wAxisZ));
     const vec2 wV     = vec2(dot(V, wAxisX), dot(V, wAxisZ));
+    // A crest that leans over shows its under side to an eye in the air, and main() has turned that side's normal to the
+    // eye: down. It is still the sea with the air outside it, so it is lit as the face of the crest it hangs from; left
+    // pointing down it mirrored the ground under the horizon, and lay on the whitecap as a brown log.
+    if (!camUnderwater() && dot(V, fog.waterUp) > 0.0) {
+        N      -= 2.0 * min(dot(N, fog.waterUp), 0.0) * fog.waterUp;
+        Nmacro -= 2.0 * min(dot(Nmacro, fog.waterUp), 0.0) * fog.waterUp;
+    }
     const float NdotV = max(dot(N, V), 1e-4);
     const float ior   = max(pm.ior, 1.0);
     // ── FROM BELOW ───────────────────────────────────────────────────────────
@@ -1727,6 +1734,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         // it left it. LOOK constants (2026-12-11).
         float capCover = 0.0;
         float capSpan  = 1.0;
+        float capPhoto = 0.5;
         const float kWind = 1.8;
         const vec2  wDir  = vec2(cos(pc.oceanWindTheta), sin(pc.oceanWindTheta));
         const mat2  toW   = mat2(wDir.x / kWind, -wDir.y, wDir.y / kWind, wDir.x);// q -> (along the wind / kWind, across it)
@@ -1734,6 +1742,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             const float w = 0.55;
             const vec2  n = foamPhoto(toW * q, toW * gA, toW * gX, sel);
             const float u = foamUniformMix(foamUniformMix(n.x, n.y, w), nearN, nearW);
+            capPhoto = n.y;
             // the span of photo values under the pixel, never less than a thin edge
             const float tile = mix(kFoamTileA, kFoamTileB, sel) * sqrt(kWind);
             const float kAB  = (1.0 - w) * foamPhotoKept(tile, pixWorld, pixAlong);
@@ -1803,8 +1812,30 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
 #if CREST_FOAM_SCOUT == 2
         return vec3(cover);
 #endif
-        if (cover > 1.0 / 512.0) {
-            const float capShare = capCover / max(capCover + washCover, 1e-4);
+        // ── What the breaker drove under ─────────────────────────────────────
+        // A breaking crest carries air down with it, and the bubbles are longer coming up than the foam is going: round
+        // and behind a whitecap the water itself is pale and milky, and a whitecap never stands white on black. It is a
+        // cloud in the water, without an edge, so it is read as one: the foam's level through a B-spline over texels of
+        // a metre and a half, never the texels themselves (a curve steep at no foam at all drew their squares). Where a
+        // pixel holds whole patches the mean is taken from the mean of their cover instead. How much of the deep water
+        // it hides goes with the breakers' size, so with the wind (oceanPlume). LOOK: three tenths of the light comes
+        // back, in the water's own hue.
+        float plume = 0.0;
+        if (!below && pc.oceanPlume > 0.0) {
+            const float texels = float(textureSize(oceanCrestFoam, 0).x) * invTile;// a metre
+            const float lod    = log2(max(1.5, sqrt(pixAlong * pixWorld)) * texels);
+            const vec2  cloud  = sampleBicubicRGLod(oceanCrestFoam, (q + gShoreBend1) * invTile, max(lod, 0.0));
+            const float patchy = smoothstep(1.5, 9.0, pixAlong);// how far the pixel holds whole patches
+            const float one    = (1.0 - exp(-2.4 * cloud.x)) * mix(0.72, 1.08, smoothstep(0.1, 0.9, capPhoto));
+            plume = pc.oceanPlume * mix(one, min(2.9 * cloud.y, 1.0), patchy);
+            plume *= gShoreGain.y * gShoreGain.y * smoothstep(0.5, 0.9, min(gShoreAmp.y, gShoreAmp.z));// (as crestF)
+            if ((kOceanClimate & 2u) != 0u) {// and fewer, smaller breakers where the wave climate has less sea
+                const float L = clamp(oceanClimate(oceanClimateMap, q).y, 0.0, 1.0);
+                plume *= L * L;
+            }
+        }
+        if (cover > 1.0 / 512.0 || plume > 1.0 / 128.0) {
+            const float capShare = cover > 1.0 / 512.0 ? capCover / max(capCover + washCover, 1e-4) : 1.0;
             const float albedo   = mix(washAlbedo, 0.85, capShare);
             // Thick foam is a heap of bubbles, not a coat of paint: its light
             // falls on the lumps the photo shows (its thick parts stand
@@ -1833,6 +1864,12 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                                                   0.0, 1.3, 0.0, seed,
                                                   /*addEmissive=*/true,
                                                   /*cheapHit=*/false);
+            if (plume > 0.0) {
+                // (under the surface: what the mirror on top takes is not theirs)
+                vec3 hue = max(pm.attenuationColor, vec3(1e-4));
+                hue = mix(vec3(1.0), pow(hue / max(max(hue.r, hue.g), hue.b), vec3(1.3)), 0.8);
+                col += (1.0 - F) * plume * (cfLit * (0.30 / max(albedo, 0.1)) * hue - transmitColor);
+            }
             col = mix(col, cfLit, cover);
         }
     }

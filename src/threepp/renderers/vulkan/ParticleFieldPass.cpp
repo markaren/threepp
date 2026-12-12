@@ -123,6 +123,7 @@ namespace {
     // property the whole billboard pass is built on.
     constexpr VkBufferUsageFlags kTransmitUsage =
             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+            VK_BUFFER_USAGE_TRANSFER_DST_BIT |// a spray's slice starts at 1, filled (recordTransmittance)
             VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 
     // MUST mirror the push block in particlefield_transmit.comp under scalar
@@ -285,6 +286,8 @@ ParticleFieldPass::~ParticleFieldPass() {
     smokePipes_.reset();
     liquidRetire_.clear();
     liquidPipes_.reset();
+    sprayRetire_.clear();
+    sprayPipes_.reset();
     // F6: exported allocations of fields swept too recently for the
     // frame-serial rule to have freed them yet.
     for (auto& r : extRetire_) vulkan::destroyExternalBuffer(ctx_.device(), r.buf);
@@ -398,6 +401,7 @@ void ParticleFieldPass::retireState(State& st, std::uint64_t serial) {
     }
     if (st.smoke) smokeRetire_.push_back({std::move(st.smoke), serial});
     if (st.liquid) liquidRetire_.push_back({std::move(st.liquid), serial});
+    if (st.spray) sprayRetire_.push_back({std::move(st.spray), serial});
     retire(st.density);
     retire(st.densityLin);
 }
@@ -1190,6 +1194,7 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
     densityVols_.clear();
     densityDispatch_.clear();
     liquidDispatch_.clear();
+    sprayDispatch_.clear();
     liquidWritesGeometry_ = false;
     fireLights_.clear();// a field that is not drawn this frame lights nothing
     emitDispatch_.clear();
@@ -1235,6 +1240,9 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
     liquidRetire_.erase(std::remove_if(liquidRetire_.begin(), liquidRetire_.end(),
                                        [&](const RetiredLiquid& r) { return r.serial + impl::kFramesInFlight <= serial; }),
                         liquidRetire_.end());
+    sprayRetire_.erase(std::remove_if(sprayRetire_.begin(), sprayRetire_.end(),
+                                      [&](const RetiredSpray& r) { return r.serial + impl::kFramesInFlight <= serial; }),
+                       sprayRetire_.end());
 
     if (!densitySetRetire_.empty() && densityPool_ != VK_NULL_HANDLE) {
         bool freed = false;
@@ -1292,8 +1300,34 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
             liquidDispatch_.push_back({st.liquid.get(), std::move(lp)});
         }
 
+        // ── Spray (SpraySolver.hpp) ─────────────────────────────────────────
+        // Its light grid is latched from the field the first frame it is seen. The solver writes the field's
+        // positions in place of an emitter, far to near; a spray whose solver could not be made draws nothing.
+        const bool sprayField = r.field->spray().enabled && st.rendererOwned;
+        if (sprayField && !st.spray && !st.sprayFailed && ensureSprayPipelines()) {
+            const auto& sp   = r.field->spray();
+            const float span = std::max({sp.lightExtent.x, sp.lightExtent.y, sp.lightExtent.z, 1.f});
+            const float side = static_cast<float>(std::clamp(sp.lightResolution, 8u, 256u));
+            const auto  many = [&](float e) { return static_cast<std::uint32_t>(std::ceil(side * std::max(e, 0.f) / span)); };
+            const std::uint32_t grid[3] = {many(sp.lightExtent.x), many(sp.lightExtent.y), many(sp.lightExtent.z)};
+            st.spray = SpraySolver::create(ctx_, *sprayPipes_, st.capacity, grid);
+            if (!st.spray) {
+                st.sprayFailed = true;
+                THREEPP_LOGF(kLogParticles, Warn, "Spray: a pool of %u parcels could not be allocated; this field throws no "
+                             "water", st.capacity);
+            }
+        }
+        if (sprayField && st.spray) {
+            SpraySea    sea{};
+            const auto& ocean = r.field->spray().ocean;
+            if (ocean && spraySea_) sea.on = spraySea_(*ocean, sea);
+            sprayDispatch_.push_back({st.spray.get(), ocean, st.spray->plan(*r.field, sprayView_, sea, st.devPositions.address,
+                                                                    st.devPrevPositions.address, frame)});
+        }
+
         std::uint32_t live = std::min(r.field->liveCount(), st.capacity);
         if (liquidField && !st.liquid) live = 0;
+        if (sprayField && !st.spray) live = 0;
         // Only the whitewater writes a liquid field's positions: with it off the buffer holds whatever the memory
         // did, so nothing below draws from it. The published count stays, so the whitewater can come back on.
         const bool unwritten = liquidField && !r.field->gridLiquid().whitewater.enabled;
@@ -1478,7 +1512,7 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
         // fresh every frame and costs less than the branch that would decide
         // not to. A parked Renderer field (setLiveCount(0)) records no dispatch
         // at all, which is the one supported way to stop an emitter.
-        if (st.rendererOwned && live > 0 && emitPipe_ != VK_NULL_HANDLE && !liquidField) {
+        if (st.rendererOwned && live > 0 && emitPipe_ != VK_NULL_HANDLE && !liquidField && !sprayField) {
             const auto& ep = r.field->emitter();
             EmitPc pc{};
             pc.posAddr     = st.devPositions.address;
@@ -1987,6 +2021,32 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
                 }
             }
 
+            // ── Spray: the solver's own light, and the scene's shadow on it ─
+            // Its particles are lit by what spray_publish.comp says of each (no march of a DensityRepr); the ray query
+            // the volumetric sprites shadow the sun with runs over them too, into a slice of the same buffer that
+            // starts at 1.
+            if (sprayField && st.spray) {
+                bp.flags |= 64u;
+                bp.attrAddr  = st.spray->attributes();
+                bp.sprayAddr = st.spray->globals();
+                if (bb.sunGeometryShadow && sceneGeomAddr_ != 0 && ensureSunOccludePipeline() && ensureTlasSet()) {
+                    OccludePc op{};
+                    op.posAddr  = d.posAddr;
+                    op.geomAddr = sceneGeomAddr_;
+                    op.model[0] = op.model[5] = op.model[10] = 1.f;// its positions are world
+                    op.capacity = st.capacity;
+                    TransDispatch td{};
+                    td.groups    = (st.capacity + kTransmitLocalSize - 1u) / kTransmitLocalSize;
+                    td.occlude   = true;
+                    td.fillBytes = VkDeviceSize(st.capacity) * sizeof(std::uint32_t);
+                    std::memcpy(td.opc, &op, sizeof(op));
+                    transDispatch_.push_back(td);
+                    transBbIndex.push_back(static_cast<std::uint32_t>(bbParamScratch_.size()));
+                    transElemOff.push_back(transElems);
+                    transElems += st.capacity;
+                }
+            }
+
             // ── F4 ──────────────────────────────────────────────────────────
             bp.glow             = std::max(bb.glow, 0.f);
             bp.stretchMaxScreen = std::max(bb.stretchMaxScreen, 0.f);
@@ -2020,13 +2080,16 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
             // the stretch stays zero rather than silently wrong.
             // A grid liquid's whitewater moved by its solver's frame, and has no closed-form age.
             const bool liquidWhite   = r.field->gridLiquid().enabled && st.liquid;
-            const bool rendererOwned = st.rendererOwned && !liquidWhite;
+            const bool rendererOwned = st.rendererOwned && !liquidWhite && !sprayField;
             const float edt = liquidWhite ? st.liquid->frameDt()
                                           : (rendererOwned ? r.field->emitterDt() : r.field->hostDt());
             bp.stretchOverDt = ((rendererOwned || liquidWhite || hostPrevIsPrevStep) &&
                                 bb.stretchSeconds > 0.f && edt > 1e-6f)
                                        ? (bb.stretchSeconds / edt)
                                        : 0.f;
+            // A spray's parcels are smeared over the shutter, half of it to either side of where they are.
+            if (sprayField && st.spray && st.spray->frameDt() > 1e-6f)
+                bp.stretchOverDt = 0.5f * std::max(r.field->spray().shutter, 0.f) / st.spray->frameDt();
 
             // ── The lifecycle, handed over so the shader can re-derive age ───
             // There is no age channel in the position buffer (w is the radius),
@@ -2096,6 +2159,10 @@ void ParticleFieldPass::prepareFrame(std::uint64_t serial, std::uint32_t frame,
             if (transDispatch_[i].occlude) {
                 std::memcpy(transDispatch_[i].opc + offsetof(OccludePc, transAddr),
                             &a, sizeof(a));
+            }
+            if (transDispatch_[i].set == VK_NULL_HANDLE) {
+                transDispatch_[i].fill       = transBufs_[frame].handle;
+                transDispatch_[i].fillOffset = VkDeviceSize(transElemOff[i]) * sizeof(std::uint32_t);
             }
             bbParamScratch_[transBbIndex[i]].transAddr = a;
         }
@@ -2228,6 +2295,48 @@ void ParticleFieldPass::planLiquidSurface(State& st, const ParticleField& field,
     }
 }
 
+bool ParticleFieldPass::ensureSprayPipelines() {
+
+    if (sprayPipes_) return true;
+    if (sprayPipesFailed_) return false;
+    sprayPipes_ = std::make_unique<SprayPipelines>(ctx_);
+    if (!sprayPipes_->ok()) {
+        sprayPipes_.reset();
+        sprayPipesFailed_ = true;
+        THREEPP_LOGF(kLogParticles, Warn, "Spray: the solver's pipelines could not be created; no field throws water");
+        return false;
+    }
+    return true;
+}
+
+void ParticleFieldPass::declareSpray(rg::RenderGraph&, rg::PassBuilder& pass, rg::BufferHandle fields) const {
+    // Positions and previous positions, which every view's draws and the sun's ray query read after this pass.
+    pass.use(fields, rg::Access{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                                VK_IMAGE_LAYOUT_UNDEFINED, true});
+}
+
+void ParticleFieldPass::recordSpray(VkCommandBuffer cb, VkImageView env, VkSampler envSampler, std::uint32_t envMips) {
+
+    if (!sprayPipes_) return;
+    sprayView_.env        = env;
+    sprayView_.envSampler = envSampler;
+    sprayView_.envMips    = envMips;
+    for (SprayDispatch& d : sprayDispatch_) {
+        SpraySea sea{};
+        if (d.ocean && spraySea_) sea.on = spraySea_(*d.ocean, sea);
+        d.plan.globals.envRow[1][3] = static_cast<float>(std::max(envMips, 1u));
+        d.solver->bind(d.plan, sprayView_, sea);
+        d.solver->record(cb, *sprayPipes_, d.plan);
+    }
+}
+
+std::uint32_t ParticleFieldPass::sprayAlive(const ParticleField& field) const {
+
+    const auto it = states_.find(&field);
+    return it != states_.end() && it->second->spray ? it->second->spray->alive() : 0u;
+}
+
 const LiquidGrid* ParticleFieldPass::liquidGridFor(const ParticleField& field) const {
 
     const auto it = states_.find(&field);
@@ -2296,10 +2405,37 @@ void ParticleFieldPass::declareEmit(rg::RenderGraph& g, rg::PassBuilder& pass,
 void ParticleFieldPass::recordTransmittance(VkCommandBuffer cb, const float camWorld[3],
                                             const float sunDirWorld[3]) {
 
-    if (transDispatch_.empty() || transPipe_ == VK_NULL_HANDLE) return;
+    if (transDispatch_.empty()) return;
 
-    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, transPipe_);
+    // A field without a march (a spray) starts from nothing in the way: (1, 1) as two halves.
+    bool fills = false, marches = false;
+    for (const TransDispatch& td : transDispatch_) (td.set == VK_NULL_HANDLE ? fills : marches) = true;
+    if (fills) {
+        const auto order = [&](VkPipelineStageFlags2 src, VkAccessFlags2 srcA, VkPipelineStageFlags2 dst, VkAccessFlags2 dstA) {
+            VkMemoryBarrier2 mb{};
+            mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+            mb.srcStageMask  = src;
+            mb.srcAccessMask = srcA;
+            mb.dstStageMask  = dst;
+            mb.dstAccessMask = dstA;
+            VkDependencyInfo dep{};
+            dep.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            dep.memoryBarrierCount = 1;
+            dep.pMemoryBarriers    = &mb;
+            vkCmdPipelineBarrier2(cb, &dep);
+        };
+        order(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+              VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+              VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        for (const TransDispatch& td : transDispatch_)
+            if (td.set == VK_NULL_HANDLE) vkCmdFillBuffer(cb, td.fill, td.fillOffset, td.fillBytes, 0x3C003C00u);
+        order(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+              VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    }
+
+    if (marches) vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, transPipe_);
     for (TransDispatch& td : transDispatch_) {
+        if (td.set == VK_NULL_HANDLE) continue;
         // The two per-view vectors, patched into the block prepareFrame built.
         // A rebuild would recompute a matrix and a box that did not change.
         std::memcpy(td.pc + offsetof(TransmitPc, camWorld), camWorld, 3 * sizeof(float));
@@ -2362,7 +2498,7 @@ void ParticleFieldPass::recordTransmittance(VkCommandBuffer cb, const float camW
 
 void ParticleFieldPass::declareTransmittance(rg::RenderGraph& g, rg::PassBuilder& pass,
                                              std::uint32_t frame) const {
-    if (transDispatch_.empty() || transPipe_ == VK_NULL_HANDLE) return;
+    if (transDispatch_.empty()) return;
     constexpr VkPipelineStageFlags2 kCs = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     pass.use(g.importBuffer("particles.transmittance", transBufs_[frame].handle),
              rg::Access{kCs, VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -2370,7 +2506,7 @@ void ParticleFieldPass::declareTransmittance(rg::RenderGraph& g, rg::PassBuilder
     static const auto transRefl = reflectSpirvBindings(
             kParticleFieldTransmitCompSpv, sizeof(kParticleFieldTransmitCompSpv) / sizeof(std::uint32_t));
     for (const TransDispatch& td : transDispatch_) {
-        declareDescriptorSet(g, pass, td.set, 0, transRefl, kCs);
+        if (td.set != VK_NULL_HANDLE) declareDescriptorSet(g, pass, td.set, 0, transRefl, kCs);
     }
     bool anyOcclude = false;
     for (const TransDispatch& td : transDispatch_) anyOcclude |= td.occlude;

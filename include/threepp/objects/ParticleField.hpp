@@ -106,11 +106,13 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace threepp {
 
+    class DisplacedMesh;
     class Texture;
 
     // Byte-identical to physx::PxVec4 and to GLSL `vec4` under scalar layout.
@@ -1119,6 +1121,118 @@ namespace threepp {
             // leave its draw range whole). Null: no mesh, nothing meshed.
             std::shared_ptr<Mesh> surface;
         };
+        // ── SPRAY: water thrown into the air ─────────────────────────────────
+        // Make one with ParticleField::createSpray. The field is a pool of
+        // parcels of drops that lives on the device: the renderer throws them,
+        // moves them, lights them and draws them far to near, and the host
+        // names only what throws and the wind. One field serves a whole scene:
+        // the crests of its sea, a bow, a propeller, a fall, all at once.
+        //
+        // WHAT THROWS. `sources` are lines in the world, given afresh every
+        // frame (clear them, add them): a stretch of a bow with the velocity
+        // the water leaves it at, the rim of a wheel, the foot of a fall. Each
+        // parcel leaves at its own place along the line and its own instant in
+        // the frame (`prevA`, `prevB` say where the line was a frame ago), and
+        // the throw is ragged in patches `jetWidth` wide, so a sheet comes off
+        // in jets and tears into strands. With an `ocean`, its breaking crests
+        // throw too (`crests`): the ones its whitecaps are on, along their lips,
+        // the way they run, and more the harder it blows (nothing under about
+        // 9 m/s, where the sea's own crests stop smoking).
+        //
+        // WHERE IT GOES. The air drags a parcel by the size of its drops. It
+        // leaves as sheets and lumps (`sheetSize`), which keep the throw, and is
+        // torn into drops (log-normal about `dropSize`) in `breakup` seconds;
+        // those the wind takes, the heavy ones falling out of it, the fine ones
+        // carried. A dense sheet shelters itself (`shelter`). The wind (`wind`,
+        // at 10 m; left at zero, the ocean's own) has the logarithmic profile
+        // over the water, gusts and turbulence that swirl along with it. A
+        // parcel that falls back on the sea, or on `waterLevel` where there is
+        // none, is gone. It does not meet the scene's meshes (the depth test
+        // hides what is behind them), only the flat `panels` it is told of: a
+        // sail, a deck, a wall.
+        //
+        // HOW IT LOOKS. The water a parcel carries is the area its drops hide
+        // (`Source::water`, m^2), so a sheet is white and thins by itself to a
+        // veil as it spreads: there is no opacity to tune. The pool's light
+        // grid (`lightExtent` round `focus`, `lightResolution` voxels along x
+        // and z) carries the sun through it: spray shades itself, blazes
+        // against the sun and greys with it behind you, and the scene's meshes
+        // shadow it (ray queries). The sky's light is the environment map's. The
+        // field's BillboardRepr draws it and createSpray sets that up.
+        //
+        // THE CLOCK is the renderer's frame clock (VulkanRenderer::setSimTime,
+        // else the wall's), which the ocean runs by. A run on a pinned clock
+        // is the same every time. Ground speed, sizes and rates are SI.
+        //
+        // Vulkan only, like the field. The ocean may stand anywhere but not
+        // turned; its crests need the chop's derivative fields, which every
+        // Ocean has, and it must be in the scene.
+        struct Spray {
+            struct Source {
+                Vector3 a{0.f, 0.f, 0.f};// the line's ends, world
+                Vector3 b{0.f, 0.f, 0.f};
+                std::optional<Vector3> prevA, prevB;// ... and a frame ago; none: the same
+                Vector3 velocity{0.f, 0.f, 0.f}; // m/s, world: the throw at a
+                Vector3 velocityB{0.f, 0.f, 0.f};// ... and at b
+                float   rate      = 0.f;   // parcels a second, the whole line's (a hard throw off a metre: 10'000)
+                float   water     = 0.004f;// m^2: the area one parcel's drops hide (about 1 ml in half-millimetre drops)
+                float   thickness = 0.05f; // m: how far from the line they start
+                float   spread    = 0.10f; // a share of the speed, thrown any way
+                float   ragged    = 1.f;  // 0 an even sheet .. 1 jets and strands
+                float   jetWidth  = 0.35f;// m
+                float   drops     = 1.f;  // a scale on dropSize
+                float   life      = 1.f;  // a scale on lifetime
+            };
+            // Something flat that stands in the water's way. What comes against it stays on the side it came from and
+            // runs off. (A curved thing: several.)
+            struct Panel {
+                Vector3 centre{0.f, 0.f, 0.f};  // world
+                Vector3 u{1.f, 0.f, 0.f};       // from the centre to the middle of one edge,
+                Vector3 v{0.f, 1.f, 0.f};       // and to the middle of the next
+                Vector3 velocity{0.f, 0.f, 0.f};// m/s
+            };
+            struct Crests {
+                bool  enabled = true;
+                float rate    = 9000.f;// parcels a second from a square metre that breaks in full, in a gale (20 m/s)
+                float water   = 0.0003f;// m^2 each (many and thin: few and thick are puffs of smoke)
+                float lift    = 4.f;   // m/s, up off the lip of a high crest (three metres over the mean); its spurts go twice as fast
+                float drops   = 1.4f;  // a scale on dropSize
+                float extent  = 360.f; // m: the side of the square round the view it looks for them in
+                float detail  = 26.f;  // m: past this it is drawn finer and thinner, until it is gone
+                std::uint32_t maxPerFrame = 10000;
+            };
+            bool enabled = false;
+            std::vector<Source> sources;// this frame's
+            std::vector<Panel>  panels; // ... and what stands in their way: the first 16 count
+            Crests crests;
+            std::shared_ptr<DisplacedMesh> ocean;// the sea it leaves and falls back on; null: waterLevel
+            float   waterLevel = -1e9f;// m, where there is no ocean
+
+            Vector3 wind{0.f, 0.f, 0.f};// m/s at 10 m; zero: the ocean's
+            float   gusts            = 0.22f;// a share of the wind
+            float   turbulence       = 0.17f;// a share of the wind
+            float   turbulenceLength = 5.f;  // m, the larger swirls
+            float   gravity          = 9.81f;// m/s^2
+            float   sheetSize = 9.f;  // mm: what it leaves as
+            float   dropSize  = 0.60f;// mm, the median once torn up
+            float   dropSpread = 0.80f;// of its logarithm
+            float   breakup   = 0.22f;// s
+            float   shelter   = 1.6f; // drag / (1 + shelter x the spray's extinction, 1/m)
+
+            float   lifetime       = 2.6f;// s
+            float   lifetimeJitter = 0.35f;
+            float   radius         = 0.04f;// m, a parcel as it leaves
+            float   mistGrowth     = 0.22f;// m/s, the fine ones spreading
+            float   dropGrowth     = 0.28f;// m/s, the heavy ones drawing apart
+            float   shutter        = 1.f / 250.f;// s a drop is drawn out over along its way (a long one makes smoke of it)
+            float   drawnOut       = 0.3f;// how far the wind draws fine spray out: radii added to each end by half its life
+            float   minPixels      = 1.6f;// the least a sprite is drawn across
+
+            std::optional<Vector3> focus;// the middle of the light grid, world; none: where the sources are, else ahead of the view
+            Vector3 lightExtent{44.f, 20.f, 44.f};// m, its sides
+            std::uint32_t lightResolution = 112;  // voxels along the longest side (latched)
+        };
+
         struct TracedRepr {// procedural-AABB BLAS
             float radiusScale = 1.f;// AABB dilation vs the render radius
             bool  enabled     = false;
@@ -1443,6 +1557,19 @@ namespace threepp {
         void resetGridLiquid() { ++gridLiquidResets_; }
         [[nodiscard]] std::uint64_t gridLiquidResets() const { return gridLiquidResets_; }
 
+        // A field that is spray (see Spray) of at most `capacity` parcels (clamped to 1'048'575), its sprites set up:
+        // alpha-over, the atlas below, soft where they meet the scene.
+        static std::shared_ptr<ParticleField> createSpray(std::uint32_t capacity = 400'000);
+        [[nodiscard]] Spray&       spray() { return spray_; }
+        [[nodiscard]] const Spray& spray() const { return spray_; }
+        // Every parcel gone, and the pool's random streams from the start.
+        void resetSpray() { ++sprayResets_; }
+        [[nodiscard]] std::uint64_t sprayResets() const { return sprayResets_; }
+        // The pictures a parcel is drawn with, 8 x 8: four columns of drops and four of mist, a row an optical depth
+        // (4 .. 0.01: a torn sheet, filaments, separate drops). Red is the mist's thickness / 4, 1 in the mean over the
+        // disc; alpha the share the drops cover.
+        static std::shared_ptr<Texture> sprayAtlas();
+
         [[nodiscard]] TracedRepr&    tracedRepr() { return tracedRepr_; }
         [[nodiscard]] const TracedRepr& tracedRepr() const { return tracedRepr_; }
 
@@ -1637,6 +1764,8 @@ namespace threepp {
         std::uint64_t gridSmokeResets_ = 0;
         GridLiquid    gridLiquid_;
         std::uint64_t gridLiquidResets_ = 0;
+        Spray         spray_;
+        std::uint64_t sprayResets_ = 0;
 
         // Ownership::Renderer only. Deliberately NOT behind dataSerial_: the
         // emitter's whole state is O(1) bytes that ride in a push constant, so

@@ -252,6 +252,7 @@ namespace threepp::vulkan {
         lastTimings_.oceanShoreMs    = pairMs(TP_OceanShore);
         lastTimings_.oceanWakeMs     = pairMs(TP_OceanWake);
         lastTimings_.oceanRipplesMs  = pairMs(TP_OceanRipples);
+        lastTimings_.sprayMs         = pairMs(TP_Spray);
         lastTimings_.rtaoMs          = pairMs(TP_Rtao);
         lastTimings_.fogMarchMs      = pairMs(TP_FogMarch);
         lastTimings_.billboardLayerMs = pairMs(TP_BillboardLayer);

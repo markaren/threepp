@@ -70,7 +70,7 @@ layout(set = 0, binding = 4, rg16f) uniform image2D foam;
 
 layout(buffer_reference, scalar) buffer OceanHullBuf { OceanHull h[]; };
 
-// 72 bytes, mirrored field for field by water::CrestFoam::PushParams.
+// 88 bytes, mirrored field for field by water::CrestFoam::PushParams.
 layout(push_constant, scalar) uniform Pc {
     uint64_t hullAddr;  // OceanHull[hullCount], the buffer water_displace reads
     uint  res;          // texels per side
@@ -89,7 +89,39 @@ layout(push_constant, scalar) uniform Pc {
     float c1Lod;        // the mip level cascade 1 is read at (its fields are mipped then)
     float crestHalf;    // how far along the crest a cap reaches either way (m)
     float extent;       // rest-space extent of the texture (m)
+    float windX;        // the wind's direction, a unit vector
+    float windZ;
+    float lines;        // how far the wind gathers the foam into lines (0 not at all .. 1)
+    float time;         // s
 } pc;
+
+float lineNoise(vec3 p) {// value noise, -1..1
+    const vec3  i = floor(p), f = p - i, u = f * f * (3.0 - 2.0 * f);
+    const ivec3 c = ivec3(i);
+    float v[8];
+    for (int k = 0; k < 8; ++k) {
+        const ivec3 o = c + ivec3(k & 1, (k >> 1) & 1, k >> 2);
+        uint h = uint(o.x) * 374761393u + uint(o.y) * 668265263u + uint(o.z) * 2147483647u;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        h = (h ^ (h >> 15)) * 2246822519u;
+        v[k] = float((h >> 8) & 0xffffu) * (2.0 / 65535.0) - 1.0;
+    }
+    return mix(mix(mix(v[0], v[1], u.x), mix(v[2], v[3], u.x), u.y), mix(mix(v[4], v[5], u.x), mix(v[6], v[7], u.x), u.y), u.z);
+}
+
+// The lines of a gale (Beaufort 7 up: "white foam ... begins to be blown in streaks along the direction of the wind").
+// The wind rolls the top of the sea over in long cells side by side, and what floats gathers where two of them meet: on
+// those lines a breaker's foam lasts several times as long as it would, between them it is gone sooner. So a whitecap
+// is laid down as a patch and goes out as a few threads along the wind, on its own water, and where nothing has broken
+// there are none. Two widths of cell, the lines bending, joining and wandering within a quarter of a minute.
+// Returns how much faster (> 1) or slower the foam at q fades.
+float lineFade(vec2 q) {
+    const vec2  p = vec2(dot(q, vec2(pc.windX, pc.windZ)), dot(q, vec2(-pc.windZ, pc.windX)));
+    const float y = p.y + 4.5 * lineNoise(vec3(p.x / 41.0, p.y / 33.0, pc.time / 21.0));
+    const float a = 1.0 - smoothstep(0.04, 0.34, abs(lineNoise(vec3(p.x / 66.0, y / 9.0, pc.time / 17.0))));
+    const float b = 1.0 - smoothstep(0.04, 0.36, abs(lineNoise(vec3(p.x / 29.0 + 9.0, y / 3.7, pc.time / 11.0 + 5.0))));
+    return mix(1.0, mix(1.35, 0.26, max(a, 0.72 * b)), pc.lines);
+}
 
 // The Choppy Wave Model's limiter, as water_displace.comp's cwmLimit: the
 // largest l <= lMax with det(I + l A) >= kCwmMinJacobian on all of [0, l].
@@ -324,13 +356,19 @@ void main() {
 #endif
     const float deposit = pc.maxFoam * clamp(measure * pc.invRamp, 0.0, 1.0) * hullFade;
 #ifdef OCEAN_CLIMATE_LEVELS
-    float f = max(old.r * pc.decay, deposit);
+    const bool  held  = old.r > 0.0;
 #else
-    float f = max(old * pc.decay, deposit);
+    const bool  held  = old > 0.0;
+#endif
+    const float decay = held && pc.lines > 0.0 ? pow(max(pc.decay, 1e-9), lineFade(q)) : pc.decay;
+#ifdef OCEAN_CLIMATE_LEVELS
+    float f = max(old.r * decay, deposit);
+#else
+    float f = max(old * decay, deposit);
 #endif
     if (f < 1.0 / 1024.0) f = 0.0;// below anything the shade draws: a clean zero
 #ifdef OCEAN_CLIMATE_LEVELS
-    vec2 fl = max(old.ba * pc.decay, pc.maxFoam * clamp(lv.yz * pc.invRamp, 0.0, 1.0) * hullFade);
+    vec2 fl = max(old.ba * decay, pc.maxFoam * clamp(lv.yz * pc.invRamp, 0.0, 1.0) * hullFade);
     fl = mix(fl, vec2(0.0), lessThan(fl, vec2(1.0 / 1024.0)));
     imageStore(foam, px, vec4(f, foamCover(f), fl));
 #else

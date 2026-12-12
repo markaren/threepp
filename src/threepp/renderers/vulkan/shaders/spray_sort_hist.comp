@@ -1,0 +1,25 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "spray_common.glsl"
+
+// The parcels' order, far to near: an LSD radix sort of G.keysA (12 bits of depth over the slot's 20), four bits a
+// pass, three passes over bits 20-31; deterministic, as it counts by block and places by prefix sums (the recipe of
+// splat_radix_*.comp). This pass: how many of each digit a block of 1024 holds.
+
+layout(local_size_x = 128) in;
+
+shared uint sCount[16];
+
+void main() {
+    SprayGlobals G = SprayGlobals(pc.globals);
+    const uint   t = gl_LocalInvocationID.x, block = gl_WorkGroupID.x;
+    if (t < 16u) sCount[t] = 0u;
+    barrier();
+    SprayUint K = SprayUint(pc.flip == 0u ? G.keysA : G.keysB);
+    for (uint k = 0u; k < 8u; ++k) {
+        const uint i = block * 1024u + k * 128u + t;
+        if (i < G.pool.x) atomicAdd(sCount[(K.v[i] >> pc.shift) & 15u], 1u);
+    }
+    barrier();
+    if (t < 16u) SprayUint(G.hist).v[t * pc.n + block] = sCount[t];
+}

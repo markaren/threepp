@@ -6,10 +6,13 @@
 #include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/math/Box3.hpp"
 #include "threepp/math/Sphere.hpp"
+#include "threepp/textures/DataTexture.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
+#include <random>
 #include <stdexcept>
 #include <string>
 
@@ -180,6 +183,168 @@ std::shared_ptr<ParticleField> ParticleField::createGridLiquid(const Vector3& ce
     gl.halfExtent    = Vector3(whole(halfExtent.x), whole(halfExtent.y), whole(halfExtent.z));
     gl.enabled       = true;
     return f;
+}
+
+std::shared_ptr<ParticleField> ParticleField::createSpray(std::uint32_t capacity) {
+
+    Config cfg;
+    cfg.capacity      = std::clamp(capacity, 64u, 1'048'575u);// the depth order's 20 bits (shaders/spray_update.comp)
+    cfg.ownership     = Ownership::Renderer;
+    cfg.wSemantic     = WSemantic::Radius;
+    auto f            = create(cfg);
+    f->spray_.enabled = true;
+
+    auto& bb         = f->billboardRepr();
+    bb.enabled       = true;
+    bb.texture       = sprayAtlas();
+    bb.colorHot      = Color(0.98f, 0.985f, 0.985f);// the whitecaps' own white
+    bb.colorCool     = bb.colorHot;
+    bb.alphaOver     = true;
+    bb.lit           = true;
+    bb.litPhaseG     = 0.78f;
+    bb.litAmbient    = 0.f;// the sky's light is the environment's
+    bb.softDistance  = 0.35f;
+    bb.nearFade      = 12.f;// a drop at arm's length from the lens is a white disc, and a wisp a grey one
+    bb.stretchMax    = 30.f;
+    bb.stretchMaxScreen = 0.2f;
+    bb.sunGeometryShadow = true;
+    bb.fadePower = bb.sizeTaper = bb.brightJitter = bb.coreWeight = 0.f;
+    return f;
+}
+
+// Drawn, not photographed. The columns are waters of their own: four of drops, four of mist. The rows are how much water
+// still stands in a parcel's way, its optical depth from 4 down to 0.01: a torn sheet, then filaments, then a score of
+// separate drops that get smaller in the picture as the parcel spreads, so that a drop keeps its size in the world.
+std::shared_ptr<Texture> ParticleField::sprayAtlas() {
+
+    static std::weak_ptr<Texture> made;
+    if (auto t = made.lock()) return t;
+
+    constexpr int kTile = 256, kSide = 8, kSize = kTile * kSide;
+    std::vector<unsigned char> px(std::size_t(kSize) * kSize * 4, 0);
+    const auto smooth = [](float a, float b, float x) {
+        const float t = std::clamp((x - a) / (b - a), 0.f, 1.f);
+        return t * t * (3.f - 2.f * t);
+    };
+    const auto noise = [&smooth](float x, float y) {// value noise, -1..1
+        const auto at = [](int i, int j) {
+            std::uint32_t h = static_cast<std::uint32_t>(i) * 374761393u + static_cast<std::uint32_t>(j) * 668265263u;
+            h = (h ^ (h >> 13)) * 1274126177u;
+            return static_cast<float>((h ^ (h >> 16)) & 0xffffu) * (2.f / 65535.f) - 1.f;
+        };
+        const float fx = std::floor(x), fy = std::floor(y), u = smooth(0.f, 1.f, x - fx), v = smooth(0.f, 1.f, y - fy);
+        const int   i = static_cast<int>(fx), j = static_cast<int>(fy);
+        return (at(i, j) * (1.f - u) + at(i + 1, j) * u) * (1.f - v) + (at(i, j + 1) * (1.f - u) + at(i + 1, j + 1) * u) * v;
+    };
+    const auto texel = [](int i) { return (static_cast<float>(i) + 0.5f) / kTile * 2.f - 1.f; };
+
+    for (int col = 0; col < kSide; ++col) {
+        const bool   dropsColumn = col < kSide / 2;
+        std::mt19937 rng(7001u + 97u * static_cast<unsigned>(col));
+        const auto   rnd  = [&] { return static_cast<float>(rng() >> 8) * (1.f / 16777216.f); };
+        const auto   norm = [&] { return std::sqrt(-2.f * std::log(std::max(rnd(), 1e-6f))) * std::cos(6.2831853f * rnd()); };
+        const float  ox = 100.f * rnd(), oy = 100.f * rnd(), dir = 6.2831853f * rnd(), along = 1.4f + 0.9f * rnd();
+        const float  c = std::cos(dir), s = std::sin(dir);
+
+        // Two fields, smooth noise folded over itself and drawn out one way: the sheet (its ridges are what is left
+        // when a sheet tears) and the mist (its wisps).
+        std::vector<float> sheet(std::size_t(kTile) * kTile), mist(std::size_t(kTile) * kTile);
+        double mistSum = 0, area = 0;
+        for (int j = 0; j < kTile; ++j)
+            for (int i = 0; i < kTile; ++i) {
+                const float x = texel(i), y = texel(j), r2 = x * x + y * y, r = std::sqrt(r2);
+                float u = (c * x + s * y) / along, v = -s * x + c * y;
+                const float wx = noise(1.8f * u + ox, 1.8f * v + oy), wy = noise(1.8f * u + oy + 31.f, 1.8f * v + ox);
+                u += 0.50f * wx;
+                v += 0.50f * wy;
+                const float ridge = 1.f - std::abs(noise(2.6f * u + oy, 2.6f * v + ox) + 0.45f * noise(5.7f * u + ox, 5.7f * v)) +
+                                    0.30f * noise(11.f * u, 11.f * v + oy) + 0.18f * noise(23.f * u + ox, 23.f * v);
+                sheet[std::size_t(j) * kTile + i] = ridge - 1.15f * r2;
+                const float f = noise(2.2f * u + oy, 2.2f * v + ox) + 0.50f * noise(4.7f * u + ox, 4.7f * v) +
+                                0.22f * noise(10.1f * u, 10.1f * v + oy) + 0.1f * noise(21.f * u + ox, 21.f * v);
+                const float m = std::max(0.50f + 0.62f * f - 0.60f * r2, 0.f) * (1.f - smooth(0.30f, 0.98f, r));
+                mist[std::size_t(j) * kTile + i] = m;
+                mistSum += m;
+                if (r < 1.f) area += 1.;
+            }
+        std::vector<float> order = sheet;
+        std::sort(order.begin(), order.end(), std::greater<>());
+
+        // The drops, anywhere on the disc: most strung along bent threads, the rest loose. (Gathered about the middle
+        // they would make every thin parcel a snowflake.) So many that one is a few millimetres on a parcel half a metre
+        // wide: from where a burst of spray is seen whole no drop is, only the threads and the veil they add up to.
+        // A thread does not last: as the water thins it breaks up, and its drops wander off to places of their own
+        // (Drop::u, v), or a thin parcel near the eye would look like a scratch on the lens.
+        struct Drop { float x, y, r, u, v; };
+        std::vector<Drop> drops;
+        const int   count = dropsColumn ? 1700 : 3200;// (the mist's are finer, and hang where its wisps are)
+        float x = 0.f, y = 0.f, way = 0.f;
+        double squares = 0;
+        for (int k = 0; k < count; ++k) {
+            if (!dropsColumn) {
+                for (int tries = 0; tries < 24; ++tries) {
+                    const float l = 0.97f * std::sqrt(rnd()), a = 6.2831853f * rnd();
+                    x = l * std::cos(a); y = l * std::sin(a);
+                    const int i = std::clamp(static_cast<int>((x + 1.f) * 0.5f * kTile), 0, kTile - 1), j = std::clamp(static_cast<int>((y + 1.f) * 0.5f * kTile), 0, kTile - 1);
+                    if (mist[std::size_t(j) * kTile + i] > 0.9f * rnd()) break;
+                }
+            } else if (k % 64 == 0 || k > count * 4 / 5) {
+                const float l = 0.93f * std::sqrt(rnd()), a = 6.2831853f * rnd();
+                x = l * std::cos(a); y = l * std::sin(a); way = dir + 0.7f * norm();
+            } else {
+                const float step = 0.010f + 0.024f * rnd();
+                x += step * std::cos(way) + 0.0025f * norm(); y += step * std::sin(way) + 0.0025f * norm();
+                way += 0.07f * norm();
+            }
+            const float l = std::hypot(x, y);
+            if (l > 0.93f) { x *= 0.93f / l; y *= 0.93f / l; }
+            const float away = 0.93f * std::sqrt(rnd()), to = 6.2831853f * rnd();
+            drops.push_back({x, y, std::exp(0.62f * norm()), dropsColumn ? away * std::cos(to) : x, dropsColumn ? away * std::sin(to) : y});
+            squares += double(drops.back().r) * drops.back().r;
+        }
+
+        for (int row = 0; row < kSide; ++row) {
+            const float tau   = 4.f * std::pow(0.01f / 4.f, float(row) / float(kSide - 1));
+            const float cover = 1.f - std::exp(-tau);
+            const float torn  = dropsColumn ? 0.80f * cover * (1.f - smooth(1.2f, 3.6f, float(row))) : 0.f;// the sheet's share of the disc
+            const float rest  = dropsColumn ? std::max(std::min(tau, 0.9f) - torn, 0.08f * tau) : 0.80f * std::min(tau, 0.9f);
+            const float unit  = std::sqrt(rest / static_cast<float>(squares));// a drop's radius, as a share of the disc's
+            const std::size_t most = static_cast<std::size_t>(torn * area);
+            const float level = most > 0 ? order[std::min(most, order.size() - 1)] : 1e9f;
+            const float loose = smooth(1.f, 4.5f, float(row));
+            std::vector<float> wet(std::size_t(kTile) * kTile, 0.f);
+            for (const Drop& d : drops) {
+                const float dx = d.x + (d.u - d.x) * loose, dy = d.y + (d.v - d.y) * loose;
+                const float rp = std::max(d.r * unit, 1e-4f) * 0.5f * kTile;// texels
+                const float cx = (dx + 1.f) * 0.5f * kTile - 0.5f, cy = (dy + 1.f) * 0.5f * kTile - 0.5f;
+                for (int j = std::max(0, static_cast<int>(cy - rp - 1.5f)); j <= std::min(kTile - 1, static_cast<int>(cy + rp + 2.f)); ++j)
+                    for (int i = std::max(0, static_cast<int>(cx - rp - 1.5f)); i <= std::min(kTile - 1, static_cast<int>(cx + rp + 2.f)); ++i) {
+                        const float e = std::hypot(float(i) - cx, float(j) - cy);
+                        float&      a = wet[std::size_t(j) * kTile + i];
+                        a = std::max(a, rp >= 0.6f ? std::clamp(rp + 0.5f - e, 0.f, 1.f)
+                                                   : std::max(1.f - e / 1.1f, 0.f) * rp * rp * 2.6f);// under a texel: its area
+                    }
+            }
+            for (int j = 0; j < kTile; ++j)
+                for (int i = 0; i < kTile; ++i) {
+                    const float a = std::max(wet[std::size_t(j) * kTile + i],
+                                             smooth(-0.16f, 0.16f, sheet[std::size_t(j) * kTile + i] - level));
+                    unsigned char* o = &px[(std::size_t(row * kTile + j) * kSize + col * kTile + i) * 4];
+                    const float    m = mistSum > 0 ? mist[std::size_t(j) * kTile + i] * float(area / mistSum) / 4.f : 0.f;
+                    o[0] = o[1] = o[2] = static_cast<unsigned char>(std::clamp(m, 0.f, 1.f) * 255.f + 0.5f);
+                    o[3] = static_cast<unsigned char>(std::clamp(a, 0.f, 1.f) * 255.f + 0.5f);
+                }
+        }
+    }
+    auto t             = DataTexture::create(std::move(px), kSize, kSize);
+    t->format          = Format::RGBA;
+    t->type            = Type::UnsignedByte;
+    t->minFilter       = Filter::LinearMipmapLinear;
+    t->magFilter       = Filter::Linear;
+    t->generateMipmaps = true;
+    t->needsUpdate();
+    made = t;
+    return t;
 }
 
 void ParticleField::submit(const void* pxVec4Array, std::uint32_t n, float dtSec) {

@@ -30,9 +30,13 @@
 #include "threepp/math/Vector3.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/ParticleField.hpp"
+#ifdef THREEPP_PY_HAS_VULKAN
+#include "threepp/objects/DisplacedMesh.hpp"// Spray::ocean
+#endif
 #include "threepp/textures/Texture.hpp"
 
 #include <pybind11/numpy.h>
+#include <pybind11/stl.h>
 
 #include <cstdint>
 #include <memory>
@@ -254,6 +258,123 @@ namespace threepp_py {
                 .def_readwrite("temp_top_k", &ParticleField::DensityRepr::tempTopK)
                 .def_readwrite("temp_falloff", &ParticleField::DensityRepr::tempFalloff)
                 .def_readwrite("enabled", &ParticleField::DensityRepr::enabled);
+
+        // ── Spray (water thrown into the air, on the device) ──────────────────
+        using SP = ParticleField::Spray;
+        auto spray = py::class_<SP>(cls, "Spray",
+                                    "Water thrown into the air: parcels of drops the renderer throws, moves, lights and "
+                                    "draws far to near. `sources` are lines in the world, given afresh every frame "
+                                    "(set_sources, or clear_sources and add_source); with an `ocean`, its breaking "
+                                    "crests throw too (`crests`). The wind (`wind`, or the ocean's own) has a boundary "
+                                    "layer, gusts and turbulence; a parcel leaves as sheets that keep the throw, is torn "
+                                    "into drops in `breakup` seconds and carried off, the big drops falling out. It runs "
+                                    "by the renderer's frame clock. Make one with ParticleField.create_spray. Vulkan only.");
+        py::class_<SP::Source>(spray, "Source", "A line that throws water during one frame.")
+                .def(py::init<>())
+                .def_readwrite("a", &SP::Source::a, "The line's ends, world.")
+                .def_readwrite("b", &SP::Source::b)
+                .def_readwrite("prev_a", &SP::Source::prevA, "... and a frame ago; None: the same.")
+                .def_readwrite("prev_b", &SP::Source::prevB)
+                .def_readwrite("velocity", &SP::Source::velocity, "m/s, world: the throw at a")
+                .def_readwrite("velocity_b", &SP::Source::velocityB, "... and at b.")
+                .def_readwrite("rate", &SP::Source::rate, "Parcels a second, the whole line's.")
+                .def_readwrite("water", &SP::Source::water, "m^2: the area one parcel's drops hide.")
+                .def_readwrite("thickness", &SP::Source::thickness, "m: how far from the line they start.")
+                .def_readwrite("spread", &SP::Source::spread, "A share of the speed, thrown any way.")
+                .def_readwrite("ragged", &SP::Source::ragged, "0 an even sheet .. 1 jets and strands.")
+                .def_readwrite("jet_width", &SP::Source::jetWidth, "m")
+                .def_readwrite("drops", &SP::Source::drops, "A scale on drop_size.")
+                .def_readwrite("life", &SP::Source::life, "A scale on lifetime.");
+        py::class_<SP::Crests>(spray, "Crests", "What the sea's breaking crests throw.")
+                .def_readwrite("enabled", &SP::Crests::enabled)
+                .def_readwrite("rate", &SP::Crests::rate,
+                               "Parcels a second from a square metre that breaks in full, in a gale (20 m/s).")
+                .def_readwrite("water", &SP::Crests::water, "m^2 each.")
+                .def_readwrite("lift", &SP::Crests::lift, "m/s, up off the lip of a high crest.")
+                .def_readwrite("drops", &SP::Crests::drops, "A scale on drop_size.")
+                .def_readwrite("extent", &SP::Crests::extent, "m: the side of the square round the view it looks for them in.")
+                .def_readwrite("detail", &SP::Crests::detail, "m: past this it is drawn finer and thinner, until it is gone.")
+                .def_readwrite("max_per_frame", &SP::Crests::maxPerFrame);
+        spray.def_readwrite("enabled", &SP::enabled)
+                .def_readwrite("sources", &SP::sources, "This frame's lines (a copy: assign the list, or set_sources).")
+                .def("clear_sources", [](SP& s) { s.sources.clear(); })
+                .def("add_source", [](SP& s, const SP::Source& src) { s.sources.push_back(src); }, py::arg("source"))
+                .def("set_sources",
+                     [](SP& s, py::array_t<float, py::array::c_style | py::array::forcecast> t) {
+                         if (t.ndim() != 2 || t.shape(1) != 26)
+                             throw std::runtime_error("set_sources: expected an (n, 26) float32 array");
+                         const auto n = t.shape(0);
+                         s.sources.resize(static_cast<std::size_t>(n));
+                         for (py::ssize_t i = 0; i < n; ++i) {
+                             const float* r = t.data(i, 0);
+                             auto&        o = s.sources[static_cast<std::size_t>(i)];
+                             const auto   v = [&](int k) { return Vector3(r[k], r[k + 1], r[k + 2]); };
+                             o.a         = v(0);
+                             o.b         = v(3);
+                             o.prevA     = v(6);
+                             o.prevB     = v(9);
+                             o.velocity  = v(12);
+                             o.velocityB = v(15);
+                             o.rate      = r[18];
+                             o.water     = r[19];
+                             o.thickness = r[20];
+                             o.spread    = r[21];
+                             o.ragged    = r[22];
+                             o.jetWidth  = r[23];
+                             o.drops     = r[24];
+                             o.life      = r[25];
+                         }
+                     },
+                     py::arg("rows"),
+                     "This frame's lines as an (n, 26) array, a row each: a, b, prev_a, prev_b, velocity, velocity_b "
+                     "(three each), rate, water, thickness, spread, ragged, jet_width, drops, life.")
+                .def("set_panels",
+                     [](SP& s, py::array_t<float, py::array::c_style | py::array::forcecast> t) {
+                         if (t.ndim() != 2 || t.shape(1) != 12)
+                             throw std::runtime_error("set_panels: expected an (n, 12) float32 array");
+                         const auto n = t.shape(0);
+                         s.panels.resize(static_cast<std::size_t>(n));
+                         for (py::ssize_t i = 0; i < n; ++i) {
+                             const float* r = t.data(i, 0);
+                             auto&        o = s.panels[static_cast<std::size_t>(i)];
+                             o.centre   = Vector3(r[0], r[1], r[2]);
+                             o.u        = Vector3(r[3], r[4], r[5]);
+                             o.v        = Vector3(r[6], r[7], r[8]);
+                             o.velocity = Vector3(r[9], r[10], r[11]);
+                         }
+                     },
+                     py::arg("rows"),
+                     "What stands in the water's way this frame (a sail, a deck, a wall), at most 16 flat pieces, a row "
+                     "each: centre, u and v (from the centre to the middle of two edges), velocity (m/s), three each. What "
+                     "comes against one stays on the side it came from and runs off.")
+                .def_property_readonly("crests", [](SP& s) { return &s.crests; }, py::return_value_policy::reference_internal)
+#ifdef THREEPP_PY_HAS_VULKAN
+                .def_readwrite("ocean", &SP::ocean, "The sea it leaves and falls back on; None: water_level.")
+#endif
+                .def_readwrite("water_level", &SP::waterLevel, "World y, where there is no ocean.")
+                .def_readwrite("wind", &SP::wind, "m/s at 10 m; zero: the ocean's.")
+                .def_readwrite("gusts", &SP::gusts, "A share of the wind.")
+                .def_readwrite("turbulence", &SP::turbulence, "A share of the wind.")
+                .def_readwrite("turbulence_length", &SP::turbulenceLength, "m, the larger swirls.")
+                .def_readwrite("gravity", &SP::gravity)
+                .def_readwrite("sheet_size", &SP::sheetSize, "mm: what it leaves as.")
+                .def_readwrite("drop_size", &SP::dropSize, "mm, the median once torn up.")
+                .def_readwrite("drop_spread", &SP::dropSpread, "Of its logarithm.")
+                .def_readwrite("breakup", &SP::breakup, "s")
+                .def_readwrite("shelter", &SP::shelter, "Drag / (1 + shelter x the spray's extinction, 1/m).")
+                .def_readwrite("lifetime", &SP::lifetime, "s")
+                .def_readwrite("lifetime_jitter", &SP::lifetimeJitter)
+                .def_readwrite("radius", &SP::radius, "m, a parcel as it leaves.")
+                .def_readwrite("mist_growth", &SP::mistGrowth, "m/s, the fine ones spreading.")
+                .def_readwrite("drop_growth", &SP::dropGrowth, "m/s, the heavy ones.")
+                .def_readwrite("shutter", &SP::shutter, "s a drop is drawn out over along its way (default 1/250).")
+                .def_readwrite("drawn_out", &SP::drawnOut,
+                               "How far the wind draws fine spray out: radii added to each end of a wisp by half its life.")
+                .def_readwrite("min_pixels", &SP::minPixels, "The least a sprite is drawn across.")
+                .def_readwrite("focus", &SP::focus,
+                               "The middle of the light grid, world; None: where the sources are, else ahead of the view.")
+                .def_readwrite("light_extent", &SP::lightExtent, "m, the grid's sides.")
+                .def_readwrite("light_resolution", &SP::lightResolution, "Voxels along the longest side (latched).");
 
         // ── GridSmoke (a smoke solved on the device over the DensityRepr's box) ─
         using GS = ParticleField::GridSmoke;
@@ -578,6 +699,18 @@ namespace threepp_py {
                 .def("reset_grid_smoke", &ParticleField::resetGridSmoke,
                      "Throw the solved state away (zero density, velocity and pressure) and restart the clock at "
                      "grid_smoke.time.")
+
+                // ── thrown water ────────────────────────────────────────────
+                .def_static("create_spray", &ParticleField::createSpray, py::arg("capacity") = 400'000u,
+                            "Water thrown into the air (see Spray): a device-side pool of at most `capacity` parcels "
+                            "of drops, thrown by the lines in spray.sources and by the breaking crests of "
+                            "spray.ocean, torn up and carried by the wind, lit by the sun through itself and drawn "
+                            "far to near. Vulkan only.")
+                .def_property_readonly("spray", [](ParticleField& f) { return &f.spray(); },
+                                       py::return_value_policy::reference_internal,
+                                       "The spray's settings, live (a reference, not a copy).")
+                .def("reset_spray", &ParticleField::resetSpray,
+                     "Every parcel gone, and the random streams from the start.")
 
                 // ── Ownership.HostRing half ─────────────────────────────────
                 .def("submit",

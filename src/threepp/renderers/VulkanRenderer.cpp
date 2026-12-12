@@ -359,6 +359,7 @@ namespace threepp {
         shadeParams.oceanChopNormals   = oceanChopNormals;
         shadeParams.oceanFoamTileSize  = oceanFoamTileSize;
         shadeParams.oceanWindTheta     = oceanWindTheta;
+        shadeParams.oceanPlume         = oceanPlume;
         shadeParams.oceanCrestFoam     = oceanCrestFoam;
         shadeParams.oceanWaveReflections = oceanWaveReflections;
         shadeParams.oceanClimate       = (oceanChopNormals ? (oceanClimate & 1u) : 0u) |
@@ -2088,6 +2089,10 @@ namespace threepp {
             return out;
         }
     }// namespace
+
+    std::uint32_t VulkanRenderer::sprayParcels(const ParticleField& field) const {
+        return pimpl_->particleFieldPass_ ? pimpl_->particleFieldPass_->sprayAlive(field) : 0u;
+    }
 
     bool VulkanRenderer::readGridLiquid(const ParticleField& field, GridLiquidState& out, bool readParticles,
                                         bool readGrid) {

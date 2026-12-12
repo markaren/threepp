@@ -32,6 +32,7 @@ namespace threepp::vulkan::impl {
         // (m a side; DisplacedMesh::crestFoamExtent). 0 = no ocean.
         float       oceanFoamTileSize = 0.f;
         float       oceanWindTheta    = 0.f;// that ocean's params.windTheta
+        float       oceanPlume        = 0.f;// the share of the deep water a fresh breaker's bubbles hide
         // Crest foam (deferred shade bindings 91 and 92): the live ocean's
         // foam texture over its rest coordinates (water::CrestFoam), or the
         // foam dummy, and the foam photograph old foam opens against, uploaded

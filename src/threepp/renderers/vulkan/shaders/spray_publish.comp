@@ -1,0 +1,77 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "spray_common.glsl"
+
+// The field's particles, far to near: what the sprites are drawn from (particlefield_billboard.vert, kBbSpray).
+//   fieldPos  xyz the parcel's place, w its drawn radius (m; < 0 no parcel)
+//   fieldPrev xyz where it was a step ago, w its own number (0 .. 4095, whole) and the share of its life gone (the
+//             fraction)
+//   attrs     x, y the optical depth to the sun and to the sky above it, z its optical depth seen through, straight
+//             on (its water over its sprite's disc), w how dense the spray round it is (0 .. 255, whole) and whether it is
+//             mist or drops (the fraction: 0 fine .. 1 heavy)
+
+layout(local_size_x = 64) in;
+
+void main() {
+    SprayGlobals G = SprayGlobals(pc.globals);
+    const uint   i = gl_GlobalInvocationID.x;
+    if (i >= G.pool.x) return;
+    SprayVec4  P = SprayVec4(G.fieldPos), Q = SprayVec4(G.fieldPrev), A = SprayVec4(G.attrs);
+    const uint e = SprayUint(pc.flip == 0u ? G.keysA : G.keysB).v[i];
+    if (e >= 0xfff00000u) {
+        P.v[i] = vec4(0.0, 0.0, 0.0, -1.0);
+        return;
+    }
+    SprayVec4  S  = SprayVec4(G.state);
+    const uint id = e & 0xfffffu;
+    const vec4 s0 = S.v[3u * id], s1 = S.v[3u * id + 1u], s2 = S.v[3u * id + 2u];
+    const float part = clamp(s1.w / s2.x, 0.0, 1.0);
+
+    // Never drawn smaller than life.w pixels: the sprites go on top of the upscaled frame, with no anti-aliasing of
+    // their own. A smaller one is drawn that size with its water spread over it.
+    const float dist = max(dot(s0.xyz - G.eye.xyz, G.fwd.xyz), 0.1);
+    const float r    = max(s0.w, 0.5 * G.life.w * dist / G.eye.w);
+    float fade = (1.0 - smoothstep(1.0 - G.life.z, 1.0, part)) * smoothstep(0.0, 0.035, s1.w);
+    {
+        // What stands behind the rest of its cloud is not seen, and not drawn: a burst against the bow is a hundred
+        // parcels deep, and the eye sees a dozen of them.
+        const vec3  to = G.eye.xyz - s0.xyz;
+        const float d  = length(to), h = 1.0 / G.gridLo.w;
+        float hid = 0.0, t = 0.5 * h + 0.5 * r, step = 0.8 * h;
+        for (int k = 0; k < 12 && t < d && hid < 5.0; ++k) {
+            hid += spraySigma(G, s0.xyz + to * (t / d), G.gridLo.xyz) * step;
+            t += step;
+            step *= 1.18;
+        }
+        if (hid >= 5.0) {
+            P.v[i] = vec4(0.0, 0.0, 0.0, -1.0);
+            return;
+        }
+        fade *= 1.0 - smoothstep(3.5, 5.0, hid);
+    }
+    vec2  tau   = vec2(0.0);
+    const float dense = 1.0 - exp(-0.9 * spraySigma(G, s0.xyz, G.gridLo.xyz));
+    {
+        const vec3  g = (s0.xyz - G.gridLo.xyz) * G.gridLo.w - 0.5;
+        const ivec3 b = ivec3(floor(g)), n = ivec3(G.gridN.xyz);
+        if (all(greaterThanEqual(b, ivec3(0))) && all(lessThan(b, n - 1))) {
+            // One parcel that has left all the others is a handful of drops too far apart to see, not the round cluster
+            // its sprite would draw.
+            fade *= smoothstep(0.015, 0.090, dense);
+            const vec3 f = g - vec3(b);
+            for (int k = 0; k < 8; ++k) {
+                const ivec3 o = ivec3(k & 1, (k >> 1) & 1, k >> 2), c = b + o;
+                const vec3  w = mix(1.0 - f, f, vec3(o));
+                tau += w.x * w.y * w.z * unpackHalf2x16(SprayUint(G.light).v[c.x + n.x * (c.y + n.y * c.z)]);
+            }
+        }
+    }
+    P.v[i] = vec4(s0.xyz, r);
+    Q.v[i] = vec4(s0.xyz - s1.xyz * max(G.clock.x, 1e-4),
+                  floor(clamp(s2.w, 0.0, 1.0) * 4095.0) + min(part, 0.9995));
+    // A parcel by itself in the wind is no sheet: what does not shelter in a cloud of its own kind is drops by now,
+    // however much water the pool gave it.
+    const float own = min(s2.z / (3.14159265 * r * r), 0.035 + 0.9 * dense * dense);
+    A.v[i] = vec4(tau, fade * own,
+                  floor(dense * 255.0) + 0.999 * smoothstep(0.35, 1.1, s2.y));
+}

@@ -359,6 +359,8 @@ namespace threepp {
             std::vector<Vector3>    bodyPosition, bodyVelocity, bodyAngularVelocity;
             std::vector<Quaternion> bodyQuaternion;
         };
+        // The parcels a spray (ParticleField::Spray) had in the air two frames ago; 0 for a field that is none. Free.
+        [[nodiscard]] std::uint32_t sprayParcels(const ParticleField& field) const;
         [[nodiscard]] bool readGridLiquid(const ParticleField& field, GridLiquidState& out,
                                           bool readParticles = false, bool readGrid = false);
 
@@ -2235,6 +2237,9 @@ namespace threepp {
             // and apart from it the ripples' spectral step and mips.
             float oceanWakeMs     = 0.f;
             float oceanRipplesMs  = 0.f;
+            // Thrown water (ParticleField::Spray): every spray's step, light and depth order; its sprites' fill is in
+            // billboardLayerMs.
+            float sprayMs         = 0.f;
             // Per-frame TLAS refit recorded on the frame command buffer
             // (0 on frames with no refit).
             float tlasRefitMs     = 0.f;

@@ -3556,6 +3556,9 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
                 g.pitch        = he.pitch;
                 g.roll         = he.roll;
                 g.sternBeam    = std::clamp(he.sternBeam, 0.f, 1.f);
+                g.bowPower     = std::clamp(he.bowPower, 0.1f, 4.f);
+                g.flare        = he.open ? std::max(he.flare, 0.f) : -1.f;
+                g.freeboard    = std::max(he.freeboard, 0.f);
                 ++hullCount;
             }
             // The holes, after the vessels in the same buffer: min x, min z, max x, max z in the first four
@@ -3802,6 +3805,15 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
                                 vulkan::env::number("THREEPP_OCEAN_CREST_LINE_FOAM_REACH").value_or(DisplacedMesh::kCrestLineFoamReach)));
                         cp.crestHalf = kReach * kFoldLength;
                     }
+                }
+                // From a near gale on the foam goes into lines along the wind:
+                // begun at 12 m/s, all of it at 20 (foam_crest.comp, lineFade).
+                {
+                    const float k = std::clamp((dm.params.windSpeed - 12.f) / 8.f, 0.f, 1.f);
+                    cp.windX = std::cos(dm.params.windTheta);
+                    cp.windZ = std::sin(dm.params.windTheta);
+                    cp.lines = k * k * (3.f - 2.f * k);
+                    cp.time  = static_cast<float>(std::fmod(nowSec, 86400.0));
                 }
                 // A sea whose whitecaps are off (Params::foamAmount 0) has the
                 // pass until what it held has decayed away, then none: the
@@ -5891,6 +5903,9 @@ void VulkanRenderer::Impl::syncOceanCrestFoam(DisplacedMesh& dm, DisplacedMeshSt
                 // small change of the wind would slide the pattern over the
                 // water. It is turned only once the wind has gone 30 degrees
                 // off it.
+                // The air a breaking crest takes down goes as deep as the crest is high: nothing to see up to a fresh
+                // breeze (10 m/s), half the water hidden from a gale on (20).
+                oceanPlume = 0.52f * std::pow(std::clamp((dm.params.windSpeed - 10.f) / 10.f, 0.f, 1.f), 1.3f);
                 const float off = std::remainder(dm.params.windTheta - oceanWindTheta, math::PI);// (a line: either way is the same)
                 if (std::abs(off) > math::PI / 6.f || !st.crestFoamWindSet) oceanWindTheta = dm.params.windTheta;
                 st.crestFoamWindSet = true;

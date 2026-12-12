@@ -193,6 +193,7 @@ layout(set = 0, binding = 79) uniform sampler2DArray oceanWakeRipple;
 #define OCEAN_WAKE_RIPPLE_SAMPLER oceanWakeRipple
 #include "ocean_wake.glsl"
 #include "ocean_foam_cover.glsl"
+#include "ocean_bicubic.glsl"// the bubble water under the whitecaps (deferred_shade_50)
 // The shore's depth (ocean_shore_depth.glsl), reached through the wake table's
 // shoreDepth: the cascades' gains over shallow water at a water pixel's rest
 // point, taken once in main() (the fine cascade's slope) and used again by

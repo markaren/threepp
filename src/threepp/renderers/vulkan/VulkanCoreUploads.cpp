@@ -3,6 +3,7 @@
 #include "VulkanCpuPhaseProf.hpp"
 
 #include "threepp/lights/HemisphereLight.hpp"
+#include "threepp/scenes/Weather.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -2397,6 +2398,88 @@ void VulkanRenderer::Impl::prepareInstanceExpansion(uint32_t frame) {
 // right here: this function is O(fields) plus ONE memcpy per field whose sim
 // advanced. There is no per-particle loop anywhere in it, and nothing it writes
 // grows the entry list, the draw list or the TLAS.
+// What a spray (ParticleField::Spray) needs of this frame besides its field: the view its parcels are ordered for, the
+// sun, the sky's map and the clock.
+void VulkanRenderer::Impl::aimSpray(const Camera& camera) {
+            if (!particleFieldPass_ || particleFields_.empty()) return;
+            vulkan::SprayView v{};
+            const auto& m = camera.matrixWorld->elements;
+            for (int i = 0; i < 3; ++i) {
+                v.eye[i]     = static_cast<float>(m[12 + i]);
+                v.forward[i] = -static_cast<float>(m[8 + i]);
+                v.sun[i]     = bbSunDirWorld_[i];
+            }
+            const float fl = std::sqrt(v.forward[0] * v.forward[0] + v.forward[1] * v.forward[1] + v.forward[2] * v.forward[2]);
+            for (float& f : v.forward) f /= std::max(fl, 1e-6f);
+            v.pixelsPerRadian = 0.5f * static_cast<float>(camera.projectionMatrix.elements[5]) *
+                                static_cast<float>(std::max(ctx->swapchainExtent().height, 1u));
+            std::copy_n(envKnobs_.envToWorld, 9, v.worldToEnv);// its transpose by columns: the same nine numbers by rows
+            v.envIntensity = envKnobs_.envIntensity;
+            v.env          = envImage.view;
+            v.envSampler   = envImage.sampler;
+            v.envMips      = envImage.mipLevels;
+            v.now          = frameNowSec();
+            particleFieldPass_->setSprayView(v);
+        }
+
+// The sea a spray is thrown from: the cascades' images of cascades 0 and 1 and the constants the drawn surface and its
+// whitecaps have them by (recordDisplacedUpdate). False until the ocean has been drawn with its derivative fields.
+bool VulkanRenderer::Impl::describeSpraySea(const DisplacedMesh& dm, vulkan::SpraySea& s) {
+            const auto it = displacedStates.find(&dm);
+            if (it == displacedStates.end() || !it->second->chopOn || !waterDisplace_) return false;
+            auto& st = *it->second;
+            if (!(st.cascadeMask & 1u) || !st.cascades[0].dyn) return false;
+            auto& c0 = st.cascades[0];
+            auto& c1 = st.cascades[(st.cascadeMask & 2u) ? 1u : 0u];
+            s.view[0] = c0.dyn->ht().view;
+            s.view[1] = c0.dyn->displacement().view;
+            s.view[2] = c0.dyn->jacDiag().view;
+            // Cascade 1 through its mipped copies where it has them: the fold is read at a level (DisplacedMesh::kFoldFoamLength).
+            const bool mips = st.c1Mips && (st.cascadeMask & 2u);
+            s.view[3] = mips ? st.c1Mips->view(0) : c1.dyn->ht().view;
+            s.view[4] = mips ? st.c1Mips->view(1) : c1.dyn->displacement().view;
+            s.view[5] = mips ? st.c1Mips->view(3) : c1.dyn->jacDiag().view;
+            s.sampler[0] = waterDisplace_->sampler();
+            s.sampler[1] = mips ? st.c1Mips->sampler() : waterDisplace_->sampler();
+            s.mask       = st.cascadeMask & 3u;
+            const auto& p = dm.params;
+            s.tile[0]     = p.tileSize0;
+            s.tile[1]     = std::max(p.tileSize1, 1e-3f);
+            if (mips)
+                s.foldLevel = std::max(0.f, std::log2(DisplacedMesh::kFoldFoamLength /
+                                                      (2.f * p.tileSize1 / static_cast<float>(c1.dyn->ht().width))));
+            if (dm.boundWavesOn()) {
+                s.boundKm[0] = st.boundKm[0];
+                s.boundKm[1] = st.boundKm[1];
+            }
+            s.waveScale   = p.waveScale;
+            s.sharpness   = dm.cwmOn() ? dm.effectiveCrestSharpness() : 0.f;
+            s.foldJ       = s.sharpness > 0.f ? DisplacedMesh::kSteepFoldFoamJacobian : DisplacedMesh::kFoldFoamJacobian;
+            s.foldInvRamp = 1.f / DisplacedMesh::kFoldFoamRamp;
+            const auto& m = dm.matrixWorld->elements;
+            for (int i = 0; i < 3; ++i) s.at[i] = static_cast<float>(m[12 + i]);
+            // A breaking crest runs at some 0.7 of its wave's phase speed, and the waves that break are the peak's and
+            // the shorter ones that ride on it.
+            const float peak = DisplacedMesh::peakWavelength(p.windSpeed, p.fetch);
+            s.peakSpeed = 0.62f * std::sqrt(9.81f * std::max(peak, 1.f) / (2.f * math::PI));
+            Weather w;
+            w.windSpeed   = p.windSpeed;
+            w.fetch       = p.fetch;
+            w.swellHeight = p.swellHeight;
+            s.highest = 1.4f * static_cast<float>(w.significantWaveHeight()) * std::max(p.waveScale, 0.f) + 0.5f;
+            s.wind[0] = p.windSpeed * std::cos(p.windTheta);
+            s.wind[2] = p.windSpeed * std::sin(p.windTheta);
+            for (std::uint32_t i = 0; i < DisplacedMesh::kMaxVessels && s.hulls < vulkan::kSprayMaxHulls; ++i) {
+                const auto& h = dm.vesselHull(i);
+                if (!(h.halfLength > 0.f)) continue;
+                const float row[12] = {h.centerX, h.centerZ, h.halfLength, h.halfBeam, h.sinYaw, h.cosYaw,
+                                       h.centerY, h.pitch, h.roll, h.sternBeam, h.bowPower, h.open ? h.flare : -1.f};
+                std::memcpy(s.hull[3 * s.hulls], row, sizeof(row));
+                ++s.hulls;
+            }
+            return true;
+        }
+
 void VulkanRenderer::Impl::prepareParticleFields(uint32_t frame) {
             if (!particleFieldPass_) return;
             // Nothing to do and nothing to sweep: the common scene. Skip

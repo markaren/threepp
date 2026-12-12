@@ -539,7 +539,7 @@ namespace threepp::water {
         CrestFoam(const CrestFoam&) = delete;
         CrestFoam& operator=(const CrestFoam&) = delete;
 
-        // foam_crest.comp's push block, field for field (72 bytes).
+        // foam_crest.comp's push block, field for field (88 bytes).
         struct PushParams {
             VkDeviceAddress hullAddr;
             uint32_t        res;
@@ -558,6 +558,10 @@ namespace threepp::water {
             float           c1Lod     = 0.f;// cascade 1's mip level
             float           crestHalf = 0.f;// reach along the crest either way (m)
             float           extent    = 0.f;// rest-space extent of the texture (m)
+            float           windX     = 1.f;// the wind's direction
+            float           windZ     = 0.f;
+            float           lines     = 0.f;// how far the wind gathers the foam into lines, 0..1
+            float           time      = 0.f;// s
         };
 
         // After the cascades' IFFTs, same command buffer; fills p.res itself.

@@ -1916,8 +1916,8 @@ namespace threepp::water {
     //   CrestFoam
     // ─────────────────────────────────────────────────────────────────
 
-    static_assert(sizeof(CrestFoam::PushParams) == 72,
-                  "CrestFoam::PushParams must match foam_crest.comp's Pc layout (72 bytes)");
+    static_assert(sizeof(CrestFoam::PushParams) == 88,
+                  "CrestFoam::PushParams must match foam_crest.comp's Pc layout (88 bytes)");
 
     CrestFoam::CrestFoam(vulkan::VulkanContext& ctx, uint32_t resolution,
                          VkImageView jac0, VkImageView ht0, VkImageView jac1, VkImageView ht1,

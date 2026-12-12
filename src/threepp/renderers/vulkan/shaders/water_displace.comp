@@ -187,10 +187,14 @@ float hullEdge(OceanHull hu, vec2 p) {
     const float lX = hu.cosYaw * dx - hu.sinYaw * dz;
     const float lZ = hu.sinYaw * dx + hu.cosYaw * dz;
     const float u  = clamp(-lZ / hu.halfLength, -1.0, 1.0);
-    const float halfBeamAtLZ = u <= 0.0 ? hu.halfBeam * pow(max(1.0 - u * u, 0.0), 0.6)
+    const float halfBeamAtLZ = u <= 0.0 ? hu.halfBeam * pow(max(1.0 - u * u, 0.0), hu.bowPower)
                                         : hu.halfBeam * (1.0 - (1.0 - hu.sternBeam) * u * u);
     return max(abs(lX) - halfBeamAtLZ, abs(lZ) - hu.halfLength);
 }
+
+// How much broader an open boat is `up` metres over her waterline than at it. Her side leans out at hu.flare where the
+// water meets it and stands up toward her rail, as a ship's side does.
+float hullFlare(OceanHull hu, float up) { return hu.flare * up / (1.0 + 0.5 * max(up, 0.0)); }
 
 // Hull contact (waveModel bit 7): hullLocal's fade over a narrow band,
 // 0.2 x the half beam held to [0.15, 0.6] m, in place of oceanHullMargin's
@@ -202,7 +206,7 @@ float hullContactFade(OceanHull hu, vec2 p) {
     const float lX = hu.cosYaw * dx - hu.sinYaw * dz;
     const float lZ = hu.sinYaw * dx + hu.cosYaw * dz;
     const float u  = clamp(-lZ / hu.halfLength, -1.0, 1.0);
-    const float halfBeamAtLZ = u <= 0.0 ? hu.halfBeam * pow(max(1.0 - u * u, 0.0), 0.6)
+    const float halfBeamAtLZ = u <= 0.0 ? hu.halfBeam * pow(max(1.0 - u * u, 0.0), hu.bowPower)
                                         : hu.halfBeam * (1.0 - (1.0 - hu.sternBeam) * u * u);
     const float edgeDist = max(abs(lX) - halfBeamAtLZ, abs(lZ) - hu.halfLength);
     return smoothstep(0.0, clamp(0.2 * hu.halfBeam, 0.15, 0.6), edgeDist);
@@ -797,6 +801,7 @@ void main() {
     // three at their defaults this is bit-for-bit the old `disp *= hullFade`.
     for (uint k = 0u; k < pc.hullCount; ++k) {
         const OceanHull hu = hulls.h[k];
+        if (hu.flare >= 0.0) continue;// an open boat: the sea comes to her side as it is (below)
         vec3        hl     = hullLocal(hu, rest.xz);
         // Hull contact: the band is narrow, so the sea stands against her side.
         if ((pc.waveModel & 128u) != 0u) hl.z = hullContactFade(hu, rest.xz);
@@ -887,6 +892,37 @@ void main() {
             gHoleW        = w;
             gHoleN        = holeMapNormal(map, xz);
         }
+    }
+
+    // An open boat (HullExclusion::open): what is inside her planking, where everything above has put it, stands no
+    // higher than a hand's breadths under her waterline (at it, its edge would show through her side where a crest runs
+    // away from under her), and what is beside her no higher than her rail. Her half breadth is the footprint's
+    // plan and her flare over it; her planking hides the step inside, which is narrower than it is thick.
+    for (uint k = 0u; k < pc.hullCount; ++k) {
+        const OceanHull hu = hulls.h[k];
+        if (hu.flare < 0.0) continue;
+        const float dx = outPos.x - hu.centerX, dz = outPos.z - hu.centerZ;
+        const float lX = hu.cosYaw * dx - hu.sinYaw * dz;
+        const float lZ = hu.sinYaw * dx + hu.cosYaw * dz;
+        const float plane = hu.centerY + tan(clamp(hu.pitch, -1.0, 1.0)) * lZ + tan(clamp(hu.roll, -1.0, 1.0)) * lX;
+        float       over  = outPos.y - plane;
+        const float sunk = 0.12 * hu.halfBeam;
+        if (!(over > -sunk) || abs(lZ) > hu.halfLength + 8.0 || abs(lX) > hu.halfBeam + 8.0) continue;
+        // (across her, not across the world: heeled over, her high side leans in over the water and her low one out)
+        const float acr = abs(lX + tan(clamp(hu.roll, -1.0, 1.0)) * over);
+        const float u    = lZ / hu.halfLength, rest1 = 1.0 - u * u;
+        const float plan = lZ >= 0.0 ? sign(rest1) * pow(abs(rest1), hu.bowPower) : 1.0 - (1.0 - hu.sternBeam) * u * u;
+        if (hu.freeboard > 0.0 && over > 0.0) {
+            const float a    = min(abs(u), 1.15);
+            const float rail = hu.freeboard * (0.88 + 1.1 * a * a * a);
+            const float off  = max(acr - max(hu.halfBeam * plan + hullFlare(hu, min(over, rail)), 0.0), abs(lZ) - 1.06 * hu.halfLength);
+            const float low  = rail * tanh(over / rail);
+            const float put  = mix(low, over, smoothstep(0.2, 5.5, off));
+            outPos.y += put - over;
+            over      = put;
+        }
+        const float in_  = hu.halfBeam * plan + hullFlare(hu, over) - acr;
+        outPos.y -= (over + sunk) * smoothstep(-0.02, 0.08, in_);
     }
 
     if ((pc.waveModel & 16u) != 0u) {
