@@ -192,6 +192,7 @@ set(publicHeaders
         "threepp/math/Quaternion.hpp"
 
         "threepp/objects/Bone.hpp"
+        "threepp/objects/DisplacedMesh.hpp"
         "threepp/objects/Group.hpp"
         "threepp/objects/InstancedMesh.hpp"
         "threepp/objects/Line.hpp"
@@ -201,6 +202,7 @@ set(publicHeaders
         "threepp/objects/Mesh.hpp"
         "threepp/objects/ObjectWithMaterials.hpp"
         "threepp/objects/ObjectWithMorphTargetInfluences.hpp"
+        "threepp/objects/Ocean.hpp"
         "threepp/objects/ParticleSprites.hpp"
         "threepp/objects/ParticleSystem.hpp"
         "threepp/objects/Plot.hpp"
@@ -665,6 +667,7 @@ set(sources
         "threepp/scenes/Downwash.cpp"
         "threepp/scenes/Weather.cpp"
 
+        "threepp/objects/DisplacedMesh.cpp"
         "threepp/objects/Group.cpp"
         "threepp/objects/Line.cpp"
         "threepp/objects/LineLoop.cpp"
@@ -673,6 +676,7 @@ set(sources
         "threepp/objects/InstancedMesh.cpp"
         "threepp/objects/Mesh.cpp"
         "threepp/objects/ObjectWithMaterials.cpp"
+        "threepp/objects/Ocean.cpp"
         "threepp/objects/ParticleSprites.cpp"
         "threepp/objects/ParticleSystem.cpp"
         "threepp/objects/Plot.cpp"
@@ -866,10 +870,6 @@ if (THREEPP_WITH_VULKAN)
             # Depth fusion of a splat scan into a triangle surface: it reads the
             # Vulkan depth AOV, so it lives with the renderer that exports it.
             "threepp/splats/SplatSurface.hpp"
-            # FFT-displaced ocean: the renderer is the only consumer (recognised
-            # via dynamic_cast), so the object types live with it under Vulkan.
-            "threepp/objects/DisplacedMesh.hpp"
-            "threepp/objects/Ocean.hpp"
             # What a vessel leaves on the ocean's wake field.
             "threepp/extras/marine/VesselWash.hpp"
     )
@@ -947,8 +947,6 @@ if (THREEPP_WITH_VULKAN)
             "threepp/helpers/ImagingSonar.cpp"
             "threepp/helpers/MarineRadar.cpp"
             "threepp/splats/SplatSurface.cpp"
-            "threepp/objects/DisplacedMesh.cpp"
-            "threepp/objects/Ocean.cpp"
             "threepp/extras/marine/VesselWash.cpp"
             "threepp/renderers/vulkan/VmaImpl.cpp"
             "threepp/renderers/vulkan/VulkanContext.cpp"

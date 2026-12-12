@@ -6,6 +6,10 @@ add_subdirectory(gl)
 # sides must agree on.
 add_test_executable(BC7Encode_test)
 
+# CPU wave-height query of the FFT ocean against an analytic Gerstner wave: the
+# choppy-displacement inversion and the cascade-1 rotation. No device needed.
+add_test_executable(DisplacedMeshSampleHeight_test)
+
 # Canvas manual placement, pre-window paths only: a requested position()
 # surfaces through the getter, and setPosition() before the window exists
 # records the request. The canvas is headless and never animated, so no window
@@ -272,10 +276,6 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # Twice: ray traced where the GPU can, and in the no-ray-tracing mode.
     add_vulkan_test(VulkanDrawGen_test NORT)
 
-    # CPU wave-height query of the FFT ocean against an analytic Gerstner
-    # wave: the choppy-displacement inversion and the cascade-1 rotation.
-    # No device needed; DisplacedMesh is only built with Vulkan.
-    add_test_executable(DisplacedMeshSampleHeight_test)
     # marine::VesselWash (what a vessel leaves on the ocean's wake field)
     # against the numbers of the Python class it is a port of. No device needed.
     add_test_executable(VesselWash_test)
