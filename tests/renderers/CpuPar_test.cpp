@@ -38,6 +38,35 @@ TEST_CASE("runIf runs every chunk once") {
     }
 }
 
+TEST_CASE("RowLists hands out every row of every list once, in order, in runs of equal length") {
+
+    const std::vector<std::vector<uint32_t>> cases = {
+            {}, {0}, {1}, {5000}, {0, 0, 3}, {3, 0, 0}, {1, 1, 1, 1, 1}, {4000, 1, 0, 1, 1, 2500, 0}, {1, 7000, 1}};
+    for (const auto& lists : cases) {
+        vulkan::par::RowLists rows;
+        size_t total = 0;
+        std::vector<std::pair<size_t, uint32_t>> want;
+        for (size_t k = 0; k < lists.size(); ++k) {
+            rows.add(lists[k]);
+            total += lists[k];
+            for (uint32_t j = 0; j < lists[k]; ++j) want.emplace_back(k, j);
+        }
+        CHECK(rows.rowCount() == total);
+        for (const unsigned chunks : {1u, 2u, 3u, 16u}) {
+            std::vector<std::pair<size_t, uint32_t>> got;
+            for (unsigned c = 0; c < chunks; ++c) {
+                const size_t before = got.size();
+                rows.forRuns(c, chunks, [&](size_t k, uint32_t lo, uint32_t hi) {
+                    CHECK(lo < hi);
+                    for (uint32_t j = lo; j < hi; ++j) got.emplace_back(k, j);
+                });
+                CHECK(got.size() - before <= total / chunks + 1u);
+            }
+            CHECK(got == want);
+        }
+    }
+}
+
 TEST_CASE("runIf passes a chunk's exception on to the caller") {
 
     std::atomic<int> running{0};

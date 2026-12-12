@@ -5244,6 +5244,10 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::buildMaterialDesc(Mesh&
 void VulkanRenderer::Impl::refreshSpanMatrices() {
             // Per SPAN: a span's entry world matrices are a pure function of
             // (mesh->matrixWorld, instanceMatrix contents); see the lean path.
+            // Which rows to read again is settled span by span here; the rows
+            // themselves are walked after, in chunks.
+            matrixJobs_.clear();
+            matrixRows_.clear();
             for (auto& sp : entrySpans_) {
                 sp.movedThisFrame = false;
                 sp.instancesMoved = false;
@@ -5326,52 +5330,13 @@ void VulkanRenderer::Impl::refreshSpanMatrices() {
                     // moved-sticky state, the shade's moved bits and the motion
                     // vectors (VulkanCoreFrame, uploadMeshMovedBits,
                     // computeAndUploadMotionMatrices).
-                    // Tight refresh: world = meshWorld * instanceMat[j],
-                    // straight off the raw attribute floats (no
-                    // bounds-checked getMatrixAt). The multiply itself
-                    // goes through Matrix4::multiplyMatrices rather than a
-                    // hand expansion, because that is where the SSE2
-                    // kernel lives — 3.9 ns against the scalar form's
-                    // 16.0 ns. Its accumulation order is the scalar form's
-                    // term for term, so this path stays bit-identical to
-                    // the full expansion below AND to instance_expand.comp,
-                    // the `precise` GPU replica that instanceExpandCheck
-                    // compares against bit for bit.
-                    // mw is this matrix's element array; binding the
-                    // Matrix4 itself keeps the mesh world out of the
-                    // per-instance copy entirely.
-                    const Matrix4& meshWorld = *sp.mesh->matrixWorld;
-                    Matrix4 instMat;
-                    Matrix4 world;
-                    for (uint32_t j = j0; j < j1; ++j) {
-                        // Found by the diff: a row equal to its copy kept its
-                        // world matrix (the mesh did not move), so it is
-                        // skipped, and a changed one goes into the copy here.
-                        if (diffed) {
-                            float* was = sp.rawRows.data() + size_t(j) * 16u;
-                            if (std::memcmp(arr.data() + size_t(j) * 16u, was, 64) == 0) continue;
-                            std::memcpy(was, arr.data() + size_t(j) * 16u, 64);
-                        }
-                        std::memcpy(instMat.elements.data(), arr.data() + size_t(j) * 16u, 64);
-                        world.multiplyMatrices(meshWorld, instMat);
-                        float* wm = lastVisibleEntries_[sp.first + j].worldMatrix.data();
-                        if (sp.instancesMoved && std::memcmp(wm, world.elements.data(), 64) != 0) {
-                            const uint32_t i = sp.first + j;
-                            meshMovedBits_[i >> 5] |= (1u << (i & 31u));
-                            if (recorded && ed.placedOnly(j)) entryPlacedBits_[i >> 5] |= (1u << (i & 31u));
-                        }
-                        std::memcpy(wm, world.elements.data(), 64);
-                        // Keep the fingerprint's matrix mirror fresh so a
-                        // later non-lean frame's generic compare sees this
-                        // frame's state, not a stale lean-era matrix.
-                        prevSceneFingerprint[sp.first + j].matrix =
-                                lastVisibleEntries_[sp.first + j].worldMatrix;
-                    }
+                    matrixJobs_.push_back({&sp, arr.data(), j0, diffed, recorded, ed});
+                    matrixRows_.add(j1 - j0);
                     // The copy the next unrecorded edit is compared with, from
                     // the first such edit on (a mesh whose edits are all
                     // recorded never needs one): the rows as this refresh read them.
                     if (diffed) {
-                        sp.rawVersion = v;// the loop brought it up to date
+                        sp.rawVersion = v;// the row walk brings it up to date
                     } else if ((!sp.rawRows.empty() || (edited && !known)) && arr.size() >= nf) {
                         if (!copyCurrent) {
                             sp.rawRows.assign(arr.begin(), arr.begin() + static_cast<std::ptrdiff_t>(nf));
@@ -5394,6 +5359,85 @@ void VulkanRenderer::Impl::refreshSpanMatrices() {
                     sp.rowsRanged = false;
                     std::memcpy(lastVisibleEntries_[sp.first].worldMatrix.data(), mw, 64);
                     prevSceneFingerprint[sp.first].matrix = lastVisibleEntries_[sp.first].worldMatrix;
+                }
+            }
+            if (matrixJobs_.empty()) return;
+
+            // Tight refresh: world = meshWorld * instanceMat[j],
+            // straight off the raw attribute floats (no
+            // bounds-checked getMatrixAt). The multiply itself
+            // goes through Matrix4::multiplyMatrices rather than a
+            // hand expansion, because that is where the SSE2
+            // kernel lives — 3.9 ns against the scalar form's
+            // 16.0 ns. Its accumulation order is the scalar form's
+            // term for term, so this path stays bit-identical to
+            // the full expansion below AND to instance_expand.comp,
+            // the `precise` GPU replica that instanceExpandCheck
+            // compares against bit for bit.
+            const unsigned chunks = vulkan::par::chunksFor(matrixRows_.rowCount());
+            if (matrixChunkWords_.size() < chunks) matrixChunkWords_.resize(chunks);
+            vulkan::par::run(chunks, [&](unsigned c) {
+                auto& shared = matrixChunkWords_[c];
+                shared.clear();
+                matrixRows_.forRuns(c, chunks, [&](size_t k, uint32_t lo, uint32_t hi) {
+                    const MatrixJob& job = matrixJobs_[k];
+                    EntrySpan&       sp  = *job.span;
+                    // Binding the mesh world itself keeps it out of the
+                    // per-instance copy entirely.
+                    const Matrix4& meshWorld = *sp.mesh->matrixWorld;
+                    Matrix4 instMat;
+                    Matrix4 world;
+                    // The moved bits of the word at hand. Only a word whose 32
+                    // entries are all this run's is written from here.
+                    const size_t begin = size_t(sp.first) + job.j0 + lo;
+                    const size_t end   = size_t(sp.first) + job.j0 + hi;
+                    size_t   w     = begin >> 5;
+                    uint32_t moved = 0u, placed = 0u;
+                    const auto flush = [&] {
+                        if (moved == 0u) return;// a placed row is a moved one
+                        if ((w << 5) >= begin && ((w + 1u) << 5) <= end) {
+                            meshMovedBits_[w] |= moved;
+                            if (placed != 0u) entryPlacedBits_[w] |= placed;
+                        } else {
+                            shared.push_back({static_cast<uint32_t>(w), moved, placed});
+                        }
+                        moved = placed = 0u;
+                    };
+                    for (size_t i = begin; i < end; ++i) {
+                        const auto   j   = static_cast<uint32_t>(i - sp.first);
+                        const float* row = job.rows + size_t(j) * 16u;
+                        // Found by the diff: a row equal to its copy kept its
+                        // world matrix (the mesh did not move), so it is
+                        // skipped, and a changed one goes into the copy here.
+                        if (job.diffed) {
+                            float* was = sp.rawRows.data() + size_t(j) * 16u;
+                            if (std::memcmp(row, was, 64) == 0) continue;
+                            std::memcpy(was, row, 64);
+                        }
+                        std::memcpy(instMat.elements.data(), row, 64);
+                        world.multiplyMatrices(meshWorld, instMat);
+                        float* wm = lastVisibleEntries_[i].worldMatrix.data();
+                        if (sp.instancesMoved && std::memcmp(wm, world.elements.data(), 64) != 0) {
+                            if ((i >> 5) != w) {
+                                flush();
+                                w = i >> 5;
+                            }
+                            moved |= 1u << (i & 31u);
+                            if (job.recorded && job.edit.placedOnly(j)) placed |= 1u << (i & 31u);
+                        }
+                        std::memcpy(wm, world.elements.data(), 64);
+                        // Keep the fingerprint's matrix mirror fresh so a
+                        // later non-lean frame's generic compare sees this
+                        // frame's state, not a stale lean-era matrix.
+                        prevSceneFingerprint[i].matrix = lastVisibleEntries_[i].worldMatrix;
+                    }
+                    flush();
+                });
+            });
+            for (unsigned c = 0; c < chunks; ++c) {
+                for (const MovedWord& m : matrixChunkWords_[c]) {
+                    meshMovedBits_[m.word] |= m.moved;
+                    if (m.placed != 0u) entryPlacedBits_[m.word] |= m.placed;
                 }
             }
         }

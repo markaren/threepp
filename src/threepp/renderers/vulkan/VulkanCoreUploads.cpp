@@ -165,49 +165,20 @@ namespace threepp {
         // moved spans pay per-entry work. This replaced a per-entry hash
         // lookup + full 4x4 inverse per instance per frame (~11 ms at 115k
         // static, ~55 ms at 100k moving).
-        bool changedAny = false;
-        for (auto& sp : entrySpans_) {
-            // The rows that can hold a non-identity block, [motionLo, motionHi),
-            // are known while motionCount is the span's count; the rows this
-            // frame's refresh changed are [rowsLo, rowsHi) when it was ranged
-            // (refreshSpanMatrices). Every other row's block is identity and
-            // stays so: its matrix did not change.
-            const bool motionKnown = sp.motionCount == sp.count;
-            const bool ranged = sp.rowsRanged && motionKnown;
-            sp.rowsRanged = false;
-            if (!sp.movedThisFrame) {
-                if (sp.motionNonIdentity) {
-                    // Span stopped moving: collapse its blocks back to
-                    // identity once. prev already equals cur (unchanged).
-                    const uint32_t a = motionKnown ? std::min(sp.motionLo, sp.count) : 0u;
-                    const uint32_t b = motionKnown ? std::min(sp.motionHi, sp.count) : sp.count;
-                    for (uint32_t j = a; j < b; ++j)
-                        std::memcpy(&motionScratch_[(size_t(sp.first) + j) * 16u],
-                                    kIdentity, 64);
-                    sp.motionNonIdentity = false;
-                    sp.motionLo = sp.motionHi = 0u;
-                    if (b > a) {
-                        changedAny = true;
-                        markMotionDirty(sp.first + a, b - a);
-                    }
-                }
-                continue;
+        //
+        // The blocks of entries [begin, end) of one span, and what they were
+        // left as.
+        const auto motionRows = [&](bool stopped, uint32_t begin, uint32_t end) {
+            MotionFound found;
+            if (stopped) {
+                // Span stopped moving: collapse its blocks back to
+                // identity once. prev already equals cur (unchanged).
+                for (size_t i = begin; i < end; ++i)
+                    std::memcpy(&motionScratch_[i * 16u], kIdentity, 64);
+                found.changed = end > begin;
+                return found;
             }
-            uint32_t a = 0u, b = sp.count;
-            if (ranged) {
-                a = std::min(sp.rowsLo, sp.count);
-                b = std::min(sp.rowsHi, sp.count);
-                if (sp.motionHi > sp.motionLo) {
-                    a = std::min(a, std::min(sp.motionLo, sp.count));
-                    b = std::max(b, std::min(sp.motionHi, sp.count));
-                }
-            }
-            uint32_t nonLo = b, nonHi = a;// the rows left non-identity
-            bool spanNonIdentity = false;
-            const bool changedBefore = changedAny;
-            changedAny = false;
-            for (uint32_t j = a; j < b; ++j) {
-                const size_t i = size_t(sp.first) + j;
+            for (size_t i = begin; i < end; ++i) {
                 const float* cur = entries[i].worldMatrix.data();
                 float* prev = prevWorldByEntry_[i].data();
                 float* dst = &motionScratch_[i * 16u];
@@ -216,7 +187,7 @@ namespace threepp {
                     // it is now is where it always was (no motion vector).
                     if (std::memcmp(dst, kIdentity, 64) != 0) {
                         std::memcpy(dst, kIdentity, 64);
-                        changedAny = true;
+                        found.changed = true;
                     }
                     std::memcpy(prev, cur, 64);
                     prevWorldValidByEntry_[i] = 1u;
@@ -227,7 +198,7 @@ namespace threepp {
                     std::memcpy(dst, kIdentity, 64);
                     std::memcpy(prev, cur, 64);
                     prevWorldValidByEntry_[i] = 1u;
-                    changedAny = true;
+                    found.changed = true;
                     continue;
                 }
                 float maxDelta = 0.0f;
@@ -239,7 +210,7 @@ namespace threepp {
                     // Settled: motion identity, prev stays anchored.
                     if (std::memcmp(dst, kIdentity, 64) != 0) {
                         std::memcpy(dst, kIdentity, 64);
-                        changedAny = true;
+                        found.changed = true;
                     }
                     continue;
                 }
@@ -284,17 +255,100 @@ namespace threepp {
                     dst[c * 4 + 3] = prev[3] * i0 + prev[7] * i1 + prev[11] * i2 + prev[15] * i3;
                 }
                 std::memcpy(prev, cur, 64);
-                spanNonIdentity = true;
-                changedAny = true;
-                nonLo = std::min(nonLo, j);
-                nonHi = std::max(nonHi, j + 1u);
+                found.changed = true;
+                found.nonLo = std::min(found.nonLo, static_cast<uint32_t>(i));
+                found.nonHi = std::max(found.nonHi, static_cast<uint32_t>(i) + 1u);
             }
-            if (spanNonIdentity) sp.motionNonIdentity = true;
-            sp.motionLo = spanNonIdentity ? nonLo : 0u;
-            sp.motionHi = spanNonIdentity ? nonHi : 0u;
-            sp.motionCount = sp.count;
-            if (changedAny) markMotionDirty(sp.first + a, b - a);
-            changedAny = changedAny || changedBefore;
+            return found;
+        };
+        const auto keep = [](EntrySpan& sp, const MotionFound& found) {
+            const bool nonIdentity = found.nonHi > found.nonLo;
+            if (!sp.movedThisFrame) sp.motionNonIdentity = false;
+            else sp.motionCount = sp.count;
+            if (nonIdentity) sp.motionNonIdentity = true;
+            sp.motionLo = nonIdentity ? found.nonLo - sp.first : 0u;
+            sp.motionHi = nonIdentity ? found.nonHi - sp.first : 0u;
+        };
+
+        // A span of a few rows is done here; a longer one's rows are walked
+        // after, in chunks. (Queued too, 4000 moving plain meshes cost half
+        // as much again: the queue and a second visit to each span.)
+        constexpr uint32_t kShortRows = 16u;
+        motionJobs_.clear();
+        motionRows_.clear();
+        for (auto& sp : entrySpans_) {
+            // The rows that can hold a non-identity block, [motionLo, motionHi),
+            // are known while motionCount is the span's count; the rows this
+            // frame's refresh changed are [rowsLo, rowsHi) when it was ranged
+            // (refreshSpanMatrices). Every other row's block is identity and
+            // stays so: its matrix did not change.
+            const bool motionKnown = sp.motionCount == sp.count;
+            const bool ranged = sp.rowsRanged && motionKnown;
+            sp.rowsRanged = false;
+            uint32_t a = 0u, b = sp.count;
+            if (!sp.movedThisFrame) {
+                if (!sp.motionNonIdentity) continue;
+                if (motionKnown) {
+                    a = std::min(sp.motionLo, sp.count);
+                    b = std::min(sp.motionHi, sp.count);
+                }
+            } else if (ranged) {
+                a = std::min(sp.rowsLo, sp.count);
+                b = std::min(sp.rowsHi, sp.count);
+                if (sp.motionHi > sp.motionLo) {
+                    a = std::min(a, std::min(sp.motionLo, sp.count));
+                    b = std::max(b, std::min(sp.motionHi, sp.count));
+                }
+            }
+            b = std::max(a, b);
+            if (b - a > kShortRows) {
+                motionJobs_.push_back({&sp, sp.first + a, b - a});
+                motionRows_.add(b - a);
+                continue;
+            }
+            const MotionFound found = motionRows(!sp.movedThisFrame, sp.first + a, sp.first + b);
+            keep(sp, found);
+            if (!found.changed) continue;
+            // Joined to the range before it when that one is done too and ends here.
+            if (!motionJobs_.empty() && !motionJobs_.back().span &&
+                motionJobs_.back().first + motionJobs_.back().count == sp.first + a) {
+                motionJobs_.back().count += b - a;
+            } else {
+                motionJobs_.push_back({nullptr, sp.first + a, b - a});
+                motionRows_.add(0u);
+            }
+        }
+
+        const unsigned chunks = vulkan::par::chunksFor(motionRows_.rowCount());
+        if (motionChunkRuns_.size() < chunks) motionChunkRuns_.resize(chunks);
+        vulkan::par::run(chunks, [&](unsigned chunk) {
+            auto& runs = motionChunkRuns_[chunk];
+            runs.clear();
+            motionRows_.forRuns(chunk, chunks, [&](size_t k, uint32_t lo, uint32_t hi) {
+                const MotionJob& job = motionJobs_[k];
+                runs.push_back({k, motionRows(!job.span->movedThisFrame, job.first + lo, job.first + hi)});
+            });
+        });
+
+        // What the runs found, put together span by span in entry order.
+        bool changedAny = false;
+        unsigned chunk = 0;
+        size_t at = 0;// the next run, in chunk `chunk`
+        for (size_t k = 0; k < motionJobs_.size(); ++k) {
+            const MotionJob& job = motionJobs_[k];
+            bool changed = true;
+            if (job.span) {
+                MotionFound found;
+                for (; chunk < chunks; ++chunk, at = 0) {
+                    const auto& runs = motionChunkRuns_[chunk];
+                    for (; at < runs.size() && runs[at].job == k; ++at) found.add(runs[at].found);
+                    if (at < runs.size()) break;// the next job's
+                }
+                keep(*job.span, found);
+                changed = found.changed;
+            }
+            if (changed) markMotionDirty(job.first, job.count);
+            changedAny = changedAny || changed;
         }
         if (changedAny) ++motionScratchVersion_;
         profA.stop();
