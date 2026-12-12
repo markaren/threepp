@@ -899,19 +899,30 @@ void main() {
     // one side of her keel when she heels): all of it at her side, next to nothing a few beams off. As she goes through it
     // the water parts at her stem, slides aft along her side and closes behind her, with the foam that lies on it
     // (drawnD: the foam's own place is taken from where the water is drawn).
+    // The sheet is not cut, so a strip of it still crosses her from side to side. Three rows of vertices on either hand of
+    // her middle are it: the outer ones lie along her planking, the inner ones go down just inside it (`aboard`, below), and
+    // no triangle reaches from the sea on one side of her to anything on the other.
+    uint  aboardOf = 0xffffffffu;
+    const float row = patchMesh ? gSpacing : max(pc.planeSizeX / float(pc.gridDimX - 1u), pc.planeSizeZ / float(pc.gridDimZ - 1u));
     for (uint k = 0u; k < pc.hullCount; ++k) {
         const OceanHull hu = hulls.h[k];
         if (hu.flare < 0.0) continue;
         const float dx = outPos.x - hu.centerX, dz = outPos.z - hu.centerZ;
         const float lX = hu.cosYaw * dx - hu.sinYaw * dz;
         const float lZ = hu.sinYaw * dx + hu.cosYaw * dz;
-        const float u  = lZ / hu.halfLength, rest1 = 1.0 - u * u;
-        if (rest1 <= 0.0 || abs(lX) > 12.0 * hu.halfBeam) continue;
-        const float b  = hu.halfBeam * (lZ >= 0.0 ? pow(rest1, hu.bowPower) : 1.0 - (1.0 - hu.sternBeam) * u * u);
+        const float u  = lZ / hu.halfLength, rest1 = max(1.0 - u * u, 0.0);
+        const float strip = min(3.3 * row, hu.halfBeam) * (1.0 - smoothstep(-0.3, 1.2, abs(lZ) - hu.halfLength));
+        if (strip <= 0.0 || abs(lX) > 12.0 * hu.halfBeam) continue;
+        const float b  = rest1 <= 0.0 ? 0.0 : hu.halfBeam * (lZ >= 0.0 ? pow(rest1, hu.bowPower) : 1.0 - (1.0 - hu.sternBeam) * u * u);
         const float lean = tan(clamp(hu.roll, -1.0, 1.0));
         const float up = clamp(outPos.y - (hu.centerY + tan(clamp(hu.pitch, -1.0, 1.0)) * lZ + lean * lX), -1.0, 1.0);
-        const float bw = max(b + hullFlare(hu, up), 0.0), x = lX + lean * up;
-        const float by = (sqrt(x * x + bw * bw) - abs(x)) * (1.0 - smoothstep(8.0, 12.0, abs(lX) / hu.halfBeam));
+        const float bw = rest1 <= 0.0 ? 0.0 : max(b + hullFlare(hu, up), 0.0), x = lX + lean * up;
+        float to = sqrt(max(x * x - strip * strip, 0.0) + bw * bw);
+        if (abs(x) < 0.5 * strip && rest1 > 0.0) {
+            to       = max(bw - 0.10, 0.0);
+            aboardOf = k;
+        }
+        const float by = (to - abs(x)) * (1.0 - smoothstep(8.0, 12.0, abs(lX) / hu.halfBeam));
         const vec2  go = vec2(hu.cosYaw, -hu.sinYaw) * (x < 0.0 ? -by : by);
         outPos.xz += go;
         drawnD    += go;
@@ -945,7 +956,7 @@ void main() {
             over      = put;
         }
         const float in_  = hu.halfBeam * plan + hullFlare(hu, over) - acr;
-        outPos.y -= (over + sunk) * smoothstep(-0.02, 0.08, in_);
+        outPos.y -= (over + sunk) * (aboardOf == k ? 1.0 : smoothstep(-0.02, 0.08, in_));
     }
 
     if ((pc.waveModel & 16u) != 0u) {
