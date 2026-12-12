@@ -10,6 +10,7 @@
 #include <fstream>
 #include <initializer_list>
 #include "threepp/utils/Log.hpp"
+#include "threepp/utils/PathText.hpp"
 #include <utility>
 
 
@@ -79,7 +80,7 @@ namespace {
         }
 
         Font font;
-        font.familyName = ttfFile.stem().string();
+        font.familyName = utils::pathToUtf8(ttfFile.stem());
         font.resolution = ttUSHORT(info.data + info.head + 18);
         int lineGap = 0;
         stbtt_GetFontVMetrics(&info, &font.ascender, &font.descender, &lineGap);

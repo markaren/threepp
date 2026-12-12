@@ -3,6 +3,7 @@
 #include "threepp/extras/editor/detail/ConfigCodec.hpp"
 
 #include "threepp/core/Object3D.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <string_view>
 
@@ -141,7 +142,7 @@ std::filesystem::path SoundConfig::resolveFile(const std::string& stored,
 
     if (stored.empty()) return {};
 
-    std::filesystem::path path{stored};
+    auto path = utils::pathFromUtf8(stored);
     if (path.is_relative() && !documentDir.empty()) path = documentDir / path;
     return path;
 }

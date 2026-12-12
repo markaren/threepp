@@ -1425,6 +1425,45 @@ TEST_CASE("GLTFLoader loads a model whose external image is missing without that
     CHECK(log.mentions("threepp_gltf_no_such_image.png"));
 }
 
+TEST_CASE("GLTFLoader opens files whose names have letters outside ASCII") {
+
+    // The document is UTF-8 and percent-encodes what it likes: the buffer's
+    // name is encoded here, the image's is not.
+    const auto dir = fs::temp_directory_path() / "threepp_gltf_names";
+    fs::create_directories(dir);
+    const auto write = [&](const fs::path& name, const std::vector<uint8_t>& bytes) {
+        std::ofstream out(dir / name, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    };
+
+    Bin bin;
+    bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+    write(fs::path(u8"b\u00f8lge.bin"), bin.data);
+    write(fs::path(u8"fj\u00e6re.png"), kPng2x2);
+
+    const std::string json = R"({
+      "asset":{"version":"2.0"},
+      "buffers":[{"byteLength":36,"uri":"b%C3%B8lge.bin"}],
+      "bufferViews":[{"buffer":0,"byteLength":36}],
+      "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+      "images":[{"uri":"fj)" "\xc3\xa6" R"(re.png"}],
+      "textures":[{"source":0}],
+      "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+      "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+      "nodes":[{"mesh":0}],
+      "scenes":[{"nodes":[0]}]
+    })";
+    write("scene.gltf", {json.begin(), json.end()});
+
+    auto res = GLTFLoader().load(dir / "scene.gltf");
+    REQUIRE(res);
+    auto* mesh = firstMesh(res->scene.get());
+    REQUIRE(mesh);
+    auto material = std::dynamic_pointer_cast<MeshStandardMaterial>(mesh->material());
+    REQUIRE(material);
+    CHECK(material->map != nullptr);
+}
+
 // A hair-card material (MaterialWithHair) says so in its extras: "threepp_hair",
 // 0..1, what Blender's exporter writes from a custom property of that name. A
 // value past 1 is clamped, a material without it is not hair, and a clone keeps it.

@@ -9,6 +9,7 @@
 #include <iomanip>
 #include "threepp/utils/FileBytes.hpp"
 #include "threepp/utils/Log.hpp"
+#include "threepp/utils/PathText.hpp"
 #include <vector>
 
 namespace {
@@ -322,7 +323,7 @@ namespace threepp {
 
         auto tex = parseDDS(data->data(), data->size(), flipY);
         if (tex) {
-            tex->name = path.stem().string();
+            tex->name = utils::pathToUtf8(path.stem());
             tex->flipY = flipY;
         }
         return tex;

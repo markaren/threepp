@@ -33,7 +33,7 @@ namespace threepp::gltf {
             if (!bytes) throw std::runtime_error("Buffer " + std::to_string(idx) + " has a data: URI without a payload");
             buffers[idx] = std::move(*bytes);
         } else {
-            fs::path p = basePath / percentDecode(uri);
+            fs::path p = basePath / utils::pathFromUtf8(percentDecode(uri));
             std::ifstream f(p, std::ios::binary);
             if (!f) throw std::runtime_error("Cannot open buffer file: " + p.string());
             buffers[idx] = readAllBytes(f, p);

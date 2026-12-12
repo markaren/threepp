@@ -9,6 +9,7 @@
 #include "threepp/audio/Audio.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -159,7 +160,7 @@ void AudioPlaySession::start(Scene& scene) {
             // One bad file never aborts Play — the same bargain the physics
             // session strikes with a mesh it cannot cook.
             logError("sound on \"" + nameOf(*item.node) + "\" failed to load " +
-                item.file.string() + " (" + e.what() + ")");
+                utils::pathToUtf8(item.file) + " (" + e.what() + ")");
             continue;
         }
 

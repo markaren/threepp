@@ -7,6 +7,7 @@
 #include "stb_image.h"
 
 #include "threepp/utils/Log.hpp"
+#include "threepp/utils/PathText.hpp"
 
 namespace {
     constinit threepp::log::Category kLog{"loader.rgbe"};
@@ -69,7 +70,7 @@ std::shared_ptr<Texture> RGBELoader::load(const std::filesystem::path& path, boo
         return nullptr;
     }
 
-    return fromRgb(pixels, width, height, flipY, path.stem().string());
+    return fromRgb(pixels, width, height, flipY, utils::pathToUtf8(path.stem()));
 }
 
 std::shared_ptr<Texture> detail::loadRgbeFromMemory(const std::vector<unsigned char>& bytes, bool flipY) {

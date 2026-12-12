@@ -33,7 +33,7 @@ namespace threepp {
     void clearAssetSource(Object3D& object);
 
     // userData key, exposed so tools can recognise the mark without linking
-    // against this translation unit.
+    // against this translation unit. The value is UTF-8 (utils/PathText.hpp).
     inline constexpr const char* assetSourceKey = "assetSource";
 
 }// namespace threepp

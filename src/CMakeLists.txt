@@ -236,6 +236,7 @@ set(publicHeaders
         "threepp/utils/ClusterBuilder.hpp"
         "threepp/utils/ImageUtils.hpp"
         "threepp/utils/Log.hpp"
+        "threepp/utils/PathText.hpp"
         "threepp/utils/StringUtils.hpp"
         "threepp/utils/TaskManager.hpp"
         "threepp/utils/ZipReader.hpp"

@@ -440,3 +440,70 @@ TEST_CASE("save() makes references relative to the file it is writing") {
 
     std::filesystem::remove_all(root, ec);
 }
+
+TEST_CASE("A scene of files with letters outside ASCII in their paths saves and loads") {
+
+    const auto dir = std::filesystem::temp_directory_path() / "threepp-scene-path-test" /
+                     std::filesystem::path(u8"bl\u00e5b\u00e6r");
+    std::filesystem::create_directories(dir);
+    const auto model = dir / std::filesystem::path(u8"hode \u00f8st.glb");
+    const auto picture = dir / std::filesystem::path(u8"fl\u00e5te.png");
+    const auto replace = std::filesystem::copy_options::overwrite_existing;
+    std::filesystem::copy_file(modelPath, model, replace);
+    std::filesystem::copy_file(texturePath, picture, replace);
+
+    auto scene = Scene::create();
+
+    auto imported = ModelLoader().load(model);
+    REQUIRE(imported);
+    setAssetSource(*imported, std::filesystem::weakly_canonical(model));
+    CHECK(assetSource(*imported) == std::filesystem::weakly_canonical(model));
+    const auto nodes = countNodes(*imported);
+    scene->add(imported);
+
+    auto material = MeshStandardMaterial::create();
+    material->map = TextureLoader().load(picture);
+    REQUIRE(material->map);
+    auto box = Mesh::create(BoxGeometry::create(), material);
+    box->name = "box";
+    scene->add(box);
+
+    for (const auto models : {ModelStorage::Embed, ModelStorage::Reference}) {
+        for (const auto images : {ImageStorage::Embed, ImageStorage::Reference}) {
+            for (const char8_t* name : {u8"sj\u00f8.json", u8"sj\u00f8.tpz"}) {
+
+                const auto file = dir / name;
+                CAPTURE(static_cast<int>(models), static_cast<int>(images), file.extension());
+
+                ObjectExporterOptions options;
+                options.models = models;
+                options.images = images;
+
+                ObjectExporter exporter;
+                REQUIRE_NOTHROW(exporter.save(*scene, file, options));
+
+                ObjectLoader loader;
+                auto parsed = loader.load(file);
+                REQUIRE(parsed);
+                for (const auto& warning : loader.warnings()) UNSCOPED_INFO(warning);
+                CHECK(loader.warnings().empty());
+                REQUIRE(parsed->children.size() == 2);
+
+                auto* head = parsed->children.front();
+                CHECK(countNodes(*head) == nodes);
+                CHECK_FALSE(assetSource(*head).empty());
+
+                auto* restored = parsed->getObjectByName<Mesh>("box");
+                REQUIRE(restored);
+                const auto map = restored->materialAs<MeshStandardMaterial>()->map;
+                REQUIRE(map);
+                CHECK(map->name == material->map->name);
+                CHECK(map->image().width() == material->map->image().width());
+
+                // and once more, from what the load recorded
+                REQUIRE_NOTHROW(exporter.save(*parsed, file, options));
+                CHECK(ObjectLoader().load(file) != nullptr);
+            }
+        }
+    }
+}

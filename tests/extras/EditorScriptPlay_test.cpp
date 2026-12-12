@@ -9,6 +9,7 @@
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -46,7 +47,7 @@ namespace {
         auto group = Group::create();
         group->name = "Spinner";
         ScriptConfig config;
-        config.path = script.string();
+        config.path = utils::pathToUtf8(script);
         config.fields = fields;
         config.write(*group);
         scene.add(group);

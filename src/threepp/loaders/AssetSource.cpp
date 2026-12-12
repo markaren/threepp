@@ -2,6 +2,7 @@
 #include "threepp/loaders/AssetSource.hpp"
 
 #include "threepp/core/Object3D.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <any>
 #include <string>
@@ -15,10 +16,10 @@ void threepp::setAssetSource(Object3D& object, const std::filesystem::path& path
         clearAssetSource(object);
         return;
     }
-    // generic_string() so a document written on Windows resolves on Linux —
-    // the path is relative to the scene often enough that the separator
-    // matters, and every filesystem here accepts forward slashes.
-    object.userData[assetSourceKey] = path.generic_string();
+    // Document text: UTF-8 with forward slashes, so a document written on
+    // Windows resolves on Linux, and can be written at all when the path has a
+    // letter outside ASCII.
+    object.userData[assetSourceKey] = utils::pathToUtf8(path);
 }
 
 std::filesystem::path threepp::assetSource(const Object3D& object) {
@@ -30,7 +31,7 @@ std::filesystem::path threepp::assetSource(const Object3D& object) {
     const auto& text = std::any_cast<const std::string&>(it->second);
     if (text.empty()) return {};
 
-    return {text};
+    return utils::pathFromUtf8(text);
 }
 
 void threepp::clearAssetSource(Object3D& object) {

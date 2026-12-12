@@ -7,6 +7,7 @@
 #include "threepp/loaders/ObjectExporter.hpp"
 #include "threepp/loaders/ObjectLoader.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -57,7 +58,7 @@ SceneDocument::~SceneDocument() = default;
 
 std::string SceneDocument::displayName() const {
 
-    return path_.empty() ? std::string("untitled") : path_.filename().string();
+    return path_.empty() ? std::string("untitled") : utils::pathToUtf8(path_.filename());
 }
 
 std::string SceneDocument::title() const {
@@ -99,11 +100,11 @@ bool SceneDocument::open(const std::filesystem::path& path, std::string* error) 
     warnings_.clear();
 
     if (!std::filesystem::exists(path)) {
-        if (error) *error = "file not found: " + path.string();
+        if (error) *error = "file not found: " + utils::pathToUtf8(path);
         return false;
     }
 
-    auto parsed = runLoader([&](ObjectLoader& l) { return l.load(path); }, path.string(), error);
+    auto parsed = runLoader([&](ObjectLoader& l) { return l.load(path); }, utils::pathToUtf8(path), error);
     if (!parsed) return false;
 
     path_ = path;

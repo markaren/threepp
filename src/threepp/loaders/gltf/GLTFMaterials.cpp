@@ -187,7 +187,7 @@ namespace threepp::gltf {
                 if (!bytes) throw std::runtime_error("Image " + std::to_string(imageIdx) + " has a data: URI without a payload");
                 raw = std::move(*bytes);
             } else {
-                fs::path p = basePath / percentDecode(uri);
+                fs::path p = basePath / utils::pathFromUtf8(percentDecode(uri));
                 std::ifstream f(p, std::ios::binary);
                 if (!f) {
                     THREEPP_LOG(kLog, Warn) << "Cannot open image " << p.string() << ": its texture loads without an image";

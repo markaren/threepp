@@ -41,7 +41,7 @@ namespace threepp::editor {
 
     struct RobotConfig {
 
-        // Source file, stored verbatim.
+        // Source file, as UTF-8 (utils::pathToUtf8, not path::string()).
         std::string urdf;
         // One value per articulated DOF, always in radians/metres — the joint's
         // native unit — so the file does not depend on the inspector's choice

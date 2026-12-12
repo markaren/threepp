@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include "threepp/utils/Log.hpp"
+#include "threepp/utils/PathText.hpp"
 #include <mutex>
 #include <regex>
 #include <vector>
@@ -110,7 +111,7 @@ struct TextureLoader::Impl {
             auto image = imageLoader_.load(path, isJPEG ? 3 : 4, flipY);
             if (image) {
                 texture = Texture::create(*image);
-                texture->name = path.stem().string();
+                texture->name = utils::pathToUtf8(path.stem());
                 texture->format = isJPEG ? Format::RGB : Format::RGBA;
                 // A three-byte-per-pixel image whose rows are not a multiple of
                 // four bytes long is misread by GL's default unpack alignment of

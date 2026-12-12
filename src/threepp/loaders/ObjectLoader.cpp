@@ -656,9 +656,9 @@ namespace {
     public:
         explicit TempAsset(const std::string& entry, const std::vector<unsigned char>& bytes) {
 
-            const std::filesystem::path name{entry};
+            const auto name = utils::pathFromUtf8(entry);
             path_ = std::filesystem::temp_directory_path() /
-                    ("threepp-asset-" + math::generateUUID() + name.extension().string());
+                    ("threepp-asset-" + math::generateUUID() + utils::pathToUtf8(name.extension()));
 
             std::ofstream out(path_, std::ios::binary | std::ios::trunc);
             if (!out) return;
@@ -709,7 +709,7 @@ namespace {
 
             try {
 
-                other.emplace(markArchive);
+                other.emplace(utils::pathFromUtf8(markArchive));
                 holder = &*other;
 
             } catch (const std::exception& e) {
@@ -720,7 +720,7 @@ namespace {
 
         } else if (ctx.archive && ctx.archive->has(stored)) {
 
-            markArchive = ctx.archivePath.generic_string();
+            markArchive = utils::pathToUtf8(ctx.archivePath);
             markEntry = stored;
             holder = ctx.archive;
         }
@@ -740,7 +740,7 @@ namespace {
             }
         }
 
-        std::filesystem::path path{stored};
+        auto path = utils::pathFromUtf8(stored);
         if (extracted) {
 
             path = extracted->path();
@@ -766,7 +766,7 @@ namespace {
         }
 
         if (!imported) {
-            ctx.warnings.add("could not re-import linked asset '" + path.string() + "'" +
+            ctx.warnings.add("could not re-import linked asset '" + utils::pathToUtf8(path) + "'" +
                              (error.empty() ? "" : ": " + error));
             return nullptr;
         }
@@ -795,7 +795,7 @@ namespace {
         // an archive, the archive and the entry rather than the temp file this
         // import read, which is gone by the time anything asks. That mark is
         // what lets a re-save copy the bytes straight across.
-        setAssetSource(*imported, extracted ? markArchive + archiveAssetMark + markEntry : path.string());
+        setAssetSource(*imported, extracted ? utils::pathFromUtf8(markArchive + archiveAssetMark + markEntry) : path);
 
         if (ref.contains("nodes")) applyAssetOverrides(*imported, ref["nodes"], ctx.warnings);
 
@@ -820,7 +820,7 @@ namespace {
         if (splitArchiveAsset(stored, markArchive, markEntry)) {
 
             try {
-                other.emplace(markArchive);
+                other.emplace(utils::pathFromUtf8(markArchive));
                 holder = &*other;
             } catch (const std::exception& e) {
                 why = "could not open archive '" + markArchive + "': " + e.what();
@@ -829,7 +829,7 @@ namespace {
 
         } else if (ctx.archive && ctx.archive->has(stored)) {
 
-            markArchive = ctx.archivePath.generic_string();
+            markArchive = utils::pathToUtf8(ctx.archivePath);
             markEntry = stored;
             holder = ctx.archive;
         }
@@ -850,14 +850,13 @@ namespace {
             return true;
         }
 
-        path = std::filesystem::u8path(stored);
+        path = utils::pathFromUtf8(stored);
         if (path.is_relative() && !ctx.resourcePath.empty()) path = ctx.resourcePath / path;
         std::error_code ec;
         if (auto canonical = std::filesystem::weakly_canonical(path, ec); !ec && !canonical.empty()) {
             path = canonical;
         }
-        const auto u8 = path.u8string();
-        mark = std::string(u8.begin(), u8.end());
+        mark = utils::pathToUtf8(path);
         return true;
     }
 
@@ -915,8 +914,8 @@ namespace {
             } else {
                 std::error_code ec;
                 return placeholder(std::filesystem::exists(path, ec)
-                                           ? "'" + path.string() + "' is not a splat scan or a point cloud"
-                                           : "'" + path.string() + "' does not exist");
+                                           ? "'" + utils::pathToUtf8(path) + "' is not a splat scan or a point cloud"
+                                           : "'" + utils::pathToUtf8(path) + "' does not exist");
             }
 
         } catch (const std::exception& e) {
@@ -954,16 +953,15 @@ namespace {
         if (splitArchiveAsset(stored, markArchive, markEntry)) {
             mark = stored;
         } else if (ctx.archive && ctx.archive->has(stored)) {
-            mark = ctx.archivePath.generic_string() + archiveAssetMark + stored;
+            mark = utils::pathToUtf8(ctx.archivePath) + archiveAssetMark + stored;
         } else {
-            std::filesystem::path path = std::filesystem::u8path(stored);
+            auto path = utils::pathFromUtf8(stored);
             if (path.is_relative() && !ctx.resourcePath.empty()) path = ctx.resourcePath / path;
             std::error_code ec;
             if (auto canonical = std::filesystem::weakly_canonical(path, ec); !ec && !canonical.empty()) {
                 path = canonical;
             }
-            const auto u8 = path.u8string();
-            mark = std::string(u8.begin(), u8.end());
+            mark = utils::pathToUtf8(path);
         }
         object.userData[splatSourceKey] = mark;
     }

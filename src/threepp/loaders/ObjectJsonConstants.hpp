@@ -8,6 +8,7 @@
 
 #include "threepp/constants.hpp"
 #include "threepp/core/BufferAttribute.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -206,7 +207,7 @@ namespace threepp::objectjson {
         std::string archive, entry;
         const std::string& name = splitArchiveAsset(source, archive, entry) ? entry : source;
 
-        auto extension = std::filesystem::path(name).extension().string();
+        auto extension = utils::pathToUtf8(utils::pathFromUtf8(name).extension());
         std::transform(extension.begin(), extension.end(), extension.begin(),
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 

@@ -45,6 +45,7 @@
 #include <threepp/objects/SkinnedMesh.hpp>
 
 #include "threepp/utils/Base64.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <unordered_set>
 
