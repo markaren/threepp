@@ -206,8 +206,31 @@ TEST_CASE("A track bound to a missing node does not crash the mixer") {
 
     CHECK_NOTHROW(mixer.update(0.5f));
 
-    // The real node must be untouched.
+    // Nothing else takes the track's keys: not the real node, not the root.
     CHECK_THAT(rig.node->position.x, WithinAbs(0.f, 1e-5));
+    CHECK_THAT(rig.root->position.x, WithinAbs(0.f, 1e-5));
+
+    action->stop();
+    CHECK_THAT(rig.root->position.x, WithinAbs(0.f, 1e-5));
+}
+
+TEST_CASE("A track without a node name drives the root") {
+
+    for (const std::string name : {".position", "position"}) {
+
+        auto rig = makeRig("Cube");
+        AnimationMixer mixer(*rig.root);
+
+        const std::vector<std::shared_ptr<KeyframeTrack>> tracks{
+                std::make_shared<VectorKeyframeTrack>(name, std::vector<float>{0.f, 1.f},
+                                                      std::vector<float>{0.f, 0.f, 0.f, 10.f, 20.f, 30.f})};
+        mixer.clipAction(std::make_shared<AnimationClip>("move", 1.f, tracks))->play();
+        mixer.update(0.5f);
+
+        INFO("track '" << name << "'");
+        CHECK_THAT(rig.root->position.x, WithinAbs(5.f, 1e-3));
+        CHECK_THAT(rig.node->position.x, WithinAbs(0.f, 1e-5));
+    }
 }
 
 // ---------------------------------------------------------------------------

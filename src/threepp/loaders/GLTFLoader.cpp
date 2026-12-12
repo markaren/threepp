@@ -351,6 +351,72 @@ namespace threepp::gltf {
         obj.userData["extras"] = extras.dump();
     }
 
+    // Animation tracks find their node by name, and the mixer takes the first
+    // node that has it, so an animated node may not share its name. glTF lets
+    // any number of nodes share one: where an animated node is among them, the
+    // first in the document keeps the name and the others get a number, as
+    // three.js' GLTFLoader names every duplicate. Names shared by nodes no
+    // animation targets stay as the document has them.
+    void GLTFParser::nameNodes() {
+        if (!gltf.contains("nodes")) return;
+        const auto& nodes = gltf["nodes"];
+        const int n = static_cast<int>(nodes.size());
+
+        // Fall back to a synthetic "node_N" name for unnamed glTF nodes
+        // (e.g. BrainStem).
+        std::unordered_map<std::string, std::vector<int>> byName;
+        nodeNames.resize(n);
+        for (int i = 0; i < n; ++i) {
+            nodeNames[i] = nodes[i].value("name", "node_" + std::to_string(i));
+            byName[nodeNames[i]].push_back(i);
+        }
+
+        if (gltf.contains("animations")) {
+            for (const auto& animation : gltf["animations"]) {
+                if (!animation.contains("channels")) continue;
+                for (const auto& channel : animation["channels"]) {
+                    if (!channel.contains("target")) continue;
+                    const int node = channel["target"].value("node", -1);
+                    if (node >= 0 && node < n) animatedNodes.insert(node);
+                }
+            }
+        }
+        if (animatedNodes.empty()) return;
+
+        // Names that are taken without being a node's: a scene's, which its
+        // root carries and which is looked at first, and those of the meshes a
+        // node with several primitives turns into (tryCollapseMeshWrapper).
+        std::unordered_set<std::string> sceneNames, taken;
+        if (gltf.contains("scenes")) {
+            for (const auto& scene : gltf["scenes"]) sceneNames.insert(scene.value("name", "Scene"));
+        }
+        for (int i = 0; i < n; ++i) {
+            taken.insert(nodeNames[i]);
+            if (!nodes[i].contains("mesh") || !gltf.contains("meshes")) continue;
+            const int mesh = nodes[i]["mesh"].get<int>();
+            if (mesh < 0 || mesh >= static_cast<int>(gltf["meshes"].size())) continue;
+            const auto& meshDef = gltf["meshes"][mesh];
+            const size_t primitives = meshDef.contains("primitives") ? meshDef["primitives"].size() : 0;
+            for (size_t p = 0; primitives > 1 && p < primitives; ++p)
+                taken.insert(nodeNames[i] + "_" + std::to_string(p));
+        }
+        taken.insert(sceneNames.begin(), sceneNames.end());
+
+        for (int i = 0; i < n; ++i) {
+            const std::string name = nodeNames[i];
+            const auto& sharing = byName.at(name);
+            if (std::none_of(sharing.begin(), sharing.end(), [&](int s) { return animatedNodes.contains(s); })) continue;
+            if (i == sharing.front() && !sceneNames.contains(name)) continue;
+
+            for (int k = 1;; ++k) {
+                auto candidate = name + "_" + std::to_string(k);
+                if (!taken.insert(candidate).second) continue;
+                nodeNames[i] = std::move(candidate);
+                break;
+            }
+        }
+    }
+
     // Pre-create all nodes so Bone objects exist before skin binding
     void GLTFParser::preCreateNodes() {
         if (!gltf.contains("nodes")) return;
@@ -362,12 +428,9 @@ namespace threepp::gltf {
                 obj = Bone::create();
             else
                 obj = Group::create();
-            // Fall back to a synthetic "node_N" name for unnamed glTF nodes
-            // (e.g. BrainStem). Animation tracks also use this synthetic
-            // name (see loadAnimations), so PropertyBinding::findNode
-            // resolves bones by matching names instead of defaulting to
-            // root and silently losing the animation.
-            obj->name = nodeDef.value("name", "node_" + std::to_string(i));
+            // Animation tracks use this name too (see loadAnimations), so
+            // PropertyBinding::findNode resolves the node by it.
+            obj->name = nodeNames[i];
             applyNodeTransform(obj, nodeDef);
             applyExtras(*obj, nodeDef);
             nodeObjects[i] = obj;
@@ -540,6 +603,7 @@ namespace threepp::gltf {
 
         reportUnhandledMaterialExtensions();
         gatherJoints();
+        nameNodes();
         preCreateNodes();
 
         GLTFResult result;
