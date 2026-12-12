@@ -612,8 +612,7 @@ TEST_CASE("an authored conveyor conveys under the player, as it does under Play"
 
 TEST_CASE("an authored particle field is counted even where it cannot be drawn", "[player]") {
 
-    // ParticleField is Vulkan-only by decision, and this test is headless — so
-    // the session builds no field at all and says so once. What it must NOT do
+    // This test is headless, so the session builds no field at all and says so once. What it must NOT do
     // is report nothing: the count is what the DOCUMENT contains, and a CI log
     // that says zero for a scene full of snow is the regression the counter
     // exists for (see EpisodeResult). The episode has to run clean either way,
@@ -629,7 +628,7 @@ TEST_CASE("an authored particle field is counted even where it cannot be drawn",
     // Said out loud, once per episode: a run that drew no weather has to be
     // distinguishable from a document that had none.
     INFO(log);
-    CHECK(log.find("particles: 1 field(s) need the Vulkan backend") != std::string::npos);
+    CHECK(log.find("particles: 1 field(s) and no renderer") != std::string::npos);
 
     CHECK(result.started);
     CHECK(result.error.empty());

@@ -1,7 +1,7 @@
 // VulkanSpriteTextureReuse_test: a sprite's texture can die and a new one take
 // its place, and the renderer draws the new one.
 //
-// The bug this pins: world-space sprites and ParticleSystems share a texture
+// The bug this pins: world-space sprites and ParticleSprites share a texture
 // cache keyed by the raw Texture*, checked only by version and size. A texture
 // freed and a new one of the same size made at its address hit the dead
 // texture's entry and drew ITS image. Nothing ever removed an entry either, so

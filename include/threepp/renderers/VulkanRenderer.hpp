@@ -984,7 +984,7 @@ namespace threepp {
         // post composite and always take its white balance and grade, so this
         // switch does not apply to them there (over a solid-colour background,
         // which the post stack shows ungraded, they stay ungraded too). Changes nothing without a white
-        // balance or grade; the legacy ParticleSystem and world sprites are not
+        // balance or grade; ParticleSprites and world sprites are not
         // covered. OFF by default.
         void setOverlayColorGrade(bool enabled);
         [[nodiscard]] bool overlayColorGrade() const;
@@ -1165,7 +1165,7 @@ namespace threepp {
             uint32_t textureSlotsInUse = 0;
             uint64_t textureSlotFallbacks = 0;
             // Images held now for the textures of world-space Sprites,
-            // ParticleSystems and ParticleField billboards, and for screen-space
+            // ParticleSprites and ParticleField billboards, and for screen-space
             // (HUD) Sprites. Each goes when its Texture is disposed of.
             uint32_t spriteTextures = 0;
             uint32_t screenSpriteAtlases = 0;

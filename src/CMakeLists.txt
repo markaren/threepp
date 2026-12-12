@@ -192,6 +192,7 @@ set(publicHeaders
         "threepp/math/Quaternion.hpp"
 
         "threepp/objects/Bone.hpp"
+        "threepp/objects/DisplacedMesh.hpp"
         "threepp/objects/Group.hpp"
         "threepp/objects/InstancedMesh.hpp"
         "threepp/objects/Line.hpp"
@@ -201,8 +202,8 @@ set(publicHeaders
         "threepp/objects/Mesh.hpp"
         "threepp/objects/ObjectWithMaterials.hpp"
         "threepp/objects/ObjectWithMorphTargetInfluences.hpp"
+        "threepp/objects/Ocean.hpp"
         "threepp/objects/ParticleSprites.hpp"
-        "threepp/objects/ParticleSystem.hpp"
         "threepp/objects/Plot.hpp"
         "threepp/objects/Sky.hpp"
         "threepp/objects/Skeleton.hpp"
@@ -330,6 +331,7 @@ set(privateHeaders
         "threepp/renderers/gl/GLMorphTargets.hpp"
         "threepp/renderers/gl/GLObjects.hpp"
         "threepp/renderers/gl/GLOcean.hpp"
+        "threepp/renderers/gl/GLParticleField.hpp"
         "threepp/renderers/gl/GLPMREM.hpp"
         "threepp/renderers/gl/GLProperties.hpp"
         "threepp/renderers/gl/GLProgram.hpp"
@@ -665,6 +667,7 @@ set(sources
         "threepp/scenes/Downwash.cpp"
         "threepp/scenes/Weather.cpp"
 
+        "threepp/objects/DisplacedMesh.cpp"
         "threepp/objects/Group.cpp"
         "threepp/objects/Line.cpp"
         "threepp/objects/LineLoop.cpp"
@@ -673,8 +676,8 @@ set(sources
         "threepp/objects/InstancedMesh.cpp"
         "threepp/objects/Mesh.cpp"
         "threepp/objects/ObjectWithMaterials.cpp"
+        "threepp/objects/Ocean.cpp"
         "threepp/objects/ParticleSprites.cpp"
-        "threepp/objects/ParticleSystem.cpp"
         "threepp/objects/Plot.cpp"
         "threepp/objects/Points.cpp"
         "threepp/objects/Skeleton.cpp"
@@ -757,6 +760,7 @@ set(sources
         "threepp/renderers/gl/GLInfo.cpp"
         "threepp/renderers/gl/GLObjects.cpp"
         "threepp/renderers/gl/GLOcean.cpp"
+        "threepp/renderers/gl/GLParticleField.cpp"
         "threepp/renderers/gl/GLPMREM.cpp"
         "threepp/renderers/gl/GLProgram.cpp"
         "threepp/renderers/gl/GLPrograms.cpp"
@@ -866,10 +870,6 @@ if (THREEPP_WITH_VULKAN)
             # Depth fusion of a splat scan into a triangle surface: it reads the
             # Vulkan depth AOV, so it lives with the renderer that exports it.
             "threepp/splats/SplatSurface.hpp"
-            # FFT-displaced ocean: the renderer is the only consumer (recognised
-            # via dynamic_cast), so the object types live with it under Vulkan.
-            "threepp/objects/DisplacedMesh.hpp"
-            "threepp/objects/Ocean.hpp"
             # What a vessel leaves on the ocean's wake field.
             "threepp/extras/marine/VesselWash.hpp"
     )
@@ -948,8 +948,6 @@ if (THREEPP_WITH_VULKAN)
             "threepp/helpers/ImagingSonar.cpp"
             "threepp/helpers/MarineRadar.cpp"
             "threepp/splats/SplatSurface.cpp"
-            "threepp/objects/DisplacedMesh.cpp"
-            "threepp/objects/Ocean.cpp"
             "threepp/extras/marine/VesselWash.cpp"
             "threepp/renderers/vulkan/VmaImpl.cpp"
             "threepp/renderers/vulkan/VulkanContext.cpp"
@@ -1723,7 +1721,7 @@ if (THREEPP_WITH_VULKAN)
     # the ortho overlay pass, after TAA, depth disabled.
     compile_vulkan_shader(threepp "${_vk_shaders}/overlay_sprite.vert" kOverlaySpriteVertSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/overlay_sprite.frag" kOverlaySpriteFragSpv)
-    # World-space particle billboards (ParticleSystem). The Vulkan backend has no
+    # World-space particle billboards (ParticleSprites). The Vulkan backend has no
     # generic ShaderMaterial path, so the particle Mesh is drawn by a dedicated
     # billboard pass in the post-TAA overlay block — depth-tested against the
     # G-buffer depth, composited onto the swapchain. Two blend variants (alpha /

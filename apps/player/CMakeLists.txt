@@ -58,7 +58,7 @@ endif ()
 # linking the library carries it here and to everything that links this core. That
 # matters for the same ODR reason PhysX is stated PUBLIC above —
 # ParticleFieldPlaySession.hpp is header-only and its inline methods branch on the
-# macro (a ParticleField draws on Vulkan and nowhere else), so every target sharing
+# macro (OpenGL draws only a ParticleField's sprites), so every target sharing
 # a binary with this one compiles it identically.
 
 # Python scripting. Declared by apps/editor, which is where the embedded

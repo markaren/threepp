@@ -725,17 +725,13 @@ namespace threepp::editor {
         // ParticleFieldBuild the play session uses and advanced on the editor's
         // own clock so the weather falls while it is authored. Two-tier change
         // detection: the structural key rebuilds, everything else is pushed in
-        // place. Vulkan only — the map stays empty on OpenGL.
+        // place.
         void syncParticleOverlays(float dt);
         void clearParticleOverlays();
         // The spawn slab (or a chute's pour mouth) and the flight direction for
         // the SELECTED node, same selected-only rule as the sound rings. Drawn
         // on every backend: where particles are born is an authoring fact.
         void syncParticleHelper();
-        // Whether this session can draw a particle field at all, i.e. whether
-        // it is running the Vulkan backend. Read by the inspector too, which
-        // says so rather than showing an empty preview.
-        [[nodiscard]] bool particlePreviewAvailable() const;
         // Density volumes authored in the whole document, counted by the last
         // sync — the inspector's budget warning (ParticleFieldConfig::
         // maxDensityFields) reads it.

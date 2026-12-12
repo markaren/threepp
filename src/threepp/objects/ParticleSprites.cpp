@@ -3,7 +3,6 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/materials/ShaderMaterial.hpp"
 #include "threepp/objects/Mesh.hpp"
-#include "threepp/objects/ParticleSystem.hpp"
 #include "threepp/renderers/shaders/UniformsLib.hpp"
 #include "threepp/textures/DataTexture.hpp"
 
@@ -16,7 +15,7 @@ using namespace threepp;
 
 namespace {
 
-    // The billboard layout ParticleSystem uses, which VulkanRenderer's particle pass reads:
+    // The billboard layout, which VulkanRenderer's particle pass reads too:
     // four vertices per sprite, all at its centre, with
     //   normal = {size, angle, opacity}   uv = the corner (-0.5..0.5)   color = rgb
     const char* kVertex = R"(
@@ -48,6 +47,7 @@ void main() {
 
     const char* kFragment = R"(
 uniform sampler2D tex;
+uniform bool texIsSrgb;
 uniform float lit;
 uniform float anisotropy;
 uniform float selfShadow;
@@ -69,6 +69,7 @@ float spritePhase( float mu ) {
 
 void main() {
 	vec4 t = texture2D( tex, vUv );
+	if ( texIsSrgb ) t = sRGBToLinear( t );
 	float alpha = vColor.a * t.a;
 	if ( alpha < 1.0 / 255.0 ) discard;
 	vec3 col = vColor.rgb * t.rgb;
@@ -144,14 +145,13 @@ struct ParticleSprites::Impl {
         color = &geometry->getAttribute<float>("color")->array();
 
         material = ShaderMaterial::create();
-        // VulkanRenderer has no general ShaderMaterial path; this name sends the mesh to its
-        // particle pass, which reads the layout above.
         material->name = kParticleMaterialName;
         material->vertexShader = kVertex;
         material->fragmentShader = kFragment;
         material->uniforms = shaders::UniformsLib::instance().lights;
         for (const auto& [k, u] : shaders::UniformsLib::instance().fog) material->uniforms[k] = u;
         material->uniforms["tex"] = Uniform(texture.get());
+        material->uniforms["texIsSrgb"] = Uniform(texture->colorSpace == ColorSpace::sRGB);
         material->uniforms["lit"] = Uniform(1.f);
         material->uniforms["anisotropy"] = Uniform(0.35f);
         material->uniforms["selfShadow"] = Uniform(0.f);

@@ -35,11 +35,8 @@
 // The per-frame CPU cost is ~18k closed-form evaluations plus one memcpy per
 // field — microseconds, and independent of how many cameras look at the fire.
 //
-// ── EMBERS: THE EXCEPTION THAT IS NO LONGER ONE (F3) ────────────────────────
-// The ember sparks used to ride the legacy ParticleSystem, which owns its own
-// RNG and integrates per frame — so they were the ONE part of this effect that
-// was neither deterministic nor seekable, and every metric capture had to turn
-// them off to get a comparable image. They are now a THIRD ParticleField,
+// ── EMBERS ──────────────────────────────────────────────────────────────────
+// The ember sparks are a THIRD ParticleField,
 // Ownership::Renderer, drawn by the billboard representation: the same stateless
 // closed form as the flame, evaluated on the device, with the whole effect
 // therefore reproducible with the embers ON.
@@ -260,11 +257,7 @@ namespace threepp {
 
             // ── Embers (a third ParticleField, device-emitted, additive) ────
             // Sparks rising off the fire, drawn as vertex-less camera-facing
-            // quads by the billboard representation (F3). This was the ONE
-            // non-deterministic and non-seekable part of the effect while it
-            // rode the legacy ParticleSystem — that path owns an RNG and
-            // integrates per frame, so a capture of frame 600 depended on
-            // frames 1..599 and two runs never matched. As a Renderer-owned
+            // quads by the billboard representation (F3). As a Renderer-owned
             // field it is the same closed form as the flame: seekable, exactly
             // reproducible, and free of per-frame CPU work.
             bool embers = true;

@@ -1,11 +1,10 @@
 // FFT-displaced ocean: DisplacedMesh + the ready-made Ocean convenience type.
 //
 // Gated on the Vulkan backend (THREEPP_PY_HAS_VULKAN). The FFT/displace/foam
-// pipeline that turns these surfaces into water lives entirely in the Vulkan
-// renderer, and the lib only compiles DisplacedMesh/Ocean when
-// THREEPP_WITH_VULKAN is ON — so on a GL-only build tp.Ocean / tp.DisplacedMesh
-// are simply absent, the same convention as tp.VulkanRenderer (check
-// tp.HAS_VULKAN before constructing one).
+// pipeline that turns these surfaces into water and the wake field bound here
+// live in the Vulkan renderer, so on a GL-only build tp.Ocean /
+// tp.DisplacedMesh are simply absent, the same convention as
+// tp.VulkanRenderer (check tp.HAS_VULKAN before constructing one).
 //
 // Surface exposed: the wave Params, the adaptive-density MeshWarp, the CPU
 // height sampler, the vessels' footprints (HullExclusion: the hull displaces the

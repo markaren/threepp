@@ -45,7 +45,6 @@
 #include "threepp/materials/ShaderMaterial.hpp"
 #include "threepp/materials/SpriteMaterial.hpp"
 #include "threepp/objects/ParticleSprites.hpp"
-#include "threepp/objects/ParticleSystem.hpp"
 #include "threepp/objects/Reflector.hpp"
 #include "threepp/objects/Robot.hpp"
 #include "threepp/objects/SplatCloud.hpp"
@@ -459,15 +458,10 @@ TEST_CASE("clone keeps the type of objects with parts or resources of their own"
     const auto plane = PlaneGeometry::create();
     const auto font = FontLoader().defaultFont();
 
-    auto emitter = std::make_shared<ParticleSystem>();
-    emitter->settings().makeDefault();
-    emitter->initialize();
-
     const std::vector<std::shared_ptr<Object3D>> objects{
             Water::create(plane),
             Reflector::create(plane),
             SplatCloud::create(someSplats()),
-            emitter,
             ParticleSprites::create(4),
             Robot::create(),
             TextSprite::create(font),
@@ -539,30 +533,14 @@ TEST_CASE("a SplatCloud clone shares the splats, and its setters follow a new ma
 
 TEST_CASE("particle clones have particles of their own") {
 
-    auto system = std::make_shared<ParticleSystem>();
-    system->settings().makeDefault();
-    system->initialize();
-    system->add(Group::create());
-
-    const auto systemClone = system->clone<ParticleSystem>();
-    REQUIRE(systemClone);
-    REQUIRE(systemClone->children.size() == 2);
-    const auto ownPart = [](const Object3D& object) -> Object3D* {
-        for (auto* child : object.children) {
-            if (object.isOwnPart(*child)) return child;
-        }
-        return nullptr;
-    };
-    REQUIRE(ownPart(*systemClone));
-    CHECK(ownPart(*systemClone)->geometry() != ownPart(*system)->geometry());
-
     auto sprites = ParticleSprites::create(2);
     sprites->set(1, {1, 2, 3}, 0.5f, 1.f);
     sprites->setAnisotropy(0.1f);
+    sprites->add(Group::create());
 
     const auto clone = sprites->clone<ParticleSprites>();
     REQUIRE(clone);
-    REQUIRE(clone->children.size() == 1);
+    REQUIRE(clone->children.size() == 2);
     CHECK(clone->anisotropy() == 0.1f);
     CHECK(clone->mesh().geometry() != sprites->mesh().geometry());
 

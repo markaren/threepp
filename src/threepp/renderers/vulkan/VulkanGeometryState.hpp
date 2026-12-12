@@ -253,8 +253,7 @@ namespace threepp::vulkan::impl {
         // Per-frame BLAS-refit state — same pattern as SkinnedMeshState /
         // DisplacedMeshState. refreshGeomBlas refits via MODE_UPDATE for 63
         // of every 64 frames; the periodic full rebuild keeps the BVH
-        // balanced under sustained geometry mutation (PhysX soft bodies,
-        // dynamic ParticleSystems).
+        // balanced under sustained geometry mutation (PhysX soft bodies).
         uint32_t blasRefitCounter = 0;
         static constexpr uint32_t kBlasFullRebuildInterval = 64;
         // Position-buffer byte size, captured at build, for the prevVertex

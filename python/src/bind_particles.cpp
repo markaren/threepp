@@ -1,10 +1,10 @@
 // ParticleField: weather and granular fields whose particle count the CPU never
 // walks, exposed to Python.
 //
-// The type is VULKAN ONLY at render time (see the header's banner): on the GL
-// backend a field is a valid, zero-area Mesh that draws nothing. The class
-// itself is built into the library unconditionally, so tp.ParticleField exists
-// on a GL-only build too — it just renders no particles there.
+// The GL backend draws the billboards of an Ownership.Renderer field and nothing
+// else of the type (see the header, ON GL); any other field is a valid Mesh that
+// draws nothing there. The class is built into the library unconditionally, so
+// tp.ParticleField exists on a GL-only build too.
 //
 // Bound as a subclass of the already-registered Mesh (Mesh is a non-virtual
 // base of ParticleField, so the concrete Object3D API bound on Mesh comes
@@ -161,7 +161,7 @@ namespace threepp_py {
                                "Share of the camera leg's fog (scene.fog, set_height_fog, the underwater murk) "
                                "that dims the sprites: exp(-fog x optical depth). 1 (default) = physical; 0 = "
                                "unfogged, as material.fog = False; in between for sky-scale sprites km away, whose "
-                               "sky is fogged by a horizon band, not by its distance. Vulkan only.")
+                               "sky is fogged by a horizon band, not by its distance.")
                 .def_readwrite("lod_near", &ParticleField::BillboardRepr::lodNear,
                                "Quads CLOSER than this collapse — MeshRepr.lod_far is the complementary "
                                "gate on the same field. 0 = off.")

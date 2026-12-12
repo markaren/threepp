@@ -713,9 +713,8 @@ int main(int argc, char** argv) {
     // scan must appear in the pond — a still frame answers it, which is why
     // this is a flag here rather than a scene of its own.
     //
-    // Vulkan builds only: Ocean lives with the Vulkan renderer, so a GL-only
-    // build has no Ocean::create to LINK against — the runtime refusal above
-    // (--water needs --vulkan) cannot save the linker.
+    // Vulkan builds only: the traced water leg is the Vulkan renderer's, and
+    // --water is refused above without --vulkan.
 #if defined(THREEPP_WITH_VULKAN)
     if (water) {
 

@@ -41,8 +41,8 @@ controls, material fixes, the newer post-processing passes).
   AO and probe GI, volumetric fog, denoising and TAA, DLSS and FSR 3.1 upscaling,
   GPU occlusion culling, and a path tracer that renders the same scene as a reference still
 * `Ocean` (Vulkan): three-cascade FFT water with foam, wind, JONSWAP fetch and an underwater view
-* `ParticleField` (Vulkan): GPU particles for fire, smoke, snow, rain and physics-coupled grains,
-  drawn as meshes or billboards, or marched as participating media
+* `ParticleField`: GPU particles for fire, smoke, snow, rain and physics-coupled grains, drawn as
+  meshes or billboards, or marched as participating media (OpenGL: the billboards of its emitters)
 * Gaussian splatting: `SplatCloud` renders `.ply` and SOG scans on both backends, and a scan can be
   baked into a triangle surface for physics and sensors ([doc/vulkan_splats.md](doc/vulkan_splats.md))
 * Virtualized geometry (Vulkan): static meshes of tens of thousands of triangles or more are cut into
@@ -237,7 +237,7 @@ Some headers need extra packages when you consume them:
 |---------------------------------------------------------|------------|------------------------------------------------|
 | ImguiContext                                            | imgui      | Dear ImGui utility                             |
 | Physx\*, ConvexDecomposition                            | physx, v-hacd | Physics simulation and concave colliders    |
-| Vulkan\*, Ocean, ParticleField, SonarSensor, and others | Vulkan SDK | Linked only under `THREEPP_WITH_VULKAN`, which the `threepp` target propagates |
+| Vulkan\*, SonarSensor, and others                      | Vulkan SDK | Linked only under `THREEPP_WITH_VULKAN`, which the `threepp` target propagates |
 
 ## Using threepp in your project
 

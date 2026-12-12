@@ -4565,9 +4565,9 @@ void EditorApp::drawParticleFieldSection(Object3D& object) {
         }
     }
 
-    if (!particlePreviewAvailable()) {
+    if (!usingVulkan()) {
         ImGui::TextColored(theme::muted(),
-                           "Particles render on the Vulkan backend only - preview disabled (--vulkan)");
+                           "OpenGL draws the sprites only: no flakes, haze, glow or landing (--vulkan)");
     }
 
     ImGui::PushItemWidth(-130 * contentScale_);

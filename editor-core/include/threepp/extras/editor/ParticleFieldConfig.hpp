@@ -10,8 +10,8 @@
 //
 // A ParticleField object is NEVER a document node. It is built from this config
 // by the editor overlay (edit mode) and by the play session (play mode), both
-// through the same builder, and it is discarded with them: the type is
-// Vulkan-only, has no ObjectLoader case, and would export as its zero-area
+// through the same builder, and it is discarded with them: the type has no
+// ObjectLoader case, and would export as its zero-area
 // placeholder Mesh (ObjectExporter::isUnexportable blocks it for that reason).
 // What a saved document carries is this string and nothing else.
 //

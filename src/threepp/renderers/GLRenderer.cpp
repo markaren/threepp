@@ -16,6 +16,7 @@
 #include "threepp/renderers/gl/GLMorphTargets.hpp"
 #include "threepp/renderers/gl/GLObjects.hpp"
 #include "threepp/renderers/gl/GLOcean.hpp"
+#include "threepp/renderers/gl/GLParticleField.hpp"
 #include "threepp/renderers/gl/GLPrograms.hpp"
 #include "threepp/renderers/gl/GLRenderLists.hpp"
 #include "threepp/renderers/gl/GLSensorStage.hpp"
@@ -48,6 +49,7 @@
 #include "threepp/objects/LineLoop.hpp"
 #include "threepp/objects/LineSegments.hpp"
 #include "threepp/objects/Ocean.hpp"
+#include "threepp/objects/ParticleField.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/objects/Sprite.hpp"
@@ -141,6 +143,8 @@ struct GLRenderer::Impl {
     std::vector<gl::GLOcean*> oceans_;
     // The waves' clock while no sim time is set.
     Clock oceanClock_;
+    // Likewise the particle fields whose sprites the lights shine on.
+    std::vector<gl::GLParticleField*> litParticles_;
 
     std::vector<gl::GLRenderList*> renderListStack;
     std::vector<RenderState*> renderStateStack;
@@ -416,12 +420,14 @@ struct GLRenderer::Impl {
         const auto stateDepth = renderStateStack.size();
         const auto listDepth = renderListStack.size();
         const auto firstOcean = oceans_.size();
+        const auto firstLitParticles = litParticles_.size();
         // A render nested in this one (a pass of its own scene) leaves this wind as it was.
         const Wind outerWind = wind_;
         if (const auto* asScene = scene->as<Scene>()) wind_.set(asScene->wind);
-        utils::ScopeExit finish([this, stateDepth, listDepth, firstOcean, outerWind] {
+        utils::ScopeExit finish([this, stateDepth, listDepth, firstOcean, firstLitParticles, outerWind] {
             wind_ = outerWind;
             oceans_.resize(firstOcean);
+            litParticles_.resize(firstLitParticles);
 
             // Ensure depth buffer writing is enabled so it can be cleared on next render
 
@@ -475,6 +481,7 @@ struct GLRenderer::Impl {
         injectEnvSunLight();
 
         for (auto i = firstOcean; i < oceans_.size(); ++i) oceans_[i]->light(currentRenderState->getLightsArray());
+        for (auto i = firstLitParticles; i < litParticles_.size(); ++i) litParticles_[i]->light(currentRenderState->getLightsArray());
 
         //
 
@@ -708,6 +715,18 @@ struct GLRenderer::Impl {
                     oceans_.push_back(&standIn);
                 }
                 projectObject(standIn.surface(), camera, groupOrder, sortObjects);
+
+            } else if (auto field = utils::typeCast<ParticleField>(object)) {
+
+                // Sprites write no depth, so what is drawn after them covers
+                // them: they go last among the transparent objects.
+                if (gl::GLParticleField::draws(*field)) {
+                    auto& standIn = gl::GLParticleField::of(*field);
+                    standIn.update(*field);
+                    if (field->billboardRepr().lit) litParticles_.push_back(&standIn);
+                    auto* sprites = standIn.sprites();
+                    currentRenderList->push(sprites, objects.update(sprites), sprites->material().get(), groupOrder, -1.f, std::nullopt);
+                }
 
             } else if (auto lod = utils::typeCast<LOD>(object)) {
 
