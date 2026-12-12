@@ -4,15 +4,23 @@ from __future__ import annotations
 import numpy as np
 from scipy.ndimage import gaussian_filter
 
-from body import EYE_X
+from body import EYE_X, gape_y, true_skin
 from geo import Builder, Curve, fbm, lin, linear_to_srgb, noise, norm, smoothstep, srgb_to_linear, tube
 
 KEYS = [0.0, 0.2, 0.45, 0.65, 0.8, 0.92, 1.0]
-SIZE = 1.07  # the whole bill, about its root
+SIZE = 0.87  # the whole bill, about its root
 ROOT = np.array((0.008, -0.002))
+AHEAD = np.array((0.0290, 0.0015))  # how far in front of the eyes it is set
+DRAWN = 1.07  # the size the colours below were painted at
 # side profiles in head coordinates (z, y), traced from a photograph of an adult
 def _bill(points, keys=None):
-    return Curve(ROOT + (np.array(points) - ROOT) * SIZE, keys)
+    return Curve(ROOT + AHEAD + (np.array(points) - ROOT) * SIZE, keys)
+
+
+def _drawn(z, y):
+    """Head coordinates on the bill, in the frame its colours and nostril are drawn in."""
+    k = DRAWN / SIZE
+    return (z - AHEAD[0] - ROOT[0]) * k + ROOT[0], (y - AHEAD[1] - ROOT[1]) * k + ROOT[1]
 
 
 UP_TOP = _bill([(0.0070, 0.0215), (0.0290, 0.0232), (0.0500, 0.0212), (0.0655, 0.0140), (0.0760, 0.0030),
@@ -30,10 +38,11 @@ NOSTRIL = (0.0295, 0.0092)  # z, y
 
 def _nostril(z, y):
     """0..1: how far inside the slanted oval of the nostril."""
-    c, s = np.cos(np.radians(38)), np.sin(np.radians(38))
+    c, s = np.cos(np.radians(48)), np.sin(np.radians(48))
+    z, y = _drawn(z, y)
     du, dv = z - NOSTRIL[0], y - NOSTRIL[1]
     u, v = du * c - dv * s, du * s + dv * c
-    return np.exp(-(((u / 0.0046) ** 2 + (v / 0.0020) ** 2) ** 2))
+    return np.exp(-(((u / 0.0050) ** 2 + (v / 0.0017) ** 2) ** 2))
 
 
 def upper_points(a, q):
@@ -57,7 +66,8 @@ def beak_textures(upper=True, size=768):
     top, edge = (UP_TOP, UP_EDGE) if upper else (LOW_BOT, LOW_TOP)
     blend = np.abs(np.cos(Q * np.pi / 2)) ** 0.78
     zy = edge.at(A) + (top.at(A) - edge.at(A)) * blend[..., None]
-    z, y = zy[..., 0], zy[..., 1]
+    real = zy[..., 0], zy[..., 1]
+    z, y = _drawn(*real)
     P = np.stack([Q * 0.012, y, z], -1)
 
     def col(c):
@@ -66,25 +76,25 @@ def beak_textures(upper=True, size=768):
     def mix(base, c, w):
         return base * (1 - w[..., None]) + col(c) * w[..., None]
 
-    img = np.broadcast_to(col((216, 168, 54)), z.shape + (3,)).copy()
-    img = mix(img, (226, 188, 84), smoothstep(0.036, 0.052, z))
-    img = mix(img, (222, 200, 140), smoothstep(0.058, 0.076, z))
+    img = np.broadcast_to(col((216, 176, 70)), z.shape + (3,)).copy()
+    img = mix(img, (226, 192, 98), smoothstep(0.036, 0.052, z))
+    img = mix(img, (224, 208, 160), smoothstep(0.058, 0.076, z))
     img = mix(img, (150, 130, 102), smoothstep(0.0775, 0.0815, z) * smoothstep(0.002, -0.016, y))
     rough = np.full(z.shape, 0.27)
     if upper:
         cut = 0.0300 + 0.0105 * blend
         cere = smoothstep(cut + 0.0012, cut - 0.0012, z)
-        img = mix(img, (214, 163, 42), cere)
+        img = mix(img, (212, 172, 62), cere)
         img = mix(img, (176, 130, 40), np.exp(-((z - cut) / 0.0007) ** 2) * 0.7)
         rough = rough + 0.28 * cere
         # grain of the cere
         img = img * (1 + (0.16 * noise(P, 0.0009, 4) + 0.10 * noise(P, 0.0026, 8)) * cere)[..., None]
-        n = _nostril(z, y)
+        n = _nostril(*real)
         img = mix(img, (44, 30, 14), smoothstep(0.25, 0.75, n))
         img = mix(img, (236, 196, 90), np.exp(-((n - 0.14) / 0.09) ** 2) * 0.5)
         # the cutting edge and the corner of the mouth
         img = mix(img, (128, 92, 44), smoothstep(0.90, 0.975, np.abs(Q)) * smoothstep(0.022, 0.040, z))
-        img = mix(img, (226, 172, 40), smoothstep(0.80, 0.92, np.abs(Q)) * smoothstep(0.040, 0.020, z))
+        img = mix(img, (208, 170, 68), smoothstep(0.80, 0.92, np.abs(Q)) * smoothstep(0.040, 0.020, z))
     else:
         img = mix(img, (150, 106, 40), smoothstep(0.90, 0.985, np.abs(Q)) * smoothstep(0.022, 0.040, z))
         rough = rough + 0.1 * smoothstep(0.03, 0.01, z)
@@ -137,7 +147,7 @@ def beak(loft):
 
 
 # ------------------------------------------------------------------ eyes
-EYE_R = 0.0094
+EYE_R = 0.0108
 
 
 def gaze(sx):
@@ -173,7 +183,7 @@ def iris_texture(size=512):
     r = np.hypot(xx, yy)
     th = np.arctan2(yy, xx)
     P = np.stack([np.cos(th) * 1.0, np.sin(th) * 1.0, r * 0.12], -1)
-    iris_r, pupil_r = 0.83, 0.345
+    iris_r, pupil_r = 0.83, 0.39
 
     def col(c):
         return srgb_to_linear(np.array(c) / 255.0)
@@ -183,9 +193,9 @@ def iris_texture(size=512):
 
     img = np.broadcast_to(col((92, 68, 40)), r.shape + (3,)).copy()
     inside = smoothstep(iris_r + 0.012, iris_r - 0.012, r)
-    iris = np.broadcast_to(col((206, 152, 36)), r.shape + (3,)).copy()
-    iris = mix(iris, (228, 188, 74), smoothstep(0.62, 0.40, r))
-    iris = mix(iris, (170, 112, 24), smoothstep(0.62, 0.82, r))
+    iris = np.broadcast_to(col((198, 158, 72)), r.shape + (3,)).copy()
+    iris = mix(iris, (220, 192, 112), smoothstep(0.64, 0.42, r))
+    iris = mix(iris, (146, 106, 46), smoothstep(0.62, 0.82, r))
     fibre = fbm(P, 0.09, 3, 21)
     fleck = fbm(np.stack([xx, yy, r], -1), 0.05, 3, 33)
     iris = iris * (1 + 0.30 * fibre + 0.20 * fleck)[..., None]
@@ -207,14 +217,46 @@ def lids(loft):
         g, e1, e2 = gaze(sx)
         # e1 points to the back on one side and the front on the other; e2 is up on both
         up = np.sin(phi)
-        a = 0.0079
-        bb = np.where(up > 0, 0.0056, 0.0065)
+        a = 0.0094
+        bb = np.where(up > 0, 0.0070, 0.0082)
         centre = np.array((sx * EYE_X, 0.0, 0.0))
-        path = (centre + g * 0.0063 + e1 * (a * np.cos(phi))[:, None] + e2 * (bb * up)[:, None])
-        radii = 0.00122 + 0.00095 * smoothstep(0.1, 0.9, up)
-        c = np.where((up > 0.25)[:, None], lin(98, 80, 54), lin(168, 134, 62))
+        path = (centre + g * 0.0070 + e1 * (a * np.cos(phi))[:, None] + e2 * (bb * up)[:, None])
+        radii = 0.00095 + 0.00085 * smoothstep(0.1, 0.9, up)
+        c = np.where((up > 0.25)[:, None], lin(46, 38, 30), lin(112, 94, 54))
         tube(b, loft.to_world(path), radii, c, n=10, up=g @ loft.R, cap=False)
+    gape(b, loft)
     return b
+
+
+def gape(b, loft):
+    """The bare yellow corners of the mouth. They come out of the edge of the bill, thin out toward the back and sink
+    under the cheek feathers below the eye; the slit closes before the skin round it ends."""
+    z = np.linspace(-0.0085, 0.0530, 92)
+    keys = np.linspace(0, 1, 200)
+    edge = UP_EDGE.at(keys)
+    back = smoothstep(-0.0085, 0.020, z)                      # 0 at the far corner, 1 where it is full
+    front = smoothstep(0.0445, 0.0530, z)                     # 1 sunk into the edge of the bill
+    slit = smoothstep(0.0040, 0.0150, z)
+    skin = true_skin(loft)
+    for sx in (1, -1):
+        x = skin(sx, gape_y(z), z)
+        ok = ~np.isnan(x)
+        x = np.interp(z, z[ok], np.abs(x[ok]))
+        bill = np.interp(z, edge[:, 0], UP_WIDE.at(keys)[:, 0] * 0.91)
+        x = np.where(z > 0.0455, bill, np.maximum(x + 0.0002, bill * smoothstep(0.030, 0.036, z)))
+        x = gaussian_filter(x, 3.0, mode="nearest")
+        x = x - 0.0026 * (1 - smoothstep(-0.0085, 0.010, z)) - 0.0030 * front
+        line = np.stack([x * sx, gape_y(z), z], 1)
+        out = np.array((sx, 0.0, 0.0))
+        for lift, rad, tone in ((0.0017, 0.0020, 1.0), (-0.0017, 0.0023, 0.92)):
+            path = line.copy()
+            path[:, 1] += lift * (0.10 + 0.90 * slit)         # the two lips run together at the corner
+            grain = 1 + 0.14 * noise(path, 0.0013, 5) + 0.12 * noise(path, 0.005, 6)
+            col = lin(168, 150, 116) * (1 - back[:, None]) + lin(208, 170, 68) * tone * back[:, None]
+            tube(b, loft.to_world(path), rad * (0.12 + 0.88 * back) * (1 - 0.35 * front), col * grain[:, None], n=14, squash=0.42, up=loft.R[1])
+        open_ = z > 0.0040
+        tube(b, loft.to_world((line + out * 0.0005)[open_]), 0.00062 * np.maximum(slit[open_], 0.05), lin(58, 38, 22), n=8,
+             up=loft.R[1])
 
 
 # ------------------------------------------------------------------ feet
@@ -250,39 +292,46 @@ def scale_maps(size=512, cells=(9, 12), seed=7):
     return albedo, normal
 
 
+PLATES = 7  # across the top of a toe, to each turn of the texture
+
+
 def toe_maps(size=512):
     """Once round the limb: plates across the top (u = 0.25), small round scales elsewhere."""
-    small_a, _ = scale_maps(size, cells=(30, 22), seed=9)
+    small_a, _ = scale_maps(size, cells=(22, 16), seed=9)
     small = (small_a[..., 0] / 255.0) ** 1.6
     v, u = (np.mgrid[0:size, 0:size] + 0.5) / size
     top = smoothstep(0.09, 0.14, u) * smoothstep(0.41, 0.36, u)
-    phase = v * 12 + 0.9 * (u - 0.25) ** 2 * 12 + 0.04 * np.sin(u * 40)
+    # broad plates, each rising toward its free edge and lapping the next
+    phase = v * PLATES + 3.0 * (u - 0.25) ** 2 * PLATES / 8 + 0.06 * np.sin(u * 40)
     frac = phase - np.floor(phase)
-    plate = np.clip(np.sin(np.pi * frac), 0, 1) ** 0.35
-    height = small * (1 - top) + (0.45 + 0.55 * plate) * top
+    plate = (0.35 + 0.65 * frac ** 0.8) * smoothstep(1.0, 0.90, frac) * smoothstep(0.0, 0.06, frac + 0.02)
+    height = small * 0.8 * (1 - top) + (0.25 + 0.85 * plate) * top
     gy, gx = np.gradient(height)
-    n = norm(np.stack([-gx * 7, -gy * 7, np.ones_like(gx)], -1))
+    n = norm(np.stack([-gx * 13, -gy * 13, np.ones_like(gx)], -1))
     normal = ((n * 0.5 + 0.5) * 255 + 0.5).astype(np.uint8)
     rng = np.random.default_rng(2)
     mottle = gaussian_filter(rng.standard_normal((size, size)), 9, mode="wrap")
-    shade = np.clip((0.70 + 0.30 * height) * (1 + 0.9 * mottle), 0, 1)
+    shade = np.clip((0.42 + 0.58 * np.clip(height, 0, 1)) * (1 + 1.3 * mottle), 0, 1)
     albedo = (linear_to_srgb(np.repeat(shade[..., None], 3, 2)) * 255 + 0.5).astype(np.uint8)
     return albedo, normal
 
 
-def _resample(path, radii, n=44, knuckles=0.13, joints=3):
+def _resample(path, radii, n=44, knuckles=0.13, joints=3, plates=None):
     d = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
     s = np.linspace(0, d[-1], n)
     p = Curve(path, d / d[-1]).at(s / d[-1])
     r = np.interp(s, d, radii)
     r = r * (1 + knuckles * np.cos(s / d[-1] * np.pi * 2 * joints) ** 4)
+    if plates:  # the plates stand up off the toe as well as shading it
+        f = s / plates - np.floor(s / plates)
+        r = r * (1 + 0.055 * (f - 0.5) * smoothstep(1.0, 0.88, f))
     return p, r
 
 
 def feet(stance=((0.047, 0.030, 0.000, 0.0), (-0.047, 0.030, 0.004, 0.0)), tuck=False):
     """-> skin (toes and tarsi), talons. stance: x, y, z, yaw of each foot."""
     skin, claws = Builder(), Builder()
-    yellow = lin(208, 163, 44)
+    yellow = lin(222, 182, 74)
     for k, (fx, fy, fz, fyaw) in enumerate(stance):
         sx = 1 if fx > 0 else -1
         F0 = np.array((fx, fy, fz))
@@ -309,8 +358,9 @@ def feet(stance=((0.047, 0.030, 0.000, 0.0), (-0.047, 0.030, 0.004, 0.0)), tuck=
                 fwd = norm(pts[-1] - pts[-2])
             else:
                 pts = np.array([F0 + fwd * f + (0, h, 0) for f, h in reach])
-            p, r = _resample(np.vstack([pts, pts[-1] + fwd * 0.0035]), list(radii) + [radii[-1] * 0.62], knuckles=0.075, joints=len(reach) - 1)
-            tube(skin, p, r, yellow * (1.0 + 0.1 * noise(p, 0.01, 2))[:, None], n=18, uv_scale=(1.0, 1.0 / 0.028))
+            p, r = _resample(np.vstack([pts, pts[-1] + fwd * 0.0035]), list(radii) + [radii[-1] * 0.62], knuckles=0.075, joints=len(reach) - 1, n=110,
+                             plates=0.028 / PLATES)
+            tube(skin, p, r, yellow * (1.0 + 0.1 * noise(p, 0.01, 2))[:, None], n=24, uv_scale=(1.0, 1.0 / 0.028))
             end, rad = pts[-1], radii[-1]
             L = 0.027 * claw
             arc = np.array([end - fwd * 0.003 + (0, 0.0008, 0), end + fwd * L * 0.40 + (0, 0.0026, 0),

@@ -4,7 +4,8 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy.interpolate import PchipInterpolator
+from scipy.interpolate import CubicSpline, PchipInterpolator
+from scipy.ndimage import gaussian_filter1d
 from scipy.spatial.transform import Rotation
 
 import flight as FL
@@ -31,6 +32,15 @@ def ease(a, b, t):
     return float(smoothstep(a, b, t))
 
 
+def path(times, values, soft=0.075):
+    """A curve through the key poses with the corners taken off: `soft` seconds of rounding, speed kept at the ends."""
+    f = PchipInterpolator(times, values)
+    t0, t1, dt = times[0], times[-1], 1 / 240
+    t = np.arange(t0 - 0.6, t1 + 0.6, dt)
+    v = f(np.clip(t, t0, t1)) + np.minimum(t - t0, 0) * f(t0, 1) + np.maximum(t - t1, 0) * f(t1, 1)
+    return CubicSpline(t, gaussian_filter1d(v, soft / dt, mode="nearest"))
+
+
 class Takeoff:
     def __init__(self, Rf, Tf):
         self.Rf, self.Tf = Rf, Tf
@@ -38,16 +48,17 @@ class Takeoff:
         v = Rotation.from_matrix(Rf[0]).as_rotvec()
         self.tip = -math.degrees(v[0])  # nose up, as perched
         t = [k[0] for k in TRUNK]
-        self.angle = PchipInterpolator(t, [self.tip if k[1] is None else k[1] for k in TRUNK])
-        self.rise = PchipInterpolator(t, [k[2] for k in TRUNK])
-        self.run = PchipInterpolator(t, [k[3] for k in TRUNK])
+        self.angle = path(t, [self.tip if k[1] is None else k[1] for k in TRUNK])
+        self.rise = path(t, [k[2] for k in TRUNK])
+        self.run = path(t, [k[3] for k in TRUNK])
         # the wingbeat's phase: slower, deeper strokes while climbing out
         self.ts = np.linspace(UNFOLD, LENGTH + 0.5, 600)
-        period = 0.70 - 0.08 * smoothstep(2.6, 3.8, self.ts)
-        self.phases = np.r_[0.0, np.cumsum(np.diff(self.ts) / period[:-1])]
+        period = 0.70 - 0.08 * smoothstep(2.6, 3.8, self.ts) + 0.025 * np.sin(2.9 * self.ts + 0.4)   # no metronome
+        begin = smoothstep(UNFOLD - 0.02, UNFOLD + 0.20, self.ts)     # out of the raised wing the first stroke gathers speed
+        self.phases = np.r_[0.0, np.cumsum(np.diff(self.ts) * (begin / period)[:-1])]
 
     def amplitude(self, t):
-        return 1.0 + 0.26 * (1 - ease(2.7, 3.9, t))
+        return 1.0 + 0.26 * (1 - ease(2.7, 3.9, t)) + 0.05 * math.sin(3.7 * t + 1.0) * ease(1.9, 2.6, t)
 
     def stroke(self, t):
         pose = FL.beat(float(np.interp(t, self.ts, self.phases)))
@@ -133,11 +144,12 @@ class Takeoff:
         tuck = ease(2.10, 2.85, t)
         R_lift, p_lift = self.root(LEAP)
         for thigh, foot in LEGS:
-            if t < LEAP:
-                R[foot], T[foot] = self.planted(foot, R_root, p_root)
-            else:
-                held_R, held_T = self.planted(foot, R_lift, p_lift)
-                R[foot], T[foot] = slerp(held_R, np.eye(3), tuck), held_T * (1 - tuck)
+            held_R, held_T = self.planted(foot, R_lift, p_lift)
+            off = ease(LEAP - 0.05, LEAP + 0.11, t)                  # peeled off the rock, not switched off it
+            if off < 1:
+                on_R, on_T = self.planted(foot, R_root, p_root)
+                held_R, held_T = slerp(on_R, held_R, off), on_T * (1 - off) + held_T * off
+            R[foot], T[foot] = slerp(held_R, np.eye(3), tuck), held_T * (1 - tuck)
             self.thigh(R, T, R_root, p_root, thigh, foot, tuck)
 
         mu = dict(wing=1 - ease(0.98, 1.24, t), hand=1 - ease(1.14, 1.40, t), body=1 - ease(1.05, 1.90, t),

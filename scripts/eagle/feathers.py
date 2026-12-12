@@ -22,7 +22,7 @@ SPEC = dict(
     covert=dict(aspect=2.6, barbs=90, rag=0.13, split=0.070, shaft=0.050),
     contour=dict(aspect=2.8, barbs=64, rag=0.26, split=0.16, shaft=0.045),
     contour2=dict(aspect=2.8, barbs=58, rag=0.32, split=0.20, shaft=0.040),
-    hackle=dict(aspect=4.5, barbs=52, rag=0.30, split=0.14, shaft=0.085),
+    hackle=dict(aspect=4.5, barbs=52, rag=0.44, split=0.22, shaft=0.070),
     fluff=dict(aspect=2.4, barbs=46, rag=0.45, split=0.30, shaft=0.030),
 )
 
@@ -132,13 +132,13 @@ def paint_tile(kind, seed):
         shaft_tone = 0.22
     elif kind in ("contour", "contour2"):
         margin = np.maximum(smoothstep(0.40, 0.95, rel), smoothstep(0.78, 0.96, U))
-        m *= 0.62 + 0.42 * margin
+        m *= 0.52 + 0.52 * margin
         m *= 0.55 + 0.45 * smoothstep(0.1, 0.45, U)
         shaft_tone = 0.40 if kind == "contour" else 1.35
     elif kind == "hackle":
-        m *= 0.78 + 0.28 * smoothstep(0.15, 0.7, rel)
-        m *= 0.80 + 0.20 * smoothstep(0.0, 0.5, U)
-        shaft_tone = 0.60
+        m *= 0.76 + 0.26 * smoothstep(0.15, 0.7, rel)
+        m *= 0.42 + 0.58 * smoothstep(0.10, 0.88, U)  # dark at the root, bleached at the tip
+        shaft_tone = 0.50
     else:
         m *= 0.7 + 0.3 * smoothstep(0.1, 0.8, U)
         shaft_tone = 0.8
