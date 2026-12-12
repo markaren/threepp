@@ -682,6 +682,24 @@ GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const Pro
     vertexShader = unrollLoops(vertexShader);
     fragmentShader = unrollLoops(fragmentShader);
 
+    // The material's own shader to the end, and then the label where its colour
+    // would go. Nothing reads the colour any more but for how much it covers, so
+    // the compiler drops the rest of the shading.
+    const bool labels = parameters->labels && !parameters->isRawShaderMaterial;
+    if (labels) {
+
+        fragmentShader = "uniform vec4 labelColor;\n"
+                         "uniform float labelCutoff;\n"
+                         "#define main shadeSurface\n" +
+                         fragmentShader +
+                         "\n#undef main\n"
+                         "void main() {\n"
+                         "	shadeSurface();\n"
+                         "	if ( pc_fragColor.a < labelCutoff ) discard;\n"
+                         "	label = labelColor;\n"
+                         "}\n";
+    }
+
     std::string glslVersion{"330 core"};
 #ifdef __EMSCRIPTEN__
     glslVersion = "300 es";
@@ -705,7 +723,7 @@ GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const Pro
             std::vector<std::string> v{
                     "#version " + glslVersion + "\n",
                     "#define varying in",
-                    "out highp vec4 pc_fragColor;",
+                    labels ? "out highp vec4 label;\nvec4 pc_fragColor;" : "out highp vec4 pc_fragColor;",
                     "#define gl_FragColor pc_fragColor",
                     //                    ( parameters->glslVersion == GLSL3 ) ? "" : "out highp vec4 pc_fragColor;",
                     //                    ( parameters->glslVersion == GLSL3 ) ? "" : "#define gl_FragColor pc_fragColor",

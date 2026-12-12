@@ -1,7 +1,7 @@
 """threepp.vision.labels: boxes from an id image are exact (x1/y1 exclusive, id 0 skipped,
 class by majority, min_pixels), the YOLO and COCO writers produce the documented numbers,
-DatasetWriter lays out an Ultralytics dataset, and (Vulkan) boxes read from a rendered box
-and sphere agree with their analytic projection to within 1 px."""
+DatasetWriter lays out an Ultralytics dataset, and boxes read from a rendered box and sphere
+agree with their analytic projection to within 1 px, on either renderer."""
 import json
 
 import numpy as np
@@ -78,18 +78,18 @@ def test_dataset_writer(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# Rendered (Vulkan)
+# Rendered
 # --------------------------------------------------------------------------- #
 
 W, H = 640, 480
 
 
-@pytest.fixture(scope="module")
-def vk():
-    if not tp.HAS_VULKAN:
+@pytest.fixture(scope="module", params=["gl", "vulkan"])
+def renderer(request):
+    if request.param == "vulkan" and not tp.HAS_VULKAN:
         pytest.skip("built without the Vulkan backend")
     canvas = tp.Canvas("vision-labels", width=W, height=H, headless=True, vsync=False)
-    yield tp.VulkanRenderer(canvas)
+    yield (tp.VulkanRenderer if request.param == "vulkan" else tp.GLRenderer)(canvas)
 
 
 def labelled_scene():
@@ -133,15 +133,16 @@ def _analytic_box(cam, K, pts_local, mesh):
     return u.min(), v.min(), u.max(), v.max()
 
 
-def test_rendered_boxes_match_projection(vk):
+def test_rendered_boxes_match_projection(renderer):
     scene, cam, objs = labelled_scene()
     for i, (mesh, c) in enumerate(objs):
-        vk.set_instance_id(mesh, 10 + i)
-        vk.set_class_id(mesh, c)
-    out = vk.read_aovs_typed(scene, cam, ["instance_ids"])
+        renderer.set_instance_id(mesh, 10 + i)
+        renderer.set_class_id(mesh, c)
+    out = renderer.read_aovs_typed(scene, cam, ["rgb", "instance_ids"])
     ids = out["instance_ids"]
-    cls = vk.read_class_ids(scene, cam)
-    K = vk.camera_intrinsics
+    assert out["rgb"].shape == (H, W, 3) and ids.shape == (H, W) and ids.dtype == np.uint32
+    cls = renderer.read_class_ids(scene, cam)
+    K = renderer.camera_intrinsics
     boxes = {b.id: b for b in L.instance_boxes(ids, cls)}
     assert sorted(boxes) == [10, 11, 12]
     assert [boxes[i].cls for i in (10, 11, 12)] == [1, 2, 2]
@@ -155,3 +156,17 @@ def test_rendered_boxes_match_projection(vk):
         b = boxes[iid]
         err = np.array([b.x0 - u0, b.y0 - v0, b.x1 - u1, b.y1 - v1])
         assert np.abs(err).max() <= 1.0, (iid, err)
+
+
+def test_gl_labels_at_a_size_of_their_own():
+    canvas = tp.Canvas("vision-labels-size", width=64, height=48, headless=True, vsync=False)
+    gl = tp.GLRenderer(canvas)
+    scene, cam, objs = labelled_scene()
+    ids = gl.read_instance_ids(scene, cam, 320, 240)
+    assert ids.shape == (240, 320)
+    # Ids of their own: one each, the same the next time.
+    assert len(np.unique(ids)) == 4
+    assert (gl.read_instance_ids(scene, cam, 320, 240) == ids).all()
+    assert gl.read_instance_ids(scene, cam).shape == (48, 64)
+    with pytest.raises(ValueError, match="instance_ids"):
+        gl.read_aovs_typed(scene, cam, ["depth"])

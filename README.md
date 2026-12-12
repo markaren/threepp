@@ -53,8 +53,9 @@ controls, material fixes, the newer post-processing passes).
 
 **Simulation and perception**
 
-* Ground-truth labels from the G-buffer (Vulkan): metric depth, stable instance ids, semantic
-  classes, normals and motion; `addView` renders a whole camera rig from one scene build
+* Ground-truth labels: stable instance ids and semantic classes per pixel on both backends
+  (`readLabels`), through the same lens as the picture, and metric depth, normals and motion from
+  the G-buffer (Vulkan); `addView` renders a whole camera rig from one scene build
 * Simulated sensors: lidar (VLP-16, HDL-32E, OS1-64, OS0-128 patterns), imaging sonar (Vulkan),
   depth, colour and event cameras, IMU, joint encoders, contact and force/torque. Seeded and
   sim-clock stamped: drive `setSimTime` from the same clock and a frame replays bit for bit

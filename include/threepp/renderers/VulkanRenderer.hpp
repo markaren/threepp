@@ -503,8 +503,11 @@ namespace threepp {
         // effect on the next render. instanceId is clamped to [0, 2^31-1] (the
         // lidar reports the same id as int32), classId clamped to [0, 255]. Keyed by Object3D::id, so calling before the
         // object is added to the scene is fine.
-        void setObjectInstanceId(const Object3D& obj, uint32_t instanceId);
-        void setObjectClassId(const Object3D& obj, uint32_t classId);
+        void setObjectInstanceId(const Object3D& obj, uint32_t instanceId) override;
+        void setObjectClassId(const Object3D& obj, uint32_t classId) override;
+        // Both, decoded from the Ids AOV of the last frame (the primary view's,
+        // whatever scene and camera are passed).
+        bool readLabels(Object3D& scene, Camera& camera, LabelImage& out) override;
 
         // ── An emissive that glows but is not a light ─────────────────────
         // By default every emissive mesh is also a light: its triangles join

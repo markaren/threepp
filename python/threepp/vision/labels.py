@@ -1,6 +1,6 @@
 """Detection labels from the renderer's id images: boxes, masks, YOLO and COCO files.
 
-The Vulkan renderer writes, for every pixel, which object it shows:
+Both renderers can say, for every pixel, which object it shows:
 
 * ``renderer.read_instance_ids(scene, camera)`` -> (H, W) uint32. 0 = sky / nothing hit;
   every other value is a STABLE per-object id (the same object keeps its id across frames).

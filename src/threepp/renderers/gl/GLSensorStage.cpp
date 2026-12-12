@@ -561,6 +561,13 @@ bool GLSensorStage::rigWanted(const Camera& camera) const {
            camera.projectionMatrix.elements[11] != 0.f;
 }
 
+lensrig::Frame GLSensorStage::rigLayout() const {
+
+    auto layout = rigLayout_;
+    layout.faceMask = rigMask_;
+    return layout;
+}
+
 std::vector<GLSensorStage::RigFace> GLSensorStage::prepareRig(Camera& camera, const float normK[4], int width, int height) {
 
     std::vector<RigFace> out;

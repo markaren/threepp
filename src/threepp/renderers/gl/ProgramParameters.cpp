@@ -417,6 +417,7 @@ std::string ProgramParameters::hash() const {
 
     s << std::to_string(sizeAttenuation) << '\n';
     s << std::to_string(logarithmicDepthBuffer) << '\n';
+    s << std::to_string(labels) << '\n';
 
     s << std::to_string(morphTargets) << '\n';
     s << std::to_string(morphNormals) << '\n';

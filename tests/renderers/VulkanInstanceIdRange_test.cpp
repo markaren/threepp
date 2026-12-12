@@ -123,6 +123,15 @@ int main() {
     int w = 0, h = 0, bpp = 0;
     const bool gotIds = renderer.readGBufferAOV(VulkanRenderer::GBufferAOV::Ids, ids, w, h, bpp);
     check("ids AOV readback is 4x uint32", gotIds && w == kW && h == kH && bpp == 16);
+    Renderer::LabelImage labels;
+    const bool gotLabels = renderer.readLabels(scene, camera, labels);
+    bool sameLabels = gotIds && gotLabels && labels.width == w && labels.height == h;
+    for (size_t i = 0; sameLabels && i < labels.instanceIds.size(); ++i) {
+        uint32_t texel[4];
+        std::memcpy(texel, ids.data() + i * 16, 16);
+        sameLabels = labels.instanceIds[i] == texel[1] && labels.classIds[i] == ((texel[2] >> 8) & 0xFFu);
+    }
+    check("readLabels is the ids AOV's instance and class", sameLabels);
     if (gotIds && w == kW && h == kH && bpp == 16) {
         uint32_t px4[4];
         std::memcpy(px4, ids.data() + (static_cast<size_t>(kH / 2) * kW + kW / 2) * 16u, sizeof(px4));

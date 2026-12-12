@@ -130,6 +130,27 @@ namespace threepp {
         [[nodiscard]] Vector3 envSunDirection() const override;
         [[nodiscard]] Vector3 envSunColor() const override;
 
+        // --- Labels (see Renderer) ---
+
+        void setObjectInstanceId(const Object3D& object, std::uint32_t instanceId) override;
+        void setObjectClassId(const Object3D& object, std::uint32_t classId) override;
+
+        // Draws the scene once more, every mesh by its own material's shader with
+        // the label in place of the colour: what a cutout, a skin, the wind, a
+        // clipping plane or a custom shader does to the picture it does to the
+        // labels. A blended surface has the pixels its texture covers at least
+        // half. The image has the size of the current viewport, one sample a
+        // pixel, at its centre. Into the default framebuffer it goes through the
+        // lens set on the renderer like the picture does, nearest sampled.
+        //
+        // Objects' onBeforeRender is not called, and the sea of an Ocean and the
+        // animation stand as the last render() left them. A mesh with a
+        // RawShaderMaterial is labelled by its bare geometry.
+        bool readLabels(Object3D& scene, Camera& camera, LabelImage& out) override;
+        // The same at a size of your choosing, without a lens: a camera on the
+        // side, as helpers/CameraSensor renders one.
+        bool readLabels(Object3D& scene, Camera& camera, int width, int height, LabelImage& out);
+
         // --- Additional GLRenderer-specific methods ---
 
         void getDrawingBufferSize(Vector2& target) const;
@@ -208,7 +229,8 @@ namespace threepp {
         //     the shadow maps are rendered once per frame. setLensOverscan is
         //     ignored for the fisheye, as on Vulkan, and cameraIntrinsics()
         //     reports the camera's own pinhole.
-        //   * No rolling shutter (GL has no motion vectors) and no AOVs/labels.
+        //   * No rolling shutter (GL has no motion vectors), and of the AOVs only the
+        //     labels (readLabels).
         //   * No physical-camera exposure on GL: ISO gain is 1 and dark current
         //     integrates over Vulkan's default 1/125 s shutter.
         //   * An OrthographicCamera has no lens: only the noise applies to it,

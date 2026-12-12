@@ -3915,6 +3915,18 @@ class GLRenderer:
         """
     def gl_buffer_id(self, geometry: BufferGeometry, attribute: str) -> typing.Any:
         ...
+    def read_aovs_typed(self, scene: Object3D, camera: Camera, aovs: collections.abc.Sequence[str] = ['rgb', 'instance_ids', 'class_ids']) -> dict:
+        """
+        Render once and read the picture and its labels: rgb (H, W, 3) uint8, instance_ids and class_ids (H, W) uint32, the top row first. The labels share one extra pass. As VulkanRenderer.read_aovs_typed(), which also has depth, normals, motion and albedo.
+        """
+    def read_class_ids(self, scene: Object3D, camera: Camera, width: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsInt | typing.SupportsIndex = 0) -> numpy.typing.NDArray[numpy.uint32]:
+        """
+        Semantic class ids as (H, W) uint32 (0..255; 0 = unset), drawn as read_instance_ids() draws those. Both at once: read_aovs_typed().
+        """
+    def read_instance_ids(self, scene: Object3D, camera: Camera, width: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsInt | typing.SupportsIndex = 0) -> numpy.typing.NDArray[numpy.uint32]:
+        """
+        Per-pixel instance ids as (H, W) uint32, the top row first: the id of the mesh a pixel shows, 0 = sky / nothing there. An object keeps its id across frames; override it with set_instance_id(). Draws the scene once for it, by the objects' own shaders, so cutouts, skinning, wind and clipping are as in the picture, and leaves the picture on screen as it is. Lines, points, sprites, particles and splats have no ids: a pixel of theirs has that of what is behind. The size is the viewport's, seen through the renderer's lens; with width and height it is theirs, a plain pinhole (for a CameraSensor's image, say).
+        """
     def read_pixels(self, flip: bool = True, deferred: bool = False) -> numpy.typing.NDArray[numpy.uint8] | None:
         """
         The current framebuffer as an (H, W, 3) uint8 array. deferred=True queues the read and returns the frame the previous deferred call queued (None the first time), so the GPU keeps drawing while Python works on the frame before; flush_pixels() returns the one still queued after the last render.
@@ -3931,8 +3943,16 @@ class GLRenderer:
         """
         Lateral (transverse) chromatic aberration: the red / blue image is magnified about the principal point by (1 + red) / (1 + blue) relative to green; typical lenses sit around +-0.001..0.004. Composes with the lens distortion. Green is untouched (bit-identical). Default off.
         """
+    def set_class_id(self, object: Object3D, class_id: typing.SupportsInt | typing.SupportsIndex) -> None:
+        """
+        Tag an object with a semantic class id (0..255) for read_class_ids(). Objects sharing a class id share a semantic label.
+        """
     def set_clear_color(self, color: Color, alpha: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         ...
+    def set_instance_id(self, object: Object3D, instance_id: typing.SupportsInt | typing.SupportsIndex) -> None:
+        """
+        Give an object an instance id of your choosing, up to 2**31 - 1, in place of the one it gets by itself. Objects given the same id are one instance.
+        """
     def set_lens_distortion(self, model: str = 'none', k1: typing.SupportsFloat | typing.SupportsIndex = 0.0, k2: typing.SupportsFloat | typing.SupportsIndex = 0.0, k3: typing.SupportsFloat | typing.SupportsIndex = 0.0, k4: typing.SupportsFloat | typing.SupportsIndex = 0.0, p1: typing.SupportsFloat | typing.SupportsIndex = 0.0, p2: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
         OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's (k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). Applied to renders into the screen (the default framebuffer), as the last step of the frame; render targets are untouched. 'fisheye' on a PerspectiveCamera renders the camera's own pinhole plus up to four side views (as on Vulkan), so the lens sees past 90 degrees off axis at full resolution; each side view in use is one more scene render (1.7x to 2.5x the pixels of a plain frame). Default 'none' (pinhole, zero cost).

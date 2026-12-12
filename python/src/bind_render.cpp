@@ -66,6 +66,28 @@ namespace threepp_py {
         return arr;
     }
 
+    // Renderer::readLabels as two (H, W) uint32 arrays, rows from the top.
+    struct LabelArrays {
+        py::array_t<uint32_t> instances, classes;
+    };
+    static LabelArrays gl_labels(GLRenderer& r, Object3D& scene, Camera& camera, int width, int height) {
+        Renderer::LabelImage labels;
+        {
+            py::gil_scoped_release release;
+            if (width > 0 || height > 0) {
+                r.readLabels(scene, camera, width, height, labels);
+            } else {
+                r.readLabels(scene, camera, labels);
+            }
+        }
+        const auto array = [&](const std::vector<uint32_t>& from) {
+            py::array_t<uint32_t> to({static_cast<py::ssize_t>(labels.height), static_cast<py::ssize_t>(labels.width)});
+            std::memcpy(to.mutable_data(), from.data(), from.size() * sizeof(uint32_t));
+            return to;
+        };
+        return {array(labels.instanceIds), array(labels.classIds)};
+    }
+
     // read_pixels()/flush_pixels(): an (H, W, 3) uint8 array, or None when a deferred
     // read has nothing queued yet.
     using PyPixels = py::typing::Optional<py::array_t<uint8_t>>;
@@ -951,6 +973,69 @@ namespace threepp_py {
                     return PyPixels(rgb_to_array(px.rgb, px.width, px.height, flip));
                 }, py::arg("flip") = true,
                    "The frame a deferred read_pixels() still has queued, or None.")
+                // Labels, under the names VulkanRenderer has for them, so a dataset
+                // script runs on either (GLRenderer::readLabels).
+                .def("set_instance_id", [](GLRenderer& r, const Object3D& o, uint32_t id) { r.setObjectInstanceId(o, id); },
+                     py::arg("object"), py::arg("instance_id"),
+                     "Give an object an instance id of your choosing, up to 2**31 - 1, in place of "
+                     "the one it gets by itself. Objects given the same id are one instance.")
+                .def("set_class_id", [](GLRenderer& r, const Object3D& o, uint32_t id) { r.setObjectClassId(o, id); },
+                     py::arg("object"), py::arg("class_id"),
+                     "Tag an object with a semantic class id (0..255) for read_class_ids(). "
+                     "Objects sharing a class id share a semantic label.")
+                .def("read_instance_ids", [](GLRenderer& r, Object3D& scene, Camera& camera, int width, int height) {
+                         return gl_labels(r, scene, camera, width, height).instances;
+                     }, py::arg("scene"), py::arg("camera"), py::arg("width") = 0, py::arg("height") = 0,
+                     "Per-pixel instance ids as (H, W) uint32, the top row first: the id of the mesh "
+                     "a pixel shows, 0 = sky / nothing there. An object keeps its id across frames; "
+                     "override it with set_instance_id(). Draws the scene once for it, by the objects' "
+                     "own shaders, so cutouts, skinning, wind and clipping are as in the picture, and "
+                     "leaves the picture on screen as it is. Lines, points, sprites, particles and "
+                     "splats have no ids: a pixel of theirs has that of what is behind. The size is "
+                     "the viewport's, seen through the renderer's lens; with width and height it is "
+                     "theirs, a plain pinhole (for a CameraSensor's image, say).")
+                .def("read_class_ids", [](GLRenderer& r, Object3D& scene, Camera& camera, int width, int height) {
+                         return gl_labels(r, scene, camera, width, height).classes;
+                     }, py::arg("scene"), py::arg("camera"), py::arg("width") = 0, py::arg("height") = 0,
+                     "Semantic class ids as (H, W) uint32 (0..255; 0 = unset), drawn as "
+                     "read_instance_ids() draws those. Both at once: read_aovs_typed().")
+                .def("read_aovs_typed", [](GLRenderer& r, Object3D& scene, Camera& camera, const std::vector<std::string>& aovs) {
+                         const auto isInstances = [](const std::string& n) { return n == "instance_ids" || n == "ids" || n == "segmentation"; };
+                         const auto isClasses = [](const std::string& n) { return n == "class_ids" || n == "class" || n == "semantic"; };
+                         const auto isPicture = [](const std::string& n) { return n == "rgb" || n == "shaded" || n == "color"; };
+                         for (const auto& n : aovs) {
+                             if (!isInstances(n) && !isClasses(n) && !isPicture(n)) {
+                                 throw std::invalid_argument("GLRenderer has no AOV '" + n + "': it has rgb, instance_ids and class_ids. "
+                                                             "Depth, normals, motion and albedo come from VulkanRenderer, and depth from "
+                                                             "a DepthSensor on either.");
+                             }
+                         }
+                         {
+                             py::gil_scoped_release release;
+                             r.render(scene, camera);
+                         }
+                         std::optional<LabelArrays> labels;
+                         py::dict out;
+                         for (const auto& n : aovs) {
+                             if (isPicture(n)) {
+                                 std::vector<unsigned char> buf;
+                                 {
+                                     py::gil_scoped_release release;
+                                     buf = r.readRGBPixels();
+                                 }
+                                 out[py::str(n)] = rgb_to_array(buf, r.size().width(), r.size().height(), true);
+                             } else {
+                                 if (!labels) labels = gl_labels(r, scene, camera, 0, 0);
+                                 out[py::str(n)] = isInstances(n) ? labels->instances : labels->classes;
+                             }
+                         }
+                         return out;
+                     }, py::arg("scene"), py::arg("camera"),
+                     py::arg("aovs") = std::vector<std::string>{"rgb", "instance_ids", "class_ids"},
+                     "Render once and read the picture and its labels: rgb (H, W, 3) uint8, "
+                     "instance_ids and class_ids (H, W) uint32, the top row first. The labels "
+                     "share one extra pass. As VulkanRenderer.read_aovs_typed(), which also has "
+                     "depth, normals, motion and albedo.")
                 .def("save_frame", [](GLRenderer& r, const std::filesystem::path& path) { r.writeFramebuffer(path); }, py::arg("path"))
                 // GL buffer object id (GLuint) backing a geometry attribute, or None
                 // until the first render uploads it. Exists for zero-copy CUDA/GL
@@ -973,7 +1058,7 @@ namespace threepp_py {
         // ---- GLRenderer: the image-space camera model ------------------------
         // The same API as tp.VulkanRenderer's (bind_sensor_camera.hpp), so a
         // vision script runs on either backend; the docstrings say where GL
-        // differs (no rolling shutter, no AOVs, the default framebuffer only).
+        // differs (no rolling shutter, of the AOVs only labels, the default framebuffer only).
         static const threepp::pybind::SensorCameraDocs kGLSensorDocs{
                 /*cameraIntrinsics*/
                 "Pinhole intrinsics of the last camera rendered to the screen, in drawing-buffer "

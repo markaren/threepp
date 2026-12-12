@@ -123,6 +123,8 @@ namespace threepp {
             bool sizeAttenuation{};
             bool logarithmicDepthBuffer{};
 
+            bool labels{};// writes its object's label in place of the colour (GLRenderer::readLabels)
+
             bool skinning{};
             size_t maxBones{};
             bool useVertexTexture{};

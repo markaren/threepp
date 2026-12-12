@@ -17,6 +17,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -132,6 +133,35 @@ namespace threepp {
         virtual void copyFramebufferToTexture(const Vector2& /*position*/, Texture& /*texture*/, int /*level*/ = 0) {}
 
         virtual void copyTextureToImage(Texture& /*texture*/) {}
+
+        // --- Labels: which object a pixel shows ---
+
+        // Instance and semantic segmentation of a frame, rows from the top.
+        struct LabelImage {
+            int width = 0;
+            int height = 0;
+            // One per pixel: the id of the object it shows, 0 where there is none.
+            std::vector<std::uint32_t> instanceIds;
+            // And that object's class, 0 where none was set.
+            std::vector<std::uint32_t> classIds;
+        };
+
+        // An object gets an id of its own when it is first drawn and keeps it.
+        // This gives it one of your choosing, up to 2^31 - 1; objects given the
+        // same one are one instance.
+        virtual void setObjectInstanceId(const Object3D& /*object*/, std::uint32_t /*instanceId*/) {}
+        // The object's semantic class, up to 255.
+        virtual void setObjectClassId(const Object3D& /*object*/, std::uint32_t /*classId*/) {}
+
+        // The labels of the frame render() drew last, which has to have been of
+        // this scene and camera. Meshes have labels, all the instances of an
+        // InstancedMesh the same one. A sky, lines, points, sprites, particles
+        // and splats have none: a pixel of theirs has the label of what is
+        // behind. A decal leaves its surface's. False when there is no frame.
+        //
+        // VulkanRenderer reads them from its G-buffer. GLRenderer draws the
+        // scene once more for them (GLRenderer::readLabels).
+        virtual bool readLabels(Object3D& /*scene*/, Camera& /*camera*/, LabelImage& /*out*/) { return false; }
 
         // --- HDRI sun (the one-sun policy) ---
 

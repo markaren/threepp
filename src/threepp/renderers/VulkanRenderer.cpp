@@ -2295,6 +2295,24 @@ namespace threepp {
         ++core()->drawFactsEpoch_;
     }
 
+    bool VulkanRenderer::readLabels(Object3D& /*scene*/, Camera& /*camera*/, LabelImage& out) {
+        out = {};
+        std::vector<uint8_t> raw;
+        int width = 0, height = 0, bytesPerPixel = 0;
+        if (!readGBufferAOV(GBufferAOV::Ids, raw, width, height, bytesPerPixel)) return false;
+        out.width  = width;
+        out.height = height;
+        const auto pixels = static_cast<size_t>(width) * height;
+        out.instanceIds.resize(pixels);
+        out.classIds.resize(pixels);
+        const auto* ids = reinterpret_cast<const uint32_t*>(raw.data());
+        for (size_t i = 0; i < pixels; ++i) {
+            out.instanceIds[i] = ids[i * 4 + 1];
+            out.classIds[i]    = (ids[i * 4 + 2] >> 8) & 0xFFu;
+        }
+        return true;
+    }
+
     void VulkanRenderer::setEmissiveCastsLight(const Object3D& obj, bool castsLight) {
         core()->setEmissiveCastsLight(obj, castsLight);
     }

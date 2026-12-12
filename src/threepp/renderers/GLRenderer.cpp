@@ -38,7 +38,9 @@
 #include "threepp/canvas/Monitor.hpp"
 #include "threepp/core/Clock.hpp"
 #include "threepp/lights/RectAreaLightUniformsLib.hpp"
+#include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/materials/RawShaderMaterial.hpp"
+#include "threepp/materials/ShadowMaterial.hpp"
 #include "threepp/postprocessing/Pass.hpp"
 
 #include "threepp/objects/GrassMesh.hpp"
@@ -52,14 +54,17 @@
 #include "threepp/objects/LineSegments.hpp"
 #include "threepp/objects/Ocean.hpp"
 #include "threepp/objects/ParticleField.hpp"
+#include "threepp/objects/ParticleSprites.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/objects/Sky.hpp"
+#include "threepp/objects/SplatCloud.hpp"
 #include "threepp/objects/Sprite.hpp"
 #include "threepp/objects/Water.hpp"
 
 #include "threepp/utils/ImageUtils.hpp"
 #include "threepp/utils/ScopeExit.hpp"
+#include "threepp/utils/ThreadPool.hpp"
 #include "threepp/utils/TypeCast.hpp"
 
 #ifndef __EMSCRIPTEN__
@@ -158,6 +163,39 @@ struct GLRenderer::Impl {
     std::optional<Color> skyAir_;
     PreethamSkyParams skyAirOf_;
     std::optional<bool> screenStencil_;// whether the default framebuffer carries one
+
+    // Objects by Object3D::id: the labels set on them, and the ones handed out.
+    std::unordered_map<unsigned int, std::uint32_t> instanceIds_;
+    std::unordered_map<unsigned int, std::uint32_t> classIds_;
+    std::unordered_map<unsigned int, std::uint32_t> ownInstanceIds_;
+    std::uint32_t nextInstanceId_ = 1;
+
+    // A render that draws labels: every object in its own number, from 1.
+    struct LabelPass {
+        std::vector<const Object3D*> objects;// label n is objects[n - 1]
+        std::unordered_map<const Object3D*, std::uint32_t> numbers;
+        std::unordered_map<const Object3D*, const Object3D*> standsFor;// what is drawn in an object's place
+        Vector4 color;
+        float cutoff = -1.f;
+    };
+    LabelPass* labelPass_ = nullptr;
+    std::unique_ptr<RenderTarget> labelTarget_;
+    std::shared_ptr<Material> bareMaterial_;// draws the label of a mesh whose shader cannot
+
+    // The numbers of a view's pixels, rows from the bottom, as GL reads them.
+    struct LabelNumbers {
+        std::vector<std::uint32_t> at;
+        int width = 0, height = 0;
+
+        // At a place in the image, (0, 0) its top left and (1, 1) its bottom right corner.
+        [[nodiscard]] std::uint32_t nearest(float u, float v) const {
+            const auto pixel = [](float at, int n) {
+                return static_cast<size_t>(std::clamp(std::isfinite(at) ? std::floor(at * static_cast<float>(n)) : 0.f, 0.f, static_cast<float>(n - 1)));
+            };
+            return at[(static_cast<size_t>(height - 1) - pixel(v, height)) * static_cast<size_t>(width) + pixel(u, width)];
+        }
+    };
+    LabelNumbers labelNumbers_;
 
     std::vector<gl::GLRenderList*> renderListStack;
     std::vector<RenderState*> renderStateStack;
@@ -406,6 +444,12 @@ struct GLRenderer::Impl {
 
     void render(Object3D* scene, Camera* camera) {
 
+        // One nested in a labels' render (a prefiltered environment's) draws colours.
+        LabelPass* const labelsOutside = labelPass_;
+        if (!renderListStack.empty()) labelPass_ = nullptr;
+        utils::ScopeExit leaveNested([this, labelsOutside] { labelPass_ = labelsOutside; });
+        LabelPass* const labels = labelPass_;
+
         // update scene graph
 
         if (auto _scene = scene->as<Scene>()) {
@@ -483,8 +527,18 @@ struct GLRenderer::Impl {
 
         projectObject(scene, camera, 0, scope.sortObjects);
 
+        // Numbered before they are sorted, so that no camera decides which
+        // object gets which id.
+        if (labels) {
+            for (const auto* list : {&currentRenderList->opaque, &currentRenderList->transmissive, &currentRenderList->transparent}) {
+                for (const auto* item : *list) {
+                    if (labelled(item->object, item->material)) labelOf(*labels, item->object);
+                }
+            }
+        }
+
         // Null when this render marches no media.
-        auto* volumes = volumes_.size() >= level && volumesInView(*volumes_[level - 1], scene, camera) ? volumes_[level - 1].get() : nullptr;
+        auto* volumes = !labels && volumes_.size() >= level && volumesInView(*volumes_[level - 1], scene, camera) ? volumes_[level - 1].get() : nullptr;
         if (volumes) {
             for (auto* layer : {&volumes->veil(), &volumes->glow()}) {
                 currentRenderList->push(layer, objects.update(layer), layer->material().get(), volumes->groupOrder(), volumes->z(), std::nullopt);
@@ -513,7 +567,7 @@ struct GLRenderer::Impl {
 
         auto& shadowsArray = currentRenderState->getShadowsArray();
 
-        {
+        if (!labels) {
             shadowPass_ = true;
             utils::ScopeExit leave([this] { shadowPass_ = false; });
             shadowMap.render(scope, shadowsArray, scene, camera);
@@ -529,6 +583,14 @@ struct GLRenderer::Impl {
         if (this->_info.autoReset) this->_info.reset();
 
         //
+
+        if (labels) {
+            for (const auto* list : {&currentRenderList->opaque, &currentRenderList->transmissive, &currentRenderList->transparent}) {
+                drawLabels(*labels, *list, scene, camera);
+            }
+            screenSpaceSprites_.clear();
+            return;
+        }
 
         background.render(*currentRenderList, scene);
 
@@ -590,6 +652,7 @@ struct GLRenderer::Impl {
         auto program = setProgram(camera, scene, geometry, material, object);
 
         state.setMaterial(material, frontFaceCW);
+        if (labelPass_) state.setBlending(Blending::None);
 
         //
 
@@ -733,19 +796,24 @@ struct GLRenderer::Impl {
                 // laid by the outermost render, and a mirror's render nested in
                 // that one draws it as it lies.
                 auto& standIn = gl::GLOcean::of(*ocean);
-                if (renderListStack.size() == 1 || !standIn.surface()) {
+                if ((renderListStack.size() == 1 && !labelPass_) || !standIn.surface()) {
                     const double pinned = scope.simTime();
                     const float time = pinned >= 0 ? static_cast<float>(pinned) : oceanClock_.getElapsedTime();
                     standIn.update(*ocean, *camera, time);
                     oceans_.push_back(&standIn);
                 }
+                if (labelPass_) labelPass_->standsFor[standIn.surface()] = ocean;
                 projectObject(standIn.surface(), camera, groupOrder, sortObjects);
 
             } else if (auto field = utils::typeCast<ParticleField>(object)) {
 
                 // Sprites write no depth, so what is drawn after them covers
                 // them: they go last among the transparent objects.
-                if (gl::GLParticleField::draws(*field)) {
+                if (labelPass_) {
+
+                    // Particles have none.
+
+                } else if (gl::GLParticleField::draws(*field)) {
                     auto& standIn = gl::GLParticleField::of(*field);
                     standIn.update(*field);
                     if (field->billboardRepr().lit) litParticles_.push_back(&standIn);
@@ -1201,6 +1269,202 @@ struct GLRenderer::Impl {
         }
     }
 
+    std::uint32_t instanceIdOf(const Object3D& object) {
+
+        if (const auto given = instanceIds_.find(object.id); given != instanceIds_.end()) return given->second;
+        const auto [own, first] = ownInstanceIds_.try_emplace(object.id, nextInstanceId_);
+        if (first && nextInstanceId_ < kMaxInstanceId) ++nextInstanceId_;
+        return own->second;
+    }
+    static constexpr std::uint32_t kMaxInstanceId = 0x7FFFFFFFu;
+
+    // Whether a drawn object has a label (Renderer::readLabels).
+    static bool labelled(Object3D* object, const Material* material) {
+
+        if (!utils::typeCast<Mesh>(object) || utils::typeCast<Sky>(object) || utils::typeCast<SplatCloud>(object)) return false;
+        if (material->name == kParticleMaterialName || material->is<ShadowMaterial>()) return false;
+        // A decal, by the signature the Vulkan renderer knows one by.
+        if (material->transparent && !material->depthWrite && material->polygonOffset) return false;
+        return !material->transparent || material->opacity > 0.01f;
+    }
+
+    static std::uint32_t labelOf(LabelPass& labels, Object3D* object) {
+
+        const auto it = labels.standsFor.find(object);
+        const Object3D* owner = it == labels.standsFor.end() ? object : it->second;
+        const auto [number, first] = labels.numbers.try_emplace(owner, static_cast<std::uint32_t>(labels.objects.size()) + 1u);
+        if (first) labels.objects.push_back(owner);
+        return number->second;
+    }
+
+    void drawLabels(LabelPass& labels, const std::vector<RenderItem*>& list, Object3D* scene, Camera* camera) {
+
+        for (const auto* item : list) {
+
+            auto* object = item->object;
+            auto* material = item->material;
+            if (!labelled(object, material)) continue;
+
+            const auto number = labelOf(labels, object);
+            const auto byte = [number](unsigned shift) { return static_cast<float>((number >> shift) & 255u) / 255.f; };
+            labels.color.set(byte(0), byte(8), byte(16), byte(24));
+            labels.cutoff = material->transparent ? 0.5f * material->opacity : -1.f;
+
+            if (material->is<RawShaderMaterial>()) {
+                if (!bareMaterial_) bareMaterial_ = MeshBasicMaterial::create();
+                bareMaterial_->side = material->side;
+                labels.cutoff = -1.f;
+                material = bareMaterial_.get();
+            }
+            object->modelViewMatrix.multiplyMatrices(camera->matrixWorldInverse, *object->matrixWorld);
+            object->normalMatrix.getNormalMatrix(object->modelViewMatrix);
+            renderBufferDirect(camera, scene, item->geometry, material, object, item->group);
+        }
+    }
+
+    // Renders the labels of a view at a size, and adds its objects to `labels`.
+    void labelNumbers(LabelPass& labels, Object3D* scene, Camera* camera, int width, int height, LabelNumbers& numbers) {
+
+        const auto w = static_cast<unsigned int>(width), h = static_cast<unsigned int>(height);
+        if (!labelTarget_) {
+            RenderTarget::Options options;
+            options.minFilter = options.magFilter = Filter::Nearest;
+            options.stencilBuffer = true;// a material may test it
+            labelTarget_ = RenderTarget::create(w, h, options);
+        } else if (labelTarget_->width != w || labelTarget_->height != h) {
+            labelTarget_->setSize(w, h);
+        }
+        setRenderTarget(labelTarget_.get(), 0, 0);
+        state.colorBuffer.setMask(true);
+        state.depthBuffer.setMask(true);
+        state.stencilBuffer.setMask(0xffffffff);
+        state.colorBuffer.setClear(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+
+        labelPass_ = &labels;
+        utils::ScopeExit leave([this] { labelPass_ = nullptr; });
+        render(scene, camera);
+
+        // Red is the lowest byte of the number, and of a texel in memory.
+        numbers.width = width;
+        numbers.height = height;
+        numbers.at.resize(static_cast<size_t>(width) * height);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, numbers.at.data());
+    }
+
+    bool readLabels(Object3D* scene, Camera* camera, std::optional<std::pair<int, int>> size, LabelImage& out) {
+
+        auto* frame = _currentRenderTarget;
+        const int face = _currentActiveCubeFace;
+        const int level = _currentActiveMipmapLevel;
+        const int width = size ? size->first : static_cast<int>(_currentViewport.z);
+        const int height = size ? size->second : static_cast<int>(_currentViewport.w);
+        if (width <= 0 || height <= 0) {
+            out = {};
+            return false;
+        }
+
+        // A frame of its own to what is uploaded once a frame, but not to the
+        // statistics of the one it belongs to.
+        const auto statistics = _info.render;
+        const bool autoResetWas = _info.autoReset;
+        _info.autoReset = true;
+        // Prefiltering an environment takes renders of its own.
+        resolveEnvSun(scene);
+        utils::ScopeExit restore([&] {
+            const auto drawn = _info.render.frame;
+            _info.render = statistics;
+            _info.render.frame = drawn;
+            _info.autoReset = autoResetWas;
+            setRenderTarget(frame, face, level);
+        });
+
+        LabelPass labels;
+        out.width = width;
+        out.height = height;
+        out.instanceIds.resize(static_cast<size_t>(width) * height);
+        out.classIds.resize(out.instanceIds.size());
+
+        // From a pixel's place to the number there, and from that to the labels.
+        const auto fill = [&](auto&& numberAt) {
+            std::vector<std::uint32_t> instances{0}, classes{0};
+            for (const auto* object : labels.objects) {
+                instances.push_back(instanceIdOf(*object));
+                const auto it = classIds_.find(object->id);
+                classes.push_back(it == classIds_.end() ? 0u : it->second);
+            }
+            ThreadPool::shared().parallelFor(0, height, [&](int y) {
+                const auto row = static_cast<size_t>(y) * width;
+                for (int x = 0; x < width; ++x) {
+                    const std::uint32_t number = numberAt(x, y);
+                    const auto n = number < instances.size() ? number : 0u;
+                    out.instanceIds[row + x] = instances[n];
+                    out.classIds[row + x] = classes[n];
+                }
+            });
+        };
+        if (!size && !frame && !camera->is<OrthographicCamera>() && sensor_.lens.active()) {
+
+            fillLabelsThroughLens(labels, scene, camera, width, height, fill);
+
+        } else {
+
+            labelNumbers(labels, scene, camera, width, height, labelNumbers_);
+            fill([&](int x, int y) { return labelNumbers_.at[static_cast<size_t>(height - 1 - y) * width + x]; });
+        }
+        return true;
+    }
+
+    // As the sensor stage lays the picture out (GLSensorStage), nearest sampled:
+    // a label between two objects would be of neither.
+    template<class Fill>
+    void fillLabelsThroughLens(LabelPass& labels, Object3D* scene, Camera* camera, int width, int height, const Fill& fill) {
+
+        const auto& e = camera->projectionMatrix.elements;
+        const float normK[4]{0.5f * e[0], 0.5f * e[5], 0.5f * (1.f - e[8]), 0.5f * (1.f + e[9])};
+        const auto u = [&](int x) { return (static_cast<float>(x) + 0.5f) / static_cast<float>(width); };
+        const auto v = [&](int y) { return (static_cast<float>(y) + 0.5f) / static_cast<float>(height); };
+
+        if (sensor_.rigWanted(*camera)) {
+
+            const auto faces = sensor_.prepareRig(*camera, normK, width, height);
+            const auto rig = sensor_.rigLayout();
+            labelNumbers(labels, scene, camera, width, height, labelNumbers_);
+            std::array<LabelNumbers, lensrig::kFaceCount> sides;
+            for (const auto& f : faces) {
+                labelNumbers(labels, scene, f.camera, static_cast<int>(f.target->width), static_cast<int>(f.target->height), sides[f.face]);
+            }
+            fill([&](int x, int y) {
+                float direction[3], su = 0.f, sv = 0.f;
+                lensrig::fisheyeDirection(sensor_.lens, (u(x) - normK[2]) / normK[0], (v(y) - normK[3]) / normK[1], direction);
+                const int face = lensrig::owner(rig, direction, su, sv);
+                const auto& view = face < 0 ? labelNumbers_ : sides[face];
+                return view.at.empty() ? 0u : view.nearest(su, sv);
+            });
+            return;
+        }
+
+        // The picture is rendered through a frustum the overscan widens (renderFrame).
+        const float overscan = sensor_.effectiveOverscan(true);
+        {
+            const Matrix4 projection = camera->projectionMatrix;
+            const Matrix4 inverse = camera->projectionMatrixInverse;
+            utils::ScopeExit restore([&] {
+                camera->projectionMatrix.copy(projection);
+                camera->projectionMatrixInverse.copy(inverse);
+            });
+            camera->projectionMatrix.elements[0] /= overscan;
+            camera->projectionMatrix.elements[5] /= overscan;
+            camera->projectionMatrixInverse.copy(camera->projectionMatrix).invert();
+            labelNumbers(labels, scene, camera, width, height, labelNumbers_);
+        }
+        fill([&](int x, int y) {
+            float xi = 0.f, yi = 0.f;
+            lensUndistort(sensor_.lens, (u(x) - normK[2]) / normK[0], (v(y) - normK[3]) / normK[1], xi, yi);
+            return labelNumbers_.nearest(normK[2] + xi * normK[0] / overscan, normK[3] + yi * normK[1] / overscan);
+        });
+    }
+
     // Colour space a fragment shader must encode into right now: the bound
     // render target's, or the renderer's output space when drawing to the
     // screen. Mirrors WebGLPrograms, which reads the current target's texture
@@ -1263,6 +1527,7 @@ struct GLRenderer::Impl {
         }
 
         auto parameters = gl::GLPrograms::getParameters(scope, shadowCfg, caps, clipping, material, lights.state, shadowsArray.size(), scene, object, materialProperties->envMap, currentOutputColorSpace(), currentToneMapping(material), morph);
+        parameters.labels = labelPass_ != nullptr;
         auto programCacheKey = gl::GLPrograms::getProgramCacheKey(scope, parameters);
 
         auto& programs = materialProperties->programs;
@@ -1393,6 +1658,7 @@ struct GLRenderer::Impl {
         materialProperties->shadowMapType = parameters.shadowMapType;
         materialProperties->toneMapping = parameters.toneMapping;
         materialProperties->useLegacyLights = parameters.useLegacyLights;
+        materialProperties->labels = parameters.labels;
     }
 
     gl::GLProgram* setProgram(Camera* camera, Object3D* _scene, BufferGeometry* geometry, Material* material, Object3D* object) {
@@ -1459,6 +1725,7 @@ struct GLRenderer::Impl {
         bool isSkinnedMesh = objectType == "SkinnedMesh";
         const auto toneMapping = currentToneMapping(material);
         const auto morph = gl::MorphLayout::of(*material, *geometry);
+        const bool labels = labelPass_ != nullptr;
 
         if (material->version() == materialProperties->version) {
 
@@ -1544,7 +1811,7 @@ struct GLRenderer::Impl {
                 needsProgramChange = true;
 
             } else if (materialProperties->outputEncoding != encoding || materialProperties->toneMapping != toneMapping ||
-                       materialProperties->morph != morph) {
+                       materialProperties->morph != morph || materialProperties->labels != labels) {
 
                 // The output colour space, TONE_MAPPING and the operator are
                 // compiled into the program, and they depend on what is bound
@@ -1567,7 +1834,7 @@ struct GLRenderer::Impl {
 
         gl::GLProgram* program = materialProperties->currentProgram;
         const bool sideChanged = materialProperties->currentSide != material->side;
-        const auto variantKey = gl::MaterialProperties::variantKey(material->side, encoding, toneMapping, morph);
+        const auto variantKey = gl::MaterialProperties::variantKey(material->side, encoding, toneMapping, morph, labels);
 
         if (needsProgramChange) {
 
@@ -1593,6 +1860,7 @@ struct GLRenderer::Impl {
                 materialProperties->outputEncoding = encoding;
                 materialProperties->toneMapping = toneMapping;
                 materialProperties->morph = morph;
+                materialProperties->labels = labels;
 
             } else {
 
@@ -1865,6 +2133,12 @@ struct GLRenderer::Impl {
         if (utils::typeCast<SpriteMaterial>(material)) {
 
             if (auto sprite = utils::typeCast<Sprite>(object)) p_uniforms->setValue("center", sprite->center);
+        }
+
+        if (labelPass_) {
+
+            p_uniforms->setValue("labelColor", labelPass_->color);
+            p_uniforms->setValue("labelCutoff", labelPass_->cutoff);
         }
 
         // common matrices
@@ -2287,6 +2561,8 @@ struct GLRenderer::Impl {
         // already unsubscribed and its targets are already gone from the keys.
         disposeSensorStage();
         volumes_.clear();
+        labelTarget_.reset();
+        bareMaterial_.reset();
         depthCopy_.reset();
         colorCopy_.reset();
         if (frameCopyFbo_) {
@@ -2835,6 +3111,26 @@ Vector3 GLRenderer::envSunColor() const {
 
     const auto& s = pimpl_->envSun_;
     return {s.colorE[0], s.colorE[1], s.colorE[2]};
+}
+
+void GLRenderer::setObjectInstanceId(const Object3D& object, std::uint32_t instanceId) {
+
+    pimpl_->instanceIds_[object.id] = std::min(instanceId, Impl::kMaxInstanceId);
+}
+
+void GLRenderer::setObjectClassId(const Object3D& object, std::uint32_t classId) {
+
+    pimpl_->classIds_[object.id] = std::min(classId, 255u);
+}
+
+bool GLRenderer::readLabels(Object3D& scene, Camera& camera, LabelImage& out) {
+
+    return pimpl_->readLabels(&scene, &camera, std::nullopt, out);
+}
+
+bool GLRenderer::readLabels(Object3D& scene, Camera& camera, int width, int height, LabelImage& out) {
+
+    return pimpl_->readLabels(&scene, &camera, std::pair{width, height}, out);
 }
 
 void GLRenderer::renderBufferDirect(Camera* camera, Scene* scene, BufferGeometry* geometry, Material* material, Object3D* object, std::optional<GeometryGroup> group) {

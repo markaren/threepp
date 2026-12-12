@@ -85,6 +85,8 @@ namespace threepp::gl {
         // A face that could not be rendered this frame: the resample reads the
         // primary's nearest edge there (Vulkan's missing face). Logs once.
         void rigFaceFailed(int face, const char* why);
+        // As prepareRig laid it out, with the faces of this frame.
+        [[nodiscard]] lensrig::Frame rigLayout() const;
         // Release every face target (the lens left Fisheye, or dispose).
         void disposeRig();
 

@@ -89,6 +89,9 @@ namespace threepp::gl {
         ToneMapping toneMapping{ToneMapping::None};
         bool useLegacyLights{};
 
+        // Whether the current program writes labels (GLRenderer::readLabels).
+        bool labels{};
+
         unsigned int lightsStateVersion{};
 
         std::vector<UniformObject*> uniformsList;
@@ -101,8 +104,8 @@ namespace threepp::gl {
         // defines), the output target (the colour space and the tone
         // mapping are compiled in, so a frame that draws into a render target
         // and then to the screen alternates between two programs for every
-        // material) and the geometry's morph targets (meshes sharing a
-        // material may have different numbers of them). Each entry keeps the
+        // material), colour or labels, and the geometry's morph targets (meshes
+        // sharing a material may have different numbers of them). Each entry keeps the
         // uniforms list built for its program,
         // so a switch is a swap. A resolve through getProgram builds the
         // parameters (with copies of both shader sources), the cache key and
@@ -118,12 +121,12 @@ namespace threepp::gl {
         std::unordered_map<std::uint64_t, Variant> variants;
         std::optional<Side> currentSide;
 
-        static std::uint64_t variantKey(Side side, ColorSpace encoding, ToneMapping toneMapping, const MorphLayout& morph) {
+        static std::uint64_t variantKey(Side side, ColorSpace encoding, ToneMapping toneMapping, const MorphLayout& morph, bool labels) {
             // stride is 0, 1 or 2, so it and the flag fit three bits
             const std::uint64_t morphKey = static_cast<std::uint64_t>(morph.count) * 8u +
                                            static_cast<std::uint64_t>(morph.stride) * 2u + (morph.normals ? 1u : 0u);
-            return ((morphKey * 64u + static_cast<std::uint64_t>(side)) * 64u + static_cast<std::uint64_t>(encoding)) * 64u +
-                   static_cast<std::uint64_t>(toneMapping);
+            return (((morphKey * 64u + static_cast<std::uint64_t>(side)) * 64u + static_cast<std::uint64_t>(encoding)) * 64u +
+                    static_cast<std::uint64_t>(toneMapping)) * 2u + (labels ? 1u : 0u);
         }
 
         unsigned int version{};

@@ -347,6 +347,10 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   float32), `read_instance_ids` (**raw** uint32 ids), `read_normals_float`,
   `read_motion`, `read_aovs_typed`. This is the "labels for free" path for
   synthetic-data generation.
+- **Labels on OpenGL**: `GLRenderer` has `set_instance_id`, `set_class_id`,
+  `read_instance_ids`, `read_class_ids` and `read_aovs_typed` (`'rgb'`,
+  `'instance_ids'`, `'class_ids'`) under the same names, for a machine without ray
+  tracing. They feed `threepp.vision.labels` as Vulkan's do.
 - **FFT ocean** (renders under the Vulkan backend): `tp.Ocean(size=1000.0)` is a
   ready-made 3-cascade Phillips/FFT-displaced water surface — waves, foam, and
   transmission. Add it to a scene and render. Tune `ocean.params` (wind / cascades
