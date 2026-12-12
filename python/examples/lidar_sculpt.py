@@ -1,11 +1,9 @@
 """Sculpting against a sensor: an optimiser reshapes a body to hide from -- or shout at -- the engine's own LIDAR.
 
-The companion piece to warp_hull_sculpt. There the loss was physics, written out
-as integrals I could differentiate. Here there is no loss function of mine at
-all. The objective IS `DepthSensor.scan_rgbd` on the Vulkan backend: a GPU ray
-trace through the renderer's own acceleration structure, evaluating the LIDAR
-equation in the closest-hit shader that ships with the engine
-(`shaders/lidar.rchit`) --
+There is no hand-written loss function here, and nothing to differentiate. The
+objective IS `DepthSensor.scan_rgbd` on the Vulkan backend: a GPU ray trace
+through the renderer's own acceleration structure, evaluating the LIDAR equation
+in the closest-hit shader that ships with the engine (`shaders/lidar.rchit`) --
 
     I = P_tx . f_back . cos(theta) . exp(-2 sigma r) / r^2 . (pi R_ref^2)
 
@@ -942,8 +940,7 @@ def summary(results, base_soft, base_hard):
 #  The share clip (--clip): 12 seconds, four beats -- 3 s per body under a
 #  sweeping scanner, then all three under the same pose. Headless and
 #  deterministic (the azimuth is a function of the frame index, never the wall
-#  clock), raw RGB streamed straight into x264 -- the pipeline the hull film
-#  settled on after paying 5.4 GB of PNG intermediates to learn it.
+#  clock), raw RGB streamed straight into x264, with no PNG files in between.
 # --------------------------------------------------------------------------- #
 def render_clip(shape, renderer, scene, camera, results, old_mesh, old_cloud):
     print("\n  --- CLIP " + "-" * 54)

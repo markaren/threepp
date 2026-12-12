@@ -447,8 +447,8 @@ THE STAGE IS THE ENGINE'S OWN and no new rendering was written for it: a
 procedural SKY as both background and image-based light, an FFT Ocean on
 `set_fog_water_surface_y(DEPTH)`'s own plane to put a real waterline three
 metres up, and `set_underwater_murk` for the column's extinction and
-in-scatter, so distance falls into murk exactly as it does in the sailboat and
-hull films. The murk is a SEA COLOUR rather than a lamp's edge, and its sigma
+in-scatter, so distance falls into murk exactly as it does in the sailboat
+film. The murk is a SEA COLOUR rather than a lamp's edge, and its sigma
 is 0.06/m -- open coastal water, not a harbour -- because the in-scatter veil
 is a wash of lit teal-white laid over everything and at 0.12/m it was painting
 the bronze cream from every underwater framing. The sun is DOWNWELLING -- from
@@ -2753,7 +2753,7 @@ ui = tp.ImguiContext(canvas, renderer) if (tp.HAS_IMGUI and not HEADLESS) else N
 scene = tp.Scene()
 # ── THE STAGE IS UNDERWATER, AND IT IS THE ENGINE'S OWN ─────────────────────
 # No new rendering was written for this. Three calls, all of them already load-
-# bearing in warp_sailboat.py and warp_hull_sculpt.py:
+# bearing in warp_sailboat.py:
 #
 #   background            the deep blue-green a light loses itself in
 #   fog_water_surface_y   where air stops. DEPTH, so the world agrees with the
@@ -2817,7 +2817,7 @@ MURK = cli_arg("--murk", 0.06, float)          # sigma_t, 1/m
 # murkColor times (ambient + the environment's top mip), and with no
 # environment the column had nothing to scatter. So the murk colour is a sea's
 # now (the sailboat's, whose water reads), and the scene gets the procedural
-# sky the hull sculpt uses: background AND image-based light, its sun disc on
+# sky from warp_common: background AND image-based light, its sun disc on
 # the key's own line so the glint on the waves, the Snell window from below and
 # the shadows all agree. The wake still draws on the DARK half of that: the
 # ropes sit under the counter against water that has already fallen into murk,

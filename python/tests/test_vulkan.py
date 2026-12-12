@@ -1727,14 +1727,14 @@ def test_vertex_interop_cuda_write(vk_renderer):
         # the eviction path used to rebuild the record from the STALE host
         # arrays — freeing exports CUDA still held imports of, dangling the
         # already-enqueued refit, and freezing the mesh at the parked
-        # positions (warp_hull_sculpt's "nothing moves after the color
-        # change"). The record is transplanted now: the new colors land and
+        # positions ("nothing moves after the color change"). The
+        # record is transplanted now: the new colors land and
         # the producer's writes keep landing. Prove the latter by moving the
         # triangle AFTER the repaint and reading its new depth.
         # The eviction only ever ran on a frame that was structural for some
         # OTHER reason (the interop refit re-stamps geomVersion every frame,
-        # so a lone side-edit is deferred until one) — in warp_hull_sculpt it
-        # was a material+visibility flip in the same call as the repaint.
+        # so a lone side-edit is deferred until one), such as a
+        # material+visibility flip in the same call as the repaint.
         # Recreate that: entry churn forces the full structural pass through
         # the eviction branch on the very frame the color version moved.
         churn = tp.Mesh(tp.BoxGeometry(0.1, 0.1, 0.1), tp.MeshStandardMaterial())
