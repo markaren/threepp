@@ -14,6 +14,7 @@
 #ifndef THREEPP_COMMON_PREETHAMSKY_HPP
 #define THREEPP_COMMON_PREETHAMSKY_HPP
 
+#include "threepp/math/Color.hpp"
 #include "threepp/renderers/common/EnvSunExtract.hpp"
 
 namespace threepp {
@@ -41,6 +42,10 @@ namespace threepp {
     // fragment shader's retColor before the renderer's tone mapping.
     // withDisc adds the solar disc.
     void preethamRadiance(const PreethamSkyParams& p, const float dir[3], bool withDisc, float outRgb[3]);
+
+    // What the sky without its sun sends straight down: the cosine-weighted
+    // mean of its radiance, 1 / pi of the irradiance on level ground.
+    Color preethamSkyLight(const PreethamSkyParams& p);
 
     // The model's sun: the disc's irradiance (its radiance over its solid
     // angle) and direction. A directional light of colorE replaces the disc.

@@ -4,7 +4,9 @@
 #include "threepp/core/InstancedBufferGeometry.hpp"
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
+#include "threepp/lights/HemisphereLight.hpp"
 #include "threepp/materials/ShaderMaterial.hpp"
+#include "threepp/math/MathUtils.hpp"
 #include "threepp/renderers/GLRenderer.hpp"
 #include "threepp/renderers/RenderTarget.hpp"
 #include "threepp/textures/DataTexture.hpp"
@@ -434,7 +436,7 @@ void GLParticleField::update(const ParticleField& field) {
     set(uniforms, "mapIsSrgb", map->colorSpace == ColorSpace::sRGB);
 }
 
-void GLParticleField::light(const std::vector<Light*>& lights) {
+void GLParticleField::light(const std::vector<Light*>& lights, bool legacyLights) {
 
     if (!sprites_) return;
 
@@ -451,8 +453,12 @@ void GLParticleField::light(const std::vector<Light*>& lights) {
             }
         } else if (light->is<AmbientLight>()) {
             ambient += radiance;
+        } else if (const auto hemisphere = light->as<HemisphereLight>()) {
+            ambient += (radiance + rgb(hemisphere->groundColor) * light->intensity) * 0.5f;
         }
     }
+    // These are irradiance, and a sprite takes radiance.
+    if (!legacyLights) ambient.multiplyScalar(1.f / math::PI);
 
     auto& uniforms = sprites_->materialAs<ShaderMaterial>()->uniforms;
     set(uniforms, "ambient", ambient);

@@ -17,6 +17,7 @@
 #include "threepp/renderers/gl/GLObjects.hpp"
 #include "threepp/renderers/gl/GLOcean.hpp"
 #include "threepp/renderers/gl/GLParticleField.hpp"
+#include "threepp/renderers/gl/GLParticleVolumes.hpp"
 #include "threepp/renderers/gl/GLPrograms.hpp"
 #include "threepp/renderers/gl/GLRenderLists.hpp"
 #include "threepp/renderers/gl/GLSensorStage.hpp"
@@ -25,6 +26,7 @@
 #include "threepp/renderers/gl/GLUtils.hpp"
 
 #include "threepp/renderers/common/EnvSunExtract.hpp"
+#include "threepp/renderers/common/PreethamSky.hpp"
 #include "threepp/renderers/common/RenderStates.hpp"
 #include "threepp/renderers/common/RendererCapabilities.hpp"
 #include "threepp/renderers/common/ShadowConfig.hpp"
@@ -52,6 +54,7 @@
 #include "threepp/objects/ParticleField.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
+#include "threepp/objects/Sky.hpp"
 #include "threepp/objects/Sprite.hpp"
 #include "threepp/objects/Water.hpp"
 
@@ -145,6 +148,16 @@ struct GLRenderer::Impl {
     Clock oceanClock_;
     // Likewise the particle fields whose sprites the lights shine on.
     std::vector<gl::GLParticleField*> litParticles_;
+    // The marched media of each render under way: a mirror's, nested in the frame's, has its own.
+    std::vector<std::unique_ptr<gl::GLParticleVolumes>> volumes_;
+    // What the frame holds when the media are marched (copyFrame).
+    std::shared_ptr<DepthTexture> depthCopy_;
+    std::shared_ptr<Texture> colorCopy_;
+    GLuint frameCopyFbo_ = 0;
+    // The light a Sky sends down, and the Sky it was summed for.
+    std::optional<Color> skyAir_;
+    PreethamSkyParams skyAirOf_;
+    std::optional<bool> screenStencil_;// whether the default framebuffer carries one
 
     std::vector<gl::GLRenderList*> renderListStack;
     std::vector<RenderState*> renderStateStack;
@@ -465,7 +478,18 @@ struct GLRenderer::Impl {
 
         renderListStack.emplace_back(currentRenderList);
 
+        const auto level = renderListStack.size();
+        if (volumes_.size() >= level) volumes_[level - 1]->clear();
+
         projectObject(scene, camera, 0, scope.sortObjects);
+
+        // Null when this render marches no media.
+        auto* volumes = volumes_.size() >= level && volumesInView(*volumes_[level - 1], scene, camera) ? volumes_[level - 1].get() : nullptr;
+        if (volumes) {
+            for (auto* layer : {&volumes->veil(), &volumes->glow()}) {
+                currentRenderList->push(layer, objects.update(layer), layer->material().get(), volumes->groupOrder(), volumes->z(), std::nullopt);
+            }
+        }
 
         currentRenderList->finish();
 
@@ -481,7 +505,7 @@ struct GLRenderer::Impl {
         injectEnvSunLight();
 
         for (auto i = firstOcean; i < oceans_.size(); ++i) oceans_[i]->light(currentRenderState->getLightsArray());
-        for (auto i = firstLitParticles; i < litParticles_.size(); ++i) litParticles_[i]->light(currentRenderState->getLightsArray());
+        for (auto i = firstLitParticles; i < litParticles_.size(); ++i) litParticles_[i]->light(currentRenderState->getLightsArray(), scope.useLegacyLights);
 
         //
 
@@ -516,6 +540,7 @@ struct GLRenderer::Impl {
         //
         if (!opaqueObjects.empty()) renderObjects(opaqueObjects, scene, camera);
         if (!transmissiveObjects.empty()) renderTransmissiveObjects(opaqueObjects, transmissiveObjects, scene, camera);
+        if (volumes) marchVolumes(*volumes, scene, camera);
         if (!transparentObjects.empty()) renderObjects(transparentObjects, scene, camera);
 
         // Screen-space sprite overlay. Drained after the main passes so
@@ -726,6 +751,11 @@ struct GLRenderer::Impl {
                     if (field->billboardRepr().lit) litParticles_.push_back(&standIn);
                     auto* sprites = standIn.sprites();
                     currentRenderList->push(sprites, objects.update(sprites), sprites->material().get(), groupOrder, -1.f, std::nullopt);
+
+                } else if (gl::GLParticleDensity::draws(*field)) {
+
+                    while (volumes_.size() < renderListStack.size()) volumes_.emplace_back(std::make_unique<gl::GLParticleVolumes>());
+                    volumes_[renderListStack.size() - 1]->add(*field, groupOrder);
                 }
 
             } else if (auto lod = utils::typeCast<LOD>(object)) {
@@ -851,6 +881,173 @@ struct GLRenderer::Impl {
 
             projectObject(child, camera, groupOrder, sortObjects);
         }
+    }
+
+    // Whether this render marches media. One that draws everything in one
+    // material (a depth or normal pre-pass) has none.
+    bool volumesInView(gl::GLParticleVolumes& volumes, Object3D* scene, Camera* camera) {
+
+        const auto* asScene = scene->as<Scene>();
+        if (asScene && asScene->overrideMaterial) return false;
+        if (!volumes.prepare(*camera)) return false;
+
+        volumes.air(airOf(scene));
+        return true;
+    }
+
+    // The light the sky sends into marched media, from what the Vulkan renderer
+    // takes it: the environment, a Sky, the background's texture or its colour.
+    gl::GLParticleVolumes::Air airOf(Object3D* scene) {
+
+        gl::GLParticleVolumes::Air air;
+        auto* asScene = scene->as<Scene>();
+        if (!asScene) return air;
+
+        air.intensity = asScene->environmentIntensity;
+        auto* source = asScene->environment.get();
+        if (!source) {
+
+            Sky* sky = nullptr;
+            scene->traverseVisible([&](Object3D& o) {
+                if (!sky) sky = utils::typeCast<Sky>(&o);
+            });
+            if (sky) {
+                const auto params = preethamParamsFromSky(*sky);
+                if (!skyAir_ || params != skyAirOf_) {
+                    skyAirOf_ = params;
+                    skyAir_ = preethamSkyLight(params);
+                }
+                air.light.copy(*skyAir_).multiplyScalar(air.intensity);
+                return air;
+            }
+            if (asScene->background.isTexture()) source = asScene->background.texture().get();
+        }
+        if (source) {
+
+            auto* prefiltered = cubemaps.getBackgroundPMREM(source);
+            if (prefiltered && prefiltered->mapping == Mapping::CubeUVReflection) {
+                Matrix4 turn;
+                turn.makeRotationFromEuler(asScene->environmentRotation);
+                air.toMap.setFromMatrix4(turn).transpose();
+                air.map = prefiltered;
+            }
+            return air;
+        }
+        air.light.copy(asScene->background.isColor() ? asScene->background.color() : background.getClearColor());
+        air.light.multiplyScalar(air.intensity);
+        return air;
+    }
+
+    // The march, between the opaque objects it ends at and the transparent
+    // ones its result is drawn among.
+    void marchVolumes(gl::GLParticleVolumes& volumes, Object3D* scene, Camera* camera) {
+
+        auto* frame = _currentRenderTarget;
+        const int face = _currentActiveCubeFace;
+        const int level = _currentActiveMipmapLevel;
+        const int x = static_cast<int>(_currentViewport.x);
+        const int y = static_cast<int>(_currentViewport.y);
+        const int width = static_cast<int>(_currentViewport.z);
+        const int height = static_cast<int>(_currentViewport.w);
+        if (width <= 0 || height <= 0) return;
+
+        const auto copy = copyFrame(x, y, width, height, !frame || frame->displayTarget);
+        volumes.depth(copy.depth);
+        volumes.picture(copy.color);
+
+        setRenderTarget(&volumes.target(x, y, width, height), 0, 0);
+        auto& march = volumes.march();
+        renderObject(&march, scene, camera, objects.update(&march), march.material().get(), std::nullopt);
+        setRenderTarget(frame, face, level);
+    }
+
+    // What the current framebuffer holds in a rectangle, as textures a shader
+    // can read.
+    struct FrameCopy {
+        Texture* depth = nullptr;// null when it has none
+        Texture* color = nullptr;// null unless asked for
+    };
+
+    // A blit, as it also resolves a multisampled framebuffer, and into the very
+    // same formats, or it is refused.
+    FrameCopy copyFrame(int x, int y, int width, int height, bool withColor) {
+
+        auto* frame = _currentRenderTarget;
+        const bool withDepth = !frame || frame->depthBuffer;
+
+        if (withDepth) {
+            auto type = Type::UnsignedInt;
+            bool stencil = false;
+            if (!frame) {
+                if (!screenStencil_) {
+                    GLint bits = 0;
+                    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_STENCIL, GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE, &bits);
+                    screenStencil_ = bits > 0;
+                }
+                stencil = *screenStencil_;
+            } else if (const auto& own = frame->depthTexture) {
+                stencil = own->format == Format::DepthStencil;
+                type = own->type;
+            } else {
+                stencil = frame->stencilBuffer;
+            }
+            if (stencil) type = Type::UnsignedInt248;
+            const auto format = stencil ? Format::DepthStencil : Format::Depth;
+            if (!depthCopy_ || depthCopy_->type != type || depthCopy_->format != format) {
+                depthCopy_ = DepthTexture::create(type, format);
+            }
+        }
+        if (withColor) {
+            const auto type = frame ? frame->texture->type : Type::UnsignedByte;
+            const auto format = frame ? frame->texture->format : Format::RGBA;
+            if (!colorCopy_ || colorCopy_->type != type || colorCopy_->format != format) {
+                colorCopy_ = Texture::create(Image(noTexels(type), 0, 0));
+                colorCopy_->type = type;
+                colorCopy_->format = format;
+                colorCopy_->generateMipmaps = false;
+                colorCopy_->magFilter = colorCopy_->minFilter = Filter::Nearest;
+            }
+        }
+
+        const auto sized = [&](Texture& texture) {
+            auto& image = texture.image();
+            if (image.width() != static_cast<unsigned int>(width) || image.height() != static_cast<unsigned int>(height)) {
+                image = Image(noTexels(texture.type), width, height);
+                texture.needsUpdate();
+            }
+            textures.setTexture2D(texture, 0);
+            return textures.getGlTexture(texture).value_or(0);
+        };
+        const GLuint depth = withDepth ? sized(*depthCopy_) : 0;
+        const GLuint color = withColor ? sized(*colorCopy_) : 0;
+        state.unbindTexture();
+
+        const bool scissorWas = _currentScissorTest.value_or(false);
+        state.setScissorTest(false);// the blit is scissored like a draw
+        if (!frameCopyFbo_) glGenFramebuffers(1, &frameCopyFbo_);
+        // Past GLState, which has no word for a split read and draw, and whole again
+        // after it (GLTextures::updateMultisampleRenderTarget).
+        const auto source = framebufferOf(frame, _currentActiveCubeFace);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameCopyFbo_);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+        const GLenum drawn = color ? GL_COLOR_ATTACHMENT0 : GL_NONE;
+        glDrawBuffers(1, &drawn);
+        glBlitFramebuffer(x, y, x + width, y + height, 0, 0, width, height,
+                          (depth ? GL_DEPTH_BUFFER_BIT : 0) | (color ? GL_COLOR_BUFFER_BIT : 0), GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, source);
+        state.setScissorTest(scissorWas);
+
+        return {depth ? depthCopy_.get() : nullptr, color ? colorCopy_.get() : nullptr};
+    }
+
+    // An image without texels, of the kind the upload asks a type for: storage for a copy.
+    static ImageData noTexels(Type type) {
+
+        if (type == Type::HalfFloat) return std::vector<std::uint16_t>{};
+        if (type == Type::Float) return std::vector<float>{};
+        return std::vector<unsigned char>{};
     }
 
     void renderTransmissiveObjects(
@@ -1713,6 +1910,19 @@ struct GLRenderer::Impl {
                (isShaderMaterial && lights);
     }
 
+    // The framebuffer draws into a target go to; the default one for none.
+    unsigned int framebufferOf(RenderTarget* renderTarget, int activeCubeFace) {
+
+        if (!renderTarget) return 0;
+
+        const auto* rtProps = properties.renderTargetProperties.get(renderTarget);
+        if (rtProps->glCubeFramebuffers) return (*rtProps->glCubeFramebuffers)[activeCubeFace];
+        // Draws go to the multisampled attachments; the texture-backed
+        // framebuffer receives the resolve at the end of render().
+        if (rtProps->glMultisampledFramebuffer) return *rtProps->glMultisampledFramebuffer;
+        return *rtProps->glFramebuffer;
+    }
+
     void setRenderTarget(RenderTarget* renderTarget, int activeCubeFace, int activeMipmapLevel) {
 
         _currentRenderTarget = renderTarget;
@@ -1724,20 +1934,9 @@ struct GLRenderer::Impl {
             textures.setupRenderTarget(renderTarget);
         }
 
-        unsigned int framebuffer = 0;
+        const unsigned int framebuffer = framebufferOf(renderTarget, activeCubeFace);
 
         if (renderTarget) {
-
-            const auto* rtProps = properties.renderTargetProperties.get(renderTarget);
-            if (rtProps->glCubeFramebuffers) {
-                framebuffer = (*rtProps->glCubeFramebuffers)[activeCubeFace];
-            } else if (rtProps->glMultisampledFramebuffer) {
-                // Draws go to the multisampled attachments; the texture-backed
-                // framebuffer receives the resolve at the end of render().
-                framebuffer = *rtProps->glMultisampledFramebuffer;
-            } else {
-                framebuffer = *rtProps->glFramebuffer;
-            }
 
             _currentViewport.copy(renderTarget->viewport);
             _currentScissor.copy(renderTarget->scissor);
@@ -2063,6 +2262,14 @@ struct GLRenderer::Impl {
         // on to call dispose() on freed memory. Emptied first, the cache has
         // already unsubscribed and its targets are already gone from the keys.
         disposeSensorStage();
+        volumes_.clear();
+        depthCopy_.reset();
+        colorCopy_.reset();
+        if (frameCopyFbo_) {
+            glDeleteFramebuffers(1, &frameCopyFbo_);
+            state.purgeFramebuffer(frameCopyFbo_);
+            frameCopyFbo_ = 0;
+        }
         cubemaps.dispose();
         morphTargets.dispose();
         properties.dispose();

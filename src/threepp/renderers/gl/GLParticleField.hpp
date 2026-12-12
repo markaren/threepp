@@ -32,7 +32,7 @@ namespace threepp::gl {
         void update(const ParticleField& field);
 
         // What BillboardRepr::lit takes: the strongest directional light and the ambient ones.
-        void light(const std::vector<Light*>& lights);
+        void light(const std::vector<Light*>& lights, bool legacyLights);
 
         // Null until the first update().
         [[nodiscard]] Mesh* sprites() const { return sprites_.get(); }

@@ -126,6 +126,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # Twice: ray traced where the GPU can, and in the no-ray-tracing mode.
     add_vulkan_test(VulkanGlowShadow_test NORT)
 
+    # A flame before a plain background colour is tone-mapped as it is before a
+    # wall, and the colour itself stays as authored.
+    add_vulkan_test(VulkanSolidBackground_test)
+
     # Under DLSS or FSR the bloom is built from the upscaled picture: a small
     # highlight glows steadily instead of pulsing with the camera jitter. Skips
     # without an upscaler.

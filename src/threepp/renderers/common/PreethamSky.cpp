@@ -139,6 +139,27 @@ void threepp::preethamRadiance(const PreethamSkyParams& p, const float dir[3], b
     }
 }
 
+Color threepp::preethamSkyLight(const PreethamSkyParams& p) {
+
+    // Even steps over the unit disc are cosine-weighted steps over the hemisphere on it.
+    constexpr int rings = 8, around = 24;
+    Color sum(0, 0, 0);
+    for (int i = 0; i < rings; ++i) {
+        const float r2 = (static_cast<float>(i) + 0.5f) / rings;
+        const float r = std::sqrt(r2);
+        for (int k = 0; k < around; ++k) {
+            const float a = 2.f * kPi * (static_cast<float>(k) + 0.5f) / around;
+            const float dir[3]{r * std::cos(a), std::sqrt(1.f - r2), r * std::sin(a)};
+            float rgb[3];
+            preethamRadiance(p, dir, false, rgb);
+            sum.r += rgb[0];
+            sum.g += rgb[1];
+            sum.b += rgb[2];
+        }
+    }
+    return sum.multiplyScalar(1.f / (rings * around));
+}
+
 EnvSunExtract threepp::preethamSun(const PreethamSkyParams& p) {
     EnvSunExtract s;
     float withDisc[3], without[3];

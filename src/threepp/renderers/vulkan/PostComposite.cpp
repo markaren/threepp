@@ -434,7 +434,7 @@ namespace threepp::vulkan {
         VkPushConstantRange pc{};
         pc.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         pc.offset = 0;
-        pc.size = 88;// 8×u32 + 3×vec4 white-balance rows + 2×u32 HDR-mode src extent
+        pc.size = kPushBytes;
         VkPipelineLayoutCreateInfo plci{};
         plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         plci.setLayoutCount = 1;
@@ -569,7 +569,7 @@ namespace threepp::vulkan {
                                        uint32_t width, uint32_t height,
                                        uint32_t toneMapping, uint32_t exposureBits,
                                        uint32_t preExposureBits,
-                                       bool bgIsSolidColor, float effBloomIntensity,
+                                       const float* solidBackground, float effBloomIntensity,
                                        uint32_t srcWidth, uint32_t srcHeight,
                                        bool hdrMode, bool spriteLayer) {
         if (srcWidth == 0)  srcWidth  = width;
@@ -591,10 +591,12 @@ namespace threepp::vulkan {
             float    wb[12];// 3 × vec4 rows
             uint32_t srcWH[2];// sky-mask source (render) extent, for HDR-mode
                               // dispatch-at-display-res texel-index scaling
+            uint32_t pad[2];
+            float    solidBg[4];
         } pc{};
         pc.u[0] = toneMapping;
         pc.u[1] = exposureBits;
-        pc.u[2] = bgIsSolidColor ? 1u : 0u;
+        pc.u[2] = solidBackground ? 1u : 0u;
         pc.u[3] = intensityBits;
         pc.u[4] = width;
         pc.u[5] = height;
@@ -605,7 +607,8 @@ namespace threepp::vulkan {
                 pc.wb[r * 4 + c] = wbMat_[r * 3 + c];
         pc.srcWH[0] = srcWidth;
         pc.srcWH[1] = srcHeight;
-        static_assert(sizeof(Pc) == 88, "post_composite push-constant layout");
+        if (solidBackground) std::memcpy(pc.solidBg, solidBackground, 3 * sizeof(float));
+        static_assert(sizeof(Pc) == kPushBytes, "post_composite push-constant layout");
         vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
         vkCmdDispatch(cb, (width + 7u) / 8u, (height + 7u) / 8u, 1);
         // LDR mode: this wrote the TAA input; TaaResolve::recordResolve's

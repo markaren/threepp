@@ -128,8 +128,9 @@ namespace threepp::vulkan {
         // barrier included). effBloomIntensity is the level-normalized
         // intensity (<= 0 skips the bloom add); exposureBits = the FULL
         // exposure, preExposureBits = the factor already baked into sceneHdr
-        // by the shade/resolve (1.0 in legacy mode). The solid-bg sky test
-        // reads the raster ids attachment (rasterIdsPerFrame).
+        // by the shade/resolve (1.0 in legacy mode). solidBackground = the rgb
+        // of a background that is a plain colour, or null; the test for its
+        // pixels reads the raster ids attachment (rasterIdsPerFrame).
         // `srcWidth`/`srcHeight` = the RENDER-extent size of the sky-mask
         // source (rasterIdsTex) — needed only when width/height (the
         // dispatch extent) differ from it, i.e. HDR mode at renderScale<1.
@@ -141,7 +142,7 @@ namespace threepp::vulkan {
                             uint32_t width, uint32_t height,
                             uint32_t toneMapping, uint32_t exposureBits,
                             uint32_t preExposureBits,
-                            bool bgIsSolidColor, float effBloomIntensity,
+                            const float* solidBackground, float effBloomIntensity,
                             uint32_t srcWidth = 0, uint32_t srcHeight = 0,
                             bool hdrMode = false, bool spriteLayer = false);
 
@@ -159,6 +160,9 @@ namespace threepp::vulkan {
         void declare(rg::RenderGraph& graph, rg::PassBuilder& pass) const;
 
     private:
+        // 8 u32, the 3 vec4 white-balance rows, the HDR-mode source extent (+ padding), the background colour.
+        static constexpr uint32_t kPushBytes = 112;
+
         VulkanContext& ctx_;
         VkCommandPool  cmdPool_;
         uint32_t       framesInFlight_;

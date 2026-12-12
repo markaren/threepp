@@ -11,9 +11,10 @@
 // the template; this is the same pattern pointed at the ground instead of the
 // sky.
 //
-// ── VULKAN ONLY (inherited) ─────────────────────────────────────────────────
-// ParticleField has no GL implementation, so under `--api gl` the effect
-// renders nothing and costs (almost) nothing. Gate creation on the backend.
+// ── ON GL ───────────────────────────────────────────────────────────────────
+// GLRenderer marches the cloud too (ParticleField.hpp, ON GL). There the CPU
+// fills the volume from the parcels, so a smaller `resolution` and `capacity`
+// is what to reach for first when it costs too much.
 //
 // ── THE PHYSICS, one paragraph ──────────────────────────────────────────────
 // Rotor downwash impinges on the ground and turns into a radial WALL JET; the

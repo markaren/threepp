@@ -1,9 +1,9 @@
 // ParticleField: weather and granular fields whose particle count the CPU never
 // walks, exposed to Python.
 //
-// The GL backend draws the billboards of an Ownership.Renderer field and nothing
-// else of the type (see the header, ON GL); any other field is a valid Mesh that
-// draws nothing there. The class is built into the library unconditionally, so
+// The GL backend draws the billboards of an Ownership.Renderer field and the
+// density of an Ownership.HostRing one (see the header, ON GL); any other field is
+// a valid Mesh that draws nothing there. The class is built into the library unconditionally, so
 // tp.ParticleField exists on a GL-only build too.
 //
 // Bound as a subclass of the already-registered Mesh (Mesh is a non-virtual

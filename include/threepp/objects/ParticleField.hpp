@@ -15,19 +15,31 @@
 // done by shaders that dispatch over a CPU-constant domain.
 //
 // ── ON GL ────────────────────────────────────────────────────────────────────
-// GLRenderer draws the BILLBOARDS of an Ownership::Renderer field, and nothing
-// else of this type. That emitter is closed form, so the vertex shader evaluates
-// it per slot and the particles are where the Vulkan backend has them, with the
-// same streaks, colours, fades, lighting and camera follow. Not on GL:
+// GLRenderer draws two things of this type, and they divide by ownership:
 //
-//   • MeshRepr and DensityRepr. A field that hands over from proxies to quads
-//     with distance (BillboardRepr::lodNear) draws quads all the way in.
+//   • The BILLBOARDS of an Ownership::Renderer field. That emitter is closed form,
+//     so the vertex shader evaluates it per slot and the particles are where the
+//     Vulkan backend has them, with the same streaks, colours, fades, lighting and
+//     camera follow.
+//   • The DENSITY of an Ownership::HostRing field: a flame, smoke, dust. The CPU
+//     has the positions, so the CPU splats them (on the thread pool, whenever a
+//     submit() changed them), and a full-resolution pass marches the grids of all
+//     such fields together: emission, lamps, the sun with its shadow map and the
+//     medium's own shadow, the sky's light, up to the depth of the scene. A
+//     resolution-96 field of 50k particles takes about 2 ms of the CPU per submit.
+//
+// Not on GL:
+//
+//   • MeshRepr, and the density of an Ownership::Renderer field. A field that hands
+//     over from proxies to quads with distance (BillboardRepr::lodNear) draws quads
+//     all the way in.
 //   • EmitterParams::surface. Particles fall through what they would land on.
-//   • glow, softDistance, the volume terms, Config::attributes, Downwash.
-//   • HostRing and Interop fields, GridSmoke and GridLiquid. Grains a simulation
-//     owns are an InstancedMesh there, measured at 500k moving ones.
+//   • glow, softDistance, the volume terms, Downwash; Config::attributes on sprites.
+//   • A medium's shadow on the surfaces round it, and its image through glass.
+//   • Interop fields, GridSmoke and GridLiquid. Grains a simulation owns are an
+//     InstancedMesh there, measured at 500k moving ones.
 //
-// `fog` applies to Scene::fog. Into a linear render target (an EffectComposer) the
+// The sprites' `fog` applies to Scene::fog. Into a linear render target (an EffectComposer) the
 // sprites join the scene's light as they do on Vulkan. Drawn straight to the screen
 // each is tone-mapped on its own and blended as a picture: a dense, bright cloud
 // burns to white sooner, and thin alpha-over sprites show less over dark ground.
@@ -1509,7 +1521,7 @@ namespace threepp {
         // Turn the density representation on: every live particle adds
         // `sigmaPerParticle` (1/m) of extinction to the world box
         // [center - halfExtent, center + halfExtent], sampled by the froxel
-        // volumetrics of EVERY view (Vulkan only). Objects behind the box are
+        // volumetrics of EVERY view (on GL: see the file header). Objects behind the box are
         // attenuated, clustered lights inside it glow, and the ambient/sky
         // in-scatter fills it — with no per-view particle work.
         //

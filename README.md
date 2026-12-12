@@ -42,7 +42,8 @@ controls, material fixes, the newer post-processing passes).
   GPU occlusion culling, and a path tracer that renders the same scene as a reference still
 * `Ocean` (Vulkan): three-cascade FFT water with foam, wind, JONSWAP fetch and an underwater view
 * `ParticleField`: GPU particles for fire, smoke, snow, rain and physics-coupled grains, drawn as
-  meshes or billboards, or marched as participating media (OpenGL: the billboards of its emitters)
+  meshes or billboards, or marched as participating media (OpenGL: the billboards of its emitters, and
+  the media of CPU-driven fields, such as `FireEffect`)
 * Gaussian splatting: `SplatCloud` renders `.ply` and SOG scans on both backends, and a scan can be
   baked into a triangle surface for physics and sensors ([doc/vulkan_splats.md](doc/vulkan_splats.md))
 * Virtualized geometry (Vulkan): static meshes of tens of thousands of triangles or more are cut into

@@ -3046,9 +3046,7 @@ int main(int argc, char** argv) {
                           std::abs(dfl.wind.z - 0.09f) < 1e-6f,
                   "FireEffect's default wind is the value F1 shipped (a caller "
                   "that says nothing gets the campfire vulkan_fire always drew)");
-            check(dfl.smokeLifeScale == 1.f && dfl.smokeTaper == 0.f,
-                  "the plume extension is opt-in: the defaults are the pre-fix "
-                  "column exactly");
+            check(dfl.smokeLifeScale == 1.f, "a campfire's plume lives for one life by default");
 
             FireEffect::Params fp;
             fp.flameParticles = 256;

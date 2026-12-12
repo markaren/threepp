@@ -88,12 +88,35 @@ layout(push_constant) uniform Pc {
     // Equals width/height (no scaling) in LDR mode or at renderScale == 1.
     uint srcWidth;
     uint srcHeight;
+    vec4 solidBg;            // the background colour, when bgIsSolidColor
 } pc;
 
 bool isHdrMode() { return (pc.postFlags & 8u) != 0u; }
 
 // linearToSRGB and toneMap (the curves, shared with particle.frag's lit path).
 #include "tonemap.glsl"
+
+// A pixel of a plain background with something before it: a flame, a lit medium,
+// fog, bloom. The background itself is shown as authored, but the light before it
+// is the scene's, and added raw it clips channel by channel: a white flame turned
+// yellow above the horizon. So that light goes up the tone curve, from where the
+// background sits on it. What only dims the background is left as it is.
+vec3 litSolid(vec3 color, float exposure) {
+    const vec3 bg = pc.solidBg.rgb;
+    // How much of the background comes through: a medium dims all channels
+    // alike, and the one it adds least to shows it.
+    const vec3 share   = mix(color / max(bg, 1e-4), vec3(1.0), lessThan(bg, vec3(1e-4)));
+    const float through = clamp(min(share.r, min(share.g, share.b)), 0.0, 1.0);
+    const vec3 lit = max(color - bg * (through * (1.0 + 1.0 / 1024.0)), 0.0);// past the fp16 store's rounding
+    if (max(lit.r, max(lit.g, lit.b)) <= 0.0) return color;
+    // The light the curve shows as the background's colour. No curve has its inverse at hand, so it is walked to.
+    const vec3 wanted = max(bg, 1e-4);
+    vec3 behind = wanted / max(exposure, 1e-6);
+    for (int i = 0; i < 4; ++i)
+        behind = clamp(behind * wanted / max(toneMap(behind, pc.toneMapping, exposure), 1e-4), 1e-6, 64.0);
+    behind *= through;
+    return color - lit + max(toneMap(behind + lit, pc.toneMapping, exposure) - toneMap(behind, pc.toneMapping, exposure), 0.0);
+}
 
 void main() {
     const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
@@ -169,7 +192,7 @@ void main() {
     if (bypass) {
         // Bypass pixels are stored at DISPLAY scale (the shade/resolve skips
         // the pre-exposure for solid-bg sky) — restore verbatim, no divide.
-        outRgb = linearToSRGB(color);
+        outRgb = linearToSRGB(litSolid(color, exposure));
         // A solid background is shown untone-mapped, so a sprite over it
         // cannot share its tone map. Fold the sprites in display space instead,
         // as the built-in TAA path's overlay composite does: the alpha-over

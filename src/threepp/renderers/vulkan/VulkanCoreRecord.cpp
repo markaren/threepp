@@ -1847,7 +1847,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 auto post = g.addPass("post", [this, f, exposureBits, effBloomIntensity, sprites](VkCommandBuffer c) {
                     view().post_->recordDispatch(c, f, regionSwapExt_.width, regionSwapExt_.height,
                                                  static_cast<uint32_t>(toneMapping_),
-                                                 exposureBits, preExpBits_, bgSolid_,
+                                                 exposureBits, preExpBits_, bgSolid_ ? &bgSolidColor_.r : nullptr,
                                                  effBloomIntensity,
                                                  regionRenderExt_.width, regionRenderExt_.height,
                                                  /*hdrMode=*/true, sprites);
@@ -2102,7 +2102,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 auto post = g.addPass("post", [this, f, exposureBits, effBloomIntensity](VkCommandBuffer c) {
                     view().post_->recordDispatch(c, f, regionRenderExt_.width, regionRenderExt_.height,
                                                  static_cast<uint32_t>(toneMapping_),
-                                                 exposureBits, preExpBits_, bgSolid_,
+                                                 exposureBits, preExpBits_, bgSolid_ ? &bgSolidColor_.r : nullptr,
                                                  effBloomIntensity, 0, 0, /*hdrMode=*/false);
                 });
                 post.use(sceneHdr, rg::sampled(kGeneral))

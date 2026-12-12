@@ -382,6 +382,18 @@ namespace {
                             textures->setTexture2D(data[i] ? *data[i] : textures->emptyTexture2D(), units[i]);
                         }
                     };
+                case 0x8b5f:// SAMPLER_3D
+                    return [&](const UniformValue& value, GLTextures* textures) {
+                        auto& data = std::get<std::vector<Texture*>>(value);
+                        const auto n = count(data.size());
+                        auto units = allocTexUnits(*textures, n);
+
+                        glUniform1iv(addr, n, units.data());
+
+                        for (int i = 0; i != n; ++i) {
+                            textures->setTexture3D(data[i] ? *data[i] : textures->emptyTexture3D(), units[i]);
+                        }
+                    };
                 case 0x8b60:// SAMPLER_CUBE
                 case 0x8dc5:// SAMPLER_CUBE_SHADOW
                     // Point-light shadow maps: an array of cube depth textures.

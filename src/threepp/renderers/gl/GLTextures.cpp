@@ -317,11 +317,14 @@ void gl::GLTextures::uploadTexture(TextureProperties* textureProperties, Texture
     } else if (dataTexture3D) {
 
         alignFor(image);
+        const void* texels = image.isHalfFloat() ? static_cast<const void*>(image.data<std::uint16_t>().data())
+                             : image.isFloat()   ? static_cast<const void*>(image.data<float>().data())
+                                                 : static_cast<const void*>(image.data().data());
         state->texImage3D(GL_TEXTURE_3D, 0, glInternalFormat,
                           static_cast<int>(image.width()),
                           static_cast<int>(image.height()),
                           static_cast<int>(image.depth()),
-                          glFormat, glType, image.data().data());
+                          glFormat, glType, texels);
         textureProperties->maxMipLevel = 0;
 
     } else {

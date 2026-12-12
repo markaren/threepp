@@ -249,6 +249,37 @@ TEST_CASE("additive sprites add and alpha-over sprites cover on GL") {
     CHECK(middle() > shade + 20);
 }
 
+TEST_CASE("a scene's ambient light reaches GL's lit sprites as radiance") {
+
+    GLRenderer renderer(glCanvas());
+    auto camera = frontCamera();
+    auto field = emitter(1, 1.f, still());
+    field->setEmitterTime(1.f, 0.f);
+    auto& look = field->billboardRepr();
+    look.alphaOver = true;
+    look.lit = true;
+    Scene scene;
+    scene.add(field);
+
+    const auto middle = [&] {
+        renderer.render(scene, camera);
+        return centrePixel(renderer.readRGBPixels());
+    };
+
+    // An AmbientLight's colour times its intensity is irradiance, pi times the
+    // radiance; a HemisphereLight's is the mean of its two.
+    look.litAmbient = 0.9f / math::PI;
+    const int floor = middle();
+    CHECK(floor > 100);
+    look.litAmbient = 0.f;
+    auto ambient = AmbientLight::create(Color(1, 1, 1), 0.9f);
+    scene.add(ambient);
+    CHECK(std::abs(middle() - floor) <= 1);
+    scene.remove(*ambient);
+    scene.add(HemisphereLight::create(Color(1.2f, 1.2f, 1.2f), Color(0.6f, 0.6f, 0.6f), 1.f));
+    CHECK(std::abs(middle() - floor) <= 1);
+}
+
 TEST_CASE("GL leaves alone what it does not draw of a ParticleField") {
 
     GLRenderer renderer(glCanvas());

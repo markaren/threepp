@@ -3,6 +3,7 @@
 
 #include "threepp/math/Rng.hpp"
 #include "threepp/textures/Texture.hpp"
+#include "threepp/utils/ThreadPool.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -30,6 +31,58 @@ namespace {
     // keeps the sign, which would make a negative t run the cycle backwards
     // from a discontinuity at 0.
     inline float frac01(float x) { return x - std::floor(x); }
+
+    // ── THE EDDIES ──────────────────────────────────────────────────────────
+    // A smooth random vector at every point of a repeating lattice. Read at a
+    // parcel's MATERIAL coordinates (where in the source it left, and when) it
+    // moves two parcels that left together the same way, and that is the whole
+    // trick: neighbours stay neighbours while the stream they are in folds, and
+    // folds are what billows and wisps are. A wobble drawn per parcel has the
+    // same size and none of it: it only blurs.
+    class Eddies {
+
+    public:
+        Eddies(): at_(static_cast<std::size_t>(side) * side * side * 4) {
+            for (std::uint32_t i = 0; i < at_.size() / 4; ++i) {
+                for (std::uint32_t k = 0; k < 3; ++k) {
+                    // Two uniforms make a hump, so strong eddies are the rare ones.
+                    at_[i * 4 + k] = 2.4f * (rnd01(0x5EDD1E5u, i, 2u * k) + rnd01(0x5EDD1E5u, i, 2u * k + 1u) - 1.f);
+                }
+            }
+        }
+
+        // Adds `gain` times the vector at (x, y, z) to `out`.
+        void add(float x, float y, float z, float gain, float out[3]) const {
+            const float fx = std::floor(x), fy = std::floor(y), fz = std::floor(z);
+            const int ix = static_cast<int>(fx), iy = static_cast<int>(fy), iz = static_cast<int>(fz);
+            const float u = ease(x - fx), v = ease(y - fy), w = ease(z - fz);
+            for (int c = 0; c < 8; ++c) {
+                const float* a = &at_[4u * static_cast<std::size_t>((((iz + (c >> 2)) & (side - 1)) * side + ((iy + ((c >> 1) & 1)) & (side - 1))) * side + ((ix + (c & 1)) & (side - 1)))];
+                const float share = gain * ((c & 1) ? u : 1.f - u) * ((c & 2) ? v : 1.f - v) * ((c & 4) ? w : 1.f - w);
+                for (int k = 0; k < 3; ++k) out[k] += share * a[k];
+            }
+        }
+
+    private:
+        static constexpr int side = 32;
+        std::vector<float> at_;
+
+        static float ease(float t) { return t * t * t * (t * (t * 6.f - 15.f) + 10.f); }
+    };
+
+    const Eddies& eddies() {
+        static const Eddies made;
+        return made;
+    }
+
+    // One smoke parcel's life, s.
+    constexpr float kSmokeLife = 5.f;
+
+    // The plume's half-width at the age fraction s: ~sqrt(t), for a plume goes
+    // on spreading long after it has stopped climbing.
+    float smokeWidth(const FireEffect::Params& p, float s) {
+        return 0.42f * p.radius + p.smokeSpread * std::pow(s, 0.55f);
+    }
 
 }// namespace
 
@@ -75,8 +128,7 @@ float FireEffect::flickerAt(float timeSec) const {
 // the geometry behind the "locked in place" report, and it is why this is
 // derived from the wind rather than authored.
 //
-// The far end of the plume sits at wind × periodMax (the longest-lived parcel's
-// full advection). An AABB therefore spans the segment from the fire to that
+// The far end of the plume sits at wind × life (a parcel's full advection). An AABB therefore spans the segment from the fire to that
 // point, inflated by the column's own widened radius at both ends: centre it at
 // half the displacement and give it half the displacement plus the radius as a
 // half-extent, per axis. Axis-aligned means a diagonal wind pays for the
@@ -89,31 +141,16 @@ float FireEffect::flickerAt(float timeSec) const {
 // when the wind does, which is a rare, deliberate event.
 void FireEffect::recomputeSmokeBox() {
 
-    // The longest period any parcel draws (emitSmoke's 3.2 + 2.4·u3, scaled).
-    const float periodMax = (3.2f + 2.4f) * std::max(p_.smokeLifeScale, 0.f);
-    // The tallest parcel, not the nominal one: smokeHeightJitter lets a few
-    // slots overshoot smokeHeight by up to 0.60 × the jitter (emitSmoke's `hs`,
-    // whose maximum is 1 + 0.60·j). A box sized to the nominal height would cut
-    // those wisps off on a plane — which is the defect the jitter exists to
-    // remove, reintroduced through the volume's DOMAIN instead of its emitter.
-    const float hsMax     = 1.f + 0.60f * std::max(p_.smokeHeightJitter, 0.f);
-    const float smokeTop  = p_.height * 0.80f + p_.smokeHeight * hsMax;
-    const float smokeBot  = p_.height * 0.55f;
-    // The RADIAL reach, and the max() is a bug fix rather than a flourish. A
-    // parcel's distance from the column axis is r0 + wob, whose ceiling at s = 1
-    // is `radius·0.55 + smokeSpread` plus the wobble's `0.16·smokeSpread` — so
-    // the dispersion term actually reaches 1.16 × smokeSpread, not 1.0 ×. The
-    // original `radius + smokeSpread + 0.15` covers that only while the SOURCE
-    // radius dominates, which it does for a campfire (0.25 vs 0.096) and does
-    // not for a chimney plume authored to spread 2 m (0.22 vs 0.34) — there the
-    // widest wobbling parcels fall outside the box and the splat drops them,
-    // which is defect 3.2's invisible clipping plane arriving through the SIDE
-    // of the volume instead of its downwind end. Taking the larger of the two
-    // leaves every existing caller's box at the value it already had.
-    const float smokeR    = std::max(p_.radius, p_.radius * 0.55f + p_.smokeSpread * 0.16f) +
-                            p_.smokeSpread + 0.15f;
-    const float driftX    = p_.wind.x * periodMax;
-    const float driftZ    = p_.wind.z * periodMax;
+    const float life     = kSmokeLife * std::max(p_.smokeLifeScale, 0.f);
+    // What the eddies throw a parcel, beyond its place in the column. A few go
+    // further than this; there the volume has faded to nothing anyway.
+    const float width    = smokeWidth(p_, 1.f);
+    const float thrown   = 0.9f * width * std::max(p_.smokeCurl, 0.f);
+    const float smokeTop = p_.height * 0.50f + p_.smokeHeight + thrown;
+    const float smokeBot = p_.height * 0.40f;
+    const float smokeR   = width + thrown + 0.10f;
+    const float driftX   = p_.wind.x * life;
+    const float driftZ   = p_.wind.z * life;
     smokeBoxLocal_ = Vector3(driftX * 0.5f, 0.5f * (smokeBot + smokeTop), driftZ * 0.5f);
     smokeHalf_     = Vector3(smokeR + std::fabs(driftX) * 0.5f,
                              0.5f * (smokeTop - smokeBot),
@@ -182,13 +219,14 @@ FireEffect::FireEffect(const Params& params): p_(params) {
     // FIXED, not fitted per frame to the particles' actual bounds. A box that
     // moved with the flame would re-anchor the voxel lattice every frame and
     // the medium would visibly swim inside its own grid; a fixed, generous box
-    // costs only empty voxels. The margins account for the swirl amplitude and
-    // the wind drift, which are what actually push a particle outside the
-    // nominal envelope.
-    const float swirl = 0.22f * p_.radius + 0.05f;
-    const float flameR = p_.radius * 1.25f + swirl;
-    flameBoxLocal_ = Vector3(0.f, p_.height * 0.5f, 0.f);
-    flameHalf_     = Vector3(flameR, p_.height * 0.5f + 0.04f, flameR);
+    // costs only empty voxels.
+    // Its long tongues reach past the flame's height, and the eddies throw its
+    // tips aside.
+    const float flameR   = p_.radius * 1.7f + 0.06f;
+    const float flameTop = p_.height * 1.30f;
+    const float flameBot = -0.04f;
+    flameBoxLocal_ = Vector3(0.f, 0.5f * (flameTop + flameBot), 0.f);
+    flameHalf_     = Vector3(flameR, 0.5f * (flameTop - flameBot), flameR);
 
     recomputeSmokeBox();
 
@@ -349,195 +387,143 @@ void FireEffect::extinguish() {
 }
 
 // ── The flame ───────────────────────────────────────────────────────────────
-// Position = f(seed_i, t), start to finish. Each slot owns a PERIOD and, inside
-// it, a shorter LIFE: outside its life the slot writes w < 0 and every consumer
-// (the density splat included) drops it on the one shared predicate. The duty
-// cycle is not decoration — it is what makes the flame's mass breathe instead
-// of sitting at a constant 6000 particles, and it is the reason the sentinel is
-// exercised here rather than only in a sim.
+// The smoke's model (below) on a faster clock: a body that narrows as it rises,
+// folded by eddies that turn a few times a second. Folds are what a flame's
+// tongues are, and where a fold pinches off, a tongue tears loose. Position is
+// f(seed, slot, t), start to finish.
+//
+// A flame burns where its gas meets the air, so the parcels crowd the outside of
+// the body. Outside its life a slot writes w < 0 and every consumer (the density
+// splat included) drops it on the one shared predicate.
 void FireEffect::emitFlame(float t) {
+
+    const auto& field     = eddies();
+    const float away      = 97.f * rnd01(p_.seed, 0u, 204u);
+    const float curl      = std::max(p_.flameCurl, 0.f);
+    // A parcel's way up the flame takes about as long for a tall flame as for a short one per root metre.
+    const float life      = 0.85f * std::sqrt(std::max(p_.height, 0.05f));
+    const float turn      = 1.0f / life;
+    constexpr int octaves = 3;
+
+    constexpr std::uint32_t chunk = 1024;
     const std::uint32_t n = flame_->capacity();
-    const float swirlAmp = 0.22f * p_.radius + 0.05f;
-    for (std::uint32_t i = 0; i < n; ++i) {
-        const float u0 = rnd01(p_.seed, i, 0u);// birth phase
-        const float u1 = rnd01(p_.seed, i, 1u);// radial
-        const float u2 = rnd01(p_.seed, i, 2u);// azimuth
-        const float u3 = rnd01(p_.seed, i, 3u);// period scale
-        const float u4 = rnd01(p_.seed, i, 4u);// swirl phase A
-        const float u5 = rnd01(p_.seed, i, 5u);// swirl phase B
-        const float u6 = rnd01(p_.seed, i, 6u);// duty
-        const float u7 = rnd01(p_.seed, i, 7u);// how high THIS parcel gets
+    ThreadPool::shared().parallelFor(0, static_cast<int>((n + chunk - 1) / chunk), [&](int c) {
+        const std::uint32_t from = static_cast<std::uint32_t>(c) * chunk;
+        for (std::uint32_t i = from; i < std::min(from + chunk, n); ++i) {
 
-        const float period = 0.55f + 0.55f * u3;      // s, one rise
-        const float duty   = 0.80f + 0.20f * u6;      // fraction of it alive
-        const float cyc    = frac01(t / period + u0);
-        if (cyc >= duty) {                            // dead slot, this instant
-            flameHost_[i] = {0.f, 0.f, 0.f, -1.f};
-            continue;
+            const float s    = frac01(t / life + rnd01(p_.seed, i, 0u));
+            const float age  = s * life;
+            const float born = t - age;
+            const float r    = std::pow(rnd01(p_.seed, i, 1u), 0.40f);
+            const float th   = rnd01(p_.seed, i, 2u) * kTau;
+            const float x    = r * std::cos(th);
+            const float z    = r * std::sin(th);
+
+            float d[3]{};
+            float f = turn, scale = 1.3f, gain = 1.f;
+            for (int k = 0; k < octaves; ++k) {
+                const float shift = away + 5.9f * static_cast<float>(k);
+                field.add(x * scale + shift, (born + 0.2f * age) * f + shift, z * scale + shift, gain, d);
+                f *= 2.f;
+                scale *= 1.6f;
+                gain *= 0.62f;
+            }
+
+            // Few parcels reach the top: the flame thins to its tips. Where the
+            // gas is pushed up it burns further, and that is a tongue.
+            const float end = (0.30f + 0.70f * std::pow(rnd01(p_.seed, i, 7u), 1.3f)) * std::max(1.f + 1.3f * curl * d[1], 0.f);
+            if (s >= end) {
+                flameHost_[i] = {0.f, 0.f, 0.f, -1.f};
+                continue;
+            }
+
+            // Buoyant: it leaves the fuel slowly and accelerates, pinching as it goes.
+            const float rise = 0.45f * s + 0.55f * s * s;
+            const float w    = p_.radius * (1.02f - 0.95f * std::pow(s, 0.65f));
+            const float a    = curl * p_.radius * s * (1.9f - 1.1f * s);
+            flameHost_[i] = {w * x + a * d[0] + p_.wind.x * 0.25f * s * s,
+                             std::max(p_.height * rise + 1.2f * a * d[1], 0.f),
+                             w * z + a * d[2] + p_.wind.z * 0.25f * s * s,
+                             1.f};
         }
-        const float s = cyc / duty;// normalised age, [0,1)
-
-        // Buoyant rise: a parcel leaving the fuel bed accelerates, so height
-        // is superlinear in age rather than a constant velocity.
-        //
-        // Each parcel gets its OWN ceiling, and the distribution is skewed low
-        // (u7^1.6) so few reach the top. Without this every slot terminates at
-        // exactly `height` and the flame renders with a FLAT, hard-edged cap —
-        // a red slab sitting on a cone, which is what the first build of this
-        // looked like. Varying ceilings make the density thin out gradually
-        // with height, which is both what a diffusion flame does and what turns
-        // the blackbody ramp's cool end into wisps instead of a plateau.
-        const float ceil = 0.42f + 0.58f * std::pow(u7, 1.6f);
-        const float y = p_.height * ceil * (0.52f * s + 0.48f * s * s);
-        // Necking: the column pinches as it rises and the tips are thin. sqrt
-        // on the radial draw is what makes the base disc uniformly covered
-        // rather than crowded at the centre.
-        const float r0 = p_.radius * std::sqrt(u1);
-        const float rr = r0 * (1.04f - 0.80f * std::pow(s, 1.15f));
-        const float th = u2 * kTau + 1.30f * s;// twist with height
-
-        // Swirl: phase-shifted sines, amplitude growing with height, so the
-        // base is steady and the tips wander — a curl field without a curl
-        // field. Incommensurate frequencies again, for the same reason.
-        const float w = swirlAmp * s * s;
-        const float ph1 = u4 * kTau, ph2 = u5 * kTau;
-        const float sx = 0.58f * std::sin(2.30f * t + ph1) +
-                         0.42f * std::sin(3.71f * t + ph2 + 1.70f * s);
-        const float sz = 0.58f * std::cos(1.93f * t + ph2) +
-                         0.42f * std::sin(3.13f * t + ph1 + 2.30f * s);
-
-        flameHost_[i] = {rr * std::cos(th) + w * sx + p_.wind.x * 0.25f * s * s,
-                         y,
-                         rr * std::sin(th) + w * sz + p_.wind.z * 0.25f * s * s,
-                         1.f};
-    }
+    });
     flame_->submit(flameHost_.data(), n);
 }
 
 // ── The smoke ───────────────────────────────────────────────────────────────
-// The same closed form with a different profile: a DECELERATING rise (the
-// plume cools and slows), a column that widens instead of pinching, and the
-// full wind drift, which is what makes the smoke lean away while the flame
-// stays put.
+// Where a parcel is, is a steady plume plus what the eddies did to it.
 //
-// ── THE PLUME STREAMS (defect fix, 2026-08-11) ──────────────────────────────
-// A parcel is followed for `period × smokeLifeScale` seconds and is advected
-// the whole time, so the plume's downwind reach is |wind| × period × scale.
-// At scale 1 every expression below is the pre-fix one, multiplied by 1.0f —
-// bit-identical, deliberately, so a scene that says nothing gets the campfire
-// it had. At the fjord's scale of ~4 with a 0.63 m/s wind the same parcels
-// stream 8-14 m downwind, spreading and thinning as they go.
+// THE PLUME has three clocks. The climb slows as the parcel cools and loses its
+// lift (s^0.62; a bent-over plume's height goes as a low power of time). The
+// wind carries it at the wind's speed the whole time. The width grows as
+// ~sqrt(t). Separated like that the column goes up first and lies over after;
+// all on one clock it would be a straight jet at a fixed angle.
 //
-// THE DISPERSAL COMES FREE, and it is worth being explicit about why no knob
-// was added for it: the density volume conserves total optical mass (the
-// trilinear splat is a partition of unity), so spreading the SAME N parcels
-// over a longer, wider plume divides the same σ over more voxels. The medium
-// thins out downwind by construction, with no per-particle opacity — which the
-// density representation could not express anyway.
+// THE EDDIES are octaves of one smooth field, read at the parcel's material
+// coordinates: its place in the source and the moment it left. Each octave
+// turns twice as fast, is smaller, and takes hold after about one turn of its
+// own, so the smoke leaves the flame as a clean stream, ripples, rolls up and
+// is drawn out into wisps. The field is also read a little further on as the
+// parcel ages, so a fold goes on turning while it rises.
 //
-// THE TAPER is the other half. Without it every parcel dies at the same age and
-// the plume ends on a plane; `smokeTaper` gives each parcel its own ceiling,
-// skewed so only a few reach the end. This is exactly F1 note 2's fix for the
-// flame's flat red cap, applied to the downwind end of the other field.
+// THE ENDS. Parcels give out at ages of their own, so the top thins out instead
+// of stopping, and the youngest are left out one by one, so the base fades in
+// out of the flame. The volume holds optical mass, so the smoke thins as it
+// spreads without being told.
 void FireEffect::emitSmoke(float t) {
-    const std::uint32_t n = smoke_->capacity();
-    const float baseY = p_.height * 0.55f;
-    const float lifeScale = std::max(p_.smokeLifeScale, 0.f);
-    const float taper     = std::max(0.f, std::min(1.f, p_.smokeTaper));
-    const float hJitter   = std::max(p_.smokeHeightJitter, 0.f);
-    for (std::uint32_t i = 0; i < n; ++i) {
-        const float u0 = rnd01(p_.seed, i, 16u);
-        const float u1 = rnd01(p_.seed, i, 17u);
-        const float u2 = rnd01(p_.seed, i, 18u);
-        const float u3 = rnd01(p_.seed, i, 19u);
-        const float u4 = rnd01(p_.seed, i, 20u);
-        const float u5 = rnd01(p_.seed, i, 21u);
 
-        const float period = (3.2f + 2.4f * u3) * lifeScale;
-        const float cyc    = frac01(t / period + u0);
-        // Per-parcel ceiling. taper == 0 leaves ceil at exactly 1.0 and cyc is
-        // strictly below 1 by frac01's contract, so the branch is never taken
-        // and no slot is lost — the pre-fix "no duty gap, the column is
-        // continuous" behaviour, textually.
-        if (taper > 0.f) {
-            const float u6 = rnd01(p_.seed, i, 22u);
-            // u6^1.5 skews the draw LOW, so most parcels give out early and a
-            // few carry on: the plume's end frays rather than stopping.
-            const float ceil = 1.f - taper * (1.f - std::pow(u6, 1.5f));
-            if (cyc >= ceil) {
+    const float lifeScale = std::max(p_.smokeLifeScale, 1e-3f);
+    const float life      = kSmokeLife * lifeScale;
+    const float taper     = std::clamp(p_.smokeTaper, 0.f, 1.f);
+    const float curl      = std::max(p_.smokeCurl, 0.f);
+    const float baseY     = p_.height * 0.50f;
+    // Turns a second of the widest eddy: a plume that lives longer is wider and turns slower.
+    const float turn      = 0.40f / std::sqrt(lifeScale);
+    const auto& field     = eddies();
+    const float away      = 97.f * rnd01(p_.seed, 0u, 203u);// its own part of the field
+    constexpr int octaves = 4;
+
+    constexpr std::uint32_t chunk = 1024;
+    const std::uint32_t n = smoke_->capacity();
+    ThreadPool::shared().parallelFor(0, static_cast<int>((n + chunk - 1) / chunk), [&](int c) {
+        const std::uint32_t from = static_cast<std::uint32_t>(c) * chunk;
+        for (std::uint32_t i = from; i < std::min(from + chunk, n); ++i) {
+
+            const float s     = frac01(t / life + rnd01(p_.seed, i, 16u));
+            const float young = rnd01(p_.seed, i, 20u);
+            const float end   = 1.f - taper * (1.f - std::pow(rnd01(p_.seed, i, 22u), 0.8f));
+            if (s >= end || s < 0.06f * young * young) {
                 smokeHost_[i] = {0.f, 0.f, 0.f, -1.f};
                 continue;
             }
+            const float age  = s * life;
+            const float born = t - age;
+
+            // The place in the source: dense in the middle, with no edge.
+            const float r  = 0.62f * std::sqrt(-std::log(1.f - 0.97f * rnd01(p_.seed, i, 17u)));
+            const float th = rnd01(p_.seed, i, 18u) * kTau;
+            const float x  = r * std::cos(th);
+            const float z  = r * std::sin(th);
+
+            float d[3]{};
+            float f = turn, scale = 1.f, gain = 1.f;
+            for (int k = 0; k < octaves; ++k) {
+                const float shift = away + 7.3f * static_cast<float>(k);
+                const float hold  = 1.f - std::exp(-1.6f * age * f);
+                field.add(x * scale + shift, (born + 0.15f * age) * f + shift, z * scale + shift, gain * hold, d);
+                f *= 2.f;
+                scale *= 1.516f;
+                gain *= 0.66f;
+            }
+
+            const float w = smokeWidth(p_, s);
+            const float a = curl * w;
+            smokeHost_[i] = {w * x + a * d[0] + p_.wind.x * age,
+                             baseY + p_.smokeHeight * std::pow(s, 0.62f) + a * d[1],
+                             w * z + a * d[2] + p_.wind.z * age,
+                             1.f};
         }
-        const float s = cyc;
-
-        // ── THREE CLOCKS, NOT ONE — and this is what makes it a plume ───────
-        // The pre-fix form drove the rise, the widening AND the wind drift off
-        // the same `rise = s^0.82`, which has a consequence that is obvious in
-        // hindsight and was invisible at 0.22 m/s: if x and y are both
-        // proportional to rise then x/y is CONSTANT and the plume is a perfectly
-        // straight ray leaving the fire at a fixed angle. At the fjord's wind it
-        // rendered as a collimated white jet — a hard-edged cone, not smoke.
-        //
-        //   rise  = s^0.62  — buoyancy, DECELERATING: the parcel cools, loses
-        //                     its lift and levels off. The exponent came DOWN
-        //                     from 0.82 for the same reason: at 0.82 the climb
-        //                     is nearly linear, so even with a linear advection
-        //                     the plume left the fire at 22 degrees and arrived
-        //                     at 17 — a bend nobody can see. A bent-over plume's
-        //                     height goes as a low power of time (Briggs puts it
-        //                     near 1/3); 0.62 is inside that family and is what
-        //                     makes the column go UP first and lie over after.
-        //   age   = s·period — advection, LINEAR: the wind does not care how
-        //                     old the parcel is, it pushes it at wind speed the
-        //                     whole time.
-        //   disp  = s^0.55  — turbulent dispersion, ~sqrt(t): a plume keeps
-        //                     spreading long after it has stopped climbing.
-        //                     Tying the width to the rise made it stop widening
-        //                     the moment it levelled — the other half of "jet".
-        //
-        // With the three separated the column climbs steeply, bends over as the
-        // buoyancy gives out, and runs downwind widening and thinning — which is
-        // what a chimney plume in wind does, and what the one 30 m away in this
-        // same scene has always done.
-        // ── AND A FOURTH THING, WHICH IS NOT A CLOCK: the parcel's OWN CEILING
-        // `rise` is normalised by the parcel's own age, so it is independent of
-        // that parcel's period — which means the three clocks above stagger
-        // where a parcel gets to horizontally and stagger NOTHING about where it
-        // ends up vertically. Every trajectory in the field topped out at
-        // exactly `baseY + smokeHeight`, and a few thousand parcels sharing one
-        // ceiling is a plane: the flat, hard-edged top this plume had in every
-        // scene that ever drew it, most visibly in vulkan_fire against a night
-        // sky. It is F1 note 2's flat red flame cap, in the other field, and it
-        // survived the F4 defect pass because the taper — which does fix it —
-        // was left opt-in and off.
-        //
-        // MEAN-PRESERVING, so this is a raggedness knob and not a height knob:
-        // E[u^1.5] = 0.4, so E[g] = 0.6 + 1.0 × 0.4 = 1 exactly, and hs is 1 at
-        // jitter 0 (the old single ceiling, textually). Skewed low — most
-        // parcels fall short of the nominal top, a few overshoot into wisps —
-        // which is what makes the density decay toward the top instead of
-        // ending at it.
-        const float g  = 0.60f + 1.00f * std::pow(rnd01(p_.seed, i, 23u), 1.5f);
-        const float hs = 1.f + hJitter * (g - 1.f);
-
-        const float age  = s * period;
-        const float rise = std::pow(s, 0.62f);
-        const float disp = std::pow(s, 0.55f);
-        const float y    = baseY + p_.smokeHeight * hs * rise;
-        const float r0 = (p_.radius * 0.55f + p_.smokeSpread * disp) * std::sqrt(u1);
-        const float th = u2 * kTau + 0.9f * rise;
-
-        const float ph1 = u4 * kTau, ph2 = u5 * kTau;
-        const float wob = 0.16f * p_.smokeSpread * disp;
-        const float sx  = std::sin(0.77f * t + ph1 + 2.1f * rise);
-        const float sz  = std::cos(0.61f * t + ph2 + 1.7f * rise);
-
-        smokeHost_[i] = {r0 * std::cos(th) + wob * sx + p_.wind.x * age,
-                         y,
-                         r0 * std::sin(th) + wob * sz + p_.wind.z * age,
-                         1.f};
-    }
+    });
     smoke_->submit(smokeHost_.data(), n);
 }
 

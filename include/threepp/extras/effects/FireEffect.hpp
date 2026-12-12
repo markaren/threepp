@@ -11,29 +11,25 @@
 // surface shading and the ray-traced shadows — every one of them existing
 // machinery, with zero renderer change in this file's name.
 //
-// ── VULKAN ONLY (inherited) ─────────────────────────────────────────────────
-// ParticleField has no GL implementation, so under `--api gl` the flame, the
-// smoke and (since F3) the EMBERS all render nothing — the whole effect is now
-// three fields plus a light. The PointLight still works, so a GL scene gets a
-// flickering fire-coloured light and no fire. Use the Vulkan backend.
+// ── ON GL ───────────────────────────────────────────────────────────────────
+// GLRenderer draws all of it: it marches the flame and the smoke and draws the
+// embers, without their glow (ParticleField.hpp, ON GL).
 //
 // ── THE EMITTER IS STATELESS AND SEEDED ─────────────────────────────────────
-// Every slot's position is a CLOSED FORM f(seed_i, t): a hashed birth phase, a
-// hashed lifetime, a buoyant rise and a sum of phase-shifted sines for the
-// swirl, with the w < 0 dead-slot sentinel covering the part of each slot's
-// period when it is not alive. There is no integration, no per-frame state and
-// no RNG object anywhere in it, which buys three things:
+// Every slot's position is a CLOSED FORM f(seed, slot, t): a hashed birth phase
+// and place in the source, a steady plume, and what the eddies did to it since
+// (FireEffect.cpp). A slot outside its life carries the w < 0 sentinel. There is
+// no integration and no per-frame state, which buys two things:
 //
-//   • determinism — the same seed and the same t give the same bytes, in this
-//     process and in the next one, which is the contract the whole particle
-//     subsystem is held to;
-//   • free resume and free seeking — update(t) at any t is valid with no
-//     warm-up, so a headless capture can jump straight to t = 8 s;
-//   • it is the SAME model the device emitter (plan F2) will run in a compute
-//     shader, so moving this fire onto the GPU later is a port, not a redesign.
+//   • determinism: the same seed and the same t give the same bytes, in this
+//     process and in the next one, whatever the number of threads;
+//   • free resume and free seeking: update(t) at any t is valid with no
+//     warm-up, so a headless capture can jump straight to t = 8 s.
 //
-// The per-frame CPU cost is ~18k closed-form evaluations plus one memcpy per
-// field — microseconds, and independent of how many cameras look at the fire.
+// The eddies are read at the place and moment a parcel LEFT, so neighbours stay
+// neighbours and the stream folds: that is where the flame's tongues and the
+// smoke's billows come from. It costs under a millisecond a frame on a desktop's
+// thread pool, independent of how many cameras look at the fire.
 //
 // ── EMBERS ──────────────────────────────────────────────────────────────────
 // The ember sparks are a THIRD ParticleField,
@@ -62,8 +58,8 @@
 //
 // Everything that shapes the plume keeps its meaning: `height` and `radius` are
 // the SOURCE geometry (the flue's mouth, rather than a flame's envelope), and
-// smokeHeight / smokeSpread / smokeLifeScale / smokeTaper / smokeSigma are the
-// same knobs they always were. flameField(), emberField() and light() return
+// smokeHeight / smokeSpread / smokeLifeScale / smokeCurl / smokeTaper /
+// smokeSigma are the same knobs. flameField(), emberField() and light() return
 // null, and ignite()/extinguish() park and un-park the one field there is.
 //
 // Usage:
@@ -110,19 +106,20 @@ namespace threepp {
             // ── Flame envelope (metres, in the effect's own space) ──────────
             float height = 1.20f;// base of the fire to the flame tips
             float radius = 0.25f;// flame radius at the base
+            // How far the eddies throw the flame at its tips, in radii. They
+            // are its tongues: 0 is a smooth cone.
+            float flameCurl = 0.8f;
 
             // Capacities. Fixed for the life of the fields (churn contract).
-            // 6k/12k is a campfire: the density volume is a smooth medium well
-            // before the particle count becomes visible as grain, because each
-            // particle splats over 8 voxels.
-            std::uint32_t flameParticles = 6'000;
-            std::uint32_t smokeParticles = 12'000;
+            // Both bodies are folded a few centimetres thick, and that wants a
+            // fine grid and enough parcels to fill it: one or two to a voxel
+            // the medium is in, or its thin parts go to grain.
+            std::uint32_t flameParticles = 24'000;
+            std::uint32_t smokeParticles = 50'000;
             // Voxels per axis for each volume. Latched when the field first
-            // enables its DensityRepr and never changed. Deliberately COARSE:
-            // resolution beyond ~8 taps per occupied voxel buys nothing but
-            // speckle, since the particles are the only thing filling it.
-            std::uint32_t flameResolution = 32;
-            std::uint32_t smokeResolution = 32;
+            // enables its DensityRepr and never changed.
+            std::uint32_t flameResolution = 48;
+            std::uint32_t smokeResolution = 96;
 
             // ── The medium ──────────────────────────────────────────────────
             // sigma_t contributed by ONE particle. R-3 of the plan: the trap
@@ -135,9 +132,11 @@ namespace threepp {
             // is N * sigma / (occupied voxels) and the marched depth is that
             // times the chord. A field with a TENTH the particle count needs
             // TEN TIMES the sigma to be the same medium — which is why these
-            // read high next to a 10^5-particle dust cloud's 0.5.
-            float flameSigma = 2.20f;
-            float smokeSigma = 0.34f;
+            // read high next to a 10^5-particle dust cloud's 0.5. It is
+            // deposited per VOXEL, so twice the resolution needs eight times
+            // the sigma.
+            float flameSigma = 1.2f;
+            float smokeSigma = 2.5f;
             // Flames are mostly soot: what little they scatter, they scatter
             // dark. Smoke is grey and forward-scattering.
             Color flameAlbedo{0.32f, 0.27f, 0.24f};
@@ -145,13 +144,13 @@ namespace threepp {
             float smokeAnisotropy = 0.30f;
 
             // ── Emission (F0's blackbody ramp) ──────────────────────────────
-            float emissiveIntensity = 34.f;  // radiance of a 2000 K flame; ACES wants tens
+            float emissiveIntensity = 16.f;  // radiance of a 2000 K flame; ACES wants tens
             float tempBottomK       = 1950.f;// core
             float tempTopK          = 1080.f;// where the flame gives out to smoke
             float tempFalloff       = 1.55f; // holds the core temperature, drops late
 
             // ── Smoke column ────────────────────────────────────────────────
-            float smokeHeight = 2.20f;// above the flame tips
+            float smokeHeight = 2.80f;// above the flame tips
             float smokeSpread = 0.60f;// how far the column widens by the top
 
             // ── THE WORLD'S WIND, not the fire's ────────────────────────────
@@ -174,68 +173,20 @@ namespace threepp {
             // gets exactly the campfire vulkan_fire has always drawn.
             Vector3 wind{0.22f, 0.f, 0.09f};
 
-            // How long a smoke parcel is followed, as a MULTIPLE of the
-            // effect's own 3.2-5.6 s per-parcel period. 1 is the pre-fix column
-            // and is bit-identical to it; the plume's downwind reach is
-            // |wind| × period × this, so a 0.63 m/s wind at 4 gives roughly
-            // 8-14 m of streaming plume instead of 2-3.
-            //
-            // This is the knob a SCENE sets, not a physical constant: how far a
-            // plume stays coherent before it is mixed away is a property of the
-            // air, and a demo that wants to see its smoke travel says so.
+            // How long a smoke parcel is followed, as a multiple of 5 s. The
+            // plume reaches |wind| × 5 s × this downwind: a 0.63 m/s wind at 4
+            // gives 8-14 m of streaming plume. How far a plume holds together
+            // before it is mixed away is a property of the air, so this is a
+            // knob a SCENE sets.
             float smokeLifeScale = 1.f;
-            // ── The DOWNWIND end ────────────────────────────────────────────
-            // Fraction of the life the shortest-lived parcels give up, so a
-            // WIND-BLOWN plume's far end frays instead of stopping on a plane.
-            // Each parcel draws its own ceiling and dies there, so the live
-            // population thins continuously over the last stretch.
-            //
-            // STILL OPT-IN, and that is now a measured choice rather than a
-            // byte-stability one. A taper kills slots — mean ceiling is
-            // 1 − 0.6·taper, so 0.55 leaves a THIRD of the capacity dead at any
-            // instant — and it removes them entirely from the second half of
-            // the trajectory, which is where a plume's visible body is. Turned
-            // on by default at 0.55 it took vulkan_fire's mid-column from
-            // clearly absorbing against the night sky to very nearly invisible
-            // (a row-wise excess-luminance profile over the column moved from
-            // about −2.5 to about +1.5), i.e. it fixed the top by deleting the
-            // plume. The VERTICAL end is fixed by smokeHeightJitter below,
-            // which costs no slots at all; this knob is for the horizontal one,
-            // and a scene with real wind should set it.
-            float smokeTaper = 0.f;
-
-            // ── The VERTICAL end: every parcel needs its own ceiling ────────
-            // Spread of the per-parcel height scale, mean-preserving. This is
-            // F1 note 2 — the per-slot ceiling that removed the FLAME's flat
-            // red cap — finally applied to the smoke field, and it closes a
-            // defect that had been in every plume this class ever drew.
-            //
-            // THE DEFECT: the rise is `smokeHeight · s^0.62`, normalised by the
-            // parcel's own age, so it is INDEPENDENT of that parcel's period.
-            // The period jitter staggers how far downwind a parcel gets and
-            // stagger's nothing about where it ends up vertically — every one
-            // of the 12 000 trajectories topped out at exactly the same height.
-            // Against a night sky in vulkan_fire that reads as what it is: a
-            // column with a flat, hard-edged top and straight cone sides, smoke
-            // that does not disperse but STOPS.
-            //
-            // With a spread the ensemble has no single ceiling: the parcels
-            // that fall short spend their late life drifting at a lower
-            // altitude (which thickens the plume downwind, as a real one does)
-            // and the few that overshoot become the wisps above the body. The
-            // draw is skewed LOW — most parcels fall short, a few carry on — so
-            // the density decays smoothly toward the top rather than ending.
-            //
-            // MEAN-PRESERVING BY CONSTRUCTION: the scale is 1 + j·(g − 1) with
-            // E[g] = 1, so raising this changes the plume's RAGGEDNESS and not
-            // its average height, and no sigma re-tune rides along with it. At
-            // 1.0 the scale spans [0.60, 1.60]; recomputeSmokeBox() grows the
-            // volume's top to cover that reach, because a box that does not
-            // contain the tall wisps clips them on a plane and reintroduces the
-            // very defect this fixes (F4 defect 3.2).
-            //
-            // 0 restores the pre-2026-08-11 single-ceiling column exactly.
-            float smokeHeightJitter = 1.f;
+            // How far the eddies throw the smoke, in widths of the column.
+            // They are what makes it billow and draw out into wisps: 0 is a
+            // smooth cone, 0.75 a campfire in quiet air, past 1 it is torn up.
+            // Below ~64 voxels per axis there is no room for them to show.
+            float smokeCurl = 0.75f;
+            // The share of its life the shortest-lived parcel gives up. Each
+            // draws its own end, so the plume thins out instead of stopping.
+            float smokeTaper = 0.65f;
 
             // ── The light the fire casts ────────────────────────────────────
             // This is what makes fire light the WORLD. Intensity is modulated

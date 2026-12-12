@@ -471,12 +471,14 @@ namespace {
         renderer.toneMapping = ToneMapping::ACESFilmic;
         renderer.toneMappingExposure = 1.0f;
         renderer.setAutoExposure(false);
-        renderer.setBloomIntensity(0.55f);
+        // A flame blooms in the dark. Against a daylight sky the same bloom
+        // is a white blot, and the smoke is what the day is for.
+        renderer.setBloomIntensity(day ? 0.12f : 0.55f);
         renderer.setBloomThreshold(1.15f);
         VulkanRenderer::HeightFogSettings hf;
         hf.baseY = 0.0f;
         if (day) {
-            const Color sky(0.60f, 0.73f, 0.92f);
+            const Color sky(0.36f, 0.52f, 0.76f);
             renderer.setClearColor(sky);
             scene.background = sky;
             renderer.setDeferredStarfield(0.f);
