@@ -17,6 +17,7 @@ add_test_executable(EditorOrthoClipFit_test)
 add_test_executable(EditorParticleConfig_test)
 add_test_executable(EditorPlaySession_test)
 add_test_executable(EditorRenderConfig_test)
+add_test_executable(EditorTerrain_test)
 add_test_executable(EditorRobotTransplant_test)
 add_test_executable(EditorScript_test)
 add_test_executable(EditorScriptWorkspace_test)
@@ -213,7 +214,7 @@ foreach (name
         EditorShadowFit_test EditorSpline_test EditorTextureSlots_test
         EditorUndoRebind_test EditorVehicleConfig_test EditorVehiclePlay_test
         EditorVisionPlay_test EditorXacroArgs_test PlayerCore_test
-        TreeGenerator_test)
+        EditorTerrain_test TreeGenerator_test)
     if (TARGET ${name})
         target_link_libraries(${name} PRIVATE threepp_editor_core)
     endif ()

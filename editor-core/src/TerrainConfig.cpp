@@ -382,6 +382,35 @@ std::vector<float> TerrainConfig::resample(const std::vector<float>& src, int sr
 }
 
 
+namespace {
+
+    // Whether `test` holds for any object of the scene other than `object`.
+    template<class Test>
+    bool anyOther(Object3D& object, const Test& test) {
+
+        auto* root = &object;
+        while (root->parent) root = root->parent;
+
+        bool found = false;
+        root->traverse([&](Object3D& other) {
+            if (!found && &other != &object) found = test(other);
+        });
+        return found;
+    }
+
+}// namespace
+
+void TerrainConfig::ownGeometry(Object3D& object) {
+
+    auto* mesh = object.as<Mesh>();
+    if (!mesh || !mesh->geometry()) return;
+
+    const auto geometry = mesh->geometry();
+    if (anyOther(object, [&](Object3D& other) { return other.geometry() == geometry; })) {
+        mesh->setGeometry(geometry->clone());
+    }
+}
+
 std::shared_ptr<Texture> TerrainConfig::albedoTexture(const Object3D& object) {
 
     const auto* mesh = object.as<Mesh>();
@@ -402,6 +431,14 @@ void TerrainConfig::applyAlbedo(Object3D& object, const std::vector<unsigned cha
     auto* standard = mesh->material() ? mesh->material()->as<MeshStandardMaterial>() : nullptr;
     if (!standard) return;
 
+    if (standard->map && anyOther(object, [&](Object3D& other) {
+            const auto* theirs = other.materialAs<MeshStandardMaterial>();
+            return theirs && theirs != standard && theirs->map == standard->map;
+        })) {
+        standard->map = standard->map->clone();
+        standard->needsUpdate();
+    }
+
     const auto& existing = standard->map;
     const bool sameSize = existing && existing->image().width() == static_cast<unsigned int>(dim) &&
                           existing->image().height() == static_cast<unsigned int>(dim) &&
@@ -411,6 +448,10 @@ void TerrainConfig::applyAlbedo(Object3D& object, const std::vector<unsigned cha
         // and no descriptor churn on the Vulkan side.
         existing->image().setData(ImageData{albedo});
         existing->needsUpdate();
+        // A loaded map keeps the bytes it was decoded from, and an archive
+        // would store those instead of these pixels.
+        existing->encodedSource = {};
+        existing->sourceFile.clear();
         return;
     }
 

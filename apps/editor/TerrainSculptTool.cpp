@@ -84,6 +84,8 @@ namespace {
 
             auto* mesh = target_ ? target_->as<Mesh>() : nullptr;
             if (!mesh || !mesh->geometry()) return;
+            // A redone regenerate or duplicate can have brought the sharing back.
+            TerrainConfig::ownGeometry(*target_);
             const auto lattice = TerrainLattice::of(*mesh->geometry(), dim_);
             if (!lattice.valid()) return;
 
@@ -207,6 +209,7 @@ void EditorApp::updateSculpt() {
             sculptStroke_.active = true;
             sculptStroke_.uuid = target->uuid;
             sculptStroke_.dim = dim;
+            TerrainConfig::ownGeometry(*target);
             // The WHOLE Y column, once. A megabyte at 512², and it is what
             // makes the release diff a diff rather than a guess.
             sculptStroke_.before = TerrainConfig::heightsOf(*mesh->geometry());
