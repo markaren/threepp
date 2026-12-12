@@ -2611,6 +2611,76 @@ def test_ray_budget_knobs_round_trip_and_count_rays(vk_renderer):
     assert "rays_sun" not in r.frame_timings
 
 
+def test_half_res_fog_march_lights_the_haze_as_the_full_res_one(vk_renderer):
+    """fog_march_half_res changes the cost of the sun's glow in the haze, not its
+    brightness: in thin haze under a low sun ahead, the sky, distant land, the sea
+    just under the horizon and the sky seen through gaps a pixel or two wide match
+    the full-resolution march.
+    The sky is the case to watch: its leg has no end, so the half-res pass has to
+    march it, and the shade to find it again, as far as the air carries light."""
+    r = vk_renderer
+    skip_without_ray_tracing(r)
+
+    def dark(w, h, d, x, y, z):
+        mat = tp.MeshStandardMaterial()
+        mat.color = 0x050505
+        mat.roughness = 1.0
+        mesh = tp.Mesh(tp.BoxGeometry(w, h, d), mat)
+        mesh.position.set(x, y, z)
+        scene.add(mesh)
+
+    scene = tp.Scene()
+    scene.background = 0x000000                          # the haze is all the light there is
+    sun = tp.DirectionalLight(0xffffff, 1.5)
+    sun.position.set(0.0, 400.0, -900.0)
+    scene.add(sun)
+    dark(40000, 2, 40000, 0, -1, 0)
+    dark(2400, 1200, 200, -1800, 600, -5000)             # land 5 km off, the left half's middle
+    for i in range(12):                                  # slats 20 m off, the sky between them
+        dark(0.12, 8.0, 0.12, 3.0 + 0.3 * i, 5.0, -20.0)
+    cam = tp.PerspectiveCamera(50, W / H, 0.1, 100000)
+    cam.position.set(0.0, 3.4, 0.0)
+    cam.look_at(0.0, 5.4, -20.0)
+    project = cam.projection_matrix.to_numpy() @ cam.matrix_world_inverse.to_numpy()
+
+    def patch(x0, y0, x1, y1, z):
+        """The pixels between two corners of a rectangle facing the camera at z."""
+        (u0, v1), (u1, v0) = [((c[0] / c[3] * 0.5 + 0.5) * W, (0.5 - c[1] / c[3] * 0.5) * H)
+                              for c in (project @ np.array([x, y, z, 1.0]) for x, y in ((x0, y0), (x1, y1)))]
+        assert 0 <= u0 < u1 - 4 <= W and 0 <= v0 < v1 - 4 <= H, (u0, v0, u1, v1)
+        return slice(int(v0), int(v1)), slice(int(u0), int(u1))
+
+    patches = {"low sky": patch(-1.0, 4.0, 1.5, 5.5, -20.0),
+               "high sky": patch(-1.0, 10.0, 1.5, 12.0, -20.0),
+               "land": patch(-2400.0, 300.0, -1200.0, 1000.0, -4900.0),
+               "far sea": patch(-1.0, 2.6, 1.5, 3.2, -20.0),
+               "sky between slats": patch(3.1, 4.5, 6.2, 8.0, -20.0)}
+
+    def glow(half):
+        r.fog_march_half_res = half
+        r.reset_temporal_history()
+        seen = np.zeros((H, W))
+        for frame in range(40):
+            r.render(scene, cam)
+            if frame >= 8:
+                seen += r.read_pixels()[..., :3].astype(np.float64).mean(axis=2) / 32
+        return {name: float(seen[p].mean()) for name, p in patches.items()}
+
+    anisotropy = r.fog_anisotropy
+    try:
+        r.fog_anisotropy = 0.6
+        for density, falloff in ((1.5e-4, 400.0), (3e-3, 60.0)):  # the air carries light 40 km, then 2 km
+            r.set_height_fog(density=density, base_y=0.0, falloff=falloff, noise_amount=0.0)
+            full, half = glow(False), glow(True)
+            assert min(full.values()) > 12.0 and max(full.values()) < 240.0, f"the glow is out of range: {full}"
+            for name in patches:
+                assert half[name] == pytest.approx(full[name], rel=0.04), (density, name, full, half)
+    finally:
+        r.fog_march_half_res = False
+        r.fog_anisotropy = anisotropy
+        r.disable_height_fog()
+
+
 def test_scene_fog_is_air_under_an_explicit_height_fog(vk_renderer):
     """scene.fog under an explicit height fog stays in the medium as uniform air
     (GpuFogUbo::hfAir) instead of being dropped: a wall 300 m off and far above a

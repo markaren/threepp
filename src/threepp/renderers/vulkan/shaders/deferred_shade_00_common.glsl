@@ -280,7 +280,7 @@ layout(set = 0, binding = 17) uniform sampler2D giPrevTex;      // 1-frame GI hi
 layout(set = 0, binding = 18) uniform sampler2D gbufMotionTex;  // .rg = NDC motion, .ba = prev NDC depth
 #include "motion_prev_depth.glsl"// motionPrevDepth
 // setFogMarchHalfRes: fog_march.comp's half-res sun march for this frame,
-// (in-scatter rgb, leg length); read by fogDirPrimary while flags bit 30 is set.
+// (in-scatter rgb, marched leg's length); read by fogDirPrimary while flags bit 30 is set.
 layout(set = 0, binding = 86) uniform sampler2D fogHalfTex;
 layout(set = 0, binding = 19) uniform sampler2D gbufNormalPrevTex;// prev world normals (geometric disocclusion)
 layout(set = 0, binding = 20, rg32f) uniform image2D momentsImage; // .r = SVGF E[L²] accumulator (r32 — the square overflows fp16 at lum≈256); .g = GI content-change trend (antilag)

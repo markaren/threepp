@@ -1192,7 +1192,8 @@ void shadeMain() {
         // and the ParticleField media (applyParticleFog) over the hit distance,
         // plus the sun's in-scatter (volumetricDirScatter: the shafts in the
         // mirror); an escape takes the sky pixel's fog (applySkyFog) and the
-        // sun's in-scatter over the sky leg. Only where the trace is the one
+        // sun's in-scatter to the air's horizon, as the sky pixel does, or thin
+        // haze mirrored a darker sky than it showed. Only where the trace is the one
         // mirror ray (the stochastic band takes its escapes from envLobeGGX
         // apart, and its blur hides the leg) and only with the air medium on
         // (heteroActive): a scene without height fog is unchanged.
@@ -1200,7 +1201,7 @@ void shadeMain() {
             // One site for the two legs' march and scatter (each inline
             // ray-query site costs the driver's compile on its own).
             const bool  legHit = gTraceHitT > 0.0;
-            const float legT   = legHit ? gTraceHitT : 2000.0;
+            const float legT   = legHit ? gTraceHitT : 1e30;
             vec3 legCol;
             if (legHit) {
                 const vec3 Ph = reflOrig + Rd * gTraceHitT;
@@ -1208,6 +1209,9 @@ void shadeMain() {
             } else {
                 legCol = applySkyFog(r, Rd);
             }
+            // The march's noise is brightness here: reflSVGFTemporal's anti-ghost
+            // clamp takes a mirror ray for a stable one and cuts the bright samples
+            // off, so a march that spends its steps above the air comes back dark.
             r = applyParticleFog(legCol, reflOrig, Rd, legT)
               + volumetricDirScatter(reflOrig, Rd, legT, px);
         }

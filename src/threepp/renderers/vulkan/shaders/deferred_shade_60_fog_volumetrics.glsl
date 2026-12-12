@@ -1217,6 +1217,34 @@ vec3 volumetricSpotScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
     return sum;
 }
 
+// How far volumetricDirScatter marches a leg of length tMax from ro along rd:
+// to its end, or to the nearest of two limits past which nothing is left to
+// gather, so a sky pixel's huge tMax doesn't spend its 16 steps there:
+//  * the air's optical-depth horizon (~6/σ ⇒ e^-6 ≈ 0.25% left). σ at the ray
+//    origin (camera height, small floor) is the near-end density that
+//    dominates the leg;
+//  * where a rising ray has left the layer: six scale heights over where it
+//    starts in it (e^-6 of the density), the displaced top included. Thin haze
+//    has its horizon tens of kilometres out, and a ray well over the skyline is
+//    above a layer of a few hundred metres long before that: marched to the
+//    horizon, one or two of the steps fell in the air, and the sky was grain.
+// The uniform air under the layer (hfAir) is NOT marched: it scatters the
+// sky's light (applyHeteroSurfaceFog's fogLight, the sky band) and dims the
+// layer's shafts (volumetricDirScatter's trCam), but its sun in-scatter is
+// already in the environment's sky. Marched, a sky pixel's leg in air that
+// never thins reaches optical depth 6 whatever the density, and the sun's glow
+// veils the whole sky in the medium's colour.
+float airMarchLength(vec3 ro, vec3 rd, float tMax) {
+    const float H = max(clouds.hfFalloff, 1e-3);
+    float tEnd = min(tMax, 6.0 / max(clouds.hfDensity * exp(-max(ro.y - clouds.hfBaseY, 0.0) / H), 1e-6));
+    if (rd.y > 0.0) tEnd = min(tEnd, (max(clouds.hfBaseY + fog.hfTopNoise - ro.y, 0.0) + 6.0 * H) / rd.y);
+    return tEnd;
+}
+// airMarchLength as the half-res march stores it and the upsample matches it
+// (fogHalfImage.a, rgba16f: 65504 at most). The sky shares its value with the
+// land beside it when that is past the air, where their marches are the same.
+float fogHalfLeg(vec3 ro, vec3 rd, float tMax) { return min(airMarchLength(ro, rd, tMax), 6.5e4); }
+
 // ── Directional-light volumetric single scattering (god rays / aerial glow) ───
 // Ray-marches the WHOLE camera→surface (or →sky-cap) segment [0, tEnd]; at each
 // step an RT shadow ray toward each sun carves real light shafts through
@@ -1259,19 +1287,9 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px, float dustAt, 
     // (never exactly at ro), so no epsilon is needed; heightFogOpticalDepth(ro,ro)
     // is 0 (T=1) anyway.
     const float tStart = 0.0;
-    // Cap the march at the optical-depth horizon (~6/σ ⇒ e^-6 ≈ 0.25% left) so a
-    // sky pixel's huge tMax doesn't spend all 16 steps on fully-attenuated
-    // distance; the per-step `trCam` break below is the exact cutoff, this only
-    // sizes dt. σ at the ray origin (camera height, small floor) is the near-end
-    // density that dominates the leg.
-    // The uniform air under the layer (hfAir) is NOT marched: it scatters the
-    // sky's light (applyHeteroSurfaceFog's fogLight, the sky band) and dims the
-    // layer's shafts (trCam below), but its sun in-scatter is already in the
-    // environment's sky. Marched, a sky pixel's leg in air that never thins
-    // reaches optical depth 6 whatever the density, and the sun's glow veils
-    // the whole sky in the medium's colour.
-    const float sigmaRef = max(clouds.hfDensity * exp(-max(ro.y - clouds.hfBaseY, 0.0) / H), 1e-6);
-    const float tEnd = min(tMax, tStart + 6.0 / sigmaRef);
+    // The per-step `trCam` break below is the exact cutoff; airMarchLength only
+    // sizes dt.
+    const float tEnd = airMarchLength(ro, rd, tMax);
     if (tEnd <= tStart) return vec3(0.0);
     // SUBMERGED ORIGIN: the leg from the camera to the surface is WATER, and its
     // extinction is the murk's. The per-step skip below drops the submerged steps
@@ -1279,8 +1297,9 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px, float dustAt, 
     // that surfaces the steps beyond the crossing were lit at the air's full
     // transmittance — the sun's aerial glow over the swell reached a camera 28 m
     // down as if the water were not there. Seen as a grey band above eye level
-    // in every upward-looking underwater frame (a sky pixel marches 2000 m; a
-    // seabed pixel a few metres, which is why only the env miss showed it).
+    // in every upward-looking underwater frame (a sky pixel marches to the
+    // air's horizon; a seabed pixel a few metres, which is why only the env
+    // miss showed it).
     // A ray that never surfaces has no air on it at all.
     vec3 trWater = vec3(1.0);
     if (murkLive() && ro.y < fog.waterSurfaceY) {
@@ -1368,36 +1387,31 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
 }
 
 // The sun march for a PRIMARY ray (the camera to this pixel's surface, or the
-// sky to the air's optical-depth horizon). Call it straight after the leg's
-// applyParticleFog: it reads that leg's dust (gPdLegAt, gPdLegT). With setFogMarchHalfRes (flags bit 30) fog_march.comp has
-// marched it at half resolution this frame: the 2x2 half-res taps around the
-// pixel, bilinear, each weighted by how close its leg's length is to this
-// pixel's own (a trunk's in-scatter stays off the sky beside it); with no tap
-// within reach, the one whose leg is nearest. Off, the march runs here.
+// sky to the end of the air, airMarchLength). Call it straight after the leg's
+// applyParticleFog: it reads that leg's dust (gPdLegAt, gPdLegT). With
+// setFogMarchHalfRes (flags bit 30) fog_march.comp has marched it at half
+// resolution this frame: the 2x2 half-res taps around the pixel, bilinear, each
+// weighted by how close its marched leg (fogHalfLeg) is to this pixel's own, so
+// a trunk's in-scatter stays off the sky beside it. A pixel none of whose taps
+// marched its leg (the sky in a gap between leaves: a block's march is its
+// nearest surface's) marches here, as every pixel does with the half-res off.
 vec3 fogDirPrimary(vec3 ro, vec3 rd, float tMax, ivec2 px) {
-    if ((kRayBudget & kRayBudgetFogHalf) == 0u || !flagOn(1073741824u)) return volumetricDirScatter(ro, rd, tMax, px, gPdLegAt, gPdLegT);
-    const ivec2 hsize = paneHalfSize();// the pane's half extent, not textureSize
-    const vec2  hp    = (vec2(px) + 0.5) * 0.5 - 0.5;
-    const ivec2 b     = ivec2(floor(hp));
-    const vec2  f     = hp - vec2(b);
-    vec3  sum  = vec3(0.0);
-    float wSum = 0.0;
-    vec3  nearest = vec3(0.0);
-    float nearestD = 1e30;
-    for (int k = 0; k < 4; ++k) {
-        const ivec2 o = ivec2(k & 1, k >> 1);
-        const vec4  t = texelFetch(fogHalfTex, clamp(b + o, ivec2(0), hsize - 1), 0);
-        const float dd = abs(t.a - tMax);
-        if (dd < nearestD) {
-            nearestD = dd;
-            nearest  = t.rgb;
+    if ((kRayBudget & kRayBudgetFogHalf) != 0u && flagOn(1073741824u)) {
+        const ivec2 hsize = paneHalfSize();// the pane's half extent, not textureSize
+        const vec2  hp    = (vec2(px) + 0.5) * 0.5 - 0.5;
+        const ivec2 b     = ivec2(floor(hp));
+        const vec2  f     = hp - vec2(b);
+        const float leg   = fogHalfLeg(ro, rd, tMax);
+        vec4 sum = vec4(0.0);
+        for (int k = 0; k < 4; ++k) {
+            const ivec2 o  = ivec2(k & 1, k >> 1);
+            const vec4  t  = texelFetch(fogHalfTex, clamp(b + o, ivec2(0), hsize - 1), 0);
+            const float wb = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+            sum += vec4(t.rgb, 1.0) * (wb * max(0.0, 1.0 - abs(t.a - leg) / (0.05 * leg + 0.5)));
         }
-        const float wb = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
-        const float wd = max(0.0, 1.0 - dd / (0.05 * tMax + 0.5));
-        sum  += t.rgb * (wb * wd);
-        wSum += wb * wd;
+        if (sum.a > 1e-4) return sum.rgb / sum.a;
     }
-    return wSum > 1e-4 ? sum / wSum : nearest;
+    return volumetricDirScatter(ro, rd, tMax, px, gPdLegAt, gPdLegT);
 }
 
 // Fogged sky/background colour along this pixel's view ray — the term dispatch A
