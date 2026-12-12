@@ -4,7 +4,7 @@ The same math as warp_mudsnow_drive.py's gravel lane (gb_p2g / gb_grid /
 gb_g2p): quadratic B-splines, APIC transfer, Hencky (log-strain) elasticity and
 a Drucker-Prager return map on the log singular values -- but parameterised
 (grid origin, cell size, dims, E, nu, rho, friction angle, cohesion, dt) instead
-of module constants, so a testbed and a drive demo can share it.
+of module constants, so the rover scripts and the drive demo can share it.
 
 What is new against the demo is the COLLIDER. A body (a cylinder wheel or an
 axis-aligned box plate) enforces a velocity boundary condition v_b + omega x r
@@ -19,7 +19,7 @@ one-thread-per-body kernel integrates
 
     m_eff * y'' = F_soil_y - W - c * y'
 
-with W an external load (a dead weight in a testbed; PhysX's suspension force
+with W an external load (a dead weight in a wheel test; PhysX's suspension force
 in a car). The body sinks until the grains carry W. Horizontal velocity and
 spin stay prescribed. Everything runs on the device, so a whole frame of
 substeps is one CUDA graph.
@@ -233,7 +233,7 @@ def _compile():
         eps + half a particle spacing on the rim (and half a spacing past the
         side faces, which the grid BC does not inflate): a grain's centre stays
         half a spacing outside the grid BC's surface, so the grain surface
-        (centre + half a spacing, the testbed's definition) TOUCHES the rim
+        (centre + half a spacing) TOUCHES the rim
         bottom (r + eps) -- grains on the rim, no gap, no overlap.
         The velocity keeps its tangential part relative to the body; only an
         inward normal component is removed (no friction: that is the grid's)."""

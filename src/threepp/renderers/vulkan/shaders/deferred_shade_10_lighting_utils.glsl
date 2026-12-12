@@ -32,10 +32,100 @@ vec3 froxelInscatter(vec2 fuv, float viewDist) {
 //   fresh 1-sample wide (history=1 ⇒ wide), and on a held-still view history climbs and
 //   the blur narrows back to the converged (sharp) lobe. This is why it's pretty AND
 //   stable where the fixed-α version was only one or the other.
-// Shared reflection-channel REPROJECTION + history policy. Two callers — the
-// temporal accumulation below AND the checkerboard skip decision made BEFORE the
-// reflection trace — one logic, so the "may I hold history?" answer can't drift
-// from the "how do I blend history?" answer.
+//
+// ── Last frame's channels, read through SurfHistory ─────────────────────────
+// Each takes the mean of the texels that hold this surface (surface_history.glsl)
+// AND a history of the channel: a sky, unlit, water or glass texel stored none,
+// and its zeros are not a vote. False where nothing is left: start fresh.
+
+// gi: the accumulated irradiance, .a its history length. mom: E[L^2] and the
+// content trend.
+bool histReadGi(SurfHistory h, out vec4 gi, out vec2 mom) {
+    gi  = vec4(0.0);
+    mom = vec2(0.0);
+    const vec4 w   = histWeights(h, kHistWide);
+    float      sum = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        if (w[i] <= 1e-5) continue;
+        const ivec2 tp = histTexel(h, i);
+        const vec4  t  = texelFetch(giPrevTex, tp, 0);
+        if (!(t.a > 0.5) || !all(lessThan(abs(t.rgb), vec3(1e6)))) continue;// none, or garbage (NaN compares false)
+        gi  += w[i] * t;
+        mom += w[i] * texelFetch(momentsPrevTex, tp, 0).rg;
+        sum += w[i];
+    }
+    if (sum <= 1e-5) return false;
+    gi  /= sum;
+    mom /= sum;
+    return true;
+}
+
+// refl: the accumulated reflection. aux: history length, E[L^2], trend, and the
+// reflected content's distance, which is a mean over the texels that know it
+// (-1 where none does).
+bool histReadRefl(SurfHistory h, out vec4 refl, out vec4 aux) {
+    refl = vec4(0.0);
+    aux  = vec4(0.0);
+    const vec4 w    = histWeights(h, kHistNarrow);
+    float      sum  = 0.0;
+    float      sumT = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        if (w[i] <= 1e-5) continue;
+        const ivec2 tp = histTexel(h, i);
+        const vec4  r  = texelFetch(reflectPrevTex, tp, 0);
+        const vec4  a  = texelFetch(reflAuxPrevTex, tp, 0);
+        if (!(a.x > 0.5) || !all(lessThan(abs(r.rgb), vec3(1e6)))) continue;
+        refl    += w[i] * r;
+        aux.xyz += w[i] * a.xyz;
+        sum     += w[i];
+        if (a.w >= 0.0) {
+            aux.w += w[i] * a.w;
+            sumT  += w[i];
+        }
+    }
+    if (sum <= 1e-5) return false;
+    refl    /= sum;
+    aux.xyz /= sum;
+    aux.w    = sumT > 0.0 ? aux.w / sumT : -1.0;
+    return true;
+}
+
+// The direct-shadow ratio: .x the ratio, .y its square's mean, .z the history
+// length, .w the trend.
+//
+// Geometry alone cannot tell two shadow states of one floor apart (a penumbra has
+// no depth or normal edge), so each texel is also weighed by how far its ratio
+// lies from the nearest one's, in that one's own deviation: the range stop of
+// deferred_gi_filter.comp, but tighter. A leak here feeds back every frame, where
+// the filter starts over from its source. The reference is last frame's ratio and
+// not this frame's 1-2 ray estimate, which is too noisy to hold a gate.
+bool histReadShadow(SurfHistory h, out vec4 prev) {
+    prev = vec4(0.0);
+    const int nearest = histNearest(h, kHistNarrow);
+    if (nearest < 0) return false;
+    const vec4  nearV = texelFetch(shadowVisPrevTex, histTexel(h, nearest), 0);
+    const float phi   = 0.25 * sqrt(max(nearV.y - nearV.x * nearV.x, 0.0)) + 1e-4;
+    const vec4  w     = histWeights(h, kHistNarrow);
+    float       sum   = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        if (w[i] <= 0.0) continue;
+        const vec4 v = i == nearest ? nearV : texelFetch(shadowVisPrevTex, histTexel(h, i), 0);
+        if (v.x < 0.0) continue;// the no-ratio marker (unlit last frame): not a vote
+        // A no-ratio nearest texel gives no reference: geometry alone decides.
+        const float wi = w[i] * (nearV.x < 0.0 ? 1.0 : exp(-abs(nearV.x - v.x) / phi));
+        if (wi <= 1e-5) continue;
+        prev += wi * v;
+        sum  += wi;
+    }
+    if (sum <= 1e-4) return false;
+    prev /= sum;
+    return true;
+}
+
+// How long a history the reflection may keep under this frame's motion; below
+// 1.5, none. Two callers, the accumulation below and the checkerboard skip
+// decided BEFORE the reflection's trace, so "may I hold history?" cannot drift
+// from "how do I blend it?".
 // ROUGHNESS-AWARE motion policy: the old blanket reset (any camera motion →
 // history=1) starved exactly the surfaces that need history most: a ROUGH lobe
 // integrates a wide solid angle, so its reflection is nearly VIEW-INDEPENDENT
@@ -45,79 +135,10 @@ vec3 froxelInscatter(vec2 fuv, float viewDist) {
 // In between, the cap blends: motion-scaled (24→6, the GI channel's pattern)
 // for rough, down to 1 (reset) as roughness → mirror. Thresholds use a
 // view-dependence factor (1 - smoothstep(0.05, 0.30, roughness)).
-bool reflReproject(vec2 uv, vec3 N, float rough, float viewDist, out vec2 pUv, out float histCap) {
-    // ONE motion tap for both halves of the reproject: .rg is the NDC delta and .ba
-    // this surface's prev NDC depth (read by the depth gate below at the same uv),
-    // so the second fetch this function used to make returned the same bits.
-    const vec4 mot  = texture(gbufMotionTex, paneToPhys(gbufMotionTex, uv));
-    const vec2 mv   = mot.rg;
-    const vec2 pNdc = vec2(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0)) + mv;
-    pUv = vec2(pNdc.x * 0.5 + 0.5, 0.5 - pNdc.y * 0.5);
-    bool valid = all(greaterThanEqual(pUv, vec2(0.0))) && all(lessThanEqual(pUv, vec2(1.0)));
-    if (valid) {
-        const vec3 pn = texture(gbufNormalPrevTex, paneToPhys(gbufNormalPrevTex, pUv)).xyz * 2.0 - 1.0;
-        // DEPTH-discontinuity disocclusion (mirrors the GI reproject below, ~line
-        // 2630 — the reason GI doesn't smear at silhouettes but the reflection did).
-        // The reflection channel did a NORMAL-only match (dot>0.9); at a car-body
-        // SILHOUETTE under camera ROTATION the bilinear prev-normal tap stays inside
-        // that cone, so stale reflection from ACROSS the edge bled into the temporal
-        // history → "edges smear when turning". motion .b carries THIS surface's prev
-        // NDC depth; gbufDepthPrevTex at pUv is the prev depth BUFFER there — a
-        // mismatch means the reproject crossed the silhouette onto a DIFFERENT surface
-        // ⇒ reject ⇒ the edge resets to a fresh (noisy, un-smeared) reflection. Normal
-        // loosened to 0.7 to match the GI (depth is now the primary disocclusion gate).
-        const float surfD = motionPrevDepth(mot);                                        // this surface's prev NDC depth
-        const float bufD  = texture(gbufDepthPrevTex, paneToPhys(gbufDepthPrevTex, pUv)).x; // prev depth buffer at the reproject
-        const vec4  svh   = cam.projInverse * vec4(pNdc, surfD, 1.0);
-        const vec4  bvh   = cam.projInverse * vec4(pNdc, bufD,  1.0);
-        const float svz   = svh.z / svh.w;
-        valid = dot(pn, pn) > 1e-6 && dot(N, normalize(pn)) > 0.7 &&
-                abs(svz - bvh.z / bvh.w) <= 0.1 * max(abs(svz), 1e-3);// same-surface depth gate
-        // MOVING-MESH TRAILING-EDGE GUARD (mirrors the GI reproject's): ground a
-        // moving glossy object just vacated reprojects INTO the object's bright
-        // reflection pixels — the normal (car roof + road both face up) and
-        // relative-depth (10% of view-Z > car height at driving distances) gates
-        // both pass — so the object's reflection enters the ground's history and
-        // trails it as a wake while the silhouette re-feeds it every frame. The
-        // ID compare is exact where those gates are blind. Compares the STABLE
-        // per-object id (.y) + the prev texel's own moved-sticky bit (.z,
-        // kInstFlagMoving) — identity-stable across the entry-list renumber a
-        // terrain tile split/merge causes, unlike prev ids .x, which indexes the
-        // PREV draw list and made geoms[pid-1] read the wrong (or an out-of-
-        // range) entry for the whole streaming burst. Static scenes (tile
-        // seams) never false-reset: no moved bit, guard inert.
-        // All 4 texels of the bilinear history footprint are checked.
-        if (valid) {
-            const vec2  sz  = vec2(float(pc.width), float(pc.height));
-            const uint  sid = texelFetch(gbufIdsTex, ivec2(uv * sz), 0).y;
-            const ivec2 mxP = ivec2(int(pc.width) - 1, int(pc.height) - 1);
-            const ivec2 fb  = ivec2(floor(pUv * sz - 0.5));
-            // Object motion OR camera translation — see the trailing-edge
-            // guard in deferred_shade.comp: parallax past a static occluder
-            // has no moved bit, and with identity-stable ids the mismatch is
-            // a true surface change whenever the camera moved.
-            const bool camMovedR = pc.camDelta > 0.001;
-            for (int dy = 0; dy <= 1 && valid; ++dy)
-                for (int dx = 0; dx <= 1 && valid; ++dx) {
-                    const uvec4 pids = texelFetch(gbufIdsPrevTex, clamp(fb + ivec2(dx, dy), ivec2(0), mxP), 0);
-                    // Prev-sky texels carry stale last-surface history — reject
-                    // under camera motion (see the trailing-edge guard note in
-                    // deferred_shade.comp).
-                    const bool skyStale = pids.x == 0u && camMovedR;
-                    const bool objChange = pids.x > 0u && pids.y != sid && (ifMoving(pids.z) || camMovedR);
-                    if (skyStale || objChange) valid = false;
-                }
-        }
-    }
-    // Static-view cap: 512 (was 32). The reflection ray is GGX-sampled with a
-    // per-frame seed, so a held-still view keeps integrating fresh stochastic
-    // samples; a 32-frame mean leaves sigma/sqrt(32) residual boil that reads
-    // as "steel never settles" on high-contrast (sun/env) reflections. Motion
-    // caps below are unchanged — this only affects a stationary camera.
-    histCap = 512.0;
+float reflHistCap(float motion, float rough, float viewDist) {
     // Motion = screen-space surface motion OR camera WORLD motion. The latter
     // catches the CHASE-CAM case: a surface tracked by the camera (car sunroof,
-    // followed boat) is screen-stationary — mv ≈ 0 — while every meter of
+    // followed boat) is screen-stationary — motion ≈ 0 — while every meter of
     // camera travel slides its view-dependent reflection content. Translation
     // is converted to an equivalent NDC shift via the parallax of content at
     // ~the surface's own distance (the best single-fetch proxy for reflected-
@@ -125,29 +146,27 @@ bool reflReproject(vec2 uv, vec3 N, float rough, float viewDist, out vec2 pUv, o
     // 60°). Pure camera rotation also moves the surface on screen, so max()
     // (not sum) keeps it from double-counting.
     const float camNdc = pc.camRot * 1.7 + 1.7 * pc.camDelta / max(viewDist, 0.25);
-    const float mvLen = max(length(mv), camNdc);
-    if (mvLen > 0.004) {// above jitter
-        const float viewDepT  = 1.0 - smoothstep(0.05, 0.30, rough);// 1 = mirror-like
-        const float motionCap = mix(24.0, 6.0, smoothstep(0.004, 0.03, mvLen));
-        histCap = mix(motionCap, 1.0, viewDepT);
-        if (histCap < 1.5) valid = false;// near-mirror: hard reset (view-dependent)
-    }
-    return valid;
+    const float mvLen  = max(motion, camNdc);
+    // Static-view cap: 512 (was 32). The reflection ray is GGX-sampled with a
+    // per-frame seed, so a held-still view keeps integrating fresh stochastic
+    // samples; a 32-frame mean leaves sigma/sqrt(32) residual boil that reads
+    // as "steel never settles" on high-contrast (sun/env) reflections.
+    if (!(mvLen > 0.004)) return 512.0;// within the jitter
+    const float viewDepT  = 1.0 - smoothstep(0.05, 0.30, rough);// 1 = mirror-like
+    const float motionCap = mix(24.0, 6.0, smoothstep(0.004, 0.03, mvLen));
+    return mix(motionCap, 1.0, viewDepT);// near-mirror: a hard reset (view-dependent)
 }
 // hitT: first-bounce reflected-content distance for THIS frame's sample —
 // > 0 = geometry hit at that distance, 0 = env miss (radiance already
 // lobe-filtered via missLod), < 0 = unknown (glass) → the denoiser falls
 // back to the conservative full-width gloss blur. EMA'd into aux .w so the
 // denoiser's footprint doesn't flicker with per-frame lobe samples.
-vec4 reflSVGFTemporal(vec4 cur, ivec2 px, vec2 uv, vec3 N, float viewDist, bool hold, float hitT, bool hitMoved) {
+vec4 reflSVGFTemporal(vec4 cur, ivec2 px, SurfHistory hist, float viewDist, bool hold, float hitT, bool hitMoved) {
     const float curLum = dot(cur.rgb, vec3(0.2126, 0.7152, 0.0722));
     const float rough  = abs(cur.a);// .a < 0 = glass marker (frost gr) — same policy
     const float hitEnc = hitT < 0.0 ? -1.0 : min(hitT, 1e4);// rgba16f-safe
-    vec2 pUv; float histCap;
-    bool valid = reflReproject(uv, N, rough, viewDist, pUv, histCap);
-    // Stale-history frame (flags bit 13): the prev G-buffer slot predates the
-    // cleared histories, so the reprojection verdict is void. Start fresh.
-    if (flagOn(8192u)) valid = false;
+    const float histCap = reflHistCap(hist.motion, rough, viewDist);
+    bool valid = histCap >= 1.5;
     // MOVING REFLECTED CONTENT — the reflected hit is a moving mesh (its content
     // slides frame-to-frame while the reflecting surface reproject tracks the
     // surface, not the content). Near-MIRROR: HARD-reset history so the moving
@@ -179,22 +198,20 @@ vec4 reflSVGFTemporal(vec4 cur, ivec2 px, vec2 uv, vec3 N, float viewDist, bool 
         capStore = mix(mix(min(histCap, 6.0), 1.0, viewDepT), histCap, roughT);
         if (capStore < 1.5) valid = false;
     }
-    const vec4 prevR = valid ? texture(reflectPrevTex, paneToPhys(reflectPrevTex, pUv)) : vec4(0.0);
-    if (valid && !all(lessThanEqual(abs(prevR.rgb), vec3(1e6)))) valid = false;// garbage guard (a NaN fails every comparison, so it is rejected too)
+    vec4 prevR = vec4(0.0), pa = vec4(0.0);
+    if (valid) valid = histReadRefl(hist, prevR, pa);
     if (hold && valid) {
         // Checkerboard SKIP frame: no new sample — carry the history through
         // UNCHANGED (no histLen increment, no blend, trend carried), the GI
         // channel's giSkip pattern. Freezing histLen keeps the blend alpha tied
         // to the number of REAL samples, so the running mean stays unbiased at
         // half rate.
-        const vec4 pa = texture(reflAuxPrevTex, paneToPhys(reflAuxPrevTex, pUv));
         imageStore(reflAuxWrite, px, vec4(clamp(pa.x, 1.0, capStore), pa.y, pa.z, pa.w));
         return vec4(prevR.rgb, cur.a);
     }
     float histLen, moment, trend, hitW;
     vec3  accum;
     if (valid) {
-        const vec4  pa = texture(reflAuxPrevTex, paneToPhys(reflAuxPrevTex, pUv));
         // CONTENT-CHANGE ANTILAG — fixes "glass/mirror reflections never update
         // under a static camera". The static-512 cap freezes the running mean:
         // CONTENT motion (an object sliding behind glass, or moving in a mirror
@@ -231,7 +248,7 @@ vec4 reflSVGFTemporal(vec4 cur, ivec2 px, vec2 uv, vec3 N, float viewDist, bool 
         // viewDist + hit behind the eye, and a translation slides it by less: the
         // difference, 1.7 * camDelta * (1 / viewDist - 1 / (viewDist + hit)) NDC a
         // frame, lands in the history every frame the reproject is accepted. The
-        // camera-motion reset in reflReproject keys on the SURFACE's parallax
+        // camera-motion reset in reflHistCap keys on the SURFACE's parallax
         // (camNdc > 0.004), so a camera creeping past a far mirror sat under it
         // and kept the 512-frame static cap: a pond tracked at 1 m/s from ten
         // metres (0.003 NDC a frame) smeared the stand's reflection into streaks

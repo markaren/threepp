@@ -245,7 +245,7 @@ void main() {
         // How wide an UNCONVERGED pixel may go. The dielectric cap (dielSigma,
         // roughness clipped to 0.16) keeps reflected detail crisp in the sharp
         // band, but in the stochastic band it left a dielectric's 1-spp lobe a
-        // 1.3 px kernel at any history: warp_gummy_rain's lacquered table
+        // 1.3 px kernel at any history: a lacquered table
         // (roughness 0.26) carried visible grain for as long as the camera
         // moved and for ~64-300 frames after it stopped. There, widen to the
         // lobe as a metal does (rough * 16). Converged pixels (widenT -> 0)

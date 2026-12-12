@@ -113,8 +113,8 @@ def sky_texture(sun_dir=SUN_DIR_ZUP, w=1024, h=512,
                 haze=(0.13, 0.12, 0.10), haze_width_deg=2.6):
     """`warp_common.sky_env`, rebuilt for a Z-UP world.
 
-    sky_env computes elevation from the direction's +Y component because every
-    caller so far (hull sculpt, prop vortex) is a Y-up scene. This world is Z-up,
+    sky_env computes elevation from the direction's +Y component because its
+    other callers are Y-up scenes. This world is Z-up,
     so the only change that matters is which component is "up" -- the texel ->
     direction parameterisation is the renderer's and is left exactly as it was.
     The lower hemisphere is desert haze, not sea: it is what the rock's own

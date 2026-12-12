@@ -173,8 +173,6 @@ self-contained; what they share lives in [`examples/warp_common.py`](https://git
 | [`examples/warp_water_balloon.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_water_balloon.py) | A water balloon and a needle — the shell tears and the water leaves. |
 | [`examples/warp_hydraulic_press.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_hydraulic_press.py) | A chrome sphere crushed by a hydraulic press in a Cornell box. |
 | [`examples/warp_explosion.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_explosion.py) | Blast Yard: a brick test range demolished by a charge (PhysX + Warp + Vulkan). |
-| [`examples/warp_gummy_rain.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_gummy_rain.py) | Hundreds of soft jelly candies pour into a glass bowl, each one its own XPBD lattice. |
-| [`examples/warp_soft_tentacle.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_soft_tentacle.py) | Soft robotic tentacles, tapered XPBD tet bodies, each wrap a ball and lift it. |
 | [`examples/warp_jelly_wreck.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_jelly_wreck.py) | A wall of jelly blocks smashed by a chrome wrecking ball, with an event-camera and lidar mosaic ([`sensor_panels.py`](https://github.com/markaren/threepp/blob/master/python/examples/sensor_panels.py)). |
 | [`examples/warp_nebula.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_nebula.py) | A particle nebula: 18M additive points on GL, or (`--vulkan`) the same disk as a VOLUME through the Vulkan particle sprites. |
 | [`examples/warp_prop_vortex.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_prop_vortex.py) | A twin-screw stern cavitating underwater. |
@@ -188,7 +186,6 @@ self-contained; what they share lives in [`examples/warp_common.py`](https://git
 
 | Script | What it shows |
 | --- | --- |
-| [`examples/warp_wheel_testbed.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_wheel_testbed.py) | One rigid wheel in a bin of grains, its height and drawbar pull set by the soil, not prescribed. |
 | [`examples/rover/warp_rover_slope.py`](https://github.com/markaren/threepp/blob/master/python/examples/rover/warp_rover_slope.py) | A VIPER-class rover wheel's slip sweep against NASA's single-wheel data, and the four-wheel cost. |
 | [`examples/rover/warp_rover_demo.py`](https://github.com/markaren/threepp/blob/master/python/examples/rover/warp_rover_demo.py) | TP-1, a four-wheeled lunar-rover-class vehicle, climbs a tilting sand bed until the grains stop it. Build the model once with [`build_rover_blender.py`](https://github.com/markaren/threepp/blob/master/python/examples/rover/build_rover_blender.py). |
 
@@ -206,7 +203,6 @@ runs standalone too.
 
 | Script | What it shows |
 | --- | --- |
-| [`examples/warp_hull_sculpt.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_hull_sculpt.py) | Differentiable hull sculpting: gradient descent designs a hull, live in the water. |
 | [`examples/lidar_sculpt.py`](https://github.com/markaren/threepp/blob/master/python/examples/lidar_sculpt.py) | Sculpting against a sensor: a body reshaped to hide from, or shout at, the engine's own LIDAR. |
 | [`examples/trajectoid.py`](https://github.com/markaren/threepp/blob/master/python/examples/trajectoid.py) | Draw a line and get the solid that rolls along it down a tilted table ([trajectoids](https://doi.org/10.1038/s41586-023-06306-y)), with PhysX rolling it and the distance from the line measured. Needs a PhysX build; Vulkan or GL. |
 

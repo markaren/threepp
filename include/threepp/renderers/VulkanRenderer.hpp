@@ -511,7 +511,7 @@ namespace threepp {
         // glass hit, and that list is rebuilt on the CPU whenever the mesh
         // moves or deforms. For a lamp that is the point. For a faint
         // self-glow spread over a great many small triangles it is all cost:
-        // warp_gummy_rain's candies (259k triangles at emissive 0.18) spent
+        // a pile of 600 glowing candies (259k triangles at emissive 0.18) spent
         // most of the frame on it. castsLight = false takes the object out of
         // that list. Its emissive still shows on its surface, in reflections
         // and through glass, and it still lights what is near it through the

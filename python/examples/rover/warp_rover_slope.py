@@ -483,8 +483,7 @@ def run_plate(bw, plate_L=0.30, rate=0.05, zmax=0.06):
 
 
 def fit_bekker(curves, zlo, zhi):
-    """Standard two-plate method, p = (k_c/b + k_phi) z^n with a common n (as
-    warp_wheel_testbed.fit_bekker)."""
+    """Standard two-plate method, p = (k_c/b + k_phi) z^n with a common n."""
     ns, fits = [], []
     for bw, rows in curves:
         z = np.array([rw["z"] for rw in rows])
@@ -521,9 +520,7 @@ def mode_plate():
 
 
 def wong_reece(W, s, r, b, kc, kphi, n, c, phi_deg, K, c1=0.43, c2=0.32):
-    """Rigid driven wheel, Wong & Reece 1967, theta_2 = 0. Copied from
-    warp_wheel_testbed.wong_reece (that module parses argv at import).
-    Returns sinkage, DP/W, T."""
+    """Rigid driven wheel, Wong & Reece 1967, theta_2 = 0. Returns sinkage, DP/W, T."""
     tphi = math.tan(math.radians(phi_deg))
     keq = kc / b + kphi
 

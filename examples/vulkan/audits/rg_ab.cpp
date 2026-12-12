@@ -93,6 +93,18 @@
 //   --noviews 1      skip addView (the primary alone)
 //   --static 1       knot does not rotate
 //   --frames N, --w W, --h H, --autoexp 0,
+//   --pan V          the camera slides to its right at V m/s and ends the run
+//                    where it stands without the flag, whatever V is: a run
+//                    with --pan 0 and many frames is the converged picture of
+//                    the last frame. For what a slow camera does to the
+//                    temporal histories (0.25 m/s is 0.1 to 0.5 px a frame)
+//   --shift X        the camera stands X m to its right for the whole run, so
+//                    a frame of --tail has its converged picture too
+//   --slide V        the knot slides along x at V m/s and ends where it
+//                    stands without the flag: what a moving object leaves
+//                    behind it, against the same still
+//   --tail N         with --out: also the N frames before the last, as
+//                    tail_<frames before the last>.rgb
 //   --pt N           after the run, path trace the same view with N samples a
 //                    pixel and write <out>/pt.png (never part of a baseline)
 //   --restir 0|1, --ao 0|1, --denoise 0|1
@@ -652,6 +664,8 @@ int main(int argc, char** argv) {
     int occl = 0, msaa = 0, rayRecon = 0, dlss = -1;
     std::string auditPath;
     int staticScene = 0;
+    float pan = 0.f, shift = 0.f, slide = 0.f;// --pan (m/s), --shift (m), --slide (m/s)
+    int tail = 0;// --tail N
     int frames = 48, W = 640, H = 400;
     int ptSpp = 0;// --pt N: also path trace the view, N samples a pixel, to <out>/pt.png
     bool countRays = false;// --rays: print the last frame's ray counts (frame_timings rays_*)
@@ -671,6 +685,10 @@ int main(int argc, char** argv) {
         else if (const char* s = val("--occl")) occl = std::atoi(s);
         else if (const char* s = val("--audit")) auditPath = s;
         else if (const char* s = val("--static")) staticScene = std::atoi(s);
+        else if (const char* s = val("--pan")) pan = static_cast<float>(std::atof(s));
+        else if (const char* s = val("--shift")) shift = static_cast<float>(std::atof(s));
+        else if (const char* s = val("--slide")) slide = static_cast<float>(std::atof(s));
+        else if (const char* s = val("--tail")) tail = std::atoi(s);
         else if (const char* s = val("--msaa")) msaa = std::atoi(s);
         else if (const char* s = val("--rr")) rayRecon = std::atoi(s);
         else if (const char* s = val("--dlss")) dlss = std::atoi(s);
@@ -843,8 +861,17 @@ int main(int argc, char** argv) {
     auto fire = fireObj ? std::dynamic_pointer_cast<FireEffect>(fireObj->shared_from_this()) : nullptr;
 
     if (countRays) renderer.setCountRays(true);
+    const Vector3 home = camera.position;
+    const Vector3 right = Vector3{1.f, 0.f, 0.f}.applyQuaternion(camera.quaternion);
+    const float knotX = knot ? knot->position.x : 0.f;
+    if (!outDir.empty()) fs::create_directories(outDir);
     for (int i = 0; i < frames; ++i) {
         const double t = i / 60.0;
+        if (pan != 0.f || shift != 0.f) {
+            const double back = pan * (frames - 1 - i) / 60.0;
+            camera.position = home + right * static_cast<float>(shift - back);
+        }
+        if (knot && slide != 0.f) knot->position.x = knotX - slide * static_cast<float>(frames - 1 - i) / 60.f;
         renderer.setSimTime(t);
         if (knot && !staticScene) knot->rotation.y = static_cast<float>(t * 1.3);
         if (fire) fire->update(static_cast<float>(t));
@@ -855,6 +882,10 @@ int main(int argc, char** argv) {
         }
         canvas.animateOnce([&] { renderer.render(scene, camera); });
         if (std::getenv("RG_SERIALIZE")) (void) renderer.readRGBPixels();// idles the device
+        if (const int left = frames - 1 - i; left > 0 && left <= tail && !outDir.empty()) {
+            const auto px = renderer.readRGBPixels();
+            writeFile(fs::path(outDir) / ("tail_" + std::to_string(left) + ".rgb"), px.data(), px.size());
+        }
         if (!auditPath.empty()) {
             static std::ofstream audit(auditPath);
             for (const auto& [name, h] : renderer.debugHashShadeImages())

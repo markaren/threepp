@@ -33,6 +33,7 @@
 #include "threepp/core/Object3D.hpp"
 #include "threepp/extras/terrain/TerrainTiles.hpp"
 #include "threepp/extras/vegetation/TreeGenerator.hpp"
+#include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/extras/vegetation/TreeTextures.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
@@ -477,12 +478,6 @@ namespace threepp::vegetation {
         // Prototype height in metres, measured from the geometry — the divisor
         // that turns a measured canopy height into an instance scale.
         float height = 10.f;
-        // Mean leaf albedo this prototype actually renders, in LINEAR space:
-        // material colour × mean vertex tint × (atlas mean, card path only).
-        // `leafMeanRaw` is the same product BEFORE the LOD colour match — kept
-        // so a demo can print what the calibration moved.
-        Vector3 leafMeanLinear{1.f, 1.f, 1.f};
-        Vector3 leafMeanRaw{1.f, 1.f, 1.f};
     };
 
     namespace detail {
@@ -493,348 +488,96 @@ namespace threepp::vegetation {
             return g->boundingBox ? g->boundingBox->max().y : 0.f;
         }
 
-        // ── LOD colour calibration ──────────────────────────────────────
-        // The near tier and the far tier arrive at a leaf colour by completely
-        // different routes, and giving them the same `leafColor` does NOT make
-        // them match:
-        //
-        //   card:  leaf ATLAS (drawn with shading, veins and a dark stem, so its
-        //          mean is well under the flat hint) × baked canopy occlusion /
-        //          burial vertex colour, material colour white.
-        //   blob:  flat material colour (sRGB→linear) × a sparser canopy field's
-        //          vertex tint — fewer, bigger puffs occlude each other less, so
-        //          the same tint term lands much brighter.
-        //
-        // Two multiplies out of three differ, which is why the far spruce read
-        // lime against a near spruce that read almost black. The fix is to
-        // MEASURE both products and divide: the blob's material colour becomes
-        // whatever makes its mean equal the card's, in linear space.
-
-        // Mean of a geometry's per-vertex colour attribute (a linear multiplier).
-        inline Vector3 vertexColorMean(const std::shared_ptr<BufferGeometry>& g) {
-            Vector3 m(1.f, 1.f, 1.f);
-            if (!g) return m;
-            const auto* a = g->getAttribute<float>("color");
-            if (!a || a->itemSize() < 3 || a->count() == 0) return m;
-            const auto& v = a->array();
-            const int is = a->itemSize();
-            double r = 0, gg = 0, b = 0;
-            const size_t n = static_cast<size_t>(a->count());
-            for (size_t i = 0; i < n; ++i) {
-                r += v[i * is + 0];
-                gg += v[i * is + 1];
-                b += v[i * is + 2];
-            }
-            m.set(static_cast<float>(r / n), static_cast<float>(gg / n),
-                  static_cast<float>(b / n));
-            return m;
-        }
-
-        // Mean of the texels of an RGBA leaf atlas that SURVIVE the alpha cutout,
-        // converted to LINEAR. Not alpha-weighted: with alphaTest the shader keeps
-        // a texel whole or discards it, so a coverage weighting would count
-        // half-transparent fringe texels that never reach the g-buffer.
-        inline Vector3 atlasMeanLinear(const std::shared_ptr<DataTexture>& tex, float alphaTest) {
-            Vector3 m(1.f, 1.f, 1.f);
-            if (!tex) return m;
-            const auto& px = tex->image().data<unsigned char>();
-            if (px.size() < 4) return m;
-            const auto toLin = [](unsigned char c) {
-                const float s = static_cast<float>(c) / 255.f;
-                return s <= 0.04045f ? s / 12.92f : std::pow((s + 0.055f) / 1.055f, 2.4f);
-            };
-            const auto cut = static_cast<unsigned char>(std::clamp(alphaTest, 0.f, 1.f) * 255.f);
-            double r = 0, g = 0, b = 0;
-            size_t n = 0;
-            for (size_t i = 0; i + 3 < px.size(); i += 4) {
-                if (px[i + 3] < cut) continue;
-                r += toLin(px[i + 0]);
-                g += toLin(px[i + 1]);
-                b += toLin(px[i + 2]);
-                ++n;
-            }
-            if (n == 0) return m;
-            m.set(static_cast<float>(r / static_cast<double>(n)),
-                  static_cast<float>(g / static_cast<double>(n)),
-                  static_cast<float>(b / static_cast<double>(n)));
-            return m;
-        }
-
-        // The near tier's measured mean leaf albedo per species, in linear space.
-        // Defined below makeForestTreeVariant (it builds one card prototype per
-        // species to measure), memoised: three extra tree builds, once.
-        Vector3 cardLeafReference(TreeSpecies sp);
-
-        // Per-species linear correction on the BLOB leaf colour, calibrated on
-        // rendered tree pixels (not on albedo — see makeForestTreeVariant). 1,1,1
-        // means "the albedo match was already the pixel match", and it was not:
-        // with the albedos equal the blob half of an all-L0/all-L1 boundary still
-        // measured G/R 1.93 against the card half's 1.64 (geiranger, default sun,
-        // a lit bench at 250 m).
-        //
-        // The scale IS per species, because the residual is per species. It was
-        // one number while only the fjord's conifer wall was measured; the town
-        // (Ålesund, `--view aksla`, broadleaf crowns over streets) shows a much
-        // bigger one. Measured the same way — all-L0 against all-L1 against
-        // no-forest over the same frame, exposure pinned (non-tree pixels agree
-        // to 0.2%), tree pixels split into 0-300 m and 300-800 m by which tier
-        // the SHIPPED frame drew there — the blob tier rendered
-        //
-        //   band < 300 m   blob/card 1.49, 1.67, 1.28   (37 k px)
-        //   band 300-800 m blob/card 1.29, 1.34, 1.14   ( 6 k px)
-        //
-        // against the fjord spruce's ~1.0. That is the visible handoff line the
-        // user reported across the town. Why a broadleaf card is so much darker
-        // than its blob and a spruce card is not: the broadleaf card canopy is a
-        // sparse cutout over a SHADED street (its gaps show dark blue-lit ground
-        // and wall, which is why the card mask's blue channel outruns its green),
-        // while the spruce wall closes and its gaps show more of the same tree.
-        // A blob has no gaps at all, so it loses nothing to the background.
-        //
-        // The correction targets the geometric mean of the two bands (the seam
-        // sits between them). It is NOT a straight reciprocal: the render
-        // responds to blob albedo sub-linearly (albedo ×0.67 in G moved the
-        // pixels only ×0.77, so pixels ≈ albedo^0.65 through ACES at these
-        // levels), so the scale was solved with that exponent and re-measured.
-        // Two rounds, masks pinned to the first run so the same pixels are
-        // compared:
-        //
-        //   band < 300 m   1.49,1.67,1.28 -> 1.16,1.18,1.10
-        //   band 300-800 m 1.29,1.34,1.14 -> 1.04,1.02,0.99
-        //
-        // Geiranger (`--view reference`, the spruce calibration) does not
-        // regress: < 300 m 1.03,1.02,1.04 -> 0.99,1.00,1.00 and 300-800 m
-        // 1.06,1.01,1.01 -> 1.04,1.02,1.02 (its bands carry some scrub, which
-        // is why they move at all). The spruce value itself does not move.
-        //
-        // Coverage was measured too and is NOT the defect: over the aksla frame
-        // the two tiers cover 179 146 vs 179 207 canopy pixels (1.000), and
-        // 0.94-1.01 per row band. The handoff step was brightness alone.
-        inline Vector3 blobRenderScale(TreeSpecies sp) {
-            switch (sp) {
-                case TreeSpecies::ScrubBirch: return {0.525f, 0.424f, 0.691f};
-                case TreeSpecies::Birch: return {0.525f, 0.424f, 0.691f};
-                case TreeSpecies::Spruce: return {1.02f, 0.84f, 0.94f};
-            }
-            return {1.f, 1.f, 1.f};
-        }
-
     }// namespace detail
 
-    // One prototype. `cheapBlob` swaps the card/frond canopy for low-poly puffs —
-    // the distance tier, where a card atlas costs alpha-test bandwidth for
-    // sub-pixel leaves nobody can resolve.
-    //
-    // `distant` cheapens the blob AGAIN, and it is the whole reason a canopy-model
-    // forest can move the camera. The fjord demo's blob was tuned for ~1000 far
-    // trees: 320 attractors × 3 puffs × an 80-triangle UV sphere is tens of
-    // thousands of triangles, which is a bargain once and a frame-killer instanced
-    // 30 000 times. At 300-800 m a whole crown is 5-15 px, so what has to survive
-    // is the OUTLINE and the mass — not the puff count. Fewer, bigger, coarser
-    // puffs on a sparser skeleton keep both at a twentieth of the triangles.
-    inline TreeVariant makeForestTreeVariant(TreeSpecies sp, unsigned int seed, bool cheapBlob,
-                                             bool distant = false) {
+    // One prototype. The near one is the species' reduced tree: it is drawn out to
+    // hundreds of metres, where the full tree's separate leaves would cost a
+    // forest its frame. `far` is the same tree as its far impostor (TreeLod.hpp),
+    // about a hundred triangles that carry its own picture, so the two tiers
+    // agree in outline and colour without being matched to each other.
+    inline TreeVariant makeForestTreeVariant(TreeSpecies sp, unsigned int seed, bool far = false) {
         TreeParams tp;
         applyPreset(sp == TreeSpecies::Spruce ? 1 : 2, tp);// 1 = Norway spruce, 2 = birch
         tp.seed = seed;
-
-        // SPECIES COLOUR FIRST, for every tier. It used to live inside the
-        // card-only block below, so the blob spruce silently kept the preset's
-        // brighter green and the 300 m LOD boundary cut a lime patch out of a
-        // dark forest. A species has one leaf colour; the tiers differ in how
-        // they SHADE it, and that is what the calibration at the bottom equalises.
-        if (sp == TreeSpecies::Spruce) tp.leafColor = {0.11f, 0.28f, 0.09f};
-
-        if (sp == TreeSpecies::Spruce && !cheapBlob) {
-            // Slim serrated conifer: height ≈ 12.8 m, width ≈ 3.8 m, whorl shelves
-            // close enough to overlap over the bole (the fjord-demo silhouette).
+        if (sp == TreeSpecies::Spruce) {
+            // A slim forest-grown tree: about 12.8 m high and 3.8 m wide.
             tp.trunkHeight = 1.8f;
-            tp.trunkRadius = 0.22f;
+            tp.trunkRadius = 0.18f;
             tp.crownRadiusX = tp.crownRadiusZ = 1.9f;
             tp.crownHeight = 11.f;
-            tp.whorlSpacing = 0.72f;
-            tp.branchesPerWhorl = 5;
-            tp.branchDroop = 0.44f;
-            tp.branchTipUpturn = 0.42f;
-            tp.crownProfileExponent = 1.25f;
-            tp.sideTwigDensity = 0.6f;
-            tp.leafSize = 0.75f;
-            tp.leafDensity = 0.92f;
-            tp.leafClumping = 0.f;
-        }
-        if (sp != TreeSpecies::Spruce) {
+            tp.leafColor = {0.13f, 0.24f, 0.09f};
+        } else {
             tp.barkColor = {0.72f, 0.71f, 0.67f};// mute the preset's pure white
-            tp.leafDensity = 0.95f;
-            tp.leafClumping = 0.35f;
         }
         if (sp == TreeSpecies::ScrubBirch) {
             // Shoreline/bench thicket: the bright yellow-green band the reference
             // has under the darker conifer wall. Short and wide, so the 0.35-2.2
             // instance scale lands its 2.5-6 m CHM values near 1.
             tp.trunkHeight = 1.0f;
+            tp.trunkRadius = 0.05f;
             tp.crownRadiusX = tp.crownRadiusZ = 1.6f;
             tp.crownHeight = 3.0f;
-            tp.leafColor = {0.42f, 0.62f, 0.16f};
-        }
-        if (cheapBlob) {
-            // Distance silhouette: space colonisation + blob puffs. Whorl+frond
-            // would balloon node and card counts for a canopy that is 3 px tall.
-            tp.branchingMode = BranchingMode::Colonise;
-            tp.crownShape = CrownShape::Cone;
-            tp.trunkHeight = sp == TreeSpecies::ScrubBirch ? 1.2f : 3.5f;
-            // Wider than the near prototype: at ~1 km a 200 stems/ha stand only
-            // closes into one canopy mass if the crowns actually touch, and a
-            // blob puff has no twig fringe to bridge the gap for it.
-            tp.crownRadiusX = tp.crownRadiusZ = sp == TreeSpecies::ScrubBirch ? 1.8f : 2.35f;
-            tp.crownHeight = sp == TreeSpecies::ScrubBirch ? 3.0f : 7.0f;
-            tp.influenceDistance = 3.5f;
-            tp.killDistance = 0.7f;
-            tp.segmentLength = 0.45f;
-            tp.maxIterations = 200;
-            tp.tropism = -0.04f;
-            tp.leafStyle = LeafStyle::Blob;
-            // Several SMALL puffs per node: two big spheres merge into one smooth
-            // dome, and the cone profile stops showing through.
-            tp.leavesPerCluster = 3;
-            tp.leafSize = sp == TreeSpecies::ScrubBirch ? 0.62f : 0.92f;
-            tp.attractorCount = 320;
-            tp.radialSegments = 5;
-            if (sp == TreeSpecies::Spruce) tp.crownShape = CrownShape::Cone;
-        }
-        if (cheapBlob && distant) {
-            // Coarser skeleton: a longer kill distance retires an attractor after
-            // fewer segments, so the node count (and with it the puff count, which
-            // is what the triangles are) falls roughly linearly.
-            tp.attractorCount = 190;
-            tp.influenceDistance = 4.2f;
-            tp.killDistance = 1.05f;
-            tp.segmentLength = 0.6f;
-            tp.maxIterations = 130;
-            tp.radialSegments = 4;
-            tp.leafDensity = 0.78f;
-            tp.leavesPerCluster = 2;
-            // Slightly bigger puffs so two per tip still close the crown. Pushed
-            // much past this the crown loses its SHAPE — measured by looking: at
-            // 1.55× on a 110-attractor skeleton a spruce becomes four bright
-            // balloons and the conifer silhouette is gone.
-            tp.leafSize *= 1.2f;
-            tp.blobLatSegs = 3;
-            tp.blobLonSegs = 5;// 30 triangles per puff instead of 80
+            tp.crownClumps = 16;
+            tp.attractorCount = 420;
+            tp.pendantLength = 0.35f;
+            tp.footHeight = 0.f;// too young for a dark foot
+            tp.leafColor = {0.40f, 0.52f, 0.17f};
         }
 
         TreeGenerator gen(seed);
         gen.buildSkeleton(tp);
+        const TreeSkin skin = makeTreeSkin(tp);
+        const TreeLodOptions lod;
 
         TreeVariant v;
-        v.trunkGeo = gen.makeTrunkGeometry(tp);
-        v.leafGeo = gen.makeLeafGeometry(tp);
-        v.height = std::max(1.f, std::max(detail::geometryTopY(v.trunkGeo),
-                                          detail::geometryTopY(v.leafGeo)));
-
-        auto bark = makeBarkTextures(cheapBlob ? 128 : 256, seed, tp.barkColor, tp.barkStyle);
-        bark.first->repeat.set(3.f, 0.5f);
-        bark.second->repeat.set(3.f, 0.5f);
         v.barkMat = MeshStandardMaterial::create(
                 MeshStandardMaterial::Params{}.color(Color::white).roughness(0.92f).metalness(0.f));
-        v.barkMat->map = bark.first;
-        v.barkMat->normalMap = bark.second;
+        v.barkMat->map = skin.bark;
+        v.barkMat->normalMap = skin.barkNormal;
         v.barkMat->vertexColors = true;// twig darkening, baked per-vertex
 
-        v.leafMat = MeshStandardMaterial::create(
-                MeshStandardMaterial::Params{}.color(Color::white).roughness(0.85f).metalness(0.f));
+        auto leaf = MeshPhysicalMaterial::create();
+        leaf->roughness = skin.roughness;
+        leaf->metalness = 0.f;
+        leaf->specularIntensity = skin.specular;
         // Backlit canopies glow through instead of going flat-dark (deferred).
-        v.leafMat->translucencyColor = Color(0.50f, 0.80f, 0.28f);
-        // ONLY on the cutout tier. Translucency models light coming through a
-        // THIN LEAF, and a card canopy is exactly that: alpha-tested blades with
-        // baked burial occlusion, so only the leaves that really are exposed pick
-        // the term up. A blob is a solid UV sphere, so the same term lights every
-        // sun-facing puff with a lime (0.50,0.80,0.28) wash — which is what the
-        // user kept seeing at the LOD boundary AFTER the albedos were matched:
-        // equal albedo means, G/R 1.50 (cards) vs 1.66 (blobs) on the rendered
-        // pixels, and 1.9% of blob pixels over G=90 against 0.1% of card pixels.
-        // Measured on aaa_caps/geiranger_lodfix_l0l1_crop.png.
-        v.leafMat->translucency = cheapBlob ? 0.f : 0.5f;
-        const Vector3 vcMean = detail::vertexColorMean(v.leafGeo);
-        if (cheapBlob) {
-            // leafColor is an sRGB hint; material->color is LINEAR working space.
-            // Without the conversion the blobs render ~4× too bright and read
-            // "always lit".
-            const Color srgb = Color(tp.leafColor[0], tp.leafColor[1], tp.leafColor[2])
-                                       .convertSRGBToLinear();
-            v.leafMeanRaw.set(srgb.r * vcMean.x, srgb.g * vcMean.y, srgb.b * vcMean.z);
+        leaf->translucency = skin.translucency;
+        leaf->translucencyColor = skin.translucencyColor;
+        leaf->side = Side::Double;
+        v.leafMat = leaf;
 
-            // Match the near tier's measured mean. Divide out THIS prototype's own
-            // vertex tint, so the correction also removes the seed-to-seed and
-            // L1-vs-L2 brightness drift (a coarser skeleton buries itself less and
-            // would otherwise be brighter again).
-            const Vector3 ref = detail::cardLeafReference(sp);
-            const auto solve = [](float want, float tint, float fallback) {
-                return tint > 1e-4f ? std::clamp(want / tint, 0.f, 1.f) : fallback;
-            };
-            // Equal ALBEDO is not equal PIXELS. A card crown is a cutout: half
-            // the leaf quad is sky/backdrop and the surviving texels carry baked
-            // burial occlusion, so a card tree integrates darker than a solid
-            // blob of the same albedo no matter what the material says. The last
-            // step of the match is therefore measured on RENDERED tree pixels
-            // (the green-dominant mask, all-L0 against all-L1 over the same
-            // frame) and folded back in as a linear per-species scale — see the
-            // phase 3c numbers in plans/fjord-cliff-realism.md.
-            const Vector3 cal = detail::blobRenderScale(sp);
-            v.leafMat->color = Color(solve(ref.x, vcMean.x, srgb.r) * cal.x,
-                                     solve(ref.y, vcMean.y, srgb.g) * cal.y,
-                                     solve(ref.z, vcMean.z, srgb.b) * cal.z);
-            v.leafMat->vertexColors = true;// canopy tint gradient baked per-vertex
-            v.leafMeanLinear.set(v.leafMat->color.r * vcMean.x,
-                                 v.leafMat->color.g * vcMean.y,
-                                 v.leafMat->color.b * vcMean.z);
+        const auto trunk = gen.makeTrunkGeometry(tp, far ? TreeDetail{} : lod.reduced);
+        const auto foliage = gen.makeLeafGeometry(tp, far ? TreeDetail{} : lod.reduced);
+        v.height = std::max(1.f, std::max(detail::geometryTopY(trunk), detail::geometryTopY(foliage)));
+        if (far) {
+            const auto impostor = bakeTreeImpostor(*trunk, *foliage, skin, lod.farClusters, lod.farCellSize, tp.trunkRadius, seed);
+            v.trunkGeo = gen.makeTrunkGeometry(tp, TreeDetail{tp.trunkRadius * 0.45f, 1.f, 0.2f, 0.35f});
+            v.leafGeo = impostor.cards;
+            v.leafMat->map = impostor.map;
+            v.leafMat->normalMap = impostor.normalMap;
+            // Drawn from hundreds of metres to kilometres out, where a card is a
+            // few pixels: a low threshold keeps the crown whole all the way.
+            v.leafMat->alphaTest = 0.12f;
         } else {
-            // The atlas grid must be the one the cards were UV'd for
-            // (TreeParams::leafAtlasCells) or every card samples the wrong cell.
-            auto atlas = (tp.leafStyle == LeafStyle::Frond)
-                    ? makeNeedleFrondTexture(256, seed, tp.leafColor, tp.leafAtlasCells)
-                    : makeLeafClusterTexture(256, seed, tp.leafColor, tp.leafShape, 8, tp.leafAtlasCells);
-            v.leafMat->map = atlas;
-            v.leafMat->alphaTest = kLeafAlphaTest;
-            v.leafMat->side = Side::Double;
+            v.trunkGeo = trunk;
+            v.leafGeo = foliage;
+            v.leafMat->map = skin.leaf;
+            v.leafMat->alphaTest = foliageAlphaTest(tp);// no impostor until hundreds of metres out
             v.leafMat->vertexColors = true;
-            const Vector3 am = detail::atlasMeanLinear(atlas, kLeafAlphaTest);
-            v.leafMeanLinear.set(am.x * vcMean.x, am.y * vcMean.y, am.z * vcMean.z);
-            v.leafMeanRaw.copy(v.leafMeanLinear);
         }
         return v;
     }
 
-    namespace detail {
-
-        // One canonical card prototype per species, measured once. The seed is
-        // fixed so the target does not move between runs or between the L1 and L2
-        // prototypes of the same forest; per-seed variation in the near tier is
-        // ±2-3% and is not what the LOD boundary shows.
-        inline Vector3 cardLeafReference(TreeSpecies sp) {
-            static const std::array<Vector3, 3> means = [] {
-                std::array<Vector3, 3> m{};
-                for (int s = 0; s < 3; ++s)
-                    m[static_cast<size_t>(s)] =
-                            makeForestTreeVariant(static_cast<TreeSpecies>(s), 90001u, false)
-                                    .leafMeanLinear;
-                return m;
-            }();
-            const auto i = static_cast<size_t>(sp);
-            return i < means.size() ? means[i] : Vector3(0.05f, 0.12f, 0.03f);
-        }
-
-    }// namespace detail
-
     // ── Builder ─────────────────────────────────────────────────────────────
 
     struct SpeciesVariants {
-        std::vector<TreeVariant> near;// card/frond canopies
-        std::vector<TreeVariant> far; // blob canopies
+        std::vector<TreeVariant> near;// leafy crowns
+        std::vector<TreeVariant> far; // impostors
     };
 
     struct ForestOptions {
         Vector3 cameraPos;             // tier split is measured from here
-        float nearDistance = 380.f;    // beyond this, blob canopies
+        float nearDistance = 380.f;    // beyond this, impostors
 
         // Species rule (this pack): scrub below `scrubMaxHeight`, birch below
         // `birchMaxHeight` AND below `birchMaxElevation`, spruce otherwise.
@@ -861,8 +604,8 @@ namespace threepp::vegetation {
     struct ForestStats {
         int sites = 0;    // sites offered
         int planted = 0;  // instances actually emitted
-        int nearTier = 0; // of which card/frond
-        int farTier = 0;  // of which blob
+        int nearTier = 0; // of which leafy crowns
+        int farTier = 0;  // of which impostors
         int meshes = 0;   // InstancedMesh objects added (2 per non-empty bucket)
     };
 
@@ -957,16 +700,16 @@ namespace threepp::vegetation {
     //
     // `buildCanopyForest` above splits the tiers ONCE, against the camera the
     // scene was built with. That is a still-frame optimisation: move the camera
-    // and every near tree stays a card atlas at 2 km while every far tree stays a
-    // blob at 40 m. It also submits one InstancedMesh spanning the whole region,
+    // and every near tree stays a full crown at 2 km while every far tree stays an
+    // impostor at 40 m. It also submits one InstancedMesh spanning the whole region,
     // so nothing is ever skipped.
     //
     // The fix is spatial: cut the sites into cells and give each cell its own
     // `threepp::LOD` node, whose level is chosen per frame from the camera. Three
     // levels, because the interesting range spans two orders of magnitude:
     //
-    //   L0  0-300 m    card/frond crowns — the only range where a leaf is a pixel
-    //   L1  300-800 m  distant blob puffs (~2-3 k tris) — outline and mass only
+    //   L0  0-300 m    leafy crowns — the only range where a leaf is a pixel
+    //   L1  300-800 m  baked impostors (~100 tris) — the same tree's picture
     //   L2  > 800 m    ONE canopy surface mesh per cell, built from the CHM
     //
     // L2 is the level that makes the whole thing affordable, and it is not an
@@ -1584,8 +1327,12 @@ namespace threepp::vegetation {
     // asphalt's 0.061 — the hedge is now the brighter thing, as it is outdoors.
     inline TreeVariant makeBushVariant(unsigned int seed, const Color& leaf = Color(0.32f, 0.50f, 0.16f)) {
         TreeParams tp;
-        applyPreset(2, tp);// birch base: broadleaf proportions
         tp.seed = seed;
+        tp.radiusExponent = 2.f;
+        tp.minBranchRadius = 0.004f;
+        tp.twigShade = 0.3f;
+        tp.pendantLength = 1.5f;// a skirt of low shoots, short of the ground
+        tp.pendantDensity = 0.75f;
         tp.branchingMode = BranchingMode::Colonise;
         tp.crownShape = CrownShape::Hemisphere;
         tp.trunkHeight = 0.22f;
@@ -1637,9 +1384,6 @@ namespace threepp::vegetation {
         // untuned foliage read "always lit".
         const Color lin = Color(leaf.r, leaf.g, leaf.b).convertSRGBToLinear();
         v.leafMat->color = lin;
-        const Vector3 vc = detail::vertexColorMean(v.leafGeo);
-        v.leafMeanLinear.set(lin.r * vc.x, lin.g * vc.y, lin.b * vc.z);
-        v.leafMeanRaw.copy(v.leafMeanLinear);
         return v;
     }
 

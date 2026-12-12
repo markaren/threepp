@@ -109,7 +109,6 @@ What the runs show:
 | `play_kuka_grasp.py` | The viewer: one policy driving three arms (one per start family) or one arm from Reaching starts. |
 | `kuka_grasp.pt` | Not tracked: a copy of the best snapshot (`runs/sgs_s0/ckpt/it01475.pt` after the seed-0 SGS run). |
 | `kuka_grasp_strip.png` | Its first 0.9 s on the three start families, rendered by `play_kuka_grasp.py --shot`. |
-| `DESIGN.md`, `SPIKE_FINDINGS.md`, `spike_*.py` | The June design notes and spikes, kept as they were. |
 
 ## Running it
 
@@ -158,8 +157,7 @@ action is 7 arm joints plus one gripper command, with two semantics:
 - `absolute` (scaffold, June): arm target = DEFAULT_Q + scale * a; gripper open for a7 <= 0,
   fully closed at a7 = +1.
 - `delta` (pool): each action moves the PD targets, the arm's by a * (URDF velocity limit) * dt,
-  the gripper's at full travel in 0.2 s. Zero action holds the command. (DESIGN.md's locked
-  decision was joint-target deltas; the June code used absolute offsets.)
+  the gripper's at full travel in 0.2 s. Zero action holds the command.
 
 **Success** (every mode, training and evaluation): the cube centre 0.12 m above its rest
 height and within 0.04 m of the finger midpoint for 25 consecutive control steps (0.5 s). The

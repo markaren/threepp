@@ -144,8 +144,8 @@ degenerate speck at the origin.
 nodes — drag them with the gizmo, insert and delete them, and the sampled curve
 redraws live. See [Splines in `userData`](#splines-in-userdata).
 
-**Trees.** Add ▸ Tree grows a procedural tree — four species presets (oak, pine,
-birch, willow), a seed that picks the individual, and forty-odd generator knobs
+**Trees.** Add ▸ Tree grows a procedural tree — five species presets (oak,
+spruce, birch, willow, pine), a seed that picks the individual, and forty-odd generator knobs
 that regrow the trunk and canopy live as you drag them. Bark and leaf textures
 are procedural too, and the whole thing saves as ordinary meshes. See
 [Trees in `userData`](#trees-in-userdata).
@@ -2401,18 +2401,18 @@ The entry is the flat `key=value;…` format the rest of the file uses, one key 
 `TreeParams` field, so a saved document reads as the parameter block it is:
 
 ```
-seed=1337;trunkHeight=3.5;trunkRadius=0.18;crownShape=sphere;crownRadiusX=4;…;barkColor=0.3,0.22,0.15;leafColor=0.24,0.44,0.13
+seed=1337;trunkHeight=2.3;trunkRadius=0.32;crownShape=ovoid;crownRadiusX=4.9;…;barkColor=0.43,0.38,0.32;leafColor=0.28,0.38,0.14
 ```
 
-Enums are written as words (`crownShape=sphere`, `barkStyle=furrowed`,
-`leafStyle=crossQuad`) rather than ordinals, so reordering one in the header
+Enums are written as words (`crownShape=ovoid`, `barkStyle=furrowed`,
+`leafStyle=blade`) rather than ordinals, so reordering one in the header
 cannot silently reinterpret an existing document. Colours are one key holding a
 comma-separated triple. `TreeConfig::encode()` / `decode()` own the format,
 unknown keys are ignored on read, and `write()` never erases: the entry *is* the
 tree.
 
 **Authoring.** Select the tree and the inspector's **Tree** section offers the
-four species presets, the seed (with **Randomize** for another individual of the
+five species presets, the seed (with **Randomize** for another individual of the
 same species), and the generator's parameters grouped as trunk, crown,
 branching, bark, leaves and colours. Applying a preset replaces every parameter
 *but* the seed — a species is a whole description, and leaking half the previous
