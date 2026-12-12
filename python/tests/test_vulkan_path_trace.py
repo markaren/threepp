@@ -2,7 +2,7 @@
 path_trace) and the capture module's path_trace helper.
 
 A furnace (a grey sphere under a white environment comes back at its albedo), the
-session API, and the capture helper's encoding. Skipped without the Vulkan backend or
+session API, the capture helper's encoding, and the sun's glow in thin haze against the frame's. Skipped without the Vulkan backend or
 without ray tracing (THREEPP_VULKAN_NO_RT=1)."""
 
 import numpy as np
@@ -130,3 +130,59 @@ def test_path_trace_own_extent(vk_renderer):
     assert frame.hdr.shape == (2 * H, 2 * W, 3)
     # The sphere at its albedo (0.5 + the 4% lobe), as at the canvas's extent.
     assert 0.46 < float(frame.hdr[H, W].mean()) < 0.62
+
+
+def test_thin_haze_glows_alike_in_the_frame_a_mirror_and_the_trace(vk_renderer):
+    """The sun's glow in the air before the sky, where the haze is thin enough to
+    carry light for tens of kilometres: the sky the frame draws, that sky in a
+    mirror floor, and both path traced are one brightness. Only the sky's leg has
+    no end, so each of them has to take it to the air's horizon by itself."""
+    skip_without_ray_tracing(vk_renderer)
+    r = vk_renderer
+    scene = tp.Scene()
+    scene.background = 0x000000                          # the haze is all the light there is
+    sun = tp.DirectionalLight(0xffffff, 1.0)
+    sun.position.set(0.0, 400.0, -900.0)
+    scene.add(sun)
+    mirror = tp.MeshStandardMaterial()
+    mirror.color = 0xffffff
+    mirror.roughness = 0.02
+    mirror.metalness = 1.0
+    floor = tp.Mesh(tp.PlaneGeometry(60000, 60000), mirror)
+    floor.rotation.x = -np.pi / 2
+    scene.add(floor)
+    cam = tp.PerspectiveCamera(50, W / H, 0.1, 100000)
+    cam.position.set(0.0, 3.4, 0.0)
+    cam.look_at(0.0, 3.4, -20.0)                         # level: the horizon is the middle row
+
+    def luma(image, elevation):
+        """Mean linear brightness about a direction `elevation` degrees over the horizon."""
+        row = int(H / 2 * (1.0 - np.tan(np.radians(elevation)) / np.tan(np.radians(25.0))))
+        return float(image[row - 4:row + 4, W // 2 + 30:W // 2 + 90].mean())
+
+    def linear(rgb):
+        v = rgb[..., :3].astype(np.float64) / 255.0
+        return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+
+    anisotropy = r.fog_anisotropy
+    try:
+        r.fog_anisotropy = 0.6
+        for density, falloff in ((1.5e-4, 400.0), (3e-3, 60.0)):  # the air carries light 40 km, then 2 km
+            r.set_height_fog(density=density, base_y=0.0, falloff=falloff, noise_amount=0.0)
+            r.reset_temporal_history()
+            frame = np.zeros((H, W, 3))
+            for i in range(48):
+                r.render(scene, cam)
+                if i >= 16:
+                    frame += linear(r.read_pixels()) / 32
+            traced = r.path_trace(scene, cam, samples=128, samples_per_frame=16)
+            for elevation in (4.0, 12.0):
+                sky = luma(frame, elevation)
+                assert 0.02 < sky < 0.8, f"the glow is out of range: {sky}"
+                seen = {"mirrored": luma(frame, -elevation), "traced": luma(traced, elevation),
+                        "traced, mirrored": luma(traced, -elevation)}
+                for name, value in seen.items():
+                    assert value == pytest.approx(sky, rel=0.08), (density, elevation, name, sky, seen)
+    finally:
+        r.fog_anisotropy = anisotropy
+        r.disable_height_fog()

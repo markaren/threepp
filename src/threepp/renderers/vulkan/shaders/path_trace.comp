@@ -430,10 +430,11 @@ float airSkyTransmittance(vec3 o, vec3 dir) {
     return 1.0 - band * strength;
 }
 // How far a sky leg carries the sun's in-scatter: to the optical-depth
-// horizon (six free paths at the leg's start), at most 2000 m, as the
-// deferred shade's sun march goes.
+// horizon (six free paths at the leg's start), as the deferred shade's sun
+// march goes (airMarchLength). The leg draws one point in proportion to
+// sigma·T whatever its length, so a long one is no noisier.
 float airSkyLegLength(vec3 o) {
-    return min(2000.0, 6.0 / max(airSigma(o), 1e-6));
+    return 6.0 / max(airSigma(o), 1e-6);
 }
 
 const float kPtMurkEta      = 1.0 / 1.333;

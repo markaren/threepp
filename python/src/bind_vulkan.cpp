@@ -2293,7 +2293,8 @@ namespace threepp_py {
                               "Run the sun's fog march at half resolution in a pass of its own (frame_timings "
                               "fog_march_ms), each pixel blended with its reprojected history (about ten "
                               "frames; sky pixels take the frame's march alone), and upsampled by matching "
-                              "each pixel's distance. Ray-traced shadows only. Off by default.")
+                              "each pixel's distance; a pixel with no match (the sky between leaves) marches "
+                              "its own. Ray-traced shadows only. Off by default.")
                 .def_property("fog_march_rt_range",
                               [](PyVulkanRenderer& r) { return r.native().fogMarchRtRange(); },
                               [](PyVulkanRenderer& r, float v) { r.native().setFogMarchRtRange(v); },
