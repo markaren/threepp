@@ -17,6 +17,13 @@ using namespace gltest;
 
 namespace {
 
+    Canvas& labelCanvas() {
+        // No MSAA: the labels are held against the picture, and llvmpipe (CI) returns one sample of a multisampled
+        // window from readRGBPixels. A row of pixels whose centre an object covers, and that sample not, is dark there.
+        static Canvas c(Canvas::Parameters().size(RT_WIDTH, RT_HEIGHT).headless(true).antialiasing(0));
+        return c;
+    }
+
     // One world unit is 16 pixels; the origin is the middle.
     OrthographicCamera frontCamera() {
 
@@ -70,7 +77,7 @@ namespace {
 
 TEST_CASE("labels say which object a pixel shows, and of what class") {
 
-    GLRenderer renderer(glCanvas());
+    GLRenderer renderer(labelCanvas());
     auto camera = frontCamera();
 
     Scene scene;
@@ -120,7 +127,7 @@ TEST_CASE("labels say which object a pixel shows, and of what class") {
 
 TEST_CASE("labels follow the materials' own shaders") {
 
-    GLRenderer renderer(glCanvas());
+    GLRenderer renderer(labelCanvas());
     auto camera = frontCamera();
     Scene scene;
     Renderer::LabelImage labels;
@@ -226,7 +233,7 @@ TEST_CASE("labels follow the materials' own shaders") {
 
 TEST_CASE("reading labels leaves the picture and the renderer as they were") {
 
-    GLRenderer renderer(glCanvas());
+    GLRenderer renderer(labelCanvas());
     renderer.shadowMap().enabled = true;
     auto camera = frontCamera();
 
@@ -266,7 +273,7 @@ TEST_CASE("reading labels leaves the picture and the renderer as they were") {
 
 TEST_CASE("labels go through the lens with the picture") {
 
-    GLRenderer renderer(glCanvas());
+    GLRenderer renderer(labelCanvas());
     PerspectiveCamera camera(60, 1, 0.1f, 100);
     camera.position.z = 3;
 
@@ -297,7 +304,7 @@ TEST_CASE("labels go through the lens with the picture") {
             const int bright = picture[(static_cast<std::size_t>(RT_HEIGHT - 1 - row) * RT_WIDTH + col) * 3];
             const bool labelled = labels.instanceIds[static_cast<std::size_t>(row) * RT_WIDTH + col] != 0;
             covered += labelled;
-            // Edges are blended in the picture, and either is right there.
+            // The lens blends the edges in the picture, and either is right there.
             wrong += (bright > 250 && !labelled) || (bright < 5 && labelled);
         }
     }
