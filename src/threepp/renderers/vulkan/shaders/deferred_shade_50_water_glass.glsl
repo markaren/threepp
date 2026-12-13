@@ -1188,7 +1188,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         // BLOTCH (the deferred ocean's "cyan patches" — diagnosed by isolating this
         // term: the blotch pattern was entirely transmit). The analytic water BODY is
         // a smooth volumetric quantity; the chop belongs to Fresnel/reflection only.
-        skyLum    = dot(sampleEnvLod(vec3(0.0, 1.0, 0.0), maxLod), vec3(0.2126, 0.7152, 0.0722));
+        skyLum    = dot(sampleEnvBare(vec3(0.0, 1.0, 0.0), maxLod), vec3(0.2126, 0.7152, 0.0722));
         const float depthFade = mix(1.0, 0.4, clamp(V.y, 0.0, 1.0));// darker looking down into the column
         deepBody  = tint * (skyLum * 0.35 + lights.ambient) * depthFade;
         transmitColor = deepBody;

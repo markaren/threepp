@@ -269,6 +269,7 @@ void VulkanRenderer::Impl::destroyRasterGbufImages() {
                 destroyImage2D(ctx->allocator(), d, g.cloudColor);
                 destroyImage2D(ctx->allocator(), d, g.cloudAux);
                 destroyImage2D(ctx->allocator(), d, g.cloudShadow);
+                destroyImage2D(ctx->allocator(), d, g.cloudSky);
                 destroyImage2D(ctx->allocator(), d, g.rtao);
                 destroyImage2D(ctx->allocator(), d, g.rtaoAux);
                 destroyImage2D(ctx->allocator(), d, g.fogHalf);
@@ -810,6 +811,12 @@ void VulkanRenderer::Impl::createRasterGbufImages(uint32_t w, uint32_t h) {
                 g.cloudShadow = createAttachmentImage2D(512, 512, VK_FORMAT_R8_UNORM,
                                                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                                         VK_IMAGE_ASPECT_COLOR_BIT, N("cloudShadow"));
+                // The cloud panorama reflections read (cloud_sky.comp), FIXED
+                // size: kCloudSkyAtlas in cloud_sky_map.glsl, all its levels.
+                g.cloudSky = createAttachmentImage2D(520, 196, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                                     VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                                     VK_IMAGE_ASPECT_COLOR_BIT, N("cloudSky"));
+                view().cloudSkyFrames = 0;
                 // Gaussian-splat depth AOV. Splats are PRIMARY-view
                 // only (SplatPass.hpp's SCOPE note), so a secondary view gets
                 // the one-texel version even with the AOV on — same reasoning
@@ -1000,6 +1007,7 @@ void VulkanRenderer::Impl::createRasterGbufImages(uint32_t w, uint32_t h) {
                 pushInit(g.cloudColor.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, kReadAndClear);// storage (compute r/w) + cleared below
                 pushInit(g.cloudAux.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, kReadAndClear);// storage (compute r/w) + cleared below
                 pushInit(g.cloudShadow.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);// storage (compute r/w)
+                pushInit(g.cloudSky.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);// storage (compute r/w)
                 pushInit(g.rtao.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, kReadAndClear);// storage (compute r/w) + cleared below
                 pushInit(g.rtaoAux.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, kReadAndClear);// storage (compute r/w) + cleared below
                 pushInit(g.fogHalf.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, kReadAndClear);// storage (compute r/w) + cleared below

@@ -122,6 +122,8 @@ namespace threepp::vulkan {
             const VkBuffer*    particleDensityUbo  = nullptr;// [framesInFlight]
             // The cloud + height-fog block (binding 58, GpuCloudUbo).
             const VkBuffer*    cloudUbo           = nullptr;// [framesInFlight]
+            VkDescriptorImageInfo cloudShapeNoise{}; // its noise volumes (bindings 101, 102)
+            VkDescriptorImageInfo cloudDetailNoise{};
             VkDeviceSize       cloudRange         = VK_WHOLE_SIZE;
             // The ocean's FFT fine-cascade height (binding 13, GENERAL): the
             // chop the wave mesh cannot resolve. A dummy without an ocean.

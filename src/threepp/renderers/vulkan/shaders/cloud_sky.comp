@@ -1,0 +1,74 @@
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_GOOGLE_include_directive : enable
+
+#include "vulkan_shared.h"// ShadePush
+
+// The cloud layer as a panorama around the camera (cloud_sky_map.glsl), for the rays
+// the half-res picture cannot answer: a mirror, the sea or a window shows the sky
+// behind the camera or off its edge. Reflections read the environment alone before,
+// and a chrome ball under an overcast mirrored a clear sky.
+//
+// Dispatch 0 marches level 0, 65 k rays, and averages it with the last frames'. The
+// camera's own travel is left out of that: over the 12 frames the average spans, a
+// cloud a kilometre away moves by less than a texel. Dispatches 1..6 halve it.
+//
+// pc.shadeMode = the level this dispatch writes, pc.flags = frames of history in
+// cloudSkyPrev (0: none, start over).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "camera_ubo.glsl"
+#include "lights_ubo.glsl"
+#include "cloud_ubo.glsl"
+
+layout(set = 0, binding = 2) uniform sampler2D envTex;// prefiltered PMREM
+layout(set = 0, binding = 35) uniform sampler2D blueNoiseTex;
+layout(set = 0, binding = 103, rgba16f) uniform image2D cloudSkyImage;// rgb = in-scatter, a = transmittance
+layout(set = 0, binding = 104) uniform sampler2D cloudSkyPrev;        // last frame's
+
+layout(push_constant) uniform Pc { ShadePush pc; };
+
+const float PI = 3.14159265358979;
+
+#include "cloud_march_ray.glsl"
+#include "cloud_sky_map.glsl"
+
+void main() {
+    const int   level = int(pc.shadeMode);
+    const ivec2 size  = cloudSkyLevelSize(level);
+    const ivec2 at    = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, size + 2))) return;
+    const ivec2 store = cloudSkyLevelOrigin(level) + at;
+    // The texel this one holds: its own, or the one its place in the border repeats.
+    const ivec2 tx = ivec2((at.x - 1 + size.x) % size.x, clamp(at.y - 1, 0, size.y - 1));
+
+    if (level > 0) {
+        // Two rows of the level above, weighted by the solid angle they cover.
+        const ivec2 up = cloudSkyLevelOrigin(level - 1) + 1 + tx * 2;
+        const float h  = float(cloudSkyLevelSize(level - 1).y);
+        const float v0 = (float(tx.y * 2) + 0.5) / h, v1 = (float(tx.y * 2) + 1.5) / h;
+        const float w0 = v0 * cos(0.5 * PI * v0 * v0), w1 = v1 * cos(0.5 * PI * v1 * v1);
+        // Every azimuth meets at the zenith: there a blurred level holds one colour
+        // all round, or a wide lobe looking up reads a star.
+        const bool  pole = level >= 3 && tx.y == size.y - 1;
+        const int   x0 = pole ? -2 * tx.x : 0, n = pole ? size.x * 2 : 2;
+        vec4 r0 = vec4(0.0), r1 = vec4(0.0);
+        for (int i = 0; i < n; ++i) {
+            r0 += imageLoad(cloudSkyImage, up + ivec2(x0 + i, 0));
+            r1 += imageLoad(cloudSkyImage, up + ivec2(x0 + i, 1));
+        }
+        imageStore(cloudSkyImage, store, (r0 * w0 + r1 * w1) / (float(n) * max(w0 + w1, 1e-6)));
+        return;
+    }
+
+    const vec2  uv   = (vec2(tx) + 0.5) / vec2(size);
+    const float elev = 0.5 * PI * uv.y * uv.y, azim = 2.0 * PI * (uv.x - 0.5);
+    const vec3  rd   = vec3(cos(elev) * cos(azim), sin(elev), cos(elev) * sin(azim));
+    const float maxLod = float(max(pc.envMipCount, 1u) - 1u);
+    const float jit    = fract(texelFetch(blueNoiseTex, tx & 63, 0).r + float(pc.frame) * 0.6180339887);
+    float meanDepth, shellEnd;
+    vec4 cur = cloudMarch(cam.viewInverse[3].xyz, rd, maxLod, jit, 1e30, 2.0 * PI / float(size.x), 72.0, meanDepth, shellEnd);
+    if (pc.flags > 0u) cur = mix(texelFetch(cloudSkyPrev, store, 0), cur, 1.0 / float(min(pc.flags, 11u) + 1u));
+    imageStore(cloudSkyImage, store, cur);
+}

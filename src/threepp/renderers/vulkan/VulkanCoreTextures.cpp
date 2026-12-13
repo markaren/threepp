@@ -1,4 +1,5 @@
 #include "VulkanCoreImpl.hpp"
+#include "threepp/renderers/common/CloudNoise.hpp"
 #include "VulkanCpuPhaseProf.hpp"
 
 #include "threepp/math/Rng.hpp"
@@ -400,6 +401,112 @@ void VulkanRenderer::Impl::createBlueNoiseImage_() {
                     VK_SAMPLER_ADDRESS_MODE_REPEAT,
                     VK_SAMPLER_ADDRESS_MODE_REPEAT,
                     "blueNoiseImage (64x64 void-and-cluster tile)");
+        }
+
+Image2D VulkanRenderer::Impl::createSampledVolume(uint32_t size, VkFormat format,
+                                                 const std::vector<std::vector<std::uint8_t>>& levels,
+                                                 const char* debugName) {
+            const auto mips = static_cast<uint32_t>(levels.size());
+            Image2D out{};
+            out.width     = size;
+            out.height    = size;
+            out.format    = format;
+            out.mipLevels = mips;
+
+            VkImageCreateInfo ici{};
+            ici.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            ici.imageType     = VK_IMAGE_TYPE_3D;
+            ici.format        = format;
+            ici.extent        = {size, size, size};
+            ici.mipLevels     = mips;
+            ici.arrayLayers   = 1;
+            ici.samples       = VK_SAMPLE_COUNT_1_BIT;
+            ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
+            ici.usage         = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            ici.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+            ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            VmaAllocationCreateInfo aci{};
+            aci.usage = VMA_MEMORY_USAGE_AUTO;
+            check(vmaCreateImage(ctx->allocator(), &ici, &aci, &out.image, &out.alloc, nullptr), "vmaCreateImage(volume)");
+
+            VkDeviceSize total = 0;
+            for (const auto& l : levels) total += static_cast<VkDeviceSize>(l.size());
+            Buffer staging = createBuffer(ctx->allocator(), ctx->device(), total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                          VMA_MEMORY_USAGE_AUTO,
+                                          VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                                  VMA_ALLOCATION_CREATE_MAPPED_BIT);
+            void* mapped = nullptr;
+            check(vmaMapMemory(ctx->allocator(), staging.alloc, &mapped), "vmaMapMemory(volume staging)");
+            std::vector<VkBufferImageCopy> regions(mips);
+            VkDeviceSize offset = 0;
+            for (uint32_t i = 0; i < mips; ++i) {
+                std::memcpy(static_cast<std::uint8_t*>(mapped) + offset, levels[i].data(), levels[i].size());
+                const uint32_t n = std::max(1u, size >> i);
+                regions[i].bufferOffset                = offset;
+                regions[i].imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                regions[i].imageSubresource.mipLevel   = i;
+                regions[i].imageSubresource.layerCount = 1;
+                regions[i].imageExtent                 = {n, n, n};
+                offset += static_cast<VkDeviceSize>(levels[i].size());
+            }
+            flushHostWrites(ctx->allocator(), staging.alloc, 0, total);
+            vmaUnmapMemory(ctx->allocator(), staging.alloc);
+
+            VkCommandBuffer cb = beginOneShot();
+            VkImageMemoryBarrier b{};
+            b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            b.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
+            b.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image               = out.image;
+            b.subresourceRange    = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
+            b.dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                                 nullptr, 1, &b);
+            vkCmdCopyBufferToImage(cb, staging.handle, out.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mips, regions.data());
+            b.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.newLayout     = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0,
+                                 nullptr, 1, &b);
+            endAndSubmitOneShot(cb);
+            destroyBufferMaybeBatched(staging);
+
+            VkImageViewCreateInfo vci{};
+            vci.sType            = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            vci.image            = out.image;
+            vci.viewType         = VK_IMAGE_VIEW_TYPE_3D;
+            vci.format           = format;
+            vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
+            check(vulkan::createImageView(ctx->device(), &vci, nullptr, &out.view), "vulkan::createImageView(volume)");
+
+            VkSamplerCreateInfo sci{};
+            sci.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+            sci.magFilter    = VK_FILTER_LINEAR;
+            sci.minFilter    = VK_FILTER_LINEAR;
+            sci.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+            sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+            sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+            sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+            sci.maxLod       = static_cast<float>(mips);
+            check(vkCreateSampler(ctx->device(), &sci, nullptr, &out.sampler), "vkCreateSampler(volume)");
+            if (debugName) {
+                ctx->setObjectName(out.image, debugName);
+                ctx->setObjectName(out.view, debugName);
+            }
+            return out;
+        }
+
+void VulkanRenderer::Impl::ensureCloudNoise() {
+            if (cloudShapeNoise_.view != VK_NULL_HANDLE) return;
+            const CloudNoise noise = CloudNoise::bake();
+            cloudShapeNoise_  = createSampledVolume(CloudNoise::kSize, VK_FORMAT_R16G16_SFLOAT, noise.shape,
+                                                    "cloudShapeNoise (128^3 rg16f value noise, mipped)");
+            cloudDetailNoise_ = createSampledVolume(CloudNoise::kSize, VK_FORMAT_R8_UNORM, noise.detail,
+                                                    "cloudDetailNoise (128^3 r8 Worley noise, mipped)");
+            deferredDescDirty_.fill(true);
         }
 
 std::vector<unsigned char> VulkanRenderer::Impl::generateFoamDetailTile_(int res) {

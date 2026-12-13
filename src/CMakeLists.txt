@@ -742,6 +742,8 @@ set(sources
         # the radiance along a direction, its sun as an EnvSunExtract. The
         # Vulkan backend bakes the model from it (vulkan/SkyBake).
         "threepp/renderers/common/PreethamSky.cpp"
+        # The cloud layer's noise as two tiling volumes (VulkanRenderer::setClouds).
+        "threepp/renderers/common/CloudNoise.cpp"
         "threepp/renderers/common/Lights.cpp"
         "threepp/renderers/common/WhiteBalance.cpp"
         "threepp/renderers/common/RenderLists.cpp"
@@ -1378,6 +1380,9 @@ if (THREEPP_WITH_VULKAN)
     # Cloud shadow map (deferred): top-down cloud transmittance projected to the
     # ground. See DeferredShade::recordCloudShadow.
     compile_vulkan_shader(threepp "${_vk_shaders}/cloud_shadow.comp" kCloudShadowCompSpv)
+    # The cloud layer as a panorama, for reflections and the sky past glass. See
+    # DeferredShade::recordCloudSky.
+    compile_vulkan_shader(threepp "${_vk_shaders}/cloud_sky.comp" kCloudSkyCompSpv)
     # Half-res ray-traced ambient occlusion + bent normals (deferred): short
     # cosine occlusion rays through the TLAS, temporally reprojected at half res.
     # See DeferredShade::recordRtao.

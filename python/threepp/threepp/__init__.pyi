@@ -15016,7 +15016,7 @@ class VulkanRenderer:
         ...
     def set_clouds(self, coverage: typing.SupportsFloat | typing.SupportsIndex = 0.44999998807907104, density: typing.SupportsFloat | typing.SupportsIndex = 1.0, bottom_y: typing.SupportsFloat | typing.SupportsIndex = 600.0, top_y: typing.SupportsFloat | typing.SupportsIndex = 1400.0, wind: Vector3 = ..., evolve_speed: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         """
-        Enable the volumetric cloud layer. coverage 0..1 (0=clear, 1=overcast); density multiplier; bottom_y/top_y world-Y shell; wind m/s xz drift; evolve_speed shape churn rate.
+        Enable the volumetric cloud layer. coverage 0..1 (0=clear, 1=overcast); density multiplier, 1 = a fair-weather cumulus; bottom_y/top_y the mean world Y of the cloud bases and tops, which drift by up to 12 % of the layer's thickness; wind m/s xz drift; evolve_speed shape churn rate.
         """
     def set_color_grade(self, lift: Vector3 = ..., gamma: Vector3 = ..., gain: Vector3 = ..., saturation: typing.SupportsFloat | typing.SupportsIndex = 1.0, contrast: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         """

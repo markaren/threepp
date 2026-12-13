@@ -324,6 +324,16 @@ namespace threepp {
                                                         view().deferredCamDeltaLen_, prepOut().deferredCamRotAngle);
             });
             shade.declare(g, pass, Stage::CloudMarch, f);
+            // The layer as reflections and windows see it.
+            if (view().cloudSkyEpoch != cloudEpoch_) {
+                view().cloudSkyEpoch  = cloudEpoch_;
+                view().cloudSkyFrames = 0;
+            }
+            const uint32_t history = view().cloudSkyFrames++;
+            auto sky = g.addPass("cloudSky", [this, f, history](VkCommandBuffer c) {
+                view().deferredShade_->recordCloudSky(c, f, envImage.mipLevels, sampleIndex, history);
+            });
+            shade.declare(g, sky, Stage::CloudSky, f);
         }
         // Half-res RT ambient occlusion + bent normals. After the probe-GI
         // update (shares the TLAS) and before the shade, which bilaterally

@@ -159,6 +159,8 @@ namespace threepp::vulkan {
             // Cloud shadow map (bindings 64/65) — 512² R8 top-down cloud
             // transmittance, per FIF, regenerated each frame.
             const VkImageView* cloudShadow = nullptr;// [framesInFlight] r8 512²
+            // The cloud panorama (bindings 103-105), ping-ponged for its history.
+            const VkImageView* cloudSky = nullptr;// [framesInFlight] rgba16f
             // Half-res RTAO (bindings 72-76) — the per-FIF AO+bent-normal image
             // (rgba16f) + its rgba16f aux (histLen/E[ao²]/near-field ao/skyVis),
             // each ping-ponged across frames-in-flight for the temporal
@@ -192,6 +194,8 @@ namespace threepp::vulkan {
             // LINEAR), which its glow reads instead of the height ramp; the
             // r16f dummy in every other slot. Same count and contract.
             const VkImageView* particleDensityTemp = nullptr;// [kMaxDensityFields]
+            VkDescriptorImageInfo cloudShapeNoise{}; // the cloud layer's noise volumes (bindings 101, 102),
+            VkDescriptorImageInfo cloudDetailNoise{};// each with its own sampler and layout
             uint32_t           particleDensityCount = 0;    // == kMaxDensityFields
             const VkBuffer*    particleDensityUbo = nullptr;// [framesInFlight]
             // Splat reflection volumes (bindings 70/71) —
@@ -444,6 +448,13 @@ namespace threepp::vulkan {
         // compute→compute barrier after. Only dispatch when clouds are on.
         void recordCloudShadow(VkCommandBuffer cb, uint32_t frame, uint32_t frameCounter);
 
+        // The cloud layer as a panorama around the camera (cloud_sky.comp), read
+        // by the shade's reflections and the sky past glass. Record before the
+        // shade, only when clouds are on. historyFrames: how many frames of this
+        // same deck the other slot's image averages, 0 to start over.
+        void recordCloudSky(VkCommandBuffer cb, uint32_t frame, uint32_t envMipCount, uint32_t frameCounter,
+                            uint32_t historyFrames);
+
         // Half-resolution ray-traced ambient occlusion + bent normals
         // (rtao.comp). One dispatch over the HALF render extent that writes the
         // AO + bent-normal image the full-res shade upsamples for its ambient/
@@ -514,7 +525,7 @@ namespace threepp::vulkan {
         // SPIR-V, so each stage declares exactly that — no hand-written list.
         // The barriers BETWEEN a stage's own dispatches (froxel inject →
         // integrate, the à-trous chain) stay inside the record* functions.
-        enum class Stage { Shade, FilterComposite, ClusterBuild, Froxels, CloudMarch, CloudShadow, Rtao, ParticleLight, FogMarch };
+        enum class Stage { Shade, FilterComposite, ClusterBuild, Froxels, CloudMarch, CloudShadow, CloudSky, Rtao, ParticleLight, FogMarch, Count };
         void declare(rg::RenderGraph& graph, rg::PassBuilder& pass, Stage stage, uint32_t frame,
                      VkDescriptorSet particleIoSet = VK_NULL_HANDLE) const;
 
@@ -607,6 +618,7 @@ namespace threepp::vulkan {
         VkPipeline            froxelIntegratePipe_ = VK_NULL_HANDLE;// froxel LUT integrate (froxel_integrate.comp)
         VkPipeline            cloudMarchPipe_      = VK_NULL_HANDLE;// half-res cloud march (cloud_march.comp)
         VkPipeline            cloudShadowPipe_     = VK_NULL_HANDLE;// cloud shadow map (cloud_shadow.comp)
+        VkPipeline            cloudSkyPipe_        = VK_NULL_HANDLE;// cloud panorama (cloud_sky.comp)
         VkPipeline            rtaoPipe_            = VK_NULL_HANDLE;// half-res ray-traced AO + bent normals (rtao.comp)
         VkPipeline            fogMarchPipe_        = VK_NULL_HANDLE;// half-res sun fog march (fog_march.comp)
         // The ShadePush both the shade and the fog march push for dispatch `p`.
@@ -627,7 +639,7 @@ namespace threepp::vulkan {
 
         // Reflected bindings per Stage (see declare), from the same SPIR-V the
         // pipelines are built from.
-        std::vector<SpirvBinding> refl_[9];
+        std::vector<SpirvBinding> refl_[static_cast<int>(Stage::Count)];
 
         void createPipeline();
         void createDescriptorPool();

@@ -17,8 +17,8 @@ layout(set = 0, binding = CLOUD_UBO_BINDING, scalar) uniform CloudUbo {
     float enabled;      // 1.0 = far cloud march active
     float coverage;     // 0 = clear sky .. 1 = overcast
     float density;      // density multiplier
-    float bottomY;      // shell base (world Y, m)
-    float topY;         // shell top (world Y, m)
+    float bottomY;      // mean cloud base (world Y, m)
+    float topY;         // mean cloud top (world Y, m)
     float evolveSpeed;  // shape churn rate
     float timeSec;      // wall-clock seconds (wind scroll + evolution)
     float heteroActive; // 1.0 = heterogeneous near-field froxels (height fog on)
@@ -31,5 +31,13 @@ layout(set = 0, binding = CLOUD_UBO_BINDING, scalar) uniform CloudUbo {
     float epoch;        // cloud_march's history generation
     float hfAir;        // uniform air σ_t under the height fog (0 = none; only with hfDensity > 0)
 } clouds;
+
+// Base and crown heights drift over a couple of kilometres by up to this share of
+// the layer's thickness, up and down: at one height for all, a camera level with
+// either saw every cloud to the horizon cut off along one ruled line. bottomY and
+// topY are the means, so a march spans cloudShellBottom()..cloudShellTop().
+const float kCloudHeightDrift = 0.12;
+float cloudShellBottom() { return clouds.bottomY - kCloudHeightDrift * max(clouds.topY - clouds.bottomY, 1.0); }
+float cloudShellTop()    { return clouds.topY    + kCloudHeightDrift * max(clouds.topY - clouds.bottomY, 1.0); }
 
 #endif// CLOUD_UBO_GLSL

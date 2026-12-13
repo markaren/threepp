@@ -4,8 +4,8 @@
 
 #include "vulkan_shared.h"// ShadePush
 
-// Cloud shadow map — a 512² R8 top-down cloud TRANSMITTANCE field over an
-// 8 km square centred on the camera. One thread per texel marches the cloud
+// Cloud shadow map — a 512² R8 cloud TRANSMITTANCE field over an 8 km square of
+// the layer's underside (cloud_shadow_frame.glsl). One thread per texel marches the cloud
 // shell along the SUN direction and stores exp(-τ) (1 = full sun, 0 = full
 // shade). The surface shading, the per-pixel volumetric sun march, the lit
 // particles and the water path multiply their sun visibility by a bilinear
@@ -33,25 +33,19 @@ layout(push_constant) uniform Pc { ShadePush pc; };
 
 const float PI = 3.14159265358979;
 
-#include "cloud_density.glsl"// cloudDensity, kCloudSigmaMul
+#include "cloud_layer.glsl"// cloudDensityFiltered, kCloudSigmaMul
 
-// KEEP IN SYNC with cloudShadowSample() in cloud_shadow_sample.glsl: the map
-// covers a 2·kCloudShadowHalfExt square centred on the camera XZ.
-const float kCloudShadowHalfExt = 4000.0;// metres (8 km square)
-const int   kCloudShadowRes     = 512;
+#include "cloud_shadow_frame.glsl"// the map's square, its centre and the sun
 
 void main() {
     const ivec2 tx = ivec2(gl_GlobalInvocationID.xy);
     if (tx.x >= kCloudShadowRes || tx.y >= kCloudShadowRes) return;
     if (clouds.shadowActive < 0.5) { imageStore(cloudShadowImage, tx, vec4(1.0)); return; }
 
-    // Texel → world XZ (camera-centred square).
-    const vec2 uv    = (vec2(tx) + 0.5) / float(kCloudShadowRes);
-    const vec2 cenXZ = cam.viewInverse[3].xz;
-    const vec2 wxz   = cenXZ + (uv * 2.0 - 1.0) * kCloudShadowHalfExt;
-
-    const vec3 sunDir = (lights.dirCount > 0u) ? normalize(lights.dirLights[0].direction)
-                                               : normalize(vec3(0.3, 0.85, 0.2));
+    // Texel → world XZ on the layer's underside.
+    const vec3 sunDir = cloudSunDir();
+    const vec2 uv     = (vec2(tx) + 0.5) / float(kCloudShadowRes);
+    const vec2 wxz    = cloudShadowCentre(sunDir) + (uv * 2.0 - 1.0) * kCloudShadowHalfExt;
     // Sun near/under the horizon: no meaningful vertical cloud shadow.
     if (sunDir.y < 0.05) { imageStore(cloudShadowImage, tx, vec4(1.0)); return; }
 
@@ -59,12 +53,14 @@ void main() {
     // accumulating optical depth (a few taps — the map is low-frequency).
     const vec3  origin = vec3(wxz.x, cloudShellBottom(), wxz.y);
     const float tExit  = (cloudShellTop() - cloudShellBottom()) / sunDir.y;
-    const int   N      = 8;
+    const int   N      = 16;
     const float seg    = tExit / float(N);
-    float od = 0.0;
+    // A sample stands for its stretch and for the map's own texel.
+    const float filterLen = max(0.35 * seg, 2.0 * kCloudShadowHalfExt / float(kCloudShadowRes));
+    float od = 0.0, gap;
     for (int i = 0; i < N; ++i) {
         const vec3 p = origin + sunDir * (float(i) + 0.5) * seg;
-        od += cloudDensity(p, clouds.timeSec);
+        od += cloudDensityFiltered(p, clouds.timeSec, filterLen, gap);
         // cloudDensity is non-negative, so the running sum is a LOWER bound on
         // the final optical depth and the remaining taps can only push T down.
         // Once the bound crosses 8, T is already below exp(-8) = 3.35e-4, and

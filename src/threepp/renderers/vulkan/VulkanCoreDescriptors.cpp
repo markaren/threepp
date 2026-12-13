@@ -245,6 +245,7 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
             std::array<VkImageView, kFramesInFlight> cloudColorViews{};
             std::array<VkImageView, kFramesInFlight> cloudAuxViews{};
             std::array<VkImageView, kFramesInFlight> cloudShadowViews{};
+            std::array<VkImageView, kFramesInFlight> cloudSkyViews{};
             std::array<VkImageView, kFramesInFlight> rtaoViews{};
             std::array<VkImageView, kFramesInFlight> rtaoAuxViews{};
             std::array<VkImageView, kFramesInFlight> fogHalfViews{};
@@ -297,6 +298,7 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
                 cloudColorViews[f]    = view().rasterGbufs[f].cloudColor.view;
                 cloudAuxViews[f]      = view().rasterGbufs[f].cloudAux.view;
                 cloudShadowViews[f]   = view().rasterGbufs[f].cloudShadow.view;
+                cloudSkyViews[f]      = view().rasterGbufs[f].cloudSky.view;
                 rtaoViews[f]          = view().rasterGbufs[f].rtao.view;
                 rtaoAuxViews[f]       = view().rasterGbufs[f].rtaoAux.view;
                 fogHalfViews[f]       = view().rasterGbufs[f].fogHalf.view;
@@ -346,6 +348,7 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
             in.cloudColor       = cloudColorViews.data();
             in.cloudAux         = cloudAuxViews.data();
             in.cloudShadow      = cloudShadowViews.data();
+            in.cloudSky         = cloudSkyViews.data();
             in.rtao             = rtaoViews.data();
             in.rtaoAux          = rtaoAuxViews.data();
             in.fogHalf          = fogHalfViews.data();
@@ -507,6 +510,15 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
             in.waterMirrorDepth  = mirrorD.data();
             in.waterMirrorIds    = mirrorI.data();
             in.waterMirrorAlbedo = mirrorA.data();
+            // The cloud layer's noise, or the density table's cleared 1x1x1 volume
+            // until clouds are set (ensureCloudNoise).
+            const auto cloudNoise = [&](const Image2D& img) {
+                return img.view != VK_NULL_HANDLE
+                               ? VkDescriptorImageInfo{img.sampler, img.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+                               : VkDescriptorImageInfo{blueNoiseImage.sampler, particleDensityLinDummy_.view, VK_IMAGE_LAYOUT_GENERAL};
+            };
+            in.cloudShapeNoise  = cloudNoise(cloudShapeNoise_);
+            in.cloudDetailNoise = cloudNoise(cloudDetailNoise_);
             view().deferredShade_->rewriteDescriptors(in, onlyFrame);
             for (uint32_t f = 0; f < kFramesInFlight; ++f) {
                 if (onlyFrame < 0 || static_cast<uint32_t>(onlyFrame) == f) view().shadowBoundGen[f] = smBind[f].gen;
@@ -571,6 +583,8 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
                 tin.particleDensityUbo  = pdUbos.data();
                 tin.cloudUbo           = cloudBufs.data();
                 tin.cloudRange         = sizeof(GpuCloudUbo);
+                tin.cloudShapeNoise    = in.cloudShapeNoise;
+                tin.cloudDetailNoise   = in.cloudDetailNoise;
                 tin.oceanFineView      = oceanFineHeightView;
                 tin.oceanFineSampler   = oceanFineHeightSampler;
                 if (wakeField_) {

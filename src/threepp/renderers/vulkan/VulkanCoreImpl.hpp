@@ -3021,6 +3021,11 @@ namespace threepp {
         void updateFogUbo(uint32_t frame, Object3D& scene, Camera& camera);
 
         void createCloudUbos();
+        // The cloud layer's noise volumes, baked and uploaded on the first call.
+        void ensureCloudNoise();
+        // A mipped, tiling volume from CPU levels, SHADER_READ_ONLY and with its sampler.
+        Image2D createSampledVolume(uint32_t size, VkFormat format, const std::vector<std::vector<std::uint8_t>>& levels,
+                                    const char* debugName);
         // Pack the setClouds state into the per-frame cloud UBO (binding 58 of
         // the deferred shade set). Disabled → enabled=0 → the march is a no-op.
         void updateCloudUbo(uint32_t frame);

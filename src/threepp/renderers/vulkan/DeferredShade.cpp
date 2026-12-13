@@ -16,6 +16,7 @@
 #include "threepp/renderers/vulkan/shaders/froxel_integrate.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/cloud_march.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/cloud_shadow.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/cloud_sky.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/particle_light.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/rtao.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/fog_march.comp.spv.h"
@@ -48,7 +49,7 @@ namespace threepp::vulkan {
     // that no validation layer can see). Both tables are std::array of this
     // size now, filled through .at(), and the fill count is checked, so the
     // failure mode is a loud throw at init instead.
-    constexpr uint32_t kDeferredBindingCount = 94;
+    constexpr uint32_t kDeferredBindingCount = 99;
 
     // ParticleField density volumes bound at once (binding 67 is an array of
     // this many). KEEP IN SYNC with kMaxDensityFields in
@@ -224,6 +225,7 @@ namespace threepp::vulkan {
         if (froxelIntegratePipe_) vkDestroyPipeline(d, froxelIntegratePipe_, nullptr);
         if (cloudMarchPipe_)      vkDestroyPipeline(d, cloudMarchPipe_, nullptr);
         if (cloudShadowPipe_)     vkDestroyPipeline(d, cloudShadowPipe_, nullptr);
+        if (cloudSkyPipe_)        vkDestroyPipeline(d, cloudSkyPipe_, nullptr);
         if (rtaoPipe_)            vkDestroyPipeline(d, rtaoPipe_, nullptr);
         if (fogMarchPipe_)        vkDestroyPipeline(d, fogMarchPipe_, nullptr);
         if (particleLightPipe_)   vkDestroyPipeline(d, particleLightPipe_, nullptr);
@@ -454,6 +456,15 @@ namespace threepp::vulkan {
         set(99, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER); // particle density temperatures...
         b[nb - 1].descriptorCount = kMaxDensityVolumes;     // ...the density table's fixed-size array
         set(100, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// probe depth atlas (ProbeGI, rg16f, LINEAR)
+        // The cloud layer's noise volumes (cloud_layer.glsl), read by the cloud
+        // march and shadow passes; a 1x1x1 stand-in until clouds are set.
+        set(101, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// cloud shape noise (rg16f 3D, mipped, REPEAT)
+        set(102, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// cloud detail noise (r8 3D, mipped, REPEAT)
+        // The cloud panorama (cloud_sky.comp writes 103 with 104 as its history;
+        // the shade's reflections and see-through rays read 105).
+        set(103, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // cloud sky CUR (rgba16f, all levels)
+        set(104, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// PREV cloud sky (other fif)
+        set(105, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// cloud sky CUR (LINEAR)
 
         // Exact fit is the contract: a new binding must bump
         // kDeferredBindingCount, and rewriteDescriptors must gain the matching
@@ -537,6 +548,7 @@ namespace threepp::vulkan {
                                                                     reflectSpirvBindings(kFroxelIntegrateCompSpv));
             refl_[static_cast<int>(Stage::CloudMarch)]      = reflectSpirvBindings(kCloudMarchCompSpv);
             refl_[static_cast<int>(Stage::CloudShadow)]     = reflectSpirvBindings(kCloudShadowCompSpv);
+            refl_[static_cast<int>(Stage::CloudSky)]        = reflectSpirvBindings(kCloudSkyCompSpv);
             if (rt) refl_[static_cast<int>(Stage::Rtao)] = reflectSpirvBindings(kRtaoCompSpv);
             if (rt) refl_[static_cast<int>(Stage::FogMarch)] = reflectSpirvBindings(kFogMarchCompSpv);
             refl_[static_cast<int>(Stage::ParticleLight)]   = reflectSpirvBindings(particleSpv.words, particleSpv.count);
@@ -578,6 +590,8 @@ namespace threepp::vulkan {
                              sizeof(kCloudMarchCompSpv), "cloud_march");
         queueComputePipeline(ctx_, cloudShadowPipe_, pipeLayout_, kCloudShadowCompSpv,
                              sizeof(kCloudShadowCompSpv), "cloud_shadow");
+        queueComputePipeline(ctx_, cloudSkyPipe_, pipeLayout_, kCloudSkyCompSpv,
+                             sizeof(kCloudSkyCompSpv), "cloud_sky");
 
         // Half-res ray-traced AO + bent normals (rtao.comp) and the half-res
         // sun fog march, on the same set and push range. Not without ray
@@ -1207,6 +1221,13 @@ namespace threepp::vulkan {
             w[92].pImageInfo      = pdTempInfos.data();
             VkDescriptorImageInfo probeDepthAtlasInfo{lutSampler_, in.probeDepthAtlas, VK_IMAGE_LAYOUT_GENERAL};
             setw(93, 100, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &probeDepthAtlasInfo, nullptr);
+            setw(94, 101, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &in.cloudShapeNoise, nullptr);
+            setw(95, 102, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &in.cloudDetailNoise, nullptr);
+            VkDescriptorImageInfo cloudSkyInfo{lutSampler_, in.cloudSky[f], VK_IMAGE_LAYOUT_GENERAL};
+            VkDescriptorImageInfo cloudSkyPrevInfo{lutSampler_, in.cloudSky[pf], VK_IMAGE_LAYOUT_GENERAL};
+            setw(96, 103, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          &cloudSkyInfo,     nullptr);
+            setw(97, 104, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloudSkyPrevInfo, nullptr);
+            setw(98, 105, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloudSkyInfo,     nullptr);
             // Without ray query the layout has no binding 8: drop its write.
             uint32_t writeCount = static_cast<uint32_t>(w.size());
             if (!ctx_.rayQuerySupported()) {
@@ -1825,6 +1846,33 @@ namespace threepp::vulkan {
         vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
         // One thread per texel of the fixed 512² map (local 8×8).
         vkCmdDispatch(cb, 512u / 8u, 512u / 8u, 1);
+    }
+
+    void DeferredShade::recordCloudSky(VkCommandBuffer cb, uint32_t frame, uint32_t envMipCount, uint32_t frameCounter,
+                                       uint32_t historyFrames) {
+        // Shared ShadePush block: the pass reads the env's mip count, the noise
+        // index, the level (shadeMode) and the frames of history (flags).
+        ShadePush push{};
+        push.envMipCount = envMipCount;
+        push.frame       = frameCounter;
+        push.flags       = historyFrames;
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cloudSkyPipe_);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLayout_, 0, 1, &sets_[frame], 0, nullptr);
+        // Each level is half the one before, read back from the same image.
+        VkMemoryBarrier mb{};
+        mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        for (uint32_t level = 0; level < 7u; ++level) {// kCloudSkyLevels
+            if (level > 0u) {
+                vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
+                                     &mb, 0, nullptr, 0, nullptr);
+            }
+            push.shadeMode = level;
+            vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+            // The level and its border of one texel (cloud_sky_map.glsl), local 8x8.
+            vkCmdDispatch(cb, ((512u >> level) + 2u + 7u) / 8u, ((128u >> level) + 2u + 7u) / 8u, 1);
+        }
     }
 
     void DeferredShade::recordRtao(VkCommandBuffer cb, uint32_t frame,

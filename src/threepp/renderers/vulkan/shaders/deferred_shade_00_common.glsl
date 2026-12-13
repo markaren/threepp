@@ -502,6 +502,8 @@ layout(set = 0, binding = 75, rgba16f) readonly uniform image2D rtaoAuxImage;
 // transmittance over an 8 km camera-centred square. Sampled by cloudShadowSample()
 // (cloud_shadow_sample.glsl) to attenuate the sun on the ground.
 layout(set = 0, binding = 65) uniform sampler2D cloudShadowTex;
+// The cloud layer as a panorama (cloud_sky.comp), for rays that leave the scene.
+layout(set = 0, binding = 105) uniform sampler2D cloudSkyTex;
 
 // ParticleField density volumes (bindings 67/68 + the r16f mirrors at 69,
 // declared because PD_LINEAR is defined above). applyParticleFog marches the
