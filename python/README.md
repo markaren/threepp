@@ -385,6 +385,9 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   NumPy (composite in linear light, grade, vignette, grain, fades, motion blur
   from sub-frames; needs `warp-lang`): `fx = Post(renderer=renderer)`, then
   after each render `fx.load()`, the passes, and `fx.read()` for the encoder.
+  `threepp.warm` keeps a film's scene built between looks at it: a process builds
+  it once, and each look takes in what you edited since
+  (`python -m threepp.warm serve film.py`, then `... look film.py --stills 2,6`).
   `threepp.lesson` is the experimental explainer-video toolkit (see below).
   `threepp.ground_cover` draws grass and small plants by distance from the
   cameras and sensors (Vulkan): detailed meshes close by, wide plain blades

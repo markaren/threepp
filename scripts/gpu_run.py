@@ -362,6 +362,21 @@ def _free_ram_mb() -> int | None:
     return int(st.ullAvailPhys // (1024 * 1024))
 
 
+def _held_by_warm() -> int:
+    """Video memory (MiB) that idle `python -m threepp.warm` processes hold for a scene they keep: ours, not foreign.
+    They draw only while one of our jobs asks them to."""
+    held = 0
+    for f in (LOCK_DIR / "warm").glob("warm_*.txt"):
+        if not _owner_alive(f):
+            f.unlink(missing_ok=True)
+            continue
+        try:
+            held += int(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+    return held
+
+
 def _machine_busy(check_gpu: bool = True) -> str | None:
     """Return a reason when somebody else is using the machine, else None."""
     samples = []
@@ -372,7 +387,7 @@ def _machine_busy(check_gpu: bool = True) -> str | None:
         samples.append(s)
         time.sleep(0.05 if FAKE_GPU else 1.0)
     if samples:
-        used = min(s[0] for s in samples)
+        used = min(s[0] for s in samples) - _held_by_warm()
         util = min(s[1] for s in samples)
         if used > BUSY_MIB or util > BUSY_UTIL:
             return (f"GPU is in use by another program (video memory {used} MiB, load {util} %): "
