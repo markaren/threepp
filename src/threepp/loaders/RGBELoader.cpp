@@ -9,6 +9,9 @@
 #include "threepp/utils/Log.hpp"
 #include "threepp/utils/PathText.hpp"
 
+#include <fstream>
+#include <iterator>
+
 namespace {
     constinit threepp::log::Category kLog{"loader.rgbe"};
 }
@@ -50,9 +53,13 @@ namespace {
 std::shared_ptr<Texture> RGBELoader::load(const std::filesystem::path& path, bool flipY) {
 
     if (!std::filesystem::exists(path)) {
-        THREEPP_LOG(kLog, Error) << "Cannot load " << absolute(path).string() << ": the file does not exist";
+        THREEPP_LOG(kLog, Error) << "Cannot load " << utils::pathToUtf8(absolute(path)) << ": the file does not exist";
         return nullptr;
     }
+
+    // Opened by the path itself, not by its text: see ImageLoader::load.
+    std::ifstream in(path, std::ios::binary);
+    const std::vector<unsigned char> bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 
     int width{}, height{}, channels{};
     // stbi_loadf decodes RGBE encoding internally and returns linear float RGB(A).
@@ -63,10 +70,10 @@ std::shared_ptr<Texture> RGBELoader::load(const std::filesystem::path& path, boo
     // is process-global and leaked into every later stbi decode (glTF embedded
     // textures came back upside-down once any HDR had loaded with flipY=true —
     // previously masked because ImageLoader re-set the global on every call).
-    float* pixels = stbi_loadf(path.string().c_str(), &width, &height, &channels, 3);
+    float* pixels = stbi_loadf_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &channels, 3);
 
     if (!pixels) {
-        THREEPP_LOG(kLog, Error) << "Cannot load " << path.string() << ": " << stbi_failure_reason();
+        THREEPP_LOG(kLog, Error) << "Cannot load " << utils::pathToUtf8(path) << ": " << stbi_failure_reason();
         return nullptr;
     }
 

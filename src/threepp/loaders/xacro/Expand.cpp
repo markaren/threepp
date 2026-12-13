@@ -658,7 +658,7 @@ namespace {
         }
 
         auto& included = owned_.emplace_back();
-        const auto parsed = included.load_file(file.string().c_str());
+        const auto parsed = included.load_file(file.c_str());
         if (!parsed) {
             throw XacroError("cannot parse '" + file.string() + "': " + parsed.description(), doc.path);
         }

@@ -797,7 +797,7 @@ struct ColladaLoader::Impl {
         }
 
         pugi::xml_document doc;
-        const auto result = doc.load_file(path.string().c_str());
+        const auto result = doc.load_file(path.c_str());
         if (!result) {
             THREEPP_LOG(kLog, Error) << "Cannot load " << path.string() << ": the XML does not parse (" << result.description() << ")";
             return nullptr;

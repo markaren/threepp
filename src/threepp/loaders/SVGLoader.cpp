@@ -181,7 +181,7 @@ struct SVGLoader::Impl {
 std::vector<SVGLoader::SVGData> SVGLoader::load(const std::filesystem::path& filePath) {
 
     pugi::xml_document doc;
-    pugi::xml_parse_result result = doc.load_file(filePath.string().c_str());
+    pugi::xml_parse_result result = doc.load_file(filePath.c_str());
     if (!result) {
         throw std::runtime_error("Unable to load XML:  " + filePath.string());
     }
