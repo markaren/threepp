@@ -458,7 +458,7 @@ namespace threepp::vulkan {
         void recordRtao(VkCommandBuffer cb, uint32_t frame,
                         uint32_t width, uint32_t height,
                         uint32_t frameCounter, bool cutoutTest,
-                        float lodTolPx = 0.f);
+                        float camDeltaLen, float lodTolPx = 0.f);
 
         // Particle billboard lighting (particle_light.comp): one thread per
         // live overlay particle evaluates the deferred light field at the

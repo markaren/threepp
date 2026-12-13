@@ -10,9 +10,8 @@
 // DEFERRED renderer.
 //
 // One thread per HALF-res pixel reconstructs the surface from the resolved
-// G-buffer, shoots a few short cosine-hemisphere occlusion rays through the
-// existing TLAS (any-hit within a finite radius — terminate on first hit), and
-// writes:
+// G-buffer, shoots a few cosine-hemisphere occlusion rays through the existing
+// TLAS (three within a finite radius, one to the sky), and writes:
 //   rtao    (rgba16f) = (bentN*0.5+0.5, ao)
 //   rtaoAux (rgba16f) = (histLen, E[ao^2], aoNear, skyVis)   // skyVis: far-field
 // at half res. The full-res deferred_shade then depth-aware bilateral-upsamples
@@ -23,10 +22,11 @@
 // blended against the previous frame's half-res result (per-FIF ping-pong,
 // exactly like the GI accumulator in deferred_shade). AO at a world point is
 // view-independent, so camera motion does not shorten the history — only
-// per-frame DEFORMERS (ifIrradianceReactivity) pin a short cap. Disocclusion
-// (prev-normal / prev-depth mismatch) cold-starts the history.
+// per-frame DEFORMERS (ifIrradianceReactivity) pin a short cap. A pixel whose
+// surface none of last frame's texels round it holds starts its history anew
+// (aoHistory below).
 //
-// Shares the DeferredShade descriptor set (bindings 0/3/4/5/8/18/19/24/35, and
+// Shares the DeferredShade descriptor set (bindings 0/3/4/5/8/18/19/24/35/55, and
 // 9/10/11 for the cutout test) + push block; new RTAO bindings at 72/73/75/76
 // (the shade reads 74 = cur rtao).
 
@@ -47,6 +47,7 @@ layout(set = 0, binding = 18) uniform sampler2D gbufMotionTex;    // .rg = NDC m
 #include "motion_prev_depth.glsl"// motionPrevDepth
 layout(set = 0, binding = 19) uniform sampler2D gbufNormalPrevTex;// prev world normals (disocclusion)
 layout(set = 0, binding = 24) uniform sampler2D gbufDepthPrevTex; // prev depth (disocclusion)
+layout(set = 0, binding = 55) uniform usampler2D gbufIdsPrevTex;  // prev ids (disocclusion)
 layout(set = 0, binding = 35) uniform sampler2D blueNoiseTex;     // 64x64 R8 void-and-cluster
 
 // RTAO outputs (half-res) + temporal history (other FIF).
@@ -75,7 +76,7 @@ bool cutoutTexelMiss(int instIdx, int primId, vec2 bary) {
 }
 
 layout(push_constant) uniform Pc { ShadePush pc; };
-#include "pane_uv.glsl"// paneHalfToPhys: the history taps under a split-screen pane
+#include "pane_uv.glsl"// paneHalfSize: the history's texels under a split-screen pane
 
 // AO gather radius (world units). Only occluders within this distance darken the
 // pixel — matches the deterministic gatherEnv AO_RADIUS so the look is familiar.
@@ -85,13 +86,139 @@ const int   AO_RAYS   = 4;
 // tell "no occluder within AO_RADIUS" from "open sky": a flat wall deep in a
 // corridor has nothing within 2 m in front of it, so ao≈1 and the shade would
 // inject sky irradiance indoors. ONE ray per frame reaches this far to report
-// true enclosure (hit anywhere = occluded); its verdict is temporally
-// accumulated into skyVis exactly like ao.
+// true enclosure; what it adds to the near field is accumulated into skyVis
+// exactly like ao.
 const float SKY_TMAX  = 1.0e4;
 
 #include "radical_inverse.glsl"// radicalInverse2, shared with the deferred shade's GI gather
 #include "camera_ray.glsl"     // camRayOrigin, camRayDir: the pixel's own ray
 #include "cluster_snap.glsl"   // clusterSnapTrace: a pixel's own ray against the surfaces the rays trace (virtualized geometry)
+
+#include "surface_plane.glsl"// onSurfacePlane, viewPointAt
+
+// Does last frame's half-res texel tp hold this pixel's surface? Asked of the
+// full-res texel it was traced from (its anchor, see main). P: where the surface
+// was then, N its normal, Nv that in view space; facing: the least the two
+// normals' cosine may be.
+bool aoOnSurface(ivec2 tp, vec3 N, vec3 Nv, vec3 P, uvec4 ids, float facing) {
+    const ivec2 size = ivec2(int(pc.width), int(pc.height));
+    const ivec2 tf   = min(tp * 2, size - 1);
+    const uvec4 pid  = texelFetch(gbufIdsPrevTex, tf, 0);
+    if (pid.x == 0u || pid.y != ids.y) return false;// sky, another object
+    const float nd = dot(N, texelFetch(gbufNormalPrevTex, tf, 0).xyz * 2.0 - 1.0);
+    if (!((ifDoubleSided(ids.z) ? abs(nd) : nd) > facing)) return false;
+    const vec2 tuv = (vec2(tf) + 0.5) / vec2(size);
+    const vec3 T   = viewPointAt(vec2(tuv.x * 2.0 - 1.0, 1.0 - tuv.y * 2.0), texelFetch(gbufDepthPrevTex, tf, 0).x);
+    return onSurfacePlane(T, P, Nv);
+}
+
+// The same for a texel that does not, where nothing moved: may its history stand
+// in? On a blade of grass or a wire thinner than the anchors' spacing the jitter
+// finds the thing in one frame and what is behind it in the next, and no texel
+// near holds it. Starting anew each time publishes the raw few-ray sample, which
+// flickers; the mean of the two is steady.
+bool aoStandsIn(ivec2 tp, vec3 N, vec3 P, uvec4 ids) {
+    const ivec2 tf  = min(tp * 2, ivec2(int(pc.width), int(pc.height)) - 1);
+    const uvec4 pid = texelFetch(gbufIdsPrevTex, tf, 0);
+    if (pid.x == 0u || pc.camDelta > 0.001 || ifMoving(pid.z) || ifMoving(ids.z)) return false;
+    const float nd = dot(N, texelFetch(gbufNormalPrevTex, tf, 0).xyz * 2.0 - 1.0);
+    if (!((ifDoubleSided(ids.z) ? abs(nd) : nd) > 0.0)) return false;
+    return abs(P.z - viewPointAt(vec2(0.0), texelFetch(gbufDepthPrevTex, tf, 0).x).z) <= 0.1 * max(abs(P.z), 1e-3);
+}
+
+// Last frame's result at a half-res texel: R its bent normal (decoded) and ao, A
+// the aux. False where it holds none.
+bool aoFetch(ivec2 tp, out vec4 R, out vec4 A) {
+    A = texelFetch(rtaoAuxPrevTex, tp, 0);
+    R = texelFetch(rtaoPrevTex, tp, 0);
+    R.xyz = R.xyz * 2.0 - 1.0;
+    return A.x > 0.5 && A.x < 4096.0;
+}
+
+// This pixel's surface in last frame's result. False where no texel holds it.
+//
+// The position is counted in anchors, which sit on the top-left texel of each
+// 2x2: a still pixel lands on its own texel exactly. (A sampler counts from the
+// texels' centres, a quarter of a half-res texel off. The running mean took in
+// that step every frame, and the occlusion of a still picture lay some pixels
+// down and to the right of what cast it.)
+//
+// Only a normal turned right round (> 90 degrees) is refused. A 45-degree gate,
+// which this was, started the history anew every time the jitter moved the anchor
+// over a crease. On a piped cushion's seam that is nearly every frame: the traced
+// point alternates between the crevice (ao ~ 0) and the cushion beside it
+// (ao ~ 1), and the seam turns into a row of dark beads that flicker at the
+// half-res spacing. With the history kept, the running mean averages the two.
+bool aoHistory(ivec2 pf, vec2 ndc, vec3 N, uvec4 ids, out vec4 R, out vec4 A) {
+    R = vec4(0.0);
+    A = vec4(0.0);
+    const vec4 mot     = texelFetch(gbufMotionTex, pf, 0);
+    const vec2 prevNdc = ndc + mot.rg;
+    const vec2 prevUv  = vec2(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+    if (!(all(greaterThanEqual(prevUv, vec2(0.0))) && all(lessThanEqual(prevUv, vec2(1.0))))) return false;
+
+    const vec3  P    = viewPointAt(prevNdc, motionPrevDepth(mot));
+    const vec3  Nv   = N * mat3(cam.viewInverse);
+    const ivec2 hm   = paneHalfSize() - 1;
+    vec2        pos  = (prevUv * vec2(float(pc.width), float(pc.height)) - 0.5) * 0.5;
+    const vec2  onto = round(pos);
+    pos = mix(pos, onto, lessThan(abs(pos - onto), vec2(1.0 / 256.0)));
+    const ivec2 base = ivec2(floor(pos));
+    const ivec2 mid  = ivec2(round(pos));
+    const vec2  f    = pos - vec2(base);
+    vec4 r, a;
+
+    float wSum = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        const ivec2 o  = ivec2(i & 1, i >> 1);
+        const float w  = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+        const ivec2 tp = clamp(base + o, ivec2(0), hm);
+        if (w <= 0.0 || !aoFetch(tp, r, a) || !aoOnSurface(tp, N, Nv, P, ids, 0.0)) continue;
+        R += w * r;
+        A += w * a;
+        wSum += w;
+    }
+    if (wSum > 0.0) {
+        R /= wSum;
+        A /= wSum;
+        // A few rays a frame, averaged over the history, still leave grain at the
+        // half-res spacing. Under a moving camera the reads above fall between
+        // texels and even it out a little more every frame. A still pixel reads
+        // itself alone, so it takes in some of its four neighbours, where they lie
+        // on its own surface: the same from every side, so nothing drifts.
+        const float kEven = 0.12;
+        if (max(f.x * (1.0 - f.x), f.y * (1.0 - f.y)) < kEven) {
+            vec4  nR = vec4(0.0), nA = vec4(0.0);
+            float n  = 0.0;
+            for (int i = 0; i < 4; ++i) {
+                const ivec2 tp = mid + ivec2(i == 0 ? -1 : int(i == 1), i == 2 ? -1 : int(i == 3));
+                if (any(lessThan(tp, ivec2(0))) || any(greaterThan(tp, hm))) continue;
+                if (!aoFetch(tp, r, a) || !aoOnSurface(tp, N, Nv, P, ids, 0.9)) continue;
+                nR += r;
+                nA += a;
+                n  += 1.0;
+            }
+            R     = R * (1.0 - kEven * n) + nR * kEven;
+            A.yzw = A.yzw * (1.0 - kEven * n) + nA.yzw * kEven;// not the history's length
+        }
+        return true;
+    }
+    // None of them: the nearest of the 3x3 that does. The jitter puts an edge
+    // pixel on either side of the edge from frame to frame, and its surface is
+    // then one texel over.
+    float best = 1e9;
+    for (int i = 0; i < 9; ++i) {
+        const ivec2 tp = clamp(mid + ivec2(i % 3, i / 3) - 1, ivec2(0), hm);
+        const vec2  d  = vec2(tp) - pos;
+        if (dot(d, d) >= best || !aoFetch(tp, r, a) || !aoOnSurface(tp, N, Nv, P, ids, 0.0)) continue;
+        best = dot(d, d);
+        R    = r;
+        A    = a;
+    }
+    if (best < 1e9) return true;
+    const ivec2 own = clamp(mid, ivec2(0), hm);
+    return aoFetch(own, R, A) && aoStandsIn(own, N, P, ids);
+}
 
 void main() {
     const uint  hw = (pc.width  + 1u) / 2u;
@@ -180,7 +307,7 @@ void main() {
     float aoMiss    = 0.0;// cosine-weighted miss count (cosine pdf cancels → this IS the AO integral)
     float occNear   = 0.0;// DISTANCE-WEIGHTED occlusion: 1 at contact → 0 at AO_RADIUS
     vec3  bentDir   = vec3(0.0);
-    float curSkyVis = 1.0;// this frame's single far-field sky sample (1 = open sky)
+    float farHit    = 0.0;// 1: the long ray passed the near field and met something beyond it
     for (int s = 0; s < AO_RAYS; ++s) {
         const float u1  = fract((float(s) + 0.5) / float(AO_RAYS) + bnOff.x);
         const float u2  = fract(radicalInverse2(uint(s)) + bnOff.y);
@@ -195,21 +322,19 @@ void main() {
         const float tmax   = isLong ? SKY_TMAX : AO_RADIUS;
 
         rayQueryEXT rq;
-        // The long sky ray is a visibility ray: hit / no-hit, so it may
-        // terminate on the first opaque hit. The near-field rays are NOT: their
-        // hit DISTANCE feeds the occlusion falloff below, and "the first hit the
-        // traversal happens to find" is not a well-defined distance where
-        // surfaces overlap along the ray (terrain tile skirts under a cliff
-        // shell). It depends on the acceleration structure's layout, which a
-        // per-frame GPU build does not reproduce across runs: the sensor
-        // determinism audit measured a 1-LSB scatter on distant terrain from
-        // exactly this, with every closest-hit consumer in the frame exact.
-        // The nearest occluder is also the physically right one for the
-        // falloff. kRayMaskOpaque (0x01) skips blend/transmissive instances so a
-        // glass pane / decal doesn't paint an occlusion rectangle behind it.
-        const uint termFlag = isLong ? gl_RayFlagsTerminateOnFirstHitEXT : gl_RayFlagsNoneEXT;
+        // Every ray takes its NEAREST hit: the distance feeds the occlusion
+        // falloff below, and "the first hit the traversal happens to find" is not
+        // a well-defined distance where surfaces overlap along the ray (terrain
+        // tile skirts under a cliff shell). It depends on the acceleration
+        // structure's layout, which a per-frame GPU build does not reproduce
+        // across runs: the sensor determinism audit measured a 1-LSB scatter on
+        // distant terrain from exactly this, with every closest-hit consumer in
+        // the frame exact. The long ray needs it too, to tell the near field's
+        // hits from those beyond. kRayMaskOpaque (0x01) skips blend/transmissive
+        // instances so a glass pane / decal doesn't paint an occlusion rectangle
+        // behind it.
         if ((pc.flags & 2147483648u) == 0u) {
-            rayQueryInitializeEXT(rq, topAS, termFlag | gl_RayFlagsOpaqueEXT, 0x01u, orig, 1e-3, dir, tmax);
+            rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, 0x01u, orig, 1e-3, dir, tmax);
             while (rayQueryProceedEXT(rq)) {}
         } else {
             // Bit 31 (setIndirectOpaqueCutouts off): a pure cutout's transparent
@@ -217,7 +342,7 @@ void main() {
             // card crown's holes let the sky ray and the open near-field
             // directions through instead of closing the hemisphere at the first
             // card. kIndirectCutoutPassMax texels in, the next is the hit.
-            rayQueryInitializeEXT(rq, topAS, termFlag, 0x01u, orig, 1e-3, dir, tmax);
+            rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoneEXT, 0x01u, orig, 1e-3, dir, tmax);
             uint passed = 0u;
             while (rayQueryProceedEXT(rq)) {
                 if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
@@ -245,91 +370,45 @@ void main() {
             aoMiss  += 1.0;
             bentDir += dir;// unoccluded (near-field) direction → contributes to the bent normal
         }
-        // FAR-FIELD: the long ray's hit-anywhere verdict is this frame's sky
-        // sample (temporally accumulated below). "No hit within 2 m" is NOT sky
-        // — only a true miss out to SKY_TMAX is open sky.
-        if (isLong) curSkyVis = committed ? 0.0 : 1.0;
+        // FAR-FIELD: "no hit within 2 m" is NOT sky — only a true miss out to
+        // SKY_TMAX is.
+        if (isLong && committed && t > AO_RADIUS) farHit = 1.0;
     }
     float curAo     = aoMiss / float(AO_RAYS);
     float curAoNear = 1.0 - occNear / float(AO_RAYS);
+    // The sky's share of the hemisphere: what the near field leaves open, which all
+    // the rays say, less what the far field closes of that, which the long one says.
+    // The long ray's own yes or no has the same mean and twice the spread where
+    // things stand close, and a blade of grass with no history came out black. One
+    // frame's value can be below 0; the mean over the history is not, and the shade
+    // clamps it.
+    float curSkyVis = curAo - farHit;
     // Bent normal = the (cosine-weighted) mean unoccluded direction. Falls back
     // to the geometric normal when fully occluded / degenerate.
     vec3 curBentN = (dot(bentDir, bentDir) > 1e-8) ? normalize(bentDir) : N;
 
     // ── Temporal reprojection + EMA ─────────────────────────────────────────
-    // Reproject with the full-res motion vector (same convention as the shade's
-    // GI reproject), validate against prev normal + prev depth, EMA-blend.
-    // The anchor texel's own taps are texelFetch at pf (the samplers are
-    // NEAREST, so fullscreen this is the texel uv sampled; under a split-screen
-    // pane uv is pane-normalized and a sampler tap would land at a stretched x).
-    const vec2 mv     = texelFetch(gbufMotionTex, pf, 0).rg;
-    const vec2 prevNDC = ndc - cam.jitter.xy + mv;// unjittered curr NDC + motion
-    const vec2 pUv     = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
-
     float outAo     = curAo;
     float outAoNear = curAoNear;
     float outSkyVis = curSkyVis;
     vec3  outBentN  = curBentN;
     float histLen   = 1.0;
     float outSq     = curAo * curAo;
-    if (all(greaterThanEqual(pUv, vec2(0.0))) && all(lessThanEqual(pUv, vec2(1.0)))) {
-        const float surfD = motionPrevDepth(texelFetch(gbufMotionTex, pf, 0));// this surface's prev NDC depth
-        const vec4  svh = cam.projInverse * vec4(prevNDC, surfD, 1.0);
-        const float svz = svh.z / svh.w;
-        // JOINT normal+depth test over the 3x3 PREV neighbourhood, the same
-        // question the shade's GI reproject asks: was THIS surface anywhere
-        // around the reprojected texel last frame? A single-texel test with a
-        // 45-degree normal gate, which this was, resets the history every time
-        // the sub-pixel jitter moves the anchor texel across a crease. On a piped
-        // cushion seam that is nearly every frame: the traced point alternates
-        // between the crevice (ao ~ 0) and the cushion beside it (ao ~ 1), each
-        // reset publishes the raw few-ray sample, and the seam turns into a row of
-        // dark beads that flicker at the half-res spacing. Measured on a static
-        // camera, samples 10 frames apart: 8.2% of pixels changing by more than 2
-        // levels with AO on, 2.1% with it off. With the history kept, the EMA
-        // averages the two into a stable value. Only a GROSS flip (> 90 degrees)
-        // is rejected on the normal; depth does the real surface discrimination,
-        // and a truly vacated pixel still finds no match and resets.
-        const bool  dsided = ifDoubleSided(texelFetch(gbufIdsTex, pf, 0).z);
-        // The pane's extent, as the shade's GI reproject has it (pUv is pane-normalized).
-        const ivec2 pmx = ivec2(int(pc.width), int(pc.height)) - 1;
-        const ivec2 pip = clamp(ivec2(pUv * vec2(pmx + 1)), ivec2(0), pmx);
-        bool sameSurface = false;
-        for (int dy = -1; dy <= 1 && !sameSurface; ++dy) {
-            for (int dx = -1; dx <= 1 && !sameSurface; ++dx) {
-                const ivec2 tp = clamp(pip + ivec2(dx, dy), ivec2(0), pmx);
-                const vec3  pn = texelFetch(gbufNormalPrevTex, tp, 0).xyz * 2.0 - 1.0;
-                if (dot(pn, pn) < 1e-6) continue;// prev sky / no surface
-                float nd = dot(N, normalize(pn));
-                if (dsided) nd = abs(nd);
-                if (nd <= 0.0) continue;
-                const float bufD = texelFetch(gbufDepthPrevTex, tp, 0).x;
-                const vec4  bvh  = cam.projInverse * vec4(prevNDC, bufD, 1.0);
-                sameSurface = abs(svz - bvh.z / bvh.w) <= 0.1 * max(abs(svz), 1e-3);
-            }
-        }
-        if (sameSurface) {
-            const vec4  prevR = textureLod(rtaoPrevTex, paneHalfToPhys(rtaoPrevTex, pUv), 0.0);
-            const vec4  prevA = textureLod(rtaoAuxPrevTex, paneHalfToPhys(rtaoAuxPrevTex, pUv), 0.0);// (histLen, E[ao^2])
-            const bool  valid = prevA.x > 0.5 && prevA.x < 4096.0 &&
-                                prevR.a >= -0.01 && prevR.a <= 1.01;
-            if (valid) {
-                // AO is view-independent → no motion-scaled cap. Deformers make
-                // the integrand non-stationary, so pin a short cap on them.
-                const uint  flagsZ = texelFetch(gbufIdsTex, pf, 0).z;
-                const float cap = mix(32.0, 4.0, ifIrradianceReactivity(flagsZ));
-                histLen = min(prevA.x + 1.0, cap);
-                const float k = 1.0 / histLen;
-                outAo     = mix(prevR.a, curAo, k);
-                outAoNear = mix(clamp(prevA.z, 0.0, 1.0), curAoNear, k);
-                // Far-field sky visibility: only ONE binary sample per frame, so
-                // it leans harder on the EMA than ao (4 samples/frame) — the cap
-                // 32 window converges it smooth. AO-style view-independence holds.
-                outSkyVis = mix(clamp(prevA.w, 0.0, 1.0), curSkyVis, k);
-                outBentN  = normalize(mix(prevR.xyz * 2.0 - 1.0, curBentN, k));
-                outSq     = mix(prevA.y, curAo * curAo, k);
-            }
-        }
+    vec4  prevR, prevA;
+    if (aoHistory(pf, ndc - cam.jitter.xy, N, idsTap, prevR, prevA)) {
+        // AO is view-independent → no motion-scaled cap. Deformers make
+        // the integrand non-stationary, so pin a short cap on them.
+        const float cap = mix(32.0, 4.0, ifIrradianceReactivity(idsTap.z));
+        histLen = min(prevA.x + 1.0, cap);
+        const float k = 1.0 / histLen;
+        outAo     = mix(prevR.a, curAo, k);
+        outAoNear = mix(prevA.z, curAoNear, k);
+        // Far-field sky visibility: its far part has only ONE sample per frame,
+        // so it leans harder on the EMA than ao — the cap 32 window converges it
+        // smooth. AO-style view-independence holds.
+        outSkyVis = mix(prevA.w, curSkyVis, k);
+        outBentN  = normalize(mix(prevR.xyz, curBentN, k));
+        outSq     = mix(prevA.y, curAo * curAo, k);
     }
 
     imageStore(rtaoImage,    hp, vec4(outBentN * 0.5 + 0.5, outAo));

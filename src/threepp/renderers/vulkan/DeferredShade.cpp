@@ -1071,15 +1071,14 @@ namespace threepp::vulkan {
             setw(64, 71, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &svUboInfo);
 
             // Half-res RTAO (72-76). CUR pair are storage images the rtao pass
-            // writes (no sampler); the PREV pair use lutSampler_ (LINEAR) for
-            // the temporal reprojection tap; CUR-sampled uses gbufSampler_ —
-            // the shade texelFetches it, so the filter is irrelevant and this
-            // just matches the other gbuf taps. All GENERAL, like the clouds.
+            // writes (no sampler). The PREV pair and CUR-sampled are read with
+            // texelFetch, so their filter is irrelevant and gbufSampler_ just
+            // matches the other gbuf taps. All GENERAL, like the clouds.
             VkDescriptorImageInfo rtaoCurInfo{};
             rtaoCurInfo.imageView   = in.rtao[f];
             rtaoCurInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
             VkDescriptorImageInfo rtaoPrevInfo{};
-            rtaoPrevInfo.sampler     = lutSampler_;
+            rtaoPrevInfo.sampler     = gbufSampler_;
             rtaoPrevInfo.imageView   = in.rtao[pf];
             rtaoPrevInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
             VkDescriptorImageInfo rtaoCurSampledInfo{};
@@ -1090,7 +1089,7 @@ namespace threepp::vulkan {
             rtaoAuxCurInfo.imageView   = in.rtaoAux[f];
             rtaoAuxCurInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
             VkDescriptorImageInfo rtaoAuxPrevInfo{};
-            rtaoAuxPrevInfo.sampler     = lutSampler_;
+            rtaoAuxPrevInfo.sampler     = gbufSampler_;
             rtaoAuxPrevInfo.imageView   = in.rtaoAux[pf];
             rtaoAuxPrevInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
             setw(65, 72, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          &rtaoCurInfo,        nullptr);
@@ -1831,7 +1830,7 @@ namespace threepp::vulkan {
     void DeferredShade::recordRtao(VkCommandBuffer cb, uint32_t frame,
                                    uint32_t width, uint32_t height,
                                    uint32_t frameCounter, bool cutoutTest,
-                                   float lodTolPx) {
+                                   float camDeltaLen, float lodTolPx) {
         // Shared ShadePush block — the RTAO pass consumes the FULL render
         // extent (it derives half res), frame (blue-noise jitter) and reads the
         // G-buffer + TLAS from the shared set. The rest ride as zeros. Same
@@ -1842,6 +1841,7 @@ namespace threepp::vulkan {
         push.height = height;
         push.frame  = frameCounter;
         push.flags  = cutoutTest ? 2147483648u : 0u;// bit 31: the AO rays alpha-test cutouts (rtao.comp)
+        push.camDelta = camDeltaLen;// which of last frame's texels hold a surface
         push.lodTolPx = lodTolPx;
 
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rtaoPipe_);

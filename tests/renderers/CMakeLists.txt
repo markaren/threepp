@@ -264,6 +264,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # the matrices they moved by; geometry in millimetres among them.
     add_vulkan_test(VulkanInstanceMotion_test)
 
+    # The sky visibility's history stays on its surface (rtao.comp): no smudges
+    # behind moving edges, no drift in a still picture.
+    add_vulkan_test(VulkanSkyVisibility_test)
+
     # A large span's draw records, kept between frames, stay true to the entries
     # through every kind of row edit (THREEPP_VK_SPAN_RECORDS_CHECK).
     add_vulkan_test(VulkanSpanRecords_test)
