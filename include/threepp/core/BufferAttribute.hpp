@@ -123,6 +123,22 @@ namespace threepp {
 
         unsigned int version = 0;
 
+        // Unique to this attribute, never 0 and never used again. Its address is
+        // neither: the attribute that replaces it in a geometry is often
+        // allocated where it was, and starts at the same version. A renderer
+        // files what it holds of an attribute under this.
+        const std::uint64_t id = nextId();
+
+        // For telling whether a copy of the contents is current: changes with
+        // needsUpdate(), and is another one in another attribute.
+        [[nodiscard]] std::uint32_t revision() const {
+
+            return version + static_cast<std::uint32_t>(id) * 0x9E3779B1u;
+        }
+
+        BufferAttribute(const BufferAttribute&) = delete;
+        BufferAttribute& operator=(const BufferAttribute&) = delete;
+
         [[nodiscard]] virtual int count() const = 0;
 
         // Type-erased access to the backing store. These let consumers that only
@@ -187,6 +203,9 @@ namespace threepp {
 
             this->usage_ = source.usage_;
         }
+
+    private:
+        static std::uint64_t nextId();
     };
 
     template<class T>

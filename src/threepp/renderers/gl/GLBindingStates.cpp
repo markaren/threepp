@@ -135,7 +135,7 @@ struct GLBindingStates::Impl {
 
             if (cached == cachedAttributes.end()) return true;
 
-            if (cached->second != value.get()) return true;
+            if (cached->second != value->id) return true;
 
             //          if (cachedAttribute.data != geometryAttribute.data) return true;
 
@@ -144,20 +144,20 @@ struct GLBindingStates::Impl {
 
         if (currentState_->attributesNum != attributesNum) return true;
 
-        if (currentState_->index != index) return true;
+        if (currentState_->index != (index ? index->id : 0)) return true;
 
         return false;
     }
 
     void saveCache(BufferGeometry* geometry, BufferAttribute* index) const {
 
-        std::unordered_map<std::string, BufferAttribute*> cache;
+        std::unordered_map<std::string, std::uint64_t> cache;
         const auto& attributes = geometry->getAttributes();
         int attributesNum = 0;
 
         for (const auto& [key, attribute] : attributes) {
 
-            cache[key] = attribute.get();
+            cache[key] = attribute->id;
 
             ++attributesNum;
         }
@@ -165,7 +165,7 @@ struct GLBindingStates::Impl {
         currentState_->attributes = cache;
         currentState_->attributesNum = attributesNum;
 
-        currentState_->index = index;
+        currentState_->index = index ? index->id : 0;
     }
 
     void initAttributes() const {

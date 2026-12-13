@@ -22,10 +22,17 @@ namespace threepp::gl {
 
         void remove(BufferAttribute* attribute);
 
+        // By the id of an attribute that may be gone already (see keyOf).
+        void remove(std::uint64_t key);
+
         void update(BufferAttribute* attribute, unsigned int bufferType);
 
+        // What an attribute's buffer is filed under: its id, or for an
+        // interleaved one the id of the buffer it shares.
+        [[nodiscard]] static std::uint64_t keyOf(BufferAttribute& attribute);
+
     private:
-        std::unordered_map<BufferAttribute*, Buffer> buffers_;
+        std::unordered_map<std::uint64_t, Buffer> buffers_;
     };
 
 }// namespace threepp::gl

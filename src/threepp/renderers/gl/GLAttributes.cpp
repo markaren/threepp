@@ -89,28 +89,32 @@ void GLAttributes::updateBuffer(GLuint buffer, BufferAttribute* attribute, GLenu
     }
 }
 
-Buffer GLAttributes::get(BufferAttribute* attribute) const {
+std::uint64_t GLAttributes::keyOf(BufferAttribute& attribute) {
 
-    if (auto attr = utils::typeCast<InterleavedBufferAttribute>(attribute)) {
-        attribute = attr->data.get();
+    if (auto attr = utils::typeCast<InterleavedBufferAttribute>(&attribute)) {
+        return attr->data->id;
     }
 
-    return buffers_.at(attribute);
+    return attribute.id;
+}
+
+Buffer GLAttributes::get(BufferAttribute* attribute) const {
+
+    return buffers_.at(attribute ? keyOf(*attribute) : 0);
 }
 
 void GLAttributes::remove(BufferAttribute* attribute) {
 
-    if (auto attr = utils::typeCast<InterleavedBufferAttribute>(attribute)) {
-        attribute = attr->data.get();
-    }
+    remove(keyOf(*attribute));
+}
 
-    if (buffers_.contains(attribute)) {
+void GLAttributes::remove(std::uint64_t key) {
 
-        auto& data = buffers_.at(attribute);
+    if (const auto it = buffers_.find(key); it != buffers_.end()) {
 
-        glDeleteBuffers(1, &data.buffer);
+        glDeleteBuffers(1, &it->second.buffer);
 
-        buffers_.erase(attribute);
+        buffers_.erase(it);
     }
 }
 
@@ -120,13 +124,15 @@ void GLAttributes::update(BufferAttribute* attribute, GLenum bufferType) {
         attribute = attr->data.get();
     }
 
-    if (!buffers_.contains(attribute)) {
+    const auto it = buffers_.find(attribute->id);
 
-        buffers_[attribute] = createBuffer(attribute, bufferType);
+    if (it == buffers_.end()) {
+
+        buffers_.emplace(attribute->id, createBuffer(attribute, bufferType));
 
     } else {
 
-        auto& data = buffers_.at(attribute);
+        auto& data = it->second;
 
         if (data.version < attribute->version) {
             updateBuffer(data.buffer, attribute, bufferType, data.bytesPerElement);

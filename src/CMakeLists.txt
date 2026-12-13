@@ -490,6 +490,7 @@ set(sources
         "threepp/controls/TransformControls.cpp"
 
         "threepp/core/AttributeView.cpp"
+        "threepp/core/BufferAttribute.cpp"
         "threepp/core/BufferGeometry.cpp"
         "threepp/core/Clock.cpp"
         "threepp/core/EventDispatcher.cpp"
