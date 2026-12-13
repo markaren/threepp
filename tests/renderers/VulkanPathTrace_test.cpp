@@ -23,7 +23,10 @@
 //       many (guided from the second on), and the guided one is far less
 //       noisy for the same samples; and a one-pass pathTrace() reads its own
 //       samples (its pass sits in the frame render() leaves open);
-//   [8] no validation errors.
+//   [8] the side a material does not draw: the camera looks through it, as in
+//       the frame (opaque, flat blend; front- and back-sided), and it stops the
+//       light whichever way it faces;
+//   [9] no validation errors.
 //
 // Exit 42 (SKIP) without a Vulkan device; a device without ray query checks
 // that pathTraceBegin refuses and skips the rest.
@@ -791,7 +794,138 @@ int main() {
         }
     }
 
-    // ── 8. Validation ───────────────────────────────────────────────────────
+    // ── 8. The side a material does not draw ────────────────────────────────
+    // The raster culls it, so the camera looks through it; the light does not
+    // (the frame's shadow, reflection and GI rays stop at both sides). Opaque
+    // surfaces are force-opaque instances, whose triangles the ray query takes
+    // without asking the shader: they showed from both sides here.
+    std::printf("\n[8] the side a material does not draw: gone for the camera, there for the light\n");
+    {
+        Scene s6;
+        auto grey      = constantEnv(0.5f, 0.5f, 0.5f);
+        s6.environment = grey;
+        s6.background  = grey;
+        const auto matte = [](const Color& c, Side side) {
+            auto m       = MeshStandardMaterial::create();
+            m->color     = c;
+            m->roughness = 1.f;
+            m->side      = side;
+            return m;
+        };
+        const auto blueWall = Mesh::create(PlaneGeometry::create(9.f, 9.f), matte(Color(0.05f, 0.05f, 0.8f), Side::Double));
+        blueWall->position.z = -2.f;
+        s6.add(blueWall);
+        auto cam6 = PerspectiveCamera::create(50, float(kW) / float(kH), 0.1f, 100.f);
+        cam6->position.set(0, 0, 4);
+        cam6->lookAt(0, 0, 0);
+        cam6->updateMatrixWorld();
+        VulkanRenderer::PathTraceParams p;
+        p.samplesPerFrame = 8;
+        p.maxBounces      = 2;
+        const auto middle = [&](const std::vector<float>& img) {
+            return meanLinear(img, kW, kW / 2 - 12, kW / 2 + 12, kH / 2 - 12, kH / 2 + 12);
+        };
+        const auto traced = [&] {
+            std::vector<float> img;
+            int iw = 0, ih = 0;
+            return renderer.pathTrace(s6, *cam6, 32, img, iw, ih, p) && iw == kW && ih == kH ? middle(img) : Rgb{};
+        };
+        const auto red = [](const Rgb& c) { return c.r > 2.0 * c.b; };
+        const auto card = [&](Side side, bool turned, float opacity) {
+            auto m         = matte(Color(0.8f, 0.05f, 0.05f), side);
+            m->opacity     = opacity;
+            m->transparent = opacity < 1.f;
+            auto c         = Mesh::create(PlaneGeometry::create(1.6f, 1.6f), m);
+            c->rotation.y  = turned ? math::PI : 0.f;
+            s6.add(c);
+            return c;
+        };
+
+        struct Case {
+            const char* what;
+            Side        side;
+            bool        turned;
+            float       opacity;
+            bool        drawn;
+        };
+        for (const Case& k : {Case{"front-sided, from its front", Side::Front, false, 1.f, true},
+                              Case{"front-sided, from behind", Side::Front, true, 1.f, false},
+                              Case{"back-sided, from its front", Side::Back, false, 1.f, false},
+                              Case{"back-sided, from behind", Side::Back, true, 1.f, true},
+                              Case{"double-sided, from behind", Side::Double, true, 1.f, true},
+                              Case{"front-sided blend, from its front", Side::Front, false, 0.9f, true},
+                              Case{"front-sided blend, from behind", Side::Front, true, 0.9f, false}}) {
+            auto c = card(k.side, k.turned, k.opacity);
+            for (int i = 0; i < 20; ++i) renderer.render(s6, *cam6);
+            const Rgb f = middle(toLinear(renderer.readRGBPixels()));
+            const Rgb t = traced();
+            std::printf("  %-34s frame (%.3f %.3f %.3f)  trace (%.3f %.3f %.3f)\n", k.what, f.r, f.g, f.b, t.r, t.g, t.b);
+            check(red(f) == k.drawn, std::string("frame: ") + k.what + (k.drawn ? " is drawn" : " is not"));
+            check(red(t) == k.drawn, std::string("trace: ") + k.what + (k.drawn ? " is drawn" : " is not"));
+            s6.remove(*c);
+        }
+
+        // A sheet modelled as two, back to back in one place: whichever of the
+        // two the ray meets first, the one that faces the camera is there.
+        {
+            auto one = card(Side::Front, false, 1.f);
+            renderer.render(s6, *cam6);
+            const Rgb alone = traced();
+            auto two = card(Side::Front, true, 1.f);
+            renderer.render(s6, *cam6);
+            const Rgb pair = traced();
+            std::printf("  one card (%.3f %.3f %.3f), with its back's twin (%.3f %.3f %.3f)\n",
+                        alone.r, alone.g, alone.b, pair.r, pair.g, pair.b);
+            check(std::abs(pair.r - alone.r) < 0.02 * alone.r && std::abs(pair.b - alone.b) < 0.02,
+                  "two cards back to back have no holes");
+            s6.remove(*one);
+            s6.remove(*two);
+        }
+
+        // Seen through a nearly clear blend the ray is still the camera's.
+        {
+            auto hidden = card(Side::Front, true, 1.f);
+            auto film   = Mesh::create(PlaneGeometry::create(3.f, 3.f), matte(Color(1.f, 1.f, 1.f), Side::Front));
+            film->material()->opacity     = 0.1f;
+            film->material()->transparent = true;
+            film->position.z              = 1.f;
+            s6.add(film);
+            renderer.render(s6, *cam6);
+            const Rgb t = traced();
+            std::printf("  through a film (%.3f %.3f %.3f)\n", t.r, t.g, t.b);
+            check(!red(t) && t.b > 2.0 * t.r, "nor is it there through a clear film");
+            s6.remove(*hidden);
+            s6.remove(*film);
+        }
+
+        // The floor under a sheet is as dark whichever way the sheet faces.
+        {
+            s6.remove(*blueWall);
+            auto floor = Mesh::create(PlaneGeometry::create(12.f, 12.f), matte(Color(0.8f, 0.8f, 0.8f), Side::Double));
+            floor->rotation.x = -math::PI / 2;
+            floor->position.y = -1.f;
+            s6.add(floor);
+            auto sheet = Mesh::create(PlaneGeometry::create(6.f, 6.f), matte(Color(0.8f, 0.8f, 0.8f), Side::Front));
+            sheet->position.y = 0.6f;
+            cam6->position.set(0, -0.5f, 5.f);
+            cam6->lookAt(0, -1.f, 0);
+            cam6->updateMatrixWorld();
+            renderer.render(s6, *cam6);
+            const double open = traced().lum();
+            s6.add(sheet);
+            sheet->rotation.x = math::PI / 2;
+            renderer.render(s6, *cam6);
+            const double down = traced().lum();
+            sheet->rotation.x = -math::PI / 2;
+            renderer.render(s6, *cam6);
+            const double up = traced().lum();
+            std::printf("  floor: open %.4f, under a sheet facing down %.4f, facing up %.4f\n", open, down, up);
+            check(down < 0.8 * open, "the sheet shades the floor");
+            check(std::abs(up - down) < 0.03 * down, "as much with its culled side to the floor");
+        }
+    }
+
+    // ── 9. Validation ───────────────────────────────────────────────────────
     if (!vulkan::validationActive()) {
         std::printf("\n[note] no validation layer (THREEPP_VULKAN_VALIDATION=1 asks for it): the zero-error\n"
                     "       check is skipped.\n");
