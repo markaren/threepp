@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 
 using namespace threepp;
 using namespace threepp::editor;
@@ -271,7 +272,9 @@ def fields(cls):
             // other and the builtins.
             py::object host = py::module_::import("types").attr("ModuleType")("_threepp_editor_scripting");
             py::exec(kHelperSource, host.attr("__dict__"));
-            helpers = host;
+            // Moved, not copied: a reference left in `host` would be dropped at the
+            // end of this constructor, after the GIL is let go of.
+            helpers = std::move(host);
             // The editor is not a Python program: it holds the GIL only inside
             // a sweep, and never between frames.
             release = std::make_unique<py::gil_scoped_release>();

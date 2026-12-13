@@ -19,9 +19,10 @@
 #include "threepp/loaders/tiff/TiffDecode.hpp"
 #include "webp/decode.h"
 
-#include <cstring>
-#include <fstream>
+#include "threepp/utils/FileBytes.hpp"
 #include "threepp/utils/Log.hpp"
+
+#include <cstring>
 
 namespace {
     constinit threepp::log::Category kLog{"loader.image"};
@@ -147,23 +148,13 @@ namespace {
 
 std::optional<Image> ImageLoader::load(const std::filesystem::path& imagePath, int channels, bool flipY) {
 
-    if (!std::filesystem::exists(imagePath)) {
-        return std::nullopt;
-    }
-
     // Opened by the path itself. stb's own reader wants it as text for fopen, and
     // what string() makes of a letter outside ASCII depends on the compiler: the
     // ANSI code page with MSVC, UTF-8 with GCC, which fopen then cannot find.
-    std::ifstream in(imagePath, std::ios::binary | std::ios::ate);
-    const auto size = in.tellg();
-    if (!in || size <= 0) return std::nullopt;
-    in.seekg(0, std::ios::beg);
+    const auto data = utils::readFileBytes(imagePath);
+    if (!data || data->empty()) return std::nullopt;
 
-    std::vector<unsigned char> data(static_cast<size_t>(size));
-    if (!in.read(reinterpret_cast<char*>(data.data()), size)) {
-        return std::nullopt;
-    }
-    return load(data, channels, flipY);
+    return load(*data, channels, flipY);
 }
 
 std::optional<Image> ImageLoader::load(const std::vector<unsigned char>& data, int channels, bool flipY) {
