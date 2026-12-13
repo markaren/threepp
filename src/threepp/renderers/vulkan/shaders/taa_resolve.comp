@@ -158,6 +158,12 @@ vec3 sampleCR(sampler2D tex, vec2 uv, vec2 texSize) {
     result += texture(tex, vec2(texPos12.x, texPos12.y)).rgb * (w12.x * w12.y);
     result += texture(tex, vec2(texPos3.x,  texPos12.y)).rgb * (w3.x  * w12.y);
     result += texture(tex, vec2(texPos12.x, texPos3.y )).rgb * (w12.x * w3.y );
+    // Without the corners the weights sum to less than one, by up to 1.6 % and by how
+    // far between texels the sample falls, so a picture read here darkened in step
+    // with the jitter. On a soft gradient such as a sky that is more than the step to
+    // the next texel: the clamps then caught it at one side of their 3x3 box, and the
+    // sky shook while the camera turned.
+    result /= 1.0 - (w0.x + w3.x) * (w0.y + w3.y);
     return max(result, vec3(0.0));// Catmull-Rom can ring slightly negative on hard edges.
 }
 vec3 sampleHistoryCR(vec2 uv) {
