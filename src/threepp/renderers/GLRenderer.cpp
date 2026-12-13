@@ -1611,32 +1611,7 @@ struct GLRenderer::Impl {
 
         if (materialProperties->needsLights) {
 
-            // wire up the material to this renderer's lighting state
-
-            uniforms.at("ambientLightColor").setValue(lights.state.ambient);
-            uniforms.at("lightProbe").setValue(lights.state.probe);
-            uniforms.at("directionalLights").setValue(lights.state.directional);
-            uniforms.at("directionalLightShadows").setValue(lights.state.directionalShadow);
-            uniforms.at("spotLights").setValue(lights.state.spot);
-            uniforms.at("spotLightShadows").setValue(lights.state.spotShadow);
-            uniforms.at("pointLights").setValue(lights.state.point);
-            uniforms.at("pointLightShadows").setValue(lights.state.pointShadow);
-            uniforms.at("rectAreaLights").setValue(lights.state.rectArea);
-            uniforms.at("hemisphereLights").setValue(lights.state.hemi);
-
-            uniforms.at("directionalShadowMap").setValue(lights.state.directionalShadowMap);
-            uniforms.at("directionalShadowMatrix").setValue(lights.state.directionalShadowMatrix);
-            uniforms.at("spotShadowMap").setValue(lights.state.spotShadowMap);
-            uniforms.at("spotShadowMatrix").setValue(lights.state.spotShadowMatrix);
-            uniforms.at("pointShadowMap").setValue(lights.state.pointShadowMap);
-            uniforms.at("pointShadowMatrix").setValue(lights.state.pointShadowMatrix);
-
-            if (!lights.state.rectArea.empty()) {
-                auto& ltcLib = RectAreaLightUniformsLib::instance();
-                ltcLib.init();
-                uniforms.at("ltc_1").setValue(ltcLib.ltc_1().get());
-                uniforms.at("ltc_2").setValue(ltcLib.ltc_2().get());
-            }
+            wireLights(uniforms, lights.state, material->is<ShaderMaterial>());
         }
 
         auto progUniforms = program->getUniforms();
@@ -1646,6 +1621,52 @@ struct GLRenderer::Impl {
         materialProperties->uniformsList = uniformsList;
 
         return materialProperties->currentProgram;
+    }
+
+    // Points a material's uniforms at the light state it is to be drawn with.
+    //
+    // A built-in material has no uniform map of its own: all of its type, in
+    // every scene and every renderer, read the one the shader library keeps. So
+    // the map may hold another scene's lights by the time a material is drawn,
+    // whatever the material itself was last resolved with, and those may not
+    // even exist any more. The map's own record says whose it holds; the
+    // version is unique over every light state there is (see Lights.cpp). A
+    // ShaderMaterial's map is the user's, and is wired each time.
+    static void wireLights(UniformMap& uniforms, const Lights::LightState& state, bool ownMap) {
+
+        static std::unordered_map<const UniformMap*, unsigned int> wired;
+
+        if (!ownMap) {
+
+            const auto [it, fresh] = wired.try_emplace(&uniforms, state.version);
+            if (!fresh && it->second == state.version) return;
+            it->second = state.version;
+        }
+
+        uniforms.at("ambientLightColor").setValue(state.ambient);
+        uniforms.at("lightProbe").setValue(state.probe);
+        uniforms.at("directionalLights").setValue(state.directional);
+        uniforms.at("directionalLightShadows").setValue(state.directionalShadow);
+        uniforms.at("spotLights").setValue(state.spot);
+        uniforms.at("spotLightShadows").setValue(state.spotShadow);
+        uniforms.at("pointLights").setValue(state.point);
+        uniforms.at("pointLightShadows").setValue(state.pointShadow);
+        uniforms.at("rectAreaLights").setValue(state.rectArea);
+        uniforms.at("hemisphereLights").setValue(state.hemi);
+
+        uniforms.at("directionalShadowMap").setValue(state.directionalShadowMap);
+        uniforms.at("directionalShadowMatrix").setValue(state.directionalShadowMatrix);
+        uniforms.at("spotShadowMap").setValue(state.spotShadowMap);
+        uniforms.at("spotShadowMatrix").setValue(state.spotShadowMatrix);
+        uniforms.at("pointShadowMap").setValue(state.pointShadowMap);
+        uniforms.at("pointShadowMatrix").setValue(state.pointShadowMatrix);
+
+        if (!state.rectArea.empty()) {
+            auto& ltcLib = RectAreaLightUniformsLib::instance();
+            ltcLib.init();
+            uniforms.at("ltc_1").setValue(ltcLib.ltc_1().get());
+            uniforms.at("ltc_2").setValue(ltcLib.ltc_2().get());
+        }
     }
 
     void updateCommonMaterialProperties(Material* material, gl::ProgramParameters& parameters) {
@@ -2067,12 +2088,11 @@ struct GLRenderer::Impl {
 
                 // the current material requires lighting info
 
-                // note: all lighting uniforms are always set correctly
-                // they simply reference the renderer's state for their
-                // values
-                //
-                // use the current material's .needsUpdate flags to set
-                // the GL state when required
+                wireLights(m_uniforms, lights.state, isShaderMaterial);
+
+                // the lighting uniforms reference the renderer's state for
+                // their values: use the current material's .needsUpdate flags
+                // to set the GL state when required
 
                 markUniformsLightsNeedsUpdate(m_uniforms, refreshLights);
             }
