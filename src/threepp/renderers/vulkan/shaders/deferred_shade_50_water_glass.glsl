@@ -1278,6 +1278,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                 }
             }
         }
+        vec3 bottom = vec3(0.0);// what the refracted ray shows under the surface
         if (bottomHit) {
             // doShadows=false in both media: water is opaque-masked for occlusion
             // queries (see vulkan_shared.h), so a shadow ray from the bottom would
@@ -1286,16 +1287,31 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             // probeHitFill=false: probes cannot resolve the underwater cavity.
             // (and passes any water: at the waterline the sheet lies within
             // millimetres of the ground the ray is after)
-            gShoreThick     = dBot * max(-dRef.y, 0.0);
             gWetSubmerged   = true;
             gTraceSkipWater = true;
-            const vec3 bottom = traceRadiance(uwOrigin, dRef, /*doShadows=*/false,
-                                              maxLod, 0.12 * maxLod, seed,
-                                              /*cheapHits=*/false,
-                                              /*probeHitFill=*/false,
-                                              /*envInt=*/1.0);// transmitted, not IBL
+            gTraceDeferMiss = true;
+            bottom = traceRadiance(uwOrigin, dRef, /*doShadows=*/false,
+                                   maxLod, 0.12 * maxLod, seed,
+                                   /*cheapHits=*/false,
+                                   /*probeHitFill=*/false,
+                                   /*envInt=*/1.0);// transmitted, not IBL
             gWetSubmerged   = false;
             gTraceSkipWater = false;
+            gTraceDeferMiss = false;
+            // The probe is opaque to everything, so it stops at the first
+            // triangle; this trace passes a cutout's clear texel, a blend and
+            // glass. The water in front of what it shows is as long as ITS way: a
+            // net hung under the surface had the bed behind its meshes drawn
+            // through the half metre of water over the net. What passes them all
+            // and meets nothing sees the column go on, not the sky under the
+            // horizon: transmitColor holds that column's light here, whichever
+            // the medium.
+            dBot    = max(dBot, gTraceHitT);
+            bottom += gTraceMissTput * transmitColor;
+            if (gTraceHitT < 0.0 && any(greaterThan(gTraceMissTput, vec3(0.0)))) bottomHit = false;
+        }
+        if (bottomHit) {
+            gShoreThick = dBot * max(-dRef.y, 0.0);
             if (murkColumn) {
                 // murkSunCaustic on the hit's direct light is what the from-below
                 // primary gets too.
