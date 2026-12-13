@@ -22,8 +22,10 @@ const float kCloudShapeCells = 16.0; // CloudNoise::kShapeCells
 const float kCloudShapeFreq  = 0.00075 / kCloudShapeCells;// tiles per metre: cells of 1.3 km
 const float kCloudDetailFreq = 0.008 / 8.0;               // cells of 125 m, kDetailCells of them
 
-// σ per unit cloud density.
-const float kCloudSigmaMul = 0.05;
+// σ (1/m) per unit cloud density. The field is 0.1 to 0.2 through most of a cloud, so
+// this is 0.02 to 0.04 there: one to two hundred droplets of 10 µm in a cm³, a fair
+// weather cumulus.
+const float kCloudSigmaMul = 0.2;
 
 // The far end of the layer (m), and how much of a cloud t metres away is still seen
 // through the air in front of it. What the air takes away gives way to the sky

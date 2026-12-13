@@ -230,6 +230,7 @@ layout(set = 0, binding = 9, scalar) uniform FogUbo {
 // the density field cloud_march.comp marches (its noise at 101 and 102).
 #include "cloud_ubo.glsl"
 #include "cloud_layer.glsl"
+#include "cloud_light.glsl"
 
 layout(push_constant) uniform Pc {
     uint  width;             // the picture's extent
@@ -983,13 +984,11 @@ vec3 sunConeDir(vec3 L, inout uint seed) {
 
 // ── The cloud layer (setClouds) ─────────────────────────────────────────────
 // cloud_march.comp's march along a leg: the shell between bottomY and topY,
-// the sun lit through a short march toward it (with the powder term), the
-// dual-lobe phase and the ambient from the environment, and the air in front
-// of it. A camera ray takes 48 even steps (the samples average out what the
-// frame's march needs uneven ones for); a lighting ray a cheaper 16, as the
-// frame's own GI never sees the clouds at all. The sun's shadow rays are dimmed
-// by the clouds they cross (cloudSunTransmittance), the shadows the frame takes
-// from its cloud shadow map.
+// lit as it is (cloud_light.glsl), and the air in front of it. A camera ray takes
+// 48 even steps (the samples average out what the frame's march needs uneven ones
+// for); a lighting ray a cheaper 16. The sun's shadow rays are dimmed by the clouds
+// they cross (cloudSunTransmittance), the shadows the frame takes from its cloud
+// shadow map.
 bool cloudsOn() { return clouds.enabled > 0.5; }
 
 vec4 cloudLeg(vec3 ro, vec3 rd, float tMax, bool cheap, inout uint seed) {
@@ -1000,7 +999,6 @@ vec4 cloudLeg(vec3 ro, vec3 rd, float tMax, bool cheap, inout uint seed) {
     const float t1 = min(max(tA, tB), min(tMax, kCloudFarEnd));
     if (t1 <= t0) return vec4(0.0, 0.0, 0.0, 1.0);
     const int   STEPS = cheap ? 16 : 48;
-    const int   LSTEPS = cheap ? 3 : 5;
     const float dt    = (t1 - t0) / float(STEPS);
     const float jit   = rnd(seed);
     const float maxLod = float(max(pc.envMipCount, 1u) - 1u);
@@ -1009,9 +1007,7 @@ vec4 cloudLeg(vec3 ro, vec3 rd, float tMax, bool cheap, inout uint seed) {
     const vec3  ambTop = sampleEnvLod(vec3(0.0, 1.0, 0.0), max(maxLod - 1.0, 0.0));
     const vec3  ambBot = sampleEnvLod(vec3(0.0, -0.3, 0.0), maxLod) * 0.6 + lights.ambient;
     const float mu     = dot(rd, sunDir);
-    const float phase  = mix(hgPhase(mu, 0.80), hgPhase(mu, -0.15), 0.5) * 4.0 * PI;
     const float time   = clouds.timeSec;
-    const float lightStep = 90.0;
     vec3  scat  = vec3(0.0);
     float T     = 1.0;// through the cloud alone
     float cover = 0.0;// what the cloud hides of the sky behind it
@@ -1021,18 +1017,10 @@ vec4 cloudLeg(vec3 ro, vec3 rd, float tMax, bool cheap, inout uint seed) {
         const float dens = cloudDensity(p, time);
         if (dens <= 0.001) continue;
         const float sigma = dens * kCloudSigmaMul;
-        float sunDepth = 0.0;
-        for (int j = 0; j < LSTEPS; ++j) {
-            sunDepth += cloudDensity(p + sunDir * ((float(j) + 0.5) * lightStep), time);
-            if (sunDepth * kCloudSigmaMul * lightStep > 12.0) break;
-        }
-        const float sunT   = exp(-sunDepth * kCloudSigmaMul * lightStep);
-        const float powder = 1.0 - exp(-dens * 3.2);
-        const vec3  sunLit = sunCol * (sunT * phase * mix(1.0, powder, 0.6));
-        const vec3  amb    = mix(ambBot, ambTop, clamp((p.y - clouds.bottomY) / max(clouds.topY - clouds.bottomY, 1.0), 0.0, 1.0));
+        const vec3 src = sunCol * cloudSunLight(cloudSunDepth(p, sunDir, time, 0.0), mu) + mix(ambBot, ambTop, cloudSkyShare(p.y));
         const float stepT  = exp(-sigma * dt);
         const float seen   = T * (1.0 - stepT) * cloudSeenThroughAir(t);
-        scat  += (sunLit + amb) * seen;
+        scat  += src * seen;
         cover += seen;
         T *= stepT;
         if (T < 0.02) break;

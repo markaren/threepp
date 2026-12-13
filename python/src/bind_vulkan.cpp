@@ -2604,7 +2604,7 @@ namespace threepp_py {
                      py::arg("bottom_y") = 600.0f, py::arg("top_y") = 1400.0f,
                      py::arg("wind") = Vector3(8.f, 0.f, 2.f), py::arg("evolve_speed") = 1.0f,
                      "Enable the volumetric cloud layer. coverage 0..1 (0=clear, "
-                     "1=overcast); density multiplier; bottom_y/top_y the mean world Y of the "
+                     "1=overcast); density multiplier, 1 = a fair-weather cumulus; bottom_y/top_y the mean world Y of the "
                      "cloud bases and tops, which drift by up to 12 % of the layer's thickness; "
                      "wind m/s xz drift; evolve_speed shape churn rate.")
                 .def("disable_clouds", [](PyVulkanRenderer& r) { r.native().setClouds(std::nullopt); },

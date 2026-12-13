@@ -2491,7 +2491,7 @@ namespace threepp {
         // = off (default), and off is free (image-identical to no clouds).
         struct CloudSettings {
             float coverage    = 0.45f;         // 0 = clear sky, 1 = overcast
-            float density     = 1.0f;          // density multiplier
+            float density     = 1.0f;          // 1 = as thick as a fair-weather cumulus; a multiplier
             float bottomY     = 600.0f;        // mean cloud base (world Y, m); bases and tops drift
             float topY        = 1400.0f;       // mean cloud top    by up to 12 % of topY - bottomY
             Vector3 wind{8.0f, 0.0f, 2.0f};    // m/s xz drift (y ignored)

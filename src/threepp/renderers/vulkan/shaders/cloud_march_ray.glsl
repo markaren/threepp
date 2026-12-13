@@ -9,6 +9,7 @@
 #define CLOUD_MARCH_RAY_GLSL
 
 #include "cloud_layer.glsl"
+#include "cloud_light.glsl"// cloudSunDepth, cloudSunLight, cloudSkyShare
 
 vec3 cloudEnv(vec3 dir, float lod) {
     // scene.environmentRotation (world -> env) and environmentIntensity.
@@ -55,14 +56,12 @@ vec4 cloudMarch(vec3 ro, vec3 rd, float maxLod, float jit, float tSceneMax, floa
     const vec3  ambTop = cloudEnv(vec3(0.0, 1.0, 0.0), max(maxLod - 1.0, 0.0));
     const vec3  ambBot = cloudEnv(vec3(0.0, -0.3, 0.0), maxLod) * 0.6 + lights.ambient;
     const float mu    = dot(rd, sunDir);
-    const float phase = mix(hgPhase(mu, 0.80), hgPhase(mu, -0.15), 0.5) * 4.0 * PI;
 
     vec3  scat  = vec3(0.0);
     float T     = 1.0;// through the cloud alone
     float cover = 0.0;// what the cloud hides of the sky behind it
     float depthSum = 0.0, wSum = 0.0;
     const float time      = clouds.timeSec;
-    const float lightStep = 90.0;
 
     float s = t0, gap = 0.0;
     for (int i = 0; i < STEPS && s < t1; ++i) {
@@ -80,29 +79,8 @@ vec4 cloudMarch(vec3 ro, vec3 rd, float maxLod, float jit, float tSceneMax, floa
         s += dt;
         if (dens > 0.001) {
             const float sigma = dens * kCloudSigmaMul;
-            float sunDepth = 0.0;
-            for (int j = 0; j < 5; ++j) {
-                const vec3 lp = p + sunDir * (float(j) + 0.5) * lightStep;
-                float unused;
-                sunDepth += cloudDensityFiltered(lp, time, max(filterLen, 0.55 * lightStep), unused);
-                // Density is non-negative, so this partial sum is a lower bound
-                // on the sun optical depth and the taps we skip could only
-                // darken sunT further. The cut sits at 12 and not at the usual
-                // 8 because what gets dropped is not exp(-τ) but
-                // sunCol · exp(-τ) · phase, and phase peaks near 22.8 in the
-                // forward-scatter lobe: at 8 that gain lifts the residual back
-                // to a percent of a step's radiance, visible as a flat wash on
-                // the sun-facing side of a thick core that swims as the cloud
-                // churns. At 12 it is ~1e-4 of sunCol, against the ambient term
-                // added on the next line that is orders larger.
-                if (sunDepth * kCloudSigmaMul * lightStep > 12.0) break;
-            }
-            const float sunT   = exp(-sunDepth * kCloudSigmaMul * lightStep);
-            const float powder = 1.0 - exp(-dens * 3.2);
-            const vec3  sunLit = sunCol * (sunT * phase * mix(1.0, powder, 0.6));
-            const vec3  amb    = mix(ambBot, ambTop, clamp((p.y - clouds.bottomY) /
-                                     max(clouds.topY - clouds.bottomY, 1.0), 0.0, 1.0));
-            const vec3  src    = sunLit + amb;
+            const vec3 src = sunCol * cloudSunLight(cloudSunDepth(p, sunDir, time, filterLen), mu)
+                           + mix(ambBot, ambTop, cloudSkyShare(p.y));
             const float stepT  = exp(-sigma * dt);
             const float w      = T * (1.0 - stepT);
             const float seen   = w * cloudSeenThroughAir(t);
