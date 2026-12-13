@@ -56,8 +56,9 @@ What the pointer does over the interface stays there. `OrbitControls` and your o
 the canvas do not hear of it, nor of the keys while a text field is being typed in, and a drag that
 began on the scene goes on undisturbed when it crosses a panel.
 
-`examples/ui/ui_robot.cpp` is an operator's screen, `examples/ui/ui_editor.cpp` a small scene editor, and
-`python/examples/ui_panel.py` a single panel.
+`examples/ui/ui_robot.cpp` is an operator's screen, `examples/ui/ui_editor.cpp` a small scene editor,
+`examples/objects/plot.cpp` two live plots with the sliders of what they show, and `python/examples/ui_panel.py` a
+single panel.
 
 ## Which one do I want?
 
