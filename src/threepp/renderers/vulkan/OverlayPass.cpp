@@ -2002,6 +2002,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
                     pc.nrm[c * 4 + 2] = nrm.elements[c * 3 + 2];
                     pc.nrm[c * 4 + 3] = 0.f;
                 }
+                pc.nrm[3] = md.world.determinant() < 0.f ? -1.f : 0.f;// mirrored: the winding is turned round
                 pc.color[0] = md.color.r;
                 pc.color[1] = md.color.g;
                 pc.color[2] = md.color.b;

@@ -16,7 +16,7 @@ layout(location = 1) in vec3 inNormal;
 
 layout(push_constant) uniform Pc {
     mat4 mvp;  // proj(z-remapped) · view · model
-    vec4 nrm0; // world normal matrix, column 0 (w unused)
+    vec4 nrm0; // world normal matrix, column 0 (w < 0: it mirrors)
     vec4 nrm1;
     vec4 nrm2;
     vec4 color;// material base color (linear), w = opacity

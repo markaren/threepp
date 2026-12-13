@@ -368,7 +368,7 @@ namespace threepp {
                 const bool indexed = rec->index.handle != VK_NULL_HANDLE;
                 uint32_t vcount = indexed ? rec->indexCount : rec->vertexCount;
                 const uint32_t vfirst = std::min(drawStart, vcount);
-                vcount = std::min(vcount - vfirst, drawCount);
+                vcount = vulkan::impl::wholeTriangles(std::min(vcount - vfirst, drawCount));
                 if (vcount == 0u) continue;// the loop draws nothing of it either
                 const VkCullModeFlags wantCull =
                         sp.first < lastVisibleCullMode_.size() ? lastVisibleCullMode_[sp.first] : VK_CULL_MODE_BACK_BIT;
@@ -393,7 +393,7 @@ namespace threepp {
                 d.firstEntry  = sp.first;
                 d.count       = sp.count;
                 d.flagsBase   = matFlags;// | class id, at the reservation (entry order)
-                d.indexed     = indexed ? 1u : 0u;
+                d.indexed     = vulkan::impl::drawIndexedWord(indexed, vfirst);
                 d.packedAttrs = rec->packedMask;
                 d.polygonOffset = polyOff;
                 d.vertexCount = vcount;
@@ -547,7 +547,7 @@ namespace threepp {
             if (virt && !drawsWholeRange(*rec, drawStart, drawCount)) virt = false;
             uint32_t vcount = indexed ? rec->indexCount : rec->vertexCount;
             const uint32_t vfirst = std::min(drawStart, vcount);
-            vcount = std::min(vcount - vfirst, drawCount);
+            vcount = vulkan::impl::wholeTriangles(std::min(vcount - vfirst, drawCount));
             if (vcount == 0u) return true;// the loop draws none of its rows either
             const VkCullModeFlags wantCull =
                     cp.first < lastVisibleCullMode_.size() ? lastVisibleCullMode_[cp.first] : VK_CULL_MODE_BACK_BIT;
@@ -689,7 +689,7 @@ namespace threepp {
                                        : rec->vertex.address;
             tmpl.indexAddr   = indexed ? rec->index.address : 0ull;
             tmpl.colorAddr   = (rec->color.handle != VK_NULL_HANDLE && vtxColor) ? rec->color.address : 0ull;
-            tmpl.indexed     = indexed ? 1u : 0u;
+            tmpl.indexed     = vulkan::impl::drawIndexedWord(indexed, vfirst);
             tmpl.packedAttrs = rec->packedMask;
             tmpl.polygonOffset = polyOff;
             bool idsValid = false;
@@ -918,7 +918,7 @@ namespace threepp {
             // path and GLRenderer: elements are indices when indexed, vertices
             // otherwise.
             const uint32_t vfirst = std::min(memoDrawStart, vcount);
-            vcount = std::min(vcount - vfirst, memoDrawCount);
+            vcount = vulkan::impl::wholeTriangles(std::min(vcount - vfirst, memoDrawCount));
             if (vcount == 0u) continue;
 
             const VkCullModeFlags wantCull = memoWantCull;
@@ -1006,7 +1006,7 @@ namespace threepp {
             // LOD crossfade word in the high half (vulkan_shared.h, kLodFade*).
             if (i < entryLodFade_.size()) flags |= entryLodFade_[i];
             di.flags   = flags;
-            di.indexed = indexed ? 1u : 0u;
+            di.indexed = vulkan::impl::drawIndexedWord(indexed, vfirst);
             // STABLE per-object instance id -> outIds.y (survives visible-set
             // reordering, unlike instanceCustomIndex/.x).
             di.stableId    = memoStableId;

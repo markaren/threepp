@@ -56,7 +56,7 @@ struct DrawInfo {
     uint64_t uv2Addr;          // 0 → no "uv2" (TEXCOORD_1); always float. vUv2 then repeats vUv
     uint     instanceCustomIndex;
     uint     flags;            // bits 0..7 render flags | bits 8..15 semantic class id
-    uint     indexed;          // 0 / 1
+    uint     indexed;          // kDrawIndexed | the draw's phase (kDrawPhaseShift)
     float    polygonOffset;    // clip-z depth bias (reverse-Z: + = toward near = on top of coplanar geom)
     uint     stableId;         // stable per-object instance id (host-assigned; -> outIds.y)
     uint     packedAttrs;      // BlasRecord::packedMask — bit 0: nrmAddr is oct-snorm16x2
@@ -96,23 +96,13 @@ void main() {
 
     // Indexed meshes: gl_VertexIndex is the index-buffer cursor (0..indexCount-1);
     // resolve to the real vertex ID by reading from the bindless index buffer.
-    // Non-indexed: gl_VertexIndex IS the vertex ID directly. kPackedIndex16:
-    // the index buffer is uint16, two indices per word.
-    uint vid;
+    // Non-indexed: gl_VertexIndex IS the vertex ID directly.
+    const bool mirrored = mirrors(d.model);
 #ifdef CLUSTER_MODE
-    {
-        const uint corner = uint(gl_VertexIndex) % 3u;
-        vid = corner == 0u ? clusterTri.y : (corner == 1u ? clusterTri.z : clusterTri.w);
-    }
+    const uint corner = windingVertex(uint(gl_VertexIndex), 0u, mirrored) % 3u;
+    const uint vid = corner == 0u ? clusterTri.y : (corner == 1u ? clusterTri.z : clusterTri.w);
 #else
-    if (d.indexed == 0u) {
-        vid = uint(gl_VertexIndex);
-    } else if ((d.packedAttrs & kPackedIndex16) != 0u) {
-        const uint k = uint(gl_VertexIndex);
-        vid = (UintBuf(d.indexAddr).v[k >> 1u] >> ((k & 1u) << 4u)) & 0xFFFFu;
-    } else {
-        vid = UintBuf(d.indexAddr).v[uint(gl_VertexIndex)];
-    }
+    const uint vid = fetchVertexId(d.indexAddr, d.indexed, d.packedAttrs, uint(gl_VertexIndex), mirrored);
 #endif
 
     const vec3 inPos    = fetchVec3(d.posAddr, vid);// positions are always float
@@ -127,9 +117,11 @@ void main() {
     vec4 prevWorldPos = motionMat[d.instanceCustomIndex] * d.model * vec4(inPrevPos, 1.0);
 
     // Cofactor = det·(inverse-transpose): correct normals under non-uniform
-    // scale, normalize-safe, no per-vertex inverse.
+    // scale, normalize-safe, no per-vertex inverse. Its sign is the
+    // determinant's: a mirrored one points inwards.
     const mat3 nm = mat3(d.model);
     vWorldNormal = mat3(cross(nm[1], nm[2]), cross(nm[2], nm[0]), cross(nm[0], nm[1])) * inNormal;
+    if (mirrored) vWorldNormal = -vWorldNormal;
 
     // A swaying instance leans about its foot, now and as it did last frame;
     // the last frame's foot is the base's motion applied to this one.

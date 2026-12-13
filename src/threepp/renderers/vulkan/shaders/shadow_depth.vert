@@ -46,15 +46,7 @@ layout(location = 1) flat out uint vInstanceIdx;
 
 void main() {
     const DrawInfo d = draws[gl_InstanceIndex];
-    uint vid;
-    if (d.indexed == 0u) {
-        vid = uint(gl_VertexIndex);
-    } else if ((d.packedAttrs & kPackedIndex16) != 0u) {
-        const uint k = uint(gl_VertexIndex);
-        vid = (UintBuf(d.indexAddr).v[k >> 1u] >> ((k & 1u) << 4u)) & 0xFFFFu;
-    } else {
-        vid = UintBuf(d.indexAddr).v[uint(gl_VertexIndex)];
-    }
+    const uint vid = fetchVertexId(d.indexAddr, d.indexed, d.packedAttrs, uint(gl_VertexIndex), mirrors(d.model));
     vUv          = (d.uvAddr != 0ul) ? fetchUv(d.uvAddr, d.packedAttrs, vid) : vec2(0.0);
     vInstanceIdx = d.instanceCustomIndex;
     vec4 worldPos = d.model * vec4(fetchVec3(d.posAddr, vid), 1.0);

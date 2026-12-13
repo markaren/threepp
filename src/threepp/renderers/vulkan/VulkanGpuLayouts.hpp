@@ -308,13 +308,23 @@ namespace threepp::vulkan::impl {
         uint64_t uv2Addr;          // 8 ("uv2", TEXCOORD_1, float; 0 → none, the aoMap reads uv)
         uint32_t instanceCustomIndex;
         uint32_t flags;            // bits 0..7 render flags | bits 8..15 semantic class id
-        uint32_t indexed;
+        uint32_t indexed;          // drawIndexedWord
         float    polygonOffset;    // clip-z depth bias (reverse-Z: + = toward near = on top)
         uint32_t stableId;         // stable per-object instance id (-> outIds.y)
         uint32_t packedAttrs;      // BlasRecord::packedMask (also keeps 8-byte array stride)
     };
     static_assert(sizeof(DrawInfoGpu) == 144,
                   "DrawInfoGpu layout drifted from gbuffer_indirect.vert");
+
+    // A draw's vertex count without the corners of a triangle it does not
+    // finish. They drew nothing, and the vertex stage, which looks at the
+    // triangle's other corners, would read past the end of the buffer.
+    inline uint32_t wholeTriangles(uint32_t vertexCount) { return vertexCount - vertexCount % 3u; }
+
+    // DrawInfoGpu::indexed for a draw that starts at `firstVertex`.
+    inline uint32_t drawIndexedWord(bool indexed, uint32_t firstVertex) {
+        return (indexed ? kDrawIndexed : 0u) | ((firstVertex % 3u) << kDrawPhaseShift);
+    }
 
 }// namespace threepp::vulkan::impl
 

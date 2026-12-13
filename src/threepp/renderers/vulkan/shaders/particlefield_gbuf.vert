@@ -178,15 +178,8 @@ void main() {
     }
 
     // ── Vertex pull, identical to gbuffer_indirect.vert ─────────────────────
-    uint vid;
-    if (d.indexed == 0u) {
-        vid = uint(gl_VertexIndex);
-    } else if ((d.packedAttrs & kPackedIndex16) != 0u) {
-        const uint k = uint(gl_VertexIndex);
-        vid = (UintBuf(d.indexAddr).v[k >> 1u] >> ((k & 1u) << 4u)) & 0xFFFFu;
-    } else {
-        vid = UintBuf(d.indexAddr).v[uint(gl_VertexIndex)];
-    }
+    const bool mirrored = mirrors(d.model);
+    const uint vid = fetchVertexId(d.indexAddr, d.indexed, d.packedAttrs, uint(gl_VertexIndex), mirrored);
 
     const vec3 inPos    = fetchVec3(d.posAddr, vid);
     const vec3 inNormal = (d.nrmAddr != 0ul) ? fetchNormal(d.nrmAddr, d.packedAttrs, vid) : vec3(0.0, 1.0, 0.0);
@@ -203,6 +196,7 @@ void main() {
 
     const mat3 nm = mat3(d.model) * R;
     vWorldNormal = mat3(cross(nm[1], nm[2]), cross(nm[2], nm[0]), cross(nm[0], nm[1])) * inNormal;
+    if (mirrored) vWorldNormal = -vWorldNormal;// the cofactor carries the determinant's sign
 
     vCurrClipUnjit = cam.currVPunjittered * worldPos;
     vPrevClip      = cam.prevVP           * prevWorldPos;

@@ -120,6 +120,16 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     set_tests_properties(VulkanReplacedAttribute_test PROPERTIES
             SKIP_REGULAR_EXPRESSION "no Vulkan device")
 
+    # Meshes and instances with a negative scale, against the box they mirror.
+    add_test_executable(VulkanMirroredMesh_test)
+    set_tests_properties(VulkanMirroredMesh_test PROPERTIES
+            SKIP_REGULAR_EXPRESSION "no Vulkan device")
+    # ...and with shadow maps in place of traced shadows.
+    add_test(NAME VulkanMirroredMesh_nort_test COMMAND VulkanMirroredMesh_test)
+    set_tests_properties(VulkanMirroredMesh_nort_test PROPERTIES
+            SKIP_REGULAR_EXPRESSION "no Vulkan device"
+            ENVIRONMENT THREEPP_VULKAN_NO_RT=1)
+
     add_vulkan_test(VulkanGolden_test CAPTURE DATA PROJECT)
 
     # scene.environmentIntensity / backgroundIntensity / environmentRotation on
