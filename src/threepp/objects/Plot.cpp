@@ -13,6 +13,7 @@
 #include "threepp/renderers/Renderer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -35,9 +36,7 @@ namespace {
     // the two above it.
     constexpr int kBackground = 0, kGrid = 1, kAxis = 2, kLines = 10, kDots = 500, kText = 1000;
 
-    struct Point {
-        float x, y;
-    };
+    using Point = Vector2;
 
     // Flat colour as given, drawn over whatever is there.
     void overlayState(Material& material) {
@@ -228,12 +227,119 @@ namespace {
         int rows_ = 1;
     };
 
-    // Puts the point (ax, ay) of the label, (0, 0) its lower-left corner, at
-    // (x, y), on whole units so the glyphs land on pixels.
-    void place(TextSprite& label, float x, float y, float ax, float ay) {
-        label.center.set(0, 0);
-        label.position.set(std::round(x - ax * label.scale.x), std::round(y - ay * label.scale.y), 0);
-    }
+    // What draws one series in the scene.
+    struct Line {
+        Line(Object3D& parent, const Color& color, const Color& surface, int order)
+            : outer(parent, color, 1.f / 3, order), middle(parent, color, 0.5f, order + 1), core(parent, color, 1, order + 2),
+              key(parent, color, 1, order + 2), ring(parent, surface, 1, kDots), halo(parent, color, 0.4f, kDots + 1),
+              dot(parent, color, 1, kDots + 2) {}
+
+        // The line is three ribbons, two thirds of a pixel apart in width, whose
+        // opacities compose to a third, two thirds and all of the colour from the
+        // edge in. That is its anti-aliasing where the target has no samples of
+        // its own (the Vulkan overlay).
+        Fill outer, middle, core, key, ring, halo, dot;
+    };
+
+    // The plot as an object of a scene: flat meshes and text sprites.
+    class SceneSurface: public Plot::Surface {
+
+    public:
+        SceneSurface(Plot& plot, const Plot::Theme& theme, const Font& font)
+            : theme_(theme),
+              background_(*root, theme.background, theme.backgroundOpacity, kBackground),
+              grid_(*root, theme.grid, 1, kGrid),
+              axis_(*root, theme.axis, 1, kAxis),
+              labels_(*root, font) {
+
+            plot.add(root);
+        }
+
+        const std::shared_ptr<Group> root = Group::create();
+
+        void begin(const std::vector<std::shared_ptr<Plot::Series>>& series, float textHeight, float density) {
+            labels_.begin(textHeight, std::max(1, static_cast<int>(std::lround(textHeight * density))));
+            placed_.clear();
+            while (lines_.size() < series.size()) {
+                const auto i = lines_.size();
+                lines_.push_back(std::make_unique<Line>(*root, series[i]->color(), theme_.background, kLines + 3 * static_cast<int>(i)));
+            }
+            for (size_t i = 0; i < lines_.size(); ++i) {
+                auto& line = *lines_[i];
+                for (Fill* fill : {&line.outer, &line.middle, &line.core, &line.key, &line.halo, &line.dot}) {
+                    fill->clear();
+                    if (i < series.size()) fill->setColor(series[i]->color());
+                }
+                line.ring.clear();
+            }
+            background_.clear();
+            grid_.clear();
+            axis_.clear();
+        }
+
+        void end() {
+            labels_.end();
+            for (TextSprite* label : placed_) {
+                if (label) label->visible = false;// measured, and left out
+            }
+            background_.commit();
+            grid_.commit();
+            axis_.commit();
+            for (const auto& line : lines_) {
+                for (Fill* fill : {&line->outer, &line->middle, &line->core, &line->key, &line->ring, &line->halo, &line->dot}) {
+                    fill->commit();
+                }
+            }
+        }
+
+        Label label(const std::string& text, bool muted) override {
+            auto& sprite = labels_.add(text, muted ? theme_.muted : theme_.text);
+            placed_.push_back(&sprite);
+            return {placed_.size() - 1, static_cast<float>(sprite.scale.x), static_cast<float>(sprite.scale.y)};
+        }
+
+        void place(const Label& label, float x, float y, bool turned) override {
+            auto& sprite = *placed_[label.id];
+            placed_[label.id] = nullptr;
+            if (turned) {
+                sprite.materialAs<SpriteMaterial>()->rotation = math::PI / 2;
+                sprite.center.set(0.5f, 0.5f);
+                sprite.position.set(x + label.height / 2, y + label.width / 2, 0);
+            } else {
+                sprite.center.set(0, 0);
+                sprite.position.set(x, y, 0);
+            }
+        }
+
+        void background(float width, float height, float radius) override { background_.roundedRect(width, height, radius); }
+
+        void rule(Rule kind, float x0, float y0, float x1, float y1) override {
+            (kind == Rule::Grid ? grid_ : axis_).rect(x0, y0, x1, y1);
+        }
+
+        void key(size_t series, float x0, float y0, float x1, float y1) override { lines_[series]->key.rect(x0, y0, x1, y1); }
+
+        void line(size_t series, const std::vector<Vector2>& points, float width) override {
+            auto& line = *lines_[series];
+            line.outer.ribbon(points, width + 0.67f);
+            line.middle.ribbon(points, width);
+            line.core.ribbon(points, std::max(0.5f, width - 0.67f));
+        }
+
+        void dot(size_t series, const Vector2& at, float radius) override {
+            auto& line = *lines_[series];
+            line.ring.disc(at, 6 * radius / 4);
+            line.halo.disc(at, 4.75f * radius / 4);
+            line.dot.disc(at, radius);
+        }
+
+    private:
+        const Plot::Theme& theme_;
+        Fill background_, grid_, axis_;
+        Labels labels_;
+        std::vector<TextSprite*> placed_;// null once placed
+        std::vector<std::unique_ptr<Line>> lines_;
+    };
 
     // 1, 2, 2.5 or 5 times a power of ten, giving at most `intervals` across `span`.
     double niceStep(double span, int intervals) {
@@ -397,66 +503,57 @@ void Plot::Series::clear() {
 
 struct Plot::Impl {
 
-    // What draws one series.
-    struct Line {
-        Line(Object3D& parent, const Color& color, const Color& surface, int order)
-            : outer(parent, color, 1.f / 3, order), middle(parent, color, 0.5f, order + 1), core(parent, color, 1, order + 2),
-              key(parent, color, 1, order + 2), ring(parent, surface, 1, kDots), halo(parent, color, 0.4f, kDots + 1),
-              dot(parent, color, 1, kDots + 2) {}
+    using Label = Surface::Label;
 
-        // The line is three ribbons, two thirds of a pixel apart in width, whose
-        // opacities compose to a third, two thirds and all of the colour from the
-        // edge in. That is its anti-aliasing where the target has no samples of
-        // its own (the Vulkan overlay).
-        Fill outer, middle, core, key, ring, halo, dot;
+    // The number in a series' legend entry.
+    struct Legend {
         float valueWidth = 0;// only grows, so a changing value does not shift the legend
-        std::string value;   // the legend's number, and the x it was read at
+        std::string value;   // and the x it was read at
         double valueAt = 0;
     };
 
     Options options;
     Font font;
-    std::shared_ptr<Group> root = Group::create();
-    Fill background;
-    Fill grid;
-    Fill axis;
-    Labels labels;
+    SceneSurface scene;
 
     std::vector<std::shared_ptr<Series>> series;
-    std::vector<std::unique_ptr<Line>> lines;
+    std::vector<Legend> legends;
 
     std::optional<Range> fixedX, fixedY;
     Range xLimits{0, 1}, yLimits{0, 1};
     std::optional<Axis> heldY;
     float labelSpace = 0;// what the y labels need
     float minLabelSpace = 0;
-    bool dirty = true;
-    size_t drawn = 0;// stamp() of the drawing
+    size_t settings = 0;// goes up with every change of one
+    std::optional<size_t> drawn;// version() of the drawing in the scene
+    std::array<float, 3> shape{};// width, height and text height last laid out
     std::vector<std::pair<double, double>> reduced;
 
     Impl(Plot& plot, const Options& opts)
         : options(opts),
           font(opts.font ? *opts.font : FontLoader().defaultFont()),
-          background(*root, opts.theme.background, opts.theme.backgroundOpacity, kBackground),
-          grid(*root, opts.theme.grid, 1, kGrid),
-          axis(*root, opts.theme.axis, 1, kAxis),
-          labels(*root, font) {
+          scene(plot, options.theme, font) {}
 
-        plot.add(root);
-    }
-
-    [[nodiscard]] size_t stamp() const {
-        size_t sum = series.size();
+    [[nodiscard]] size_t version() const {
+        size_t sum = settings + series.size();
         for (const auto& s : series) sum += s->version_;
         return sum;
     }
 
     void update() {
-        const size_t now = stamp();
-        if (!dirty && now == drawn) return;
-        build();
-        dirty = false;
+        const size_t now = version();
+        if (now == drawn) return;
+        scene.begin(series, std::max(1.f, std::round(options.textHeight * options.scale)), options.textDensity);
+        lay(options, scene);
+        scene.end();
         drawn = now;
+    }
+
+    // Its ranges, margins and legend suited another size.
+    void forgetShape() {
+        labelSpace = 0;
+        heldY.reset();
+        for (auto& legend : legends) legend.valueWidth = 0;
     }
 
     [[nodiscard]] Range dataX() const {
@@ -526,36 +623,25 @@ struct Plot::Impl {
         return result;
     }
 
-    void build() {
+    // Draws the plot, as `options` has it, on `out`.
+    void lay(const Options& options, Surface& out) {
         const float s = options.scale;
         const float width = std::round(options.width * s);
         const float height = std::round(options.height * s);
         const float textHeight = std::max(1.f, std::round(options.textHeight * s));
-        const int rows = std::max(1, static_cast<int>(std::lround(textHeight * options.textDensity)));
         const float lineWidth = std::max(1.f, options.lineWidth * s);
         const float pad = std::round(10 * s);
         const float gap = std::round(6 * s);
         const float hairline = std::max(1.f, std::floor(s));
-        const auto& theme = options.theme;
+        legends.resize(series.size());
 
-        while (lines.size() < series.size()) {
-            const auto i = lines.size();
-            lines.push_back(std::make_unique<Line>(*root, series[i]->color_, theme.background, kLines + 3 * static_cast<int>(i)));
-        }
-        for (size_t i = 0; i < lines.size(); ++i) {
-            auto& line = *lines[i];
-            for (Fill* fill : {&line.outer, &line.middle, &line.core, &line.key, &line.halo, &line.dot}) {
-                fill->clear();
-                if (i < series.size()) fill->setColor(series[i]->color_);
-            }
-            line.ring.clear();
-        }
+        // Puts the point (ax, ay) of the label, (0, 0) its lower-left corner, at
+        // (x, y), on whole units so the glyphs land on pixels.
+        const auto place = [&](const Label& label, float x, float y, float ax, float ay) {
+            out.place(label, std::round(x - ax * label.width), std::round(y - ay * label.height), false);
+        };
 
-        labels.begin(textHeight, rows);
-        background.clear();
-        background.roundedRect(width, height, 8 * s);
-        grid.clear();
-        axis.clear();
+        out.background(width, height, 8 * s);
 
         xLimits = fixedX ? *fixedX : dataX();
         const auto data = dataY(xLimits);
@@ -563,7 +649,7 @@ struct Plot::Impl {
         // From the top: the title and the legend.
         float top = height - pad;
         if (!options.title.empty()) {
-            place(labels.add(options.title, theme.text), pad, top, 0, 1);
+            place(out.label(options.title, false), pad, top, 0, 1);
             top -= textHeight + gap / 2;
         }
 
@@ -579,34 +665,35 @@ struct Plot::Impl {
             for (size_t i = 0; i < series.size(); ++i) {
                 const auto& se = *series[i];
                 if (se.name_.empty()) continue;
-                auto& line = *lines[i];
+                auto& legend = legends[i];
 
                 if (se.points_.empty()) {
-                    line.value.clear();
+                    legend.value.clear();
                 } else if (options.legendValues) {
                     // A live value is read again every hundredth of the window:
                     // digits that change every frame cannot be followed, and
                     // each change is rasterized.
                     const auto [at, y] = se.points_.back();
-                    if (options.window <= 0 || line.value.empty() || at < line.valueAt || at - line.valueAt >= options.window / 100) {
-                        line.value = std::isfinite(y) ? formatValue(y, decimals) : std::string();
-                        line.valueAt = at;
+                    if (options.window <= 0 || legend.value.empty() || at < legend.valueAt || at - legend.valueAt >= options.window / 100) {
+                        legend.value = std::isfinite(y) ? formatValue(y, decimals) : std::string();
+                        legend.valueAt = at;
                     }
                 }
 
-                auto& name = labels.add(se.name_, theme.text);
-                TextSprite* value = line.value.empty() ? nullptr : &labels.add(line.value, theme.text);
-                if (value) line.valueWidth = std::max(line.valueWidth, value->scale.x);
+                const auto name = out.label(se.name_, false);
+                std::optional<Label> value;
+                if (!legend.value.empty()) value = out.label(legend.value, false);
+                if (value) legend.valueWidth = std::max(legend.valueWidth, value->width);
 
-                const float entry = keyWidth + gap + name.scale.x + (line.valueWidth > 0 ? gap + line.valueWidth : 0);
+                const float entry = keyWidth + gap + name.width + (legend.valueWidth > 0 ? gap + legend.valueWidth : 0);
                 if (x > pad && x + entry > width - pad) {
                     x = pad;
                     top -= textHeight;
                 }
                 const float keyY = std::round(top - textHeight / 2 - keyHeight / 2);
-                line.key.rect(x, keyY, x + keyWidth, keyY + keyHeight);
+                out.key(i, x, keyY, x + keyWidth, keyY + keyHeight);
                 place(name, x + keyWidth + gap, top, 0, 1);
-                if (value) place(*value, x + keyWidth + gap + name.scale.x + gap, top, 0, 1);
+                if (value) place(*value, x + keyWidth + gap + name.width + gap, top, 0, 1);
                 x += entry + between;
             }
             top -= textHeight + gap / 2;
@@ -641,21 +728,22 @@ struct Plot::Impl {
             yStep = fitted.step;
         }
 
-        std::vector<std::pair<double, TextSprite*>> yTicks;
+        std::vector<std::pair<double, Label>> yTicks;
         float widest = 0;
         for (const double v : ticksOf(yLimits, yStep)) {
-            auto& label = labels.add(formatValue(v, decimalsOf(yStep)), theme.muted);
-            widest = std::max(widest, label.scale.x);
-            yTicks.emplace_back(v, &label);
+            const auto label = out.label(formatValue(v, decimalsOf(yStep)), true);
+            widest = std::max(widest, label.width);
+            yTicks.emplace_back(v, label);
         }
 
         // The margin holds the widest tick label, and shrinks only by a lot so
         // that a live plot does not shift sideways.
         // A label of a letter or two ("V", "m") stays upright: turned, it reads
         // as another sign.
-        TextSprite* yTitle = options.yLabel.empty() ? nullptr : &labels.add(options.yLabel, theme.muted);
-        const bool turned = yTitle && yTitle->scale.x > 1.6f * textHeight;
-        const float titleColumn = !yTitle ? 0 : (turned ? textHeight : yTitle->scale.x) + gap / 2;
+        std::optional<Label> yTitle;
+        if (!options.yLabel.empty()) yTitle = out.label(options.yLabel, true);
+        const bool turned = yTitle && yTitle->width > 1.6f * textHeight;
+        const float titleColumn = !yTitle ? 0 : (turned ? textHeight : yTitle->width) + gap / 2;
         const float needed = std::ceil(pad + titleColumn + widest + gap);
         if (needed > labelSpace || needed < labelSpace - textHeight) labelSpace = needed;
         const float left = std::max(labelSpace, minLabelSpace);
@@ -669,13 +757,10 @@ struct Plot::Impl {
         const auto gridY = [&](double v) { return std::round(static_cast<float>(py(v)) - hairline / 2); };
 
         for (const auto& [v, label] : yTicks) {
-            if (!room) {
-                label->visible = false;
-                continue;
-            }
+            if (!room) break;
             const float y = gridY(v);
-            grid.rect(left, y, right, y + hairline);
-            place(*label, left - gap, y + hairline / 2, 1, 0.5f);
+            out.rule(Surface::Rule::Grid, left, y, right, y + hairline);
+            place(label, left - gap, y + hairline / 2, 1, 0.5f);
         }
 
         if (room) {
@@ -684,33 +769,27 @@ struct Plot::Impl {
             float lastEnd = 0;
             for (const double v : ticksOf(xLimits, xStep)) {
                 const float x = std::round(static_cast<float>(px(v)) - hairline / 2);
-                grid.rect(x, plotBottom, x + hairline, plotTop);
+                out.rule(Surface::Rule::Grid, x, plotBottom, x + hairline, plotTop);
                 if (!options.xTickLabels) continue;
-                auto& label = labels.add(formatValue(v, decimalsOf(xStep)), theme.muted);
+                const auto label = out.label(formatValue(v, decimalsOf(xStep)), true);
+                const float at = std::round(x + hairline / 2 - 0.5f * label.width);
+                if (at < lastEnd + gap / 2 || at + label.width > width) continue;
                 place(label, x + hairline / 2, plotBottom - tickGap, 0.5f, 1);
-                if (label.position.x < lastEnd + gap / 2 || label.position.x + label.scale.x > width) {
-                    label.visible = false;
-                } else {
-                    lastEnd = label.position.x + label.scale.x;
-                }
+                lastEnd = at + label.width;
             }
 
-            axis.rect(left, plotBottom, right, plotBottom + hairline);
-            if (yLimits.first < 0 && yLimits.second > 0) axis.rect(left, gridY(0), right, gridY(0) + hairline);
+            out.rule(Surface::Rule::Axis, left, plotBottom, right, plotBottom + hairline);
+            if (yLimits.first < 0 && yLimits.second > 0) out.rule(Surface::Rule::Axis, left, gridY(0), right, gridY(0) + hairline);
 
             if (!options.xLabel.empty()) {
-                place(labels.add(options.xLabel, theme.muted), (left + right) / 2, pad, 0.5f, 0);
+                place(out.label(options.xLabel, true), (left + right) / 2, pad, 0.5f, 0);
             }
         }
 
-        if (yTitle) {
-            yTitle->visible = room;
+        if (yTitle && room) {
             if (turned) {
                 // A quarter turn, so the label's width runs up the axis.
-                const float w = yTitle->scale.x, h = yTitle->scale.y;
-                yTitle->materialAs<SpriteMaterial>()->rotation = math::PI / 2;
-                yTitle->center.set(0.5f, 0.5f);
-                yTitle->position.set(pad + h / 2, std::round((plotBottom + plotTop - w) / 2) + w / 2, 0);
+                out.place(*yTitle, pad, std::round((plotBottom + plotTop - yTitle->width) / 2), true);
             } else {
                 // Beside the middle of the axis, but between two ticks: level
                 // with one it would read as part of its number.
@@ -728,14 +807,9 @@ struct Plot::Impl {
         std::vector<Point> run;
         for (size_t i = 0; room && i < series.size(); ++i) {
             const auto& se = *series[i];
-            auto& line = *lines[i];
 
             const auto flush = [&] {
-                if (run.size() >= 2) {
-                    line.outer.ribbon(run, lineWidth + 0.67f);
-                    line.middle.ribbon(run, lineWidth);
-                    line.core.ribbon(run, std::max(0.5f, lineWidth - 0.67f));
-                }
+                if (run.size() >= 2) out.line(i, run, lineWidth);
                 run.clear();
             };
 
@@ -782,20 +856,8 @@ struct Plot::Impl {
                 const double dx = px(x), dy = py(y);
                 if (std::isfinite(y) && dx >= left - 0.5 && dx <= right + 0.5 && dy >= plotBottom - 0.5 && dy <= plotTop + 0.5) {
                     const Point at{static_cast<float>(dx), static_cast<float>(dy)};
-                    line.ring.disc(at, 6 * s);
-                    line.halo.disc(at, 4.75f * s);
-                    line.dot.disc(at, 4 * s);
+                    out.dot(i, at, 4 * s);
                 }
-            }
-        }
-
-        labels.end();
-        background.commit();
-        grid.commit();
-        axis.commit();
-        for (const auto& line : lines) {
-            for (Fill* fill : {&line->outer, &line->middle, &line->core, &line->key, &line->ring, &line->halo, &line->dot}) {
-                fill->commit();
             }
         }
     }
@@ -827,24 +889,24 @@ const std::vector<std::shared_ptr<Plot::Series>>& Plot::series() const {
 void Plot::setXLimits(double min, double max) {
     checkLimits(min, max);
     pimpl_->fixedX = Range{min, max};
-    pimpl_->dirty = true;
+    ++pimpl_->settings;
 }
 
 void Plot::setYLimits(double min, double max) {
     checkLimits(min, max);
     pimpl_->fixedY = Range{min, max};
-    pimpl_->dirty = true;
+    ++pimpl_->settings;
 }
 
 void Plot::autoXLimits() {
     pimpl_->fixedX.reset();
-    pimpl_->dirty = true;
+    ++pimpl_->settings;
 }
 
 void Plot::autoYLimits() {
     pimpl_->fixedY.reset();
     pimpl_->heldY.reset();
-    pimpl_->dirty = true;
+    ++pimpl_->settings;
 }
 
 std::pair<double, double> Plot::xLimits() const {
@@ -862,17 +924,15 @@ float Plot::yLabelSpace() const {
 void Plot::setMinYLabelSpace(float units) {
     if (units == pimpl_->minLabelSpace) return;
     pimpl_->minLabelSpace = units;
-    pimpl_->dirty = true;
+    ++pimpl_->settings;
 }
 
 void Plot::setSize(float width, float height) {
     if (width == pimpl_->options.width && height == pimpl_->options.height) return;
     pimpl_->options.width = width;
     pimpl_->options.height = height;
-    pimpl_->labelSpace = 0;
-    pimpl_->heldY.reset();// its ends suited the old number of ticks
-    for (const auto& line : pimpl_->lines) line->valueWidth = 0;
-    pimpl_->dirty = true;
+    pimpl_->forgetShape();
+    ++pimpl_->settings;
 }
 
 float Plot::width() const {
@@ -885,6 +945,23 @@ float Plot::height() const {
 
 void Plot::update() {
     pimpl_->update();
+}
+
+const Plot::Options& Plot::options() const {
+    return pimpl_->options;
+}
+
+std::size_t Plot::version() const {
+    return pimpl_->version();
+}
+
+void Plot::draw(Surface& surface, const Options& as) {
+    const std::array shape{as.width * as.scale, as.height * as.scale, as.textHeight * as.scale};
+    if (shape != pimpl_->shape) {
+        pimpl_->shape = shape;
+        pimpl_->forgetShape();
+    }
+    pimpl_->lay(as, surface);
 }
 
 void Plot::updateMatrixWorld(bool force) {
@@ -909,11 +986,11 @@ void Plot::copy(const Object3D& source, bool recursive) {
     }
     pimpl_->fixedX = plot->pimpl_->fixedX;
     pimpl_->fixedY = plot->pimpl_->fixedY;
-    pimpl_->dirty = true;
+    ++pimpl_->settings;
 }
 
 bool Plot::isOwnPart(const Object3D& child) const {
-    return &child == pimpl_->root.get();
+    return &child == pimpl_->scene.root.get();
 }
 
 std::shared_ptr<Object3D> Plot::createDefault() {
