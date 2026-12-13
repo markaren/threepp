@@ -22,15 +22,23 @@
 // blended against the previous frame's result while that history marched a leg
 // of the same length (within 8 % plus the camera's own travel), else taken
 // fresh. The march's jitter changes every frame, so the blend is what turns its
-// few steps into a smooth integral. Sky pixels write no motion vectors: they
-// take this frame's march alone, as the full-res path always did.
+// few steps into a smooth integral. Sky pixels write no motion vectors: theirs is
+// worked out here, for the far end of the leg. Their march needs the blend most:
+// near the horizon a step stands for kilometres, in and out of the clouds'
+// shadows, and one frame's is grain two pixels wide, which no denoiser takes out.
 //
 // Shares the DeferredShade descriptor set and push block (the shade's own
-// flags, extent and frame), so the march is the shade's, byte for byte.
+// flags, extent and frame), so the march is the shade's, but for where in its
+// steps it samples (FOG_MARCH_HISTORY).
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
+#define FOG_MARCH_HISTORY // volumetricDirScatter: its steps' jitter for a march that is blended over frames
 #include "deferred_shade_00_common.glsl"
+
+#define RASTER_CAM_BINDING 57
+#define RASTER_CAM_NAME rcam
+#include "raster_camera_ubo.glsl"
 
 layout(set = 0, binding = 84, rgba16f) uniform writeonly image2D fogHalfImage;// this frame's (rgb, marched leg: fogHalfLeg)
 layout(set = 0, binding = 85) uniform sampler2D fogHalfPrevTex;              // last frame's (other FIF)
@@ -77,11 +85,18 @@ void main() {
     vec3 fog = volumetricDirScatter(camPos, dir, dist, fp);
     const float leg = fogHalfLeg(camPos, dir, dist);
 
-    if (!sky && !flagOn(8192u)) {
+    if (!flagOn(8192u)) {
         // From this texel's own centre, not the chosen pixel's: that is a quarter
         // of a texel off it, and every frame's bilinear tap then mixed in the
         // neighbour's history, which near the horizon is a nearer, darker row.
-        const vec2 mv  = texelFetch(gbufMotionTex, fp, 0).rg;
+        vec2 mv;
+        if (sky) {
+            const vec4 end = vec4(camPos + dir * leg, 1.0);
+            const vec4 now = rcam.currVPunjittered * end, was = rcam.prevVP * end;
+            mv = was.w > 1e-4 ? was.xy / was.w - now.xy / now.w : vec2(4.0);// (behind that camera: off the picture)
+        } else {
+            mv = texelFetch(gbufMotionTex, fp, 0).rg;
+        }
         const vec2 pUv = (vec2(hp) + 0.5) / vec2(hsize) + mv * vec2(0.5, -0.5);
         if (all(greaterThanEqual(pUv, vec2(0.0))) && all(lessThanEqual(pUv, vec2(1.0)))) {
             const vec4  prev = textureLod(fogHalfPrevTex, paneHalfToPhys(fogHalfPrevTex, pUv), 0.0);

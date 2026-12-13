@@ -1320,8 +1320,15 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px, float dustAt, 
     const int   STEPS  = budget ? int(clamp(lights.fogMarchSteps, 1u, 64u)) : 16;
     const float tRt    = budget && lights.fogMarchRtRange > 0.0 ? min(tEnd, tStart + lights.fogMarchRtRange) : tEnd;
     const int   TAIL_STEPS = budget && tRt < tEnd ? 8 : 0;
+#ifdef FOG_MARCH_HISTORY
+    // fog_march.comp blends the frames itself: each pixel's place in the step goes
+    // round by the golden ratio, so few frames already cover the step evenly.
+    uint        seed   = pcgHash(uint(px.x) * 7919u + pcgHash(uint(px.y) * 104729u));
+    const float jitter = fract(rnd(seed) + float(pc.frame & 4095u) * 0.6180339887);
+#else
     uint        seed   = pcgHash(uint(px.x) * 7919u + pcgHash(uint(px.y) * 104729u + pc.frame * 6271u));
     const float jitter = rnd(seed);
+#endif
     const float dtRt   = (tRt - tStart) / float(STEPS);
     const float dtTail = (tEnd - tRt) / float(max(TAIL_STEPS, 1));
     const uint rayCatWas = rayCatSet(kRayCatFog);
