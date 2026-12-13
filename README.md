@@ -74,7 +74,8 @@ controls, material fixes, the newer post-processing passes).
 * Procedural terrain, trees, grass, roads, conveyors, bird flocks and a log cabin; real-world
   terrain built from Norwegian open data (`terrain::GeoScene`)
 * Audio via [miniaudio](https://miniaud.io/docs/manual/index.html), with ray-traced occlusion and reverb (`AcousticScene`)
-* [Dear ImGui](https://github.com/ocornut/imgui) integration
+* A native [user interface](doc/ui.md): panels, controls, plots and labels styled with CSS, over the
+  picture or on an object in the scene; and [Dear ImGui](https://github.com/ocornut/imgui) integration
 * Builds on Windows, Linux, macOS, MinGW and with Emscripten
 
 ## Applications

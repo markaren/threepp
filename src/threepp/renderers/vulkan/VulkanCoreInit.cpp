@@ -259,6 +259,21 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
                     // are re-uploaded and evicted mid-record while the previous
                     // frames-in-flight may still be drawing from them.
                     [this](Buffer&& b) { retire(std::move(b)); });
+            uiPass_ = std::make_unique<vulkan::UiPass>(
+                    *ctx, kFramesInFlight,
+                    [this](VkCommandBuffer cb, uint32_t w, uint32_t h, VkFormat fmt,
+                           const std::vector<std::vector<std::uint8_t>>& levels,
+                           VkFilter magFilter, VkFilter minFilter,
+                           VkSamplerMipmapMode mipmapMode,
+                           VkSamplerAddressMode addrU,
+                           VkSamplerAddressMode addrV,
+                           const char* name) {
+                        return createSampledImageLevelsInFrame(cb, w, h, fmt, levels,
+                                                               magFilter, minFilter, mipmapMode,
+                                                               addrU, addrV, name);
+                    },
+                    [this](Image2D&& img) { retire(std::move(img)); },
+                    [this](Buffer&& b) { retire(std::move(b)); });
             vulkan::startupMark("timings, overlay pass");
             ctx->pipelineJobs().finish();
             vulkan::startupMark("pipeline jobs");
@@ -660,6 +675,7 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
             }
             morphedPointsCache_.clear();
             overlayPass_.reset();// destroy sprite/line pipelines + caches while device is alive
+            uiPass_.reset();
             et.mark("particle and line caches, overlay pass");
             if (gbufSampler_)           vkDestroySampler(d, gbufSampler_, nullptr);
 

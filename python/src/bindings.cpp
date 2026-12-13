@@ -87,6 +87,7 @@ PYBIND11_MODULE(threepp, m) {
     tp::init_robot(m);  // URDFLoader + Robot (needs Object3D from init_core)
     tp::init_text(m);   // fonts + text + SVG (needs Mesh/Sprite/Group + materials)
     tp::init_vulkan(m); // optional deferred renderer + G-buffer AOVs
+    tp::init_ui(m);     // threepp.ui (needs Canvas, the renderers, Font, Texture, Mesh, Camera)
     tp::init_imgui(m);  // optional Dear ImGui UI (GL backend)
     tp::init_postprocessing(m);// RoomEnvironment, PMREMGenerator, EffectComposer + passes (GL)
     tp::init_sensors(m);// proprioceptive sensors (Imu) — before physx: PhysxWorld.register_sensor(Imu&)

@@ -166,6 +166,9 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # under a PerspectiveCamera. Same shape and skip code.
     add_vulkan_test(VulkanOrthoView_test)
 
+    # The interface (threepp/ui), against DrawList::rasterize.
+    add_vulkan_test(VulkanUi_test)
+
     # Multi-view deferred rendering: N cameras, one scene, one submission.
     # Parity against the primary, temporal-history independence, add/remove
     # lifecycle, the primary's overlay culling being immune to a secondary, and

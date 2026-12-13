@@ -1368,6 +1368,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 vkResetCommandBuffer(cmdBuffers[currentFrame], 0);
                 beginCommandRecording(cmdBuffers[currentFrame]);
                 overlayPass_->beginFrame(currentFrame);
+                uiPass_->beginFrame(currentFrame);
                 log::setFrame(frameSerial_);
                 logShadowModeIfChanged();
                 // The Sky's bake, when refreshEnvTextureFromScene marked one:
@@ -1519,6 +1520,7 @@ bool VulkanRenderer::Impl::beginFrameOrthoOnly(Object3D& scene) {
             VkCommandBuffer cb = cmdBuffers[currentFrame];
             beginCommandRecording(cb);
             overlayPass_->beginFrame(currentFrame);
+            uiPass_->beginFrame(currentFrame);
             log::setFrame(frameSerial_);
 
             // UNDEFINED → TRANSFER_DST, vkCmdClearColorImage, TRANSFER_DST → GENERAL.

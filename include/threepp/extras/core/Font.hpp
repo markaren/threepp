@@ -56,6 +56,10 @@ namespace threepp {
         // Keyed by Unicode code point. A character with no glyph falls back to '?'.
         std::unordered_map<char32_t, Glyph> glyphs;
 
+        // The glyph to draw for a character: its own, or that of '?' where the font
+        // has none, which is logged once. Null if it has no '?' either.
+        [[nodiscard]] const Glyph* glyphOrFallback(char32_t c) const;
+
         // `text` is UTF-8.
         [[nodiscard]] std::vector<Shape> generateShapes(const std::string& text, float size = 100) const;
 

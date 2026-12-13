@@ -90,6 +90,14 @@ because the JSON conversion has no header to carry it:
 
 ---
 
+**Roboto** — `src/resources/fonts/Roboto-Regular.ttf` and `Roboto-Bold.ttf` are compiled into the
+library binary (`cmake/embed.cmake`) as the font of the user interface (`threepp/ui`). They are cut
+down to the characters `FontLoader` reads, without hinting or layout tables. Copyright 2011 The
+Roboto Project Authors (https://github.com/googlefonts/roboto-classic), under the SIL Open Font
+License 1.1, whose text is in [Roboto-OFL.txt](src/resources/fonts/Roboto-OFL.txt).
+
+---
+
 ## Vendored source
 
 Each library's own license text is retained inside the vendored files; the paths below point at

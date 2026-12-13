@@ -87,6 +87,14 @@ namespace threepp {
 
         [[nodiscard]] CursorMode cursorMode() const;
 
+        void setCursorShape(CursorShape shape) override;
+
+        [[nodiscard]] std::string clipboardText() const override;
+
+        void setClipboardText(const std::string& text) override;
+
+        [[nodiscard]] float contentScale() const override;
+
         void onWindowResize(std::function<void(WindowSize)> f);
 
         void onMonitorChange(std::function<void(int)> f) const;

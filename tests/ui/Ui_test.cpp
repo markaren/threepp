@@ -1,0 +1,931 @@
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/controls/OrbitControls.hpp"
+#include "threepp/objects/Group.hpp"
+#include "threepp/objects/Mesh.hpp"
+#include "threepp/textures/Texture.hpp"
+#include "threepp/ui/FontFace.hpp"
+#include "threepp/ui/ui.hpp"
+
+#include <cmath>
+
+using namespace threepp;
+using Catch::Approx;
+
+namespace {
+
+    void checkBox(const ui::Element& e, float x, float y, float w, float h) {
+        const auto b = e.bounds();
+        CAPTURE(b.x, b.y, b.w, b.h);
+        CHECK(b.x == Approx(x).margin(0.02));
+        CHECK(b.y == Approx(y).margin(0.02));
+        CHECK(b.w == Approx(w).margin(0.02));
+        CHECK(b.h == Approx(h).margin(0.02));
+    }
+
+    // An element without the default look, sized by its style alone.
+    ui::Element& box(ui::Element& parent, const char* style) {
+        auto& e = parent.add<ui::Element>("box");
+        e.setStyle(style);
+        return e;
+    }
+
+    void click(ui::Document& ui, const Vector2& at) {
+        ui.pointerMove(at);
+        ui.pointerDown();
+        ui.pointerUp();
+    }
+
+    struct Pixel {
+        int r, g, b, a;
+    };
+
+    struct Picture {
+        int w, h;
+        std::vector<unsigned char> rgba;
+
+        explicit Picture(ui::Document& doc)
+            : w(static_cast<int>(doc.size().w)), h(static_cast<int>(doc.size().h)) {
+            doc.update(0.f).rasterize(rgba, w, h);
+        }
+        [[nodiscard]] Pixel at(int x, int y) const {
+            const auto* p = &rgba[(y * w + x) * 4];
+            return {p[0], p[1], p[2], p[3]};
+        }
+    };
+
+}// namespace
+
+// ---- Layout --------------------------------------------------------------------------
+
+TEST_CASE("a block stacks its children and stretches them") {
+
+    ui::Document doc(400, 300);
+    auto& a = box(doc.root(), "height: 40px");
+    auto& b = box(doc.root(), "height: 50px; margin: 10px 20px");
+    auto& c = box(doc.root(), "height: 25%; width: 50%");
+    doc.update(0.f);
+
+    checkBox(a, 0, 0, 400, 40);
+    checkBox(b, 20, 50, 360, 50);
+    checkBox(c, 0, 110, 200, 75);
+}
+
+TEST_CASE("flex items share the line by grow and shrink") {
+
+    ui::Document doc(400, 300);
+    auto& row = box(doc.root(), "display: flex; gap: 10px; padding: 5px; height: 60px");
+
+    SECTION("grow") {
+        auto& a = box(row, "width: 50px");
+        auto& b = box(row, "flex: 1");
+        auto& c = box(row, "flex: 2");
+        doc.update(0.f);
+        checkBox(a, 5, 5, 50, 50);
+        checkBox(b, 65, 5, 320.f / 3.f, 50);
+        checkBox(c, 65 + 320.f / 3.f + 10, 5, 640.f / 3.f, 50);
+    }
+    SECTION("a maximum hands its share on") {
+        auto& a = box(row, "flex: 1; max-width: 60px");
+        auto& b = box(row, "flex: 1");
+        doc.update(0.f);
+        checkBox(a, 5, 5, 60, 50);
+        checkBox(b, 75, 5, 320, 50);
+    }
+    SECTION("shrink, in proportion to the size") {
+        auto& a = box(row, "width: 300px");
+        auto& b = box(row, "width: 300px; flex-shrink: 3");
+        doc.update(0.f);
+        // 610 in 390: 220 too many, shared 1 to 3.
+        CHECK(a.bounds().w == Approx(245));
+        CHECK(b.bounds().w == Approx(135));
+    }
+    SECTION("text does not shrink below its longest word") {
+        auto& label = row.add<ui::Label>("incomprehensibilities of it");
+        auto& b = box(row, "width: 390px");
+        doc.update(0.f);
+        CHECK(label.bounds().w == Approx(ui::widestWord("incomprehensibilities", doc.face("", false), 14, 0)).margin(0.1));
+        CHECK(b.bounds().right() == Approx(395));
+    }
+}
+
+TEST_CASE("a container sized by its content has room for items that share it") {
+
+    ui::Document doc(400, 300);
+    auto& column = box(doc.root(), "display: flex; flex-direction: column");
+    auto& bar = box(column, "height: 30px");
+    auto& page = box(column, "flex: 1; min-height: 0");
+    box(page, "height: 80px");
+    auto& after = box(doc.root(), "height: 10px");
+    doc.update(0.f);
+    checkBox(column, 0, 0, 400, 110);
+    checkBox(bar, 0, 0, 400, 30);
+    checkBox(page, 0, 30, 400, 80);
+    checkBox(after, 0, 110, 400, 10);
+}
+
+TEST_CASE("justify, align and auto margins") {
+
+    ui::Document doc(400, 300);
+    auto& row = box(doc.root(), "display: flex; height: 100px");
+
+    SECTION("space between, centred across") {
+        row.setStyle("justify-content: space-between; align-items: center");
+        auto& a = box(row, "width: 50px; height: 20px");
+        auto& b = box(row, "width: 50px; height: 40px");
+        auto& c = box(row, "width: 50px; height: 60px; align-self: flex-end");
+        doc.update(0.f);
+        checkBox(a, 0, 40, 50, 20);
+        checkBox(b, 175, 30, 50, 40);
+        checkBox(c, 350, 40, 50, 60);
+    }
+    SECTION("an auto margin takes the room") {
+        auto& a = box(row, "width: 50px");
+        auto& b = box(row, "width: 50px; margin-left: auto");
+        doc.update(0.f);
+        checkBox(a, 0, 0, 50, 100);
+        checkBox(b, 350, 0, 50, 100);
+    }
+    SECTION("baselines line up") {
+        row.setStyle("align-items: baseline");
+        auto& big = row.add<ui::Label>("42");
+        big.setStyle("font-size: 40px");
+        auto& small = row.add<ui::Label>("km/h");
+        doc.update(0.f);
+        const auto& face = doc.face("", false);
+        const auto baseline = [&](const ui::Element& e) {
+            const float size = e.style().layout.fontSize;
+            return e.bounds().y + (e.bounds().h - face.ascent(size) - face.descent(size)) * 0.5f + face.ascent(size);
+        };
+        CHECK(baseline(big) == Approx(baseline(small)).margin(0.05));
+    }
+}
+
+TEST_CASE("wrapping fills line after line") {
+
+    ui::Document doc(400, 300);
+    auto& row = box(doc.root(), "display: flex; flex-wrap: wrap; gap: 10px; width: 250px");
+    std::vector<ui::Element*> items;
+    for (int i = 0; i < 5; ++i) items.push_back(&box(row, "width: 100px; height: 30px"));
+    doc.update(0.f);
+    checkBox(*items[0], 0, 0, 100, 30);
+    checkBox(*items[1], 110, 0, 100, 30);
+    checkBox(*items[2], 0, 40, 100, 30);
+    checkBox(*items[4], 0, 80, 100, 30);
+    checkBox(row, 0, 0, 250, 110);
+}
+
+TEST_CASE("a grid has fixed, content and shared columns") {
+
+    ui::Document doc(400, 300);
+    auto& grid = box(doc.root(), "display: grid; grid-template-columns: auto 100px repeat(2, 1fr); gap: 4px 8px");
+    auto& a = box(grid, "width: 40px; height: 10px");
+    auto& b = box(grid, "height: 30px");
+    auto& c = box(grid, "");
+    auto& d = box(grid, "");
+    auto& wide = box(grid, "grid-column: span 3; height: 20px");
+    doc.update(0.f);
+    const float share = (400.f - 40.f - 100.f - 24.f) / 2.f;
+    checkBox(a, 0, 0, 40, 10);
+    checkBox(b, 48, 0, 100, 30);
+    checkBox(c, 156, 0, share, 30);
+    checkBox(d, 164 + share, 0, share, 30);
+    checkBox(wide, 0, 34, 156 + share, 20);
+}
+
+TEST_CASE("absolute children are placed in their parent") {
+
+    ui::Document doc(400, 300);
+    auto& frame = box(doc.root(), "margin: 10px; height: 200px; border: 2px solid red");
+    auto& corner = box(frame, "position: absolute; right: 5px; bottom: 6px; width: 50px; height: 20px");
+    auto& filled = box(frame, "position: absolute; inset: 10px 20px");
+    auto& centred = box(frame, "position: absolute; inset: 0; margin: auto; width: 100px; height: 40px");
+    doc.update(0.f);
+    checkBox(corner, 10 + 380 - 2 - 5 - 50, 10 + 200 - 2 - 6 - 20, 50, 20);
+    checkBox(filled, 32, 22, 336, 176);
+    checkBox(centred, 150, 90, 100, 40);
+}
+
+TEST_CASE("a window resize lays out again") {
+
+    ui::Document doc(400, 300);
+    auto& a = box(doc.root(), "width: 50%; height: 10vh");
+    doc.update(0.f);
+    checkBox(a, 0, 0, 200, 30);
+    doc.setSize(1600, 1000, 2.f);
+    doc.update(0.f);
+    checkBox(a, 0, 0, 400, 50);
+}
+
+TEST_CASE("an element at rest costs nothing") {
+
+    ui::Document doc(400, 300);
+    auto& panel = doc.add<ui::Panel>("Panel");
+    float v = 3.f;
+    panel.slider("Speed", v, 0.f, 10.f);
+    const auto version = doc.update(0.01f).version;
+    for (int i = 0; i < 10; ++i) CHECK(doc.update(0.01f).version == version);
+    v = 4.f;
+    CHECK(doc.update(0.01f).version != version);
+}
+
+// ---- Text ----------------------------------------------------------------------------
+
+TEST_CASE("text wraps at spaces and at line breaks") {
+
+    const auto face = ui::FontFace::defaultRegular();
+    const std::string text = "the quick brown fox\njumps";
+    const float width = std::max(face->width("the quick", 14), face->width("brown fox", 14)) + 0.1f;
+    const auto lines = ui::breakLines(text, *face, 14, 0, width);
+    REQUIRE(lines.size() == 3);
+    CHECK(text.substr(lines[0].begin, lines[0].end - lines[0].begin) == "the quick");
+    CHECK(text.substr(lines[1].begin, lines[1].end - lines[1].begin) == "brown fox");
+    CHECK(text.substr(lines[2].begin, lines[2].end - lines[2].begin) == "jumps");
+}
+
+TEST_CASE("malformed UTF-8 neither hangs nor reads past the end") {
+
+    for (const std::string bad : {"\xC3", "a\xE2\x82", "\xFF\xFE", "\xF0\x9F\x98", "\x80\x80"}) {
+        size_t pos = 0;
+        int n = 0;
+        while (pos < bad.size() && n < 10) {
+            ui::nextCodePoint(bad, pos);
+            ++n;
+        }
+        CHECK(pos == bad.size());
+    }
+}
+
+TEST_CASE("glyphs cover the area of their strokes, once where they overlap") {
+
+    const auto face = ui::FontFace::defaultBold();
+    ui::GlyphAtlas atlas;
+    const auto covered = [&](char32_t c) {
+        const auto g = atlas.glyph(*face, c, 100.f, 0);
+        double sum = 0;
+        for (int y = 0; y < g.h; ++y) {
+            for (int x = 0; x < g.w; ++x) sum += atlas.pixels()[(g.y + y) * atlas.width() + g.x + x] / 255.0;
+        }
+        return sum;
+    };
+    // Roboto Bold's outlines, in units of 1/2048 em: l is a bar, H two stems
+    // and a crossbar that runs into both of them.
+    const double unit = 100.0 / 2048.0;
+    CHECK(covered(U'l') == Approx(289 * 1536 * unit * unit).epsilon(0.005));
+    CHECK(covered(U'H') == Approx((599 * 1456 + 586 * 234) * unit * unit).epsilon(0.005));
+}
+
+TEST_CASE("an atlas that fills up starts over and the list is painted again") {
+
+    ui::Document doc(900, 900);
+    auto& label = doc.add<ui::Label>("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+    for (int size = 100; size < 200; size += 3) {
+        label.setStyle("font-size", std::to_string(size) + "px");
+        const auto& list = doc.update(0.f);
+        for (const auto& p : list.primitives) {
+            if (static_cast<int>(p.params[0]) == ui::Primitive::Glyph) REQUIRE(p.uv[1] + p.rect[3] <= static_cast<float>(list.atlas->height()));
+        }
+    }
+    CHECK(doc.update(0.f).atlas->height() <= 4096);
+}
+
+// ---- Style ---------------------------------------------------------------------------
+
+TEST_CASE("colours are read as CSS writes them") {
+
+    CHECK(ui::Rgba::parse("#f80")->packed() == ui::Rgba::hex(0xff8800).packed());
+    CHECK(ui::Rgba::parse("#ff880080")->packed() >> 24 == 0x80);
+    CHECK(ui::Rgba::parse("rgb(255, 136, 0)")->packed() == ui::Rgba::hex(0xff8800).packed());
+    CHECK(ui::Rgba::parse("rgba(0 0 0 / 50%)")->a == Approx(0.5f));
+    CHECK(ui::Rgba::parse("hsl(120, 100%, 50%)")->packed() == ui::Rgba::hex(0x00ff00).packed());
+    CHECK(ui::Rgba::parse("Tomato")->packed() == ui::Rgba::hex(0xff6347).packed());
+    CHECK_FALSE(ui::Rgba::parse("#12345"));
+    CHECK_FALSE(ui::Rgba::parse("no such colour"));
+    // What a stylesheet names is what shows, and a scene colour comes back.
+    const Color c(0x336699);
+    CHECK(ui::Rgba::fromColor(c).packed() == ui::Rgba::hex(0x336699).packed());
+    CHECK(ui::Rgba::hex(0x336699).toColor().r == Approx(c.r).margin(1e-4));
+}
+
+TEST_CASE("rules win by specificity, then by order, and inline over all") {
+
+    ui::Document doc(400, 300);
+    doc.addStyleSheet(R"(
+        #one { width: 10px }
+        .a.b { width: 20px }
+        .a { width: 30px; height: 5px }
+        .b { height: 6px }
+        box > label { color: #ff0000 }
+        box box label { color: #00ff00 }
+        label:hover { color: #0000ff }
+    )");
+    auto& one = box(doc.root(), "");
+    one.setId("one").addClass("a b");
+    auto& two = box(doc.root(), "");
+    two.addClass("a b");
+    auto& label = two.add<ui::Label>("x");
+    auto& inner = box(two, "").add<ui::Label>("y");
+    doc.update(0.f);
+
+    CHECK(one.bounds().w == 10.f);
+    CHECK(two.bounds().w == 20.f);
+    CHECK(two.style().layout.height == ui::Length(6.f));
+    CHECK(label.style().looks.color == ui::Rgba(1, 0, 0));
+    CHECK(inner.style().looks.color == ui::Rgba(0, 1, 0));
+
+    two.setStyle("width: 50px");
+    doc.update(0.f);
+    CHECK(two.bounds().w == 50.f);
+    two.setStyle("width", "");
+    two.removeClass("b");
+    doc.update(0.f);
+    CHECK(two.bounds().w == 30.f);
+}
+
+TEST_CASE("variables are inherited and may name others") {
+
+    ui::Document doc(400, 300);
+    doc.setVariable("--accent", "#102030");
+    doc.addStyleSheet(":root { --mark: var(--accent) } .local { --accent: #405060 } i { background: var(--accent); color: var(--nothing, #ffffff) }");
+    auto& a = doc.add<ui::Element>("i");
+    auto& local = doc.add<ui::Element>();
+    local.addClass("local");
+    auto& b = local.add<ui::Element>("i");
+    doc.update(0.f);
+    CHECK(a.style().looks.background.packed() == ui::Rgba::hex(0x102030).packed());
+    CHECK(b.style().looks.background.packed() == ui::Rgba::hex(0x405060).packed());
+    CHECK(a.style().looks.color == ui::Rgba(1, 1, 1));
+    doc.setVariable("--accent", "#aabbcc");
+    doc.update(0.f);
+    CHECK(a.style().looks.background.packed() == ui::Rgba::hex(0xaabbcc).packed());
+}
+
+TEST_CASE("a transition goes from what shows to what is asked") {
+
+    ui::Document doc(100, 100);
+    auto& a = box(doc.root(), "width: 100px; height: 100px; background: #000000; transition: 100ms");
+    doc.update(0.f);
+    a.setStyle("background: #ffffff");
+    doc.update(0.f);
+    doc.update(0.05f);
+    const int half = Picture(doc).at(50, 50).r;
+    CHECK(half > 100);
+    CHECK(half < 250);
+    doc.update(0.1f);
+    CHECK(Picture(doc).at(50, 50).r == 255);
+    const auto version = doc.update(0.1f).version;
+    CHECK(doc.update(0.1f).version == version);
+}
+
+// ---- Drawing -------------------------------------------------------------------------
+
+TEST_CASE("a box is sharp, its border inside it, its corners round") {
+
+    ui::Document doc(100, 100);
+    box(doc.root(), "position: absolute; left: 10px; top: 10px; width: 60px; height: 40px; background: #ff0000; border: 2px solid #0000ff; border-radius: 10px");
+    const Picture p(doc);
+    CHECK(p.at(40, 30).r == 255);
+    CHECK(p.at(40, 11).b == 255);
+    CHECK(p.at(40, 12).r == 255);
+    CHECK(p.at(40, 9).a == 0);
+    CHECK(p.at(9, 30).a == 0);
+    CHECK(p.at(10, 30).a == 255);
+    CHECK(p.at(10, 10).a == 0);
+    CHECK(p.at(69, 49).a == 0);
+}
+
+TEST_CASE("overflow cuts, opacity fades, z-index lifts") {
+
+    ui::Document doc(100, 100);
+    auto& frame = box(doc.root(), "position: absolute; left: 0; top: 0; width: 50px; height: 50px; overflow: hidden");
+    box(frame, "position: absolute; left: 25px; top: 0; width: 50px; height: 50px; background: #00ff00; opacity: 0.5");
+    box(doc.root(), "position: absolute; left: 60px; top: 0; width: 20px; height: 20px; background: #ff0000; z-index: 1");
+    box(doc.root(), "position: absolute; left: 60px; top: 0; width: 20px; height: 20px; background: #0000ff");
+    const Picture p(doc);
+    CHECK(p.at(40, 25).a == 128);
+    CHECK(p.at(55, 25).a == 0);
+    CHECK(p.at(70, 10).r == 255);
+}
+
+TEST_CASE("a shadow lies outside its box") {
+
+    ui::Document doc(100, 100);
+    box(doc.root(), "position: absolute; left: 30px; top: 30px; width: 40px; height: 40px; background: rgba(255, 255, 255, 0.5); box-shadow: 0 0 20px #000000");
+    const Picture p(doc);
+    CHECK(p.at(50, 50).r == 255);
+    CHECK(p.at(50, 50).a == 128);
+    CHECK(p.at(50, 28).a > 60);
+    CHECK(p.at(50, 5).a < 20);
+}
+
+TEST_CASE("an image shows the right way up") {
+
+    // Two rows, the first at the bottom: blue under red.
+    std::vector<unsigned char> data{0, 0, 255, 255, 0, 0, 255, 255, 255, 0, 0, 255, 255, 0, 0, 255};
+    ui::Document doc(40, 40);
+    doc.add<ui::ImageView>(Texture::create(Image(data, 2, 2))).setStyle("width: 40px; height: 40px");
+    const Picture p(doc);
+    CHECK(p.at(20, 2).r == 255);
+    CHECK(p.at(20, 37).b == 255);
+}
+
+// ---- Input ---------------------------------------------------------------------------
+
+TEST_CASE("the pointer stops at what can be seen and goes through the rest") {
+
+    ui::Document doc(400, 300);
+    auto& layer = box(doc.root(), "position: absolute; inset: 0; padding: 50px");
+    auto& panel = box(layer, "width: 100px; height: 100px; background: black");
+    doc.update(0.f);
+    CHECK(doc.elementAt({10, 10}) == nullptr);
+    CHECK(doc.elementAt({60, 60}) == &panel);
+    CHECK_FALSE(doc.pointerMove({10, 10}));
+    CHECK(doc.pointerMove({60, 60}));
+    CHECK(doc.wantsPointer());
+    layer.setStyle("pointer-events: none");
+    doc.update(0.f);
+    CHECK(doc.elementAt({60, 60}) == nullptr);
+}
+
+TEST_CASE("a click is a press and a release on the same element") {
+
+    ui::Document doc(400, 300);
+    int clicks = 0, around = 0;
+    auto& frame = box(doc.root(), "");
+    frame.onClick([&] { ++around; });
+    auto& a = frame.add<ui::Button>("A", [&] { ++clicks; });
+    auto& b = frame.add<ui::Button>("B");
+    doc.update(0.f);
+
+    click(doc, a.bounds().center());
+    CHECK(clicks == 1);
+    CHECK(around == 1);
+
+    doc.pointerMove(a.bounds().center());
+    doc.pointerDown();
+    CHECK(a.is(ui::Element::Active));
+    doc.pointerMove(b.bounds().center());
+    doc.pointerUp();
+    CHECK(clicks == 1);
+    CHECK_FALSE(a.is(ui::Element::Active));
+
+    a.setDisabled(true);
+    click(doc, a.bounds().center());
+    CHECK(clicks == 1);
+}
+
+TEST_CASE("a handler may take its element out of the tree") {
+
+    ui::Document doc(400, 300);
+    auto& a = doc.add<ui::Button>("Close me");
+    a.onClick([&] { a.remove(); });
+    doc.update(0.f);
+    click(doc, a.bounds().center());
+    CHECK(doc.root().children().empty());
+    doc.update(0.f);
+    CHECK_FALSE(doc.pointerMove({5, 5}));
+}
+
+TEST_CASE("a slider follows the pointer, its variable and the keys") {
+
+    ui::Document doc(400, 300);
+    float speed = 2.f, heard = -1.f;
+    auto& slider = doc.add<ui::Slider>(0.f, 10.f, 0.f, 0.5f);
+    slider.setStyle("width: 214px");// 200 between the ends of the thumb's travel
+    slider.bind(speed).onChange([&](float v) { heard = v; });
+    doc.update(0.f);
+    CHECK(slider.value() == 2.f);
+    CHECK(heard == -1.f);
+
+    const float y = slider.bounds().center().y;
+    doc.pointerMove({107.f, y});
+    doc.pointerDown();
+    CHECK(speed == 5.f);
+    CHECK(heard == 5.f);
+    doc.pointerMove({7 + 151, 290});// the press keeps the pointer
+    CHECK(speed == 7.5f);
+    doc.pointerMove({1000, 290});
+    CHECK(speed == 10.f);
+    doc.pointerUp();
+
+    speed = 4.f;
+    doc.update(0.f);
+    CHECK(slider.value() == 4.f);
+
+    slider.focus();
+    CHECK(doc.key(Key::RIGHT, true));
+    CHECK(speed == 4.5f);
+    CHECK(doc.key(Key::HOME, true));
+    CHECK(speed == 0.f);
+}
+
+TEST_CASE("the number beside a slider works it, and outlives it") {
+
+    ui::Document doc(400, 300);
+    float speed = 2.f;
+    auto& panel = doc.add<ui::Panel>("Panel");
+    auto& slider = panel.slider("Speed", speed, 0.f, 10.f, 0.5f);
+    doc.update(0.f);
+    auto* number = dynamic_cast<ui::NumberField*>(slider.parent()->children()[1].get());
+    REQUIRE(number);
+    CHECK(number->text() == "2.0");
+    number->focus();
+    number->selectAll();
+    for (const char32_t c : std::u32string(U"7.5")) doc.text(c);
+    CHECK(speed == 7.5f);
+    CHECK(slider.value() == 7.5f);
+    slider.remove();
+    doc.focus(nullptr);
+    doc.update(0.f);
+    CHECK(number->value() == 7.5);
+}
+
+TEST_CASE("a button last clicked leaves the space bar to the scene") {
+
+    ui::Document doc(400, 300);
+    int clicks = 0;
+    auto& a = doc.add<ui::Button>("A", [&] { ++clicks; });
+    doc.update(0.f);
+    click(doc, a.bounds().center());
+    CHECK(clicks == 1);
+    CHECK_FALSE(doc.key(Key::SPACE, true));
+    CHECK(clicks == 1);
+    a.focus();// as Tab would
+    CHECK(doc.key(Key::SPACE, true));
+    CHECK(clicks == 2);
+}
+
+TEST_CASE("text is typed, selected, cut and pasted") {
+
+    ui::Document doc(400, 300);
+    std::string name = "abc";
+    auto& field = doc.add<ui::TextField>();
+    field.bind(name);
+    doc.update(0.f);
+    CHECK_FALSE(doc.wantsKeyboard());
+    click(doc, {field.bounds().right() - 3, field.bounds().center().y});
+    CHECK(doc.wantsKeyboard());
+
+    CHECK(doc.text(U'\u00e5'));
+    CHECK(name == "abc\xC3\xA5");
+    doc.key(Key::BACKSPACE, true);
+    CHECK(name == "abc");
+    doc.key(Key::LEFT, true);
+    doc.text(U'-');
+    CHECK(name == "ab-c");
+    doc.key(Key::HOME, true, ui::InputEvent::Shift);
+    doc.key(Key::X, true, ui::InputEvent::Control);
+    CHECK(name == "c");
+    CHECK(doc.clipboard() == "ab-");
+    doc.key(Key::END, true);
+    doc.key(Key::V, true, ui::InputEvent::Control);
+    CHECK(name == "cab-");
+    doc.key(Key::A, true, ui::InputEvent::Control);
+    doc.text(U'z');
+    CHECK(name == "z");
+
+    // Any key is typing while it has the keyboard, and Escape gives it back.
+    CHECK(doc.key(Key::W, true));
+    CHECK(doc.key(Key::ESCAPE, true));
+    CHECK_FALSE(doc.wantsKeyboard());
+    CHECK_FALSE(doc.key(Key::W, true));
+}
+
+TEST_CASE("a number field takes what is a number in range") {
+
+    ui::Document doc(400, 300);
+    float gain = 1.f;
+    auto& field = doc.add<ui::NumberField>(1.0, 0.1);
+    field.setRange(0, 5);
+    field.bind(gain);
+    doc.update(0.f);
+    CHECK(field.text() == "1.0");
+    field.focus();
+    field.selectAll();
+    for (const char32_t c : std::u32string(U"2.5")) doc.text(c);
+    CHECK(gain == 2.5f);
+    doc.text(U'x');
+    CHECK(gain == 2.5f);
+    CHECK(field.hasClass("invalid"));
+    doc.key(Key::ENTER, true);
+    CHECK(field.text() == "2.5");
+    doc.key(Key::UP, true);
+    CHECK(gain == Approx(2.6f));
+    doc.key(Key::DOWN, true, ui::InputEvent::Shift);
+    CHECK(gain == Approx(1.6f));
+}
+
+TEST_CASE("a select opens a menu and closes it again") {
+
+    ui::Document doc(400, 300);
+    int mode = 0, heard = -1;
+    auto& select = doc.add<ui::Select>(std::vector<std::string>{"Idle", "Follow", "Dock"});
+    select.bind(mode).onChange([&](int i) { heard = i; });
+    doc.update(0.f);
+
+    click(doc, select.bounds().center());
+    REQUIRE(doc.popup());
+    doc.update(0.f);
+    auto* option = doc.popup()->children()[2].get();
+    CHECK(option->bounds().y > select.bounds().bottom());
+    click(doc, option->bounds().center());
+    CHECK(mode == 2);
+    CHECK(heard == 2);
+    CHECK(select.text() == "Dock");
+    CHECK_FALSE(doc.popup());
+
+    click(doc, select.bounds().center());
+    doc.update(0.f);
+    REQUIRE(doc.popup());
+    CHECK(doc.pointerMove({390, 290}) == false);
+    CHECK(doc.pointerDown());// outside: closes, and is not for the scene
+    doc.pointerUp();
+    CHECK_FALSE(doc.popup());
+
+    click(doc, select.bounds().center());
+    CHECK(doc.popup());
+    doc.update(0.f);
+    click(doc, select.bounds().center());// the owner closes it too
+    CHECK_FALSE(doc.popup());
+    click(doc, select.bounds().center());
+    CHECK(doc.key(Key::ESCAPE, true));
+    CHECK_FALSE(doc.popup());
+    CHECK(mode == 2);
+}
+
+TEST_CASE("the wheel scrolls what is under it, and the scroll ends at the end") {
+
+    ui::Document doc(400, 300);
+    auto& list = box(doc.root(), "height: 100px; overflow: auto; background: black");
+    std::vector<ui::Element*> rows;
+    for (int i = 0; i < 10; ++i) rows.push_back(&box(list, "height: 30px; flex-shrink: 0"));
+    doc.update(0.f);
+    checkBox(*rows[9], 0, 270, 400, 30);
+
+    doc.pointerMove({50, 50});
+    CHECK(doc.wheel({0, -1}));
+    for (int i = 0; i < 100; ++i) doc.update(0.02f);
+    CHECK(list.scrollOffset() == 48.f);
+    doc.wheel({0, -100});
+    for (int i = 0; i < 100; ++i) doc.update(0.02f);
+    checkBox(*rows[9], 0, 70, 400, 30);
+
+    for (int i = 0; i < 8; ++i) rows[i]->remove();
+    doc.update(0.f);
+    CHECK(list.scrollOffset() == 0.f);
+
+    doc.pointerMove({50, 200});
+    CHECK_FALSE(doc.wheel({0, -1}));
+}
+
+TEST_CASE("tab walks the controls in order") {
+
+    ui::Document doc(400, 300);
+    auto& a = doc.add<ui::Button>("A");
+    auto& b = doc.add<ui::Button>("B");
+    auto& hidden = doc.add<ui::Button>("hidden");
+    auto& c = doc.add<ui::TextField>("C");
+    hidden.setVisible(false);
+    doc.update(0.f);
+    CHECK_FALSE(doc.key(Key::TAB, true));// nothing has the keyboard: the key is the scene's
+    a.focus();
+    doc.key(Key::TAB, true);
+    CHECK(doc.focused() == &b);
+    doc.key(Key::TAB, true);
+    CHECK(doc.focused() == &c);
+    doc.key(Key::TAB, true);
+    CHECK(doc.focused() == &a);
+    doc.key(Key::TAB, true, ui::InputEvent::Shift);
+    CHECK(doc.focused() == &c);
+}
+
+TEST_CASE("tabs, sections and panels fold") {
+
+    ui::Document doc(400, 300);
+    auto& tabs = doc.add<ui::Tabs>();
+    auto& first = tabs.addPage("One");
+    auto& second = tabs.addPage("Two");
+    auto& section = first.section("More", false);
+    auto& inside = section.label("inside");
+    doc.update(0.f);
+    CHECK(tabs.selected() == 0);
+    CHECK_FALSE(second.visible());
+
+    click(doc, section.children()[0]->bounds().center());
+    CHECK(section.isOpen());
+    doc.update(0.f);
+    CHECK(inside.bounds().h > 0.f);
+
+    click(doc, tabs.children()[0]->children()[1]->bounds().center());
+    CHECK(tabs.selected() == 1);
+    CHECK(second.visible());
+    CHECK_FALSE(first.visible());
+
+    auto& panel = doc.add<ui::Panel>("Title");
+    panel.setMovable().setCollapsible();
+    panel.label("text");
+    doc.update(0.f);
+    const auto before = panel.bounds();
+    doc.pointerMove({before.x + 20, before.y + 10});
+    doc.pointerDown();
+    doc.pointerMove({before.x + 70, before.y + 40});
+    doc.pointerUp();
+    doc.update(0.f);
+    CHECK(panel.bounds().x == Approx(before.x + 50).margin(0.01));
+    CHECK(panel.bounds().y == Approx(before.y + 30).margin(0.01));
+    CHECK(panel.bounds().w == Approx(before.w));
+    const Vector2 title{panel.bounds().x + 20, panel.bounds().y + 10};
+    doc.update(1.f);
+    click(doc, title);
+    click(doc, title);
+    CHECK(panel.collapsed());
+}
+
+// ---- With the rest of threepp ----------------------------------------------------------
+
+namespace {
+
+    class Window: public PeripheralsEventSource {
+    public:
+        [[nodiscard]] WindowSize size() const override { return {400, 300}; }
+        void move(float x, float y) { onMouseMoveEvent({x, y}); }
+        void down(float x, float y) { onMousePressedEvent(0, {x, y}, MouseAction::PRESS); }
+        void up(float x, float y) { onMousePressedEvent(0, {x, y}, MouseAction::RELEASE); }
+        void scroll(float by) { onMouseWheelEvent({0.f, by}); }
+        void press(Key key) { onKeyEvent({key, 0, 0}, KeyAction::PRESS); }
+        void release(Key key) { onKeyEvent({key, 0, 0}, KeyAction::RELEASE); }
+        void type(char32_t c) { onTextEvent(c); }
+    };
+
+}// namespace
+
+TEST_CASE("the canvas's listeners hear only what is not the interface's") {
+
+    Window window;
+    int downs = 0, ups = 0, moves = 0, wheels = 0, keys = 0, releases = 0;
+    window.onMouseDown([&](int, Vector2) { ++downs; });
+    window.onMouseUp([&](int, Vector2) { ++ups; });
+    window.onMouseMove([&](Vector2) { ++moves; });
+    window.onMouseWheel([&](Vector2) { ++wheels; });
+    window.onKeyPressed([&](KeyEvent) { ++keys; });
+    window.onKeyReleased([&](KeyEvent) { ++releases; });
+    {
+        ui::Document doc(window);
+        doc.setSize(400, 300);
+        auto& field = doc.add<ui::TextField>("");
+        field.setStyle("position: absolute; left: 0; top: 0; width: 100px; height: 30px");
+        doc.update(0.f);
+
+        window.move(50, 15);
+        window.down(50, 15);
+        window.move(300, 200);// a drag from the interface stays the interface's
+        window.up(300, 200);
+        window.move(50, 15);
+        window.scroll(1);
+        CHECK(downs + ups + moves + wheels == 0);
+
+        window.press(Key::W);
+        window.type(U'w');
+        CHECK(keys == 0);
+        CHECK(field.text() == "w");
+        CHECK(window.isKeyDown(Key::W));
+        window.release(Key::W);
+        CHECK(releases == 1);
+
+        window.move(300, 200);
+        window.down(300, 200);// the scene's, and the keyboard goes back with it
+        CHECK(downs == 1);
+        CHECK_FALSE(doc.wantsKeyboard());
+        window.move(50, 15);// a drag from the scene goes on over the interface
+        window.up(50, 15);
+        CHECK(moves == 2);
+        CHECK(ups == 1);
+        window.press(Key::W);
+        CHECK(keys == 1);
+    }
+    window.down(50, 15);// the document is gone
+    CHECK(downs == 2);
+}
+
+TEST_CASE("an anchored element stands where the camera sees its point") {
+
+    ui::Document doc(400, 200);
+    PerspectiveCamera camera(90, 2.f, 0.1f, 100);
+    camera.position.z = 10;
+    camera.updateMatrixWorld();
+    auto object = Group::create();
+    object->position.set(5, 0, 0);
+
+    auto& tag = doc.add<ui::Element>();
+    tag.setStyle("width: 40px; height: 20px; background: black");
+    doc.anchor(tag, object, camera);
+    doc.update(0.f);
+    doc.update(0.f);
+    // tan(45 deg) at 10 away: 10 units is half the height, 100 px.
+    checkBox(tag, 200 + 50 - 20, 100 - 10, 40, 20);
+
+    tag.setStyle("translate: -50% -100%");
+    doc.update(0.f);
+    checkBox(tag, 200 + 50 - 40, 100 - 30, 40, 20);
+
+    object->position.z = 20;
+    doc.update(0.f);
+    CHECK(doc.elementAt({250, 100}) == nullptr);
+    object.reset();
+    doc.update(0.f);
+    tag.remove();
+    doc.update(0.f);
+}
+
+TEST_CASE("an anchored element goes behind the interface, whatever was added first") {
+
+    ui::Document doc(400, 200);
+    PerspectiveCamera camera(90, 2.f, 0.1f, 100);
+    camera.position.z = 10;
+    camera.updateMatrixWorld();
+
+    auto& dock = box(doc.root(), "position: absolute; left: 0; top: 0; width: 200px; height: 200px; background: #0000ff");
+    auto& tag = box(doc.root(), "width: 40px; height: 20px; background: #ff0000");
+    doc.anchor(tag, Vector3(), camera);// half of it under the dock's edge
+    doc.update(0.f);
+    doc.update(0.f);
+    CHECK(Picture(doc).at(190, 100).b == 255);
+    CHECK(Picture(doc).at(210, 100).r == 255);
+    CHECK(doc.elementAt({190, 100}) == &dock);// and the pointer goes by what shows
+    CHECK(doc.elementAt({210, 100}) == &tag);
+
+    tag.setStyle("z-index: 1");// unless it is asked to stand in front
+    CHECK(Picture(doc).at(190, 100).r == 255);
+}
+
+TEST_CASE("a surface is clicked through the camera") {
+
+    Window window;
+    PerspectiveCamera camera(90, 4.f / 3.f, 0.1f, 100);
+    camera.position.z = 1;
+    camera.updateMatrixWorld();
+
+    ui::Surface screen(200, 100, 1);
+    int clicks = 0;
+    auto& button = screen.ui().add<ui::Button>("Go", [&] { ++clicks; });
+    button.setStyle("position: absolute; right: 0; bottom: 0; width: 50px; height: 30px");
+    CHECK(screen.update(0.f));
+    CHECK_FALSE(screen.update(0.f));
+    screen.mesh()->updateMatrixWorld();
+    screen.usePointer(window, camera);
+
+    // The mesh is 1 x 0.5 at the origin; its bottom right corner lies at
+    // (0.5, -0.25), which is 75 px right and 37.5 px down of the middle.
+    window.move(200 + 70, 150 + 33);
+    window.down(200 + 70, 150 + 33);
+    window.up(200 + 70, 150 + 33);
+    CHECK(clicks == 1);
+    CHECK(screen.update(0.2f));// the hover
+
+    // The picture is upright: the button is at the bottom, which is row 0.
+    const auto& data = screen.texture()->image().data<unsigned char>();
+    CHECK(data[(5 * 200 + 180) * 4 + 3] == 255);
+    CHECK(data[(95 * 200 + 180) * 4 + 3] == 0);
+}
+
+TEST_CASE("markup makes the widgets it names") {
+
+    ui::Document doc(400, 300);
+    doc.load(R"(
+        <!-- a panel -->
+        <style> #hud { width: 200px } gauge { height: 33px } </style>
+        <div id="hud" class="dark big" style="padding: 4px">
+            <h2>Speed &amp; heading</h2>
+            Plain <b>bold</b> text
+            <button id="go" disabled>Go &#8594;</button>
+            <input id="gain" type="range" min="0" max="2" value="1.5">
+            <input id="on" type="checkbox" checked />
+            <select id="mode"><option>A</option><option selected>B</option></select>
+            <gauge></gauge>
+            <p>One<br>two</p>
+        </div>
+    )");
+    auto* hud = doc.find("hud");
+    REQUIRE(hud);
+    CHECK(hud->hasClass("big"));
+    CHECK(hud->children()[0]->text() == "Speed & heading");
+    CHECK(hud->children()[1]->text() == "Plain");
+    REQUIRE(doc.find<ui::Button>("go"));
+    CHECK(doc.find("go")->text() == "Go \xE2\x86\x92");
+    CHECK(doc.find("go")->disabled());
+    REQUIRE(doc.find<ui::Slider>("gain"));
+    CHECK(doc.find<ui::Slider>("gain")->value() == 1.5f);
+    CHECK(doc.find<ui::Checkbox>("on")->value());
+    CHECK(doc.find<ui::Select>("mode")->index() == 1);
+    doc.update(0.f);
+    CHECK(hud->bounds().w == 200.f);
+    CHECK(hud->children().back()->text() == "One\ntwo");
+
+    // What is broken is read as far as it goes.
+    doc.load("<div><span>unclosed");
+    doc.load("</div>< 3 &nope; <button title='x");
+    doc.update(0.f);
+}

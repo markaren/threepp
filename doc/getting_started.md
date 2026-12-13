@@ -595,8 +595,9 @@ MouseMoveListener l([&](Vector2 pos) { mouse = pos; });
 canvas.addMouseListener(l);   // NOTE: `l` must outlive the canvas usage
 ```
 
-`canvas.onDrop(...)` gives you dropped file paths. `setIOCapture(...)` lets an overlay (ImGui)
-swallow events before the scene sees them.
+`canvas.onDrop(...)` gives you dropped file paths, and `canvas.onTextInput(...)` the characters typed.
+`setIOCapture(...)` lets an overlay (ImGui) swallow events before the scene sees them; a
+`ui::Document` does that by itself.
 
 Built-in controls, all taking the event source as their last argument:
 
@@ -627,7 +628,8 @@ speed->setText("Speed 12 km/h");
 
 Both renderers draw it with the scene, so there is no second camera and no second `render()`.
 Labels that share a place are lines below one another, and everything stays put when the window
-is resized. `TextOverlay` is made of `TextSprite`s with `screenSpace` on; set that yourself, with
+is resized. For more than text, with panels, controls and a layout, there is
+[the user interface](ui.md). `TextOverlay` is made of `TextSprite`s with `screenSpace` on; set that yourself, with
 `screenAnchor`, for a sprite or a picture at a place of its own. For plots on the screen, see
 `PlotOverlay` in `objects/Plot.hpp`.
 
@@ -869,6 +871,8 @@ and `extras/environments/RoomEnvironment`.
 `AcousticScene` for ray-traced occlusion and reverb.
 
 **Tooling**
+- `ui/ui.hpp`: the native user interface, from a panel of sliders to a whole application's screen,
+  styled with CSS. [ui.md](ui.md) is the guide.
 - `extras/imgui/ImguiContext` — a few lines to get a Dear ImGui overlay on either backend, plus
   a prebuilt `RendererSettings` panel.
 - **Serialization** — `loaders/ObjectLoader.hpp` and `ObjectExporter.hpp` read and write three.js

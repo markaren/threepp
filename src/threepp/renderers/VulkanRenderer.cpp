@@ -2401,6 +2401,47 @@ namespace threepp {
         core()->overlayCallback = std::move(callback);
     }
 
+    void VulkanRenderer::renderUi(const ui::DrawList& list) {
+
+        auto& impl = *core();
+        const bool inLoop = impl.canvas.isInsideAnimateLoop();
+
+        if (impl.frameState_ == Impl::FrameState::Idle && inLoop) {
+            if (impl.frameClosed_ != Impl::FrameClosed::No) {
+                if (impl.frameClosed_ == Impl::FrameClosed::ByReadback) {
+                    THREEPP_LOG_ONCE(vulkan::kLogOverlay, Warn)
+                            << "renderUi() after a readback in the same frame is skipped: the readback finished "
+                               "the frame. Draw the interface before the readback.";
+                }
+                return;
+            }
+            // Nothing was rendered: an interface alone, over the clear colour.
+            const auto empty = Scene::create();
+            const auto camera = OrthographicCamera::create();
+            render(*empty, *camera);
+        }
+
+        if (impl.frameState_ != Impl::FrameState::Idle) {
+            impl.uiPass_->record(impl.frameCb(), impl.currentFrame, impl.frameImageIndex_, VK_IMAGE_LAYOUT_GENERAL, list);
+            return;
+        }
+        if (inLoop || list.primitives.empty()) return;// the frame was dropped
+
+        if (!impl.ctx->presentSuppressed()) {
+            THREEPP_LOG_ONCE(vulkan::kLogOverlay, Warn)
+                    << "renderUi() outside Canvas::animate: render() has already shown its frame, so the "
+                       "interface is not drawn. Call both inside the canvas's loop.";
+            return;
+        }
+        if (!impl.swapImagesHoldFrame_) return;
+        vkDeviceWaitIdle(impl.ctx->device());
+        const uint32_t slot = impl.uiPass_->outsideSlot();
+        impl.uiPass_->beginFrame(slot);
+        VkCommandBuffer cb = impl.beginOneShot();
+        impl.uiPass_->record(cb, slot, impl.frameImageIndex_, impl.ctx->presentLayout(), list);
+        impl.endAndSubmitOneShot(cb, "renderUi");
+    }
+
     void VulkanRenderer::setFogAnisotropy(float g) {
         g = vulkan::finiteOr(g, core()->fogAnisotropy_, "setFogAnisotropy");
         g = std::max(-0.95f, std::min(g, 0.95f));

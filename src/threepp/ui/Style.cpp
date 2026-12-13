@@ -1,0 +1,923 @@
+
+#include "threepp/ui/Style.hpp"
+
+#include "threepp/ui/Element.hpp"
+#include "threepp/utils/Log.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <mutex>
+#include <numbers>
+#include <unordered_map>
+#include <unordered_set>
+
+using namespace threepp;
+using namespace threepp::ui;
+
+namespace {
+
+    constinit log::Category kLog{"ui"};
+
+    void warnOnce(const std::string& message) {
+        static std::mutex mutex;
+        static std::unordered_set<std::string> told;
+        {
+            const std::lock_guard lock(mutex);
+            if (!told.insert(message).second) return;
+        }
+        THREEPP_LOG(kLog, Warn) << message;
+    }
+
+    bool isSpace(char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; }
+
+    std::string_view trim(std::string_view s) {
+        while (!s.empty() && isSpace(s.front())) s.remove_prefix(1);
+        while (!s.empty() && isSpace(s.back())) s.remove_suffix(1);
+        return s;
+    }
+
+    // Splits outside parentheses; `by` ' ' stands for any run of white space.
+    std::vector<std::string_view> split(std::string_view s, char by) {
+        std::vector<std::string_view> out;
+        int depth = 0;
+        size_t begin = 0;
+        const auto take = [&](size_t end) {
+            const auto part = trim(s.substr(begin, end - begin));
+            if (!part.empty()) out.push_back(part);
+            begin = end + 1;
+        };
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == '(') ++depth;
+            else if (s[i] == ')') --depth;
+            else if (depth == 0 && (by == ' ' ? isSpace(s[i]) : s[i] == by)) take(i);
+        }
+        take(s.size());
+        return out;
+    }
+
+    std::string withoutComments(std::string_view css) {
+        std::string out;
+        out.reserve(css.size());
+        for (size_t i = 0; i < css.size();) {
+            if (css[i] == '/' && i + 1 < css.size() && css[i + 1] == '*') {
+                const auto end = css.find("*/", i + 2);
+                if (end == std::string_view::npos) break;
+                i = end + 2;
+                out += ' ';
+            } else {
+                out += css[i++];
+            }
+        }
+        return out;
+    }
+
+    bool parseNumber(std::string_view text, float& value, std::string_view& rest) {
+        char buffer[32];
+        const size_t n = std::min(text.size(), sizeof(buffer) - 1);
+        std::copy_n(text.data(), n, buffer);
+        buffer[n] = 0;
+        // strtof also reads "inf", "nan" and hex, which are not CSS.
+        const char first = buffer[0];
+        if (!(std::isdigit(static_cast<unsigned char>(first)) || first == '-' || first == '+' || first == '.')) return false;
+        char* end = nullptr;
+        value = std::strtof(buffer, &end);
+        if (end == buffer) return false;
+        rest = text.substr(end - buffer);
+        return true;
+    }
+
+    bool parseLength(std::string_view text, Length& out) {
+        if (text == "auto" || text == "none" || text == "max-content") {
+            out = Length();
+            return true;
+        }
+        float v = 0.f;
+        std::string_view unit;
+        if (!parseNumber(text, v, unit)) return false;
+        if (unit.empty() || unit == "px") out = {v, Length::Px};
+        else if (unit == "%") out = {v, Length::Percent};
+        else if (unit == "em") out = {v, Length::Em};
+        else if (unit == "rem") out = {v, Length::Rem};
+        else if (unit == "vw") out = {v, Length::Vw};
+        else if (unit == "vh") out = {v, Length::Vh};
+        else if (unit == "fr") out = {v, Length::Fr};
+        else return false;
+        return true;
+    }
+
+    // A length that has to come to pixels here and now.
+    bool parsePixels(std::string_view text, float fontSize, float rootFontSize, float& out) {
+        Length l;
+        if (!parseLength(text, l)) return false;
+        switch (l.unit) {
+            case Length::Px: out = l.value; return true;
+            case Length::Em: out = l.value * fontSize; return true;
+            case Length::Rem: out = l.value * rootFontSize; return true;
+            default: return false;
+        }
+    }
+
+    bool parseTime(std::string_view text, float& seconds) {
+        std::string_view unit;
+        if (!parseNumber(text, seconds, unit)) return false;
+        if (unit == "ms") seconds /= 1000.f;
+        else if (unit != "s") return false;
+        return true;
+    }
+
+    bool parseAngle(std::string_view text, float& radians) {
+        constexpr float kPi = std::numbers::pi_v<float>;
+        static const std::unordered_map<std::string_view, float> sides{
+                {"to top", 0.f}, {"to right", 90.f}, {"to bottom", 180.f}, {"to left", 270.f},
+                {"to top right", 45.f}, {"to bottom right", 135.f}, {"to bottom left", 225.f}, {"to top left", 315.f}};
+        if (const auto it = sides.find(text); it != sides.end()) {
+            radians = it->second * kPi / 180.f;
+            return true;
+        }
+        std::string_view unit;
+        if (!parseNumber(text, radians, unit)) return false;
+        if (unit == "deg") radians *= kPi / 180.f;
+        else if (unit == "turn") radians *= 2.f * kPi;
+        else if (unit != "rad") return false;
+        return true;
+    }
+
+    struct Context {
+        ComputedStyle& style;
+        const ComputedStyle& parent;
+        float rootFontSize;
+        std::string_view value;
+        std::vector<std::string_view> words;// of the value
+
+        [[nodiscard]] float em() const { return style.layout.fontSize; }
+    };
+
+    using Apply = std::function<bool(Context&)>;
+
+    template<class T>
+    Apply keyword(std::vector<std::pair<std::string_view, T>> names, std::function<T&(ComputedStyle&)> field) {
+        return [names = std::move(names), field = std::move(field)](Context& c) {
+            for (const auto& [name, v] : names) {
+                if (name == c.value) {
+                    field(c.style) = v;
+                    return true;
+                }
+            }
+            return false;
+        };
+    }
+
+    Apply length(std::function<Length&(ComputedStyle&)> field) {
+        return [field = std::move(field)](Context& c) {
+            Length l;
+            if (!parseLength(c.value, l)) return false;
+            field(c.style) = l;
+            return true;
+        };
+    }
+
+    Apply number(std::function<float&(ComputedStyle&)> field) {
+        return [field = std::move(field)](Context& c) {
+            float v = 0.f;
+            std::string_view rest;
+            if (!parseNumber(c.value, v, rest) || !(rest.empty() || rest == "%")) return false;
+            field(c.style) = rest == "%" ? v / 100.f : v;
+            return true;
+        };
+    }
+
+    // One to four lengths: top, right, bottom, left.
+    Apply sides(std::function<std::array<Length, 4>&(ComputedStyle&)> field) {
+        return [field = std::move(field)](Context& c) {
+            if (c.words.empty() || c.words.size() > 4) return false;
+            std::array<Length, 4> l;
+            for (size_t i = 0; i < c.words.size(); ++i) {
+                if (!parseLength(c.words[i], l[i])) return false;
+            }
+            if (c.words.size() < 2) l[1] = l[0];
+            if (c.words.size() < 3) l[2] = l[0];
+            if (c.words.size() < 4) l[3] = l[1];
+            field(c.style) = l;
+            return true;
+        };
+    }
+
+    Apply color(std::function<Rgba&(ComputedStyle&)> field) {
+        return [field = std::move(field)](Context& c) {
+            if (c.value == "currentColor" || c.value == "currentcolor") {
+                field(c.style) = c.style.looks.color;
+                return true;
+            }
+            const auto v = Rgba::parse(c.value);
+            if (!v) return false;
+            field(c.style) = *v;
+            return true;
+        };
+    }
+
+    // "1px solid #333", "none"; `side` -1 for all of them.
+    bool border(Context& c, int side) {
+        float width = 0.f;
+        std::optional<Rgba> paint;
+        if (c.value != "none") {
+            width = 1.f;
+            for (const auto w : c.words) {
+                float px = 0.f;
+                if (w == "solid") continue;
+                if (parsePixels(w, c.em(), c.rootFontSize, px)) width = px;
+                else if (const auto v = Rgba::parse(w)) paint = v;
+                else return false;
+            }
+        }
+        for (int i = 0; i < 4; ++i) {
+            if (side < 0 || side == i) c.style.layout.border[i] = width;
+        }
+        if (paint) c.style.looks.borderColor = *paint;
+        return true;
+    }
+
+    bool background(Context& c) {
+
+        auto& looks = c.style.looks;
+        if (c.value == "none") {
+            looks.background = looks.background2 = Rgba{};
+            c.style.gradient = false;
+            return true;
+        }
+        constexpr std::string_view kGradient = "linear-gradient(";
+        if (c.value.starts_with(kGradient) && c.value.back() == ')') {
+            auto parts = split(c.value.substr(kGradient.size(), c.value.size() - kGradient.size() - 1), ',');
+            float angle = std::numbers::pi_v<float>;
+            if (!parts.empty() && parseAngle(parts.front(), angle)) parts.erase(parts.begin());
+            if (parts.size() != 2) return false;
+            std::array<std::optional<Rgba>, 2> stops;
+            for (int i = 0; i < 2; ++i) {
+                const auto words = split(parts[i], ' ');
+                if (words.empty() || !(stops[i] = Rgba::parse(words.front()))) return false;
+            }
+            looks.background = *stops[0];
+            looks.background2 = *stops[1];
+            c.style.gradient = true;
+            c.style.gradientAngle = angle;
+            return true;
+        }
+        const auto v = Rgba::parse(c.value);
+        if (!v) return false;
+        looks.background = looks.background2 = *v;
+        c.style.gradient = false;
+        return true;
+    }
+
+    bool boxShadow(Context& c) {
+        if (c.value == "none") {
+            c.style.looks.shadow = {};
+            return true;
+        }
+        BoxShadow s;
+        s.color = {0.f, 0.f, 0.f, 0.5f};
+        std::array<float*, 4> fields{&s.x, &s.y, &s.blur, &s.spread};
+        size_t n = 0;
+        for (const auto w : c.words) {
+            float px = 0.f;
+            if (parsePixels(w, c.em(), c.rootFontSize, px)) {
+                if (n >= fields.size()) return false;
+                *fields[n++] = px;
+            } else if (const auto v = Rgba::parse(w)) {
+                s.color = *v;
+            } else {
+                return false;// "inset", a second shadow
+            }
+        }
+        if (n < 2) return false;
+        c.style.looks.shadow = s;
+        return true;
+    }
+
+    bool flex(Context& c) {
+        auto& l = c.style.layout;
+        if (c.value == "none") {
+            l.grow = l.shrink = 0.f;
+            l.basis = Length();
+            return true;
+        }
+        if (c.value == "auto") {
+            l.grow = l.shrink = 1.f;
+            l.basis = Length();
+            return true;
+        }
+        // "flex: 1" is 1 1 0: shares of the whole line, whatever the content.
+        float grow = 1.f, shrink = 1.f;
+        Length basis(0.f);
+        int n = 0;
+        for (const auto w : c.words) {
+            float v = 0.f;
+            std::string_view unit;
+            if (parseNumber(w, v, unit) && unit.empty() && n < 2) {
+                (n++ == 0 ? grow : shrink) = v;
+            } else if (!parseLength(w, basis)) {
+                return false;
+            }
+        }
+        l.grow = grow;
+        l.shrink = shrink;
+        l.basis = basis;
+        return true;
+    }
+
+    bool gridColumns(Context& c) {
+        std::vector<Length> columns;
+        const std::function<bool(const std::vector<std::string_view>&)> tracks = [&](const std::vector<std::string_view>& words) {
+            for (const auto w : words) {
+                if (w.starts_with("repeat(") && w.back() == ')') {
+                    const auto inner = w.substr(7, w.size() - 8);
+                    const auto parts = split(inner, ',');
+                    float n = 0.f;
+                    std::string_view rest;
+                    if (parts.size() != 2 || !parseNumber(parts[0], n, rest)) return false;
+                    for (int i = 0; i < static_cast<int>(n) && i < 256; ++i) {
+                        if (!tracks(split(parts[1], ' '))) return false;
+                    }
+                } else {
+                    Length l;
+                    if (!parseLength(w, l)) return false;
+                    columns.push_back(l);
+                }
+            }
+            return true;
+        };
+        if (c.value != "none" && !tracks(c.words)) return false;
+        c.style.layout.columns = std::move(columns);
+        return true;
+    }
+
+    bool radius(Context& c) {
+        if (c.words.empty() || c.words.size() > 4) return false;
+        Radii r{};
+        for (size_t i = 0; i < c.words.size(); ++i) {
+            // The painter shrinks corners that do not fit, so half of anything is a pill.
+            if (c.words[i].ends_with('%')) r[i] = 1.0e4f;
+            else if (!parsePixels(c.words[i], c.em(), c.rootFontSize, r[i])) return false;
+        }
+        if (c.words.size() < 2) r[1] = r[0];
+        if (c.words.size() < 3) r[2] = r[0];
+        if (c.words.size() < 4) r[3] = r[1];
+        c.style.radii = r;
+        return true;
+    }
+
+    bool fontSize(Context& c) {
+        static const std::unordered_map<std::string_view, float> names{
+                {"smaller", 0.85f}, {"larger", 1.2f}};
+        const float inherited = c.parent.layout.fontSize;
+        float px = 0.f;
+        if (const auto it = names.find(c.value); it != names.end()) px = inherited * it->second;
+        else if (c.value.ends_with('%')) {
+            std::string_view rest;
+            if (!parseNumber(c.value, px, rest)) return false;
+            px *= inherited / 100.f;
+        } else if (!parsePixels(c.value, inherited, c.rootFontSize, px)) {
+            return false;
+        }
+        if (px <= 0.f) return false;
+        c.style.layout.fontSize = px;
+        return true;
+    }
+
+    bool lineHeight(Context& c) {
+        if (c.value == "normal") {
+            c.style.layout.lineHeight = 1.35f;
+            return true;
+        }
+        float v = 0.f;
+        std::string_view unit;
+        if (!parseNumber(c.value, v, unit)) return false;
+        if (unit.empty() || unit == "em") c.style.layout.lineHeight = v;
+        else if (unit == "%") c.style.layout.lineHeight = v / 100.f;
+        else if (unit == "px") c.style.layout.lineHeight = v / c.em();
+        else return false;
+        return true;
+    }
+
+    bool fontWeight(Context& c) {
+        float v = 0.f;
+        std::string_view rest;
+        if (c.value == "bold") c.style.layout.bold = true;
+        else if (c.value == "normal") c.style.layout.bold = false;
+        else if (parseNumber(c.value, v, rest)) c.style.layout.bold = v >= 600.f;
+        else return false;
+        return true;
+    }
+
+    bool transition(Context& c) {
+        if (c.value == "none") {
+            c.style.transition = 0.f;
+            return true;
+        }
+        for (const auto part : split(c.value, ',')) {
+            for (const auto w : split(part, ' ')) {
+                float t = 0.f;
+                if (parseTime(w, t)) {
+                    c.style.transition = t;// one time for all that it animates
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    const std::unordered_map<std::string, Apply>& properties() {
+
+        static const auto table = [] {
+            std::unordered_map<std::string, Apply> t;
+
+            t["display"] = keyword<Display>({{"none", Display::None}, {"block", Display::Block}, {"flex", Display::Flex}, {"grid", Display::Grid}},
+                                            [](ComputedStyle& s) -> Display& { return s.layout.display; });
+            t["flex-direction"] = keyword<Direction>({{"row", Direction::Row}, {"column", Direction::Column}, {"row-reverse", Direction::RowReverse}, {"column-reverse", Direction::ColumnReverse}},
+                                                     [](ComputedStyle& s) -> Direction& { return s.layout.direction; });
+            t["flex-wrap"] = keyword<bool>({{"wrap", true}, {"nowrap", false}}, [](ComputedStyle& s) -> bool& { return s.layout.wrap; });
+            t["justify-content"] = keyword<Justify>({{"flex-start", Justify::Start}, {"start", Justify::Start}, {"center", Justify::Center}, {"flex-end", Justify::End}, {"end", Justify::End}, {"space-between", Justify::SpaceBetween}, {"space-around", Justify::SpaceAround}, {"space-evenly", Justify::SpaceEvenly}},
+                                                    [](ComputedStyle& s) -> Justify& { return s.layout.justify; });
+            const std::vector<std::pair<std::string_view, Align>> aligns{{"auto", Align::Auto}, {"flex-start", Align::Start}, {"start", Align::Start}, {"center", Align::Center}, {"flex-end", Align::End}, {"end", Align::End}, {"stretch", Align::Stretch}, {"baseline", Align::Baseline}};
+            t["align-items"] = keyword<Align>(aligns, [](ComputedStyle& s) -> Align& { return s.layout.alignItems; });
+            t["align-self"] = keyword<Align>(aligns, [](ComputedStyle& s) -> Align& { return s.layout.alignSelf; });
+            t["flex"] = flex;
+            t["flex-grow"] = number([](ComputedStyle& s) -> float& { return s.layout.grow; });
+            t["flex-shrink"] = number([](ComputedStyle& s) -> float& { return s.layout.shrink; });
+            t["flex-basis"] = length([](ComputedStyle& s) -> Length& { return s.layout.basis; });
+            t["row-gap"] = length([](ComputedStyle& s) -> Length& { return s.layout.rowGap; });
+            t["column-gap"] = length([](ComputedStyle& s) -> Length& { return s.layout.columnGap; });
+            t["gap"] = [](Context& c) {
+                Length row, column;
+                if (c.words.empty() || c.words.size() > 2 || !parseLength(c.words.front(), row) || !parseLength(c.words.back(), column)) return false;
+                c.style.layout.rowGap = row;
+                c.style.layout.columnGap = column;
+                return true;
+            };
+            t["grid-template-columns"] = gridColumns;
+            t["grid-column"] = [](Context& c) {
+                float n = 1.f;
+                std::string_view rest;
+                if (c.words.size() != 2 || c.words[0] != "span" || !parseNumber(c.words[1], n, rest)) return false;
+                c.style.layout.columnSpan = std::max(1, static_cast<int>(n));
+                return true;
+            };
+
+            t["width"] = length([](ComputedStyle& s) -> Length& { return s.layout.width; });
+            t["height"] = length([](ComputedStyle& s) -> Length& { return s.layout.height; });
+            t["min-width"] = length([](ComputedStyle& s) -> Length& { return s.layout.minWidth; });
+            t["min-height"] = length([](ComputedStyle& s) -> Length& { return s.layout.minHeight; });
+            t["max-width"] = length([](ComputedStyle& s) -> Length& { return s.layout.maxWidth; });
+            t["max-height"] = length([](ComputedStyle& s) -> Length& { return s.layout.maxHeight; });
+
+            t["margin"] = sides([](ComputedStyle& s) -> std::array<Length, 4>& { return s.layout.margin; });
+            t["padding"] = sides([](ComputedStyle& s) -> std::array<Length, 4>& { return s.layout.padding; });
+            t["inset"] = sides([](ComputedStyle& s) -> std::array<Length, 4>& { return s.layout.inset; });
+            t["border"] = [](Context& c) { return border(c, -1); };
+            t["border-width"] = [](Context& c) {
+                std::array<float, 4> w{};
+                if (c.words.empty() || c.words.size() > 4) return false;
+                for (size_t i = 0; i < c.words.size(); ++i) {
+                    if (!parsePixels(c.words[i], c.em(), c.rootFontSize, w[i])) return false;
+                }
+                if (c.words.size() < 2) w[1] = w[0];
+                if (c.words.size() < 3) w[2] = w[0];
+                if (c.words.size() < 4) w[3] = w[1];
+                c.style.layout.border = w;
+                return true;
+            };
+            const std::array<std::string, 4> names{"top", "right", "bottom", "left"};
+            for (int i = 0; i < 4; ++i) {
+                t["margin-" + names[i]] = length([i](ComputedStyle& s) -> Length& { return s.layout.margin[i]; });
+                t["padding-" + names[i]] = length([i](ComputedStyle& s) -> Length& { return s.layout.padding[i]; });
+                t[names[i]] = length([i](ComputedStyle& s) -> Length& { return s.layout.inset[i]; });
+                t["border-" + names[i]] = [i](Context& c) { return border(c, i); };
+            }
+            t["position"] = keyword<bool>({{"absolute", true}, {"fixed", true}, {"relative", false}, {"static", false}},
+                                          [](ComputedStyle& s) -> bool& { return s.layout.absolute; });
+            const std::vector<std::pair<std::string_view, Overflow>> overflows{{"visible", Overflow::Visible}, {"hidden", Overflow::Hidden}, {"scroll", Overflow::Scroll}, {"auto", Overflow::Scroll}};
+            t["overflow"] = keyword<Overflow>(overflows, [](ComputedStyle& s) -> Overflow& { return s.layout.overflow; });
+            t["overflow-y"] = t["overflow"];
+
+            t["font-size"] = fontSize;
+            t["font-weight"] = fontWeight;
+            t["font-family"] = [](Context& c) {
+                auto first = split(c.value, ',');
+                if (first.empty()) return false;
+                auto name = first.front();
+                if (name.size() > 1 && (name.front() == '"' || name.front() == '\'')) name = name.substr(1, name.size() - 2);
+                c.style.layout.fontFamily = std::string(name);
+                return true;
+            };
+            t["line-height"] = lineHeight;
+            t["letter-spacing"] = [](Context& c) {
+                return c.value == "normal" ? (c.style.layout.letterSpacing = 0.f, true)
+                                           : parsePixels(c.value, c.em(), c.rootFontSize, c.style.layout.letterSpacing);
+            };
+            t["white-space"] = keyword<bool>({{"normal", false}, {"nowrap", true}, {"pre-line", false}}, [](ComputedStyle& s) -> bool& { return s.layout.noWrap; });
+            t["text-overflow"] = keyword<bool>({{"ellipsis", true}, {"clip", false}}, [](ComputedStyle& s) -> bool& { return s.layout.ellipsis; });
+            t["text-transform"] = keyword<bool>({{"uppercase", true}, {"none", false}}, [](ComputedStyle& s) -> bool& { return s.layout.uppercase; });
+            t["text-align"] = keyword<TextAlign>({{"left", TextAlign::Left}, {"start", TextAlign::Left}, {"center", TextAlign::Center}, {"right", TextAlign::Right}, {"end", TextAlign::Right}},
+                                                 [](ComputedStyle& s) -> TextAlign& { return s.layout.textAlign; });
+
+            t["color"] = [](Context& c) {
+                if (c.value == "inherit") {
+                    c.style.looks.color = c.parent.looks.color;
+                    return true;
+                }
+                const auto v = Rgba::parse(c.value);
+                if (v) c.style.looks.color = *v;
+                return v.has_value();
+            };
+            t["background"] = background;
+            t["background-color"] = background;
+            t["border-color"] = color([](ComputedStyle& s) -> Rgba& { return s.looks.borderColor; });
+            t["border-radius"] = radius;
+            t["box-shadow"] = boxShadow;
+            t["opacity"] = number([](ComputedStyle& s) -> float& { return s.looks.opacity; });
+            t["translate"] = [](Context& c) {
+                Length x(0.f), y(0.f);
+                if (c.value != "none") {
+                    if (c.words.empty() || c.words.size() > 2 || !parseLength(c.words[0], x)) return false;
+                    if (c.words.size() == 2 && !parseLength(c.words[1], y)) return false;
+                }
+                c.style.looks.translate[0] = x;
+                c.style.looks.translate[1] = y;
+                return true;
+            };
+            t["transition"] = transition;
+
+            t["z-index"] = [](Context& c) {
+                float v = 0.f;
+                std::string_view rest;
+                if (c.value != "auto" && (!parseNumber(c.value, v, rest) || !rest.empty())) return false;
+                c.style.zIndex = static_cast<int>(v);
+                return true;
+            };
+            t["cursor"] = keyword<Cursor>({{"default", Cursor::Default}, {"auto", Cursor::Default}, {"pointer", Cursor::Pointer}, {"text", Cursor::Text}, {"move", Cursor::Move}, {"grab", Cursor::Move}, {"ew-resize", Cursor::ResizeH}, {"col-resize", Cursor::ResizeH}, {"ns-resize", Cursor::ResizeV}, {"row-resize", Cursor::ResizeV}, {"crosshair", Cursor::Crosshair}},
+                                          [](ComputedStyle& s) -> Cursor& { return s.cursor; });
+            t["pointer-events"] = keyword<PointerEvents>({{"auto", PointerEvents::Auto}, {"none", PointerEvents::None}, {"all", PointerEvents::All}},
+                                                         [](ComputedStyle& s) -> PointerEvents& { return s.pointerEvents; });
+            return t;
+        }();
+        return table;
+    }
+
+    Length mixLength(const Length& a, const Length& b, float t) {
+        if (a.unit != b.unit) {
+            // Nought is nought in any unit; between two different ones there is no way.
+            if (a.value == 0.f) return {b.value * t, b.unit};
+            if (b.value == 0.f) return {a.value * (1.f - t), a.unit};
+            return t < 1.f ? a : b;
+        }
+        return {a.value + (b.value - a.value) * t, a.unit};
+    }
+
+}// namespace
+
+Looks Looks::mix(const Looks& to, float t) const {
+
+    Looks out;
+    out.color = color.mix(to.color, t);
+    out.background = background.mix(to.background, t);
+    out.background2 = background2.mix(to.background2, t);
+    out.borderColor = borderColor.mix(to.borderColor, t);
+    out.shadow = {shadow.x + (to.shadow.x - shadow.x) * t, shadow.y + (to.shadow.y - shadow.y) * t,
+                  shadow.blur + (to.shadow.blur - shadow.blur) * t, shadow.spread + (to.shadow.spread - shadow.spread) * t,
+                  shadow.color.mix(to.shadow.color, t)};
+    out.opacity = opacity + (to.opacity - opacity) * t;
+    for (int i = 0; i < 2; ++i) out.translate[i] = mixLength(translate[i], to.translate[i], t);
+    return out;
+}
+
+std::vector<Declaration> threepp::ui::parseDeclarations(std::string_view css) {
+
+    std::vector<Declaration> out;
+    const std::string clean = withoutComments(css);
+    for (const auto part : split(clean, ';')) {
+        const auto colon = part.find(':');
+        if (colon == std::string_view::npos) {
+            warnOnce("'" + std::string(part) + "' is not a declaration (property: value)");
+            continue;
+        }
+        std::string property(trim(part.substr(0, colon)));
+        if (!property.starts_with("--")) {
+            for (char& c : property) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        out.push_back({std::move(property), std::string(trim(part.substr(colon + 1)))});
+    }
+    return out;
+}
+
+void threepp::ui::applyDeclaration(ComputedStyle& style, const ComputedStyle& parent, float rootFontSize,
+                                   const std::string& property, const std::string& value) {
+
+    const auto it = properties().find(property);
+    if (it == properties().end()) {
+        warnOnce("unknown property '" + property + "'");
+        return;
+    }
+    Context c{style, parent, rootFontSize, value, split(value, ' ')};
+    if (value.empty() || !it->second(c)) warnOnce("'" + property + ": " + value + "' is not understood");
+}
+
+// ---- StyleSheet ------------------------------------------------------------------
+
+bool StyleSheet::parseSelector(std::string_view text, Rule& rule) {
+
+    static const std::unordered_map<std::string_view, unsigned int> states{
+            {"hover", Element::Hover}, {"active", Element::Active}, {"focus", Element::Focused}, {"focus-visible", Element::FocusVisible}, {"disabled", Element::Disabled}, {"checked", Element::Checked}, {"first-child", Element::FirstChild}, {"last-child", Element::LastChild}};
+
+    bool child = false;
+    size_t i = 0;
+    const auto name = [&] {
+        const size_t begin = i;
+        while (i < text.size() && (std::isalnum(static_cast<unsigned char>(text[i])) || text[i] == '-' || text[i] == '_')) ++i;
+        return text.substr(begin, i - begin);
+    };
+    while (i < text.size()) {
+        if (isSpace(text[i])) {
+            ++i;
+            continue;
+        }
+        if (text[i] == '>') {
+            child = true;
+            ++i;
+            continue;
+        }
+        Simple simple;
+        simple.child = child;
+        child = false;
+        bool any = false;
+        while (i < text.size() && !isSpace(text[i]) && text[i] != '>') {
+            const char c = text[i];
+            if (c == '*') {
+                ++i;
+            } else if (c == '.') {
+                ++i;
+                simple.classes.emplace_back(name());
+                if (simple.classes.back().empty()) return false;
+                rule.specificity += 100;
+            } else if (c == '#') {
+                ++i;
+                simple.id = std::string(name());
+                if (simple.id.empty()) return false;
+                rule.specificity += 10000;
+            } else if (c == ':') {
+                ++i;
+                const auto state = name();
+                if (state == "root") {
+                    simple.type = "root";
+                } else if (const auto it = states.find(state); it != states.end()) {
+                    simple.states |= it->second;
+                } else {
+                    return false;
+                }
+                rule.specificity += 100;
+            } else {
+                simple.type = std::string(name());
+                if (simple.type.empty()) return false;
+                rule.specificity += 1;
+            }
+            any = true;
+        }
+        if (!any) return false;
+        rule.selector.push_back(std::move(simple));
+    }
+    return !rule.selector.empty() && !child;
+}
+
+void StyleSheet::add(std::string_view css) {
+
+    const std::string clean = withoutComments(css);
+    std::string_view rest = clean;
+    while (true) {
+        const auto open = rest.find('{');
+        if (open == std::string_view::npos) {
+            if (!trim(rest).empty()) warnOnce("stylesheet: '" + std::string(trim(rest)) + "' has no { }");
+            return;
+        }
+        const auto close = rest.find('}', open);
+        if (close == std::string_view::npos) {
+            warnOnce("stylesheet: the rule '" + std::string(trim(rest.substr(0, open))) + "' is not closed");
+            return;
+        }
+        const auto selectors = trim(rest.substr(0, open));
+        const auto declarations = std::make_shared<std::vector<Declaration>>(parseDeclarations(rest.substr(open + 1, close - open - 1)));
+        for (const auto selector : split(selectors, ',')) {
+            Rule rule;
+            if (parseSelector(selector, rule)) {
+                rule.declarations = declarations;
+                rules_.push_back(std::move(rule));
+            } else {
+                warnOnce("stylesheet: the selector '" + std::string(selector) + "' is not understood");
+            }
+        }
+        rest = rest.substr(close + 1);
+    }
+}
+
+bool StyleSheet::matches(const Simple& s, const Element& e) {
+
+    if (!s.type.empty() && s.type != e.type()) return false;
+    if (!s.id.empty() && s.id != e.id()) return false;
+    for (const auto& c : s.classes) {
+        if (!e.hasClass(c)) return false;
+    }
+    return s.states == 0 || (e.states() & s.states) == s.states;
+}
+
+bool StyleSheet::matches(const std::vector<Simple>& selector, size_t last, const Element& element) {
+
+    if (!matches(selector[last], element)) return false;
+    if (last == 0) return true;
+    const Element* up = element.parent();
+    if (selector[last].child) return up && matches(selector, last - 1, *up);
+    for (; up; up = up->parent()) {
+        if (matches(selector, last - 1, *up)) return true;
+    }
+    return false;
+}
+
+void StyleSheet::collect(const Element& element, std::vector<Match>& out) const {
+
+    for (size_t i = 0; i < rules_.size(); ++i) {
+        const Rule& rule = rules_[i];
+        if (matches(rule.selector, rule.selector.size() - 1, element)) {
+            out.push_back({rule.specificity, i, rule.declarations.get()});
+        }
+    }
+}
+
+// ---- The default look ------------------------------------------------------------
+
+const StyleSheet& threepp::ui::defaultStyleSheet() {
+
+    static const StyleSheet sheet(R"css(
+
+:root {
+    --background: #1b1d21;
+    --surface: rgba(24, 26, 30, 0.94);
+    --raised: #2b2e35;
+    --control: #33373f;
+    --control-hover: #3d424c;
+    --control-active: #282b32;
+    --field: rgba(0, 0, 0, 0.28);
+    --line: rgba(255, 255, 255, 0.10);
+    --text: #e9ebee;
+    --muted: #9ba1ab;
+    --accent: #4a90e2;
+    --accent-hover: #62a3ee;
+    --accent-text: #ffffff;
+    --danger: #e5534b;
+    --warning: #e3a63b;
+    --ok: #46b26b;
+    --radius: 6px;
+    --shadow: rgba(0, 0, 0, 0.45);
+
+    color: var(--text);
+    font-size: 14px;
+}
+
+h1 { font-size: 1.7em; font-weight: bold; line-height: 1.2 }
+h2 { font-size: 1.3em; font-weight: bold; line-height: 1.25 }
+h3 { font-size: 1.07em; font-weight: bold }
+hr { height: 1px; background: var(--line); flex-shrink: 0 }
+.muted { color: var(--muted) }
+.caption { color: var(--muted); font-size: 0.82em; letter-spacing: 0.04em; text-transform: uppercase }
+
+row { display: flex; align-items: center; gap: 10px; min-height: 26px }
+row > .name { flex: 0 0 38%; color: var(--muted); white-space: nowrap; text-overflow: ellipsis }
+row > .control { flex: 1; min-width: 0 }
+column { display: flex; flex-direction: column }
+
+button {
+    padding: 5px 12px;
+    min-height: 28px;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    background: var(--control);
+    border-radius: var(--radius);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: 90ms;
+}
+button:hover { background: var(--control-hover) }
+button:active { background: var(--control-active) }
+button.primary { background: var(--accent); color: var(--accent-text) }
+button.primary:hover { background: var(--accent-hover) }
+button.primary:active { background: var(--accent) }
+button.danger { background: var(--danger); color: white }
+button.flat { background: transparent }
+button.flat:hover { background: var(--control) }
+button:disabled, checkbox:disabled, switch:disabled, slider:disabled, input:disabled, select:disabled {
+    opacity: 0.45; cursor: default
+}
+button:focus-visible, select:focus-visible, checkbox:focus-visible > .box, switch:focus-visible > .track,
+slider:focus-visible > .thumb, tab:focus-visible { box-shadow: 0 0 0 2px var(--accent) }
+
+checkbox { display: flex; align-items: center; gap: 8px; min-height: 26px; cursor: pointer }
+checkbox > .box {
+    width: 16px; height: 16px; flex-shrink: 0; border-radius: 4px;
+    background: var(--field); border: 1px solid var(--line); transition: 90ms
+}
+checkbox:hover > .box { border-color: var(--muted) }
+checkbox:checked > .box { background: var(--accent); border-color: var(--accent); color: var(--accent-text) }
+
+switch { display: flex; align-items: center; gap: 8px; min-height: 26px; cursor: pointer }
+switch > .track { width: 32px; height: 18px; flex-shrink: 0; border-radius: 9px; padding: 2px; background: var(--control-hover); transition: 120ms }
+switch > .track > .knob { width: 14px; height: 14px; border-radius: 7px; background: white; transition: 120ms }
+switch:checked > .track { background: var(--accent) }
+switch:checked > .track > .knob { translate: 14px 0 }
+
+slider { height: 20px; min-width: 60px; cursor: pointer }
+slider > .track { position: absolute; left: 0; right: 0; top: 8px; height: 4px; border-radius: 2px; background: var(--control-hover) }
+slider > .track > .fill { height: 4px; border-radius: 2px; background: var(--accent) }
+slider > .thumb {
+    position: absolute; top: 3px; width: 14px; height: 14px; border-radius: 7px;
+    background: white; box-shadow: 0 1px 3px var(--shadow); transition: 90ms
+}
+
+progress { height: 6px; border-radius: 3px; background: var(--control-hover); overflow: hidden }
+progress > .fill { height: 100%; background: var(--accent) }
+
+input {
+    height: 28px; padding: 4px 8px; min-width: 40px; border-radius: var(--radius);
+    background: var(--field); border: 1px solid var(--line);
+    white-space: nowrap; cursor: text; transition: 90ms
+}
+input:hover { border-color: var(--muted) }
+input:focus { border-color: var(--accent) }
+input.invalid { border-color: var(--danger) }
+
+select {
+    height: 28px; padding: 4px 26px 4px 10px; min-width: 60px; border-radius: var(--radius);
+    display: flex; align-items: center; background: var(--control); white-space: nowrap; text-overflow: ellipsis;
+    cursor: pointer; transition: 90ms
+}
+select:hover { background: var(--control-hover) }
+menu {
+    position: absolute; z-index: 1000; padding: 4px; max-height: 320px; overflow: auto;
+    background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: 0 8px 24px var(--shadow)
+}
+option { padding: 5px 10px; border-radius: 4px; white-space: nowrap; cursor: pointer; flex-shrink: 0 }
+option:hover { background: var(--control-hover) }
+option:checked { color: var(--accent-text); background: var(--accent) }
+
+panel {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+    box-shadow: 0 8px 28px var(--shadow); overflow: hidden
+}
+panel > .title { display: flex; align-items: center; gap: 8px; padding: 8px 12px; min-height: 36px; font-weight: bold; white-space: nowrap; flex-shrink: 0 }
+panel.movable > .title { cursor: move }
+root > panel { position: absolute; left: 16px; top: 16px; width: 300px; max-height: 92% }
+panel > .body { padding: 4px 12px 12px 12px; gap: 6px; overflow: auto }
+section { gap: 6px; flex-shrink: 0 }
+section > .header { display: flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; font-weight: bold; white-space: nowrap }
+section > .body { gap: 6px; padding: 0 0 6px 0; flex-shrink: 0 }
+
+tabs { display: flex; flex-direction: column }
+tabs > .bar { display: flex; gap: 2px; border-bottom: 1px solid var(--line); flex-shrink: 0 }
+tabs > .pages { flex: 1; min-height: 0 }
+page { padding: 10px 0; gap: 6px }
+tab { padding: 7px 12px 8px 12px; color: var(--muted); white-space: nowrap; cursor: pointer; border-bottom: 2px solid transparent; transition: 90ms }
+tab:hover { color: var(--text) }
+tab:checked { color: var(--text); border-color: var(--accent) }
+
+plot { height: 64px; min-width: 60px; color: var(--accent) }
+color {
+    height: 28px; padding: 4px 8px; min-width: 60px; border-radius: var(--radius);
+    background: var(--field); border: 1px solid var(--line); cursor: pointer; transition: 90ms
+}
+color:hover { border-color: var(--muted) }
+picker { cursor: crosshair; pointer-events: all }
+
+tooltip {
+    position: absolute; z-index: 2000; padding: 5px 9px; max-width: 320px; pointer-events: none;
+    background: var(--raised); border: 1px solid var(--line); border-radius: 5px;
+    font-size: 0.9em; box-shadow: 0 4px 14px var(--shadow)
+}
+)css");
+    return sheet;
+}
+
+const char* threepp::ui::lightTheme() {
+
+    return R"css(
+:root {
+    --background: #f3f4f6;
+    --surface: rgba(250, 250, 251, 0.96);
+    --raised: #ffffff;
+    --control: #e6e8ec;
+    --control-hover: #d9dce2;
+    --control-active: #cfd3da;
+    --field: #ffffff;
+    --line: rgba(20, 24, 32, 0.14);
+    --text: #1c2027;
+    --muted: #626a76;
+    --accent: #2f74c9;
+    --accent-hover: #3d84db;
+    --shadow: rgba(20, 24, 32, 0.22);
+}
+)css";
+}

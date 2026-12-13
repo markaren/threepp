@@ -1,0 +1,95 @@
+// What a renderer draws of an interface, held against DrawList::rasterize. The
+// GPU and the CPU evaluate the same shapes from two copies of the code
+// (ui_shapes.glsl, DrawList.cpp); this is what keeps the copies the same.
+
+#ifndef THREEPP_TESTS_UI_PARITY_HPP
+#define THREEPP_TESTS_UI_PARITY_HPP
+
+#include "threepp/textures/Texture.hpp"
+#include "threepp/ui/ui.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace ui_parity {
+
+    inline constexpr int kWidth = 320, kHeight = 240;
+    inline constexpr unsigned char kBackground[3]{64, 96, 128};
+
+    // One of everything there is to draw.
+    inline std::unique_ptr<threepp::ui::Document> everything() {
+
+        using namespace threepp;
+        auto doc = std::make_unique<ui::Document>(static_cast<float>(kWidth), static_cast<float>(kHeight));
+        doc->setSize(kWidth, kHeight, 1.25f);
+
+        auto& panel = doc->add<ui::Panel>("Panel \xC3\xA5");
+        panel.setStyle("left: 8px; top: 8px; width: 150px");
+        panel.slider("Value", 3.f, 0.f, 10.f, {});
+        panel.checkbox("On", true, {});
+        panel.select("Mode", 0, {"First", "Second"}, {});
+        panel.button("Press", {}).addClass("primary");
+
+        auto& gradient = doc->add<ui::Element>();
+        gradient.setStyle("position: absolute; left: 170px; top: 10px; width: 70px; height: 40px; border-radius: 4px 12px 20px 0; "
+                          "background: linear-gradient(60deg, #ff8800, rgba(0, 80, 255, 0.4)); border: 2px solid #ffffff; "
+                          "box-shadow: 3px 5px 14px 2px rgba(0, 0, 0, 0.6)");
+        doc->add<ui::Element>().setStyle("position: absolute; left: 170px; top: 64px; width: 30px; height: 30px; border-radius: 50%; background: tomato; opacity: 0.6; box-shadow: 0 0 0 3px white");
+
+        // Two rows of four, and so small that filtering it is most of what shows.
+        std::vector<unsigned char> pixels;
+        for (int i = 0; i < 8; ++i) pixels.insert(pixels.end(), {static_cast<unsigned char>(i * 36), static_cast<unsigned char>(255 - i * 36), static_cast<unsigned char>(i % 2 * 255), 255});
+        auto texture = Texture::create(Image(pixels, 4, 2));
+        texture->generateMipmaps = false;
+        texture->minFilter = Filter::Linear;
+        texture->wrapS = texture->wrapT = TextureWrapping::ClampToEdge;
+        texture->needsUpdate();
+        doc->add<ui::ImageView>(texture).setStyle("position: absolute; left: 208px; top: 60px; width: 40px; height: 30px; border-radius: 6px");
+
+        auto& plot = doc->add<ui::Plot>(20);
+        plot.setStyle("position: absolute; left: 170px; top: 104px; width: 78px; height: 30px");
+        for (int i = 0; i < 20; ++i) plot.push(std::sin(static_cast<float>(i) * 0.7f));
+
+        auto& cut = doc->add<ui::Element>();
+        cut.setStyle("position: absolute; left: 170px; top: 144px; width: 78px; height: 40px; overflow: hidden; border-radius: 14px; background: #202428");
+        cut.add<ui::Drawing>([](ui::Painter& p, const ui::Rect& r) {
+            p.arc({r.x + 24, r.y + 20}, 17, 5, 2.4f, 7.1f, {0.3f, 0.8f, 0.5f, 0.9f});
+            p.line({r.x + 2, r.y + 36}, {r.x + 90, r.y + 3}, 3.f, {1.f, 0.9f, 0.2f});
+            p.line({r.x + 2, r.y + 30}, {r.x + 90, r.y + 1}, 0.4f, {1.f, 1.f, 1.f});
+        }).setStyle("height: 40px");
+
+        doc->update(0.f);
+        doc->update(1.f);// past every transition
+        return doc;
+    }
+
+    struct Difference {
+        int worst{0};
+        int beyond{0};// channels more than 2 levels apart
+    };
+
+    // `rgb` is the renderer's picture, row 0 at the top.
+    inline Difference compare(const threepp::ui::DrawList& list, const std::vector<unsigned char>& rgb) {
+
+        std::vector<unsigned char> expected;
+        for (int i = 0; i < kWidth * kHeight; ++i) expected.insert(expected.end(), {kBackground[0], kBackground[1], kBackground[2], 255});
+        list.rasterize(expected, kWidth, kHeight);
+
+        Difference d;
+        for (int i = 0; i < kWidth * kHeight; ++i) {
+            for (int c = 0; c < 3; ++c) {
+                const int by = std::abs(static_cast<int>(expected[i * 4 + c]) - static_cast<int>(rgb[i * 3 + c]));
+                d.worst = std::max(d.worst, by);
+                d.beyond += by > 2;
+            }
+        }
+        return d;
+    }
+
+}// namespace ui_parity
+
+#endif//THREEPP_TESTS_UI_PARITY_HPP

@@ -153,6 +153,9 @@ namespace threepp::vulkan::impl {
         // pools. Constructed after ctx is available (same constraint as gpuTimings_).
         std::unique_ptr<vulkan::OverlayPass> overlayPass_;
 
+        // The interface (VulkanRenderer::renderUi).
+        std::unique_ptr<vulkan::UiPass> uiPass_;
+
         // Hybrid raster overlay: layer index for opt-in overlay objects
         // (alongside auto-detected wireframe materials + Line/LineSegments).
         // -1 disables layer-based selection.

@@ -1,0 +1,58 @@
+// The interface (threepp/ui) as VulkanRenderer draws it: the same pixels the
+// CPU rasterizer makes of the list, in each of the three ways to get one into
+// the picture: over a scene in the canvas's loop, alone in the loop, and after
+// a render() outside it (headless).
+//
+// Plain exit-code program like VulkanGolden_test; exits 42 (CTest "Skipped")
+// without a Vulkan GPU.
+
+#include "vulkan_test_util.hpp"
+
+#include "../ui/ui_parity.hpp"
+
+#include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/scenes/Scene.hpp"
+
+using namespace threepp;
+using namespace vktest;
+
+int main() {
+
+    auto vk = openHeadlessVulkan(Canvas::Parameters().title("VulkanUi_test").size(ui_parity::kWidth, ui_parity::kHeight).antialiasing(1));
+    if (!vk) return kSkipCode;
+    auto& renderer = *vk.renderer;
+    pinNativeOutput(renderer);
+
+    const auto colour = ui::Rgba(ui_parity::kBackground[0] / 255.f, ui_parity::kBackground[1] / 255.f, ui_parity::kBackground[2] / 255.f).toColor();
+    auto scene = Scene::create();
+    scene->background = colour;
+    renderer.setClearColor(colour);
+    auto camera = PerspectiveCamera::create(60, 4.f / 3.f, 0.1f, 10);
+
+    const auto doc = ui_parity::everything();
+    const auto judge = [&](const char* what) {
+        const auto d = ui_parity::compare(doc->update(0.f), renderer.readRGBPixels());
+        check(d.worst <= 3 && d.beyond < 40, std::string(what) + ": worst channel off by " + std::to_string(d.worst) + ", " + std::to_string(d.beyond) + " off by more than 2");
+    };
+
+    for (int frame = 0; frame < 4; ++frame) {
+        vk.canvas->animateOnce([&] {
+            renderer.render(*scene, *camera);
+            renderer.renderUi(doc->update(0.f));
+            if (frame == 3) judge("over a scene, in the loop");
+        });
+    }
+    vk.canvas->animateOnce([&] {
+        renderer.renderUi(doc->update(0.f));
+        judge("alone, in the loop");
+    });
+    renderer.render(*scene, *camera);
+    renderer.renderUi(doc->update(0.f));
+    judge("after render(), outside the loop");
+    // And a frame after it has its own picture again.
+    renderer.render(*scene, *camera);
+    const auto rgb = renderer.readRGBPixels();
+    check(std::abs(rgb[0] - ui_parity::kBackground[0]) <= 2 && std::abs(rgb[(30 * ui_parity::kWidth + 40) * 3] - ui_parity::kBackground[0]) <= 2, "the next frame starts clean");
+
+    return failures ? 1 : 0;
+}

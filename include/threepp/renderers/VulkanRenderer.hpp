@@ -696,6 +696,12 @@ namespace threepp {
         // (type-erased). Set null to disable.
         void setOverlayCallback(std::function<void(void*)> callback);
 
+        // Inside Canvas::animate it draws into the frame render() has open, or
+        // opens one of its own when nothing was rendered. Outside it, render() has
+        // already finished the frame: on a headless canvas the interface is added
+        // to that picture for the readback to come, in a window it comes too late.
+        void renderUi(const ui::DrawList& list) override;
+
         // Henyey-Greenstein anisotropy for the fog phase function. Clamped to
         // [-0.95, 0.95]. No effect when scene.fog is unset.
         void setFogAnisotropy(float g);

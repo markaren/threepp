@@ -41,6 +41,16 @@ set(publicHeaders
         "threepp/core/Shader.hpp"
         "threepp/core/Uniform.hpp"
 
+        "threepp/ui/Document.hpp"
+        "threepp/ui/DrawList.hpp"
+        "threepp/ui/Element.hpp"
+        "threepp/ui/FontFace.hpp"
+        "threepp/ui/Markup.hpp"
+        "threepp/ui/Style.hpp"
+        "threepp/ui/Surface.hpp"
+        "threepp/ui/ui.hpp"
+        "threepp/ui/Widgets.hpp"
+
         "threepp/cameras/Camera.hpp"
         "threepp/cameras/CubeCamera.hpp"
         "threepp/cameras/PerspectiveCamera.hpp"
@@ -68,6 +78,7 @@ set(publicHeaders
         "threepp/extras/curves/QuadraticBezierCurve3.hpp"
         "threepp/extras/imgui/ImguiContext.hpp"
 
+        "threepp/input/InputLayer.hpp"
         "threepp/input/KeyListener.hpp"
         "threepp/input/MouseListener.hpp"
         "threepp/input/PeripheralsEventSource.hpp"
@@ -333,6 +344,8 @@ set(privateHeaders
         "threepp/renderers/gl/GLMorphTargets.hpp"
         "threepp/renderers/gl/GLObjects.hpp"
         "threepp/renderers/gl/GLOcean.hpp"
+        "threepp/renderers/gl/GLUiPass.hpp"
+        "threepp/ui/Layout.hpp"
         "threepp/renderers/gl/GLParticleField.hpp"
         "threepp/renderers/gl/GLParticleVolumes.hpp"
         "threepp/renderers/gl/GLPMREM.hpp"
@@ -478,6 +491,16 @@ set(sources
         "threepp/animation/KeyframeTrack.cpp"
         "threepp/animation/PropertyBinding.cpp"
         "threepp/animation/PropertyMixer.cpp"
+
+        "threepp/ui/Document.cpp"
+        "threepp/ui/DrawList.cpp"
+        "threepp/ui/Element.cpp"
+        "threepp/ui/FontFace.cpp"
+        "threepp/ui/Layout.cpp"
+        "threepp/ui/Markup.cpp"
+        "threepp/ui/Style.cpp"
+        "threepp/ui/Surface.cpp"
+        "threepp/ui/Widgets.cpp"
 
         "threepp/cameras/Camera.cpp"
         "threepp/cameras/PerspectiveCamera.cpp"
@@ -767,6 +790,7 @@ set(sources
         "threepp/renderers/gl/GLInfo.cpp"
         "threepp/renderers/gl/GLObjects.cpp"
         "threepp/renderers/gl/GLOcean.cpp"
+        "threepp/renderers/gl/GLUiPass.cpp"
         "threepp/renderers/gl/GLParticleField.cpp"
         "threepp/renderers/gl/GLParticleVolumes.cpp"
         "threepp/renderers/gl/GLPMREM.cpp"
@@ -894,6 +918,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/TetSkinningPipeline.hpp"
             "threepp/renderers/vulkan/GpuTimings.hpp"
             "threepp/renderers/vulkan/OverlayPass.hpp"
+            "threepp/renderers/vulkan/UiPass.hpp"
             "threepp/renderers/vulkan/VulkanFrameTypes.hpp"
             # Types split out of the VulkanCoreImpl.hpp Impl header.
             "threepp/renderers/vulkan/VulkanImplCommon.hpp"
@@ -988,6 +1013,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/TetSkinningPipeline.cpp"
             "threepp/renderers/vulkan/GpuTimings.cpp"
             "threepp/renderers/vulkan/OverlayPass.cpp"
+            "threepp/renderers/vulkan/UiPass.cpp"
             "threepp/renderers/vulkan/TaaResolve.cpp"
             "threepp/renderers/vulkan/AutoExposure.cpp"
             "threepp/renderers/vulkan/GbufResolve.cpp"
@@ -1732,6 +1758,9 @@ if (THREEPP_WITH_VULKAN)
     # the ortho overlay pass, after TAA, depth disabled.
     compile_vulkan_shader(threepp "${_vk_shaders}/overlay_sprite.vert" kOverlaySpriteVertSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/overlay_sprite.frag" kOverlaySpriteFragSpv)
+    # The interface (threepp/ui), one instanced quad per primitive.
+    compile_vulkan_shader(threepp "${_vk_shaders}/ui.vert" kUiVertSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/ui.frag" kUiFragSpv)
     # World-space particle billboards (ParticleSprites). The Vulkan backend has no
     # generic ShaderMaterial path, so the particle Mesh is drawn by a dedicated
     # billboard pass in the post-TAA overlay block — depth-tested against the

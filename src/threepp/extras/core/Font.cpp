@@ -39,13 +39,9 @@ namespace {
 
     FontPath createPath(char32_t c, float scale, float offsetX, float offsetY, const Font& data) {
 
-        auto it = data.glyphs.find(c);
-        if (it == data.glyphs.end()) {
-            warnMissing(data, c);
-            it = data.glyphs.find(U'?');
-        }
-        if (it == data.glyphs.end()) return {};
-        const auto& glyph = it->second;
+        const auto* found = data.glyphOrFallback(c);
+        if (!found) return {};
+        const auto& glyph = *found;
 
         ShapePath path;
 
@@ -134,6 +130,14 @@ namespace {
     }
 
 }// namespace
+
+const Font::Glyph* Font::glyphOrFallback(char32_t c) const {
+
+    if (const auto it = glyphs.find(c); it != glyphs.end()) return &it->second;
+    warnMissing(*this, c);
+    const auto it = glyphs.find(U'?');
+    return it != glyphs.end() ? &it->second : nullptr;
+}
 
 float Font::advance(const std::string& text, float size) const {
 

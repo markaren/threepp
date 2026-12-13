@@ -21,6 +21,7 @@ add_subdirectory(objects)
 add_subdirectory(postprocessing)
 add_subdirectory(shaders)
 add_subdirectory(textures)
+add_subdirectory(ui)
 
 if (THREEPP_WITH_VULKAN)
     add_subdirectory(vulkan)

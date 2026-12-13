@@ -119,6 +119,7 @@ display is only required for the on-screen examples.
 | [`examples/research_scenes.py`](https://github.com/markaren/threepp/blob/master/python/examples/research_scenes.py) | The classic rendering-research scenes (Cornell box, Veach MIS, BMW M6, kitchen, ...) as glTF from [gltf-research-scenes](https://github.com/ErfanMo77/gltf-research-scenes), fetched on demand: `--list` reads only the release zip's index, opening a scene pulls just its files out of the remote zip (HTTP byte ranges, CRC-checked) into `~/.cache/threepp/models`, and the viewer starts at each file's reference camera. Pick scenes in the ImGui panel; `--shot out.png` renders headless. |
 | [`examples/vulkan_aovs.py`](https://github.com/markaren/threepp/blob/master/python/examples/vulkan_aovs.py) | Vulkan deferred render → G-buffer AOVs (normals / segmentation / albedo / depth) as numpy. Needs a Vulkan build. |
 | [`examples/vulkan_ocean.py`](https://github.com/markaren/threepp/blob/master/python/examples/vulkan_ocean.py) | The FFT-displaced **`Ocean`** — fancy water (waves, foam, transmission) in one line; orbit around it live. Needs a Vulkan build + display. |
+| [`examples/ui_panel.py`](https://github.com/markaren/threepp/blob/master/python/examples/ui_panel.py) | **`tp.ui`** — a panel bound to a material, a light and an object of your own, a tag that follows the mesh, and a readout written as HTML. `--vulkan`, `--shot out.png`. |
 | [`examples/ui_demo.py`](https://github.com/markaren/threepp/blob/master/python/examples/ui_demo.py) | In-window Dear ImGui control panel (sliders/buttons) driving the scene live, on GL or (`--vulkan`) over the Vulkan deferred renderer. Needs a display. |
 | [`examples/physics_demo.py`](https://github.com/markaren/threepp/blob/master/python/examples/physics_demo.py) | A pile of boxes tumbling onto the floor — `PhysxWorld` rigid bodies driving the scene graph. Needs a PhysX build + display. |
 | [`examples/imu_demo.py`](https://github.com/markaren/threepp/blob/master/python/examples/imu_demo.py) | **Headless IMU** — a box dropped onto the floor with an `Imu` mounted off-CoM; prints the physics-truth table (free fall ~0, at rest ~+9.81). Needs a PhysX build; no display. |
@@ -306,7 +307,13 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   `line.set(xs, ys)` for numpy arrays, and `plots.render(renderer)` after
   `renderer.render(...)` each frame. With `VulkanRenderer` both calls go inside
   `canvas.animate` / `canvas.animate_once`.
-- **In-window UI**: `ImguiContext` + the `threepp.imgui` submodule — Dear ImGui
+- **User interface**: `tp.ui`, native and styled with CSS. `ui = tp.ui.Document(canvas)`,
+  `panel = ui.add(tp.ui.Panel("Vehicle"))`, `panel.slider("Speed", vehicle, "speed", 0, 10)`
+  binds a control to an attribute, and `ui.render(renderer)` after `renderer.render(...)` draws it,
+  on both renderers. Also HTML (`ui.load`), tags that follow an object (`ui.anchor`) and panels that
+  stand in the scene (`tp.ui.Surface`). The guide is
+  [doc/ui.md](https://github.com/markaren/threepp/blob/master/doc/ui.md).
+- **Dear ImGui**: `ImguiContext` + the `threepp.imgui` submodule — Dear ImGui
   immediate-mode widgets (window/text/button/slider/checkbox/color/combo/…) for
   control panels. Works on **both** the GL and Vulkan renderers (`tp.HAS_IMGUI`).
 - **3D Gaussian Splatting**: `SplatLoader.load_ply()` reads the `.ply` files
@@ -486,6 +493,7 @@ native module's own structure:
 threepp/py.typed                 # PEP 561 marker (makes the types count once installed)
 threepp/threepp/__init__.pyi     # the threepp.threepp extension module
 threepp/threepp/imgui.pyi        # the threepp.threepp.imgui submodule
+threepp/threepp/ui.pyi           # the threepp.threepp.ui submodule
 threepp/threepp/editor.pyi       # the threepp.threepp.editor submodule — HAND-MAINTAINED
 ```
 
