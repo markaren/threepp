@@ -118,6 +118,13 @@
 #include <thread>
 #include <vector>
 
+// Each returns the callback that was installed.
+extern "C" void (*glfwSetCursorPosCallback(void*, void (*)(void*, double, double)))(void*, double, double);
+extern "C" void (*glfwSetMouseButtonCallback(void*, void (*)(void*, int, int, int)))(void*, int, int, int);
+extern "C" void (*glfwSetScrollCallback(void*, void (*)(void*, double, double)))(void*, double, double);
+extern "C" void (*glfwSetKeyCallback(void*, void (*)(void*, int, int, int, int)))(void*, int, int, int, int);
+extern "C" void (*glfwSetCharCallback(void*, void (*)(void*, unsigned int)))(void*, unsigned int);
+
 using namespace threepp;
 using namespace threepp::editor;
 
@@ -128,6 +135,37 @@ namespace {
     // matches against these names, the unmatched-filter error prints them, and
     // section() in runSelfTest refuses a name that is not here — so the table
     // cannot rot out from under the filter.
+    // The window's own input callbacks, for the pass that has to come in by them.
+    // The editor does not see GLFW's header (see EditorApp.cpp).
+    struct WindowInput {
+
+        using Cursor = void (*)(void*, double, double);
+        using Button = void (*)(void*, int, int, int);
+        using Key = void (*)(void*, int, int, int, int);
+        using Char = void (*)(void*, unsigned int);
+
+        void* window;
+        Cursor cursor;
+        Button button;
+        Cursor scroll;
+        Key key;
+        Char character;
+
+        explicit WindowInput(void* w): window(w) {
+            // Taken out and put back: there is no way to only ask.
+            cursor = glfwSetCursorPosCallback(w, nullptr);
+            glfwSetCursorPosCallback(w, cursor);
+            button = glfwSetMouseButtonCallback(w, nullptr);
+            glfwSetMouseButtonCallback(w, button);
+            scroll = glfwSetScrollCallback(w, nullptr);
+            glfwSetScrollCallback(w, scroll);
+            key = glfwSetKeyCallback(w, nullptr);
+            glfwSetKeyCallback(w, key);
+            character = glfwSetCharCallback(w, nullptr);
+            glfwSetCharCallback(w, character);
+        }
+    };
+
     constexpr const char* kSelfTestSections[] = {
             "boot",
             "undo",
@@ -3073,6 +3111,43 @@ int EditorApp::runSelfTest() {
         check(cameraHelper_ == nullptr, "deleting the camera drops the frustum helper");
         commands_.undo();// leave the scene as we found it
         step();
+
+        // All of the dropdown can be pressed. The handle that the bottom panel is
+        // resized by lies along the dock's upper edge, and used to hang down over
+        // the upper half of it.
+        {
+            newScene();
+            auto added = ObjectFactory::createCamera(document_.scene());
+            addObject(added, document_.scene(), "Add Camera");
+            step(4);
+
+            const WindowInput input(canvas_.windowPtr());
+            const auto& style = ImGui::GetStyle();
+            const float left = preview_.x + 6.f * contentScale_ + style.WindowPadding.x;
+            const float top = preview_.y + 6.f * contentScale_ + style.WindowPadding.y;
+            const float height = ImGui::GetFrameHeight();
+            int opened = 0, rows = 0;
+            for (float y = top + 1.f; y < top + height - 1.f; y += 2.f) {
+                ++rows;
+                input.cursor(input.window, left + 20.f * contentScale_, y);
+                step(3);
+                input.button(input.window, 0, 1, 0);
+                step(2);
+                input.button(input.window, 0, 0, 0);
+                step(2);
+                if (!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) continue;
+                ++opened;
+                // Elsewhere, to close it.
+                input.cursor(input.window, static_cast<float>(canvas_.size().width()) * 0.5f, static_cast<float>(canvas_.size().height()) - 60.f * contentScale_);
+                step(2);
+                input.button(input.window, 0, 1, 0);
+                step(2);
+                input.button(input.window, 0, 0, 0);
+                step(2);
+            }
+            std::cout << "[selftest] the dropdown opened at " << opened << " of " << rows << " heights" << std::endl;
+            check(preview_.visible && rows > 5 && opened == rows, "the dock's camera dropdown opens wherever it is pressed");
+        }
     }
 
     // Every light kind carries its own icon, and each is a separate SVG. One

@@ -2127,6 +2127,10 @@ void EditorApp::drawSplitterStrip(const char* id, float x, float top, float widt
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.f, 0.f, 0.f, 0.f});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+    // ImGui makes no window smaller than 32 by 32 unless told that it may. The
+    // rest of the strip, unseen, took the presses of what it hung over: the upper
+    // half of the camera dock's dropdown, and the viewport beside the panels.
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, {1.f, 1.f});
 
     if (ImGui::Begin(id, nullptr, layout::barFlags)) {
 
@@ -2155,7 +2159,7 @@ void EditorApp::drawSplitterStrip(const char* id, float x, float top, float widt
     }
     ImGui::End();
 
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
     ImGui::PopStyleColor();
 }
 
