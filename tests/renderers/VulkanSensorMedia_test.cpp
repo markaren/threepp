@@ -12,6 +12,9 @@
 //   * the height fog (setHeightFog) takes a beam as Beer-Lambert says for its
 //     exponential profile; it was not there at all, and scene.fog under it
 //     was taken as uniform;
+//   * what a medium sends back falls with the square of its distance, as what
+//     a surface does; it did not fall at all, and a light haze 30 m away
+//     came back at full strength;
 //   * the event camera's own shading goes by the surface's normal; it took the
 //     stored one, which is packed into [0, 1], and so never faces away from a
 //     light on the positive side of an axis.
@@ -32,6 +35,7 @@
 #include "threepp/scenes/Scene.hpp"
 #include "vulkan_test_util.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <random>
@@ -275,6 +279,49 @@ TEST_CASE("Lidar: the height fog takes a beam as its profile says") {
             break;
         }
     }
+}
+
+TEST_CASE("Lidar: what the fog sends back falls with the square of its distance") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+
+    rig.wall(-60.f);
+    rig.scene.add(AmbientLight::create());
+    rig.gpu.renderer->setFogAnisotropy(0.f);
+
+    const double sigma = 0.05;
+    SECTION("scene fog") {
+        rig.scene.fog = FogExp2(Color(1.f, 1.f, 1.f), static_cast<float>(sigma));
+    }
+    SECTION("height fog") {
+        VulkanRenderer::HeightFogSettings fog;
+        fog.density = static_cast<float>(sigma);
+        fog.baseY = 10.f;// the beams are all under it
+        fog.noiseAmount = 0.f;
+        rig.gpu.renderer->setHeightFog(fog);
+    }
+    rig.frames(4);
+
+    LidarParams params;
+    params.detectorThreshold = 0.f;
+    params.atmosphericExtinction = 0.01f;
+    const auto returns = rig.scan(std::vector<LidarBeam>(2000, LidarBeam{Vector3(0, 0, 0), Vector3(0, 0, -1)}), params);
+
+    constexpr double pi = 3.14159265358979323846;
+    size_t n = 0;
+    double worst = 0;
+    for (const auto& r : returns) {
+        if (r.returnNo != 1 || r.returnKind != 1) continue;
+        // white, scattering evenly; 1 is a white wall at the reference range
+        const double d = r.distance;
+        const double want = std::min(1.0, 1.0 / (4 * pi) * std::exp(-(sigma + 2 * 0.01) * d) / (d * d) *
+                                                  pi * params.referenceRange * params.referenceRange);
+        worst = std::max(worst, std::abs(r.intensity - want) / want);
+        ++n;
+    }
+    CHECK(n > 1500);
+    CHECK(worst < 0.01);
 }
 
 TEST_CASE("Event camera: a light from behind a surface does not light it") {

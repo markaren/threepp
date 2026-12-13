@@ -506,8 +506,14 @@ void main() {
             const float pdAtten   = pdActive
                     ? exp(-pdOpticalDepth(rayOrigin, rayDir, volS))
                     : 1.0;
+            // The same law of range as for a surface (lidar.rchit): what the
+            // medium sends back spreads over r^2 as well, and crosses the
+            // atmospheric extinction both ways.
+            const float volRange = totalRange + volS;
+            const float rangeLaw = exp(-2.0 * max(0.0, pc.atmosphericExtinction) * volRange)
+                    / max(volRange * volRange, 1.0e-6);
             const float fogI = clamp(
-                    pc.laserPower * throughput * volAlbedo * volBack
+                    pc.laserPower * throughput * volAlbedo * volBack * rangeLaw
                     * homAtten * pc.invReferenceIntensity * pdAtten,
                     0.0, 1.0);
             // The blind zone gates fog returns too — the detector is what
