@@ -282,12 +282,18 @@ Size Layout::flex(Element& e, Room w, Room h, bool commit, float x, float y) {
 
         const float wanted = lineLength(line, false);
         const bool grow = mainRoom.mode == Room::Exact && wanted < mainRoom.size;
-        const bool shrink = mainRoom.mode != Room::Free && wanted > mainRoom.size && !scrolls;
+        const bool shrink = mainRoom.mode != Room::Free && wanted > mainRoom.size;
+        // What is in a column that scrolls keeps its height, except for what scrolls by
+        // itself: a list in a panel has the room there is, and not that of all its rows.
+        const auto firm = [&](const Element& e) {
+            const auto& cl = e.style_.layout;
+            return scrolls && !(cl.overflow == Overflow::Scroll && cl.height.isAuto() && cl.basis.isAuto());
+        };
         if (grow || shrink) {
             for (size_t i = line.begin; i < line.end; ++i) {
                 auto& it = items[i];
                 const float factor = grow ? it.element->style_.layout.grow : it.element->style_.layout.shrink;
-                it.frozen = factor <= 0.f || (grow ? it.base > it.main : it.base < it.main);
+                it.frozen = factor <= 0.f || (grow ? it.base > it.main : it.base < it.main) || (shrink && firm(*it.element));
             }
             while (true) {
                 float space = mainRoom.size, factors = 0.f;

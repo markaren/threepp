@@ -417,10 +417,12 @@ void Element::scrollTo(float offset, bool smooth) {
 void Element::scrollIntoView() {
     for (Element* up = parent_; up; up = up->parent_) {
         if (up->style_.layout.overflow != Overflow::Scroll) continue;
-        const float top = box_.y - up->box_.y - up->pad_[0] + up->scroll_;
+        const float top = box_.y - up->box_.y - up->pad_[0] + up->scroll_, bottom = top + box_.h;
         const float room = up->box_.h - up->pad_[0] - up->pad_[2];
-        if (top < up->scroll_) up->scrollTo(top);
-        else if (top + box_.h > up->scroll_ + room) up->scrollTo(top + box_.h - room);
+        const bool above = top < up->scroll_, below = bottom > up->scroll_ + room;
+        if (above == below) return;// all of it is seen, or all that is seen is of it
+        // The shorter way, and of what is too tall the nearer end.
+        up->scrollTo(above == (box_.h <= room) ? top : bottom - room);
         return;
     }
 }

@@ -1763,6 +1763,38 @@ int EditorApp::runSelfTest() {
         step(3);
         check(rowOf("Box").x > 0, "Stop puts the authored scene back in the tree");
 
+        // More than there is room for. A press gives the tree the keyboard, and what
+        // gets that is brought into view: the tree is, whatever it is scrolled to.
+        for (int i = 0; i < 150; ++i) {
+            auto thing = Group::create();
+            thing->name = "Thing " + std::to_string(i);
+            document_.scene().add(thing);
+        }
+        step(3);
+        const auto list = hierarchyTree_->bounds();
+        check(hierarchyTree_->count() > 150 && hierarchyTree_->children().size() < 60, "of a long tree only the rows that are seen exist");
+        int moved = 0, missed = 0;
+        for (int i = 0; i < 12; ++i) {
+            hierarchyTree_->scrollTo(static_cast<float>(i) * 230.f);
+            selectObject(nullptr);
+            native_->focus(nullptr);
+            step(3);
+            const float before = hierarchyTree_->scrollOffset();
+            pointer(list.center().x * scale, (list.y + list.h * (0.1f + 0.07f * static_cast<float>(i))) * scale);
+            button(0, true);
+            button(0, false);
+            moved += std::abs(hierarchyTree_->scrollOffset() - before) > 0.5f || hierarchyPanel_->body().scrollOffset() != 0.f;
+            missed += selection_.empty();
+        }
+        check(moved == 0 && missed == 0, "a press on a row selects it, and the tree stays where it is");
+        hierarchyTree_->scrollTo(1500.f);
+        step(3);
+        scrollTo_ = document_.scene().getObjectByName("Box");
+        step(6);
+        check(hierarchyTree_->scrollOffset() < 100.f && rowOf("Box").x > 0, "what is picked in the viewport is scrolled to");
+        newScene();
+        step(3);
+
         selectObject(nullptr);
         pointer(static_cast<float>(canvas_.size().width()) * 0.5f, static_cast<float>(canvas_.size().height()) * 0.4f);
         step(2);

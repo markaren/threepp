@@ -632,6 +632,43 @@ TEST_CASE("a tree shows what is there, and is walked with the pointer and the ke
     CHECK_FALSE(tree.reveal(999));
 }
 
+TEST_CASE("a tree in a panel has the panel's room, and a press in it leaves it where it is") {
+
+    ui::Document doc(400, 400);
+    auto& panel = doc.add<ui::Panel>("Scene");
+    panel.setStyle("left: 0; top: 0; width: 200px; height: 300px");
+    auto& note = panel.body().add<ui::Element>();
+    note.setStyle("height: 40px");
+    auto& tree = panel.body().add<ui::Tree>();
+    tree.setRowHeight(20.f);
+    tree.setChildren([](ui::Tree::Id id) {
+        std::vector<ui::Tree::Id> ids;
+        for (int i = 1; id == 0 && i <= 500; ++i) ids.push_back(i);
+        return ids;
+    });
+    tree.setRow([](ui::Tree::Id id, ui::Tree::Row& row) { row.text = std::to_string(id); });
+    ui::Tree::Id selected = 0;
+    tree.onSelect([&](ui::Tree::Id id) { selected = id; });
+    settle(doc);
+
+    CHECK(note.bounds().h == Approx(40));
+    CHECK(tree.bounds().h < 260.f);
+    CHECK(tree.bounds().bottom() <= panel.bounds().bottom());
+    CHECK(tree.children().size() < 30);// of 500 rows
+
+    for (const float to : {0.f, 1234.f, 9000.f, 10000.f}) {
+        tree.scrollTo(to);
+        doc.focus(nullptr);
+        settle(doc);
+        const float before = tree.scrollOffset();
+        click(doc, Vector2(60.f, tree.bounds().y + 90.f));
+        CHECK(selected == static_cast<ui::Tree::Id>((before + 90.f) / 20.f) + 1);
+        CHECK(tree.scrollOffset() == Approx(before));
+        CHECK(panel.body().scrollOffset() == 0.f);
+        CHECK(doc.focused() == &tree);
+    }
+}
+
 TEST_CASE("things in a tree are renamed in their place") {
 
     ui::Document doc(300, 400);

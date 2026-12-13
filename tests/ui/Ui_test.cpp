@@ -656,6 +656,29 @@ TEST_CASE("a select opens a menu and closes it again") {
     CHECK(mode == 2);
 }
 
+TEST_CASE("what is taller than its view is not scrolled while it fills it") {
+
+    ui::Document doc(200, 200);
+    auto& view = doc.add<ui::Element>();
+    view.setStyle("height: 100px; overflow: auto; display: flex; flex-direction: column");
+    view.add<ui::Element>().setStyle("height: 50px; flex-shrink: 0");
+    auto& tall = view.add<ui::Element>();
+    tall.setStyle("height: 400px; flex-shrink: 0");
+    view.add<ui::Element>().setStyle("height: 150px; flex-shrink: 0");
+    doc.update(0.f);
+    const auto from = [&](float scroll) {
+        view.scrollTo(scroll);
+        doc.update(0.f);
+        tall.scrollIntoView();
+        doc.update(0.f);
+        return view.scrollOffset();
+    };
+    CHECK(from(200.f) == 200.f);
+    CHECK(from(50.f) == 50.f);
+    CHECK(from(0.f) == 50.f);   // its top comes up
+    CHECK(from(500.f) == 350.f);// and its end down
+}
+
 TEST_CASE("the wheel scrolls what is under it, and the scroll ends at the end") {
 
     ui::Document doc(400, 300);
