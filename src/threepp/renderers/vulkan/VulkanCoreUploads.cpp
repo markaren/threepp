@@ -153,7 +153,29 @@ namespace threepp {
         // than typical solver residual, looser than visible motion.
         // Tune up if your physics still wobbles; tune down if real slow
         // motion gets frozen.
+        //
+        // The rotation part holds for a matrix of scale 1. Geometry in
+        // millimetres scaled to metres has elements of 0.001, which a turn of
+        // a tenth of a radian changes by less than that, while its points,
+        // thousands of units from their origin, move by centimetres. So where
+        // the geometry reaches further than one unit (its span's `reach`) the
+        // change is weighed by that reach, up to one over the scale: the
+        // mesh settles exactly when the same mesh modelled in metres does.
         constexpr float kSettledEps = 1e-4f;
+        const auto turned = [](const float* cur, const float* prev, float reach) {
+            float most = 0.f, scaleSq = 0.f;
+            for (int c = 0; c < 12; c += 4) {
+                for (int e = c; e < c + 3; ++e) most = std::max(most, std::abs(cur[e] - prev[e]));
+                scaleSq = std::max(scaleSq, cur[c] * cur[c] + cur[c + 1] * cur[c + 1] + cur[c + 2] * cur[c + 2]);
+            }
+            if (reach * reach * scaleSq > 1.f) reach = 1.f / std::sqrt(scaleSq);
+            return most * reach;
+        };
+        // How far a span's geometry reaches from its origin, in its own units.
+        const auto reachOf = [](const EntrySpan& sp) {
+            const float* c = sp.localCenter;
+            return std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) + sp.localRadius;
+        };
 
         static constexpr float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0,
                                                 0, 0, 1, 0, 0, 0, 0, 1};
@@ -168,7 +190,7 @@ namespace threepp {
         //
         // The blocks of entries [begin, end) of one span, and what they were
         // left as.
-        const auto motionRows = [&](bool stopped, uint32_t begin, uint32_t end) {
+        const auto motionRows = [&](bool stopped, float reach, uint32_t begin, uint32_t end) {
             MotionFound found;
             if (stopped) {
                 // Span stopped moving: collapse its blocks back to
@@ -206,7 +228,7 @@ namespace threepp {
                     const float d = std::abs(cur[e] - prev[e]);
                     if (d > maxDelta) maxDelta = d;
                 }
-                if (maxDelta < kSettledEps) {
+                if (maxDelta < kSettledEps && (reach <= 1.f || turned(cur, prev, reach) < kSettledEps)) {
                     // Settled: motion identity, prev stays anchored.
                     if (std::memcmp(dst, kIdentity, 64) != 0) {
                         std::memcpy(dst, kIdentity, 64);
@@ -306,7 +328,7 @@ namespace threepp {
                 motionRows_.add(b - a);
                 continue;
             }
-            const MotionFound found = motionRows(!sp.movedThisFrame, sp.first + a, sp.first + b);
+            const MotionFound found = motionRows(!sp.movedThisFrame, reachOf(sp), sp.first + a, sp.first + b);
             keep(sp, found);
             if (!found.changed) continue;
             // Joined to the range before it when that one is done too and ends here.
@@ -326,7 +348,7 @@ namespace threepp {
             runs.clear();
             motionRows_.forRuns(chunk, chunks, [&](size_t k, uint32_t lo, uint32_t hi) {
                 const MotionJob& job = motionJobs_[k];
-                runs.push_back({k, motionRows(!job.span->movedThisFrame, job.first + lo, job.first + hi)});
+                runs.push_back({k, motionRows(!job.span->movedThisFrame, reachOf(*job.span), job.first + lo, job.first + hi)});
             });
         });
 

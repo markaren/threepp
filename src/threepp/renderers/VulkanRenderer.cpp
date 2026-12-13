@@ -339,6 +339,7 @@ namespace threepp {
                 view().deferredShade_->recordRtao(c, f, regionRenderExt_.width, regionRenderExt_.height,
                                                   sampleIndex,
                                                   /*cutoutTest=*/!indirectOpaqueCutouts_,
+                                                  view().deferredCamDeltaLen_,
                                                   view().secondary ? 0.f : vgeoRayLiftPx_);
                 gpuTimings_->end(c, TP_Rtao, f);
             });

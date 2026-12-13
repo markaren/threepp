@@ -20,12 +20,13 @@
 //     A double-sided surface is compared either way round: the raster turns its
 //     normal to the viewer, so on cutout foliage the sign flips from frame to
 //     frame;
-//   - it is the same object (ids .y, stable across the draw list), wherever the
-//     two could have moved against each other: that texel's object was moving, or
-//     the camera has travelled. The depth test is relative, so it passes a car
-//     over the road behind it or a foot over a floor; the id does not. At rest a
-//     neighbouring object is let through, so the seams between terrain tiles keep
-//     their history.
+//   - it is the same object (ids .y, stable across the draw list) and lies on
+//     this surface's own plane (surface_plane.glsl), wherever the two could have
+//     moved against each other: that texel's object was moving, or the camera has
+//     travelled. The depth test is relative, so it passes a car over the road
+//     behind it or a foot over a floor; the id does not. The plane tells one
+//     instance of a mesh from the next. At rest a neighbouring object is let
+//     through, so the seams between terrain tiles keep their history.
 // Last frame's sky holds no surface.
 //
 // Where the 2x2 holds none of it, the nearest match in the 3x3 stands in for the
@@ -38,6 +39,8 @@
 
 #ifndef THREEPP_SURFACE_HISTORY_GLSL
 #define THREEPP_SURFACE_HISTORY_GLSL
+
+#include "surface_plane.glsl"// onSurfacePlane, viewPointAt
 
 const uint kHistWide   = 0u;// shifts into SurfHistory::taps
 const uint kHistNarrow = 4u;
@@ -53,19 +56,17 @@ struct SurfHistory {
 
 SurfHistory noSurfHistory() { return SurfHistory(0u, 0u, 0u, 0.0); }
 
-float histViewZ(vec2 ndc, float depth) {
-    const vec4 h = cam.projInverse * vec4(ndc, depth, 1.0);
-    return h.z / h.w;
-}
-
 // Does last frame's texel tp hold the surface? 0 no, 1 within the wide cone,
 // 3 within the narrow one too.
-uint histSameSurface(ivec2 tp, vec3 N, uvec4 ids, vec2 prevNdc, float surfZ) {
+// P: where the surface was, in view space.
+uint histSameSurface(ivec2 tp, vec3 N, uvec4 ids, vec3 P) {
     const uvec4 pid = texelFetch(gbufIdsPrevTex, tp, 0);
     if (pid.x == 0u) return 0u;
-    if (pid.y != ids.y && (ifMoving(pid.z) || pc.camDelta > 0.001)) return 0u;
-    const float texZ = histViewZ(prevNdc, texelFetch(gbufDepthPrevTex, tp, 0).x);
-    if (!(abs(surfZ - texZ) <= 0.1 * max(abs(surfZ), 1e-3))) return 0u;
+    const vec2 tuv = (vec2(tp) + 0.5) / vec2(float(pc.width), float(pc.height));
+    const vec3 T   = viewPointAt(vec2(tuv.x * 2.0 - 1.0, 1.0 - tuv.y * 2.0), texelFetch(gbufDepthPrevTex, tp, 0).x);
+    if (!(abs(P.z - T.z) <= 0.1 * max(abs(P.z), 1e-3))) return 0u;
+    if ((ifMoving(pid.z) || pc.camDelta > 0.001) &&
+        (pid.y != ids.y || !onSurfacePlane(T, P, N * mat3(cam.viewInverse)))) return 0u;
     const vec3 pn = texelFetch(gbufNormalPrevTex, tp, 0).xyz * 2.0 - 1.0;
     if (dot(pn, pn) < 1e-6) return 0u;
     float nd = dot(N, normalize(pn));
@@ -85,7 +86,7 @@ SurfHistory surfaceHistory(vec2 uv, vec3 N, uvec4 ids) {
     if (!(all(greaterThanEqual(prevUv, vec2(0.0))) && all(lessThanEqual(prevUv, vec2(1.0))))) return h;
 
     const ivec2 mx    = ivec2(int(pc.width), int(pc.height)) - 1;
-    const float surfZ = histViewZ(prevNdc, motionPrevDepth(mot));
+    const vec3  P     = viewPointAt(prevNdc, motionPrevDepth(mot));
     vec2        pos   = prevUv * vec2(mx + 1) - 0.5;
     // On a texel to within what a filtering unit resolves is on it: a still
     // pixel reads its own history alone, unchanged by rounding.
@@ -98,7 +99,7 @@ SurfHistory surfaceHistory(vec2 uv, vec3 N, uvec4 ids) {
     for (int i = 0; i < 4; ++i) {
         const ivec2 o = ivec2(i & 1, i >> 1);
         if ((o.x == 1 && f.x <= 0.0) || (o.y == 1 && f.y <= 0.0)) continue;// no weight
-        const uint s = histSameSurface(clamp(base + o, ivec2(0), mx), N, ids, prevNdc, surfZ);
+        const uint s = histSameSurface(clamp(base + o, ivec2(0), mx), N, ids, P);
         taps |= ((s & 1u) << (kHistWide + uint(i))) | ((s >> 1u) << (kHistNarrow + uint(i)));
     }
     if (taps != 0u) {
@@ -113,7 +114,7 @@ SurfHistory surfaceHistory(vec2 uv, vec3 N, uvec4 ids) {
         const ivec2 tp = clamp(mid + ivec2(i % 3, i / 3) - 1, ivec2(0), mx);
         const vec2  d  = vec2(tp) - pos;
         const float d2 = dot(d, d);
-        if (d2 >= best || histSameSurface(tp, N, ids, prevNdc, surfZ) == 0u) continue;
+        if (d2 >= best || histSameSurface(tp, N, ids, P) == 0u) continue;
         best    = d2;
         h.texel = uint(tp.x + 1) | (uint(tp.y + 1) << 16u);
         h.taps  = (1u << kHistWide) | kHistFar;
