@@ -1267,8 +1267,8 @@ OverlayPass::ensureSpriteGeometryUploaded(const BufferGeometry* geom) {
     // (a uv animation calls needsUpdate() on whichever of them it wrote through).
     unsigned int version = 0;
     if (posIB && idxAttr) {
-        version = posIB->version + posIB->data->version + idxAttr->version;
-        if (const auto* uvAttr = geom->getAttribute<float>("uv")) version += uvAttr->version;
+        version = posIB->revision() + posIB->data->revision() + idxAttr->revision();
+        if (const auto* uvAttr = geom->getAttribute<float>("uv")) version += uvAttr->revision();
     }
     auto it = spriteGeomCache_.find(geom);
     if (it != spriteGeomCache_.end() && (it->second.geomId != geom->id || it->second.version != version)) {
@@ -1338,10 +1338,10 @@ OverlayPass::ensureLineGeometryUploaded(const BufferGeometry* geom) {
     // unlit pipeline instead of shading with garbage normals.
     const auto* nrmAttr = geom->getAttribute<float>("normal");
 
-    const uint32_t posVer = posAttr->version;
-    const uint32_t idxVer = (idxAttr && idxAttr->count() > 0) ? idxAttr->version : 0u;
-    const uint32_t colVer = (colAttr && colAttr->count() > 0) ? colAttr->version : 0u;
-    const uint32_t nrmVer = (nrmAttr && nrmAttr->count() > 0) ? nrmAttr->version : 0u;
+    const uint32_t posVer = posAttr->revision();
+    const uint32_t idxVer = (idxAttr && idxAttr->count() > 0) ? idxAttr->revision() : 0u;
+    const uint32_t colVer = (colAttr && colAttr->count() > 0) ? colAttr->revision() : 0u;
+    const uint32_t nrmVer = (nrmAttr && nrmAttr->count() > 0) ? nrmAttr->revision() : 0u;
 
     auto upToDate = [&](const LineRec& rec) {
         return rec.vertex.handle != VK_NULL_HANDLE &&
@@ -2002,6 +2002,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
                     pc.nrm[c * 4 + 2] = nrm.elements[c * 3 + 2];
                     pc.nrm[c * 4 + 3] = 0.f;
                 }
+                pc.nrm[3] = md.world.determinant() < 0.f ? -1.f : 0.f;// mirrored: the winding is turned round
                 pc.color[0] = md.color.r;
                 pc.color[1] = md.color.g;
                 pc.color[2] = md.color.b;

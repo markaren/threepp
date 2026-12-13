@@ -31,6 +31,26 @@ def test_render_draws_something(renderer, lit_scene):
     assert g > r + 30 and b > r + 30, "the sphere lost its green-blue albedo"
 
 
+def test_scene_override_material_is_drawn(renderer):
+    scene = tp.Scene()
+    red = tp.MeshBasicMaterial()
+    red.color = 0xff0000
+    scene.add(tp.Mesh(tp.SphereGeometry(1.0), red))
+
+    def centre():
+        renderer.render(scene, _camera())
+        return renderer.read_pixels()[75, 100].tolist()
+
+    assert centre()[:2] == [255, 0]
+    green = tp.MeshBasicMaterial()
+    green.color = 0x00ff00
+    scene.override_material = green
+    del green
+    assert centre()[:2] == [0, 255]
+    scene.override_material = None
+    assert centre()[:2] == [255, 0]
+
+
 def test_clear_color_affects_background(renderer):
     scene = tp.Scene()
     renderer.set_clear_color(0x000000)

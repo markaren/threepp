@@ -79,6 +79,7 @@
 #include "threepp/splats/SplatLod.hpp"
 #include "threepp/renderers/GLRenderer.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/utils/PathText.hpp"
 #ifdef THREEPP_WITH_VULKAN
 #include "threepp/renderers/VulkanRenderer.hpp"
 #endif
@@ -1727,8 +1728,8 @@ void EditorApp::unlinkSelectedAsset() {
     auto* target = selected;
     commands_.execute(makeProperty<std::string>(
             "Unlink Asset", "assetSource:" + selected->uuid,
-            [target](const std::string& value) { setAssetSource(*target, value); },
-            source.generic_string(), std::string{}));
+            [target](const std::string& value) { setAssetSource(*target, utils::pathFromUtf8(value)); },
+            utils::pathToUtf8(source), std::string{}));
     document_.setDirty(true);
 
     log("unlinked " + (selected->name.empty() ? selected->type() : selected->name) +
@@ -1915,7 +1916,7 @@ void EditorApp::pollImports(float dt) {
     if (auto* robot = group->as<Robot>()) {
         dof = robot->numDOF();
         RobotConfig config;
-        config.urdf = path.string();
+        config.urdf = utils::pathToUtf8(path);
         config.joints = robot->jointValues();
         // Whatever the arg prompt collected. Without this the file is only half
         // the answer, and every later rebuild would expand it differently.
@@ -2379,9 +2380,9 @@ void EditorApp::assignScript(Object3D& object, const std::filesystem::path& path
 
     ScriptConfig after;
     if (!path.empty()) {
-        // Store forward slashes: a saved document should not read differently
-        // depending on which platform wrote it.
-        auto text = path.generic_string();
+        // Document text (UTF-8, forward slashes): a saved document should not
+        // read differently depending on which platform wrote it.
+        auto text = utils::pathToUtf8(path);
         after.path = text;
         // Re-attaching the same file keeps whatever the user had dialled in;
         // a different file starts clean, since its parameters are its own.
@@ -2414,9 +2415,8 @@ void EditorApp::assignSound(Object3D& object, const std::filesystem::path& path)
     // A file dropped on an object that was not a sound yet makes it one, at the
     // defaults — the alternative is a file key nothing ever reads.
     if (!after.config) after.config = SoundConfig{};
-    // Forward slashes, like the script reference: a saved document should not
-    // read differently depending on which platform wrote it.
-    after.file = path.empty() ? std::string{} : path.generic_string();
+    // Document text, like the script reference.
+    after.file = utils::pathToUtf8(path);
 
     // A new file is a new sound; an audition still playing the old one would
     // be lying about what the button says.
@@ -2489,7 +2489,7 @@ const scripting::Inspection& EditorApp::inspectScript(const std::string& path) {
     // picked up on the next inspector frame — the same expectation Play sets.
     std::filesystem::file_time_type stamp{};
     std::error_code ec;
-    const auto written = std::filesystem::last_write_time(path, ec);
+    const auto written = std::filesystem::last_write_time(utils::pathFromUtf8(path), ec);
     if (!ec) stamp = written;
 
     auto it = scriptInspections_.find(path);
@@ -2497,7 +2497,7 @@ const scripting::Inspection& EditorApp::inspectScript(const std::string& path) {
 
     CachedInspection entry;
     entry.stamp = stamp;
-    entry.inspection = scripting::inspect(path);
+    entry.inspection = scripting::inspect(utils::pathFromUtf8(path));
     return (scriptInspections_[path] = std::move(entry)).inspection;
 }
 #endif

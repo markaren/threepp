@@ -120,7 +120,7 @@ vec3 shadeProxy(ivec2 pix) {
     // shifts so 0 means "no surface / sky" in the gbuf).
     if (instCustomIdx > 0u) {
         const uint instId = instCustomIdx - 1u;
-        const vec3 normal = normalize(texelFetch(gbufNormal, srcPix, 0).xyz);
+        const vec3 normal = normalize(texelFetch(gbufNormal, srcPix, 0).xyz * 2.0 - 1.0);// gbuffer.frag's packing
         // The material's table record with the entry's instance colour on
         // the albedo (deferred_shade_00_common's entryMat).
         const uint g0 = instId * kGeomDescWords;

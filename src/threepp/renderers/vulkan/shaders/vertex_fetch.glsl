@@ -1,7 +1,8 @@
 // Vertex attributes pulled by device address for the bindless G-buffer
-// vertex stages (gbuffer_indirect.vert, particlefield_gbuf.vert), honouring
-// DrawInfo.packedAttrs (kPacked*, vulkan_shared.h): oct-snorm16 normals, unorm16
-// uvs, unorm8 colours. Until 2026-10-10 both stages carried their own copies.
+// vertex stages (gbuffer_indirect.vert, particlefield_gbuf.vert,
+// shadow_depth.vert), honouring DrawInfo.packedAttrs (kPacked*,
+// vulkan_shared.h): oct-snorm16 normals, unorm16 uvs, unorm8 colours, uint16
+// indices. Until 2026-10-10 the stages carried their own copies.
 //
 // Needs from the includer: the FloatBuf / UintBuf buffer references and
 // the 64-bit integer types.
@@ -53,6 +54,33 @@ vec3 fetchColor(uint64_t addr, uint packedAttrs, uint i) {
         return unpackUnorm4x8(UintBuf(addr).v[i]).rgb;
     }
     return fetchVec3(addr, i);
+}
+
+// Whether a model matrix mirrors (a negative scale, on the mesh, a parent or
+// the instance).
+bool mirrors(mat4 m) {
+    return dot(m[0].xyz, cross(m[1].xyz, m[2].xyz)) < 0.0;
+}
+
+// Which vertex of the draw to take for gl_VertexIndex `vi`. A mirrored matrix
+// turns the winding of every triangle round, and the cull, the shadow maps and
+// gl_FrontFacing all go by it: the second and third corner trade places, and
+// the triangle faces the way it does unmirrored. `phase` is DrawInfo.indexed's.
+uint windingVertex(uint vi, uint phase, bool mirrored) {
+    if (!mirrored) return vi;
+    const uint corner = (vi + 3u - phase) % 3u;
+    return corner == 0u ? vi : (corner == 1u ? vi + 1u : vi - 1u);
+}
+
+// The vertex id behind gl_VertexIndex: through the index buffer (kPackedIndex16:
+// two indices to a word), or the number itself where there is none.
+uint fetchVertexId(uint64_t indexAddr, uint indexed, uint packedAttrs, uint vi, bool mirrored) {
+    const uint k = windingVertex(vi, indexed >> kDrawPhaseShift, mirrored);
+    if ((indexed & kDrawIndexed) == 0u) return k;
+    if ((packedAttrs & kPackedIndex16) != 0u) {
+        return (UintBuf(indexAddr).v[k >> 1u] >> ((k & 1u) << 4u)) & 0xFFFFu;
+    }
+    return UintBuf(indexAddr).v[k];
 }
 
 #endif// VERTEX_FETCH_GLSL

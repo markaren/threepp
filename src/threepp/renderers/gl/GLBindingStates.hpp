@@ -9,6 +9,7 @@
 
 #include "threepp/core/BufferGeometry.hpp"
 
+#include <cstdint>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -22,8 +23,9 @@ namespace threepp::gl {
         std::vector<int> enabledAttributes;
         std::vector<int> attributeDivisors;
         std::optional<unsigned int> object;
-        std::unordered_map<std::string, BufferAttribute*> attributes;
-        BufferAttribute* index = nullptr;
+        // By id: a replaced attribute may have the address of the one before.
+        std::unordered_map<std::string, std::uint64_t> attributes;
+        std::uint64_t index = 0;// 0 = none
 
         int attributesNum = 0;
 

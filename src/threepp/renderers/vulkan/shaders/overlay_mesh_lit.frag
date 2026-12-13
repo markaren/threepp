@@ -41,7 +41,9 @@ void main() {
     // CULL_NONE pipeline: a back face (the inside of a box, the underside of a
     // double-sided ground plane) shades with the flipped normal, matching how
     // the raster G-buffer orients normals viewer-ward.
-    if (!gl_FrontFacing) N = -N;
+    // A mirrored mesh (nrm0.w) shows its front faces with the winding of back
+    // ones.
+    if (gl_FrontFacing == (pc.nrm0.w < 0.0)) N = -N;
     const float ndl = max(dot(N, normalize(lit.sunDir.xyz)), 0.0);
     vec3 c = pc.color.rgb * (lit.ambient.rgb + lit.sunColor.rgb * lit.sunDir.w * ndl);
     c = odAcesNarkowicz(c);

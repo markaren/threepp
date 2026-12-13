@@ -16,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include "threepp/utils/Log.hpp"
+#include "threepp/utils/PathText.hpp"
 #include <optional>
 #include <string>
 #include <vector>
@@ -554,7 +555,7 @@ std::shared_ptr<Texture> EXRLoader::load(const std::filesystem::path& path, bool
     }
 
     auto tex = detail::makeHdrTexture(std::move(decoded->rgba), decoded->width, decoded->height,
-                                      path.stem().string());
+                                      utils::pathToUtf8(path.stem()));
     tex->flipY = flipY;
     return tex;
 }

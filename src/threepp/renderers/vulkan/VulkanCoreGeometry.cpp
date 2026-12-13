@@ -279,6 +279,11 @@ void VulkanRenderer::Impl::stageCopy(StagedUploads& up, const Buffer& dst, const
 
 bool VulkanRenderer::Impl::refreshFitsPacking(const BlasRecord& rec, const BufferGeometry& g) {
             const AttrVersions now = attrVersionsOf(g);
+            const AttrVersions& then = rec.attrVersions;
+            if ((now.normal == 0u) != (then.normal == 0u) || (now.uv == 0u) != (then.uv == 0u) ||
+                (now.uv2 == 0u) != (then.uv2 == 0u) || (now.color == 0u) != (then.color == 0u)) {
+                return false;// given or taken away: the record has no buffer for it, or one too many
+            }
             if ((rec.packedMask & kPackedUv) && now.uv != rec.attrVersions.uv) {
                 FloatAttributeView uvs{g.getAttribute("uv")};
                 if (uvs && !allWithin(uvs.data(), uvs.size(), 0.f, 1.f)) return false;
@@ -6197,7 +6202,7 @@ VkBuffer VulkanRenderer::Impl::ensureMorphedPointsUploaded(Points& points, const
             const VkDeviceSize bytes = posAttr->array().size() * sizeof(float);
             Buffer& buf = rec.vertex[slot];
             if (buf.handle != VK_NULL_HANDLE && buf.size >= bytes &&
-                rec.posVersion[slot] == posAttr->version && rec.influences[slot] == influences) {
+                rec.posVersion[slot] == posAttr->revision() && rec.influences[slot] == influences) {
                 return buf.handle;// this slot already holds this blend
             }
             if (buf.handle == VK_NULL_HANDLE || buf.size < bytes) {
@@ -6209,7 +6214,7 @@ VkBuffer VulkanRenderer::Impl::ensureMorphedPointsUploaded(Points& points, const
             }
             cpuMorphBlend(geom, influences, rec.blended, nullptr);
             uploadHostVisible(ctx->allocator(), buf, rec.blended.data(), bytes);
-            rec.posVersion[slot] = posAttr->version;
+            rec.posVersion[slot] = posAttr->revision();
             rec.influences[slot] = influences;
             return buf.handle;
         }

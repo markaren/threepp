@@ -171,8 +171,9 @@ namespace threepp {
 
         // ── WHAT KIND OF WAVE THE RAY STANDS FOR ───────────────────────────
         // True for light (a lidar, a depth camera): the trace goes through
-        // the media the camera sees, i.e. the scene's fog (when no dedicated
-        // medium above is set) and every ParticleField density volume.
+        // the media the camera sees, i.e. the scene's fog and the renderer's
+        // height fog (when no dedicated medium above is set) and every
+        // ParticleField density volume.
         //
         // False for a sensor that only borrows the ray tracer for geometry (a
         // radar, a sonar): haze, smoke and visual rain are optical and are

@@ -8,6 +8,7 @@
 #include "threepp/extras/editor/EditorLog.hpp"
 #include "threepp/extras/editor/ScriptConfig.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/utils/PathText.hpp"
 
 // fixed_update rides the physics world's substep loop, and the collision and
 // trigger callbacks ride its contact and trigger reports, so this session has to
@@ -46,7 +47,7 @@ namespace {
     std::string originOf(const ScriptConfig& config) {
 
         if (config.isInline()) return "inline script";
-        return std::filesystem::path(config.path).filename().string();
+        return utils::pathToUtf8(utils::pathFromUtf8(config.path).filename());
     }
 
     // Whose method is running, for the duration of ONE call into script code.
@@ -1140,7 +1141,7 @@ void ScriptPlaySession::start(Scene& scene) {
         auto& instance = impl_->instances.back();
 
         std::error_code ec;
-        if (entry.config.isFile() && !std::filesystem::exists(entry.config.path, ec)) {
+        if (entry.config.isFile() && !std::filesystem::exists(utils::pathFromUtf8(entry.config.path), ec)) {
             impl_->fail(instance, "load", "file not found: " + entry.config.path);
             continue;
         }
@@ -1154,7 +1155,7 @@ void ScriptPlaySession::start(Scene& scene) {
             auto cls = entry.config.isInline()
                                ? scripting::loadInlineScriptClass(entry.config.source,
                                                                   entry.object->uuid, label, className)
-                               : scripting::loadScriptClass(entry.config.path, className);
+                               : scripting::loadScriptClass(utils::pathFromUtf8(entry.config.path), className);
             auto self = cls();
             impl_->applyFields(cls, self, entry.config);
 

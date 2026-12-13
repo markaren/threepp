@@ -3168,10 +3168,14 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                             // material.side is honoured — Side::Double (SVG/UI
                             // layers, often mirrored by negative scale) must not
                             // be back-face culled. Mirrors cacheCullFlags().
+                            // A mirrored one turns the winding round.
+                            Matrix4 world;
+                            std::memcpy(world.elements.data(), en.worldMatrix.data(), 64);
+                            const bool back = (side == Side::Front) != (world.determinant() < 0.f);
                             const VkCullModeFlags cull =
-                                    side == Side::Front  ? VK_CULL_MODE_BACK_BIT
-                                    : side == Side::Back ? VK_CULL_MODE_FRONT_BIT
-                                                         : VK_CULL_MODE_NONE;
+                                    side == Side::Double ? VK_CULL_MODE_NONE
+                                    : back               ? VK_CULL_MODE_BACK_BIT
+                                                         : VK_CULL_MODE_FRONT_BIT;
                             vkCmdSetCullMode(cb, cull);
                         }
 

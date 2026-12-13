@@ -619,8 +619,16 @@ namespace threepp::gltf {
         //
         // Stop at the scene root: its name is the scene's name ("Scene" fallback)
         // and shouldn't propagate onto a single-child mesh.
+        //
+        // A mesh an animation targets keeps its own name: its tracks find it by
+        // that, and under the wrapper's they would find the wrapper.
+        std::unordered_set<const Object3D*> animated;
+        for (const int i : animatedNodes) {
+            if (const auto it = nodeObjects.find(i); it != nodeObjects.end()) animated.insert(it->second.get());
+        }
         Object3D* rootPtr = root.get();
-        root->traverseType<Mesh>([rootPtr](Mesh& m) {
+        root->traverseType<Mesh>([rootPtr, &animated](Mesh& m) {
+            if (animated.contains(&m)) return;
             Object3D* candidate = &m;
             Object3D* cur = &m;
             while (cur->parent && cur->parent != rootPtr &&

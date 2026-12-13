@@ -9,6 +9,7 @@
 #include "threepp/loaders/URDFLoader.hpp"
 #include "threepp/loaders/Xacro.hpp"
 #include "threepp/objects/Robot.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <any>
 #include <cstddef>
@@ -320,7 +321,7 @@ std::shared_ptr<Robot> threepp::editor::transplantRobot(Object3D& placeholder,
             }
             if (unresolved.size() > 4) names += " and " + std::to_string(unresolved.size() - 4) + " more";
             warn("robot \"" + live->name + "\": " +
-                std::filesystem::path(config.urdf).filename().string() + " names " + names +
+                utils::pathToUtf8(utils::pathFromUtf8(config.urdf).filename()) + " names " + names +
                 " but the saved subtree has no matching node - those parts are not articulated");
         }
 
@@ -415,7 +416,7 @@ void threepp::editor::rearticulateRobots(Object3D& root,
             // robot out of the same file — the exact thing a play/stop cycle
             // must not do.
             loader.setArgs(config.argMap());
-            robot = loader.load(config.urdf);
+            robot = loader.load(utils::pathFromUtf8(config.urdf));
             if (!robot) error = loader.lastError();
         } catch (const std::exception& e) {
             error = e.what();
@@ -424,7 +425,7 @@ void threepp::editor::rearticulateRobots(Object3D& root,
             // The geometry is still in the document, so the scene renders as
             // saved — it just cannot be re-jointed until the file is back.
             report(kLogRobot, threepp::log::Level::Warn,
-                   "robot not re-articulated (" + std::filesystem::path(config.urdf).filename().string() +
+                   "robot not re-articulated (" + utils::pathToUtf8(utils::pathFromUtf8(config.urdf).filename()) +
                        (error.empty() ? ")" : "): " + error),
                    logger);
             continue;

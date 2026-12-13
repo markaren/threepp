@@ -277,10 +277,10 @@ namespace {
                 const bool flipY = hasOverride ? override : true;
                 if (!decodeBytes(out, *bytes, channels, flipY) || !single) return;
                 out.encodedSource = {std::make_shared<const std::vector<unsigned char>>(std::move(*bytes)),
-                                     fs::path(u).extension().generic_string(), flipY};
+                                     utils::pathToUtf8(utils::pathFromUtf8(u).extension()), flipY};
                 return;
             }
-            const auto path = source.resourcePath.empty() ? fs::path(u) : source.resourcePath / u;
+            const auto path = source.resourcePath / utils::pathFromUtf8(u);
             if (decodeFile(out, path, channels, hasOverride ? override : true) && single) out.sourceFile = path;
         };
 

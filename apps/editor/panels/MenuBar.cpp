@@ -9,6 +9,7 @@
 
 #include "threepp/loaders/AssetSource.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <filesystem>
 
@@ -200,7 +201,7 @@ void EditorApp::drawMenuBar() {
                     unlinkSelectedAsset();
                 }
                 if (linked && ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Linked to %s", assetSource(*selected).filename().string().c_str());
+                    ImGui::SetTooltip("Linked to %s", utils::pathToUtf8(assetSource(*selected).filename()).c_str());
                 }
             }
 

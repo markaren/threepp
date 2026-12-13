@@ -13,6 +13,7 @@
 #include "threepp/objects/Mesh.hpp"
 
 #include "threepp/utils/Log.hpp"
+#include "threepp/utils/PathText.hpp"
 #include <threepp/utils/StringUtils.hpp>
 
 namespace {
@@ -53,7 +54,7 @@ std::shared_ptr<Group> ModelLoader::load(const std::filesystem::path& path) {
         if (!root) return nullptr;
         if (auto group = std::dynamic_pointer_cast<Group>(root)) return group;
         auto group = Group::create();
-        group->name = root->name.empty() ? path.stem().string() : root->name;
+        group->name = root->name.empty() ? utils::pathToUtf8(path.stem()) : root->name;
         group->add(root);
         return group;
     }

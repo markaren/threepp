@@ -499,6 +499,10 @@ namespace threepp::vulkan::impl {
         Buffer   index;// uint32
         uint32_t indexCount  = 0;
         uint32_t vertexCount = 0;
+        // The uv and index attributes the two buffers were written from, by
+        // BufferAttribute::revision().
+        uint32_t uvVersion = 0;
+        uint32_t indexVersion = 0;
         std::weak_ptr<BufferGeometry> liveCheck;
 
         // The set frame slot `frame` binds.

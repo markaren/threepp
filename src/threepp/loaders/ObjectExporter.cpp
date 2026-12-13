@@ -112,13 +112,13 @@ namespace {
         // worse than an honest absolute one.
         [[nodiscard]] std::string reference(const std::filesystem::path& path) const {
 
-            if (resourcePath.empty()) return path.generic_string();
+            if (resourcePath.empty()) return utils::pathToUtf8(path);
 
             std::error_code ec;
             const auto relative = std::filesystem::relative(path, resourcePath, ec);
-            if (ec || relative.empty()) return path.generic_string();
+            if (ec || relative.empty()) return utils::pathToUtf8(path);
 
-            return relative.generic_string();
+            return utils::pathToUtf8(relative);
         }
 
         bool claim(const std::string& uuid) {
@@ -265,9 +265,9 @@ namespace {
 
         std::error_code ec;
         const bool sourceIsFile = !source.empty() &&
-                                  std::filesystem::is_regular_file(std::filesystem::u8path(source), ec);
+                                  std::filesystem::is_regular_file(utils::pathFromUtf8(source), ec);
         const bool sourceIsDir = !source.empty() &&
-                                 std::filesystem::is_directory(std::filesystem::u8path(source), ec);
+                                 std::filesystem::is_directory(utils::pathFromUtf8(source), ec);
 
         std::string path;
         bool embedded = false;// the bytes are a fresh .ply of the data: no ops apply
@@ -275,8 +275,8 @@ namespace {
         if (meta.archive) {
 
             if (sourceIsFile) {
-                if (auto bytes = utils::readFileBytes(std::filesystem::u8path(source))) {
-                    const auto ext = std::filesystem::u8path(source).extension().string();
+                if (auto bytes = utils::readFileBytes(utils::pathFromUtf8(source))) {
+                    const auto ext = utils::pathToUtf8(utils::pathFromUtf8(source).extension());
                     path = std::string(archiveSplatDir) + object.uuid + (ext.empty() ? ".ply" : ext);
                     meta.archive->add(path, std::move(*bytes));
                 }
@@ -297,7 +297,7 @@ namespace {
 
         } else if (!source.empty()) {
 
-            path = meta.reference(std::filesystem::u8path(source));
+            path = meta.reference(utils::pathFromUtf8(source));
 
         } else if (!meta.resourcePath.empty()) {
 
@@ -311,7 +311,7 @@ namespace {
                 embedded = true;
             } else {
                 meta.warn("'" + (object.name.empty() ? object.uuid : object.name) +
-                          "' has no source file and its sidecar could not be written: '" + file.string() + "'");
+                          "' has no source file and its sidecar could not be written: '" + utils::pathToUtf8(file) + "'");
             }
         }
         // else: pathless, see above.
@@ -629,7 +629,7 @@ namespace {
 
         if (canReference(texture)) {
             if (auto bytes = utils::readFileBytes(texture.sourceFile)) {
-                return OriginalBytes{std::move(*bytes), texture.sourceFile.extension().generic_string(), texture.flipY};
+                return OriginalBytes{std::move(*bytes), utils::pathToUtf8(texture.sourceFile.extension()), texture.flipY};
             }
         }
         if (const auto& encoded = texture.encodedSource; !encoded.empty() && texture.images().size() != 6) {
@@ -681,14 +681,14 @@ namespace {
             // photographic JPEG) larger.
             if (auto bytes = utils::readFileBytes(texture.sourceFile)) {
 
-                const auto name = base + texture.sourceFile.extension().generic_string();
+                const auto name = base + utils::pathToUtf8(texture.sourceFile.extension());
                 meta.archive->add(name, std::move(*bytes));
                 entry["url"] = name;
                 return true;
             }
 
             meta.warn("texture '" + (texture.name.empty() ? texture.uuid() : texture.name) +
-                      "': cannot read '" + texture.sourceFile.string() +
+                      "': cannot read '" + utils::pathToUtf8(texture.sourceFile) +
                       "' - the archive gets a re-encoded PNG of the pixels in memory instead");
         }
 
@@ -1657,7 +1657,7 @@ namespace {
         std::set<std::string> sources;
         root.traverse([&](Object3D& object) {
             if (const auto asset = assetSource(object); !asset.empty()) {
-                sources.insert(asset.generic_string());
+                sources.insert(utils::pathToUtf8(asset));
             }
         });
 
@@ -1676,7 +1676,7 @@ namespace {
 
                 try {
 
-                    ZipReader reader{archivePath};
+                    ZipReader reader{utils::pathFromUtf8(archivePath)};
                     if (reader.has(entryName)) bytes = reader.read(entryName);
 
                 } catch (const std::exception&) {
@@ -1687,14 +1687,14 @@ namespace {
 
             } else {
 
-                bytes = utils::readFileBytes(source);
+                bytes = utils::readFileBytes(utils::pathFromUtf8(source));
             }
 
             if (!bytes) continue;
 
             // The numbered name only has to be unique and stable; a retained one
             // that some other source already claimed falls back to it.
-            const auto filename = std::filesystem::path(fromArchive ? entryName : source).filename().string();
+            const auto filename = utils::pathToUtf8(utils::pathFromUtf8(fromArchive ? entryName : source).filename());
             auto name = std::string(archiveAssetDir) + std::to_string(n) + "_" + filename;
             if (fromArchive && !taken.contains(entryName)) name = entryName;
 
@@ -1732,7 +1732,7 @@ namespace {
         const auto asset = meta.modelStorage == ModelStorage::Reference
                                    ? assetSource(object)
                                    : std::filesystem::path{};
-        const auto source = asset.generic_string();
+        const auto source = utils::pathToUtf8(asset);
 
         // Inside an archive the reference points at a member of that archive,
         // which writeArchiveAssets has already put there — for the formats that

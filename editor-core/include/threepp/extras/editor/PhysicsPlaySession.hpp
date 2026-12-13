@@ -72,6 +72,7 @@
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/Robot.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1046,7 +1047,7 @@ namespace threepp::editor {
 
             URDFArticulationResult built;
             try {
-                built = loadArticulation(*world_, robotConfig->urdf, opts);
+                built = loadArticulation(*world_, utils::pathFromUtf8(robotConfig->urdf), opts);
             } catch (const std::exception& e) {
                 logError("physics: \"" + robot.name + "\" could not be articulated - " + e.what());
                 return;

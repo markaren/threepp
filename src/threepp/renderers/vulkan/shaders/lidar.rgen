@@ -66,21 +66,15 @@ layout(set = 0, binding = 3, scalar) readonly buffer BeamBuf {
 layout(set = 0, binding = 4, scalar) buffer ResultBuf {
     LidarResult results[];
 };
-// Mirrors VulkanRenderer::GpuFogUbo. enabled = 1 when scene.fog is set;
+// The scene's fog (GpuFogUbo). enabled = 1 when scene.fog is set;
 // sigmaT.{r,g,b} are per-channel extinction. We collapse to a luminance
 // scalar for the LIDAR delta-tracking step (near-IR sensors don't resolve
 // colour; using rec.709 luminance keeps wavelength-agnostic behaviour
 // consistent with the rest of the LIDAR pipeline).
-layout(set = 0, binding = 5) uniform FogUbo {
-    vec3  sigmaT;
-    float enabled;
-    vec3  color;
-    float anisotropy;
-    float waterSurfaceY;
-    float _pad0;
-    float _pad1;
-    float _pad2;
-} fog;
+#define FOG_UBO_BINDING 5
+#define FOG_UBO_THROUGH_AIR
+#include "fog_ubo.glsl"
+#include "height_fog.glsl"
 
 layout(push_constant) uniform Pc {
     uint  numBeams;
@@ -110,7 +104,7 @@ layout(push_constant) uniform Pc {
 struct Payload {
     vec3  hitPos;
     vec3  hitNormal;
-    float distance;
+    float distance;// in: the beam's range up to this leg; out: this leg's length
     float intensity;
     int   instanceId;
     // Fraction of incident power that continues forward past this hit.
@@ -183,6 +177,35 @@ vec2 inMediumInterval(vec3 origin, vec3 dir, float segMax, float surfaceY) {
         return vec2(0.0, tExit);
     }
     return vec2(0.0, 0.0);
+}
+
+// ── The height fog ───────────────────────────────────────────────────────────
+// The air medium as the picture has it: setHeightFog's exponential profile,
+// the thin air of a scene.fog under it, both above the water's surface only.
+// (Without the noise on the fog's top, which the picture takes at the far end
+// of a leg: a beam is stopped somewhere along it.)
+
+float airOpticalDepth(vec3 ro, vec3 rd, float s) {
+    return heightFogLegOpticalDepth(ro, ro + rd * s, fog.hfDensity, fog.hfFalloff,
+                                    fog.hfBaseY, fog.hfAir, fog.waterSurfaceY);
+}
+
+// Free-flight distance to a scatter event in it. The optical depth along the
+// ray is closed-form and only grows, so the sampled depth is inverted by
+// halving: no majorant and no rejection. 1e30 for none before tMax.
+float airFreeFlight(vec3 ro, vec3 rd, float tMax, float u) {
+    const float tau = -log(max(1.0e-6, 1.0 - u));
+    if (airOpticalDepth(ro, rd, tMax) <= tau) return 1.0e30;
+    float lo = 0.0, hi = tMax;
+    for (int k = 0; k < 24; ++k) {
+        const float mid = 0.5 * (lo + hi);
+        if (airOpticalDepth(ro, rd, mid) < tau) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return 0.5 * (lo + hi);
 }
 
 // ── ParticleField volumes: span, majorant, free flight, optical depth ────────
@@ -325,19 +348,25 @@ void main() {
     //      visual fog to be enabled; this is the path the ocean demo
     //      uses so the LIDAR sees the water column even when the camera
     //      is above water and the renderer's visual fog is off.
-    //   2) Shared FogUbo (`fog.enabled`): the renderer's scene fog,
-    //      homogeneous over all space (no surface clamp). Used when the
-    //      caller doesn't override via LidarParams.
+    //   2) Shared FogUbo: the renderer's air medium, which is scene.fog,
+    //      setHeightFog's layer, or both. Used when the caller doesn't
+    //      override via LidarParams. A scene.fog alone is homogeneous and
+    //      takes the arithmetic below; one with a profile, or with a water
+    //      surface that it stops at, takes airOpticalDepth (airProfile).
     // Near-IR LIDAR doesn't resolve colour; per-channel σ_t / colour
     // collapse to rec.709 luminance so fog returns sit on the same
     // intensity scale as surface returns.
     const bool  useMedium = pc.mediumExtinction > 1.0e-6;
+    const bool  airProfile = !useMedium && optical && fog.hfDensity > 0.0 &&
+                             (fog.enabled < 0.5 || fog.hfAir > 0.0 ||
+                              fog.hfFalloff < 1.0e6 || fog.waterSurfaceY < 1.0e29);
     const float sigmaT    = useMedium
             ? pc.mediumExtinction
-            : (optical ? fog.enabled * dot(fog.sigmaT, vec3(0.2126, 0.7152, 0.0722)) : 0.0);
+            : ((optical && !airProfile) ? fog.enabled * dot(fog.sigmaT, vec3(0.2126, 0.7152, 0.0722)) : 0.0);
+    // A height fog without a scene.fog is white, as in the picture.
     const float fogAlbedo = useMedium
             ? pc.mediumAlbedo
-            : (fog.enabled * dot(fog.color, vec3(0.2126, 0.7152, 0.0722)));
+            : ((fog.enabled > 0.5) ? dot(fog.color, vec3(0.2126, 0.7152, 0.0722)) : 1.0);
     const float gPhase    = useMedium ? pc.mediumAnisotropy : fog.anisotropy;
     const float pBack     = hgBackscatter(clamp(gPhase, -0.95, 0.95));
     const float mediumTop = useMedium ? pc.mediumSurfaceY : 1.0e30;
@@ -400,7 +429,9 @@ void main() {
                 : 1.0e30;
         // Convert in-medium-relative distance to segment-relative. Sample
         // misses (escapes the medium before scattering) → sentinel.
-        const float fogS   = (fogSW < waterL) ? (watInt.x + fogSW) : 1.0e30;
+        const float fogS   = airProfile
+                ? airFreeFlight(rayOrigin, rayDir, segmentMax, u01)
+                : ((fogSW < waterL) ? (watInt.x + fogSW) : 1.0e30);
 
         // ── ParticleField medium: an INDEPENDENT free flight ───────────────
         // Two independent media collide first at the minimum of two
@@ -421,7 +452,7 @@ void main() {
         // ── Surface trace ──
         pl.hitPos           = vec3(0.0);
         pl.hitNormal        = vec3(0.0);
-        pl.distance         = 0.0;
+        pl.distance         = totalRange;
         pl.intensity        = 0.0;
         pl.instanceId       = -1;
         pl.continueFraction = 0.0;
@@ -444,7 +475,7 @@ void main() {
                                  (pl.distance <= segmentMax);
         const float surfaceD   = surfaceHit ? pl.distance : 1.0e30;
 
-        const bool fogWins = ((sigmaT > 1e-6) || pdActive) &&
+        const bool fogWins = ((sigmaT > 1e-6) || airProfile || pdActive) &&
                              (volS < surfaceD) && (volS < segmentMax);
 
         if (fogWins) {
@@ -469,12 +500,21 @@ void main() {
             const float homPath   = volParticle
                     ? max(0.0, min(volS, watInt.y) - watInt.x)
                     : fogSW;
+            const float homAtten  = airProfile
+                    ? exp(-airOpticalDepth(rayOrigin, rayDir, volS))
+                    : exp(-sigmaT * homPath);
             const float pdAtten   = pdActive
                     ? exp(-pdOpticalDepth(rayOrigin, rayDir, volS))
                     : 1.0;
+            // The same law of range as for a surface (lidar.rchit): what the
+            // medium sends back spreads over r^2 as well, and crosses the
+            // atmospheric extinction both ways.
+            const float volRange = totalRange + volS;
+            const float rangeLaw = exp(-2.0 * max(0.0, pc.atmosphericExtinction) * volRange)
+                    / max(volRange * volRange, 1.0e-6);
             const float fogI = clamp(
-                    pc.laserPower * throughput * volAlbedo * volBack
-                    * exp(-sigmaT * homPath) * pc.invReferenceIntensity * pdAtten,
+                    pc.laserPower * throughput * volAlbedo * volBack * rangeLaw
+                    * homAtten * pc.invReferenceIntensity * pdAtten,
                     0.0, 1.0);
             // The blind zone gates fog returns too — the detector is what
             // cannot see there, not just the surface trace.
@@ -495,7 +535,7 @@ void main() {
 
             // Continue past the scatter point. Only the in-medium portion
             // attenuates the throughput; air outside the medium doesn't.
-            throughput *= max(0.0, 1.0 - volAlbedo) * exp(-sigmaT * homPath) * pdAtten;
+            throughput *= max(0.0, 1.0 - volAlbedo) * homAtten * pdAtten;
             if (throughput < pc.detectorThreshold) break;
 
             rayOrigin   = rayOrigin + rayDir * (volS + 0.001);
@@ -516,6 +556,9 @@ void main() {
                         : vec2(0.0, pl.distance))
                 : vec2(0.0, 0.0);
         const float surfWaterPath = max(0.0, surfWat.y - surfWat.x);
+        const float homAttSurf = airProfile
+                ? exp(-airOpticalDepth(rayOrigin, rayDir, pl.distance))
+                : exp(-sigmaT * surfWaterPath);
 
         // The particle medium's share of the return leg — exactly 1.0, and
         // therefore an exact no-op, when nothing is bound. This factor alone
@@ -525,7 +568,7 @@ void main() {
                 ? exp(-pdOpticalDepth(rayOrigin, rayDir, pl.distance))
                 : 1.0;
 
-        const float scaledIntensity = pl.intensity * throughput * exp(-sigmaT * surfWaterPath) * pdAttSurf;
+        const float scaledIntensity = pl.intensity * throughput * homAttSurf * pdAttSurf;
         const bool detected =
                 scaledIntensity >= pc.detectorThreshold &&
                 pl.distance > 0.0 &&
@@ -554,7 +597,7 @@ void main() {
 
         // Medium absorbs along the in-medium portion of the leg we just
         // traversed; downstream attenuation applies on subsequent legs.
-        throughput *= pl.continueFraction * exp(-sigmaT * surfWaterPath) * pdAttSurf;
+        throughput *= pl.continueFraction * homAttSurf * pdAttSurf;
         if (throughput < pc.detectorThreshold) break;
 
         rayOrigin   = pl.hitPos + rayDir * 0.001;

@@ -55,6 +55,7 @@
 #include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/scenes/Scene.hpp"
 #include "threepp/textures/Texture.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -602,7 +603,7 @@ void EditorApp::drawTextureSettingsPopup(Material& material, const std::shared_p
         ImGui::TextColored(theme::muted(), "%u x %u", image.width(), image.height());
     }
     if (!texture->sourceFile.empty()) {
-        ImGui::TextColored(theme::muted(), "%s", texture->sourceFile.filename().string().c_str());
+        ImGui::TextColored(theme::muted(), "%s", utils::pathToUtf8(texture->sourceFile.filename()).c_str());
     }
 
     ImGui::PushItemWidth(120 * contentScale_);
@@ -1927,7 +1928,7 @@ void EditorApp::drawJointsSection(Object3D& object) {
 
     if (const auto config = RobotConfig::read(object)) {
         ImGui::TextColored(theme::muted(), "%s",
-                           std::filesystem::path(config->urdf).filename().string().c_str());
+                           utils::pathToUtf8(utils::pathFromUtf8(config->urdf).filename()).c_str());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", config->urdf.c_str());
     }
 
@@ -2871,7 +2872,7 @@ void EditorApp::drawScriptSection(Object3D& object) {
         if (config.isInline()) {
             startExternalEdit(object);
         } else {
-            openScriptFileExternally(config.path);
+            openScriptFileExternally(utils::pathFromUtf8(config.path));
         }
     }
     if (!externalEditActive(object) && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -2897,7 +2898,7 @@ void EditorApp::drawScriptSection(Object3D& object) {
         // Filename with the full path on hover, same as the Robot section: the
         // inspector is too narrow for a real path and too useful to truncate.
         ImGui::TextColored(theme::accent(), "%s",
-                           std::filesystem::path(config.path).filename().string().c_str());
+                           utils::pathToUtf8(utils::pathFromUtf8(config.path).filename()).c_str());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", config.path.c_str());
     }
 
@@ -2922,7 +2923,7 @@ void EditorApp::drawScriptSection(Object3D& object) {
 
     std::error_code ec;
     // Inline source is always "there"; only a file can have moved away.
-    const bool onDisk = config.isInline() || std::filesystem::exists(config.path, ec);
+    const bool onDisk = config.isInline() || std::filesystem::exists(utils::pathFromUtf8(config.path), ec);
     if (!onDisk) {
         ImGui::TextColored(theme::danger(), "File not found.");
     }
@@ -3324,7 +3325,7 @@ void EditorApp::drawSoundSection(Object3D& object) {
     if (before.file.empty()) {
         ImGui::TextColored(theme::warning(), "no file - nothing will play");
     } else {
-        ImGui::TextUnformatted(std::filesystem::path(before.file).filename().string().c_str());
+        ImGui::TextUnformatted(utils::pathToUtf8(utils::pathFromUtf8(before.file).filename()).c_str());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", before.file.c_str());
     }
 

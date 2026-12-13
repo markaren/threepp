@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include "threepp/animation/AnimationAction.hpp"
+#include "threepp/animation/AnimationMixer.hpp"
 #include "threepp/core/AttributeView.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/lights/PointLight.hpp"
@@ -13,6 +15,8 @@
 #include "threepp/utils/Base64.hpp"
 #include "threepp/utils/Log.hpp"
 
+#include <algorithm>
+#include <any>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -325,6 +329,100 @@ TEST_CASE("GLTFLoader builds independent graphs for scenes sharing a node") {
     // Two nodes on one mesh in the same scene: distinct Mesh objects, same geometry.
     CHECK(b[0] != b[1]);
     CHECK(b[0]->geometry() == b[1]->geometry());
+}
+
+TEST_CASE("GLTFLoader's animations move the nodes they target") {
+
+    // One triangle mesh and one translation sampler, 0 -> (1, 2, 3) in a second.
+    // `nodes` and `scene` are the glTF arrays; each channel targets one node,
+    // and the loaded object with that node's "id" extra has to be what moves.
+    const auto play = [](const std::string& nodes, const std::string& scene, const std::vector<int>& targets) {
+        Bin bin;
+        const size_t posOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+        const size_t timeOff = bin.put<float>({0.f, 1.f});
+        const size_t valueOff = bin.put<float>({0.f, 0.f, 0.f, 1.f, 2.f, 3.f});
+
+        std::string channels;
+        for (const int node : targets) {
+            if (!channels.empty()) channels += ",";
+            channels += R"({"sampler":0,"target":{"node":)" + std::to_string(node) + R"(,"path":"translation"}})";
+        }
+
+        const std::string json = R"({
+          "asset":{"version":"2.0"},
+          "buffers":[{"byteLength":)" + std::to_string(bin.data.size()) + R"(}],
+          "bufferViews":[
+            {"buffer":0,"byteOffset":)" + std::to_string(posOff) + R"(,"byteLength":36},
+            {"buffer":0,"byteOffset":)" + std::to_string(timeOff) + R"(,"byteLength":8},
+            {"buffer":0,"byteOffset":)" + std::to_string(valueOff) + R"(,"byteLength":24}],
+          "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+            {"bufferView":1,"componentType":5126,"count":2,"type":"SCALAR"},
+            {"bufferView":2,"componentType":5126,"count":2,"type":"VEC3"}],
+          "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]},
+                    {"primitives":[{"attributes":{"POSITION":0}},{"attributes":{"POSITION":0}}]}],
+          "animations":[{"samplers":[{"input":1,"output":2}],"channels":[)" + channels + R"(]}],
+          "nodes":)" + nodes + R"(,
+          "scenes":[)" + scene + R"(]
+        })";
+
+        auto path = writeTempGlb(makeGlb(json, bin.data));
+        auto res = GLTFLoader().load(path);
+        fs::remove(path);
+        REQUIRE(res);
+        REQUIRE(res->animations.size() == 1);
+
+        AnimationMixer mixer(*res->scene);
+        mixer.clipAction(res->animations.front())->play();
+        mixer.update(0.5f);
+
+        std::vector<int> moved;
+        res->scene->traverse([&](Object3D& o) {
+            if (std::abs(o.position.x - 0.5f) > 1e-3f) return;
+            const auto id = o.userData.find("id");
+            moved.push_back(id == o.userData.end() ? -1 : std::stoi(std::any_cast<std::string>(id->second)));
+        });
+        std::sort(moved.begin(), moved.end());
+        CHECK(moved == targets);
+
+        return res;
+    };
+
+    SECTION("a mesh that is the only child of a named node") {
+        auto res = play(R"([{"name":"Rig","children":[1],"extras":{"id":0}},{"name":"Wheel","mesh":0,"extras":{"id":1}}])",
+                        R"({"nodes":[0]})", {1});
+        CHECK(firstMesh(res->scene.get())->name == "Wheel");
+    }
+
+    SECTION("that named node itself: the mesh still takes its name") {
+        auto res = play(R"([{"name":"Rig","children":[1],"extras":{"id":0}},{"name":"Wheel","mesh":0,"extras":{"id":1}}])",
+                        R"({"nodes":[0]})", {0});
+        CHECK(firstMesh(res->scene.get())->name == "Rig");
+    }
+
+    SECTION("nodes that share a name") {
+        play(R"([{"name":"Arm","mesh":0,"extras":{"id":0}},{"name":"Arm","mesh":0,"extras":{"id":1}},{"name":"Arm","extras":{"id":2}}])",
+             R"({"nodes":[2,1,0]})", {0, 1});
+    }
+
+    SECTION("a numbered name that a multi-primitive mesh already uses") {
+        play(R"([{"name":"Arm","mesh":1,"extras":{"id":0}},{"name":"Arm","mesh":0,"extras":{"id":1}}])",
+             R"({"nodes":[0,1]})", {1});
+    }
+
+    SECTION("a node with the scene's name") {
+        play(R"([{"name":"Hall","mesh":0,"extras":{"id":0}}])", R"({"name":"Hall","nodes":[0]})", {0});
+    }
+
+    SECTION("names no animation needs are left alone") {
+        auto res = play(R"([{"name":"Bolt","mesh":0,"extras":{"id":0}},{"name":"Bolt","mesh":0,"extras":{"id":1}},{"name":"Arm","extras":{"id":2}}])",
+                        R"({"nodes":[0,1,2]})", {2});
+        std::vector<Mesh*> meshes;
+        collectMeshes(res->scene.get(), meshes);
+        REQUIRE(meshes.size() == 2);
+        CHECK(meshes[0]->name == "Bolt");
+        CHECK(meshes[1]->name == "Bolt");
+    }
 }
 
 TEST_CASE("GLTFLoader maps a NEAREST sampler to Filter::Nearest") {
@@ -1325,6 +1423,45 @@ TEST_CASE("GLTFLoader loads a model whose external image is missing without that
     CHECK(present->map != nullptr);
     // the user is told which file it was
     CHECK(log.mentions("threepp_gltf_no_such_image.png"));
+}
+
+TEST_CASE("GLTFLoader opens files whose names have letters outside ASCII") {
+
+    // The document is UTF-8 and percent-encodes what it likes: the buffer's
+    // name is encoded here, the image's is not.
+    const auto dir = fs::temp_directory_path() / "threepp_gltf_names";
+    fs::create_directories(dir);
+    const auto write = [&](const fs::path& name, const std::vector<uint8_t>& bytes) {
+        std::ofstream out(dir / name, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    };
+
+    Bin bin;
+    bin.put<float>({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+    write(fs::path(u8"b\u00f8lge.bin"), bin.data);
+    write(fs::path(u8"fj\u00e6re.png"), kPng2x2);
+
+    const std::string json = R"({
+      "asset":{"version":"2.0"},
+      "buffers":[{"byteLength":36,"uri":"b%C3%B8lge.bin"}],
+      "bufferViews":[{"buffer":0,"byteLength":36}],
+      "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+      "images":[{"uri":"fj)" "\xc3\xa6" R"(re.png"}],
+      "textures":[{"source":0}],
+      "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+      "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+      "nodes":[{"mesh":0}],
+      "scenes":[{"nodes":[0]}]
+    })";
+    write("scene.gltf", {json.begin(), json.end()});
+
+    auto res = GLTFLoader().load(dir / "scene.gltf");
+    REQUIRE(res);
+    auto* mesh = firstMesh(res->scene.get());
+    REQUIRE(mesh);
+    auto material = std::dynamic_pointer_cast<MeshStandardMaterial>(mesh->material());
+    REQUIRE(material);
+    CHECK(material->map != nullptr);
 }
 
 // A hair-card material (MaterialWithHair) says so in its extras: "threepp_hair",

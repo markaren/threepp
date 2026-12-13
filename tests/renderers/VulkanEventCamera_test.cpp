@@ -152,7 +152,9 @@ int main() {
         check(plus && minus, std::string("both polarities arrive ") + when);
         boxX = -1.2f;
         box->position.x = boxX;
-        for (int f = 0; f < 5; ++f) frame();
+        // The jump back is worth some 30 events a pixel where the box's shaded
+        // side was (a contrast of about 95 at 0.15 an event), at 5 a frame.
+        for (int f = 0; f < 10; ++f) frame();
     };
 
     renderer.setEventCameraEnabled(true);

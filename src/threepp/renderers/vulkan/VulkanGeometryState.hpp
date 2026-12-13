@@ -27,6 +27,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -37,10 +38,13 @@
 
 namespace threepp::vulkan::impl {
 
-    // The version of each attribute a BlasRecord holds a buffer for, as of
-    // its last upload. BlasRecord::geomVersion (their sum) says THAT
-    // something changed; this says WHICH buffers an in-place refresh must
-    // re-upload. Filled by VulkanRenderer::Impl::attrVersionsOf.
+    // The revision (BufferAttribute::revision) of each attribute a BlasRecord
+    // holds a buffer for, as of its last upload: another one after an edit, and
+    // after the attribute was replaced by a new one, whose own version starts
+    // over at 0. 0 for an attribute the geometry does not have.
+    // BlasRecord::geomVersion (all of them in one) says THAT something changed;
+    // this says WHICH buffers an in-place refresh must re-upload. Filled by
+    // VulkanRenderer::Impl::attrVersionsOf.
     struct AttrVersions {
         unsigned int position = 0;
         unsigned int normal = 0;
@@ -48,10 +52,14 @@ namespace threepp::vulkan::impl {
         unsigned int uv2 = 0;
         unsigned int color = 0;
         unsigned int index = 0;
+        // Which position and normal attribute they were: only an edit of the
+        // same one may go up by its updateRange.
+        std::uint64_t positionId = 0;
+        std::uint64_t normalId = 0;
     };
 
     // The attributes a BLAS record and a mesh fingerprint track, as untyped
-    // pointers: only `version` is read off them, and the typed getter returns
+    // pointers: only `revision()` is read off them, and the typed getter returns
     // null for narrowed (compressAttributes) attributes, which would silently
     // drop their edits. This is the one list: geomVersionOf, attrVersionsOf and
     // the lean diff's cached pointers (MeshFingerprint::attrs) all read it, so
@@ -78,20 +86,27 @@ namespace threepp::vulkan::impl {
 
         [[nodiscard]] AttrVersions versions() const {
             AttrVersions v;
-            if (position) v.position = position->version;
-            if (normal) v.normal = normal->version;
-            if (uv) v.uv = uv->version;
-            if (uv2) v.uv2 = uv2->version;
-            if (color) v.color = color->version;
-            if (index) v.index = index->version;
+            if (position) v.position = position->revision();
+            if (normal) v.normal = normal->revision();
+            if (uv) v.uv = uv->revision();
+            if (uv2) v.uv2 = uv2->revision();
+            if (color) v.color = color->revision();
+            if (index) v.index = index->revision();
+            if (position) v.positionId = position->id;
+            if (normal) v.normalId = normal->id;
             return v;
         }
 
-        // Their sum: says THAT something changed (BlasRecord::geomVersion,
-        // MeshFingerprint::geomVersion).
-        [[nodiscard]] unsigned int versionSum() const {
+        // All of them in one: says THAT something changed (BlasRecord::geomVersion,
+        // MeshFingerprint::geomVersion). Not their sum, in which two attributes
+        // that trade places, or are replaced together, could cancel out.
+        [[nodiscard]] unsigned int combinedVersion() const {
             const AttrVersions v = versions();
-            return v.position + v.normal + v.uv + v.uv2 + v.color + v.index;
+            unsigned int h = 0;
+            for (const unsigned int x : {v.position, v.normal, v.uv, v.uv2, v.color, v.index}) {
+                h = (std::rotl(h, 13) ^ x) * 0x9E3779B1u;
+            }
+            return h;
         }
     };
 
@@ -921,7 +936,7 @@ namespace threepp::vulkan::impl {
                                     // 8 texture-of dynamic_casts + materialFromMesh
                                     // (~21 dynamic_casts/mesh) when nothing on the
                                     // material has changed since last frame.
-        unsigned int geomVersion = 0;// GeomAttrRefs::versionSum of the geometry
+        unsigned int geomVersion = 0;// GeomAttrRefs::combinedVersion of the geometry
         std::array<float, 16> matrix{};
         std::array<float, 15> pbr{};// VulkanRenderer::Impl::pbrKeyOf
         // TYPED views + attribute-pointer cache for the snapshot lean diff

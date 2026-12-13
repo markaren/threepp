@@ -5,6 +5,9 @@
 #include "threepp/extras/editor/EditorSettings.hpp"
 #include "threepp/extras/editor/ObjectFactory.hpp"
 #include "threepp/extras/editor/PhysicsConfig.hpp"
+#include "threepp/extras/editor/RobotConfig.hpp"
+#include "threepp/extras/editor/ScriptConfig.hpp"
+#include "threepp/extras/editor/SoundConfig.hpp"
 #include "threepp/extras/editor/SceneDocument.hpp"
 #include "threepp/extras/editor/Selection.hpp"
 
@@ -13,6 +16,7 @@
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -97,6 +101,63 @@ TEST_CASE("EditorSettings keeps paths outside ASCII", "[editor]") {
     CHECK(std::filesystem::equivalent(std::filesystem::path(loaded.sceneDir), folder));
     REQUIRE(loaded.recentFiles().size() == 1);
     CHECK(std::filesystem::equivalent(std::filesystem::path(loaded.recentFiles().front()), scene));
+}
+
+TEST_CASE("A document keeps script, robot and sound paths outside ASCII", "[editor]") {
+
+    const auto file = [](const char8_t* name) {
+        return utils::pathToUtf8(std::filesystem::path(u8"C:/sk\u00e6rg\u00e5rd") / name);
+    };
+
+    SceneDocument document;
+    auto object = Object3D::create();
+    object->name = "thing";
+    document.scene().add(object);
+
+    ScriptConfig script;
+    script.path = file(u8"b\u00f8lge.py");
+    script.write(*object);
+    RobotConfig robot;
+    robot.urdf = file(u8"gr\u00f8nn.urdf");
+    robot.write(*object);
+    SoundConfig{}.write(*object);
+    SoundConfig::setFile(*object, file(u8"m\u00e5ke.wav"));
+
+    const auto path = scratchDir() / std::filesystem::path(u8"\u00e5pent hav.json");
+    std::string error;
+    INFO(error);
+    REQUIRE(document.saveAs(path, &error));
+
+    SceneDocument reopened;
+    REQUIRE(reopened.open(path, &error));
+    auto* restored = reopened.scene().getObjectByName("thing");
+    REQUIRE(restored);
+
+    CHECK(ScriptConfig::read(*restored).value_or(ScriptConfig{}).path == script.path);
+    CHECK(RobotConfig::read(*restored).value_or(RobotConfig{}).urdf == robot.urdf);
+    CHECK(SoundConfig::file(*restored) == file(u8"m\u00e5ke.wav"));
+    CHECK(SoundConfig::resolveFile(SoundConfig::file(*restored), {}).filename() ==
+          std::filesystem::path(u8"m\u00e5ke.wav"));
+}
+
+TEST_CASE("A document can have a name the code page cannot spell", "[editor]") {
+
+    // path::string() throws for this one on a Western Windows, and the menu bar
+    // asks for the name every frame.
+    const auto path = scratchDir() / std::filesystem::path(u8"\u5730\u56f3.json");
+
+    SceneDocument document;
+    std::string error;
+    REQUIRE(document.saveAs(path, &error));
+    CHECK(document.displayName() == utils::pathToUtf8(path.filename()));
+
+    SceneDocument reopened;
+    REQUIRE(reopened.open(path, &error));
+    CHECK(reopened.displayName() == document.displayName());
+
+    std::filesystem::remove(path);
+    CHECK_FALSE(reopened.open(path, &error));
+    CHECK(error.find(document.displayName()) != std::string::npos);
 }
 
 TEST_CASE("PhysicsConfig round-trips through userData", "[editor]") {

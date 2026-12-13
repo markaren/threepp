@@ -6,12 +6,12 @@
 //   default            the head plus the height-fog mirror and the murk
 //                      density and colour (particle_light.comp,
 //                      splat_common.glsl)
+//   FOG_UBO_THROUGH_AIR  up to the uniform air under a height fog (lidar.rgen)
 // The deferred shade (deferred_shade_00_common.glsl) and the deferred filters
-// (deferred_filter_common.glsl) declare their own, longer prefixes; lidar.rgen's
-// FogUbo is a different block (std140, binding 5).
+// (deferred_filter_common.glsl) declare their own, longer prefixes.
 //
 // Binding 33 of the deferred set; splat_common.glsl defines FOG_UBO_BINDING 18
-// before the include.
+// before the include, lidar.rgen 5.
 
 #ifndef FOG_UBO_GLSL
 #define FOG_UBO_GLSL
@@ -33,6 +33,16 @@ layout(set = 0, binding = FOG_UBO_BINDING, scalar) uniform FogUbo {
     float hfFalloff;     // air-medium exponential height scale (m)
     float murkDensity;   // underwater murk σ_t (1/m; 0 = off)
     vec3  murkColor;     // murk tint
+#endif
+#ifdef FOG_UBO_THROUGH_AIR
+    vec3  murkSigma;     // murk σ_t per channel
+    float murkAmbientK;
+    float hfTopNoise;    // peak displacement of the base height (m); 0 = off
+    float hfTopInvScale;
+    vec3  hfTopOffset;
+    vec3  waterUp;
+    vec3  waterX;
+    float hfAir;         // uniform air σ_t under an explicit height fog
 #endif
 } fog;
 

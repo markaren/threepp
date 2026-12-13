@@ -82,10 +82,10 @@ namespace {
         std::vector<MacroParam> params;
     };
 
+    // A block argument of a macro call, already expanded (see instantiate).
     struct BlockArg {
         pugi::xml_node node;
         bool children = false;
-        DocCtx doc;
     };
 
     // Splits a params attribute on whitespace, but keeps quoted text and ${...}/$(...)
@@ -300,6 +300,10 @@ namespace {
         void doMacro(const pugi::xml_node& node, const DocCtx& doc);
         void doInclude(const pugi::xml_node& node, pugi::xml_node dst, const DocCtx& doc);
         void doInsertBlock(const pugi::xml_node& node, pugi::xml_node dst, const DocCtx& doc);
+
+        // Appends a copy of an expanded node, counted against the output budget.
+        void insertCopy(const pugi::xml_node& node, pugi::xml_node dst, const DocCtx& doc);
+        void countOutput(std::size_t elements, const DocCtx& doc);
         void instantiate(const std::string& name, const pugi::xml_node& call,
                          pugi::xml_node dst, const DocCtx& doc);
 
@@ -454,11 +458,7 @@ namespace {
             return;
         }
 
-        if (++outputElements_ > inputs_.budget.maxOutputElements) {
-            throw XacroError("expansion produced more than " +
-                                     std::to_string(inputs_.budget.maxOutputElements) + " elements",
-                             doc.path);
-        }
+        countOutput(1, doc);
 
         auto copy = dst.append_child(node.name());
         copyAttributes(node, copy, doc);
@@ -692,12 +692,38 @@ namespace {
                              doc.path);
         }
 
-        // The block's own file decides $(dirname) and relative paths; the scope is the
-        // one in force where the block is inserted.
         if (it->second.children) {
-            processChildren(it->second.node, dst, it->second.doc);
+            for (const auto& child : it->second.node.children()) insertCopy(child, dst, doc);
         } else {
-            processNode(it->second.node, dst, it->second.doc);
+            insertCopy(it->second.node, dst, doc);
+        }
+    }
+
+    void Expander::insertCopy(const pugi::xml_node& node, pugi::xml_node dst, const DocCtx& doc) {
+
+        // Every element counts again each time it is inserted: macros that hand a block
+        // on twice double it per level, which is what the budget is there to stop.
+        struct Counter: pugi::xml_tree_walker {
+            std::size_t elements = 0;
+            bool for_each(pugi::xml_node& n) override {
+                if (n.type() == pugi::node_element) ++elements;
+                return true;
+            }
+        } counter;
+        pugi::xml_node counted = node;
+        counted.traverse(counter);
+        countOutput(counter.elements + (node.type() == pugi::node_element ? 1 : 0), doc);
+
+        dst.append_copy(node);
+    }
+
+    void Expander::countOutput(std::size_t elements, const DocCtx& doc) {
+
+        outputElements_ += elements;
+        if (outputElements_ > inputs_.budget.maxOutputElements) {
+            throw XacroError("expansion produced more than " +
+                                     std::to_string(inputs_.budget.maxOutputElements) + " elements",
+                             doc.path);
         }
     }
 
@@ -780,9 +806,19 @@ namespace {
             supplied[attr.name()] = typed(attr.value(), doc);
         }
 
+        // The call's children belong to the caller: they are expanded here, in its scope and
+        // with its blocks, and the macro is handed the result, as python xacro does. Binding
+        // them unexpanded left `<xacro:insert_block name="origin"/>` inside a call naming the
+        // callee's own block `origin`, that is, itself.
+        pugi::xml_node expanded;
         std::vector<pugi::xml_node> callBlocks;
-        for (const auto& child : call.children()) {
-            if (child.type() == pugi::node_element) callBlocks.push_back(child);
+        if (call.first_child()) {
+            expanded = owned_.emplace_back().append_child("blocks");
+            processChildren(call, expanded, doc);
+            for (const auto& child : expanded.children()) {
+                if (child.type() == pugi::node_element) callBlocks.push_back(child);
+            }
+            mark(call, doc);
         }
 
         auto savedBlocks = std::move(blocks_);
@@ -800,7 +836,7 @@ namespace {
                                      doc.path);
                 }
                 blocks_[param.name] = BlockArg{callBlocks[nextBlock++],
-                                               param.kind == MacroParam::Kind::BlockChildren, doc};
+                                               param.kind == MacroParam::Kind::BlockChildren};
                 continue;
             }
 

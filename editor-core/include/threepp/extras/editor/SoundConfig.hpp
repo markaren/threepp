@@ -84,6 +84,7 @@ namespace threepp::editor {
         // inspector section, the viewport marker and the play session share.
         [[nodiscard]] static bool isSound(const Object3D& object);
 
+        // The sound file, as UTF-8 (utils::pathToUtf8, not path::string()).
         [[nodiscard]] static std::string file(const Object3D& object);
         static void setFile(Object3D& object, const std::string& path);
 

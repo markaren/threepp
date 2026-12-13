@@ -130,7 +130,16 @@ namespace threepp::editor {
         // Uploads `albedo` into the node's map, creating (or replacing) the
         // texture when the dimensions moved. No-op off a MeshStandardMaterial —
         // a terrain the user re-materialled is theirs.
+        // A map that another object in the scene shows too is replaced by one of
+        // the node's own rather than written.
         static void applyAlbedo(Object3D& object, const std::vector<unsigned char>& albedo, int dim);
+
+        // Sculpting writes the mesh's vertices in place, and a duplicate shares
+        // its geometry with the original (so does a pair that was saved and
+        // loaded: the document stores a geometry once). Call this before such a
+        // write: a geometry another object in the scene uses is replaced by a
+        // copy that is the node's own.
+        static void ownGeometry(Object3D& object);
 
         // --- regeneration -------------------------------------------------------
         // Delta recovery + re-bake + geometry swap ON THE SAME NODE (uuid,

@@ -168,6 +168,12 @@
 #define kPackedIndex16 0x8u// the index buffer is uint16, two indices to a word
 #define kPackedAll     0xFu
 
+// DrawInfo.indexed: whether the draw goes through an index buffer, and which
+// corner of a triangle its first vertex counts as (a drawRange may start
+// anywhere), so that the vertex stage can tell a triangle's corners apart.
+#define kDrawIndexed    0x1u
+#define kDrawPhaseShift 1u// firstVertex % 3, two bits
+
 // GeometryDesc.flags — one word per BLAS entry, written host-side (the scene
 // build in VulkanCoreScene.cpp and the in-place republishes) and read by the
 // ray-hit shaders. THE canonical bit layout: neither side writes a literal.

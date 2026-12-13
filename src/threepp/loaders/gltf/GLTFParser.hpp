@@ -45,6 +45,7 @@
 #include <threepp/objects/SkinnedMesh.hpp>
 
 #include "threepp/utils/Base64.hpp"
+#include "threepp/utils/PathText.hpp"
 
 #include <unordered_set>
 
@@ -265,6 +266,11 @@ namespace threepp::gltf {
         // Skeleton support
         std::unordered_set<int> jointNodeSet;
         std::unordered_map<int, std::shared_ptr<Object3D>> nodeObjects;
+
+        // The name each node's object gets, by node index, and the nodes an
+        // animation channel targets (see nameNodes).
+        std::vector<std::string> nodeNames;
+        std::unordered_set<int> animatedNodes;
         std::unordered_map<int, std::shared_ptr<Skeleton>> skinCache;
         std::unordered_set<int> builtNodes;
 
@@ -489,6 +495,9 @@ namespace threepp::gltf {
         static void applyExtras(Object3D& obj, const json& def);
 
         void preCreateNodes();
+
+        // Fills nodeNames and animatedNodes from the document.
+        void nameNodes();
 
         std::vector<int> collectReachable(const json& sceneDef);
 

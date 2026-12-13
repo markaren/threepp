@@ -59,7 +59,7 @@
 // Volumes bound simultaneously. One per ParticleField with DensityRepr on;
 // fields past this many are ignored (the host reports which). Unused slots are
 // bound to a 1x1x1 dummy so every descriptor is always valid.
-#define kMaxDensityFields 8
+#define kMaxDensityFields 8// particleDensity() and particleMedium() write out one line per volume
 
 // KEEP IN SYNC with particle_density_scatter.comp and with
 // ParticleFieldPass.hpp's kDensityFixedScale.
@@ -145,8 +145,9 @@ float pdSampleVolume(usampler3D vol, vec4 boxMin, vec4 boxInvSize, vec3 p) {
 }
 
 // Total particle extinction sigma_t (1/m) at a world point — the sum over
-// every bound volume. Exactly 0.0 when no field has a density representation
-// this frame, which is what keeps dust-free scenes image-identical.
+// every bound volume, all kMaxDensityFields of them. Exactly 0.0 when no field
+// has a density representation this frame, which is what keeps dust-free
+// scenes image-identical.
 float particleDensity(vec3 p) {
     const uint n = pd.counts.x;
     if (n == 0u) return 0.0;
@@ -155,6 +156,10 @@ float particleDensity(vec3 p) {
     if (n > 1u) s += pdSampleVolume(particleDensityTex[1], pd.boxMin[1], pd.boxInvSize[1], p);
     if (n > 2u) s += pdSampleVolume(particleDensityTex[2], pd.boxMin[2], pd.boxInvSize[2], p);
     if (n > 3u) s += pdSampleVolume(particleDensityTex[3], pd.boxMin[3], pd.boxInvSize[3], p);
+    if (n > 4u) s += pdSampleVolume(particleDensityTex[4], pd.boxMin[4], pd.boxInvSize[4], p);
+    if (n > 5u) s += pdSampleVolume(particleDensityTex[5], pd.boxMin[5], pd.boxInvSize[5], p);
+    if (n > 6u) s += pdSampleVolume(particleDensityTex[6], pd.boxMin[6], pd.boxInvSize[6], p);
+    if (n > 7u) s += pdSampleVolume(particleDensityTex[7], pd.boxMin[7], pd.boxInvSize[7], p);
     return s;
 }
 
@@ -203,6 +208,22 @@ float particleMedium(vec3 p, out vec3 albedo, out float g) {
     if (n > 3u) {
         si = pdSampleVolume(particleDensityTex[3], pd.boxMin[3], pd.boxInvSize[3], p);
         s += si; a += pd.albedoAniso[3].rgb * si; gw += pd.albedoAniso[3].a * si;
+    }
+    if (n > 4u) {
+        si = pdSampleVolume(particleDensityTex[4], pd.boxMin[4], pd.boxInvSize[4], p);
+        s += si; a += pd.albedoAniso[4].rgb * si; gw += pd.albedoAniso[4].a * si;
+    }
+    if (n > 5u) {
+        si = pdSampleVolume(particleDensityTex[5], pd.boxMin[5], pd.boxInvSize[5], p);
+        s += si; a += pd.albedoAniso[5].rgb * si; gw += pd.albedoAniso[5].a * si;
+    }
+    if (n > 6u) {
+        si = pdSampleVolume(particleDensityTex[6], pd.boxMin[6], pd.boxInvSize[6], p);
+        s += si; a += pd.albedoAniso[6].rgb * si; gw += pd.albedoAniso[6].a * si;
+    }
+    if (n > 7u) {
+        si = pdSampleVolume(particleDensityTex[7], pd.boxMin[7], pd.boxInvSize[7], p);
+        s += si; a += pd.albedoAniso[7].rgb * si; gw += pd.albedoAniso[7].a * si;
     }
     if (s <= 0.0) return 0.0;// no volume covers p — the outs keep their defaults
     albedo = a / s;

@@ -144,6 +144,32 @@ def _a_world_is_gone_and_a_new_one_can_be_made(world_ref):
     tp.PhysxWorld()  # raises while another world is alive
 
 
+def test_a_box_helper_keeps_the_box_it_draws():
+    # The helper draws the Box3 it was given, which Python owns. Only the helper's Python
+    # object kept the box alive, and that one is gone as soon as the scene has the helper.
+    scene = tp.Scene()
+    box = tp.Box3(tp.Vector3(1, 2, 3), tp.Vector3(3, 6, 9))
+    scene.add(tp.Box3Helper(box))
+    refs = {"box": weakref.ref(box)}
+    del box
+    assert _alive(refs) == ["box"]
+    others = [tp.Box3(tp.Vector3(-i, -i, -i), tp.Vector3(i, i, i)) for i in range(1, 2000)]
+    scene.update_matrix_world()
+    helper = scene.children[0]
+    assert (helper.position.x, helper.position.y, helper.position.z) == (2, 4, 6)
+    assert (helper.scale.x, helper.scale.y, helper.scale.z) == (1, 2, 3)
+    assert len(others) == 1999
+
+    # It goes on following the box ...
+    refs["box"]().max().x = 5
+    scene.update_matrix_world()
+    assert (helper.position.x, helper.scale.x) == (3, 2)
+
+    # ... and lets it go when it goes itself.
+    scene.remove(helper)
+    del helper
+    assert _alive(refs) == []
+
 @needs_physx
 def test_a_loaded_articulation_keeps_its_world_alive(tmp_path):
     path = tmp_path / "arm.urdf"

@@ -262,7 +262,11 @@ namespace {
 PropertyBinding::TrackResults PropertyBinding::parseTrackName(const std::string& trackName) {
 
     const auto lastDot = trackName.find_last_of('.');
-    return {trackName.substr(0, lastDot), trackName.substr(lastDot+1)};
+
+    // A bare property name is the root's, as ".position" is.
+    if (lastDot == std::string::npos) return {"", trackName};
+
+    return {trackName.substr(0, lastDot), trackName.substr(lastDot + 1)};
 }
 
 Object3D* PropertyBinding::findNode(Object3D* root, const std::string& nodeName) {
@@ -306,13 +310,9 @@ void PropertyBinding::bind() {
 
     if (!this->node) {
 
-        auto find = findNode(this->rootNode, parsedPath.nodeName);
-
-        if (!find) {
-            targetObject = rootNode;
-        } else {
-            targetObject = find;
-        }
+        // No fallback to the root: a clip that names a bone this model lacks
+        // would pose the whole model with that bone's keys.
+        targetObject = findNode(this->rootNode, parsedPath.nodeName);
 
         this->node = targetObject;
     }

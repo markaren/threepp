@@ -2527,7 +2527,7 @@ void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
                             fp.attrs = attrs;
                         }
                     }
-                    const unsigned int gv = fp0.attrs.versionSum();// = geomVersionOf(*g)
+                    const unsigned int gv = fp0.attrs.combinedVersion();// = geomVersionOf(*g)
                     const bool geomChanged = (gv != fp0.geomVersion);
                     // A material edit that moved its displacementMap re-displaces
                     // the geometry (see the generic compare).
@@ -3456,6 +3456,11 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                     rec.lastDirtyFrame = frameSerial_;
 
                     auto* nrmAttr = entries[i].mesh->geometry()->getAttribute<float>("normal");
+                    // An attribute put in another's place: its updateRange
+                    // says what was written in it, not what differs from the
+                    // one these buffers hold.
+                    if (posAttr->id != rec.attrVersions.positionId) posAttr->updateRange.count = -1;
+                    if (nrmAttr && nrmAttr->id != rec.attrVersions.normalId) nrmAttr->updateRange.count = -1;
                     // The frame-cb route needs normals (the same
                     // requirement refreshGeomBlasBatch enforces).
                     const bool frameRoute = nrmAttr != nullptr;

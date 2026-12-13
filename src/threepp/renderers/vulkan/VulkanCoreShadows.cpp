@@ -1155,7 +1155,7 @@ namespace threepp {
             const bool        indexed = rec->index.handle != VK_NULL_HANDLE;
             uint32_t          vcount  = indexed ? rec->indexCount : rec->vertexCount;
             const uint32_t    vfirst  = std::min(si.drawStart, vcount);
-            vcount = std::min(vcount - vfirst, si.drawCount);
+            vcount = vulkan::impl::wholeTriangles(std::min(vcount - vfirst, si.drawCount));
             if (vcount == 0u) return;
             // shadow_depth.frag's alpha test, for a cutout within the cutout
             // ray distance (setCutoutRayDistance) of this view's camera. Beyond
@@ -1173,7 +1173,7 @@ namespace threepp {
             di.prevPosAddr         = rec->vertex.address;
             di.indexAddr           = indexed ? rec->index.address : 0ull;
             di.instanceCustomIndex = i;
-            di.indexed             = indexed ? 1u : 0u;
+            di.indexed             = vulkan::impl::drawIndexedWord(indexed, vfirst);
             di.packedAttrs         = rec->packedMask;
             VkDrawIndirectCommand cmd{};
             cmd.vertexCount   = vcount;

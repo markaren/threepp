@@ -62,7 +62,8 @@ namespace threepp::editor {
             bool operator==(const Field&) const = default;
         };
 
-        // Source file, stored verbatim. Empty when the script is inline.
+        // Source file, as UTF-8 (utils::pathToUtf8, not path::string()). Empty
+        // when the script is inline.
         std::string path;
         // Inline source, stored verbatim (newlines and all). Empty when the
         // script is a file.

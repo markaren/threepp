@@ -236,6 +236,7 @@ set(publicHeaders
         "threepp/utils/ClusterBuilder.hpp"
         "threepp/utils/ImageUtils.hpp"
         "threepp/utils/Log.hpp"
+        "threepp/utils/PathText.hpp"
         "threepp/utils/StringUtils.hpp"
         "threepp/utils/TaskManager.hpp"
         "threepp/utils/ZipReader.hpp"
@@ -489,6 +490,7 @@ set(sources
         "threepp/controls/TransformControls.cpp"
 
         "threepp/core/AttributeView.cpp"
+        "threepp/core/BufferAttribute.cpp"
         "threepp/core/BufferGeometry.cpp"
         "threepp/core/Clock.cpp"
         "threepp/core/EventDispatcher.cpp"
