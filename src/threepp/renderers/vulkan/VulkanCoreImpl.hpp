@@ -313,7 +313,10 @@ namespace threepp {
         // live cutout (alphaCutoff > 0 with an albedo texture). KEEP IN SYNC
         // with shadowOccludes (deferred_shade_10_lighting_utils.glsl,
         // probe_update.comp) and the emitter-skip tests. Rays that already
-        // pass gl_RayFlagsOpaqueEXT are unaffected. THREEPP_NO_FORCE_OPAQUE=1
+        // pass gl_RayFlagsOpaqueEXT are unaffected. A ray that asks something
+        // else of a surface must ask its committed hit too: the path tracer's
+        // camera ray, which passes the side a material does not draw
+        // (sidePassed, path_trace.comp). THREEPP_NO_FORCE_OPAQUE=1
         // turns it off (A/B and bisecting).
         [[nodiscard]] static VkGeometryInstanceFlagsKHR tlasInstanceFlags(const MaterialDesc& m) {
             static const bool disabled = vulkan::env::flag("THREEPP_NO_FORCE_OPAQUE");

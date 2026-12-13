@@ -99,11 +99,13 @@
 // layer and the terrain bands. On top of the base BSDF: sheen, clearcoat
 // and foliage translucency (a Lambertian transmission lobe). Alpha-cutout
 // surfaces are tested per candidate; alpha-BLEND surfaces are hit with the
-// probability of their alpha (stochastic transparency). Front/back-only materials pass the ray through their culled
-// side, as the raster culls them — except transmissive ones, whose far wall
-// is the refraction out. The cloud layer (setClouds) is cloud_march.comp's
-// march on every leg that crosses it, and it dims the sun's shadow rays. Not
-// modelled here: iridescence, the ocean's whitecap foam.
+// probability of their alpha (stochastic transparency). The camera's ray
+// passes the side a front- or back-only material does not draw, as the raster
+// culls it, up to the first bounce, mirror or glass; the rays that light a
+// surface stop at a solid's both sides, as the deferred frame's shadow,
+// reflection and GI rays do (sidePassed). The cloud layer (setClouds) is
+// cloud_march.comp's march on every leg that crosses it, and it dims the sun's
+// shadow rays. Not modelled here: iridescence, the ocean's whitecap foam.
 //
 // Shadow rays trace the frame's occlusion mask (kRayMaskOpaque): alpha-cutouts
 // tested, blended and transmissive surfaces pass, dimmed by the glass on the
@@ -1739,20 +1741,30 @@ vec3 oceanNormal(int hitId, vec3 P, vec3 N, vec3 V, out vec4 wk) {
     return N;
 }
 
-// ── The camera ray's hit: alpha-cutouts tested, culled sides passed ─────────
+// ── A ray's hit: alpha-cutouts tested, culled sides passed ──────────────────
+// Whether the ray passes a triangle because its material does not draw the
+// side it came to. camRay: the camera's own ray, still straight, which passes
+// what the raster culls. Not a transmissive surface's far wall, which is the
+// refraction out: a ray inside a front-only glass sphere has to find the back
+// face it leaves through. A flat blend (ior 0) refracts nothing, so the camera
+// passes its culled side too.
+// A lighting ray asks of candidates alone (cutouts, emitters): a plain opaque
+// instance is force-opaque (tlasInstanceFlags), its hit committed unasked, and
+// stops it from both sides. That is the frame's rule for light; a sheet that
+// shades the floor from the sun shades it from the sky as well.
+bool sidePassed(int instIdx, bool front, bool camRay) {
+    const uint mi   = geoms[instIdx].flags >> kGeomFlagMaterialShift;
+    const int  side = mats[mi].sideMode;
+    if (side == 2 || front == (side == 0)) return false;
+    return mats[mi].transmission <= 0.0 || (camRay && mats[mi].ior < 0.5 && geoms[instIdx].foamAddress == 0ul);
+}
 // An alpha-BLEND texel is hit with the probability of its alpha (stochastic
 // transparency, the trace's form of the raster's screen-door): over the
 // samples of a pixel the surface covers what its alpha says. rayKey is this
 // ray's own random key, so a candidate's draw does not move the path's RNG.
-bool cameraCandidateHits(int instIdx, int primId, vec2 bary, bool front, uint rayKey) {
+bool cameraCandidateHits(int instIdx, int primId, vec2 bary, bool front, bool camRay, uint rayKey) {
     const MaterialDesc m = entryMat(instIdx);
-    // The side the raster culls is not there for the ray either — except on a
-    // transmissive surface, whose far wall is the refraction out: a ray inside
-    // a front-only glass sphere has to find the back face it leaves through.
-    if (m.transmission <= 0.0) {
-        if (m.sideMode == 0 && !front) return false;
-        if (m.sideMode == 1 && front) return false;
-    }
+    if (sidePassed(instIdx, front, camRay)) return false;
     if (m.albedoTexIndex < 0 || m.alphaCutoff == 0.0) return true;// opaque
     const vec2  uv = fetchUvAt(instIdx, primId, bary);
     const int   ti = clamp(m.albedoTexIndex, 0, int(kMaxMaterialTextures) - 1);
@@ -1835,7 +1847,7 @@ bool skyVisible(vec3 o, vec3 d, inout uint seed) {
             cameraCandidateHits(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false),
                                 rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
                                 rayQueryGetIntersectionBarycentricsEXT(rq, false),
-                                rayQueryGetIntersectionFrontFaceEXT(rq, false), rayKey))
+                                rayQueryGetIntersectionFrontFaceEXT(rq, false), false, rayKey))
             rayQueryConfirmIntersectionEXT(rq);
     }
     return rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT;
@@ -1909,7 +1921,7 @@ vec3 lastBounceEmission(vec3 o, vec3 d, float pdf, bool inside, vec3 insideAtt, 
                 cameraCandidateHits(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false),
                                     rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
                                     rayQueryGetIntersectionBarycentricsEXT(rq, false),
-                                    rayQueryGetIntersectionFrontFaceEXT(rq, false), rayKey))
+                                    rayQueryGetIntersectionFrontFaceEXT(rq, false), false, rayKey))
                 rayQueryConfirmIntersectionEXT(rq);
         }
         if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) break;
@@ -1954,6 +1966,11 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
     float lastPdf    = 0.0;  // BSDF pdf of the bounce that produced the current ray
     bool  delta      = true; // the current ray came from the camera or a delta event: emitters count whole
     bool  camChain   = true; // the camera ray, or one it continued through glass: a miss shows the background
+    bool  camRay     = true; // the camera ray itself, at most past flat blends: it sees what the raster draws (sidePassed)
+    // The camera ray came back from a culled side and is traced again, every
+    // triangle a candidate, with the same key (see below).
+    bool  everyTriangle = false;
+    uint  camKey        = 0u;
     // Since the path's last diffuse or glossy bounce, a glass event that NEE to
     // the environment's sun cannot reproduce: a mirror off any glass, or a bend
     // through a solid (shadowVisFindable stops at solids). A miss then sees the
@@ -1995,17 +2012,34 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
         const bool fromGuideVertex = pvLive;// any event on the way (glass, a pass) ends it
         pvLive = false;
         rayQueryEXT rq;
-        const uint rayKey = pcgHash(uint(rnd(seed) * 4294967295.0));
-        rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoneEXT, kRayMaskAll, o, 0.0, d, 1e30);
+        const uint rayKey = everyTriangle ? camKey : pcgHash(uint(rnd(seed) * 4294967295.0));
+        rayQueryInitializeEXT(rq, topAS, everyTriangle ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT, kRayMaskAll,
+                              o, 0.0, d, 1e30);
         while (rayQueryProceedEXT(rq)) {
             if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
                 cameraCandidateHits(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false),
                                     rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
                                     rayQueryGetIntersectionBarycentricsEXT(rq, false),
-                                    rayQueryGetIntersectionFrontFaceEXT(rq, false), rayKey))
+                                    rayQueryGetIntersectionFrontFaceEXT(rq, false), camRay, rayKey))
                 rayQueryConfirmIntersectionEXT(rq);
         }
         const bool  miss = rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+        // Force-opaque triangles are committed without a question, so the
+        // camera's ray can come back from a side the raster culls. Then, and
+        // only then, it is traced again with every triangle a candidate: from
+        // its start, not from the hit on, where a sheet modelled as two back
+        // to back has the one that is drawn. As another turn of this loop: a
+        // second traversal written out here, or a loop round the one above,
+        // cost every path 3 to 6 % (Borgund, RTX 5080), this about 1.
+        if (camRay && !everyTriangle && !miss &&
+            sidePassed(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true),
+                       rayQueryGetIntersectionFrontFaceEXT(rq, true), true)) {
+            everyTriangle = true;
+            camKey        = rayKey;
+            bounce -= 1u;// the loop's ++ undoes this (unsigned, wraps at 0)
+            continue;
+        }
+        everyTriangle = false;
         const float tHit = miss ? 1e30 : rayQueryGetIntersectionTEXT(rq, true);
 
         // ── The air on this leg ─────────────────────────────────────────────
@@ -2279,6 +2313,7 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
             }
             d       = next;
             delta   = true;
+            camRay  = false;
             lastPdf = 0.0;
             if (!isOcean && (reflected || !thin)) causticPath = true;// see causticPath
             if (isOcean || reflected || !thin) neeChain = false;
@@ -2383,6 +2418,7 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
         legDist  = 0.0;
         delta    = false;
         camChain = false;
+        camRay   = false;
         causticPath = false;// a new NEE vertex: the next glass event starts over
         neeChain    = thinGlassNeeOwns();
         // An opaque surface inside a dielectric (a seabed under the water, a
@@ -2441,7 +2477,7 @@ void tracePhotonPath(vec3 o, vec3 d, vec3 beta, bool sun, inout uint seed) {
                 cameraCandidateHits(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false),
                                     rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
                                     rayQueryGetIntersectionBarycentricsEXT(rq, false),
-                                    rayQueryGetIntersectionFrontFaceEXT(rq, false), rayKey))
+                                    rayQueryGetIntersectionFrontFaceEXT(rq, false), false, rayKey))
                 rayQueryConfirmIntersectionEXT(rq);
         }
         if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) return;
