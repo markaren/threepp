@@ -76,7 +76,7 @@ layout(push_constant) uniform Pc {
 struct Payload {
     vec3  hitPos;
     vec3  hitNormal;
-    float distance;
+    float distance;// in: the beam's range up to this leg; out: this leg's length
     float intensity;
     int   instanceId;
     // Fraction of incoming power that continues past this hit.
@@ -93,6 +93,7 @@ hitAttributeEXT vec2 bary;
 
 void main() {
     const uint instId = uint(gl_InstanceCustomIndexEXT);
+    const float rangeBefore = pl.distance;
     const GeometryDesc geom = geoms[instId];
     // The material's table record with the entry's instance colour on the
     // albedo (deferred_shade_00_common's entryMat).
@@ -163,8 +164,10 @@ void main() {
     }
     cosTheta = clamp(cosTheta, 0.0, 1.0);
 
-    const float r        = gl_HitTEXT;
-    const vec3  hitWorld = gl_WorldRayOriginEXT + r * gl_WorldRayDirectionEXT;
+    // Behind glass the beam comes in legs. What comes back to the sensor
+    // spreads, and is attenuated, over the whole range, not over the last leg.
+    const float r        = rangeBefore + gl_HitTEXT;
+    const vec3  hitWorld = gl_WorldRayOriginEXT + gl_HitTEXT * gl_WorldRayDirectionEXT;
 
     // ── Back-scatter BRDF (Cook-Torrance @ L = V) ─────────────────────
     // Diffuse lobe: Lambert, view-independent. Albedo damped by metalness
@@ -254,7 +257,7 @@ void main() {
 
     pl.hitPos           = hitWorld;
     pl.hitNormal        = nWorld;
-    pl.distance         = r;
+    pl.distance         = gl_HitTEXT;
     pl.intensity        = I;
     pl.instanceId       = int(instId);
     pl.continueFraction = continueT;

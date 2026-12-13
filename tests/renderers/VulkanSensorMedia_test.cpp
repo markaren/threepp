@@ -1,0 +1,274 @@
+// What the simulated lidar measures is what the picture shows.
+//
+// Each case is held against a closed form, or against the same scan with one
+// thing taken away:
+//
+//   * a surface behind glass returns what it returns without the glass, times
+//     what the pane lets through. The second return took its 1/r^2 and its
+//     atmospheric loss from the glass on, not from the sensor, and a wall 2 m
+//     behind a pane 10 m away read 36 times too bright;
+//   * all eight density volumes a frame can hold are in the beam's way, where
+//     the fifth and later ones were not;
+//   * the height fog (setHeightFog) takes a beam as Beer-Lambert says for its
+//     exponential profile; it was not there at all, and scene.fog under it
+//     was taken as uniform.
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/geometries/BoxGeometry.hpp"
+#include "threepp/geometries/PlaneGeometry.hpp"
+#include "threepp/helpers/LidarTypes.hpp"
+#include "threepp/lights/AmbientLight.hpp"
+#include "threepp/materials/MeshPhysicalMaterial.hpp"
+#include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/objects/Mesh.hpp"
+#include "threepp/objects/ParticleField.hpp"
+#include "threepp/scenes/Scene.hpp"
+#include "vulkan_test_util.hpp"
+
+#include <cmath>
+#include <memory>
+#include <random>
+#include <vector>
+
+using namespace threepp;
+
+namespace {
+
+    constexpr int kW = 64, kH = 64;
+
+    struct Rig {
+
+        vktest::HeadlessVulkan gpu = vktest::openHeadlessVulkan("VulkanSensorMedia_test", kW, kH);
+        Scene scene;
+        PerspectiveCamera camera{60.f, 1.f, 0.1f, 200.f};
+
+        [[nodiscard]] bool traces() const { return gpu && gpu.renderer->rayTracingSupported(); }
+
+        void frames(int n) {
+            for (int i = 0; i < n; ++i) gpu.canvas->animateOnce([&] { gpu.renderer->render(scene, camera); });
+        }
+
+        std::vector<LidarReturn> scan(const std::vector<LidarBeam>& beams, const LidarParams& params) {
+            std::vector<LidarReturn> out;
+            gpu.renderer->scanLidar(beams, out, params);
+            REQUIRE(out.size() == beams.size() * params.maxReturns * params.samplesPerBeam);
+            return out;
+        }
+
+        std::shared_ptr<Mesh> wall(float z) {
+            auto material = MeshStandardMaterial::create();
+            material->color = Color(1.f, 1.f, 1.f);
+            auto mesh = Mesh::create(PlaneGeometry::create(200, 200), material);
+            mesh->position.z = z;
+            scene.add(mesh);
+            return mesh;
+        }
+    };
+
+    // The share of beams a medium stopped before the wall, and the mean of how
+    // far the stopped ones got.
+    struct Stopped {
+        double share = 0, distance = 0;
+    };
+
+    Stopped stopped(const std::vector<LidarReturn>& returns) {
+        Stopped s;
+        size_t n = 0;
+        for (const auto& r : returns) {
+            if (r.returnNo != 1 || r.returnKind != 1) continue;
+            ++n;
+            s.distance += r.distance;
+        }
+        if (n) s.distance /= static_cast<double>(n);
+        s.share = static_cast<double>(n) / static_cast<double>(returns.size());
+        return s;
+    }
+
+    // The same two numbers for an extinction sigma(distance), by quadrature.
+    template<class Sigma>
+    Stopped expected(double length, Sigma sigma) {
+        constexpr int kSteps = 20000;
+        const double h = length / kSteps;
+        double tau = 0, share = 0, mean = 0;
+        for (int i = 0; i < kSteps; ++i) {
+            const double s = (i + 0.5) * h;
+            const double d = sigma(s) * h;
+            const double p = std::exp(-tau) * (1.0 - std::exp(-d));
+            share += p;
+            mean += p * s;
+            tau += d;
+        }
+        return {share, share > 0 ? mean / share : 0};
+    }
+
+}// namespace
+
+TEST_CASE("Lidar: a surface behind glass returns by its distance from the sensor") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+
+    rig.wall(-12.f);
+    auto glassMaterial = MeshPhysicalMaterial::create();
+    glassMaterial->transmission = 1.f;
+    glassMaterial->roughness = 0.f;
+    auto glass = Mesh::create(PlaneGeometry::create(20, 20), glassMaterial);
+    glass->position.z = -10.f;
+    rig.scene.add(glass);
+    auto light = AmbientLight::create();
+    rig.scene.add(light);
+
+    const std::vector<LidarBeam> beams{{Vector3(0, 0, 0), Vector3(0, 0, -1)},
+                                       {Vector3(1, 1, 0), Vector3(0, 0, -1)}};
+    LidarParams params;
+    params.maxReturns = 4;
+    params.detectorThreshold = 1e-5f;
+
+    for (const float extinction : {0.f, 0.05f}) {
+        INFO("atmospheric extinction " << extinction);
+        params.atmosphericExtinction = extinction;
+
+        const auto wallReturn = [&] {
+            rig.frames(3);
+            for (const auto& r : rig.scan(beams, params)) {
+                if (r.returnNo > 0 && std::abs(r.distance - 12.f) < 0.05f) return r;
+            }
+            return LidarReturn{};
+        };
+        glass->visible = false;
+        const auto alone = wallReturn();
+        glass->visible = true;
+        const auto behind = wallReturn();
+
+        REQUIRE(alone.returnNo == 1);
+        REQUIRE(behind.returnNo >= 1);
+        // 4 % goes back at the pane
+        CHECK(behind.intensity / alone.intensity == Catch::Approx(0.96).margin(0.01));
+    }
+}
+
+TEST_CASE("Lidar: every density volume is in the beam's way") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+
+    rig.wall(-30.f);
+    rig.scene.add(AmbientLight::create());
+
+    constexpr int kFields = 8;
+    std::vector<std::shared_ptr<ParticleField>> fields;
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> u(-1.f, 1.f);
+    for (int f = 0; f < kFields; ++f) {
+        constexpr std::uint32_t n = 4096;
+        ParticleField::Config config;
+        config.capacity = n;
+        auto field = ParticleField::create(config);
+        const float x = 4.f * static_cast<float>(f);
+        std::vector<float> positions;
+        for (std::uint32_t i = 0; i < n; ++i) positions.insert(positions.end(), {x + u(rng), u(rng), -10.f + u(rng), 0.01f});
+        field->submit(positions.data(), n);
+        // 8 voxels a side: 8 particles in each, 1 / m
+        field->setDensityRepr(Vector3(x, 0.f, -10.f), Vector3(1.f, 1.f, 1.f), 1.f / 8.f, 8);
+        rig.scene.add(field);
+        fields.push_back(field);
+    }
+    rig.camera.position.set(14.f, 0.f, 10.f);
+    rig.frames(6);
+
+    LidarParams params;
+    params.detectorThreshold = 0.f;
+    for (int f = 0; f < kFields; ++f) {
+        std::vector<LidarBeam> beams;
+        for (int i = 0; i < 400; ++i) {
+            beams.push_back({Vector3(4.f * static_cast<float>(f) + 0.5f * u(rng), 0.5f * u(rng), 0.f), Vector3(0, 0, -1)});
+        }
+        const auto s = stopped(rig.scan(beams, params));
+        INFO("volume " << f + 1 << ": " << s.share << " of the beams stopped, at " << s.distance << " m");
+        // 2 m at 1 / m, thinner at its faces
+        CHECK(s.share > 0.5);
+        CHECK(s.share < 0.95);
+        CHECK(s.distance > 9.0);
+        CHECK(s.distance < 11.0);
+    }
+}
+
+TEST_CASE("Lidar: the height fog takes a beam as its profile says") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+
+    rig.wall(-40.f);
+    rig.scene.add(AmbientLight::create());
+
+    constexpr int kBeams = 6000;
+    const auto bundle = [](const Vector3& from, const Vector3& towards) {
+        return std::vector<LidarBeam>(kBeams, LidarBeam{from, Vector3(towards).normalize()});
+    };
+    LidarParams params;
+    params.detectorThreshold = 0.f;
+    params.maxRange = 100.f;
+
+    const double sigma0 = 0.06, falloff = 3.0, base = 1.0;
+    double air = 0;
+    const auto sigma = [&](double y) { return air + sigma0 * std::exp(-std::max(y - base, 0.0) / falloff); };
+
+    VulkanRenderer::HeightFogSettings fog;
+    fog.density = static_cast<float>(sigma0);
+    fog.baseY = static_cast<float>(base);
+    fog.falloff = static_cast<float>(falloff);
+    fog.noiseAmount = 0.f;
+
+    SECTION("on its own") {
+        rig.gpu.renderer->setHeightFog(fog);
+    }
+    SECTION("over a thin scene fog") {
+        rig.gpu.renderer->setHeightFog(fog);
+        rig.scene.fog = FogExp2(Color(1.f, 1.f, 1.f), 0.01f);
+        air = 0.01;
+    }
+    SECTION("as the shape of the scene fog") {
+        fog.density = 0.f;
+        rig.gpu.renderer->setHeightFog(fog);
+        rig.scene.fog = FogExp2(Color(1.f, 1.f, 1.f), static_cast<float>(sigma0));
+    }
+    rig.frames(4);
+
+    struct Leg {
+        Vector3 from, towards;
+        const char* what;
+    };
+    for (const auto& leg : {Leg{{0, 0, 0}, {0, 0, -1}, "along the ground"},
+                            Leg{{0, 30, 0}, {0, 0, -1}, "high above it"},
+                            Leg{{0, 12, 0}, {0, -0.25f, -1}, "down into it"},
+                            Leg{{0, 1, 0}, {0, 0.3f, -1}, "up out of it"}}) {
+        INFO(leg.what);
+        const Vector3 dir = Vector3(leg.towards).normalize();
+        const double length = 40.0 / -dir.z;
+        const auto want = expected(length, [&](double s) { return sigma(leg.from.y + dir.y * s); });
+        const auto returns = rig.scan(bundle(leg.from, leg.towards), params);
+        const auto got = stopped(returns);
+        INFO("stopped " << got.share << " at " << got.distance << " m, expected " << want.share << " at " << want.distance << " m");
+        CHECK(got.share == Catch::Approx(want.share).margin(0.025));
+        if (want.share > 0.1) CHECK(got.distance == Catch::Approx(want.distance).margin(1.0));
+
+        // What gets through loses the way back as well.
+        const double back = std::exp(-[&] {
+            double tau = 0;
+            for (int i = 0; i < 20000; ++i) tau += sigma(leg.from.y + dir.y * (i + 0.5) * length / 20000) * length / 20000;
+            return tau;
+        }());
+        LidarParams clear = params;
+        clear.opticalMedia = false;
+        const auto bare = rig.scan(bundle(leg.from, leg.towards), clear);
+        REQUIRE(bare[0].returnNo == 1);
+        for (const auto& r : returns) {
+            if (r.returnNo != 1 || r.returnKind != 0) continue;
+            CHECK(r.intensity / bare[0].intensity == Catch::Approx(back).epsilon(0.01));
+            break;
+        }
+    }
+}

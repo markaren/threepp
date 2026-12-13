@@ -114,6 +114,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # SKIPs without a ray-tracing device.
     add_test_executable(VulkanDepthAov_test)
 
+    # The lidar behind glass, in all eight density volumes and in height fog,
+    # against closed forms.
+    add_test_executable(VulkanSensorMedia_test)
+    set_tests_properties(VulkanSensorMedia_test PROPERTIES
+            SKIP_REGULAR_EXPRESSION "no Vulkan (ray tracing )?device")
+
     # Attributes replaced by new ones rather than edited (setFromPoints,
     # setAttribute, setIndex), on meshes, lines and points.
     add_test_executable(VulkanReplacedAttribute_test)
