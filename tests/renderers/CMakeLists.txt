@@ -131,8 +131,8 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
 
     add_vulkan_test(VulkanGolden_test CAPTURE DATA PROJECT)
 
-    # The cloud layer beyond its own pixels: its shadows on the ground, and the
-    # clouds in a mirror and through glass.
+    # The cloud layer beyond its own pixels: its shadows on the ground, the
+    # clouds in a mirror and through glass, and the ground under a closed deck.
     add_vulkan_test(VulkanCloudLayer_test NORT)
 
     # scene.environmentIntensity / backgroundIntensity / environmentRotation on

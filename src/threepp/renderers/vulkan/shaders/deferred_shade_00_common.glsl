@@ -63,7 +63,8 @@ float gNearPointY = 0.0;
 ivec2 gPixelCoord = ivec2(0);
 // The ParticleField dust transmittance of the LAST leg applyParticleFog
 // marched (1 = no dust on it). The lit path reads it straight after its
-// camera-leg call and stores 1 - T in demodColorImage.a: the denoised direct,
+// camera-leg call and stores 1 - T in demodColorImage.a (the cloud layer's,
+// gCloudLegT, with it): the denoised direct,
 // indirect and reflection terms are added AFTER this pass (deferred_gi_filter,
 // deferred_refl_filter) and must be extinguished by the same dust, or a dense
 // plume over geometry shows the surface's denoised light straight through it.
@@ -579,6 +580,11 @@ vec4 cloudGather(ivec2 px, float sceneDist, out float meanDist) {
     meanDist = (dW > 1e-4) ? dAcc / dW : sceneDist;
     return (wSum > 1e-4) ? acc / wSum : vec4(0.0, 0.0, 0.0, 1.0);
 }
+// The transmittance of the cloud layer the LAST compositeClouds put in front of
+// its pixel (1 = no cloud there). The lit path stores it with the dust's in
+// demodColorImage.a (see gPdLegT): the denoised direct, indirect and reflection
+// terms are added after this pass, behind the same cloud.
+float gCloudLegT = 1.0;
 // Forward decls — DEFINED later via the deferred_shade_*.glsl includes below.
 // compositeClouds is declared here (before those includes) but only CALLED from
 // main(), which is after them, so the definitions link in the same translation
@@ -594,9 +600,11 @@ vec3  sampleBackground(vec3 dir);           // deferred_shade_10_lighting_utils.
 // A no-op when clouds are off, so the whole system is free/image-identical
 // when unused. rgb = in-scatter, a = transmittance.
 vec3 compositeClouds(vec3 col, ivec2 px, float sceneDist) {
+    gCloudLegT = 1.0;
     if (clouds.enabled < 0.5) return col;
     float meanDist;
     const vec4 cl = cloudGather(px, sceneDist, meanDist);
+    gCloudLegT = cl.a;
     // Composite the cloud exactly as before (byte-identical) when EITHER:
     //   • no air-fog medium is present (nothing to fog), OR
     //   • no cloud tap contributed here, so cloudGather returned meanDist ==

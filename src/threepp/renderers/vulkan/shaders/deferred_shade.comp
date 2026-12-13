@@ -1465,7 +1465,8 @@ void shadeMain() {
     // branch runs only when no medium is present (a no-op then). The underwater
     // murk (below-surface leg) composes on top; the beam march carries its own
     // extinction either way.
-    float pdCamT = 1.0;// this pixel's camera-leg dust transmittance, for the recombines (see gPdLegT)
+    float pdCamT    = 1.0;// this pixel's camera-leg dust transmittance, for the recombines (see gPdLegT)
+    float cloudCamT = 1.0;// ... and that of the clouds in front of it (gCloudLegT)
     {
         const float distL = length(worldPos - camPos);
         // An unfogged surface's own light joins after the air and the murk. Both are affine, F(x) = x T + I; the
@@ -1515,6 +1516,7 @@ void shadeMain() {
         // sees clouds between it and the ground). tSceneMax = surface distance
         // clips the march at the G-buffer depth. No-op when clouds are off.
         outC = compositeClouds(outC, px, length(worldPos - camPos));// depth-aware cloud layer in front of the terrain
+        cloudCamT = gCloudLegT;
         // Volumetric in-scatter is a per-PIXEL view-ray integral, independent
         // of which G-buffer sample won — add it ONCE at FULL weight AFTER the
         // coverage weighting. (It used to be folded into `lit` before the
@@ -1813,11 +1815,13 @@ void shadeMain() {
     // .a: the indirect-diffuse share (see diffBaseShare). The recombine no
     // longer reads it; it takes the share from demodColor, stored next.
     imageStore(directUImage, px, vec4(min(directU, vec3(6.5e4)), demodIndirect ? diffBaseShare : 1.0));
-    // .a: the ParticleField dust's OPACITY over the camera leg, 1 - T (0 = no
-    // dust, which is what every other path's vec4(0) store already means). The
-    // GI and reflection recombines multiply what they add by 1 - a, as they
-    // multiply it by the air fog's transmittance.
-    imageStore(demodColorImage, px, vec4(demodColor, 1.0 - pdCamT));
+    // .a: the OPACITY of the ParticleField dust and of the cloud layer over the
+    // camera leg, 1 - T of the two (0 = neither, which is what every other path's
+    // vec4(0) store already means). The GI and reflection recombines multiply
+    // what they add by 1 - a, as they multiply it by the air fog's transmittance.
+    // Without the cloud's share, ground under a closed deck showed its denoised
+    // light straight through the cloud in front of it.
+    imageStore(demodColorImage, px, vec4(demodColor, 1.0 - pdCamT * cloudCamT));
     // RR's guides for a lit surface. Diffuse albedo: the base colour the
     // diffuse light is reflected by (none for a metal, and only the opaque
     // share of a transmissive surface). Specular albedo: the split-sum's
