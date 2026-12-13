@@ -181,6 +181,22 @@ def test_a_plot_is_the_plot_of_threepp():
         tp.ui.Plot(None)
 
 
+def test_an_svg_has_the_colour_of_the_text(tmp_path):
+    text = '<svg viewBox="0 0 2 1"><rect width="1" height="1"/><rect x="1" width="1" height="1" fill="#0000ff"/></svg>'
+    (tmp_path / "mark.SVG").write_text(text)
+    svg = tp.ui.Svg.load(tmp_path / "mark.SVG")
+    assert (svg.width, svg.height, svg.in_text_color) == (2, 1, False)
+    ui = tp.ui.Document(100, 100)
+    ui.add_style_sheet("root { color: #ff0000 }")
+    ui.add(tp.ui.ImageView(svg)).set_style("width: 100px")
+    ui.load(f'<img src="{(tmp_path / "mark.SVG").as_posix()}" style="width: 100px">')
+    picture = ui.picture()
+    for y in (25, 75):
+        assert tuple(picture[y, 25]) == (255, 0, 0, 255) and tuple(picture[y, 75]) == (0, 0, 255, 255)
+    assert isinstance(svg.texture(64, 32, "#00ff00"), tp.Texture)
+    assert tp.ui.Svg.parse("nothing") is None
+
+
 def test_panels_dock_and_float():
     ui = tp.ui.Document(1000, 600)
     dock = ui.add(tp.ui.Dock())

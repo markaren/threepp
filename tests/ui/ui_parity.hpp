@@ -54,6 +54,10 @@ namespace ui_parity {
         plot.setStyle("position: absolute; left: 170px; top: 104px; width: 78px; height: 30px");
         for (int i = 0; i < 20; ++i) plot.push(std::sin(static_cast<float>(i) * 0.7f));
 
+        doc->add<ui::ImageView>(ui::Svg::parse(R"(<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/>
+            <path d="M6 12h12M12 6v12" stroke="#ff8800"/></svg>)")).setStyle("position: absolute; left: 222px; top: 100px; width: 25.5px; color: rgba(120, 220, 255, 0.8)");
+        doc->add<ui::ImageView>(ui::Svg::parse(R"(<svg viewBox="0 0 24 24"><path d="M3 2l18 10L3 22z"/></svg>)")).setStyle("position: absolute; left: 4px; top: 4px; width: 17px; color: #ffd040");
+
         auto& whole = doc->add<ui::Plot>(ui::Plot::Options{.yLabel = "level", .window = 4});
         whole.setStyle("position: absolute; left: 8px; top: 190px; width: 240px; height: 54px; font-size: 9px");
         const auto level = whole.addSeries("a");

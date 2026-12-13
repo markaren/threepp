@@ -284,6 +284,28 @@ tracer, mirrors and a `CameraSensor` see it too. `screen.texture()` goes on any 
 `VulkanRenderer` tone-maps it with the rest of the scene, so under ACES its colours come out with more
 contrast than `GLRenderer` shows them with.
 
+## Pictures and icons
+
+`ImageView` shows a texture or an SVG, and `<img src="...">` a file of either kind. An SVG is drawn at the size it is
+shown, on the CPU, so that an icon is sharp at 16 pixels and at 160.
+
+```cpp
+const auto save = ui::Svg::load("icons/save.svg");         // or Svg::parse("<svg ...>")
+auto& button = panel.button("", [&] { store(); });
+button.add<ui::ImageView>(save).setStyle("width: 18px");
+button.add<ui::Label>("Save");
+```
+
+In markup it can be written out: `<button><svg viewBox="0 0 24 24" width="18">...</svg>Save</button>`. In Python it is
+`tp.ui.ImageView(tp.ui.Svg.load("icons/save.svg"))`.
+
+What the file draws in `currentColor`, and what it gives no colour at all, has the colour of the text (in a browser the
+latter is black), so an icon follows the theme, `:hover` and `:disabled` with the label next to it. Other colours stay.
+
+Paths, basic shapes, strokes, groups, transforms, `<use>`, `<style>` and opacity are drawn. A gradient is drawn in its
+average colour. Text, pictures, clipping, masks, filters, patterns and dashes are left out. The log says when a file has
+gradients, text, pictures, masks or filters. `svg->texture(512, 512)` gives the picture for a material.
+
 ## Widgets of your own
 
 `Drawing` takes a function that draws. For more, derive from `Element`:

@@ -837,20 +837,59 @@ void Progress::update(float) {
 
 ImageView::ImageView(std::shared_ptr<Texture> texture): Element("img"), texture_(std::move(texture)) {}
 
+ImageView::ImageView(std::shared_ptr<Svg> svg, std::string type): Element(std::move(type)), svg_(std::move(svg)) {}
+
 void ImageView::setTexture(std::shared_ptr<Texture> texture) {
+    svg_ = nullptr;
     texture_ = std::move(texture);
     markForLayout();
 }
 
+void ImageView::setSvg(std::shared_ptr<Svg> svg) {
+    if (svg && svg == svg_) return;
+    texture_ = nullptr;
+    svg_ = std::move(svg);
+    markForLayout();
+}
+
 Size ImageView::measure(float maxWidth) {
-    if (!texture_ || texture_->images().empty()) return {};
-    const auto w = static_cast<float>(texture_->image().width()), h = static_cast<float>(texture_->image().height());
-    const float k = w > maxWidth ? maxWidth / w : 1.f;
-    return {w * k, h * k};
+
+    Size own;
+    if (svg_) own = {svg_->width(), svg_->height()};
+    else if (texture_ && !texture_->images().empty()) own = {static_cast<float>(texture_->image().width()), static_cast<float>(texture_->image().height())};
+    if (own.w <= 0.f || own.h <= 0.f) return {};
+
+    const auto& l = style().layout;
+    const auto px = [](const Length& v) { return v.unit == Length::Px ? v.value : 0.f; };
+    float w = own.w;
+    if (!l.width.isAuto() && std::isfinite(maxWidth)) w = maxWidth;
+    else if (l.height.unit == Length::Px) w = std::max(0.f, l.height.value - px(l.padding[0]) - px(l.padding[2]) - l.border[0] - l.border[2]) * own.w / own.h;
+    w = std::min(w, maxWidth);
+    return {w, w * own.h / own.w};
+}
+
+float ImageView::minContentWidth() {
+    const auto& width = style().layout.width;
+    return width.unit == Length::Px ? width.value : 0.f;
 }
 
 void ImageView::paint(Painter& painter, const Rect& content) {
-    painter.image(content, texture_, style().radii);
+
+    if (!svg_) {
+        painter.image(content, texture_, style().radii);
+        return;
+    }
+    // Whole pixels, as many as the texture has.
+    const float s = painter.scale();
+    const float x = std::round(content.x * s), y = std::round(content.y * s);
+    const float w = std::round(content.right() * s) - x, h = std::round(content.bottom() * s) - y;
+    if (w < 1.f || h < 1.f) return;
+    const Rgba& text = style().looks.color;
+    // What is all in the text's colour is made white and tinted, which costs
+    // nothing when the colour changes.
+    const bool tinted = svg_->inTextColor();
+    texture_ = svg_->texture(static_cast<int>(w), static_cast<int>(h), tinted ? Rgba{1.f, 1.f, 1.f, 1.f} : text);
+    painter.image({x / s, y / s, w / s, h / s}, texture_, style().radii, tinted ? text : Rgba{1.f, 1.f, 1.f, 1.f});
 }
 
 namespace {

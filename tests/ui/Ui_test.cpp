@@ -1064,6 +1064,144 @@ TEST_CASE("a plot in a panel is threepp's plot, laid out for the size it gets") 
     CHECK(same.plot()->series().size() == 2);
 }
 
+// ---- SVG -------------------------------------------------------------------------------
+
+namespace {
+
+    using Ink = std::array<int, 4>;
+
+    // The pixel at (x, y) from the upper left corner.
+    Ink pixelOf(const std::shared_ptr<Texture>& texture, int x, int y) {
+        auto& image = texture->image();
+        const auto& data = image.data<unsigned char>();
+        const auto* p = &data[((image.height() - 1 - y) * image.width() + x) * 4];
+        return {p[0], p[1], p[2], p[3]};
+    }
+
+}// namespace
+
+TEST_CASE("an SVG is drawn in its own colours and in that of the text") {
+
+    const auto svg = ui::Svg::parse(R"x(<svg viewBox="0 0 4 2">
+        <rect width="1" height="2"/>
+        <rect x="1" width="1" height="2" fill="#ff0000"/>
+        <rect x="2" width="1" height="2" fill="currentColor" opacity="0.5"/>
+        <path d="M3 1h1" stroke="rgb(0, 0, 255)" stroke-width="1"/>
+    </svg>)x");
+    REQUIRE(svg);
+    CHECK(svg->width() == 4);
+    CHECK(svg->height() == 2);
+    CHECK_FALSE(svg->inTextColor());
+
+    const auto t = svg->texture(40, 20, {0.f, 1.f, 0.f});
+    CHECK(pixelOf(t, 5, 10) == Ink{0, 255, 0, 255});
+    CHECK(pixelOf(t, 15, 10) == Ink{255, 0, 0, 255});
+    CHECK(pixelOf(t, 25, 10) == Ink{0, 255, 0, 128});
+    CHECK(pixelOf(t, 35, 10) == Ink{0, 0, 255, 255});
+    CHECK(pixelOf(t, 35, 4)[3] == 0);
+    CHECK(pixelOf(t, 35, 5)[3] == 255);// the stroke is one wide, about y = 1
+    CHECK(pixelOf(t, 35, 15)[3] == 0);
+
+    // The same again while it is held, and another for another colour or size.
+    CHECK(svg->texture(40, 20, {0.f, 1.f, 0.f}) == t);
+    CHECK(svg->texture(40, 20, {1.f, 1.f, 0.f}) != t);
+    // In a box of another shape it keeps its own.
+    const auto tall = svg->texture(40, 40, {});
+    CHECK(pixelOf(tall, 15, 5)[3] == 0);
+    CHECK(pixelOf(tall, 15, 20)[3] == 255);
+}
+
+TEST_CASE("SVG holes, turns and strokes that a transform widens") {
+
+    const auto alpha = [](const char* inside, int x, int y) {
+        const auto svg = ui::Svg::parse(std::string(R"(<svg viewBox="0 0 10 10">)") + inside + "</svg>");
+        REQUIRE(svg);
+        return pixelOf(svg->texture(100, 100), x, y)[3];
+    };
+    const char* ring = R"(<path d="M0 0h10v10h-10zM3 3h4v4h-4z"/>)";// both the same way round
+    CHECK(alpha(ring, 50, 50) == 255);
+    CHECK(alpha(R"(<path fill-rule="evenodd" d="M0 0h10v10h-10zM3 3h4v4h-4z"/>)", 50, 50) == 0);
+    CHECK(alpha(R"(<path d="M0 0h10v10h-10zM3 3v4h4v-4z"/>)", 50, 50) == 0);
+    const char* line = R"x(<g transform="scale(5)"><path d="M0 1h2" stroke="red" stroke-width="1"/></g>)x";
+    CHECK(alpha(line, 50, 26) == 255);
+    CHECK(alpha(line, 50, 24) == 0);
+    CHECK(alpha(R"(<circle cx="5" cy="5" r="4" fill="none" stroke="red"/>)", 50, 10) == 255);
+    CHECK(alpha(R"(<circle cx="5" cy="5" r="4" fill="none" stroke="red"/>)", 50, 50) == 0);
+    // Out of the picture on every side.
+    CHECK(alpha(R"(<rect x="-50" y="-50" width="100" height="100"/>)", 0, 99) == 255);
+}
+
+TEST_CASE("the size of an SVG, and files that are none") {
+
+    const auto size = [](const char* text) {
+        const auto svg = ui::Svg::parse(text);
+        return svg ? std::pair{svg->width(), svg->height()} : std::pair{-1.f, -1.f};
+    };
+    CHECK(size(R"(<svg width="48px" height="24" viewBox="0 0 24 12"/>)") == std::pair{48.f, 24.f});
+    CHECK(size(R"(<svg height="24" viewBox="0 0 24 12"/>)") == std::pair{48.f, 24.f});
+    CHECK(size(R"(<svg width="100%" height="100%" viewBox="0,0,24,12"/>)") == std::pair{24.f, 12.f});
+    CHECK(size(R"(<svg width="1in" height="36pt"/>)") == std::pair{96.f, 48.f});
+    CHECK(size(R"(<svg><rect x="5" y="5" width="20" height="10"/></svg>)") == std::pair{20.f, 10.f});
+    CHECK(size("<svg/>") == std::pair{1.f, 1.f});
+    CHECK(size("nothing of the kind").first == -1.f);
+    CHECK(size("").first == -1.f);
+    CHECK_FALSE(ui::Svg::load("no such file.svg"));
+}
+
+TEST_CASE("a gradient is drawn in its average colour") {
+
+    const auto svg = ui::Svg::parse(R"x(<svg viewBox="0 0 1 1">
+        <defs><linearGradient id="a"><stop offset="0" stop-color="#ff0000"/><stop offset="100%" style="stop-color:#0000ff"/></linearGradient>
+        <radialGradient id="b" href="#a"/></defs>
+        <rect width="1" height="1" fill="url(#b)"/></svg>)x");
+    CHECK(pixelOf(svg->texture(4, 4), 2, 2) == Ink{128, 0, 128, 255});
+    const auto missing = ui::Svg::parse(R"x(<svg viewBox="0 0 1 1"><rect width="1" height="1" fill="url(#no) #00ff00"/></svg>)x");
+    CHECK(pixelOf(missing->texture(4, 4), 2, 2) == Ink{0, 255, 0, 255});
+}
+
+TEST_CASE("icons in markup, with the text they stand next to") {
+
+    ui::Document doc(400, 200);
+    doc.load(R"(<button id="save"><svg id="icon" class="small" viewBox="0 0 24 12" width="48"><g><svg/><title>no</title></g>
+                <path d="M0 0h24v12H0z"/></svg>Save</button><p id="after">after</p>)");
+    doc.addStyleSheet("#save { color: #ff0000; transition: 0ms } #save:hover { color: #00ff00 }");
+    doc.update(0.f);
+    auto* icon = doc.find<ui::ImageView>("icon");
+    REQUIRE(icon);
+    CHECK(icon->type() == "svg");
+    CHECK(icon->bounds().w == Approx(48));
+    CHECK(icon->bounds().h == Approx(24));
+    REQUIRE(doc.find("after"));
+    REQUIRE(doc.find("save")->children().size() == 2);
+
+    const auto center = icon->bounds().center();
+    const auto colour = [&] {
+        doc.update(0.f);
+        doc.update(1.f);
+        const auto& list = doc.update(0.f);
+        std::vector<unsigned char> rgba(400 * 200 * 4, 0);
+        list.rasterize(rgba, 400, 200);
+        const auto* p = &rgba[(static_cast<size_t>(center.y) * 400 + static_cast<size_t>(center.x)) * 4];
+        return Ink{p[0], p[1], p[2], p[3]};
+    };
+    CHECK(colour() == Ink{255, 0, 0, 255});
+    doc.pointerMove(center);
+    CHECK(colour() == Ink{0, 255, 0, 255});
+
+    int clicks = 0;
+    doc.find("save")->onClick([&] { ++clicks; });
+    click(doc, center);
+    CHECK(clicks == 1);
+
+    // One side given, the other follows; both, and it stays in shape within.
+    icon->setStyle("height: 30px");
+    doc.update(0.f);
+    CHECK(icon->bounds().w == Approx(60));
+    icon->setStyle("height:; width: 100px");
+    doc.update(0.f);
+    CHECK(icon->bounds().h == Approx(50));
+}
+
 // ---- With the rest of threepp ----------------------------------------------------------
 
 namespace {

@@ -912,6 +912,7 @@ tab:hover { color: var(--text) }
 tab:checked { color: var(--text); border-color: var(--accent) }
 
 plot { min-height: 60px; font-size: 12px; background: var(--field); border-radius: var(--radius) }
+svg { flex-shrink: 0 }
 sparkline { height: 64px; min-width: 60px; color: var(--accent) }
 color {
     height: 28px; padding: 4px 8px; min-width: 60px; border-radius: var(--radius);

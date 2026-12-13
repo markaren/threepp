@@ -54,6 +54,12 @@ namespace {
         .go:hover { background: #38b469 }
     )css";
 
+    // In the colour of the text around them.
+    const char* kPlay = R"(<svg viewBox="0 0 14 14"><path d="M3 1.2v11.6L12.6 7z"/></svg>)";
+    const char* kPause = R"(<svg viewBox="0 0 14 14"><path d="M3 2h3v10H3zM8 2h3v10H8z"/></svg>)";
+    const char* kHome = R"(<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+        <path d="M1 7l6-5.5L13 7M3 5.5v7h8v-7"/></svg>)";
+
     enum class State { Running,
                        Paused,
                        Stopped };
@@ -231,12 +237,18 @@ int main(int argc, char** argv) {
     programPanel.slider("Speed", speed, 0.1f, 2.f, 0.05f);
     auto& buttons = programPanel.body().add<ui::Element>();
     buttons.setStyle("display: flex; gap: 8px; margin-top: 8px");
-    auto& run = buttons.add<ui::Button>("Pause", [&] { state = state == State::Running ? State::Paused : State::Running; });
+    const auto play = ui::Svg::parse(kPlay), pause = ui::Svg::parse(kPause);
+    auto& run = buttons.add<ui::Button>("", [&] { state = state == State::Running ? State::Paused : State::Running; });
     run.addClass("primary").setStyle("flex: 1");
-    buttons.add<ui::Button>("Home", [&] {
+    auto& runIcon = run.add<ui::ImageView>(pause);
+    auto& runText = run.add<ui::Label>("Pause");
+    auto& home = buttons.add<ui::Button>("", [&] {
         state = State::Paused;
         std::ranges::fill(joints, 0.f);
-    }).setStyle("flex: 1").setTooltip("Every axis to zero");
+    });
+    home.setStyle("flex: 1").setTooltip("Every axis to zero");
+    home.add<ui::ImageView>(ui::Svg::parse(kHome));
+    home.add<ui::Label>("Home");
 
     auto& toolPanel = dock.addPanel("Tool centre point, mm", Side::Right);
     auto& readout = toolPanel.body().add<ui::Element>();
@@ -321,7 +333,8 @@ int main(int argc, char** argv) {
         }
         status.setClass("paused", state == State::Paused);
         status.setClass("stopped", state == State::Stopped);
-        run.setText(state == State::Running ? "Pause" : "Run");
+        runIcon.setSvg(state == State::Running ? pause : play);
+        runText.setText(state == State::Running ? "Pause" : "Run");
         for (auto* m : marks) m->setVisible(tags);
         pendant.update(dt);
 

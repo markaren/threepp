@@ -13,9 +13,10 @@ from __future__ import annotations
 import collections.abc
 import numpy
 import numpy.typing
+import os
 import typing
 from . import Camera as _Camera, Canvas as _Canvas, Color as _Color, Font as _Font, Mesh as _Mesh, Plot as _Plot, Texture as _Texture, Vector3 as _Vector3
-__all__: list[str] = ['Button', 'Checkbox', 'ColorField', 'Divider', 'Dock', 'Document', 'Drawing', 'Element', 'Event', 'Fields', 'ImageView', 'Label', 'NumberField', 'Painter', 'Panel', 'Plot', 'Progress', 'Section', 'Select', 'Slider', 'Sparkline', 'Surface', 'Switch', 'Tabs', 'TextField', 'light_theme']
+__all__: list[str] = ['Button', 'Checkbox', 'ColorField', 'Divider', 'Dock', 'Document', 'Drawing', 'Element', 'Event', 'Fields', 'ImageView', 'Label', 'NumberField', 'Painter', 'Panel', 'Plot', 'Progress', 'Section', 'Select', 'Slider', 'Sparkline', 'Surface', 'Svg', 'Switch', 'Tabs', 'TextField', 'light_theme']
 class Button(Element):
     def __init__(self, text: str = '', on_click: typing.Any = None) -> None:
         ...
@@ -402,9 +403,15 @@ class Fields(Element):
         """
 class ImageView(Element):
     """
-    A texture, at its own size unless the style gives it another.
+    A texture or an Svg, at its own size unless the style gives it another.
     """
+    @typing.overload
     def __init__(self, texture: _Texture = None) -> None:
+        ...
+    @typing.overload
+    def __init__(self, svg: Svg) -> None:
+        ...
+    def set_svg(self, svg: Svg) -> None:
         ...
     def set_texture(self, texture: _Texture) -> None:
         ...
@@ -585,6 +592,35 @@ class Surface:
         ...
     @property
     def ui(self) -> Document:
+        ...
+class Svg:
+    """
+    An SVG picture for an interface: an icon, a logo, a diagram. Drawn at the size it is shown. What the file gives no colour, and what it gives currentColor, has the colour of the text.
+    """
+    @staticmethod
+    def load(path: os.PathLike | str | bytes) -> Svg:
+        """
+        None, and a line in the log, if it cannot be read.
+        """
+    @staticmethod
+    def parse(text: str) -> Svg:
+        """
+        From '<svg ...>...</svg>'.
+        """
+    def texture(self, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex, color: typing.Any = 'white') -> _Texture:
+        """
+        The picture that many pixels large, also for a material.
+        """
+    @property
+    def height(self) -> float:
+        ...
+    @property
+    def in_text_color(self) -> bool:
+        """
+        Nothing in it has a colour of its own.
+        """
+    @property
+    def width(self) -> float:
         ...
 class Switch(Checkbox):
     """

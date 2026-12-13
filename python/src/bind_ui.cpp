@@ -13,6 +13,7 @@
 #include <pybind11/functional.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 
 #include "threepp/cameras/Camera.hpp"
 #include "threepp/canvas/Canvas.hpp"
@@ -384,9 +385,22 @@ namespace threepp_py {
                 .def(py::init<float>(), py::arg("value") = 0.f)
                 .def_property("value", &Progress::value, &Progress::setValue);
 
-        py::class_<ImageView, Element, std::shared_ptr<ImageView>>(m, "ImageView", "A texture, at its own size unless the style gives it another.")
+        py::class_<Svg, std::shared_ptr<Svg>>(m, "Svg",
+                                              "An SVG picture for an interface: an icon, a logo, a diagram. Drawn at the size it is shown. What the file "
+                                              "gives no colour, and what it gives currentColor, has the colour of the text.")
+                .def_static("load", &Svg::load, py::arg("path"), "None, and a line in the log, if it cannot be read.")
+                .def_static("parse", &Svg::parse, py::arg("text"), "From '<svg ...>...</svg>'.")
+                .def_property_readonly("width", &Svg::width)
+                .def_property_readonly("height", &Svg::height)
+                .def_property_readonly("in_text_color", &Svg::inTextColor, "Nothing in it has a colour of its own.")
+                .def("texture", [](const Svg& s, int width, int height, const py::object& text) { return s.texture(width, height, color(text)); },
+                     py::arg("width"), py::arg("height"), py::arg("color") = "white", "The picture that many pixels large, also for a material.");
+
+        py::class_<ImageView, Element, std::shared_ptr<ImageView>>(m, "ImageView", "A texture or an Svg, at its own size unless the style gives it another.")
                 .def(py::init([](const std::shared_ptr<Texture>& t) { return std::make_shared<ImageView>(t); }), py::arg("texture") = py::none())
-                .def("set_texture", &ImageView::setTexture, py::arg("texture"));
+                .def(py::init([](const std::shared_ptr<Svg>& s) { return std::make_shared<ImageView>(s); }), py::arg("svg").none(false))
+                .def("set_texture", &ImageView::setTexture, py::arg("texture"))
+                .def("set_svg", &ImageView::setSvg, py::arg("svg"));
 
         py::class_<ui::Plot, Element, std::shared_ptr<ui::Plot>>(
                 m, "Plot",

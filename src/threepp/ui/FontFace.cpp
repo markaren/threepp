@@ -1,6 +1,8 @@
 
 #include "threepp/ui/FontFace.hpp"
 
+#include "Coverage.hpp"
+
 #include "threepp/loaders/FontLoader.hpp"
 #include "threepp/ui/EmbeddedUiFonts.hpp"
 #include "threepp/utils/StringUtils.hpp"
@@ -23,78 +25,6 @@ namespace {
         font->familyName = name;
         return std::make_shared<FontFace>(*font);
     }
-
-    // Exact area coverage of a polygon: each edge adds the area to its right in
-    // the pixels it crosses, and a running sum along the row turns that into
-    // coverage (the method of font-rs and stb_truetype 2).
-    class Coverage {
-
-    public:
-        Coverage(int w, int h): w_(w), h_(h), stride_(w + 2), cells_(static_cast<size_t>(stride_) * h, 0.f) {}
-
-        void edge(Vector2 a, Vector2 b) {
-
-            if (a.y == b.y) return;
-            float dir = 1.f;
-            if (a.y > b.y) {
-                std::swap(a, b);
-                dir = -1.f;
-            }
-            const float slope = (b.x - a.x) / (b.y - a.y);
-            float x = a.x;
-            if (a.y < 0.f) x -= a.y * slope;
-            const int last = std::min(h_, static_cast<int>(std::ceil(b.y)));
-            for (int row = std::max(0, static_cast<int>(a.y)); row < last; ++row) {
-                float* cells = cells_.data() + static_cast<size_t>(row) * stride_;
-                const float dy = std::min(static_cast<float>(row + 1), b.y) - std::max(static_cast<float>(row), a.y);
-                const float next = x + slope * dy;
-                const float d = dy * dir;
-                const float x0 = std::clamp(std::min(x, next), 0.f, static_cast<float>(w_));
-                const float x1 = std::clamp(std::max(x, next), 0.f, static_cast<float>(w_));
-                const float floor0 = std::floor(x0);
-                const int i0 = static_cast<int>(floor0);
-                const float ceil1 = std::ceil(x1);
-                const int i1 = static_cast<int>(ceil1);
-                if (i1 <= i0 + 1) {
-                    const float mid = 0.5f * (x0 + x1) - floor0;
-                    cells[i0] += d - d * mid;
-                    cells[i0 + 1] += d * mid;
-                } else {
-                    const float s = 1.f / (x1 - x0);
-                    const float f0 = x0 - floor0;
-                    const float a0 = 0.5f * s * (1.f - f0) * (1.f - f0);
-                    const float f1 = x1 - ceil1 + 1.f;
-                    const float am = 0.5f * s * f1 * f1;
-                    cells[i0] += d * a0;
-                    if (i1 == i0 + 2) {
-                        cells[i0 + 1] += d * (1.f - a0 - am);
-                    } else {
-                        const float a1 = s * (1.5f - f0);
-                        cells[i0 + 1] += d * (a1 - a0);
-                        for (int i = i0 + 2; i < i1 - 1; ++i) cells[i] += d * s;
-                        const float a2 = a1 + static_cast<float>(i1 - i0 - 3) * s;
-                        cells[i1 - 1] += d * (1.f - a2 - am);
-                    }
-                    cells[i1] += d * am;
-                }
-                x = next;
-            }
-        }
-
-        void write(unsigned char* out, int outStride) const {
-            for (int row = 0; row < h_; ++row) {
-                float sum = 0.f;
-                for (int col = 0; col < w_; ++col) {
-                    sum += cells_[static_cast<size_t>(row) * stride_ + col];
-                    out[static_cast<size_t>(row) * outStride + col] = static_cast<unsigned char>(std::lround(std::min(std::abs(sum), 1.f) * 255.f));
-                }
-            }
-        }
-
-    private:
-        int w_, h_, stride_;
-        std::vector<float> cells_;
-    };
 
     // Moves the tops of small letters onto pixel rows. `y` is in pixels above
     // the baseline. Round letters overshoot the flat ones by a little, which at
@@ -310,7 +240,10 @@ const GlyphAtlas::Glyph& GlyphAtlas::glyph(const FontFace& face, char32_t c, flo
             const auto [x, y] = place(g.w, g.h);
             g.x = x;
             g.y = y;
-            coverage.write(pixels_.data() + static_cast<size_t>(y) * width_ + x, width_);
+            unsigned char* out = pixels_.data() + static_cast<size_t>(y) * width_ + x;
+            coverage.each(false, [&](int column, int row, float covered) {
+                out[static_cast<size_t>(row) * width_ + column] = static_cast<unsigned char>(std::lround(covered * 255.f));
+            });
             ++version_;
         } else {
             g.w = g.h = 0;

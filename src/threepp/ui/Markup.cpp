@@ -5,6 +5,7 @@
 #include "threepp/ui/Document.hpp"
 #include "threepp/ui/Widgets.hpp"
 #include "threepp/utils/Log.hpp"
+#include "threepp/utils/StringUtils.hpp"
 
 #include <cctype>
 #include <cstdlib>
@@ -100,7 +101,10 @@ namespace {
         if (tag == "section") return std::make_shared<Section>(text(a, "title"), !a.contains("closed"));
         if (tag == "img") {
             auto view = std::make_shared<ImageView>();
-            if (const auto src = text(a, "src"); !src.empty()) {
+            const auto src = text(a, "src");
+            if (utils::toLower(src).ends_with(".svg")) {
+                view->setSvg(Svg::load(src));
+            } else if (!src.empty()) {
                 auto texture = TextureLoader().load(src, ColorSpace::sRGB);
                 if (!texture) {
                     THREEPP_LOG(kLog, Warn) << "<img>: '" << src << "' cannot be read";
@@ -180,7 +184,7 @@ namespace {
                     THREEPP_LOG(kLog, Warn) << "markup: </" << tag << "> closes nothing" << (closing.empty() ? "" : ", <" + closing + "> is open");
                     continue;
                 }
-                ++at_;
+                const size_t start = at_++;
                 const std::string tag = name();
                 if (tag.empty()) {
                     run += '<';
@@ -205,6 +209,11 @@ namespace {
                     into->append(finish(select(a), a, tag));
                     continue;
                 }
+                if (tag == "svg") {
+                    if (!alone) skipSvg();
+                    into->append(finish(std::make_shared<ImageView>(Svg::parse(std::string(html_.substr(start, at_ - start))), tag), a, tag));
+                    continue;
+                }
                 const bool empty = alone || tag == "input" || tag == "img" || tag == "hr";
                 const auto element = make(tag, a);
                 if (!empty) content(*element, tag);
@@ -223,6 +232,22 @@ namespace {
         void skipTo(char c) {
             while (at_ < html_.size() && html_[at_] != c) ++at_;
             if (at_ < html_.size()) ++at_;
+        }
+
+        // Past the </svg> of the <svg> that has just been opened.
+        void skipSvg() {
+            for (int open = 1; open > 0;) {
+                const auto next = std::min(html_.find("<svg", at_), html_.find("</svg", at_));
+                if (next == std::string_view::npos) {
+                    at_ = html_.size();
+                    return;
+                }
+                at_ = next + 2;
+                skipTo('>');
+                if (html_[next + 1] == '/') --open;
+                else if (html_.substr(0, at_).ends_with("/>")) continue;// in one piece
+                else ++open;
+            }
         }
 
         std::string name() {

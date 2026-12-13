@@ -10,6 +10,7 @@
 
 #include "threepp/objects/Plot.hpp"
 #include "threepp/ui/Element.hpp"
+#include "threepp/ui/Svg.hpp"
 
 #include <functional>
 #include <memory>
@@ -268,20 +269,25 @@ namespace threepp::ui {
         Element* fill_;
     };
 
-    // A texture. Takes the picture's size unless the style gives it another.
-    // Type "img".
+    // A picture: a texture, or an SVG. It has the picture's size unless the style
+    // gives it another, and the picture's shape if that gives one side only. An SVG
+    // keeps its shape in any box. Type "img"; "svg" for one that markup writes out.
     class ImageView: public Element {
 
     public:
         explicit ImageView(std::shared_ptr<Texture> texture = nullptr);
+        explicit ImageView(std::shared_ptr<Svg> svg, std::string type = "img");
 
         void setTexture(std::shared_ptr<Texture> texture);
+        void setSvg(std::shared_ptr<Svg> svg);
 
         Size measure(float maxWidth) override;
+        float minContentWidth() override;
         void paint(Painter& painter, const Rect& content) override;
 
     private:
-        std::shared_ptr<Texture> texture_;
+        std::shared_ptr<Texture> texture_;// of an SVG: at the size it was shown last
+        std::shared_ptr<Svg> svg_;
     };
 
     // threepp's Plot as part of an interface: axes, ticks, a legend and any number

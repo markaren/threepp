@@ -13,6 +13,7 @@
 //
 //   div span p label h1 h2 h3 hr br img     button progress switch panel section
 //   plot (title, xlabel, ylabel, window) sparkline
+//   svg, with the picture in it; img shows a file of that kind too
 //   input   type = text (default), number, checkbox, range, color
 //   select with option children
 //

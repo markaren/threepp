@@ -49,6 +49,7 @@ set(publicHeaders
         "threepp/ui/Markup.hpp"
         "threepp/ui/Style.hpp"
         "threepp/ui/Surface.hpp"
+        "threepp/ui/Svg.hpp"
         "threepp/ui/ui.hpp"
         "threepp/ui/Widgets.hpp"
 
@@ -502,6 +503,7 @@ set(sources
         "threepp/ui/Markup.cpp"
         "threepp/ui/Style.cpp"
         "threepp/ui/Surface.cpp"
+        "threepp/ui/Svg.cpp"
         "threepp/ui/Widgets.cpp"
 
         "threepp/cameras/Camera.cpp"

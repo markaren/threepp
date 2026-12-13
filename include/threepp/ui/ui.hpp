@@ -7,6 +7,7 @@
 #include "threepp/ui/Document.hpp"
 #include "threepp/ui/Markup.hpp"
 #include "threepp/ui/Surface.hpp"
+#include "threepp/ui/Svg.hpp"
 #include "threepp/ui/Widgets.hpp"
 
 #endif//THREEPP_UI_HPP
