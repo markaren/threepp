@@ -890,7 +890,12 @@ namespace threepp {
         // are interpolated between the last two substep states using the leftover
         // accumulator fraction as alpha — this smooths out the 0-or-2-substeps-per-frame
         // pattern that variable real-frame dt produces under vsync jitter (the
-        // classic "fix your timestep" problem; see Glenn Fiedler 2004).
+        // classic "fix your timestep" problem; see Glenn Fiedler 2004), at the
+        // price of showing the bodies up to one substep late. A caller in step
+        // with the physics (dt a whole number of fixed timesteps, call after
+        // call) has no fraction to smooth and gets the poses of simTime(): what
+        // a camera, a lidar or a label of that frame shows is then where the
+        // body sensors say the bodies are.
         // Soft bodies are NOT interpolated — their GPU positions only get pulled
         // when at least one substep ran this call.
         void step(float dt) {
@@ -901,6 +906,7 @@ namespace threepp {
                 dtEma_ = (dtEma_ <= 0.f) ? dt : dtEma_ * 0.85f + dt * 0.15f;
                 dt = dtEma_;
             }
+            const bool startsOnSubstep = onSubstep(accumulator_);
             accumulator_ += dt;
             int steps = 0;
             while (accumulator_ >= settings_.fixedTimestep && steps < settings_.maxSubSteps) {
@@ -919,8 +925,15 @@ namespace threepp {
 #endif
             // alpha = how far past the last completed substep we are. Always sync
             // rigid bindings, even on frames with 0 substeps — that's exactly when
-            // alpha advancing produces the smoothing benefit.
-            const float alpha = std::clamp(accumulator_ / settings_.fixedTimestep, 0.f, 1.f);
+            // alpha advancing produces the smoothing benefit. A call that began
+            // and ended on a substep is not between two: alpha 0 there would show
+            // the one before. It takes both ends to tell, as a caller with half a
+            // timestep is on one every other call, and goes on being smoothed.
+            const bool inStep = startsOnSubstep && onSubstep(accumulator_);
+            if (inStep && accumulator_ < 0.5f * settings_.fixedTimestep) {
+                accumulator_ = 0.f;// what rounding left: call after call it would add up
+            }
+            const float alpha = inStep ? 1.f : std::clamp(accumulator_ / settings_.fixedTimestep, 0.f, 1.f);
             syncRigidBindings(alpha);
         }
 
@@ -1871,6 +1884,15 @@ namespace threepp {
             std::vector<::physx::PxTransform> prevPoses;
             bool hasPrev = false;
         };
+
+        // Whether an accumulator holds no fraction of a timestep: nothing, or,
+        // the sum being rounded, all but nothing or all but a whole one. No wider
+        // than that: a real clock's frame times, which are near the timestep and
+        // not on it, must not pass for a caller in step.
+        [[nodiscard]] bool onSubstep(float accumulator) const {
+            const float fraction = accumulator / settings_.fixedTimestep;
+            return fraction < 1e-5f || fraction > 1.f - 1e-5f;
+        }
 
         void substep(float dt) {
             // A callback is allowed to register or remove a substep callback (a

@@ -21,6 +21,7 @@
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/scenes/Scene.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -672,6 +673,77 @@ namespace {
     };
 
 }// namespace
+
+TEST_CASE("A caller in step with the physics is shown the bodies where they are", "[physx]") {
+
+    // timestep, dt: a substep a call, several, and two that do not divide
+    // evenly in float, whose rounding must not add up
+    const auto [timestep, dt] = GENERATE(std::pair{1.f / 60.f, 1.f / 60.f}, std::pair{1.f / 120.f, 1.f / 30.f},
+                                         std::pair{0.01f, 0.05f}, std::pair{0.002f, 0.014f});
+    CAPTURE(timestep, dt);
+
+    PhysxWorld::Settings settings;
+    settings.fixedTimestep = timestep;
+    settings.maxSubSteps = 10;
+    PhysxWorld world(settings);
+
+    Scene scene;
+    auto mesh = Mesh::create(BoxGeometry::create(1, 1, 1), MeshBasicMaterial::create());
+    mesh->position.y = 1000.f;
+    scene.add(mesh);
+    auto* body = world.add(*mesh, 1.f);
+    REQUIRE(body);
+    auto instanced = InstancedMesh::create(BoxGeometry::create(1, 1, 1), MeshBasicMaterial::create(), 1);
+    instanced->setMatrixAt(0, Matrix4().setPosition(5.f, 1000.f, 0.f));
+    scene.add(instanced);
+    world.add(*instanced, 1.f);
+
+    float worst = 0.f, worstInstance = 0.f;
+    for (int i = 0; i < 400; ++i) {
+        body->setLinearVelocity({0.f, -20.f, 0.f});// a constant 20 m/s or so: a step late is easy to see
+        world.step(dt);
+        worst = std::max(worst, std::abs(mesh->position.y - body->getGlobalPose().p.y));
+        Matrix4 m;
+        instanced->getMatrixAt(0, m);
+        Matrix4 before = m;
+        world.step(0.f);// nothing happens, and nothing moves
+        instanced->getMatrixAt(0, m);
+        worstInstance = std::max(worstInstance, std::abs(m.elements[13] - before.elements[13]));
+        worst = std::max(worst, std::abs(mesh->position.y - body->getGlobalPose().p.y));
+    }
+    CHECK(worst < 1e-3f);
+    CHECK(worstInstance < 1e-3f);
+}
+
+TEST_CASE("A caller between substeps is shown the bodies moving evenly", "[physx]") {
+
+    PhysxWorld::Settings settings;
+    settings.fixedTimestep = 1.f / 60.f;
+    settings.gravity = {0.f, 0.f, 0.f};
+    PhysxWorld world(settings);
+
+    Scene scene;
+    auto mesh = Mesh::create(BoxGeometry::create(1, 1, 1), MeshBasicMaterial::create());
+    scene.add(mesh);
+    auto* body = world.add(*mesh, 1.f);
+    REQUIRE(body);
+    body->setLinearDamping(0.f);
+    body->setLinearVelocity({6.f, 0.f, 0.f});
+
+    // Half a timestep is on a substep every other call; the rest are a
+    // display's frame times, near the timestep and never on it.
+    const auto dts = GENERATE(std::vector<float>{1.f / 120.f, 1.f / 120.f}, std::vector<float>{0.0166f, 0.0168f, 0.01665f},
+                              std::vector<float>{0.007f, 0.011f, 0.009f});
+    for (int i = 0; i < 4; ++i) world.step(dts[i % dts.size()]);
+    float x = mesh->position.x;
+    for (int i = 4; i < 300; ++i) {
+        const float dt = dts[i % dts.size()];
+        world.step(dt);
+        CAPTURE(i, dt);
+        REQUIRE_THAT(mesh->position.x - x, WithinAbs(6.f * dt, 1e-3));
+        x = mesh->position.x;
+    }
+}
 
 TEST_CASE("A sensor destroyed while registered is not ticked again", "[physx][sensor]") {
 
