@@ -92,13 +92,6 @@ const float kCloudFarEnd = 42000.0;
 float cloudSeenThroughAir(float t) {
     return exp(-t * 2.2e-5) * (1.0 - smoothstep(0.25 * kCloudFarEnd, kCloudFarEnd, t));
 }
-// Base and crown heights drift over a couple of kilometres by up to this share of
-// the layer's thickness, up and down: at one height for all, a camera level with
-// either saw every cloud to the horizon cut off along one ruled line. bottomY and
-// topY are the means, so a march spans cloudShellBottom()..cloudShellTop().
-const float kCloudHeightDrift = 0.12;
-float cloudShellBottom() { return clouds.bottomY - kCloudHeightDrift * max(clouds.topY - clouds.bottomY, 1.0); }
-float cloudShellTop()    { return clouds.topY    + kCloudHeightDrift * max(clouds.topY - clouds.bottomY, 1.0); }
 // Density at a world point (0 outside the shell). time drives wind + evolution.
 // filterLen: the distance (m) one sample stands for; noise octaves finer than that
 // are replaced by their mean, where a point sample of them would be a random draw
