@@ -145,3 +145,26 @@ def test_ik_controller():
     controller.remove_obstacle(post)
     assert not np.isfinite(controller.step(0.01).clearance)
     assert controller.base_pose().to_numpy() == pytest.approx(np.eye(4))
+
+
+def test_distance_field():
+    surfaces = tp.SurfaceSet()
+    surfaces.add_geometry(tp.BoxGeometry(0.4, 0.4, 0.4))
+    surfaces.add_points(np.array([[1.0, 0.0, 0.0]]), radius=0.1)
+    assert surfaces.distance(tp.Vector3(0, 0, 0)) == pytest.approx(-0.2, abs=1e-5)
+
+    points = np.array([[0.5, 0.0, 0.0], [0.0, 0.3, 0.0], [0.0, 0.0, 0.0]], np.float32)
+    exact = surfaces.distance(points)
+    assert exact == pytest.approx([0.3, 0.1, -0.2], abs=1e-5)
+
+    field = tp.DistanceField(surfaces, 0.02)
+    assert field.distance(points) == pytest.approx(exact, abs=0.02)
+    assert field.gradient(points)[1] == pytest.approx([0, 1, 0], abs=1e-3)
+    assert field.values.data_numpy().min() < 0
+
+    robot = _robot()
+    robot.update_matrix()
+    controller = tp.IkController(robot)
+    controller.add_goal("arm")
+    controller.add_obstacle(field, tp.Matrix4().make_translation(0.4, 0.0, 0.1))
+    assert np.isfinite(controller.step(0.01).clearance)

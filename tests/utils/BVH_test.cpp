@@ -897,3 +897,46 @@ TEST_CASE("BVH build rejects an index past the last vertex and is left empty", "
         CHECK_FALSE(bvh.raycast(down));
     }
 }
+
+TEST_CASE("closestPoint finds the nearest place on any triangle") {
+
+    const auto geometry = tube({-1.f, 0.f, 0.f}, {1.f, 2.f, 1.f}, 0.4f);
+    BVH bvh(4);
+    bvh.build(*geometry);
+    const auto* position = geometry->getAttribute<float>("position");
+    const auto* index = geometry->getIndex();
+
+    for (int i = 0; i < 400; ++i) {
+        const auto t = static_cast<float>(i);
+        const Vector3 p(2.f * std::sin(1.7f * t), 1.f + 2.f * std::sin(2.3f * t + 1.f), 2.f * std::sin(0.9f * t + 2.f));
+        const auto hit = bvh.closestPoint(p);
+        REQUIRE(hit);
+
+        const float nearest = std::sqrt(distanceSqToSurface(*geometry, p));
+        REQUIRE_THAT(hit->distance, WithinAbs(nearest, 1e-5));
+        REQUIRE_THAT(hit->point.distanceTo(p), WithinAbs(nearest, 1e-5));
+
+        // The triangle, and where on it, as the source geometry has it.
+        Vector3 at;
+        for (int k = 0; k < 3; ++k) {
+            const auto v = index->getX(static_cast<std::size_t>(3 * hit->triangleIndex + k));
+            at.addScaledVector({position->getX(v), position->getY(v), position->getZ(v)}, hit->barycentric[static_cast<std::size_t>(k)]);
+        }
+        REQUIRE_THAT(at.distanceTo(hit->point), WithinAbs(0.f, 1e-5));
+
+        // Nothing nearer than it is, and it when the limit allows it.
+        REQUIRE_FALSE(bvh.closestPoint(p, 0.99f * nearest));
+        REQUIRE(bvh.closestPoint(p, 1.01f * nearest));
+    }
+
+    // On a corner, on an edge and on the face, the corners that have no part in it
+    // are exactly zero.
+    BVH one;
+    one.build({0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f});
+    CHECK(one.closestPoint({-1.f, -1.f, 1.f})->barycentric == Vector3(1.f, 0.f, 0.f));
+    CHECK(one.closestPoint({.5f, -1.f, 0.f})->barycentric == Vector3(.5f, .5f, 0.f));
+    CHECK(one.closestPoint({.25f, .25f, -3.f})->barycentric == Vector3(.5f, .25f, .25f));
+
+    CHECK_FALSE(BVH().closestPoint({0.f, 0.f, 0.f}));
+    CHECK_FALSE(bvh.closestPoint({std::numeric_limits<float>::quiet_NaN(), 0.f, 0.f}));
+}

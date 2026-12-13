@@ -8,6 +8,7 @@
 
 #include "threepp/core/BufferAttribute.hpp"
 #include "threepp/core/BufferGeometry.hpp"
+#include "threepp/extras/geometry/DistanceField.hpp"
 #include "threepp/extras/pointcloud/Icp.hpp"
 #include "threepp/extras/pointcloud/MarchingCubes.hpp"
 #include "threepp/extras/pointcloud/VoxelGrid.hpp"
@@ -15,6 +16,8 @@
 #include "threepp/math/Vector3.hpp"
 
 #include <cstring>
+#include <limits>
+#include <memory>
 #include <type_traits>
 
 using namespace threepp;
@@ -169,6 +172,84 @@ namespace threepp_py {
                      }, py::arg("data"), py::arg("origin"), py::arg("cell_size"),
                      "Field from a (nz, ny, nx) float32 array (the layout data_numpy returns); node "
                      "(x, y, z) sits at origin + cell_size * (x, y, z).");
+
+        // ---- SurfaceSet / DistanceField --------------------------------------
+        using Points = py::array_t<float, py::array::c_style | py::array::forcecast>;
+
+        py::class_<SurfaceSet>(m, "SurfaceSet",
+                "Meshes and points, gathered up to measure distances to. What is added is copied. Each connected "
+                "part of a mesh that is closed counts as a solid, with the distance below zero inside; a part that "
+                "is open is a sheet, and the distance to it is positive on both sides.")
+                .def(py::init<>())
+                .def("add_geometry", &SurfaceSet::addGeometry, py::return_value_policy::reference_internal,
+                     py::arg("geometry"), py::arg("transform") = Matrix4(), py::arg("solid") = true,
+                     "The triangles of a geometry, moved by `transform`. solid=False: closed parts are shells too.")
+                .def("add_object", &SurfaceSet::addObject, py::return_value_policy::reference_internal,
+                     py::arg("root"), py::arg("solid") = true,
+                     "Every visible mesh at or below `root`, instances included, where it is in the world.")
+                .def("add_points", [](SurfaceSet& self, const Points& points, float radius) -> SurfaceSet& {
+                         return self.addPoints(numpyToPoints(points), radius);
+                     }, py::return_value_policy::reference_internal, py::arg("points"), py::arg("radius") = 0.f,
+                     "(N,3) points, each a ball of the given radius: a lidar scan, a depth image, occupied voxels.")
+                .def_property_readonly("empty", &SurfaceSet::empty)
+                .def_property_readonly("bounds", &SurfaceSet::bounds)
+                .def("distance", &SurfaceSet::distance, py::arg("point"),
+                     py::arg("max_distance") = std::numeric_limits<float>::infinity(),
+                     "The exact distance to the nearest surface, below zero inside a solid; max_distance when there "
+                     "is none that near.")
+                .def("distance", [](const SurfaceSet& self, const Points& points, float max_distance) {
+                         const auto p = numpyToPoints(points);
+                         py::array_t<float> out(static_cast<py::ssize_t>(p.size()));
+                         auto* d = out.mutable_data();
+                         {
+                             py::gil_scoped_release release;
+                             for (std::size_t i = 0; i < p.size(); ++i) d[i] = self.distance(p[i], max_distance);
+                         }
+                         return out;
+                     }, py::arg("points"), py::arg("max_distance") = std::numeric_limits<float>::infinity(),
+                     "The same for (N,3) points, as N distances.");
+
+        py::class_<DistanceField, std::shared_ptr<DistanceField>>(m, "DistanceField",
+                "The distance to the nearest surface, sampled on a grid and interpolated: typically a hundredth of "
+                "a cell off, up to half of one at an edge, at a sheet or midway between two surfaces.")
+                .def(py::init([](const SurfaceSet& surfaces, float cell_size, float margin) {
+                         py::gil_scoped_release release;
+                         return std::make_shared<DistanceField>(surfaces, cell_size, margin);
+                     }), py::arg("surfaces"), py::arg("cell_size"), py::arg("margin") = 0.25f,
+                     "Over the surfaces and `margin` round them.")
+                .def(py::init([](const SurfaceSet& surfaces, float cell_size, const Box3& bounds) {
+                         py::gil_scoped_release release;
+                         return std::make_shared<DistanceField>(surfaces, cell_size, bounds);
+                     }), py::arg("surfaces"), py::arg("cell_size"), py::arg("bounds"),
+                     "Over `bounds` only. Surfaces outside still count for the distances inside.")
+                .def(py::init<ScalarField>(), py::arg("values"), "From distances worked out elsewhere.")
+                .def_property_readonly("empty", &DistanceField::empty)
+                .def_property_readonly("bounds", &DistanceField::bounds)
+                .def_property_readonly("values", &DistanceField::values, py::return_value_policy::reference_internal,
+                                       "The grid itself, a ScalarField. marching_cubes at level d makes the surface d "
+                                       "away from everything.")
+                .def("distance", &DistanceField::distance, py::arg("point"),
+                     "Interpolated. Outside the grid it is the least it can be when there is nothing out there.")
+                .def("distance", [](const DistanceField& self, const Points& points) {
+                         const auto p = numpyToPoints(points);
+                         py::array_t<float> out(static_cast<py::ssize_t>(p.size()));
+                         auto* d = out.mutable_data();
+                         {
+                             py::gil_scoped_release release;
+                             for (std::size_t i = 0; i < p.size(); ++i) d[i] = self.distance(p[i]);
+                         }
+                         return out;
+                     }, py::arg("points"), "The same for (N,3) points, as N distances.")
+                .def("gradient", &DistanceField::gradient, py::arg("point"),
+                     "The direction in which the distance grows fastest, about 1 long: the way out.")
+                .def("gradient", [](const DistanceField& self, const Points& points) {
+                         auto p = numpyToPoints(points);
+                         {
+                             py::gil_scoped_release release;
+                             for (auto& v : p) v = self.gradient(v);
+                         }
+                         return pointsToNumpy(p);
+                     }, py::arg("points"), "The same for (N,3) points, as (N,3) directions.");
 
         // ---- IsoMesh --------------------------------------------------------
         py::class_<IsoMesh>(m, "IsoMesh")

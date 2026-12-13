@@ -16,6 +16,7 @@
 //   IkController arm(*robot);
 //   auto& hand = arm.addGoal("fr3_hand_tcp");// starts out as where it is now
 //   arm.addObstacle(ConvexShape::box({.3f, .4f, .2f}), cratePose);
+//   arm.addObstacle(shelf);// a DistanceField: any shape at all
 //   ...
 //   hand.target = ...;// where it should be when this step ends
 //   arm.step(dt);
@@ -40,6 +41,7 @@
 #ifndef THREEPP_KINEMATICS_IKCONTROLLER_HPP
 #define THREEPP_KINEMATICS_IKCONTROLLER_HPP
 
+#include "threepp/extras/geometry/DistanceField.hpp"
 #include "threepp/extras/kinematics/ConvexDistance.hpp"
 #include "threepp/extras/kinematics/InverseKinematics.hpp"
 #include "threepp/extras/kinematics/QuadraticProgram.hpp"
@@ -189,6 +191,21 @@ namespace threepp {
             return obstacles_.size() - 1;
         }
 
+        // Something of any shape to keep clear of: a shelf, a room, a scan. The field
+        // is shared, so one can serve several controllers. The robot is kept clear of
+        // it as the field has it: near a sharp edge that is up to half a cell off, so
+        // the cells should be smaller than the clearance. What lies outside the field
+        // is not seen.
+        size_t addObstacle(std::shared_ptr<const DistanceField> field, const Matrix4& pose = {}) {
+            if (!field || field->empty()) throw std::invalid_argument("IkController::addObstacle: an empty field");
+            for (auto& s : shapes_) {
+                if (s.feelers.empty()) s.feelers = spread(s.solid);
+            }
+            const auto id = addObstacle(ConvexShape(), pose);
+            obstacles_[id].field = std::move(field);
+            return id;
+        }
+
         // Where the obstacle will be when the next step ends. The robot sees it
         // coming: its speed is the way it has moved since the step before.
         void moveObstacle(size_t obstacle, const Matrix4& pose) {
@@ -293,6 +310,11 @@ namespace threepp {
         // watched as well.
         static constexpr double kCorners = 0.1;
 
+        // How far apart the points are that a link is felt over with, and at how many
+        // places at most it is then kept clear.
+        static constexpr double kFeelers = 0.03;
+        static constexpr size_t kPlaces = 12;
+
         // What lies this many seconds ahead counts as standing in the way.
         static constexpr double kSoon = 0.05;
 
@@ -352,6 +374,7 @@ namespace threepp {
             std::string link;
             size_t body = 0;
             Solid solid;
+            std::vector<detail::IkVector> feelers;// points all over its surface, for fields
         };
 
         struct Pair {
@@ -362,6 +385,7 @@ namespace threepp {
 
         struct Obstacle {
             Solid solid;
+            std::shared_ptr<const DistanceField> field;// in place of the solid
             detail::IkFrame now, before;        // where it is to be and where it was
             detail::IkFrame next;               // and at the end of this piece
             std::vector<detail::IkVector> guess;// per link shape
@@ -524,7 +548,7 @@ namespace threepp {
         }
 
         void addShape(const std::string& link, size_t body, const std::vector<Vector3>& points) {
-            if (!points.empty()) shapes_.push_back({link, body, Solid(ConvexShape::hull(points))});
+            if (!points.empty()) shapes_.push_back({link, body, Solid(ConvexShape::hull(points)), {}});
         }
 
         void gather(const Object3D& node, size_t body, const Matrix4& inBody, const std::string& link,
@@ -786,6 +810,120 @@ namespace threepp {
             return {g.distance, {-g.normal[0], -g.normal[1], -g.normal[2]}, g.onSecond, g.onFirst};
         }
 
+        // Points spread over a solid's surface, about kFeelers apart.
+        static std::vector<detail::IkVector> spread(const Solid& solid) {
+            using namespace detail;
+            Vector3 lo(1e30f, 1e30f, 1e30f), hi(-1e30f, -1e30f, -1e30f);
+            for (const auto& p : solid.shape.points) {
+                lo.min(p);
+                hi.max(p);
+            }
+            const float r = solid.shape.radius + 0.5f * static_cast<float>(kFeelers);
+            lo -= r;
+            hi += r;
+
+            // The nodes of a grid just outside it, each moved to the nearest place on it.
+            std::vector<IkVector> found;
+            ConvexShape node = ConvexShape::sphere(0.f);
+            for (double x = lo.x; x < hi.x + kFeelers; x += kFeelers) {
+                for (double y = lo.y; y < hi.y + kFeelers; y += kFeelers) {
+                    for (double z = lo.z; z < hi.z + kFeelers; z += kFeelers) {
+                        IkFrame at;
+                        at.origin = {x, y, z};
+                        IkVector guess{};
+                        const auto g = convexDistance(node, at, solid.shape, {}, guess);
+                        if (g.distance <= 0.0 || g.distance > 0.9 * kFeelers) continue;
+                        if (std::ranges::all_of(found, [&](const IkVector& f) {
+                                const auto d = ikMinus(f, g.onSecond);
+                                return ikDot(d, d) > 0.25 * kFeelers * kFeelers;
+                            })) found.push_back(g.onSecond);
+                    }
+                }
+            }
+            return found;
+        }
+
+        // A link against a field. The field tells how far one point is from anything,
+        // so the link's surface is felt over, and from each of the nearest places the
+        // nearest one is walked to: from a point of the link to the surface the field
+        // puts in front of it, from there to the nearest point of the link, and again.
+        // There may be several such places, a shelf above and one below, and each that
+        // is a place of its own is passed on: the nearest, and whichever others
+        // `matters(p, distance, normal)` says are fast enough for their distance.
+        template<class Matters, class Found>
+        void feel(const LinkShape& s, const Obstacle& o, double sight, const Matters& matters, const Found& found) {
+            using namespace detail;
+            const auto& body = bodies_[s.body];
+            const auto& f = *o.field;
+
+            // In and out of the field's own frame, which is turned but not scaled.
+            const auto into = [&](const IkVector& p) {
+                const auto d = ikMinus(p, o.before.origin);
+                return Vector3(static_cast<float>(ikDot(o.before.axes[0], d)), static_cast<float>(ikDot(o.before.axes[1], d)),
+                               static_cast<float>(ikDot(o.before.axes[2], d)));
+            };
+            if (f.distance(into(s.solid.at(body))) - s.solid.reach > sight) return;
+
+            // The nearest, and what is as near as corners are watched from.
+            touches_.clear();
+            Touch nearest{sight, {}};
+            for (const auto& feeler : s.feelers) {
+                auto p = body.direction(feeler);
+                for (int i = 0; i < 3; ++i) p[i] += body.origin[i];
+                const double d = f.distance(into(p));
+                if (d < nearest.distance) nearest = {d, p};
+                if (d < options_.clearance + kCorners) touches_.push_back({d, p});
+            }
+            if (nearest.distance >= sight) return;
+            if (touches_.empty()) touches_.push_back(nearest);
+            std::ranges::sort(touches_, {}, &Touch::distance);
+
+            corner_.points.assign(1, Vector3());
+            corner_.radius = 0.f;
+            places_.clear();
+            for (const auto& touch : touches_) {
+                if (places_.size() == kPlaces) break;
+
+                // The same place again, or the same wall a little further along.
+                const auto known = [&](const ConvexGap& g) {
+                    return std::ranges::any_of(places_, [&](const ConvexGap& p) {
+                        const auto d = ikMinus(p.onFirst, g.onFirst);
+                        const double alike = ikDot(p.normal, g.normal);
+                        return ikDot(d, d) < (alike > 0.9 ? 4.0 : 0.25) * kFeelers * kFeelers;
+                    });
+                };
+                auto best = gapAt(f, o, into, touch.at);
+                if (known(best)) continue;
+                if (!places_.empty() && !matters(touch.at, touch.distance, best.normal)) continue;
+
+                IkVector guess{};
+                for (int round = 0; round < 4; ++round) {
+                    IkFrame at;
+                    at.origin = best.onSecond;
+                    const auto g = convexDistance(corner_, at, s.solid.shape, body, guess);
+                    if (g.distance <= 0.0) break;
+                    const auto next = gapAt(f, o, into, g.onSecond);
+                    if (next.distance > best.distance - 1e-5) break;
+                    best = next;
+                }
+                if (!known(best)) places_.push_back(best);
+            }
+            for (const auto& p : places_) found(p);
+        }
+
+        // What a field has to say about one point.
+        template<class Into>
+        static detail::ConvexGap gapAt(const DistanceField& f, const Obstacle& o, const Into& into, const detail::IkVector& p) {
+            using namespace detail;
+            const auto local = into(p);
+            ConvexGap g;
+            g.distance = f.distance(local);
+            g.normal = ikUnit(o.before.direction(ikVector(f.gradient(local))));
+            g.onFirst = p;
+            for (int i = 0; i < 3; ++i) g.onSecond[i] = p[i] - g.distance * g.normal[i];
+            return g;
+        }
+
         // Everything near enough to matter.
         void lookAround(double dt, IkStep& result) {
             using namespace detail;
@@ -831,12 +969,6 @@ namespace threepp {
                 for (size_t i = 0; i < shapes_.size(); ++i) {
                     const auto& s = shapes_[i];
                     if (o.allowed[i]) continue;
-                    const auto d = ikMinus(s.solid.at(bodies_[s.body]), centre);
-                    const double near = sight + s.solid.reach + o.solid.reach;
-                    if (ikDot(d, d) > near * near) continue;
-                    const auto g = convexDistance(s.solid.shape, bodies_[s.body], o.solid.shape, o.before, o.guess[i]);
-                    if (g.distance > sight) continue;
-                    note(g.distance, s.link, "");
 
                     // How fast a point of the obstacle is itself moving.
                     const auto speedAt = [&](const IkVector& p) {
@@ -848,6 +980,22 @@ namespace threepp {
                     const auto watchMoving = [&](const ConvexGap& c) {
                         return watch(c, s.body, 0, true, speedAt(c.onSecond), options_.clearance, dt);
                     };
+                    if (o.field) {
+                        feel(s, o, sight, [&](const IkVector& at, double distance, const IkVector& normal) {
+                            return fast(at, distance - options_.clearance, normal, s.body, 0, true, speedAt(at), dt);
+                        }, [&](const ConvexGap& c) {
+                            note(c.distance, s.link, "");
+                            watchMoving(c);
+                        });
+                        continue;
+                    }
+
+                    const auto d = ikMinus(s.solid.at(bodies_[s.body]), centre);
+                    const double near = sight + s.solid.reach + o.solid.reach;
+                    if (ikDot(d, d) > near * near) continue;
+                    const auto g = convexDistance(s.solid.shape, bodies_[s.body], o.solid.shape, o.before, o.guess[i]);
+                    if (g.distance > sight) continue;
+                    note(g.distance, s.link, "");
                     if (!watchMoving(g) || g.distance > options_.clearance + kCorners) continue;
 
                     const auto& f = bodies_[s.body];
@@ -1002,7 +1150,13 @@ namespace threepp {
         std::vector<double> speed_, top_, acceleration_;
         std::vector<double> opens_;        // the guards, [guard][variable]
         std::vector<double> least_, room_; // [guard]; what is left up to the clearance
-        ConvexShape corner_;// one point, for watchCorners()
+        ConvexShape corner_;// one point, for watchCorners() and feel()
+        struct Touch {
+            double distance;
+            detail::IkVector at;
+        };
+        std::vector<Touch> touches_;
+        std::vector<detail::ConvexGap> places_;
         QuadraticProgram program_;
     };
 

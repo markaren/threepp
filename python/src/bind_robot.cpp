@@ -348,8 +348,15 @@ namespace threepp_py {
                      "that is now. `axis` is the link's axis that an AxisAlign goal aims.")
                 .def("remove_goal", &IkController::removeGoal, py::arg("goal"),
                      "The goal must not be used afterwards.")
-                .def("add_obstacle", &IkController::addObstacle, py::arg("shape"), py::arg("pose") = Matrix4(),
+                .def("add_obstacle", py::overload_cast<ConvexShape, const Matrix4&>(&IkController::addObstacle),
+                     py::arg("shape"), py::arg("pose") = Matrix4(),
                      "Something to keep clear of, in the robot's parent frame. Returns its number.")
+                .def("add_obstacle", [](IkController& self, const std::shared_ptr<DistanceField>& field, const Matrix4& pose) {
+                         return self.addObstacle(field, pose);
+                     }, py::arg("field"), py::arg("pose") = Matrix4(),
+                     "Something of any shape to keep clear of: a shelf, a room, a scan. The robot is kept clear of it "
+                     "as the field has it, so the cells should be smaller than the clearance. What lies outside the "
+                     "field is not seen.")
                 .def("move_obstacle", &IkController::moveObstacle, py::arg("obstacle"), py::arg("pose"),
                      "Where the obstacle will be when the next step ends.")
                 .def("remove_obstacle", &IkController::removeObstacle, py::arg("obstacle"))

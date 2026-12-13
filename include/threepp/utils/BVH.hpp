@@ -53,6 +53,16 @@ namespace threepp {
             Vector3 normal;// geometric normal, flipped to face the ray origin
         };
 
+        struct PointHit {
+            float distance;
+            int triangleIndex;
+            Vector3 point;
+            // How much of each corner is in `point`. A corner that has no part in it
+            // is exactly 0, so the three tell whether it lies on the face, on an edge
+            // or on a corner (which is then exactly 1).
+            Vector3 barycentric;
+        };
+
         // maxTrianglesPerNode: a node with this many triangles or fewer becomes a
         // leaf; larger nodes are split where the surface-area heuristic says, and
         // may stop a little above it when no split pays off.
@@ -106,6 +116,11 @@ namespace threepp {
 
         // Early-out boolean occlusion query. The ray is in the BVH's local space.
         [[nodiscard]] bool raycastAny(const Ray& ray, float maxDistance) const;
+
+        // The nearest place on any triangle within maxDistance, or nullopt. The point
+        // is in the BVH's local space; a NaN or infinite one is near nothing. Safe to
+        // call from several threads at once.
+        [[nodiscard]] std::optional<PointHit> closestPoint(const Vector3& point, float maxDistance = std::numeric_limits<float>::infinity()) const;
 
         void collectBoxes(std::vector<BVHBox3>& boxes) const;
 

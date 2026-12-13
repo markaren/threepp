@@ -114,6 +114,13 @@ namespace threepp_py {
                            ", triangle_index=" + std::to_string(h.triangleIndex) + ")";
                 });
 
+        py::class_<BVH::PointHit>(m, "PointHit")
+                .def_readonly("distance", &BVH::PointHit::distance)
+                .def_readonly("triangle_index", &BVH::PointHit::triangleIndex)
+                .def_readonly("point", &BVH::PointHit::point)
+                .def_readonly("barycentric", &BVH::PointHit::barycentric,
+                              "How much of each corner is in `point`; exactly 0 for one that has no part in it.");
+
         py::class_<BVH, std::shared_ptr<BVH>> bvh(m, "BVH");
 
         bvh.def(py::init<int, int>(),
@@ -164,6 +171,14 @@ namespace threepp_py {
                         },
                         py::arg("ray"), py::arg("max_distance") = std::numeric_limits<float>::infinity(),
                         "Early-out occlusion query: is anything hit within max_distance?")
+                .def(
+                        "closest_point", [](const BVH& self, const Vector3& point, float max_distance) {
+                            py::gil_scoped_release release;
+                            return self.closestPoint(point, max_distance);
+                        },
+                        py::arg("point"), py::arg("max_distance") = std::numeric_limits<float>::infinity(),
+                        "The nearest place on any triangle within max_distance, or None. The point is in the BVH's "
+                        "own space.")
                 .def(
                         "intersect_box", [](const BVH& self, const Box3& box, const Matrix4& matrix) {
                             py::gil_scoped_release release;

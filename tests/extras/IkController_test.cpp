@@ -7,7 +7,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include "threepp/extras/geometry/DistanceField.hpp"
 #include "threepp/extras/kinematics/IkController.hpp"
+#include "threepp/geometries/BoxGeometry.hpp"
+#include "threepp/geometries/TorusGeometry.hpp"
 #include "threepp/loaders/URDFLoader.hpp"
 #include "threepp/math/Euler.hpp"
 #include "threepp/math/MathUtils.hpp"
@@ -448,4 +451,92 @@ TEST_CASE("A posture is taken up with what the goals leave over") {
 
     CHECK(arm.jointValues()[7] == 0.02f);
     CHECK(arm.jointValues()[8] == 0.01f);
+}
+
+TEST_CASE("A hand goes through a ring that is a field, and not through its hull") {
+
+    const auto robot = dataRobot("franka/fr3.urdf", kFrankaHome);
+    if (!robot) return;
+
+    // Standing on edge across the arm's way, with a hole the hand has room to pass.
+    const auto ring = TorusGeometry::create(0.24f, 0.03f, 24, 64);
+    Matrix4 place;
+    place.makeRotationY(math::PI / 2);
+    place.setPosition(0.5f, 0.f, 0.5f);
+
+    auto surfaces = SurfaceSet();
+    surfaces.addGeometry(*ring);
+    const auto field = std::make_shared<DistanceField>(surfaces, 0.01f);
+
+    for (const bool asField : {false, true}) {
+        robot->setJointValues(kFrankaHome);
+        IkController arm(*robot);
+        auto& hand = arm.addGoal("fr3_hand_tcp", IkTask::AxisAlign);
+        hand.targetAxis.set(1.f, 0.f, 0.f);// pointing forward
+        hand.target.setPosition(0.33f, 0.f, 0.5f);
+        for (int i = 0; i < 600; ++i) arm.step(0.01f);
+        REQUIRE(hand.positionError < 1e-3f);
+
+        if (asField) {
+            arm.addObstacle(field, place);
+        } else {
+            arm.addObstacle(ConvexShape::hull(*ring), place);
+        }
+        hand.target.setPosition(0.62f, 0.f, 0.5f);
+
+        Referee referee(*robot, arm, 0.004f);
+        auto out = place;
+        out.invert();
+        double nearest = 1.0;
+        for (int i = 0; i < 1000; ++i) {
+            referee.step();
+            if (i % 25 == 0) nearest = std::min(nearest, referee.nearest([&](const Vector3& p) {
+                                 return static_cast<double>(surfaces.distance(Vector3(p).applyMatrix4(out), 0.5f));
+                             }));
+        }
+        INFO((asField ? "field" : "hull") << ": " << hand.positionError << " m from the target, nearest " << nearest << " m");
+        CHECK_LIMITS(referee);
+        CHECK(nearest > 0.015);
+        if (asField) {
+            CHECK(hand.positionError < 1e-3f);
+        } else {
+            CHECK(hand.positionError > 0.1f);
+        }
+    }
+
+    IkController arm(*robot);
+    CHECK_THROWS_AS(arm.addObstacle(std::make_shared<DistanceField>()), std::invalid_argument);
+}
+
+TEST_CASE("A field that moves is kept clear of too") {
+
+    // A wall with a window, pushed toward the arm. It has to get out of the way.
+    const auto robot = dataRobot("franka/fr3.urdf", kFrankaHome);
+    if (!robot) return;
+
+    SurfaceSet surfaces;
+    for (const float side : {-1.f, 1.f}) {
+        surfaces.addGeometry(*BoxGeometry::create(0.04f, 0.3f, 0.9f), at(0.f, side * 0.3f, 0.f));
+        surfaces.addGeometry(*BoxGeometry::create(0.04f, 0.9f, 0.3f), at(0.f, 0.f, side * 0.3f));
+    }
+    const auto wall = std::make_shared<DistanceField>(surfaces, 0.01f);
+
+    IkController arm(*robot);
+    const auto& hand = arm.addGoal("fr3_hand_tcp", IkTask::Position);
+    const auto start = positionOf(hand.target);
+    const auto id = arm.addObstacle(wall, at(0.9f, 0.f, 0.7f));
+    Referee referee(*robot, arm, 0.004f);
+    double nearest = 1.0;
+    for (int i = 0; i < 1500; ++i) {
+        const float x = 0.9f - 0.1f * std::min(4.f, 0.004f * static_cast<float>(i));
+        arm.moveObstacle(id, at(x, 0.f, 0.7f));
+        referee.step();
+        if (i % 25 == 0) nearest = std::min(nearest, referee.nearest([&](const Vector3& p) {
+                             return static_cast<double>(surfaces.distance(Vector3(p) - Vector3(x, 0.f, 0.7f), 0.5f));
+                         }));
+    }
+    const auto now = positionOf(robot->computeEndEffectorTransform(arm.jointValues()));
+    INFO("nearest " << nearest << " m, hand moved " << now.distanceTo(start) << " m");
+    CHECK(nearest > 0.015);
+    CHECK_LIMITS(referee);
 }

@@ -747,6 +747,117 @@ bool BVH::raycastAny(const Ray& ray, float maxDistance) const {
     return hit;
 }
 
+namespace {
+
+    // The squared distance from `p` to the triangle from v0 along e1 and e2, and the
+    // weights of its three corners at the nearest place (Ericson, Real-Time Collision
+    // Detection, 5.1.5). The weight of a corner that has no part in it is exactly 0.
+    template<class RayTriangle>
+    float nearestOnTriangle(const RayTriangle& tri, const float (&p)[3], float (&w)[3]) {
+        const auto dot = [](const float (&a)[3], const float (&b)[3]) {
+            return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        };
+        const auto& ab = tri.e1;
+        const auto& ac = tri.e2;
+        const float ap[3] = {p[0] - tri.v0[0], p[1] - tri.v0[1], p[2] - tri.v0[2]};
+        const float bp[3] = {ap[0] - ab[0], ap[1] - ab[1], ap[2] - ab[2]};
+        const float cp[3] = {ap[0] - ac[0], ap[1] - ac[1], ap[2] - ac[2]};
+
+        const auto at = [&](float a, float b, float c) {
+            w[0] = a;
+            w[1] = b;
+            w[2] = c;
+            float s = 0.f;
+            for (int k = 0; k < 3; ++k) {
+                const float d = ap[k] - b * ab[k] - c * ac[k];
+                s += d * d;
+            }
+            return s;
+        };
+
+        const float d1 = dot(ab, ap), d2 = dot(ac, ap);
+        if (d1 <= 0.f && d2 <= 0.f) return at(1.f, 0.f, 0.f);
+        const float d3 = dot(ab, bp), d4 = dot(ac, bp);
+        if (d3 >= 0.f && d4 <= d3) return at(0.f, 1.f, 0.f);
+        const float vc = d1 * d4 - d3 * d2;
+        if (vc <= 0.f && d1 >= 0.f && d3 <= 0.f) {
+            const float t = d1 / (d1 - d3);
+            return at(1.f - t, t, 0.f);
+        }
+        const float d5 = dot(ab, cp), d6 = dot(ac, cp);
+        if (d6 >= 0.f && d5 <= d6) return at(0.f, 0.f, 1.f);
+        const float vb = d5 * d2 - d1 * d6;
+        if (vb <= 0.f && d2 >= 0.f && d6 <= 0.f) {
+            const float t = d2 / (d2 - d6);
+            return at(1.f - t, 0.f, t);
+        }
+        const float va = d3 * d6 - d5 * d4;
+        if (va <= 0.f && d4 - d3 >= 0.f && d5 - d6 >= 0.f) {
+            const float t = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+            return at(0.f, 1.f - t, t);
+        }
+        const float s = 1.f / (va + vb + vc);
+        return at(va * s, vb * s, vc * s);
+    }
+
+    template<class Node>
+    float distanceSq(const Node& n, const float (&p)[3]) {
+        float s = 0.f;
+        for (int k = 0; k < 3; ++k) {
+            const float d = std::max({n.min[k] - p[k], 0.f, p[k] - n.max[k]});
+            s += d * d;
+        }
+        return s;
+    }
+
+}// namespace
+
+std::optional<BVH::PointHit> BVH::closestPoint(const Vector3& point, float maxDistance) const {
+    if (nodes.empty() || !(maxDistance >= 0.f)) return std::nullopt;
+    const float p[3] = {point.x, point.y, point.z};
+    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) return std::nullopt;
+
+    float bestSq = maxDistance * maxDistance;
+    int best = -1;
+    float weights[3]{};
+
+    // Nearer child first; the other waits with its distance, and is dropped if
+    // something nearer has turned up by the time it is its turn.
+    struct Waiting {
+        int node;
+        float sq;
+    };
+    Waiting stack[stackSize];
+    int waiting = 0;
+    stack[waiting++] = {0, distanceSq(nodes[0], p)};
+    while (waiting > 0) {
+        const auto [index, sq] = stack[--waiting];
+        if (sq > bestSq) continue;
+        const Node& n = nodes[index];
+        if (n.isLeaf()) {
+            for (int i = n.first; i < n.first + n.count; ++i) {
+                float w[3];
+                const float d = nearestOnTriangle(rayTriangles[i], p, w);
+                // Written so a NaN (from edges that overflow) is never the nearest.
+                if (!(d <= bestSq)) continue;
+                bestSq = d;
+                best = i;
+                std::copy(w, w + 3, weights);
+            }
+            continue;
+        }
+        Waiting a{n.first, distanceSq(nodes[n.first], p)}, b{n.first + 1, distanceSq(nodes[n.first + 1], p)};
+        if (a.sq < b.sq) std::swap(a, b);
+        if (a.sq <= bestSq) stack[waiting++] = a;
+        if (b.sq <= bestSq) stack[waiting++] = b;
+    }
+    if (best < 0) return std::nullopt;
+
+    const Triangle& t = triangles[best];
+    const Vector3 at = t.a() * weights[0] + t.b() * weights[1] + t.c() * weights[2];
+    return PointHit{std::sqrt(bestSq), sourceIndex[best], at, {weights[0], weights[1], weights[2]}};
+}
+
 void BVH::collectBoxes(std::vector<BVHBox3>& boxes) const {
     if (!nodes.empty()) collectBoxes(0, boxes);
 }

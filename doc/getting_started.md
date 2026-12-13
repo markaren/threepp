@@ -846,6 +846,8 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
 - `extras/kinematics/` — `IkSolver` finds the posture that puts a `Robot`'s tool somewhere;
   `IkController` moves it there step by step, inside its speed and acceleration limits and clear of
   itself and of obstacles, with several goals at once and a base that can move.
+- `extras/geometry/` — `DistanceField`: how far the nearest surface is from anywhere and which way,
+  for meshes of any shape and for points. `SurfaceSet` gives the same answer exactly.
 - `helpers/` sensors — `LidarSensor`, `PathTracedLidarSensor`, `DepthSensor`, `CameraSensor`,
   `EventCameraSensor` and `SonarSensor` (Vulkan): ray-traced range, depth, image and event data
   for perception work. `extras/sensors/` adds IMU, joint encoder, contact, force/torque and
