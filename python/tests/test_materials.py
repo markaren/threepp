@@ -97,3 +97,23 @@ def test_physical_sheen_fields():
     m.sheen_roughness = 0.4
     assert m.sheen_color == tp.Color(1.0, 0.5, 0.25)
     assert abs(m.sheen_roughness - 0.4) < 1e-6
+
+
+def test_scene_override_material():
+    # A plain member of the abstract Material, whose concrete types have it as a virtual
+    # base: pybind11 has to move the pointer, both ways.
+    scene = tp.Scene()
+    assert scene.override_material is None
+    for make in (tp.MeshNormalMaterial, tp.MeshBasicMaterial, tp.MeshStandardMaterial, tp.MeshPhysicalMaterial,
+                 tp.MeshLambertMaterial, tp.MeshPhongMaterial, tp.MeshDepthMaterial):
+        material = make()
+        material.name = make.__name__
+        scene.override_material = material
+        assert scene.override_material is material
+        del material
+        assert type(scene.override_material) is make  # the scene holds it
+        assert scene.override_material.name == make.__name__
+    scene.override_material = None
+    assert scene.override_material is None
+    with pytest.raises((TypeError, RuntimeError)):
+        scene.override_material = "red"

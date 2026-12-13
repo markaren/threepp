@@ -12,13 +12,18 @@ namespace threepp {
     public:
         void updateMatrixWorld(bool force) override;
 
+        // Draws `box` as it is at every updateMatrixWorld(): it has to outlive
+        // the helper.
         static std::shared_ptr<Box3Helper> create(const Box3& box, const Color& color = 0xffff00);
 
+        // The same, with a share in the box.
+        static std::shared_ptr<Box3Helper> create(std::shared_ptr<const Box3> box, const Color& color = 0xffff00);
+
     protected:
-        Box3Helper(const Box3& box, const Color& color);
+        Box3Helper(std::shared_ptr<const Box3> box, const Color& color);
 
     private:
-        const Box3& box;
+        std::shared_ptr<const Box3> box;
     };
 
 }// namespace threepp

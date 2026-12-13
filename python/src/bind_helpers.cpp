@@ -57,13 +57,24 @@ namespace threepp_py {
                      py::arg("color1") = Color(0x444444), py::arg("color2") = Color(0x888888));
 
         // ---- Box3Helper ------------------------------------------------------
-        // Box3Helper stores a const Box3& — keep the Python Box3 alive with keep_alive.
+        // The helper follows a box that Python owns, so it has a share in the
+        // Python object. keep_alive would tie the box to the helper's own Python
+        // object instead, which scene.add(Box3Helper(...)) leaves to die while the
+        // helper lives on in the scene.
         py::class_<Box3Helper, LineSegments, std::shared_ptr<Box3Helper>>(m, "Box3Helper")
                 .def(py::init([](const Box3& box, const Color& color) {
-                         return Box3Helper::create(box, color);
+                         auto owner = py::cast(&box, py::return_value_policy::reference);// the object passed in
+                         auto release = [owner = std::move(owner)](const Box3*) mutable {
+                             if (!Py_IsInitialized()) {
+                                 owner.release();
+                                 return;
+                             }
+                             py::gil_scoped_acquire gil;
+                             owner = py::object();
+                         };
+                         return Box3Helper::create(std::shared_ptr<const Box3>(&box, std::move(release)), color);
                      }),
-                     py::arg("box"), py::arg("color") = Color(0xffff00),
-                     py::keep_alive<1, 2>());
+                     py::arg("box"), py::arg("color") = Color(0xffff00));
 
         // ---- BoxHelper -------------------------------------------------------
         py::class_<BoxHelper, LineSegments, std::shared_ptr<BoxHelper>>(m, "BoxHelper")
