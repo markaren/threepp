@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "threepp/loaders/SVGLoader.hpp"
 #include "threepp/math/Box2.hpp"
@@ -108,6 +109,40 @@ TEST_CASE("definitions are not painted") {
 
     REQUIRE(data.size() == 1);
     CHECK(data[0].style.fill == "blue");
+}
+
+TEST_CASE("what is not displayed is not painted, whatever is in it") {
+
+    const auto data = parse(R"(<style>.off { display: none }</style>
+        <rect class="off" width="9" height="9"/>
+        <g display="none"><rect width="9" height="9" display="inline"/></g>
+        <rect style="display:none" width="9" height="9"/>
+        <rect width="1" height="1" display="inline"/>)");
+    REQUIRE(data.size() == 1);
+    CHECK(covers(data[0], 0, 0, 1, 1));
+}
+
+TEST_CASE("the transforms say how much wider a stroke is") {
+
+    const auto data = parse(R"x(<g transform="scale(2)"><rect width="1" height="1" transform="rotate(30) scale(3, 3)"/></g>
+        <rect width="1" height="1"/>)x");
+    REQUIRE(data.size() == 2);
+    CHECK_THAT(data[0].strokeScale, Catch::Matchers::WithinAbs(6.f, 1e-4));
+    CHECK(data[1].strokeScale == 1.f);
+}
+
+TEST_CASE("a circle is closed, and its stroke has no ends") {
+
+    const auto data = parse(R"(<circle cx="12" cy="12" r="10" stroke-width="2" stroke-linecap="square"/>
+        <ellipse cx="12" cy="12" rx="10" ry="7" stroke-width="2" stroke-linecap="square"/>)");
+    REQUIRE(data.size() == 2);
+    for (const auto& d : data) {
+        const auto points = d.path.subPaths.at(0)->getPoints(32);
+        CHECK(points.front().equals(points.back()));
+        const auto stroke = SVGLoader::pointsToStroke(points, d.style);
+        stroke->computeBoundingBox();
+        CHECK_THAT(stroke->boundingBox->max().x, Catch::Matchers::WithinAbs(23.f, 0.01));
+    }
 }
 
 TEST_CASE("a style sheet applies wherever it stands in the document") {
