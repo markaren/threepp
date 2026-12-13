@@ -348,6 +348,8 @@ struct GLRenderer::Impl {
 
     [[nodiscard]] std::optional<unsigned int> getGlBufferId(BufferAttribute& attribute) const {
 
+        if (!attributes.has(attribute)) return std::nullopt;
+
         return attributes.get(&attribute).buffer;
     }
 

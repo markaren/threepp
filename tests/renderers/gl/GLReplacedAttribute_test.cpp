@@ -50,7 +50,7 @@ namespace {
 
 }// namespace
 
-TEST_CASE("GL: a replaced position attribute is drawn, and its old buffer is freed") {
+TEST_CASE("GL: a replaced position attribute is drawn") {
 
     GLRenderer renderer(glCanvas());
     const auto camera = frontCamera();
@@ -60,20 +60,40 @@ TEST_CASE("GL: a replaced position attribute is drawn, and its old buffer is fre
     mesh->frustumCulled = false;
     scene->add(mesh);
 
-    unsigned int first = 0, last = 0;
+    // The old attribute is let go of each time, so that the next may be
+    // allocated where it was.
     for (int i = 0; i < kRounds; ++i) {
         INFO("round " << i);
         const bool right = i % 2 == 1;
         geometry->setAttribute("position", FloatBufferAttribute::create(halfSquare(right), 3));
         renderer.render(*scene, *camera);
         checkHalf(renderer.readRGBPixels(), right);
-
-        last = renderer.getGlBufferId(*geometry->getAttribute("position")).value_or(0);
-        REQUIRE(last != 0);
-        if (i == 0) first = last;
     }
-    // GL hands a deleted name out again, so the names stay low
-    CHECK(last < first + 20);
+}
+
+TEST_CASE("GL: a replaced attribute's buffer is freed") {
+
+    // Asked of the renderer, attribute by attribute. The buffers' names do not
+    // tell: one driver hands a deleted name out again, another counts on.
+    GLRenderer renderer(glCanvas());
+    const auto camera = frontCamera();
+    auto scene = Scene::create();
+    auto geometry = BufferGeometry::create();
+    auto mesh = Mesh::create(geometry, MeshBasicMaterial::create());
+    mesh->frustumCulled = false;
+    scene->add(mesh);
+
+    std::vector<std::shared_ptr<BufferAttribute>> given;
+    for (int i = 0; i < 10; ++i) {
+        INFO("round " << i);
+        const std::shared_ptr<BufferAttribute> position = FloatBufferAttribute::create(halfSquare(false), 3);
+        CHECK_FALSE(renderer.getGlBufferId(*position));
+        geometry->setAttribute("position", position);
+        renderer.render(*scene, *camera);
+        CHECK(renderer.getGlBufferId(*position));
+        for (const auto& old : given) CHECK_FALSE(renderer.getGlBufferId(*old));
+        given.push_back(position);
+    }
 }
 
 TEST_CASE("GL: a replaced index is drawn") {
