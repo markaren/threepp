@@ -1735,7 +1735,7 @@ namespace threepp {
 
         // The composite version of the tracked attributes (GeomAttrRefs).
         static unsigned int geomVersionOf(const BufferGeometry& g) {
-            return GeomAttrRefs::of(g).versionSum();
+            return GeomAttrRefs::of(g).combinedVersion();
         }
 
         // The parts of geomVersionOf, kept apart.
@@ -1754,8 +1754,10 @@ namespace threepp {
         // was BUILT with. A packed format was picked because every value then
         // fit it (uv in [0,1] for unorm16, LDR color for unorm8); an edit that
         // leaves that range would be clamped. False when a CHANGED uv or
-        // color attribute no longer fits, so the caller re-admits the record
-        // through the structural rebuild, which picks the format afresh.
+        // color attribute no longer fits, or the geometry has an attribute the
+        // record was built without (or the other way round), so the caller
+        // re-admits the record through the structural rebuild, which picks the
+        // buffers and formats afresh.
         static bool refreshFitsPacking(const BlasRecord& rec, const BufferGeometry& g);
 
         // Build a single BLAS for the given geometry. Vertex / index buffers

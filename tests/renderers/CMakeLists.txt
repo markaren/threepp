@@ -114,6 +114,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # SKIPs without a ray-tracing device.
     add_test_executable(VulkanDepthAov_test)
 
+    # Attributes replaced by new ones rather than edited (setFromPoints,
+    # setAttribute, setIndex), on meshes, lines and points.
+    add_test_executable(VulkanReplacedAttribute_test)
+    set_tests_properties(VulkanReplacedAttribute_test PROPERTIES
+            SKIP_REGULAR_EXPRESSION "no Vulkan device")
+
     add_vulkan_test(VulkanGolden_test CAPTURE DATA PROJECT)
 
     # scene.environmentIntensity / backgroundIntensity / environmentRotation on

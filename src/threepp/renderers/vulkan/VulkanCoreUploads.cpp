@@ -2120,8 +2120,9 @@ VulkanRenderer::Impl::ParticleGeomRec* VulkanRenderer::Impl::ensureParticleGeom(
 
             const unsigned int ver = geomVersionOf(*geom);
 
-            // All buffers host-visible; uv + index are written once, the
-            // animated set whenever the geometry version moves.
+            // All buffers host-visible; uv + index are written once (an edit of
+            // either makes a new record), the animated set whenever the
+            // geometry version moves.
             const VkBufferUsageFlags vbUsage =
                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
             auto mkBuf = [&](VkDeviceSize bytes) {
@@ -2147,6 +2148,7 @@ VulkanRenderer::Impl::ParticleGeomRec* VulkanRenderer::Impl::ensureParticleGeom(
             if (it != particleGeomCache_.end()) {
                 ParticleGeomRec& rec = it->second;
                 const bool stale = rec.vertexCount != vtx || rec.indexCount != idxCount ||
+                                   rec.uvVersion != uvAttr->revision() || rec.indexVersion != idxAttr->revision() ||
                                    rec.liveCheck.expired() || rec.liveCheck.lock().get() != geom;
                 if (!stale) {
                     if (rec.anim.size() == 1) {
@@ -2172,6 +2174,8 @@ VulkanRenderer::Impl::ParticleGeomRec* VulkanRenderer::Impl::ensureParticleGeom(
             ParticleGeomRec rec{};
             rec.vertexCount = vtx;
             rec.indexCount  = idxCount;
+            rec.uvVersion    = uvAttr->revision();
+            rec.indexVersion = idxAttr->revision();
             rec.liveCheck   = geomSp;
             rec.anim.resize(1);
             rec.uv       = mkBuf(vtx * 2 * sizeof(float));
@@ -2197,9 +2201,9 @@ const vulkan::LineRec* VulkanRenderer::Impl::ensureLineGeometryUploaded(const Bu
             // the upload below widens it through a FloatAttributeView.
             const auto* colAttr = geom->getAttribute("color");
 
-            const uint32_t posVer = posAttr->version;
-            const uint32_t idxVer = (idxAttr && idxAttr->count() > 0) ? idxAttr->version : 0u;
-            const uint32_t colVer = (colAttr && colAttr->count() > 0) ? colAttr->version : 0u;
+            const uint32_t posVer = posAttr->revision();
+            const uint32_t idxVer = (idxAttr && idxAttr->count() > 0) ? idxAttr->revision() : 0u;
+            const uint32_t colVer = (colAttr && colAttr->count() > 0) ? colAttr->revision() : 0u;
 
             auto upToDate = [&](const vulkan::LineRec& rec) {
                 return rec.vertex.handle != VK_NULL_HANDLE &&
