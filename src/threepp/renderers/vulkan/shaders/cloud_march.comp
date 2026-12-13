@@ -144,7 +144,10 @@ void main() {
         const vec3 wpMean = camPos + rd * meanDepth;
         const vec4 pClip  = rcam.prevVP * vec4(wpMean, 1.0);
         if (pClip.w > 1e-4) {
-            const vec2 pNdc = pClip.xy / pClip.w;
+            // That frame's jitter moved its picture, as this frame's moves this one.
+            // Left out, the offsets add up over the history, and the clouds wander by
+            // most of a pixel while the rest of the picture stands still.
+            const vec2 pNdc = pClip.xy / pClip.w - rcam.prevJitter.xy;
             const vec2 pUv  = vec2(pNdc.x * 0.5 + 0.5, 0.5 - pNdc.y * 0.5);
             if (all(greaterThanEqual(pUv, vec2(0.0))) && all(lessThanEqual(pUv, vec2(1.0)))) {
                 const vec2 pTexel = pUv * vec2(paneHalfSize());
