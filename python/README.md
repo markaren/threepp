@@ -289,13 +289,16 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 - **URDF robots**: `URDFLoader().load("robot.urdf")` → a `Robot` (an `Object3D`)
   with `set_joint_value(s)`, `get_joint_range(s)`, `num_dof`, and forward
   kinematics (`get_end_effector_transform()` / `compute_end_effector_transform`).
-- **2D text & SVG**: `FontLoader().default_font()` (embedded — no font file),
-  `Text2D` / `Text3D` (text meshes), `TextSprite` (billboard labels), and
-  `SVGLoader().parse(...)` → a `Group` of filled meshes. Pair with an
-  `OrthographicCamera` + `auto_clear=False` for a HUD. For HUD text, build the
-  labels as `TextSprite(font, world_scale=h, box=tp.TextBox.Line)`: `h` is then
-  the height of a line of the font, so every string has the same glyph size
-  and baseline (the default sizes each sprite by its own string's ink).
+- **Text on the screen**: `text = tp.TextOverlay()`, `scene.add(text)`, then
+  `label = text.add_text("Speed 0 km/h", tp.TextPlace.TopLeft, size=20)` and
+  `label.set_text(...)` when it changes. Drawn with the scene by both the GL and
+  Vulkan renderers; labels that share a place are lines below one another.
+- **2D text & SVG in the scene**: `FontLoader().default_font()` (embedded — no
+  font file), `Text2D` / `Text3D` (text meshes), `TextSprite` (billboard
+  labels), and `SVGLoader().parse(...)` → a `Group` of filled meshes. For a 2D
+  layer of your own, render a second scene through an `OrthographicCamera` with
+  `renderer.auto_clear = False`. With `VulkanRenderer` both `render()` calls go
+  inside `canvas.animate` / `canvas.animate_once`.
 - **Line plots**: `PlotOverlay` puts `Plot`s in the corners of the window, over
   the rendered scene, on both the GL and Vulkan renderers.
   `plot = plots.add(title="Angle", window=10)`, then

@@ -1,9 +1,8 @@
 // Text + 2D vector overlay: fonts (FontLoader/Font), flat & extruded text
 // (Text2D/Text3D, both Meshes), world-anchored billboard labels (TextSprite),
-// and SVG -> flat fill and stroke meshes (SVGLoader). FontLoader.default_font() ships an
-// embedded font, so text needs no asset. Pairs with an OrthographicCamera +
-// auto_clear=False overlay pass for HUDs, or place text anywhere in the scene.
-// Line plots (Plot, PlotOverlay) are built from the same pieces.
+// text on the screen (TextOverlay), and SVG -> flat fill and stroke meshes
+// (SVGLoader). FontLoader.default_font() ships an embedded font, so text needs no
+// asset. Line plots (Plot, PlotOverlay) are built from the same pieces.
 #include "bindings.hpp"
 
 #include <pybind11/numpy.h>
@@ -21,6 +20,7 @@
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/Plot.hpp"
 #include "threepp/objects/Text.hpp"
+#include "threepp/objects/TextOverlay.hpp"
 #include "threepp/objects/TextSprite.hpp"
 #include "threepp/renderers/GLRenderer.hpp"
 
@@ -189,6 +189,43 @@ namespace threepp_py {
                 .def("set_horizontal_alignment", [](TextSprite& t, TextSprite::HorizontalAlignment a) { t.setHorizontalAlignment(a); }, py::arg("alignment"))
                 .def("set_vertical_alignment", [](TextSprite& t, TextSprite::VerticalAlignment a) { t.setVerticalAlignment(a); }, py::arg("alignment"))
                 .def("get_text", [](const TextSprite& t) { return t.getText(); });
+
+        // ---- TextOverlay (text on the screen) --------------------------------
+        py::enum_<TextOverlay::Place>(m, "TextPlace", "Where in the window a TextOverlay label goes.")
+                .value("TopLeft", TextOverlay::Place::TopLeft)
+                .value("Top", TextOverlay::Place::Top)
+                .value("TopRight", TextOverlay::Place::TopRight)
+                .value("Left", TextOverlay::Place::Left)
+                .value("Center", TextOverlay::Place::Center)
+                .value("Right", TextOverlay::Place::Right)
+                .value("BottomLeft", TextOverlay::Place::BottomLeft)
+                .value("Bottom", TextOverlay::Place::Bottom)
+                .value("BottomRight", TextOverlay::Place::BottomRight);
+
+        py::class_<TextOverlay, Object3D, std::shared_ptr<TextOverlay>>(
+                m, "TextOverlay",
+                "Text on the screen, in front of the 3D scene it is added to:\n\n"
+                "    text = tp.TextOverlay()\n"
+                "    scene.add(text)\n"
+                "    speed = text.add_text('Speed 0 km/h')\n"
+                "    text.add_text('Paused', tp.TextPlace.Center, size=48, color=0xffff00)\n"
+                "    # whenever it changes\n"
+                "    speed.set_text('Speed 12 km/h')\n\n"
+                "Both renderers draw it with the scene, at the same place whatever the window's size and in the "
+                "colours given. Labels that share a place are lines below one another, in the order added; a hidden "
+                "label takes no room. Its own position, rotation and scale have no effect.")
+                .def(py::init([](const std::optional<Font>& font, const std::optional<float>& scale) {
+                         return TextOverlay::create(font, scale);
+                     }),
+                     py::arg("font") = py::none(), py::arg("scale") = py::none(),
+                     "font: None is the built-in one. scale multiplies the sizes and the margin; None takes the "
+                     "display's content scale. Give 1 where the picture must not depend on the machine, as in a film.")
+                .def("add_text", &TextOverlay::addText, py::arg("text"), py::arg("place") = TextOverlay::Place::TopLeft,
+                     py::arg("size") = 20.f, py::arg_v("color", Color(0xffffff), "0xffffff"),
+                     "A new label, size pixels from one line to the next. Change it with set_text, set_color and "
+                     "visible; take it away with remove(label).")
+                .def_property_readonly("pixel_scale", &TextOverlay::pixelScale, "What multiplies the sizes in here.")
+                .def_readwrite("margin", &TextOverlay::margin, "Pixels to the window's edges, before scale.");
 
         // ---- Plot + PlotOverlay (flat line plots) -----------------------------
         using Array = py::array_t<double, py::array::c_style | py::array::forcecast>;

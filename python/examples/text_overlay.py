@@ -1,17 +1,19 @@
-"""threepp text & SVG overlay — world-anchored labels + a 2D HUD, no assets.
+"""threepp text & SVG overlay — world-anchored labels + text on the screen, no assets.
 
     python text_overlay.py            # interactive (drag to orbit)
     python text_overlay.py --shot out.png
 
 Three lit objects, each tagged with a billboard TextSprite that floats above it
-and always faces the camera. On top, a pixel-space HUD (an OrthographicCamera
-rendered with auto_clear=False) draws a Text2D title and a small SVG badge.
+and always faces the camera. On top, a TextOverlay writes a title and a readout on
+the screen, and a pixel-space scene (an OrthographicCamera rendered with
+auto_clear=False) draws a small SVG badge.
 
 Shows, all from Python:
   * FontLoader.default_font()  -> text with no font file
   * TextSprite                 -> world-anchored labels that billboard
-  * Text2D + OrthographicCamera overlay (auto_clear=False) -> a 2D HUD
+  * TextOverlay                -> text on the screen
   * SVGLoader.parse(...)        -> an SVG turned into scene meshes
+  * OrthographicCamera + auto_clear=False -> a 2D layer of your own
 """
 import argparse
 import math
@@ -60,20 +62,20 @@ def labeled(name, color, geom):
     return group
 
 
+def build_text(scene, scale):
+    """Text on the screen: a title, a line below it, and a readout to update."""
+    text = tp.TextOverlay(scale=scale)
+    text.margin = 24
+    scene.add(text)
+    text.add_text("threepp – text & SVG overlay", size=32, color=0xeaf2ff)
+    text.add_text("TextSprite labels · TextOverlay · SVGLoader badge", size=18, color=0x8aa0c0)
+    return text.add_text("turned 0°", tp.TextPlace.BottomLeft, size=22, color=0x36e0c8)
+
+
 def build_hud(w, h):
-    """A pixel-space HUD scene + ortho camera (origin bottom-left, y up)."""
+    """A pixel-space scene of its own + ortho camera (origin bottom-left, y up)."""
     hud = tp.Scene()
     cam = tp.OrthographicCamera(0, w, h, 0, -10, 10)
-
-    title = tp.Text2D(FONT, "threepp  -  text & SVG overlay", size=26)
-    title.set_color(0xeaf2ff)
-    title.position.set(24, h - 48, 0)
-    hud.add(title)
-
-    sub = tp.Text2D(FONT, "TextSprite labels - Text2D HUD - SVGLoader badge", size=15)
-    sub.set_color(0x8aa0c0)
-    sub.position.set(24, h - 74, 0)
-    hud.add(sub)
 
     badge = tp.SVGLoader().parse(LOGO_SVG)   # Group of filled meshes (y already flipped)
     badge.scale.set(1.6, -1.6, 1.6)          # keep the loader's y-flip, scale up
@@ -128,6 +130,7 @@ def main():
     camera.position.set(0, 1.7, 9.0)
     camera.look_at(0, 0.4, 0)
 
+    readout = build_text(scene, scale=1 if headless else None)
     hud, hud_cam = build_hud(w, h)
 
     def render():
@@ -161,6 +164,7 @@ def main():
         dt = clock.get_delta()
         for k, node in enumerate(objects.children):
             node.children[0].rotation.y += dt * (0.5 + 0.15 * k)
+        readout.set_text(f"turned {math.degrees(objects.children[0].children[0].rotation.y) % 360:.0f}°")
         controls.update()
         render()
 

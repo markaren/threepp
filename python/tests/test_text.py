@@ -144,6 +144,28 @@ def test_text_is_utf8():
     assert font.advance(micro, 20) != font.advance("??m", 20)
 
 
+def test_text_overlay_places_and_stacks():
+    scene, text = tp.Scene(), tp.TextOverlay(scale=1)
+    scene.add(text)
+    first = text.add_text("Speed 0 km/h")
+    second = text.add_text("Depth 3 m", size=30, color=0xffcc00)
+    title = text.add_text("Paused", tp.TextPlace.Center, size=48)
+    assert all(isinstance(t, tp.TextSprite) and t.screen_space for t in (first, second, title))
+
+    # below one another from the top left, in the order added
+    assert (first.screen_anchor.x, first.screen_anchor.y) == (0, 1)
+    assert (first.position.x, first.position.y) == (text.margin, -text.margin)
+    assert second.position.y == first.position.y - 20
+    assert (title.screen_anchor.x, title.screen_anchor.y, title.scale.y) == (0.5, 0.5, 48)
+
+    first.visible = False
+    scene.update_matrix_world()
+    assert second.position.y == -text.margin
+
+    text.remove(second)
+    assert len(text.children) == 2
+
+
 def test_default_font_has_the_latin_letters():
     font = tp.FontLoader().default_font()
     missing = font.advance("?", 100)

@@ -238,7 +238,8 @@ namespace {
                 // would replace the picture it is meant to be drawn over.
                 if (!renderer_.autoClear) {
                     throw std::runtime_error("VulkanRenderer.render with auto_clear = False draws onto an open frame: make both "
-                                             "render() calls inside canvas.animate or canvas.animate_once");
+                                             "render() calls inside canvas.animate or canvas.animate_once. For text, a "
+                                             "TextOverlay in the scene needs no second render()");
                 }
                 drive_frames(scene, camera);// releases the GIL itself
             }

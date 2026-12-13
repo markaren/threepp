@@ -2872,3 +2872,68 @@ def test_a_vertex_normal_with_no_length_shades_from_the_triangle():
         zeroed, whole = result["mirrored"]
         assert whole > 60.0, f"the mirror shows no ball: {result}"
         assert zeroed == pytest.approx(whole, rel=0.1), f"seen in the mirror: {result}"
+
+
+def _red(pixels):
+    p = pixels.astype(int)
+    return int(((p[..., 0] > 200) & (p[..., 1] < 60) & (p[..., 2] < 60)).sum())
+
+
+def test_text_on_screen(vk_canvas, vk_renderer):
+    font, cam = tp.FontLoader().default_font(), tp.PerspectiveCamera(50, W / H, 0.1, 100)
+    cam.position.z = 5
+    scene = tp.Scene()
+    scene.background = tp.Background(0x0000ff)
+
+    # a TextOverlay is drawn with its scene, outside an animate loop too
+    text = tp.TextOverlay(scale=1)
+    scene.add(text)
+    label = text.add_text("HHH", tp.TextPlace.Center, size=60, color=0xff0000)
+    vk_renderer.render(scene, cam)
+    with_label = _red(vk_renderer.read_pixels())
+    assert with_label > 500
+
+    # render_order decides between screen-space sprites, not the order they were added in
+    panel = tp.Sprite(tp.SpriteMaterial())
+    panel.material.map = tp.data_texture(np.full((4, 4, 4), 255, np.uint8))
+    panel.material.color = 0x008000
+    panel.screen_space = True
+    panel.screen_anchor.set(0.5, 0.5)
+    panel.scale.set(200, 100, 1)
+    scene.add(panel)
+    vk_renderer.render(scene, cam)
+    assert _red(vk_renderer.read_pixels()) == 0
+    panel.render_order = -1
+    vk_renderer.render(scene, cam)
+    assert _red(vk_renderer.read_pixels()) > 0.9 * with_label
+    scene.remove(panel)
+
+    label.visible = False
+    vk_renderer.render(scene, cam)
+    assert _red(vk_renderer.read_pixels()) == 0
+
+    # a HUD scene over the picture: the recipe the GL renderer takes, in an open frame
+    hud, hud_cam = tp.Scene(), tp.OrthographicCamera(0, W, H, 0, -10, 10)
+    title = tp.Text2D(font, "HHH", size=60)
+    title.set_color(0xff0000)
+    title.position.set(20, 20, 0)
+    hud.add(title)
+
+    def both():
+        vk_renderer.auto_clear = True
+        vk_renderer.render(scene, cam)
+        vk_renderer.auto_clear = False
+        vk_renderer.render(hud, hud_cam)
+
+    try:
+        for _ in range(3):
+            vk_canvas.animate_once(both)
+        picture = vk_renderer.read_pixels()
+        assert _red(picture) > 500
+        assert picture[5, W - 5, 2] > 200          # the scene is still behind it
+
+        # outside one it would replace the picture, so it says so
+        with pytest.raises(RuntimeError, match="animate"):
+            vk_renderer.render(hud, hud_cam)
+    finally:
+        vk_renderer.auto_clear = True

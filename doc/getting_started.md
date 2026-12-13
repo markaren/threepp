@@ -312,7 +312,8 @@ that says *how* to draw the vertices:
 | `Sprite` | A camera-facing quad |
 | `InstancedMesh` | One geometry, N transforms, one draw call |
 | `SkinnedMesh` | Triangles deformed by a `Skeleton` of `Bone`s |
-| `Text`, `TextSprite` | Glyphs (from a `Font`, or as a screen-space sprite) |
+| `Text2D`, `Text3D`, `TextSprite` | Text in the scene: flat, extruded, or facing the camera |
+| `TextOverlay` | Text on the screen ([below](#text-on-the-screen)) |
 | `LOD` | Picks a child by camera distance |
 
 ### Geometry
@@ -608,6 +609,31 @@ Built-in controls, all taking the event source as their last argument:
 
 `OrbitControls` only needs `update()` in your loop if you enabled `enableDamping` or
 `autoRotate` — otherwise it updates on input.
+
+## Text on the screen
+
+```cpp
+#include "threepp/objects/TextOverlay.hpp"
+
+auto text = TextOverlay::create();
+scene.add(text);
+
+auto speed = text->addText("Speed 0 km/h");// top left, 20 pixels a line
+text->addText("Paused", TextOverlay::Place::Center, 48, Color::yellow);
+
+// whenever it changes
+speed->setText("Speed 12 km/h");
+```
+
+Both renderers draw it with the scene, so there is no second camera and no second `render()`.
+Labels that share a place are lines below one another, and everything stays put when the window
+is resized. `TextOverlay` is made of `TextSprite`s with `screenSpace` on; set that yourself, with
+`screenAnchor`, for a sprite or a picture at a place of its own. For plots on the screen, see
+`PlotOverlay` in `objects/Plot.hpp`.
+
+The built-in font has ASCII, the letters of Latin-1 and Greek. A character it lacks is drawn as
+`?`, with a warning in the log; `FontLoader().load("font.ttf")` gives you one that has it, to pass
+to `TextOverlay::create`.
 
 ## Loading models
 
