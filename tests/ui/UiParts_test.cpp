@@ -124,6 +124,77 @@ TEST_CASE("a menu bar opens, passes from menu to menu, and is gone after a choic
     CHECK_FALSE(doc.popup());
 }
 
+TEST_CASE("what lies over everything can be drawn apart, over another interface") {
+
+    ui::Document doc(400, 300);
+    auto& bar = doc.add<ui::MenuBar>();
+    auto& file = bar.menu("File", [](ui::Menu& m) { m.item("Open", {}); });
+    auto& button = doc.add<ui::Button>("Press", [] {});
+    button.setTooltip("What it does");
+    settle(doc);
+    const size_t alone = doc.update(0.f).primitives.size();
+    CHECK(doc.popups().primitives.empty());
+
+    const auto drawn = [&] { return std::pair{doc.update(0.f).primitives.size(), doc.popups().primitives.size()}; };
+    doc.setPopupsApart(true);
+    CHECK(drawn() == std::pair<size_t, size_t>{alone, 0});
+
+    click(doc, file);
+    doc.pointerLeave();
+    settle(doc, 3, 0.25f);
+    const auto [under, over] = drawn();
+    CHECK(over > 0);
+    CHECK(doc.popups().width == 400.f);
+    CHECK(doc.popups().atlas == doc.update(0.f).atlas);
+    doc.setPopupsApart(false);
+    settle(doc);
+    CHECK(doc.update(0.f).primitives.size() == under + over);
+    CHECK(doc.popups().primitives.empty());
+    doc.setPopupsApart(true);
+    doc.closePopup();
+    settle(doc, 3, 0.25f);
+    CHECK(drawn().second == 0);
+
+    doc.pointerMove(button.bounds().center());
+    settle(doc, 8, 0.25f);
+    CHECK(drawn().second > 0);// the tooltip
+    doc.openDialog("Sure?");
+    settle(doc, 8, 0.25f);
+    CHECK(doc.popups().primitives.front().rect[2] == 400.f);// what is behind it is dimmed, all of it
+}
+
+TEST_CASE("an item of a menu can have a tooltip, and nothing under the menu has") {
+
+    ui::Document doc(400, 300);
+    auto& button = doc.add<ui::Button>("Press", [] {});
+    button.setTooltip("What it does");
+    doc.openMenu([](ui::Menu& m) {
+        m.item("Reference", {}).setTooltip("Only the path is written");
+        m.item("Missing", {}).setDisabled(true).setTooltip("Not in this build");
+    }, {150, 100});
+    settle(doc);
+    const auto tooltip = [&]() -> std::string {
+        for (const auto& c : doc.root().children()) {
+            if (c->type() == "tooltip") return c->text();
+        }
+        return "";
+    };
+    const auto rest = [&](const ui::Element& e) {
+        doc.pointerMove(e.bounds().center());
+        settle(doc, 8, 0.25f);
+    };
+    rest(item(doc, "Reference"));
+    CHECK(tooltip() == "Only the path is written");
+    rest(item(doc, "Missing"));
+    CHECK(tooltip() == "Not in this build");
+    rest(button);
+    CHECK(tooltip().empty());
+    doc.closePopup();
+    doc.pointerMove(button.bounds().center() + Vector2(1, 0));
+    settle(doc, 8, 0.25f);
+    CHECK(tooltip() == "What it does");
+}
+
 TEST_CASE("menus in menus, with the pointer and with the keys") {
 
     ui::Document doc(600, 300);
@@ -209,6 +280,35 @@ TEST_CASE("the right button opens the menu of the innermost element that has one
 }
 
 // ---- Dialogs -------------------------------------------------------------------------------
+
+TEST_CASE("beside an open menu the wheel does nothing, and the right button opens another") {
+
+    ui::Document doc(400, 300);
+    std::string about;
+    auto& a = doc.add<ui::Element>();
+    a.setStyle("height: 60px; background: black");
+    a.setContextMenu([&](ui::Menu& m) { about = "a"; m.item("Of a", {}); });
+    auto& b = doc.add<ui::Element>();
+    b.setStyle("height: 60px; background: white");
+    b.setContextMenu([&](ui::Menu& m) { about = "b"; m.item("Of b", {}); });
+    settle(doc);
+
+    click(doc, {20, 30}, 1);
+    REQUIRE(menu(doc));
+    CHECK(about == "a");
+    doc.pointerMove({300, 250});// the scene
+    CHECK(doc.wheel({0, 1}));
+    CHECK(menu(doc));
+    click(doc, {300, 90}, 1);
+    CHECK(about == "b");
+    CHECK(menus(doc) == 1);
+    CHECK(menu(doc)->bounds().x == Approx(300));
+    doc.pointerMove({300, 250});
+    CHECK(doc.pointerDown(1));// in the scene it only closes
+    CHECK(doc.pointerUp(1));
+    CHECK_FALSE(menu(doc));
+    CHECK_FALSE(doc.wheel({0, 1}));
+}
 
 TEST_CASE("a dialog keeps the rest from being used until it is answered") {
 

@@ -949,6 +949,10 @@ namespace threepp_py {
                      py::arg("renderer"), py::arg("dt") = py::none(),
                      "Draws the interface over what the renderer drew last: after renderer.render(), and before a read_pixels() that is to "
                      "show it. dt: the time since the last frame, for a film made at its own pace; None takes the time that has passed.")
+                .def("set_popups_apart", &Document::setPopupsApart, py::arg("apart"),
+                     "With True, render() leaves out what is to lie over everything (menus, dialogs, tooltips, what is being dragged), and "
+                     "render_popups() draws it: in a window that ImGui draws in as well, after the ImGui context's render().")
+                .def("render_popups", [](Document& d, const py::object& renderer) { d.renderPopups(rendererOf(renderer)); }, py::arg("renderer"))
                 .def("update", [](Document& d, float dt) { d.update(dt); }, py::arg("dt") = 0.f, "What render() does, short of drawing.")
                 .def("picture", &picture, py::arg("background") = py::none(), "The interface drawn on the CPU, as (H, W, 4) uint8.")
                 .def("set_scale", &Document::setScale, py::arg("scale"), "Pixels per UI unit; None follows the display's scaling.")

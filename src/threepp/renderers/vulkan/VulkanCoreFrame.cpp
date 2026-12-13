@@ -1369,6 +1369,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 beginCommandRecording(cmdBuffers[currentFrame]);
                 overlayPass_->beginFrame(currentFrame);
                 uiPass_->beginFrame(currentFrame);
+                uiLast_.clear();// of a frame that was never finished
                 log::setFrame(frameSerial_);
                 logShadowModeIfChanged();
                 // The Sky's bake, when refreshEnvTextureFromScene marked one:
@@ -1521,6 +1522,7 @@ bool VulkanRenderer::Impl::beginFrameOrthoOnly(Object3D& scene) {
             beginCommandRecording(cb);
             overlayPass_->beginFrame(currentFrame);
             uiPass_->beginFrame(currentFrame);
+            uiLast_.clear();
             log::setFrame(frameSerial_);
 
             // UNDEFINED → TRANSFER_DST, vkCmdClearColorImage, TRANSFER_DST → GENERAL.

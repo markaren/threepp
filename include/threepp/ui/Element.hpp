@@ -302,6 +302,7 @@ namespace threepp::ui {
         // Where Document::anchor put it this frame.
         Vector2 anchorAt_;
         bool anchored_{false};
+        bool onTop_{false};// a popup, a dialog, a tooltip or what is dragged: Document::setPopupsApart
         bool anchorHidden_{false};
 
         Rect box_;// in the document, without any translate

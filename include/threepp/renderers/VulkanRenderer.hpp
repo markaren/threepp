@@ -700,7 +700,8 @@ namespace threepp {
         // opens one of its own when nothing was rendered. Outside it, render() has
         // already finished the frame: on a headless canvas the interface is added
         // to that picture for the readback to come, in a window it comes too late.
-        void renderUi(const ui::DrawList& list) override;
+        // With `last` it is kept for the end of the frame, after the overlay callback.
+        void renderUi(const ui::DrawList& list, bool last = false) override;
 
         // Henyey-Greenstein anisotropy for the fog phase function. Clamped to
         // [-0.95, 0.95]. No effect when scene.fog is unset.

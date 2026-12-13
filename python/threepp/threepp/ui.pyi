@@ -171,6 +171,12 @@ class Document:
         """
         Draws the interface over what the renderer drew last: after renderer.render(), and before a read_pixels() that is to show it. dt: the time since the last frame, for a film made at its own pace; None takes the time that has passed.
         """
+    def render_popups(self, renderer: typing.Any) -> None:
+        ...
+    def set_popups_apart(self, apart: bool) -> None:
+        """
+        With True, render() leaves out what is to lie over everything (menus, dialogs, tooltips, what is being dragged), and render_popups() draws it: in a window that ImGui draws in as well, after the ImGui context's render().
+        """
     def set_scale(self, scale: typing.SupportsFloat | typing.SupportsIndex | None) -> None:
         """
         Pixels per UI unit; None follows the display's scaling.

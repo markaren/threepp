@@ -74,8 +74,10 @@ namespace threepp {
         virtual void render(Object3D& scene, Camera& camera) = 0;
 
         // Draws an interface over what was rendered last, at the full resolution
-        // of the output. ui::Document::render calls this.
-        virtual void renderUi(const ui::DrawList& /*list*/) {}
+        // of the output. ui::Document::render calls this. With `last` it goes over
+        // another interface (ImGui) that is drawn in the same frame, too: call it
+        // after that one.
+        virtual void renderUi(const ui::DrawList& /*list*/, bool /*last*/ = false) {}
 
         // --- Size and pixel ratio ---
 

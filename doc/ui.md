@@ -189,6 +189,25 @@ d.action("Discard", [&] { discard(); });
 d.action("Cancel");                                        // and Escape
 ```
 
+### Over Dear ImGui
+
+ImGui draws last, so a menu that opens over one of its windows would end up beneath it. Ask for what lies over everything
+(menus, the lists of dropdowns, dialogs, tooltips, what is being dragged) to be drawn apart, and draw that after ImGui:
+
+```cpp
+ui.setPopupsApart(true);
+
+canvas.animate([&] {
+    renderer.render(scene, camera);
+    ui.render(renderer);
+    imgui.render();
+    ui.renderPopups(renderer);
+});
+```
+
+This is only the drawing. Both hear every press, so while `ui.popup()` is open, put an ImGui window without content over
+all of it: `apps/editor/NativeUi.cpp` does.
+
 ## Trees, lists and pages of text
 
 Of a list and a tree only the rows that are seen exist, however many there are.

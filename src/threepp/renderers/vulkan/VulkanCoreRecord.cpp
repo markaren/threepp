@@ -4467,6 +4467,11 @@ void VulkanRenderer::Impl::recordOverlayAndPresentTransition(VkCommandBuffer cb,
             const VkExtent2D ext = ctx->swapchainExtent();
             VkDependencyInfo dep{};
             dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            // What is to lie over the callback's drawing. The pass goes back to the
+            // layout it found, with everything after it waiting for it.
+            const auto uiLast = [&](VkImageLayout layout) {
+                for (const auto& list : std::exchange(uiLast_, {})) uiPass_->record(cb, currentFrame, imageIndex, layout, list);
+            };
 
             if (overlayCallback) {
                 VkImageMemoryBarrier2 toColor{};
@@ -4510,6 +4515,7 @@ void VulkanRenderer::Impl::recordOverlayAndPresentTransition(VkCommandBuffer cb,
                 vkCmdBeginRendering(cb, &ri);
                 overlayCallback(static_cast<void*>(cb));
                 vkCmdEndRendering(cb);
+                uiLast(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 
                 VkImageMemoryBarrier2 toPresent{};
                 toPresent.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
@@ -4529,6 +4535,7 @@ void VulkanRenderer::Impl::recordOverlayAndPresentTransition(VkCommandBuffer cb,
                 dep.pImageMemoryBarriers = &toPresent;
                 vkCmdPipelineBarrier2(cb, &dep);
             } else {
+                uiLast(VK_IMAGE_LAYOUT_GENERAL);
                 VkImageMemoryBarrier2 toPresent{};
                 toPresent.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
                 // Swapchain was last written by the TAA dispatch (compute).

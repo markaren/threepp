@@ -697,7 +697,10 @@ void Element::paintTree(Painter& painter, const Vector2& outer) {
             const Rect inside{box.x + border[3], box.y + border[0], box.w - border[1] - border[3], box.h - border[0] - border[2]};
             painter.pushClip(inside, std::max(0.f, *std::ranges::max_element(style_.radii) - border[0]));
         }
-        for (Element* child : paintOrder()) child->paintTree(painter, shift);
+        const bool apart = document_ && document_->popupsApart_;
+        for (Element* child : paintOrder()) {
+            if (!apart || !child->onTop_) child->paintTree(painter, shift);
+        }
         if (const Rect thumb = scrollThumb(box); thumb.h > 0.f) {
             painter.fill(thumb, shown_.color.faded(flags_ & Hover ? 0.38f : 0.18f), thumb.w * 0.5f);
         }

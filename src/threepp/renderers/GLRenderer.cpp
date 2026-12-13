@@ -3244,7 +3244,7 @@ void GLRenderer::resetState() {
     pimpl_->reset();
 }
 
-void GLRenderer::renderUi(const ui::DrawList& list) {
+void GLRenderer::renderUi(const ui::DrawList& list, bool /*last*/) {// what is drawn last is last
 
     pimpl_->renderUi(list);
 }
