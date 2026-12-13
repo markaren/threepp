@@ -1,5 +1,6 @@
 #include "VulkanCoreImpl.hpp"
 
+#include "CpuPar.hpp"
 #include "VulkanCpuPhaseProf.hpp"
 
 #include "threepp/renderers/vulkan/shaders/vulkan_shared.h"// kInstFlag* bit layout
@@ -12,6 +13,7 @@
 #include "threepp/renderers/vulkan/DescriptorShadow.hpp"
 #include "threepp/renderers/vulkan/SpirvReflect.hpp"
 
+#include <atomic>
 #include <bit>
 
 namespace threepp {
@@ -580,40 +582,93 @@ namespace threepp {
                 c.blockStamp[j >> kSpanStampBlockShift] = stamp;
                 c.stamp = stamp;
             };
+            // Rows [j0, j1) whose matrix or flag word changed, read again and
+            // stamped (c.stamp is the caller's). The arrays by pointer: a store
+            // to c.drawn, a byte, could be to any of them for all the compiler
+            // knows, and each row would fetch them anew.
+            struct RowsRead {
+                uint32_t stamped = 0u, moved = 0u;
+            };
+            const auto readChangedRows = [&](uint32_t j0, uint32_t j1) {
+                RowsRead n;
+                const size_t    first     = cp.first;
+                const size_t    firstRow  = first + j0;
+                const size_t    lastRow   = first + j1 - 1u;
+                const uint32_t* movedBits = meshMovedBits_.data();
+                const uint32_t* flagBits  = drawRowFlagBits_.data();
+                const uint32_t* fades     = entryLodFade_.data();
+                const uint32_t* sticky    = meshMovedSticky_.data();
+                const size_t    nMoved    = meshMovedBits_.size(), nFlags = drawRowFlagBits_.size();
+                const size_t    nFades    = entryLodFade_.size(), nSticky = meshMovedSticky_.size();
+                const MeshEntry* from     = lastVisibleEntries_.data();
+                auto* const     models    = c.models.data();
+                uint32_t* const words     = c.rowWords.data();
+                uint8_t* const  drawn     = c.drawn.data();
+                uint32_t* const rowStamp  = c.rowStamp.data();
+                uint32_t* const blkStamp  = c.blockStamp.data();
+                auto* const     boxes     = c.occlValid && c.occlBounds ? c.occl.data() : nullptr;
+                for (size_t w = firstRow >> 5; w <= (lastRow >> 5); ++w) {
+                    const uint32_t moved = w < nMoved ? movedBits[w] : 0u;
+                    uint32_t bits = moved | (w < nFlags ? flagBits[w] : 0u);
+                    if (w == (firstRow >> 5)) bits &= ~0u << (firstRow & 31u);
+                    if (w == (lastRow >> 5)) bits &= ~0u >> (31u - (lastRow & 31u));
+                    for (; bits != 0u; bits &= bits - 1u) {
+                        const size_t i = (w << 5) + std::countr_zero(bits);
+                        const size_t j = i - first;
+                        const uint32_t fade = i < nFades ? fades[i] : 0u;
+                        words[j] = fade | (i < nSticky && sticky[i] > 0u ? uint32_t(kInstFlagMoving) : 0u);
+                        drawn[j] = lodFadeDrawsNone(fade) ? uint8_t{0} : uint8_t{1};
+                        rowStamp[j] = stamp;
+                        blkStamp[j >> kSpanStampBlockShift] = stamp;
+                        ++n.stamped;
+                        if (!(moved & (1u << (i & 31u)))) continue;
+                        std::memcpy(models[j].data(), from[i].worldMatrix.data(), 64);
+                        ++n.moved;
+                        if (boxes) {
+                            const float* M = models[j].data();
+                            const float* ce = c.occlCenter;
+                            const float* ha = c.occlHalf;
+                            auto& cm = boxes[j];
+                            const float cx = M[0]*ce[0] + M[4]*ce[1] + M[8]*ce[2] + M[12];
+                            const float cy = M[1]*ce[0] + M[5]*ce[1] + M[9]*ce[2] + M[13];
+                            const float cz = M[2]*ce[0] + M[6]*ce[1] + M[10]*ce[2] + M[14];
+                            const float hx = std::abs(M[0])*ha[0] + std::abs(M[4])*ha[1] + std::abs(M[8])*ha[2];
+                            const float hy = std::abs(M[1])*ha[0] + std::abs(M[5])*ha[1] + std::abs(M[9])*ha[2];
+                            const float hz = std::abs(M[2])*ha[0] + std::abs(M[6])*ha[1] + std::abs(M[10])*ha[2];
+                            cm.aabbMin[0] = cx - hx; cm.aabbMin[1] = cy - hy; cm.aabbMin[2] = cz - hz;
+                            cm.aabbMax[0] = cx + hx; cm.aabbMax[1] = cy + hy; cm.aabbMax[2] = cz + hz;
+                        }
+                    }
+                }
+                return n;
+            };
             const bool sameRows = c.count == cp.count && c.meshWorld == sp.meshWorld && c.models.size() == cp.count;
             if (lastFrame && sameRows) {
                 if (firstBuild) {
                     c.instMatVersion = sp.instMatVersion;
-                    const size_t lastRow = size_t(cp.first) + cp.count - 1u;
-                    for (size_t w = cp.first >> 5; w <= (lastRow >> 5); ++w) {
-                        const uint32_t moved = w < meshMovedBits_.size() ? meshMovedBits_[w] : 0u;
-                        uint32_t bits = moved | (w < drawRowFlagBits_.size() ? drawRowFlagBits_[w] : 0u);
-                        if (w == (size_t(cp.first) >> 5)) bits &= ~0u << (cp.first & 31u);
-                        if (w == (lastRow >> 5)) bits &= ~0u >> (31u - (lastRow & 31u));
-                        for (; bits != 0u; bits &= bits - 1u) {
-                            const size_t i = (w << 5) + std::countr_zero(bits);
-                            const auto j = static_cast<uint32_t>(i - cp.first);
-                            readRowWord(j);
-                            stampRow(j);
-                            if (!(moved & (1u << (i & 31u)))) continue;
-                            std::memcpy(c.models[j].data(), lastVisibleEntries_[i].worldMatrix.data(), 64);
-                            ++stats.cacheRebuildRows;
-                            if (c.occlValid && c.occlBounds) {
-                                const float* M = c.models[j].data();
-                                const float* ce = c.occlCenter;
-                                const float* ha = c.occlHalf;
-                                auto& cm = c.occl[j];
-                                const float cx = M[0]*ce[0] + M[4]*ce[1] + M[8]*ce[2] + M[12];
-                                const float cy = M[1]*ce[0] + M[5]*ce[1] + M[9]*ce[2] + M[13];
-                                const float cz = M[2]*ce[0] + M[6]*ce[1] + M[10]*ce[2] + M[14];
-                                const float hx = std::abs(M[0])*ha[0] + std::abs(M[4])*ha[1] + std::abs(M[8])*ha[2];
-                                const float hy = std::abs(M[1])*ha[0] + std::abs(M[5])*ha[1] + std::abs(M[9])*ha[2];
-                                const float hz = std::abs(M[2])*ha[0] + std::abs(M[6])*ha[1] + std::abs(M[10])*ha[2];
-                                cm.aabbMin[0] = cx - hx; cm.aabbMin[1] = cy - hy; cm.aabbMin[2] = cz - hz;
-                                cm.aabbMax[0] = cx + hx; cm.aabbMax[1] = cy + hy; cm.aabbMax[2] = cz + hz;
-                            }
-                        }
+                    RowsRead n;
+                    const unsigned chunks = vulkan::par::chunksFor(movedRowsOf(sp));
+                    if (chunks <= 1u) {
+                        n = readChangedRows(0u, cp.count);
+                    } else {
+                        // Cut between stamp blocks (CpuPar.hpp): a chunk writes
+                        // its own rows and blocks and nothing else.
+                        const uint32_t blocks = (cp.count + kSpanStampBlock - 1u) >> kSpanStampBlockShift;
+                        std::atomic<uint32_t> stamped{0u}, moved{0u};
+                        vulkan::par::run(chunks, [&](unsigned k) {
+                            const auto cutAt = [&](unsigned at) {
+                                return std::min(cp.count, static_cast<uint32_t>(uint64_t(blocks) * at / chunks) << kSpanStampBlockShift);
+                            };
+                            const uint32_t j0 = cutAt(k), j1 = cutAt(k + 1u);
+                            if (j0 >= j1) return;
+                            const RowsRead r = readChangedRows(j0, j1);
+                            stamped.fetch_add(r.stamped, std::memory_order_relaxed);
+                            moved.fetch_add(r.moved, std::memory_order_relaxed);
+                        });
+                        n = {stamped.load(std::memory_order_relaxed), moved.load(std::memory_order_relaxed)};
                     }
+                    if (n.stamped != 0u) c.stamp = stamp;
+                    stats.cacheRebuildRows += n.moved;
                 }
             } else if (!sameRows || c.instMatVersion != sp.instMatVersion) {
                 c.count = cp.count;
@@ -625,10 +680,14 @@ namespace threepp {
                 c.rowStamp.resize(cp.count);
                 c.blockStamp.assign((cp.count + kSpanStampBlock - 1u) >> kSpanStampBlockShift, 0u);
                 stats.cacheRebuildRows += cp.count;
-                for (uint32_t j = 0; j < cp.count; ++j) {
-                    std::memcpy(c.models[j].data(), lastVisibleEntries_[cp.first + j].worldMatrix.data(), 64);
-                    readRowWord(j);
-                }
+                const unsigned chunks = vulkan::par::chunksFor(cp.count);
+                vulkan::par::run(chunks, [&](unsigned k) {
+                    const auto end = static_cast<uint32_t>(uint64_t(cp.count) * (k + 1u) / chunks);
+                    for (auto j = static_cast<uint32_t>(uint64_t(cp.count) * k / chunks); j < end; ++j) {
+                        std::memcpy(c.models[j].data(), lastVisibleEntries_[cp.first + j].worldMatrix.data(), 64);
+                        readRowWord(j);
+                    }
+                });
                 c.occlValid = false;
                 c.wholeStamp = stamp;
                 c.stamp = stamp;

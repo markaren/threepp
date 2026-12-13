@@ -263,6 +263,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # A large span's draw records, kept between frames, stay true to the entries
     # through every kind of row edit (THREEPP_VK_SPAN_RECORDS_CHECK).
     add_vulkan_test(VulkanSpanRecords_test)
+    # The same with the rows shared out between threads, as above.
+    add_test(NAME VulkanSpanRecords_chunks_test COMMAND VulkanSpanRecords_test)
+    set_tests_properties(VulkanSpanRecords_chunks_test PROPERTIES SKIP_RETURN_CODE 42
+            ENVIRONMENT "THREEPP_VK_CPU_PAR_MIN=4")
 
     # InstancedMesh::setColorAt tints each instance (per-entry MaterialDesc
     # albedo), set before the first frame, created late, and edited in place.

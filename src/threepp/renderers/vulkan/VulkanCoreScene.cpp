@@ -1405,24 +1405,19 @@ bool VulkanRenderer::Impl::refreshSpanCullBounds(EntrySpan& sp) {
             // dilated by radius x max scale (conservative).
             // The per-instance spheres follow the count (an in-place setCount).
             if (sp.count > 1 && sp.cullSpheres.size() != sp.count) { sp.aabbValid = false; sp.cullPartial = false; }
-            // A row edit (refreshSpanMatrices' ranged refresh) left the bounds
-            // current but for rows [cullLo, cullHi): their blocks are boxed
-            // again, the chunks holding them re-joined, and the span box
-            // joined from the chunks. Min and max are exact, so this is the
-            // whole walk's result bit for bit.
-            if (!sp.aabbValid && sp.cullPartial && sp.count > 1) {
-                sp.cullPartial = false;
-                const uint32_t nChunks = (sp.count + kCullChunk - 1u) / kCullChunk;
-                const uint32_t nBlocks = (sp.count + kCullBlock - 1u) / kCullBlock;
-                if (sp.chunkAabbs.size() == nChunks && sp.blockAabbs.size() == nBlocks &&
-                    sp.cullSpheres.size() == sp.count && sp.cullLo < sp.cullHi) {
-                    const float* lc = sp.localCenter;
-                    const uint32_t b0 = std::min(sp.cullLo, sp.count) / kCullBlock;
-                    const uint32_t b1 = std::min((std::min(sp.cullHi, sp.count) + kCullBlock - 1u) / kCullBlock, nBlocks);
-                    for (uint32_t bk = b0; bk < b1; ++bk) {
+            // Blocks [b0, b1) of an instanced span boxed: their rows' world
+            // spheres, and round each block's centers a box dilated by radius x
+            // block max scale. In chunks of blocks (CpuPar.hpp), which share
+            // nothing; the boxes are joined after, in order.
+            const auto boxBlocks = [&](uint32_t b0, uint32_t b1) {
+                const float*   lc     = sp.localCenter;
+                const uint32_t n      = b1 - b0;
+                const unsigned chunks = vulkan::par::chunksFor(std::min(sp.count, b1 * kCullBlock) - b0 * kCullBlock);
+                vulkan::par::run(chunks, [&](unsigned c) {
+                    const uint32_t end = b0 + static_cast<uint32_t>(uint64_t(n) * (c + 1u) / chunks);
+                    for (uint32_t bk = b0 + static_cast<uint32_t>(uint64_t(n) * c / chunks); bk < end; ++bk) {
                         const uint32_t j0 = bk * kCullBlock;
                         const uint32_t j1 = std::min(sp.count, j0 + kCullBlock);
-                        drawStatsOut().cullBoxedRows += j1 - j0;
                         float mn[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
                         float mx[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
                         float maxScaleSq = 0.f;
@@ -1447,6 +1442,25 @@ bool VulkanRenderer::Impl::refreshSpanCullBounds(EntrySpan& sp) {
                             bb[k]     = mn[k] - r;
                             bb[k + 3] = mx[k] + r;
                         }
+                    }
+                });
+            };
+            // A row edit (refreshSpanMatrices' ranged refresh) left the bounds
+            // current but for rows [cullLo, cullHi): their blocks are boxed
+            // again, the chunks holding them re-joined, and the span box
+            // joined from the chunks. Min and max are exact, so this is the
+            // whole walk's result bit for bit.
+            if (!sp.aabbValid && sp.cullPartial && sp.count > 1) {
+                sp.cullPartial = false;
+                const uint32_t nChunks = (sp.count + kCullChunk - 1u) / kCullChunk;
+                const uint32_t nBlocks = (sp.count + kCullBlock - 1u) / kCullBlock;
+                if (sp.chunkAabbs.size() == nChunks && sp.blockAabbs.size() == nBlocks &&
+                    sp.cullSpheres.size() == sp.count && sp.cullLo < sp.cullHi) {
+                    const uint32_t b0 = std::min(sp.cullLo, sp.count) / kCullBlock;
+                    const uint32_t b1 = std::min((std::min(sp.cullHi, sp.count) + kCullBlock - 1u) / kCullBlock, nBlocks);
+                    if (b0 < b1) {
+                        drawStatsOut().cullBoxedRows += std::min(sp.count, b1 * kCullBlock) - b0 * kCullBlock;
+                        boxBlocks(b0, b1);
                     }
                     const uint32_t perChunk = kCullChunk / kCullBlock;
                     const uint32_t c0 = b0 / perChunk, c1 = std::min((b1 + perChunk - 1u) / perChunk, nChunks);
@@ -1500,33 +1514,11 @@ bool VulkanRenderer::Impl::refreshSpanCullBounds(EntrySpan& sp) {
                     sp.cullSpheres.resize(sp.count);
                     float smn[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
                     float smx[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+                    boxBlocks(0u, nBlocks);
                     for (uint32_t bk = 0; bk < nBlocks; ++bk) {
-                        const uint32_t j0 = bk * kCullBlock;
-                        const uint32_t j1 = std::min(sp.count, j0 + kCullBlock);
-                        float mn[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
-                        float mx[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
-                        float maxScaleSq = 0.f;
-                        for (uint32_t j = j0; j < j1; ++j) {
-                            const float* M = entries[sp.first + j].worldMatrix.data();
-                            const float cx = M[0]*lc[0] + M[4]*lc[1] + M[8]*lc[2] + M[12];
-                            const float cy = M[1]*lc[0] + M[5]*lc[1] + M[9]*lc[2] + M[13];
-                            const float cz = M[2]*lc[0] + M[6]*lc[1] + M[10]*lc[2] + M[14];
-                            mn[0] = std::min(mn[0], cx); mx[0] = std::max(mx[0], cx);
-                            mn[1] = std::min(mn[1], cy); mx[1] = std::max(mx[1], cy);
-                            mn[2] = std::min(mn[2], cz); mx[2] = std::max(mx[2], cz);
-                            const float s0 = M[0]*M[0] + M[1]*M[1] + M[2]*M[2];
-                            const float s1 = M[4]*M[4] + M[5]*M[5] + M[6]*M[6];
-                            const float s2 = M[8]*M[8] + M[9]*M[9] + M[10]*M[10];
-                            const float sMax = std::max(s0, std::max(s1, s2));
-                            maxScaleSq = std::max(maxScaleSq, sMax);
-                            sp.cullSpheres[j] = {cx, cy, cz, (sp.localRadius + sp.swayPad) * std::sqrt(sMax)};
-                        }
-                        const float r = (sp.localRadius + sp.swayPad) * std::sqrt(maxScaleSq);
-                        auto& bb = sp.blockAabbs[bk];
+                        const auto& bb = sp.blockAabbs[bk];
                         auto& cb = sp.chunkAabbs[bk * kCullBlock / kCullChunk];
                         for (int k = 0; k < 3; ++k) {
-                            bb[k]     = mn[k] - r;
-                            bb[k + 3] = mx[k] + r;
                             cb[k]     = std::min(cb[k], bb[k]);
                             cb[k + 3] = std::max(cb[k + 3], bb[k + 3]);
                             smn[k] = std::min(smn[k], bb[k]);
@@ -3883,6 +3875,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                     if (!entrySpans_[s].tlasVolatile) tlasOrder.push_back(s);
                 for (uint32_t s = 0; s < entrySpans_.size(); ++s)
                     if (entrySpans_[s].tlasVolatile) tlasOrder.push_back(s);
+                constexpr size_t kTlasRunGap = 32u;// rewritten rows this close upload as one range
             tlasFillPass:
                 if (!tlasInPlace) {
                     instances.clear();
@@ -3978,22 +3971,34 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                     size_t tlasWrite = tlasSpanBase;
                     size_t tlasRunFirst = 0, tlasRunEnd = 0;// rows rewritten, coalesced for the upload
                     // No bit in the span's words: none of its rows changed.
-                    // A plain span rewritten whole with rows enough to
-                    // share: its rows in chunks (CpuPar.hpp), each from
-                    // its entry alone, the dirty marks after in order.
-                    // The serial loop below is the reference; this
-                    // writes the same bytes to the same rows.
-                    const bool     tlasWhole  = !tlasRowsOnly && !sinkTlas && !isDeformer && rec;
-                    const unsigned tlasChunks = tlasWhole ? vulkan::par::chunksFor(sp.count) : 1u;
+                    // A plain span with rows enough to share (all of them on
+                    // a rewrite, else the ones a bit names): written in chunks
+                    // (CpuPar.hpp), each row from its entry alone, the runs of
+                    // rewritten rows joined after in order. The serial loop
+                    // below is the reference; this writes the same bytes to
+                    // the same rows and marks the same ranges.
+                    const bool tlasPlain = !sinkTlas && !isDeformer && rec;
+                    const unsigned tlasChunks =
+                            tlasPlain ? vulkan::par::chunksFor(tlasRowsOnly ? movedRowsOf(sp) : sp.count) : 1u;
                     if (tlasRowsOnly && !tlasRowsChangedIn(sp.first, sp.count)) tlasWrite += sp.count;
                     else if (tlasChunks > 1u &&
                              (!tlasInPlace || tlasSpanBase + sp.count <= size_t(prevTlasBase) + prevTlasCount)) {
                         if (!tlasInPlace) instances.resize(tlasSpanBase + sp.count);
+                        if (tlasChunkRuns_.size() < tlasChunks) tlasChunkRuns_.resize(tlasChunks);
                         vulkan::par::run(tlasChunks, [&](unsigned c) {
+                            auto& runs = tlasChunkRuns_[c];
+                            runs.clear();
                             const auto j0 = static_cast<uint32_t>(uint64_t(sp.count) * c / tlasChunks);
                             const auto j1 = static_cast<uint32_t>(uint64_t(sp.count) * (c + 1u) / tlasChunks);
                             for (uint32_t j = j0; j < j1; ++j) {
-                                const size_t     i      = size_t(sp.first) + j;
+                                const size_t i = size_t(sp.first) + j;
+                                if (tlasRowsOnly) {
+                                    if ((i & 31u) == 0u && j + 32u <= j1 && tlasWordBits(i >> 5) == 0u) {
+                                        j += 31u;
+                                        continue;
+                                    }
+                                    if (!tlasRowChanged(i)) continue;
+                                }
                                 const MeshEntry& en     = entries[i];
                                 VkAccelerationStructureInstanceKHR& inst = instances[tlasSpanBase + j];
                                 inst                                     = {};
@@ -4005,12 +4010,23 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                                                      ? (spanFlags | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR)
                                                      : spanFlags;
                                 inst.accelerationStructureReference = blas0;
+                                const size_t at = tlasSpanBase + j;
+                                if (runs.empty() || at > runs.back().second + kTlasRunGap) runs.emplace_back(at, at + 1u);
+                                else runs.back().second = at + 1u;
                             }
                         });
-                        if (tlasInPlace) {// one run: every row of the span
-                            tlasRunFirst = tlasSpanBase;
-                            tlasRunEnd   = tlasSpanBase + sp.count;
-                        }
+                        if (tlasInPlace)
+                            for (unsigned c = 0; c < tlasChunks; ++c)
+                                for (const auto& [first, end] : tlasChunkRuns_[c]) {
+                                    if (tlasRunEnd > tlasRunFirst && first > tlasRunEnd + kTlasRunGap) {
+                                        for (auto& d : tlasInstDirty_)
+                                            d.mark(static_cast<uint32_t>(tlasRunFirst),
+                                                   static_cast<uint32_t>(tlasRunEnd - tlasRunFirst));
+                                        tlasRunEnd = tlasRunFirst;
+                                    }
+                                    if (tlasRunEnd == tlasRunFirst) tlasRunFirst = first;
+                                    tlasRunEnd = end;
+                                }
                         tlasWrite = tlasSpanBase + sp.count;
                     }
                     else for (uint32_t j = 0; j < sp.count; ++j) {
@@ -4018,10 +4034,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                         if (tlasRowsOnly && (i & 31u) == 0u && j + 32u <= sp.count) {
                             // A whole word of rows none of whose bits is set:
                             // all 32 kept, as the row test below would.
-                            const size_t w = i >> 5;
-                            const uint32_t bits = (w < meshMovedBits_.size() ? meshMovedBits_[w] : 0u) |
-                                                  (w < tlasRowDirty_.size() ? tlasRowDirty_[w] : 0u);
-                            if (bits == 0u) {
+                            if (tlasWordBits(i >> 5) == 0u) {
                                 tlasWrite += 32u;
                                 j += 31u;
                                 continue;
@@ -4080,7 +4093,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                                 goto tlasFillPass;
                             }
                             // Runs a few rows apart upload as one range.
-                            if (tlasRunEnd > tlasRunFirst && tlasWrite > tlasRunEnd + 32u) {
+                            if (tlasRunEnd > tlasRunFirst && tlasWrite > tlasRunEnd + kTlasRunGap) {
                                 for (auto& d : tlasInstDirty_)
                                     d.mark(static_cast<uint32_t>(tlasRunFirst),
                                            static_cast<uint32_t>(tlasRunEnd - tlasRunFirst));

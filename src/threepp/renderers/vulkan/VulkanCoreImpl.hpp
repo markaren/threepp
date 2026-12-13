@@ -618,15 +618,24 @@ namespace threepp {
         void markTlasRowDirty(size_t i) {
             if ((i >> 5) < tlasRowDirty_.size()) tlasRowDirty_[i >> 5] |= 1u << (i & 31u);
         }
+        // The TLAS rows to rewrite among the 32 entries of a word, a bit each.
+        [[nodiscard]] uint32_t tlasWordBits(size_t w) const {
+            return (w < meshMovedBits_.size() ? meshMovedBits_[w] : 0u) |
+                   (w < tlasRowDirty_.size() ? tlasRowDirty_[w] : 0u);
+        }
+        // A neighbour's bit in an edge word counts too: harmless.
         [[nodiscard]] bool tlasRowsChangedIn(uint32_t first, uint32_t count) const {
             if (count == 0u) return false;
             const size_t w0 = first >> 5, w1 = (size_t(first) + count - 1u) >> 5;
-            for (size_t w = w0; w <= w1; ++w) {
-                const uint32_t bits = (w < meshMovedBits_.size() ? meshMovedBits_[w] : 0u) |
-                                      (w < tlasRowDirty_.size() ? tlasRowDirty_[w] : 0u);
-                if (bits != 0u) return true;// a neighbour's bit in an edge word: a false positive, harmless
-            }
+            for (size_t w = w0; w <= w1; ++w)
+                if (tlasWordBits(w) != 0u) return true;
             return false;
+        }
+        // At most how many of a span's rows moved this frame, from the range its
+        // refresh went through: whether its rows are worth sharing out. Rows
+        // marked for another reason (a fade, a ray class) are not in it.
+        [[nodiscard]] static size_t movedRowsOf(const EntrySpan& sp) {
+            return sp.movedThisFrame ? std::min(sp.rowsHi, sp.count) - std::min(sp.rowsLo, sp.count) : 0u;
         }
         [[nodiscard]] bool tlasRowChanged(size_t i) const {
             const size_t w = i >> 5;
