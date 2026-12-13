@@ -68,24 +68,32 @@ vec3 sampleEnvLod(vec3 dir, float lod) {
 
 // The far-field cloud march. ro/rd = world ray; tSceneMax caps to the nearest
 // opaque surface (depth-aware clipping — a drone above the deck sees clouds
-// BETWEEN it and the ground). Returns vec4(scat, T); outMeanDepth = extinction-
-// weighted mean march distance (for temporal reprojection + aerial keying).
-// outMeanDepth = -1 when the ray never enters the shell (grazing / geometry
-// fully in front): the caller must SKIP temporal reprojection then — a zero
-// depth would reproject the CAMERA POSITION through prevVP and inherit
-// whatever stale history lives at that garbage UV (the chase-cam ghost trails).
-vec4 cloudMarch(vec3 ro, vec3 rd, float maxLod, ivec2 px, float tSceneMax, out float outMeanDepth) {
+// BETWEEN it and the ground); pixelAngle = metres a half-res pixel spans per metre
+// of distance. Returns vec4(scat, T); outMeanDepth = extinction-weighted mean march
+// distance (for temporal reprojection), outEnd = where the ray leaves the shell.
+// outMeanDepth = -1 when the ray never enters the shell (geometry fully in front):
+// the caller must SKIP temporal reprojection then — a zero depth would reproject the
+// CAMERA POSITION through prevVP and inherit whatever stale history lives at that
+// garbage UV (the chase-cam ghost trails).
+//
+// The ray is cut into stretches with one sample each, placed by blue noise. A
+// stretch is short inside a cloud, and in clear air as long as the base noise is
+// far from making one. Both grow with distance, as a pixel does. Equal steps over
+// the whole ray put a near-level one's samples 875 m apart from the first metre:
+// a grainy stripe at eye level for a camera inside the layer.
+vec4 cloudMarch(vec3 ro, vec3 rd, float maxLod, ivec2 px, float tSceneMax, float pixelAngle,
+                out float outMeanDepth, out float outEnd) {
     outMeanDepth = -1.0;
-    if (abs(rd.y) < 1e-4) return vec4(0.0, 0.0, 0.0, 1.0);// grazing: no robust slab
-    const float tA = (clouds.bottomY - ro.y) / rd.y;
-    const float tB = (clouds.topY - ro.y) / rd.y;
-    float t0 = max(min(tA, tB), 0.0);
-    float t1 = max(tA, tB);
-    t1 = min(t1, min(tSceneMax, 42000.0));// far cap + scene-depth clip
+    outEnd       = 0.0;
+    const float dy = abs(rd.y) < 1e-5 ? 1e-5 : rd.y;
+    const float tA = (cloudShellBottom() - ro.y) / dy;
+    const float tB = (cloudShellTop() - ro.y) / dy;
+    const float t0 = max(min(tA, tB), 0.0);
+    outEnd = min(max(tA, tB), kCloudFarEnd);
+    const float t1 = min(outEnd, tSceneMax);
     if (t1 <= t0) return vec4(0.0, 0.0, 0.0, 1.0);
 
-    const int   STEPS = 48;
-    const float dt    = (t1 - t0) / float(STEPS);
+    const int   STEPS = 96;// a bound; most rays meet a cloud or the shell's end far sooner
     const float jit   = fract(texelFetch(blueNoiseTex, px & 63, 0).r + float(pc.frame) * 0.6180339887);
 
     vec3 sunDir = (lights.dirCount > 0u) ? normalize(lights.dirLights[0].direction)
@@ -96,23 +104,34 @@ vec4 cloudMarch(vec3 ro, vec3 rd, float maxLod, ivec2 px, float tSceneMax, out f
     const float mu    = dot(rd, sunDir);
     const float phase = mix(hgPhase(mu, 0.80), hgPhase(mu, -0.15), 0.5) * 4.0 * PI;
 
-    vec3  scat = vec3(0.0);
-    float T    = 1.0;
+    vec3  scat  = vec3(0.0);
+    float T     = 1.0;// through the cloud alone
+    float cover = 0.0;// what the cloud hides of the sky behind it
     float depthSum = 0.0, wSum = 0.0;
     const float time      = clouds.timeSec;
-    const float sigmaMul  = 0.05;
     const float lightStep = 90.0;
 
-    for (int i = 0; i < STEPS; ++i) {
-        const float t = t0 + (float(i) + jit) * dt;
-        const vec3  p = ro + rd * t;
-        const float dens = cloudDensity(p, time);
+    float s = t0, gap = 0.0;
+    for (int i = 0; i < STEPS && s < t1; ++i) {
+        // The pace that still reaches t1 with the stretches left, each longer than
+        // the last by the same factor.
+        const float from = max(s, 500.0);
+        const float pace = from * (pow(max(t1 / from, 1.0), 1.0 / float(STEPS - i)) - 1.0);
+        const float fine = max(max(36.0, 0.015 * s), pace);
+        // 1400 m per unit of noise: the fBm climbs faster than that in under 1 % of places.
+        const float dt = min(max(fine, min(gap * 1400.0, 600.0)), t1 - s);
+        const float t  = s + fract(jit + float(i) * 0.6180339887) * dt;
+        const vec3  p  = ro + rd * t;
+        const float filterLen = max(t * pixelAngle, 0.25 * fine);
+        const float dens = cloudDensityFiltered(p, time, filterLen, gap);
+        s += dt;
         if (dens > 0.001) {
-            const float sigma = dens * sigmaMul;
+            const float sigma = dens * kCloudSigmaMul;
             float sunDepth = 0.0;
             for (int j = 0; j < 5; ++j) {
                 const vec3 lp = p + sunDir * (float(j) + 0.5) * lightStep;
-                sunDepth += cloudDensity(lp, time);
+                float unused;
+                sunDepth += cloudDensityFiltered(lp, time, max(filterLen, 0.55 * lightStep), unused);
                 // Density is non-negative, so this partial sum is a lower bound
                 // on the sun optical depth and the taps we skip could only
                 // darken sunT further. The cut sits at 12 and not at the usual
@@ -123,9 +142,9 @@ vec4 cloudMarch(vec3 ro, vec3 rd, float maxLod, ivec2 px, float tSceneMax, out f
                 // the sun-facing side of a thick core that swims as the cloud
                 // churns. At 12 it is ~1e-4 of sunCol, against the ambient term
                 // added on the next line that is orders larger.
-                if (sunDepth * sigmaMul * lightStep > 12.0) break;
+                if (sunDepth * kCloudSigmaMul * lightStep > 12.0) break;
             }
-            const float sunT   = exp(-sunDepth * sigmaMul * lightStep);
+            const float sunT   = exp(-sunDepth * kCloudSigmaMul * lightStep);
             const float powder = 1.0 - exp(-dens * 3.2);
             const vec3  sunLit = sunCol * (sunT * phase * mix(1.0, powder, 0.6));
             const vec3  amb    = mix(ambBot, ambTop, clamp((p.y - clouds.bottomY) /
@@ -133,7 +152,9 @@ vec4 cloudMarch(vec3 ro, vec3 rd, float maxLod, ivec2 px, float tSceneMax, out f
             const vec3  src    = sunLit + amb;
             const float stepT  = exp(-sigma * dt);
             const float w      = T * (1.0 - stepT);
-            scat += src * w;
+            const float seen   = w * cloudSeenThroughAir(t);
+            scat  += src * seen;
+            cover += seen;
             depthSum += t * w;
             wSum     += w;
             T    *= stepT;
@@ -143,15 +164,35 @@ vec4 cloudMarch(vec3 ro, vec3 rd, float maxLod, ivec2 px, float tSceneMax, out f
     // Empty shell: reproject at MID-shell — a stable far point. NEVER t0 (t0
     // can be ~0 with the camera under the deck → camera-position reprojection).
     outMeanDepth = (wSum > 1e-5) ? depthSum / wSum : 0.5 * (t0 + t1);
-    // Aerial perspective: distant clouds sink into the sky haze, keyed on the
-    // march-entry distance (~45 km scale).
-    const float aerial = 1.0 - exp(-t0 * 2.2e-5);
-    if (aerial > 0.001) {
-        const vec3 haze = sampleEnvLod(rd, maxLod) + lights.ambient;
-        scat = mix(scat, haze * (1.0 - T), aerial);
-        T    = mix(T, 1.0, aerial * 0.6);
-    }
-    return vec4(scat, T);
+    return vec4(scat, 1.0 - cover);
+}
+
+// The previous frame's cloud at a half-res position, through a Catmull-Rom filter
+// (its 4x4 texels in five bilinear taps, the corners left out): a bilinear tap
+// blurs a little every frame, and a history of 24 frames adds that up.
+vec4 cloudHistory(vec2 texel) {
+    const vec2 inv = 1.0 / vec2(textureSize(cloudColorPrevTex, 0));
+    const vec2 c = floor(texel - 0.5) + 0.5;
+    const vec2 f = texel - c;
+    const vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    const vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    const vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    const vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    const vec2 w12 = w1 + w2;
+    const vec2 lo  = vec2(0.5), hi = vec2(paneHalfSize()) - 0.5;
+    const vec2 p0  = clamp(c - 1.0, lo, hi) * inv;
+    const vec2 p12 = clamp(c + w2 / w12, lo, hi) * inv;
+    const vec2 p3  = clamp(c + 2.0, lo, hi) * inv;
+    const float a = w12.x * w0.y, b = w0.x * w12.y, m = w12.x * w12.y, d = w3.x * w12.y, e = w12.x * w3.y;
+    const vec4 mid = textureLod(cloudColorPrevTex, p12, 0.0);
+    const vec4 sum = textureLod(cloudColorPrevTex, vec2(p12.x, p0.y), 0.0) * a
+                   + textureLod(cloudColorPrevTex, vec2(p0.x, p12.y), 0.0) * b
+                   + mid * m
+                   + textureLod(cloudColorPrevTex, vec2(p3.x, p12.y), 0.0) * d
+                   + textureLod(cloudColorPrevTex, vec2(p12.x, p3.y), 0.0) * e;
+    const vec4 r = sum / (a + b + m + d + e);
+    // The filter's overshoot beside a hard edge stays physical.
+    return vec4(max(r.rgb, vec3(0.0)), clamp(r.a, 0.0, 1.0));
 }
 
 void main() {
@@ -192,8 +233,11 @@ void main() {
         tSceneMax = length(wp - camPos);
     }
 
-    float meanDepth;
-    vec4  cur = cloudMarch(camPos, rd, maxLod, hp, tSceneMax, meanDepth);
+    // Metres across one half-res pixel per metre of distance.
+    const float pixelAngle = length(camRayDir(ndc + vec2(0.0, 2.0 / float(hh))) - rd);
+
+    float meanDepth, shellEnd;
+    vec4  cur = cloudMarch(camPos, rd, maxLod, hp, tSceneMax, pixelAngle, meanDepth, shellEnd);
 
     // ── Temporal reprojection + EMA ──────────────────────────────────────────
     // Reproject the (extinction-weighted) cloud point into the previous frame's
@@ -212,17 +256,24 @@ void main() {
             const vec2 pNdc = pClip.xy / pClip.w;
             const vec2 pUv  = vec2(pNdc.x * 0.5 + 0.5, 0.5 - pNdc.y * 0.5);
             if (all(greaterThanEqual(pUv, vec2(0.0))) && all(lessThanEqual(pUv, vec2(1.0)))) {
-                const vec4 prevC = texture(cloudColorPrevTex, paneHalfToPhys(cloudColorPrevTex, pUv));
-                const vec4 prevA = texture(cloudAuxPrevTex, paneHalfToPhys(cloudAuxPrevTex, pUv));// r=depth, g=histLen, b=sceneDist, a=epoch
+                const vec2 pTexel = pUv * vec2(paneHalfSize());
+                const vec4 prevC = cloudHistory(pTexel);
+                const vec4 prevA = texelFetch(cloudAuxPrevTex, clamp(ivec2(pTexel), ivec2(0), paneHalfSize() - 1), 0);// r=depth, g=histLen, b=sceneDist, a=epoch
+                // A surface that cut one of the two marches short and not the other
+                // (a mast that moved on) left a different stretch of cloud there.
+                const float endNow  = min(tSceneMax, shellEnd), endPrev = min(prevA.b, shellEnd);
+                const bool  sameLeg = abs(endNow - endPrev) < 0.1 * max(endNow, endPrev) + pc.camDelta;
                 const bool valid = prevA.g > 0.5 && prevA.g < 4096.0
                                  && abs(prevA.a - clouds.epoch) < 0.5
                                  && all(lessThan(abs(prevC.rgb), vec3(1e6)))
-                                 && prevC.a >= -0.01 && prevC.a <= 1.01;
+                                 && prevC.a >= -0.01 && prevC.a <= 1.01 && sameLeg;
                 if (valid) {
-                    // Motion-shortened cap (froxel_inject rule): a static view
-                    // converges long; drone motion drops it toward a few frames.
-                    const float motion = pc.camRot * 3.0 + pc.camDelta * 0.5;
-                    const float cap    = mix(24.0, 3.0, smoothstep(0.001, 0.02, motion));
+                    // The reprojection follows the cloud's mean depth, so what the
+                    // history can get wrong is the parallax within the cloud: an angle,
+                    // the camera's step over the distance. A drone's 3 m per frame is
+                    // nothing to a cloud 2 km off, and a lot to one it flies through.
+                    const float parallax = pc.camDelta / max(meanDepth, 1.0);
+                    const float cap      = mix(24.0, 4.0, smoothstep(0.002, 0.03, parallax));
                     hist = min(prevA.g + 1.0, cap);
                     const float k = 1.0 / hist;
                     outScat = mix(prevC.rgb, cur.rgb, k);
