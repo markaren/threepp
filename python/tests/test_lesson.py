@@ -5,6 +5,7 @@ through Stage and Hud on the session renderer."""
 import json
 import math
 import struct
+import sys
 import zlib
 
 import numpy as np
@@ -172,6 +173,52 @@ def test_film(tmp_path, monkeypatch):
             film.write(frame)
             1 / 0
     assert not (tmp_path / "b.mp4").exists() and not (tmp_path / "b.mp4.part.mp4").exists()
+
+
+def test_film_grab():
+    """`grab` writes every frame once and in order, one call late, the last at close(); an edit gets its own frame's
+    arguments; and a frame somebody else queued is not taken for the film's."""
+    from threepp.lesson.media import FramePipe
+
+    class Renderer:
+        now = queued = None
+
+        def read_pixels(self, deferred=False):
+            assert deferred
+            got, self.queued = self.queued, self.now
+            return got
+
+        def flush_pixels(self):
+            got, self.queued = self.queued, None
+            return got
+
+    class Pipe(FramePipe):
+        def __init__(self):
+            super().__init__([sys.executable, "-c", "import sys; sys.stdin.buffer.read()"])
+            self.got = []
+
+        def write(self, rgb):
+            self.got.append(int(rgb[0, 0, 0]))
+            super().write(rgb)
+
+    a, b = Renderer(), Renderer()
+    a.queued = np.full((2, 2, 3), 99, np.uint8)          # left by a film that was given up
+    pipe = Pipe()
+    for i in range(6):
+        r = a if i < 4 else b                            # the film goes on with another renderer
+        r.now = np.full((2, 2, 3), i, np.uint8)
+        if i % 2:
+            pipe.grab(r, lambda rgb, k: rgb + np.uint8(10 * k), i)
+        else:
+            pipe.grab(r)
+    assert pipe.got == [0, 11, 2, 33, 4]
+    assert pipe.close() == 0
+    assert pipe.got == [0, 11, 2, 33, 4, 55] and a.queued is None and b.queued is None
+
+    pipe = Pipe()
+    pipe.grab(a)
+    pipe.abort()
+    assert pipe.got == []
 
 
 def test_film_audio_delay(tmp_path):

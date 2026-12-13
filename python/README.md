@@ -434,7 +434,9 @@ run("box", 6.0, setup)      # lesson_out/box.mp4, narrated by Kokoro; --help lis
 stretch (`--from`/`--to`), `--stills`, a contact `--sheet`, the captions as an `--srt`, or
 `--gate DIR`, a record of frames and narration to compare after a refactor. Kokoro reads the
 captions aloud unless `--no-voice`, and where a line outruns its caption the film holds the
-picture until it has been said. A frame loop of your own writes H.264 through `Film`.
+picture until it has been said. A frame loop of your own writes H.264 through `Film`:
+`film.grab(renderer)` after each render, which lets the GPU draw one frame while Python builds
+the next (or `film.write(rgb)`, for a picture you have).
 
 It needs only numpy. The extras add what it imports on first use:
 

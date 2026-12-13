@@ -733,7 +733,7 @@ def headless(show, args):
             if show.vulkan:
                 renderer.sim_time = frame / FPS
             show.render()
-            film.send(renderer.read_pixels())
+            film.grab(renderer)
         film.close()
         print("wrote", path)
         return

@@ -492,7 +492,7 @@ if HEADLESS:
         if DIAG and k % 6 == 0 and hull.balance is not None:          # roll balance every 0.1 s
             roll_balance(t)
         if enc is not None:
-            enc.send(renderer.read_pixels())
+            enc.grab(renderer)
     if enc is not None:
         rc = enc.close()
         if rc == 0:
