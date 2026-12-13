@@ -124,6 +124,7 @@ struct GLRenderer::Impl {
     // created on first use; bounds rebuilt each frame from getSize() so
     // window resize is implicit.
     std::shared_ptr<OrthographicCamera> screenSpaceCam_;
+    bool drawingScreenSpace_ = false;
 
     // Scene::wind of the render under way, as the shaders take it (wind_pars_vertex.glsl).
     struct Wind {
@@ -614,7 +615,7 @@ struct GLRenderer::Impl {
         // override material (a depth or normal pre-pass) leaves it out.
         if (renderListStack.size() == 1 && !screenSpaceSprites_.empty()) {
             const auto* asScene = scene->as<Scene>();
-            if (!asScene || !asScene->overrideMaterial) renderScreenSpaceSprites(scene);
+            if (!asScene || !asScene->overrideMaterial) renderScreenSpaceSprites();
             screenSpaceSprites_.clear();
         }
 
@@ -1159,12 +1160,12 @@ struct GLRenderer::Impl {
 
     // Drain screenSpaceSprites_, drawing each through an internal ortho
     // camera sized to the current viewport. Sprite world matrices are
-    // synthesised from screenAnchor + viewport + position (CSS-style:
-    // negative offsets read as "from the opposite edge"). Depth test is
-    // disabled for the duration of the pass so screen-space sprites
+    // synthesised from screenAnchor + viewport + position (Sprite.hpp). Depth
+    // test is disabled for the duration of the pass so screen-space sprites
     // always sit visually on top of 3D content regardless of what's in
-    // the depth buffer.
-    void renderScreenSpaceSprites(Object3D* scene) {
+    // the depth buffer. They are no part of the scene's light: drawn without
+    // its fog and without tone mapping, as the Vulkan overlay draws them.
+    void renderScreenSpaceSprites() {
         // On screen, the pixels of the viewport this call draws into (a
         // split-screen pane). A render target keeps the canvas size, which is
         // what keeps a composer's sprites the same size on a HiDPI display.
@@ -1184,8 +1185,14 @@ struct GLRenderer::Impl {
         screenSpaceCam_->updateProjectionMatrix();
         screenSpaceCam_->updateMatrixWorld(true);
 
+        std::stable_sort(screenSpaceSprites_.begin(), screenSpaceSprites_.end(),
+                         [](const Sprite* a, const Sprite* b) { return a->renderOrder < b->renderOrder; });
+
         // Disable depth test for the pass — sprites always on top.
         state.depthBuffer.setTest(false);
+
+        drawingScreenSpace_ = true;
+        utils::ScopeExit sceneAgain([this] { drawingScreenSpace_ = false; });
 
         for (auto* sprite : screenSpaceSprites_) {
             if (!sprite->visible) continue;
@@ -1203,7 +1210,7 @@ struct GLRenderer::Impl {
             const auto geometry = objects.update(sprite);
             auto* material = sprite->material().get();
             if (material && material->visible) {
-                renderObject(sprite, scene, screenSpaceCam_.get(),
+                renderObject(sprite, _emptyScene.get(), screenSpaceCam_.get(),
                              geometry, material, std::nullopt);
             }
 
@@ -1492,7 +1499,7 @@ struct GLRenderer::Impl {
     // picture, so it is tone-mapped like the screen.
     [[nodiscard]] ToneMapping currentToneMapping(const Material* material) const {
 
-        if (!material->toneMapped) return ToneMapping::None;
+        if (!material->toneMapped || drawingScreenSpace_) return ToneMapping::None;
         if (_currentRenderTarget && !_currentRenderTarget->displayTarget) return ToneMapping::None;
         return scope.toneMapping;
     }

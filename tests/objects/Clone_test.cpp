@@ -572,10 +572,14 @@ TEST_CASE("a TextSprite clone writes on its own") {
 
     auto label = TextSprite::create(FontLoader().defaultFont(), 2.f);
     label->setText("one");
+    label->screenSpace = true;
+    label->screenAnchor.set(1.f, 0.5f);
 
     const auto clone = label->clone<TextSprite>();
     REQUIRE(clone);
     CHECK(clone->getText() == "one");
+    CHECK(clone->screenSpace);
+    CHECK(clone->screenAnchor == Vector2(1.f, 0.5f));
     CHECK(clone->scale.x == label->scale.x);
     CHECK(clone->materialAs<SpriteMaterial>()->map != label->materialAs<SpriteMaterial>()->map);
 

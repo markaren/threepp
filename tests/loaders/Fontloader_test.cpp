@@ -335,3 +335,17 @@ TEST_CASE("A typeface file that cannot be read returns nothing instead of throwi
         CHECK_FALSE(font.has_value());
     }
 }
+
+TEST_CASE("the default font has every letter of Latin-1") {
+
+    const auto font = FontLoader().defaultFont();
+    for (char32_t c = 0xC0; c <= 0xFF; ++c) {
+        INFO("U+00" << std::hex << static_cast<int>(c));
+        const auto glyph = font.glyphs.find(c);
+        REQUIRE(glyph != font.glyphs.end());
+        CHECK(glyph->second.ha > 250);
+        CHECK(glyph->second.x_max > glyph->second.x_min);
+    }
+    // A letter with an accent takes the room of the letter.
+    CHECK(font.advance("\xC3\x85lesund") == font.advance("Alesund"));
+}

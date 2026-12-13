@@ -1704,7 +1704,8 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
     // buffer, so GL's z keys have no counterpart; the tie-break is the order
     // this pass always drew in — meshes in traversal order, then sprites —
     // which is what an SVG's layers and a label over its panel rely on.
-    // Screen-space sprites come last and unsorted, like GL's drain of them.
+    // Screen-space sprites come last, sorted by their own renderOrder only,
+    // like GL's drain of them.
     auto& flatDraws = scratch_->flat;
     flatDraws.clear();
     {
@@ -1724,7 +1725,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
         for (uint32_t i = 0; i < draws.size(); ++i) {
             Sprite& sp = *draws[i].sprite;
             if (sp.screenSpace) {
-                flatDraws.push_back({2, 0, 0, true, i});
+                flatDraws.push_back({2, 0, sp.renderOrder, true, i});
             } else {
                 flatDraws.push_back({sp.material()->transparent ? 1 : 0, groupOrder(sp), sp.renderOrder, true, i});
             }

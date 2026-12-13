@@ -747,6 +747,42 @@ TEST_CASE("GL: a screen-space sprite is placed in pixels of the viewport it is d
     renderer.dispose();
 }
 
+TEST_CASE("GL: a screen-space sprite shows its own colour, and renderOrder says which is on top") {
+    GLRenderer renderer(glCanvas());
+
+    const auto square = [](const Color& color, int order) {
+        auto material = SpriteMaterial::create();
+        material->color = color;
+        auto sprite = Sprite::create(material);
+        sprite->screenSpace = true;
+        sprite->screenAnchor.set(0.5f, 0.5f);
+        sprite->scale.set(8.f, 8.f, 1.f);
+        sprite->renderOrder = order;
+        return sprite;
+    };
+    auto scene = Scene::create();
+    scene->add(square(Color(0xff8040), 2));
+    scene->add(square(Color(0x0000ff), 1));
+    scene->fog = FogExp2(Color(0x00ff00), 5.f);
+
+    auto camera = OrthographicCamera::create(-1.f, 1.f, 1.f, -1.f, 0.1f, 10.f);
+    camera->position.z = 1.f;
+
+    // The overlay is no part of the scene's light.
+    renderer.setClearColor(Color(0x000000));
+    renderer.toneMapping = ToneMapping::ACESFilmic;
+    renderer.toneMappingExposure = 0.4f;
+    renderer.render(*scene, *camera);
+    const auto px = centerPixel(renderer.readRGBPixels(), RT_WIDTH, RT_HEIGHT);
+    CHECK(std::abs(px.r - 0xff) <= 1);
+    CHECK(std::abs(px.g - 0x80) <= 1);
+    CHECK(std::abs(px.b - 0x40) <= 1);
+
+    renderer.toneMapping = ToneMapping::None;
+    renderer.toneMappingExposure = 1.f;
+    renderer.dispose();
+}
+
 TEST_CASE("GL: a pass with an override material leaves screen-space sprites out") {
     GLRenderer renderer(glCanvas());
 

@@ -132,6 +132,8 @@ set(embeddedFonts_out "${generatedSourcesDir}/threepp/EmbeddedFonts.cpp")
 set(fontName "helvetiker_bold")
 set(fontFile "${PROJECT_SOURCE_DIR}/src/resources/${fontName}.typeface.json")
 file(READ ${fontFile} FILE_CONTENTS HEX)
+# The read happens at configure time, so an edited font has to cause one.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${fontFile}")
 string(REGEX REPLACE "(..)" "0x\\0," FILE_CONTENTS "${FILE_CONTENTS}")
 get_filename_component(fontName ${fontFile} NAME)
 

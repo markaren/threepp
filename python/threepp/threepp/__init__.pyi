@@ -13024,12 +13024,26 @@ class SpotLightHelper(Object3D):
         ...
 class Sprite(Object3D):
     center: Vector2
-    screen_anchor: Vector2
-    screen_space: bool
     def __init__(self, material: SpriteMaterial = None) -> None:
         ...
     @property
     def material(self) -> Material | None:
+        ...
+    @property
+    def screen_anchor(self) -> Vector2:
+        """
+        The place in the window that position counts from: (0, 0) the bottom-left corner, (1, 1) the top-right, (0, 1), the default, the top-left.
+        """
+    @screen_anchor.setter
+    def screen_anchor(self, arg0: Vector2) -> None:
+        ...
+    @property
+    def screen_space(self) -> bool:
+        """
+        Draw over the scene, in pixels: position is the offset from screen_anchor, y up, and scale the size. render_order decides what is on top. A parent's transform is not applied.
+        """
+    @screen_space.setter
+    def screen_space(self, arg0: bool) -> None:
         ...
 class SpriteMaterial(Material):
     alpha_hash: bool
@@ -15186,6 +15200,14 @@ class VulkanRenderer:
         """
         Block until every cluster hierarchy being built has landed (and been written to the cache), for tests and films that want the same picture every run. A frame never waits on its own.
         """
+    @property
+    def auto_clear(self) -> bool:
+        """
+        False: the next render() draws over the picture already in the frame, as a 2D overlay through an OrthographicCamera does. That needs an open frame: both render() calls go inside canvas.animate / canvas.animate_once, and outside one it raises.
+        """
+    @auto_clear.setter
+    def auto_clear(self, arg1: bool) -> None:
+        ...
     @property
     def auto_exposure(self) -> bool:
         """

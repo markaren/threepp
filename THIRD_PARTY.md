@@ -52,8 +52,9 @@ message instead of exhausting memory.
 
 **helvetiker (MgOpen Moderna) typeface** — `src/resources/helvetiker_bold.typeface.json` is
 compiled into the library binary (`cmake/embed.cmake` → `FontLoader::defaultFont()`). It is the
-typeface three.js ships for the same purpose, and it carries the MAGENTA Ltd. font license,
-reproduced here because the JSON conversion has no header to carry it:
+typeface three.js ships for the same purpose, with the letters of Latin-1 it lacked (À to ÿ, ×, ÷,
+¡, ¿) added from its own shapes, and it carries the MAGENTA Ltd. font license, reproduced here
+because the JSON conversion has no header to carry it:
 
 > Copyright @ 2004 by MAGENTA Ltd. All Rights Reserved.
 >

@@ -2,15 +2,34 @@
 #include "threepp/extras/core/Font.hpp"
 #include "threepp/extras/core/Shape.hpp"
 #include "threepp/extras/core/ShapePath.hpp"
+#include "threepp/utils/Log.hpp"
 #include "threepp/utils/StringUtils.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <mutex>
+#include <set>
+#include <utility>
 
 using namespace threepp;
 
 namespace {
+
+    constinit log::Category kLog{"core.font"};
+
+    // Once per font and character: a label may be drawn anew every frame.
+    void warnMissing(const Font& font, char32_t c) {
+        static std::mutex mutex;
+        static std::set<std::pair<std::string, char32_t>> warned;
+        const std::lock_guard lock(mutex);
+        if (!warned.emplace(font.familyName, c).second) return;
+        constexpr char digits[] = "0123456789ABCDEF";
+        std::string code;
+        for (int shift = c > 0xFFFF ? 20 : 12; shift >= 0; shift -= 4) code += digits[(c >> shift) & 0xF];
+        THREEPP_LOG(kLog, Warn) << "the font " << font.familyName << " has no glyph for U+" << code
+                                << ", drawn as '?'; FontLoader::load() takes a .ttf that has it";
+    }
 
     struct FontPath {
 
@@ -21,7 +40,10 @@ namespace {
     FontPath createPath(char32_t c, float scale, float offsetX, float offsetY, const Font& data) {
 
         auto it = data.glyphs.find(c);
-        if (it == data.glyphs.end()) it = data.glyphs.find(U'?');
+        if (it == data.glyphs.end()) {
+            warnMissing(data, c);
+            it = data.glyphs.find(U'?');
+        }
         if (it == data.glyphs.end()) return {};
         const auto& glyph = it->second;
 
@@ -31,7 +53,7 @@ namespace {
 
         if (!glyph.o.empty()) {
 
-            const auto outline = glyph.o;
+            const auto& outline = glyph.o;
 
             for (unsigned i = 0, l = outline.size(); i < l;) {
 

@@ -180,6 +180,8 @@ void Sprite::copy(const Object3D& source, bool recursive) {
     if (const auto s = source.as<Sprite>()) {
 
         this->center.copy(s->center);
+        this->screenSpace = s->screenSpace;
+        this->screenAnchor.copy(s->screenAnchor);
 
         this->_material = s->_material;
     }

@@ -30,8 +30,8 @@
 // flipped from top-down (GLFW convention) to bottom-up so the test is
 // in the same coord frame the renderer uses for screen-space sprites.
 //
-// Multiple sprites overlapping the cursor: the LAST one visited by
-// scene.traverseVisible wins, matching "drawn last = on top" semantics.
+// Multiple sprites overlapping the cursor: the one drawn last, which is on
+// top, wins: the highest renderOrder, and the last in scene order among equals.
 
 #ifndef THREEPP_SPRITEINTERACTOR_HPP
 #define THREEPP_SPRITEINTERACTOR_HPP
@@ -95,7 +95,7 @@ namespace threepp {
                 const float bottom = pxY - sp->center.y * sh;
                 const float top    = bottom + sh;
                 if (mp.x >= left && mp.x <= right && my >= bottom && my <= top) {
-                    hit = sp;// last match wins (drawn last == visually on top)
+                    if (!hit || sp->renderOrder >= hit->renderOrder) hit = sp;
                 }
             });
 

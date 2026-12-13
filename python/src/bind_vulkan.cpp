@@ -234,9 +234,17 @@ namespace {
                 py::gil_scoped_release release;
                 renderer_.render(scene, camera);
             } else {
+                // Here every render() is a whole frame of its own, so this one
+                // would replace the picture it is meant to be drawn over.
+                if (!renderer_.autoClear) {
+                    throw std::runtime_error("VulkanRenderer.render with auto_clear = False draws onto an open frame: make both "
+                                             "render() calls inside canvas.animate or canvas.animate_once");
+                }
                 drive_frames(scene, camera);// releases the GIL itself
             }
         }
+        bool auto_clear() const { return renderer_.autoClear; }
+        void set_auto_clear(bool clear) { renderer_.autoClear = clear; }
 
         // read_pixels(deferred=True) / flush_pixels(): None when nothing was queued before.
         using PyPixels = py::typing::Optional<py::array_t<uint8_t>>;
@@ -878,6 +886,10 @@ namespace threepp_py {
                      "Deferred (RasterFirst) Vulkan renderer. Pass a headless Canvas "
                      "created with vsync=False.")
                 .def("render", &PyVulkanRenderer::render, py::arg("scene"), py::arg("camera"))
+                .def_property("auto_clear", &PyVulkanRenderer::auto_clear, &PyVulkanRenderer::set_auto_clear,
+                              "False: the next render() draws over the picture already in the frame, as a 2D overlay "
+                              "through an OrthographicCamera does. That needs an open frame: both render() calls go "
+                              "inside canvas.animate / canvas.animate_once, and outside one it raises.")
                 .def("read_pixels", &PyVulkanRenderer::read_pixels, py::arg("deferred") = false,
                      "Final shaded RGB of the last render as (H, W, 3) uint8. deferred=True queues the "
                      "read and returns the frame the previous deferred call queued (None the first "

@@ -23,17 +23,23 @@ namespace threepp {
         // the swapchain extent — no separate scene/camera setup. Disabled
         // by default so existing 3D sprites are unaffected.
         //
-        // Layout when screenSpace == true:
+        // Layout when screenSpace == true, y pointing UP:
         //   pixelPosition = screenAnchor * viewportSize + position.xy
-        // i.e. `screenAnchor` is the viewport-relative anchor (0..1, default
-        // 0,0 = top-left corner) and `position.xy` is the pixel offset from
-        // that anchor. Negative offsets read as "from the opposite edge",
-        // matching CSS convention.
+        // `screenAnchor` is a place in the viewport: (0, 0) its bottom-left
+        // corner, (1, 1) its top-right, and the default (0, 1) its top-left.
+        // `position.xy` is the offset from there in pixels, so the way in from
+        // the top or the right edge is negative. `scale.xy` is the size in
+        // pixels.
         //
-        // Resize is implicit: the renderer samples the viewport size each
-        // frame, so anchored sprites move with the window.
+        // The renderer takes the viewport's size each frame, so anchored
+        // sprites move with the window. A parent's transform is not applied;
+        // a hidden parent still hides the sprite.
+        //
+        // Screen-space sprites are drawn after the scene, in ascending
+        // renderOrder and then in scene order. Their colours are shown as
+        // given: no tone mapping and no fog.
         bool    screenSpace = false;
-        Vector2 screenAnchor{0.f, 0.f};
+        Vector2 screenAnchor{0.f, 1.f};
 
         // Optional click handlers for screen-space sprites. Fired by
         // SpriteInteractor (see threepp/extras/SpriteInteractor.hpp) when

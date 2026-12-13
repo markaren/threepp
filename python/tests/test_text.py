@@ -142,3 +142,11 @@ def test_text_is_utf8():
     micro = chr(0xB5) + "m"      # two characters, three UTF-8 bytes
     # it used to be measured (and drawn) as three '?' glyphs
     assert font.advance(micro, 20) != font.advance("??m", 20)
+
+
+def test_default_font_has_the_latin_letters():
+    font = tp.FontLoader().default_font()
+    missing = font.advance("?", 100)
+    # U+00D8 (O with a stroke) and U+00E6 (ae) used to be drawn and measured as '?'
+    assert font.advance(chr(0xE6), 100) > 1.5 * missing
+    assert font.advance(chr(0xC5), 100) == font.advance("A", 100)

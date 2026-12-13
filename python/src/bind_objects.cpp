@@ -606,8 +606,12 @@ namespace threepp_py {
                 }),
                      py::arg("material") = std::shared_ptr<SpriteMaterial>{})
                 .def_readwrite("center", &Sprite::center)
-                .def_readwrite("screen_space", &Sprite::screenSpace)
-                .def_readwrite("screen_anchor", &Sprite::screenAnchor)
+                .def_readwrite("screen_space", &Sprite::screenSpace,
+                               "Draw over the scene, in pixels: position is the offset from screen_anchor, y up, and "
+                               "scale the size. render_order decides what is on top. A parent's transform is not applied.")
+                .def_readwrite("screen_anchor", &Sprite::screenAnchor,
+                               "The place in the window that position counts from: (0, 0) the bottom-left corner, (1, 1) "
+                               "the top-right, (0, 1), the default, the top-left.")
                 .def_property_readonly("material", [](Sprite& s) { return PyMaterial(material_to_py(s.material())); });
 
         // ---- Background / Fog ------------------------------------------------
