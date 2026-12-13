@@ -115,7 +115,7 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     add_test_executable(VulkanDepthAov_test)
 
     # The lidar behind glass, in all eight density volumes and in height fog,
-    # against closed forms.
+    # and the event camera's shading, against closed forms.
     add_test_executable(VulkanSensorMedia_test)
     set_tests_properties(VulkanSensorMedia_test PROPERTIES
             SKIP_REGULAR_EXPRESSION "no Vulkan (ray tracing )?device")

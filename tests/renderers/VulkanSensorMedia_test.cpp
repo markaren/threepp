@@ -1,4 +1,4 @@
-// What the simulated lidar measures is what the picture shows.
+// What the simulated sensors measure is what the picture shows.
 //
 // Each case is held against a closed form, or against the same scan with one
 // thing taken away:
@@ -11,7 +11,10 @@
 //     the fifth and later ones were not;
 //   * the height fog (setHeightFog) takes a beam as Beer-Lambert says for its
 //     exponential profile; it was not there at all, and scene.fog under it
-//     was taken as uniform.
+//     was taken as uniform;
+//   * the event camera's own shading goes by the surface's normal; it took the
+//     stored one, which is packed into [0, 1], and so never faces away from a
+//     light on the positive side of an axis.
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -21,6 +24,7 @@
 #include "threepp/geometries/PlaneGeometry.hpp"
 #include "threepp/helpers/LidarTypes.hpp"
 #include "threepp/lights/AmbientLight.hpp"
+#include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/Mesh.hpp"
@@ -271,4 +275,47 @@ TEST_CASE("Lidar: the height fog takes a beam as its profile says") {
             break;
         }
     }
+}
+
+TEST_CASE("Event camera: a light from behind a surface does not light it") {
+
+    Rig rig;
+    if (!rig.gpu) SKIP("no Vulkan device");
+    auto& renderer = *rig.gpu.renderer;
+    vktest::pinNativeOutput(renderer);
+
+    auto wall = Mesh::create(PlaneGeometry::create(20, 20), MeshStandardMaterial::create());
+    rig.scene.add(wall);
+    rig.scene.add(AmbientLight::create(Color(1.f, 1.f, 1.f), 0.2f));
+    auto light = DirectionalLight::create(Color(1.f, 1.f, 1.f), 0.f);
+    rig.scene.add(light);
+    rig.camera.position.z = 4.f;
+    renderer.setEventCameraEnabled(true);
+
+    // Events in the frames after the light comes on.
+    const auto eventsFrom = [&](const Vector3& at) {
+        light->position.copy(at);
+        light->intensity = 0.f;
+        const auto read = [&] {
+            const auto [w, h] = renderer.eventCameraResolution();
+            std::vector<VulkanRenderer::Event> events(size_t(w) * h * 24u);
+            return renderer.readEventStreamInto(events.data(), events.size(), nullptr);
+        };
+        for (int i = 0; i < 8; ++i) {
+            rig.frames(1);
+            (void) read();
+        }
+        light->intensity = 4.f;
+        size_t n = 0;
+        for (int i = 0; i < 6; ++i) {
+            rig.frames(1);
+            n += read();
+        }
+        return n;
+    };
+
+    CHECK(eventsFrom({0, 0, 5}) > 1000);// from the front: the control
+    CHECK(eventsFrom({5, 0, -0.5f}) == 0);
+    CHECK(eventsFrom({0, 5, -0.5f}) == 0);
+    CHECK(eventsFrom({-5, 0, -0.5f}) == 0);
 }
