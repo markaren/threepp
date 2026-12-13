@@ -96,8 +96,23 @@ namespace threepp::ui {
         // without it, the time that has passed.
         void render(Renderer& renderer, std::optional<float> dt = std::nullopt);
 
+        // For a window that another interface (ImGui) draws in as well. With this,
+        // render() leaves out what is to lie over everything (menus, the lists of
+        // dropdowns, dialogs, tooltips, what is being dragged), and renderPopups(),
+        // called after the other one has drawn, draws it over that:
+        //
+        //   ui.setPopupsApart(true);
+        //   ...
+        //   ui.render(renderer);
+        //   imgui.render();
+        //   ui.renderPopups(renderer);
+        void setPopupsApart(bool apart);
+        void renderPopups(Renderer& renderer);
+
         // The same without drawing: what there is to draw, after `dt` seconds.
         const DrawList& update(float dt);
+        // And what renderPopups() draws.
+        [[nodiscard]] const DrawList& popups() const { return popupList_; }
 
         // Pixels per UI unit. Unset (the default) it follows the window's
         // display: 1.5 on a display Windows scales by 150 %.
@@ -231,7 +246,8 @@ namespace threepp::ui {
         std::optional<float> askedScale_;
 
         bool layoutDirty_{true}, paintDirty_{true};
-        DrawList list_;
+        DrawList list_, popupList_;
+        bool popupsApart_{false};
         Stats stats_, counting_;
         double time_{0.0}, statsSince_{0.0};
         std::optional<std::chrono::steady_clock::time_point> lastFrame_;

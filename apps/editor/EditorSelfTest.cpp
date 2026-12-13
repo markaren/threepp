@@ -48,6 +48,8 @@
 #include "threepp/extras/editor/TreeConfig.hpp"
 #include "threepp/extras/editor/VehicleConfig.hpp"
 #include "threepp/extras/imgui/ImguiContext.hpp"
+
+#include <imgui_internal.h>// FindWindowByName
 #include "threepp/ui/ui.hpp"
 #include "threepp/utils/StringUtils.hpp"
 
@@ -171,6 +173,7 @@ namespace {
             "boot",
             "undo",
             "hierarchy",
+            "menus",
             "play-lock",
             "play-gizmo",
             "play-overlays",
@@ -1547,30 +1550,41 @@ int EditorApp::runSelfTest() {
         }
     }
 
+    // Who gets a press, a key and the wheel is decided between the window, ImGui, the
+    // canvas and what is threepp::ui, so the passes about that come in by the
+    // window's own callbacks.
+    const WindowInput input(canvas_.windowPtr());
+    const float scale = 1.f / toNative();
+    const auto pointer = [&](float x, float y) {
+        input.cursor(input.window, x, y);
+        step(2);// ImGui says who is under it one frame later
+    };
+    const auto button = [&](int which, bool down) {
+        input.button(input.window, which, down, 0);
+        step(2);
+    };
+    const auto press = [&](int key, int mods = 0) {
+        input.key(input.window, key, 0, 1, mods);
+        step();
+        input.key(input.window, key, 0, 0, mods);
+        step(2);
+    };
+    // Frames go by faster than anybody clicks: without a pause, two presses on
+    // a row are a double click.
+    const auto pause = [&] {
+        for (int i = 0; i < 3; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            step();
+        }
+    };
+    constexpr int kEnter = 257, kEscape = 256, kDelete = 261, kDown = 264, kF2 = 291;
+
     // The hierarchy is threepp::ui and its neighbours are ImGui's, in one window.
-    // Who gets a press, a key and the wheel is decided between the window, ImGui
-    // and the canvas, so this pass comes in by the window's own callbacks.
     if (section("hierarchy")) {
 
         newScene();
         step(3);
 
-        const WindowInput input(canvas_.windowPtr());
-        const float scale = native_->scale();
-        const auto pointer = [&](float x, float y) {
-            input.cursor(input.window, x, y);
-            step(2);// ImGui says who is under it one frame later
-        };
-        const auto button = [&](int which, bool down) {
-            input.button(input.window, which, down, 0);
-            step(2);
-        };
-        const auto press = [&](int key, int mods = 0) {
-            input.key(input.window, key, 0, 1, mods);
-            step();
-            input.key(input.window, key, 0, 0, mods);
-            step(2);
-        };
         const auto type = [&](const std::string& text) {
             // As the window says it: the key goes down, the letter, the key comes up.
             for (const char c : text) {
@@ -1592,14 +1606,6 @@ int EditorApp::runSelfTest() {
             }
             return {-1.f, -1.f};
         };
-        // Frames go by faster than anybody clicks: without a pause, two presses
-        // on a row are a double click.
-        const auto pause = [&] {
-            for (int i = 0; i < 3; ++i) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(150));
-                step();
-            }
-        };
         const auto clickRow = [&](const std::string& name, int which = 0) {
             pause();
             const auto at = rowOf(name);
@@ -1607,7 +1613,6 @@ int EditorApp::runSelfTest() {
             button(which, true);
             button(which, false);
         };
-        constexpr int kEnter = 257, kEscape = 256, kDelete = 261, kDown = 264, kF2 = 291;
 
         auto* box = document_.scene().getObjectByName("Box");
         auto* ground = document_.scene().getObjectByName("Ground");
@@ -1653,6 +1658,7 @@ int EditorApp::runSelfTest() {
         type("no");
         press(kEscape);
         check(box->name == "Box", "Escape leaves the name");
+        check(selection_.get() == box, "and is no shortcut either");
 
         // Up and Down walk the tree, Delete is still the editor's.
         clickRow("Scene");
@@ -1683,29 +1689,15 @@ int EditorApp::runSelfTest() {
         step(2);
         check(box->parent == &document_.scene(), "that can be undone");
 
-        // The menu is ImGui's, over a panel that is not.
-        const auto menuIsOpen = [] { return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel); };
+        // Its menu, and one of the bar, which hangs down over the tree.
         clickRow("Box", 1);
-        check(menuIsOpen(), "the right button opens the object's menu");
-        check(viewportCtx_ == box && selection_.get() == box, "which is about the row it was on");
+        check(native_->popup() != nullptr, "the right button opens the object's menu");
+        check(menuObject_ == box && selection_.get() == box, "which is about the row it was on");
         const auto other = rowOf("Ground");
         pointer(other.x, other.y);
-        check(!native_->wantsPointer(), "while it is open the rows under the pointer are not for use");
         button(0, true);
         button(0, false);
-        check(!menuIsOpen() && selection_.get() == box, "a press beside it closes it and does nothing else");
-
-        // A menu of the bar hangs down over the tree.
-        pointer(28.f * contentScale_, 10.f * contentScale_);
-        button(0, true);
-        button(0, false);
-        check(menuIsOpen(), "the File menu opens");
-        pointer(60.f * contentScale_, rowOf("Scene").y);
-        check(!native_->wantsPointer(), "and covers the rows it hangs over");
-        pointer(static_cast<float>(canvas_.size().width()) - 100.f, static_cast<float>(canvas_.size().height()) * 0.5f);
-        button(0, true);
-        button(0, false);
-        check(!menuIsOpen(), "a press elsewhere closes it");
+        check(!native_->popup() && selection_.get() == box, "a press beside it closes it and does nothing else");
 
         // One keyboard for both: a press in an ImGui panel takes it from the tree.
         clickRow("Box");
@@ -1763,8 +1755,255 @@ int EditorApp::runSelfTest() {
         step(3);
         check(rowOf("Box").x > 0, "Stop puts the authored scene back in the tree");
 
+        // More than there is room for. A press gives the tree the keyboard, and what
+        // gets that is brought into view: the tree is, whatever it is scrolled to.
+        for (int i = 0; i < 150; ++i) {
+            auto thing = Group::create();
+            thing->name = "Thing " + std::to_string(i);
+            document_.scene().add(thing);
+        }
+        step(3);
+        const auto list = hierarchyTree_->bounds();
+        check(hierarchyTree_->count() > 150 && hierarchyTree_->children().size() < 60, "of a long tree only the rows that are seen exist");
+        int moved = 0, missed = 0;
+        for (int i = 0; i < 12; ++i) {
+            hierarchyTree_->scrollTo(static_cast<float>(i) * 230.f);
+            selectObject(nullptr);
+            native_->focus(nullptr);
+            step(3);
+            const float before = hierarchyTree_->scrollOffset();
+            pointer(list.center().x * scale, (list.y + list.h * (0.1f + 0.07f * static_cast<float>(i))) * scale);
+            button(0, true);
+            button(0, false);
+            moved += std::abs(hierarchyTree_->scrollOffset() - before) > 0.5f || hierarchyPanel_->body().scrollOffset() != 0.f;
+            missed += selection_.empty();
+        }
+        check(moved == 0 && missed == 0, "a press on a row selects it, and the tree stays where it is");
+        hierarchyTree_->scrollTo(1500.f);
+        step(3);
+        scrollTo_ = document_.scene().getObjectByName("Box");
+        step(6);
+        check(hierarchyTree_->scrollOffset() < 100.f && rowOf("Box").x > 0, "what is picked in the viewport is scrolled to");
+        newScene();
+        step(3);
+
         selectObject(nullptr);
         pointer(static_cast<float>(canvas_.size().width()) * 0.5f, static_cast<float>(canvas_.size().height()) * 0.4f);
+        step(2);
+    }
+
+    // The menus are threepp::ui, and hang over panels that are ImGui's.
+    if (section("menus")) {
+
+        newScene();
+        step(3);
+
+        const float width = static_cast<float>(canvas_.size().width()), height = static_cast<float>(canvas_.size().height());
+        const auto named = [](const ui::Element* in, const std::string& text) -> ui::Element* {
+            if (!in) return nullptr;
+            for (const auto& c : in->children()) {
+                if (c->text() == text) return c.get();
+            }
+            return nullptr;
+        };
+        const auto title = [&](const std::string& text) { return named(menuBar_, text); };
+        const auto item = [&](const std::string& text) { return named(native_->popup(), text); };
+        const auto over = [&](const ui::Element* element) {
+            check(element != nullptr, "there is something to point at");
+            if (!element) return;
+            const auto at = element->bounds().center() * scale;
+            pointer(at.x, at.y);
+        };
+        const auto click = [&](const ui::Element* element) {
+            over(element);
+            button(0, true);
+            button(0, false);
+        };
+        const auto has = [](const ui::Element* element) { return element != nullptr && !element->disabled(); };
+        // A place in the viewport with nothing in it but sky or ground.
+        const Vector2 empty(width * 0.5f, menuHeight_ + (height - menuHeight_) * 0.12f);
+
+        check(has(title("File")) && has(title("Edit")) && has(title("Add")) && has(title("View")) && has(title("Help")), "the bar has its menus");
+        check(titleLabel_->text() == document_.title(), "and says what is open");
+
+        click(title("File"));
+        check(has(item("New")) && has(item("Quit")), "a press on a title opens its menu");
+        check(!has(item("Clear Environment")), "with what there is nothing to do with in grey");
+        over(title("View"));
+        check(native_->popupOf(*title("View")) && !native_->popupOf(*title("File")), "the pointer passes from one to the next");
+        const bool grid = grid_->visible;
+        click(item("Grid"));
+        step(2);
+        check(grid_->visible == !grid && !native_->popup(), "an item does what it says, and the menu is gone");
+        grid_->visible = grid;
+
+        // A menu in a menu, and what is in there.
+        const auto objects = document_.scene().children.size();
+        const auto steps = commands_.undoCount();
+        click(title("Add"));
+        over(item("Mesh"));
+        pause();
+        check(has(item("Sphere")), "a menu in it opens when the pointer rests there");
+        click(item("Sphere"));
+        step(2);
+        check(document_.scene().children.size() == objects + 1 && commands_.undoCount() == steps + 1, "Add adds to the scene, in one step");
+        click(title("Edit"));
+        check(item("Undo Add Sphere") != nullptr, "which Edit offers to undo by name");
+        click(item("Undo Add Sphere"));
+        step(2);
+        check(document_.scene().children.size() == objects, "and undoes");
+
+        // The keys are the menu's while it is open, and so is the Escape that closes it.
+        auto* box = document_.scene().getObjectByName("Box");
+        selectObject(box);
+        step(2);
+        gizmoMode_ = "translate";
+        click(title("View"));
+        press('E');
+        press(kDelete);
+        check(gizmoMode_ == "translate" && document_.scene().getObjectByName("Box") == box, "no shortcut goes past an open menu");
+        press(kEscape);
+        check(!native_->popup() && selection_.get() == box, "Escape closes it and leaves the selection");
+        press(kEscape);
+        check(selection_.empty(), "the next one is the editor's again");
+        click(title("Help"));
+        press(kDown);
+        press(kEnter);
+        check(ImGui::FindWindowByName("Keyboard Shortcuts") != nullptr, "Down and Enter choose as the pointer does");
+        click(title("Help"));
+        click(item("Keyboard Shortcuts"));
+
+        // A right click in the viewport. The menu opens over the inspector.
+        camera_.lookAt(box->position);
+        step(2);
+        Vector3 there;
+        box->getWorldPosition(there);
+        there.project(camera_);
+        pointer((there.x * 0.5f + 0.5f) * width, (0.5f - there.y * 0.5f) * height);
+        button(1, true);
+        button(1, false);
+        check(selection_.get() == box && native_->popup() && menuObject_ == box, "a right click on an object opens its menu");
+        check(has(item("Rename")) && has(item("Focus")), "with what can be done with it");
+        step(60);// what an earlier pass has set turning comes to rest
+        const auto scrolled = camera_.position;
+        pointer(empty.x, empty.y);
+        input.scroll(input.window, 0., 3.);
+        step(10);
+        check(camera_.position.distanceTo(scrolled) < 1e-4f && native_->popup(), "the wheel does not turn the scene under it");
+        Vector3 floor(0.f, 0.f, 3.f);// clear of the menu, which opened to the right
+        floor.project(camera_);
+        pointer((floor.x * 0.5f + 0.5f) * width, (0.5f - floor.y * 0.5f) * height);
+        button(1, true);
+        button(1, false);
+        check(native_->popup() && menuObject_ && menuObject_->name == "Ground", "a right click on another object opens its menu instead");
+        selectObject(nullptr);
+        step(2);
+        check(!native_->popup(), "which closes when the object is no longer the selected one");
+
+        selectObject(box);
+        step(2);
+        const auto sky = renderer_->readRGBPixels();// and the inspector, without a menu
+        // Where the inspector has things to press.
+        std::vector<Vector2> pressable;
+        for (float y = menuHeight_ + 10.f; y < height * 0.6f; y += 12.f) {
+            pointer(width - inspectorPx() * 0.5f, y);
+            if (ImGui::IsAnyItemHovered()) pressable.emplace_back(width - inspectorPx() * 0.5f, y);
+        }
+        openObjectMenu(box, {(width - inspectorPx() * 0.5f - 60.f) * toNative(), (menuHeight_ + 10.f) * toNative()});
+        step(3);
+        const auto menuBox = native_->popup()->bounds();
+        bool reached = false;
+        int covered = 0;
+        for (const auto& at : pressable) {
+            if (!menuBox.inset(2.f).contains(at * toNative())) continue;
+            ++covered;
+            pointer(at.x, at.y);
+            reached |= ImGui::IsAnyItemHovered();
+        }
+        check(covered > 2 && !reached, "the inspector under the menu does not see the pointer");
+
+        pointer(width * 0.5f, height * 0.5f);
+        const auto shown = renderer_->readRGBPixels();
+        {
+            // What is on the screen there is the menu, as the CPU draws it.
+            const int w = canvas_.size().width(), h = canvas_.size().height();
+            const bool topDown = usingVulkan();
+            std::vector<unsigned char> expected(static_cast<std::size_t>(w) * h * 4, 255);
+            native_->popups().rasterize(expected, w, h);
+            const auto inside = menuBox.inset(6.f);
+            int wrong = 0, seen = 0;
+            for (int y = static_cast<int>(inside.y * scale); y < static_cast<int>(inside.bottom() * scale); ++y) {
+                for (int x = static_cast<int>(inside.x * scale); x < static_cast<int>(inside.right() * scale); ++x) {
+                    const auto at = (static_cast<std::size_t>(topDown ? y : h - 1 - y) * w + x) * 3;
+                    const auto* want = &expected[(static_cast<std::size_t>(y) * w + x) * 4];
+                    ++seen;
+                    for (int c = 0; c < 3; ++c) {
+                        if (std::abs(static_cast<int>(shown[at + c]) - static_cast<int>(want[c])) <= 4) continue;
+                        ++wrong;
+                        break;
+                    }
+                }
+            }
+            std::cout << "[selftest] of " << seen << " pixels of the menu " << wrong << " are something else" << std::endl;
+            check(shown.size() == sky.size() && seen > 5000 && wrong == 0, "and the menu is drawn over it");
+        }
+
+        // An item there is chosen, and nothing under it.
+        const auto before = commands_.undoCount();
+        click(item("Hide"));
+        step(2);
+        check(!box->visible && commands_.undoCount() == before + 1, "an item over the inspector is chosen, and nothing else");
+        undo();
+        step(2);
+        check(box->visible, "that can be undone");
+
+        // Beside the menu, in the viewport.
+        const auto eye = camera_.position;
+        click(title("File"));
+        pointer(empty.x, empty.y);
+        button(0, true);
+        pointer(empty.x + 60.f, empty.y + 20.f);
+        button(0, false);
+        check(!native_->popup() && selection_.get() == box && camera_.position.distanceTo(eye) < 1e-4f,
+              "a press beside a menu closes it, and turns and selects nothing");
+        click(title("File"));
+        pointer(empty.x, empty.y);
+        button(0, true);
+        button(0, false);
+        check(!native_->popup() && selection_.get() == box, "nor does a click");
+        button(0, true);
+        button(0, false);
+        check(selection_.empty(), "the next one does");
+        selectObject(box);
+
+        // ImGui's dialogs lie over the bar.
+        click(title("File"));
+        click(item("Save As..."));
+        step(3);
+        check(fileBrowser_.isOpen(), "Save As asks where to");
+        click(title("Edit"));
+        check(!native_->popup(), "and while it does no menu opens");
+        fileBrowser_.close();
+        step(3);
+        click(title("Edit"));
+        check(native_->popup() != nullptr, "afterwards they do again");
+        press(kEscape);
+
+        // Play.
+        startPlay();
+        step(3);
+        check(!has(title("Add")) && has(title("View")), "nothing is added while playing");
+        click(title("File"));
+        check(item("New") && !has(item("New")) && !has(item("Save")) && has(item("Quit")), "or opened and saved");
+        click(item("New"));
+        check(native_->popup() != nullptr, "what is grey is not chosen");
+        press(kEscape);
+        stopPlay();
+        step(3);
+        check(has(title("Add")), "Stop gives it back");
+        document_.setDirty(false);
+        selectObject(nullptr);
+        pointer(width * 0.5f, height * 0.4f);
         step(2);
     }
 

@@ -1,7 +1,5 @@
 
 #include "../EditorApp.hpp"
-#include "../EditorTheme.hpp"
-#include "../PanelLayout.hpp"
 
 #include "threepp/extras/imgui/ImguiContext.hpp"
 
@@ -56,121 +54,10 @@ namespace {
 
 }// namespace
 
-
-void EditorApp::drawAddMenu(Object3D& parent) {
-
-    Object3D* target = &parent;
-
-    if (ImGui::BeginMenu("Mesh")) {
-        for (const auto type : ObjectFactory::primitives) {
-            if (ImGui::MenuItem(ObjectFactory::label(type))) {
-                deferred_ = [this, type, target] {
-                    addObject(ObjectFactory::createPrimitive(type, document_.scene()), *target,
-                              std::string("Add ") + ObjectFactory::label(type));
-                };
-            }
-        }
-        ImGui::EndMenu();
-    }
-
-    if (ImGui::BeginMenu("Light")) {
-        for (const auto kind : ObjectFactory::lights) {
-            if (ImGui::MenuItem(ObjectFactory::label(kind))) {
-                deferred_ = [this, kind, target] {
-                    addObject(ObjectFactory::createLight(kind, document_.scene()), *target,
-                              std::string("Add ") + ObjectFactory::label(kind));
-                };
-            }
-        }
-        ImGui::EndMenu();
-    }
-
-    if (ImGui::MenuItem("Group")) {
-        deferred_ = [this, target] {
-            addObject(ObjectFactory::createGroup(document_.scene()), *target, "Add Group");
-        };
-    }
-    if (ImGui::MenuItem("Camera")) {
-        deferred_ = [this, target] {
-            addObject(ObjectFactory::createCamera(document_.scene()), *target, "Add Camera");
-        };
-    }
-    if (ImGui::MenuItem("Text")) {
-        deferred_ = [this, target] {
-            addObject(ObjectFactory::createText(document_.scene()), *target, "Add Text");
-        };
-    }
-    if (ImGui::MenuItem("Tree")) {
-        deferred_ = [this, target] {
-            addObject(ObjectFactory::createTree(document_.scene()), *target, "Add Tree");
-        };
-    }
-    if (ImGui::MenuItem("Terrain")) {
-        deferred_ = [this, target] {
-            addObject(ObjectFactory::createTerrain(document_.scene()), *target, "Add Terrain");
-        };
-    }
-    if (ImGui::MenuItem("Flock")) {
-        deferred_ = [this, target] {
-            addObject(ObjectFactory::createFlock(document_.scene()), *target, "Add Flock");
-        };
-    }
-    if (ImGui::MenuItem("Sound")) {
-        deferred_ = [this, target] {
-            addObject(ObjectFactory::createSound(document_.scene()), *target, "Add Sound");
-        };
-    }
-    if (ImGui::MenuItem("Joint")) {
-        deferred_ = [this, target] {
-            addObject(ObjectFactory::createJoint(document_.scene()), *target, "Add Joint");
-        };
-    }
-    if (ImGui::MenuItem("Spline")) {
-        deferred_ = [this, target] {
-            addObject(ObjectFactory::createSpline(document_.scene()), *target, "Add Spline");
-        };
-    }
-    if (ImGui::MenuItem("Conveyor")) {
-        deferred_ = [this, target] {
-            addObject(ObjectFactory::createConveyor(document_.scene()), *target, "Add Conveyor");
-        };
-    }
-    // Neither of these is gated on a build option: authoring is a userData
-    // entry and works everywhere. Only what they DO degrades — a particle field
-    // is its sprites alone on OpenGL, granular grains need a CUDA PhysX world —
-    // and both say so in the inspector.
-    if (ImGui::MenuItem("Particle Field")) {
-        deferred_ = [this, target] {
-            addObject(ObjectFactory::createParticleField(document_.scene()), *target,
-                      "Add Particle Field");
-        };
-    }
-    if (ImGui::MenuItem("Granular Particles")) {
-        deferred_ = [this, target] {
-            addObject(ObjectFactory::createGranular(document_.scene()), *target,
-                      "Add Granular Particles");
-        };
-    }
-
-    // Below the separator because everything above builds something from
-    // nothing and this one brings a saved subtree back. No `deferred_`: opening
-    // a dialog is not a structural edit, so it is safe inside the tree walk this
-    // menu is drawn from, and the instantiation happens frames later anyway.
-    ImGui::Separator();
-    if (ImGui::MenuItem("Prefab...")) {
-        beginAddPrefab(*target);
-    }
-}
-
-// ------------------------------------------------------- the panel and its tree
-
-void EditorApp::buildNativeUi() {
+void EditorApp::buildHierarchy() {
 
     using Id = ui::Tree::Id;
     using Type = ui::InputEvent::Type;
-
-    native_ = std::make_unique<ui::Document>(canvas_);
-    native_->addStyleSheet(theme::nativeStyle());
 
     hierarchyPanel_ = &native_->add<ui::Panel>("Hierarchy");
     hierarchyPanel_->setId("hierarchy");
@@ -215,7 +102,7 @@ void EditorApp::buildNativeUi() {
         int depth = 0;
         for (const auto* up = object.parent; up; up = up->parent) ++depth;
         constexpr float kAround = 60.f;// the arrow, the icon and the space about them
-        const float room = hierarchyPx() / native_->scale() - kAround - kIndent * static_cast<float>(depth);
+        const float room = hierarchyPx() * toNative() - kAround - kIndent * static_cast<float>(depth);
         if (ui::FontFace::defaultRegular()->width(row.text, 13.f) > room) row.tooltip = row.text;
     });
 
@@ -229,8 +116,7 @@ void EditorApp::buildNativeUi() {
         if (event.button != 1) return;
         // Of the scene itself there is only what can be added to it.
         auto* object = objectOf(tree.underPointer());
-        viewportCtx_ = object == &document_.scene() ? nullptr : object;
-        objectMenuWanted_ = true;
+        openObjectMenu(object == &document_.scene() ? nullptr : object, native_->pointer());
     });
 
     // Play runs on a copy of the scene Stop discards, so the tree is a viewer
@@ -256,22 +142,10 @@ void EditorApp::buildNativeUi() {
             [this](Id what, Id onto) { return onto && what != ui::Tree::idOf(&document_.scene()) && !isPlaying(); }, "object");
 }
 
-void EditorApp::renderNativeUi() {
+void EditorApp::updateHierarchy() {
 
-    // Before the first ImGui frame there is no layout to stand in.
-    if (menuHeight_ <= 0.f) return;
-
-    const auto size = canvas_.size();
-    const float scale = native_->scale();
-    const auto place = [scale](ui::Element& element, float x, float y, float w, float h) {
-        const auto px = [scale](float v) { return std::to_string(v / scale) + "px"; };
-        element.setStyle("left", px(x));
-        element.setStyle("top", px(y));
-        element.setStyle("width", px(w));
-        element.setStyle("height", px(h));
-    };
-    place(*hierarchyPanel_, 0.f, menuHeight_, hierarchyPx(),
-          std::max(static_cast<float>(size.height()) - menuHeight_ - statusHeight_ - bottomBandPx(), 40.f * contentScale_));
+    const float height = static_cast<float>(canvas_.size().height()) - menuHeight_ - statusHeight_ - bottomBandPx();
+    placeNative(*hierarchyPanel_, 0.f, menuHeight_, hierarchyPx(), std::max(height, 40.f * contentScale_));
 
     auto& tree = *hierarchyTree_;
     tree.setSelected(ui::Tree::idOf(selection_.get()));
@@ -281,51 +155,16 @@ void EditorApp::renderNativeUi() {
     // What is played is steered with the arrows, which would walk the tree.
     tree.setFocusable(!isPlaying());
     if (isPlaying() && native_->focused()) native_->focus(nullptr);
-
-    native_->render(*renderer_);
-}
-
-bool EditorApp::nativeOwnsMouse() const {
-
-    // Not wantsPointer(): a menu of ImGui's that has come up over a row since is in
-    // front of it.
-    if (native_->holdsPointer()) return true;
-    const auto& mouse = canvas_.mousePosition();
-    const auto box = hierarchyPanel_->bounds();
-    const float scale = native_->scale();
-    return hierarchyHovered_ && box.contains({mouse.x / scale, mouse.y / scale});
 }
 
 void EditorApp::drawHierarchy() {
 
+    // updateHierarchy() has placed the panel already, in the same place.
     const auto* viewport = ImGui::GetMainViewport();
-    const float s = contentScale_;
-
     const float width = hierarchyPx();
     const float top = menuHeight_;
-    const float bottom = statusHeight_ + bottomBandPx();
-    const float height = std::max(viewport->Size.y - top - bottom, 40.f * s);
-
-    ImGui::SetNextWindowPos({viewport->Pos.x, viewport->Pos.y + top});
-    // A window shrunk below the chrome would otherwise ask for a negative size.
-    ImGui::SetNextWindowSize({width, height});
-
-    // Nothing but a place: renderNativeUi() has drawn the panel already.
-    if (ImGui::Begin("Hierarchy", nullptr, layout::barFlags | ImGuiWindowFlags_NoBackground)) {
-        hierarchyHovered_ = ImGui::IsWindowHovered();
-    } else {
-        hierarchyHovered_ = false;
-    }
-    ImGui::End();
-    // Something of ImGui's has come over it, or the pointer has gone: no row is
-    // under the pointer any more, whether that moves or not.
-    if (!hierarchyHovered_ && !native_->holdsPointer()) native_->pointerLeave();
-
-    // A press on one of ImGui's panels takes the keyboard from this one, as it
-    // would from another of its own. (One in the viewport the document sees.)
-    if (native_->focused() && !hierarchyHovered_ && !native_->holdsPointer() && ImGui::IsAnyMouseDown()) {
-        native_->focus(nullptr);
-    }
+    const float height = std::max(viewport->Size.y - top - statusHeight_ - bottomBandPx(), 40.f * contentScale_);
+    hostNative("Hierarchy", 0.f, top, width, height);
 
     drawSplitter("##hierarchySplit", viewport->Pos.x + width, viewport->Pos.y + top,
                  height, settings_.hierarchyWidth, 1.f);

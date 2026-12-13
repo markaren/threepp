@@ -2413,7 +2413,7 @@ namespace threepp {
         core()->overlayCallback = std::move(callback);
     }
 
-    void VulkanRenderer::renderUi(const ui::DrawList& list) {
+    void VulkanRenderer::renderUi(const ui::DrawList& list, bool last) {
 
         auto& impl = *core();
         const bool inLoop = impl.canvas.isInsideAnimateLoop();
@@ -2434,6 +2434,10 @@ namespace threepp {
         }
 
         if (impl.frameState_ != Impl::FrameState::Idle) {
+            if (last) {
+                if (!list.primitives.empty()) impl.uiLast_.push_back(list);
+                return;
+            }
             impl.uiPass_->record(impl.frameCb(), impl.currentFrame, impl.frameImageIndex_, VK_IMAGE_LAYOUT_GENERAL, list);
             return;
         }

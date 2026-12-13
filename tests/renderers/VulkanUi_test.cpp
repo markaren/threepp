@@ -13,6 +13,8 @@
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/scenes/Scene.hpp"
 
+#include <vulkan/vulkan.h>
+
 using namespace threepp;
 using namespace vktest;
 
@@ -45,6 +47,35 @@ int main() {
     vk.canvas->animateOnce([&] {
         renderer.renderUi(doc->update(0.f));
         judge("alone, in the loop");
+    });
+    // Another interface, drawn by the overlay callback: it covers what was drawn
+    // before, and what is asked to be last lies over it.
+    renderer.setOverlayCallback([](void* commandBuffer) {
+        VkClearAttachment plain{};
+        plain.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        for (int i = 0; i < 3; ++i) plain.clearValue.color.float32[i] = ui_parity::kBackground[i] / 255.f;
+        plain.clearValue.color.float32[3] = 1.f;
+        const VkClearRect all{{{0, 0}, {ui_parity::kWidth, ui_parity::kHeight}}, 0, 1};
+        vkCmdClearAttachments(static_cast<VkCommandBuffer>(commandBuffer), 1, &plain, 1, &all);
+    });
+    ui::Document under(static_cast<float>(ui_parity::kWidth), static_cast<float>(ui_parity::kHeight));
+    under.add<ui::Element>().setStyle("width: 100%; height: 100%; background: #ff0000");
+    for (int frame = 0; frame < 3; ++frame) {
+        vk.canvas->animateOnce([&] {
+            renderer.render(*scene, *camera);
+            renderer.renderUi(doc->update(0.f), true);// when it is asked for does not matter
+            renderer.renderUi(under.update(0.f));
+            if (frame == 2) judge("last, over what the overlay callback draws");
+        });
+    }
+    renderer.setOverlayCallback(nullptr);
+    vk.canvas->animateOnce([&] {
+        renderer.render(*scene, *camera);
+        renderer.renderUi(under.update(0.f));
+        renderer.renderUi(doc->update(0.f), true);
+        renderer.renderUi(under.update(0.f));
+        const auto rgb = renderer.readRGBPixels();
+        check(rgb[0] > 250 && rgb[1] < 5 && rgb[(30 * ui_parity::kWidth + 40) * 3 + 2] > 20, "last without an overlay callback, too");
     });
     renderer.render(*scene, *camera);
     renderer.renderUi(doc->update(0.f));

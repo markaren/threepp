@@ -146,6 +146,17 @@ void Document::render(Renderer& renderer, std::optional<float> dt) {
     renderer.renderUi(update(*dt));
 }
 
+void Document::setPopupsApart(bool apart) {
+    if (apart == popupsApart_) return;
+    popupsApart_ = apart;
+    popupList_.clear();
+    paintDirty_ = true;
+}
+
+void Document::renderPopups(Renderer& renderer) {
+    if (!popupList_.primitives.empty()) renderer.renderUi(popupList_, true);
+}
+
 const DrawList& Document::update(float dt) {
 
     dt = std::clamp(dt, 0.f, 0.25f);// a breakpoint is not an animation
@@ -204,6 +215,16 @@ const DrawList& Document::update(float dt) {
             list_.height = height_;
             Painter painter(list_, scale_);
             root_->paintTree(painter, {});
+            if (popupsApart_) {
+                popupList_.clear();
+                popupList_.atlas = list_.atlas;
+                popupList_.width = width_;
+                popupList_.height = height_;
+                Painter over(popupList_, scale_);
+                for (Element* child : root_->paintOrder()) {
+                    if (child->onTop_) child->paintTree(over, root_->translation());
+                }
+            }
             if (list_.atlas->generation() == generation) break;
         }
     }
@@ -425,13 +446,16 @@ bool Document::pointerDown(int button, int mods) {
         size_t in = popups_.size();
         while (in > 0 && !within(target.get(), popups_[in - 1].element.get())) --in;
         if (in == 0) {
-            // Outside the menu: that press closes it and does nothing else.
+            // Outside the menu: that press closes it and does nothing else, unless it
+            // is the right button's, which may open another.
             closePopup();
-            buttons_ |= 1 << button;
-            return true;
+            if (button != 1 || !target) {
+                buttons_ |= 1 << button;
+                return true;
+            }
         }
         // In one of several: those further on go, unless it is what opened them.
-        if (in < popups_.size() && !within(target.get(), popups_[in].owner.lock().get())) closePopupsFrom(in);
+        if (in > 0 && in < popups_.size() && !within(target.get(), popups_[in].owner.lock().get())) closePopupsFrom(in);
     }
     if (!target) {
         sceneButtons_ |= 1 << button;
@@ -532,6 +556,8 @@ bool Document::wheel(const Vector2& delta) {
 
     if (sceneButtons_ != 0) return false;
     Element* target = elementAt(pointer_);
+    // Nothing moves away from under an open menu.
+    if (!popups_.empty() && std::ranges::none_of(popups_, [&](const Popup& p) { return within(target, p.element.get()); })) return true;
     if (!target) return false;
 
     const auto keep = target->shared_from_this();
@@ -659,6 +685,7 @@ void Document::openPopup(std::shared_ptr<Element> popup, Element& owner, PopupSi
     size_t in = popups_.size();
     while (in > 0 && !within(&owner, popups_[in - 1].element.get())) --in;
     closePopupsFrom(in);
+    popup->onTop_ = true;
     root_->append(popup);
     popups_.push_back({std::move(popup), owner.weak_from_this(), true, side, {}});
     popupsNew_ = true;
@@ -668,6 +695,7 @@ void Document::openPopup(std::shared_ptr<Element> popup, Element& owner, PopupSi
 void Document::openPopup(std::shared_ptr<Element> popup, const Vector2& at) {
 
     closePopup();
+    popup->onTop_ = true;
     root_->append(popup);
     popups_.push_back({std::move(popup), {}, false, PopupSide::Below, at});
     popupsNew_ = true;
@@ -771,6 +799,7 @@ void Document::openDialog(const std::shared_ptr<Dialog>& dialog) {
     cancelDrag();
     auto backdrop = std::make_shared<Element>("backdrop");
     backdrop->append(dialog);
+    backdrop->onTop_ = true;
     modals_.push_back({backdrop, dialog, focused_});
     focus(nullptr);
     root_->append(std::move(backdrop));
@@ -826,6 +855,7 @@ void Document::startDrag(DragData data) {
     dragGhost_ = std::make_shared<Element>("ghost");
     dragGhost_->setText(drag_->label);
     dragGhost_->setVisible(!drag_->label.empty());
+    dragGhost_->onTop_ = true;
     root_->append(dragGhost_);
     dragOver();
 }
@@ -902,14 +932,19 @@ void Document::updateTooltip(float dt) {
             break;
         }
     }
-    if (!about || pressed_.lock() || !popups_.empty() || drag_ || !pointerInside_) {
+    // With a menu open, only what is in it has one.
+    const bool covered = about && !popups_.empty() && std::ranges::none_of(popups_, [&](const Popup& p) { return within(about, p.element.get()); });
+    if (!about || covered || pressed_.lock() || drag_ || !pointerInside_) {
         if (tooltip_ && tooltip_->parent()) tooltip_->remove();
         return;
     }
     const bool shown = tooltip_ && tooltip_->parent();
     restedFor_ += dt;
     if (!shown && restedFor_ < kTooltipDelay) return;
-    if (!tooltip_) tooltip_ = std::make_shared<Element>("tooltip");
+    if (!tooltip_) {
+        tooltip_ = std::make_shared<Element>("tooltip");
+        tooltip_->onTop_ = true;
+    }
     if (shown && tooltip_->text() == about->tooltip()) return;// stays where it came up
 
     tooltip_->setText(about->tooltip());

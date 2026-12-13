@@ -146,6 +146,13 @@ const char* threepp::editor::theme::nativeStyle() {
             --drop: rgba(242, 191, 77, 0.35);
             font-size: 13px
         }
+        menubar { position: absolute; padding: 0 4px; gap: 0; background: #292929; border: none }
+        menutitle { padding: 3px 8px }
+        menutitle:disabled { color: var(--muted) }
+        menubar > .document { margin-left: auto; padding-right: 10px; color: var(--muted) }
+        menu { border-color: #474747 }
+        item { padding: 3px 10px 3px 4px }
+        item.ui-current { background: rgba(66, 150, 250, 0.45); color: white }
         root > panel { border: none; border-radius: 0; box-shadow: none; max-height: none }
         panel > .ui-title { height: 21px; min-height: 21px; padding: 0 8px; font-weight: normal; background: #1a1a1a }
         panel > .ui-body { padding: 4px 0 0 0 }

@@ -198,7 +198,7 @@ namespace threepp {
 
         // Into the canvas, or the render target bound: over all of it, whatever
         // the viewport and scissor.
-        void renderUi(const ui::DrawList& list) override;
+        void renderUi(const ui::DrawList& list, bool last = false) override;
 
         [[nodiscard]] const gl::GLInfo& info() const;
 

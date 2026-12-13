@@ -417,10 +417,12 @@ void Element::scrollTo(float offset, bool smooth) {
 void Element::scrollIntoView() {
     for (Element* up = parent_; up; up = up->parent_) {
         if (up->style_.layout.overflow != Overflow::Scroll) continue;
-        const float top = box_.y - up->box_.y - up->pad_[0] + up->scroll_;
+        const float top = box_.y - up->box_.y - up->pad_[0] + up->scroll_, bottom = top + box_.h;
         const float room = up->box_.h - up->pad_[0] - up->pad_[2];
-        if (top < up->scroll_) up->scrollTo(top);
-        else if (top + box_.h > up->scroll_ + room) up->scrollTo(top + box_.h - room);
+        const bool above = top < up->scroll_, below = bottom > up->scroll_ + room;
+        if (above == below) return;// all of it is seen, or all that is seen is of it
+        // The shorter way, and of what is too tall the nearer end.
+        up->scrollTo(above == (box_.h <= room) ? top : bottom - room);
         return;
     }
 }
@@ -695,7 +697,10 @@ void Element::paintTree(Painter& painter, const Vector2& outer) {
             const Rect inside{box.x + border[3], box.y + border[0], box.w - border[1] - border[3], box.h - border[0] - border[2]};
             painter.pushClip(inside, std::max(0.f, *std::ranges::max_element(style_.radii) - border[0]));
         }
-        for (Element* child : paintOrder()) child->paintTree(painter, shift);
+        const bool apart = document_ && document_->popupsApart_;
+        for (Element* child : paintOrder()) {
+            if (!apart || !child->onTop_) child->paintTree(painter, shift);
+        }
         if (const Rect thumb = scrollThumb(box); thumb.h > 0.f) {
             painter.fill(thumb, shown_.color.faded(flags_ & Hover ? 0.38f : 0.18f), thumb.w * 0.5f);
         }
