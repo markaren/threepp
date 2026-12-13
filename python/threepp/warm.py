@@ -180,7 +180,7 @@ class Sources:
     @contextlib.contextmanager
     def building(self):
         """Note which functions of the user's run inside the block."""
-        self.built_by.clear()
+        self.built_by = set()
         mon = getattr(sys, "monitoring", None)                            # (Python 3.12)
         tool = next((i for i in (3, 4) if mon.get_tool(i) is None), None) if mon else None
         if tool is None:
