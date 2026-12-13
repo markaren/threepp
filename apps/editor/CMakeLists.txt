@@ -52,6 +52,11 @@ add_executable(threepp_editor
 
 target_link_libraries(threepp_editor PRIVATE threepp threepp_editor_core imgui::imgui threepp_editor_examples)
 target_include_directories(threepp_editor PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+if (MSVC)
+    # EditorApp.cpp includes every play session's header and exceeds the
+    # default COFF section limit.
+    set_source_files_properties(EditorApp.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+endif ()
 
 # --vulkan's compile-time gates (the renderer choice, the particle previews) come
 # from THREEPP_WITH_VULKAN, which is PUBLIC on the threepp target — linking the
