@@ -6,13 +6,18 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <system_error>
 #include <vector>
 
 namespace threepp::utils {
 
-    // nullopt when the file cannot be opened, sized or read to the end; an
-    // empty file is an empty vector.
+    // nullopt when the file cannot be opened, sized or read to the end, or is no
+    // file; an empty file is an empty vector.
     inline std::optional<std::vector<unsigned char>> readFileBytes(const std::filesystem::path& path) {
+
+        // Linux opens a folder as it does a file and gives its size as 2^63 - 1.
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(path, ec)) return std::nullopt;
 
         std::ifstream in(path, std::ios::binary | std::ios::ate);
         if (!in) return std::nullopt;

@@ -639,6 +639,26 @@ TEST_CASE("ImageLoader decodes TIFF") {
     }
 }
 
+TEST_CASE("A folder where an image should be loads nothing") {
+
+    // Linux opens a folder as it does a file, and gives its size as 2^63 - 1: read
+    // whole, it threw. An .mtl's `map_Kd -s`, cut short of its file name, asks for
+    // the folder the .mtl is in.
+    const auto dir = std::filesystem::temp_directory_path() / "threepp_imageloader_folder";
+    for (const char* name : {"plain", "named.png", "named.hdr", "named.dds"}) {
+
+        const auto folder = dir / name;
+        std::filesystem::create_directories(folder);
+        INFO(name);
+        CHECK_FALSE(ImageLoader().load(folder, 4, false));
+        CHECK(TextureLoader{false}.load(folder) == nullptr);
+    }
+    CHECK(RGBELoader().load(dir / "named.hdr") == nullptr);
+
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
 TEST_CASE("TextureLoader accepts a .webp file") {
 
     const auto path = writeBytes(kWebpLosslessRgba, "threepp_textureloader_test.webp");
