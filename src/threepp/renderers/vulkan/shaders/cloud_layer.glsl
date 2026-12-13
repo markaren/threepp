@@ -78,7 +78,13 @@ float cloudDensityFiltered(vec3 p, float time, float filterLen, out float gap) {
     if (shape <= 0.0) return 0.0;
     // Detail erosion at the edges (~120 m features), scrolling faster than the base.
     const vec3  d   = (p + wind * 2.0 + evo * 0.5) * kCloudDetailFreq;
-    const float det = 0.45 * textureLod(cloudDetailTex, d, cloudNoiseLod(kCloudDetailFreq, filterLen)).r;
+    float det = 0.45 * textureLod(cloudDetailTex, d, cloudNoiseLod(kCloudDetailFreq, filterLen)).r;
+    // Close by, the same noise again at cells of 29, 14 and 7 m, around its own mean.
+    const float nearFreq = kCloudDetailFreq * 4.3;
+    const float nearBy   = 1.0 - smoothstep(6.0, 16.0, filterLen);
+    if (nearBy > 0.0 && shape > 0.5 * det) {
+        det += 0.2 * nearBy * (textureLod(cloudDetailTex, d * 4.3 + 0.71, cloudNoiseLod(nearFreq, filterLen)).r - 0.48);
+    }
     return clamp((shape - det) / max(1.0 - det, 1e-5), 0.0, 1.0) * clouds.density;
 }
 float cloudDensity(vec3 p, float time) {

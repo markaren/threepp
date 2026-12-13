@@ -23,7 +23,8 @@ vec3 cloudEnv(vec3 dir, float lod) {
 // The far-field cloud march. ro/rd = world ray; tSceneMax caps to the nearest
 // opaque surface (depth-aware clipping — a drone above the deck sees clouds
 // BETWEEN it and the ground); pixelAngle = metres one ray of the picture spans per
-// metre of distance; minStep = the shortest stretch (m); jit = the ray's blue noise.
+// metre of distance; minStep = the stretch at
+// 2400 m (a quarter of it close by); jit = the ray's blue noise.
 // Returns vec4(scat, T); outMeanDepth = extinction-weighted mean march
 // distance (for temporal reprojection), outEnd = where the ray leaves the shell.
 // outMeanDepth = -1 when the ray never enters the shell (geometry fully in front):
@@ -69,7 +70,7 @@ vec4 cloudMarch(vec3 ro, vec3 rd, float maxLod, float jit, float tSceneMax, floa
         // the last by the same factor.
         const float from = max(s, 500.0);
         const float pace = from * (pow(max(t1 / from, 1.0), 1.0 / float(STEPS - i)) - 1.0);
-        const float fine = max(minStep * max(1.0, s / 2400.0), pace);
+        const float fine = max(minStep * max(0.25, s / 2400.0), pace);
         // 1400 m per unit of noise: the fBm climbs faster than that in under 1 % of places.
         const float dt = min(max(fine, min(gap * 1400.0, 600.0)), t1 - s);
         const float t  = s + fract(jit + float(i) * 0.6180339887) * dt;
