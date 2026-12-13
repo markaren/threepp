@@ -385,6 +385,9 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   NumPy (composite in linear light, grade, vignette, grain, fades, motion blur
   from sub-frames; needs `warp-lang`): `fx = Post(renderer=renderer)`, then
   after each render `fx.load()`, the passes, and `fx.read()` for the encoder.
+  `threepp.warm` keeps a film's scene built between looks at it: a process builds
+  it once, and each look takes in what you edited since
+  (`python -m threepp.warm serve film.py`, then `... look film.py --stills 2,6`).
   `threepp.lesson` is the experimental explainer-video toolkit (see below).
   `threepp.ground_cover` draws grass and small plants by distance from the
   cameras and sensors (Vulkan): detailed meshes close by, wide plain blades
@@ -434,7 +437,9 @@ run("box", 6.0, setup)      # lesson_out/box.mp4, narrated by Kokoro; --help lis
 stretch (`--from`/`--to`), `--stills`, a contact `--sheet`, the captions as an `--srt`, or
 `--gate DIR`, a record of frames and narration to compare after a refactor. Kokoro reads the
 captions aloud unless `--no-voice`, and where a line outruns its caption the film holds the
-picture until it has been said. A frame loop of your own writes H.264 through `Film`.
+picture until it has been said. A frame loop of your own writes H.264 through `Film`:
+`film.grab(renderer)` after each render, which lets the GPU draw one frame while Python builds
+the next (or `film.write(rgb)`, for a picture you have).
 
 It needs only numpy. The extras add what it imports on first use:
 

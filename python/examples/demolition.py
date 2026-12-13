@@ -408,7 +408,7 @@ if HEADLESS:
         t_step += c1 - c0
         t_draw += time.perf_counter() - c1
         if encoder is not None:
-            encoder.send(renderer.read_pixels())
+            encoder.grab(renderer)
         if pending and state["t"] >= pending[0]:
             path = SHOT if len(SHOT_AT) == 1 else f"{stem}_{saved}{ext}"
             renderer.save_frame(scene, camera, path)

@@ -106,6 +106,29 @@ namespace threepp {
         // hint. For a copy of the scene without overlays use readSceneRGBPixels().
         [[nodiscard]] std::vector<unsigned char> readRGBPixels() override;
 
+        // A frame read back: tightly packed RGB, top-down, as readRGBPixels.
+        struct Pixels {
+            std::vector<unsigned char> rgb;
+            int width  = 0;
+            int height = 0;
+        };
+
+        // Readback one frame behind, as GLRenderer's. A call queues a copy of
+        // the frame just rendered and returns the frame the previous call
+        // queued (empty rgb the first time), so the GPU goes on drawing while
+        // the caller works on the frame before: readRGBPixels() waits for the
+        // GPU instead, and a film loop's CPU and GPU then take turns. The
+        // pictures are the same ones. flushDeferredRGBPixels() returns the
+        // frame still queued, after the last render. Reading with
+        // readRGBPixels() in between is fine; it is not part of the ring.
+        // Overlaps on a headless canvas only: a window's images belong to the
+        // presentation engine between frames, so there the call still waits.
+        // A scene with a foreign writer armed (enableVertexInterop, the soft
+        // body and particle exports) should stay with readRGBPixels(): there
+        // its wait is also what keeps that writer off a frame being drawn.
+        [[nodiscard]] Pixels readRGBPixelsDeferred();
+        [[nodiscard]] Pixels flushDeferredRGBPixels();
+
         // Save that same image to disk (.png/.jpg/.jpeg/.bmp), creating parent
         // dirs as needed. Wraps readRGBPixels(); call after render().
         void writeFramebuffer(const std::filesystem::path& filename) override;

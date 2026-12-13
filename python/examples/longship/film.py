@@ -171,7 +171,7 @@ def main():
                 if n < 0 or n >= end:
                     continue
                 if film and n % every == 0:
-                    film.write(r.read_pixels())
+                    film.grab(r)
                 if a.stills and n in (int(0.2 * end), int(0.4 * end), int(0.6 * end), int(0.8 * end)):
                     Image.fromarray(np.asarray(r.read_pixels())).save(os.path.join(a.out, f"still_{i}_{n:03d}.png"))
             if film:

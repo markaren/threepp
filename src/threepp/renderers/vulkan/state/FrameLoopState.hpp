@@ -196,6 +196,25 @@ namespace threepp::vulkan::impl {
         uint32_t         sceneCaptureBufW_ = 0;
         uint32_t         sceneCaptureBufH_ = 0;
 
+        // ── Pixel readback (readRGBPixels, readRGBPixelsDeferred) ──
+        // One copy of the finished swapchain image to host memory, submitted
+        // behind the frame's own commands with a fence of its own. The deferred
+        // reads take turns at two of them: a call queues the frame just
+        // rendered into one and collects the other, queued the call before, so
+        // the host only ever waits for a frame the GPU has had a whole
+        // iteration to draw. Made on first use, kept until the renderer goes.
+        struct PixelReadback {
+            vulkan::Buffer  staging{};
+            VkCommandBuffer cb    = VK_NULL_HANDLE;
+            VkFence         fence = VK_NULL_HANDLE;
+            uint32_t        width = 0, height = 0;
+            bool            pending = false;// queued and not collected yet
+        };
+        VkCommandPool                readbackPool_ = VK_NULL_HANDLE;
+        PixelReadback                readbackNow_{};
+        std::array<PixelReadback, 2> readbackDeferred_{};
+        uint32_t                     readbackDeferredNext_ = 0;// the one the next deferred call queues into
+
         // ── Frame zero-copy interop (VulkanRenderer::enableFrameInterop) ──
         // One exported TRANSFER_DST buffer per armed (view, channel), filled by
         // a vkCmdCopyImageToBuffer recorded at the frame's record tail. Kept

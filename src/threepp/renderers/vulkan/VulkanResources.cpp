@@ -3,6 +3,7 @@
 #include "threepp/renderers/vulkan/EnvKnob.hpp"
 #include "threepp/renderers/vulkan/DescriptorShadow.hpp"
 #include "threepp/renderers/vulkan/VulkanContext.hpp"// routes vkCreateShaderModule (NoContraction)
+#include "threepp/utils/ThreadPool.hpp"
 
 #include <cstdlib>
 #include <mutex>
@@ -143,6 +144,21 @@ namespace threepp::vulkan {
         if (!registryOn()) return;
         std::lock_guard<std::mutex> lk(registryMutex());
         for (const auto& [a, site] : registry()) fn(a, site);
+    }
+
+    std::vector<unsigned char> rgbFromBgra(const void* bgra, uint32_t width, uint32_t height) {
+        std::vector<unsigned char> rgb(static_cast<size_t>(width) * height * 3);
+        const auto* from = static_cast<const unsigned char*>(bgra);
+        ThreadPool::shared().parallelFor(0, static_cast<int>(height), [&](int y) {
+            const auto* src = from + static_cast<size_t>(y) * width * 4;
+            auto*       dst = rgb.data() + static_cast<size_t>(y) * width * 3;
+            for (uint32_t x = 0; x < width; ++x, src += 4, dst += 3) {
+                dst[0] = src[2];
+                dst[1] = src[1];
+                dst[2] = src[0];
+            }
+        });
+        return rgb;
     }
 
     Buffer createBuffer(VmaAllocator alloc, VkDevice device,

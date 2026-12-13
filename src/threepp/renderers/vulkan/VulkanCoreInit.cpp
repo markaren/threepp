@@ -366,6 +366,7 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
             for (auto& b : geometryDescsBuffers) destroyBuffer(ctx->allocator(), b);
             for (auto& b : materialDescsBuffers) destroyBuffer(ctx->allocator(), b);
             destroyBuffer(ctx->allocator(), sceneCaptureBuf_);
+            destroyPixelReadbacks();
             // Frame-interop exports (enableFrameInterop). Closing the Win32 NT
             // handles here is why teardown must come after the consumer has
             // released its CUDA imports — the documented order.

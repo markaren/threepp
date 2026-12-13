@@ -917,149 +917,37 @@ namespace threepp {
 
         finishOpenFrameForReadback(impl);
 
-        // No frame since the images were made (before the first render(), or
-        // after a resize): they hold nothing, and are not in presentLayout().
-        if (!impl.swapImagesHoldFrame_) {
-            THREEPP_LOG_ONCE(vulkan::kLogFrame, Warn) << "readRGBPixels: no frame has been rendered into the current "
-                                                    "swapchain images (none yet, or a resize since); returning no "
-                                                    "pixels. Call render() first.";
-            return {};
-        }
-
-        const VkExtent2D ext   = ctx->swapchainExtent();
-        const auto       w     = ext.width;
-        const auto       h     = ext.height;
-        const VkDeviceSize bytes = static_cast<VkDeviceSize>(w) * h * 4;
-        if (w == 0 || h == 0) return {};
-
-        // The copy below is only legal when the swapchain was created with
-        // TRANSFER_SRC usage (see VulkanContext::createSwapchain). Universally
-        // available on desktop; fail loudly rather than issue an invalid copy.
-        if (!ctx->swapchainSupportsTransferSrc()) {
-            throw std::runtime_error(
-                    "VulkanRenderer::readRGBPixels: the surface does not support "
-                    "TRANSFER_SRC swapchain usage, so the presented image cannot be "
-                    "copied out on this platform");
-        }
-
         // Wait so the previously presented swapchain image is fully written
         // and stable. Cheap unless the user is hammering render() — they
         // usually aren't between an interactive render() and a readback.
         vkDeviceWaitIdle(ctx->device());
+        impl.queuePixelReadback(impl.readbackNow_);
+        return impl.collectPixelReadback(impl.readbackNow_).rgb;
+    }
 
-        // Allocate a host-visible staging buffer. Reuses the same allocator
-        // pattern the LIDAR scanner uses for its readback path.
-        vulkan::Buffer staging = vulkan::createBuffer(
-                ctx->allocator(), ctx->device(), bytes,
-                VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
-                        VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    VulkanRenderer::Pixels VulkanRenderer::readRGBPixelsDeferred() {
+        auto& impl = *core();
+        auto* ctx  = impl.ctx.get();
+        if (!ctx || ctx->swapchainImages().empty()) return {};
 
-        // One-shot transient command buffer. Doesn't share the main
-        // per-frame command pool because we need to submit + wait
-        // synchronously without disturbing the in-flight frame state.
-        VkCommandPoolCreateInfo cpci{};
-        cpci.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-        cpci.flags            = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-        cpci.queueFamilyIndex = ctx->queueFamilies().graphics;
-        VkCommandPool cpool = VK_NULL_HANDLE;
-        vulkan::check(vkCreateCommandPool(ctx->device(), &cpci, nullptr, &cpool),
-                      "vkCreateCommandPool(readRGBPixels)");
+        finishOpenFrameForReadback(impl);
+        auto& now    = impl.readbackDeferred_[impl.readbackDeferredNext_];
+        auto& before = impl.readbackDeferred_[1u - impl.readbackDeferredNext_];
+        // A headless canvas's images stay ours between frames. A window's have
+        // gone to the presentation engine, which may hand this one back at the
+        // next acquire: there the copy is made while nothing is in flight, as
+        // readRGBPixels makes it, and only its delivery is one frame behind.
+        const bool ours = ctx->presentSuppressed();
+        if (!ours) vkDeviceWaitIdle(ctx->device());
+        if (impl.queuePixelReadback(now)) impl.readbackDeferredNext_ = 1u - impl.readbackDeferredNext_;
+        if (!ours) vkDeviceWaitIdle(ctx->device());
+        return impl.collectPixelReadback(before);
+    }
 
-        VkCommandBufferAllocateInfo cbai{};
-        cbai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        cbai.commandPool        = cpool;
-        cbai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        cbai.commandBufferCount = 1;
-        VkCommandBuffer cb = VK_NULL_HANDLE;
-        vulkan::check(vkAllocateCommandBuffers(ctx->device(), &cbai, &cb),
-                      "vkAllocateCommandBuffers(readRGBPixels)");
-
-        VkCommandBufferBeginInfo bi{};
-        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vulkan::check(vkBeginCommandBuffer(cb, &bi), "vkBeginCommandBuffer(readRGBPixels)");
-
-        const VkImage src = ctx->swapchainImages()[impl.frameImageIndex_];
-
-        // Transition swapchain image PRESENT_SRC → TRANSFER_SRC for the copy.
-        VkImageMemoryBarrier toSrc{};
-        toSrc.sType                       = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        toSrc.oldLayout                   = ctx->presentLayout();
-        toSrc.newLayout                   = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        toSrc.srcAccessMask               = 0;
-        toSrc.dstAccessMask               = VK_ACCESS_TRANSFER_READ_BIT;
-        toSrc.srcQueueFamilyIndex         = VK_QUEUE_FAMILY_IGNORED;
-        toSrc.dstQueueFamilyIndex         = VK_QUEUE_FAMILY_IGNORED;
-        toSrc.image                       = src;
-        toSrc.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        toSrc.subresourceRange.levelCount = 1;
-        toSrc.subresourceRange.layerCount = 1;
-        vkCmdPipelineBarrier(cb,
-                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &toSrc);
-
-        VkBufferImageCopy region{};
-        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        region.imageSubresource.layerCount = 1;
-        region.imageExtent                 = {w, h, 1};
-        vkCmdCopyImageToBuffer(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               staging.handle, 1, &region);
-
-        // Restore PRESENT_SRC layout so the next frame can present this slot.
-        VkImageMemoryBarrier toPresent = toSrc;
-        toPresent.oldLayout            = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        toPresent.newLayout            = ctx->presentLayout();
-        toPresent.srcAccessMask        = VK_ACCESS_TRANSFER_READ_BIT;
-        toPresent.dstAccessMask        = 0;
-        vkCmdPipelineBarrier(cb,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                             0, 0, nullptr, 0, nullptr, 1, &toPresent);
-
-        vulkan::check(vkEndCommandBuffer(cb), "vkEndCommandBuffer(readRGBPixels)");
-
-        VkFenceCreateInfo fci{};
-        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        VkFence fence = VK_NULL_HANDLE;
-        vulkan::check(vkCreateFence(ctx->device(), &fci, nullptr, &fence),
-                      "vkCreateFence(readRGBPixels)");
-
-        VkSubmitInfo si{};
-        si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        si.commandBufferCount = 1;
-        si.pCommandBuffers    = &cb;
-        vulkan::check(vkQueueSubmit(ctx->graphicsQueue(), 1, &si, fence),
-                      "vkQueueSubmit(readRGBPixels)");
-        vulkan::check(vkWaitForFences(ctx->device(), 1, &fence, VK_TRUE, UINT64_MAX),
-                      "vkWaitForFences(readRGBPixels)");
-
-        // Map staging, convert BGRA8_UNORM → RGB8 (Vulkan picks BGRA in
-        // VulkanContext::createSwapchain; the surface format is fixed).
-        std::vector<unsigned char> rgb(static_cast<size_t>(w) * h * 3);
-        void* mapped = nullptr;
-        vulkan::check(vmaMapMemory(ctx->allocator(), staging.alloc, &mapped),
-                      "vmaMapMemory(readRGBPixels)");
-        // Invalidate AFTER mapping: vkInvalidateMappedMemoryRanges requires
-        // the memory to be currently host mapped (ad-hoc-mapped staging — a
-        // persistently-mapped buffer wouldn't care about the ordering).
-        vulkan::invalidateHostReads(ctx->allocator(), staging.alloc, 0, bytes);
-        const auto* bgra = static_cast<const unsigned char*>(mapped);
-        const size_t pixels = static_cast<size_t>(w) * h;
-        for (size_t i = 0; i < pixels; ++i) {
-            rgb[i * 3 + 0] = bgra[i * 4 + 2];// R ← B-channel of source
-            rgb[i * 3 + 1] = bgra[i * 4 + 1];// G ← G
-            rgb[i * 3 + 2] = bgra[i * 4 + 0];// B ← R
-        }
-        vmaUnmapMemory(ctx->allocator(), staging.alloc);
-
-        vkDestroyFence(ctx->device(), fence, nullptr);
-        vkDestroyCommandPool(ctx->device(), cpool, nullptr);
-        vulkan::destroyBuffer(ctx->allocator(), staging);
-
-        return rgb;
+    VulkanRenderer::Pixels VulkanRenderer::flushDeferredRGBPixels() {
+        auto& impl = *core();
+        if (!impl.ctx) return {};
+        return impl.collectPixelReadback(impl.readbackDeferred_[1u - impl.readbackDeferredNext_]);
     }
 
     uint32_t VulkanRenderer::addView(Camera& camera, int width, int height) {
@@ -1139,14 +1027,7 @@ namespace threepp {
         }
         // AFTER mapping — see readRGBPixels for the ordering rationale.
         vulkan::invalidateHostReads(impl.ctx->allocator(), impl.sceneCaptureBuf_.alloc, 0, bytes);
-        const auto* bgra = static_cast<const unsigned char*>(mapped);
-        std::vector<unsigned char> rgb(static_cast<size_t>(w) * h * 3);
-        const size_t pixels = static_cast<size_t>(w) * h;
-        for (size_t i = 0; i < pixels; ++i) {
-            rgb[i * 3 + 0] = bgra[i * 4 + 2];// R ← B
-            rgb[i * 3 + 1] = bgra[i * 4 + 1];// G ← G
-            rgb[i * 3 + 2] = bgra[i * 4 + 0];// B ← R
-        }
+        auto rgb = vulkan::rgbFromBgra(mapped, w, h);
         vmaUnmapMemory(impl.ctx->allocator(), impl.sceneCaptureBuf_.alloc);
         return rgb;
     }

@@ -296,6 +296,56 @@ def test_readback_inside_the_frame_returns_that_frame(vk_canvas, vk_renderer):
     assert _dominant(got["hud"][5, 5]) == "g", f"scene beside the HUD: {got['hud'][5, 5]}"
 
 
+def test_deferred_read_pixels_gives_the_same_frames_one_call_late():
+    """read_pixels(deferred=True) returns the frame the call before queued, without waiting for
+    the one just rendered. The frames are the ones read_pixels() gives, bit for bit: a new
+    renderer each time, a box that turns and the clock set, so every frame is its own."""
+    def frames(read):
+        canvas = tp.Canvas("vk-deferred", width=W, height=H, headless=True, vsync=False)
+        r = tp.VulkanRenderer(canvas, flush_frames=1)
+        scene, cam = make_scene()
+        box = scene.children[0]
+        out = []
+        for i in range(8):
+            box.rotation.y = 0.3 * i
+            r.sim_time = i / 60
+            r.render(scene, cam)
+            out.append(read(r, i))
+        return out, r.flush_pixels(), r.flush_pixels()
+
+    now, nothing, _ = frames(lambda r, i: r.read_pixels())
+    assert nothing is None                      # nothing was queued
+    assert not np.array_equal(now[0], now[-1])  # the box did turn
+    late, last, after = frames(lambda r, i: r.read_pixels(deferred=True))
+    assert late[0] is None and last is not None and after is None
+    for i, (a, b) in enumerate(zip(now, late[1:] + [last])):
+        assert b.shape == (H, W, 3) and b.dtype == np.uint8
+        assert np.array_equal(a, b), f"frame {i}: {np.abs(a.astype(int) - b).max()} levels apart"
+
+    # a read of the frame itself in between leaves the queue alone
+    def both(r, i):
+        a = r.read_pixels(deferred=True)
+        return a, r.read_pixels()
+    pairs, last, _ = frames(both)
+    for a, b, (_, direct) in zip(now, [p[0] for p in pairs[1:]] + [last], pairs):
+        assert np.array_equal(a, b) and np.array_equal(a, direct)
+
+
+def test_a_deferred_frame_outlives_a_resize():
+    """The frame queued before a resize comes back whole, at the size it was drawn at."""
+    canvas = tp.Canvas("vk-deferred-resize", width=W, height=H, headless=True, vsync=False)
+    r = tp.VulkanRenderer(canvas, flush_frames=1)
+    scene, cam = make_scene()
+    r.render(scene, cam)
+    direct = r.read_pixels()
+    assert r.read_pixels(deferred=True) is None
+    r.set_size(W + 80, H + 40)
+    for _ in range(2):                          # the resize is made at the end of the first
+        r.render(scene, cam)
+    assert np.array_equal(r.read_pixels(deferred=True), direct)
+    assert np.array_equal(r.flush_pixels(), r.read_pixels())
+
+
 def test_hud_pass_after_a_readback_is_dropped_with_a_hint(vk_canvas, vk_renderer, capfd):
     """A HUD pass draws onto the frame the scene render opened. After a readback
     that frame is finished, and the pass would open one of its own: the HUD over

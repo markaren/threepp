@@ -14839,6 +14839,10 @@ class VulkanRenderer:
         
         stable_correspondence=True (default) means vertex i is the SAME surface point every frame (a deforming fixed-topology mesh — cloth, a soft body); per-vertex motion vectors then come from the previous frame's positions. Pass False for a producer that RE-TRIANGULATES each frame (a marching-cubes soup: one changed cell shifts every later vertex slot) — that history is noise there, so the mesh reprojects as world-static and the temporal passes (TAA/upscaler, reflection denoiser) stop flickering on the regions that changed.
         """
+    def flush_pixels(self) -> numpy.typing.NDArray[numpy.uint8] | None:
+        """
+        The frame a deferred read_pixels() still has queued, or None.
+        """
     def frame_interop_active(self, view: typing.SupportsInt | typing.SupportsIndex = 0) -> bool:
         """
         Is this view's frame interop still armed? False after an invalidation (a resize, render_scale, ...) tore the exports down — the one way to notice without reading stderr. FrameTensors.stale is this, negated.
@@ -14936,9 +14940,9 @@ class VulkanRenderer:
         """
         World-space unit normals as (H, W, 3) float32, components in [-1, 1] (full precision; read_normals() stays the 8-bit visualisation).
         """
-    def read_pixels(self) -> numpy.typing.NDArray[numpy.uint8]:
+    def read_pixels(self, deferred: bool = False) -> numpy.typing.NDArray[numpy.uint8] | None:
         """
-        Final shaded RGB of the last render as (H, W, 3) uint8.
+        Final shaded RGB of the last render as (H, W, 3) uint8. deferred=True queues the read and returns the frame the previous deferred call queued (None the first time): the same pictures one call late, without waiting for the GPU, which then draws one frame while Python builds the next. flush_pixels() returns the one still queued after the last render. Headless canvases only gain from it.
         """
     def read_scene_pixels(self) -> numpy.typing.NDArray[numpy.uint8]:
         """

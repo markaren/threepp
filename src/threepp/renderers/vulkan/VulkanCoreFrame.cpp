@@ -3029,20 +3029,164 @@ std::vector<unsigned char> VulkanRenderer::Impl::readViewPixelsImpl(uint32_t han
 
             // BGRA8_UNORM → tightly packed RGB8. NO vertical flip: the Vulkan
             // readback is already top-down, exactly like readRGBPixels.
-            std::vector<unsigned char> rgb(static_cast<size_t>(w) * h * 3u);
             void* mapped = nullptr;
             check(vmaMapMemory(ctx->allocator(), v->readbackBuf.alloc, &mapped),
                   "vmaMapMemory(readViewRGBPixels)");
             invalidateHostReads(ctx->allocator(), v->readbackBuf.alloc, 0, bytes);
-            const auto* src = static_cast<const unsigned char*>(mapped);
-            const size_t px = static_cast<size_t>(w) * h;
-            for (size_t i = 0; i < px; ++i) {
-                rgb[i * 3 + 0] = src[i * 4 + 2];
-                rgb[i * 3 + 1] = src[i * 4 + 1];
-                rgb[i * 3 + 2] = src[i * 4 + 0];
-            }
+            auto rgb = vulkan::rgbFromBgra(mapped, w, h);
             vmaUnmapMemory(ctx->allocator(), v->readbackBuf.alloc);
             return rgb;
+        }
+
+bool VulkanRenderer::Impl::queuePixelReadback(PixelReadback& r) {
+            // No frame since the images were made (before the first render(), or
+            // after a resize): they hold nothing, and are not in presentLayout().
+            if (!swapImagesHoldFrame_) {
+                THREEPP_LOG_ONCE(vulkan::kLogFrame, Warn) << "readRGBPixels: no frame has been rendered into the current "
+                                                        "swapchain images (none yet, or a resize since); returning no "
+                                                        "pixels. Call render() first.";
+                return false;
+            }
+            const VkExtent2D ext = ctx->swapchainExtent();
+            if (ext.width == 0 || ext.height == 0) return false;
+            // The copy is only legal when the swapchain was created with
+            // TRANSFER_SRC usage (see VulkanContext::createSwapchain). Universally
+            // available on desktop; fail loudly rather than issue an invalid copy.
+            if (!ctx->swapchainSupportsTransferSrc()) {
+                throw std::runtime_error(
+                        "VulkanRenderer::readRGBPixels: the surface does not support "
+                        "TRANSFER_SRC swapchain usage, so the presented image cannot be "
+                        "copied out on this platform");
+            }
+
+            VkDevice d = ctx->device();
+            if (readbackPool_ == VK_NULL_HANDLE) {
+                VkCommandPoolCreateInfo pci{};
+                pci.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+                pci.flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+                pci.queueFamilyIndex = ctx->queueFamilies().graphics;
+                check(vkCreateCommandPool(d, &pci, nullptr, &readbackPool_), "vkCreateCommandPool(pixel readback)");
+            }
+            if (r.cb == VK_NULL_HANDLE) {
+                VkCommandBufferAllocateInfo ai{};
+                ai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+                ai.commandPool        = readbackPool_;
+                ai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+                ai.commandBufferCount = 1;
+                check(vkAllocateCommandBuffers(d, &ai, &r.cb), "vkAllocateCommandBuffers(pixel readback)");
+            }
+            if (r.fence == VK_NULL_HANDLE) {
+                VkFenceCreateInfo fci{};
+                fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+                check(vkCreateFence(d, &fci, nullptr, &r.fence), "vkCreateFence(pixel readback)");
+            }
+            // A copy nobody collected still owns its command buffer and memory.
+            if (r.pending) {
+                check(vkWaitForFences(d, 1, &r.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences(pixel readback)");
+                r.pending = false;
+            }
+            const VkDeviceSize bytes = static_cast<VkDeviceSize>(ext.width) * ext.height * 4;
+            if (r.staging.size != bytes) {
+                destroyBuffer(ctx->allocator(), r.staging);
+                r.staging = createBuffer(ctx->allocator(), d, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                         VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                         VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
+                                                 VMA_ALLOCATION_CREATE_MAPPED_BIT);
+            }
+            r.width  = ext.width;
+            r.height = ext.height;
+
+            VkCommandBufferBeginInfo bi{};
+            bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            check(vkBeginCommandBuffer(r.cb, &bi), "vkBeginCommandBuffer(pixel readback)");
+
+            const VkImage src = ctx->swapchainImages()[frameImageIndex_];
+            VkImageMemoryBarrier2 toSrc{};
+            toSrc.sType                       = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            toSrc.srcStageMask                = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            toSrc.srcAccessMask               = VK_ACCESS_2_MEMORY_WRITE_BIT;
+            toSrc.dstStageMask                = VK_PIPELINE_STAGE_2_COPY_BIT;
+            toSrc.dstAccessMask               = VK_ACCESS_2_TRANSFER_READ_BIT;
+            toSrc.oldLayout                   = ctx->presentLayout();
+            toSrc.newLayout                   = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            toSrc.srcQueueFamilyIndex         = VK_QUEUE_FAMILY_IGNORED;
+            toSrc.dstQueueFamilyIndex         = VK_QUEUE_FAMILY_IGNORED;
+            toSrc.image                       = src;
+            toSrc.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            toSrc.subresourceRange.levelCount = 1;
+            toSrc.subresourceRange.layerCount = 1;
+            VkDependencyInfo dep{};
+            dep.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            dep.imageMemoryBarrierCount = 1;
+            dep.pImageMemoryBarriers    = &toSrc;
+            vkCmdPipelineBarrier2(r.cb, &dep);
+
+            VkBufferImageCopy region{};
+            region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            region.imageSubresource.layerCount = 1;
+            region.imageExtent                 = {ext.width, ext.height, 1};
+            vkCmdCopyImageToBuffer(r.cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, r.staging.handle, 1, &region);
+
+            // Back to the layout a finished frame's image rests in. The second
+            // scope is every stage, so that the next frame on this image, which
+            // starts from a barrier at kAcquireWaitStages, comes after the copy.
+            VkImageMemoryBarrier2 toRest = toSrc;
+            toRest.srcStageMask          = VK_PIPELINE_STAGE_2_COPY_BIT;
+            toRest.srcAccessMask         = 0;
+            toRest.dstStageMask          = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            toRest.dstAccessMask         = 0;
+            toRest.oldLayout             = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            toRest.newLayout             = ctx->presentLayout();
+            VkBufferMemoryBarrier2 toHost{};
+            toHost.sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+            toHost.srcStageMask        = VK_PIPELINE_STAGE_2_COPY_BIT;
+            toHost.srcAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            toHost.dstStageMask        = VK_PIPELINE_STAGE_2_HOST_BIT;
+            toHost.dstAccessMask       = VK_ACCESS_2_HOST_READ_BIT;
+            toHost.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toHost.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toHost.buffer              = r.staging.handle;
+            toHost.size                = VK_WHOLE_SIZE;
+            dep.pImageMemoryBarriers     = &toRest;
+            dep.bufferMemoryBarrierCount = 1;
+            dep.pBufferMemoryBarriers    = &toHost;
+            vkCmdPipelineBarrier2(r.cb, &dep);
+            check(vkEndCommandBuffer(r.cb), "vkEndCommandBuffer(pixel readback)");
+
+            check(vkResetFences(d, 1, &r.fence), "vkResetFences(pixel readback)");
+            VkSubmitInfo si{};
+            si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.commandBufferCount = 1;
+            si.pCommandBuffers    = &r.cb;
+            check(vkQueueSubmit(ctx->graphicsQueue(), 1, &si, r.fence), "vkQueueSubmit(pixel readback)");
+            r.pending = true;
+            return true;
+        }
+
+VulkanRenderer::Pixels VulkanRenderer::Impl::collectPixelReadback(PixelReadback& r) {
+            VulkanRenderer::Pixels out;
+            if (!r.pending) return out;
+            check(vkWaitForFences(ctx->device(), 1, &r.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences(pixel readback)");
+            r.pending = false;
+            void* mapped = nullptr;
+            check(vmaMapMemory(ctx->allocator(), r.staging.alloc, &mapped), "vmaMapMemory(pixel readback)");
+            invalidateHostReads(ctx->allocator(), r.staging.alloc);
+            out.rgb    = vulkan::rgbFromBgra(mapped, r.width, r.height);
+            out.width  = static_cast<int>(r.width);
+            out.height = static_cast<int>(r.height);
+            vmaUnmapMemory(ctx->allocator(), r.staging.alloc);
+            return out;
+        }
+
+void VulkanRenderer::Impl::destroyPixelReadbacks() {
+            for (auto* r : {&readbackNow_, &readbackDeferred_[0], &readbackDeferred_[1]}) {
+                destroyBuffer(ctx->allocator(), r->staging);
+                if (r->fence) vkDestroyFence(ctx->device(), r->fence, nullptr);
+                *r = {};
+            }
+            if (readbackPool_) vkDestroyCommandPool(ctx->device(), readbackPool_, nullptr);// its buffers go with it
+            readbackPool_ = VK_NULL_HANDLE;
         }
 
 // ── Frame zero-copy interop (Vulkan → CUDA) ─────────────────────────────────
