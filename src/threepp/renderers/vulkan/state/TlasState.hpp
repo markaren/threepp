@@ -85,6 +85,8 @@ namespace threepp::vulkan::impl {
         // carry (a crossfade side, a ray shadow or cutout reclassification),
         // a bit each; consumed by the next fill.
         std::vector<uint32_t> tlasRowDirty_;
+        // The runs of rows [first, end) each chunk of a span's fill rewrote.
+        std::vector<std::vector<std::pair<size_t, size_t>>> tlasChunkRuns_;
         std::vector<uint32_t> tlasSpanOrder_;// the lean fill's span order (stable, then volatile)
 
         uint64_t rayShadowEpochSeen_    = 0;
