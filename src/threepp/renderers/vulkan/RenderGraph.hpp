@@ -141,6 +141,13 @@ namespace threepp::vulkan::rg {
         PassBuilder& use(ImageHandle image, const Access& access,
                          uint32_t baseMip = 0, uint32_t mipCount = 0);
         PassBuilder& use(BufferHandle buffer, const Access& access);
+        // The pass starts on an idle GPU: a full memory barrier (all commands
+        // to all commands) goes ahead of it with its own barriers, so every
+        // command recorded before it has finished. The planned barriers name
+        // only the stages that touch a resource, which orders the accesses and
+        // need not empty the GPU first. For a dispatch that must not share the
+        // GPU with the one ahead of it (the shade, addSceneDispatchPasses).
+        PassBuilder& afterAll();
 
     private:
         friend class RenderGraph;
@@ -207,6 +214,7 @@ namespace threepp::vulkan::rg {
         }
         [[nodiscard]] const std::vector<PlannedBarrier>& entryBarriers() const { return entry_; }
         [[nodiscard]] const std::vector<PlannedBarrier>& exitBarriers() const { return exit_; }
+        [[nodiscard]] bool startsAfterAll(size_t pass) const { return passes_[pass].afterAll; }
         [[nodiscard]] bool hasEntryMemoryBarrier() const { return entryMemory_; }
         [[nodiscard]] bool hasExitMemoryBarrier() const { return exitMemory_; }
         // Aliased images whose uses overlap in pass order — a bug in whatever
@@ -234,6 +242,7 @@ namespace threepp::vulkan::rg {
             ExecuteFn                   execute;
             std::vector<Use>            uses;
             std::vector<PlannedBarrier> barriers;
+            bool                        afterAll = false;// PassBuilder::afterAll
         };
         // Per image mip / per buffer. `readers` are the stages that read since
         // the last write (WAR ordering); `visible` lists (stages, access)

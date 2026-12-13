@@ -446,6 +446,17 @@ namespace threepp {
                 gpuTimings_->end(c, TP_DeferredShade, f);// pathTraceMs = deferred SHADE only
             });
             shade.declare(g, pass, Stage::Shade, f);
+            // The shade starts on an idle GPU. With the planned barriers alone
+            // (compute to compute, on the images RTAO wrote) NVIDIA's driver
+            // stops, some seconds into a run and in about two runs of three,
+            // letting the RTAO dispatch finish before the shade starts, and a
+            // shade that starts beside it runs at little over half its speed
+            // from then on: 1.15 -> 2.05 ms at 1072x603 on an RTX 5080 (driver
+            // 621.47), the frame 3.26 -> 4.11 ms, board power 35 W down. The
+            // RTAO dispatch itself is 0.04 ms, and the half-res fog march
+            // between the two changes nothing. One full barrier here and both
+            // states cost the same. python/scripts/shade_age.py shows it.
+            pass.afterAll();
         }
         // Consumed: this frame's shade started every temporal path fresh
         // (dispatch B below reuses shadeParams, flag included). From the next
@@ -467,6 +478,7 @@ namespace threepp {
                 gpuTimings_->end(c, TP_ShadeB, f);
             });
             shade.declare(g, pass, Stage::Shade, f);
+            pass.afterAll();// as dispatch A: not beside the dispatch ahead of it
         }
         // Filter the demodulated lighting channels (GI SVGF + shadow ratio,
         // reflection gloss reconstruction) and composite them into sceneHdr:
