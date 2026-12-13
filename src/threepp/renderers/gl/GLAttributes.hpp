@@ -21,6 +21,9 @@ namespace threepp::gl {
 
         Buffer get(BufferAttribute* attribute) const;
 
+        // Whether the attribute has a buffer; get() throws where it has none.
+        [[nodiscard]] bool has(BufferAttribute& attribute) const;
+
         void remove(BufferAttribute* attribute);
 
         // By the id of an attribute that may be gone already (see keyOf).

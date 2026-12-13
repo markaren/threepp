@@ -103,6 +103,11 @@ Buffer GLAttributes::get(BufferAttribute* attribute) const {
     return buffers_.at(attribute ? keyOf(*attribute) : 0);
 }
 
+bool GLAttributes::has(BufferAttribute& attribute) const {
+
+    return buffers_.contains(keyOf(attribute));
+}
+
 void GLAttributes::remove(BufferAttribute* attribute) {
 
     remove(keyOf(*attribute));
