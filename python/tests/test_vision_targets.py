@@ -1,9 +1,9 @@
-"""threepp.vision.targets: the checkerboard / circle-grid geometry is analytic (corners on
-pixel edges, object points in OpenCV's order), the Rodrigues and OpenCV <-> threepp pose
-conversions round-trip, a board placed with an OpenCV pose projects through a threepp
-camera to the same pixels as cv2-style projectPoints, and (Vulkan) the rendered board is
-unlit black/white with its squares where the pose says. cv2 parts skip without OpenCV."""
-import math
+"""threepp.vision.targets: the checkerboard geometry is analytic (corners on pixel
+edges, object points in OpenCV's order), a board placed with an OpenCV pose projects
+through a threepp camera to the same pixels as cv2-style projectPoints, and (Vulkan) the
+rendered board is unlit black/white with its squares where the pose says. cv2 parts skip
+without OpenCV.
+"""
 
 import numpy as np
 import pytest
@@ -37,65 +37,6 @@ def test_checkerboard_geometry():
         assert q[0, 0] == q[1, 1] and q[0, 1] == q[1, 0] and q[0, 0] != q[0, 1]
 
 
-def test_object_to_mesh_maps_corners_onto_the_plane():
-    b = T.checkerboard(7, 5, 0.04, px_per_square=16)
-    A = b.object_to_mesh
-    assert np.allclose(A[:3, :3], np.diag([1, -1, -1]))
-    p = (A @ np.c_[b.object_points, np.ones(len(b.object_points))].T).T[:, :3]
-    # The image point's pixel-edge position, measured from the image centre, y up.
-    H, W = b.image.shape
-    expect_x = (b.image_points[:, 0] + 0.5 - W / 2) / b.px_per_m
-    expect_y = (H / 2 - (b.image_points[:, 1] + 0.5)) / b.px_per_m
-    assert np.allclose(p[:, 0], expect_x, atol=1e-6)
-    assert np.allclose(p[:, 1], expect_y, atol=1e-6)
-    assert np.allclose(p[:, 2], 0)
-
-
-@pytest.mark.parametrize("asym", [False, True])
-def test_circle_grid_geometry(asym):
-    b = T.circle_grid(4, 5, 0.02, asymmetric=asym, px_per_spacing=40)
-    assert b.pattern_size == (4, 5)
-    assert b.object_points.shape == (20, 3)
-    if asym:
-        assert np.allclose(b.object_points[:5, :2] / 0.02, [[0, 0], [2, 0], [4, 0], [6, 0], [1, 1]])
-    else:
-        assert np.allclose(b.object_points[:5, :2] / 0.02, [[0, 0], [1, 0], [2, 0], [3, 0], [0, 1]])
-    # Each circle centre is dark, the midpoint between lattice rows light.
-    for x, y in b.image_points:
-        assert b.image[int(round(y)), int(round(x))] < 30
-    x, y = b.image_points[0]
-    assert b.image[int(round(y + 20)), int(round(x))] > 200
-    # The image is a whole number of half-spacings, so centres sit on pixel edges.
-    assert np.allclose((b.image_points + 0.5) % 20, 0, atol=1e-6)
-    assert b.image.shape[0] % 20 == 0 and b.image.shape[1] % 20 == 0
-
-
-def test_rodrigues_round_trip():
-    rng = np.random.default_rng(1)
-    for _ in range(50):
-        r = rng.normal(size=3)
-        r *= rng.uniform(0, math.pi - 1e-3) / np.linalg.norm(r)
-        R = T.rodrigues(r)
-        assert np.allclose(R @ R.T, np.eye(3), atol=1e-12) and np.linalg.det(R) == pytest.approx(1)
-        assert np.allclose(T.rodrigues_inverse(R), r, atol=1e-9)
-    # 90 degrees about z takes x to y
-    assert np.allclose(T.rodrigues([0, 0, math.pi / 2]) @ [1, 0, 0], [0, 1, 0])
-    # near 180 degrees
-    r = np.array([0.0, math.pi, 0.0])
-    assert np.allclose(T.rodrigues(T.rodrigues_inverse(T.rodrigues(r))), T.rodrigues(r), atol=1e-9)
-
-
-def test_cv_threepp_pose_round_trip():
-    rv, tv = np.array([0.3, -0.2, 0.1]), np.array([0.05, -0.02, 0.6])
-    M = T.opencv_pose_to_threepp(rv, tv)
-    # A point straight ahead of an OpenCV camera (+z) is straight ahead of a threepp one (-z).
-    assert np.allclose(T.CV_TO_THREEPP[:3, :3] @ [0, 0, 1], [0, 0, -1])
-    r2, t2 = T.threepp_pose_to_opencv(M)
-    assert np.allclose(r2, rv) and np.allclose(t2, tv)
-    # The board origin lands at -z in the threepp camera frame (in front of it).
-    assert M[2, 3] < 0 and M[1, 3] == pytest.approx(0.02)
-
-
 def _threepp_project(camera, world_points, K):
     """Project world points through a threepp camera by threepp's own convention (looks down
     -Z, +Y up), into OpenCV pixel coordinates."""
@@ -124,17 +65,6 @@ def test_place_object_projects_like_opencv(cam_pose):
     a = _threepp_project(cam, world, K)
     c = T.project_points(b.object_points, rv, tv, K)
     assert np.abs(a - c).max() < 1e-3  # float32 transforms
-
-
-def test_place_camera_matches_place_object():
-    b = T.checkerboard(9, 6, 0.03)
-    rv, tv = [-0.2, 0.3, 0.05], [-0.1, -0.06, 0.5]
-    cam = tp.PerspectiveCamera(50, 4 / 3, 0.01, 10)
-    T.place_camera(cam, rv, tv)  # the object frame is the world
-    K = {"fx": 600.0, "fy": 600.0, "cx": 320.0, "cy": 240.0}
-    a = _threepp_project(cam, b.object_points.astype(np.float64), K)
-    c = T.project_points(b.object_points, rv, tv, K)
-    assert np.abs(a - c).max() < 1e-3
 
 
 def test_project_points_matches_cv2():

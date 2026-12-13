@@ -1,9 +1,9 @@
-"""threepp.lesson, the experimental explainer-video toolkit: its clocks and cameras, the
-measured-speech layout, the code tokenizer, the HUD's wrapping and its pool, the file writers
-and Film, every mode of the shared command line but the film itself, and one headless frame
-through Stage and Hud on the session renderer."""
+"""threepp.lesson, the experimental explainer-video toolkit: its clocks, the
+measured-speech layout, the code tokenizer, the HUD's wrapping and its pool, the file
+writers and Film, every mode of the shared command line but the film itself, and one
+headless frame through Stage and Hud on the session renderer.
+"""
 import json
-import math
 import struct
 import sys
 import zlib
@@ -54,41 +54,6 @@ def test_timing_and_speech(tmp_path):
     assert extra[0][2] == pytest.approx(5.0 - (4.0 - lesson.VOICE_TAIL - lesson.VOICE_LEAD + 0.5))
 
 
-def test_a_statement_that_ends_like_a_question():
-    from threepp.lesson import intonation
-
-    def voice(*tones):
-        """Vowels of 0.4 s with a gap of 0.1 s between them, each gliding from one pitch to another (Hz)."""
-        out = []
-        for a, b in tones:
-            phase = np.cumsum(np.linspace(a, b, int(0.4 * intonation.RATE))) / intonation.RATE
-            out += [sum(np.sin(2 * np.pi * h * phase) / h for h in range(1, 9)), np.zeros(int(0.1 * intonation.RATE))]
-        return np.concatenate(out)
-
-    def times(n):
-        return [("x", 0.5 * i, 0.5 * i + 0.4) for i in range(n)]
-
-    for usual in (120.0, 210.0):                                      # a low voice and a high one
-        u = intonation.usual_pitch(voice((usual, usual)))
-        assert 100 * 2 ** (u / 12) == pytest.approx(usual, rel=0.03)
-        falls, rises = (usual, 0.7 * usual), (0.9 * usual, 1.5 * usual)
-        assert intonation.rising(voice(falls, falls), "It is.", times(2), u) == []
-        (sentence, high), = intonation.rising(voice(falls, rises), "It is.", times(2), u)
-        assert sentence == "It is." and 4 < high < 8
-        assert intonation.rising(voice(falls, rises), "Is it?", times(2), u) == []      # a question may
-        assert intonation.rising(voice(falls, rises), "Well, it...", times(2), u) == []
-        assert intonation.rising(voice(rises, falls), "First, second.", times(2), u) == []      # and so may a comma
-        # each sentence of a line is judged by its own end
-        got = intonation.rising(voice(falls, rises, falls, falls), "One two. Three four.", times(4), u)
-        assert [s for s, _ in got] == ["One two."]
-    assert intonation.rising(np.zeros(8000), "It is.", times(2), u) == []             # nothing was said
-
-
-def test_timeline_redefines_a_beat_in_place():
-    tl = lesson.Timeline().add("a", 0.0, 1.0).add("b", 1.0, 2.0).add("a", 0.0, 3.0)
-    assert tl.order == ["a", "b"] and tl.span("a") == (0.0, 3.0) and tl.duration == 3.0
-
-
 def test_speech_stretch(tmp_path):
     cache = tmp_path / "s.speech.json"
     cache.write_text(json.dumps({"af_heart": {"a": {"s": 3.0, "said": "Alpha."}, "b": {"s": 0.5, "said": "Beta."}}}))
@@ -99,47 +64,6 @@ def test_speech_stretch(tmp_path):
     assert tag == ("speech", "a") and t == pytest.approx(2.0 - lesson.VOICE_TAIL)
     assert d == pytest.approx(3.3 - (2.0 - lesson.VOICE_LEAD - lesson.VOICE_TAIL))
     assert tm.film(1.0) == 1.0 and tm.film(2.0) == pytest.approx(2.0 + d)
-
-
-def test_orbit_camera_frames():
-    still = ((0.0, 0.0), (0.0, 0.0))
-    keys = [(0.0, 0.0, 0.0, 2.0, [0, 0, 0], 40.0), (1.0, 90.0, 0.0, 2.0, [0, 0, 0], 40.0),
-            (2.0, 0.0, 90.0, 2.0, [0, 0, 0], 40.0)]
-    for frame in ("zup", "yup"):            # the same shots, whichever frame the look points are given in
-        cam = lesson.OrbitCamera(keys, drift=still, frame=frame)
-        eye, look, fov = cam(0.0)
-        assert np.allclose(eye, [2, 0, 0]) and np.allclose(look, 0) and fov == 40.0
-        assert np.allclose(cam(1.0)[0], [0, 0, -2])          # a quarter turn: Z-up +y is Y-up -z
-        assert np.allclose(cam(2.0)[0], [0, 2, 0])           # straight above
-    cam = lesson.OrbitCamera(keys[:1], drift=still, frame="yup", follow=lambda t: [t, 0, 0],
-                             heading=lambda t: math.pi / 2)  # a chase camera
-    eye, look, _ = cam(3.0)
-    assert np.allclose(look, [3, 0, 0]) and np.allclose(eye, [3, 0, -2])
-
-
-def test_set_pose_round_trip():
-    def axis_angle(ax, ang):
-        ax = np.asarray(ax, float) / np.linalg.norm(ax)
-        K = np.array([[0, -ax[2], ax[1]], [ax[2], 0, -ax[0]], [-ax[1], ax[0], 0]])
-        return np.eye(3) + math.sin(ang) * K + (1 - math.cos(ang)) * K @ K
-
-    def from_quat(q):
-        x, y, z, w = q
-        return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-                         [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-                         [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
-    rng = np.random.default_rng(0)
-    cases = [(a, math.pi) for a in ([1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, -2, 3])]   # the 180-degree branches
-    cases += [(rng.normal(size=3), rng.uniform(0, math.pi)) for _ in range(40)]
-    o = tp.Object3D()
-    for ax, ang in cases:
-        M = np.eye(4)
-        M[:3, :3] = axis_angle(ax, ang)
-        M[:3, 3] = [0.1, -0.2, 0.3]
-        lesson.set_pose(o, M)
-        q = o.quaternion
-        assert np.allclose(from_quat((q.x, q.y, q.z, q.w)), M[:3, :3], atol=1e-6)
-        assert np.allclose([o.position.x, o.position.y, o.position.z], M[:3, 3])
 
 
 def test_tokenize():

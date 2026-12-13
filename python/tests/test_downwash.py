@@ -1,16 +1,10 @@
-"""The rotor downwash (tp.Downwash, renderer.downwash): one test per consumer.
+"""The rotor downwash (tp.Downwash, renderer.downwash): the API, the CPU warp, and
+particles: a Renderer-owned emitter's cloud is blown out of a hollow under the jet (its
+pixels leave the disc under the axis).
 
-The API and the CPU warp run on every build; the render checks need the Vulkan
-backend and a GPU, and skip without them, as test_vulkan.py does.
-
-* water: a flat MeshStandardMaterial with ripples = 1 under a hovering jet takes
-  concentric rings on its G-buffer normal (read back as world normals): tilted
-  along the radius, not across it, and flat with ripples = 0 or no downwash.
-* grass: a ring of blades round the jet leans out from its axis (seen from the
-  side, the blades' pixels spread from the centre column) and stands again when
-  it leaves, though the field's distance gate has frozen it.
-* particles: a Renderer-owned emitter's cloud is blown out of a hollow under
-  the jet (its pixels leave the disc under the axis).
+The API and the CPU warp run on every build; the render check needs the Vulkan backend
+and a GPU, and skips without them, as test_vulkan.py does. What the jet does to water
+and grass is tests/renderers/VulkanDownwash_test.cpp's.
 """
 import math
 
@@ -120,113 +114,6 @@ def _step(r, scene, cam, t, frames=3):
     for i in range(frames):
         r.sim_time = t + i / 60.0
         r.render(scene, cam)
-
-
-def test_water_rings_on_the_gbuffer_normal():
-    canvas, r = _renderer()
-    scene = tp.Scene()
-    scene.add(tp.DirectionalLight(tp.Color(1, 1, 1), 2.0))
-    water = tp.MeshStandardMaterial()
-    water.color = tp.Color(0.02, 0.03, 0.03)
-    water.roughness = 0.04
-    plane = tp.Mesh(tp.PlaneGeometry(12, 12), water)
-    plane.rotation.x = -math.pi / 2
-    scene.add(plane)
-    cam = _top_camera(4.0)
-    dw = tp.Downwash()
-    dw.add_jet(tp.Vector3(0, 1.5, 0))
-
-    def normals():
-        _step(r, scene, cam, 2.0)
-        return r.read_normals_float(scene, cam)
-
-    flat = normals()                       # no downwash
-    r.downwash = dw
-    off = normals()                        # a downwash, ripples 0
-    water.ripples = 1.0
-    water.needs_update()                   # a material edit after its first render
-    on = normals()
-    r.downwash = None
-    back = normals()
-
-    def tilt(n):
-        return np.hypot(n[..., 0], n[..., 2])
-
-    assert tilt(flat).max() < 0.02 and tilt(off).max() < 0.02 and tilt(back).max() < 0.02
-    # the rings: a band round the axis between the jet's peak and a few metres out
-    ys, xs = np.mgrid[0:on.shape[0], 0:on.shape[1]]
-    cx, cy = on.shape[1] / 2, on.shape[0] / 2
-    rr = np.hypot(xs - cx, ys - cy)
-    band = (rr > 0.10 * on.shape[0]) & (rr < 0.45 * on.shape[0])
-    t = tilt(on)[band]
-    assert np.percentile(t, 90) > 0.05, f"the rings tilt the normal (90th pct {np.percentile(t, 90):.3f})"
-    # along the radius, not across it: the tilt's radial share dominates
-    ux, uy = (xs - cx) / np.maximum(rr, 1), (ys - cy) / np.maximum(rr, 1)
-    # image y runs down = world +z for this camera (looking down -y, up = -z)
-    radial = np.abs(on[..., 0] * ux + on[..., 2] * uy)[band]
-    strong = t > 0.03
-    assert strong.sum() > 100
-    assert np.median(radial[strong] / t[strong]) > 0.9, "the rings are concentric"
-
-
-def _ring_of_blades(n_blades=240, r_in=0.4, r_out=3.0, h=0.6, w=0.03):
-    rng = np.random.default_rng(1)
-    pos, hf, idx = [], [], []
-    for i in range(n_blades):
-        a = rng.uniform(0, 2 * math.pi)
-        rr = math.sqrt(rng.uniform(r_in ** 2, r_out ** 2))
-        x, z = rr * math.cos(a), rr * math.sin(a)
-        # a blade facing the axis, two triangles in a vertical plane across the radius
-        tx, tz = -math.sin(a) * w, math.cos(a) * w
-        b = len(pos)
-        for s in range(5):
-            f = s / 4
-            pos += [(x - tx, f * h, z - tz), (x + tx, f * h, z + tz)]
-            hf += [f, f]
-        for s in range(4):
-            a0 = b + 2 * s
-            idx += [a0, a0 + 1, a0 + 3, a0, a0 + 3, a0 + 2]
-    g = tp.BufferGeometry()
-    g.set_attribute("position", np.array(pos, np.float32).reshape(-1, 3))
-    g.set_attribute("heightFrac", np.array(hf, np.float32).reshape(-1, 1))
-    g.set_index(np.array(idx, np.uint32))
-    g.compute_vertex_normals()
-    return g
-
-
-def test_grass_leans_out_from_the_jet_and_stands_again():
-    canvas, r = _renderer()
-    scene = tp.Scene()
-    scene.add(tp.DirectionalLight(tp.Color(1, 1, 1), 2.0))
-    scene.add(tp.AmbientLight(tp.Color(1, 1, 1), 0.5))
-    mat = tp.MeshStandardMaterial()
-    mat.color = tp.Color(0.2, 0.5, 0.1)
-    mat.side = tp.Side.Double
-    grass = tp.GrassMesh(_ring_of_blades(), mat)
-    grass.wind_strength = 0.0
-    grass.max_anim_distance = 0.01    # frozen by the gate: only a jet near it wakes it
-    scene.add(grass)
-    # from the side: blades leaning out from the axis spread away from the centre column
-    cam = tp.PerspectiveCamera(50, W / H, 0.1, 100)
-    cam.position.set(0, 0.5, 6.0)
-    cam.look_at(0, 0.15, 0)
-
-    def spread():
-        _step(r, scene, cam, 1.0)
-        ids = r.read_instance_ids(scene, cam)
-        ys, xs = np.nonzero(ids)
-        return float(np.abs(xs + 0.5 - ids.shape[1] / 2).mean()), len(xs)
-
-    still, n0 = spread()
-    dw = tp.Downwash()
-    dw.add_jet(tp.Vector3(0, 1.2, 0))
-    r.downwash = dw
-    bent, n1 = spread()
-    dw.clear()
-    back, n2 = spread()
-    assert n0 > 500 and n1 > 500
-    assert bent > still * 1.03, f"the blades lean out ({still:.1f} -> {bent:.1f} px)"
-    assert back == pytest.approx(still, rel=0.02), "and stand again once the jet is gone"
 
 
 def test_particles_are_blown_out_of_a_hollow():

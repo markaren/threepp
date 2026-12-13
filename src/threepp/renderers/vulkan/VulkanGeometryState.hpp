@@ -872,7 +872,7 @@ namespace threepp::vulkan::impl {
         // lidar.rchit), so a bit that is wrong there is vertices fetched at
         // fused or halved indices, far out of bounds in the first case (a
         // device loss, and no validation message). Glow-only sat on that bit
-        // until 2026-10-09 (VulkanEmissiveCastsLight_test).
+        // until 2026-10-09.
         //
         // Bits 9..31 (kGeomFlagMaterialMask) are the entry's record in the
         // material table (Impl::matTable_): every shader that reads a

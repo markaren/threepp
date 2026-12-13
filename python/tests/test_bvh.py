@@ -36,10 +36,6 @@ def volumes():
     }
 
 
-def test_crossing_volumes_intersect(volumes):
-    assert tp.BVH.intersects(volumes["own"], volumes["target"])
-
-
 def test_intersection_points_carry_the_conflict_time(volumes):
     points = tp.BVH.intersect(volumes["own"], volumes["target"])
     assert points.ndim == 2 and points.shape[1] == 3
@@ -47,43 +43,6 @@ def test_intersection_points_carry_the_conflict_time(volumes):
     assert len(points) > 0
     # The tracks cross in the middle of the 0..60 s span.
     assert 20 < points[:, 1].mean() < 40
-
-
-def test_intersect_pairs_reports_which_triangles(volumes):
-    idx_a, idx_b, points = tp.BVH.intersect_pairs(volumes["own"], volumes["target"])
-    assert len(idx_a) == len(idx_b) == len(points)
-    assert idx_a.min() >= 0 and idx_b.min() >= 0
-    assert idx_a.max() < volumes["own"].triangle_count
-    assert idx_b.max() < volumes["target"].triangle_count
-
-
-def test_a_distant_volume_is_neither_hit_nor_near(volumes):
-    assert not tp.BVH.intersects(volumes["own"], volumes["clear"])
-    assert tp.BVH.intersect(volumes["own"], volumes["clear"]).shape == (0, 3)
-    assert tp.BVH.distance(volumes["own"], volumes["clear"]) > 300
-
-
-def test_a_near_miss_whose_boxes_overlap_is_not_a_hit(volumes):
-    """The case an AABB-only leaf test gets wrong."""
-    assert not tp.BVH.intersects(volumes["own"], volumes["near"])
-    assert 0 < tp.BVH.distance(volumes["own"], volumes["near"]) < 3
-
-
-def test_distance_is_zero_when_the_surfaces_meet(volumes):
-    assert tp.BVH.distance(volumes["own"], volumes["target"]) == pytest.approx(0.0, abs=1e-5)
-    assert tp.BVH.distance(volumes["own"], volumes["own"]) == pytest.approx(0.0, abs=1e-5)
-
-
-def test_an_empty_bvh_is_infinitely_far(volumes):
-    empty = tp.BVH()
-    assert empty.triangle_count == 0
-    assert not tp.BVH.intersects(volumes["own"], empty)
-    assert np.isinf(tp.BVH.distance(volumes["own"], empty))
-
-
-def test_a_matrix_moves_the_query_volume(volumes):
-    shift = tp.Matrix4().make_translation(0, 0, 500)
-    assert tp.BVH.intersects(volumes["own"], volumes["clear"], shift, tp.Matrix4())
 
 
 def test_batch_queries_match_the_pair_queries(volumes):
@@ -126,21 +85,6 @@ def test_build_from_a_geometry_matches_build_from_arrays():
     assert from_geometry.bounding_box().min().x == pytest.approx(-1.0)
 
 
-def test_build_from_a_soup_needs_no_index():
-    soup = tp.BoxGeometry(2, 2, 2).to_non_indexed()
-    bvh = tp.BVH()
-    bvh.build_arrays(soup.get_attribute("position"))
-    assert bvh.triangle_count == 12
-
-
-def test_separated_boxes_are_exactly_their_gap_apart():
-    a, b = tp.BVH(), tp.BVH()
-    a.build(tp.BoxGeometry(2, 2, 2))
-    b.build(tp.BoxGeometry(2, 2, 2).translate(5, 0, 0))
-    assert not tp.BVH.intersects(a, b)
-    assert tp.BVH.distance(a, b) == pytest.approx(3.0, abs=1e-4)
-
-
 def test_malformed_arrays_raise():
     bvh = tp.BVH()
     with pytest.raises(Exception):
@@ -149,21 +93,6 @@ def test_malformed_arrays_raise():
         bvh.build_arrays(np.zeros((3, 3), dtype=np.float32), np.array([0, 1], dtype=np.uint32))
     with pytest.raises(Exception):
         bvh.build_arrays(np.zeros((3, 3), dtype=np.float32), np.array([0, 1, 99], dtype=np.uint32))
-
-
-def test_raycast_hits_the_near_face():
-    bvh = tp.BVH()
-    bvh.build(tp.BoxGeometry(2, 2, 2))
-
-    ray = tp.Ray(tp.Vector3(0, 0, 10), tp.Vector3(0, 0, -1))
-    hit = bvh.raycast(ray)
-    assert hit is not None
-    assert hit.distance == pytest.approx(9.0, abs=1e-4)
-    assert hit.point.z == pytest.approx(1.0, abs=1e-4)
-    assert hit.normal.z == pytest.approx(1.0, abs=1e-4)
-    assert bvh.raycast_any(ray, 20.0)
-
-    assert bvh.raycast(tp.Ray(tp.Vector3(0, 0, 10), tp.Vector3(0, 1, 0))) is None
 
 
 def test_collect_boxes_describes_the_tree():

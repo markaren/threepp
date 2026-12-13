@@ -1,8 +1,7 @@
 // GLSensorCamera_test — GLRenderer's image-space camera model (cameraIntrinsics,
 // lens distortion + overscan, vignetting, lateral chromatic aberration, sensor
 // noise), the GL port of the Vulkan renderer's sensor pass, checked against the
-// same closed forms the Vulkan tests use (VulkanIntrinsicsPixelCentre_test,
-// VulkanSensorRealism_test):
+// same closed forms VulkanSensorRealism_test uses:
 //
 //   * off is off: defaults, and every effect configured but disabled, leave the
 //     frame byte-identical; after a frame with effects on, a frame with them off

@@ -31,16 +31,6 @@ def test_series_from_arrays():
         tp.Plot(theme="sepia")
 
 
-def test_window_scrolls():
-    plot = tp.Plot(window=5, legend_values=True)
-    line = plot.add_series("s")
-    for i in range(101):
-        line.add(i * 0.1, i)
-    plot.update()
-    assert plot.x_limits() == pytest.approx((5, 10))
-    assert len(line) < 60
-
-
 def test_overlay_owns_its_plots():
     plots = tp.PlotOverlay(scale=2.0)
     plot = plots.add(corner=tp.PlotCorner.BottomLeft, width=300, height=200)

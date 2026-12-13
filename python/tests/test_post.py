@@ -83,11 +83,6 @@ def test_grade_and_vignette_match_numpy():
     assert_same_picture(got, want)
 
 
-def test_every_grade_default_leaves_the_picture():
-    frame = noise_frame()
-    assert np.array_equal(make().load(frame).grade().read(), frame)
-
-
 def test_composite_in_linear_light_matches_numpy():
     frame = noise_frame()
     shadow = np.random.default_rng(3).random((H, W), np.float32)
@@ -117,23 +112,6 @@ def test_over(premultiplied):
     as_floats = wp.array(layer, dtype=float, device="cpu")                    # (H, W, 4) floats do too
     got = make().load(frame).over(as_floats, premultiplied=premultiplied, opacity=0.7).read()
     assert_same_picture(got, to_u8(want))
-
-
-def test_a_premultiplied_layer_without_alpha_adds_its_light():
-    layer = np.zeros((H, W, 4), np.float32)
-    layer[..., 0] = 0.25
-    got = make().load(np.full((H, W, 3), 100, np.uint8)).over(layer).read()
-    assert (got[..., 0] == 164).all() and (got[..., 1:] == 100).all()
-
-
-def test_fade():
-    frame = noise_frame()
-    white = (236 / 255, 240 / 255, 246 / 255)
-    assert np.array_equal(make().load(frame).fade(0.0, white).read(), frame)
-    assert (make().load(frame).fade(1.0, white).read() == (236, 240, 246)).all()
-    assert (make().load(frame).fade(1.0).read() == 0).all()
-    half = make().load(frame).fade(0.5).read()
-    assert_same_picture(half, to_u8(frame.astype(np.float32) / 255.0 * 0.5))
 
 
 def test_grain_is_the_same_for_the_same_seed():

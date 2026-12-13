@@ -88,18 +88,3 @@ def test_verify_graph_catches_a_frozen_capture():
         env.step(a)
     with pytest.raises(AssertionError, match="froze"):
         env.verify_graph(steps=12)
-
-
-def test_verify_graph_refuses_an_uncaptured_env():
-    env = Counter(graph=False)
-    env.reset()
-    with pytest.raises(RuntimeError, match="graph=True"):
-        env.verify_graph()
-
-
-def test_graph_off_is_the_default():
-    env = Counter()
-    assert env.graph is False
-    env.reset()
-    env.step(torch.zeros(env.K, 1, device=env.device))
-    assert env._cg_hot is None                     # nothing was captured

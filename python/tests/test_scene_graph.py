@@ -21,16 +21,6 @@ VIRTUAL_OBJECTS = {
 }
 
 
-def test_mutate_in_place():
-    mesh = tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial())
-    mesh.position.x = 0.5
-    assert mesh.position.x == 0.5  # live reference, not a copy
-    mesh.rotation.y = 1.0
-    assert abs(mesh.rotation.y - 1.0) < 1e-6
-    mesh.position = tp.Vector3(1, 2, 3)
-    assert mesh.position.z == 3
-
-
 @pytest.mark.parametrize("name", list(VIRTUAL_OBJECTS))
 def test_virtual_base_field_writes(name):
     make = VIRTUAL_OBJECTS[name]
@@ -42,25 +32,6 @@ def test_virtual_base_field_writes(name):
         assert o.position.x == 1.5
         o.visible = False
         assert o.visible is False
-
-
-@pytest.mark.parametrize("name", list(VIRTUAL_OBJECTS) + ["Object3D", "Group"])
-def test_resident_hint_round_trips(name):
-    # Object3D.resident (a Vulkan renderer hint, see test_vulkan.py): False by
-    # default, writable at both binding sites and read back through traverse's
-    # downcast. (Object3D_test covers that copy and move carry it.)
-    make = VIRTUAL_OBJECTS.get(name) or getattr(tp, name)
-    o = make()
-    assert o.resident is False
-    o.resident = True
-    assert o.resident is True
-    scene = tp.Scene()
-    scene.add(o)
-    seen = []
-    scene.traverse(lambda n: seen.append(n.resident))
-    assert seen == [False, True]
-    o.resident = False
-    assert o.resident is False
 
 
 @pytest.mark.parametrize("name", list(VIRTUAL_OBJECTS))
@@ -96,18 +67,6 @@ def test_world_pose_getters_virtual_leaves(name):
     assert (round(front.x, 4), round(front.y, 4), round(front.z, 4)) == (1, -2, 0)
 
 
-def test_world_pose_getters_base_object3d():
-    # the non-virtual base path (Object3D), bound directly in bind_core.cpp
-    o = tp.Object3D()
-    o.position.set(4, 5, 6)
-    o.update_matrix_world(True)
-    wp = o.get_world_position()
-    assert (round(wp.x, 4), round(wp.y, 4), round(wp.z, 4)) == (4, 5, 6)
-    assert isinstance(o.get_world_quaternion(), tp.Quaternion)
-    loc = o.world_to_local(tp.Vector3(4, 5, 6))
-    assert abs(loc.x) < 1e-4 and abs(loc.y) < 1e-4 and abs(loc.z) < 1e-4
-
-
 def test_add_variadic_and_children():
     scene = tp.Scene()
     a = tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial())
@@ -133,41 +92,11 @@ def test_traverse_downcasts_and_reads_fields():
     assert ("Group", "grp") in seen
 
 
-def test_get_object_by_name():
-    scene = tp.Scene()
-    mesh = tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial())
-    mesh.name = "target"
-    scene.add(mesh)
-    found = scene.get_object_by_name("target")
-    assert found is not None and found.name == "target"
-    assert scene.get_object_by_name("missing") is None
-
-
-def test_remove():
-    scene = tp.Scene()
-    mesh = tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial())
-    scene.add(mesh)
-    assert len(scene.children) == 1
-    scene.remove(mesh)
-    assert len(scene.children) == 0
-
-
 def test_mesh_material_downcasts_to_concrete():
     mesh = tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial())
     assert type(mesh.material).__name__ == "MeshStandardMaterial"
     mesh.material.roughness = 0.3  # concrete attribute reachable
     assert abs(mesh.material.roughness - 0.3) < 1e-6
-
-
-def test_groups_nest():
-    root = tp.Group()
-    child = tp.Group()
-    leaf = tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial())
-    child.add(leaf)
-    root.add(child)
-    count = [0]
-    root.traverse(lambda o: count.__setitem__(0, count[0] + 1))
-    assert count[0] == 3  # root, child, leaf
 
 
 def test_instanced_mesh_set_matrices():

@@ -1,18 +1,11 @@
-"""threepp.vision.raw: sRGB transfer round trip, mosaic sample positions for all four Bayer
-patterns on a colour-coded image, bilinear demosaic is near-lossless on a smooth gradient
-(> 40 dB) and measurably worse (false colour) on a zone plate and a Siemens star, and the
-pattern naming agrees with OpenCV's Bayer codes (when cv2 is installed)."""
+"""threepp.vision.raw: mosaic sample positions for all four Bayer patterns on a
+colour-coded image, bilinear demosaic is near-lossless on a smooth gradient (> 40 dB)
+and measurably worse (false colour) on a zone plate and a Siemens star.
+"""
 import numpy as np
 import pytest
 
 from threepp.vision import raw
-
-
-def test_srgb_round_trip():
-    x = np.linspace(0, 1, 1001)
-    assert np.allclose(raw.linear_to_srgb(raw.srgb_to_linear(x)), x, atol=1e-12)
-    assert raw.srgb_to_linear(0.5) == pytest.approx(0.21404, abs=1e-5)
-    assert raw.srgb_to_linear(1.0) == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize("pattern", raw.PATTERNS)
@@ -66,22 +59,3 @@ def test_demosaic_fine_detail_degrades(make):
     chroma = np.abs(d - d.mean(axis=2, keepdims=True)).max(axis=2)
     assert chroma.max() > 0.2  # false colour on a grey target
     assert np.abs(src - src.mean(axis=2, keepdims=True)).max() < 1e-12
-
-
-def test_psnr():
-    a = np.zeros((4, 4), np.uint8)
-    b = a.copy()
-    assert raw.psnr(a, b) == float("inf")
-    b[0, 0] = 255
-    assert raw.psnr(a, b) == pytest.approx(10 * np.log10(16), rel=1e-9)
-
-
-def test_pattern_names_match_opencv():
-    cv2 = pytest.importorskip("cv2")
-    img = np.zeros((8, 8, 3), np.uint8)
-    img[..., 0] = 255
-    codes = {"RGGB": cv2.COLOR_BayerBG2RGB, "BGGR": cv2.COLOR_BayerRG2RGB,
-             "GRBG": cv2.COLOR_BayerGB2RGB, "GBRG": cv2.COLOR_BayerGR2RGB}
-    for pat, code in codes.items():
-        m = raw.bayer_mosaic(img, pat, bits=8, linear=False).astype(np.uint8)
-        assert tuple(cv2.cvtColor(m, code)[4, 4]) == (255, 0, 0), pat

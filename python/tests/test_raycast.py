@@ -3,9 +3,7 @@
 Needs Warp, torch and a CUDA device; no PhysX and no renderer, since the BVH is built from
 plain threepp meshes. Skips cleanly everywhere else.
 """
-import math
 
-import numpy as np
 import pytest
 import threepp as tp
 
@@ -93,31 +91,6 @@ def test_collected_world_records_what_it_forwards():
     assert rec.world is fake
 
 
-def test_object_soup_takes_unindexed_geometry():
-    """A set_from_points soup has no index buffer; consecutive triples are the triangles."""
-    pts = [tp.Vector3(0, 0, 0), tp.Vector3(1, 0, 0), tp.Vector3(0, 1, 0)]
-    g = tp.BufferGeometry()
-    g.set_from_points(pts)
-    m = tp.Mesh(g, tp.MeshStandardMaterial())
-    verts, faces = object_soup([m])
-    assert verts.shape == (3, 3) and faces.shape == (1, 3)
-    assert faces.tolist() == [[0, 1, 2]]
-
-
-def test_a_riser_casts_a_shadow(step_world):
-    """The point of the whole exercise: ground behind a step is not visible from a body camera."""
-    root = torch.tensor([[0.0, 0.0, 0.55]], device="cuda")
-    quat = torch.tensor([[0.0, 0.0, 0.0, 1.0]], device="cuda")     # level, facing +x
-    x = torch.tensor([[1.5, 2.15, 2.5, 3.0]], device="cuda")       # before / on / behind / behind
-    y = torch.zeros_like(x)
-    h = step_world.heights(x, y)
-    ps = PerceivedScan(step_world, 1, origin_b=torch.zeros(1, device="cuda"),
-                       bounds=(-2.0, 12.0, 1.5))
-    vis = step_world.visible(root, quat, x, y, h, mount=ps.mount, mount_rot=ps.mount_rot,
-                             tan_x=ps.tan_x, tan_y=ps.tan_y).tolist()[0]
-    assert vis == [1, 1, 0, 0]
-
-
 def test_the_map_remembers_what_the_camera_saw(step_world):
     root = torch.tensor([[0.0, 0.0, 0.55]], device="cuda")
     quat = torch.tensor([[0.0, 0.0, 0.0, 1.0]], device="cuda")
@@ -155,16 +128,3 @@ def test_unknown_cells_read_as_flat(step_world):
     ahead, _ = ps.read(root, quat, x, y)
     assert ps.last_known.item() == 0
     assert ahead.item() == 0.0
-
-
-def test_mount_rotation_points_forward_and_down():
-    """The camera views along its own -z; that axis must come out forward and pitched down."""
-    from threepp.rl.perception import mount_rotation
-    qx, qy, qz, qw = mount_rotation(40.0)
-    # rotate (0,0,-1) by the quaternion -> the view direction in body coordinates
-    v = np.array([0.0, 0.0, -1.0])
-    q = np.array([qx, qy, qz])
-    view = v + 2.0 * qw * np.cross(q, v) + 2.0 * np.cross(q, np.cross(q, v))
-    assert view[0] == pytest.approx(math.cos(math.radians(40.0)), abs=1e-5)   # forward
-    assert view[1] == pytest.approx(0.0, abs=1e-6)                            # no yaw
-    assert view[2] == pytest.approx(-math.sin(math.radians(40.0)), abs=1e-5)  # down

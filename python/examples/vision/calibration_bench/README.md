@@ -24,8 +24,8 @@ edges let `cornerSubPix` place a corner, which 4x coverage steps degrade: Vulkan
 and FSR off and 4x MSAA gives the same 0.23 px, and an anisotropic filter on the board
 texture changes nothing (0.247 px). Vulkan keeps a small constant offset of about (+0.07,
 -0.05) px in this bench, also with DLSS off ((+0.069, -0.048) px); GL shows none and the
-unjittered ball test (`VulkanIntrinsicsPixelCentre_test`, which places balls through the
-same K) shows none, so it sits in how Vulkan resolves these frames, not in the camera
+unjittered ball test (balls placed through the same K and read back as centroids) showed
+none, so it sits in how Vulkan resolves these frames, not in the camera
 model. Not traced further.
 
 Step 2, in any Python with numpy + OpenCV (no threepp needed):

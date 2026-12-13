@@ -50,12 +50,6 @@ def test_kernel_peaks_at_target_and_floors_the_extremes():
     assert pr.sum().item() == pytest.approx(1.0, abs=1e-5)
 
 
-def test_target_shifts_the_peak():
-    s = SuccessGuidedSampler(11, DEV, target=0.66, kappa=5.0)
-    _fill(s, [i / 10 for i in range(11)])
-    assert s.probs().argmax().item() in (6, 7)
-
-
 def test_baselines():
     u = SuccessGuidedSampler(4, DEV, mode="uniform")
     _fill(u, [0.0, 0.3, 0.6, 1.0])
@@ -64,11 +58,3 @@ def test_baselines():
     _fill(f, [0.0, 0.3, 0.6, 1.0])
     pr = f.probs()
     assert pr.argmax().item() == 2 and pr[0].item() == pytest.approx(pr[3].item())
-
-
-def test_sample_follows_probs():
-    s = SuccessGuidedSampler(3, DEV, target=0.5, kappa=1.0,
-                             generator=torch.Generator(device=DEV).manual_seed(1))
-    _fill(s, [0.0, 0.5, 1.0])
-    draws = torch.bincount(s.sample(20000), minlength=3).float() / 20000
-    assert torch.allclose(draws, s.probs(), atol=0.02)

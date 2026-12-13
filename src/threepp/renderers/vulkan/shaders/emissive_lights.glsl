@@ -76,7 +76,7 @@
 // it misses on 1 sample in 3 as grain the filter does not take out (rg_ab's room:
 // its 3 m panel of Le 18 on the roughness-0.25 gold sphere, y = 7.7, when the
 // ramp ended at y = 3), so the ramp runs from 75 % of samples hitting to 89 %;
-// below it the strata keep the light. (The floor of VulkanEmitterSpecular_test
+// below it the strata keep the light. (A roughness-0.22 floor under a glowing knot
 // is clean from y = 40 up, 8 % misses; a ramp to y = 96 brought its strata
 // blobs back on the near floor.) The strata keep the rest
 // (emissiveSpecNEE), and the reflection hit scales the emitter it hit by the

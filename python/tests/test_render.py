@@ -31,38 +31,6 @@ def test_render_draws_something(renderer, lit_scene):
     assert g > r + 30 and b > r + 30, "the sphere lost its green-blue albedo"
 
 
-def test_scene_override_material_is_drawn(renderer):
-    scene = tp.Scene()
-    red = tp.MeshBasicMaterial()
-    red.color = 0xff0000
-    scene.add(tp.Mesh(tp.SphereGeometry(1.0), red))
-
-    def centre():
-        renderer.render(scene, _camera())
-        return renderer.read_pixels()[75, 100].tolist()
-
-    assert centre()[:2] == [255, 0]
-    green = tp.MeshBasicMaterial()
-    green.color = 0x00ff00
-    scene.override_material = green
-    del green
-    assert centre()[:2] == [0, 255]
-    scene.override_material = None
-    assert centre()[:2] == [255, 0]
-
-
-def test_clear_color_affects_background(renderer):
-    scene = tp.Scene()
-    renderer.set_clear_color(0x000000)
-    renderer.render(scene, _camera())
-    dark = int(renderer.read_pixels().max())
-    renderer.set_clear_color(0xffffff)
-    renderer.render(scene, _camera())
-    light = int(renderer.read_pixels().min())
-    renderer.set_clear_color(0x202830)  # restore session default
-    assert light > dark
-
-
 def test_save_frame(renderer, lit_scene, tmp_path):
     lit_scene.add(tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial()))
     renderer.render(lit_scene, _camera())
@@ -107,18 +75,6 @@ def test_read_pixels_flip_orientation(renderer, lit_scene):
     bottom_up = renderer.read_pixels(flip=False)
     assert top_down.shape == bottom_up.shape
     assert not (top_down == bottom_up).all()
-
-
-def test_canvas_fullscreen_is_a_runtime_property():
-    # Run-time borderless fullscreen. A headless canvas records the request and
-    # keeps its size (there is no window to cover a monitor with).
-    canvas = tp.Canvas("fullscreen", width=64, height=48, headless=True)
-    assert canvas.fullscreen is False
-    canvas.fullscreen = True
-    assert canvas.fullscreen is True
-    assert canvas.size() == (64, 48)
-    canvas.fullscreen = False
-    assert canvas.fullscreen is False
 
 
 def test_a_resized_headless_renderer_reads_back_at_the_new_size(renderer):

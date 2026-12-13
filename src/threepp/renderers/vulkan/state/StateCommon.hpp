@@ -170,8 +170,7 @@ namespace threepp::vulkan::impl {
             // upload copies each range, so an overlap with an older one is
             // harmless). Until 2026-10-15 a mark below the last range only
             // raised its end and was lost: an edit to an earlier entry the frame
-            // after an edit to a later one never showed (VulkanInstanceColor_test,
-            // phase 3).
+            // after an edit to a later one never showed.
             void mark(uint32_t first, uint32_t count = 1) {
                 if (whole || count == 0) return;
                 const uint32_t last = first + count;

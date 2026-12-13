@@ -5854,10 +5854,7 @@ void VulkanRenderer::Impl::collectSplatClouds(Object3D& scene, Camera& camera) {
             // splatDepthAovAllocated(). So a scene where this latch HAD fired
             // and the stamp WAS occluding overlays still reported "splat_depth:
             // not allocated", which reads as "the latch never fired". Fixed at
-            // both gates; SplatOverlayOcclusion_probe measures the occlusion
-            // itself (pixels, not a flag) and covers the LOD / submit-ranges
-            // cloud, a secondary view, and the overlay arriving frames after
-            // the cloud.
+            // both gates.
             if (!splatOverlayDepth_ && !lastVisibleSplats_.empty() && sceneHasOverlayContent()) {
                 splatOverlayDepth_ = true;
                 primaryView().rasterGbufs[0].width = 0;// force the image rebuild

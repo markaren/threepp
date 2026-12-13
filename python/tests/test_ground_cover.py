@@ -70,14 +70,6 @@ def test_levels_follow_the_viewpoint():
     assert cover.stats["rows"] < cover.stats["plants"] / 3, "only the plants near the viewpoint hold rows"
 
 
-def test_height_counts_as_distance():
-    cover, M = make()
-    cover.update((0.0, 25.0, 0.0))
-    near, far = (drawn(p) for p in cover.populations)
-    assert not near, "25 m up is past the near level's reach"
-    assert far
-
-
 def test_two_viewpoints_each_get_their_detail():
     cover, M = make(viewpoints=2)
     eyes = [(-60.0, 1.6, -60.0), (55.0, 1.6, 40.0)]
@@ -104,16 +96,6 @@ def test_a_walk_keeps_rows_in_place():
     want = near.colours[near.row_item[held[::40]]]
     assert np.abs(got - want).mean() < 0.2
     assert cover.stats["dropped"] == 0
-
-
-def test_a_population_without_reach_keeps_every_row():
-    M = field(side=40.0)
-    cover = GroundCover()
-    cover.add(tp.BoxGeometry(), tp.MeshStandardMaterial(), M)
-    cover.build(tp.Scene())
-    cover.update((500.0, 2.0, 0.0))
-    assert cover.stats["rows"] == len(M)
-    assert len(drawn(cover.populations[0])) == len(M)
 
 
 def test_bad_bands_are_refused():

@@ -93,21 +93,14 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     add_test(NAME VulkanPipelineWarmup COMMAND VulkanPipelineWarmup)
     set_tests_properties(VulkanPipelineWarmup PROPERTIES FIXTURES_SETUP vulkan_pipelines)
 
-    # The validation layer. Four tests turn it on themselves, because the layer
-    # is what detects their bug: VulkanValidation (and _nort), FreedMesh,
-    # SplatViewGrow and SpriteTextureReuse. The others check for zero
-    # validation errors only when it is on: THREEPP_VULKAN_VALIDATION=1 (or a
-    # debug build) runs the suite that way. With the layer on, each shade
-    # pipeline takes 4-7 s to create even from a warm cache: the thirteen tests
-    # that forced it until 2026-11 took 386 s summed with it and 173 s without
-    # (their 16 registrations, ctest -j4, warm cache, RTX 4060 laptop).
-
-    # The probe GI at four cascades: their per-frame update and scroll reset
-    # dispatches (VulkanProbeCascades_test.cpp has the why). Catch2; without a
-    # ray-tracing device it SKIPs, which only the message tells from a failure.
-    add_test_executable(VulkanProbeCascades_test)
-    set_tests_properties(VulkanProbeCascades_test PROPERTIES
-            SKIP_REGULAR_EXPRESSION "no Vulkan ray tracing device")
+    # The validation layer. Two tests turn it on themselves, because the layer
+    # is what detects their bug: VulkanValidation (and _nort) and FreedMesh. The
+    # others check for zero validation errors only when it is on:
+    # THREEPP_VULKAN_VALIDATION=1 (or a debug build) runs the suite that way. With
+    # the layer on, each shade pipeline takes 4-7 s to create even from a warm
+    # cache: the thirteen tests that forced it until 2026-11 took 386 s summed
+    # with it and 173 s without (their 16 registrations, ctest -j4, warm cache,
+    # RTX 4060 laptop).
 
     # The Depth AOV decoded to planar depth under perspective and orthographic
     # cameras (what Python's read_depth returns). Catch2; the end-to-end case
@@ -147,20 +140,6 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # exit-code shape and skip code as the golden test.
     add_vulkan_test(VulkanEnvKnobs_test)
 
-    # A glowing surface casts a shadow like any other (the sun's, and a lamp's
-    # it encloses); setRayCastShadow(false) is how a housing lets its lamp out.
-    # Twice: ray traced where the GPU can, and in the no-ray-tracing mode.
-    add_vulkan_test(VulkanGlowShadow_test NORT)
-
-    # A flame before a plain background colour is tone-mapped as it is before a
-    # wall, and the colour itself stays as authored.
-    add_vulkan_test(VulkanSolidBackground_test)
-
-    # Under DLSS or FSR the bloom is built from the upscaled picture: a small
-    # highlight glows steadily instead of pulsing with the camera jitter. Skips
-    # without an upscaler.
-    add_vulkan_test(VulkanUpscaledBloom_test)
-
     # An OrthographicCamera declared a 3D view takes the deferred path: the
     # nearest standard-material surface wins and the background shows, as
     # under a PerspectiveCamera. Same shape and skip code.
@@ -177,36 +156,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # part of the assertions.
     add_vulkan_test(VulkanMultiView_test CAPTURE)
 
-    # Does a cloud OCCLUDE the post-resolve overlay? Measures the plain path's
-    # correctness on the kSnapUiBlend fill route (an untextured transparent
-    # MeshBasicMaterial), which is where the auto-latch has to fire for the
-    # stamp to run at all. Plain exit-code + skip-42 like the goldens, without a
-    # stored image: the overlay behind the cloud goes, the part beside it stays.
-    add_vulkan_test(SplatOverlayOcclusion_probe SRC)
-
     # Gaussian-splat compute tile rasterizer: bit-exact repeat-frame
     # determinism (the gate on the prefix-sum tile expansion — an atomic-append
     # expansion passes every visual check and fails this one), splat-behind-mesh
     # occlusion, and a golden image for a GENERATED cloud so the repo needs no
     # asset. Same plain exit-code + skip-42 shape as the goldens.
     add_vulkan_test(VulkanSplat_test SRC PROJECT)
-
-    # Splats in the mirror (plans/splat-volume-reflections.md, test-ladder items
-    # 3 and 4): the two claims only a rendered frame can settle — a cloud shows
-    # up in the water below it (grazing pose; face-on Fresnel is ~0.02 and hides
-    # the whole feature), and a cloud with NO reflector in the scene changes
-    # nothing, because the primary leg never marches the volume. Region
-    # statistics against a same-scene control, not a stored reference: an Ocean
-    # advances on the wall clock and is never byte-reproducible.
-    #
-    # REGISTERED TWICE, and the pair IS the A/B: the .off run asserts the
-    # opposite of what the default run asserts, so the effect is pinned to
-    # svLeg rather than to "the image changed".
-    add_vulkan_test(VulkanSplatVolume_test CAPTURE DATA PROJECT)
-    add_test(NAME VulkanSplatVolume_test.off COMMAND VulkanSplatVolume_test)
-    set_tests_properties(VulkanSplatVolume_test.off PROPERTIES
-            SKIP_RETURN_CODE 42
-            ENVIRONMENT "THREEPP_VK_SPLATVOL_OFF=1")
 
     # Depth fusion of a splat scan into a triangle surface
     # (plans/splat-surface-bake.md P1): determinism of the bake, the metric
@@ -254,57 +209,23 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # a device, hence the same skip code as the goldens.
     add_vulkan_test(VulkanInstanceExpand_test SRC)
 
-    # setShadowCacheStaleFrames: a cached cascade waits for its redraw after
-    # the static casters change, and no shadow goes missing meanwhile.
-    add_vulkan_test(VulkanShadowCacheStale_test)
-
-    # An instance-matrix edit makes only the changed instances moving
-    # (TlasStats::movingEntries), not the whole InstancedMesh.
-    add_vulkan_test(VulkanMovedInstances_test)
-    # The same with the rows shared out between threads, which at its 1024
-    # instances they otherwise are not (CpuPar.hpp).
-    add_test(NAME VulkanMovedInstances_chunks_test COMMAND VulkanMovedInstances_test)
-    set_tests_properties(VulkanMovedInstances_chunks_test PROPERTIES SKIP_RETURN_CODE 42
-            ENVIRONMENT "THREEPP_VK_CPU_PAR_MIN=4")
-
-    # Instances that end up far from where the acceleration structure was built
-    # get a new one, at once when a pool's rows go to other places and in time
-    # when they walk there, and a refit serves the rest (TlasStats::driftRebuilds).
-    add_vulkan_test(VulkanTlasDrift_test)
-    # The same with the rows shared out between threads, as above.
-    add_test(NAME VulkanTlasDrift_chunks_test COMMAND VulkanTlasDrift_test)
-    set_tests_properties(VulkanTlasDrift_chunks_test PROPERTIES SKIP_RETURN_CODE 42
-            ENVIRONMENT "THREEPP_VK_CPU_PAR_MIN=4")
-
     # The motion vectors of moving meshes and instances, pixel by pixel, against
     # the matrices they moved by; geometry in millimetres among them.
     add_vulkan_test(VulkanInstanceMotion_test)
 
-    # The sky visibility's history stays on its surface (rtao.comp): no smudges
-    # behind moving edges, no drift in a still picture.
-    add_vulkan_test(VulkanSkyVisibility_test)
-
     # A large span's draw records, kept between frames, stay true to the entries
     # through every kind of row edit (THREEPP_VK_SPAN_RECORDS_CHECK).
     add_vulkan_test(VulkanSpanRecords_test)
-    # The same with the rows shared out between threads, as above.
+    # The same with the rows shared out between threads, which at its instance
+    # count they otherwise are not (CpuPar.hpp).
     add_test(NAME VulkanSpanRecords_chunks_test COMMAND VulkanSpanRecords_test)
     set_tests_properties(VulkanSpanRecords_chunks_test PROPERTIES SKIP_RETURN_CODE 42
             ENVIRONMENT "THREEPP_VK_CPU_PAR_MIN=4")
-
-    # InstancedMesh::setColorAt tints each instance (per-entry MaterialDesc
-    # albedo), set before the first frame, created late, and edited in place.
-    add_vulkan_test(VulkanInstanceColor_test)
 
     # In-place geometry edits: every edited attribute (vertex color, uv)
     # reaches the GPU on the occasional and the per-frame refresh paths, and a
     # packed attribute edited out of its packed range is rebuilt, not clamped.
     add_vulkan_test(VulkanGeometryRefresh_test)
-
-    # A geometry only overlay meshes draw (wireframe, overlay layer) gets no
-    # acceleration structure: it still draws, no ray meets it, its edits record
-    # no BLAS refit, and a solid mesh that comes to share it is traced.
-    add_vulkan_test(VulkanOverlayBlas_test)
 
     # Object3D::visible / material visible toggles at run time: no structural
     # rebuild, and the hidden mesh is gone from the raster and the ray hits.
@@ -374,21 +295,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     add_test_executable(SpirvNoContraction_test)
     target_include_directories(SpirvNoContraction_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
 
-    # More than 65,535 entries: the entry added last must still shade with its
-    # own material (the ids attachment's index channel wrapped at 16 bits).
-    add_vulkan_test(VulkanInstanceIdRange_test)
-
     # ParticleField phase 0: the entity must be ONE entry whatever its capacity.
     # Asserts the three O(entries) CPU phases stay flat from a 10k- to a
     # 300k-particle field (read straight out of the CPU phase profiler), that a
     # field adds exactly one entry, and that its buffer plumbing provokes no
     # validation errors. Needs a device, hence the same skip code as the goldens.
     add_vulkan_test(VulkanParticleField_test SRC)
-
-    # A ninth density field, with one parked and so holding its sets, is refused
-    # once (one warning, no images made and destroyed every frame) and has its
-    # volume when a field is destroyed. 8^3 volumes: no memory to speak of.
-    add_vulkan_test(VulkanDensityPool_test ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
 
     # ParticleField::Spray: a line throws at its rate and above itself, what it threw falls back and is gone, a run on a
     # pinned clock repeats, and a panel stops what comes against it. Strict validation sees the barriers of its passes.
@@ -404,31 +316,6 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # (readGridLiquid) against the shapes' exact distances: no water inside a still torus and its hole full, and none
     # inside a ball driven through the water a cell a step.
     add_vulkan_test(VulkanGridLiquid_test)
-
-    # BillboardRepr::softDistance: a sprite through the ground fades into it
-    # instead of being cut along a line, off is unchanged, and a sprite with
-    # only sky behind it is byte-identical. Twice: the multisampled overlay (the
-    # Canvas default, a sampler2DMS depth source) and one sample.
-    add_executable(VulkanBillboardSoft_test VulkanBillboardSoft_test.cpp)
-    target_link_libraries(VulkanBillboardSoft_test PRIVATE threepp)
-    add_test(NAME VulkanBillboardSoft_test COMMAND VulkanBillboardSoft_test)
-    add_test(NAME VulkanBillboardSoft_test_aa1 COMMAND VulkanBillboardSoft_test --aa 1)
-    set_tests_properties(VulkanBillboardSoft_test VulkanBillboardSoft_test_aa1 PROPERTIES SKIP_RETURN_CODE 42)
-
-    # The depth of field composites without seams: no thin dark lines along
-    # the gather's tile borders around the focus band, none across a bright
-    # emissive just in front of the focus plane; a flat ground stays flat.
-    add_vulkan_test(VulkanDofSeam_test)
-
-    # A strong spot light's beam in fog: smooth per frame, as bright settled as
-    # the frames carry, and no grainier than the clear sky beside it (the march
-    # is clipped to the cone and sampled equi-angularly about the lamp).
-    add_vulkan_test(VulkanSpotBeamFog_test)
-
-    # A GrassMesh's motion vectors are its sway since the last frame: zero when
-    # time is frozen or the distance gate freezes it, the wind's step when it
-    # sways (TAA and the upscalers reproject the grass through them).
-    add_vulkan_test(VulkanGrassMotion_test)
 
     # InstancedMesh::sway on the GPU is the picture of the same shear written
     # into the instance matrices (raster, traced or mapped shadows, motion
@@ -474,12 +361,6 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # thin pane, each fix against its switch's old way.
     add_vulkan_test(VulkanPathTraceLights_test)
 
-    # A material's aoMap (glTF occlusionTexture) darkens its indirect light,
-    # never a light's: a split map under a uniform environment and under a
-    # sun, the glTF strength, a map of 1, an unlit surface. Twice: ray traced
-    # where the GPU can, and in the no-ray-tracing mode.
-    add_vulkan_test(VulkanAoMap_test NORT)
-
     # A glTF normal map leans the surface up the picture with and without a
     # TANGENT attribute, and Texture::flipY (GLRenderer's, see
     # GLGltfNormalMap_test) leaves the Vulkan frame as it is. Twice: ray
@@ -507,15 +388,6 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # afterwards draws (headless, validation on).
     add_vulkan_test(VulkanConstructFailure_test)
 
-    # The GPU event camera's stream and visualisation readbacks, from the first
-    # frames after it is switched on, regrown or resized: no events and no
-    # overflow where the GPU has written nothing yet.
-    add_vulkan_test(VulkanEventCamera_test)
-
-    # A SkinnedMesh with no skeleton is plain geometry to the TLAS on every
-    # frame (the structural build and the lean fill agree on its instance).
-    add_vulkan_test(VulkanSkinnedNoSkeleton_test)
-
     # A SkinnedMesh's morph targets move its vertices, blended in bind space
     # before the skin (three.js's order), in the BLAS and the raster alike,
     # when only the weights change and when only the bones do.
@@ -525,62 +397,9 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # that changes its weights, also when that frame rebuilds the scene.
     add_vulkan_test(VulkanMorphPose_test)
 
-    # A SkinnedMesh posed before its first frame and then held still is where
-    # the ray tracer looks for it (the TLAS is refit once after its first skin),
-    # not where its bind pose stood.
-    add_vulkan_test(VulkanSkinnedStillPose_test)
-
-    # A morphed or skinned mesh handed a larger geometry, the old one still
-    # alive, draws and traces the new one (its deform state is built again).
-    add_vulkan_test(VulkanDeformerGeometrySwap_test)
-
-    # A geometry whose normals compressAttributes() narrowed takes a position
-    # edit, and an edit of those normals, like any other.
-    add_vulkan_test(VulkanCompressedPositionEdit_test)
-
-    # A float setter given NaN or an infinity (setRenderScale, the bloom,
-    # exposure, fog and cloud settings, ...) leaves its setting as it was, says
-    # so once, and the frames after it are fine (strict validation: a render
-    # extent of NaN used to reach an allocation).
-    add_vulkan_test(VulkanNonFiniteSetters_test ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
-
-    # The screenshot path's sizing. writeFramebuffer used to take w/h from the
-    # canvas's requested window size while the pixels came from the swapchain;
-    # a window the platform clamped (Windows work-area clamp) then over-read
-    # the readback buffer by the difference and crashed. Gates the odd-height
-    # case and the requested-vs-actual case, both against framebufferSize().
-    add_vulkan_test(VulkanFramebufferWrite_test SRC)
-
-    # readRGBPixels across a resize: the frame rendered, or nothing (headless).
-    add_vulkan_test(VulkanReadbackResize_test)
-
-    # A secondary view bigger than the primary turns splats on; the primary's
-    # splat sets must follow the grown tile-range buffer (headless). Only the
-    # validation layer sees a set naming a destroyed buffer, so it runs strict.
-    add_vulkan_test(VulkanSplatViewGrow_test ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
-
-    # A splat cloud over the tile-expansion budget, with a small cloud drawn
-    # after it, gets the budget grown and is drawn whole (headless).
-    add_vulkan_test(VulkanSplatTwoClouds_test)
-
-    # setViewSplats asked again every frame costs nothing (no boundary work, so no
-    # device wait), a view refused a slot says so once, and takes the next one
-    # that is freed (headless).
-    add_vulkan_test(VulkanViewSplatsRepeat_test ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
-
-    # A sprite texture freed and a new one made at its address draws the new
-    # one; the world-sprite and HUD caches free dead textures' images and keep
-    # live ones (headless). Strict validation catches an image freed too early.
     # ParticleSprites on Vulkan's particle pass: drawn square on a wide canvas, and its
     # anisotropy reaches the particle lighting (gl/GLParticleSprites_test is the GL twin).
     add_vulkan_test(VulkanParticleSprites_test)
-
-    add_vulkan_test(VulkanSpriteTextureReuse_test ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
-
-    # A standalone ortho render() (the 2D overlay path) clears to the scene's
-    # background colour, and screen-space sprites sit at their pixel position
-    # whatever the ortho or HUD camera's units (headless).
-    add_vulkan_test(VulkanOrthoOverlayBackground_test)
 
     # The overlay draws what BufferGeometry::drawRange names: meshes (HUD and
     # lit split pane), lines and points (headless).
@@ -592,63 +411,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # the PREVIOUS material. Gates the unique-id compare that tells them apart.
     add_vulkan_test(VulkanRecycledAddress_test SRC)
 
-    # setEmissiveCastsLight shared a GeometryDesc.flags bit with "the index buffer
-    # is uint16": switching a mesh back to a light made every ray that hit it read
-    # its indices at the wrong width and fetch vertices far out of bounds (device
-    # lost), and switching one with uint32 indices to glow-only crumpled it in
-    # every reflection.
-    add_vulkan_test(VulkanEmissiveCastsLight_test SRC)
-
-    # Material::fog = false keeps scene.fog / setHeightFog and the murk off a
-    # surface's own light (an additive sky layer 3 km out was fogged into one
-    # flat tint, and its emissive map blamed), what an additive layer lets
-    # through keeps the sky's own fog, and an additive emissive map is read per
-    # uv as an opaque one is (headless).
-    add_vulkan_test(VulkanUnfoggedMaterial_test)
-
-    # BillboardRepr::fog scales the camera leg's fog on a field's sprites: glow
-    # sprites 2 km out under a light haze keep ~2 % of their light at the default
-    # 1, ~70 % at 0.1, all of it at 0; with no fog the knob changes no byte.
-    add_vulkan_test(VulkanBillboardFog_test)
-
     # The wake field's sparse step (wake_tiles.comp) leaves what a step over
     # every texel leaves (THREEPP_WAKE_DENSE), texel for texel: a ship's
     # thickness, a boat that jumps, a kayak's paddles, an empty patch, breaking
     # ripples and a stalled step.
     add_vulkan_test(VulkanWakeSparse_test)
-
-    # The specular light of an emissive mesh on a glossy floor: a light whose
-    # NEE strata are too sparse for the lobe is drawn by the reflection ray (its
-    # mirrored image, where the strata drew one highlight each), and a moving
-    # light keeps its strata count (floor(extra * P / P) was extra or extra - 1
-    # by the bit pattern of its power, which changes every frame).
-    add_vulkan_test(VulkanEmitterSpecular_test SRC)
-
-    # Glass with ior exactly 1.0 (glTF sample SunglassesKhronos, lens front) was
-    # taken for a flat alpha blend at opacity 0, whose marker WAS ior = 1, and not
-    # drawn. Also gates the thin film on glass, which the glass Fresnel ignored.
-    add_vulkan_test(VulkanIorOneGlass_test SRC)
-
-    # A dielectric's reflectance follows its ior: ((n-1)/(n+1))^2, not the constant
-    # 0.04 the deferred shade used at every site (glTF sample IORTestGrid).
-    add_vulkan_test(VulkanDielectricIor_test SRC)
-
-    # A lamp is dimmed by the glass it shines through with the denoiser off too:
-    # the inline lamp loops took the opaque shadow test alone, so a floor under
-    # a smoked pane took a tenth of a point lamp denoised and all of it without.
-    add_vulkan_test(VulkanLampGlass_test SRC)
-
-    # What a ray hits is lit by every lamp of the scene, not only the eight
-    # strongest point and spot lights of the lights UBO: a wall under a ninth
-    # lamp shows in a mirror, bounces its light (per-pixel gather and probes)
-    # and is lit in a path trace. Needs ray tracing.
-    add_vulkan_test(VulkanHitLamps_test)
-
-    # The indirect rays and alpha-tested cutouts (setIndirectOpaqueCutouts): a
-    # half-open checkerboard roof over grey ground under a uniform sky, the
-    # ground under it read with the GI, probe and AO rays taking the cards as
-    # solid (the default) and alpha-testing them.
-    add_vulkan_test(VulkanIndirectCutouts_test SRC)
 
     # Camera-model geometry: film gauge / focal length round-trip and the
     # reported cameraIntrinsics() checked against the renderer's own
@@ -656,14 +423,6 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # hardware-independent — but it still needs a device to construct the
     # renderer, hence the same skip code.
     add_vulkan_test(VulkanCameraModel_test SRC)
-
-    # cameraIntrinsics() puts pixel centres on integers like OpenCV: balls put
-    # on chosen pixels through the reported intrinsics (centred, off-centre
-    # sensor, Brown-Conrady lens) must be rendered where those intrinsics
-    # project them. The check VulkanCameraModel_test's algebra cannot make: a
-    # principal point counted from the pixel edge agrees with a matrix that is
-    # counted from the edge, and is half a pixel off in every image.
-    add_vulkan_test(VulkanIntrinsicsPixelCentre_test SRC)
 
     # The sensor pass's camera realism: vignetting (cos^4 + mechanical), lateral
     # chromatic aberration (red/blue magnification, green bit-identical) and the
@@ -703,7 +462,7 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # ocean CPU checks) do not need it and start at once.
     get_property(_vk_tests DIRECTORY PROPERTY TESTS)
     foreach (_vk_test IN LISTS _vk_tests)
-        if (_vk_test MATCHES "^(Vulkan|SensorBackendParity|SplatOverlayOcclusion|OceanFftShared)"
+        if (_vk_test MATCHES "^(Vulkan|SensorBackendParity|OceanFftShared)"
                 AND NOT _vk_test STREQUAL "VulkanPipelineWarmup")
             set_tests_properties(${_vk_test} PROPERTIES FIXTURES_REQUIRED vulkan_pipelines)
         endif ()

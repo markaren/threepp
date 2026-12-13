@@ -132,9 +132,8 @@ rgba16f density/radiance volume, and the deferred shade's traced reflection
 legs (water, glass, and the glossy path) march it — so a scan appears in a
 pond or a chrome sphere, as a soft volumetric image, at ~0.03 ms. Primary
 view only; the sensor wall above stands. `THREEPP_VK_SPLATVOL_OFF=1` restores
-the pre-feature frame byte-exactly. See `splat_volume.glsl`, the `--water` /
-`--metal` flags on the `gaussian_splats` example, and `VulkanSplatVolume_test`
-for the asserted A/B.
+the pre-feature frame byte-exactly. See `splat_volume.glsl` and the `--water` /
+`--metal` flags on the `gaussian_splats` example.
 
 The RT sensors left the list next, and through a proxy rather than a crack in
 the pass: `threepp::splats::bakeSurface` fuses the median-depth AOV below into
@@ -361,7 +360,7 @@ the mode at `Off`. Both readbacks used to gate on it, so a scene where the latch
 had fired reported the AOV as unallocated — a false "the latch never fires" that
 cost a debugging session. They gate on `splatDepthAovAllocated()` now, so the
 read succeeds (at the render extent, carrying the median) exactly when the image
-is real. `SplatOverlayOcclusion_probe` measures the occlusion itself, in pixels.
+is real.
 
 And the answer is **binary at the AOV's `coverage > 0.5` gate** — a pixel the
 cloud more than half owns hides the overlay, one it owns less does not. GL

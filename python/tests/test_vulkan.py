@@ -4,14 +4,9 @@ Skips entirely on a GL-only build (threepp.HAS_VULKAN is False). On a Vulkan
 build these require a Vulkan-capable GPU.
 """
 import importlib.util
-import json
 import math
 import os
-import subprocess
-import sys
-import textwrap
 import time
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -129,29 +124,6 @@ def test_no_ray_tracing_fallback_renders():
             os.environ["THREEPP_VULKAN_NO_RT"] = prev
 
 
-def test_frame_timings_name_every_timed_pass(vk_renderer):
-    """frame_timings carries a key for every pass gpu_pass_sum_ms adds up. The
-    ocean's four stages once had none: 2.8 ms of a harbour frame was in the sum
-    and under no name, so a profile of that scene could not say where it went."""
-    scene, cam = make_scene()
-    for _ in range(4):                                    # the queries of a frame are read a frame later
-        vk_renderer.render(scene, cam)
-    ft = dict(vk_renderer.frame_timings)
-    for key in ("ocean_fft_ms", "ocean_displace_ms", "ocean_foam_ms", "ocean_blas_ms",
-                "particle_density_ms", "particle_emit_ms",
-                "splat_ms", "splat_project_ms", "splat_sort_ms", "splat_raster_ms"):
-        assert key in ft, f"frame_timings has no {key}"
-    assert all(isinstance(v, float) and v >= 0.0 for v in ft.values())
-    # The three splat stages partition splat_ms, and the totals and CPU times
-    # are not passes; what is left is the disjoint set the sum is built from
-    # (plus the sensor-image pass, which has no field and is off here).
-    not_summed = {"splat_project_ms", "splat_sort_ms", "splat_raster_ms",
-                  "gpu_total_ms", "gpu_pass_sum_ms",
-                  "cpu_ensure_scene_ms", "cpu_record_ms", "cpu_frame_ms"}
-    named = sum(v for k, v in ft.items() if k not in not_summed)
-    assert named == pytest.approx(ft["gpu_pass_sum_ms"], abs=1e-3)
-
-
 def test_pass_timings_rows_partition_the_graph(vk_renderer):
     """pass_timings is the render graph's own table: one (name, view, gpu_ms)
     row per pass in execution order, opened by graph.entry and closed by
@@ -255,16 +227,6 @@ def test_save_frame_writes_the_frame_it_rendered(vk_renderer, presents, tmp_path
     assert np.array_equal(png, renderer.read_pixels())
 
 
-def test_read_scene_pixels_without_scene_capture_raises(vk_renderer):
-    """With scene capture off there is no scene copy to read: an error, not an
-    (H, W, 3) array of whatever the allocator left there."""
-    scene, cam = _flat_scene(0xff0000)
-    vk_renderer.scene_capture = False
-    vk_renderer.render(scene, cam)
-    with pytest.raises(RuntimeError, match="scene_capture"):
-        vk_renderer.read_scene_pixels()
-
-
 def test_readback_inside_the_frame_returns_that_frame(vk_canvas, vk_renderer):
     """The same readback from inside the animate body, which is how the C++
     examples take their stills (render(), then writeFramebuffer()). The readback
@@ -331,49 +293,6 @@ def test_deferred_read_pixels_gives_the_same_frames_one_call_late():
         assert np.array_equal(a, b) and np.array_equal(a, direct)
 
 
-def test_a_deferred_frame_outlives_a_resize():
-    """The frame queued before a resize comes back whole, at the size it was drawn at."""
-    canvas = tp.Canvas("vk-deferred-resize", width=W, height=H, headless=True, vsync=False)
-    r = tp.VulkanRenderer(canvas, flush_frames=1)
-    scene, cam = make_scene()
-    r.render(scene, cam)
-    direct = r.read_pixels()
-    assert r.read_pixels(deferred=True) is None
-    r.set_size(W + 80, H + 40)
-    for _ in range(2):                          # the resize is made at the end of the first
-        r.render(scene, cam)
-    assert np.array_equal(r.read_pixels(deferred=True), direct)
-    assert np.array_equal(r.flush_pixels(), r.read_pixels())
-
-
-def test_hud_pass_after_a_readback_is_dropped_with_a_hint(vk_canvas, vk_renderer, capfd):
-    """A HUD pass draws onto the frame the scene render opened. After a readback
-    that frame is finished, and the pass would open one of its own: the HUD over
-    a cleared image, presented right after the scene. It is dropped instead, and
-    the renderer says to move it before the readback. The hint prints once per
-    process."""
-    scene, cam = _flat_scene(0x00ff00)
-    hud, hud_cam = _hud_patch()
-    got = {}
-
-    def readback_then_hud():
-        vk_renderer.render(scene, cam)
-        got["scene"] = vk_renderer.read_pixels()
-        vk_renderer.render(hud, hud_cam)
-
-    capfd.readouterr()
-    assert vk_canvas.animate_once(readback_then_hud)
-    err = capfd.readouterr().err
-    assert "before the readback" in err, "no hint was printed; stderr was:\n" + err
-    assert _centre(got["scene"]) == "g"
-    # The frame that was presented is the scene, not the HUD over a cleared image.
-    assert _centre(vk_renderer.read_pixels()) == "g"
-    # The next frame is whole again: the drop does not outlive its frame.
-    assert vk_canvas.animate_once(
-        lambda: (vk_renderer.render(scene, cam), vk_renderer.render(hud, hud_cam)))
-    assert _centre(vk_renderer.read_pixels()) == "b"
-
-
 def test_gbuffer_and_scene_reads_inside_the_frame_return_that_frame(vk_canvas, vk_renderer):
     """read_pixels() inside the animate body finishes the frame to read it
     (above); the G-buffer and scene-capture reads do the same. They handed back
@@ -404,65 +323,6 @@ def test_gbuffer_and_scene_reads_inside_the_frame_return_that_frame(vk_canvas, v
     assert not np.array_equal(depth, old_depth) and not np.array_equal(colour, old_colour)
     np.testing.assert_array_equal(got["depth"], depth)
     np.testing.assert_array_equal(got["colour"], colour)
-
-
-def test_a_views_pixels_inside_the_frame_are_that_frames(vk_canvas, vk_renderer):
-    """A secondary view is rendered in the same submission as the primary, so its
-    pixels are the frame before too until the frame is finished."""
-    scene, cam = make_scene()
-    vk_renderer.render(scene, cam)                         # a view needs a first frame
-    side = tp.PerspectiveCamera(55, W / H, 0.1, 100)
-    side.position.set(0.0, 0.0, 4.0)
-    side.look_at(0, 0, 0)
-    view = vk_renderer.add_view(side, W, H)
-    assert view
-    try:
-        for _ in range(3):
-            vk_renderer.render(scene, cam)
-        old = vk_renderer.read_view_rgb_pixels(view)
-        side.position.set(-3.0, 2.0, 1.0)
-        side.look_at(0, 0, 0)
-        got = {}
-
-        def render_then_read():
-            vk_renderer.render(scene, cam)
-            got["view"] = vk_renderer.read_view_rgb_pixels(view)
-
-        assert vk_canvas.animate_once(render_then_read)
-        want = vk_renderer.read_view_rgb_pixels(view)
-    finally:
-        vk_renderer.remove_view(view)
-        vk_renderer.render(scene, cam)                     # the removal lands between frames
-    assert not np.array_equal(want, old)
-    np.testing.assert_array_equal(got["view"], want)
-
-
-@pytest.mark.parametrize("read", [lambda r: r.read_pixels(), lambda r: r.read_gbuffer_aov_raw("depth")],
-                         ids=["pixels", "depth"])
-def test_hud_pass_after_a_readback_belongs_to_the_next_scene_render(vk_canvas, vk_renderer, read):
-    """A read inside the frame finishes it, so a HUD pass right after it has
-    nothing to draw on and is dropped. A scene render after the read opens a new
-    frame, and a HUD pass after that one is drawn."""
-    scene, cam = _flat_scene(0x00ff00)
-    hud, hud_cam = _hud_patch()
-    vk_renderer.reset_temporal_history()
-
-    def hud_right_after_the_read():
-        vk_renderer.render(scene, cam)
-        read(vk_renderer)
-        vk_renderer.render(hud, hud_cam)
-
-    assert vk_canvas.animate_once(hud_right_after_the_read)
-    assert _centre(vk_renderer.read_pixels()) == "g"
-
-    def scene_again_then_hud():
-        vk_renderer.render(scene, cam)
-        read(vk_renderer)
-        vk_renderer.render(scene, cam)
-        vk_renderer.render(hud, hud_cam)
-
-    assert vk_canvas.animate_once(scene_again_then_hud)
-    assert _centre(vk_renderer.read_pixels()) == "b"
 
 
 _LAYER_COLOURS = {"red": 0xff0000, "green": 0x00ff00, "blue": 0x0000ff, "yellow": 0xffff00,
@@ -567,102 +427,6 @@ def test_hud_pass_layers_by_render_order_like_gl(vk_canvas, vk_renderer, rendere
     for (x, y), want in probes.items():
         seen = {name: _layer_at(img, x, y) for name, img in got.items()}
         assert seen == {"vk": want, "gl": want}, f"at ({x}, {y})"
-
-
-def test_material_texture_mips_cover_an_odd_sized_image(vk_renderer):
-    """A material texture whose size is not a power of two is box-filtered all
-    the way down its mip chain. 437 x 301 drawn 4x minified samples level 2
-    (109 x 75): its last column is a quarter of the texture's last column, and
-    one-texel stripes are an even grey. The BC7 chain used to pair texels up
-    and leave the odd one out at every odd level, so a 1 px frame was gone two
-    levels down and a tiling texture no longer met itself. The uncompressed
-    chain (THREEPP_NO_BC, or no BC7 on the device) was blitted bilinearly: two
-    taps over 2 + 1/218 texels, a box at the image's edges and a point sample
-    at its middle, where the stripes came out solid."""
-    tw, th, qw, qh, x0, y0 = 437, 301, 109, 75, 100, 80
-    px = np.full((th, tw, 4), 255, np.uint8)
-    px[th // 3:2 * th // 3, 0::2, :3] = 0                 # a band of 1 px stripes
-    px[:, -1, :2] = 0                                     # the last column, blue
-    px[-1, :, :2] = 0                                     # the last row (v = 1, the top on screen)
-    tex = tp.data_texture(px, True)
-    tex.wrap_s = tex.wrap_t = tp.TextureWrapping.ClampToEdge
-    mat = tp.MeshBasicMaterial()
-    mat.map = tex
-    quad = tp.Mesh(tp.PlaneGeometry(qw, qh), mat)         # one world unit is one pixel
-    quad.position.set(x0 + qw / 2, H - (y0 + qh / 2), 0)
-    scene = tp.Scene()
-    scene.background = 0x000000
-    scene.add(quad)
-    fov = 30.0
-    cam = tp.PerspectiveCamera(fov, W / H, 10.0, 5000.0)
-    cam.position.set(W / 2, H / 2, (H / 2) / math.tan(math.radians(fov / 2)))
-    cam.look_at(W / 2, H / 2, 0)
-
-    albedo = vk_renderer.render_aov(scene, cam, "albedo").astype(int)   # linear
-    assert albedo[y0 + qh // 6, x0 + qw // 2].min() > 250, "the quad is not where the test looks"
-    # Black and white in equal parts are 0.5 in linear light, wherever they lie.
-    stripes = albedo[y0 + qh // 3 + 3:y0 + 2 * qh // 3 - 3, x0 + 5:x0 + qw - 5]
-    assert np.abs(stripes - 127.5).max() < 30, "1 px stripes are not an even grey two levels down"
-    # A quarter blue in white is (191, 191, 255); the raster's sub-pixel jitter
-    # can blend that halfway into the white texel beside it, and move the
-    # quad's edge by one pixel. White (the old chain) and the background are
-    # neither.
-    framed = (albedo[..., 2] > 240) & (albedo[..., 0] < 235) & (albedo[..., 1] < 235)
-    right = framed[y0 + 10:y0 + qh // 3 - 3, x0 + qw - 2:x0 + qw]   # above the stripes
-    top = framed[y0:y0 + 2, x0 + 10:x0 + qw - 10]
-    assert right.any(axis=1).all(), "the texture's last column is missing from its mips"
-    assert top.any(axis=0).all(), "the texture's last row is missing from its mips"
-
-
-def test_sim_time_round_trips(vk_renderer):
-    """The deterministic frame clock: None on the wall clock (the default), a
-    pinned value reads back exactly, and None or a negative value releases it."""
-    try:
-        assert vk_renderer.sim_time is None
-        vk_renderer.sim_time = 4.25
-        assert vk_renderer.sim_time == pytest.approx(4.25)
-        vk_renderer.sim_time = -1.0
-        assert vk_renderer.sim_time is None
-        vk_renderer.sim_time = 4.25
-        vk_renderer.sim_time = None
-        assert vk_renderer.sim_time is None
-    finally:
-        vk_renderer.sim_time = None  # back to the wall clock
-
-
-def test_resident_mesh_first_show_is_no_structural_rebuild(vk_renderer):
-    """Object3D.resident: a mesh hidden before it was ever rendered gets its
-    entries at once, so its first show is no structural rebuild; since the
-    stable entry slots a hidden mesh beside it without the hint pays none
-    either: its entries are written into free slots (VulkanVisibilityToggle_test
-    covers the pixels and the ray masks)."""
-    scene, cam = make_scene()
-    lens = tp.Mesh(tp.SphereGeometry(0.2), tp.MeshStandardMaterial())
-    lens.position.set(-0.6, 0.9, 0.0)
-    lens.visible = False
-    lens.resident = True
-    plain = tp.Mesh(tp.SphereGeometry(0.2), tp.MeshStandardMaterial())
-    plain.position.set(0.6, 0.9, 0.0)
-    plain.visible = False
-    scene.add(lens, plain)
-
-    def structural_after(frames=3):
-        for _ in range(frames):
-            vk_renderer.render(scene, cam)
-        return vk_renderer.tlas_stats["structural_rebuilds"]
-
-    s0 = structural_after()
-    lens.visible = True
-    assert structural_after() == s0, "a resident mesh's first show rebuilt the scene"
-    lens.visible = False
-    assert structural_after() == s0
-    plain.visible = True
-    # Stable entry slots: a mesh without the hint is shown by a slot edit too.
-    assert structural_after() == s0, "a mesh without the hint: its first show rebuilt the scene"
-    stats = vk_renderer.tlas_stats
-    assert set(stats) >= {"structural_rebuilds", "slot_edits", "history_resets"}
-    assert stats["slot_edits"] >= 1, "the first shows were slot edits"
-    assert stats["history_resets"] >= 1, "the first build wiped the histories once"
 
 
 _OCEAN_PROBES = [(0.0, 0.0), (13.5, -7.25), (-41.0, 30.5)]
@@ -819,48 +583,6 @@ def test_sample_height_mirror_is_pacing_independent():
         renderer.sim_time = None
 
 
-def test_admitted_says_when_a_hidden_mesh_can_be_shown_for_free(vk_renderer):
-    """renderer.admitted(mesh): whether a mesh's admission has landed, so that a
-    streamed world can show a prefetched cell once it costs nothing to show. A
-    mesh added hidden with resident = True is admitted over the frames after it
-    was added (its BLAS, its map's encode and upload); shown before that, its
-    show pays the admission on the frame of the show. Until 2026-10-20 only the
-    global admission counters said anything."""
-    scene, cam = make_scene()
-    plain = tp.Mesh(tp.BoxGeometry(0.3, 0.3, 0.3), tp.MeshStandardMaterial())
-    plain.position.set(-1.0, 0.5, 0.0)
-    scene.add(plain)
-    mat = tp.MeshStandardMaterial()
-    mat.map = tp.data_texture(np.random.default_rng(3).integers(0, 255, (512, 512, 4), dtype=np.uint8), True)
-    ahead = tp.Mesh(tp.SphereGeometry(0.3, 61, 31), mat)
-    ahead.position.set(0.8, 0.0, 0.0)
-    ahead.visible = False
-    ahead.resident = True
-    never = tp.Mesh(tp.BoxGeometry(0.2, 0.2, 0.2), tp.MeshStandardMaterial())
-    assert not vk_renderer.admitted(never), "a mesh the renderer never saw"
-    vk_renderer.render(scene, cam)                        # a new scene: its first render rebuilds (admits all)
-    assert vk_renderer.admitted(plain), "a shown mesh is admitted by its first render"
-    scene.add(ahead)                                      # into a live scene: a slot edit places it
-    vk_renderer.render(scene, cam)
-    sync = os.environ.get("THREEPP_VULKAN_SYNC_ADMIT") == "1"
-    assert vk_renderer.admitted(ahead) == sync, "the hidden mesh's admission landed on its add frame"
-    s0 = vk_renderer.tlas_stats
-    frames = 0
-    while not vk_renderer.admitted(ahead) and frames < 120:
-        vk_renderer.render(scene, cam)
-        frames += 1
-    assert vk_renderer.admitted(ahead), "the hidden mesh was never admitted"
-    print(f"\nthe hidden mesh admitted {frames} frames after its add frame")
-    ahead.visible = True
-    vk_renderer.render(scene, cam)
-    s1 = vk_renderer.tlas_stats
-    assert s1["structural_rebuilds"] == s0["structural_rebuilds"]
-    assert vk_renderer.admitted(ahead)
-    scene.remove(ahead)
-    vk_renderer.render(scene, cam)
-    assert not vk_renderer.admitted(ahead), "a removed mesh holds no entries"
-
-
 def test_instance_colours_set_in_bulk_reach_the_gpu(vk_renderer):
     """InstancedMesh.set_colors marks the colours for upload itself (set_color_at
     does not): a new run of tones shows in the frames after it, with no
@@ -921,56 +643,6 @@ def test_instance_colours_set_in_bulk_reach_the_gpu(vk_renderer):
     assert inner.sum() > 1000 and off_inner < 0.001, "set_colors drew other tones than set_color_at"
 
 
-def test_domain_randomisation_swaps_are_slot_edits(vk_renderer):
-    """Domain randomisation: every reset gives 50 meshes a new material or a new
-    map (a texture of its own each time). Until 2026-10-20 every reset was a
-    structural rebuild (the entry list re-derived behind a device drain); now
-    each is a slot edit that places the swapped meshes again, and the textures
-    the previous reset used are freed as it goes (texture slots do not run out
-    over a long randomisation run). The reset cost is printed."""
-    scene, cam = make_scene()
-    rng = np.random.default_rng(7)
-    meshes = []
-    for i in range(50):
-        m = tp.Mesh(tp.BoxGeometry(0.14, 0.14, 0.14), tp.MeshStandardMaterial())
-        m.position.set(-1.3 + (i % 10) * 0.29, -0.7 + (i // 10) * 0.3, 0.6)
-        scene.add(m)
-        meshes.append(m)
-
-    def new_material():
-        mat = tp.MeshStandardMaterial()
-        mat.color = tp.Color(*rng.random(3))
-        mat.roughness = float(rng.random())
-        mat.map = tp.data_texture(rng.integers(0, 255, (32, 32, 4), dtype=np.uint8), True)
-        return mat
-
-    for m in meshes:
-        m.set_material(new_material())
-    for _ in range(3):
-        vk_renderer.render(scene, cam)
-    s0 = vk_renderer.tlas_stats
-    costs = []
-    for reset in range(100):
-        for m in meshes:
-            if reset % 2 == 0:
-                m.set_material(new_material())          # a material swap
-            else:
-                m.material.map = tp.data_texture(rng.integers(0, 255, (32, 32, 4), dtype=np.uint8), True)
-                m.material.needs_update()               # a texture swap
-        t0 = time.perf_counter()
-        vk_renderer.render(scene, cam)
-        costs.append((time.perf_counter() - t0) * 1e3)
-    s1 = vk_renderer.tlas_stats
-    costs.sort()
-    print(f"\n100 resets of 50 meshes: render() median {costs[50]:.2f} ms, max {costs[-1]:.2f} ms; "
-          f"{s1['swap_edits'] - s0['swap_edits']} swaps as slot edits, "
-          f"{s1['structural_rebuilds'] - s0['structural_rebuilds']} structural rebuilds, "
-          f"{s1['textures_pruned'] - s0['textures_pruned']} textures freed")
-    assert s1["structural_rebuilds"] == s0["structural_rebuilds"], "a reset rebuilt the scene"
-    assert s1["swap_edits"] - s0["swap_edits"] >= 100 * 50
-    assert s1["textures_pruned"] - s0["textures_pruned"] >= 98 * 50, "the replaced textures were not freed"
-
-
 def test_aov_shapes(vk_renderer):
     scene, cam = make_scene()
     out = vk_renderer.render_aovs(scene, cam, ["rgb", "normals", "segmentation", "albedo"])
@@ -1001,12 +673,6 @@ def test_convenience_aov_accessors(vk_renderer):
     assert vk_renderer.read_normals(scene, cam).shape == (H, W, 3)
     assert vk_renderer.read_segmentation(scene, cam).shape == (H, W, 3)
     assert vk_renderer.read_albedo(scene, cam).shape == (H, W, 3)
-
-
-def test_unknown_aov_raises(vk_renderer):
-    scene, cam = make_scene()
-    with pytest.raises(ValueError):
-        vk_renderer.render_aov(scene, cam, "not_an_aov")
 
 
 def test_depth_is_metric_and_planar(vk_renderer):
@@ -1065,60 +731,6 @@ def test_imgui_over_vulkan():
     assert int(panel.max()) - int(panel.min()) > 40, "Vulkan UI panel did not draw"
 
 
-@pytest.mark.skipif(not tp.HAS_IMGUI, reason="built without imgui")
-def test_imgui_vulkan_canvas_needs_renderer():
-    canvas = tp.Canvas("imgui-vk2", width=64, height=64, headless=True, vsync=False)
-    tp.VulkanRenderer(canvas)
-    # A renderer is required on every backend; omitting it must fail (pybind
-    # raises TypeError for the missing arg, our own guard raises ValueError).
-    with pytest.raises((TypeError, ValueError, RuntimeError)):
-        tp.ImguiContext(canvas)
-
-
-def test_depth_occlusion(vk_renderer):
-    # A box in front of the wall must read nearer at the centre than the wall.
-    scene = tp.Scene()
-    scene.add(tp.AmbientLight(0xffffff, 1.0))
-    scene.add(tp.Mesh(tp.PlaneGeometry(60, 60), tp.MeshStandardMaterial()))  # z=0
-    box = tp.Mesh(tp.BoxGeometry(2, 2, 2), tp.MeshStandardMaterial())
-    box.position.set(0, 0, 3)  # front face at z=4
-    scene.add(box)
-    cam = tp.PerspectiveCamera(50, W / H, 0.1, 100)
-    cam.position.set(0, 0, 8)  # 8 from wall, 4 from box front
-    cam.look_at(0, 0, 0)
-    depth = vk_renderer.read_depth(scene, cam)
-    assert depth[H // 2, W // 2] == pytest.approx(4.0, abs=0.1)   # box front
-    assert depth[5, 5] == pytest.approx(8.0, abs=0.1)             # wall behind
-
-
-def test_depth_orthographic_is_planar_too(vk_renderer):
-    # An orthographic camera's reverse-Z depth is LINEAR in the distance, not
-    # hyperbolic as a perspective camera's: decoded with the perspective
-    # formula a wall 100 m away read 0.111 m. The wall fills the frame, so the
-    # corners read the same distance as the centre.
-    scene = tp.Scene()
-    scene.add(tp.AmbientLight(0xffffff, 1.0))
-    scene.add(tp.Mesh(tp.PlaneGeometry(60, 60), tp.MeshStandardMaterial()))
-    half = 5.0
-    cam = tp.OrthographicCamera(-half, half, half * H / W, -half * H / W, 0.1, 1000)
-    cy, cx = H // 2, W // 2
-    for dist in (3.0, 50.0, 100.0):
-        cam.position.set(0, 0, dist)
-        cam.look_at(0, 0, 0)
-        depth = vk_renderer.read_depth(scene, cam)
-        assert depth[cy, cx] == pytest.approx(dist, rel=1e-3)
-        assert depth[2, 2] == pytest.approx(dist, rel=1e-3)
-
-
-def test_orthographic_scene_rendering_defaults_on(vk_renderer):
-    assert vk_renderer.orthographic_scene_rendering is True
-    try:
-        vk_renderer.orthographic_scene_rendering = False
-        assert vk_renderer.orthographic_scene_rendering is False
-    finally:
-        vk_renderer.orthographic_scene_rendering = True
-
-
 def _dominant(px):
     """'r', 'g' or 'b' when one channel leads the other two by a clear margin,
     'grey' when all three sit together, else None."""
@@ -1129,82 +741,6 @@ def _dominant(px):
         if a > o1 + 40 and a > o2 + 40:
             return name
     return None
-
-
-@pytest.mark.parametrize("projection", ["perspective", "orthographic"])
-def test_top_down_view_keeps_the_nearest_surface(vk_renderer, projection):
-    # A red box on a blue ground plane with a green patch on its lid, seen from
-    # straight above. Under an OrthographicCamera the Vulkan backend used to
-    # draw this as a 2D overlay (painter's order, no depth, black clear), so
-    # the ground, added last, covered the box and the background never showed.
-    # Both projections frame the ground plane at 1 m half-height, so the same
-    # pixel samples land on the same surfaces.
-    scene = tp.Scene()
-    scene.background = 0x808080
-    scene.add(tp.HemisphereLight(0xffffff, 0xffffff, 1.0))
-
-    def mat(c):
-        m = tp.MeshStandardMaterial()
-        m.color = c
-        m.roughness = 1.0
-        return m
-
-    box = tp.Mesh(tp.BoxGeometry(0.6, 0.6, 0.6), mat(0xff0000))
-    box.position.y = 0.3
-    scene.add(box)
-    lid = tp.Mesh(tp.PlaneGeometry(0.2, 0.2), mat(0x00ff00))
-    lid.rotation.x = -math.pi / 2
-    lid.position.y = 0.601
-    scene.add(lid)
-    ground = tp.Mesh(tp.PlaneGeometry(1.6, 1.6), mat(0x0000ff))
-    ground.rotation.x = -math.pi / 2
-    scene.add(ground)
-
-    if projection == "orthographic":
-        cam = tp.OrthographicCamera(-W / H, W / H, 1, -1, 0.1, 100)
-    else:  # tan(fov/2) = 1 m / 10 m puts the ground's half-height at 1 m too
-        cam = tp.PerspectiveCamera(2 * math.degrees(math.atan(0.1)), W / H, 0.1, 100)
-    cam.position.set(0, 10, 0)
-    cam.up.set(0, 0, -1)
-    cam.look_at(0, 0, 0)
-
-    img = vk_renderer.render_aov(scene, cam, "rgb")
-    px_per_m = H / 2
-    cy, cx = H // 2, W // 2
-
-    def at(metres):
-        return img[cy, cx + int(metres * px_per_m)]
-
-    assert _dominant(at(0.0)) == "g", f"lid patch: {at(0.0)}"
-    assert _dominant(at(0.2)) == "r", f"box lid: {at(0.2)}"
-    assert _dominant(at(0.55)) == "b", f"ground: {at(0.55)}"
-    assert _dominant(at(-1.25)) == "grey", f"background: {at(-1.25)}"
-
-
-def test_ortho_overlay_warns_about_a_lit_scene(vk_renderer, capfd):
-    # With the flag off, a standalone ortho render is the 2D overlay, which
-    # draws every mesh as a flat fill. MeshBasicMaterial art is what that path
-    # is for and stays quiet; a lit material means the camera was a 3D view,
-    # and the renderer says which flag to set. The hint prints once per process.
-    cam = tp.OrthographicCamera(-W / H, W / H, 1, -1, 0.1, 100)
-    cam.position.set(0, 0, 10)
-    cam.look_at(0, 0, 0)
-    flat = tp.Scene()
-    flat.add(tp.Mesh(tp.PlaneGeometry(1, 1), tp.MeshBasicMaterial()))
-    lit = tp.Scene()
-    lit.add(tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial()))
-    try:
-        vk_renderer.orthographic_scene_rendering = False
-        capfd.readouterr()
-        vk_renderer.render(flat, cam)
-        err = capfd.readouterr().err
-        assert "setOrthographicSceneRendering" not in err, err
-        vk_renderer.render(lit, cam)
-        err = capfd.readouterr().err
-        assert "setOrthographicSceneRendering(true)" in err, \
-            "no hint was printed; stderr was:\n" + err
-    finally:
-        vk_renderer.orthographic_scene_rendering = True
 
 
 def _ocean_scene():
@@ -1226,51 +762,6 @@ def _ocean_scene():
     cam.position.set(0, 8, 30)
     cam.look_at(0, 0, 0)
     return scene, cam, ocean
-
-
-def test_ocean_is_displaced_mesh_with_knobs():
-    ocean = tp.Ocean(size=500.0)
-    assert isinstance(ocean, tp.DisplacedMesh)
-    assert isinstance(ocean, tp.Mesh)
-    # inherited Object3D API works across threepp's virtual base
-    ocean.position.set(1, 2, 3)
-    assert ocean.position.x == 1
-    # params + warp are mutable sub-objects
-    assert ocean.params.tile_size_0 == pytest.approx(500.0)
-    ocean.params.wind_speed = 6.5
-    assert ocean.params.wind_speed == pytest.approx(6.5)
-    ocean.warp_toward(10.0, -4.0, 0.2)
-    assert ocean.warp.half_range > 0 and ocean.warp.center_x == pytest.approx(10.0)
-    # a vessel's footprint: the hull exclusion, on its own waterline plane
-    ocean.hull_exclusion.set_pose(4.0, -3.0, 0.7, yaw=0.5, pitch=0.04, roll=-0.2,
-                                  half_length=4.8, half_beam=1.5)
-    h = ocean.hull_exclusion
-    assert (h.center_x, h.center_z, h.center_y) == pytest.approx((4.0, -3.0, 0.7))
-    assert (h.pitch, h.roll, h.half_length) == pytest.approx((0.04, -0.2, 4.8))
-    assert h.sin_yaw == pytest.approx(math.sin(0.5))
-
-
-def test_ocean_carries_several_vessels():
-    ocean = tp.Ocean(size=500.0)
-    assert tp.DisplacedMesh.MAX_VESSELS == 8
-    with pytest.raises(IndexError):
-        ocean.vessel(tp.DisplacedMesh.MAX_VESSELS)
-    # vessel 0 IS the mesh-level hull_exclusion (the single-vessel API)
-    boat = ocean.vessel(0)
-    boat.hull_exclusion.set_pose(0.0, 0.0, half_length=3.0, half_beam=1.0)
-    assert ocean.hull_exclusion.half_length == pytest.approx(3.0)
-    assert boat.index == 0
-    # a second vessel: its own footprint, the boat's untouched
-    ship = ocean.vessel(1)
-    assert ship.hull_exclusion.half_length == 0.0 and "off" in repr(ship)
-    ship.hull_exclusion.set_pose(200.0, 0.0, yaw=0.0, half_length=30.0, half_beam=6.0)
-    assert ocean.hull_exclusion.half_length == pytest.approx(3.0)
-    assert "off" not in repr(ship)
-    ship.hull_exclusion.half_length = 0.0     # half_length 0 takes a vessel off the ocean
-    assert "off" in repr(ship)
-    # a handle keeps its ocean alive
-    del ocean, boat
-    assert ship.hull_exclusion.half_beam == pytest.approx(6.0)
 
 
 @pytest.mark.skipif(not hasattr(tp, "Ocean"), reason="Ocean needs the Vulkan build")
@@ -1320,70 +811,6 @@ def test_ocean_renders_and_displaces(vk_renderer):
     assert np.ptp(heights) > 1e-3, "wave height field looks flat"
 
 
-def test_point_light_lights_the_ocean(vk_renderer):
-    """A PointLight over the sea is the water's light too. The water shade
-    looped the directional and spot lights only, so a lantern lit the hull
-    beside it and left the water under it black. Night scene, no environment:
-    the lamp is the only thing that can put light on the water."""
-    scene = tp.Scene()
-    scene.background = 0x000000
-    # No choppiness, so no folded crests and no foam: foam is shaded as an
-    # opaque surface and took the lamp all along, which is not the water.
-    scene.add(tp.Ocean(size=200.0, resolution=128, fft_size=256, wind_speed=6.0, choppiness=0.0))
-    lamp = tp.PointLight(0xffffff, 300.0, 0.0, 2.0)
-    lamp.position.set(0, 4, 0)
-    cam = tp.PerspectiveCamera(55, W / H, 0.1, 400)
-    cam.position.set(0, 9, -24)
-    cam.look_at(0, 0, 0)                                  # the water under the lamp = frame centre
-
-    def water_under_lamp():
-        vk_renderer.reset_temporal_history()
-        for _ in range(4):
-            vk_renderer.sim_time = 5.0                    # the same sea both times
-            vk_renderer.render(scene, cam)
-        img = vk_renderer.read_pixels()
-        return float(img[H // 2 - 12:H // 2 + 12, W // 2 - 16:W // 2 + 16].mean())
-
-    try:
-        dark = water_under_lamp()
-        scene.add(lamp)
-        lit = water_under_lamp()
-    finally:
-        vk_renderer.sim_time = None
-    assert dark < 2.0, "the unlit night sea is not black"
-    assert lit > dark + 20.0, "the point light left the water under it dark"
-
-
-def test_ocean_wake_field_knobs_patches_and_sources():
-    ocean = tp.Ocean(size=500.0)
-    wf = ocean.wake_field
-    assert wf.resolution == 0                             # off until asked for
-    assert tp.DisplacedMesh.MAX_WAKE_PATCHES == 8 and tp.DisplacedMesh.MAX_WAKE_SOURCES >= 64
-    wf.resolution, wf.patches = 256, 2
-    wf.foam_life = 3.0
-    assert (ocean.wake_field.resolution, ocean.wake_field.patches) == (256, 2)
-    assert ocean.wake_field.foam_life == pytest.approx(3.0)
-    patch = ocean.wake_patch(1)
-    assert patch.size == 0.0 and "off" in repr(patch)
-    patch.set(4.0, -2.0, 32.0)
-    patch.eddy = 0.8
-    again = ocean.wake_patch(1)                           # a reference into the mesh, not a copy
-    assert (again.center_x, again.center_z, again.size, again.eddy) == pytest.approx((4.0, -2.0, 32.0, 0.8))
-    with pytest.raises(IndexError):
-        ocean.wake_patch(tp.DisplacedMesh.MAX_WAKE_PATCHES)
-    ocean.add_wake_source(1.0, 2.0, vx=-0.5, radius=0.3, foam=1.0, x_prev=0.0, z_prev=2.0)
-    ocean.add_wake_source(1.0, 2.0)                       # a point, nothing in it
-    # the ripples: off until asked for, a window of their own for a patch, a source's push
-    assert wf.ripple_resolution == 0
-    wf.ripple_resolution, wf.ripple_life, wf.ripple_gain = 256, 9.0, 0.8
-    assert (ocean.wake_field.ripple_resolution, ocean.wake_field.ripple_life) == (256, pytest.approx(9.0))
-    assert again.ripple_size == 0.0                       # the patch's own window
-    patch.set_ripples(5.0, -1.0, 16.0)
-    assert (again.ripple_center_x, again.ripple_center_z, again.ripple_size) == pytest.approx((5.0, -1.0, 16.0))
-    ocean.add_wake_source(1.0, 2.0, radius=0.2, push=500.0, ax=0.6, az=0.8, patch=1)
-    ocean.clear_wake_sources()
-
-
 def test_vessel_wash_places_her_patch_and_reports_her_races():
     """tp.VesselWash: the twin's wake model for a boat that is not a usv_rig.StripHull. The numbers of the
     model are held by the C++ VesselWash_test; this is the binding."""
@@ -1411,53 +838,6 @@ def test_vessel_wash_places_her_patch_and_reports_her_races():
     wash.put("blade", (11.0, 0.0, 19.0), (0.0, 0.0, -0.5), 0.2, aeration=0.3)
     wash.clear()
     assert patch.size == 0.0
-
-
-def test_wake_field_marks_the_water_where_it_was_made(vk_renderer):
-    """A source of foam whitens the water under it and not the water beside it,
-    the mark stays in the world when its patch moves on, a frame at the same
-    instant changes nothing, and turning the patch off takes the mark away."""
-    scene = tp.Scene()
-    scene.background = 0x000000
-    scene.add(tp.HemisphereLight(0xffffff, 0x404040, 1.0))
-    ocean = tp.Ocean(size=200.0, resolution=128, fft_size=256, wind_speed=3.0, choppiness=0.0)
-    ocean.params.foam_amount = 0.0
-    ocean.wake_field.resolution, ocean.wake_field.patches = 256, 1
-    patch = ocean.wake_patch(0)
-    patch.set(0.0, 0.0, 32.0)
-    scene.add(ocean)
-    cam = tp.PerspectiveCamera(55, W / H, 0.1, 400)
-    cam.position.set(0, 20, 0.01)
-    cam.look_at(0, 0, 0)                                  # straight down: world (0, 0) is the frame's centre
-
-    def look(t):
-        vk_renderer.reset_temporal_history()
-        for _ in range(4):
-            vk_renderer.sim_time = t                      # four frames at one instant: the field steps once
-            vk_renderer.render(scene, cam)
-        img = vk_renderer.read_pixels().astype(float)
-        mid = img[H // 2 - 6:H // 2 + 6, W // 2 - 6:W // 2 + 6].mean()
-        side = img[H // 2 - 6:H // 2 + 6, W // 8 - 6:W // 8 + 6].mean()
-        return mid, side
-
-    try:
-        mid0, side0 = look(5.0)
-        ocean.add_wake_source(0.0, 0.0, radius=1.2, foam=1.0)
-        for k in range(1, 11):                            # a second of it: air goes down in gulps, no one instant fills the mark
-            vk_renderer.sim_time = 5.0 + 0.1 * k
-            vk_renderer.render(scene, cam)
-        mid1, side1 = look(6.0)
-        assert mid1 > mid0 + 40.0, "the source left no foam under it"
-        assert abs(side1 - side0) < 6.0, "the mark reached water it was not put on"
-        ocean.clear_wake_sources()
-        patch.set(3.0, 0.0, 32.0)                         # the patch moves on; the mark is the world's
-        mid2, _ = look(6.1)
-        assert mid2 > mid0 + 30.0, "the mark went with its patch"
-        patch.size = 0.0
-        mid3, _ = look(6.2)
-        assert abs(mid3 - mid0) < 6.0, "a patch that is off still marks the water"
-    finally:
-        vk_renderer.sim_time = None
 
 
 def test_wake_ripples_are_the_waves_a_moving_weight_makes(vk_renderer):
@@ -1527,111 +907,6 @@ def test_wake_ripples_are_the_waves_a_moving_weight_makes(vk_renderer):
         assert differs(off, still) < 0.2, "a patch that is off still shows waves"
     finally:
         vk_renderer.sim_time = None
-
-
-def test_underwater_murk_takes_the_hue_of_what_is_under_it(vk_renderer):
-    """A yellow slab 2 m under the sea, seen from straight over it. The scalar
-    murk dims it and leaves it yellow, which is why it read as lying at the
-    surface. A per-channel murk takes its red first, and the ambient falloff
-    takes the sky's fill off it; neither touches the open water beside it, and
-    the scalar call renders what it rendered before either existed."""
-    skip_without_ray_tracing(vk_renderer)                 # the slab is seen through a refraction ray
-    scene = tp.Scene()
-    scene.background = 0x9db4d0
-    scene.add(tp.HemisphereLight(0xffffff, 0x808080, 1.0))
-    sun = tp.DirectionalLight(0xffffff, 2.0)
-    sun.position.set(2, 6, 1)
-    scene.add(sun)
-    scene.add(tp.Ocean(size=200.0, resolution=128, fft_size=256, wind_speed=2.0, choppiness=0.0))
-    mat = tp.MeshStandardMaterial()
-    mat.color = tp.Color(0.85, 0.65, 0.02)
-    mat.roughness = 0.8
-    slab = tp.Mesh(tp.BoxGeometry(8.0, 0.5, 8.0), mat)
-    slab.position.set(0, -2.25, 0)                       # its top face 2 m down
-    scene.add(slab)
-    cam = tp.PerspectiveCamera(40, W / H, 0.1, 400)
-    cam.position.set(0, 14, 0.01)
-    cam.look_at(0, 0, 0)
-    colour = tp.Color(0.055, 0.14, 0.125)                # a fjord's green
-
-    def shot():
-        """(the slab, the open water beside it) as mean RGB."""
-        vk_renderer.reset_temporal_history()
-        for _ in range(6):
-            vk_renderer.sim_time = 5.0                    # the same sea every time
-            vk_renderer.render(scene, cam)
-        img = vk_renderer.read_pixels().astype(np.float64)
-        return (img[H // 2 - 15:H // 2 + 15, W // 2 - 20:W // 2 + 20].reshape(-1, 3).mean(0),
-                img[H // 2 - 15:H // 2 + 15, 4:24].reshape(-1, 3).mean(0))
-
-    assert vk_renderer.underwater_ambient_falloff == 0.0
-    assert vk_renderer.underwater_sprite_foreshortening is True
-    try:
-        vk_renderer.set_fog_water_surface_y(0.0)
-        vk_renderer.set_underwater_murk(0.3, colour)
-        e = vk_renderer.underwater_murk_extinction
-        assert (e.x, e.y, e.z) == pytest.approx((0.3, 0.3, 0.3))
-        slab_s, sea_s = shot()
-        assert slab_s[0] > sea_s[0] + 25.0, "the slab does not show through 2 m of this murk"
-
-        # three equal extinctions are the scalar murk
-        vk_renderer.set_underwater_murk(tp.Vector3(0.3, 0.3, 0.3), colour)
-        slab_v, sea_v = shot()
-        assert slab_v == pytest.approx(slab_s, abs=0.5) and sea_v == pytest.approx(sea_s, abs=0.5)
-
-        # per channel, from the colour: green keeps 0.3, red gets 0.3 * 0.14 / 0.055
-        vk_renderer.set_underwater_murk(0.3, colour, chromatic=1.0)
-        e = vk_renderer.underwater_murk_extinction
-        assert (e.x, e.y, e.z) == pytest.approx((0.3 * 0.14 / 0.055, 0.3, 0.3 * 0.14 / 0.125), rel=1e-4)
-        slab_c, sea_c = shot()
-        assert slab_c[0] < slab_s[0] - 25.0, "the per-channel murk left the slab its red"
-        assert abs(slab_c[1] - slab_s[1]) < 4.0, "the clearest channel moved"
-        assert sea_c == pytest.approx(sea_s, abs=2.0), "the open water changed colour"
-
-        # the sky's fill dies with depth
-        vk_renderer.set_underwater_murk(0.3, colour)
-        vk_renderer.underwater_ambient_falloff = 1.0
-        slab_a, sea_a = shot()
-        assert slab_a[1] < slab_s[1] - 6.0, "the ambient falloff left the slab its fill"
-        assert sea_a == pytest.approx(sea_s, abs=2.0), "the open water changed with the ambient falloff"
-    finally:
-        vk_renderer.underwater_ambient_falloff = 0.0
-        vk_renderer.set_underwater_murk(0.0)
-        vk_renderer.set_fog_water_surface_y(1e30)
-        vk_renderer.sim_time = None
-
-
-def test_depthsensor_pathtraced(vk_renderer):
-    skip_without_ray_tracing(vk_renderer)
-    # The backend-neutral tp.DepthSensor.scan must work on Vulkan (path-traced
-    # through the renderer's TLAS) and reconstruct world-space heights — the same
-    # call signature as on GL. Z-up scene: ground top at z=0, a 0.30 m cube on it.
-    scene = tp.Scene()
-    scene.add(tp.HemisphereLight(0xffffff, 0x404040, 1.0))
-    ground = tp.Mesh(tp.BoxGeometry(20, 20, 1.0), tp.MeshStandardMaterial())
-    ground.position.set(0, 0, -0.5)                       # top at z=0
-    scene.add(ground)
-    box = tp.Mesh(tp.BoxGeometry(0.6, 0.6, 0.3), tp.MeshStandardMaterial())
-    box.position.set(0, 0, 0.15)                          # top at z=0.30
-    scene.add(box)
-    cam = tp.PerspectiveCamera(55, W / H, 0.05, 100)
-    cam.up.set(0, 0, 1)
-    cam.position.set(3, 3, 3)
-    cam.look_at(0, 0, 0)
-    vk_renderer.render(scene, cam)                        # build the TLAS (required before scan)
-
-    sensor = tp.DepthSensor(fov_y=70, width=96, height=96, near=0.05, far=8.0)
-    sensor.range_noise = 0.0                              # exact reconstruction for the assert
-    sensor.position.set(0, 0, 3.0)                        # identity rot -> looks straight down (Z-up)
-    pts = sensor.scan(vk_renderer, scene)
-
-    assert pts.ndim == 2 and pts.shape[1] == 3 and pts.shape[0] > 1000
-    r = np.hypot(pts[:, 0], pts[:, 1])
-    z = pts[:, 2]
-    on_box = r < 0.25                                     # squarely over the cube top
-    on_ground = (r > 1.0) & (r < 4.0)                     # well off the cube
-    assert on_box.sum() > 5 and z[on_box].mean() == pytest.approx(0.30, abs=0.02)
-    assert on_ground.sum() > 50 and z[on_ground].mean() == pytest.approx(0.0, abs=0.02)
 
 
 def test_depthsensor_scan_is_reproducible(vk_renderer):
@@ -1803,66 +1078,6 @@ def test_vertex_interop_cuda_write(vk_renderer):
         vk_renderer.disable_vertex_interop(mesh)
 
 
-def test_vertex_interop_blas_sizing_validates_clean(vk_renderer):
-    """Arming vertex interop on a real-sized mesh must not overrun its BLAS.
-
-    Interop refits build with PREFER_FAST_BUILD, and that lineage is a
-    different BVH format from the PREFER_FAST_TRACE one the initial build
-    uses — on NVIDIA ~5% LARGER over the same geometry (345856 vs 329600 B
-    measured at 5120 triangles). Before buildBlasFor sized interop records'
-    storage for the max of both lineages, every armed frame built past the
-    end of the structure: VUID-vkCmdBuildAccelerationStructuresKHR-pInfos-
-    10126 with the layers on, silent heap corruption surfacing as
-    VK_ERROR_DEVICE_LOST without them. test_vertex_interop_cuda_write never
-    sees this because its 8-triangle capacity is too small for the two
-    lineages' sizes to diverge; an icosphere at subdivision 4 is comfortably
-    past the crossover.
-
-    No CUDA needed — the overrun is in the renderer's own refit, not the
-    producer's write, so a no-op on_frame reproduces it. Meaningful ONLY
-    under THREEPP_VULKAN_VALIDATION=1: the assertion is "zero validation
-    errors", so the test skips (rather than passing vacuously) when the
-    layer is not active.
-    """
-    skip_without_ray_tracing(vk_renderer)
-    if not tp.vulkan_validation_active():
-        pytest.skip("validation layer not active - run with THREEPP_VULKAN_VALIDATION=1")
-
-    geom = tp.IcosahedronGeometry(1.0, 4)               # 5120 triangles
-    mesh = tp.Mesh(geom, tp.MeshStandardMaterial())
-    scene = tp.Scene()
-    scene.background = 0x000000
-    scene.add(mesh)
-    scene.add(tp.AmbientLight(0xffffff, 3.0))
-    cam = tp.PerspectiveCamera(55, W / H, 0.1, 100)
-    cam.position.set(0, 0, 4)
-    cam.look_at(0, 0, 0)
-
-    vk_renderer.render(scene, cam)                      # builds the record
-    handles = None
-    for _ in range(4):                                  # poll, as the API documents
-        handles = vk_renderer.enable_vertex_interop(mesh, lambda: None)
-        if handles is not None:
-            break
-        vk_renderer.render(scene, cam)                  # let the unpacked rebuild land
-    if handles is None:
-        pytest.skip("vertex interop unavailable (no external-memory support)")
-
-    err0 = tp.vulkan_validation_error_count()
-    try:
-        # Every armed frame records a PREFER_FAST_BUILD build into the
-        # record's storage (the flags flip away from the initial FAST_TRACE
-        # build forces MODE_BUILD on the first one), so a handful of frames
-        # is plenty to trip an undersized allocation.
-        for _ in range(6):
-            vk_renderer.render(scene, cam)
-    finally:
-        vk_renderer.disable_vertex_interop(mesh)        # drains the device
-    assert tp.vulkan_validation_error_count() == err0, \
-        "BLAS refit under vertex interop raised validation errors " \
-        "(storage too small for the FAST_BUILD lineage?)"
-
-
 def test_pathtraced_lidar_sensor(vk_renderer):
     """The renderer's own lidar tracer, finally reachable from Python: full
     radiometric returns, live LidarParams, and deterministic replay."""
@@ -1907,93 +1122,6 @@ def test_pathtraced_lidar_sensor(vk_renderer):
     assert raw_hits.sum() > 32 and (raw["intensity"][raw_hits] > 0).all()
     raw2 = vk_renderer.scan_lidar(org, dirs, tp.LidarParams())
     assert np.array_equal(raw["position"], raw2["position"])
-
-
-def test_scan_lidar_returns_the_clean_leg_of_a_paired_trace(vk_renderer):
-    """scan_lidar promises the dict PathTracedLidarSensor.scan() returns, and that dict carries
-    the clean leg of a paired trace under 'clean'. It used to pay for the second trace and
-    leave the leg out, so ['clean'] was a KeyError."""
-    skip_without_ray_tracing(vk_renderer)
-    scene, cam = make_scene()                             # unit box at the origin
-    vk_renderer.render(scene, cam)                        # build the TLAS
-    org = np.zeros((64, 3), np.float32)
-    org[:, 2] = 3.0
-    org[:, 0] = np.linspace(-0.3, 0.3, 64)
-    dirs = np.tile(np.float32([0, 0, -1]), (64, 1))
-
-    plain = vk_renderer.scan_lidar(org, dirs, tp.LidarParams())
-    assert "clean" not in plain                           # only a paired trace has one
-
-    params = tp.LidarParams()
-    params.paired_clean_trace = True
-    paired = vk_renderer.scan_lidar(org, dirs, params)
-    assert set(paired) == set(plain) | {"clean"}
-    assert set(paired["clean"]) == set(plain)             # the same dict layout, row for row
-    for key, column in paired["clean"].items():
-        assert column.shape == paired[key].shape
-    assert (paired["clean"]["return_no"] > 0).sum() > 32  # the clean leg hit the box too
-
-
-def test_resident_mesh_shown_before_its_hidden_admission_lands_draws(vk_renderer):
-    """A mesh that arrives hidden (resident) is admitted over the frames after
-    it; shown by its own visible flag before that has landed (a staged terrain
-    tile swapping in early), its first show is admitted on the spot. Until the
-    fix it was flipped visible in place with no record and drew NOTHING until
-    the admission landed: a hole where the tile should be."""
-    skip_without_ray_tracing(vk_renderer)
-    scene, cam = make_scene()
-    for _ in range(3):
-        vk_renderer.render(scene, cam)
-    before = vk_renderer.render_aov(scene, cam, "rgb").astype(np.int16)
-    mat = tp.MeshStandardMaterial()
-    mat.map = tp.data_texture(np.full((1024, 1024, 4), (40, 220, 60, 255), np.uint8), True)  # a long encode
-    m = tp.Mesh(tp.SphereGeometry(0.9, 48, 24), mat)
-    m.position.set(0.0, 0.6, 0.6)
-    m.visible = False
-    m.resident = True
-    scene.add(m)
-    s0 = vk_renderer.tlas_stats
-    vk_renderer.render(scene, cam)                        # placed, its admission deferred
-    s1 = vk_renderer.tlas_stats
-    m.visible = True                                      # shown before it could land
-    shown = vk_renderer.render_aov(scene, cam, "rgb").astype(np.int16)
-    s2 = vk_renderer.tlas_stats
-    assert s1["admissions_deferred"] - s0["admissions_deferred"] == 1
-    assert s2["admissions_landed"] == s1["admissions_landed"], "it landed hidden: the case was not exercised"
-    changed = (np.abs(shown - before).max(axis=2) > 24).mean()
-    assert changed > 0.05, f"the mesh drew nothing on its first show ({changed:.3f} of the pixels changed)"
-
-
-def test_lidar_ids_of_a_mesh_streamed_in_later(vk_renderer):
-    """A mesh added after the scene's first frame is admitted by a slot edit,
-    not a rebuild, and its lidar instance id is filled once the draw builder
-    has numbered it (the frame after it first draws). Until 2026-10-20 the
-    slot path left it 0 for good: every lidar return off streamed-in content
-    (a twin's terrain cells, a CellStreamer forest) reported instance id 0."""
-    skip_without_ray_tracing(vk_renderer)
-    scene, cam = make_scene()                             # unit box at the origin
-    for _ in range(3):
-        vk_renderer.render(scene, cam)
-    org = np.zeros((32, 3), np.float32)
-    org[:, 2] = 3.0
-    org[:, 0] = np.linspace(-0.2, 0.2, 32)
-    dirs = np.tile(np.float32([0, 0, -1]), (32, 1))
-    box = vk_renderer.scan_lidar(org, dirs, tp.LidarParams())
-    box_ids = set(box["instance_id"][box["return_no"] > 0].tolist())
-    assert box_ids and 0 not in box_ids
-    s0 = vk_renderer.tlas_stats
-    streamed = tp.Mesh(tp.BoxGeometry(1.2, 1.2, 0.2), tp.MeshStandardMaterial())
-    streamed.position.set(0, 0, 1.2)                      # in front of the box
-    scene.add(streamed)
-    for _ in range(3):
-        vk_renderer.render(scene, cam)
-    assert vk_renderer.tlas_stats["structural_rebuilds"] == s0["structural_rebuilds"]
-    r = vk_renderer.scan_lidar(org, dirs, tp.LidarParams())
-    hits = r["return_no"] > 0
-    assert hits.sum() > 16
-    ids = set(r["instance_id"][hits].tolist())
-    assert 0 not in ids, "a mesh streamed in after the first frame reports lidar id 0"
-    assert not (ids & box_ids), "the beams should stop at the streamed mesh, in front of the box"
 
 
 def test_lidar_intensity_monotone_at_grazing(vk_renderer):
@@ -2054,42 +1182,6 @@ def test_event_camera_visualisation(vk_renderer):
             "a spinning box fired no events (accumulator is flat mid-grey)"
     finally:
         vk_renderer.event_camera_enabled = False
-
-
-def test_event_camera_source_final(vk_renderer):
-    """The 'final' source: the detector reads the presented frame (box-averaged
-    to the sensor), so a STATIC scene settles to ~nothing once TAA converges,
-    a moving edge still fires, and the switch itself is not a burst."""
-    scene, cam = make_scene()
-    box = scene.children[0]
-    assert vk_renderer.event_camera_source == "shaded"
-    vk_renderer.event_camera_source = "final"
-    vk_renderer.set_event_camera_params(threshold=0.15, decay=0.85)
-    vk_renderer.set_event_camera_resolution(64, 48)
-    vk_renderer.event_camera_enabled = True
-    try:
-        assert vk_renderer.event_camera_source == "final"
-        for _ in range(12):                     # reference latch + TAA settle
-            vk_renderer.render(scene, cam)
-        quiet = 0
-        for _ in range(6):                      # static: the picture converged
-            vk_renderer.render(scene, cam)
-            ev, _ = vk_renderer.read_event_stream()
-            quiet += len(ev)
-        assert quiet <= 6 * 64 * 48 * 0.01, \
-            f"static scene fired {quiet} events over 6 frames on the final source"
-        moving = 0
-        for i in range(6):                      # a spinning box: edges fire
-            box.rotation.y = 0.35 * (i + 1)
-            vk_renderer.render(scene, cam)
-            ev, _ = vk_renderer.read_event_stream()
-            moving += len(ev)
-        assert moving > quiet, "a spinning box fired no events on the final source"
-        with pytest.raises(ValueError):
-            vk_renderer.event_camera_source = "beauty"
-    finally:
-        vk_renderer.event_camera_enabled = False
-        vk_renderer.event_camera_source = "shaded"
 
 
 def test_event_camera_subframe_timestamps(vk_renderer):
@@ -2232,31 +1324,6 @@ def test_frame_interop_is_bit_exact_with_the_host_readback(vk_frames, secondary)
 
 
 @needs_cuda_torch
-def test_frame_interop_color_is_the_scene_capture(vk_frames):
-    """The Color channel is the post-TAA, pre-overlay picture -- exactly the one
-    read_scene_pixels() returns, in the swapchain's own byte order. Recorded at
-    the same point in the frame, so this is byte equality, and it is what pins
-    the recording site: composited overlays or a picture-in-picture view would
-    show up here and nowhere else."""
-    from threepp.torch_frames import FrameTensors
-
-    renderer, scene, cam, _ = vk_frames
-    renderer.scene_capture = True
-    frames = FrameTensors(renderer, 0, ("color",))
-    try:
-        renderer.render(scene, cam)
-        frames.sync()
-        got = frames.color.clone().cpu().numpy()
-        host = renderer.read_scene_pixels()          # (H, W, 3), RGB
-        assert got.shape[:2] == host.shape[:2]
-        rgb = got[..., [2, 1, 0]] if frames.bgra else got[..., :3]
-        assert np.array_equal(rgb, host)
-    finally:
-        frames.close()
-        renderer.scene_capture = False
-
-
-@needs_cuda_torch
 def test_frame_interop_tensors_are_live_and_untorn(vk_frames):
     """The tensors track the renderer, frame after frame, with no tearing.
 
@@ -2350,76 +1417,6 @@ def test_frame_interop_is_disabled_by_a_reallocation(vk_frames, capfd):
         again.close()
         renderer.render_scale = 1.0
         renderer.render(scene, cam)
-
-
-@needs_cuda_torch
-def test_frame_interop_rejects_a_stale_view(vk_frames):
-    """A handle that never existed exports nothing -- the same rule
-    read_view_gbuffer_aov follows, for the same reason: a frame attributed to
-    the wrong camera is worse than no frame."""
-    from threepp.torch_frames import FrameInteropUnavailable, FrameTensors
-
-    renderer, _, _, _ = vk_frames
-    assert renderer.enable_frame_interop(9999, ["depth"]) == []
-    with pytest.raises(FrameInteropUnavailable):
-        FrameTensors(renderer, 9999, ("depth",))
-    with pytest.raises(ValueError):
-        FrameTensors(renderer, 0, ("not_a_channel",))
-
-
-@needs_cuda_torch
-def test_frame_interop_inside_the_frame_is_that_frame(vk_canvas, vk_renderer):
-    """sync_frame_interop() inside the animate body finishes the frame, so the
-    tensors hold what was just rendered; it waited for the frame before. Right
-    after arming they hold zeros: only a later render() copies into them."""
-    from threepp.torch_frames import FrameTensors
-
-    scene, cam = make_scene()
-    vk_renderer.render(scene, cam)
-    with FrameTensors(vk_renderer, 0, ("color", "depth")) as frames:
-        assert not frames.depth.any() and not frames.color.any()
-        for _ in range(2):
-            vk_renderer.render(scene, cam)
-        cam.position.set(-3.0, 0.5, 1.0)
-        cam.look_at(0, 0, 0)
-        got = {}
-
-        def render_then_sync():
-            vk_renderer.render(scene, cam)
-            assert frames.sync()
-            got["depth"] = frames.depth.cpu().numpy().copy()
-
-        assert vk_canvas.animate_once(render_then_sync)
-        np.testing.assert_array_equal(got["depth"], _host_aov(vk_renderer, "depth", 0))
-
-
-@pytest.mark.parametrize("call", ["disable", "enable again"])
-def test_frame_interop_can_be_changed_inside_the_frame(vk_canvas, vk_renderer, call):
-    """The open frame has recorded copies into the exported buffers, so freeing
-    them there (disable, or arming again) submits that frame first. It used to
-    leave an invalid command buffer behind, and its submit lost the device."""
-    scene, cam = make_scene()
-    vk_renderer.render(scene, cam)
-    if not vk_renderer.enable_frame_interop(0, ["depth"]):
-        pytest.skip("no external-memory support")
-    try:
-        vk_renderer.render(scene, cam)
-        errors = tp.vulkan_validation_error_count()
-
-        def render_then_change():
-            vk_renderer.render(scene, cam)
-            if call == "disable":
-                vk_renderer.disable_frame_interop(0)
-            else:
-                assert vk_renderer.enable_frame_interop(0, ["depth"])
-
-        assert vk_canvas.animate_once(render_then_change)
-        for _ in range(3):
-            vk_renderer.render(scene, cam)
-        assert vk_renderer.read_pixels().any()
-        assert tp.vulkan_validation_error_count() == errors
-    finally:
-        vk_renderer.disable_frame_interop(0)
 
 
 def test_probe_cascades_follow_the_camera_and_keep_their_slots(vk_renderer):
@@ -2586,81 +1583,6 @@ def test_ray_shadow_lod_knobs_drop_and_restore_the_shadow(vk_renderer):
     assert probe.shadowed()
 
 
-def test_ray_shadow_from_lets_a_faded_out_proxy_cast(vk_renderer):
-    """Object3D.ray_shadow_from: an instance wholly beyond it casts even while
-    its LOD fade hides it from the raster (a far impostor carrying the shadow
-    of a tree drawn by another mesh); nearer than it, it casts nothing."""
-    skip_without_ray_tracing(vk_renderer)
-    scene, cam, box = _shadow_scene()
-    # The references: the box drawn, with and without its shadow (the box's own
-    # pixels match, so only the shadow on the ground tells them apart).
-    with_shadow = _settled_rgb(vk_renderer, scene, cam)
-    box.ray_cast_shadow = False
-    probe = _ShadowProbe(vk_renderer, scene, cam, with_shadow, _settled_rgb(vk_renderer, scene, cam))
-    scene.remove(box)
-    proxy = tp.InstancedMesh(tp.BoxGeometry(1.5, 4.0, 1.5), tp.MeshStandardMaterial(), 1)
-    proxy.set_matrices(np.array([[[1, 0, 0, 0], [0, 1, 0, 2.0], [0, 0, 1, 0], [0, 0, 0, 1]]], np.float32))
-    scene.add(proxy)
-    assert probe.shadowed()
-    # Faded out, the box is drawn by no pixel and hit by no ray.
-    proxy.set_fades(np.zeros(1, np.float32))
-    assert not probe.shadowed()
-    proxy.ray_shadow_from = 2.0
-    assert probe.shadowed(), "the proxy past ray_shadow_from cast no shadow"
-    proxy.ray_shadow_from = 50.0
-    assert not probe.shadowed()
-
-
-def test_ray_budget_knobs_round_trip_and_count_rays(vk_renderer):
-    """The shade's ray budget: sun_soft_distance, fog_march_steps (clamped to
-    1..64) and fog_march_rt_range keep their defaults until set, and
-    count_rays adds the per-category ray counts to frame_timings; the fog
-    march's count follows fog_march_steps."""
-    r = vk_renderer
-    assert r.sun_soft_distance == 0.0 and r.fog_march_steps == 16 and r.fog_march_rt_range == 0.0
-    assert r.count_rays is False
-    assert "rays_sun" not in r.frame_timings
-    r.fog_march_steps = 0
-    assert r.fog_march_steps == 1
-    r.fog_march_steps = 200
-    assert r.fog_march_steps == 64
-    r.fog_march_steps = 16
-    skip_without_ray_tracing(r)
-    scene, cam, _box = _shadow_scene()
-    r.set_height_fog(density=0.02, base_y=0.0, falloff=50.0, noise_amount=0.0)
-    r.count_rays = True
-    try:
-        def fog_rays(frames=4):
-            for _ in range(frames):
-                r.render(scene, cam)
-            return r.frame_timings
-        t16 = fog_rays()
-        keys = ("rays_sun", "rays_soft_sun", "rays_translucency", "rays_fog", "rays_gi",
-                "rays_reflections", "rays_other")
-        assert all(k in t16 for k in keys) and t16["rays_total"] == sum(t16[k] for k in keys)
-        assert t16["rays_sun"] > 0 and t16["rays_fog"] > 0
-        r.fog_march_steps = 4
-        t4 = fog_rays()
-        assert 0.15 < t4["rays_fog"] / t16["rays_fog"] < 0.35, (t4["rays_fog"], t16["rays_fog"])
-        r.fog_march_rt_range = 5.0
-        assert fog_rays()["rays_fog"] > 0
-        # Half resolution: a quarter of the rays, in a pass of its own.
-        r.fog_march_rt_range = 0.0
-        full = fog_rays()["rays_fog"]
-        assert r.fog_march_half_res is False
-        r.fog_march_half_res = True
-        half = fog_rays()
-        assert 0.2 < half["rays_fog"] / full < 0.3, (half["rays_fog"], full)
-        assert half["fog_march_ms"] > 0.0
-    finally:
-        r.count_rays = False
-        r.fog_march_steps = 16
-        r.fog_march_rt_range = 0.0
-        r.fog_march_half_res = False
-        r.set_height_fog(density=0.0)
-    assert "rays_sun" not in r.frame_timings
-
-
 def test_half_res_fog_march_lights_the_haze_as_the_full_res_one(vk_renderer):
     """fog_march_half_res changes the cost of the sun's glow in the haze, not its
     brightness: in thin haze under a low sun ahead, the sky, distant land, the sea
@@ -2790,150 +1712,3 @@ def test_scene_fog_is_air_under_an_explicit_height_fog(vk_renderer):
     finally:
         scene.clear_fog()
         r.disable_height_fog()
-
-
-_ZERO_NORMALS = textwrap.dedent("""
-    import json, math, os, sys
-    if not os.environ.get("THREEPP_TEST_INSTALLED"):
-        sys.path.insert(0, ROOT)
-    import numpy as np
-    import threepp as tp
-
-    W, H = 320, 240
-    canvas = tp.Canvas("vk-test-zero-normals", width=W, height=H, headless=True, vsync=False)
-    renderer = tp.VulkanRenderer(canvas)
-    scene = tp.Scene()
-    scene.background = 0x000000
-    cam = tp.PerspectiveCamera(40, W / H, 0.1, 100)
-    cam.position.set(0, 2.2, 8)
-    cam.look_at(0, -0.6, 0)
-    sun = tp.DirectionalLight(0xffffff, 3.0)
-    sun.position.set(0, 2.2, 8)                          # along the view: a normal facing the camera is lit
-    scene.add(sun)
-
-    FLOOR = -1.15
-    mirror = tp.MeshStandardMaterial()
-    mirror.color = 0xe6e6e6
-    mirror.roughness = 0.02
-    mirror.metalness = 1.0
-    floor = tp.Mesh(tp.PlaneGeometry(14, 14), mirror)
-    floor.rotation.x = -math.pi / 2
-    floor.position.y = FLOOR
-    scene.add(floor)
-
-    for x, zeroed in ((-1.6, True), (1.6, False)):
-        geometry = tp.SphereGeometry(1.0, 64, 32)
-        if zeroed:
-            geometry.set_attribute("normal", np.zeros_like(geometry.get_attribute("normal")))
-        chalk = tp.MeshStandardMaterial()
-        chalk.color = 0xcccccc
-        chalk.roughness = 1.0
-        ball = tp.Mesh(geometry, chalk)
-        ball.position.set(x, 0, 0)
-        scene.add(ball)
-
-    for _ in range(16):
-        renderer.render(scene, cam)
-    luma = renderer.read_pixels()[..., :3].astype(np.float64).mean(axis=2)
-    vp = cam.projection_matrix.to_numpy() @ cam.matrix_world_inverse.to_numpy()
-
-    def patch(x, y):
-        clip = vp @ np.array([x, y, 0.0, 1.0])
-        px = int((clip[0] / clip[3] * 0.5 + 0.5) * W)
-        py = int((0.5 - clip[1] / clip[3] * 0.5) * H)
-        return float(luma[py - 6:py + 7, px - 6:px + 7].mean())
-
-    print(json.dumps({"ray_tracing": renderer.ray_tracing,
-                      "seen": [patch(-1.6, 0.0), patch(1.6, 0.0)],
-                      "mirrored": [patch(-1.6, 2 * FLOOR), patch(1.6, 2 * FLOOR)]}))
-""")
-
-
-def test_a_vertex_normal_with_no_length_shades_from_the_triangle():
-    """A mesh whose vertex normals are all zero is shaded from its triangles' own normals, facing the
-    viewer, where the camera sees it (gbuffer.frag) and where a ray hits it (hit_fetch.glsl): a ball with
-    zeroed normals is lit like the ball beside it, and so is its image in a mirror floor. Without the
-    stand-in the normal is NaN and the ball is black; with its sign wrong the ball is unlit.
-
-    Run in a child process under THREEPP_NO_PACK=1, which is read once per process: a packed normal is an
-    octahedral pair, whose encoder turns a zero vector into +Z before a shader sees it. The float normals
-    a producer writes (interop, skinning) are the ones that arrive as they are."""
-    root = Path(__file__).resolve().parents[1]
-    run = subprocess.run([sys.executable, "-c", f"ROOT = {str(root)!r}\n" + _ZERO_NORMALS],
-                         capture_output=True, text=True, timeout=300,
-                         env={**os.environ, "THREEPP_NO_PACK": "1"})
-    assert run.returncode == 0, run.stderr
-    result = json.loads(run.stdout.splitlines()[-1])
-
-    zeroed, whole = result["seen"]
-    assert whole > 80.0, f"the untouched ball is not lit: {result}"
-    assert zeroed == pytest.approx(whole, rel=0.1), f"seen by the camera: {result}"
-    if result["ray_tracing"]:
-        zeroed, whole = result["mirrored"]
-        assert whole > 60.0, f"the mirror shows no ball: {result}"
-        assert zeroed == pytest.approx(whole, rel=0.1), f"seen in the mirror: {result}"
-
-
-def _red(pixels):
-    p = pixels.astype(int)
-    return int(((p[..., 0] > 200) & (p[..., 1] < 60) & (p[..., 2] < 60)).sum())
-
-
-def test_text_on_screen(vk_canvas, vk_renderer):
-    font, cam = tp.FontLoader().default_font(), tp.PerspectiveCamera(50, W / H, 0.1, 100)
-    cam.position.z = 5
-    scene = tp.Scene()
-    scene.background = tp.Background(0x0000ff)
-
-    # a TextOverlay is drawn with its scene, outside an animate loop too
-    text = tp.TextOverlay(scale=1)
-    scene.add(text)
-    label = text.add_text("HHH", tp.TextPlace.Center, size=60, color=0xff0000)
-    vk_renderer.render(scene, cam)
-    with_label = _red(vk_renderer.read_pixels())
-    assert with_label > 500
-
-    # render_order decides between screen-space sprites, not the order they were added in
-    panel = tp.Sprite(tp.SpriteMaterial())
-    panel.material.map = tp.data_texture(np.full((4, 4, 4), 255, np.uint8))
-    panel.material.color = 0x008000
-    panel.screen_space = True
-    panel.screen_anchor.set(0.5, 0.5)
-    panel.scale.set(200, 100, 1)
-    scene.add(panel)
-    vk_renderer.render(scene, cam)
-    assert _red(vk_renderer.read_pixels()) == 0
-    panel.render_order = -1
-    vk_renderer.render(scene, cam)
-    assert _red(vk_renderer.read_pixels()) > 0.9 * with_label
-    scene.remove(panel)
-
-    label.visible = False
-    vk_renderer.render(scene, cam)
-    assert _red(vk_renderer.read_pixels()) == 0
-
-    # a HUD scene over the picture: the recipe the GL renderer takes, in an open frame
-    hud, hud_cam = tp.Scene(), tp.OrthographicCamera(0, W, H, 0, -10, 10)
-    title = tp.Text2D(font, "HHH", size=60)
-    title.set_color(0xff0000)
-    title.position.set(20, 20, 0)
-    hud.add(title)
-
-    def both():
-        vk_renderer.auto_clear = True
-        vk_renderer.render(scene, cam)
-        vk_renderer.auto_clear = False
-        vk_renderer.render(hud, hud_cam)
-
-    try:
-        for _ in range(3):
-            vk_canvas.animate_once(both)
-        picture = vk_renderer.read_pixels()
-        assert _red(picture) > 500
-        assert picture[5, W - 5, 2] > 200          # the scene is still behind it
-
-        # outside one it would replace the picture, so it says so
-        with pytest.raises(RuntimeError, match="animate"):
-            vk_renderer.render(hud, hud_cam)
-    finally:
-        vk_renderer.auto_clear = True

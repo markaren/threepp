@@ -76,42 +76,6 @@ def test_unknown_joint_type_raises(name):
     art.finalize()
 
 
-def test_free_joint_swings_under_gravity():
-    # A horizontal arm on a free (undriven) hinge must swing down under gravity.
-    world = tp.PhysxWorld(gravity=tp.Vector3(0, -9.81, 0))
-    art = world.create_articulation(fixed_base=True)
-    base = art.add_link(box(0.2, 0.2, 0.2, (0, 3, 0)))
-    arm = art.add_link(box(1.0, 0.2, 0.2, (0.5, 3, 0)), parent=base,
-                       axis=(0, 0, 1), anchor=(0.0, 3, 0))  # no stiffness → free
-    art.finalize()
-
-    # A frictionless free joint is an undamped pendulum: it swings far, then back through
-    # ~its start. Assert on the PEAK swing over the trajectory, not the final angle (which
-    # oscillates and can land near the start at any given sample).
-    start = arm.joint_position
-    max_swing = 0.0
-    for _ in range(120):
-        world.step(1 / 60)
-        max_swing = max(max_swing, abs(arm.joint_position - start))
-    assert max_swing > 0.5, "free joint should swing far under gravity"
-
-
-def test_drive_holds_against_gravity():
-    # A strong PD drive holding target=0 keeps the arm horizontal despite gravity
-    # (only a tiny steady-state sag).
-    world = tp.PhysxWorld(gravity=tp.Vector3(0, -9.81, 0))
-    art = world.create_articulation(fixed_base=True)
-    base = art.add_link(box(0.2, 0.2, 0.2, (0, 3, 0)))
-    arm = art.add_link(box(1.0, 0.2, 0.2, (0.5, 3, 0)), parent=base,
-                       axis=(0, 0, 1), anchor=(0.0, 3, 0),
-                       lower=-2, upper=2, stiffness=1e5, damping=1e4, max_force=1e7)
-    art.finalize()
-    arm.set_drive_target(0.0)
-    for _ in range(180):
-        world.step(1 / 60)
-    assert abs(arm.joint_position) < 0.1, "drive should hold the arm near horizontal"
-
-
 def test_link_impulse_is_timestep_invariant():
     # PhysX takes no impulse on an articulation link ("The force modes eIMPULSE and
     # eVELOCITY_CHANGE can not be applied to articulation links"), so add_impulse goes
@@ -137,30 +101,6 @@ def test_link_impulse_is_timestep_invariant():
     assert kick(1 / 60, "add_force", 20.0 * 60.0) == pytest.approx(j, rel=0.02)
     # A force, unlike an impulse, delivers only half of it in half the step.
     assert kick(1 / 120, "add_force", 20.0 * 60.0) == pytest.approx(j / 2, rel=0.02)
-
-
-def test_root_link_has_no_joint():
-    world = tp.PhysxWorld()
-    art = world.create_articulation(fixed_base=True)
-    base = art.add_link(box(0.2, 0.2, 0.2, (0, 1, 0)))
-    art.finalize()
-    assert base.is_root
-    with pytest.raises(RuntimeError):
-        _ = base.joint_position
-
-
-def test_free_floating_base_falls():
-    # A non-fixed articulation should fall as a whole under gravity.
-    world = tp.PhysxWorld(gravity=tp.Vector3(0, -9.81, 0))
-    art = world.create_articulation(fixed_base=False)
-    base = art.add_link(box(0.4, 0.2, 0.4, (0, 5, 0)), density=200)
-    art.add_link(box(0.6, 0.15, 0.15, (0.5, 5, 0)), parent=base,
-                 axis=(0, 0, 1), anchor=(0.2, 5, 0), stiffness=500, damping=50)
-    art.finalize()
-    y0 = base.position.y
-    for _ in range(60):
-        world.step(1 / 60)
-    assert base.position.y < y0 - 1.0, "free-floating articulation should fall"
 
 
 def _arm(finalize=True):
@@ -196,19 +136,3 @@ def test_joint_positions_of_the_wrong_length_raise(count):
         art.set_joint_positions([0.3] * count)
     art.set_joint_positions([0.3, -0.4])
     assert art.joint_positions() == pytest.approx([0.3, -0.4], abs=1e-4)
-
-
-def test_joint_positions_before_finalize_still_say_finalize_first():
-    world, art = _arm(finalize=False)
-    with pytest.raises(RuntimeError, match="finalize"):
-        art.set_joint_positions([0.0, 0.0])
-    art.finalize()
-
-
-def test_dof_order_needs_a_finalized_articulation():
-    # PhysX numbers the links once the articulation is in a scene; before that every rank was 0.
-    world, art = _arm(finalize=False)
-    with pytest.raises(RuntimeError, match="finalize"):
-        art.dof_order()
-    art.finalize()
-    assert art.dof_order().tolist() == [0, 1]

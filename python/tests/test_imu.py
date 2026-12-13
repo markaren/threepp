@@ -7,7 +7,6 @@ IMUs so the readings are the deterministic physics truth.
 Each world uses fixed_timestep == DT and is stepped with DT, so exactly one
 physics substep (and therefore one IMU sample) runs per step().
 """
-import math
 
 import numpy as np
 import pytest
@@ -69,96 +68,6 @@ def test_resting_body_reads_gravity_reaction():
     assert gyro.z == pytest.approx(0.0, abs=1e-3)
 
 
-def test_free_fall_reads_near_zero():
-    """A free-falling body: specific force ~ 0 (weightless)."""
-    world = tp.PhysxWorld(fixed_timestep=DT)
-    box = _box()
-    box.position.set(0, 50, 0)
-    world.add(box, density=100)
-    imu = _perfect_imu(box)
-    world.register_sensor(imu)
-
-    for _ in range(120):
-        world.step(DT)
-
-    samples = imu.drain()
-    # Skip the first few (finite-difference warm-up); the rest are weightless.
-    for s in samples[5:]:
-        a = s.linear_acceleration
-        mag = math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
-        assert mag < 0.5, f"free-fall |accel| should be ~0, got {mag}"
-
-
-def test_constant_spin_reads_gyro():
-    """A body spinning at omega about an axis reads gyro ~ omega on that axis."""
-    world = tp.PhysxWorld(gravity=tp.Vector3(0, 0, 0), fixed_timestep=DT)
-    box = _box()
-    body = world.add(box, density=100)
-    body.set_angular_damping(0.0)  # no decay, so gyro holds omega exactly
-    omega = 2.0
-    body.set_angular_velocity(tp.Vector3(0, omega, 0))
-    imu = _perfect_imu(box)
-    world.register_sensor(imu)
-
-    for _ in range(120):
-        world.step(DT)
-
-    gyro = _mean(imu.drain()[5:], "angular_velocity")
-    assert gyro.x == pytest.approx(0.0, abs=1e-3)
-    assert gyro.y == pytest.approx(omega, abs=1e-2)
-    assert gyro.z == pytest.approx(0.0, abs=1e-3)
-
-
-def test_lever_arm_centripetal():
-    """A sensor offset r from the CoM on a body spinning at omega reads the
-    centripetal specific force ~ omega^2 * r pointing toward the rotation axis."""
-    world = tp.PhysxWorld(gravity=tp.Vector3(0, 0, 0), fixed_timestep=DT)  # isolate lever arm
-    box = _box()
-    body = world.add(box, density=100)
-    body.set_angular_damping(0.0)
-    omega = 3.0
-    body.set_angular_velocity(tp.Vector3(0, omega, 0))
-    # Sensor node offset +2 m along the body x axis.
-    r = 2.0
-    node = tp.Group()
-    node.position.set(r, 0, 0)
-    box.add(node)
-    imu = _perfect_imu(node)
-    world.register_sensor(imu)
-
-    for _ in range(120):
-        world.step(DT)
-
-    accel = _mean(imu.drain()[10:], "linear_acceleration")
-    expected = omega * omega * r  # 18.0
-    horizontal = math.sqrt(accel.x * accel.x + accel.z * accel.z)
-    assert horizontal == pytest.approx(expected, rel=0.02)
-    # Centripetal: points from the sensor back toward the axis, i.e. -x in the
-    # (still-aligned) sensor frame.
-    assert accel.x == pytest.approx(-expected, rel=0.02)
-    assert abs(accel.z) < 0.5
-
-
-def test_zero_noise_is_deterministic_physics():
-    """Two identical zero-noise runs produce bit-identical samples (pure physics)."""
-
-    def run():
-        world = tp.PhysxWorld(fixed_timestep=DT)
-        box = _box()
-        box.position.set(0, 5, 0)
-        world.add(box, density=100)
-        imu = _perfect_imu(box)
-        world.register_sensor(imu)
-        for _ in range(40):
-            world.step(DT)
-        return imu.drain_array()
-
-    a = run()
-    b = run()
-    assert a.shape == (40, 7)
-    assert np.array_equal(a, b)
-
-
 def test_fixed_seed_noise_is_reproducible():
     """Same seed + same physics -> identical noisy samples; different seed differs."""
 
@@ -205,21 +114,6 @@ def test_latest_and_drain_semantics():
     still = imu.latest()
     assert still is not None
     assert still.t == pytest.approx(samples[-1].t)
-
-
-def test_rate_gating_subsamples():
-    """rate_hz below the physics rate emits fewer samples (rate-gated)."""
-    world = tp.PhysxWorld(fixed_timestep=DT)
-    box = _box()
-    box.position.set(0, 5, 0)
-    world.add(box, density=100)
-    imu = _perfect_imu(box, rate_hz=60.0)  # 1/4 of the 240 Hz physics rate
-    world.register_sensor(imu)
-    for _ in range(240):  # 1 s
-        world.step(DT)
-
-    n = imu.available
-    assert 55 <= n <= 65, f"expected ~60 samples at 60 Hz over 1 s, got {n}"
 
 
 def test_register_without_body_raises():

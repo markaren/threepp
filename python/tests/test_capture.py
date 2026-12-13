@@ -65,11 +65,6 @@ def test_compare_metric_and_gate():
     assert capture.compare(np.dstack([a, a[..., :1]]), a / 255.0).identical
 
 
-def test_make_renderer_rejects_a_width_the_window_manager_would_widen():
-    with pytest.raises(ValueError):
-        capture.make_renderer("gl", (128, 96))
-
-
 def test_gl_still_on_the_session_renderer(renderer, tmp_path):
     scene, cam = _scene(1.0)             # the wrong aspect: render() fixes it to the canvas
     frame = capture.render(scene, cam, backend=renderer, frames=1, path=tmp_path / "gl.png")

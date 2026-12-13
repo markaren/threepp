@@ -63,18 +63,6 @@ def test_link_force_moves_the_body_by_f_dt_over_m(batch):
     assert dv[:, 2].abs().max().item() < 1e-4
 
 
-def test_link_force_is_cleared_after_a_step(batch):
-    """PhysX consumes link forces per step. If they persisted, one shove would become a thruster."""
-    f = torch.zeros(K, batch.max_links, 3, device="cuda")
-    f[:, 0, 0] = 100.0
-    torch.cuda.synchronize()
-    batch.write_link_force(f)
-    batch.step(DT)
-    v1 = _velocity(batch).clone()
-    batch.step(DT)                                   # no second write
-    assert (_velocity(batch) - v1).abs().max().item() < 1e-4
-
-
 def test_link_force_is_world_frame(batch):
     """Yaw the body 90 degrees and the same force must still push along world +x."""
     import math

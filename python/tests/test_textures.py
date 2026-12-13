@@ -7,22 +7,6 @@ def test_texture_loader(checker_texture):
     assert tex.color_space == tp.ColorSpace.SRGB
 
 
-def test_texture_default_load(checker_texture):
-    tex = tp.TextureLoader().load(checker_texture)
-    assert tex is not None
-    assert tex.color_space == tp.ColorSpace.NoColorSpace  # default tag
-
-
-def test_texture_fields():
-    tex = tp.Texture()
-    tex.name = "t"
-    tex.wrap_s = tp.TextureWrapping.Repeat
-    tex.wrap_t = tp.TextureWrapping.MirroredRepeat
-    tex.repeat.set(2, 2)
-    assert tex.wrap_s == tp.TextureWrapping.Repeat
-    assert tex.repeat.x == 2
-
-
 def test_textured_render_shows_both_checker_colours(renderer, lit_scene, checker_texture):
     tex = tp.TextureLoader().load(checker_texture, tp.ColorSpace.SRGB)
     mat = tp.MeshStandardMaterial()

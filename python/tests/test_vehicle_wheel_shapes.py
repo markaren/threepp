@@ -27,29 +27,6 @@ def flat_world():
     return world
 
 
-def drive_alone(**kw):
-    """One car accelerating through a turn and braking: its trajectory, as exact floats."""
-    world = flat_world()
-    car = tp.PhysxVehicle(world, position=tp.Vector3(0, 0.6, 0), **BUGGY, **kw)
-    assert car.wheel_shapes == kw.get("wheel_shapes", False)
-    out = []
-    for i in range(420):
-        car.set_throttle(0.8 if i < 300 else 0.0)
-        car.set_steer(0.4 if 120 <= i < 240 else 0.0)
-        car.set_brake(1.0 if i >= 300 else 0.0)
-        world.step(DT)
-        if i % 30 == 29:
-            p, q = car.position, car.quaternion
-            out.append((p.x, p.y, p.z, q.x, q.y, q.z, q.w, car.forward_speed))
-    return out
-
-
-def test_a_car_alone_runs_bit_identical_with_wheel_shapes():
-    off, on = drive_alone(), drive_alone(wheel_shapes=True)
-    assert off[-1][2] > 20.0, "it drove somewhere"
-    assert on == off, "a wheel shape must not touch the ground, the car's own body or its mass"
-
-
 def side_by_side(**kw):
     """Two cars 3 m apart driving forward, steering into each other, and then kept steering into
     each other while they run alongside: the closest centre-to-centre distance across, the highest

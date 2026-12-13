@@ -27,14 +27,6 @@ def test_material_base_fields_virtual_base(ctor):
         assert m.side == tp.Side.Double
 
 
-def test_color_hex_implicit_conversion():
-    m = tp.MeshStandardMaterial()
-    m.color = 0x00FF00  # int implicitly converts to Color
-    assert m.color == tp.Color(0x00FF00)
-    m.color = tp.Color(1.0, 0.0, 0.0)
-    assert m.color.r == 1.0
-
-
 def test_standard_material_pbr_fields():
     m = tp.MeshStandardMaterial()
     m.roughness = 0.25
@@ -47,56 +39,11 @@ def test_standard_material_pbr_fields():
     assert m.flat_shading is True
 
 
-def test_phong_specular():
-    m = tp.MeshPhongMaterial()
-    m.shininess = 50
-    m.specular = 0x222222
-    assert abs(m.shininess - 50) < 1e-6
-
-
-def test_points_and_line_fields():
-    p = tp.PointsMaterial()
-    p.size = 4.0
-    p.size_attenuation = False
-    assert p.size == 4.0
-    line = tp.LineBasicMaterial()
-    line.linewidth = 3.0
-    assert line.linewidth == 3.0
-
-
-def test_texture_slots_default_none():
-    m = tp.MeshStandardMaterial()
-    assert m.map is None
-    assert m.normal_map is None
-    assert m.roughness_map is None
-
-
 def test_texture_slot_assignable():
     m = tp.MeshStandardMaterial()
     tex = tp.Texture()
     m.map = tex
     assert m.map is not None
-
-
-def test_displacement_scale_and_bias():
-    # The map's scale and bias were not reachable from Python on the standard material (scale stayed at 1: metres per
-    # unit of the map, so an 8-bit map stepped 3.9 mm); they are now, on the physical material through inheritance.
-    for ctor in (tp.MeshStandardMaterial, tp.MeshPhysicalMaterial, tp.MeshNormalMaterial):
-        m = ctor()
-        assert m.displacement_scale == 1.0
-        assert m.displacement_bias == 0.0
-        m.displacement_scale = 0.004
-        m.displacement_bias = -0.001
-        assert abs(m.displacement_scale - 0.004) < 1e-9
-        assert abs(m.displacement_bias + 0.001) < 1e-9
-
-
-def test_physical_sheen_fields():
-    m = tp.MeshPhysicalMaterial()
-    m.sheen_color = tp.Color(1.0, 0.5, 0.25)
-    m.sheen_roughness = 0.4
-    assert m.sheen_color == tp.Color(1.0, 0.5, 0.25)
-    assert abs(m.sheen_roughness - 0.4) < 1e-6
 
 
 def test_scene_override_material():

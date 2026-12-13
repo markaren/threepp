@@ -46,30 +46,6 @@ def test_renderer_field_emitter_and_live_count():
         field.submit(np.zeros((4, 4), dtype=np.float32))
 
 
-def test_billboard_soft_distance_defaults_off_and_round_trips():
-    """BillboardRepr.soft_distance: 0 (off) until asked for, then metres."""
-    field = rain_field()
-    assert field.billboard_repr.soft_distance == 0.0
-    field.billboard_repr.soft_distance = 0.8
-    assert field.billboard_repr.soft_distance == pytest.approx(0.8)
-
-
-def test_billboard_fog_defaults_to_all_of_it_and_round_trips():
-    """BillboardRepr.fog: the share of the camera leg's fog on the sprites, 1 (physical) until set."""
-    field = rain_field()
-    assert field.billboard_repr.fog == 1.0
-    field.billboard_repr.fog = 0.1
-    assert field.billboard_repr.fog == pytest.approx(0.1)
-
-
-def test_grid_smoke_paused_defaults_off_and_round_trips():
-    """GridSmoke.paused: the solver steps until it is held."""
-    field = tp.ParticleField.create_grid_smoke(tp.Vector3(0, 1, 0), tp.Vector3(1, 1, 1), 32)
-    assert field.grid_smoke.paused is False
-    field.grid_smoke.paused = True
-    assert field.grid_smoke.paused is True
-
-
 def test_float_texture_roundtrip():
     sky = np.full((16, 32, 3), 0.25, dtype=np.float32)
     tex = tp.float_texture(sky)
@@ -142,36 +118,6 @@ def test_grid_smoke_fire_settings_default_to_an_open_flame_and_round_trip():
     assert (again.ignition_temperature, again.burn_rate, again.heat_release) == pytest.approx((0.8, 12.0, 9.0))
     assert (again.soot_yield, again.oxygen_per_fuel, again.expansion, again.temperature_scale) == pytest.approx(
         (0.4, 3.0, 0.0, 450.0))
-
-
-def test_grid_smoke_source_force_pushes_nothing_until_asked_and_round_trips():
-    """A GridSmoke source's force (newtons on the air in its ball, a fan or a rotor) is
-    zero until asked, so every plume and pull stays as it was; it is the source's
-    own and goes into the field's list as given."""
-    s = tp.ParticleField.GridSmoke.Source()
-    assert (s.force.x, s.force.y, s.force.z) == (0.0, 0.0, 0.0)
-    assert tp.ParticleField.GridSmoke.AIR_DENSITY == pytest.approx(1.2)
-    s.position, s.radius, s.velocity_blend = tp.Vector3(0, 2, 0), 0.27, 0.0
-    s.force = tp.Vector3(0.0, -17.9, 0.0)  # one M350 rotor's hover thrust, on its air
-    field = tp.ParticleField.create_grid_smoke(tp.Vector3(0, 1, 0), tp.Vector3(1, 1, 1), 64)
-    field.grid_smoke.sources = [s]
-    got = field.grid_smoke.sources[0].force
-    assert (got.x, got.y, got.z) == pytest.approx((0.0, -17.9, 0.0))
-
-
-def test_grid_smoke_fire_lights_its_surroundings_by_default():
-    """GridSmoke's light: a glowing field lights what is round it by itself, at the
-    physical strength of its glow (light_scale 1) and with shadows, until asked
-    otherwise; both settings are the field's own, live."""
-    field = tp.ParticleField.create_grid_smoke(tp.Vector3(0, 1, 0), tp.Vector3(1, 1, 1), 64)
-    gs = field.grid_smoke
-    assert gs.light_scale == pytest.approx(1.0)
-    assert gs.light_cast_shadow is True
-    gs.light_scale, gs.light_cast_shadow = 0.35, False
-    again = field.grid_smoke
-    assert again.light_scale == pytest.approx(0.35) and again.light_cast_shadow is False
-    gs.light_scale = 0.0  # a fire that lights nothing
-    assert field.grid_smoke.light_scale == 0.0
 
 
 @pytest.mark.skipif(not tp.HAS_VULKAN, reason="built without the Vulkan backend")

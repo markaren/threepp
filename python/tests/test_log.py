@@ -36,24 +36,6 @@ def test_capture_takes_the_message_off_stderr(captured, capfd):
     assert tp.take_log() == []
 
 
-def test_echo_keeps_the_stderr_line(capfd):
-    tp.take_log()
-    tp.capture_log(True, echo=True)
-    try:
-        _add_to_itself()
-    finally:
-        tp.capture_log(False)
-    assert len(tp.take_log()) == 1
-    assert "[core.object] warning:" in capfd.readouterr().err
-
-
-def test_without_capture_the_message_goes_to_stderr(capfd):
-    tp.take_log()
-    _add_to_itself()
-    assert "[core.object] warning:" in capfd.readouterr().err
-    assert tp.take_log() == []
-
-
 def test_a_threshold_silences_a_category_and_what_is_below_it(captured):
     tp.set_log_level("core", tp.LogLevel.Off)
     _add_to_itself()

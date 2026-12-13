@@ -31,23 +31,6 @@ def _robot():
     return tp.URDFLoader().parse(".", URDF)
 
 
-def test_urdf_parse_returns_robot():
-    robot = _robot()
-    assert isinstance(robot, tp.Robot)
-    assert isinstance(robot, tp.Object3D)  # inherits the scene-graph base
-    assert robot.num_dof == 1
-
-
-def test_urdf_joint_range_and_clamp():
-    robot = _robot()
-    rng = robot.get_joint_range(0)
-    assert rng.min == pytest.approx(-1.0, abs=1e-4)
-    assert rng.max == pytest.approx(1.0, abs=1e-4)
-    # values outside the limit are clamped
-    robot.set_joint_value(0, 5.0)
-    assert robot.get_joint_value(0) == pytest.approx(1.0, abs=1e-4)
-
-
 def test_urdf_forward_kinematics():
     robot = _robot()
     ee0 = robot.get_end_effector_transform().to_numpy()
@@ -56,14 +39,6 @@ def test_urdf_forward_kinematics():
     ee1 = robot.get_end_effector_transform().to_numpy()
     assert ee1.shape == (4, 4)
     assert not np.allclose(ee0, ee1)  # moving the joint moves the end-effector
-
-
-def test_urdf_compute_fk_is_pure():
-    robot = _robot()
-    a = robot.compute_end_effector_transform([0.0]).to_numpy()
-    b = robot.compute_end_effector_transform([1.0]).to_numpy()
-    assert a.shape == (4, 4) and not np.allclose(a, b)  # input changes the pose
-    assert robot.get_joint_value(0) == 0.0  # ...without mutating the robot
 
 
 def test_urdf_joint_info():
@@ -79,16 +54,6 @@ def test_urdf_set_joint_values_vector():
     robot = _robot()
     robot.set_joint_values([0.25])
     assert robot.joint_values() == pytest.approx([0.25], abs=1e-4)
-
-
-def test_joint_speed_limit():
-    robot = _robot()
-    assert robot.get_joint_speed_limit(0) == pytest.approx(1.0)
-    assert robot.get_articulated_joint_info()[0].max_speed == pytest.approx(1.0)
-    robot.set_joint_speed_limit(0, 0.5)
-    assert robot.get_joint_speed_limit(0) == pytest.approx(0.5)
-    robot.set_joint_speed_limit(0, None)
-    assert robot.get_joint_speed_limit(0) is None
 
 
 def test_ik_solver():

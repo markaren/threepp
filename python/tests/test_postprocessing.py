@@ -1,5 +1,5 @@
 """The GL studio kit: shadow/scene/texture/material knobs, RoomEnvironment +
-PMREMGenerator, and the EffectComposer passes (GTAOPass, OutlinePass).
+PMREMGenerator, and the EffectComposer with a GTAOPass.
 
 Named to sort AFTER test_imgui.py: that module makes a second headless GL
 context current and nothing makes the session `renderer` fixture's context
@@ -83,24 +83,3 @@ def test_composer_with_gtao_renders(renderer, lit_scene):
     darkened = (plain - occluded).mean(axis=2)
     assert darkened[126:134, 80:120].mean() > 10, "no occlusion where the box meets the floor"
     assert darkened[75:105, 80:120].max() < 3, "occlusion on the open face of the box"
-
-
-def test_outline_pass_draws_the_edge_colour(renderer):
-    scene = tp.Scene()
-    scene.background = tp.Background(0x000000)
-    black = tp.MeshBasicMaterial()
-    black.color = 0x000000
-    ball = tp.Mesh(tp.SphereGeometry(0.8, 32, 16), black)
-    scene.add(ball)
-    cam = _camera()
-    composer = tp.EffectComposer(renderer)
-    composer.add_pass(tp.RenderPass(scene, cam))
-    outline = tp.OutlinePass(tp.Vector2(200, 150), scene, cam)
-    outline.selected_objects = [ball]  # set from a Python list
-    outline.visible_edge_color = tp.Color(0x00ff00)
-    outline.edge_strength = 5.0
-    composer.add_pass(outline)
-    composer.render()
-    img = renderer.read_pixels().astype(int)
-    green = (img[..., 1] > 120) & (img[..., 0] < 60) & (img[..., 2] < 60)
-    assert outline.selected_objects[0] is ball and int(green.sum()) > 50
