@@ -115,6 +115,8 @@ namespace threepp::ui {
 
         [[nodiscard]] bool isOpen(Id id) const;
         void setOpen(Id id, bool open);
+        // How far each level stands to the right of the one above.
+        void setIndent(float indent) { indent_ = indent; }
         // Opened from the start: that many levels.
         void setOpenLevels(int levels) { levels_ = levels; }
         // Opens what it is in and scrolls to it. Returns whether it is there.
@@ -161,6 +163,7 @@ namespace threepp::ui {
         std::unordered_map<const Element*, Shown> shown_;// what each row was made for
         std::unordered_map<Id, bool> open_;
         int levels_{1};
+        float indent_{14.f};
         Id selected_{0}, renaming_{0}, pressed_{0};
         bool live_{true}, asked_{false};
         Id over_{0};// held over it while something is dragged

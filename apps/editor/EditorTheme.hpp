@@ -25,6 +25,9 @@ namespace threepp::editor::theme {
     // Tint for an unselected viewport marker icon.
     ImVec4 markerIdle();
 
+    // The same look for the panels that are threepp::ui: a stylesheet.
+    const char* nativeStyle();
+
 }// namespace threepp::editor::theme
 
 #endif//THREEPP_EDITOR_EDITORTHEME_HPP

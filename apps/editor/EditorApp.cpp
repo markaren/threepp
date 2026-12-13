@@ -79,6 +79,7 @@
 #include "threepp/splats/SplatLod.hpp"
 #include "threepp/renderers/GLRenderer.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/ui/ui.hpp"
 #include "threepp/utils/PathText.hpp"
 #ifdef THREEPP_WITH_VULKAN
 #include "threepp/renderers/VulkanRenderer.hpp"
@@ -582,11 +583,13 @@ EditorApp::EditorApp(const Options& options)
         // Same reasoning for the sculpt brush: with it armed over the selected
         // terrain, the press belongs to the stroke and the orbit must not spin
         // the camera under it. A miss falls through and navigation is normal.
+        if (nativeOwnsMouse()) return false;
         return ImGui::GetIO().WantCaptureMouse || viewGizmoHovered_ || toolPaletteHovered_ ||
                sculptOwnsMouse();
     };
-    ioCapture_.preventScrollEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    ioCapture_.preventKeyboardEvent = [] { return ImGui::GetIO().WantCaptureKeyboard; };
+    ioCapture_.preventScrollEvent = [this] { return !nativeOwnsMouse() && ImGui::GetIO().WantCaptureMouse; };
+    ioCapture_.preventKeyboardEvent = [this] { return !native_->focused() && ImGui::GetIO().WantCaptureKeyboard; };
+    buildNativeUi();
     canvas_.setIOCapture(&ioCapture_);
 
     canvas_.onWindowResize([this](WindowSize size) {
@@ -796,10 +799,7 @@ EditorApp::EditorApp(const Options& options)
             scriptsPolledKeys_ = true;
             log("a script is reading the keyboard - editor key shortcuts yield until Stop");
         }
-        const ImGuiIO& io = ImGui::GetIO();
-        if (io.WantTextInput) return false;
-        if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return false;
-        if (fileBrowser_.isOpen()) return false;
+        if (keysAreTaken()) return false;
         const ImGuiKey key = imguiKeyFromName(name);
         return key != ImGuiKey_None && ImGui::IsKeyDown(key);
     };
@@ -1074,7 +1074,10 @@ void EditorApp::frame(float dt) {
     for (auto* sc : levelled) sc->submitFinestLevel();
     dockPane_.endFrame();
     renderCameraPreview();
-    if (!benchSkipUi_) ui_->render();
+    if (!benchSkipUi_) {
+        renderNativeUi();
+        ui_->render();
+    }
 
     updateWindowTitle();
 }
@@ -1424,6 +1427,8 @@ void EditorApp::drawUi() {
             ImGui::OpenPopup("##viewportCtx");
         }
     }
+    // The same menu on a row of the hierarchy, which has set what it is about.
+    if (std::exchange(objectMenuWanted_, false)) ImGui::OpenPopup("##viewportCtx");
 }
 
 
@@ -3843,20 +3848,16 @@ void EditorApp::drawViewportContextMenu() {
     const bool editable = !isPlaying();
 
     if (auto* object = viewportCtx_) {
-        // The same actions as the hierarchy row's menu, on the same subject —
-        // two menus that disagree about what can be done to an object would
-        // read as two different editors.
+        // Also what a right click on a row of the hierarchy opens.
         if (ImGui::BeginMenu("Add", editable)) {
             drawAddMenu(*object);
             ImGui::EndMenu();
         }
         ImGui::Separator();
-        // The rename edit box lives in the hierarchy row; scrollTo_ makes sure
-        // that row is on screen when it appears.
+        // The rename edit box lives in the hierarchy row, which it brings on
+        // screen.
         if (ImGui::MenuItem("Rename", nullptr, false, editable)) {
             renaming_ = object;
-            renameBuffer_ = object->name;
-            scrollTo_ = object;
         }
         if (ImGui::MenuItem("Copy Name", nullptr, false, !object->name.empty())) {
             ImGui::SetClipboardText(object->name.c_str());
@@ -4400,11 +4401,7 @@ void EditorApp::updateVehicleTeleop(float dt) {
     // ImGui's key state, for the reasons the script key provider documents:
     // the canvas's held-key set goes stale while a panel keeps focus. Same
     // suppression rules as the shortcuts.
-    const ImGuiIO& io = ImGui::GetIO();
-    const bool suppressed =
-            io.WantTextInput ||
-            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
-            fileBrowser_.isOpen();
+    const bool suppressed = keysAreTaken();
     const auto down = [&](ImGuiKey key) { return !suppressed && ImGui::IsKeyDown(key); };
 
     const bool forward = down(ImGuiKey_W) || down(ImGuiKey_UpArrow);
@@ -4452,10 +4449,7 @@ void EditorApp::updateCharacterTeleop(float dt) {
     // ImGui's key state, for the reason the vehicle teleop documents: the
     // canvas's held-key set goes stale while a panel keeps focus.
     const ImGuiIO& io = ImGui::GetIO();
-    const bool suppressed =
-            io.WantTextInput ||
-            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
-            fileBrowser_.isOpen();
+    const bool suppressed = keysAreTaken();
     const auto down = [&](ImGuiKey key) { return !suppressed && ImGui::IsKeyDown(key); };
 
     CharacterPlaySession::Input input;
@@ -4610,16 +4604,21 @@ void EditorApp::applyGizmoMode() {
     gizmo_->visible = gizmoActive();
 }
 
-void EditorApp::handleShortcuts() {
+bool EditorApp::keysAreTaken() const {
 
-    const ImGuiIO& io = ImGui::GetIO();
     // Panels keep keyboard focus after a click (selecting in the hierarchy
     // does it), and WantCaptureKeyboard stays true the whole time — gating on
     // it made every shortcut dead until the viewport was clicked again. Only
     // real text entry and open popups may swallow the keys.
-    if (io.WantTextInput) return;
-    if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
-    if (fileBrowser_.isOpen()) return;
+    return ImGui::GetIO().WantTextInput || native_->wantsKeyboard() ||
+           ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
+           fileBrowser_.isOpen();
+}
+
+void EditorApp::handleShortcuts() {
+
+    const ImGuiIO& io = ImGui::GetIO();
+    if (keysAreTaken()) return;
 
     const bool ctrl = io.KeyCtrl;
     const bool shift = io.KeyShift;

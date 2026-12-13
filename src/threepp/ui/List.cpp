@@ -216,7 +216,7 @@ bool Tree::holds(Id outer, Id inner) const {
 void Tree::fill(Element& row, const Shown& what) {
 
     row.clear();
-    row.setStyle("padding-left", px(6.f + 14.f * static_cast<float>(what.node.depth)));
+    row.setStyle("padding-left", px(6.f + indent_ * static_cast<float>(what.node.depth)));
     auto& fold = row.add<Fold>(what.node.branch, what.node.open);
     if (what.node.branch) {
         fold.on(InputEvent::Type::PointerDown, [this, id = what.node.id, open = what.node.open](InputEvent& event) {
