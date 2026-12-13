@@ -525,7 +525,7 @@ void Painter::image(const Rect& rect, const std::shared_ptr<Texture>& texture, c
     p.uv[2] = uv[2];
     p.uv[3] = 1.f - uv[3];
     p.colors[0] = color(tint);
-    // A GPU decodes these when it samples them, and has to be told to undo it.
+    // VulkanRenderer has the GPU decode these, and has to be told to undo it.
     p.colors[3] = texture->colorSpace == ColorSpace::sRGB ? 1u : 0u;
 }
 

@@ -47,7 +47,6 @@ flat out vec4 vParams;
 flat out vec4 vFill;
 flat out vec4 vFill2;
 flat out vec4 vBorder;
-flat out uint vFlags;
 void main() {
     vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
     vPixel = uiCorner(corner, inRect, inClip, inParams);
@@ -59,7 +58,6 @@ void main() {
     vFill = uiUnpack(inColors.x);
     vFill2 = uiUnpack(inColors.y);
     vBorder = uiUnpack(inColors.z);
-    vFlags = inColors.w;
     vec2 ndc = vPixel / size * 2.0 - 1.0;
     gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
 }
@@ -77,19 +75,11 @@ flat in vec4 vParams;
 flat in vec4 vFill;
 flat in vec4 vFill2;
 flat in vec4 vBorder;
-flat in uint vFlags;
 out vec4 outColor;
-vec4 sampleImage(vec2 uv) {
-    vec4 s = texture(image, uv);
-    if (vFlags != 0u) {
-        // The sampler decoded an sRGB texture; back to what is shown.
-        vec3 high = 1.055 * pow(max(s.rgb, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
-        s.rgb = mix(high, s.rgb * 12.92, vec3(lessThanEqual(s.rgb, vec3(0.0031308))));
-    }
-    return s;
-}
 #define UI_GLYPH(t) texelFetch(glyphs, t, 0).r
-#define UI_IMAGE(t) sampleImage(t)
+// As the texture has it: GLRenderer leaves sRGB for the shaders to decode, and
+// this one wants what is shown.
+#define UI_IMAGE(t) texture(image, t)
 @shapes
 void main() {
     outColor = uiShade(vPixel, vRect, vClip, vRadii, vUv, vParams, vFill, vFill2, vBorder);
