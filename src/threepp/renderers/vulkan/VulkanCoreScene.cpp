@@ -3825,7 +3825,9 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
             if (classifyCutoutFar(rayCamPos)) instClassChanged = true;
             profCutout.stop();
             if (rayShadowChanged) instClassChanged = true;
-            const bool tlasRowsStale = !matricesSame || bonesDirtyAny || displacedDirtyAny || grassDirtyAny || tetDirtyAny || geomDirtyAny || morphDirtyAny || interopDirtyAny || blasRefsChanged_ || instClassChanged;
+            // ...or the rows strayed so far by now that a new tree pays
+            // (TlasDrift.hpp), though none of them moves this frame.
+            const bool tlasRowsStale = !matricesSame || bonesDirtyAny || displacedDirtyAny || grassDirtyAny || tetDirtyAny || geomDirtyAny || morphDirtyAny || interopDirtyAny || blasRefsChanged_ || instClassChanged || tlasDrift_.due(pendingTlasInstances_.size());
             // No ray query: no TLAS, so no instances to fill.
             if (tlasRowsStale && ctx->rayQuerySupported()) {
                 THREEPP_CPUPROF("scene.7_tlasRefitFill");
@@ -3876,6 +3878,10 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                 for (uint32_t s = 0; s < entrySpans_.size(); ++s)
                     if (entrySpans_[s].tlasVolatile) tlasOrder.push_back(s);
                 constexpr size_t kTlasRunGap = 32u;// rewritten rows this close upload as one range
+                const auto tlasRowsWritten = [&](size_t first, size_t count) {
+                    for (auto& d : tlasInstDirty_) d.mark(static_cast<uint32_t>(first), static_cast<uint32_t>(count));
+                    tlasDrift_.placed(first, count);
+                };
             tlasFillPass:
                 if (!tlasInPlace) {
                     instances.clear();
@@ -3968,6 +3974,9 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                     const bool tlasRowsOnly = tlasInPlace && !sinkTlas && tlasSig != 0ull &&
                                               tlasSig == prevTlasSig && prevTlasCount == sp.count;
                     const size_t tlasSpanBase = tlasInPlace ? tlasCursor : instances.size();
+                    // What its rows' places change in the strain on the tree.
+                    const float tlasReach2 = vulkan::TlasDrift::reach2(e0.boundsCenter, e0.boundsRadius);
+                    int64_t tlasDriftChange = 0;
                     size_t tlasWrite = tlasSpanBase;
                     size_t tlasRunFirst = 0, tlasRunEnd = 0;// rows rewritten, coalesced for the upload
                     // No bit in the span's words: none of its rows changed.
@@ -3985,9 +3994,11 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                              (!tlasInPlace || tlasSpanBase + sp.count <= size_t(prevTlasBase) + prevTlasCount)) {
                         if (!tlasInPlace) instances.resize(tlasSpanBase + sp.count);
                         if (tlasChunkRuns_.size() < tlasChunks) tlasChunkRuns_.resize(tlasChunks);
+                        tlasChunkDrift_.assign(tlasChunks, 0);
                         vulkan::par::run(tlasChunks, [&](unsigned c) {
                             auto& runs = tlasChunkRuns_[c];
                             runs.clear();
+                            int64_t drift = 0;
                             const auto j0 = static_cast<uint32_t>(uint64_t(sp.count) * c / tlasChunks);
                             const auto j1 = static_cast<uint32_t>(uint64_t(sp.count) * (c + 1u) / tlasChunks);
                             for (uint32_t j = j0; j < j1; ++j) {
@@ -4011,17 +4022,18 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                                                      : spanFlags;
                                 inst.accelerationStructureReference = blas0;
                                 const size_t at = tlasSpanBase + j;
+                                drift += tlasDrift_.place(at, en.worldMatrix.data(), tlasReach2);
                                 if (runs.empty() || at > runs.back().second + kTlasRunGap) runs.emplace_back(at, at + 1u);
                                 else runs.back().second = at + 1u;
                             }
+                            tlasChunkDrift_[c] = drift;
                         });
+                        for (const int64_t d : tlasChunkDrift_) tlasDriftChange += d;
                         if (tlasInPlace)
                             for (unsigned c = 0; c < tlasChunks; ++c)
                                 for (const auto& [first, end] : tlasChunkRuns_[c]) {
                                     if (tlasRunEnd > tlasRunFirst && first > tlasRunEnd + kTlasRunGap) {
-                                        for (auto& d : tlasInstDirty_)
-                                            d.mark(static_cast<uint32_t>(tlasRunFirst),
-                                                   static_cast<uint32_t>(tlasRunEnd - tlasRunFirst));
+                                        tlasRowsWritten(tlasRunFirst, tlasRunEnd - tlasRunFirst);
                                         tlasRunEnd = tlasRunFirst;
                                     }
                                     if (tlasRunEnd == tlasRunFirst) tlasRunFirst = first;
@@ -4089,34 +4101,32 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                         }
                         if (tlasInPlace) {
                             if (tlasWrite >= size_t(prevTlasBase) + prevTlasCount) {
+                                tlasDrift_.add(tlasDriftChange);// the rows placed so far keep what they were given
                                 tlasInPlace = false;
                                 goto tlasFillPass;
                             }
                             // Runs a few rows apart upload as one range.
                             if (tlasRunEnd > tlasRunFirst && tlasWrite > tlasRunEnd + kTlasRunGap) {
-                                for (auto& d : tlasInstDirty_)
-                                    d.mark(static_cast<uint32_t>(tlasRunFirst),
-                                           static_cast<uint32_t>(tlasRunEnd - tlasRunFirst));
+                                tlasRowsWritten(tlasRunFirst, tlasRunEnd - tlasRunFirst);
                                 tlasRunEnd = tlasRunFirst;
                             }
                             if (tlasRunEnd == tlasRunFirst) tlasRunFirst = tlasWrite;
-                            instances[tlasWrite++] = inst;
-                            tlasRunEnd = tlasWrite;
+                            instances[tlasWrite] = inst;
+                            tlasRunEnd = tlasWrite + 1u;
                         } else {
                             instances.push_back(inst);
-                            ++tlasWrite;
                         }
+                        tlasDriftChange += tlasDrift_.place(tlasWrite, en.worldMatrix.data(), tlasReach2);
+                        ++tlasWrite;
                     }
                     if (sinkTlas) continue;
+                    tlasDrift_.add(tlasDriftChange);
                     if (tlasInPlace) {
                         if (tlasWrite != size_t(prevTlasBase) + prevTlasCount) {
                             tlasInPlace = false;
                             goto tlasFillPass;
                         }
-                        if (tlasRunEnd > tlasRunFirst)
-                            for (auto& d : tlasInstDirty_)
-                                d.mark(static_cast<uint32_t>(tlasRunFirst),
-                                       static_cast<uint32_t>(tlasRunEnd - tlasRunFirst));
+                        if (tlasRunEnd > tlasRunFirst) tlasRowsWritten(tlasRunFirst, tlasRunEnd - tlasRunFirst);
                     }
                     sp.tlasInstBase  = static_cast<uint32_t>(tlasSpanBase);
                     sp.tlasInstCount = static_cast<uint32_t>(tlasWrite - tlasSpanBase);
@@ -4127,10 +4137,9 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                 if (tlasInPlace && tlasCursor != instances.size()) instances.resize(tlasCursor);
                 if (tlasFromEmpty) {
                     for (auto& d : tlasInstDirty_) d.markWhole();
+                    tlasDrift_.placed(0u, instances.size());
                 } else if (tlasAppendFrom != SIZE_MAX && instances.size() > tlasAppendFrom) {
-                    for (auto& d : tlasInstDirty_)
-                        d.mark(static_cast<uint32_t>(tlasAppendFrom),
-                               static_cast<uint32_t>(instances.size() - tlasAppendFrom));
+                    tlasRowsWritten(tlasAppendFrom, instances.size() - tlasAppendFrom);
                 }
                 std::fill(tlasRowDirty_.begin(), tlasRowDirty_.end(), 0u);// consumed
                 tlasFillValid_       = true;
@@ -4171,8 +4180,15 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                 // every BLAS handle, so the TLAS is UPDATED; a geometry change
                 // or a moved BLAS re-references BLASes and rebuilds.
                 pendingTlasFullBuild_ = geomDirtyAny || blasRefsChanged_ || instClassChanged || splitChanged;
+                // An update keeps the tree's shape: instances far from where it
+                // was built want another (TlasDrift.hpp).
+                if (!pendingTlasFullBuild_ && tlasDrift_.due(instances.size())) {
+                    pendingTlasFullBuild_ = true;
+                    ++tlasStats_.driftRebuilds;
+                }
                 pendingTlasRefit_ = true;
             }
+            tlasDrift_.frame();
         }
 
 // The structural rebuild: drains the device and prunes dead resources, admits every

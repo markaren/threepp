@@ -7,6 +7,7 @@
 #ifndef THREEPP_VULKAN_STATE_TLASSTATE_HPP
 #define THREEPP_VULKAN_STATE_TLASSTATE_HPP
 
+#include "../TlasDrift.hpp"
 #include "StateCommon.hpp"
 
 namespace threepp::vulkan::impl {
@@ -45,6 +46,11 @@ namespace threepp::vulkan::impl {
         // are refilled and the TLAS fully built, since an update may not
         // re-reference a BLAS. Reset by ensureSceneBuilt.
         bool blasRefsChanged_ = false;
+
+        // How far the rows have strayed from where the last full build found
+        // them, and when that is worth a new one. The fill places the rows it
+        // writes; every build, of either kind, starts it over.
+        vulkan::TlasDrift tlasDrift_;
 
         // ── Cutout ray distance (setCutoutRayDistance; 0 = off, the default) ─
         // Every BLAS is non-opaque so that a cutout caster's hits come back to
@@ -87,6 +93,7 @@ namespace threepp::vulkan::impl {
         std::vector<uint32_t> tlasRowDirty_;
         // The runs of rows [first, end) each chunk of a span's fill rewrote.
         std::vector<std::vector<std::pair<size_t, size_t>>> tlasChunkRuns_;
+        std::vector<int64_t> tlasChunkDrift_;// what each chunk's rows changed in tlasDrift_'s strain
         std::vector<uint32_t> tlasSpanOrder_;// the lean fill's span order (stable, then volatile)
 
         uint64_t rayShadowEpochSeen_    = 0;

@@ -264,6 +264,15 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     set_tests_properties(VulkanMovedInstances_chunks_test PROPERTIES SKIP_RETURN_CODE 42
             ENVIRONMENT "THREEPP_VK_CPU_PAR_MIN=4")
 
+    # Instances that end up far from where the acceleration structure was built
+    # get a new one, at once when a pool's rows go to other places and in time
+    # when they walk there, and a refit serves the rest (TlasStats::driftRebuilds).
+    add_vulkan_test(VulkanTlasDrift_test)
+    # The same with the rows shared out between threads, as above.
+    add_test(NAME VulkanTlasDrift_chunks_test COMMAND VulkanTlasDrift_test)
+    set_tests_properties(VulkanTlasDrift_chunks_test PROPERTIES SKIP_RETURN_CODE 42
+            ENVIRONMENT "THREEPP_VK_CPU_PAR_MIN=4")
+
     # The motion vectors of moving meshes and instances, pixel by pixel, against
     # the matrices they moved by; geometry in millimetres among them.
     add_vulkan_test(VulkanInstanceMotion_test)
@@ -334,6 +343,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # lag: a cliff in the demand runs out a few times, not every few frames for
     # as long as the view stands; CPU only.
     add_test_executable(ClusterErrorBoost_test)
+    # When the refitted TLAS is worth building anew (TlasDrift), against a plain
+    # sum over all rows: the same strain whatever the order, zero after a build;
+    # CPU only.
+    add_test_executable(TlasDrift_test)
     # The renderer's chunked parallel loop (vulkan::par::runIf): an exception
     # from a chunk reaches the caller once the chunks have let go, where on a
     # pool worker it ended the process; CPU only.

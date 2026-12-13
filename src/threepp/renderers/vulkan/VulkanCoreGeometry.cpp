@@ -4663,9 +4663,17 @@ void VulkanRenderer::Impl::buildTlas(const std::vector<VkAccelerationStructureIn
             endAndSubmitOneShot(cb, "buildTlas");
             destroyBuffer(ctx->allocator(), scratch);
             tlasBuiltInstanceCount_ = instanceCount;
+            settleTlasDrift(instances);
             tlasGenPartition_ = 0;// every instance the CPU's
             pendingTlasGpuInstances_ = 0;
             tlasGenActive_ = false;
+        }
+
+void VulkanRenderer::Impl::settleTlasDrift(const std::vector<VkAccelerationStructureInstanceKHR>& instances) {
+            tlasDrift_.built(instances.size(), [&](size_t i) {
+                const auto& m = instances[i].transform.matrix;
+                return std::array<float, 3>{m[0][3], m[1][3], m[2][3]};
+            });
         }
 
 void VulkanRenderer::Impl::recordTlasRefit(VkCommandBuffer cb,
@@ -4812,7 +4820,10 @@ void VulkanRenderer::Impl::recordTlasRefit(VkCommandBuffer cb,
             // deliberately: they record no command either.
             ++(fullBuild ? tlasStats_.fullRebuilds : tlasStats_.updates);
             tlasStats_.instances = instanceCount;
-            if (fullBuild) tlasBuiltInstanceCount_ = instanceCount;
+            if (fullBuild) {
+                tlasBuiltInstanceCount_ = instanceCount;
+                settleTlasDrift(instances);
+            }
         }
 
 

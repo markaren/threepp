@@ -1132,6 +1132,11 @@ namespace threepp {
             uint64_t fullRebuilds = 0;// MODE_BUILD (structural + promoted refits)
             uint64_t updates = 0;     // MODE_UPDATE refits
             uint32_t instances = 0;   // instance count of the most recent build/update
+            // Of the full rebuilds, the ones made because instances had moved so
+            // far from where the last one found them that the refitted tree cost
+            // the rays more than a new one: a pool whose rows went to other
+            // places, or many instances on the move for a while.
+            uint64_t driftRebuilds = 0;
             // Structural scene rebuilds (the entry list re-derived, every
             // descriptor and draw record new) behind a device drain: what the
             // slot path does not take (see slotEdits). Hiding or re-showing a

@@ -2125,6 +2125,7 @@ namespace threepp_py {
                                            const auto s = r.native().tlasStats();
                                            py::dict d;
                                            d["full_rebuilds"]       = s.fullRebuilds;
+                                           d["drift_rebuilds"]      = s.driftRebuilds;
                                            d["updates"]             = s.updates;
                                            d["instances"]           = s.instances;
                                            d["structural_rebuilds"] = s.structuralRebuilds;
@@ -2148,7 +2149,9 @@ namespace threepp_py {
                                            return d;
                                        },
                                        "Scene build counters since the renderer was made: TLAS full builds and "
-                                       "refits, the instance count of the latest one; structural_rebuilds (the "
+                                       "refits, the instance count of the latest one; drift_rebuilds (of the full "
+                                       "builds, the ones made because instances had moved so far that the refitted "
+                                       "tree cost the rays more than a new one); structural_rebuilds (the "
                                        "entry list re-derived behind a device drain: a skinned, displaced, "
                                        "morphed or tet mesh or a ParticleField added or removed, a mesh "
                                        "changing class), slot_edits (meshes added or removed, a GrassMesh "
