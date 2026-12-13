@@ -151,6 +151,11 @@ namespace threepp::vulkan::rg {
         return *this;
     }
 
+    PassBuilder& PassBuilder::afterAll() {
+        graph_.passes_[pass_].afterAll = true;
+        return *this;
+    }
+
     PassBuilder& PassBuilder::use(BufferHandle buffer, const Access& access) {
         if (!buffer.valid()) return *this;
         graph_.compiled_ = false;
@@ -270,6 +275,7 @@ namespace threepp::vulkan::rg {
         passes_.back().name    = name ? name : "";
         passes_.back().group   = group_;
         passes_.back().execute = std::move(execute);
+        passes_.back().afterAll = false;// a recycled pass may have had it
         compiled_ = false;
         return {*this, static_cast<uint32_t>(passes_.size() - 1)};
     }
@@ -624,7 +630,7 @@ namespace threepp::vulkan::rg {
         if (timer_) timer_->passEnd(cb);
         for (const auto& pass : passes_) {
             if (timer_) timer_->passBegin(cb, pass.name, pass.group);
-            record(cb, pass.barriers, false, 0, 0);
+            record(cb, pass.barriers, pass.afterAll, kAll, kAll);
             if (pass.execute) pass.execute(cb);
             if (timer_) timer_->passEnd(cb);
         }
@@ -648,7 +654,7 @@ namespace threepp::vulkan::rg {
         os << "entry" << (entryMemory_ ? " (+global)" : "") << "\n";
         for (const auto& b : entry_) line(b);
         for (const auto& p : passes_) {
-            os << "pass " << p.name << "\n";
+            os << "pass " << p.name << (p.afterAll ? " (+global)" : "") << "\n";
             for (const auto& b : p.barriers) line(b);
         }
         os << "exit" << (exitMemory_ ? " (+global)" : "") << "\n";

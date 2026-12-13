@@ -3,6 +3,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <string>
+
 #include "threepp/renderers/vulkan/RenderGraph.hpp"
 
 using namespace threepp::vulkan;
@@ -394,4 +396,25 @@ TEST_CASE("one image declared in two layouts by one pass is a diagnostic") {
 
     g.reset();
     CHECK(g.diagnostics().empty());
+}
+
+TEST_CASE("a pass marked afterAll takes a full barrier, and a recycled pass does not keep the mark") {
+    rg::RenderGraph g;
+    auto img = g.importImage("ao", fakeImage(1), VK_IMAGE_ASPECT_COLOR_BIT, 1, GENERAL);
+    g.addPass("rtao", {}).use(img, rg::storageWrite());
+    g.addPass("shade", {}).use(img, rg::sampled(GENERAL)).afterAll();
+    g.compile();
+    CHECK_FALSE(g.startsAfterAll(0));
+    CHECK(g.startsAfterAll(1));
+    CHECK(g.barriersBefore(1).size() == 1);// the planned barrier stays as it was
+    CHECK(g.dump().find("pass shade (+global)") != std::string::npos);
+    CHECK(g.dump().find("pass rtao (+global)") == std::string::npos);
+
+    g.reset();
+    img = g.importImage("ao", fakeImage(1), VK_IMAGE_ASPECT_COLOR_BIT, 1, GENERAL);
+    g.addPass("a", {}).use(img, rg::storageWrite());
+    g.addPass("b", {}).use(img, rg::sampled(GENERAL));
+    g.compile();
+    CHECK_FALSE(g.startsAfterAll(0));
+    CHECK_FALSE(g.startsAfterAll(1));
 }
