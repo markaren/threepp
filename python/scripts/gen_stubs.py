@@ -84,6 +84,7 @@ IGNORE_INVALID_EXPRESSIONS = r"threepp::|<threepp\.threepp\."
 ENUM_CLASS_LOCATIONS = [
     f"AnimationBlendMode:{MODULE}",
     f"CurveType:{MODULE}.CatmullRomCurve3",
+    f"IkTask:{MODULE}",
     f"LeafShape:{MODULE}",
     f"BarkStyle:{MODULE}",
     f"SplatPoseSet:{MODULE}",

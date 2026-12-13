@@ -116,3 +116,32 @@ def test_ik_solver():
     options.tool_link = "nose"
     with pytest.raises(ValueError):
         tp.IkSolver(robot, options)
+
+
+def test_ik_controller():
+    robot = _robot()
+    robot.update_matrix()
+    options = tp.IkControllerOptions()
+    options.max_joint_acceleration = 2.0
+    controller = tp.IkController(robot, options)
+    tip = tp.Matrix4().make_translation(0.3, 0.0, 0.0)
+    goal = controller.add_goal("arm", tp.IkTask.Position, offset=tip)
+    assert controller.step(0.01).reached  # it starts out where the link is
+
+    goal.target = tp.Matrix4().make_translation(0.3 * np.cos(0.6), 0.3 * np.sin(0.6), 0.1)
+    speed = 0.0
+    for _ in range(200):
+        step = controller.step(0.01)
+        now = controller.joint_speeds()[0]
+        assert abs(now - speed) <= 2.0 * 0.01 + 1e-5
+        assert abs(now) <= 1.0 + 1e-5
+        speed = now
+    assert step.reached and goal.position_error < 1e-4
+    assert controller.joint_values() == pytest.approx([0.6], abs=1e-3)
+
+    # A post in the way: the arm is half a metre of cylinder 5 cm thick, and stops.
+    post = controller.add_obstacle(tp.ConvexShape.sphere(0.05), tp.Matrix4().make_translation(0.2, 0.0, 0.1))
+    assert np.isfinite(controller.step(0.01).clearance)
+    controller.remove_obstacle(post)
+    assert not np.isfinite(controller.step(0.01).clearance)
+    assert controller.base_pose().to_numpy() == pytest.approx(np.eye(4))

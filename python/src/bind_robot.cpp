@@ -7,6 +7,7 @@
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 
+#include "threepp/extras/kinematics/IkController.hpp"
 #include "threepp/extras/kinematics/InverseKinematics.hpp"
 #include "threepp/loaders/URDFLoader.hpp"
 #include "threepp/objects/Robot.hpp"
@@ -262,6 +263,109 @@ namespace threepp_py {
                 .def_property_readonly("solved_dofs", [](const IkSolver& s) { return s.solvedDofs(); },
                                        "The DOF indices this solver is allowed to move: the joints that "
                                        "carry its tool, less locked_dofs.");
+
+        // ---- Control step ---------------------------------------------------
+        py::class_<ConvexShape>(m, "ConvexShape",
+                                "A convex solid for IkController to keep clear of: the hull of some points, "
+                                "grown by a radius.")
+                .def_static("sphere", &ConvexShape::sphere, py::arg("radius"))
+                .def_static("capsule", &ConvexShape::capsule, py::arg("start"), py::arg("end"), py::arg("radius"))
+                .def_static("box", &ConvexShape::box, py::arg("size"),
+                            "Centred on the origin, with the given length along each axis.")
+                .def_static("hull", [](const BufferGeometry& geometry, const Matrix4& transform) {
+                    return ConvexShape::hull(geometry, transform);
+                },
+                            py::arg("geometry"), py::arg("transform") = Matrix4(),
+                            "The hull of a geometry's vertices, moved by `transform` (which may scale).")
+                .def_static("hull", [](const std::vector<std::array<float, 3>>& points) {
+                    std::vector<Vector3> p;
+                    p.reserve(points.size());
+                    for (const auto& v : points) p.emplace_back(v[0], v[1], v[2]);
+                    return ConvexShape::hull(p);
+                },
+                            py::arg("points"), "The hull of any number of points, as N x 3 numbers.")
+                .def_readonly("radius", &ConvexShape::radius);
+
+        py::class_<IkControllerOptions>(m, "IkControllerOptions")
+                .def(py::init<>())
+                .def_readwrite("max_joint_acceleration", &IkControllerOptions::maxJointAcceleration,
+                               "rad/s^2, or m/s^2 for a slide. A URDF does not say what its joints can do, so the "
+                               "default is a guess to replace: about right for a collaborative arm.")
+                .def_readwrite("joint_accelerations", &IkControllerOptions::jointAccelerations,
+                               "One for each joint instead, by global dof. A list COPY in both directions.")
+                .def_readwrite("max_joint_speed", &IkControllerOptions::maxJointSpeed,
+                               "A cap for running slower than the robot can; zero leaves its own limits.")
+                .def_readwrite("clearance", &IkControllerOptions::clearance,
+                               "What the robot keeps between its own parts and between itself and the obstacles, in "
+                               "metres. Two of its own parts that are closer than this when it starts are not pushed "
+                               "apart: they come no closer.")
+                .def_readwrite("free_base", &IkControllerOptions::freeBase, "Whether the base moves too.")
+                .def_readwrite("max_base_speed", &IkControllerOptions::maxBaseSpeed, "m/s and rad/s")
+                .def_readwrite("max_base_acceleration", &IkControllerOptions::maxBaseAcceleration)
+                .def_readwrite("orientation_weight", &IkControllerOptions::orientationWeight)
+                .def_readwrite("damping", &IkControllerOptions::damping,
+                               "More is calmer near a singularity, less is more exact. Must be > 0.")
+                .def_readwrite("rest_pose", &IkControllerOptions::restPose,
+                               "A posture to drift toward with whatever the goals leave over, by global dof. A list "
+                               "COPY in both directions.")
+                .def_readwrite("rest_pose_rate", &IkControllerOptions::restPoseRate,
+                               "The share of the way left to rest_pose that goes per second.")
+                .def_readwrite("locked_dofs", &IkControllerOptions::lockedDofs,
+                               "Joints that stay where they are. A list COPY in both directions.")
+                .def_readwrite("position_tolerance", &IkControllerOptions::positionTolerance, "metres")
+                .def_readwrite("orientation_tolerance", &IkControllerOptions::orientationTolerance, "radians");
+
+        py::class_<IkGoal>(m, "IkGoal", "Something for the robot to do; made by IkController.add_goal().")
+                .def_readwrite("target", &IkGoal::target,
+                               "Where the link should be when the next step ends (Matrix4, in the robot's parent "
+                               "frame). A Position goal reads only the position of it.")
+                .def_readwrite("target_axis", &IkGoal::targetAxis, "AxisAlign only.")
+                .def_readwrite("weight", &IkGoal::weight, "Against the other goals.")
+                .def_readonly("position_error", &IkGoal::positionError, "metres, after the last step")
+                .def_readonly("orientation_error", &IkGoal::orientationError, "radians, after the last step");
+
+        py::class_<IkStep>(m, "IkStep")
+                .def_readonly("reached", &IkStep::reached, "Every goal is within the tolerances.")
+                .def_readonly("clearance", &IkStep::clearance,
+                              "The closest the robot came to itself or to an obstacle, in metres; infinite when "
+                              "nothing was near.")
+                .def_readonly("closest", &IkStep::closest,
+                              "The links that were, or the link and an empty name for an obstacle.");
+
+        py::class_<IkController>(m, "IkController",
+                                 "Moves a Robot toward its goals, one control step at a time, inside its limits: "
+                                 "joint range, speed and acceleration, and a clearance to itself and to obstacles.\n\n"
+                                 "It keeps the joint speeds from one step to the next, looks one step ahead and no "
+                                 "further, and only reads the robot: pass joint_values() on to it.")
+                .def(py::init([](const Robot& robot, IkControllerOptions options) {
+                         return std::make_unique<IkController>(robot, std::move(options));
+                     }),
+                     py::arg("robot"), py::arg("options") = IkControllerOptions(), py::keep_alive<1, 2>())
+                .def("add_goal", &IkController::addGoal, py::return_value_policy::reference_internal,
+                     py::arg("link"), py::arg("task") = IkTask::Pose, py::arg("weight") = 1.f,
+                     py::arg("offset") = Matrix4(), py::arg("axis") = Vector3(0.f, 0.f, 1.f),
+                     "Follow the link's own frame, or a point fixed to it by `offset`. The goal starts out as where "
+                     "that is now. `axis` is the link's axis that an AxisAlign goal aims.")
+                .def("remove_goal", &IkController::removeGoal, py::arg("goal"),
+                     "The goal must not be used afterwards.")
+                .def("add_obstacle", &IkController::addObstacle, py::arg("shape"), py::arg("pose") = Matrix4(),
+                     "Something to keep clear of, in the robot's parent frame. Returns its number.")
+                .def("move_obstacle", &IkController::moveObstacle, py::arg("obstacle"), py::arg("pose"),
+                     "Where the obstacle will be when the next step ends.")
+                .def("remove_obstacle", &IkController::removeObstacle, py::arg("obstacle"))
+                .def("allow_contact", py::overload_cast<const std::string&, size_t>(&IkController::allowContact),
+                     py::arg("link"), py::arg("obstacle"), "Let a link come as close to an obstacle as it likes.")
+                .def("allow_contact", py::overload_cast<const std::string&, const std::string&>(&IkController::allowContact),
+                     py::arg("a"), py::arg("b"), "Let two links come as close as they like.")
+                .def("reset", &IkController::reset,
+                     "Take the posture and the place of the robot as they are, at rest.")
+                .def("set_joint_value", &IkController::setJointValue, py::arg("dof"), py::arg("value"),
+                     "Set a joint that no goal moves, such as a gripper's.")
+                .def("step", &IkController::step, py::arg("dt"), "One control step of `dt` seconds.")
+                .def("joint_values", &IkController::jointValues, "By global dof, as Robot.set_joint_values takes them.")
+                .def("joint_speeds", &IkController::jointSpeeds)
+                .def("base_pose", &IkController::basePose,
+                     "Where the base is: the robot's own matrix unless the base is free.");
 
         // ---- URDFLoader -----------------------------------------------------
         py::class_<URDFLoader>(m, "URDFLoader")

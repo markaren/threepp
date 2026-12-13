@@ -843,7 +843,9 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
   and `loadArticulation` (robots from URDF, with PD drives), `Joint`, `TendonCable`,
   `PhysxVehicle`, `SoftBody`, `PbdParticles`, V-HACD convex decomposition
   (`ConvexDecomposition.hpp`) and `PhysxGpuBatch` for RL.
-- `extras/kinematics/` — `IkSolver`, damped-least-squares IK over a `Robot`.
+- `extras/kinematics/` — `IkSolver` finds the posture that puts a `Robot`'s tool somewhere;
+  `IkController` moves it there step by step, inside its speed and acceleration limits and clear of
+  itself and of obstacles, with several goals at once and a base that can move.
 - `helpers/` sensors — `LidarSensor`, `PathTracedLidarSensor`, `DepthSensor`, `CameraSensor`,
   `EventCameraSensor` and `SonarSensor` (Vulkan): ray-traced range, depth, image and event data
   for perception work. `extras/sensors/` adds IMU, joint encoder, contact, force/torque and
