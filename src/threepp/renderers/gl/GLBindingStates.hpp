@@ -9,6 +9,7 @@
 
 #include "threepp/core/BufferGeometry.hpp"
 
+#include <cstdint>
 #include <optional>
 #include <unordered_map>
 #include <utility>

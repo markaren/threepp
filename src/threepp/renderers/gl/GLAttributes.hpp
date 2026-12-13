@@ -7,6 +7,7 @@
 
 #include "threepp/renderers/gl/Buffer.hpp"
 
+#include <cstdint>
 #include <unordered_map>
 
 namespace threepp::gl {
