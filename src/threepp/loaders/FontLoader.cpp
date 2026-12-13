@@ -7,6 +7,7 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 
+#include <algorithm>
 #include <fstream>
 #include <initializer_list>
 #include "threepp/utils/Log.hpp"
@@ -58,6 +59,8 @@ namespace {
         return data;
     }
 
+    std::optional<Font> parseTTF(const std::vector<unsigned char>& fontData, const std::string& name);
+
     std::optional<Font> loadFromTTF(const std::filesystem::path& ttfFile) {
 
         std::ifstream file(ttfFile, std::ios::binary);
@@ -70,17 +73,22 @@ namespace {
         file.seekg(0, std::ios::beg);
 
         // Read the file contents into a vector
-        std::vector<char> fontData(fileSize);
-        file.read(fontData.data(), fileSize);
+        std::vector<unsigned char> fontData(fileSize);
+        file.read(reinterpret_cast<char*>(fontData.data()), fileSize);
         file.close();
 
+        return parseTTF(fontData, utils::pathToUtf8(ttfFile.stem()));
+    }
+
+    std::optional<Font> parseTTF(const std::vector<unsigned char>& fontData, const std::string& name) {
+
         stbtt_fontinfo info;
-        if (!stbtt_InitFont(&info, reinterpret_cast<const unsigned char*>(fontData.data()), 0)) {
+        if (!stbtt_InitFont(&info, fontData.data(), 0)) {
             return std::nullopt;
         }
 
         Font font;
-        font.familyName = utils::pathToUtf8(ttfFile.stem());
+        font.familyName = name;
         font.resolution = ttUSHORT(info.data + info.head + 18);
         int lineGap = 0;
         stbtt_GetFontVMetrics(&info, &font.ascender, &font.descender, &lineGap);
@@ -164,6 +172,12 @@ std::optional<Font> FontLoader::load(const std::filesystem::path& path) {
 }
 
 std::optional<Font> FontLoader::load(const std::vector<unsigned char>& data) {
+
+    // A TrueType file begins with its version, 1.0 or "true"; a typeface is JSON.
+    constexpr unsigned char ttf[]{0, 1, 0, 0}, apple[]{'t', 'r', 'u', 'e'};
+    if (data.size() > 12 && (std::equal(ttf, ttf + 4, data.begin()) || std::equal(apple, apple + 4, data.begin()))) {
+        return parseTTF(data, "");
+    }
 
     try {
         return toFont(nlohmann::json::parse(data));

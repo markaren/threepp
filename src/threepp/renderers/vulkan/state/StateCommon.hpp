@@ -26,6 +26,7 @@
 #include "../TetSkinningPipeline.hpp"
 #include "../GpuTimings.hpp"
 #include "../OverlayPass.hpp"
+#include "../UiPass.hpp"
 #include "../VulkanFrameTypes.hpp"
 #include "../RenderGraph.hpp"
 #include "../TransientPool.hpp"

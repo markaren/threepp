@@ -6,6 +6,7 @@
 #include "threepp/core/Object3D.hpp"
 #include "threepp/extras/core/Font.hpp"
 #include "threepp/math/Color.hpp"
+#include "threepp/math/Vector2.hpp"
 #include "threepp/scenes/Scene.hpp"
 
 #include <array>
@@ -111,6 +112,38 @@ namespace threepp {
             friend class Plot;
         };
 
+        // What a plot is drawn on, in its own units: the origin is the lower left
+        // corner of its box and y points up. As an object of a scene it draws on
+        // meshes and sprites by itself; ui::Plot puts it into an interface.
+        class Surface {
+
+        public:
+            enum class Rule { Grid,
+                              Axis };
+
+            // A line of text measured for the plot, which may then leave it out.
+            struct Label {
+                std::size_t id;
+                float width, height;
+            };
+
+            virtual ~Surface() = default;
+
+            // `muted` is the ink of ticks and axis labels, the other that of the
+            // title and the legend.
+            virtual Label label(const std::string& text, bool muted) = 0;
+            // With the lower left corner of what is seen at (x, y). `turned` reads upwards.
+            virtual void place(const Label& label, float x, float y, bool turned) = 0;
+
+            virtual void background(float width, float height, float radius) = 0;
+            virtual void rule(Rule kind, float x0, float y0, float x1, float y1) = 0;
+            // In the colour of series()[series]: its mark in the legend, its line,
+            // and the dot on its newest sample.
+            virtual void key(std::size_t series, float x0, float y0, float x1, float y1) = 0;
+            virtual void line(std::size_t series, const std::vector<Vector2>& points, float width) = 0;
+            virtual void dot(std::size_t series, const Vector2& at, float radius) = 0;
+        };
+
         explicit Plot(const Options& options);
 
         static std::shared_ptr<Plot> create(const Options& options);
@@ -153,6 +186,15 @@ namespace threepp {
 
         // Rebuilds the drawing if a sample or a setting changed. Rendering does this.
         void update();
+
+        // Draws the plot on `surface`, with the size, texts and scale of `as`:
+        // options(), changed to suit the place.
+        void draw(Surface& surface, const Options& as);
+
+        [[nodiscard]] const Options& options() const;
+
+        // Changes whenever the plot would be drawn differently.
+        [[nodiscard]] std::size_t version() const;
 
         void updateMatrixWorld(bool force = false) override;
 

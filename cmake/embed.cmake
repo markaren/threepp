@@ -154,3 +154,25 @@ string(CONCAT embeddedFonts_content
         "}\n"
 )
 file(CONFIGURE OUTPUT ${embeddedFonts_out} CONTENT "${embeddedFonts_content}" @ONLY)
+
+# The interface's font (threepp/ui): Roboto, regular and bold, cut down to the
+# characters FontLoader reads. Its licence is src/resources/fonts/Roboto-OFL.txt.
+set(uiFonts_content
+        "#ifndef THREEPP_EMBEDDEDUIFONTS_HPP\n"
+        "#define THREEPP_EMBEDDEDUIFONTS_HPP\n\n"
+        "#include <cstddef>\n\n"
+        "namespace threepp::ui::embedded {\n\n")
+foreach (weight Regular Bold)
+    set(fontFile "${PROJECT_SOURCE_DIR}/src/resources/fonts/Roboto-${weight}.ttf")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${fontFile}")
+    file(READ "${fontFile}" FILE_CONTENTS HEX)
+    string(REGEX REPLACE "(................................)" "\\1\n" FILE_CONTENTS "${FILE_CONTENTS}")
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," FILE_CONTENTS "${FILE_CONTENTS}")
+    list(APPEND uiFonts_content
+            "    inline constexpr unsigned char kRoboto${weight}[]{\n${FILE_CONTENTS}}@SEMI@\n"
+            "    inline constexpr std::size_t kRoboto${weight}Size = sizeof(kRoboto${weight})@SEMI@\n\n")
+endforeach ()
+list(APPEND uiFonts_content "}\n\n#endif\n")
+list(JOIN uiFonts_content "" uiFonts_content)
+string(REPLACE "@SEMI@" ";" uiFonts_content "${uiFonts_content}")
+file(CONFIGURE OUTPUT "${generatedSourcesDir}/threepp/ui/EmbeddedUiFonts.hpp" CONTENT "${uiFonts_content}" @ONLY)

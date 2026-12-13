@@ -36,6 +36,9 @@ namespace threepp {
 
             Style style;
             ShapePath path;
+            // How much larger the file's transforms have made the path. They are in
+            // its points, and not in style.strokeWidth.
+            float strokeScale = 1;
         };
 
         float defaultDPI = 90;

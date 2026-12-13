@@ -28,6 +28,28 @@ void PeripheralsEventSource::setIOCapture(IOCapture* capture) {
     ioCapture_ = capture;
 }
 
+void PeripheralsEventSource::addInputLayer(InputLayer& layer, bool behind) {
+    if (!isRegistered(layers_, &layer)) layers_.insert(behind ? layers_.begin() : layers_.end(), &layer);
+}
+
+bool PeripheralsEventSource::removeInputLayer(const InputLayer& layer) {
+    return std::erase(layers_, &layer) > 0;
+}
+
+bool PeripheralsEventSource::throughLayers(const std::function<bool(InputLayer&)>& offer) {
+    if (layers_.empty()) return false;
+    const auto layers = layers_;//copy - IMPORTANT
+    for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
+        if (isRegistered(layers_, *it) && offer(**it)) return true;
+    }
+    return false;
+}
+
+bool PeripheralsEventSource::offerToLayers(const KeyEvent& evt, bool down) {
+    if (ioCapture_ && ioCapture_->preventKeyboardEvent()) return false;
+    return throughLayers([&](InputLayer& l) { return l.onKey(evt, down); });
+}
+
 void PeripheralsEventSource::addKeyListener(KeyListener& listener) {
     if (const auto find = std::ranges::find(keyListeners_, &listener); find == keyListeners_.end()) {
         keyListeners_.emplace_back(&listener);
@@ -60,8 +82,15 @@ int PeripheralsEventSource::onKeyRepeat(std::function<void(KeyEvent)> callback) 
     return id;
 }
 
+int PeripheralsEventSource::onTextInput(std::function<void(char32_t)> callback) {
+    const int id = nextListenerId_++;
+    ownedTextListeners_.push_back({id, std::move(callback)});
+    return id;
+}
+
 void PeripheralsEventSource::removeKeyListener(int id) {
     std::erase_if(ownedKeyListeners_, [id](const OwnedKeyListener& l) { return l.id == id; });
+    std::erase_if(ownedTextListeners_, [id](const OwnedTextListener& l) { return l.id == id; });
 }
 
 bool PeripheralsEventSource::isKeyDown(Key key) const {
@@ -114,6 +143,9 @@ Vector2 PeripheralsEventSource::mousePosition() const {
 
 void PeripheralsEventSource::onMousePressedEvent(int button, const Vector2& pos, MouseAction action) {
     if (ioCapture_ && ioCapture_->preventMouseEvent()) return;
+    if (throughLayers([&](InputLayer& l) {
+            return action == MouseAction::PRESS ? l.onMouseDown(button, pos) : l.onMouseUp(button, pos);
+        })) return;
 
     auto listeners = mouseListeners_;//copy - IMPORTANT
     for (auto l : listeners) {
@@ -144,7 +176,11 @@ void PeripheralsEventSource::onMouseMoveEvent(const Vector2& pos) {
     // while UI has mouse focus (same reasoning as keysDown_ in onKeyEvent).
     mousePosition_ = pos;
 
-    if (ioCapture_ && ioCapture_->preventMouseEvent()) return;
+    if (ioCapture_ && ioCapture_->preventMouseEvent()) {
+        throughLayers([](InputLayer& l) { return l.onMouseLost(), false; });
+        return;
+    }
+    if (throughLayers([&](InputLayer& l) { return l.onMouseMove(pos); })) return;
 
     auto listeners = mouseListeners_;//copy - IMPORTANT
     for (auto l : listeners) {
@@ -161,6 +197,7 @@ void PeripheralsEventSource::onMouseMoveEvent(const Vector2& pos) {
 
 void PeripheralsEventSource::onMouseWheelEvent(const Vector2& eventData) {
     if (ioCapture_ && ioCapture_->preventScrollEvent()) return;
+    if (throughLayers([&](InputLayer& l) { return l.onMouseWheel(eventData); })) return;
 
     auto listeners = mouseListeners_;//copy - IMPORTANT
     for (auto l : listeners) {
@@ -183,6 +220,7 @@ void PeripheralsEventSource::onKeyEvent(KeyEvent evt, PeripheralsEventSource::Ke
     else if (action == KeyAction::RELEASE) keysDown_.erase(evt.key);
 
     if (ioCapture_ && ioCapture_->preventKeyboardEvent()) return;
+    if (offerToLayers(evt, action != KeyAction::RELEASE)) return;
 
     auto listeners = keyListeners_;//copy - IMPORTANT
     for (auto l : listeners) {
@@ -208,6 +246,17 @@ void PeripheralsEventSource::onKeyEvent(KeyEvent evt, PeripheralsEventSource::Ke
     auto owned = ownedKeyListeners_;
     for (const auto& l : owned) {
         if (l.action == action && isRegistered(ownedKeyListeners_, l.id)) l.cb(evt);
+    }
+}
+
+void PeripheralsEventSource::onTextEvent(char32_t character) {
+    if (ioCapture_ && ioCapture_->preventKeyboardEvent()) return;
+    if (throughLayers([&](InputLayer& l) { return l.onText(character); })) return;
+
+    // Owning callbacks; copy first, see onMousePressedEvent.
+    auto owned = ownedTextListeners_;
+    for (const auto& l : owned) {
+        if (isRegistered(ownedTextListeners_, l.id)) l.cb(character);
     }
 }
 

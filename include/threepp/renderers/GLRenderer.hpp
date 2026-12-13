@@ -196,6 +196,10 @@ namespace threepp {
 
         void resetState();
 
+        // Into the canvas, or the render target bound: over all of it, whatever
+        // the viewport and scissor.
+        void renderUi(const ui::DrawList& list) override;
+
         [[nodiscard]] const gl::GLInfo& info() const;
 
         void writeFramebuffer(const std::filesystem::path& filename) override;

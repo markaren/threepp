@@ -14,6 +14,7 @@ namespace threepp {
     public:
         Font defaultFont();
         std::optional<Font> load(const std::filesystem::path& path);
+        // The bytes of a three.js typeface (JSON) or a TrueType font.
         std::optional<Font> load(const std::vector<unsigned char>& data);
     };
 }// namespace threepp

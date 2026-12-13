@@ -10,6 +10,7 @@ package structure:
 
     python/threepp/threepp/__init__.pyi   # the threepp.threepp module
     python/threepp/threepp/imgui.pyi      # the threepp.threepp.imgui submodule
+    python/threepp/threepp/ui.pyi         # the threepp.threepp.ui submodule
     python/threepp/threepp/editor.pyi     # HAND-MAINTAINED — see HAND_MAINTAINED
 
 A single flat `threepp.pyi` cannot express the `imgui` submodule, which is why
@@ -45,7 +46,7 @@ MODULE = "threepp.threepp"
 # Files the generator is expected to produce, relative to the package dir. An
 # exact match is required: a new native submodule (or a dropped one) should
 # surface here as a hard failure rather than as a silently half-updated stub.
-EXPECTED = {"__init__.pyi", "editor.pyi", "imgui.pyi"}
+EXPECTED = {"__init__.pyi", "editor.pyi", "imgui.pyi", "ui.pyi"}
 
 # HAND-MAINTAINED stubs: restored verbatim after stubgen runs, never generated.
 #
@@ -274,6 +275,36 @@ def _strip_self_qualification(path: Path) -> int:
     return fixed
 
 
+def _import_from_parent(path: Path) -> int:
+    """Have a submodule's stub import what it names from the module above it.
+
+    stubgen writes `threepp.threepp.Canvas` there, which is right for the wheel
+    and unknown under the editor's `stubPath` (see _strip_self_qualification).
+    `from . import Canvas as _Canvas` is right under both, and the underscore
+    keeps it apart from a class of the same name here: `ui.Plot` shows a `Plot`.
+    """
+    own = re.compile(rf"\b{re.escape(MODULE)}\.{path.stem}\.")
+    name = re.compile(rf"\b{re.escape(MODULE)}\.([A-Za-z_][A-Za-z0-9_]*)")
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    names: set[str] = set()
+    in_docstring = False
+    for i, line in enumerate(lines):
+        was_in_docstring = in_docstring
+        if line.count('"""') % 2:
+            in_docstring = not in_docstring
+        if was_in_docstring or in_docstring or _PLAIN_IMPORT.match(line.rstrip("\r\n")):
+            continue
+        line = own.sub("", line)
+        names.update(name.findall(line))
+        lines[i] = name.sub(r"_\1", line)
+    block = [i for i, line in enumerate(lines) if _PLAIN_IMPORT.match(line.rstrip("\r\n"))]
+    if names:
+        lines.insert(block[-1] + 1, "from . import " + ", ".join(f"{n} as _{n}" for n in sorted(names)) + "\n")
+    lines = [line for line in lines if line.rstrip("\r\n") != f"import {MODULE}"]
+    path.write_text("".join(lines), encoding="utf-8")
+    return len(names)
+
+
 def _validate(path: Path) -> None:
     source = path.read_text(encoding="utf-8")
     try:
@@ -471,7 +502,9 @@ def main() -> int:
             _validate(path)
             continue
         repaired = _repair_keyword_names(path)
-        unqualified = _strip_self_qualification(path)
+        top = name == "__init__.pyi"
+        unqualified = _strip_self_qualification(path) if top else 0
+        from_parent = 0 if top else _import_from_parent(path)
         unbaked = _unbake_feature_flags(path)
         imported = _add_missing_imports(path)
         _validate(path)
@@ -480,6 +513,8 @@ def main() -> int:
             notes.append(f"{repaired} keyword-named binding(s) repaired")
         if unqualified:
             notes.append(f"{unqualified} self-qualified name(s) unqualified")
+        if from_parent:
+            notes.append(f"{from_parent} name(s) imported from the module above")
         if unbaked:
             notes.append(f"{unbaked} HAS_* flag value(s) left to the build")
         if imported:

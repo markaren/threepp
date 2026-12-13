@@ -1,0 +1,665 @@
+
+#include "threepp/ui/DrawList.hpp"
+
+#include "threepp/textures/Texture.hpp"
+#include "threepp/ui/FontFace.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <numbers>
+#include <unordered_map>
+#include <variant>
+
+using namespace threepp;
+using namespace threepp::ui;
+
+namespace {
+
+    constexpr float kPi = std::numbers::pi_v<float>;
+
+    float clamp01(float v) { return std::clamp(v, 0.f, 1.f); }
+
+    float encodeSRGB(float c) {
+        return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.f / 2.4f) - 0.055f;
+    }
+
+    float decodeSRGB(float c) {
+        return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    }
+
+    const std::unordered_map<std::string_view, std::uint32_t>& namedColors() {
+        static const std::unordered_map<std::string_view, std::uint32_t> names{
+                {"black", 0x000000}, {"white", 0xffffff}, {"red", 0xff0000}, {"lime", 0x00ff00},
+                {"green", 0x008000}, {"blue", 0x0000ff}, {"yellow", 0xffff00}, {"cyan", 0x00ffff},
+                {"aqua", 0x00ffff}, {"magenta", 0xff00ff}, {"fuchsia", 0xff00ff}, {"gray", 0x808080},
+                {"grey", 0x808080}, {"silver", 0xc0c0c0}, {"maroon", 0x800000}, {"olive", 0x808000},
+                {"navy", 0x000080}, {"teal", 0x008080}, {"purple", 0x800080}, {"orange", 0xffa500},
+                {"gold", 0xffd700}, {"tomato", 0xff6347}, {"coral", 0xff7f50}, {"salmon", 0xfa8072},
+                {"crimson", 0xdc143c}, {"pink", 0xffc0cb}, {"indigo", 0x4b0082}, {"violet", 0xee82ee},
+                {"skyblue", 0x87ceeb}, {"steelblue", 0x4682b4}, {"royalblue", 0x4169e1}, {"dodgerblue", 0x1e90ff},
+                {"slategray", 0x708090}, {"slategrey", 0x708090}, {"darkgray", 0xa9a9a9}, {"darkgrey", 0xa9a9a9},
+                {"lightgray", 0xd3d3d3}, {"lightgrey", 0xd3d3d3}, {"dimgray", 0x696969}, {"dimgrey", 0x696969},
+                {"whitesmoke", 0xf5f5f5}, {"khaki", 0xf0e68c}, {"beige", 0xf5f5dc}, {"ivory", 0xfffff0},
+                {"brown", 0xa52a2a}, {"chocolate", 0xd2691e}, {"turquoise", 0x40e0d0}, {"limegreen", 0x32cd32},
+                {"seagreen", 0x2e8b57}, {"forestgreen", 0x228b22}, {"springgreen", 0x00ff7f}, {"orangered", 0xff4500}};
+        return names;
+    }
+
+    struct Arg {
+        float value;
+        bool percent;
+    };
+
+    // The numbers in "rgb(1, 2 3 / 50%)".
+    std::vector<Arg> arguments(std::string_view text) {
+        std::vector<Arg> out;
+        const std::string s(text);
+        const char* p = s.c_str();
+        while (*p) {
+            char* end = nullptr;
+            const float v = std::strtof(p, &end);
+            if (end == p) {
+                ++p;
+                continue;
+            }
+            const bool percent = *end == '%';
+            out.push_back({v, percent});
+            p = end + (percent ? 1 : 0);
+        }
+        return out;
+    }
+
+    // ---- The shapes. ui.frag and the GL pass's fragment shader say the same. ----
+
+    float roundedBox(float px, float py, float halfW, float halfH, const float* r) {
+        const float rad = px < 0.f ? (py < 0.f ? r[0] : r[3]) : (py < 0.f ? r[1] : r[2]);
+        const float qx = std::abs(px) - halfW + rad;
+        const float qy = std::abs(py) - halfH + rad;
+        const float mx = std::max(qx, 0.f), my = std::max(qy, 0.f);
+        return std::min(std::max(qx, qy), 0.f) + std::sqrt(mx * mx + my * my) - rad;
+    }
+
+    float erfApprox(float x) {
+        const float s = x < 0.f ? -1.f : 1.f;
+        const float a = std::abs(x);
+        float y = 1.f + (0.278393f + (0.230389f + 0.078108f * (a * a)) * a) * a;
+        y *= y;
+        return s - s / (y * y);
+    }
+
+    // A rounded box under a Gaussian blur: exact across x, four samples along y
+    // (Evan Wallace, "Fast Rounded Rectangle Shadows").
+    float blurredBox(float px, float py, float halfW, float halfH, float sigma, float corner) {
+        const float low = py - halfH, high = py + halfH;
+        const float start = std::clamp(-3.f * sigma, low, high);
+        const float end = std::clamp(3.f * sigma, low, high);
+        const float step = (end - start) / 4.f;
+        float y = start + step * 0.5f;
+        float value = 0.f;
+        for (int i = 0; i < 4; ++i) {
+            const float delta = std::min(halfH - corner - std::abs(py - y), 0.f);
+            const float curved = halfW - corner + std::sqrt(std::max(0.f, corner * corner - delta * delta));
+            const float k = std::sqrt(0.5f) / sigma;
+            const float across = 0.5f * (erfApprox((px + curved) * k) - erfApprox((px - curved) * k));
+            value += across * std::exp(-(y * y) / (2.f * sigma * sigma)) / (std::sqrt(2.f * kPi) * sigma) * step;
+            y += step;
+        }
+        return value;
+    }
+
+    struct Premultiplied {
+        float r{}, g{}, b{}, a{};
+        [[nodiscard]] Premultiplied operator*(float k) const { return {r * k, g * k, b * k, a * k}; }
+    };
+
+    Premultiplied unpack(std::uint32_t c) {
+        const float a = static_cast<float>(c >> 24 & 255u) / 255.f;
+        return {static_cast<float>(c & 255u) / 255.f * a, static_cast<float>(c >> 8 & 255u) / 255.f * a,
+                static_cast<float>(c >> 16 & 255u) / 255.f * a, a};
+    }
+
+    Premultiplied mix(const Premultiplied& x, const Premultiplied& y, float t) {
+        return {x.r + (y.r - x.r) * t, x.g + (y.g - x.g) * t, x.b + (y.b - x.b) * t, x.a + (y.a - x.a) * t};
+    }
+
+    Premultiplied over(const Premultiplied& top, const Premultiplied& under) {
+        const float k = 1.f - top.a;
+        return {top.r + under.r * k, top.g + under.g * k, top.b + under.b * k, top.a + under.a * k};
+    }
+
+    struct CpuImage {
+        const unsigned char* data{};
+        int w{}, h{}, channels{};
+
+        [[nodiscard]] Rgba texel(int x, int y) const {
+            x = std::clamp(x, 0, w - 1);
+            y = std::clamp(y, 0, h - 1);
+            const unsigned char* p = data + (static_cast<size_t>(y) * w + x) * channels;
+            return {static_cast<float>(p[0]) / 255.f, static_cast<float>(p[1]) / 255.f, static_cast<float>(p[2]) / 255.f,
+                    channels == 4 ? static_cast<float>(p[3]) / 255.f : 1.f};
+        }
+
+        [[nodiscard]] Rgba sample(float u, float v) const {
+            const float fx = u * static_cast<float>(w) - 0.5f, fy = v * static_cast<float>(h) - 0.5f;
+            const int x = static_cast<int>(std::floor(fx)), y = static_cast<int>(std::floor(fy));
+            const float tx = fx - static_cast<float>(x), ty = fy - static_cast<float>(y);
+            return texel(x, y).mix(texel(x + 1, y), tx).mix(texel(x, y + 1).mix(texel(x + 1, y + 1), tx), ty);
+        }
+    };
+
+    CpuImage cpuImage(const std::shared_ptr<Texture>& texture) {
+        if (!texture || texture->images().empty()) return {};
+        auto& image = texture->image();
+        if (image.width() == 0 || image.height() == 0) return {};
+        try {
+            const auto& data = image.data<unsigned char>();
+            const size_t texels = static_cast<size_t>(image.width()) * image.height();
+            const int channels = static_cast<int>(data.size() / texels);
+            if (channels != 3 && channels != 4) return {};
+            return {data.data(), static_cast<int>(image.width()), static_cast<int>(image.height()), channels};
+        } catch (const std::bad_variant_access&) {
+            return {};// float pixels have no place in a display-referred panel
+        }
+    }
+
+}// namespace
+
+// ---- Rect ----------------------------------------------------------------
+
+Rect Rect::intersect(const Rect& o) const {
+    const float x0 = std::max(x, o.x), y0 = std::max(y, o.y);
+    const float x1 = std::min(right(), o.right()), y1 = std::min(bottom(), o.bottom());
+    return {x0, y0, std::max(0.f, x1 - x0), std::max(0.f, y1 - y0)};
+}
+
+Rect Rect::inset(float by) const {
+    return {x + by, y + by, std::max(0.f, w - 2.f * by), std::max(0.f, h - 2.f * by)};
+}
+
+// ---- Rgba ----------------------------------------------------------------
+
+Rgba Rgba::fromColor(const Color& color, float alpha) {
+    return {encodeSRGB(clamp01(color.r)), encodeSRGB(clamp01(color.g)), encodeSRGB(clamp01(color.b)), alpha};
+}
+
+Color Rgba::toColor() const {
+    Color c;
+    c.r = decodeSRGB(r);
+    c.g = decodeSRGB(g);
+    c.b = decodeSRGB(b);
+    return c;
+}
+
+Rgba Rgba::hex(std::uint32_t rgb, float alpha) {
+    return {static_cast<float>(rgb >> 16 & 255u) / 255.f, static_cast<float>(rgb >> 8 & 255u) / 255.f,
+            static_cast<float>(rgb & 255u) / 255.f, alpha};
+}
+
+Rgba Rgba::mix(const Rgba& other, float t) const {
+    // Premultiplied, so that fading to "transparent" does not pass through black.
+    const float alpha = a + (other.a - a) * t;
+    if (alpha <= 0.f) return {other.r, other.g, other.b, 0.f};
+    const auto channel = [&](float x, float y) { return (x * a * (1.f - t) + y * other.a * t) / alpha; };
+    return {channel(r, other.r), channel(g, other.g), channel(b, other.b), alpha};
+}
+
+std::uint32_t Rgba::packed() const {
+    const auto byte = [](float v) { return static_cast<std::uint32_t>(std::lround(clamp01(v) * 255.f)); };
+    return byte(r) | byte(g) << 8 | byte(b) << 16 | byte(a) << 24;
+}
+
+std::optional<Rgba> Rgba::parse(std::string_view text) {
+
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+    if (text.empty()) return std::nullopt;
+
+    if (text.front() == '#') {
+        text.remove_prefix(1);
+        std::uint32_t v = 0;
+        for (const char c : text) {
+            if (!std::isxdigit(static_cast<unsigned char>(c))) return std::nullopt;
+            v = v << 4 | static_cast<std::uint32_t>(c <= '9' ? c - '0' : (c | 32) - 'a' + 10);
+        }
+        const auto nibble = [&](int i) { return static_cast<float>((v >> (4 * i) & 15u) * 17u) / 255.f; };
+        const auto byte = [&](int i) { return static_cast<float>(v >> (8 * i) & 255u) / 255.f; };
+        switch (text.size()) {
+            case 3: return Rgba{nibble(2), nibble(1), nibble(0), 1.f};
+            case 4: return Rgba{nibble(3), nibble(2), nibble(1), nibble(0)};
+            case 6: return Rgba{byte(2), byte(1), byte(0), 1.f};
+            case 8: return Rgba{byte(3), byte(2), byte(1), byte(0)};
+            default: return std::nullopt;
+        }
+    }
+
+    if (const auto open = text.find('('); open != std::string_view::npos && text.back() == ')') {
+        const auto name = text.substr(0, open);
+        const auto args = arguments(text.substr(open + 1, text.size() - open - 2));
+        if (args.size() < 3) return std::nullopt;
+        const float alpha = args.size() > 3 ? (args[3].percent ? args[3].value / 100.f : args[3].value) : 1.f;
+        if (name == "rgb" || name == "rgba") {
+            const auto channel = [](const Arg& a) { return clamp01(a.value / (a.percent ? 100.f : 255.f)); };
+            return Rgba{channel(args[0]), channel(args[1]), channel(args[2]), clamp01(alpha)};
+        }
+        if (name == "hsl" || name == "hsla") {
+            const float h = std::fmod(std::fmod(args[0].value, 360.f) + 360.f, 360.f) / 30.f;
+            const float s = clamp01(args[1].value / 100.f), l = clamp01(args[2].value / 100.f);
+            const auto f = [&](float n) {
+                const float k = std::fmod(n + h, 12.f);
+                return l - s * std::min(l, 1.f - l) * std::max(-1.f, std::min({k - 3.f, 9.f - k, 1.f}));
+            };
+            return Rgba{f(0.f), f(8.f), f(4.f), clamp01(alpha)};
+        }
+        return std::nullopt;
+    }
+
+    if (text == "transparent") return Rgba{0.f, 0.f, 0.f, 0.f};
+    std::string lower(text);
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (const auto it = namedColors().find(lower); it != namedColors().end()) return hex(it->second);
+    return std::nullopt;
+}
+
+// ---- DrawList --------------------------------------------------------------
+
+void DrawList::clear() {
+    primitives.clear();
+    commands.clear();
+    ++version;
+}
+
+void DrawList::rasterize(std::vector<unsigned char>& rgba, int outWidth, int outHeight) const {
+
+    rgba.resize(static_cast<size_t>(outWidth) * outHeight * 4, 0);
+
+    const std::vector<unsigned char>* glyphs = atlas ? &atlas->pixels() : nullptr;
+    const int atlasWidth = atlas ? atlas->width() : 0;
+
+    for (const auto& command : commands) {
+
+        const CpuImage image = cpuImage(command.image);
+
+        for (std::uint32_t i = command.first; i < command.first + command.count; ++i) {
+
+            const Primitive& p = primitives[i];
+            const int kind = static_cast<int>(p.params[0]);
+            const float halfW = p.rect[2] * 0.5f, halfH = p.rect[3] * 0.5f;
+            const float cx = p.rect[0] + halfW, cy = p.rect[1] + halfH;
+            const float sigma = p.params[2] * 0.5f;
+            const float pad = kind == Primitive::Shadow ? 3.f * sigma + 1.f : 1.f;
+
+            const int x0 = std::max({0, static_cast<int>(std::floor(p.rect[0] - pad)), static_cast<int>(std::floor(p.clip[0]))});
+            const int y0 = std::max({0, static_cast<int>(std::floor(p.rect[1] - pad)), static_cast<int>(std::floor(p.clip[1]))});
+            const int x1 = std::min({outWidth, static_cast<int>(std::ceil(p.rect[0] + p.rect[2] + pad)), static_cast<int>(std::ceil(p.clip[2]))});
+            const int y1 = std::min({outHeight, static_cast<int>(std::ceil(p.rect[1] + p.rect[3] + pad)), static_cast<int>(std::ceil(p.clip[3]))});
+
+            const Premultiplied fill = unpack(p.colors[0]), fill2 = unpack(p.colors[1]), border = unpack(p.colors[2]);
+            const float clipRadii[4]{p.params[3], p.params[3], p.params[3], p.params[3]};
+            const float clipHalfW = (p.clip[2] - p.clip[0]) * 0.5f, clipHalfH = (p.clip[3] - p.clip[1]) * 0.5f;
+
+            for (int y = y0; y < y1; ++y) {
+                for (int x = x0; x < x1; ++x) {
+
+                    const float fx = static_cast<float>(x) + 0.5f, fy = static_cast<float>(y) + 0.5f;
+                    const float px = fx - cx, py = fy - cy;
+                    Premultiplied c;
+
+                    switch (kind) {
+                        case Primitive::Box: {
+                            const float d = roundedBox(px, py, halfW, halfH, p.radii);
+                            const float cover = clamp01(0.5f - d);
+                            if (cover <= 0.f) continue;
+                            c = mix(fill, fill2, clamp01(px * p.uv[0] + py * p.uv[1] + 0.5f));
+                            if (p.params[1] > 0.f) c = over(border * clamp01(0.5f + d + p.params[1]), c);
+                            c = c * cover;
+                            break;
+                        }
+                        case Primitive::Shadow: {
+                            const float corner = std::max({p.radii[0], p.radii[1], p.radii[2], p.radii[3]});
+                            const float cover = sigma > 0.01f
+                                                        ? blurredBox(px, py, halfW, halfH, sigma, std::min({corner, halfW, halfH}))
+                                                        : clamp01(0.5f - roundedBox(px, py, halfW, halfH, p.radii));
+                            // A shadow lies outside the box that casts it, so a
+                            // translucent box is not darkened by its own.
+                            const float hw = (p.uv[2] - p.uv[0]) * 0.5f, hh = (p.uv[3] - p.uv[1]) * 0.5f;
+                            const float spread = p.params[1];
+                            const float inner[4]{std::max(0.f, p.radii[0] - spread), std::max(0.f, p.radii[1] - spread),
+                                                 std::max(0.f, p.radii[2] - spread), std::max(0.f, p.radii[3] - spread)};
+                            const float hole = clamp01(0.5f - roundedBox(fx - p.uv[0] - hw, fy - p.uv[1] - hh, hw, hh, inner));
+                            c = fill * (cover * (1.f - hole));
+                            break;
+                        }
+                        case Primitive::Glyph: {
+                            if (!glyphs) continue;
+                            const int gx = x - static_cast<int>(p.rect[0]), gy = y - static_cast<int>(p.rect[1]);
+                            if (gx < 0 || gy < 0 || gx >= static_cast<int>(p.rect[2]) || gy >= static_cast<int>(p.rect[3])) continue;
+                            const size_t texel = (static_cast<size_t>(p.uv[1]) + gy) * atlasWidth + static_cast<size_t>(p.uv[0]) + gx;
+                            c = fill * (static_cast<float>((*glyphs)[texel]) / 255.f);
+                            break;
+                        }
+                        case Primitive::Image: {
+                            if (!image.data) continue;
+                            const float cover = clamp01(0.5f - roundedBox(px, py, halfW, halfH, p.radii));
+                            if (cover <= 0.f) continue;
+                            const float u = p.uv[0] + (p.uv[2] - p.uv[0]) * (px / p.rect[2] + 0.5f);
+                            const float v = p.uv[1] + (p.uv[3] - p.uv[1]) * (py / p.rect[3] + 0.5f);
+                            const Rgba s = image.sample(u, v);
+                            c = Premultiplied{s.r * s.a * fill.r, s.g * s.a * fill.g, s.b * s.a * fill.b, s.a * fill.a} * cover;
+                            break;
+                        }
+                        case Primitive::Line: {
+                            const float ax = p.uv[0], ay = p.uv[1], bx = p.uv[2] - ax, by = p.uv[3] - ay;
+                            const float len2 = bx * bx + by * by;
+                            const float t = len2 > 0.f ? clamp01(((fx - ax) * bx + (fy - ay) * by) / len2) : 0.f;
+                            const float dx = fx - ax - bx * t, dy = fy - ay - by * t;
+                            const float w = std::max(p.radii[0], 1.f);
+                            c = fill * (clamp01(0.5f + w * 0.5f - std::sqrt(dx * dx + dy * dy)) * std::min(p.radii[0], 1.f));
+                            break;
+                        }
+                        case Primitive::Arc: {
+                            const float r = std::sqrt(px * px + py * py);
+                            const float ring = std::abs(r - halfW + p.radii[0] * 0.5f) - p.radii[0] * 0.5f;
+                            const float half = (p.uv[1] - p.uv[0]) * 0.5f, mid = p.uv[0] + half;
+                            const float ca = std::cos(mid), sa = std::sin(mid);
+                            const float a = std::abs(std::atan2(-px * sa + py * ca, px * ca + py * sa)) - half;
+                            const float d = half >= kPi ? ring : std::max(ring, a * r);
+                            c = fill * clamp01(0.5f - d);
+                            break;
+                        }
+                        case Primitive::Area: {
+                            if (fx < p.rect[0] || fx >= p.rect[0] + p.rect[2] || fy > p.rect[1] + p.rect[3]) continue;
+                            const float slope = (p.uv[1] - p.uv[0]) / p.rect[2];
+                            const float top = p.uv[0] + slope * (fx - p.rect[0]);
+                            const float cover = clamp01(0.5f + (fy - top) / std::sqrt(1.f + slope * slope));
+                            c = mix(fill, fill2, clamp01((fy - p.uv[2]) / (p.uv[3] - p.uv[2]))) * cover;
+                            break;
+                        }
+                        default: continue;
+                    }
+
+                    c = c * clamp01(0.5f - roundedBox(fx - p.clip[0] - clipHalfW, fy - p.clip[1] - clipHalfH, clipHalfW, clipHalfH, clipRadii));
+                    if (c.a <= 0.f) continue;
+
+                    unsigned char* dst = rgba.data() + (static_cast<size_t>(y) * outWidth + x) * 4;
+                    const float da = static_cast<float>(dst[3]) / 255.f;
+                    const Premultiplied out = over(c, {static_cast<float>(dst[0]) / 255.f * da, static_cast<float>(dst[1]) / 255.f * da, static_cast<float>(dst[2]) / 255.f * da, da});
+                    const auto byte = [](float v) { return static_cast<unsigned char>(std::lround(clamp01(v) * 255.f)); };
+                    dst[0] = byte(out.r / out.a);
+                    dst[1] = byte(out.g / out.a);
+                    dst[2] = byte(out.b / out.a);
+                    dst[3] = byte(out.a);
+                }
+            }
+        }
+    }
+}
+
+// ---- Painter ---------------------------------------------------------------
+
+namespace {
+
+    bool visible(const Rect& r, const Rect& clip, float pad = 0.f) {
+        return r.x - pad < clip.right() && r.right() + pad > clip.x && r.y - pad < clip.bottom() && r.bottom() + pad > clip.y;
+    }
+
+    // CSS: corners that would overlap shrink together.
+    void setRadii(float* out, const Radii& radii, float scale, const Rect& pixels) {
+        float k = 1.f;
+        const auto fit = [&](float a, float b, float side) {
+            if ((a + b) * scale > side && a + b > 0.f) k = std::min(k, side / ((a + b) * scale));
+        };
+        fit(radii[0], radii[1], pixels.w);
+        fit(radii[2], radii[3], pixels.w);
+        fit(radii[1], radii[2], pixels.h);
+        fit(radii[3], radii[0], pixels.h);
+        for (int i = 0; i < 4; ++i) out[i] = radii[i] * scale * k;
+    }
+
+}// namespace
+
+Painter::Painter(DrawList& list, float scale): list_(list), scale_(scale) {
+
+    clips_.push_back({{0.f, 0.f, list.width, list.height}, 0.f});
+}
+
+Rect Painter::snapped(const Rect& rect) const {
+    // Edges land on pixel rows and columns, so a hairline is one crisp pixel and
+    // two boxes that touch leave no seam.
+    const float x0 = std::round(rect.x * scale_), y0 = std::round(rect.y * scale_);
+    const float x1 = std::round(rect.right() * scale_), y1 = std::round(rect.bottom() * scale_);
+    return {x0, y0, x1 - x0, y1 - y0};
+}
+
+std::uint32_t Painter::color(const Rgba& c) const {
+    return c.faded(opacities_.back()).packed();
+}
+
+Primitive& Painter::push(Primitive::Kind kind, const Rect& pixels, const std::shared_ptr<Texture>& image) {
+
+    auto& commands = list_.commands;
+    // Everything that samples no image can share a command with what went before.
+    if (commands.empty() || (image && commands.back().image && commands.back().image != image)) {
+        commands.push_back({static_cast<std::uint32_t>(list_.primitives.size()), 0, image});
+    } else if (image) {
+        commands.back().image = image;
+    }
+    ++commands.back().count;
+
+    auto& p = list_.primitives.emplace_back();
+    const Clip& clip = clips_.back();
+    p.rect[0] = pixels.x;
+    p.rect[1] = pixels.y;
+    p.rect[2] = pixels.w;
+    p.rect[3] = pixels.h;
+    p.clip[0] = clip.rect.x;
+    p.clip[1] = clip.rect.y;
+    p.clip[2] = clip.rect.right();
+    p.clip[3] = clip.rect.bottom();
+    p.params[0] = static_cast<float>(kind);
+    p.params[3] = clip.radius;
+    return p;
+}
+
+void Painter::box(const Rect& rect, const BoxPaint& paint) {
+
+    const Rect px = snapped(rect);
+    const bool bordered = paint.borderWidth > 0.f && paint.border.a > 0.f;
+    if (px.w <= 0.f || px.h <= 0.f || !visible(px, clips_.back().rect)) return;
+    if (paint.fill.a <= 0.f && !(paint.fill2 && paint.fill2->a > 0.f) && !bordered) return;
+
+    auto& p = push(Primitive::Box, px);
+    setRadii(p.radii, paint.radii, scale_, px);
+    p.colors[0] = color(paint.fill);
+    p.colors[1] = paint.fill2 ? color(*paint.fill2) : p.colors[0];
+    if (paint.fill2) {
+        const float dx = std::sin(paint.angle), dy = -std::cos(paint.angle);
+        const float length = std::abs(px.w * dx) + std::abs(px.h * dy);
+        p.uv[0] = dx / length;
+        p.uv[1] = dy / length;
+    }
+    if (bordered) {
+        p.colors[2] = color(paint.border);
+        p.params[1] = std::max(1.f, std::round(paint.borderWidth * scale_));
+    }
+}
+
+void Painter::fill(const Rect& rect, const Rgba& color, float radius) {
+    BoxPaint paint;
+    paint.fill = color;
+    paint.radii = {radius, radius, radius, radius};
+    box(rect, paint);
+}
+
+void Painter::shadow(const Rect& rect, const Radii& radii, float offsetX, float offsetY, float blur, float spread, const Rgba& c) {
+
+    const Rect hole = snapped(rect);
+    const float s = std::round(spread * scale_);
+    const Rect px{hole.x + offsetX * scale_ - s, hole.y + offsetY * scale_ - s, hole.w + 2.f * s, hole.h + 2.f * s};
+    if (c.a <= 0.f || px.w <= 0.f || px.h <= 0.f || !visible(px, clips_.back().rect, 1.5f * blur * scale_ + 1.f)) return;
+
+    auto& p = push(Primitive::Shadow, px);
+    setRadii(p.radii, radii, scale_, hole);
+    for (float& r : p.radii) r = r > 0.f ? std::max(0.f, r + s) : 0.f;
+    p.uv[0] = hole.x;
+    p.uv[1] = hole.y;
+    p.uv[2] = hole.right();
+    p.uv[3] = hole.bottom();
+    p.params[1] = s;
+    p.params[2] = blur * scale_;
+    p.colors[0] = color(c);
+}
+
+void Painter::image(const Rect& rect, const std::shared_ptr<Texture>& texture, const Radii& radii, const Rgba& tint,
+                    const std::array<float, 4>& uv) {
+
+    const Rect px = snapped(rect);
+    if (!texture || px.w <= 0.f || px.h <= 0.f || !visible(px, clips_.back().rect)) return;
+
+    auto& p = push(Primitive::Image, px, texture);
+    setRadii(p.radii, radii, scale_, px);
+    // A texture's first row is the bottom of the picture, as everywhere in threepp.
+    p.uv[0] = uv[0];
+    p.uv[1] = 1.f - uv[1];
+    p.uv[2] = uv[2];
+    p.uv[3] = 1.f - uv[3];
+    p.colors[0] = color(tint);
+    // VulkanRenderer has the GPU decode these, and has to be told to undo it.
+    p.colors[3] = texture->colorSpace == ColorSpace::sRGB ? 1u : 0u;
+}
+
+void Painter::line(const Vector2& from, const Vector2& to, float thickness, const Rgba& c) {
+
+    const float ax = from.x * scale_, ay = from.y * scale_, bx = to.x * scale_, by = to.y * scale_;
+    const float w = thickness * scale_, pad = std::max(w, 1.f) * 0.5f;
+    const Rect px{std::min(ax, bx) - pad, std::min(ay, by) - pad, std::abs(bx - ax) + 2.f * pad, std::abs(by - ay) + 2.f * pad};
+    if (c.a <= 0.f || w <= 0.f || !visible(px, clips_.back().rect, 1.f)) return;
+
+    auto& p = push(Primitive::Line, px);
+    p.radii[0] = w;
+    p.uv[0] = ax;
+    p.uv[1] = ay;
+    p.uv[2] = bx;
+    p.uv[3] = by;
+    p.colors[0] = color(c);
+}
+
+void Painter::polyline(const std::vector<Vector2>& points, float thickness, const Rgba& c) {
+    for (size_t i = 0; i + 1 < points.size(); ++i) line(points[i], points[i + 1], thickness, c);
+}
+
+void Painter::arc(const Vector2& center, float radius, float thickness, float from, float to, const Rgba& c) {
+
+    const float r = radius * scale_;
+    const Rect px{center.x * scale_ - r, center.y * scale_ - r, 2.f * r, 2.f * r};
+    if (c.a <= 0.f || r <= 0.f || to <= from || !visible(px, clips_.back().rect, 1.f)) return;
+
+    auto& p = push(Primitive::Arc, px);
+    p.radii[0] = std::min(thickness * scale_, r);
+    p.uv[0] = from;
+    p.uv[1] = to;
+    p.colors[0] = color(c);
+}
+
+void Painter::area(const std::vector<Vector2>& points, float baseline, const Rgba& top, const Rgba& bottom) {
+
+    if (points.size() < 2) return;
+    float highest = baseline;
+    for (const auto& q : points) highest = std::min(highest, q.y);
+    if (highest >= baseline) return;
+
+    for (size_t i = 0; i + 1 < points.size(); ++i) {
+        const Vector2 &a = points[i], &b = points[i + 1];
+        const float y = std::min(a.y, b.y) * scale_;
+        const Rect px{a.x * scale_, y, (b.x - a.x) * scale_, baseline * scale_ - y};
+        if (px.w <= 0.f || px.h <= 0.f || !visible(px, clips_.back().rect)) continue;
+        auto& p = push(Primitive::Area, px);
+        p.uv[0] = a.y * scale_;
+        p.uv[1] = b.y * scale_;
+        p.uv[2] = highest * scale_;
+        p.uv[3] = baseline * scale_;
+        p.colors[0] = color(top);
+        p.colors[1] = color(bottom);
+    }
+}
+
+float Painter::text(std::string_view text, float x, float baseline, const FontFace& face, float size, const Rgba& c,
+                    float letterSpacing) {
+
+    const std::uint32_t packed = color(c);
+    const float pixelSize = size * scale_;
+    const float baseRow = std::round(baseline * scale_);
+    const Rect clipRect = clips_.back().rect;
+    const bool drawn = packed >> 24 != 0 && pixelSize >= 1.f && list_.atlas;
+
+    for (size_t pos = 0; pos < text.size();) {
+        const char32_t ch = nextCodePoint(text, pos);
+        if (drawn && ch != U' ' && ch != U'\n') {
+            const float penX = x * scale_;
+            const float column = std::floor(penX);
+            const int phase = std::min(3, static_cast<int>((penX - column) * 4.f));
+            const auto& g = list_.atlas->glyph(face, ch, pixelSize, phase);
+            const Rect px{column + static_cast<float>(g.left), baseRow + static_cast<float>(g.top), static_cast<float>(g.w), static_cast<float>(g.h)};
+            if (g.w > 0 && visible(px, clipRect)) {
+                auto& p = push(Primitive::Glyph, px);
+                p.uv[0] = static_cast<float>(g.x);
+                p.uv[1] = static_cast<float>(g.y);
+                p.colors[0] = packed;
+            }
+        }
+        x += face.advance(ch, size) + letterSpacing;
+    }
+    return x;
+}
+
+void Painter::textUp(std::string_view text, float x, float y, const FontFace& face, float size, const Rgba& c) {
+
+    const std::uint32_t packed = color(c);
+    const float pixelSize = size * scale_;
+    if (packed >> 24 == 0 || pixelSize < 1.f || !list_.atlas) return;
+    const float column = std::round(x * scale_);
+    const Rect clipRect = clips_.back().rect;
+
+    float pen = -y * scale_;// upwards
+    for (size_t pos = 0; pos < text.size();) {
+        const char32_t ch = nextCodePoint(text, pos);
+        const float row = std::floor(pen);
+        const int phase = std::min(3, static_cast<int>((pen - row) * 4.f));
+        const auto& g = list_.atlas->glyph(face, ch, pixelSize, phase, true);
+        const Rect px{column + static_cast<float>(g.left), -row + static_cast<float>(g.top), static_cast<float>(g.w), static_cast<float>(g.h)};
+        if (g.w > 0 && visible(px, clipRect)) {
+            auto& p = push(Primitive::Glyph, px);
+            p.uv[0] = static_cast<float>(g.x);
+            p.uv[1] = static_cast<float>(g.y);
+            p.colors[0] = packed;
+        }
+        pen += face.advance(ch, size) * scale_;
+    }
+}
+
+void Painter::pushClip(const Rect& rect, float radius) {
+
+    const Clip outer = clips_.back();
+    const Rect px = snapped(rect);
+    const Rect both = px.intersect(outer.rect);
+    // One rounded clip at a time: an inner one that reaches past the outer's
+    // edges keeps the outer's corners.
+    const bool inside = both == px;
+    clips_.push_back({both, inside ? radius * scale_ : outer.radius});
+}
+
+void Painter::popClip() {
+    if (clips_.size() > 1) clips_.pop_back();
+}
+
+Rect Painter::clip() const {
+    const Rect& r = clips_.back().rect;
+    return {r.x / scale_, r.y / scale_, r.w / scale_, r.h / scale_};
+}
+
+void Painter::pushOpacity(float opacity) { opacities_.push_back(opacities_.back() * opacity); }
+
+void Painter::popOpacity() {
+    if (opacities_.size() > 1) opacities_.pop_back();
+}

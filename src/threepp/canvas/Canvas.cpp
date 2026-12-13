@@ -441,6 +441,7 @@ struct Canvas::Impl {
     WindowSize size_;
     Vector2 lastMousePos_;
     Canvas::CursorMode cursorMode_ = Canvas::CursorMode::Normal;
+    std::unordered_map<int, GLFWcursor*> cursors_;// by GLFW shape, made when first wanted
 
     bool close_{false};
 
@@ -624,6 +625,7 @@ struct Canvas::Impl {
 #endif
 
         glfwSetKeyCallback(window, key_callback);
+        glfwSetCharCallback(window, char_callback);
         glfwSetMouseButtonCallback(window, mouse_callback);
         glfwSetCursorPosCallback(window, cursor_callback);
         applyCursorMode();// a mode requested before the window existed
@@ -893,6 +895,11 @@ struct Canvas::Impl {
             if (glfwRawMouseMotionSupported())// else GLFW_FEATURE_UNAVAILABLE
                 glfwSetInputMode(window, GLFW_RAW_MOUSE_MOTION, GLFW_FALSE);
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+#ifndef __EMSCRIPTEN__
+            for (const auto& [shape, cursor] : cursors_) {
+                if (cursor) glfwDestroyCursor(cursor);
+            }
+#endif
             glfwDestroyWindow(window);
         }
         termGLfw();
@@ -971,12 +978,14 @@ struct Canvas::Impl {
 
         const auto p = static_cast<Impl*>(glfwGetWindowUserPointer(w));
 
+        const KeyEvent evt{glfwKeyCodeToKey(key), scancode, mods};
+
         if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS && p->params_.exitOnKeyEscape_) {
-            glfwSetWindowShouldClose(w, GLFW_TRUE);
+            // An open menu or a text field being typed in is what Escape leaves first.
+            if (!p->scope.offerToLayers(evt, true)) glfwSetWindowShouldClose(w, GLFW_TRUE);
             return;
         }
 
-        const KeyEvent evt{glfwKeyCodeToKey(key), scancode, mods};
         switch (action) {
             case GLFW_PRESS: {
                 p->scope.onKeyEvent(evt, KeyAction::PRESS);
@@ -993,6 +1002,11 @@ struct Canvas::Impl {
             default:
                 break;
         }
+    }
+
+    static void char_callback(GLFWwindow* w, unsigned int character) {
+
+        static_cast<Impl*>(glfwGetWindowUserPointer(w))->scope.onTextEvent(character);
     }
 
     static void drop_callback(GLFWwindow* w, int count, const char** paths) {
@@ -1081,6 +1095,60 @@ void Canvas::setCursorMode(CursorMode mode) {
 Canvas::CursorMode Canvas::cursorMode() const {
 
     return pimpl_->cursorMode_;
+}
+
+void Canvas::setCursorShape(CursorShape shape) {
+
+#ifndef __EMSCRIPTEN__
+    if (!pimpl_->window || headless()) return;
+    const auto glfwShape = [shape] {
+        switch (shape) {
+            case CursorShape::Hand: return GLFW_HAND_CURSOR;
+            case CursorShape::IBeam: return GLFW_IBEAM_CURSOR;
+            case CursorShape::ResizeHorizontal: return GLFW_HRESIZE_CURSOR;
+            case CursorShape::ResizeVertical: return GLFW_VRESIZE_CURSOR;
+            case CursorShape::Crosshair: return GLFW_CROSSHAIR_CURSOR;
+#ifdef GLFW_RESIZE_ALL_CURSOR// since GLFW 3.4
+            case CursorShape::Move: return GLFW_RESIZE_ALL_CURSOR;
+            case CursorShape::ResizeNWSE: return GLFW_RESIZE_NWSE_CURSOR;
+#endif
+            default: return GLFW_ARROW_CURSOR;
+        }
+    }();
+    // Kept by the window: GLFW destroys what is left of them when it terminates.
+    auto& cursor = pimpl_->cursors_[glfwShape];
+    if (!cursor && glfwShape != GLFW_ARROW_CURSOR) cursor = glfwCreateStandardCursor(glfwShape);
+    glfwSetCursor(pimpl_->window, cursor);// null is the arrow
+#endif
+}
+
+std::string Canvas::clipboardText() const {
+
+#ifndef __EMSCRIPTEN__
+    if (pimpl_->window) {
+        if (const char* text = glfwGetClipboardString(pimpl_->window)) return text;
+    }
+#endif
+    return {};
+}
+
+void Canvas::setClipboardText(const std::string& text) {
+
+#ifndef __EMSCRIPTEN__
+    if (pimpl_->window) glfwSetClipboardString(pimpl_->window, text.c_str());
+#endif
+}
+
+float Canvas::contentScale() const {
+
+#if defined(__EMSCRIPTEN__) || defined(__APPLE__)
+    return 1.f;
+#else
+    if (!pimpl_->window || headless()) return 1.f;
+    float x = 1.f, y = 1.f;
+    glfwGetWindowContentScale(pimpl_->window, &x, &y);
+    return x > 0.f ? x : 1.f;
+#endif
 }
 
 void Canvas::onWindowResize(std::function<void(WindowSize)> f) {

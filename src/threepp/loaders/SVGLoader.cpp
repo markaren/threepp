@@ -35,7 +35,7 @@ namespace {
 
     // The presentation attributes that Style holds.
     constexpr const char* kStyleProperties[] = {
-            "fill", "fill-opacity", "fill-rule", "opacity", "stroke", "stroke-linecap",
+            "display", "fill", "fill-opacity", "fill-rule", "opacity", "stroke", "stroke-linecap",
             "stroke-linejoin", "stroke-miterlimit", "stroke-opacity", "stroke-width", "visibility"};
 
     // <use> elements expanded per document, which bounds uses that multiply each other.
@@ -174,6 +174,9 @@ struct SVGLoader::Impl {
     void parseStyleSheet(const pugi::xml_node& node);
 
     void applyStyleSheetRules(const std::string& selector, Declarations& declarations) const;
+
+    // What the attributes and the style sheets say of an element itself.
+    [[nodiscard]] Declarations declarationsOf(const pugi::xml_node& node) const;
 
     [[nodiscard]] Style parseStyle(const pugi::xml_node& node, Style style) const;
 };
@@ -1050,6 +1053,10 @@ void SVGLoader::Impl::parseNode(const pugi::xml_node& node, const Style& style) 
 
 void SVGLoader::Impl::parseElement(const pugi::xml_node& node, Style style) {
 
+    // Not drawn, and nothing in it either, whatever that says.
+    const auto own = declarationsOf(node);
+    if (const auto display = own.find("display"); display != own.end() && display->second == "none") return;
+
     pushNodeTransform(node);
 
     bool traverseChildNodes = true;
@@ -1117,7 +1124,8 @@ void SVGLoader::Impl::parseElement(const pugi::xml_node& node, Style style) {
 
     if (path) {
 
-        if (style.fill && !style.fill->empty() && *style.fill != "none") {
+        // Neither the text's colour nor a gradient is one a path can have.
+        if (style.fill && !style.fill->empty() && *style.fill != "none" && *style.fill != "currentColor" && !style.fill->starts_with("url(")) {
 
             // setStyle linearizes from sRGB by default (ColorManagement), matching
             // three.js's path.color.setStyle(fill, SRGBColorSpace).
@@ -1126,7 +1134,8 @@ void SVGLoader::Impl::parseElement(const pugi::xml_node& node, Style style) {
 
         svg::transformPath(*path, currentTransform);
 
-        paths.emplace_back(SVGData{style, *path});
+        const auto& m = currentTransform.elements;
+        paths.emplace_back(SVGData{style, *path, std::sqrt(std::abs(m[0] * m[4] - m[1] * m[3]))});
     }
 
     if (traverseChildNodes) {
@@ -1466,6 +1475,7 @@ ShapePath SVGLoader::Impl::parseCircleNode(const pugi::xml_node& node) const {
 
     auto subpath = std::make_shared<Path>();
     subpath->absarc(x, y, r, 0, math::PI * 2);
+    subpath->autoClose = true;// its ends are a rounding error apart
 
     ShapePath path;
     path.subPaths.emplace_back(subpath);
@@ -1482,6 +1492,7 @@ ShapePath SVGLoader::Impl::parseEllipseNode(const pugi::xml_node& node) const {
 
     auto subpath = std::make_shared<Path>();
     subpath->absellipse(x, y, rx, ry, 0, math::PI * 2);
+    subpath->autoClose = true;
 
     ShapePath path;
     path.subPaths.emplace_back(subpath);
@@ -1504,7 +1515,7 @@ ShapePath SVGLoader::Impl::parseLineNode(const pugi::xml_node& node) const {
     return path;
 }
 
-SVGLoader::Style SVGLoader::Impl::parseStyle(const pugi::xml_node& node, Style style) const {
+Declarations SVGLoader::Impl::declarationsOf(const pugi::xml_node& node) const {
 
     // The cascade, weakest first: presentation attributes, style sheet rules (by
     // specificity), the style attribute. Only the winning value is read.
@@ -1526,14 +1537,21 @@ SVGLoader::Style SVGLoader::Impl::parseStyle(const pugi::xml_node& node, Style s
 
     if (const auto attribute = node.attribute("id")) {
 
-        style.id = attribute.value();
-
-        const auto selector = "#" + utils::trim(style.id);
+        const auto selector = "#" + utils::trim(attribute.value());
         applyStyleSheetRules(selector, declarations);
         applyStyleSheetRules(tag + selector, declarations);
     }
 
     parseDeclarations(node.attribute("style").value(), declarations);
+
+    return declarations;
+}
+
+SVGLoader::Style SVGLoader::Impl::parseStyle(const pugi::xml_node& node, Style style) const {
+
+    const auto declarations = declarationsOf(node);
+
+    if (const auto attribute = node.attribute("id")) style.id = attribute.value();
 
     // "inherit", and a value that cannot be read, leave the parent's value.
     const auto find = [&](const char* property) -> const std::string* {

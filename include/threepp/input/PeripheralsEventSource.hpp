@@ -3,11 +3,13 @@
 #define THREEPP_PERIPHERALSEVENTSOURCE_HPP
 
 #include "threepp/input/IOCapture.hpp"
+#include "threepp/input/InputLayer.hpp"
 #include "threepp/input/KeyListener.hpp"
 #include "threepp/input/MouseListener.hpp"
 
 #include "threepp/canvas/WindowSize.hpp"
 
+#include <string>
 #include <unordered_set>
 #include <vector>
 
@@ -19,6 +21,13 @@ namespace threepp {
         [[nodiscard]] virtual WindowSize size() const = 0;
 
         void setIOCapture(IOCapture* capture);
+
+        // Puts a layer in front of the listeners; the last one added sees an event
+        // first, unless it goes `behind` the others. An IOCapture stands in front of
+        // them all.
+        void addInputLayer(InputLayer& layer, bool behind = false);
+
+        bool removeInputLayer(const InputLayer& layer);
 
         void addKeyListener(KeyListener& listener);
 
@@ -59,6 +68,32 @@ namespace threepp {
 
         void onDrop(std::function<void(std::vector<std::string>)> paths);
 
+        // Characters as typed: after the keyboard layout, shift and dead keys, which
+        // is what a text field wants and a key event does not say.
+        // Returns an id for optional removal via removeKeyListener(int).
+        int onTextInput(std::function<void(char32_t)> callback);
+
+        // The shape of the visible cursor over the window, and the system's
+        // clipboard (UTF-8). A source without a window has neither.
+        enum class CursorShape { Arrow,
+                                 Hand,
+                                 IBeam,
+                                 Move,
+                                 ResizeHorizontal,
+                                 ResizeVertical,
+                                 ResizeNWSE,
+                                 Crosshair };
+        virtual void setCursorShape(CursorShape /*shape*/) {}
+
+        [[nodiscard]] virtual std::string clipboardText() const { return {}; }
+
+        virtual void setClipboardText(const std::string& /*text*/) {}
+
+        // How much larger than its size in window units the display wants an
+        // interface: 1.5 where Windows scales by 150 %. 1 where the window's
+        // units are already scaled (macOS, the browser) and off screen.
+        [[nodiscard]] virtual float contentScale() const { return 1.f; }
+
         virtual ~PeripheralsEventSource() = default;
 
     protected:
@@ -81,6 +116,12 @@ namespace threepp {
 
         void onKeyEvent(KeyEvent evt, KeyAction action);
 
+        void onTextEvent(char32_t character);
+
+        // Shows a key to the layers alone, as onKeyEvent does before it tells the
+        // listeners. True if one of them kept it.
+        bool offerToLayers(const KeyEvent& evt, bool down);
+
         void onDropEvent(std::vector<std::string> paths);
 
     private:
@@ -97,6 +138,11 @@ namespace threepp {
             WHEEL
         };
 
+        struct OwnedTextListener {
+            int id;
+            std::function<void(char32_t)> cb;
+        };
+
         struct OwnedMouseListener {
             int id;
             MouseCallbackKind kind;
@@ -106,7 +152,12 @@ namespace threepp {
 
         int addOwnedMouseListener(OwnedMouseListener listener);
 
+        // Calls `offer` on each layer, the last added first, until one keeps the event.
+        bool throughLayers(const std::function<bool(InputLayer&)>& offer);
+
         IOCapture* ioCapture_ = nullptr;
+        std::vector<InputLayer*> layers_;
+        std::vector<OwnedTextListener> ownedTextListeners_;
         std::vector<KeyListener*> keyListeners_;
         std::vector<OwnedKeyListener> ownedKeyListeners_;
         int nextListenerId_ = 1;// shared by the owned key and mouse callbacks

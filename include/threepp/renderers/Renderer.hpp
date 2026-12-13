@@ -29,6 +29,10 @@ namespace threepp {
     class RenderTarget;
     class Texture;
 
+    namespace ui {
+        struct DrawList;
+    }
+
     class Renderer {
 
     public:
@@ -68,6 +72,10 @@ namespace threepp {
         // --- Core rendering ---
 
         virtual void render(Object3D& scene, Camera& camera) = 0;
+
+        // Draws an interface over what was rendered last, at the full resolution
+        // of the output. ui::Document::render calls this.
+        virtual void renderUi(const ui::DrawList& /*list*/) {}
 
         // --- Size and pixel ratio ---
 
