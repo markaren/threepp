@@ -1368,13 +1368,15 @@ void shadeMain() {
                 const bool  rough   = realGlass && glassRough(roughMat, max(pm.ior, 1.0)) > 0.05;
                 const float pastLod = rough ? behindReq.missLod : 0.0;
                 const vec3  past    = sampleBackground(behindReq.dir, pastLod) + proceduralStars(behindReq.dir);
+                const float pastRough = rough ? pastLod / max(maxLod, 1.0) : 0.0;
                 if (pm.unfogged > 0.5) {
-                    behindSky   = gTraceMissTput * applySkyFog(past, behindReq.dir);
+                    behindSky   = gTraceMissTput * cloudsOverSky(applySkyFog(past, behindReq.dir), behindReq.dir, pastRough);
                     fogSkyShare = gTraceMissTput;
                 } else {
                     // The haze from the surface on: the haze in front of it is put on
                     // this pixel with the surface's own, below.
-                    behind += gTraceMissTput * applySkyFog(past, behindReq.dir, behindReq.orig.y);
+                    behind += gTraceMissTput * cloudsOverSky(applySkyFog(past, behindReq.dir, behindReq.orig.y),
+                                                             behindReq.dir, pastRough);
                 }
             }
             gTraceDeferMiss  = false;

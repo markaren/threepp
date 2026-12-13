@@ -368,12 +368,40 @@ vec3 envSpecularWeight(vec3 F0, vec2 ab) {
     const vec3  Fms    = FssEss * Favg / (1.0 - Ems * Favg);
     return FssEss + Fms * Ems;
 }
-vec3 sampleEnvLod(vec3 dir, float lod) {
+#include "cloud_sky_map.glsl"
+vec4 cloudSkyTap(vec2 uv, int level) {
+    const vec2 p = vec2(cloudSkyLevelOrigin(level)) + 1.0 + uv * vec2(cloudSkyLevelSize(level));
+    return textureLod(cloudSkyTex, p / vec2(kCloudSkyAtlas), 0.0);
+}
+// The cloud layer (setClouds) in front of the sky along a ray that leaves the scene,
+// as a surface of this roughness mirrors it. The camera's own rays composite the
+// half-res march instead (compositeClouds).
+vec3 cloudsOverSky(vec3 sky, vec3 dir, float rough) {
+    // The lobe's half angle, and the share of it over the horizon.
+    const float lobe = atan(rough * rough);
+    const float over = smoothstep(-1.0, 1.0, dir.y / max(sin(lobe), 1e-3));
+    if (clouds.enabled < 0.5 || over <= 0.0) return sky;
+    const vec2  uv    = vec2(0.5 + atan(dir.z, dir.x) / TWO_PI, sqrt(asin(clamp(dir.y, 0.0, 1.0)) / (0.5 * PI)));
+    // The level whose texels are as wide as the lobe.
+    const float level = clamp(log2(max(lobe * float(kCloudSkySize.x) / PI, 1.0)), 0.0, float(kCloudSkyLevels - 1));
+    const int   l0    = int(level);
+    const vec4  c     = mix(cloudSkyTap(uv, l0), cloudSkyTap(uv, min(l0 + 1, kCloudSkyLevels - 1)), level - float(l0));
+    return mix(sky, sky * c.a + c.rgb, over);
+}
+// The environment, clouds left out: what lights a diffuse surface.
+vec3 sampleEnvBare(vec3 dir, float lod) {
     // scene.environmentRotation (world -> env) and environmentIntensity.
     if ((lights.envKnobFlags & 1u) != 0u) dir = mat3(lights.envRotC0, lights.envRotC1, lights.envRotC2) * dir;
     const float u = 0.5 + atan(dir.z, dir.x) / TWO_PI;
     const float v = 0.5 + asin(clamp(dir.y, -1.0, 1.0)) / PI;
     return textureLod(envTex, vec2(u, v), lod).rgb * lights.envIntensity;
+}
+// The environment as a surface mirrors it, with the clouds in it; lod is the
+// roughness times the last mip. A one-texel environment has no mips to tell the
+// roughness by: its clouds are read blurred.
+vec3 sampleEnvLod(vec3 dir, float lod) {
+    const float top = float(max(pc.envMipCount, 1u) - 1u);
+    return cloudsOverSky(sampleEnvBare(dir, lod), dir, top > 0.0 ? lod / top : 0.3);
 }
 
 // The sky's light on the air along a view ray. Haze scatters forward, so what it
@@ -418,7 +446,7 @@ float envDiffuseLod() {
     return 0.7 * float(max(pc.envMipCount, 1u) - 1u);
 }
 vec3 sampleEnvDiffuse(vec3 n) {
-    return sampleEnvLod(n, envDiffuseLod());
+    return sampleEnvBare(n, envDiffuseLod());
 }
 
 // The visible background along a view ray: scene.backgroundRotation and

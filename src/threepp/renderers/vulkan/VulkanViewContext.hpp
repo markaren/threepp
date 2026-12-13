@@ -73,6 +73,7 @@ namespace threepp::vulkan::impl {
         Image2D       cloudColor;   // rgba16f HALF-res — cloud march result (rgb=in-scatter, a=transmittance); STORAGE (march) + SAMPLED (shade upsample + prev-fif reproject), ping-ponged
         Image2D       cloudAux;     // rg16f HALF-res — cloud mean-depth (.r) + temporal histLen (.g); STORAGE (march) + SAMPLED (prev-fif history), ping-ponged
         Image2D       cloudShadow;  // r8 512² (FIXED) — top-down cloud transmittance over an 8 km camera-centred square; STORAGE (shadow pass) + SAMPLED (surface/froxel/water sun); regenerated per frame
+        Image2D       cloudSky;     // rgba16f 520x196 (FIXED) — the cloud layer as a panorama, seven levels (cloud_sky_map.glsl); STORAGE (cloud_sky) + SAMPLED (shade reflections + prev-fif history), ping-ponged
         Image2D       rtao;         // rgba16f HALF-res — RT ambient occlusion (rgb=bentN*0.5+0.5, a=ao); STORAGE (rtao pass) + SAMPLED (shade upsample + prev-fif reproject), ping-ponged
         Image2D       fogHalf;      // rgba16f HALF-res, the sun fog march (setFogMarchHalfRes): rgb in-scatter, a = leg length; STORAGE (fog_march) + SAMPLED (shade upsample + prev-fif history), ping-ponged
         Image2D       rtaoAux;      // rgba16f HALF-res — RTAO temporal aux (.r=histLen, .g=E[ao^2], .b=near-field ao, .a=skyVis); STORAGE (rtao pass) + SAMPLED (prev-fif history), ping-ponged
@@ -639,6 +640,10 @@ namespace threepp::vulkan::impl {
         float deferredCamPrevFwd_[3]{};
         bool  deferredCamPrevValid_ = false;
         float deferredCamDeltaLen_ = 0.f;
+        // The cloud panorama's history: frames averaged so far, and the deck
+        // (cloudEpoch_) they are of.
+        uint32_t cloudSkyFrames = 0;
+        int      cloudSkyEpoch  = -1;
 
         // Group 4 — the passes whose DESCRIPTOR SETS or IMAGES are this
         // view's. Each owns a pipeline it could in principle share with a

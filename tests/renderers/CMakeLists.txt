@@ -138,6 +138,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
 
     add_vulkan_test(VulkanGolden_test CAPTURE DATA PROJECT)
 
+    # The cloud layer beyond its own pixels: its shadows on the ground, and the
+    # clouds in a mirror and through glass.
+    add_vulkan_test(VulkanCloudLayer_test NORT)
+
     # scene.environmentIntensity / backgroundIntensity / environmentRotation on
     # the Vulkan path (GLEnvironmentKnobs_test is the GL twin). Same plain
     # exit-code shape and skip code as the golden test.

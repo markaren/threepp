@@ -63,6 +63,10 @@ namespace threepp::vulkan::impl {
         // Layout (and its doc comment) moved to VulkanGpuLayouts.hpp.
         using GpuCloudUbo = vulkan::impl::GpuCloudUbo;
         std::array<Buffer, kFramesInFlight> cloudUbos{};
+        // The cloud layer's noise (common/CloudNoise.hpp, bindings 101 and 102): baked
+        // and uploaded by the first frame that has clouds, kept from then on.
+        Image2D cloudShapeNoise_{};
+        Image2D cloudDetailNoise_{};
         bool  cloudsEnabled_   = false;
         // Bumped by setClouds on enable / material reconfigure (NOT on identical
         // per-frame re-sets — the fjord demo calls setClouds every frame).

@@ -377,7 +377,7 @@ vec3 waterHitBody(MaterialDesc wm, vec3 V, float maxLod) {
     vec3 tint = vec3(1.0);
     if (wm.attenuationDistance > 0.0)
         tint = pow(max(wm.attenuationColor, vec3(1e-6)), vec3(2.0 * wm.thickness / wm.attenuationDistance));
-    const float skyLum    = dot(sampleEnvLod(vec3(0.0, 1.0, 0.0), maxLod), vec3(0.2126, 0.7152, 0.0722));
+    const float skyLum    = dot(sampleEnvBare(vec3(0.0, 1.0, 0.0), maxLod), vec3(0.2126, 0.7152, 0.0722));
     const float depthFade = mix(1.0, 0.4, clamp(V.y, 0.0, 1.0));
     return tint * (skyLum * 0.35 + lights.ambient) * depthFade;
 }

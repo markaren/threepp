@@ -227,9 +227,9 @@ layout(set = 0, binding = 9, scalar) uniform FogUbo {
 #include "particle_density.glsl"
 
 // The cloud layer (setClouds) at the deferred set's binding 58: its block and
-// the analytic density field cloud_march.comp marches.
+// the density field cloud_march.comp marches (its noise at 101 and 102).
 #include "cloud_ubo.glsl"
-#include "cloud_density.glsl"
+#include "cloud_layer.glsl"
 
 layout(push_constant) uniform Pc {
     uint  width;             // the picture's extent

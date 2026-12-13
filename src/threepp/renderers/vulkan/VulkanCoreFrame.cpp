@@ -1330,6 +1330,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // This slot's fence signaled at the top of the frame, so rewrite ONLY
             // its set now — the other slot refreshes when its frame comes around.
             // No-op if the env path above already did an all-slots rewrite.
+            if (cloudsEnabled_) ensureCloudNoise();
             if (deferredDescDirty_[currentFrame]) {
                 THREEPP_CPUPROF("frame.2c_descRefresh");
                 // Per-view sets, one scene-wide cause: the swapped texture is

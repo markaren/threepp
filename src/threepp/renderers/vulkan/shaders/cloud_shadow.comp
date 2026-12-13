@@ -33,7 +33,7 @@ layout(push_constant) uniform Pc { ShadePush pc; };
 
 const float PI = 3.14159265358979;
 
-#include "cloud_density.glsl"// cloudDensity, kCloudSigmaMul
+#include "cloud_layer.glsl"// cloudDensity, kCloudSigmaMul
 
 #include "cloud_shadow_frame.glsl"// the map's square, its centre and the sun
 
