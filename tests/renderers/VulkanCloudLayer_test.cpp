@@ -7,6 +7,9 @@
 //      ray itself.
 //   2. A mirror shows the clouds it faces, as bright as they look directly.
 //   3. A pane of glass shows the clouds behind it.
+//   4. A closed deck hides the ground under it, with the denoiser on as with it
+//      off. The denoised light is put on the picture after the clouds are, and
+//      it was put on whole: the ground shone through the deck.
 //
 // The environment is nearly black, so what light 2 and 3 read is the clouds'.
 //
@@ -18,6 +21,7 @@
 
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/geometries/PlaneGeometry.hpp"
+#include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
@@ -189,6 +193,47 @@ int main() {
         const double through = middle(picture());
         std::snprintf(line, sizeof line, "a pane of glass shows the clouds behind it: %.4f, without the pane %.4f", through, open);
         check(std::abs(through / open - 1.0) < 0.25 && open > 3.0 * bare, line);
+    }
+
+    // 4. Red ground under a closed deck, from over it. Ambient light alone: no cloud shadow in play.
+    {
+        scene.remove(*sun);
+        auto ambient = AmbientLight::create(0xffffff, 0.5f);
+        scene.add(ambient);
+        const auto red = MeshStandardMaterial::create();
+        red->color = Color(1.f, 0.f, 0.f);
+        red->roughness = 1.f;
+        auto ground = Mesh::create(PlaneGeometry::create(60000.f, 60000.f), red);
+        ground->rotation.x = -math::PI / 2;
+        scene.add(ground);
+        camera.position.set(0.f, 3000.f, 0.f);
+        camera.up.set(0.f, 0.f, -1.f);
+        camera.lookAt(Vector3(0.f, 0.f, 0.f));
+        deck.coverage = 1.f;
+        deck.density = 2.f;
+        // Red less green: the ground's light alone, the cloud's is grey.
+        const auto groundLight = [&] {
+            for (int i = 0; i < 60; ++i) canvas.animateOnce([&] { renderer.render(scene, camera); });
+            const auto rgb = renderer.readRGBPixels();
+            double s = 0.0;
+            int n = 0;
+            for (int y = kH / 3; y < kH * 2 / 3; ++y)
+                for (int x = kW / 3; x < kW * 2 / 3; ++x, ++n) {
+                    const size_t i = (static_cast<size_t>(y) * kW + x) * 3;
+                    s += vktest::srgbByteToLinear(rgb[i]) - vktest::srgbByteToLinear(rgb[i + 1]);
+                }
+            return s / n;
+        };
+        for (const bool denoise : {true, false}) {
+            renderer.setDenoise(denoise);
+            renderer.setClouds(std::nullopt);
+            const double open = groundLight();
+            renderer.setClouds(deck);
+            const double through = groundLight();
+            std::snprintf(line, sizeof line, "a closed deck hides the ground, denoiser %s: %.4f of %.4f comes through",
+                          denoise ? "on" : "off", through, open);
+            check(open > 0.05 && through < 0.15 * open, line);
+        }
     }
 
     std::exit(vktest::failures == 0 ? 0 : 1);
