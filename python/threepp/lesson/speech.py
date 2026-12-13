@@ -69,7 +69,8 @@ class Narration:
     (offline neural TTS, hexgrad/Kokoro-82M) unless a profile of that name exists (see
     `voice_profile`): then the lines are read in the voice cloned from that profile's
     recording, by VoxCPM2 in the profile's own Python environment. A cloned voice has no
-    `speed`, and Kokoro's [word](/phonemes/) links are read as the plain word."""
+    `speed`, and Kokoro's [word](/phonemes/) links are read as the plain word. A line it gets
+    wrong, or a statement it ends like a question, is read again, up to five times."""
 
     RATE = 24000
 
@@ -122,6 +123,8 @@ class Narration:
             raise RuntimeError(f"cloned voice {self.voice!r} failed on {say!r}: {r.get('error')}\n{r.get('trace', '')}")
         if r["match"] < 0.9:
             print(f"[narration] {self.voice}: check this line by ear, it was heard as {r['heard']!r}: {say!r}")
+        for s in r["rises"]:
+            print(f"[narration] {self.voice}: check this line by ear, it may sound like a question: {s!r}")
 
     def _reply(self):
         for line in self._worker.stdout:

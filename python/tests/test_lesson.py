@@ -54,6 +54,36 @@ def test_timing_and_speech(tmp_path):
     assert extra[0][2] == pytest.approx(5.0 - (4.0 - lesson.VOICE_TAIL - lesson.VOICE_LEAD + 0.5))
 
 
+def test_a_statement_that_ends_like_a_question():
+    from threepp.lesson import intonation
+
+    def voice(*tones):
+        """Vowels of 0.4 s with a gap of 0.1 s between them, each gliding from one pitch to another (Hz)."""
+        out = []
+        for a, b in tones:
+            phase = np.cumsum(np.linspace(a, b, int(0.4 * intonation.RATE))) / intonation.RATE
+            out += [sum(np.sin(2 * np.pi * h * phase) / h for h in range(1, 9)), np.zeros(int(0.1 * intonation.RATE))]
+        return np.concatenate(out)
+
+    def times(n):
+        return [("x", 0.5 * i, 0.5 * i + 0.4) for i in range(n)]
+
+    for usual in (120.0, 210.0):                                      # a low voice and a high one
+        u = intonation.usual_pitch(voice((usual, usual)))
+        assert 100 * 2 ** (u / 12) == pytest.approx(usual, rel=0.03)
+        falls, rises = (usual, 0.7 * usual), (0.9 * usual, 1.5 * usual)
+        assert intonation.rising(voice(falls, falls), "It is.", times(2), u) == []
+        (sentence, high), = intonation.rising(voice(falls, rises), "It is.", times(2), u)
+        assert sentence == "It is." and 4 < high < 8
+        assert intonation.rising(voice(falls, rises), "Is it?", times(2), u) == []      # a question may
+        assert intonation.rising(voice(falls, rises), "Well, it...", times(2), u) == []
+        assert intonation.rising(voice(rises, falls), "First, second.", times(2), u) == []      # and so may a comma
+        # each sentence of a line is judged by its own end
+        got = intonation.rising(voice(falls, rises, falls, falls), "One two. Three four.", times(4), u)
+        assert [s for s, _ in got] == ["One two."]
+    assert intonation.rising(np.zeros(8000), "It is.", times(2), u) == []             # nothing was said
+
+
 def test_timeline_redefines_a_beat_in_place():
     tl = lesson.Timeline().add("a", 0.0, 1.0).add("b", 1.0, 2.0).add("a", 0.0, 3.0)
     assert tl.order == ["a", "b"] and tl.span("a") == (0.0, 3.0) and tl.duration == 3.0

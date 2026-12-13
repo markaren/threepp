@@ -454,7 +454,8 @@ On Python 3.13+, Kokoro installs only by hand; `Narration` prints the recipe. Ne
 `--voice` picks the reader: a Kokoro voice (default `af_heart`), or a cloned voice. A profile
 `<name>.json` in the folder `THREEPP_VOICES` names (else `~/.threepp/voices`) points at a short
 recording of the speaker, its transcript, and the Python of an environment with VoxCPM2
-installed, and the lines are read in that voice. threepp gains no dependency for it;
+installed, and the lines are read in that voice. A statement that comes out sounding like a
+question is read again. threepp gains no dependency for it;
 `voice_profile` in `threepp.lesson.speech` lists the profile's fields.
 
 ## Tests
