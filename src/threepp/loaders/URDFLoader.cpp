@@ -12,6 +12,7 @@
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
+#include "threepp/utils/PathText.hpp"
 #include "threepp/utils/StringUtils.hpp"
 
 #include "pugixml.hpp"
@@ -135,7 +136,7 @@ namespace {
 
             std::error_code ec;
             const auto canonical = std::filesystem::weakly_canonical(path, ec);
-            const std::string key = (ec ? path : canonical).string();
+            const std::string key = utils::pathToUtf8(ec ? path : canonical);
 
             if (const auto it = cache_.find(key); it != cache_.end()) {
                 return it->second->clone<Group>();
@@ -553,7 +554,7 @@ struct URDFLoader::Impl {
         beginCall();
 
         pugi::xml_document doc;
-        pugi::xml_parse_result result = doc.load_file(path.string().c_str());
+        pugi::xml_parse_result result = doc.load_file(path.c_str());
 
         if (!result) {
             fail("cannot read '" + path.string() + "': " + result.description());
@@ -593,7 +594,7 @@ struct URDFLoader::Impl {
         beginCall();
 
         pugi::xml_document doc;
-        if (const auto result = doc.load_file(path.string().c_str()); !result) {
+        if (const auto result = doc.load_file(path.c_str()); !result) {
             fail("cannot read '" + path.string() + "': " + result.description());
             return {};
         }

@@ -119,10 +119,6 @@ namespace {
                                            &width, &height, nullptr, channels);
         }
 
-        ImageStruct(const std::filesystem::path& imagePath, int channels): channels(channels) {
-            pixels = stbi_load(imagePath.string().c_str(), &width, &height, nullptr, channels);
-        }
-
         [[nodiscard]] bool ok() const noexcept { return pixels != nullptr; }
 
         [[nodiscard]] std::vector<unsigned char> get(bool flipY) const {
@@ -155,42 +151,26 @@ std::optional<Image> ImageLoader::load(const std::filesystem::path& imagePath, i
         return std::nullopt;
     }
 
-    // Sniff the magic rather than the extension, so a webp byte stream loads out of a file
-    // named .png the same way SplatLoader trusts a PLY header over a file name. stb reads
-    // neither WebP nor TIFF; both go to their own decoders.
-    {
-        std::ifstream in(imagePath, std::ios::binary);
-        unsigned char magic[kWebpMagicSize]{};
-        if (in.read(reinterpret_cast<char*>(magic), kWebpMagicSize) &&
-            (isWebp(magic, kWebpMagicSize) || detail::isTiff(magic, kWebpMagicSize))) {
+    // Opened by the path itself. stb's own reader wants it as text for fopen, and
+    // what string() makes of a letter outside ASCII depends on the compiler: the
+    // ANSI code page with MSVC, UTF-8 with GCC, which fopen then cannot find.
+    std::ifstream in(imagePath, std::ios::binary | std::ios::ate);
+    const auto size = in.tellg();
+    if (!in || size <= 0) return std::nullopt;
+    in.seekg(0, std::ios::beg);
 
-            in.seekg(0, std::ios::end);
-            const auto size = in.tellg();
-            if (size < 0) return std::nullopt;
-            in.seekg(0, std::ios::beg);
-
-            std::vector<unsigned char> data(static_cast<size_t>(size));
-            if (!in.read(reinterpret_cast<char*>(data.data()), size)) {
-                return std::nullopt;
-            }
-            if (detail::isTiff(data.data(), data.size())) {
-                return detail::decodeTiff(data.data(), data.size(), channels, flipY);
-            }
-            return loadWebp(data.data(), data.size(), channels, flipY);
-        }
+    std::vector<unsigned char> data(static_cast<size_t>(size));
+    if (!in.read(reinterpret_cast<char*>(data.data()), size)) {
+        return std::nullopt;
     }
-
-    ImageStruct image{imagePath, channels};
-    if (!image.ok()) return std::nullopt;
-
-    return Image{
-            image.get(flipY),
-            static_cast<unsigned int>(image.width),
-            static_cast<unsigned int>(image.height)};
+    return load(data, channels, flipY);
 }
 
 std::optional<Image> ImageLoader::load(const std::vector<unsigned char>& data, int channels, bool flipY) {
 
+    // Sniff the magic rather than an extension, so a webp byte stream loads out of a file
+    // named .png the same way SplatLoader trusts a PLY header over a file name. stb reads
+    // neither WebP nor TIFF; both go to their own decoders.
     if (isWebp(data)) {
         return loadWebp(data.data(), data.size(), channels, flipY);
     }

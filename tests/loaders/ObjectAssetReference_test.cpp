@@ -13,6 +13,8 @@
 #include "threepp/loaders/ModelLoader.hpp"
 #include "threepp/loaders/ObjectExporter.hpp"
 #include "threepp/loaders/ObjectLoader.hpp"
+#include "threepp/loaders/RGBELoader.hpp"
+#include "threepp/loaders/SVGLoader.hpp"
 #include "threepp/loaders/TextureLoader.hpp"
 #include "threepp/loaders/URDFLoader.hpp"
 #include "threepp/objects/Robot.hpp"
@@ -441,11 +443,48 @@ TEST_CASE("save() makes references relative to the file it is writing") {
     std::filesystem::remove_all(root, ec);
 }
 
+// A folder whose name has an a-ring, which a Western code page can spell, and a
+// lambda, which it cannot: a path that becomes narrow text on the way to its file
+// is found out by every compiler, whatever it converts to. Empty each time: GCC's
+// copy_file on Windows will not overwrite what an earlier run left.
+static std::filesystem::path folderOutsideAscii() {
+
+    const auto root = std::filesystem::temp_directory_path() / "threepp-scene-path-test";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    const auto dir = root / std::filesystem::path(u8"bl\u00e5b\u00e6r \u03bb");
+    std::filesystem::create_directories(dir);
+    return dir;
+}
+
+TEST_CASE("HDR, SVG and URDF files with letters outside ASCII in their paths open") {
+
+    const auto dir = folderOutsideAscii();
+    const auto write = [&](const char8_t* name, const std::string& bytes) {
+        const auto file = dir / name;
+        std::ofstream(file, std::ios::binary) << bytes;
+        return file;
+    };
+
+    const auto hdr = write(u8"lys \u03bb.hdr", std::string("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n") + "\x80\x80\x80\x81");
+    const auto light = RGBELoader().load(hdr);
+    REQUIRE(light);
+    CHECK(light->image().width() == 1);
+
+    const auto svg = write(u8"tegning \u03bb.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0 L1 0 L1 1 Z\"/></svg>");
+    CHECK(SVGLoader().load(svg).size() == 1);
+
+    const std::string links = "<link name=\"a\"/><link name=\"b\"/><joint name=\"j\" type=\"revolute\"><parent link=\"a\"/>"
+                              "<child link=\"b\"/><axis xyz=\"0 0 1\"/><limit lower=\"-1\" upper=\"1\" effort=\"1\" velocity=\"1\"/></joint>";
+    const auto urdf = write(u8"robot \u03bb.urdf", "<robot name=\"r\">" + links + "</robot>");
+    const auto robot = URDFLoader().load(urdf);
+    REQUIRE(robot);
+    CHECK(robot->numDOF() == 1);
+}
+
 TEST_CASE("A scene of files with letters outside ASCII in their paths saves and loads") {
 
-    const auto dir = std::filesystem::temp_directory_path() / "threepp-scene-path-test" /
-                     std::filesystem::path(u8"bl\u00e5b\u00e6r");
-    std::filesystem::create_directories(dir);
+    const auto dir = folderOutsideAscii();
     const auto model = dir / std::filesystem::path(u8"hode \u00f8st.glb");
     const auto picture = dir / std::filesystem::path(u8"fl\u00e5te.png");
     const auto replace = std::filesystem::copy_options::overwrite_existing;

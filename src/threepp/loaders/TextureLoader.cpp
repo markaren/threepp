@@ -69,7 +69,7 @@ struct TextureLoader::Impl {
 
     std::shared_ptr<Texture> load(const std::filesystem::path& path, ColorSpace colorSpace, bool flipY) {
 
-        const std::string key = cacheKey(path.string(), colorSpace, flipY);
+        const std::string key = cacheKey(utils::pathToUtf8(path), colorSpace, flipY);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (auto cachedTexture = checkCache(key)) {
@@ -78,7 +78,7 @@ struct TextureLoader::Impl {
         }
 
         if (!std::filesystem::exists(path)) {
-            THREEPP_LOG(kLog, Error) << "Cannot load " << absolute(path).string() << ": the file does not exist";
+            THREEPP_LOG(kLog, Error) << "Cannot load " << utils::pathToUtf8(absolute(path)) << ": the file does not exist";
             return nullptr;
         }
 
@@ -107,7 +107,7 @@ struct TextureLoader::Impl {
                 texture = rgbeLoader.load(path, flipY);
             }
         } else {
-            const bool isJPEG = checkIsJPEG(path.string());
+            const bool isJPEG = checkIsJPEG(utils::pathToUtf8(path));
             auto image = imageLoader_.load(path, isJPEG ? 3 : 4, flipY);
             if (image) {
                 texture = Texture::create(*image);

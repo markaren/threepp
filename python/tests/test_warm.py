@@ -10,6 +10,9 @@ import pytest
 
 from threepp import warm
 
+# Which functions built the scene is known from Python 3.12 on. Before that, every edit may have been to one, and is said to be.
+KNOWN = hasattr(sys, "monitoring")
+
 
 @pytest.fixture
 def program(tmp_path, monkeypatch):
@@ -90,7 +93,7 @@ def test_an_edit_reaches_the_objects_there_are(program):
     changed, built = program.sources.refresh()
     assert set(changed) == {"wa.LENS", "wa.WIDE", "wa.Stage.zoom", "wa.Stage.look", "wa.Stage.name", "wa.Stage.added", "wa.Stage.gone",
                             "wa.Stage.double", "wa.lens", "wb.LENS", "wb.lens", "wb.HALF"}
-    assert built == []                                       # its constructor ran, and is as it was
+    assert built == [] if KNOWN else set(built) <= set(changed)      # its constructor ran, and is as it was
     assert wa.Stage is cls and isinstance(stage, wa.Stage)
     assert stage.look() == 501 and stage.hook() == 501 and stage.zoom == 3 and stage.double == 100
     assert stage.name() == "new base" and stage.added() == "base" and not hasattr(stage, "gone")
@@ -100,7 +103,7 @@ def test_an_edit_reaches_the_objects_there_are(program):
     assert program.sources.refresh() == ([], [])
 
 
-@pytest.mark.skipif(sys.version_info < (3, 12), reason="which functions built the scene is known from Python 3.12 on")
+@pytest.mark.skipif(not KNOWN, reason="which functions built the scene is known from Python 3.12 on")
 def test_an_edit_to_what_built_the_scene_is_named(program):
     text = """
         SIZE, FOV = {size}, {fov}
@@ -215,11 +218,13 @@ def test_a_scene_served(tmp_path):
 
         film.write_text(textwrap.dedent(FILM).replace("GRADE = 1", "GRADE = 22"), encoding="utf-8")
         out = ask("look", str(film), "--at", "4")
-        assert "edited: film.GRADE" in out and "t=4 grade=22" in out and "building" not in out and "was built with" not in out
+        assert "edited: film.GRADE" in out and "t=4 grade=22" in out and "building" not in out
+        assert ("was built with" in out) != KNOWN
 
         film.write_text(film.read_text(encoding="utf-8").replace('"building"', '"building it"'), encoding="utf-8")
         for _ in range(2):                                                # said until it is built anew
-            assert "was built with film.build as it was before" in ask("look", str(film), "--at", "4")
+            out = ask("look", str(film), "--at", "4")
+            assert f"was built with {'' if KNOWN else 'film.GRADE, '}film.build as it was before" in out
 
         out = ask("look", str(film), "--fail", code=1)
         assert "ZeroDivisionError" in out and "the scene is kept" in out

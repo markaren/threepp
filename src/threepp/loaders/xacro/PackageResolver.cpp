@@ -102,7 +102,7 @@ std::optional<std::string> PackageResolver::manifestName(const std::filesystem::
     if (!isFile(manifest)) return std::nullopt;
 
     pugi::xml_document doc;
-    if (!doc.load_file(manifest.string().c_str())) return std::nullopt;
+    if (!doc.load_file(manifest.c_str())) return std::nullopt;
 
     const auto name = doc.child("package").child("name");
     if (!name) return std::nullopt;

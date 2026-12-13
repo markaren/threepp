@@ -110,7 +110,7 @@ Processor& Processor::addPackagePath(const std::string& package, const std::file
 ProcessResult Processor::processFile(const std::filesystem::path& path) const {
 
     pugi::xml_document doc;
-    const auto parsed = doc.load_file(path.string().c_str());
+    const auto parsed = doc.load_file(path.c_str());
     if (!parsed) {
         ProcessResult result;
         result.errors.emplace_back(path.string() + ": " + parsed.description());
@@ -138,7 +138,7 @@ ProcessResult Processor::processString(const std::string& xml,
 std::vector<ArgDecl> threepp::xacro::scanArgs(const std::filesystem::path& file) {
 
     pugi::xml_document doc;
-    if (!doc.load_file(file.string().c_str())) return {};
+    if (!doc.load_file(file.c_str())) return {};
 
     return scan(doc);
 }
