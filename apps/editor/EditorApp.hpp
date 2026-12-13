@@ -86,6 +86,12 @@ namespace threepp {
 
 }// namespace threepp
 
+namespace threepp::ui {
+    class Document;
+    class Panel;
+    class Tree;
+}// namespace threepp::ui
+
 namespace threepp::editor {
 
     // The splat-surface bake memo. Forward-declared because it carries
@@ -238,8 +244,22 @@ namespace threepp::editor {
         void drawStatusBar();
 
         // Hierarchy helpers
-        void drawHierarchyNode(Object3D& object);
         void drawAddMenu(Object3D& parent);
+
+        // --- the panels that are threepp::ui and not ImGui (the hierarchy) ---
+        //
+        // They are drawn after the scene and before ImGui, so that its menus and
+        // dialogs go over them. Each has an ImGui window without any content in
+        // its place, which keeps WantCaptureMouse true there: whoever asks that
+        // before picking or orbiting needs to know of nothing new.
+        void buildNativeUi();
+        void renderNativeUi();
+        // The pointer is over such a panel and nothing of ImGui's covers it, or it
+        // was pressed there and is still held.
+        [[nodiscard]] bool nativeOwnsMouse() const;
+        // Somebody is typing, or a menu or a dialog is open: no shortcut, and no
+        // key for what is being played.
+        [[nodiscard]] bool keysAreTaken() const;
 
         // Right-click in the viewport: object actions on whatever was picked,
         // or the Add menu when the click landed on empty space.
@@ -1445,6 +1465,10 @@ namespace threepp::editor {
 
         Raycaster raycaster_;
         std::unique_ptr<ImguiContext> ui_;
+        std::unique_ptr<ui::Document> native_;
+        ui::Panel* hierarchyPanel_ = nullptr;
+        ui::Tree* hierarchyTree_ = nullptr;
+        bool hierarchyHovered_ = false;// as of ImGui's last frame
         IOCapture ioCapture_;
         // The handler outlives the gizmo (rebuilt on every projection change);
         // each rebuild takes a fresh subscription on it.
@@ -1575,10 +1599,10 @@ namespace threepp::editor {
         bool selectScriptsTab_ = false;
         std::string selectScriptUuid_;
         std::deque<std::string> console_;
-        std::string renameBuffer_;
         // Name as it was when the inspector's name field gained focus, so the
         // whole edit becomes one undo entry.
         std::string nameBeforeEdit_;
+        // What the hierarchy is to open a name field for, next frame.
         Object3D* renaming_ = nullptr;
         std::filesystem::path assetDir_;
         bool consoleScrollToBottom_ = false;
@@ -1814,6 +1838,8 @@ namespace threepp::editor {
         // that re-points the selection (a delete, Play swapping the graph)
         // closes the menu rather than acting through a stale pointer.
         Object3D* viewportCtx_ = nullptr;
+        // To be opened next frame, on viewportCtx_: asked for by the hierarchy.
+        bool objectMenuWanted_ = false;
         // Structural edits requested from inside a tree walk (delete, reparent,
         // add) run here, after the walk, so nothing mutates the children vector
         // we are iterating.

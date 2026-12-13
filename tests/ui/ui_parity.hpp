@@ -69,6 +69,8 @@ namespace ui_parity {
             p.arc({r.x + 24, r.y + 20}, 17, 5, 2.4f, 7.1f, {0.3f, 0.8f, 0.5f, 0.9f});
             p.line({r.x + 2, r.y + 36}, {r.x + 90, r.y + 3}, 3.f, {1.f, 0.9f, 0.2f});
             p.line({r.x + 2, r.y + 30}, {r.x + 90, r.y + 1}, 0.4f, {1.f, 1.f, 1.f});
+            p.triangle({r.x + 60, r.y + 6}, {r.x + 74, r.y + 14.5f}, {r.x + 57, r.y + 22}, {0.9f, 0.3f, 0.5f, 0.8f});
+            p.triangle({r.x + 60, r.y + 25}, {r.x + 63, r.y + 36}, {r.x + 74, r.y + 31}, {0.4f, 0.7f, 1.f});
         }).setStyle("height: 40px");
 
         doc->update(0.f);

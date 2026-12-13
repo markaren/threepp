@@ -19,6 +19,7 @@
 #include "threepp/canvas/Canvas.hpp"
 #include "threepp/extras/core/Font.hpp"
 #include "threepp/input/KeyFromName.hpp"
+#include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Vector3.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/renderers/GLRenderer.hpp"
@@ -27,12 +28,17 @@
 #include "threepp/ui/ui.hpp"
 
 #include <algorithm>
+#include <any>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 using namespace threepp;
@@ -149,7 +155,7 @@ namespace {
     const std::map<std::string, ui::InputEvent::Type>& eventTypes() {
         using T = ui::InputEvent::Type;
         static const std::map<std::string, T> types{
-                {"pointerdown", T::PointerDown}, {"pointerup", T::PointerUp}, {"pointermove", T::PointerMove}, {"pointerenter", T::PointerEnter}, {"pointerleave", T::PointerLeave}, {"click", T::Click}, {"dblclick", T::DoubleClick}, {"wheel", T::Wheel}, {"keydown", T::KeyDown}, {"keyup", T::KeyUp}, {"text", T::Text}, {"focus", T::Focus}, {"blur", T::Blur}, {"change", T::Change}};
+                {"pointerdown", T::PointerDown}, {"pointerup", T::PointerUp}, {"pointermove", T::PointerMove}, {"pointerenter", T::PointerEnter}, {"pointerleave", T::PointerLeave}, {"click", T::Click}, {"dblclick", T::DoubleClick}, {"wheel", T::Wheel}, {"keydown", T::KeyDown}, {"keyup", T::KeyUp}, {"text", T::Text}, {"focus", T::Focus}, {"blur", T::Blur}, {"change", T::Change}, {"editbegin", T::EditBegin}, {"editend", T::EditEnd}};
         return types;
     }
 
@@ -221,6 +227,143 @@ namespace {
         std::memcpy(out.mutable_data(), rgba.data(), rgba.size());
         return out;
     }
+
+    // ---- Menus, trees and what is dragged ----
+
+    std::function<void(ui::Menu&)> filler(const py::object& f) {
+        if (f.is_none()) return {};
+        return [f = keep(f)](ui::Menu& menu) { guarded("threepp.ui menu", [&] { (*f)(py::cast(&menu, py::return_value_policy::reference)); }); };
+    }
+
+    // The Python objects that trees show, by the number a ui::Tree knows them by. One
+    // table for all trees, for what is dragged from one into something else.
+    struct Nodes {
+        std::unordered_map<ui::Tree::Id, py::object> objects;
+        ui::Tree::Id next{0};
+        static Nodes& all() {
+            static auto* nodes = new Nodes;// outlives the interpreter's objects on purpose
+            return *nodes;
+        }
+        py::object find(ui::Tree::Id id) const {
+            const auto it = objects.find(id);
+            return it == objects.end() ? py::object(py::none()) : it->second;
+        }
+    };
+
+    class PyTree: public ui::Tree {
+
+    public:
+        PyTree(const py::function& children, const py::object& row) {
+            setChildren([this, children = keep(children)](Id parent) {
+                std::vector<Id> ids;
+                guarded("threepp.ui tree", [&] {
+                    if (parent == 0) sweep();
+                    const py::object below = (*children)(Nodes::all().find(parent));
+                    if (below.is_none()) return;
+                    for (const auto& child : below) ids.push_back(idOf(py::reinterpret_borrow<py::object>(child)));
+                });
+                return ids;
+            });
+            setRow([row = row.is_none() ? nullptr : keep(row)](Id id, Row& out) {
+                guarded("threepp.ui tree", [&] {
+                    const py::object node = Nodes::all().find(id);
+                    if (!row) {
+                        out.text = py::str(node).cast<std::string>();
+                        return;
+                    }
+                    const py::object said = (*row)(node);
+                    if (!py::isinstance<py::dict>(said)) {
+                        out.text = py::str(said).cast<std::string>();
+                        return;
+                    }
+                    for (const auto& [key, value] : said.cast<py::dict>()) {
+                        const auto name = key.cast<std::string>();
+                        if (name == "text") out.text = value.cast<std::string>();
+                        else if (name == "note") out.note = value.cast<std::string>();
+                        else if (name == "tooltip") out.tooltip = value.cast<std::string>();
+                        else if (name == "class_name") out.className = value.cast<std::string>();
+                        else if (name == "icon") out.icon = value.cast<std::shared_ptr<ui::Svg>>();
+                        else if (name == "selected") out.selected = value.cast<bool>();
+                        else throw py::value_error("a row has text, icon, note, tooltip, class_name and selected, not '" + name + "'");
+                    }
+                });
+            });
+        }
+
+        ~PyTree() override {
+            const py::gil_scoped_acquire gil;
+            for (const auto& entry : seen_) Nodes::all().objects.erase(entry.first);
+            ids_ = py::dict();
+        }
+
+        // 0 for None.
+        Id idOf(const py::object& node) {
+            if (node.is_none()) return 0;
+            Id id = 0;
+            if (ids_.contains(node)) id = ids_[node].cast<Id>();
+            else {
+                id = ++Nodes::all().next;
+                ids_[node] = id;
+                Nodes::all().objects.emplace(id, node);
+            }
+            seen_[id] = round_;
+            return id;
+        }
+
+    private:
+        py::dict ids_;// by equality, so that a string is as good as an object
+        std::unordered_map<Id, unsigned int> seen_;
+        unsigned int round_{0};
+
+        // Lets go of what has not been in the tree for a while.
+        void sweep() {
+            ++round_;
+            for (auto it = seen_.begin(); it != seen_.end();) {
+                if (it->second + 3 >= round_) {
+                    ++it;
+                    continue;
+                }
+                const auto object = Nodes::all().find(it->first);
+                if (ids_.contains(object)) PyDict_DelItem(ids_.ptr(), object.ptr());
+                Nodes::all().objects.erase(it->first);
+                it = seen_.erase(it);
+            }
+        }
+    };
+
+    py::object dragValue(const ui::DragData& data) {
+        if (const auto* object = std::any_cast<std::shared_ptr<py::object>>(&data.value)) return **object;
+        if (const auto* id = std::any_cast<ui::Tree::Id>(&data.value)) return Nodes::all().find(*id);
+        return py::none();
+    }
+
+    ui::DragData dragData(const std::string& kind, const py::object& value, const std::string& label) { return {kind, keep(value), label}; }
+
+    // Anything with x, y and z: a Vector3, an Euler.
+    struct Axes {
+        std::shared_ptr<py::object> target, name;
+        float scale;
+        [[nodiscard]] py::object object() const { return name->is_none() ? *target : py::getattr(*target, *name); }
+        [[nodiscard]] Vector3 read() const {
+            Vector3 v;
+            guarded("threepp.ui binding", [&] {
+                const auto o = object();
+                v.set(o.attr("x").cast<float>() * scale, o.attr("y").cast<float>() * scale, o.attr("z").cast<float>() * scale);
+            });
+            return v;
+        }
+        void write(const Vector3& v) const {
+            guarded("threepp.ui binding", [&] {
+                auto o = object();
+                const auto put = [&](const char* axis, float value) {
+                    if (std::abs(o.attr(axis).cast<float>() * scale - value) > 1.0e-6f) o.attr(axis) = value / scale;
+                };
+                put("x", v.x);
+                put("y", v.y);
+                put("z", v.z);
+            });
+        }
+    };
 
     int modsOf(bool shift, bool control, bool alt) {
         return (shift ? ui::InputEvent::Shift : 0) | (control ? ui::InputEvent::Control : 0) | (alt ? ui::InputEvent::Alt : 0);
@@ -313,10 +456,40 @@ namespace threepp_py {
                      },
                      py::arg("type"), py::arg("handler"),
                      "Calls handler(event) on 'click', 'dblclick', 'pointerdown', 'pointerup', 'pointermove', 'pointerenter', "
-                     "'pointerleave', 'wheel', 'keydown', 'keyup', 'text', 'focus', 'blur' or 'change', of this element and of those in it. "
+                     "'pointerleave', 'wheel', 'keydown', 'keyup', 'text', 'focus', 'blur', 'change', 'editbegin' or 'editend', of this element and of those in it. "
                      "Returns an id for off().")
                 .def("off", &Element::off, py::arg("id"))
                 .def("on_click", [](Element& e, const py::function& f) -> Element& { return e.onClick(action(f)); }, py::arg("handler"), ref, "Calls handler() on a click. Returns self.")
+                .def("on_edit", [](Element& e, const py::object& begin, const py::object& end) -> Element& { return e.onEdit(action(begin), action(end)); }, py::arg("begin"), py::arg("end"), ref,
+                     "Calls begin() before the first and end() after the last change of an edit by the user, of this element or of any in it: "
+                     "what an undo step is made of. A whole drag is one edit. Returns self.")
+                .def("set_context_menu", [](Element& e, const py::object& fill) -> Element& { return e.setContextMenu(filler(fill)); }, py::arg("fill"), ref,
+                     "fill(menu) is called each time the right mouse button opens it. Returns self.")
+                .def("set_draggable", [](Element& e, const py::function& data) -> Element& {
+                         return e.setDraggable([data = keep(data)]() -> std::optional<DragData> {
+                             std::optional<DragData> out;
+                             guarded("threepp.ui drag", [&] {
+                                 const py::object said = (*data)();
+                                 if (said.is_none()) return;
+                                 const auto parts = said.cast<py::tuple>();
+                                 if (parts.size() < 2) throw py::value_error("set_draggable: data() returns (kind, value) or (kind, value, label)");
+                                 out = dragData(parts[0].cast<std::string>(), parts[1], parts.size() > 2 ? parts[2].cast<std::string>() : "");
+                             });
+                             return out;
+                         });
+                     },
+                     py::arg("data"), ref, "data() returns what is dragged, (kind, value, label), or None for nothing now. Returns self.")
+                .def("on_drop", [](Element& e, const std::string& kind, const py::function& handler, const py::object& accepts) -> Element& {
+                         std::function<bool(const DragData&)> may;
+                         if (!accepts.is_none()) may = [f = keep(accepts)](const DragData& d) {
+                             bool yes = false;
+                             guarded("threepp.ui drag", [&] { yes = py::bool_((*f)(dragValue(d))); });
+                             return yes;
+                         };
+                         return e.onDrop(kind, [f = keep(handler)](const DragData& d) { guarded("threepp.ui drag", [&] { (*f)(dragValue(d)); }); }, std::move(may));
+                     },
+                     py::arg("kind"), py::arg("handler"), py::arg("accepts") = py::none(), ref,
+                     "Calls handler(value) with what is dropped on it, if it is of that kind and accepts(value). Returns self.")
                 .def_property_readonly("bounds", [](const Element& e) { return box(e.bounds()); }, "(x, y, width, height) in the document, as of the last frame.")
                 .def_property_readonly("hovered", [](const Element& e) { return e.is(Element::Hover); })
                 .def_property_readonly("focused", [](const Element& e) { return e.is(Element::Focused); })
@@ -358,9 +531,30 @@ namespace threepp_py {
                 .def("set_range", &Slider::setRange, py::arg("min"), py::arg("max"), py::arg("step") = 0.f)
                 .def("on_change", [](Slider& s, const py::function& f) -> Slider& { return s.onChange(listener<float>(f)); }, py::arg("handler"), ref, "Calls handler(value) when the user changes it. Returns self.");
 
-        py::class_<TextField, Element, std::shared_ptr<TextField>>(m, "TextField", "One line to type in; its text is `text`.")
+        py::class_<TextInput, Element, std::shared_ptr<TextInput>>(m, "TextInput", "What a TextField and a TextArea have in common.")
+                .def("select_all", &TextInput::selectAll)
+                .def_property_readonly("selected_text", &TextInput::selectedText)
+                .def("insert_text", &TextInput::insert, py::arg("text"), "In place of the selection, as if it had been typed.")
+                .def("undo", &TextInput::undo, "Returns whether there was something.")
+                .def("redo", &TextInput::redo)
+                .def("set_read_only", &TextInput::setReadOnly, py::arg("read_only") = true);
+
+        py::class_<TextArea, TextInput, std::shared_ptr<TextArea>>(m, "TextArea", "Text of many lines to type in; its text is `text`.")
+                .def(py::init([](const std::string& text, const std::string& placeholder, bool code) {
+                         auto area = std::make_shared<TextArea>(text, placeholder);
+                         area->setCode(code);
+                         return area;
+                     }),
+                     py::arg("text") = "", py::arg("placeholder") = "", py::arg("code") = false,
+                     "code: a font of one width, numbered lines that are not broken, and Tab to indent.")
+                .def("on_change", [](TextArea& t, const py::function& f) -> TextArea& { return t.onChange(listener<const std::string&>(f)); }, py::arg("handler"), ref, "Calls handler(text) at every edit. Returns self.")
+                .def_property_readonly("line", &TextArea::line, "Where the caret is, from 0.")
+                .def_property_readonly("column", &TextArea::column)
+                .def("go_to_line", &TextArea::goToLine, py::arg("line"))
+                .def("set_marked_line", &TextArea::setMarkedLine, py::arg("line"), "Where an error is, say; below 0: none.");
+
+        py::class_<TextField, TextInput, std::shared_ptr<TextField>>(m, "TextField", "One line to type in; its text is `text`.")
                 .def(py::init<std::string, std::string>(), py::arg("text") = "", py::arg("placeholder") = "")
-                .def("select_all", &TextField::selectAll)
                 .def("on_change", [](TextField& t, const py::function& f) -> TextField& { return t.onChange(listener<const std::string&>(f)); }, py::arg("handler"), ref, "Calls handler(text) at every edit. Returns self.")
                 .def("on_submit", [](TextField& t, const py::function& f) -> TextField& { return t.onSubmit(listener<const std::string&>(f)); }, py::arg("handler"), ref, "Calls handler(text) at Enter. Returns self.");
 
@@ -369,6 +563,12 @@ namespace threepp_py {
                 .def_property("value", &NumberField::value, &NumberField::setValue)
                 .def("set_range", &NumberField::setRange, py::arg("min"), py::arg("max"))
                 .def("on_change", [](NumberField& n, const py::function& f) -> NumberField& { return n.onChange(listener<double>(f)); }, py::arg("handler"), ref, "Calls handler(value) when the user changes it. Returns self.");
+
+        py::class_<VectorField, Element, std::shared_ptr<VectorField>>(m, "VectorField", "Three numbers next to each other.")
+                .def(py::init<const Vector3&, double>(), py::arg("value") = Vector3(), py::arg("step") = 0.1)
+                .def_property("value", &VectorField::value, &VectorField::setValue)
+                .def("field", &VectorField::field, py::arg("axis"), ref, "The NumberField of an axis, 0 to 2.")
+                .def("on_change", [](VectorField& v, const py::function& f) -> VectorField& { return v.onChange(listener<const Vector3&>(f)); }, py::arg("handler"), ref);
 
         py::class_<Select, Element, std::shared_ptr<Select>>(m, "Select")
                 .def(py::init<std::vector<std::string>, int>(), py::arg("options"), py::arg("index") = 0)
@@ -418,6 +618,96 @@ namespace threepp_py {
                 .def("set_values", &Sparkline::setValues, py::arg("values"))
                 .def("set_range", &Sparkline::setRange, py::arg("min"), py::arg("max"), "Without one it fits itself to its values.");
 
+        py::class_<List, Element, std::shared_ptr<List>>(m, "List", "Rows by the thousand, of which only those that are seen exist.")
+                .def(py::init([](size_t count, const py::function& fill) {
+                         return std::make_shared<List>(count, [f = keep(fill)](size_t index, Element& row) {
+                             guarded("threepp.ui list", [&] { (*f)(index, row.shared_from_this()); });
+                         });
+                     }),
+                     py::arg("count"), py::arg("fill"), "fill(index, row) puts a row's content into an Element.")
+                .def_property("count", &List::count, &List::setCount)
+                .def_property("row_height", &List::rowHeight, &List::setRowHeight)
+                .def("set_following", &List::setFollowing, py::arg("following") = true, "Stays at the end as rows are added, until the user scrolls away from it.")
+                .def("refresh", &List::refresh, "Fills the rows that are seen anew.")
+                .def("scroll_to_row", &List::scrollToRow, py::arg("index"))
+                .def("row", &List::row, py::arg("index"), ref, "The element of a row, or None if it is not one that is seen.");
+
+        py::class_<PyTree, Element, std::shared_ptr<PyTree>>(
+                m, "Tree",
+                "Things in things. children(node) gives what is in a node, and for None the outermost ones; a node is any object that "
+                "can be a key of a dict. row(node) gives its name, or a dict with text, icon (an Svg), note, tooltip, class_name and selected. "
+                "It asks every frame, for what is open.")
+                .def(py::init<const py::function&, const py::object&>(), py::arg("children"), py::arg("row") = py::none())
+                .def_property("selected", [](const PyTree& t) { return Nodes::all().find(t.selected()); }, [](PyTree& t, const py::object& node) { t.setSelected(t.idOf(node)); })
+                .def("on_select", [](PyTree& t, const py::function& f) -> PyTree& {
+                         t.onSelect([f = keep(f)](Tree::Id id) { guarded("threepp.ui tree", [&] { (*f)(Nodes::all().find(id)); }); });
+                         return t;
+                     }, py::arg("handler"), ref, "Calls handler(node) when the user selects one. Returns self.")
+                .def("on_activate", [](PyTree& t, const py::function& f) -> PyTree& {
+                         t.onActivate([f = keep(f)](Tree::Id id) { guarded("threepp.ui tree", [&] { (*f)(Nodes::all().find(id)); }); });
+                         return t;
+                     }, py::arg("handler"), ref, "A double click or Enter. Returns self.")
+                .def("on_rename", [](PyTree& t, const py::function& f) -> PyTree& {
+                         t.onRename([f = keep(f)](Tree::Id id, const std::string& name) { guarded("threepp.ui tree", [&] { (*f)(Nodes::all().find(id), name); }); });
+                         return t;
+                     }, py::arg("handler"), ref, "Lets a name be typed in its place, with F2 or rename(); calls handler(node, name). Returns self.")
+                .def("rename", [](PyTree& t, const py::object& node) { t.rename(t.idOf(node)); }, py::arg("node"))
+                .def("set_menu", [](PyTree& t, const py::function& f) -> PyTree& {
+                         t.setMenu([f = keep(f)](Tree::Id id, Menu& menu) { guarded("threepp.ui menu", [&] { (*f)(Nodes::all().find(id), py::cast(&menu, py::return_value_policy::reference)); }); });
+                         return t;
+                     }, py::arg("fill"), ref, "fill(node, menu) for the right mouse button; node is None for the space under the rows. Returns self.")
+                .def("set_movable", [](PyTree& t, const py::function& move, const py::object& accepts, const std::string& kind) -> PyTree& {
+                         std::function<bool(Tree::Id, Tree::Id)> may;
+                         if (!accepts.is_none()) may = [f = keep(accepts)](Tree::Id what, Tree::Id onto) {
+                             bool yes = false;
+                             guarded("threepp.ui tree", [&] { yes = py::bool_((*f)(Nodes::all().find(what), Nodes::all().find(onto))); });
+                             return yes;
+                         };
+                         t.setMovable([f = keep(move)](Tree::Id what, Tree::Id onto) { guarded("threepp.ui tree", [&] { (*f)(Nodes::all().find(what), Nodes::all().find(onto)); }); }, std::move(may), kind);
+                         return t;
+                     }, py::arg("move"), py::arg("accepts") = py::none(), py::arg("kind") = "node", ref,
+                     "Nodes can be dragged into each other: calls move(node, onto), onto None for the outside, if accepts(node, onto). "
+                     "Elsewhere they can be dropped as `kind`. Returns self.")
+                .def("is_open", [](PyTree& t, const py::object& node) { return t.isOpen(t.idOf(node)); }, py::arg("node"))
+                .def("set_open", [](PyTree& t, const py::object& node, bool open) { t.setOpen(t.idOf(node), open); }, py::arg("node"), py::arg("open") = true)
+                .def("set_open_levels", &Tree::setOpenLevels, py::arg("levels"), "How many levels are open from the start.")
+                .def("reveal", [](PyTree& t, const py::object& node) { return t.reveal(t.idOf(node)); }, py::arg("node"), "Opens what it is in and scrolls to it.")
+                .def("set_live", &Tree::setLive, py::arg("live"), "False: asks only after refresh().")
+                .def("refresh", &Tree::refresh)
+                .def_property_readonly("under_pointer", [](const PyTree& t) { return Nodes::all().find(t.underPointer()); })
+                .def_property_readonly("count", [](const PyTree& t) { return t.count(); }, "Rows, seen or not.")
+                .def("row", [](const PyTree& t, size_t index) { return t.row(index); }, py::arg("index"), ref);
+
+        py::class_<MenuItem, Element, std::shared_ptr<MenuItem>>(m, "MenuItem")
+                .def("set_ticked", &MenuItem::setTicked, py::arg("ticked") = true, ref)
+                .def("set_icon", &MenuItem::setIcon, py::arg("icon"), ref);
+
+        py::class_<Menu, Element, std::shared_ptr<Menu>>(m, "Menu", "Filled by a function each time it opens.")
+                .def("item", [](Menu& menu, const std::string& text, const py::object& on_click, const std::string& shortcut, const std::shared_ptr<Svg>& icon, bool disabled) -> MenuItem& {
+                         auto& item = menu.item(text, action(on_click), shortcut);
+                         if (icon) item.setIcon(icon);
+                         item.setDisabled(disabled);
+                         return item;
+                     },
+                     py::arg("text"), py::arg("on_click") = py::none(), py::arg("shortcut") = "", py::arg("icon") = py::none(), py::arg("disabled") = false, ref,
+                     "The shortcut is only shown.")
+                .def("check", [](Menu& menu, const std::string& text, const py::object& target, const py::object& attribute, const py::object& on_change, const std::string& shortcut) -> MenuItem& {
+                         const Target<bool> t(target, attribute);
+                         return menu.check(text, t.value, [binding = t.binding, heard = listener<bool>(on_change)](bool on) {
+                             if (binding) binding->write(on);
+                             if (heard) heard(on);
+                         }, shortcut);
+                     },
+                     py::arg("text"), py::arg("target"), py::arg("attribute") = py::none(), py::arg("on_change") = py::none(), py::arg("shortcut") = "", ref,
+                     (std::string("With a tick, turned on and off by a click.") + kBoundDoc).c_str())
+                .def("submenu", [](Menu& menu, const std::string& text, const py::function& fill) -> MenuItem& { return menu.submenu(text, filler(fill)); }, py::arg("text"), py::arg("fill"), ref)
+                .def("separator", &Menu::separator);
+
+        py::class_<MenuBar, Element, std::shared_ptr<MenuBar>>(m, "MenuBar", "The menus at the top of a window. Whatever else is added stands after them.")
+                .def(py::init<>())
+                .def("menu", [](MenuBar& bar, const std::string& title, const py::function& fill) -> Element& { return bar.menu(title, filler(fill)); }, py::arg("title"), py::arg("fill"), ref,
+                     "fill(menu) is called each time it opens.");
+
         py::class_<PyPainter>(m, "Painter", "Draws in a Drawing. Lengths are UI units, colours '#rrggbb', 'rgba(..)', 0xrrggbb or (r, g, b[, a]).")
                 .def("fill", [](const PyPainter& p, const std::tuple<float, float, float, float>& r, const py::object& c, float radius) { p.get().fill(rect(r), color(c), radius); },
                      py::arg("rect"), py::arg("color"), py::arg("radius") = 0.f, "A box (x, y, width, height).")
@@ -425,6 +715,8 @@ namespace threepp_py {
                      py::arg("start"), py::arg("end"), py::arg("thickness"), py::arg("color"))
                 .def("polyline", [](const PyPainter& p, const std::vector<Point>& points, float w, const py::object& c) { p.get().polyline(vecs(points), w, color(c)); },
                      py::arg("points"), py::arg("thickness"), py::arg("color"))
+                .def("triangle", [](const PyPainter& p, const Point& a, const Point& b, const Point& c, const py::object& fill) { p.get().triangle(vec(a), vec(b), vec(c), color(fill)); },
+                     py::arg("a"), py::arg("b"), py::arg("c"), py::arg("color"))
                 .def("arc", [](const PyPainter& p, const Point& centre, float r, float w, float from, float to, const py::object& c) { p.get().arc(vec(centre), r, w, from, to, color(c)); },
                      py::arg("center"), py::arg("radius"), py::arg("thickness"), py::arg("start"), py::arg("end"), py::arg("color"), "Angles in radians, clockwise from the right.")
                 .def("text", [](const PyPainter& p, const std::string& text, const Point& at, float size, const py::object& c, bool bold) {
@@ -485,6 +777,16 @@ namespace threepp_py {
                      },
                      py::arg("name"), py::arg("target"), py::arg("attribute") = py::none(), py::arg("step") = 0.1, py::arg("on_change") = py::none(),
                      (std::string("A number to type in.") + kBoundDoc).c_str())
+                .def("vector", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, double step, bool degrees, const py::object& on_change) {
+                         const Axes axes{keep(target), keep(attribute), degrees ? math::RAD2DEG : 1.f};
+                         auto control = std::make_shared<VectorField>(axes.read(), step);
+                         control->bind({[axes] { return axes.read(); }, [axes](const Vector3& v) { axes.write(v); }});
+                         if (auto l = listener<const Vector3&>(on_change)) control->onChange(std::move(l));
+                         f.row(name, control);
+                         return control;
+                     },
+                     py::arg("name"), py::arg("target"), py::arg("attribute") = py::none(), py::arg("step") = 0.1, py::arg("degrees") = false, py::arg("on_change") = py::none(),
+                     "X, Y and Z of something that has them, written in place: vector('Position', mesh, 'position'), or with degrees vector('Rotation', mesh, 'rotation', degrees=True).")
                 .def("checkbox", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, const py::object& on_change) {
                          const Target<bool> t(target, attribute);
                          auto control = std::make_shared<Checkbox>("", t.value);
@@ -561,6 +863,12 @@ namespace threepp_py {
                      "movable: dragged by its title. collapsible: folded by a double click on it. resizable: pulled by its edges.")
                 .def_property("collapsed", &Panel::collapsed, &Panel::setCollapsed);
 
+        py::class_<Dialog, Panel, std::shared_ptr<Dialog>>(m, "Dialog", "A window that keeps everything else from being used until it is answered. Made by Document.open_dialog().")
+                .def("action", [](Dialog& d, const std::string& text, const py::object& on_click, bool primary) -> Button& { return d.action(text, action(on_click), primary); },
+                     py::arg("text"), py::arg("on_click") = py::none(), py::arg("primary") = false, ref, "A button at the foot, which closes the dialog and then calls. Enter presses the primary one.")
+                .def("on_cancel", [](Dialog& d, const py::function& f) -> Dialog& { return d.onCancel(action(f)); }, py::arg("handler"), ref, "Called when Escape closes it.")
+                .def("close", &Dialog::close);
+
         py::class_<Divider, Element, std::shared_ptr<Divider>>(
                 m, "Divider",
                 "The border between the elements before and after it in a row or a column, which the user drags to make "
@@ -587,7 +895,22 @@ namespace threepp_py {
 
         py::class_<Tabs, Element, std::shared_ptr<Tabs>>(m, "Tabs")
                 .def(py::init<>())
-                .def("add_page", [](Tabs& t, const std::string& name) -> Fields& { return t.addPage(name); }, py::arg("name"), ref, "Adds a page and returns it to be filled.")
+                .def("add_page", [](Tabs& t, const std::string& name, const py::object& on_close) -> Fields& {
+                         if (on_close.is_none()) return t.addPage(name);
+                         return t.addPage(name, [f = keep(on_close)] {
+                             bool goes = false;
+                             guarded("threepp.ui tab", [&] {
+                                 const py::object said = (*f)();
+                                 goes = said.is_none() || py::bool_(said);
+                             });
+                             return goes;
+                         });
+                     },
+                     py::arg("name"), py::arg("on_close") = py::none(), ref,
+                     "Adds a page and returns it to be filled. With on_close() it has a cross, and stays if that returns False.")
+                .def("remove_page", &Tabs::removePage, py::arg("page"))
+                .def("set_page_name", &Tabs::setPageName, py::arg("page"), py::arg("name"))
+                .def_property_readonly("count", &Tabs::count)
                 .def_property("selected", &Tabs::selected, &Tabs::select)
                 .def("on_change", [](Tabs& t, const py::function& f) -> Tabs& { return t.onChange(listener<int>(f)); }, py::arg("handler"), ref);
 
@@ -656,6 +979,19 @@ namespace threepp_py {
                 .def_property_readonly("wants_pointer", &Document::wantsPointer, "True while the pointer is over the interface, or was pressed on it.")
                 .def_property_readonly("wants_keyboard", &Document::wantsKeyboard, "True while a text field has the keyboard.")
                 .def_property_readonly("focused", &Document::focused, ref)
+                .def("open_menu", [](Document& d, const py::function& fill, const std::optional<Point>& at) { d.openMenu(filler(fill), at ? vec(*at) : d.pointer()); }, py::arg("fill"), py::arg("at") = py::none(),
+                     "A menu filled by fill(menu), where the pointer is: for a right click in the scene.")
+                .def_property_readonly("popup", &Document::popup, ref, "The menu that was opened last, or None.")
+                .def("close_popup", &Document::closePopup)
+                .def("open_dialog", [](Document& d, const std::string& title) -> Dialog& { return d.openDialog(title); }, py::arg("title"), ref, "A window in the middle that keeps the rest from being used. Fill it as any panel.")
+                .def_property_readonly("dialog", &Document::dialog, ref)
+                .def_property_readonly("pointer", [](const Document& d) { return std::make_pair(d.pointer().x, d.pointer().y); })
+                .def_property_readonly("dragging", [](const Document& d) { return d.dragged() != nullptr; })
+                .def("on_drop_in_scene", [](Document& d, const py::function& f) {
+                         d.onDropInScene([f = keep(f)](const DragData& data) { guarded("threepp.ui drag", [&] { (*f)(data.kind, dragValue(data)); }); });
+                     }, py::arg("handler"), "Calls handler(kind, value) with what is let go of outside the interface.")
+                .def("drop", [](Document& d, const std::string& kind, const py::object& value) { return d.drop(dragData(kind, value, "")); }, py::arg("kind"), py::arg("value"),
+                     "Gives something to what the pointer is over, as if it had been dragged there: a file from the desktop, say.")
                 .def("element_at", [](const Document& d, float x, float y) { return d.elementAt({x, y}); }, py::arg("x"), py::arg("y"), ref)
                 .def_property_readonly("stats", [](const Document& d) {
                     const auto& s = d.stats();
@@ -681,9 +1017,10 @@ namespace threepp_py {
                 .def("press_key", [](Document& d, const std::string& key, bool shift, bool control, bool alt) {
                          const int mods = modsOf(shift, control, alt);
                          // keyFromName keeps to the keys a script polls; a text field needs these too.
-                         static const std::map<std::string, Key> editing{{"BACKSPACE", Key::BACKSPACE}, {"DELETE", Key::DEL}, {"DEL", Key::DEL}, {"HOME", Key::HOME}, {"END", Key::END}};
+                         static const std::map<std::string, Key> editing{{"BACKSPACE", Key::BACKSPACE}, {"DELETE", Key::DEL}, {"DEL", Key::DEL}, {"HOME", Key::HOME}, {"END", Key::END}, {"PAGE_UP", Key::PAGE_UP}, {"PAGE_DOWN", Key::PAGE_DOWN}, {"F2", Key::F2}};
                          const auto it = editing.find(key);
                          const Key k = it != editing.end() ? it->second : keyFromName(key);
+                         if (k == Key::UNKNOWN) throw py::value_error("press_key: there is no key '" + key + "'");
                          const bool used = d.key(k, true, mods);
                          d.key(k, false, mods);
                          return used;

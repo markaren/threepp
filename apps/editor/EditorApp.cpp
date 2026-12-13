@@ -79,6 +79,7 @@
 #include "threepp/splats/SplatLod.hpp"
 #include "threepp/renderers/GLRenderer.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/ui/ui.hpp"
 #include "threepp/utils/PathText.hpp"
 #ifdef THREEPP_WITH_VULKAN
 #include "threepp/renderers/VulkanRenderer.hpp"
@@ -104,6 +105,9 @@ extern "C" void glfwSetWindowTitle(void* window, const char* title);
 // The same, for carrying a maximized window across a backend restart.
 extern "C" int glfwGetWindowAttrib(void* window, int attrib);
 extern "C" void glfwMaximizeWindow(void* window);
+// The same, for giving an unattended run's hidden window the size it asked for.
+extern "C" void glfwSetWindowAttrib(void* window, int attrib, int value);
+extern "C" void glfwSetWindowSize(void* window, int width, int height);
 
 using namespace threepp;
 using namespace threepp::editor;
@@ -211,6 +215,17 @@ namespace {
 
     // GLFW_MAXIMIZED, for the declaration above.
     constexpr int kGlfwMaximized = 0x00020008;
+    // GLFW_DECORATED, likewise.
+    constexpr int kGlfwDecorated = 0x00020005;
+
+    // A run nobody watches: --selftest, and a --screenshot capture (unless
+    // --bench, which run() serves first, takes it). It reads its pictures back
+    // from the framebuffer, so a window on the desktop would only take the
+    // keyboard focus from whoever is working there, and vsync only cap its pace.
+    bool unattended(const EditorApp::Options& options) {
+
+        return options.selfTest || (options.bench <= 0 && !options.screenshot.empty());
+    }
 
     Canvas::Parameters canvasParameters(const EditorApp::Options& options) {
 
@@ -221,7 +236,9 @@ namespace {
                               // A timed pass measures the RENDERER. With vsync on, the
                               // swapchain is FIFO and every frame time is quantized to
                               // the refresh interval, which measures the monitor.
-                              .vsync(benchWantsVsync(options))
+                              .vsync(!unattended(options) && benchWantsVsync(options))
+                              // Created hidden and never shown; see unattended().
+                              .headless(unattended(options))
                               .exitOnKeyEscape(false);
         // A backend restart comes back in the window it left. A maximized one
         // is maximized again once it exists, from the default size, so that
@@ -428,6 +445,14 @@ EditorApp::EditorApp(const Options& options)
 
     if (options_.resume && options_.resume->maximized) glfwMaximizeWindow(canvas_.windowPtr());
 
+    // Windows clamps a captioned window to the desktop even while it is hidden,
+    // and ImGui lays the panels out in that window. Without a caption it is a
+    // popup, which is not clamped; nobody sees it either way.
+    if (unattended(options_) && canvas_.windowPtr()) {
+        glfwSetWindowAttrib(canvas_.windowPtr(), kGlfwDecorated, 0);
+        glfwSetWindowSize(canvas_.windowPtr(), kDefaultWidth, kDefaultHeight);
+    }
+
     renderer_->shadowMap().enabled = true;
     renderer_->shadowMap().type = ShadowMap::PFC;
     renderer_->toneMapping = ToneMapping::ACESFilmic;
@@ -558,11 +583,13 @@ EditorApp::EditorApp(const Options& options)
         // Same reasoning for the sculpt brush: with it armed over the selected
         // terrain, the press belongs to the stroke and the orbit must not spin
         // the camera under it. A miss falls through and navigation is normal.
+        if (nativeOwnsMouse()) return false;
         return ImGui::GetIO().WantCaptureMouse || viewGizmoHovered_ || toolPaletteHovered_ ||
                sculptOwnsMouse();
     };
-    ioCapture_.preventScrollEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    ioCapture_.preventKeyboardEvent = [] { return ImGui::GetIO().WantCaptureKeyboard; };
+    ioCapture_.preventScrollEvent = [this] { return !nativeOwnsMouse() && ImGui::GetIO().WantCaptureMouse; };
+    ioCapture_.preventKeyboardEvent = [this] { return !native_->focused() && ImGui::GetIO().WantCaptureKeyboard; };
+    buildNativeUi();
     canvas_.setIOCapture(&ioCapture_);
 
     canvas_.onWindowResize([this](WindowSize size) {
@@ -772,10 +799,7 @@ EditorApp::EditorApp(const Options& options)
             scriptsPolledKeys_ = true;
             log("a script is reading the keyboard - editor key shortcuts yield until Stop");
         }
-        const ImGuiIO& io = ImGui::GetIO();
-        if (io.WantTextInput) return false;
-        if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return false;
-        if (fileBrowser_.isOpen()) return false;
+        if (keysAreTaken()) return false;
         const ImGuiKey key = imguiKeyFromName(name);
         return key != ImGuiKey_None && ImGui::IsKeyDown(key);
     };
@@ -1050,7 +1074,10 @@ void EditorApp::frame(float dt) {
     for (auto* sc : levelled) sc->submitFinestLevel();
     dockPane_.endFrame();
     renderCameraPreview();
-    if (!benchSkipUi_) ui_->render();
+    if (!benchSkipUi_) {
+        renderNativeUi();
+        ui_->render();
+    }
 
     updateWindowTitle();
 }
@@ -1400,6 +1427,8 @@ void EditorApp::drawUi() {
             ImGui::OpenPopup("##viewportCtx");
         }
     }
+    // The same menu on a row of the hierarchy, which has set what it is about.
+    if (std::exchange(objectMenuWanted_, false)) ImGui::OpenPopup("##viewportCtx");
 }
 
 
@@ -2103,6 +2132,10 @@ void EditorApp::drawSplitterStrip(const char* id, float x, float top, float widt
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.f, 0.f, 0.f, 0.f});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.f, 0.f});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f);
+    // ImGui makes no window smaller than 32 by 32 unless told that it may. The
+    // rest of the strip, unseen, took the presses of what it hung over: the upper
+    // half of the camera dock's dropdown, and the viewport beside the panels.
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, {1.f, 1.f});
 
     if (ImGui::Begin(id, nullptr, layout::barFlags)) {
 
@@ -2131,7 +2164,7 @@ void EditorApp::drawSplitterStrip(const char* id, float x, float top, float widt
     }
     ImGui::End();
 
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
     ImGui::PopStyleColor();
 }
 
@@ -3815,20 +3848,16 @@ void EditorApp::drawViewportContextMenu() {
     const bool editable = !isPlaying();
 
     if (auto* object = viewportCtx_) {
-        // The same actions as the hierarchy row's menu, on the same subject —
-        // two menus that disagree about what can be done to an object would
-        // read as two different editors.
+        // Also what a right click on a row of the hierarchy opens.
         if (ImGui::BeginMenu("Add", editable)) {
             drawAddMenu(*object);
             ImGui::EndMenu();
         }
         ImGui::Separator();
-        // The rename edit box lives in the hierarchy row; scrollTo_ makes sure
-        // that row is on screen when it appears.
+        // The rename edit box lives in the hierarchy row, which it brings on
+        // screen.
         if (ImGui::MenuItem("Rename", nullptr, false, editable)) {
             renaming_ = object;
-            renameBuffer_ = object->name;
-            scrollTo_ = object;
         }
         if (ImGui::MenuItem("Copy Name", nullptr, false, !object->name.empty())) {
             ImGui::SetClipboardText(object->name.c_str());
@@ -4372,11 +4401,7 @@ void EditorApp::updateVehicleTeleop(float dt) {
     // ImGui's key state, for the reasons the script key provider documents:
     // the canvas's held-key set goes stale while a panel keeps focus. Same
     // suppression rules as the shortcuts.
-    const ImGuiIO& io = ImGui::GetIO();
-    const bool suppressed =
-            io.WantTextInput ||
-            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
-            fileBrowser_.isOpen();
+    const bool suppressed = keysAreTaken();
     const auto down = [&](ImGuiKey key) { return !suppressed && ImGui::IsKeyDown(key); };
 
     const bool forward = down(ImGuiKey_W) || down(ImGuiKey_UpArrow);
@@ -4424,10 +4449,7 @@ void EditorApp::updateCharacterTeleop(float dt) {
     // ImGui's key state, for the reason the vehicle teleop documents: the
     // canvas's held-key set goes stale while a panel keeps focus.
     const ImGuiIO& io = ImGui::GetIO();
-    const bool suppressed =
-            io.WantTextInput ||
-            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
-            fileBrowser_.isOpen();
+    const bool suppressed = keysAreTaken();
     const auto down = [&](ImGuiKey key) { return !suppressed && ImGui::IsKeyDown(key); };
 
     CharacterPlaySession::Input input;
@@ -4582,16 +4604,21 @@ void EditorApp::applyGizmoMode() {
     gizmo_->visible = gizmoActive();
 }
 
-void EditorApp::handleShortcuts() {
+bool EditorApp::keysAreTaken() const {
 
-    const ImGuiIO& io = ImGui::GetIO();
     // Panels keep keyboard focus after a click (selecting in the hierarchy
     // does it), and WantCaptureKeyboard stays true the whole time — gating on
     // it made every shortcut dead until the viewport was clicked again. Only
     // real text entry and open popups may swallow the keys.
-    if (io.WantTextInput) return;
-    if (ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
-    if (fileBrowser_.isOpen()) return;
+    return ImGui::GetIO().WantTextInput || native_->wantsKeyboard() ||
+           ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
+           fileBrowser_.isOpen();
+}
+
+void EditorApp::handleShortcuts() {
+
+    const ImGuiIO& io = ImGui::GetIO();
+    if (keysAreTaken()) return;
 
     const bool ctrl = io.KeyCtrl;
     const bool shift = io.KeyShift;

@@ -48,6 +48,7 @@
 #include "threepp/extras/editor/TreeConfig.hpp"
 #include "threepp/extras/editor/VehicleConfig.hpp"
 #include "threepp/extras/imgui/ImguiContext.hpp"
+#include "threepp/ui/ui.hpp"
 #include "threepp/utils/StringUtils.hpp"
 
 #ifdef THREEPP_WITH_AUDIO
@@ -118,6 +119,13 @@
 #include <thread>
 #include <vector>
 
+// Each returns the callback that was installed.
+extern "C" void (*glfwSetCursorPosCallback(void*, void (*)(void*, double, double)))(void*, double, double);
+extern "C" void (*glfwSetMouseButtonCallback(void*, void (*)(void*, int, int, int)))(void*, int, int, int);
+extern "C" void (*glfwSetScrollCallback(void*, void (*)(void*, double, double)))(void*, double, double);
+extern "C" void (*glfwSetKeyCallback(void*, void (*)(void*, int, int, int, int)))(void*, int, int, int, int);
+extern "C" void (*glfwSetCharCallback(void*, void (*)(void*, unsigned int)))(void*, unsigned int);
+
 using namespace threepp;
 using namespace threepp::editor;
 
@@ -128,9 +136,41 @@ namespace {
     // matches against these names, the unmatched-filter error prints them, and
     // section() in runSelfTest refuses a name that is not here — so the table
     // cannot rot out from under the filter.
+    // The window's own input callbacks, for the pass that has to come in by them.
+    // The editor does not see GLFW's header (see EditorApp.cpp).
+    struct WindowInput {
+
+        using Cursor = void (*)(void*, double, double);
+        using Button = void (*)(void*, int, int, int);
+        using Key = void (*)(void*, int, int, int, int);
+        using Char = void (*)(void*, unsigned int);
+
+        void* window;
+        Cursor cursor;
+        Button button;
+        Cursor scroll;
+        Key key;
+        Char character;
+
+        explicit WindowInput(void* w): window(w) {
+            // Taken out and put back: there is no way to only ask.
+            cursor = glfwSetCursorPosCallback(w, nullptr);
+            glfwSetCursorPosCallback(w, cursor);
+            button = glfwSetMouseButtonCallback(w, nullptr);
+            glfwSetMouseButtonCallback(w, button);
+            scroll = glfwSetScrollCallback(w, nullptr);
+            glfwSetScrollCallback(w, scroll);
+            key = glfwSetKeyCallback(w, nullptr);
+            glfwSetKeyCallback(w, key);
+            character = glfwSetCharCallback(w, nullptr);
+            glfwSetCharCallback(w, character);
+        }
+    };
+
     constexpr const char* kSelfTestSections[] = {
             "boot",
             "undo",
+            "hierarchy",
             "play-lock",
             "play-gizmo",
             "play-overlays",
@@ -1505,6 +1545,227 @@ int EditorApp::runSelfTest() {
         } else {
             check(false, "Box available for the undo-across-play drive");
         }
+    }
+
+    // The hierarchy is threepp::ui and its neighbours are ImGui's, in one window.
+    // Who gets a press, a key and the wheel is decided between the window, ImGui
+    // and the canvas, so this pass comes in by the window's own callbacks.
+    if (section("hierarchy")) {
+
+        newScene();
+        step(3);
+
+        const WindowInput input(canvas_.windowPtr());
+        const float scale = native_->scale();
+        const auto pointer = [&](float x, float y) {
+            input.cursor(input.window, x, y);
+            step(2);// ImGui says who is under it one frame later
+        };
+        const auto button = [&](int which, bool down) {
+            input.button(input.window, which, down, 0);
+            step(2);
+        };
+        const auto press = [&](int key, int mods = 0) {
+            input.key(input.window, key, 0, 1, mods);
+            step();
+            input.key(input.window, key, 0, 0, mods);
+            step(2);
+        };
+        const auto type = [&](const std::string& text) {
+            // As the window says it: the key goes down, the letter, the key comes up.
+            for (const char c : text) {
+                const int key = std::toupper(static_cast<unsigned char>(c));
+                input.key(input.window, key, 0, 1, 0);
+                input.character(input.window, static_cast<unsigned int>(c));
+                step();
+                input.key(input.window, key, 0, 0, 0);
+                step();
+            }
+        };
+        const auto rowOf = [&](const std::string& name) -> Vector2 {
+            for (std::size_t i = 0; i < hierarchyTree_->count(); ++i) {
+                const auto* row = hierarchyTree_->row(i);
+                if (!row) continue;
+                for (const auto& child : row->children()) {
+                    if (child->text() == name) return row->bounds().center() * scale;
+                }
+            }
+            return {-1.f, -1.f};
+        };
+        // Frames go by faster than anybody clicks: without a pause, two presses
+        // on a row are a double click.
+        const auto pause = [&] {
+            for (int i = 0; i < 3; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                step();
+            }
+        };
+        const auto clickRow = [&](const std::string& name, int which = 0) {
+            pause();
+            const auto at = rowOf(name);
+            pointer(at.x, at.y);
+            button(which, true);
+            button(which, false);
+        };
+        constexpr int kEnter = 257, kEscape = 256, kDelete = 261, kDown = 264, kF2 = 291;
+
+        auto* box = document_.scene().getObjectByName("Box");
+        auto* ground = document_.scene().getObjectByName("Ground");
+        check(rowOf("Scene").x > 0 && rowOf("Box").x > 0 && rowOf("Ground").x > 0, "the tree shows the template scene");
+
+        const auto eye = camera_.position;
+        clickRow("Box");
+        check(selection_.get() == box, "a press on a row selects its object");
+        clickRow("Scene");
+        check(selection_.get() == &document_.scene(), "and one on the scene's row the scene");
+        clickRow("Ground");
+        check(selection_.get() == ground, "and another row another object");
+        const auto below = hierarchyPanel_->bounds();
+        pointer(below.center().x * scale, (below.bottom() - 10.f) * scale);
+        button(0, true);
+        button(0, false);
+        check(selection_.get() == nullptr, "the space below the rows deselects");
+
+        // The wheel and a drag in the tree are not the camera's.
+        pointer(rowOf("Box").x, rowOf("Box").y);
+        input.scroll(input.window, 0., 3.);
+        step(10);
+        check(camera_.position.distanceTo(eye) < 1e-4f, "neither presses nor the wheel reached the camera");
+
+        // Typing a name: w, e, r and q are gizmo modes, and x is nothing.
+        clickRow("Box");
+        gizmoMode_ = "translate";
+        const bool space = gizmoWorldSpace_;
+        press(kF2);
+        check(native_->wantsKeyboard(), "F2 opens a field for the name");
+        type("qwerx");
+        check(gizmoMode_ == "translate" && gizmoWorldSpace_ == space, "what is typed there is no shortcut");
+        press(kEnter);
+        check(box->name == "qwerx", "Enter renames");
+        check(!native_->wantsKeyboard(), "and gives the keys back");
+        press('E');
+        check(gizmoMode_ == "rotate", "after which a shortcut is one again, with the tree still focused");
+        gizmoMode_ = "translate";
+        undo();
+        step(2);
+        check(box->name == "Box" && rowOf("Box").x > 0, "a rename is one step to undo, and the tree shows it");
+        press(kF2);
+        type("no");
+        press(kEscape);
+        check(box->name == "Box", "Escape leaves the name");
+
+        // Up and Down walk the tree, Delete is still the editor's.
+        clickRow("Scene");
+        press(kDown);
+        check(selection_.get() && selection_.get()->parent == &document_.scene(), "Down goes to the next row");
+        clickRow("Box");
+        press(kDelete);
+        check(document_.scene().getObjectByName("Box") == nullptr, "Delete deletes the object of the row");
+        undo();
+        step(2);
+        box = document_.scene().getObjectByName("Box");
+        check(box != nullptr, "and can be undone");
+
+        // Dragging: onto another row, and one drop is one step.
+        const auto steps = commands_.undoCount();
+        pause();
+        const auto from = rowOf("Box"), to = rowOf("Ground");
+        pointer(from.x, from.y);
+        button(0, true);
+        pointer(from.x + 12.f, from.y + 4.f);
+        pointer(to.x, to.y);
+        check(native_->dragged() != nullptr, "a row can be dragged");
+        button(0, false);
+        step(2);
+        check(box->parent == ground, "and dropped on another, which takes the object");
+        check(commands_.undoCount() == steps + 1, "in one step");
+        undo();
+        step(2);
+        check(box->parent == &document_.scene(), "that can be undone");
+
+        // The menu is ImGui's, over a panel that is not.
+        const auto menuIsOpen = [] { return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel); };
+        clickRow("Box", 1);
+        check(menuIsOpen(), "the right button opens the object's menu");
+        check(viewportCtx_ == box && selection_.get() == box, "which is about the row it was on");
+        const auto other = rowOf("Ground");
+        pointer(other.x, other.y);
+        check(!native_->wantsPointer(), "while it is open the rows under the pointer are not for use");
+        button(0, true);
+        button(0, false);
+        check(!menuIsOpen() && selection_.get() == box, "a press beside it closes it and does nothing else");
+
+        // A menu of the bar hangs down over the tree.
+        pointer(28.f * contentScale_, 10.f * contentScale_);
+        button(0, true);
+        button(0, false);
+        check(menuIsOpen(), "the File menu opens");
+        pointer(60.f * contentScale_, rowOf("Scene").y);
+        check(!native_->wantsPointer(), "and covers the rows it hangs over");
+        pointer(static_cast<float>(canvas_.size().width()) - 100.f, static_cast<float>(canvas_.size().height()) * 0.5f);
+        button(0, true);
+        button(0, false);
+        check(!menuIsOpen(), "a press elsewhere closes it");
+
+        // One keyboard for both: a press in an ImGui panel takes it from the tree.
+        clickRow("Box");
+        press(kF2);
+        check(native_->focused() != nullptr, "the name is being typed again");
+        pointer(static_cast<float>(canvas_.size().width()) - 100.f, static_cast<float>(canvas_.size().height()) * 0.5f);
+        button(0, true);
+        button(0, false);
+        check(native_->focused() == nullptr, "and a press in the inspector ends that");
+
+        // The handles between the panels are thin, and still handles.
+        const auto pull = [&](float x, float y, float dx, float dy) {
+            pointer(x, y);
+            button(0, true);
+            pointer(x + dx, y + dy);
+            button(0, false);
+        };
+        const float wide = settings_.hierarchyWidth, tall = settings_.bottomPanelHeight;
+        const float middle = static_cast<float>(canvas_.size().height()) * 0.4f;
+        pull(hierarchyPx() + 3.f * contentScale_, middle, 40.f, 0.f);
+        check(std::abs(settings_.hierarchyWidth - wide - 40.f / contentScale_) < 2.f, "the hierarchy is resized by its edge");
+        check(std::abs(hierarchyPanel_->bounds().w * scale - hierarchyPx()) < 1.5f, "and what is drawn in it has the new width");
+        pull(hierarchyPx() + 20.f * contentScale_, middle, 30.f, 0.f);
+        check(std::abs(settings_.hierarchyWidth - wide - 40.f / contentScale_) < 2.f, "but not from the viewport beside it");
+        pull(static_cast<float>(canvas_.size().width()) * 0.5f,
+             static_cast<float>(canvas_.size().height()) - statusHeight_ - bottomPanelPx() - 3.f * contentScale_, 0.f, -30.f);
+        check(std::abs(settings_.bottomPanelHeight - tall - 30.f / contentScale_) < 2.f, "the bottom panel by its upper edge");
+        settings_.hierarchyWidth = wide;
+        settings_.bottomPanelHeight = tall;
+        step(2);
+
+        // What an event says about an object that is gone is not believed.
+        clickRow("Box");
+        deleteSelected();
+        pause();
+        const auto at = rowOf("Ground");
+        input.cursor(input.window, at.x, at.y);
+        input.button(input.window, 0, 1, 0);
+        input.button(input.window, 0, 0, 0);
+        step(3);
+        undo();
+        step(2);
+
+        // Play: the tree shows, and edits nothing.
+        startPlay();
+        step(3);
+        clickRow("Box");
+        check(selection_.get() && selection_.get()->name == "Box", "while playing a row still selects");
+        const auto* playing = selection_.get();
+        press(kDown);
+        check(selection_.get() == playing, "the arrows belong to what is played");
+        press(kF2);
+        check(!native_->wantsKeyboard(), "and there is no renaming");
+        stopPlay();
+        step(3);
+        check(rowOf("Box").x > 0, "Stop puts the authored scene back in the tree");
+
+        selectObject(nullptr);
+        pointer(static_cast<float>(canvas_.size().width()) * 0.5f, static_cast<float>(canvas_.size().height()) * 0.4f);
+        step(2);
     }
 
     // Play is a viewer, not an editor. Every mutating entry point is driven
@@ -3073,6 +3334,43 @@ int EditorApp::runSelfTest() {
         check(cameraHelper_ == nullptr, "deleting the camera drops the frustum helper");
         commands_.undo();// leave the scene as we found it
         step();
+
+        // All of the dropdown can be pressed. The handle that the bottom panel is
+        // resized by lies along the dock's upper edge, and used to hang down over
+        // the upper half of it.
+        {
+            newScene();
+            auto added = ObjectFactory::createCamera(document_.scene());
+            addObject(added, document_.scene(), "Add Camera");
+            step(4);
+
+            const WindowInput input(canvas_.windowPtr());
+            const auto& style = ImGui::GetStyle();
+            const float left = preview_.x + 6.f * contentScale_ + style.WindowPadding.x;
+            const float top = preview_.y + 6.f * contentScale_ + style.WindowPadding.y;
+            const float height = ImGui::GetFrameHeight();
+            int opened = 0, rows = 0;
+            for (float y = top + 1.f; y < top + height - 1.f; y += 2.f) {
+                ++rows;
+                input.cursor(input.window, left + 20.f * contentScale_, y);
+                step(3);
+                input.button(input.window, 0, 1, 0);
+                step(2);
+                input.button(input.window, 0, 0, 0);
+                step(2);
+                if (!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) continue;
+                ++opened;
+                // Elsewhere, to close it.
+                input.cursor(input.window, static_cast<float>(canvas_.size().width()) * 0.5f, static_cast<float>(canvas_.size().height()) - 60.f * contentScale_);
+                step(2);
+                input.button(input.window, 0, 1, 0);
+                step(2);
+                input.button(input.window, 0, 0, 0);
+                step(2);
+            }
+            std::cout << "[selftest] the dropdown opened at " << opened << " of " << rows << " heights" << std::endl;
+            check(preview_.visible && rows > 5 && opened == rows, "the dock's camera dropdown opens wherever it is pressed");
+        }
     }
 
     // Every light kind carries its own icon, and each is a separate SVG. One

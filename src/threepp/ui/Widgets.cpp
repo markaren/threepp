@@ -31,25 +31,6 @@ namespace {
         return n;
     }
 
-    std::string utf8(char32_t c) {
-        std::string s;
-        if (c < 0x80) s += static_cast<char>(c);
-        else if (c < 0x800) {
-            s += static_cast<char>(0xC0 | c >> 6);
-            s += static_cast<char>(0x80 | (c & 0x3F));
-        } else if (c < 0x10000) {
-            s += static_cast<char>(0xE0 | c >> 12);
-            s += static_cast<char>(0x80 | (c >> 6 & 0x3F));
-            s += static_cast<char>(0x80 | (c & 0x3F));
-        } else {
-            s += static_cast<char>(0xF0 | c >> 18);
-            s += static_cast<char>(0x80 | (c >> 12 & 0x3F));
-            s += static_cast<char>(0x80 | (c >> 6 & 0x3F));
-            s += static_cast<char>(0x80 | (c & 0x3F));
-        }
-        return s;
-    }
-
     // A chevron about `c`: down, or to the right.
     void chevron(Painter& painter, const Vector2& c, bool down, const Rgba& color) {
         constexpr float a = 3.5f, b = 2.f;
@@ -158,9 +139,11 @@ void Checkbox::handle(InputEvent& event) {
     const bool key = event.target == this && activates(event);
     if (event.type != InputEvent::Type::Click && !key) return;
     event.handled = true;
+    beginEdit();
     setValue(!value_);
     if (bound_.write) bound_.write(value_);
     changed();
+    endEdit();
 }
 
 void Checkbox::update(float) {
@@ -225,6 +208,7 @@ void Slider::choose(float value) {
     if (step_ > 0.f) value = min_ + std::round((value - min_) / step_) * step_;
     value = std::clamp(value, std::min(min_, max_), std::max(min_, max_));
     if (value == value_) return;
+    beginEdit();
     setValue(value);
     if (bound_.write) bound_.write(value_);
     changed();
@@ -250,6 +234,9 @@ void Slider::handle(InputEvent& event) {
             event.handled = true;
             break;
         }
+        case InputEvent::Type::PointerUp:
+        case InputEvent::Type::KeyUp:
+        case InputEvent::Type::Blur: endEdit(); break;
         default: break;
     }
 }
@@ -260,24 +247,7 @@ void Slider::update(float) {
 
 // ---- TextField ------------------------------------------------------------------------------
 
-TextField::TextField(std::string text, std::string placeholder): Element("input"), placeholder_(std::move(placeholder)) {
-    text_ = std::move(text);
-    caret_ = mark_ = text_.size();
-    setFocusable(true);
-}
-
-Element& TextField::setText(std::string text) {
-    if (text == text_) return *this;
-    text_ = std::move(text);
-    caret_ = mark_ = text_.size();
-    markForPaint();
-    return *this;
-}
-
-void TextField::setPlaceholder(std::string placeholder) {
-    placeholder_ = std::move(placeholder);
-    markForPaint();
-}
+TextField::TextField(std::string text, std::string placeholder): TextInput("input", std::move(text), std::move(placeholder)) {}
 
 TextField& TextField::bind(Binding<std::string> value) {
     bound_ = std::move(value);
@@ -295,42 +265,11 @@ TextField& TextField::onSubmit(std::function<void(const std::string&)> handler) 
     return *this;
 }
 
-void TextField::selectAll() {
-    mark_ = 0;
-    caret_ = text_.size();
-    markForPaint();
-}
-
 Size TextField::measure(float maxWidth) {
     // The width is the style's or the row's, not the text's: a field that grows
     // as you type is hard to aim at.
     const auto& l = style().layout;
     return {std::min(maxWidth, 12.f * l.fontSize), l.lineHeight * l.fontSize};
-}
-
-float TextField::minContentWidth() { return 0.f; }
-
-size_t TextField::previous(size_t index, bool word) const {
-    const auto back = [&](size_t i) {
-        if (i > 0) --i;
-        while (i > 0 && (static_cast<unsigned char>(text_[i]) & 0xC0) == 0x80) --i;
-        return i;
-    };
-    if (!word) return back(index);
-    while (index > 0 && text_[back(index)] == ' ') index = back(index);
-    while (index > 0 && text_[back(index)] != ' ') index = back(index);
-    return index;
-}
-
-size_t TextField::next(size_t index, bool word) const {
-    const auto on = [&](size_t i) {
-        if (i < text_.size()) nextCodePoint(text_, i);
-        return i;
-    };
-    if (!word) return on(index);
-    while (index < text_.size() && text_[index] != ' ') index = on(index);
-    while (index < text_.size() && text_[index] == ' ') index = on(index);
-    return index;
 }
 
 float TextField::xOf(size_t index) const {
@@ -345,8 +284,10 @@ float TextField::origin(float contentWidth) const {
     return align == TextAlign::Right ? spare : spare * 0.5f;
 }
 
-size_t TextField::indexAt(float x) const {
+size_t TextField::indexAt(const Vector2& position) const {
     const auto& l = style().layout;
+    const Rect box = contentBox();
+    const float x = position.x - box.x - origin(box.w);
     float at = 0.f;
     for (size_t i = 0; i < text_.size();) {
         size_t after = i;
@@ -358,94 +299,27 @@ size_t TextField::indexAt(float x) const {
     return text_.size();
 }
 
-void TextField::moveTo(size_t index, bool select) {
-    caret_ = index;
-    if (!select) mark_ = index;
-    blink_ = 0.f;
-    markForPaint();
-}
-
-void TextField::insert(const std::string& what) {
-    const size_t from = std::min(caret_, mark_), to = std::max(caret_, mark_);
-    if (what.empty() && from == to) return;
-    text_.replace(from, to - from, what);
-    moveTo(from + what.size(), false);
-    if (bound_.write) bound_.write(text_);
-    edited();
-    changed();
-}
-
 void TextField::handle(InputEvent& event) {
 
-    const Rect box = contentBox();
-    const float x = event.position.x - box.x - origin(box.w);
-    switch (event.type) {
-        case InputEvent::Type::PointerDown:
-            if (event.button == 0) moveTo(indexAt(x), (event.mods & InputEvent::Shift) != 0);
-            break;
-        case InputEvent::Type::PointerMove:
-            if (is(Active)) moveTo(indexAt(x), true);
-            break;
-        case InputEvent::Type::DoubleClick: {
-            const size_t at = indexAt(x);
-            size_t from = at, to = at;
-            while (from > 0 && text_[from - 1] != ' ') --from;
-            while (to < text_.size() && text_[to] != ' ') ++to;
-            mark_ = from;
-            moveTo(to, true);
-            break;
-        }
-        case InputEvent::Type::Text:
-            if (event.character >= 0x20 && event.character != 0x7F) insert(utf8(event.character));
-            break;
-        case InputEvent::Type::Blur:
-            mark_ = caret_;
-            markForPaint();
-            break;
-        case InputEvent::Type::KeyDown: {
-            const bool control = (event.mods & (InputEvent::Control | InputEvent::Super)) != 0;
-            const bool shift = (event.mods & InputEvent::Shift) != 0;
-            const size_t from = std::min(caret_, mark_), to = std::max(caret_, mark_);
+    if (event.type == InputEvent::Type::Focus) before_ = text_;
+    if (event.type == InputEvent::Type::KeyDown) {
+        if (event.key == Key::ENTER) {
+            endEdit();
+            before_ = text_;
+            if (!submit_) return;
             event.handled = true;
-            if (event.key == Key::LEFT) moveTo(from != to && !shift ? from : previous(caret_, control), shift);
-            else if (event.key == Key::RIGHT) moveTo(from != to && !shift ? to : next(caret_, control), shift);
-            else if (event.key == Key::HOME) moveTo(0, shift);
-            else if (event.key == Key::END) moveTo(text_.size(), shift);
-            else if (event.key == Key::BACKSPACE) {
-                if (from == to) mark_ = previous(caret_, control);
-                insert("");
-            } else if (event.key == Key::DEL) {
-                if (from == to) mark_ = next(caret_, control);
-                insert("");
-            } else if (event.key == Key::ENTER) {
-                if (submit_) submit_(text_);
-            } else if (control && event.key == Key::A) selectAll();
-            else if (control && (event.key == Key::C || event.key == Key::X)) {
-                if (from != to && document()) {
-                    document()->setClipboard(text_.substr(from, to - from));
-                    if (event.key == Key::X) insert("");
-                }
-            } else if (control && event.key == Key::V) {
-                if (document()) {
-                    std::string pasted = document()->clipboard();
-                    std::erase_if(pasted, [](char c) { return static_cast<unsigned char>(c) < 0x20; });
-                    insert(pasted);
-                }
-            } else {
-                event.handled = false;
-            }
-            break;
+            submit_(text_);
+            return;
         }
-        default: break;
+        if (event.key == Key::ESCAPE) {
+            // What was there when the keyboard came. Escape goes on from here, to
+            // take the keyboard away or to close a dialog.
+            if (text_ != before_) replace(0, text_.size(), before_);
+            endEdit();
+            return;
+        }
     }
-}
-
-void TextField::update(float dt) {
-    if (bound_.read) setText(bound_.read());
-    if (!is(Focused)) return;
-    const bool before = std::fmod(blink_, 1.f) < 0.5f;
-    blink_ += dt;
-    if (before != (std::fmod(blink_, 1.f) < 0.5f)) markForPaint();
+    TextInput::handle(event);
 }
 
 void TextField::paint(Painter& painter, const Rect& content) {
@@ -470,9 +344,7 @@ void TextField::paint(Painter& painter, const Rect& content) {
     }
     if (text_.empty() && !placeholder_.empty()) painter.text(placeholder_, x, baseline, face, l.fontSize, color.faded(0.45f));
     painter.text(text_, x, baseline, face, l.fontSize, color, l.letterSpacing);
-    if (is(Focused) && std::fmod(blink_, 1.f) < 0.5f) {
-        painter.fill({std::floor(x + caretX), top + 1.f, 1.f, line - 2.f}, color);
-    }
+    if (caretShown()) painter.fill({std::floor(x + caretX), top + 1.f, 1.f, line - 2.f}, color);
     painter.popClip();
 }
 
@@ -480,6 +352,7 @@ void TextField::paint(Painter& painter, const Rect& content) {
 
 NumberField::NumberField(double value, double step, int decimals)
     : value_(value), step_(step), decimals_(decimals < 0 ? decimalsOf(step) : decimals) {
+    addClass("ui-number");
     show();
 }
 
@@ -501,6 +374,7 @@ void NumberField::setRange(double min, double max) {
 void NumberField::choose(double value) {
     value = std::clamp(value, min_, max_);
     if (value == value_) return;
+    beginEdit();
     value_ = value;
     if (number_.write) number_.write(value_);
 }
@@ -537,26 +411,125 @@ void NumberField::edited() {
 }
 
 void NumberField::handle(InputEvent& event) {
-    if (event.type == InputEvent::Type::KeyDown && (event.key == Key::UP || event.key == Key::DOWN)) {
-        const double by = step_ * (event.mods & InputEvent::Shift ? 10.0 : 1.0);
+
+    const auto finer = [&event] { return event.mods & InputEvent::Shift ? 10.0 : event.mods & InputEvent::Alt ? 0.1
+                                                                                                              : 1.0; };
+    const auto by = [this](double amount) {
         const double before = value_;
-        choose(value_ + (event.key == Key::UP ? by : -by));
+        choose(value_ + amount);
         show();
-        event.handled = true;
         if (value_ != before) changed();
-        return;
-    }
-    if (event.type == InputEvent::Type::Blur || (event.type == InputEvent::Type::KeyDown && event.key == Key::ENTER)) {
-        show();// as it was understood
-        setClass("ui-invalid", false);
+    };
+
+    switch (event.type) {
+        case InputEvent::Type::Focus:
+            fresh_ = true;
+            valueBefore_ = value_;
+            break;
+        case InputEvent::Type::PointerDown:
+            // A press on a number that is not being typed in may become a drag.
+            armed_ = event.button == 0 && fresh_;
+            pressedAt_ = event.position.x;
+            dragging_ = false;
+            if (armed_) {
+                selectAll();// to type in its place, if it is not
+                return;
+            }
+            break;
+        case InputEvent::Type::DoubleClick: selectAll(); return;
+        case InputEvent::Type::PointerMove:
+            if (!armed_ || !is(Active)) break;
+            if (!dragging_) {
+                if (std::abs(event.position.x - pressedAt_) < 4.f) return;
+                dragging_ = true;
+                dragged_ = value_;
+                blur();
+                return;
+            }
+            {
+                // On from where the pointer would have it, and not from the rounded
+                // value: many small steps add up to one large.
+                dragged_ = std::clamp(dragged_ + event.delta.x * speed_.value_or(step_ * 0.5) * finer(), min_, max_);
+                const double scale = std::pow(10.0, decimals_);
+                by(std::round(dragged_ * scale) / scale - value_);
+            }
+            return;
+        case InputEvent::Type::PointerUp:
+            if (dragging_) endEdit();
+            armed_ = dragging_ = false;
+            break;
+        case InputEvent::Type::KeyDown:
+            if (event.key == Key::UP || event.key == Key::DOWN) {
+                by((event.key == Key::UP ? step_ : -step_) * finer());
+                event.handled = true;
+                return;
+            }
+            if (event.key == Key::ESCAPE) {
+                by(valueBefore_ - value_);
+                endEdit();
+                setClass("ui-invalid", false);
+                return;
+            }
+            if (event.key != Key::ENTER) break;
+            valueBefore_ = value_;
+            [[fallthrough]];
+        case InputEvent::Type::Blur:
+            show();// as it was understood
+            setClass("ui-invalid", false);
+            break;
+        case InputEvent::Type::KeyUp:
+            if (event.key == Key::UP || event.key == Key::DOWN) endEdit();
+            break;
+        default: break;
     }
     TextField::handle(event);
 }
 
 void NumberField::update(float dt) {
+    fresh_ = false;
+    setClass("ui-dragging", dragging_);
     // Not while it is being typed in: 1.50 would turn into 1.5 under the caret.
     if (number_.read && !is(Focused)) setValue(number_.read());
     TextField::update(dt);
+}
+
+// ---- VectorField ----------------------------------------------------------------------------
+
+VectorField::VectorField(const Vector3& value, double step): Element("vector"), value_(value) {
+
+    for (int i = 0; i < 3; ++i) {
+        const auto axis = [this, i]() -> float& { return i == 0 ? value_.x : i == 1 ? value_.y
+                                                                                    : value_.z; };
+        add<Label>(i == 0 ? "X" : i == 1 ? "Y"
+                                         : "Z")
+                .addClass(i == 0 ? "ui-axis ui-x" : i == 1 ? "ui-axis ui-y"
+                                                           : "ui-axis ui-z");
+        fields_[i] = &add<NumberField>(axis(), step);
+        fields_[i]->bind({[axis] { return static_cast<double>(axis()); }, [this, axis](double v) {
+                              axis() = static_cast<float>(v);
+                              if (bound_.write) bound_.write(value_);
+                          }});
+    }
+}
+
+void VectorField::setValue(const Vector3& value) { value_ = value; }
+
+VectorField& VectorField::bind(Vector3& variable) { return bind(Binding(variable)); }
+
+VectorField& VectorField::bind(Binding<Vector3> value) {
+    bound_ = std::move(value);
+    setValue(bound_.read());
+    return *this;
+}
+
+VectorField& VectorField::onChange(std::function<void(const Vector3&)> handler) {
+    // That of a number in it comes up here.
+    on(InputEvent::Type::Change, [this, handler = std::move(handler)](InputEvent&) { handler(value_); });
+    return *this;
+}
+
+void VectorField::update(float) {
+    if (bound_.read) value_ = bound_.read();
 }
 
 // ---- Select ---------------------------------------------------------------------------------
@@ -607,9 +580,11 @@ void Select::paint(Painter& painter, const Rect& content) {
 void Select::choose(int index) {
     index = std::clamp(index, 0, static_cast<int>(options_.size()) - 1);
     if (index == index_ || options_.empty()) return;
+    beginEdit();
     setIndex(index);
     if (bound_.write) bound_.write(index_);
     changed();
+    endEdit();
 }
 
 void Select::open() {
@@ -629,7 +604,7 @@ void Select::open() {
         menu->add<Option>(options_[i], i == index_).onClick([this, self = weak_from_this(), i] {
             const auto alive = self.lock();
             if (!alive) return;
-            if (document()) document()->closePopup();
+            if (document()) document()->closePopupsOf(*this);
             choose(i);
         });
     }
@@ -640,11 +615,11 @@ void Select::handle(InputEvent& event) {
     if (event.target != this) return;
     if (event.type == InputEvent::Type::Click || activates(event)) {
         event.handled = true;
-        if (document() && document()->popup()) document()->closePopup();
+        if (document() && document()->popupOf(*this)) document()->closePopupsOf(*this);
         else open();
     } else if (event.type == InputEvent::Type::KeyDown && (event.key == Key::DOWN || event.key == Key::UP)) {
         event.handled = true;
-        const bool opened = document() && document()->popup();
+        const bool opened = document() && document()->popupOf(*this);
         choose(index_ + (event.key == Key::DOWN ? 1 : -1));
         if (opened) open();// again, with the new one marked
     }
@@ -766,6 +741,7 @@ ColorField& ColorField::onChange(std::function<void(const Color&)> handler) {
 
 void ColorField::choose(const Rgba& color) {
     if (color == value_) return;
+    beginEdit();
     value_ = color;
     if (bound_.write) bound_.write(value());
     markForPaint();
@@ -795,14 +771,17 @@ void ColorField::paint(Painter& painter, const Rect& c) {
 void ColorField::handle(InputEvent& event) {
     if (event.target != this || (event.type != InputEvent::Type::Click && !activates(event)) || !document()) return;
     event.handled = true;
-    if (document()->popup()) {
-        document()->closePopup();
+    if (document()->popupOf(*this)) {
+        document()->closePopupsOf(*this);
         return;
     }
     auto menu = std::make_shared<Element>("menu");
     menu->setStyle("padding: 10px");
-    menu->add<Picker>(value_, [this, self = weak_from_this()](const Rgba& c) {
+    auto& picker = menu->add<Picker>(value_, [this, self = weak_from_this()](const Rgba& c) {
         if (const auto alive = self.lock()) choose(c);
+    });
+    picker.on(InputEvent::Type::PointerUp, [this, self = weak_from_this()](InputEvent&) {
+        if (const auto alive = self.lock()) endEdit();
     });
     document()->openPopup(std::move(menu), *this);
 }
@@ -1094,6 +1073,7 @@ Element& Fields::row(const std::string& name, std::shared_ptr<Element> control) 
     if (!name.empty()) row.add<Label>(name).addClass("ui-name");
     if (const auto slider = std::dynamic_pointer_cast<Slider>(control)) control = withNumber(slider);
     control->addClass("ui-control");
+    row.setClass("ui-wide", dynamic_cast<VectorField*>(control.get()));// three need the room
     row.append(std::move(control));
     return row;
 }
@@ -1122,6 +1102,15 @@ NumberField& Fields::number(const std::string& name, float& variable, double ste
 NumberField& Fields::number(const std::string& name, int& variable) {
     auto control = std::make_shared<NumberField>(variable, 1.0);
     control->bind(variable);
+    row(name, control);
+    return *control;
+}
+
+VectorField& Fields::vector(const std::string& name, Vector3& variable, double step) { return vector(name, Binding(variable), step); }
+
+VectorField& Fields::vector(const std::string& name, Binding<Vector3> value, double step) {
+    auto control = std::make_shared<VectorField>(value.read(), step);
+    control->bind(std::move(value));
     row(name, control);
     return *control;
 }
@@ -1378,18 +1367,48 @@ void Section::setOpen(bool open) { body_->setVisible(open); }
 bool Section::isOpen() const { return body_->visible(); }
 
 class Tabs::Tab: public Element {
+
 public:
-    explicit Tab(const std::string& name): Element("tab") {
-        text_ = name;
+    Tab(const std::string& name, std::function<bool()> onClose): Element("tab") {
         setFocusable(true);
+        if (!onClose) {
+            text_ = name;
+            return;
+        }
+        label_ = &add<Label>(name);
+        add<Cross>().on(InputEvent::Type::Click, [this, onClose = std::move(onClose)](InputEvent& event) {
+            event.stopPropagation();// it does not bring the page to the front
+            const auto keep = shared_from_this();
+            auto* tabs = dynamic_cast<Tabs*>(parent()->parent());
+            const auto page = tabs->pageOf(*this);
+            if (onClose() && page) tabs->removePage(*page);
+        });
     }
     void mark(bool on) { setChecked(on); }
+    void rename(const std::string& name) {
+        if (label_) label_->setText(name);
+        else setText(name);
+    }
     void handle(InputEvent& event) override {
         if (!activates(event)) return;
         event.handled = true;
         InputEvent click{InputEvent::Type::Click};
         send(click);
     }
+
+private:
+    class Cross: public Element {
+    public:
+        Cross(): Element("cross") {}
+        Size measure(float) override { return {10.f, 10.f}; }
+        void paint(Painter& painter, const Rect& c) override {
+            const Vector2 m = c.center();
+            const Rgba& ink = style().looks.color;
+            painter.line({m.x - 3.5f, m.y - 3.5f}, {m.x + 3.5f, m.y + 3.5f}, 1.3f, ink);
+            painter.line({m.x - 3.5f, m.y + 3.5f}, {m.x + 3.5f, m.y - 3.5f}, 1.3f, ink);
+        }
+    };
+    Label* label_{nullptr};
 };
 
 Tabs::Tabs(): Element("tabs") {
@@ -1397,11 +1416,15 @@ Tabs::Tabs(): Element("tabs") {
     pages_ = &add<Element>().addClass("ui-pages");
 }
 
-Fields& Tabs::addPage(const std::string& name) {
-    const int index = static_cast<int>(pages_->children().size());
+Fields& Tabs::addPage(const std::string& name) { return addPage(name, nullptr); }
+
+Fields& Tabs::addPage(const std::string& name, std::function<bool()> onClose) {
     auto& page = pages_->add<Fields>("page");
     page.setVisible(false);
-    bar_->add<Tab>(name).onClick([this, index] {
+    auto& tab = bar_->add<Tab>(name, std::move(onClose));
+    tab.onClick([this, &tab] {
+        const auto& all = bar_->children();
+        const auto index = static_cast<int>(std::ranges::find_if(all, [&](const auto& c) { return c.get() == &tab; }) - all.begin());
         if (index == selected_) return;
         select(index);
         changed();
@@ -1410,10 +1433,42 @@ Fields& Tabs::addPage(const std::string& name) {
     return page;
 }
 
+int Tabs::count() const { return static_cast<int>(pages_->children().size()); }
+
+int Tabs::indexOf(const Element& page) const {
+    const auto& all = pages_->children();
+    const auto it = std::ranges::find_if(all, [&](const auto& c) { return c.get() == &page; });
+    return it == all.end() ? -1 : static_cast<int>(it - all.begin());
+}
+
+Element* Tabs::pageOf(const Element& tab) const {
+    const auto& all = bar_->children();
+    const auto it = std::ranges::find_if(all, [&](const auto& c) { return c.get() == &tab; });
+    return it == all.end() ? nullptr : pages_->children()[static_cast<size_t>(it - all.begin())].get();
+}
+
+void Tabs::removePage(const Element& page) {
+    const int index = indexOf(page);
+    if (index < 0) return;
+    const bool front = index == selected_;
+    const auto tab = bar_->children()[index], gone = pages_->children()[index];
+    tab->remove();
+    gone->remove();
+    if (index < selected_) --selected_;
+    if (!front) return;
+    selected_ = -1;
+    if (count() > 0) select(std::min(index, count() - 1));
+    changed();
+}
+
+void Tabs::setPageName(const Element& page, const std::string& name) {
+    if (const int index = indexOf(page); index >= 0) static_cast<Tab&>(*bar_->children()[index]).rename(name);
+}
+
 void Tabs::select(int index) {
-    if (index < 0 || index >= static_cast<int>(pages_->children().size())) return;
+    if (index < 0 || index >= count()) return;
     selected_ = index;
-    for (int i = 0; i < static_cast<int>(pages_->children().size()); ++i) {
+    for (int i = 0; i < count(); ++i) {
         pages_->children()[i]->setVisible(i == index);
         static_cast<Tab&>(*bar_->children()[i]).mark(i == index);
     }

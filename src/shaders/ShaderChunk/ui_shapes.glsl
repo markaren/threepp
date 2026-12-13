@@ -41,6 +41,12 @@ float uiBlurredBox(vec2 p, vec2 halfSize, float sigma, float corner) {
     return value;
 }
 
+// How far outside the line from a to b, with the inside at its right (y down).
+float uiBeyond(vec2 p, vec2 a, vec2 b) {
+    vec2 e = b - a;
+    return dot(p - a, vec2(e.y, -e.x)) / max(length(e), 1.0e-6);
+}
+
 vec4 uiOver(vec4 top, vec4 under) {
     return top + under * (1.0 - top.a);
 }
@@ -89,6 +95,10 @@ vec4 uiShade(vec2 p, vec4 rect, vec4 clip, vec4 radii, vec4 uv, vec4 params, vec
         vec2 m = vec2(cos(mid), sin(mid));
         float d = ring;
         if (halfAngle < UI_PI) d = max(ring, (abs(atan(q.y * m.x - q.x * m.y, dot(q, m))) - halfAngle) * r);
+        c = fill * clamp(0.5 - d, 0.0, 1.0);
+
+    } else if (kind == 7) {// triangle
+        float d = max(uiBeyond(p, uv.xy, uv.zw), max(uiBeyond(p, uv.zw, radii.xy), uiBeyond(p, radii.xy, uv.xy)));
         c = fill * clamp(0.5 - d, 0.0, 1.0);
 
     } else {// area

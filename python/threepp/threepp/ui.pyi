@@ -16,7 +16,7 @@ import numpy.typing
 import os
 import typing
 from . import Camera as _Camera, Canvas as _Canvas, Color as _Color, Font as _Font, Mesh as _Mesh, Plot as _Plot, Texture as _Texture, Vector3 as _Vector3
-__all__: list[str] = ['Button', 'Checkbox', 'ColorField', 'Divider', 'Dock', 'Document', 'Drawing', 'Element', 'Event', 'Fields', 'ImageView', 'Label', 'NumberField', 'Painter', 'Panel', 'Plot', 'Progress', 'Section', 'Select', 'Slider', 'Sparkline', 'Surface', 'Svg', 'Switch', 'Tabs', 'TextField', 'light_theme']
+__all__: list[str] = ['Button', 'Checkbox', 'ColorField', 'Dialog', 'Divider', 'Dock', 'Document', 'Drawing', 'Element', 'Event', 'Fields', 'ImageView', 'Label', 'List', 'Menu', 'MenuBar', 'MenuItem', 'NumberField', 'Painter', 'Panel', 'Plot', 'Progress', 'Section', 'Select', 'Slider', 'Sparkline', 'Surface', 'Svg', 'Switch', 'Tabs', 'TextArea', 'TextField', 'TextInput', 'Tree', 'VectorField', 'light_theme']
 class Button(Element):
     def __init__(self, text: str = '', on_click: typing.Any = None) -> None:
         ...
@@ -35,6 +35,20 @@ class ColorField(Element):
     def on_change(self, handler: collections.abc.Callable) -> ColorField:
         """
         Calls handler(color) when the user changes it. Returns self.
+        """
+class Dialog(Panel):
+    """
+    A window that keeps everything else from being used until it is answered. Made by Document.open_dialog().
+    """
+    def action(self, text: str, on_click: typing.Any = None, primary: bool = False) -> Button:
+        """
+        A button at the foot, which closes the dialog and then calls. Enter presses the primary one.
+        """
+    def close(self) -> None:
+        ...
+    def on_cancel(self, handler: collections.abc.Callable) -> Dialog:
+        """
+        Called when Escape closes it.
         """
 class Divider(Element):
     """
@@ -111,6 +125,12 @@ class Document:
         """
         A move, a press and a release.
         """
+    def close_popup(self) -> None:
+        ...
+    def drop(self, kind: str, value: typing.Any) -> bool:
+        """
+        Gives something to what the pointer is over, as if it had been dragged there: a file from the desktop, say.
+        """
     def element_at(self, x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex) -> Element:
         ...
     def find(self, id: str) -> Element:
@@ -120,6 +140,18 @@ class Document:
     def load(self, html: str) -> None:
         """
         Adds elements written as HTML, and the rules of any <style> in it.
+        """
+    def on_drop_in_scene(self, handler: collections.abc.Callable) -> None:
+        """
+        Calls handler(kind, value) with what is let go of outside the interface.
+        """
+    def open_dialog(self, title: str) -> Dialog:
+        """
+        A window in the middle that keeps the rest from being used. Fill it as any panel.
+        """
+    def open_menu(self, fill: collections.abc.Callable, at: tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex] | None = None) -> None:
+        """
+        A menu filled by fill(menu), where the pointer is: for a right click in the scene.
         """
     def picture(self, background: typing.Any = None) -> numpy.typing.NDArray[numpy.uint8]:
         """
@@ -162,8 +194,22 @@ class Document:
     def wheel(self, notches: typing.SupportsFloat | typing.SupportsIndex) -> bool:
         ...
     @property
+    def dialog(self) -> Dialog:
+        ...
+    @property
+    def dragging(self) -> bool:
+        ...
+    @property
     def focused(self) -> Element:
         ...
+    @property
+    def pointer(self) -> tuple[float, float]:
+        ...
+    @property
+    def popup(self) -> Element:
+        """
+        The menu that was opened last, or None.
+        """
     @property
     def root(self) -> Element:
         """
@@ -241,11 +287,19 @@ class Element:
         ...
     def on(self, type: str, handler: collections.abc.Callable) -> int:
         """
-        Calls handler(event) on 'click', 'dblclick', 'pointerdown', 'pointerup', 'pointermove', 'pointerenter', 'pointerleave', 'wheel', 'keydown', 'keyup', 'text', 'focus', 'blur' or 'change', of this element and of those in it. Returns an id for off().
+        Calls handler(event) on 'click', 'dblclick', 'pointerdown', 'pointerup', 'pointermove', 'pointerenter', 'pointerleave', 'wheel', 'keydown', 'keyup', 'text', 'focus', 'blur', 'change', 'editbegin' or 'editend', of this element and of those in it. Returns an id for off().
         """
     def on_click(self, handler: collections.abc.Callable) -> Element:
         """
         Calls handler() on a click. Returns self.
+        """
+    def on_drop(self, kind: str, handler: collections.abc.Callable, accepts: typing.Any = None) -> Element:
+        """
+        Calls handler(value) with what is dropped on it, if it is of that kind and accepts(value). Returns self.
+        """
+    def on_edit(self, begin: typing.Any, end: typing.Any) -> Element:
+        """
+        Calls begin() before the first and end() after the last change of an edit by the user, of this element or of any in it: what an undo step is made of. A whole drag is one edit. Returns self.
         """
     def remove(self) -> None:
         """
@@ -259,6 +313,14 @@ class Element:
         ...
     def set_class(self, name: str, on: bool) -> Element:
         ...
+    def set_context_menu(self, fill: typing.Any) -> Element:
+        """
+        fill(menu) is called each time the right mouse button opens it. Returns self.
+        """
+    def set_draggable(self, data: collections.abc.Callable) -> Element:
+        """
+        data() returns what is dragged, (kind, value, label), or None for nothing now. Returns self.
+        """
     def set_style(self, css: str) -> Element:
         """
         Declarations of its own ('padding: 8px; width: 200px'), over every stylesheet. Those given before stay unless named again; an empty value takes one away. Returns self.
@@ -396,6 +458,10 @@ class Fields(Element):
         """
         A readout: shows what text() returns, every frame.
         """
+    def vector(self, name: str, target: typing.Any, attribute: typing.Any = None, step: typing.SupportsFloat | typing.SupportsIndex = 0.1, degrees: bool = False, on_change: typing.Any = None) -> VectorField:
+        """
+        X, Y and Z of something that has them, written in place: vector('Position', mesh, 'position'), or with degrees vector('Rotation', mesh, 'rotation', degrees=True).
+        """
     @property
     def body(self) -> Element:
         """
@@ -420,6 +486,71 @@ class Label(Element):
     Text. Given a function, it shows what that returns, every frame.
     """
     def __init__(self, text: typing.Any = '') -> None:
+        ...
+class List(Element):
+    """
+    Rows by the thousand, of which only those that are seen exist.
+    """
+    def __init__(self: list, count: typing.SupportsInt | typing.SupportsIndex, fill: collections.abc.Callable) -> None:
+        """
+        fill(index, row) puts a row's content into an Element.
+        """
+    def refresh(self: list) -> None:
+        """
+        Fills the rows that are seen anew.
+        """
+    def row(self: list, index: typing.SupportsInt | typing.SupportsIndex) -> Element:
+        """
+        The element of a row, or None if it is not one that is seen.
+        """
+    def scroll_to_row(self: list, index: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def set_following(self: list, following: bool = True) -> None:
+        """
+        Stays at the end as rows are added, until the user scrolls away from it.
+        """
+    @property
+    def count(self) -> int:
+        ...
+    @count.setter
+    def count(self, arg1: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def row_height(self) -> float:
+        ...
+    @row_height.setter
+    def row_height(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+class Menu(Element):
+    """
+    Filled by a function each time it opens.
+    """
+    def check(self, text: str, target: typing.Any, attribute: typing.Any = None, on_change: typing.Any = None, shortcut: str = '') -> MenuItem:
+        """
+        With a tick, turned on and off by a click. Bound: target is an object (or a dict) and attribute the name in it, which the control shows every frame and writes when used. Otherwise target is the first value, and attribute is left out.
+        """
+    def item(self, text: str, on_click: typing.Any = None, shortcut: str = '', icon: Svg = None, disabled: bool = False) -> MenuItem:
+        """
+        The shortcut is only shown.
+        """
+    def separator(self) -> None:
+        ...
+    def submenu(self, text: str, fill: collections.abc.Callable) -> MenuItem:
+        ...
+class MenuBar(Element):
+    """
+    The menus at the top of a window. Whatever else is added stands after them.
+    """
+    def __init__(self) -> None:
+        ...
+    def menu(self, title: str, fill: collections.abc.Callable) -> Element:
+        """
+        fill(menu) is called each time it opens.
+        """
+class MenuItem(Element):
+    def set_icon(self, icon: Svg) -> MenuItem:
+        ...
+    def set_ticked(self, ticked: bool = True) -> MenuItem:
         ...
 class NumberField(TextField):
     def __init__(self, value: typing.SupportsFloat | typing.SupportsIndex = 0.0, step: typing.SupportsFloat | typing.SupportsIndex = 1.0, decimals: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
@@ -459,6 +590,8 @@ class Painter:
         """
         From the start of its baseline. Returns the x where it ends.
         """
+    def triangle(self, a: tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex], b: tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex], c: tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex], color: typing.Any) -> None:
+        ...
 class Panel(Fields):
     """
     A box with a title and rows. On the root it floats at the top left until its style says otherwise.
@@ -631,11 +764,18 @@ class Switch(Checkbox):
 class Tabs(Element):
     def __init__(self) -> None:
         ...
-    def add_page(self, name: str) -> Fields:
+    def add_page(self, name: str, on_close: typing.Any = None) -> Fields:
         """
-        Adds a page and returns it to be filled.
+        Adds a page and returns it to be filled. With on_close() it has a cross, and stays if that returns False.
         """
     def on_change(self, handler: collections.abc.Callable) -> Tabs:
+        ...
+    def remove_page(self, page: Element) -> None:
+        ...
+    def set_page_name(self, page: Element, name: str) -> None:
+        ...
+    @property
+    def count(self) -> int:
         ...
     @property
     def selected(self) -> int:
@@ -643,7 +783,33 @@ class Tabs(Element):
     @selected.setter
     def selected(self, arg1: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
-class TextField(Element):
+class TextArea(TextInput):
+    """
+    Text of many lines to type in; its text is `text`.
+    """
+    def __init__(self, text: str = '', placeholder: str = '', code: bool = False) -> None:
+        """
+        code: a font of one width, numbered lines that are not broken, and Tab to indent.
+        """
+    def go_to_line(self, line: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def on_change(self, handler: collections.abc.Callable) -> TextArea:
+        """
+        Calls handler(text) at every edit. Returns self.
+        """
+    def set_marked_line(self, line: typing.SupportsInt | typing.SupportsIndex) -> None:
+        """
+        Where an error is, say; below 0: none.
+        """
+    @property
+    def column(self) -> int:
+        ...
+    @property
+    def line(self) -> int:
+        """
+        Where the caret is, from 0.
+        """
+class TextField(TextInput):
     """
     One line to type in; its text is `text`.
     """
@@ -657,7 +823,96 @@ class TextField(Element):
         """
         Calls handler(text) at Enter. Returns self.
         """
+class TextInput(Element):
+    """
+    What a TextField and a TextArea have in common.
+    """
+    def insert_text(self, text: str) -> None:
+        """
+        In place of the selection, as if it had been typed.
+        """
+    def redo(self) -> bool:
+        ...
     def select_all(self) -> None:
+        ...
+    def set_read_only(self, read_only: bool = True) -> None:
+        ...
+    def undo(self) -> bool:
+        """
+        Returns whether there was something.
+        """
+    @property
+    def selected_text(self) -> str:
+        ...
+class Tree(Element):
+    """
+    Things in things. children(node) gives what is in a node, and for None the outermost ones; a node is any object that can be a key of a dict. row(node) gives its name, or a dict with text, icon (an Svg), note, tooltip, class_name and selected. It asks every frame, for what is open.
+    """
+    selected: typing.Any
+    def __init__(self, children: collections.abc.Callable, row: typing.Any = None) -> None:
+        ...
+    def is_open(self, node: typing.Any) -> bool:
+        ...
+    def on_activate(self, handler: collections.abc.Callable) -> Tree:
+        """
+        A double click or Enter. Returns self.
+        """
+    def on_rename(self, handler: collections.abc.Callable) -> Tree:
+        """
+        Lets a name be typed in its place, with F2 or rename(); calls handler(node, name). Returns self.
+        """
+    def on_select(self, handler: collections.abc.Callable) -> Tree:
+        """
+        Calls handler(node) when the user selects one. Returns self.
+        """
+    def refresh(self) -> None:
+        ...
+    def rename(self, node: typing.Any) -> None:
+        ...
+    def reveal(self, node: typing.Any) -> bool:
+        """
+        Opens what it is in and scrolls to it.
+        """
+    def row(self, index: typing.SupportsInt | typing.SupportsIndex) -> Element:
+        ...
+    def set_live(self, live: bool) -> None:
+        """
+        False: asks only after refresh().
+        """
+    def set_menu(self, fill: collections.abc.Callable) -> Tree:
+        """
+        fill(node, menu) for the right mouse button; node is None for the space under the rows. Returns self.
+        """
+    def set_movable(self, move: collections.abc.Callable, accepts: typing.Any = None, kind: str = 'node') -> Tree:
+        """
+        Nodes can be dragged into each other: calls move(node, onto), onto None for the outside, if accepts(node, onto). Elsewhere they can be dropped as `kind`. Returns self.
+        """
+    def set_open(self, node: typing.Any, open: bool = True) -> None:
+        ...
+    def set_open_levels(self, levels: typing.SupportsInt | typing.SupportsIndex) -> None:
+        """
+        How many levels are open from the start.
+        """
+    @property
+    def count(self) -> int:
+        """
+        Rows, seen or not.
+        """
+    @property
+    def under_pointer(self) -> typing.Any:
+        ...
+class VectorField(Element):
+    """
+    Three numbers next to each other.
+    """
+    value: _Vector3
+    def __init__(self, value: _Vector3 = ..., step: typing.SupportsFloat | typing.SupportsIndex = 0.1) -> None:
+        ...
+    def field(self, axis: typing.SupportsInt | typing.SupportsIndex) -> NumberField:
+        """
+        The NumberField of an axis, 0 to 2.
+        """
+    def on_change(self, handler: collections.abc.Callable) -> VectorField:
         ...
 def light_theme() -> str:
     """

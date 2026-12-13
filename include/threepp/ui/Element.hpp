@@ -14,9 +14,11 @@
 #include "threepp/input/KeyListener.hpp"
 #include "threepp/ui/Style.hpp"
 
+#include <any>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +27,7 @@ namespace threepp::ui {
 
     class Document;
     class Element;
+    class Menu;
 
     struct Size {
         float w{}, h{};
@@ -47,7 +50,12 @@ namespace threepp::ui {
             Text,
             Focus,
             Blur,
-            Change// a widget's value was changed by the user
+            Change,// a widget's value was changed by the user
+            // Around the changes that belong together: one drag, one text typed. Sent
+            // before the first value is written, so that what was there can be kept,
+            // and after the last.
+            EditBegin,
+            EditEnd
         };
 
         // KeyEvent::mods
@@ -71,6 +79,13 @@ namespace threepp::ui {
         bool stopped{false};
         // Wheel and KeyDown: somebody used it, so it is not for the scene.
         bool handled{false};
+    };
+
+    // Something that is dragged from one element to another, or into the scene.
+    struct DragData {
+        std::string kind; // what it is, for those that take only some things
+        std::any value;
+        std::string label;// shown next to the pointer
     };
 
     class Element: public std::enable_shared_from_this<Element> {
@@ -169,8 +184,19 @@ namespace threepp::ui {
         void off(int id);
         Element& onClick(std::function<void()> handler);
         Element& onChange(std::function<void()> handler);
+        // Called before the first and after the last change of an edit by the user, of
+        // this element or of any in it: what an undo step is made of.
+        Element& onEdit(std::function<void()> begin, std::function<void()> end);
         // Delivers an event to this element and up through its ancestors.
         void send(InputEvent& event);
+
+        // A menu for the right mouse button, filled anew each time.
+        Element& setContextMenu(std::function<void(Menu&)> fill);
+
+        // What is dragged when the user drags the element; nothing: not now.
+        Element& setDraggable(std::function<std::optional<DragData>()> data);
+        // Takes what is dropped on it if it is of that kind, and `accepts` it.
+        Element& onDrop(std::string kind, std::function<void(const DragData&)> drop, std::function<bool(const DragData&)> accepts = {});
 
         // ---- Geometry, as of the last layout ----
 
@@ -197,8 +223,12 @@ namespace threepp::ui {
         virtual void handle(InputEvent& event);
         // Every frame, with the time since the last in seconds.
         virtual void update(float dt);
+        // What is marked (class ui-drop) while something it takes is held over it.
+        [[nodiscard]] virtual Element* dropMark() { return this; }
         // While it has the focus, keys are typing and not for the scene.
         [[nodiscard]] virtual bool takesText() const { return false; }
+        // It is used with the keys after a click, and not only after Tab.
+        [[nodiscard]] virtual bool usesKeys() const { return takesText(); }
 
         void markForPaint();
         void markForLayout();
@@ -208,6 +238,11 @@ namespace threepp::ui {
         void setChecked(bool checked);
         // Tells handlers of InputEvent::Type::Change, this element's and its ancestors'.
         void changed();
+        // Around what the user does with one gesture. beginEdit() comes before a value
+        // is written, and may be called again during the same edit. An edit also ends
+        // where another begins, and with the element.
+        void beginEdit();
+        void endEdit();
         [[nodiscard]] const FontFace& font() const;
         [[nodiscard]] std::string shownText() const;// uppercased if the style says so
         void paintText(Painter& painter, const Rect& box, const Rgba& color);
@@ -217,6 +252,16 @@ namespace threepp::ui {
     private:
         friend class Document;
         friend class Layout;
+
+        struct DropTarget {
+            std::string kind;
+            std::function<void(const DragData&)> drop;
+            std::function<bool(const DragData&)> accepts;
+        };
+        struct Dragging {
+            std::function<std::optional<DragData>()> data;
+            std::vector<DropTarget> targets;
+        };
 
         struct Listener {
             int id;
@@ -235,6 +280,8 @@ namespace threepp::ui {
         std::vector<std::shared_ptr<Element>> children_;
         std::vector<Listener> listeners_;
         int nextListener_{1};
+        int contextMenu_{0};// its listener
+        std::unique_ptr<Dragging> dragging_;
 
         bool visible_{true};
         bool focusable_{false};

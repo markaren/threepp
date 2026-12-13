@@ -774,6 +774,7 @@ const StyleSheet& threepp::ui::defaultStyleSheet() {
     --ok: #46b26b;
     --radius: 6px;
     --shadow: rgba(0, 0, 0, 0.45);
+    --drop: rgba(74, 144, 226, 0.38);
 
     color: var(--text);
     font-size: 14px;
@@ -789,6 +790,7 @@ hr { height: 1px; background: var(--line); flex-shrink: 0 }
 row { display: flex; align-items: center; gap: 10px; min-height: 26px }
 row > .ui-name { flex: 0 1 38%; min-width: 24px; color: var(--muted); white-space: nowrap; text-overflow: ellipsis }
 row > .ui-control { flex: 1; min-width: 0 }
+row.ui-wide > .ui-name { flex-basis: 23% }
 column { display: flex; flex-direction: column }
 
 button {
@@ -845,6 +847,20 @@ input {
     background: var(--field); border: 1px solid var(--line);
     white-space: nowrap; cursor: text; transition: 90ms
 }
+textarea {
+    padding: 6px 8px; min-height: 60px; border-radius: var(--radius); overflow: auto;
+    background: var(--field); border: 1px solid var(--line); cursor: text
+}
+textarea:focus { border-color: var(--accent) }
+textarea.ui-code { font-family: monospace; font-size: 13px; line-height: 1.45 }
+input.ui-number { cursor: ew-resize }
+input.ui-number:focus { cursor: text }
+vector { display: flex; align-items: center; gap: 4px }
+vector > input { flex: 1; min-width: 34px; padding: 4px 5px }
+vector > .ui-axis { font-size: 0.8em; font-weight: bold }
+vector > .ui-x { color: #e5534b }
+vector > .ui-y { color: #57ab5a }
+vector > .ui-z { color: #539bf5 }
 input:hover { border-color: var(--muted) }
 input:focus { border-color: var(--accent) }
 input.ui-invalid { border-color: var(--danger) }
@@ -860,6 +876,37 @@ menu {
     background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius);
     box-shadow: 0 8px 24px var(--shadow)
 }
+menu > hr { margin: 4px 6px; flex-shrink: 0 }
+item { display: flex; align-items: center; gap: 8px; padding: 5px 10px 5px 6px; border-radius: 4px; white-space: nowrap; cursor: pointer; flex-shrink: 0; pointer-events: all }
+item.ui-current { background: var(--accent); color: var(--accent-text) }
+item:disabled { opacity: 0.45; cursor: default }
+item > .ui-label { flex: 1 }
+item > .ui-shortcut { color: var(--muted); padding-left: 24px }
+item.ui-current > .ui-shortcut { color: inherit }
+item > .ui-arrow { margin: 0 -6px 0 16px }
+menubar { display: flex; align-items: center; height: 32px; padding: 0 6px; gap: 2px; background: var(--background); border-bottom: 1px solid var(--line); flex-shrink: 0 }
+menutitle { padding: 4px 9px; border-radius: 4px; white-space: nowrap; pointer-events: all }
+menutitle:hover { background: var(--control) }
+menutitle.ui-open { background: var(--control-hover) }
+
+backdrop { position: absolute; inset: 0; z-index: 900; display: flex; align-items: center; justify-content: center; pointer-events: all; background: rgba(0, 0, 0, 0.45) }
+backdrop > panel { min-width: 320px; max-width: 80%; max-height: 90% }
+panel > .ui-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px 12px 12px; flex-shrink: 0 }
+panel > .ui-foot > button { min-width: 76px }
+ghost { position: absolute; z-index: 2100; pointer-events: none; padding: 4px 9px; border-radius: 4px; background: var(--raised); border: 1px solid var(--line); box-shadow: 0 3px 10px var(--shadow); white-space: nowrap }
+.ui-drop { background: var(--drop) }
+
+list, tree { overflow: auto; min-height: 60px; flex: 1 1 auto; background: var(--field); border-radius: var(--radius) }
+list > space, tree > space { flex-shrink: 0 }
+entry { display: flex; align-items: center; gap: 6px; padding: 0 8px; flex-shrink: 0; white-space: nowrap; pointer-events: all }
+entry > .ui-label { flex: 1; min-width: 0; text-overflow: ellipsis }
+entry > .ui-note { color: var(--muted); font-size: 0.85em }
+entry > .ui-rename { flex: 1; height: 20px; padding: 0 4px }
+tree > entry:hover { background: var(--control) }
+tree > entry.ui-selected { background: var(--accent); color: var(--accent-text) }
+tree > entry.ui-selected > .ui-note { color: inherit }
+tree > entry.ui-drop { background: var(--drop) }
+
 option { padding: 5px 10px; border-radius: 4px; white-space: nowrap; cursor: pointer; flex-shrink: 0 }
 option:hover { background: var(--control-hover) }
 option:checked { color: var(--accent-text); background: var(--accent) }
@@ -903,13 +950,16 @@ section { gap: 6px; flex-shrink: 0 }
 section > .ui-header { display: flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; font-weight: bold; white-space: nowrap }
 section > .ui-body { gap: 6px; padding: 0 0 6px 0; flex-shrink: 0 }
 
-tabs { display: flex; flex-direction: column }
+tabs { display: flex; flex-direction: column; min-height: 0 }
 tabs > .ui-bar { display: flex; gap: 2px; border-bottom: 1px solid var(--line); flex-shrink: 0 }
 tabs > .ui-pages { flex: 1; min-height: 0 }
-page { padding: 10px 0; gap: 6px }
+page { padding: 10px 0; gap: 6px; min-height: 0 }
 tab { padding: 7px 12px 8px 12px; color: var(--muted); white-space: nowrap; cursor: pointer; border-bottom: 2px solid transparent; transition: 90ms }
 tab:hover { color: var(--text) }
 tab:checked { color: var(--text); border-color: var(--accent) }
+tab { display: flex; align-items: center; gap: 8px }
+cross { padding: 3px; border-radius: 3px; pointer-events: all }
+cross:hover { background: var(--control-hover) }
 
 plot { min-height: 60px; font-size: 12px; background: var(--field); border-radius: var(--radius) }
 svg { flex-shrink: 0 }

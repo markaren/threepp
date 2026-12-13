@@ -7,6 +7,7 @@
 #include "threepp/core/Object3D.hpp"
 #include "threepp/renderers/Renderer.hpp"
 #include "threepp/ui/FontFace.hpp"
+#include "threepp/ui/Menu.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -19,6 +20,7 @@ namespace {
     constexpr double kDoubleClick = 0.35;// seconds
     constexpr float kTooltipDelay = 0.5f;
     constexpr float kWheelStep = 48.f;// UI units a notch
+    constexpr float kDragStart = 5.f; // a press that moves less is a click
 
     bool within(const Element* element, const Element* ancestor) {
         for (; element; element = element->parent()) {
@@ -99,6 +101,7 @@ void Document::addFont(const std::string& family, const Font& regular, const Fon
 
 const FontFace& Document::face(const std::string& family, bool bold) const {
     const auto it = families_.find(family);
+    if (it == families_.end() && family == "monospace") return *FontFace::defaultMono();
     const Family& f = it != families_.end() ? it->second : defaultFamily_;
     return bold ? *f.bold : *f.regular;
 }
@@ -150,7 +153,8 @@ const DrawList& Document::update(float dt) {
 
     root_->advance(dt);
     updateTooltip(dt);
-    placePopup();
+    if (drag_) scrollWhileDragging(dt);
+    placePopups();
 
     const ComputedStyle initial;
     root_->computeStyle(initial, false);
@@ -161,6 +165,17 @@ const DrawList& Document::update(float dt) {
         Layout(width_ / scale_, height_ / scale_, root_->style_.layout.fontSize).run(*root_);
         ++counting_.layouts;
         paintDirty_ = moved = true;
+    }
+    if (popupsNew_) {
+        // Now that their size is known, they can keep clear of the edges.
+        popupsNew_ = false;
+        placePopups();
+        root_->computeStyle(initial, false);
+        if (layoutDirty_) {
+            layoutDirty_ = false;
+            Layout(width_ / scale_, height_ / scale_, root_->style_.layout.fontSize).run(*root_);
+            ++counting_.layouts;
+        }
     }
     if (!anchors_.empty()) {
         placeAnchors();
@@ -358,6 +373,10 @@ bool Document::pointerMove(const Vector2& position) {
 
     if (sceneButtons_ != 0) return false;// the scene is being dragged
 
+    if (drag_) {
+        dragOver();
+        return true;
+    }
     if (const auto e = scrolling_.lock()) {
         const Rect box = e->bounds();
         const Rect thumb = e->scrollThumb(box);
@@ -369,6 +388,16 @@ bool Document::pointerMove(const Vector2& position) {
     InputEvent event{InputEvent::Type::PointerMove};
     event.delta = delta;
     if (const auto e = pressed_.lock()) {
+        if (buttons_ == 1 && std::abs(position.x - pressPoint_.x) + std::abs(position.y - pressPoint_.y) >= kDragStart) {
+            for (Element* up = e.get(); up; up = up->parent()) {
+                if (!up->dragging_ || !up->dragging_->data || up->disabled()) continue;
+                if (auto data = up->dragging_->data()) {
+                    startDrag(std::move(*data));
+                    return true;
+                }
+                break;
+            }
+        }
         dispatch(event, *e);
         return true;
     }
@@ -392,11 +421,17 @@ bool Document::pointerDown(int button, int mods) {
         return e ? e->shared_from_this() : nullptr;
     }();
 
-    if (popup_ && !within(target.get(), popup_.get())) {
-        // Outside the menu: that press closes it and does nothing else.
-        closePopup();
-        buttons_ |= 1 << button;
-        return true;
+    if (!popups_.empty()) {
+        size_t in = popups_.size();
+        while (in > 0 && !within(target.get(), popups_[in - 1].element.get())) --in;
+        if (in == 0) {
+            // Outside the menu: that press closes it and does nothing else.
+            closePopup();
+            buttons_ |= 1 << button;
+            return true;
+        }
+        // In one of several: those further on go, unless it is what opened them.
+        if (in < popups_.size() && !within(target.get(), popups_[in].owner.lock().get())) closePopupsFrom(in);
     }
     if (!target) {
         sceneButtons_ |= 1 << button;
@@ -418,6 +453,7 @@ bool Document::pointerDown(int button, int mods) {
     }
     if (pressed_.lock()) return true;// a second button during a press
     pressed_ = target;
+    pressPoint_ = pointer_;
     if (target->disabled()) return true;
 
     if (button == 0) {
@@ -425,7 +461,7 @@ bool Document::pointerDown(int button, int mods) {
         Element* takes = target.get();
         while (takes && !takes->focusable()) takes = takes->parent();
         // A press inside a menu leaves the keyboard where it was.
-        if (!popup_) focus(takes);
+        if (popups_.empty() || takes) focus(takes);
     }
     InputEvent event{InputEvent::Type::PointerDown};
     event.button = button;
@@ -442,6 +478,15 @@ bool Document::pointerUp(int button, int mods) {
         return false;
     }
     buttons_ &= ~bit;
+    if (drag_) {
+        if (buttons_ != 0) return true;
+        const auto data = std::move(*drag_);
+        const bool inScene = !elementAt(pointer_);
+        cancelDrag();
+        if (!drop(data) && inScene && dropInScene_) dropInScene_(data);
+        setHovered(elementAt(pointer_));
+        return true;
+    }
     if (scrolling_.lock()) {
         scrolling_.reset();
         return true;
@@ -507,14 +552,14 @@ bool Document::wheel(const Vector2& delta) {
 
 bool Document::wantsKeyboard() const {
     const auto e = focused_.lock();
-    return e && e->takesText();
+    return !popups_.empty() || !modals_.empty() || (e && e->takesText());
 }
 
 void Document::focus(Element* element, bool byKeyboard) {
 
     if (element && (!element->focusable() || element->disabled() || element->document() != this)) element = nullptr;
     const auto before = focused_.lock();
-    if (element && element->takesText()) byKeyboard = true;
+    if (element && element->usesKeys()) byKeyboard = true;
     if (before.get() == element) {
         if (element) element->setFlag(Element::FocusVisible, byKeyboard);
         return;
@@ -544,7 +589,8 @@ void Document::moveFocus(int direction) {
         if (e.focusable() && !e.disabled()) stops.push_back(&e);
         for (const auto& c : e.children_) collect(*c);
     };
-    collect(popup_ ? *popup_ : *root_);
+    collect(!popups_.empty() ? *popups_.back().element : !modals_.empty() ? *modals_.back().backdrop
+                                                                          : *root_);
     if (stops.empty()) return;
     const auto n = static_cast<int>(stops.size());
     const auto it = std::ranges::find(stops, focused_.lock().get());
@@ -554,19 +600,32 @@ void Document::moveFocus(int direction) {
 
 bool Document::key(Key key, bool down, int mods) {
 
-    if (popup_ && down && key == Key::ESCAPE) {
-        closePopup();
-        return true;
-    }
-    const auto target = focused_.lock();
-    if (!target) return false;
-
     InputEvent event{down ? InputEvent::Type::KeyDown : InputEvent::Type::KeyUp};
     event.key = key;
     event.mods = mods;
+
+    if (down && drag_ && key == Key::ESCAPE) {
+        cancelDrag();
+        return true;
+    }
+    if (down && !popups_.empty()) {
+        if (key == Key::ESCAPE) {
+            closePopupsFrom(popups_.size() - 1);
+            return true;
+        }
+        dispatch(event, *popups_.back().element);// a menu is walked with the arrows
+        if (event.handled || event.stopped) return true;
+    }
+    const auto held = !modals_.empty() ? modals_.back().dialog : nullptr;
+    const auto target = focused_.lock();
+    if (!target) {
+        if (down && held && key == Key::TAB) moveFocus(mods & InputEvent::Shift ? -1 : 1);
+        else if (down && held) held->answer(key);
+        return down && wantsKeyboard();
+    }
     // A button last used with the pointer does not answer to the space bar:
     // that key may well be the scene's.
-    if (target->is(Element::FocusVisible) || popup_) dispatch(event, *target);
+    if (target->is(Element::FocusVisible) || !popups_.empty() || held) dispatch(event, *target);
 
     if (!down) return false;// whoever heard the press hears the release
     if (event.handled || event.stopped) return true;
@@ -575,59 +634,263 @@ bool Document::key(Key key, bool down, int mods) {
         moveFocus(mods & InputEvent::Shift ? -1 : 1);
         return true;
     }
+    if (held && held->answer(key)) return true;
     if (key == Key::ESCAPE && target->is(Element::FocusVisible)) {
         focus(nullptr);
         return true;
     }
-    return target->takesText();
+    return wantsKeyboard();
 }
 
 bool Document::text(char32_t character) {
 
     const auto target = focused_.lock();
-    if (!target || !target->takesText()) return false;
+    if (!target || !target->takesText()) return wantsKeyboard();
     InputEvent event{InputEvent::Type::Text};
     event.character = character;
     dispatch(event, *target);
     return true;
 }
 
-// ---- Popups and tooltips ----------------------------------------------------------------
+// ---- Popups ------------------------------------------------------------------------------
 
-void Document::openPopup(std::shared_ptr<Element> popup, Element& owner) {
+void Document::openPopup(std::shared_ptr<Element> popup, Element& owner, PopupSide side) {
+
+    size_t in = popups_.size();
+    while (in > 0 && !within(&owner, popups_[in - 1].element.get())) --in;
+    closePopupsFrom(in);
+    root_->append(popup);
+    popups_.push_back({std::move(popup), owner.weak_from_this(), true, side, {}});
+    popupsNew_ = true;
+    placePopups();
+}
+
+void Document::openPopup(std::shared_ptr<Element> popup, const Vector2& at) {
+
     closePopup();
-    popup_ = std::move(popup);
-    popupOwner_ = owner.weak_from_this();
-    root_->append(popup_);
-    placePopup();
+    root_->append(popup);
+    popups_.push_back({std::move(popup), {}, false, PopupSide::Below, at});
+    popupsNew_ = true;
+    placePopups();
 }
 
-void Document::closePopup() {
-    if (!popup_) return;
-    const auto popup = std::move(popup_);
-    popup_.reset();
-    popup->remove();
-    popupOwner_.reset();
+void Document::closePopupsFrom(size_t index) {
+    while (popups_.size() > index) {
+        const auto popup = std::move(popups_.back().element);
+        popups_.pop_back();
+        popup->remove();
+    }
 }
 
-void Document::placePopup() {
+void Document::closePopup() { closePopupsFrom(0); }
 
-    if (!popup_) return;
-    const auto owner = popupOwner_.lock();
-    if (!owner || owner->document() != this) {
-        closePopup();
+void Document::closePopupsOf(const Element& owner) {
+    for (size_t i = 0; i < popups_.size(); ++i) {
+        if (!within(popups_[i].owner.lock().get(), &owner)) continue;
+        closePopupsFrom(i);
         return;
     }
-    const Rect at = owner->bounds();
-    const Size view = size();
-    const float under = view.h - at.bottom(), above = at.y;
-    const bool below = under >= std::min(220.f, above);
-    popup_->setStyle("left", px(std::clamp(at.x, 0.f, std::max(0.f, view.w - std::max(at.w, popup_->box_.w)))));
-    popup_->setStyle("min-width", px(at.w));
-    popup_->setStyle("top", below ? px(at.bottom() + 4.f) : "");
-    popup_->setStyle("bottom", below ? "" : px(view.h - at.y + 4.f));
-    popup_->setStyle("max-height", px(std::max(40.f, std::min(320.f, (below ? under : above) - 10.f))));
 }
+
+Element* Document::popupOf(const Element& owner) const {
+    for (const auto& p : popups_) {
+        if (p.owned && p.owner.lock().get() == &owner) return p.element.get();
+    }
+    return nullptr;
+}
+
+Element* Document::popupOwner(const Element& popup) const {
+    for (const auto& p : popups_) {
+        if (p.element.get() == &popup) return p.owner.lock().get();
+    }
+    return nullptr;
+}
+
+void Document::placePopups() {
+
+    const Size view = size();
+    for (size_t i = 0; i < popups_.size(); ++i) {
+        const auto& p = popups_[i];
+        Element& e = *p.element;
+        const Size own{e.box_.w, e.box_.h};
+        if (!p.owned) {
+            const bool fits = p.at.y + own.h <= view.h;
+            e.setStyle("left", px(std::clamp(p.at.x, 0.f, std::max(0.f, view.w - own.w))));
+            e.setStyle("top", px(fits ? p.at.y : std::max(0.f, p.at.y - own.h)));
+            e.setStyle("max-height", px(std::max(40.f, view.h - 8.f)));
+            continue;
+        }
+        const auto owner = p.owner.lock();
+        if (!owner || owner->document() != this) {
+            closePopupsFrom(i);
+            return;
+        }
+        const Rect at = owner->bounds();
+        if (p.side == PopupSide::Beside) {
+            // Beside all of the menu that its owner is in.
+            const Rect edge = i > 0 ? popups_[i - 1].element->bounds() : at;
+            const bool right = edge.right() + own.w - 2.f <= view.w || edge.x < own.w;
+            e.setStyle("left", px(right ? edge.right() - 2.f : edge.x - own.w + 2.f));
+            e.setStyle("top", px(std::clamp(at.y - 5.f, 0.f, std::max(0.f, view.h - own.h))));
+            e.setStyle("max-height", px(std::max(40.f, view.h - 8.f)));
+            continue;
+        }
+        const float under = view.h - at.bottom(), above = at.y;
+        const bool below = under >= std::min(220.f, above);
+        e.setStyle("left", px(std::clamp(at.x, 0.f, std::max(0.f, view.w - std::max(at.w, own.w)))));
+        e.setStyle("min-width", px(at.w));
+        e.setStyle("top", below ? px(at.bottom() + 4.f) : "");
+        e.setStyle("bottom", below ? "" : px(view.h - at.y + 4.f));
+        const float most = dynamic_cast<const Menu*>(&e) ? view.h : 320.f;
+        e.setStyle("max-height", px(std::max(40.f, std::min(most, (below ? under : above) - 10.f))));
+    }
+}
+
+// ---- Menus and dialogs --------------------------------------------------------------------
+
+Menu& Document::openMenu(const std::function<void(Menu&)>& fill) { return openMenu(fill, pointer_); }
+
+Menu& Document::openMenu(const std::function<void(Menu&)>& fill, const Vector2& at) {
+    auto menu = std::make_shared<Menu>();
+    if (fill) fill(*menu);
+    Menu& out = *menu;
+    if (!menu->children().empty()) openPopup(std::move(menu), at);
+    else closePopup();
+    return out;
+}
+
+Dialog& Document::openDialog(const std::string& title) {
+    const auto dialog = std::make_shared<Dialog>(title);
+    openDialog(dialog);
+    return *dialog;
+}
+
+void Document::openDialog(const std::shared_ptr<Dialog>& dialog) {
+
+    closePopup();
+    cancelDrag();
+    auto backdrop = std::make_shared<Element>("backdrop");
+    backdrop->append(dialog);
+    modals_.push_back({backdrop, dialog, focused_});
+    focus(nullptr);
+    root_->append(std::move(backdrop));
+    setHovered(nullptr);
+}
+
+void Document::closeDialog(Dialog& dialog) {
+
+    const auto it = std::ranges::find_if(modals_, [&](const Modal& m) { return m.dialog.get() == &dialog; });
+    if (it == modals_.end()) return;
+    const bool top = it + 1 == modals_.end();
+    const Modal modal = std::move(*it);
+    modals_.erase(it);
+    closePopup();
+    modal.backdrop->remove();
+    if (top) focus(modal.focusBefore.lock().get());
+}
+
+Dialog* Document::dialog() const { return modals_.empty() ? nullptr : modals_.back().dialog.get(); }
+
+// ---- Edits ---------------------------------------------------------------------------------
+
+void Document::beginEdit(Element& element) {
+
+    if (editing_.lock().get() == &element) return;
+    if (const auto before = editing_.lock()) endEditIn(*before);
+    editing_ = element.weak_from_this();
+    InputEvent event{InputEvent::Type::EditBegin};
+    element.send(event);
+}
+
+void Document::endEditIn(const Element& element) {
+
+    const auto edited = editing_.lock();
+    if (!edited || !within(edited.get(), &element)) return;
+    editing_.reset();
+    InputEvent event{InputEvent::Type::EditEnd};
+    edited->send(event);
+}
+
+// ---- Dragging things -------------------------------------------------------------------------
+
+void Document::startDrag(DragData data) {
+
+    cancelDrag();
+    closePopup();
+    if (const auto pressed = pressed_.lock()) {
+        for (Element* e = pressed.get(); e && e != root_.get(); e = e->parent()) e->setFlag(Element::Active, false);
+        pressed_.reset();
+    }
+    setHovered(nullptr);
+    drag_ = std::move(data);
+    dragGhost_ = std::make_shared<Element>("ghost");
+    dragGhost_->setText(drag_->label);
+    dragGhost_->setVisible(!drag_->label.empty());
+    root_->append(dragGhost_);
+    dragOver();
+}
+
+void Document::cancelDrag() {
+    if (const auto marked = dropOn_.lock()) marked->removeClass("ui-drop");
+    dropOn_.reset();
+    if (dragGhost_) dragGhost_->remove();
+    dragGhost_.reset();
+    drag_.reset();
+}
+
+std::pair<Element*, const Element::DropTarget*> Document::dropTarget(const DragData& data) const {
+
+    for (Element* e = elementAt(pointer_); e; e = e->parent()) {
+        if (!e->dragging_ || e->disabled()) continue;
+        for (const auto& target : e->dragging_->targets) {
+            if (target.kind == data.kind && (!target.accepts || target.accepts(data))) return {e, &target};
+        }
+    }
+    return {};
+}
+
+void Document::dragOver() {
+
+    dragGhost_->setStyle("left", px(pointer_.x + 14.f));
+    dragGhost_->setStyle("top", px(pointer_.y + 10.f));
+    Element* target = dropTarget(*drag_).first;
+    Element* mark = target ? target->dropMark() : nullptr;
+    const auto marked = dropOn_.lock();
+    if (marked.get() == mark) return;
+    if (marked) marked->removeClass("ui-drop");
+    dropOn_.reset();
+    if (!mark) return;
+    mark->addClass("ui-drop");
+    dropOn_ = mark->weak_from_this();
+}
+
+void Document::scrollWhileDragging(float dt) {
+
+    constexpr float kEdge = 24.f, kSpeed = 420.f;
+    for (Element* e = elementAt(pointer_); e; e = e->parent()) {
+        if (e->style_.layout.overflow != Overflow::Scroll || e->maxScroll() <= 0.f) continue;
+        const Rect box = e->bounds();
+        const float by = pointer_.y < box.y + kEdge ? -1.f : pointer_.y > box.bottom() - kEdge ? 1.f
+                                                                                              : 0.f;
+        if (by != 0.f) {
+            e->scrollTo(e->scroll_ + by * kSpeed * dt);
+            dragOver();
+        }
+        return;
+    }
+}
+
+bool Document::drop(const DragData& data) {
+
+    const auto [element, target] = dropTarget(data);
+    if (!element) return false;
+    const auto keep = element->shared_from_this();
+    const auto take = target->drop;// what it does may change the targets
+    take(data);
+    return true;
+}
+
+// ---- Tooltips --------------------------------------------------------------------------------
 
 void Document::updateTooltip(float dt) {
 
@@ -639,7 +902,7 @@ void Document::updateTooltip(float dt) {
             break;
         }
     }
-    if (!about || pressed_.lock() || popup_ || !pointerInside_) {
+    if (!about || pressed_.lock() || !popups_.empty() || drag_ || !pointerInside_) {
         if (tooltip_ && tooltip_->parent()) tooltip_->remove();
         return;
     }

@@ -132,3 +132,25 @@ void threepp::editor::theme::apply(float scale) {
     c[ImGuiCol_NavCursor] = kAccent;
     c[ImGuiCol_ModalWindowDimBg] = grey(0.05f, 0.65f);
 }
+
+const char* threepp::editor::theme::nativeStyle() {
+
+    // The greys of apply(), as they come out on the screen. Sizes are in
+    // logical units: the document applies the scale by itself.
+    return R"css(
+        :root {
+            --background: #212121; --surface: #212121; --raised: #262626; --field: transparent;
+            --control: #333333; --control-hover: #424242; --control-active: #4d4d4d;
+            --line: #3d3d3d; --text: #e0e0e0; --muted: #8c9199;
+            --accent: #4296fa; --accent-hover: #5ba4fb; --radius: 4px;
+            --drop: rgba(242, 191, 77, 0.35);
+            font-size: 13px
+        }
+        root > panel { border: none; border-radius: 0; box-shadow: none; max-height: none }
+        panel > .ui-title { height: 21px; min-height: 21px; padding: 0 8px; font-weight: normal; background: #1a1a1a }
+        panel > .ui-body { padding: 4px 0 0 0 }
+        tree { border-radius: 0 }
+        tree > entry.ui-selected { background: rgba(66, 150, 250, 0.45); color: white }
+        entry.hidden { color: var(--muted) }
+    )css";
+}

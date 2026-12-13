@@ -9,32 +9,44 @@
 #include "threepp/lights/Light.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/ui/FontFace.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
-#include <cstring>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace threepp;
 using namespace threepp::editor;
 
 namespace {
 
-    // The hierarchy indents by less than the rest of the UI, because it is the
+    // The hierarchy indents by less than a tree usually does, because it is the
     // one panel whose nesting has no bound: a robot import is a dozen levels of
-    // joint/link before the first mesh, and the theme's 18px — which reads well
-    // for an inspector section two deep — has pushed the name column off the
-    // panel by level seven. Ten still steps visibly against a 13px font, and
-    // buys back roughly a name's worth of width every three levels.
-    constexpr float kIndentPx = 10.f;
+    // joint/link before the first mesh, and a wider step has pushed the name
+    // column off the panel by level seven.
+    constexpr float kIndent = 10.f;
 
-    // A one-glyph type hint in front of the name — enough to tell a light from
-    // a mesh from a group while scanning, without an icon font.
-    const char* kindTag(const Object3D& object) {
+    // A hint in front of the name, enough to tell a light from a mesh from a
+    // group while scanning.
+    std::shared_ptr<ui::Svg> kindIcon(const Object3D& object) {
 
-        if (object.is<Light>()) return "L";
-        if (object.is<Camera>()) return "C";
-        if (object.is<Mesh>()) return "M";
-        if (!object.children.empty()) return "G";
-        return "-";
+        const auto icon = [](const char* color, const char* shape) {
+            return ui::Svg::parse(std::string(R"(<svg viewBox="0 0 14 14" fill="none" stroke=")") + color +
+                                  R"(" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round">)" + shape + "</svg>");
+        };
+        static const auto light = icon("#e3b341", R"(<circle cx="7" cy="7" r="2.6"/><path d="M7 1v1.4M7 11.6V13M1 7h1.4M11.6 7H13M2.8 2.8l1 1M10.2 10.2l1 1M2.8 11.2l1-1M10.2 3.8l1-1"/>)");
+        static const auto camera = icon("#8fb8de", R"(<path d="M1 4h7.5v6H1zM8.5 6.5L13 4.5v5l-4.5-2z"/>)");
+        static const auto mesh = icon("currentColor", R"(<path d="M7 1l5.5 3v6L7 13 1.5 10V4zM1.5 4L7 7l5.5-3M7 7v6"/>)");
+        static const auto group = icon("currentColor", R"(<path d="M1 3.5h4l1.5 1.5H13v7H1z"/>)");
+        static const auto other = icon("currentColor", R"(<circle cx="7" cy="7" r="1.4"/>)");
+        if (object.is<Light>()) return light;
+        if (object.is<Camera>()) return camera;
+        if (object.is<Mesh>()) return mesh;
+        return object.children.empty() ? other : group;
     }
 
     std::string displayName(const Object3D& object) {
@@ -150,165 +162,138 @@ void EditorApp::drawAddMenu(Object3D& parent) {
     }
 }
 
-void EditorApp::drawHierarchyNode(Object3D& object) {
+// ------------------------------------------------------- the panel and its tree
 
-    if (document_.isEditorOnly(object)) return;
+void EditorApp::buildNativeUi() {
 
-    ImGui::PushID(&object);
+    using Id = ui::Tree::Id;
+    using Type = ui::InputEvent::Type;
 
-    const bool selected = selection_.get() == &object;
-    const bool leaf = object.children.empty();
-    // Play runs on a copy of the scene Stop discards, so the tree is a viewer then, not
-    // an editor: selection, expansion and Focus stay, everything that changes
-    // the graph goes grey. EditorApp::rejectWhilePlaying() is the actual gate.
-    const bool editable = !isPlaying();
+    native_ = std::make_unique<ui::Document>(canvas_);
+    native_->addStyleSheet(theme::nativeStyle());
 
-    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
-                               ImGuiTreeNodeFlags_OpenOnDoubleClick |
-                               ImGuiTreeNodeFlags_SpanAvailWidth |
-                               ImGuiTreeNodeFlags_DefaultOpen;
-    if (leaf) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
-    if (selected) flags |= ImGuiTreeNodeFlags_Selected;
+    hierarchyPanel_ = &native_->add<ui::Panel>("Hierarchy");
+    hierarchyPanel_->setId("hierarchy");
+    hierarchyTree_ = &hierarchyPanel_->body().add<ui::Tree>();
+    auto& tree = *hierarchyTree_;
+    tree.setIndent(kIndent);
+    tree.setRowHeight(20.f);
+    tree.setOpenLevels(1000);
 
-    if (scrollTo_ == &object) {
-        ImGui::SetScrollHereY(0.5f);
-        scrollTo_ = nullptr;
-    } else if (scrollTo_ && isDescendantOf(*scrollTo_, object)) {
-        // A reveal has to open the way down to the row it is revealing, or a
-        // collapsed ancestor quietly swallows the scroll (the walk never
-        // reaches the target and scrollTo_ stays armed).
-        ImGui::SetNextItemOpen(true);
-    }
+    // An id is the object's address. Between two frames an object may go, so what
+    // an event says is looked up in the scene before it is believed.
+    const auto objectOf = [this](Id id) -> Object3D* {
+        Object3D* found = nullptr;
+        document_.scene().traverse([&](Object3D& o) {
+            if (ui::Tree::idOf(&o) == id) found = &o;
+        });
+        return found;
+    };
 
-    bool open = false;
-
-    // A rename in progress when Play starts is abandoned rather than left
-    // hanging over a row that can no longer accept it.
-    if (renaming_ == &object && !editable) renaming_ = nullptr;
-
-    if (renaming_ == &object) {
-        // Inline rename: the input replaces the whole row (children included)
-        // until the edit is committed or abandoned. One frame of a collapsed
-        // subtree is a fair price for a rename UI with no special cases.
-        ImGui::SetNextItemWidth(-1);
-        char buffer[128];
-        const auto n = std::min(renameBuffer_.size(), sizeof(buffer) - 1);
-        std::memcpy(buffer, renameBuffer_.data(), n);
-        buffer[n] = '\0';
-        ImGui::SetKeyboardFocusHere();
-        const bool committed = ImGui::InputText(
-                "##rename", buffer, sizeof(buffer),
-                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
-        renameBuffer_ = buffer;
-        if (committed) {
-            const std::string before = object.name;
-            const std::string after = renameBuffer_;
-            if (before != after) {
-                auto* target = &object;
-                commands_.execute(makeProperty<std::string>(
-                        "Rename", {},
-                        [target](const std::string& value) { target->name = value; },
-                        before, after));
-                document_.setDirty(true);
-            }
-            renaming_ = nullptr;
-        } else if (ImGui::IsItemDeactivated()) {
-            renaming_ = nullptr;
+    tree.setChildren([this](Id id) {
+        // The scene is the one row on the outside: the drop target for "move to
+        // top level" and the anchor for Add.
+        if (id == 0) return std::vector{ui::Tree::idOf(&document_.scene())};
+        std::vector<Id> ids;
+        for (const auto* child : reinterpret_cast<const Object3D*>(static_cast<std::uintptr_t>(id))->children) {
+            if (child && !document_.isEditorOnly(*child)) ids.push_back(ui::Tree::idOf(child));
         }
-        ImGui::PopID();
-        return;
-    }
-
-    {
-        if (!object.visible) ImGui::PushStyleColor(ImGuiCol_Text, theme::muted());
-        open = ImGui::TreeNodeEx("##node", flags, "%s  %s", kindTag(object),
-                                 displayName(object).c_str());
-        if (!object.visible) ImGui::PopStyleColor();
-
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen()) {
-            selectObject(&object);
+        return ids;
+    });
+    tree.setRow([this](Id id, ui::Tree::Row& row) {
+        const auto& object = *reinterpret_cast<const Object3D*>(static_cast<std::uintptr_t>(id));
+        if (&object == &document_.scene()) {
+            row.text = object.name.empty() ? "Scene" : object.name;
+            return;
         }
-        if (editable && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            renaming_ = &object;
-            renameBuffer_ = object.name;
-        }
+        row.text = displayName(object);
+        row.icon = kindIcon(object);
+        if (!object.visible) row.className = "hidden";
 
-        // --- drag & drop reparenting ----------------------------------------
-        // Suppressed at the source while playing: a drag that can only end in a
-        // refusal should not start. reparent() refuses anyway.
-        if (editable && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoHoldToOpenOthers)) {
-            Object3D* payload = &object;
-            ImGui::SetDragDropPayload("THREEPP_EDITOR_OBJECT", &payload, sizeof(payload));
-            ImGui::TextUnformatted(displayName(object).c_str());
-            ImGui::EndDragDropSource();
-        }
-        if (ImGui::BeginDragDropTarget()) {
-            if (const auto* payload = ImGui::AcceptDragDropPayload("THREEPP_EDITOR_OBJECT")) {
-                auto* dragged = *static_cast<Object3D* const*>(payload->Data);
-                auto* target = &object;
-                if (dragged && dragged != target) {
-                    deferred_ = [this, dragged, target] { reparent(*dragged, *target); };
-                }
-            }
-            ImGui::EndDragDropTarget();
-        }
+        // A deep tree indents past any width the panel can have. A name that is
+        // cut off there is shown whole when the pointer rests on it.
+        int depth = 0;
+        for (const auto* up = object.parent; up; up = up->parent) ++depth;
+        constexpr float kAround = 60.f;// the arrow, the icon and the space about them
+        const float room = hierarchyPx() / native_->scale() - kAround - kIndent * static_cast<float>(depth);
+        if (ui::FontFace::defaultRegular()->width(row.text, 13.f) > room) row.tooltip = row.text;
+    });
 
-        // --- context menu ----------------------------------------------------
-        if (ImGui::BeginPopupContextItem("##ctx")) {
-            selectObject(&object);
-            if (ImGui::BeginMenu("Add", editable)) {
-                drawAddMenu(object);
-                ImGui::EndMenu();
-            }
-            ImGui::Separator();
-            if (ImGui::MenuItem("Rename", nullptr, false, editable)) {
-                renaming_ = &object;
-                renameBuffer_ = object.name;
-            }
-            // Read-only, so it stays available while playing (like Focus).
-            // The name is what every by-name reference wants pasted — the
-            // vehicle wheel picker's search, a joint's Body B, editorFollow —
-            // and retyping "Wheel_FL_mesh_003" by eye is how typos get in.
-            if (ImGui::MenuItem("Copy Name", nullptr, false, !object.name.empty())) {
-                ImGui::SetClipboardText(object.name.c_str());
-            }
-            // Next to Duplicate on purpose: both answer "I want this again",
-            // one inside this document and one in every other.
-            if (ImGui::MenuItem("Save as Prefab...", nullptr, false, editable)) {
-                beginSavePrefab(object);
-            }
-            if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, editable)) {
-                deferred_ = [this] { duplicateSelected(); };
-            }
-            // Focus moves the camera, not the scene — it stays available.
-            if (ImGui::MenuItem("Focus", "F")) focusSelected();
-            if (ImGui::MenuItem(object.visible ? "Hide" : "Show", nullptr, false, editable)) {
-                auto* target = &object;
-                const bool before = object.visible;
-                commands_.execute(makeProperty<bool>(
-                        before ? "Hide" : "Show", {},
-                        [target](const bool& value) { target->visible = value; },
-                        before, !before));
-                document_.setDirty(true);
-            }
-            ImGui::Separator();
-            if (ImGui::MenuItem("Delete", "Del", false, editable)) {
-                deferred_ = [this] { deleteSelected(); };
-            }
-            ImGui::EndPopup();
-        }
-    }
+    tree.onSelect([this, objectOf](Id id) { selectObject(objectOf(id)); });
+    tree.on(Type::PointerDown, [this, &tree](ui::InputEvent& event) {
+        // Empty space below the tree deselects — the same gesture as clicking
+        // empty space in the viewport.
+        if (event.button == 0 && tree.underPointer() == 0) selectObject(nullptr);
+    });
+    tree.on(Type::PointerUp, [this, &tree, objectOf](ui::InputEvent& event) {
+        if (event.button != 1) return;
+        // Of the scene itself there is only what can be added to it.
+        auto* object = objectOf(tree.underPointer());
+        viewportCtx_ = object == &document_.scene() ? nullptr : object;
+        objectMenuWanted_ = true;
+    });
 
-    if (open && !leaf) {
-        // Copy the child pointers: a context-menu action may edit the vector.
-        const auto children = object.children;
-        for (auto* child : children) {
-            if (child) drawHierarchyNode(*child);
-        }
-        ImGui::TreePop();
-    }
+    // Play runs on a copy of the scene Stop discards, so the tree is a viewer
+    // then, not an editor: selection and expansion stay, everything that changes
+    // the graph is refused. EditorApp::rejectWhilePlaying() is the actual gate.
+    tree.onActivate([this, objectOf](Id id) {
+        auto* object = objectOf(id);
+        if (object && object != &document_.scene() && !isPlaying()) renaming_ = object;
+    });
+    tree.onRename([this, objectOf](Id id, const std::string& after) {
+        auto* target = objectOf(id);
+        if (!target || isPlaying() || target->name == after) return;
+        commands_.execute(makeProperty<std::string>(
+                "Rename", {}, [target](const std::string& value) { target->name = value; }, target->name, after));
+        document_.setDirty(true);
+    });
+    tree.setMovable(
+            [this, objectOf](Id what, Id onto) {
+                auto* dragged = objectOf(what);
+                auto* target = objectOf(onto);
+                if (dragged && target) deferred_ = [this, dragged, target] { reparent(*dragged, *target); };
+            },
+            [this](Id what, Id onto) { return onto && what != ui::Tree::idOf(&document_.scene()) && !isPlaying(); }, "object");
+}
 
-    ImGui::PopID();
+void EditorApp::renderNativeUi() {
+
+    // Before the first ImGui frame there is no layout to stand in.
+    if (menuHeight_ <= 0.f) return;
+
+    const auto size = canvas_.size();
+    const float scale = native_->scale();
+    const auto place = [scale](ui::Element& element, float x, float y, float w, float h) {
+        const auto px = [scale](float v) { return std::to_string(v / scale) + "px"; };
+        element.setStyle("left", px(x));
+        element.setStyle("top", px(y));
+        element.setStyle("width", px(w));
+        element.setStyle("height", px(h));
+    };
+    place(*hierarchyPanel_, 0.f, menuHeight_, hierarchyPx(),
+          std::max(static_cast<float>(size.height()) - menuHeight_ - statusHeight_ - bottomBandPx(), 40.f * contentScale_));
+
+    auto& tree = *hierarchyTree_;
+    tree.setSelected(ui::Tree::idOf(selection_.get()));
+    if (auto* object = std::exchange(scrollTo_, nullptr)) tree.reveal(ui::Tree::idOf(object));
+    if (auto* object = std::exchange(renaming_, nullptr); object && !isPlaying()) tree.rename(ui::Tree::idOf(object));
+
+    // What is played is steered with the arrows, which would walk the tree.
+    tree.setFocusable(!isPlaying());
+    if (isPlaying() && native_->focused()) native_->focus(nullptr);
+
+    native_->render(*renderer_);
+}
+
+bool EditorApp::nativeOwnsMouse() const {
+
+    // Not wantsPointer(): a menu of ImGui's that has come up over a row since is in
+    // front of it.
+    if (native_->holdsPointer()) return true;
+    const auto& mouse = canvas_.mousePosition();
+    const auto box = hierarchyPanel_->bounds();
+    const float scale = native_->scale();
+    return hierarchyHovered_ && box.contains({mouse.x / scale, mouse.y / scale});
 }
 
 void EditorApp::drawHierarchy() {
@@ -325,57 +310,22 @@ void EditorApp::drawHierarchy() {
     // A window shrunk below the chrome would otherwise ask for a negative size.
     ImGui::SetNextWindowSize({width, height});
 
-    // A deep tree indents past the panel edge; without this the far end of the
-    // hierarchy is simply unreachable, since the panel cannot be widened past
-    // the screen either.
-    if (ImGui::Begin("Hierarchy", nullptr, layout::panelFlags | ImGuiWindowFlags_HorizontalScrollbar)) {
-
-        auto& scene = document_.scene();
-
-        // Scene root row: the drop target for "move to top level" and the
-        // anchor for Add.
-        const bool sceneSelected = selection_.get() == &scene;
-        if (ImGui::Selectable(scene.name.empty() ? "Scene" : scene.name.c_str(), sceneSelected)) {
-            selectObject(&scene);
-        }
-        if (ImGui::BeginDragDropTarget()) {
-            if (const auto* payload = ImGui::AcceptDragDropPayload("THREEPP_EDITOR_OBJECT")) {
-                auto* dragged = *static_cast<Object3D* const*>(payload->Data);
-                if (dragged) {
-                    deferred_ = [this, dragged] { reparent(*dragged, document_.scene()); };
-                }
-            }
-            ImGui::EndDragDropTarget();
-        }
-        if (ImGui::BeginPopupContextItem("##sceneCtx")) {
-            if (ImGui::BeginMenu("Add", !isPlaying())) {
-                drawAddMenu(scene);
-                ImGui::EndMenu();
-            }
-            ImGui::EndPopup();
-        }
-
-        ImGui::Separator();
-
-        // Wraps every TreeNode/TreePop below, so the push and the pops that
-        // TreePop performs all read the same spacing. The flat 6px margin is an
-        // explicit width and so is deliberately not scaled by it.
-        ImGui::PushStyleVar(ImGuiStyleVar_IndentSpacing, kIndentPx * s);
-        ImGui::Indent(6 * s);
-        const auto children = scene.children;
-        for (auto* child : children) {
-            if (child) drawHierarchyNode(*child);
-        }
-        ImGui::Unindent(6 * s);
-        ImGui::PopStyleVar();
-
-        // Clicking empty space below the tree deselects — the same gesture as
-        // clicking empty space in the viewport.
-        ImGui::InvisibleButton("##blank", {std::max(ImGui::GetContentRegionAvail().x, 1.f),
-                                           std::max(ImGui::GetContentRegionAvail().y, 1.f)});
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) selectObject(nullptr);
+    // Nothing but a place: renderNativeUi() has drawn the panel already.
+    if (ImGui::Begin("Hierarchy", nullptr, layout::barFlags | ImGuiWindowFlags_NoBackground)) {
+        hierarchyHovered_ = ImGui::IsWindowHovered();
+    } else {
+        hierarchyHovered_ = false;
     }
     ImGui::End();
+    // Something of ImGui's has come over it, or the pointer has gone: no row is
+    // under the pointer any more, whether that moves or not.
+    if (!hierarchyHovered_ && !native_->holdsPointer()) native_->pointerLeave();
+
+    // A press on one of ImGui's panels takes the keyboard from this one, as it
+    // would from another of its own. (One in the viewport the document sees.)
+    if (native_->focused() && !hierarchyHovered_ && !native_->holdsPointer() && ImGui::IsAnyMouseDown()) {
+        native_->focus(nullptr);
+    }
 
     drawSplitter("##hierarchySplit", viewport->Pos.x + width, viewport->Pos.y + top,
                  height, settings_.hierarchyWidth, 1.f);

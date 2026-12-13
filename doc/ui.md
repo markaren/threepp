@@ -56,7 +56,8 @@ What the pointer does over the interface stays there. `OrbitControls` and your o
 the canvas do not hear of it, nor of the keys while a text field is being typed in, and a drag that
 began on the scene goes on undisturbed when it crosses a panel.
 
-`examples/ui/ui_robot.cpp` is a whole operator's screen; `python/examples/ui_panel.py` a small one.
+`examples/ui/ui_robot.cpp` is an operator's screen, `examples/ui/ui_editor.cpp` a small scene editor, and
+`python/examples/ui_panel.py` a single panel.
 
 ## Which one do I want?
 
@@ -141,6 +142,88 @@ in a `PlotOverlay` can be shown here as well: `ui.add<ui::Plot>(plot)`.
 
 Where there is room for the shape of a signal and nothing else, `panel.sparkline("Load").push(load)` draws its
 last values as a bare line.
+
+## Undo
+
+Every way to change something with a control is an *edit*: one drag, one text typed, one key held down. An element
+hears of those of everything in it, so one handler on an inspector is enough for all the fields it will ever have:
+
+```cpp
+State before;
+inspector.onEdit([&] { before = stateOf(object); },        // nothing has been written yet
+                 [&] { history.push(before, stateOf(object)); });
+```
+
+Text fields have undo of their own while they are being typed in, and Escape takes back what was typed.
+
+A number is dragged sideways (with Shift ten times as fast, with Alt a tenth), clicked to type it, or stepped with the arrow
+keys. `panel.vector("Position", mesh->position)` is three of them.
+
+## Menus and dialogs
+
+```cpp
+auto& bar = ui.add<ui::MenuBar>();
+bar.menu("File", [&](ui::Menu& m) {
+    m.item("Open...", [&] { open(); }, "Ctrl+O");
+    m.submenu("Open recent", [&](ui::Menu& m) {
+        for (const auto& f : recent) m.item(f, [&, f] { open(f); });
+    });
+    m.separator();
+    m.item("Save", [&] { save(); }, "Ctrl+S").setDisabled(!changed);
+    m.check("Show grid", grid);                            // bool& grid
+});
+element.setContextMenu([&](ui::Menu& m) { ... });          // the right mouse button
+ui.openMenu([&](ui::Menu& m) { ... });                     // where the pointer is: for a click in the scene
+```
+
+A menu is filled each time it opens, so it says what is so at that moment. The shortcut is only shown: the keys are the
+application's, and its key listeners hear those that the interface has no use for.
+
+A dialog keeps everything else from being used until it is answered. It is a panel, and can be filled as any:
+
+```cpp
+auto& d = ui.openDialog("Unsaved changes");
+d.label("Save the changes to scene.json?");
+d.action("Save", [&] { save(); }, true);                   // what Enter does
+d.action("Discard", [&] { discard(); });
+d.action("Cancel");                                        // and Escape
+```
+
+## Trees, lists and pages of text
+
+Of a list and a tree only the rows that are seen exist, however many there are.
+
+```cpp
+auto& tree = panel.body().add<ui::Tree>();
+tree.setChildren([&](ui::Tree::Id id) { return childrenOf(id); });        // 0: the outermost
+tree.setRow([&](ui::Tree::Id id, ui::Tree::Row& row) { row.text = nameOf(id); row.icon = iconOf(id); });
+tree.onSelect([&](ui::Tree::Id id) { select(id); });
+tree.onRename([&](ui::Tree::Id id, const std::string& name) { rename(id, name); });   // F2
+tree.setMovable([&](ui::Tree::Id what, ui::Tree::Id onto) { move(what, onto); });     // by dragging
+tree.setMenu([&](ui::Tree::Id id, ui::Menu& m) { ... });
+
+auto& log = panel.body().add<ui::List>(0, [&](size_t i, ui::Element& row) { row.add<ui::Label>(lines[i]); });
+log.setFollowing(true);                                    // stays at the end
+log.setCount(lines.size());                                // when there are more
+```
+
+The tree keeps no copy of what it shows: it asks for the children of what is open, every frame, so it is never behind. An
+`Id` is any number that tells one thing from another, `Tree::idOf(pointer)` for an address. In Python the nodes are your
+objects: `tp.ui.Tree(children, row)`.
+
+`TextArea` is for text of many lines, and `setCode()` makes it one for a program: a font of one width (`font-family:
+monospace`, JetBrains Mono), line numbers, and Tab to indent. Give all of these a height, or `flex: 1`.
+
+## Dragging things
+
+```cpp
+thumbnail.setDraggable([&] { return ui::DragData{"texture", path, name}; });
+slot.onDrop("texture", [&](const ui::DragData& d) { use(std::any_cast<std::string>(d.value)); });
+ui.onDropInScene([&](const ui::DragData& d) { ... });      // at ui.pointer()
+canvas.onDrop([&](const std::vector<std::string>& files) { ui.drop({"texture", files[0], ""}); });   // from the desktop
+```
+
+A tree's things can be dropped elsewhere too, as the kind that `setMovable` was given.
 
 ## Docked panels
 

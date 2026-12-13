@@ -22,7 +22,7 @@ Command line:
 | --- | --- |
 | `scene.json` | open this document on start |
 | `--vulkan` | use the Vulkan backend (OpenGL is the default and the supported path) |
-| `--selftest` | drive the editor through its acceptance suite and exit non-zero on a failure. Every failure line names its section and file:line, and the summary repeats them under the per-section wall times, so one run localizes |
+| `--selftest` | drive the editor through its acceptance suite, without showing a window, and exit non-zero on a failure. Every failure line names its section and file:line, and the summary repeats them under the per-section wall times, so one run localizes |
 | `--selftest=<filter>` | run only the matching sections: comma-separated case-insensitive terms, each an exact section name or a substring (`--selftest=terrain,splat`). A filter matching no section lists the section names and exits non-zero |
 | `--urdf=<file>` | selftest only: also exercise the URDF import and round trip |
 | `--character=<file>` | selftest only: run the character section against this rigged model (e.g. threepp_data's `xbot.glb`) instead of the rig it generates |
@@ -175,9 +175,10 @@ placed by rule, reproducible from a seed. See
 [Generators in `userData`](#generators-in-userdata).
 
 **Hierarchy.** The full `Object3D` tree, selection synced both ways with the
-viewport, double-click to rename, drag-and-drop to reparent (undoable, world
-transform preserved), and a right-click menu with Add ▸ / Rename / Copy Name /
-Duplicate / Focus / Delete. Copy Name puts the node's name on the clipboard —
+viewport, double-click or `F2` to rename, drag-and-drop to reparent (undoable, world
+transform preserved), the arrow keys to walk it, and a right-click menu with Add ▸ /
+Rename / Copy Name / Duplicate / Focus / Delete, the same as on the object in the
+viewport. Copy Name puts the node's name on the clipboard —
 it is what every by-name reference (a vehicle wheel pick, a joint's Body B)
 wants pasted.
 
@@ -207,9 +208,9 @@ to see into or click in.
 edge, the bottom panel by dragging its top edge, and all three sizes persist in
 the settings file. Every one is clamped on read and on drag — the bottom panel
 against the window itself, so a settings file written on a bigger monitor cannot
-leave a small one with no viewport at all. The hierarchy also scrolls
-horizontally, because a deep tree indents past any fixed width and the panel
-cannot be widened past the screen.
+leave a small one with no viewport at all. A deep tree indents past any width the
+hierarchy can have: a name that is cut off there is shown whole when the pointer rests
+on it.
 
 **Files.** New / Open / Save / Save As, Export ▸ three.js JSON, Import Model, Set
 Environment (.hdr / .exr), Recent Files. A new document saves as a `.tpz` archive (the
@@ -420,9 +421,12 @@ file untouched and a diff is something somebody authored.
 | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | new / open / save |
 | `W`/`S`/`A`/`D`, `Shift`, `Space` | while playing: drive a vehicle, or walk a character |
 
-Shortcuts are suppressed whenever ImGui wants the keyboard (a text field has
-focus, a modal is open), and picking is suppressed whenever ImGui wants the
-mouse.
+Shortcuts are suppressed while somebody is typing (a text field has focus) or a menu or a
+modal is open, and picking is suppressed whenever the pointer is over a panel.
+
+The hierarchy is drawn with `threepp::ui` (see [ui.md](ui.md)) and the other panels with
+ImGui. An ImGui window without content stands in the hierarchy's place, so that everything
+which asks ImGui who has the mouse gets the right answer there too.
 
 ---
 
