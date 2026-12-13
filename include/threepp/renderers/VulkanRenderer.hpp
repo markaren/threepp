@@ -2492,8 +2492,8 @@ namespace threepp {
         struct CloudSettings {
             float coverage    = 0.45f;         // 0 = clear sky, 1 = overcast
             float density     = 1.0f;          // density multiplier
-            float bottomY     = 600.0f;        // shell base (world Y, m)
-            float topY        = 1400.0f;       // shell top (world Y, m)
+            float bottomY     = 600.0f;        // mean cloud base (world Y, m); bases and tops drift
+            float topY        = 1400.0f;       // mean cloud top    by up to 12 % of topY - bottomY
             Vector3 wind{8.0f, 0.0f, 2.0f};    // m/s xz drift (y ignored)
             float evolveSpeed = 1.0f;          // shape churn rate
         };

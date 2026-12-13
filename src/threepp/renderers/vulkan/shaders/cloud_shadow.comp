@@ -57,8 +57,8 @@ void main() {
 
     // March the shell along the sun ray from the base up through the top,
     // accumulating optical depth (a few taps — the map is low-frequency).
-    const vec3  origin = vec3(wxz.x, clouds.bottomY, wxz.y);
-    const float tExit  = (clouds.topY - clouds.bottomY) / sunDir.y;
+    const vec3  origin = vec3(wxz.x, cloudShellBottom(), wxz.y);
+    const float tExit  = (cloudShellTop() - cloudShellBottom()) / sunDir.y;
     const int   N      = 8;
     const float seg    = tExit / float(N);
     float od = 0.0;
