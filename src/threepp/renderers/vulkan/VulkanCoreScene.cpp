@@ -6029,6 +6029,7 @@ VulkanRenderer::Impl::LodFadeChange VulkanRenderer::Impl::refreshLodFades(bool a
                                     sp.inst->fadeRowsSince(sp.fadeVersion, ed);
                 const uint32_t j0 = ranged ? std::min(ed.lo, sp.count) : 0u;
                 const uint32_t j1 = ranged ? std::min(ed.hi, sp.count) : sp.count;
+                if (all || !sp.fadeKnown) sp.laidOutSerial = sceneBuildSerial_;
                 sp.fadeKnown = true;
                 sp.fadeAttr = attr;
                 sp.fadeVersion = ver;

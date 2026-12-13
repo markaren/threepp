@@ -559,14 +559,19 @@ namespace threepp {
             // The rows' matrices: the moved ones re-read, all of them on anything else.
             // Only rows moved THIS frame are in meshMovedBits_ (and rows whose
             // flag word changed in drawRowFlagBits_): the per-row path needs
-            // the cache brought up to date last frame. The first build this
-            // frame does that, under the lock (views can build at once); the
-            // rows are read after it, when nothing writes them.
+            // the cache brought up to date last frame, and a span not laid out
+            // anew this frame. A structural rebuild packs the fades from
+            // nothing, so a row drawn with no pixel the frame before and whole
+            // now is named by no bit: it stayed away for good (plants that
+            // changed level on the frame something else was shown or hidden).
+            // The first build this frame brings the cache up to date, under the
+            // lock (views can build at once); the rows are read after it, when
+            // nothing writes them.
             std::unique_lock cacheLock(spanDrawCacheMutex_);
             SpanDrawCache& c = spanDrawCache_[sp.meshId];
             DrawStats& stats = drawStatsOut();
             const bool firstBuild = c.lastUsed != sceneBuildSerial_;
-            const bool lastFrame = c.lastUsed + 1u == sceneBuildSerial_ || !firstBuild;
+            const bool lastFrame = !firstBuild || (c.lastUsed + 1u == sceneBuildSerial_ && sp.laidOutSerial != sceneBuildSerial_);
             c.lastUsed = sceneBuildSerial_;
             const auto stamp = static_cast<uint32_t>(sceneBuildSerial_);
             // A row's word as the entries have it now, with whether it draws.

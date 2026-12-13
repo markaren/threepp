@@ -17,6 +17,9 @@
 //   * the mesh's own transform moved: every row;
 //   * setCount down and up;
 //   * a mesh added ahead of the span, which renumbers its entries;
+//   * a row faded back, and one moved, on the very frame the scene is laid out
+//     anew (a structural rebuild: something else shown or hidden), when no
+//     changed-row bit names them;
 //   * the span hidden and shown again.
 //
 // One big row in the middle of the view shows that the commands really do
@@ -33,6 +36,7 @@
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/Mesh.hpp"
+#include "threepp/objects/ParticleField.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/scenes/Scene.hpp"
 #include "vulkan_test_util.hpp"
@@ -112,6 +116,13 @@ int main() {
     for (size_t i = 0; i < kRows; ++i) field->setMatrixAt(i, i == kBigRow ? bigRow(0.f) : smallRow(i));
     field->instanceMatrix()->needsUpdate();
     scene.add(field);
+
+    ParticleField::Config motesConfig;
+    motesConfig.capacity  = 16;
+    motesConfig.ownership = ParticleField::Ownership::Renderer;
+    motesConfig.wSemantic = ParticleField::WSemantic::Radius;
+    auto motes = ParticleField::create(motesConfig);
+    motes->position.y = 500.f;
 
     PerspectiveCamera camera(45.f, static_cast<float>(kW) / kH, 0.1f, 300.f);
     camera.position.set(0, 0, 12.f);
@@ -198,6 +209,22 @@ int main() {
             ++added;
             frames(kSlots);
             check(middleLit(), "entries renumbered by a mesh ahead");
+
+            // A particle field coming or going is never a slot edit: the whole
+            // scene is laid out anew on that frame.
+            const auto rebuilt = [&](const char* what, const auto& edit, bool lit) {
+                const auto before = renderer.tlasStats().structuralRebuilds;
+                edit();
+                if (motes->parent) motes->removeFromParent();
+                else scene.add(motes);
+                frames(kSlots);
+                check(renderer.tlasStats().structuralRebuilds == before + 1, "  (the scene was laid out anew)");
+                check(middleLit() == lit, what);
+            };
+            rebuilt("faded out on a rebuild's frame", [&] { field->setFadeAt(kBigRow, 0.f, false); }, false);
+            rebuilt("faded back on a rebuild's frame", [&] { field->setFadeAt(kBigRow, 1.f, false); }, true);
+            rebuilt("moved away on a rebuild's frame", [&] { moveBig(60.f); }, false);
+            rebuilt("moved back on a rebuild's frame", [&] { moveBig(0.f); }, true);
 
             field->visible = false;
             frames(kSlots);
