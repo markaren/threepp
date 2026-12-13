@@ -1448,7 +1448,7 @@ namespace threepp {
         }
 
         // Which world axis a height field's heights run along (addStaticHeightField).
-        // Z: the Spot / calico convention (gravity -z). Y: threepp's own scene
+        // Z: the Spot convention (gravity -z). Y: threepp's own scene
         // convention, and PhysxVehicle's (gravity -y).
         enum class HeightFieldUp { Z, Y };
 

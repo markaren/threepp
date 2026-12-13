@@ -16639,7 +16639,7 @@ def select_lod(cloud: SplatCloud, camera: Camera, viewport_height_px: typing.Sup
     
     PER NODE by default, whenever the asset carried an SSOG tree (cloud.lod_node_count > 0): every leaf of that tree gets its own level, so a near wall stays fine while the far end of the canyon coarsens. Without a tree this is the whole-cloud rule — one level for everything, then its chunks against the frustum — which is also what per_node=False forces, for A/B.
     
-    target_splats_per_pixel means the same thing on both paths: splats per SCREEN pixel for the whole visible cloud. The per-node rule derives its own per-leaf threshold by dividing it by the frame's overdraw factor (the visible leaves' footprints summed over the screen area), so the total submitted count lands near target_splats_per_pixel * screen pixels by construction and the SAME argument value keeps its meaning across the switch. Raise it when the camera stands INSIDE the scan; the calico demo runs 8.
+    target_splats_per_pixel means the same thing on both paths: splats per SCREEN pixel for the whole visible cloud. The per-node rule derives its own per-leaf threshold by dividing it by the frame's overdraw factor (the visible leaves' footprints summed over the screen area), so the total submitted count lands near target_splats_per_pixel * screen pixels by construction and the SAME argument value keeps its meaning across the switch. Raise it when the camera stands INSIDE the scan; 8 works well there.
     
     Call once per frame, before render(), with the RENDER resolution's height. The cloud carries its own hysteresis state (per node on the per-node path), so nothing has to be kept on the Python side. A cloud with no LOD table is left alone and 0 comes back.
     """

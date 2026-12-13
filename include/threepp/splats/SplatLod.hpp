@@ -127,7 +127,7 @@ namespace threepp::splats {
     // One frame's decision. `viewportHeightPx` at the RENDER resolution the
     // cloud is judged against; targetSplatsPerPixel is splats per SCREEN pixel
     // for the whole visible cloud — ~1 for a subject seen from outside, and
-    // the calico demo runs 8 with the camera inside the scan.
+    // 8 works well with the camera inside the scan.
     //
     // Writes the chosen ranges INTO the cloud (setSubmitRanges) and returns the
     // level index it settled on. A caller that wants to decide differently can

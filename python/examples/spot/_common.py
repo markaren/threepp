@@ -1,6 +1,6 @@
 """The Spot task contract, shared by the viewers, the trainers and the symmetry mirrors.
 
-Used by `play_spot_steps.py`, `spot_slam.py`, `calico/spot_calico.py`, `train_spot_steps.py` and
+Used by `play_spot_steps.py`, `spot_slam.py`, `train_spot_steps.py` and
 the mirrors. What stays out of here is what differs per task: `terr_h` (pass yours to
 `analytic_scan` as `height_fn`), `mirror_obs` (pass yours to `make_aux_loss`) and
 `score_checkpoint`.
