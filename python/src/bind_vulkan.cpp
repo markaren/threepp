@@ -238,7 +238,15 @@ namespace {
             }
         }
 
-        py::array_t<uint8_t> read_pixels() { return to_numpy(read_rgb_released()); }
+        // read_pixels(deferred=True) / flush_pixels(): None when nothing was queued before.
+        using PyPixels = py::typing::Optional<py::array_t<uint8_t>>;
+        PyPixels read_pixels(bool deferred) {
+            if (!deferred) return PyPixels(to_numpy(read_rgb_released()));
+            return deferred_pixels([this] { return renderer_.readRGBPixelsDeferred(); });
+        }
+        PyPixels flush_pixels() {
+            return deferred_pixels([this] { return renderer_.flushDeferredRGBPixels(); });
+        }
 
         // Scene-only swapchain capture: the post-TAA / pre-overlay frame, WITHOUT
         // any sprite / ImGui overlays composited on top — what sensor pipelines
@@ -751,6 +759,23 @@ namespace {
             return renderer_.readSceneRGBPixels();
         }
 
+        // The array takes the picture's own memory: no copy with the GIL held.
+        template<class Read>
+        static PyPixels deferred_pixels(Read&& read) {
+            auto px = std::make_unique<VulkanRenderer::Pixels>();
+            {
+                py::gil_scoped_release release;// one fence wait + the conversion
+                *px = read();
+            }
+            if (px->rgb.empty()) return PyPixels(py::none());
+            auto* p = px.get();
+            py::capsule owner(p, [](void* o) { delete static_cast<VulkanRenderer::Pixels*>(o); });
+            px.release();
+            return PyPixels(py::array_t<uint8_t>({static_cast<py::ssize_t>(p->height), static_cast<py::ssize_t>(p->width),
+                                                  static_cast<py::ssize_t>(3)},
+                                                 p->rgb.data(), owner));
+        }
+
         py::array_t<uint8_t> to_numpy(const std::vector<unsigned char>& px) {
             const auto s = renderer_.framebufferSize();
             const int w = s.width(), h = s.height();
@@ -853,8 +878,14 @@ namespace threepp_py {
                      "Deferred (RasterFirst) Vulkan renderer. Pass a headless Canvas "
                      "created with vsync=False.")
                 .def("render", &PyVulkanRenderer::render, py::arg("scene"), py::arg("camera"))
-                .def("read_pixels", &PyVulkanRenderer::read_pixels,
-                     "Final shaded RGB of the last render as (H, W, 3) uint8.")
+                .def("read_pixels", &PyVulkanRenderer::read_pixels, py::arg("deferred") = false,
+                     "Final shaded RGB of the last render as (H, W, 3) uint8. deferred=True queues the "
+                     "read and returns the frame the previous deferred call queued (None the first "
+                     "time): the same pictures one call late, without waiting for the GPU, which then "
+                     "draws one frame while Python builds the next. flush_pixels() returns the one "
+                     "still queued after the last render. Headless canvases only gain from it.")
+                .def("flush_pixels", &PyVulkanRenderer::flush_pixels,
+                     "The frame a deferred read_pixels() still has queued, or None.")
                 .def_property("scene_capture",
                               [](PyVulkanRenderer& r) { return r.scene_capture(); },
                               [](PyVulkanRenderer& r, bool v) { r.set_scene_capture(v); },

@@ -4128,6 +4128,15 @@ namespace threepp {
         // resize, at build time.
         void addSceneCapturePass(vulkan::rg::RenderGraph& g, uint32_t imageIndex);
 
+        // Pixel readback (see FrameLoopState::PixelReadback). queue: submits a
+        // copy of the last submitted frame's swapchain image into `r` and does
+        // not wait for it; false when no frame has been rendered into the
+        // current images. collect: waits for the copy queued in `r` and returns
+        // it, or empty pixels when there is none.
+        bool queuePixelReadback(PixelReadback& r);
+        VulkanRenderer::Pixels collectPixelReadback(PixelReadback& r);
+        void destroyPixelReadbacks();
+
         // ── Event-camera shade compute ─────────────────────────────────
         // Creates the event_shade compute pipeline + descriptor set
         // layout. Called once, lazily, on first setEventCameraEnabled.

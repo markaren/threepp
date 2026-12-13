@@ -145,6 +145,9 @@ namespace threepp::vulkan {
               "vmaInvalidateAllocation(invalidateHostReads)");
     }
 
+    // A read-back BGRA8 picture as tightly packed RGB8, its rows shared out between threads.
+    std::vector<unsigned char> rgbFromBgra(const void* bgra, uint32_t width, uint32_t height);
+
     // Dedicated EXPORTABLE device-local buffer for cross-API interop (CUDA).
     // Allocated outside VMA: export requires VkExportMemoryAllocateInfo +
     // dedicated allocation, which VMA pools don't carry. `osHandle` is the
