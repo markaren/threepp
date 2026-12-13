@@ -27,6 +27,8 @@ namespace threepp::ui {
         // Roboto, built into the library.
         static std::shared_ptr<FontFace> defaultRegular();
         static std::shared_ptr<FontFace> defaultBold();
+        // JetBrains Mono, as well: `font-family: monospace`.
+        static std::shared_ptr<FontFace> defaultMono();
 
         // All in UI units for text of `size`.
         [[nodiscard]] float ascent(float size) const { return ascent_ * size; }

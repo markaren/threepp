@@ -87,6 +87,11 @@ std::shared_ptr<FontFace> FontFace::defaultBold() {
     return face;
 }
 
+std::shared_ptr<FontFace> FontFace::defaultMono() {
+    static const auto face = builtIn("JetBrains Mono", embedded::kJetBrainsMonoRegular, embedded::kJetBrainsMonoRegularSize);
+    return face;
+}
+
 float FontFace::advance(char32_t c, float size) const { return outline(c).advance * size; }
 
 float FontFace::width(std::string_view text, float size, float letterSpacing) const {

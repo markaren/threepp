@@ -1,6 +1,8 @@
 
 #include "threepp/ui/Markup.hpp"
 
+#include "threepp/ui/TextArea.hpp"
+
 #include "threepp/loaders/TextureLoader.hpp"
 #include "threepp/ui/Document.hpp"
 #include "threepp/ui/Widgets.hpp"
@@ -207,6 +209,19 @@ namespace {
                 elements = true;
                 if (tag == "select") {
                     into->append(finish(select(a), a, tag));
+                    continue;
+                }
+                if (tag == "textarea") {
+                    // Its text as it stands, spaces and all; a first line break is not part of it.
+                    const auto end = alone ? at_ : std::min(html_.find("</textarea", at_), html_.size());
+                    std::string inside(html_.substr(at_, end - at_));
+                    if (inside.starts_with("\r\n")) inside.erase(0, 2);
+                    else if (inside.starts_with('\n')) inside.erase(0, 1);
+                    at_ = end;
+                    if (!alone) skipTo('>');
+                    const auto area = std::make_shared<TextArea>(decode(inside, false), text(a, "placeholder"));
+                    area->setCode(a.contains("code"));
+                    into->append(finish(area, a, tag));
                     continue;
                 }
                 if (tag == "svg") {

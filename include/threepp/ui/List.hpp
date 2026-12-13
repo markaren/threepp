@@ -1,0 +1,181 @@
+// Rows by the thousand, of which only those that are seen exist: a List of lines, and
+// a Tree of things in things.
+//
+//   auto& log = panel.body().add<ui::List>(lines.size(), [&](size_t i, ui::Element& row) {
+//       row.add<ui::Label>(lines[i]);
+//   });
+//
+//   auto& tree = panel.body().add<ui::Tree>();
+//   tree.setChildren([&](ui::Tree::Id parent) { return childrenOf(parent); });
+//   tree.setRow([&](ui::Tree::Id id, ui::Tree::Row& row) { row.text = nameOf(id); });
+//   tree.onSelect([&](ui::Tree::Id id) { select(id); });
+
+#ifndef THREEPP_UI_LIST_HPP
+#define THREEPP_UI_LIST_HPP
+
+#include "threepp/ui/Widgets.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace threepp::ui {
+
+    // Type "list"; its rows are of type "entry", all of one height.
+    class List: public Element {
+
+    public:
+        using Fill = std::function<void(size_t index, Element& row)>;
+
+        explicit List(size_t count = 0, Fill fill = {});
+
+        [[nodiscard]] size_t count() const { return count_; }
+        virtual void setCount(size_t count);
+        void setFill(Fill fill);
+        void setRowHeight(float height);
+        [[nodiscard]] float rowHeight() const { return rowHeight_; }
+
+        // Fills the rows that are seen anew.
+        void refresh();
+        void scrollToRow(size_t index);
+        // Stays at the end while rows are added, as a log does, until the user scrolls
+        // away from it.
+        void setFollowing(bool following) { following_ = following; }
+
+        // The row with that number, if it is one of those that exist now.
+        [[nodiscard]] Element* row(size_t index) const;
+
+        void update(float dt) override;
+
+    protected:
+        List(std::string type, size_t count, Fill fill);
+
+        [[nodiscard]] size_t firstShown() const { return first_; }
+        [[nodiscard]] size_t shownCount() const { return rows_.size(); }
+        // The number of the row that `element` is or stands in; count() for none.
+        [[nodiscard]] size_t rowAt(const Element* element) const;
+        // Scrolls where it was asked to, and makes and takes away rows for that place.
+        void sync();
+
+    private:
+        size_t count_;
+        Fill fill_;
+        float rowHeight_{24.f};
+        Element *before_, *after_;// as tall as the rows that do not exist
+        std::vector<Element*> rows_;
+        size_t first_{0};
+        bool stale_{true}, following_{false}, atEnd_{true};
+        float lastOffset_{0.f};
+        std::optional<size_t> wanted_;// to scroll to, once it has been laid out
+        int tries_{0};
+    };
+
+    // Type "tree". It keeps no copy of what it shows: it asks for the children of what
+    // is open, every frame, so it is never behind.
+    class Tree: public List {
+
+    public:
+        // Whatever tells one thing from another, an address say. 0 is what holds the
+        // outermost ones.
+        using Id = std::uint64_t;
+        static Id idOf(const void* thing) { return static_cast<Id>(reinterpret_cast<std::uintptr_t>(thing)); }
+
+        struct Row {
+            std::string text;
+            std::shared_ptr<Svg> icon;
+            std::string note;     // at the right, small
+            std::string className;// for a stylesheet: `entry.hidden { opacity: 0.5 }`
+            std::string tooltip;
+            bool selected{false}; // besides the one that is selected()
+            bool operator==(const Row&) const = default;
+        };
+
+        Tree();
+
+        Tree& setChildren(std::function<std::vector<Id>(Id)> children);
+        Tree& setRow(std::function<void(Id, Row&)> row);
+        // Asks every frame (as it does from the start), or only after refresh().
+        void setLive(bool live) { live_ = live; }
+        void refresh();
+
+        // What the pointer is over: what an onDrop() of your own is about. Or 0.
+        [[nodiscard]] Id underPointer() const { return idAtPointer(); }
+
+        [[nodiscard]] Id selected() const { return selected_; }
+        // From the program: no handler is called.
+        void setSelected(Id id);
+        // By a click or the arrows.
+        Tree& onSelect(std::function<void(Id)> handler);
+        // A double click or Enter.
+        Tree& onActivate(std::function<void(Id)> handler);
+
+        [[nodiscard]] bool isOpen(Id id) const;
+        void setOpen(Id id, bool open);
+        // Opened from the start: that many levels.
+        void setOpenLevels(int levels) { levels_ = levels; }
+        // Opens what it is in and scrolls to it. Returns whether it is there.
+        bool reveal(Id id);
+
+        // F2, or rename(): the name becomes a field. `handler` gets what was typed.
+        Tree& onRename(std::function<void(Id, const std::string&)> handler);
+        void rename(Id id);
+
+        // The menu of the right mouse button; 0 for the space under the rows.
+        Tree& setMenu(std::function<void(Id, Menu&)> fill);
+
+        // Things can be dragged, onto each other and onto the space under them (0), as
+        // DragData of that kind with the Id as its value. `accepts` may refuse; a thing
+        // is never offered to itself or to what is in it.
+        Tree& setMovable(std::function<void(Id what, Id onto)> move, std::function<bool(Id what, Id onto)> accepts = {},
+                         std::string kind = "node");
+
+        void handle(InputEvent& event) override;
+        void update(float dt) override;
+        Element* dropMark() override;
+        [[nodiscard]] bool usesKeys() const override { return true; }
+
+    private:
+        struct Node {
+            Id id;
+            int depth;
+            bool branch, open;
+            bool operator==(const Node&) const = default;
+        };
+        struct Shown {
+            Node node;
+            Row row;
+            bool operator==(const Shown&) const = default;
+        };
+
+        std::function<std::vector<Id>(Id)> children_;
+        std::function<void(Id, Row&)> describe_;
+        std::function<void(Id)> select_, activate_;
+        std::function<void(Id, const std::string&)> renamed_;
+        std::function<void(Id, Menu&)> menu_;
+
+        std::vector<Node> nodes_;
+        std::unordered_map<const Element*, Shown> shown_;// what each row was made for
+        std::unordered_map<Id, bool> open_;
+        int levels_{1};
+        Id selected_{0}, renaming_{0}, pressed_{0};
+        bool live_{true}, asked_{false};
+        Id over_{0};// held over it while something is dragged
+        float overFor_{0.f};
+
+        void ask();
+        void list(const std::vector<Id>& ids, int depth);
+        void fill(Element& row, const Shown& what);
+        void choose(size_t index);
+        [[nodiscard]] size_t indexOf(Id id) const;
+        [[nodiscard]] Id idAt(const Element* element) const;
+        [[nodiscard]] Id idAtPointer() const;
+        [[nodiscard]] bool holds(Id outer, Id inner) const;
+    };
+
+}// namespace threepp::ui
+
+#endif//THREEPP_UI_LIST_HPP

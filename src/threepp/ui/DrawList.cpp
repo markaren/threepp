@@ -376,6 +376,16 @@ void DrawList::rasterize(std::vector<unsigned char>& rgba, int outWidth, int out
                             c = mix(fill, fill2, clamp01((fy - p.uv[2]) / (p.uv[3] - p.uv[2]))) * cover;
                             break;
                         }
+                        case Primitive::Triangle: {
+                            const auto beyond = [&](float ax, float ay, float bx, float by) {
+                                const float ex = bx - ax, ey = by - ay;
+                                return ((fx - ax) * ey - (fy - ay) * ex) / std::max(std::sqrt(ex * ex + ey * ey), 1.0e-6f);
+                            };
+                            const float d = std::max({beyond(p.uv[0], p.uv[1], p.uv[2], p.uv[3]), beyond(p.uv[2], p.uv[3], p.radii[0], p.radii[1]),
+                                                      beyond(p.radii[0], p.radii[1], p.uv[0], p.uv[1])});
+                            c = fill * clamp01(0.5f - d);
+                            break;
+                        }
                         default: continue;
                     }
 
@@ -560,6 +570,27 @@ void Painter::arc(const Vector2& center, float radius, float thickness, float fr
     p.uv[0] = from;
     p.uv[1] = to;
     p.colors[0] = color(c);
+}
+
+void Painter::triangle(const Vector2& a, const Vector2& b, const Vector2& c, const Rgba& fill) {
+
+    const Vector2 p0 = a * scale_;
+    Vector2 p1 = b * scale_, p2 = c * scale_;
+    const float turn = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
+    if (std::abs(turn) < 1.0e-4f || fill.a <= 0.f) return;
+    if (turn < 0.f) std::swap(p1, p2);
+    const float x = std::min({p0.x, p1.x, p2.x}), y = std::min({p0.y, p1.y, p2.y});
+    const Rect px{x, y, std::max({p0.x, p1.x, p2.x}) - x, std::max({p0.y, p1.y, p2.y}) - y};
+    if (!visible(px, clips_.back().rect, 1.f)) return;
+
+    auto& p = push(Primitive::Triangle, px);
+    p.uv[0] = p0.x;
+    p.uv[1] = p0.y;
+    p.uv[2] = p1.x;
+    p.uv[3] = p1.y;
+    p.radii[0] = p2.x;
+    p.radii[1] = p2.y;
+    p.colors[0] = color(fill);
 }
 
 void Painter::area(const std::vector<Vector2>& points, float baseline, const Rgba& top, const Rgba& bottom) {

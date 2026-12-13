@@ -9,9 +9,13 @@
 #define THREEPP_UI_WIDGETS_HPP
 
 #include "threepp/objects/Plot.hpp"
+#include "threepp/math/Vector3.hpp"
+#include "threepp/ui/Binding.hpp"
 #include "threepp/ui/Element.hpp"
 #include "threepp/ui/Svg.hpp"
+#include "threepp/ui/TextInput.hpp"
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -19,19 +23,6 @@
 #include <vector>
 
 namespace threepp::ui {
-
-    template<class T>
-    struct Binding {
-
-        std::function<T()> read;
-        std::function<void(const T&)> write;
-
-        Binding() = default;
-        Binding(std::function<T()> read, std::function<void(const T&)> write)
-            : read(std::move(read)), write(std::move(write)) {}
-        explicit Binding(T& variable)
-            : read([&variable] { return variable; }), write([&variable](const T& value) { variable = value; }) {}
-    };
 
     // Text. Wraps to the width it gets, unless `white-space: nowrap`.
     class Label: public Element {
@@ -121,51 +112,36 @@ namespace threepp::ui {
     };
 
     // One line of text to type in. Type "input".
-    class TextField: public Element {
+    class TextField: public TextInput {
 
     public:
         explicit TextField(std::string text = "", std::string placeholder = "");
 
-        Element& setText(std::string text) override;
-        void setPlaceholder(std::string placeholder);
         TextField& bind(std::string& variable) { return bind(Binding(variable)); }
         TextField& bind(Binding<std::string> value);
         TextField& onChange(std::function<void(const std::string&)> handler);
         // Enter.
         TextField& onSubmit(std::function<void(const std::string&)> handler);
 
-        void selectAll();
-
         Size measure(float maxWidth) override;
-        float minContentWidth() override;
         void paint(Painter& painter, const Rect& content) override;
         void handle(InputEvent& event) override;
-        void update(float dt) override;
-        [[nodiscard]] bool takesText() const override { return true; }
 
     protected:
-        // The user's edit, before it is announced.
-        virtual void edited() {}
+        [[nodiscard]] size_t indexAt(const Vector2& position) const override;
 
     private:
-        std::string placeholder_;
-        Binding<std::string> bound_;
         std::function<void(const std::string&)> submit_;
-        size_t caret_{0}, mark_{0};// bytes; the selection lies between them
+        std::string before_;// when the keyboard came: Escape goes back to it
         float scrollX_{0.f};
-        float blink_{0.f};
 
-        void insert(const std::string& what);
-        void moveTo(size_t index, bool select);
-        [[nodiscard]] size_t indexAt(float x) const;
         [[nodiscard]] float xOf(size_t index) const;
         // Where the text starts, from the left of the content.
         [[nodiscard]] float origin(float contentWidth) const;
-        [[nodiscard]] size_t previous(size_t index, bool word) const;
-        [[nodiscard]] size_t next(size_t index, bool word) const;
     };
 
-    // A number to type in, or to step with the arrow keys.
+    // A number: dragged sideways to change it (with Shift ten times as fast, with Alt a
+    // tenth), clicked to type it, or stepped with the arrow keys.
     class NumberField: public TextField {
 
     public:
@@ -175,6 +151,8 @@ namespace threepp::ui {
         [[nodiscard]] double value() const { return value_; }
         void setValue(double value);
         void setRange(double min, double max);
+        // What a drag of one UI unit adds; half the step unless given.
+        void setDragSpeed(double perUnit) { speed_ = perUnit; }
         NumberField& bind(float& variable);
         NumberField& bind(double& variable);
         NumberField& bind(int& variable);
@@ -192,9 +170,37 @@ namespace threepp::ui {
         double min_{-std::numeric_limits<double>::infinity()}, max_{std::numeric_limits<double>::infinity()};
         int decimals_;
         Binding<double> number_;
+        std::optional<double> speed_;
+        bool fresh_{false}; // the press that comes now has brought the keyboard
+        bool armed_{false}, dragging_{false};
+        float pressedAt_{0.f};
+        double dragged_{0.0};
+        double valueBefore_{0.0};// when the keyboard came, for Escape
 
         void show();
         void choose(double value);
+    };
+
+    // Three numbers. Type "vector".
+    class VectorField: public Element {
+
+    public:
+        explicit VectorField(const Vector3& value = Vector3(), double step = 0.1);
+
+        [[nodiscard]] const Vector3& value() const { return value_; }
+        void setValue(const Vector3& value);
+        VectorField& bind(Vector3& variable);
+        VectorField& bind(Binding<Vector3> value);
+        VectorField& onChange(std::function<void(const Vector3&)> handler);
+        // 0, 1, 2: to give it a range, say.
+        [[nodiscard]] NumberField& field(int axis) const { return *fields_[axis]; }
+
+        void update(float dt) override;
+
+    private:
+        Vector3 value_;
+        Binding<Vector3> bound_;
+        std::array<NumberField*, 3> fields_{};
     };
 
     // One of several, from a menu.
@@ -373,6 +379,9 @@ namespace threepp::ui {
         Slider& slider(const std::string& name, float value, float min, float max, std::function<void(float)> onChange, float step = 0.f);
         NumberField& number(const std::string& name, float& variable, double step = 0.1);
         NumberField& number(const std::string& name, int& variable);
+        // X, Y and Z next to each other.
+        VectorField& vector(const std::string& name, Vector3& variable, double step = 0.1);
+        VectorField& vector(const std::string& name, Binding<Vector3> value, double step = 0.1);
         Checkbox& checkbox(const std::string& name, bool& variable);
         Checkbox& checkbox(const std::string& name, bool value, std::function<void(bool)> onChange);
         Select& select(const std::string& name, int& variable, std::vector<std::string> options);
@@ -449,6 +458,13 @@ namespace threepp::ui {
 
         // Adds a page and returns it to be filled.
         Fields& addPage(const std::string& name);
+        // The same with a cross on its tab. `onClose` hears of the press and says
+        // whether the page goes: not yet, if there is something to ask first.
+        Fields& addPage(const std::string& name, std::function<bool()> onClose);
+        void removePage(const Element& page);
+        void setPageName(const Element& page, const std::string& name);
+        [[nodiscard]] int indexOf(const Element& page) const;
+        [[nodiscard]] int count() const;
         void select(int index);
         [[nodiscard]] int selected() const { return selected_; }
         Tabs& onChange(std::function<void(int)> handler);
@@ -458,6 +474,8 @@ namespace threepp::ui {
         Element* bar_;
         Element* pages_;
         int selected_{-1};
+
+        [[nodiscard]] Element* pageOf(const Element& tab) const;
     };
 
     // A number with that many decimals; below 0, as many as it needs, up to 6.

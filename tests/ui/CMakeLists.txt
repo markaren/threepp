@@ -1,1 +1,2 @@
 add_test_executable(Ui_test)
+add_test_executable(UiParts_test)

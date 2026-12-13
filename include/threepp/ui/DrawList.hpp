@@ -88,8 +88,9 @@ namespace threepp::ui {
             Image = 3, // the command's texture, rounded, uv.xy to uv.zw across it
             Line = 4,  // round-capped segment from uv.xy to uv.zw
             Arc = 5,   // ring sector, angles uv.x to uv.y, clockwise from +x
-            Area = 6   // under a segment whose ends are at heights uv.x and uv.y;
+            Area = 6,  // under a segment whose ends are at heights uv.x and uv.y;
                        // the two fills are met at heights uv.z and uv.w
+            Triangle = 7// uv.xy, uv.zw and radii.xy, clockwise as seen
         };
 
         float rect[4]{};  // x, y, w, h
@@ -151,6 +152,7 @@ namespace threepp::ui {
         void polyline(const std::vector<Vector2>& points, float thickness, const Rgba& color);
         // Ring sector about `center`; angles in radians, clockwise from +x.
         void arc(const Vector2& center, float radius, float thickness, float from, float to, const Rgba& color);
+        void triangle(const Vector2& a, const Vector2& b, const Vector2& c, const Rgba& color);
         // Fills from a polyline (x ascending) down to `baseline`.
         void area(const std::vector<Vector2>& points, float baseline, const Rgba& top, const Rgba& bottom);
         // One line of UTF-8 text from `x`, its baseline at `baseline`. Returns

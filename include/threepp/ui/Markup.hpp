@@ -15,7 +15,7 @@
 //   plot (title, xlabel, ylabel, window) sparkline
 //   svg, with the picture in it; img shows a file of that kind too
 //   input   type = text (default), number, checkbox, range, color
-//   select with option children
+//   select with option children             textarea (code: for a program)
 //
 // and the attributes id, class, style, title (a tooltip; of a panel or section
 // its heading), hidden, disabled, value, min, max, step, checked, placeholder, src.

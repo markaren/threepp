@@ -98,6 +98,7 @@ void Element::insert(size_t index, std::shared_ptr<Element> child) {
 
 void Element::remove() {
 
+    if (document_) document_->endEditIn(*this);// its ancestors still hear of it
     if (!parent_) return;
     Element* from = parent_;
     const auto it = std::ranges::find_if(from->children_, [this](const auto& c) { return c.get() == this; });
@@ -111,6 +112,7 @@ void Element::remove() {
 }
 
 void Element::clear() {
+    if (document_ && !children_.empty()) document_->endEditIn(*this);
     const auto gone = std::move(children_);
     children_.clear();
     for (const auto& child : gone) {
@@ -296,6 +298,42 @@ void Element::send(InputEvent& event) {
     }
 }
 
+void Element::beginEdit() {
+    if (document_) document_->beginEdit(*this);
+}
+
+void Element::endEdit() {
+    if (document_) document_->endEditIn(*this);
+}
+
+Element& Element::onEdit(std::function<void()> begin, std::function<void()> end) {
+    on(InputEvent::Type::EditBegin, [begin = std::move(begin)](InputEvent&) { if (begin) begin(); });
+    on(InputEvent::Type::EditEnd, [end = std::move(end)](InputEvent&) { if (end) end(); });
+    return *this;
+}
+
+Element& Element::setContextMenu(std::function<void(Menu&)> fill) {
+    if (contextMenu_) off(contextMenu_);
+    contextMenu_ = on(InputEvent::Type::PointerUp, [this, fill = std::move(fill)](InputEvent& event) {
+        if (event.button != 1 || event.handled || !document_ || !bounds().contains(event.position)) return;
+        event.handled = true;// the innermost has it
+        document_->openMenu(fill, event.position);
+    });
+    return *this;
+}
+
+Element& Element::setDraggable(std::function<std::optional<DragData>()> data) {
+    if (!dragging_) dragging_ = std::make_unique<Dragging>();
+    dragging_->data = std::move(data);
+    return *this;
+}
+
+Element& Element::onDrop(std::string kind, std::function<void(const DragData&)> drop, std::function<bool(const DragData&)> accepts) {
+    if (!dragging_) dragging_ = std::make_unique<Dragging>();
+    dragging_->targets.push_back({std::move(kind), std::move(drop), std::move(accepts)});
+    return *this;
+}
+
 void Element::changed() {
     InputEvent event{InputEvent::Type::Change};
     send(event);
@@ -311,7 +349,7 @@ bool Element::stopsPointer() const {
         case PointerEvents::All: return true;
         case PointerEvents::Auto: break;
     }
-    if (focusable_ || !tooltip_.empty()) return true;
+    if (focusable_ || dragging_ || !tooltip_.empty()) return true;
     const auto& looks = style_.looks;
     if (looks.background.a > 0.f || (style_.gradient && looks.background2.a > 0.f)) return true;
     const auto& border = style_.layout.border;

@@ -246,6 +246,211 @@ def test_a_divider_and_a_resizable_panel():
     assert panel.bounds[0] == pytest.approx(210) and panel.bounds[2] == pytest.approx(185)
 
 
+def settle(ui, n=4):
+    for _ in range(n):
+        ui.update(0.0)
+
+
+def menu_item(ui, text):
+    return next(c for c in ui.popup.children if c.text == text)
+
+
+def test_menus_are_filled_when_they_open():
+    ui = tp.ui.Document(600, 400)
+    v, chosen = Vehicle(), []
+    bar = ui.add(tp.ui.MenuBar())
+
+    def fill(menu):
+        menu.item("Open", lambda: chosen.append("open"), "Ctrl+O")
+        menu.separator()
+        menu.check("Lights", v, "lights")
+        menu.submenu("More", lambda more: more.item("Deep", lambda: chosen.append("deep")))
+        menu.item("Not now", disabled=True)
+
+    title = bar.menu("File", fill)
+    settle(ui)
+    ui.click(*center(title))
+    settle(ui)
+    assert isinstance(ui.popup, tp.ui.Menu) and ui.wants_keyboard
+    ui.click(*center(menu_item(ui, "Lights")))
+    assert v.lights is True and ui.popup is None
+    ui.click(*center(title))
+    settle(ui)
+    ui.click(*center(menu_item(ui, "More")))
+    settle(ui)
+    ui.click(*center(menu_item(ui, "Deep")))
+    assert chosen == ["deep"] and ui.popup is None
+
+    ui.open_menu(lambda menu: menu.item("Here", lambda: chosen.append("here")), at=(300, 200))
+    settle(ui)
+    assert ui.popup.bounds[:2] == (300, 200)
+    ui.close_popup()
+    box = ui.add(tp.ui.Element()).set_style("height: 100px; background: black")
+    box.set_context_menu(lambda menu: menu.item("Of the box"))
+    settle(ui)
+    ui.pointer_move(*center(box))
+    ui.pointer_down(1)
+    ui.pointer_up(1)
+    assert [c.text for c in ui.popup.children] == ["Of the box"]
+
+
+def test_a_dialog_is_answered():
+    ui = tp.ui.Document(600, 400)
+    answers = []
+    d = ui.open_dialog("Save as")
+    name = d.text_field("Name", "scene")
+    d.action("Save", lambda: answers.append(name.text), primary=True)
+    d.on_cancel(lambda: answers.append(None))
+    settle(ui)
+    assert ui.dialog is d and name.focused
+    name.select_all()
+    ui.type_text("other")
+    ui.press_key("ENTER")
+    assert answers == ["other"] and ui.dialog is None
+    ui.open_dialog("Again").on_cancel(lambda: answers.append(None))
+    settle(ui)
+    ui.press_key("ESCAPE")
+    assert answers == ["other", None]
+
+
+def test_an_edit_has_a_beginning_and_an_end():
+    ui = tp.ui.Document(400, 600)
+    mesh = tp.Group()
+    mesh.position.set(1, 2, 3)
+    panel = ui.add(tp.ui.Panel("Inspector"))
+    steps = []
+    panel.on_edit(lambda: steps.append(("begin", mesh.position.x)), lambda: steps.append(("end", mesh.position.x)))
+    field = panel.vector("Position", mesh, "position", step=1)
+    turn = panel.vector("Rotation", mesh, "rotation", degrees=True)
+    settle(ui)
+    x, y = center(field.field(0))
+    ui.pointer_move(x, y)
+    ui.pointer_down()
+    for i in range(1, 25):
+        ui.pointer_move(x + i, y)
+    ui.pointer_up()
+    settle(ui)
+    assert len(steps) == 2 and steps[0] == ("begin", 1.0) and steps[1][1] == mesh.position.x > 5
+    ui.click(*center(turn.field(1)))
+    ui.type_text("90")
+    assert mesh.rotation.y == pytest.approx(np.pi / 2)
+    assert (mesh.position.y, mesh.position.z) == (2, 3)
+
+
+class Node:
+    def __init__(self, name, *children):
+        self.name, self.children = name, list(children)
+
+
+def test_a_tree_of_python_objects():
+    ui = tp.ui.Document(300, 400)
+    arm = Node("arm", Node("hand"))
+    roots = [Node("robot", Node("base"), arm), Node("floor")]
+    tree = ui.add(tp.ui.Tree(lambda n: roots if n is None else n.children, lambda n: {"text": n.name, "note": str(len(n.children))}))
+    tree.set_style("height: 400px")
+    heard = []
+    tree.on_select(lambda n: heard.append(n.name))
+    tree.on_rename(lambda n, name: setattr(n, "name", name))
+
+    def move(node, onto):
+        for holder in (roots, *(n.children for n in (roots[0], arm, *roots))):
+            if node in holder:
+                holder.remove(node)
+        (roots if onto is None else onto.children).append(node)
+
+    tree.set_movable(move)
+    tree.set_open_levels(3)
+    settle(ui)
+    names = lambda: [tree.row(i).children[-2].text for i in range(tree.count)]
+    assert names() == ["robot", "base", "arm", "hand", "floor"]
+    ui.click(*center(tree.row(2)))
+    assert tree.selected is arm and heard == ["arm"]
+    ui.press_key("F2")
+    settle(ui)
+    ui.type_text("limb")
+    ui.press_key("ENTER")
+    settle(ui)
+    assert arm.name == "limb" and names()[2] == "limb"
+
+    floor = roots[1]
+    ui.pointer_move(*center(tree.row(4)))
+    ui.pointer_down()
+    ui.pointer_move(100, 60)
+    ui.pointer_move(*center(tree.row(2)))
+    ui.update()
+    assert ui.dragging
+    ui.pointer_up()
+    settle(ui)
+    assert arm.children[-1] is floor and len(roots) == 1
+
+    slot = ui.add(tp.ui.Element()).set_style("position: absolute; left: 0; top: 0; width: 50px; height: 20px; background: black")
+    got = []
+    slot.on_drop("node", got.append)
+    settle(ui)
+    ui.pointer_move(*center(tree.row(4)))
+    ui.pointer_down()
+    ui.pointer_move(100, 30)
+    ui.pointer_move(20, 10)
+    ui.pointer_up()
+    assert got == [floor]
+    tree.selected = None
+    assert tree.selected is None
+
+    # What is gone from the tree is let go of.
+    gone = weakref.ref(roots[0].children[0])
+    del roots[0].children[0]
+    got.clear()
+    settle(ui, 8)
+    gc.collect()
+    assert gone() is None
+
+
+def test_a_list_and_a_page_of_text():
+    ui = tp.ui.Document(400, 300)
+    lines = [f"line {i}" for i in range(10000)]
+    made = []
+
+    def fill(i, row):
+        made.append(i)
+        row.add(tp.ui.Label(lines[i]))
+
+    rows = ui.add(tp.ui.List(len(lines), fill)).set_style("height: 120px")
+    page = ui.add(tp.ui.TextArea("def f():", code=True)).set_style("height: 120px")
+    settle(ui)
+    assert len(made) < 40
+    rows.scroll_to_row(9999)
+    settle(ui)
+    assert rows.row(9999).children[0].text == "line 9999" and len(made) < 80
+
+    page.focus()
+    ui.press_key("END")
+    ui.press_key("ENTER")
+    ui.type_text("return 1")
+    assert page.text == "def f():\n    return 1" and (page.line, page.column) == (1, 12)
+    page.undo()
+    assert page.text != "def f():\n    return 1"
+
+
+def test_dragged_from_one_to_another():
+    ui = tp.ui.Document(400, 100)
+    source = ui.add(tp.ui.Label("wood")).set_style("position: absolute; left: 0; top: 0; width: 80px; height: 20px")
+    source.set_draggable(lambda: ("image", {"file": "wood.png"}, "wood"))
+    target = ui.add(tp.ui.Element()).set_style("position: absolute; left: 200px; top: 0; width: 80px; height: 80px")
+    got, scene = [], []
+    target.on_drop("image", got.append, accepts=lambda v: v["file"].endswith(".png"))
+    ui.on_drop_in_scene(lambda kind, value: scene.append(kind))
+    settle(ui)
+    for to in ((240, 40), (240, 95)):
+        ui.pointer_move(10, 10)
+        ui.pointer_down()
+        ui.pointer_move(40, 10)
+        ui.pointer_move(*to)
+        ui.pointer_up()
+    assert got == [{"file": "wood.png"}] and scene == ["image"]
+    ui.pointer_move(240, 40)
+    assert ui.drop("image", {"file": "b.png"}) and not ui.drop("image", {"file": "b.obj"})
+
+
 def test_a_surface_has_its_texture_drawn():
     screen = tp.ui.Surface(100, 50, density=1)
     screen.set_background("#102030")

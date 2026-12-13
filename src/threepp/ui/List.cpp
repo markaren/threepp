@@ -1,0 +1,431 @@
+
+#include "threepp/ui/List.hpp"
+
+#include "threepp/ui/Document.hpp"
+#include "threepp/ui/Menu.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+using namespace threepp;
+using namespace threepp::ui;
+
+namespace {
+
+    constexpr size_t kMore = 4;       // rows above and below those that are seen
+    constexpr float kOpensAfter = 0.6f;// seconds something is held over a closed branch
+
+    std::string px(float v) { return std::to_string(v) + "px"; }
+
+}// namespace
+
+// ---- List ------------------------------------------------------------------------------------
+
+List::List(size_t count, Fill fill): List("list", count, std::move(fill)) {}
+
+List::List(std::string type, size_t count, Fill fill): Element(std::move(type)), count_(count), fill_(std::move(fill)) {
+    before_ = &add<Element>("space");
+    after_ = &add<Element>("space");
+}
+
+void List::setCount(size_t count) {
+    if (count == count_) return;
+    count_ = count;
+    markForLayout();
+}
+
+void List::setFill(Fill fill) {
+    fill_ = std::move(fill);
+    stale_ = true;
+}
+
+void List::setRowHeight(float height) {
+    rowHeight_ = std::max(1.f, height);
+    stale_ = true;
+}
+
+void List::refresh() { stale_ = true; }
+
+void List::scrollToRow(size_t index) {
+    wanted_ = index;
+    tries_ = 3;
+}
+
+Element* List::row(size_t index) const {
+    return index >= first_ && index < first_ + rows_.size() ? rows_[index - first_] : nullptr;
+}
+
+size_t List::rowAt(const Element* element) const {
+    while (element && element->parent() != this) element = element->parent();
+    const auto it = std::ranges::find(rows_, element);
+    return !element || it == rows_.end() ? count_ : first_ + static_cast<size_t>(it - rows_.begin());
+}
+
+void List::sync() {
+
+    if (const float room = contentBox().h; wanted_ && count_ > 0 && room > 0.f) {
+        const float top = static_cast<float>(std::min(*wanted_, count_ - 1)) * rowHeight_;
+        const float to = std::clamp(scrollOffset(), std::max(0.f, top + rowHeight_ - room), top);
+        if (to != scrollOffset()) scrollTo(to);
+        // Rows that are new have not been laid out, so it cannot go that far yet.
+        if (std::abs(scrollOffset() - to) < 1.f || --tries_ <= 0) wanted_.reset();
+        else markForLayout();
+    }
+
+    // Before it has been laid out, its height is a guess.
+    const float height = contentBox().h > 0.f ? contentBox().h : 600.f;
+    const float offset = std::min(scrollOffset(), std::max(0.f, static_cast<float>(count_) * rowHeight_ - height));
+    const auto top = static_cast<size_t>(offset / rowHeight_);
+    const size_t first = std::min(top > kMore ? top - kMore : 0, count_);
+    const size_t last = std::min(count_, top + static_cast<size_t>(std::ceil(height / rowHeight_)) + 1 + kMore);
+
+    if (stale_ || first >= first_ + rows_.size() || last <= first_) {
+        stale_ = false;
+        for (Element* r : rows_) r->remove();
+        rows_.clear();
+        first_ = first;
+    }
+    while (!rows_.empty() && first_ < first) {
+        rows_.front()->remove();
+        rows_.erase(rows_.begin());
+        ++first_;
+    }
+    while (!rows_.empty() && first_ + rows_.size() > last) {
+        rows_.back()->remove();
+        rows_.pop_back();
+    }
+    const auto make = [&](size_t index, size_t at) {
+        auto row = std::make_shared<Element>("entry");
+        row->setStyle("height", px(rowHeight_));
+        Element* r = row.get();
+        insert(1 + at, std::move(row));
+        rows_.insert(rows_.begin() + static_cast<std::ptrdiff_t>(at), r);
+        if (fill_) fill_(index, *r);
+    };
+    while (first_ > first) {
+        --first_;
+        make(first_, 0);
+    }
+    while (first_ + rows_.size() < last) make(first_ + rows_.size(), rows_.size());
+
+    before_->setStyle("height", px(static_cast<float>(first_) * rowHeight_));
+    after_->setStyle("height", px(static_cast<float>(count_ - first_ - rows_.size()) * rowHeight_));
+}
+
+void List::update(float) {
+
+    const float all = static_cast<float>(count_) * rowHeight_, room = contentBox().h;
+    if (following_ && room > 0.f) {
+        if (scrollOffset() < lastOffset_ - 0.5f) atEnd_ = false;// the user has gone up
+        if (scrollOffset() + room >= all - 1.f) atEnd_ = true;
+        // Not if it is there: the user's scrolling may just be beginning.
+        if (const float end = std::max(0.f, all - room); atEnd_ && scrollOffset() < end - 0.5f) scrollTo(end);
+        lastOffset_ = scrollOffset();
+    }
+    sync();
+}
+
+// ---- Tree ------------------------------------------------------------------------------------
+
+namespace {
+
+    // The arrow in front of what can be opened.
+    class Fold: public Element {
+    public:
+        Fold(bool branch, bool open): Element("fold"), branch_(branch), open_(open) {}
+        Size measure(float) override { return {12.f, 12.f}; }
+        void paint(Painter& painter, const Rect& c) override {
+            if (!branch_) return;
+            const Vector2 m = c.center();
+            const Rgba ink = style().looks.color.faded(0.75f);
+            if (open_) painter.polyline({{m.x - 3.5f, m.y - 2.f}, {m.x, m.y + 2.f}, {m.x + 3.5f, m.y - 2.f}}, 1.5f, ink);
+            else painter.polyline({{m.x - 2.f, m.y - 3.5f}, {m.x + 2.f, m.y}, {m.x - 2.f, m.y + 3.5f}}, 1.5f, ink);
+        }
+
+    private:
+        bool branch_, open_;
+    };
+
+    bool within(const Element* element, const Element* ancestor) {
+        for (; element; element = element->parent()) {
+            if (element == ancestor) return true;
+        }
+        return false;
+    }
+
+}// namespace
+
+Tree::Tree(): List("tree", 0, {}) {
+    setFocusable(true);
+    // A new row may have the address of one that is gone.
+    setFill([this](size_t, Element& row) { shown_.erase(&row); });
+}
+
+Tree& Tree::setChildren(std::function<std::vector<Id>(Id)> children) {
+    children_ = std::move(children);
+    asked_ = false;
+    return *this;
+}
+
+Tree& Tree::setRow(std::function<void(Id, Row&)> row) {
+    describe_ = std::move(row);
+    asked_ = false;
+    return *this;
+}
+
+void Tree::refresh() { asked_ = false; }
+
+void Tree::list(const std::vector<Id>& ids, int depth) {
+    for (const Id id : ids) {
+        const auto below = children_(id);
+        const bool branch = !below.empty();
+        const auto known = open_.find(id);
+        const bool open = branch && (known != open_.end() ? known->second : depth + 1 < levels_);
+        nodes_.push_back({id, depth, branch, open});
+        if (open) list(below, depth + 1);
+    }
+}
+
+void Tree::ask() {
+    nodes_.clear();
+    if (children_) list(children_(0), 0);
+    setCount(nodes_.size());
+    asked_ = true;
+}
+
+size_t Tree::indexOf(Id id) const {
+    const auto it = std::ranges::find(nodes_, id, &Node::id);
+    return static_cast<size_t>(it - nodes_.begin());
+}
+
+Tree::Id Tree::idAt(const Element* element) const {
+    const size_t index = rowAt(element);
+    return index < nodes_.size() ? nodes_[index].id : 0;
+}
+
+Tree::Id Tree::idAtPointer() const { return document() ? idAt(document()->elementAt(document()->pointer())) : 0; }
+
+bool Tree::holds(Id outer, Id inner) const {
+    if (outer == inner) return true;
+    for (const Id id : children_(outer)) {
+        if (holds(id, inner)) return true;
+    }
+    return false;
+}
+
+void Tree::fill(Element& row, const Shown& what) {
+
+    row.clear();
+    row.setStyle("padding-left", px(6.f + 14.f * static_cast<float>(what.node.depth)));
+    auto& fold = row.add<Fold>(what.node.branch, what.node.open);
+    if (what.node.branch) {
+        fold.on(InputEvent::Type::PointerDown, [this, id = what.node.id, open = what.node.open](InputEvent& event) {
+            if (event.button != 0) return;
+            event.stopPropagation();
+            setOpen(id, !open);
+        });
+        // Nor is it a click on the row.
+        fold.on(InputEvent::Type::Click, [](InputEvent& event) { event.stopPropagation(); });
+        fold.on(InputEvent::Type::DoubleClick, [](InputEvent& event) { event.stopPropagation(); });
+    }
+    if (what.row.icon) row.add<ImageView>(what.row.icon).setStyle("width: 14px; height: 14px");
+    if (what.node.id == renaming_) {
+        auto& field = row.add<TextField>(what.row.text);
+        field.addClass("ui-rename");
+        const auto done = [this, &field, id = what.node.id](bool keep, bool byKey) {
+            if (renaming_ != id) return;
+            renaming_ = 0;
+            const std::string text = field.text();
+            if (byKey && document()) document()->focus(this);
+            if (keep && renamed_ && !text.empty()) renamed_(id, text);
+        };
+        field.on(InputEvent::Type::KeyDown, [done](InputEvent& event) {
+            if (event.key != Key::ENTER && event.key != Key::ESCAPE) return;
+            event.stopPropagation();
+            event.handled = true;
+            done(event.key == Key::ENTER, true);
+        });
+        field.on(InputEvent::Type::Blur, [done](InputEvent&) { done(true, false); });
+        field.on(InputEvent::Type::Click, [](InputEvent& event) { event.stopPropagation(); });
+        field.on(InputEvent::Type::DoubleClick, [](InputEvent& event) { event.stopPropagation(); });
+        field.focus();
+        field.selectAll();
+    } else {
+        row.add<Label>(what.row.text).addClass("ui-label");
+    }
+    if (!what.row.note.empty()) row.add<Label>(what.row.note).addClass("ui-note");
+    row.setTooltip(what.row.tooltip);
+}
+
+void Tree::update(float dt) {
+
+    if (live_ || !asked_) ask();
+    sync();
+
+    // Rows that are gone, and those that should look otherwise.
+    std::erase_if(shown_, [&](const auto& entry) { return rowAt(entry.first) >= count(); });
+    for (size_t i = firstShown(); i < firstShown() + shownCount() && i < nodes_.size(); ++i) {
+        Element& element = *row(i);
+        Shown now{nodes_[i], {}};
+        if (describe_) describe_(now.node.id, now.row);
+        const bool selected = now.node.id == selected_ || now.row.selected;
+        element.setClass("ui-selected", selected);
+        const auto it = shown_.find(&element);
+        const bool typing = now.node.id == renaming_;
+        const bool typed = it != shown_.end() && element.hasClass("ui-renaming");
+        if (it != shown_.end() && it->second == now && typing == typed) continue;
+        if (typing && typed && it->second.node == now.node) continue;// not under the caret
+        if (it != shown_.end() && !it->second.row.className.empty()) element.removeClass(it->second.row.className);
+        if (!now.row.className.empty()) element.addClass(now.row.className);
+        element.setClass("ui-renaming", typing);
+        fill(element, now);
+        shown_[&element] = std::move(now);
+    }
+
+    // Something held over a closed branch opens it.
+    const Id over = document() && document()->dragged() ? idAtPointer() : 0;
+    overFor_ = over && over == over_ ? overFor_ + dt : 0.f;
+    over_ = over;
+    if (overFor_ > kOpensAfter) {
+        const size_t i = indexOf(over);
+        if (i < nodes_.size() && nodes_[i].branch && !nodes_[i].open) setOpen(over, true);
+        overFor_ = 0.f;
+    }
+}
+
+void Tree::setSelected(Id id) { selected_ = id; }
+
+Tree& Tree::onSelect(std::function<void(Id)> handler) {
+    select_ = std::move(handler);
+    return *this;
+}
+
+Tree& Tree::onActivate(std::function<void(Id)> handler) {
+    activate_ = std::move(handler);
+    return *this;
+}
+
+bool Tree::isOpen(Id id) const {
+    const size_t i = indexOf(id);
+    return i < nodes_.size() && nodes_[i].open;
+}
+
+void Tree::setOpen(Id id, bool open) {
+    open_[id] = open;
+    asked_ = false;
+}
+
+bool Tree::reveal(Id id) {
+
+    if (!children_) return false;
+    // The way down to it.
+    std::vector<Id> path;
+    const std::function<bool(Id)> look = [&](Id parent) {
+        for (const Id child : children_(parent)) {
+            if (child == id) return true;
+            path.push_back(child);
+            if (look(child)) return true;
+            path.pop_back();
+        }
+        return false;
+    };
+    if (!look(0)) return false;
+    for (const Id up : path) open_[up] = true;
+    ask();
+    sync();
+    scrollToRow(indexOf(id));
+    return true;
+}
+
+Tree& Tree::onRename(std::function<void(Id, const std::string&)> handler) {
+    renamed_ = std::move(handler);
+    return *this;
+}
+
+void Tree::rename(Id id) {
+    if (renamed_ && reveal(id)) renaming_ = id;
+}
+
+Tree& Tree::setMenu(std::function<void(Id, Menu&)> fill) {
+    menu_ = std::move(fill);
+    setContextMenu([this](Menu& menu) {
+        if (menu_) menu_(idAtPointer(), menu);
+    });
+    return *this;
+}
+
+Tree& Tree::setMovable(std::function<void(Id, Id)> move, std::function<bool(Id, Id)> accepts, std::string kind) {
+
+    setDraggable([this, kind]() -> std::optional<DragData> {
+        if (!pressed_ || renaming_) return std::nullopt;
+        Row row;
+        if (describe_) describe_(pressed_, row);
+        return DragData{kind, pressed_, row.text};
+    });
+    onDrop(
+            kind, [this, move](const DragData& data) { move(std::any_cast<Id>(data.value), idAtPointer()); },
+            [this, accepts](const DragData& data) {
+                const auto* what = std::any_cast<Id>(&data.value);
+                const Id onto = idAtPointer();
+                if (!what || (onto && holds(*what, onto))) return false;
+                return !accepts || accepts(*what, onto);
+            });
+    return *this;
+}
+
+Element* Tree::dropMark() {
+    const size_t index = document() ? rowAt(document()->elementAt(document()->pointer())) : count();
+    Element* at = index < nodes_.size() ? row(index) : nullptr;
+    return at ? at : this;
+}
+
+void Tree::choose(size_t index) {
+    if (index >= nodes_.size()) return;
+    const Id id = nodes_[index].id;
+    scrollToRow(index);
+    if (id == selected_) return;
+    selected_ = id;
+    if (select_) select_(id);
+}
+
+void Tree::handle(InputEvent& event) {
+
+    switch (event.type) {
+        case InputEvent::Type::PointerDown:
+            // On the press, so that what is dragged or has its menu opened is selected.
+            pressed_ = idAt(event.target);
+            choose(rowAt(event.target));
+            break;
+        case InputEvent::Type::DoubleClick:
+            if (const Id id = idAt(event.target)) {
+                if (activate_) activate_(id);
+                else setOpen(id, !isOpen(id));
+            }
+            break;
+        case InputEvent::Type::KeyDown: {
+            if (event.target != this || nodes_.empty()) break;
+            const size_t at = indexOf(selected_);
+            const bool any = at < nodes_.size();
+            event.handled = true;
+            if (event.key == Key::DOWN) choose(any ? std::min(at + 1, nodes_.size() - 1) : 0);
+            else if (event.key == Key::UP) choose(any && at > 0 ? at - 1 : 0);
+            else if (event.key == Key::HOME) choose(0);
+            else if (event.key == Key::END) choose(nodes_.size() - 1);
+            else if (event.key == Key::RIGHT && any) {
+                if (nodes_[at].branch && !nodes_[at].open) setOpen(selected_, true);
+                else if (nodes_[at].open) choose(at + 1);
+            } else if (event.key == Key::LEFT && any) {
+                if (nodes_[at].open) setOpen(selected_, false);
+                else {
+                    size_t up = at;
+                    while (up > 0 && nodes_[up].depth >= nodes_[at].depth) --up;
+                    if (nodes_[up].depth < nodes_[at].depth) choose(up);
+                }
+            } else if (event.key == Key::ENTER && any && activate_) activate_(selected_);
+            else if (event.key == Key::F2 && any && renamed_) rename(selected_);
+            else event.handled = false;
+            break;
+        }
+        default: break;
+    }
+}
