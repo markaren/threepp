@@ -8,10 +8,12 @@
 #ifndef THREEPP_UI_WIDGETS_HPP
 #define THREEPP_UI_WIDGETS_HPP
 
+#include "threepp/objects/Plot.hpp"
 #include "threepp/ui/Element.hpp"
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -282,15 +284,47 @@ namespace threepp::ui {
         std::shared_ptr<Texture> texture_;
     };
 
-    // The last values of a signal, as a line.
+    // threepp's Plot as part of an interface: axes, ticks, a legend and any number
+    // of series, laid out for whatever size the element gets, in the colours and
+    // the font of its style. Samples go to its series, as they do there:
+    //
+    //   auto& plot = panel.plot({.title = "Tool speed", .yLabel = "mm/s", .window = 10});
+    //   auto speed = plot.addSeries("speed");
+    //   ...
+    //   speed->add(time, value);
     class Plot: public Element {
 
     public:
-        explicit Plot(size_t capacity = 120);
+        using Options = threepp::Plot::Options;
+        using Series = threepp::Plot::Series;
+
+        explicit Plot(const Options& options = {});
+        // Shows a plot there is already, one in a PlotOverlay say, here as well.
+        explicit Plot(std::shared_ptr<threepp::Plot> plot);
+
+        std::shared_ptr<Series> addSeries(const std::string& name = {}, const std::optional<Color>& color = {});
+        // For its limits and the rest.
+        [[nodiscard]] const std::shared_ptr<threepp::Plot>& plot() const { return plot_; }
+
+        Size measure(float maxWidth) override;
+        void paint(Painter& painter, const Rect& content) override;
+        void update(float dt) override;
+
+    private:
+        std::shared_ptr<threepp::Plot> plot_;
+        size_t shown_{0};
+    };
+
+    // The last values of a signal as a bare line: its shape, where there is no
+    // room for a Plot.
+    class Sparkline: public Element {
+
+    public:
+        explicit Sparkline(size_t capacity = 120);
 
         void push(float value);
         void setValues(std::vector<float> values);
-        // Without a range the plot fits itself to what it shows.
+        // Without a range it fits itself to what it shows.
         void setRange(float min, float max);
 
         void paint(Painter& painter, const Rect& content) override;
@@ -342,7 +376,8 @@ namespace threepp::ui {
         Button& button(const std::string& name, std::function<void()> onClick);
         // A readout, asked for its text every frame.
         Label& value(const std::string& name, std::function<std::string()> text);
-        Plot& plot(const std::string& name, size_t capacity = 120);
+        Plot& plot(const Plot::Options& options = {});
+        Sparkline& sparkline(const std::string& name, size_t capacity = 120);
         Label& label(const std::string& text);
         Element& separator();
         // A heading that folds away what is under it.
@@ -366,6 +401,8 @@ namespace threepp::ui {
         Element& setText(std::string title) override;
         // Dragged by its title.
         Panel& setMovable(bool movable = true);
+        // Pulled larger and smaller by its left, right and lower edge.
+        Panel& setResizable(bool resizable = true);
         // Folded by a double click on its title.
         Panel& setCollapsible(bool collapsible = true);
         void setCollapsed(bool collapsed);
@@ -380,6 +417,8 @@ namespace threepp::ui {
         Element* body_;
         bool movable_{false}, collapsible_{false}, collapsed_{false}, moving_{false};
         Vector2 grab_;
+        std::vector<std::shared_ptr<Element>> grips_;
+        std::vector<Declaration> folded_;// the sizes it had, for when it unfolds
     };
 
     class Section: public Fields {

@@ -87,7 +87,15 @@ namespace {
         if (tag == "progress") return std::make_shared<Progress>(number(a, "value", 0.f) / number(a, "max", 1.f));
         if (tag == "switch") return std::make_shared<Switch>("", a.contains("checked"));
         if (tag == "checkbox") return std::make_shared<Checkbox>("", a.contains("checked"));
-        if (tag == "plot") return std::make_shared<Plot>(static_cast<size_t>(std::max(2.f, number(a, "capacity", 120.f))));
+        if (tag == "sparkline") return std::make_shared<Sparkline>(static_cast<size_t>(std::max(2.f, number(a, "capacity", 120.f))));
+        if (tag == "plot") {
+            ui::Plot::Options options;
+            options.title = text(a, "title");
+            options.xLabel = text(a, "xlabel");
+            options.yLabel = text(a, "ylabel");
+            options.window = number(a, "window", 0.f);
+            return std::make_shared<ui::Plot>(options);
+        }
         if (tag == "panel") return std::make_shared<Panel>(text(a, "title"));
         if (tag == "section") return std::make_shared<Section>(text(a, "title"), !a.contains("closed"));
         if (tag == "img") {
@@ -285,7 +293,7 @@ namespace {
             if (const auto id = text(a, "id"); !id.empty()) element->setId(id);
             element->addClass(text(a, "class"));
             element->setStyle(text(a, "style"));
-            if (tag != "panel" && tag != "section") element->setTooltip(text(a, "title"));
+            if (tag != "panel" && tag != "section" && tag != "plot") element->setTooltip(text(a, "title"));
             if (a.contains("disabled")) element->setDisabled(true);
             if (a.contains("hidden")) element->setVisible(false);
             if (a.contains("movable")) {

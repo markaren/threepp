@@ -35,6 +35,7 @@ namespace {
             case Cursor::Move: return Shape::Move;
             case Cursor::ResizeH: return Shape::ResizeHorizontal;
             case Cursor::ResizeV: return Shape::ResizeVertical;
+            case Cursor::ResizeNWSE: return Shape::ResizeNWSE;
             case Cursor::Crosshair: return Shape::Crosshair;
             default: return Shape::Arrow;
         }

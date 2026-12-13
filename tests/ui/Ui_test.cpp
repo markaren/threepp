@@ -609,7 +609,7 @@ TEST_CASE("a number field takes what is a number in range") {
     CHECK(gain == 2.5f);
     doc.text(U'x');
     CHECK(gain == 2.5f);
-    CHECK(field.hasClass("invalid"));
+    CHECK(field.hasClass("ui-invalid"));
     doc.key(Key::ENTER, true);
     CHECK(field.text() == "2.5");
     doc.key(Key::UP, true);
@@ -742,6 +742,281 @@ TEST_CASE("tabs, sections and panels fold") {
     click(doc, title);
     click(doc, title);
     CHECK(panel.collapsed());
+}
+
+// ---- Sizes the user gives ----------------------------------------------------------------
+
+namespace {
+
+    void drag(ui::Document& doc, const Vector2& from, const Vector2& to) {
+        doc.pointerMove(from);
+        doc.pointerDown();
+        doc.pointerMove({(from.x + to.x) * 0.5f, (from.y + to.y) * 0.5f});
+        doc.update(0.f);
+        doc.pointerMove(to);
+        doc.update(0.f);
+        doc.pointerUp();
+        doc.update(0.f);
+    }
+
+}// namespace
+
+TEST_CASE("a divider resizes what does not grow, down to its minimum") {
+
+    ui::Document doc(400, 300);
+    auto& row = box(doc.root(), "display: flex; flex: 1");
+    auto& side = box(row, "flex: 0 0 100px; min-width: 60px; background: black");
+    auto& divider = row.add<ui::Divider>();
+    auto& view = box(row, "flex: 1; min-width: 50px");
+    int changes = 0;
+    divider.onChange([&] { ++changes; });
+    doc.update(0.f);
+    doc.update(0.f);
+    checkBox(side, 0, 0, 100, 300);
+    checkBox(view, 101, 0, 299, 300);// the line takes one
+
+    drag(doc, divider.bounds().center(), {divider.bounds().center().x + 40, 100.f});
+    checkBox(side, 0, 0, 140, 300);
+    checkBox(view, 141, 0, 259, 300);
+    CHECK(changes > 0);
+
+    drag(doc, divider.bounds().center(), {5, 100});
+    CHECK(side.bounds().w == Approx(60));
+    drag(doc, divider.bounds().center(), {395, 100});
+    CHECK(view.bounds().w == Approx(50));
+
+    click(doc, divider.bounds().center());
+    click(doc, divider.bounds().center());
+    doc.update(0.f);
+    CHECK(side.bounds().w == Approx(100));
+}
+
+TEST_CASE("a divider between two that grow shares the room anew, and a resize keeps the shares") {
+
+    ui::Document doc(400, 301);
+    auto& column = box(doc.root(), "display: flex; flex-direction: column; flex: 1");
+    auto& a = box(column, "flex: 1");
+    auto& divider = column.add<ui::Divider>();
+    auto& b = box(column, "flex: 1");
+    doc.update(0.f);
+    doc.update(0.f);
+    checkBox(a, 0, 0, 400, 150);
+    drag(doc, divider.bounds().center(), {200.f, 100.5f});
+    checkBox(a, 0, 0, 400, 100);
+    checkBox(b, 0, 101, 400, 200);
+    doc.setSize(400, 601);
+    doc.update(0.f);
+    checkBox(a, 0, 0, 400, 200);
+    checkBox(b, 0, 201, 400, 400);
+}
+
+TEST_CASE("an application's class names are its own") {
+
+    const auto everything = [](const char* css) {
+        auto doc = std::make_unique<ui::Document>(1000.f, 600.f);
+        doc->addStyleSheet(css);
+        auto& dock = doc->add<ui::Dock>();
+        auto& a = dock.addPanel("A");
+        a.slider("Slider", 3.f, 0.f, 10.f, {});
+        a.checkbox("Checkbox", true, {});
+        a.section("Section").label("text");
+        a.body().add<ui::Switch>("Switch", true);
+        a.body().add<ui::Progress>(0.5f);
+        dock.addPanel("B", ui::Dock::Side::Right).body().add<ui::Tabs>().addPage("Page").label("text");
+        dock.addPanel("C", ui::Dock::Side::Bottom).setCollapsed(true);
+        dock.addPanel("D", ui::Dock::Side::None);
+        doc->update(0.f);
+        doc->update(0.f);
+        return doc;
+    };
+    const auto plain = everything("");
+    const auto styled = everything(".title, .body, .name, .control, .header, .bar, .pages, .box, .track, .knob, .fill, .thumb, .left, .right, .bottom, "
+                                   ".corner, .middle, .center, .collapsed, .upright { border: 7px solid red; height: 50px }");
+    const auto &a = plain->update(0.f).primitives, &b = styled->update(0.f).primitives;
+    REQUIRE(a.size() == b.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        REQUIRE(a[i].rect[0] == b[i].rect[0]);
+        REQUIRE(a[i].rect[1] == b[i].rect[1]);
+        REQUIRE(a[i].rect[3] == b[i].rect[3]);
+    }
+}
+
+TEST_CASE("a row fits a narrow side") {
+
+    ui::Document doc(200, 200);
+    auto& dock = doc.add<ui::Dock>();
+    dock.setSideSize(ui::Dock::Side::Left, 10);
+    auto& panel = dock.addPanel("Panel");
+    auto& slider = panel.slider("Axis 1", 3.f, 0.f, 10.f, {});
+    doc.update(0.f);
+    doc.update(0.f);
+    const auto& number = *slider.parent()->children().back();
+    CHECK(panel.bounds().w == Approx(180));
+    CHECK(slider.bounds().w >= 39);
+    CHECK(number.bounds().right() <= panel.bounds().right() - 11);
+}
+
+TEST_CASE("a panel is pulled by its edges and folds to its title all the same") {
+
+    ui::Document doc(400, 300);
+    auto& panel = doc.add<ui::Panel>("Panel");
+    panel.setStyle("left: 100px; top: 50px; width: 150px; height: 100px");
+    panel.setResizable().setCollapsible();
+    panel.label("text");
+    doc.update(0.f);
+    checkBox(panel, 100, 50, 150, 100);
+
+    drag(doc, {249, 149}, {289, 169});
+    checkBox(panel, 100, 50, 190, 120);
+    drag(doc, {101, 100}, {81, 100});// the left edge, the right one stays
+    checkBox(panel, 80, 50, 210, 120);
+    drag(doc, {289, 100}, {120, 100});
+    CHECK(panel.bounds().w == Approx(140));
+
+    panel.setCollapsed(true);
+    doc.update(0.f);
+    CHECK(panel.bounds().h < 45);
+    panel.setCollapsed(false);
+    doc.update(0.f);
+    CHECK(panel.bounds().h == Approx(120));
+}
+
+TEST_CASE("panels dock at the sides, and the view is what they leave") {
+
+    ui::Document doc(1000, 600);
+    auto& dock = doc.add<ui::Dock>();
+    doc.update(0.f);
+    doc.update(0.f);
+    checkBox(dock.center(), 0, 0, 1000, 600);
+    CHECK(doc.elementAt({500, 300}) == nullptr);
+
+    auto& a = dock.addPanel("A");
+    auto& b = dock.addPanel("B");
+    auto& c = dock.addPanel("C", ui::Dock::Side::Bottom);
+    for (auto* p : {&a, &b, &c}) p->label("text");
+    doc.update(0.f);
+    doc.update(0.f);
+    checkBox(dock.center(), 300, 0, 700, 400);// its borders lie on the panels
+    CHECK(a.bounds().w == Approx(300));
+    CHECK(b.bounds().y == Approx(a.bounds().bottom() + 1));
+    CHECK(b.bounds().bottom() == Approx(400));// the last one fills the side
+    checkBox(c, 0, 400, 1000, 200);
+    CHECK(doc.elementAt({500, 200}) == nullptr);
+
+    // Hidden, it takes its border with it; the side goes with its last panel.
+    c.setVisible(false);
+    doc.update(0.f);
+    doc.update(0.f);
+    checkBox(dock.center(), 300, 0, 700, 600);
+    a.setVisible(false);
+    doc.update(0.f);
+    CHECK(b.bounds().y == Approx(0));
+    b.setVisible(false);
+    doc.update(0.f);
+    doc.update(0.f);
+    checkBox(dock.center(), 0, 0, 1000, 600);
+}
+
+TEST_CASE("a panel is dragged out, across and back in between") {
+
+    using Side = ui::Dock::Side;
+    ui::Document doc(1000, 600);
+    auto& dock = doc.add<ui::Dock>();
+    auto& a = dock.addPanel("A");
+    auto& b = dock.addPanel("B");
+    auto& c = dock.addPanel("C");
+    float v = 1.f;
+    for (auto* p : {&a, &b, &c}) p->slider("Value", v, 0, 10);
+    doc.update(0.f);
+    doc.update(0.f);
+    const auto title = [](ui::Panel& p) { return Vector2(p.bounds().x + 40, p.bounds().y + 15); };
+
+    // A click is not a drag, and a double click folds.
+    click(doc, title(a));
+    CHECK(dock.sideOf(a) == Side::Left);
+
+    // Into the open: it floats where it was let go of.
+    drag(doc, title(a), {600, 300});
+    CHECK(dock.sideOf(a) == Side::None);
+    CHECK(a.bounds().x == Approx(560).margin(1));
+    CHECK(a.bounds().y == Approx(285).margin(1));
+    CHECK(a.bounds().h < 300);
+    CHECK(dock.panels(Side::Left) == std::vector<ui::Panel*>{&b, &c});
+    CHECK(b.bounds().y == Approx(0));
+
+    // To a side with nothing in it.
+    drag(doc, title(a), {990, 300});
+    CHECK(dock.sideOf(a) == Side::Right);
+    checkBox(a, 700, 0, 300, 600);
+    checkBox(dock.center(), 300, 0, 400, 600);
+
+    // Back between the other two: above the middle of the second.
+    drag(doc, title(a), {150.f, c.bounds().y + 20});
+    CHECK(dock.panels(Side::Left) == std::vector<ui::Panel*>{&b, &a, &c});
+    CHECK(dock.panels(Side::Right).empty());
+
+    // And to the top within its side.
+    drag(doc, title(a), {150, 3});
+    CHECK(dock.panels(Side::Left) == std::vector<ui::Panel*>{&a, &b, &c});
+    CHECK(v == 1.f);
+
+    // The controls still work, and the window may shrink under a floating one.
+    dock.undock(c, {700, 400});
+    doc.update(0.f);
+    CHECK(dock.sideOf(c) == Side::None);
+    doc.setSize(500, 300);
+    doc.update(0.f);
+    c.remove();
+    doc.update(0.f);
+    doc.update(0.f);
+}
+
+TEST_CASE("a plot in a panel is threepp's plot, laid out for the size it gets") {
+
+    ui::Document doc(600, 400);
+    auto& plot = doc.add<ui::Plot>(ui::Plot::Options{.title = "Speed", .xLabel = "time [s]", .yLabel = "speed [mm/s]", .window = 10});
+    plot.setStyle("position: absolute; left: 0; top: 0; width: 500px; height: 300px");
+    const auto wanted = plot.addSeries("wanted"), measured = plot.addSeries("measured");
+    for (int i = 0; i < 100; ++i) {
+        wanted->add(i * 0.1, 40);
+        measured->add(i * 0.1, 40 + std::sin(i * 0.3));
+    }
+    const auto glyphs = [&] {
+        const auto& list = doc.update(0.f);
+        size_t n = 0;
+        for (const auto& p : list.primitives) {
+            if (static_cast<int>(p.params[0]) != ui::Primitive::Glyph) continue;
+            ++n;
+            // Nothing is drawn outside the element.
+            REQUIRE(p.rect[0] + p.rect[2] <= 501.f);
+            REQUIRE(p.rect[1] + p.rect[3] <= 301.f);
+        }
+        return n;
+    };
+    const size_t large = glyphs();
+    CHECK(large > 40);// title, legend, axis labels and ticks
+    const auto version = doc.update(0.f).version;
+    CHECK(doc.update(0.f).version == version);
+    measured->add(10, 80);
+    CHECK(doc.update(0.f).version != version);
+    CHECK(plot.plot()->yLimits().second >= 80);
+
+    plot.setStyle("width: 220px; height: 120px");
+    CHECK(glyphs() < large);// fewer ticks
+    plot.setStyle("width: 15px; height: 10px");
+    glyphs();
+
+    // In a panel it can have all the room there is.
+    auto& panel = doc.add<ui::Panel>("Panel");
+    panel.setStyle("left: 0; top: 0; width: 400px; height: 390px; max-height: none");
+    auto& filling = panel.plot();
+    filling.setStyle("flex: 1");
+    doc.update(0.f);
+    CHECK(filling.bounds().bottom() == Approx(panel.bounds().bottom() - 13));
+
+    // One that is in the scene can be shown here as well.
+    auto& same = doc.add<ui::Plot>(plot.plot());
+    CHECK(same.plot()->series().size() == 2);
 }
 
 // ---- With the rest of threepp ----------------------------------------------------------

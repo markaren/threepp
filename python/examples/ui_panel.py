@@ -1,10 +1,11 @@
-"""threepp.ui: a panel of controls, a tag that follows an object, and a readout.
+"""threepp.ui: a panel of controls, a plot, a tag that follows an object, and a readout.
 
     python ui_panel.py                # interactive (--vulkan for the deferred renderer)
     python ui_panel.py --shot out.png
 
 The controls are bound to attributes: they show what the object has, every frame, and
-write what you choose. Dragging a slider does not turn the camera.
+write what you choose. Dragging a slider does not turn the camera. The panel is moved by its
+title, resized by its edges and folded by a double click on the title.
 """
 import argparse
 import math
@@ -26,6 +27,7 @@ class Spinner:
     speed = 0.6
     paused = False
     angle = 0.0
+    time = 0.0
 
 
 def main():
@@ -57,7 +59,7 @@ def main():
     ui = tp.ui.Document(canvas)
     ui.add_style_sheet(STYLE)
 
-    panel = ui.add(tp.ui.Panel("Knot", movable=True, collapsible=True))
+    panel = ui.add(tp.ui.Panel("Knot", movable=True, collapsible=True, resizable=True))
     look = panel.section("Material")
     changed = lambda _: tp.flush_material(renderer, material)
     look.color("Colour", material, "color", on_change=changed)
@@ -66,8 +68,9 @@ def main():
     motion = panel.section("Motion")
     motion.slider("Speed", spinner, "speed", 0, 3)
     motion.checkbox("Paused", spinner, "paused")
-    plot = motion.plot("Height of the marked point")
-    plot.set_range(-1.4, 1.4)
+    plot = motion.plot("Height of the marked point", x_label="time [s]", window=8).set_style("height: 170px")
+    plot.plot.set_y_limits(-1.4, 1.4)
+    height = plot.add_series()
     panel.slider("Sun", sun, "intensity", 0, 6)
     panel.button("Reset the view", lambda: (camera.position.set(0, 1.2, 6), controls.update()))
 
@@ -79,7 +82,8 @@ def main():
         if not spinner.paused:
             spinner.angle += dt * spinner.speed
         knot.rotation.y = spinner.angle
-        plot.push(math.sin(2 * spinner.angle))
+        spinner.time += dt
+        height.add(spinner.time, math.sin(2 * spinner.angle))
         ui.find("turn").text = f"{math.degrees(spinner.angle) % 360:.0f}°"
         camera.aspect = canvas.aspect()
         camera.update_projection_matrix()

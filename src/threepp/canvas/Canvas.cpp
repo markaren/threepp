@@ -1110,6 +1110,7 @@ void Canvas::setCursorShape(CursorShape shape) {
             case CursorShape::Crosshair: return GLFW_CROSSHAIR_CURSOR;
 #ifdef GLFW_RESIZE_ALL_CURSOR// since GLFW 3.4
             case CursorShape::Move: return GLFW_RESIZE_ALL_CURSOR;
+            case CursorShape::ResizeNWSE: return GLFW_RESIZE_NWSE_CURSOR;
 #endif
             default: return GLFW_ARROW_CURSOR;
         }

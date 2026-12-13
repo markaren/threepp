@@ -157,6 +157,8 @@ namespace threepp::ui {
         // where the next character would start.
         float text(std::string_view text, float x, float baseline, const FontFace& face, float size,
                    const Rgba& color, float letterSpacing = 0.f);
+        // The same, reading upwards from (x, y), with its baseline along x.
+        void textUp(std::string_view text, float x, float y, const FontFace& face, float size, const Rgba& color);
 
         // Everything until popClip() is also cut to `rect`.
         void pushClip(const Rect& rect, float radius = 0.f);

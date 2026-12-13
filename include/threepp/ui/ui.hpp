@@ -3,6 +3,7 @@
 #ifndef THREEPP_UI_HPP
 #define THREEPP_UI_HPP
 
+#include "threepp/ui/Dock.hpp"
 #include "threepp/ui/Document.hpp"
 #include "threepp/ui/Markup.hpp"
 #include "threepp/ui/Surface.hpp"

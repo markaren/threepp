@@ -85,6 +85,7 @@ namespace threepp::ui {
                                        Move,
                                        ResizeH,
                                        ResizeV,
+                                       ResizeNWSE,
                                        Crosshair };
     // Whether the pointer stops at an element or goes on to what is behind it,
     // the 3D scene in the end. Auto: it stops at an element that can be seen

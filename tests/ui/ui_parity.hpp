@@ -17,7 +17,7 @@
 
 namespace ui_parity {
 
-    inline constexpr int kWidth = 320, kHeight = 240;
+    inline constexpr int kWidth = 320, kHeight = 310;
     inline constexpr unsigned char kBackground[3]{64, 96, 128};
 
     // One of everything there is to draw.
@@ -50,9 +50,14 @@ namespace ui_parity {
         texture->needsUpdate();
         doc->add<ui::ImageView>(texture).setStyle("position: absolute; left: 208px; top: 60px; width: 40px; height: 30px; border-radius: 6px");
 
-        auto& plot = doc->add<ui::Plot>(20);
+        auto& plot = doc->add<ui::Sparkline>(20);
         plot.setStyle("position: absolute; left: 170px; top: 104px; width: 78px; height: 30px");
         for (int i = 0; i < 20; ++i) plot.push(std::sin(static_cast<float>(i) * 0.7f));
+
+        auto& whole = doc->add<ui::Plot>(ui::Plot::Options{.yLabel = "level", .window = 4});
+        whole.setStyle("position: absolute; left: 8px; top: 190px; width: 240px; height: 54px; font-size: 9px");
+        const auto level = whole.addSeries("a");
+        for (int i = 0; i < 20; ++i) level->add(i * 0.2, std::cos(i * 0.5));
 
         auto& cut = doc->add<ui::Element>();
         cut.setStyle("position: absolute; left: 170px; top: 144px; width: 78px; height: 40px; overflow: hidden; border-radius: 14px; background: #202428");

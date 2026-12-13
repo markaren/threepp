@@ -613,6 +613,31 @@ float Painter::text(std::string_view text, float x, float baseline, const FontFa
     return x;
 }
 
+void Painter::textUp(std::string_view text, float x, float y, const FontFace& face, float size, const Rgba& c) {
+
+    const std::uint32_t packed = color(c);
+    const float pixelSize = size * scale_;
+    if (packed >> 24 == 0 || pixelSize < 1.f || !list_.atlas) return;
+    const float column = std::round(x * scale_);
+    const Rect clipRect = clips_.back().rect;
+
+    float pen = -y * scale_;// upwards
+    for (size_t pos = 0; pos < text.size();) {
+        const char32_t ch = nextCodePoint(text, pos);
+        const float row = std::floor(pen);
+        const int phase = std::min(3, static_cast<int>((pen - row) * 4.f));
+        const auto& g = list_.atlas->glyph(face, ch, pixelSize, phase, true);
+        const Rect px{column + static_cast<float>(g.left), -row + static_cast<float>(g.top), static_cast<float>(g.w), static_cast<float>(g.h)};
+        if (g.w > 0 && visible(px, clipRect)) {
+            auto& p = push(Primitive::Glyph, px);
+            p.uv[0] = static_cast<float>(g.x);
+            p.uv[1] = static_cast<float>(g.y);
+            p.colors[0] = packed;
+        }
+        pen += face.advance(ch, size) * scale_;
+    }
+}
+
 void Painter::pushClip(const Rect& rect, float radius) {
 
     const Clip outer = clips_.back();

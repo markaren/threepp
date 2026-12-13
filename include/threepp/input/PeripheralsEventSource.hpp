@@ -81,6 +81,7 @@ namespace threepp {
                                  Move,
                                  ResizeHorizontal,
                                  ResizeVertical,
+                                 ResizeNWSE,
                                  Crosshair };
         virtual void setCursorShape(CursorShape /*shape*/) {}
 

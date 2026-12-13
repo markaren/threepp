@@ -13,9 +13,9 @@ from __future__ import annotations
 import collections.abc
 import numpy
 import numpy.typing
-import threepp.threepp
 import typing
-__all__: list[str] = ['Button', 'Checkbox', 'ColorField', 'Document', 'Drawing', 'Element', 'Event', 'Fields', 'ImageView', 'Label', 'NumberField', 'Painter', 'Panel', 'Plot', 'Progress', 'Section', 'Select', 'Slider', 'Surface', 'Switch', 'Tabs', 'TextField', 'light_theme']
+from . import Camera as _Camera, Canvas as _Canvas, Color as _Color, Font as _Font, Mesh as _Mesh, Plot as _Plot, Texture as _Texture, Vector3 as _Vector3
+__all__: list[str] = ['Button', 'Checkbox', 'ColorField', 'Divider', 'Dock', 'Document', 'Drawing', 'Element', 'Event', 'Fields', 'ImageView', 'Label', 'NumberField', 'Painter', 'Panel', 'Plot', 'Progress', 'Section', 'Select', 'Slider', 'Sparkline', 'Surface', 'Switch', 'Tabs', 'TextField', 'light_theme']
 class Button(Element):
     def __init__(self, text: str = '', on_click: typing.Any = None) -> None:
         ...
@@ -28,19 +28,58 @@ class Checkbox(Element):
         Calls handler(value) when the user changes it. Returns self.
         """
 class ColorField(Element):
-    value: threepp.threepp.Color
-    def __init__(self, color: threepp.threepp.Color = 0xffffff) -> None:
+    value: _Color
+    def __init__(self, color: _Color = 0xffffff) -> None:
         ...
     def on_change(self, handler: collections.abc.Callable) -> ColorField:
         """
         Calls handler(color) when the user changes it. Returns self.
+        """
+class Divider(Element):
+    """
+    The border between the elements before and after it in a row or a column, which the user drags to make one larger and the other smaller. A double click goes back to the sizes they had at first.
+    """
+    def __init__(self) -> None:
+        ...
+class Dock(Element):
+    """
+    The frame of an application: panels at the sides of a view, resized by the borders between them and dragged by their titles to another side, or into the open. A side is 'left', 'right', 'bottom', or None for floating.
+    """
+    def __init__(self) -> None:
+        ...
+    def add_panel(self, title: str, side: str | None = 'left') -> Panel:
+        """
+        A new panel, after those already at that side.
+        """
+    def dock(self, panel: Panel, side: str, index: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
+        """
+        Puts a panel at a side, as number `index` there (below 0: last).
+        """
+    def panels(self, side: str | None) -> list[Panel]:
+        """
+        Those at a side, in order.
+        """
+    def set_side_size(self, side: str, size: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        The width of the left or right side, the height of the bottom one.
+        """
+    def side_of(self, panel: Panel) -> str | None:
+        ...
+    def undock(self, panel: Panel, x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        Lets a panel float, its upper left corner there.
+        """
+    @property
+    def center(self) -> Element:
+        """
+        What the panels leave; its bounds are where the scene shows.
         """
 class Document:
     """
     The interface of a window, laid over what the renderer drew. What the pointer does over it stays there: OrbitControls and the canvas's callbacks do not hear of it, nor of the keys while a text field has the keyboard.
     """
     @typing.overload
-    def __init__(self, canvas: threepp.threepp.Canvas) -> None:
+    def __init__(self, canvas: _Canvas) -> None:
         ...
     @typing.overload
     def __init__(self, width: typing.SupportsFloat | typing.SupportsIndex, height: typing.SupportsFloat | typing.SupportsIndex, scale: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
@@ -51,7 +90,7 @@ class Document:
         """
         Appends an element to the root and returns it.
         """
-    def add_font(self, family: str, regular: threepp.threepp.Font, bold: threepp.threepp.Font | None = None) -> None:
+    def add_font(self, family: str, regular: _Font, bold: _Font | None = None) -> None:
         """
         Names a font for font-family.
         """
@@ -59,7 +98,7 @@ class Document:
         """
         CSS rules over the default look.
         """
-    def anchor(self, element: Element, target: typing.Any, camera: threepp.threepp.Camera, offset: threepp.threepp.Vector3 = ...) -> None:
+    def anchor(self, element: Element, target: typing.Any, camera: _Camera, offset: _Vector3 = ...) -> None:
         """
         Keeps an element at an Object3D, a Vector3, or where a function says (None hides it), as the camera sees it. Its centre goes there; 'translate: -50% -100%' in its style stands it on the point. It goes behind the rest of the interface, unless a z-index lifts it, and is hidden behind the camera.
         """
@@ -324,8 +363,10 @@ class Fields(Element):
         """
         A number to type in. Bound: target is an object (or a dict) and attribute the name in it, which the control shows every frame and writes when used. Otherwise target is the first value, and attribute is left out.
         """
-    def plot(self, name: str = '', capacity: typing.SupportsInt | typing.SupportsIndex = 120) -> Plot:
-        ...
+    def plot(self, title: str = '', x_label: str = '', y_label: str = '', window: typing.SupportsFloat | typing.SupportsIndex = 0.0, legend_values: bool = False, x_tick_labels: bool = True, line_width: typing.SupportsFloat | typing.SupportsIndex = 2.0) -> Plot:
+        """
+        window > 0 shows the last `window` units of x and drops older samples. legend_values puts each series' newest y beside its name.
+        """
     def row(self, name: str, control: Element) -> Element:
         """
         A row with a control of your own, which it returns.
@@ -344,6 +385,8 @@ class Fields(Element):
         """
         A slider with its number next to it. Bound: target is an object (or a dict) and attribute the name in it, which the control shows every frame and writes when used. Otherwise target is the first value, and attribute is left out.
         """
+    def sparkline(self, name: str = '', capacity: typing.SupportsInt | typing.SupportsIndex = 120) -> Sparkline:
+        ...
     def text_field(self, name: str, target: typing.Any = '', attribute: typing.Any = None, on_change: typing.Any = None) -> TextField:
         """
         Text to type in. Bound: target is an object (or a dict) and attribute the name in it, which the control shows every frame and writes when used. Otherwise target is the first value, and attribute is left out.
@@ -361,9 +404,9 @@ class ImageView(Element):
     """
     A texture, at its own size unless the style gives it another.
     """
-    def __init__(self, texture: threepp.threepp.Texture = None) -> None:
+    def __init__(self, texture: _Texture = None) -> None:
         ...
-    def set_texture(self, texture: threepp.threepp.Texture) -> None:
+    def set_texture(self, texture: _Texture) -> None:
         ...
 class Label(Element):
     """
@@ -414,24 +457,33 @@ class Panel(Fields):
     A box with a title and rows. On the root it floats at the top left until its style says otherwise.
     """
     collapsed: bool
-    def __init__(self, title: str = '', movable: bool = False, collapsible: bool = False) -> None:
+    def __init__(self, title: str = '', movable: bool = False, collapsible: bool = False, resizable: bool = False) -> None:
         """
-        movable: dragged by its title. collapsible: folded by a double click on it.
+        movable: dragged by its title. collapsible: folded by a double click on it. resizable: pulled by its edges.
         """
 class Plot(Element):
     """
-    The last values of a signal, as a line.
+    threepp.Plot as part of an interface: axes, ticks, a legend and any number of series, laid out for whatever size the element gets, in the colours and the font of its style.
     """
-    def __init__(self, capacity: typing.SupportsInt | typing.SupportsIndex = 120) -> None:
-        ...
-    def push(self, value: typing.SupportsFloat | typing.SupportsIndex) -> None:
-        ...
-    def set_range(self, min: typing.SupportsFloat | typing.SupportsIndex, max: typing.SupportsFloat | typing.SupportsIndex) -> None:
+    @typing.overload
+    def __init__(self, title: str = '', x_label: str = '', y_label: str = '', window: typing.SupportsFloat | typing.SupportsIndex = 0.0, legend_values: bool = False, x_tick_labels: bool = True, line_width: typing.SupportsFloat | typing.SupportsIndex = 2.0) -> None:
         """
-        Without one the plot fits itself to its values.
+        window > 0 shows the last `window` units of x and drops older samples. legend_values puts each series' newest y beside its name.
         """
-    def set_values(self, values: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
-        ...
+    @typing.overload
+    def __init__(self, plot: _Plot) -> None:
+        """
+        Shows a threepp.Plot there is already, one in a PlotOverlay say, here as well.
+        """
+    def add_series(self, name: str = '', color: _Color | None = None) -> _Plot.Series:
+        """
+        A new line, to add(x, y) to.
+        """
+    @property
+    def plot(self) -> _Plot:
+        """
+        The threepp.Plot, for its limits and the rest.
+        """
 class Progress(Element):
     """
     How far along, 0 to 1.
@@ -491,6 +543,20 @@ class Slider(Element):
     @value.setter
     def value(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+class Sparkline(Element):
+    """
+    The last values of a signal as a bare line: its shape, where there is no room for a Plot.
+    """
+    def __init__(self, capacity: typing.SupportsInt | typing.SupportsIndex = 120) -> None:
+        ...
+    def push(self, value: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    def set_range(self, min: typing.SupportsFloat | typing.SupportsIndex, max: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        Without one it fits itself to its values.
+        """
+    def set_values(self, values: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
 class Surface:
     """
     An interface that stands in the scene: a panel on a machine, a screen in a cockpit. Add elements to its `ui`, its `mesh` to the scene (or its `texture` to a material), and call update() every frame. Every renderer shows it, the path tracer too.
@@ -505,17 +571,17 @@ class Surface:
         """
         Draws the texture again if anything has changed; returns whether it did.
         """
-    def use_pointer(self, canvas: threepp.threepp.Canvas, camera: threepp.threepp.Camera, occluders: collections.abc.Sequence[typing.Any] = []) -> None:
+    def use_pointer(self, canvas: _Canvas, camera: _Camera, occluders: collections.abc.Sequence[typing.Any] = []) -> None:
         """
         The window's pointer works the panel where its ray from the camera meets the mesh, unless an object in occluders is nearer.
         """
     @property
-    def mesh(self) -> threepp.threepp.Mesh:
+    def mesh(self) -> _Mesh:
         """
         A plane 1 wide, showing the texture as it is.
         """
     @property
-    def texture(self) -> threepp.threepp.Texture:
+    def texture(self) -> _Texture:
         ...
     @property
     def ui(self) -> Document:

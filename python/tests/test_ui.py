@@ -163,6 +163,73 @@ def test_anchored_to_an_object():
     assert ui.element_at(200, 50) is None
 
 
+def test_a_plot_is_the_plot_of_threepp():
+    ui = tp.ui.Document(400, 300)
+    plot = ui.add(tp.ui.Panel()).plot("Speed", y_label="mm/s", window=5)
+    series = plot.add_series("tool", color=0xff0000)
+    assert isinstance(plot, tp.ui.Plot) and isinstance(plot.plot, tp.Plot) and isinstance(series, tp.Plot.Series)
+    before = ui.picture()
+    for i in range(50):
+        series.add(i * 0.1, i)
+    after = ui.picture()
+    red = (after[..., 0] > 200) & (after[..., 1] < 60)
+    assert red.sum() > 100 and (before != after).any()
+    assert plot.plot.y_limits()[1] >= 49
+    # The same samples in two places.
+    assert len(tp.ui.Plot(plot.plot).plot.series) == 1
+    with pytest.raises(TypeError):
+        tp.ui.Plot(None)
+
+
+def test_panels_dock_and_float():
+    ui = tp.ui.Document(1000, 600)
+    dock = ui.add(tp.ui.Dock())
+    joints, tool = dock.add_panel("Joints"), dock.add_panel("Tool", "right")
+    ui.update()
+    ui.update()
+    assert dock.center.bounds == (300, 0, 400, 600)
+    assert dock.side_of(tool) == "right" and dock.panels("left") == [joints]
+
+    x, y, _, _ = joints.bounds
+    ui.pointer_move(x + 40, y + 15)
+    ui.pointer_down()
+    ui.pointer_move(500, 300)
+    ui.pointer_up()
+    ui.update()
+    assert dock.side_of(joints) is None and dock.panels(None) == [joints]
+    dock.dock(joints, "right", 0)
+    assert dock.panels("right") == [joints, tool]
+    dock.set_side_size("right", 250)
+    ui.update()
+    ui.update()
+    assert dock.center.bounds == (0, 0, 750, 600)
+    with pytest.raises(ValueError, match="'top'"):
+        dock.add_panel("x", "top")
+
+
+def test_a_divider_and_a_resizable_panel():
+    ui = tp.ui.Document(400, 200)
+    row = ui.add(tp.ui.Element()).set_style("display: flex; flex: 1")
+    side = row.add(tp.ui.Element()).set_style("flex: 0 0 100px")
+    divider = row.add(tp.ui.Divider())
+    row.add(tp.ui.Element()).set_style("flex: 1")
+    panel = ui.add(tp.ui.Panel("P", resizable=True)).set_style("left: 250px; top: 20px; width: 145px")
+    ui.update()
+    ui.update()
+
+    def drag(x, y, dx, dy):
+        ui.pointer_move(x, y)
+        ui.pointer_down()
+        ui.pointer_move(x + dx, y + dy)
+        ui.pointer_up()
+        ui.update()
+
+    drag(*center(divider), 50, 0)
+    assert side.bounds[2] == pytest.approx(150)
+    drag(251, 35, -40, 0)
+    assert panel.bounds[0] == pytest.approx(210) and panel.bounds[2] == pytest.approx(185)
+
+
 def test_a_surface_has_its_texture_drawn():
     screen = tp.ui.Surface(100, 50, density=1)
     screen.set_background("#102030")

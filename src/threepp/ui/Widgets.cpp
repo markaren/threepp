@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <numbers>
+#include <stdexcept>
 
 using namespace threepp;
 using namespace threepp::ui;
@@ -59,7 +60,7 @@ namespace {
     // The box of a checkbox, with its tick.
     class Tick: public Element {
     public:
-        Tick() { addClass("box"); }
+        Tick() { addClass("ui-box"); }
         void paint(Painter& painter, const Rect& box) override {
             if (!parent() || !parent()->is(Checked)) return;
             const auto at = [&](float x, float y) { return Vector2(box.x + box.w * x, box.y + box.h * y); };
@@ -169,8 +170,8 @@ void Checkbox::update(float) {
 
 Switch::Switch(std::string text, bool value): Checkbox("switch", std::move(text), value) {
     auto track = std::make_shared<Element>();
-    track->addClass("track");
-    track->add<Element>().addClass("knob");
+    track->addClass("ui-track");
+    track->add<Element>().addClass("ui-knob");
     insert(0, std::move(track));
 }
 
@@ -180,9 +181,9 @@ Slider::Slider(float min, float max, float value, float step)
     : Element("slider"), min_(min), max_(max), step_(step), value_(std::clamp(value, std::min(min, max), std::max(min, max))) {
     setFocusable(true);
     auto& track = add<Element>();
-    track.addClass("track");
-    fill_ = &track.add<Element>().addClass("fill");
-    thumb_ = &add<Element>().addClass("thumb");
+    track.addClass("ui-track");
+    fill_ = &track.add<Element>().addClass("ui-fill");
+    thumb_ = &add<Element>().addClass("ui-thumb");
     show();
 }
 
@@ -531,7 +532,7 @@ void NumberField::edited() {
     char* end = nullptr;
     const double v = std::strtod(text_.c_str(), &end);
     const bool valid = end != text_.c_str() && *end == 0 && std::isfinite(v) && v >= min_ && v <= max_;
-    setClass("invalid", !valid);
+    setClass("ui-invalid", !valid);
     if (valid) choose(v);
 }
 
@@ -547,7 +548,7 @@ void NumberField::handle(InputEvent& event) {
     }
     if (event.type == InputEvent::Type::Blur || (event.type == InputEvent::Type::KeyDown && event.key == Key::ENTER)) {
         show();// as it was understood
-        setClass("invalid", false);
+        setClass("ui-invalid", false);
     }
     TextField::handle(event);
 }
@@ -810,10 +811,10 @@ void ColorField::update(float) {
     if (bound_.read) setValue(bound_.read());
 }
 
-// ---- Progress, ImageView, Plot, Drawing ------------------------------------------------------------
+// ---- Progress, ImageView, plots, Drawing ------------------------------------------------------------
 
 Progress::Progress(float value): Element("progress") {
-    fill_ = &add<Element>().addClass("fill");
+    fill_ = &add<Element>().addClass("ui-fill");
     setValue(value);
 }
 
@@ -852,28 +853,135 @@ void ImageView::paint(Painter& painter, const Rect& content) {
     painter.image(content, texture_, style().radii);
 }
 
-Plot::Plot(size_t capacity): Element("plot"), capacity_(std::max<size_t>(2, capacity)) {}
+namespace {
 
-void Plot::push(float value) {
+    // What a threepp::Plot draws on in an interface. Its box is `box`; its y points
+    // up where the interface's points down.
+    class PlotSurface: public threepp::Plot::Surface {
+
+    public:
+        struct Ink {
+            Rgba text, muted, grid, axis;
+        };
+
+        PlotSurface(Painter& painter, const Rect& box, const threepp::Plot& plot, const FontFace& face, float size, const Ink& ink)
+            : painter_(painter), box_(box), plot_(plot), face_(face), size_(size), ink_(ink) {}
+
+        Label label(const std::string& text, bool muted) override {
+            labels_.emplace_back(text, muted);
+            return {labels_.size() - 1, face_.width(text, size_), face_.ascent(size_) + face_.descent(size_)};
+        }
+
+        void place(const Label& label, float x, float y, bool turned) override {
+            const auto& [text, muted] = labels_[label.id];
+            const Rgba& color = muted ? ink_.muted : ink_.text;
+            if (turned) painter_.textUp(text, box_.x + x + face_.ascent(size_), box_.bottom() - y, face_, size_, color);
+            else painter_.text(text, box_.x + x, box_.bottom() - y - face_.descent(size_), face_, size_, color);
+        }
+
+        // The element has a background of its own.
+        void background(float, float, float) override {}
+
+        void rule(Rule kind, float x0, float y0, float x1, float y1) override {
+            painter_.fill(rect(x0, y0, x1, y1), kind == Rule::Grid ? ink_.grid : ink_.axis);
+        }
+
+        void key(size_t series, float x0, float y0, float x1, float y1) override { painter_.fill(rect(x0, y0, x1, y1), color(series), 1.f); }
+
+        void line(size_t series, const std::vector<Vector2>& points, float width) override {
+            std::vector<Vector2> shown;
+            shown.reserve(points.size());
+            for (const auto& p : points) shown.push_back(at(p));
+            painter_.polyline(shown, width, color(series));
+        }
+
+        void dot(size_t series, const Vector2& where, float radius) override {
+            const Vector2 c = at(where);
+            const float halo = radius * 1.5f;
+            painter_.fill({c.x - halo, c.y - halo, 2 * halo, 2 * halo}, color(series).withAlpha(0.3f), halo);
+            painter_.fill({c.x - radius, c.y - radius, 2 * radius, 2 * radius}, color(series), radius);
+        }
+
+    private:
+        Painter& painter_;
+        Rect box_;
+        const threepp::Plot& plot_;
+        const FontFace& face_;
+        float size_;
+        Ink ink_;
+        std::vector<std::pair<std::string, bool>> labels_;
+
+        [[nodiscard]] Vector2 at(const Vector2& p) const { return {box_.x + p.x, box_.bottom() - p.y}; }
+        [[nodiscard]] Rect rect(float x0, float y0, float x1, float y1) const { return {box_.x + x0, box_.bottom() - y1, x1 - x0, y1 - y0}; }
+        [[nodiscard]] Rgba color(size_t series) const { return Rgba::fromColor(plot_.series()[series]->color()); }
+    };
+
+    Rgba variable(const ComputedStyle& style, std::string_view name, const Rgba& otherwise) {
+        if (!style.variables) return otherwise;
+        const auto it = style.variables->find(name);
+        return it == style.variables->end() ? otherwise : Rgba::parse(it->second).value_or(otherwise);
+    }
+
+}// namespace
+
+ui::Plot::Plot(const Options& options): Plot(threepp::Plot::create(options)) {}
+
+ui::Plot::Plot(std::shared_ptr<threepp::Plot> plot): Element("plot"), plot_(std::move(plot)) {
+    if (!plot_) throw std::invalid_argument("ui::Plot: no plot to show");
+}
+
+std::shared_ptr<ui::Plot::Series> ui::Plot::addSeries(const std::string& name, const std::optional<Color>& color) { return plot_->addSeries(name, color); }
+
+Size ui::Plot::measure(float maxWidth) { return {std::min(maxWidth, plot_->options().width), plot_->options().height}; }
+
+void ui::Plot::update(float) {
+    if (const size_t now = plot_->version(); now != shown_) {
+        shown_ = now;
+        markForPaint();
+    }
+}
+
+void ui::Plot::paint(Painter& painter, const Rect& content) {
+
+    if (content.w < 1.f || content.h < 1.f) return;
+    const auto& looks = style().looks;
+    const float size = style().layout.fontSize;
+    const Rgba muted = variable(style(), "--muted", looks.color.faded(0.7f));
+
+    Options as = plot_->options();
+    as.width = content.w;
+    as.height = content.h;
+    as.scale = 1.f;
+    as.textHeight = font().ascent(size) + font().descent(size);
+
+    PlotSurface surface(painter, content, *plot_, font(), size, {looks.color, muted, variable(style(), "--line", muted.faded(0.25f)), muted.faded(0.6f)});
+    painter.pushClip(content);
+    plot_->draw(surface, as);
+    painter.popClip();
+}
+
+Sparkline::Sparkline(size_t capacity): Element("sparkline"), capacity_(std::max<size_t>(2, capacity)) {}
+
+void Sparkline::push(float value) {
     if (values_.size() >= capacity_) values_.erase(values_.begin(), values_.begin() + static_cast<std::ptrdiff_t>(values_.size() - capacity_ + 1));
     values_.push_back(value);
     markForPaint();
 }
 
-void Plot::setValues(std::vector<float> values) {
+void Sparkline::setValues(std::vector<float> values) {
     values_ = std::move(values);
     capacity_ = std::max<size_t>(2, values_.size());
     markForPaint();
 }
 
-void Plot::setRange(float min, float max) {
+void Sparkline::setRange(float min, float max) {
     fixed_ = true;
     min_ = min;
     max_ = max;
     markForPaint();
 }
 
-void Plot::paint(Painter& painter, const Rect& c) {
+void Sparkline::paint(Painter& painter, const Rect& c) {
 
     if (c.w <= 0.f || c.h <= 0.f) return;
     const Rgba& color = style().looks.color;
@@ -916,7 +1024,7 @@ namespace {
     std::shared_ptr<Element> withNumber(const std::shared_ptr<Slider>& slider) {
         const float step = slider->step();
         auto both = std::make_shared<Element>();
-        both->setStyle("display: flex; align-items: center; gap: 8px");
+        both->setStyle("display: flex; align-items: center; gap: 8px; min-width: 106px");// in a narrow panel the name gives way
         slider->setStyle("flex: 1");
         both->append(slider);
         const float range = std::abs(slider->max() - slider->min());
@@ -944,9 +1052,9 @@ namespace {
 
 Element& Fields::row(const std::string& name, std::shared_ptr<Element> control) {
     auto& row = body().add<Element>("row");
-    if (!name.empty()) row.add<Label>(name).addClass("name");
+    if (!name.empty()) row.add<Label>(name).addClass("ui-name");
     if (const auto slider = std::dynamic_pointer_cast<Slider>(control)) control = withNumber(slider);
-    control->addClass("control");
+    control->addClass("ui-control");
     row.append(std::move(control));
     return row;
 }
@@ -1031,9 +1139,11 @@ Label& Fields::value(const std::string& name, std::function<std::string()> text)
     return *control;
 }
 
-Plot& Fields::plot(const std::string& name, size_t capacity) {
+ui::Plot& Fields::plot(const ui::Plot::Options& options) { return body().add<ui::Plot>(options); }
+
+Sparkline& Fields::sparkline(const std::string& name, size_t capacity) {
     if (!name.empty()) body().add<Label>(name).addClass("muted");
-    return body().add<Plot>(capacity);
+    return body().add<Sparkline>(capacity);
 }
 
 Label& Fields::label(const std::string& text) { return body().add<Label>(text); }
@@ -1044,10 +1154,64 @@ Section& Fields::section(const std::string& title, bool open) { return body().ad
 
 // ---- Panel, Section, Tabs --------------------------------------------------------------------------------
 
+namespace {
+
+    // An edge of a panel that can be pulled.
+    class Grip: public Element {
+
+    public:
+        Grip(const char* name, int x, int y): Element("grip"), x_(x), y_(y) { addClass(name); }
+
+        void paint(Painter& painter, const Rect& c) override {
+            if (x_ == 0 || y_ == 0) return;
+            const Rgba ink = style().looks.color.faded(is(Hover) || is(Active) ? 0.8f : 0.35f);
+            for (const float d : {3.f, 7.f}) painter.line({c.right() - 3.f - d, c.bottom() - 3.f}, {c.right() - 3.f, c.bottom() - 3.f - d}, 1.f, ink);
+        }
+
+        void handle(InputEvent& event) override {
+            if (event.target != this || !parent() || !parent()->parent()) return;
+            if (event.type == InputEvent::Type::PointerDown && event.button == 0) {
+                from_ = event.position;
+                start_ = parent()->bounds();
+                pulling_ = true;
+            } else if (event.type == InputEvent::Type::PointerUp) {
+                pulling_ = false;
+            } else if (event.type == InputEvent::Type::PointerMove && pulling_) {
+                pull({event.position.x - from_.x, event.position.y - from_.y});
+            }
+        }
+
+    private:
+        int x_, y_;// which way it pulls: -1, 0, 1
+        bool pulling_{false};
+        Vector2 from_;
+        Rect start_;
+
+        void pull(const Vector2& by) {
+            constexpr float kLeastWidth = 140.f, kLeastHeight = 72.f;
+            Element& panel = *parent();
+            const Rect in = panel.parent()->bounds();
+            Rect r = start_;
+            if (x_ > 0) r.w = std::clamp(r.w + by.x, kLeastWidth, std::max(kLeastWidth, in.right() - r.x));
+            if (x_ < 0) {
+                r.w = std::clamp(r.w - by.x, kLeastWidth, std::max(kLeastWidth, start_.right() - in.x));
+                r.x = start_.right() - r.w;
+            }
+            if (y_ > 0) r.h = std::clamp(r.h + by.y, kLeastHeight, std::max(kLeastHeight, in.bottom() - r.y));
+            panel.setStyle("position: absolute; right:; bottom:; translate:; max-width: none; max-height: none");
+            panel.setStyle("left", std::to_string(r.x - in.x) + "px");
+            panel.setStyle("top", std::to_string(r.y - in.y) + "px");
+            panel.setStyle("width", std::to_string(r.w) + "px");
+            if (y_ != 0) panel.setStyle("height", std::to_string(r.h) + "px");
+        }
+    };
+
+}// namespace
+
 Panel::Panel(std::string title): Fields("panel") {
-    title_ = &add<Label>(title).addClass("title");
+    title_ = &add<Label>(title).addClass("ui-title");
     title_->setVisible(!title.empty());
-    body_ = &add<Element>().addClass("body");
+    body_ = &add<Element>().addClass("ui-body");
     if (title.empty()) body_->setStyle("padding-top: 12px");
     text_ = std::move(title);
 }
@@ -1062,7 +1226,20 @@ Element& Panel::setText(std::string title) {
 
 Panel& Panel::setMovable(bool movable) {
     movable_ = movable;
-    setClass("movable", movable);
+    setClass("ui-movable", movable);
+    return *this;
+}
+
+Panel& Panel::setResizable(bool resizable) {
+    if (resizable == !grips_.empty()) return *this;
+    if (resizable) {
+        grips_ = {std::make_shared<Grip>("ui-left", -1, 0), std::make_shared<Grip>("ui-right", 1, 0),
+                  std::make_shared<Grip>("ui-bottom", 0, 1), std::make_shared<Grip>("ui-corner", 1, 1)};
+        for (const auto& grip : grips_) append(grip);
+    } else {
+        for (const auto& grip : grips_) grip->remove();
+        grips_.clear();
+    }
     return *this;
 }
 
@@ -1073,8 +1250,20 @@ Panel& Panel::setCollapsible(bool collapsible) {
 }
 
 void Panel::setCollapsed(bool collapsed) {
+    if (collapsed == collapsed_) return;
     collapsed_ = collapsed;
     body_->setVisible(!collapsed);
+    setClass("ui-collapsed", collapsed);
+    // Folded, it is as tall as its title, whatever height it was pulled to.
+    if (collapsed) {
+        for (const char* property : {"height", "flex", "flex-basis"}) {
+            if (auto value = ownStyle(property); !value.empty()) folded_.push_back({property, std::move(value)});
+            setStyle(property, "");
+        }
+    } else {
+        for (const auto& d : folded_) setStyle(d.property, d.value);
+        folded_.clear();
+    }
 }
 
 void Panel::handle(InputEvent& event) {
@@ -1083,7 +1272,7 @@ void Panel::handle(InputEvent& event) {
         setCollapsed(!collapsed_);
     } else if (event.type == InputEvent::Type::PointerDown && event.button == 0) {
         const Rect box = bounds();
-        moving_ = movable_ && title_->bounds().contains(event.position);
+        moving_ = movable_ && (event.target == this || event.target == title_) && title_->bounds().contains(event.position);
         grab_ = {event.position.x - box.x, event.position.y - box.y};
     } else if (event.type == InputEvent::Type::PointerMove && moving_ && is(Active) && parent()) {
         const Rect in = parent()->bounds(), box = bounds(), handle = title_->bounds();
@@ -1104,7 +1293,7 @@ namespace {
     class Header: public Element {
     public:
         Header(const std::string& title, Element& body): body_(body) {
-            addClass("header");
+            addClass("ui-header");
             text_ = title;
         }
         Size measure(float maxWidth) override {
@@ -1124,7 +1313,7 @@ namespace {
 
 Section::Section(std::string title, bool open): Fields("section") {
     auto body = std::make_shared<Element>();
-    body->addClass("body");
+    body->addClass("ui-body");
     body_ = body.get();
     add<Header>(title, *body).onClick([this] { setOpen(!isOpen()); });
     append(std::move(body));
@@ -1152,8 +1341,8 @@ public:
 };
 
 Tabs::Tabs(): Element("tabs") {
-    bar_ = &add<Element>().addClass("bar");
-    pages_ = &add<Element>().addClass("pages");
+    bar_ = &add<Element>().addClass("ui-bar");
+    pages_ = &add<Element>().addClass("ui-pages");
 }
 
 Fields& Tabs::addPage(const std::string& name) {

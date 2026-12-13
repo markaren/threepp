@@ -204,6 +204,11 @@ Element& Element::setStyle(const std::string& property, const std::string& value
     return *this;
 }
 
+std::string Element::ownStyle(std::string_view property) const {
+    const auto it = std::ranges::find_if(inline_, [&](const Declaration& d) { return d.property == property; });
+    return it == inline_.end() ? std::string() : it->value;
+}
+
 // ---- Content and state -------------------------------------------------------------
 
 Element& Element::setText(std::string text) {

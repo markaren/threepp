@@ -3,6 +3,9 @@
 // that follow the arm, and a control panel that stands in the scene and is
 // pressed with the mouse.
 //
+// The panels are resized by the borders between them and moved by their titles: to
+// another side, or out into the open.
+//
 //   ui_robot [--api gl|vulkan] [--shot file.png [--frames n] [--size 1600x900] [--light]]
 
 #include "renderer_factory.hpp"
@@ -23,12 +26,6 @@ namespace {
         .bar { display: flex; align-items: center; gap: 12px; padding: 0 14px; background: var(--background); flex-shrink: 0 }
         .top { height: 46px; border-bottom: 1px solid var(--line) }
         .bottom { height: 46px; border-top: 1px solid var(--line) }
-        .dock { width: 300px; background: var(--background); padding: 12px 14px; gap: 14px; overflow: auto; flex-shrink: 0 }
-        .left { border-right: 1px solid var(--line) }
-        .right { border-left: 1px solid var(--line); width: 280px }
-        .group { gap: 4px; flex-shrink: 0 }
-        .group > .caption { margin-bottom: 4px }
-        .group > row > .name { flex-basis: 30% }
         .push { margin-left: auto }
 
         .state { display: flex; align-items: center; gap: 7px }
@@ -38,6 +35,7 @@ namespace {
 
         .readout { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px 10px }
         .readout > .number { font-size: 22px; line-height: 1.2 }
+        .fills { flex: 1 }
 
         .tag { display: flex; align-items: center; justify-content: center; width: 24px; height: 18px; border-radius: 9px; font-size: 11px;
                background: rgba(16, 18, 22, 0.72); color: #dfe4ea }
@@ -202,6 +200,7 @@ int main(int argc, char** argv) {
     Vector3 tool;
     std::optional<Vector3> toolBefore;
     float toolSpeed = 0.f, sinceSample = 0.f;
+    double elapsed = 0;
     bool tags = true;
     Color arm = paint->color;
 
@@ -215,26 +214,22 @@ int main(int argc, char** argv) {
     status.add<ui::Label>([&] { return state == State::Running ? "Running" : state == State::Paused ? "Paused"
                                                                                                     : "Stopped"; });
 
-    auto& middle = ui.add<ui::Element>();
-    middle.setStyle("display: flex; flex: 1; min-height: 0");
+    using Side = ui::Dock::Side;
+    auto& dock = ui.add<ui::Dock>();
+    dock.setSideSize(Side::Right, 280);
 
-    auto& left = middle.add<ui::Element>();
-    left.addClass("dock left");
-    auto& jointGroup = left.add<ui::Fields>();
-    jointGroup.addClass("group");
-    jointGroup.label("Joints, degrees").addClass("caption");
+    auto& jointPanel = dock.addPanel("Joints", Side::Left);
     for (size_t i = 0; i < robot->numDOF(); ++i) {
         const auto range = robot->getJointRange(i, true);
         // Taking hold of a joint takes the arm out of its program.
-        jointGroup.slider("Axis " + std::to_string(i + 1), joints[i], range.min, range.max, 0.1f).onChange([&](float) {
+        jointPanel.slider("Axis " + std::to_string(i + 1), joints[i], range.min, range.max, 0.1f).onChange([&](float) {
             if (state == State::Running) state = State::Paused;
         });
     }
-    auto& programGroup = left.add<ui::Fields>();
-    programGroup.addClass("group");
-    programGroup.label("Program").addClass("caption");
-    programGroup.slider("Speed", speed, 0.1f, 2.f, 0.05f);
-    auto& buttons = programGroup.add<ui::Element>();
+
+    auto& programPanel = dock.addPanel("Program", Side::Left);
+    programPanel.slider("Speed", speed, 0.1f, 2.f, 0.05f);
+    auto& buttons = programPanel.body().add<ui::Element>();
     buttons.setStyle("display: flex; gap: 8px; margin-top: 8px");
     auto& run = buttons.add<ui::Button>("Pause", [&] { state = state == State::Running ? State::Paused : State::Running; });
     run.addClass("primary").setStyle("flex: 1");
@@ -243,39 +238,35 @@ int main(int argc, char** argv) {
         std::ranges::fill(joints, 0.f);
     }).setStyle("flex: 1").setTooltip("Every axis to zero");
 
-    auto& view = middle.add<ui::Element>();
-    view.setStyle("flex: 1");
-
-    auto& right = middle.add<ui::Element>();
-    right.addClass("dock right");
-    auto& toolGroup = right.add<ui::Fields>();
-    toolGroup.addClass("group");
-    toolGroup.label("Tool centre point, mm").addClass("caption");
-    auto& readout = toolGroup.add<ui::Element>();
+    auto& toolPanel = dock.addPanel("Tool centre point, mm", Side::Right);
+    auto& readout = toolPanel.body().add<ui::Element>();
     readout.addClass("readout");
     for (const char* axis : {"X", "Y", "Z"}) readout.add<ui::Label>(axis).addClass("muted");
     for (int i = 0; i < 3; ++i) {
         // The robot's own axes: z is up.
         readout.add<ui::Label>([&, i] { return ui::format((i == 0 ? tool.x : i == 1 ? -tool.z : tool.y) * 1000.f, 0); }).addClass("number");
     }
-    auto& speedGroup = right.add<ui::Fields>();
-    speedGroup.addClass("group");
-    speedGroup.label("Tool speed, mm/s").addClass("caption");
-    auto& plot = speedGroup.plot("", 160);
-    plot.setRange(0.f, 1400.f);
-    plot.setStyle("height: 72px");
-    speedGroup.value("Now", [&] { return ui::format(toolSpeed * 1000.f, 0); }).setStyle("text-align: right");
-    auto& viewGroup = right.add<ui::Fields>();
-    viewGroup.addClass("group");
-    viewGroup.label("View").addClass("caption");
-    viewGroup.color("Arm", arm);
-    viewGroup.slider("Sun", sun->intensity, 0.f, 6.f);
-    viewGroup.checkbox("Axis tags", tags);
-    viewGroup.select("Theme", light ? 1 : 0, {"Dark", "Light"}, [&](int i) {
+    toolPanel.value("Speed, mm/s", [&] { return ui::format(toolSpeed * 1000.f, 0); });
+    auto& trend = toolPanel.sparkline("");
+    trend.setRange(0.f, 1400.f);
+    trend.setStyle("height: 40px");
+
+    auto& viewPanel = dock.addPanel("View", Side::Right);
+    viewPanel.color("Arm", arm);
+    viewPanel.slider("Sun", sun->intensity, 0.f, 6.f);
+    viewPanel.checkbox("Axis tags", tags);
+    viewPanel.select("Theme", light ? 1 : 0, {"Dark", "Light"}, [&](int i) {
         ui.clearStyleSheets();
         ui.addStyleSheet(kStyle);
         if (i == 1) ui.addStyleSheet(ui::lightTheme());
     });
+
+    // threepp's own Plot, as large as its panel.
+    auto& plotPanel = dock.addPanel("Joint angles", Side::Bottom);
+    auto& plot = plotPanel.plot({.xLabel = "time [s]", .yLabel = "angle [deg]", .window = 12});
+    plot.addClass("fills");
+    std::vector<std::shared_ptr<ui::Plot::Series>> angles;
+    for (size_t i = 0; i < robot->numDOF(); ++i) angles.push_back(plot.addSeries("A" + std::to_string(i + 1)));
 
     auto& bottom = ui.add<ui::Element>();
     bottom.addClass("bar bottom");
@@ -315,10 +306,12 @@ int main(int argc, char** argv) {
         tool.setFromMatrixPosition(robot->getEndEffectorTransform());
         // Sixty times a second, however many frames there are.
         sinceSample += dt;
+        elapsed += dt;
         if (sinceSample > 0.99f / 60.f) {
             toolSpeed = toolBefore ? tool.distanceTo(*toolBefore) / sinceSample : 0.f;
             toolBefore = tool;
-            plot.push(toolSpeed * 1000.f);
+            trend.push(toolSpeed * 1000.f);
+            for (size_t i = 0; i < angles.size(); ++i) angles[i]->add(elapsed, joints[i]);
             sinceSample = 0.f;
         }
 
@@ -332,8 +325,8 @@ int main(int argc, char** argv) {
         for (auto* m : marks) m->setVisible(tags);
         pendant.update(dt);
 
-        // The picture is centred in the window the docks leave it.
-        const auto window = view.bounds();
+        // The picture is centred in what the panels leave it.
+        const auto window = dock.center().bounds();
         const auto all = ui.size();
         if (window.w > 0.f && window.h > 0.f) {
             camera->aspect = window.w / window.h;

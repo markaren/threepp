@@ -11,7 +11,8 @@
 // Known by name are the elements below; any other name makes a plain box that a
 // stylesheet can address by that name (<hud>, <gauge>, ...).
 //
-//   div span p label h1 h2 h3 hr br img     button progress switch plot panel section
+//   div span p label h1 h2 h3 hr br img     button progress switch panel section
+//   plot (title, xlabel, ylabel, window) sparkline
 //   input   type = text (default), number, checkbox, range, color
 //   select with option children
 //

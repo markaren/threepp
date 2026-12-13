@@ -40,6 +40,38 @@ namespace {
 
     namespace py = pybind11;
 
+    constexpr const char* kPlotDoc =
+            "window > 0 shows the last `window` units of x and drops older samples. legend_values puts each series' "
+            "newest y beside its name.";
+
+    std::shared_ptr<ui::Plot> plot(const std::string& title, const std::string& xLabel, const std::string& yLabel, double window,
+                                   bool legendValues, bool xTickLabels, float lineWidth) {
+        return std::make_shared<ui::Plot>(ui::Plot::Options{.title = title,
+                                                            .xLabel = xLabel,
+                                                            .yLabel = yLabel,
+                                                            .window = window,
+                                                            .legendValues = legendValues,
+                                                            .xTickLabels = xTickLabels,
+                                                            .lineWidth = lineWidth});
+    }
+
+    ui::Dock::Side side(const std::optional<std::string>& name) {
+        if (!name) return ui::Dock::Side::None;
+        if (*name == "left") return ui::Dock::Side::Left;
+        if (*name == "right") return ui::Dock::Side::Right;
+        if (*name == "bottom") return ui::Dock::Side::Bottom;
+        throw py::value_error("a side of a Dock is 'left', 'right', 'bottom' or None, not '" + *name + "'");
+    }
+
+    std::optional<std::string> name(ui::Dock::Side side) {
+        switch (side) {
+            case ui::Dock::Side::Left: return "left";
+            case ui::Dock::Side::Right: return "right";
+            case ui::Dock::Side::Bottom: return "bottom";
+            default: return std::nullopt;
+        }
+    }
+
     // Something Python held by a C++ handler, which may be destroyed where the
     // GIL is not held.
     std::shared_ptr<py::object> keep(py::object o) {
@@ -356,11 +388,21 @@ namespace threepp_py {
                 .def(py::init([](const std::shared_ptr<Texture>& t) { return std::make_shared<ImageView>(t); }), py::arg("texture") = py::none())
                 .def("set_texture", &ImageView::setTexture, py::arg("texture"));
 
-        py::class_<Plot, Element, std::shared_ptr<Plot>>(m, "Plot", "The last values of a signal, as a line.")
+        py::class_<ui::Plot, Element, std::shared_ptr<ui::Plot>>(
+                m, "Plot",
+                "threepp.Plot as part of an interface: axes, ticks, a legend and any number of series, laid out "
+                "for whatever size the element gets, in the colours and the font of its style.")
+                .def(py::init(&plot), py::arg("title") = "", py::arg("x_label") = "", py::arg("y_label") = "", py::arg("window") = 0.0,
+                     py::arg("legend_values") = false, py::arg("x_tick_labels") = true, py::arg("line_width") = 2.f, kPlotDoc)
+                .def(py::init<std::shared_ptr<threepp::Plot>>(), py::arg("plot").none(false), "Shows a threepp.Plot there is already, one in a PlotOverlay say, here as well.")
+                .def("add_series", &ui::Plot::addSeries, py::arg("name") = "", py::arg("color") = py::none(), "A new line, to add(x, y) to.")
+                .def_property_readonly("plot", &ui::Plot::plot, "The threepp.Plot, for its limits and the rest.");
+
+        py::class_<Sparkline, Element, std::shared_ptr<Sparkline>>(m, "Sparkline", "The last values of a signal as a bare line: its shape, where there is no room for a Plot.")
                 .def(py::init<size_t>(), py::arg("capacity") = 120)
-                .def("push", &Plot::push, py::arg("value"))
-                .def("set_values", &Plot::setValues, py::arg("values"))
-                .def("set_range", &Plot::setRange, py::arg("min"), py::arg("max"), "Without one the plot fits itself to its values.");
+                .def("push", &Sparkline::push, py::arg("value"))
+                .def("set_values", &Sparkline::setValues, py::arg("values"))
+                .def("set_range", &Sparkline::setRange, py::arg("min"), py::arg("max"), "Without one it fits itself to its values.");
 
         py::class_<PyPainter>(m, "Painter", "Draws in a Drawing. Lengths are UI units, colours '#rrggbb', 'rgba(..)', 0xrrggbb or (r, g, b[, a]).")
                 .def("fill", [](const PyPainter& p, const std::tuple<float, float, float, float>& r, const py::object& c, float radius) { p.get().fill(rect(r), color(c), radius); },
@@ -477,7 +519,14 @@ namespace threepp_py {
                          return control;
                      },
                      py::arg("name"), py::arg("text"), "A readout: shows what text() returns, every frame.")
-                .def("plot", [](Fields& f, const std::string& name, size_t capacity) -> Plot& { return f.plot(name, capacity); }, py::arg("name") = "", py::arg("capacity") = 120, ref)
+                .def("plot", [](Fields& f, const std::string& title, const std::string& xLabel, const std::string& yLabel, double window, bool legendValues, bool xTickLabels, float lineWidth) {
+                         const auto p = plot(title, xLabel, yLabel, window, legendValues, xTickLabels, lineWidth);
+                         f.body().append(p);
+                         return p;
+                     },
+                     py::arg("title") = "", py::arg("x_label") = "", py::arg("y_label") = "", py::arg("window") = 0.0,
+                     py::arg("legend_values") = false, py::arg("x_tick_labels") = true, py::arg("line_width") = 2.f, kPlotDoc)
+                .def("sparkline", [](Fields& f, const std::string& name, size_t capacity) -> Sparkline& { return f.sparkline(name, capacity); }, py::arg("name") = "", py::arg("capacity") = 120, ref)
                 .def("label", [](Fields& f, const std::string& text) -> Label& { return f.label(text); }, py::arg("text"), ref)
                 .def("separator", [](Fields& f) -> Element& { return f.separator(); }, ref)
                 .def("section", [](Fields& f, const std::string& title, bool open) -> Section& { return f.section(title, open); }, py::arg("title"), py::arg("open") = true, ref,
@@ -487,15 +536,40 @@ namespace threepp_py {
                 .def_property("open", &Section::isOpen, &Section::setOpen);
 
         py::class_<Panel, Fields, std::shared_ptr<Panel>>(m, "Panel", "A box with a title and rows. On the root it floats at the top left until its style says otherwise.")
-                .def(py::init([](const std::string& title, bool movable, bool collapsible) {
+                .def(py::init([](const std::string& title, bool movable, bool collapsible, bool resizable) {
                          auto p = std::make_shared<Panel>(title);
                          p->setMovable(movable);
                          p->setCollapsible(collapsible);
+                         p->setResizable(resizable);
                          return p;
                      }),
-                     py::arg("title") = "", py::arg("movable") = false, py::arg("collapsible") = false,
-                     "movable: dragged by its title. collapsible: folded by a double click on it.")
+                     py::arg("title") = "", py::arg("movable") = false, py::arg("collapsible") = false, py::arg("resizable") = false,
+                     "movable: dragged by its title. collapsible: folded by a double click on it. resizable: pulled by its edges.")
                 .def_property("collapsed", &Panel::collapsed, &Panel::setCollapsed);
+
+        py::class_<Divider, Element, std::shared_ptr<Divider>>(
+                m, "Divider",
+                "The border between the elements before and after it in a row or a column, which the user drags to make "
+                "one larger and the other smaller. A double click goes back to the sizes they had at first.")
+                .def(py::init<>());
+
+        py::class_<Dock, Element, std::shared_ptr<Dock>>(
+                m, "Dock",
+                "The frame of an application: panels at the sides of a view, resized by the borders between them and "
+                "dragged by their titles to another side, or into the open. A side is 'left', 'right', 'bottom', or "
+                "None for floating.")
+                .def(py::init<>())
+                .def_property_readonly("center", &Dock::center, ref, "What the panels leave; its bounds are where the scene shows.")
+                .def("add_panel", [](Dock& d, const std::string& title, const std::optional<std::string>& at) -> Panel& { return d.addPanel(title, side(at)); },
+                     py::arg("title"), py::arg("side") = "left", ref, "A new panel, after those already at that side.")
+                .def("dock", [](Dock& d, Panel& panel, const std::string& at, int index) { d.dock(panel, side(at), index); },
+                     py::arg("panel"), py::arg("side"), py::arg("index") = -1, "Puts a panel at a side, as number `index` there (below 0: last).")
+                .def("undock", [](Dock& d, Panel& panel, float x, float y) { d.undock(panel, {x, y}); }, py::arg("panel"), py::arg("x"), py::arg("y"),
+                     "Lets a panel float, its upper left corner there.")
+                .def("side_of", [](const Dock& d, const Panel& panel) { return name(d.sideOf(panel)); }, py::arg("panel"))
+                .def("panels", [](const Dock& d, const std::optional<std::string>& at) { return d.panels(side(at)); }, py::arg("side"), ref, "Those at a side, in order.")
+                .def("set_side_size", [](Dock& d, const std::string& at, float size) { d.setSideSize(side(at), size); }, py::arg("side"), py::arg("size"),
+                     "The width of the left or right side, the height of the bottom one.");
 
         py::class_<Tabs, Element, std::shared_ptr<Tabs>>(m, "Tabs")
                 .def(py::init<>())

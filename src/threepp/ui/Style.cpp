@@ -554,7 +554,7 @@ namespace {
                 c.style.zIndex = static_cast<int>(v);
                 return true;
             };
-            t["cursor"] = keyword<Cursor>({{"default", Cursor::Default}, {"auto", Cursor::Default}, {"pointer", Cursor::Pointer}, {"text", Cursor::Text}, {"move", Cursor::Move}, {"grab", Cursor::Move}, {"ew-resize", Cursor::ResizeH}, {"col-resize", Cursor::ResizeH}, {"ns-resize", Cursor::ResizeV}, {"row-resize", Cursor::ResizeV}, {"crosshair", Cursor::Crosshair}},
+            t["cursor"] = keyword<Cursor>({{"default", Cursor::Default}, {"auto", Cursor::Default}, {"pointer", Cursor::Pointer}, {"text", Cursor::Text}, {"move", Cursor::Move}, {"grab", Cursor::Move}, {"ew-resize", Cursor::ResizeH}, {"col-resize", Cursor::ResizeH}, {"ns-resize", Cursor::ResizeV}, {"row-resize", Cursor::ResizeV}, {"nwse-resize", Cursor::ResizeNWSE}, {"crosshair", Cursor::Crosshair}},
                                           [](ComputedStyle& s) -> Cursor& { return s.cursor; });
             t["pointer-events"] = keyword<PointerEvents>({{"auto", PointerEvents::Auto}, {"none", PointerEvents::None}, {"all", PointerEvents::All}},
                                                          [](ComputedStyle& s) -> PointerEvents& { return s.pointerEvents; });
@@ -787,8 +787,8 @@ hr { height: 1px; background: var(--line); flex-shrink: 0 }
 .caption { color: var(--muted); font-size: 0.82em; letter-spacing: 0.04em; text-transform: uppercase }
 
 row { display: flex; align-items: center; gap: 10px; min-height: 26px }
-row > .name { flex: 0 0 38%; color: var(--muted); white-space: nowrap; text-overflow: ellipsis }
-row > .control { flex: 1; min-width: 0 }
+row > .ui-name { flex: 0 1 38%; min-width: 24px; color: var(--muted); white-space: nowrap; text-overflow: ellipsis }
+row > .ui-control { flex: 1; min-width: 0 }
 column { display: flex; flex-direction: column }
 
 button {
@@ -812,33 +812,33 @@ button.flat:hover { background: var(--control) }
 button:disabled, checkbox:disabled, switch:disabled, slider:disabled, input:disabled, select:disabled {
     opacity: 0.45; cursor: default
 }
-button:focus-visible, select:focus-visible, checkbox:focus-visible > .box, switch:focus-visible > .track,
-slider:focus-visible > .thumb, tab:focus-visible { box-shadow: 0 0 0 2px var(--accent) }
+button:focus-visible, select:focus-visible, checkbox:focus-visible > .ui-box, switch:focus-visible > .ui-track,
+slider:focus-visible > .ui-thumb, tab:focus-visible { box-shadow: 0 0 0 2px var(--accent) }
 
 checkbox { display: flex; align-items: center; gap: 8px; min-height: 26px; cursor: pointer }
-checkbox > .box {
+checkbox > .ui-box {
     width: 16px; height: 16px; flex-shrink: 0; border-radius: 4px;
     background: var(--field); border: 1px solid var(--line); transition: 90ms
 }
-checkbox:hover > .box { border-color: var(--muted) }
-checkbox:checked > .box { background: var(--accent); border-color: var(--accent); color: var(--accent-text) }
+checkbox:hover > .ui-box { border-color: var(--muted) }
+checkbox:checked > .ui-box { background: var(--accent); border-color: var(--accent); color: var(--accent-text) }
 
 switch { display: flex; align-items: center; gap: 8px; min-height: 26px; cursor: pointer }
-switch > .track { width: 32px; height: 18px; flex-shrink: 0; border-radius: 9px; padding: 2px; background: var(--control-hover); transition: 120ms }
-switch > .track > .knob { width: 14px; height: 14px; border-radius: 7px; background: white; transition: 120ms }
-switch:checked > .track { background: var(--accent) }
-switch:checked > .track > .knob { translate: 14px 0 }
+switch > .ui-track { width: 32px; height: 18px; flex-shrink: 0; border-radius: 9px; padding: 2px; background: var(--control-hover); transition: 120ms }
+switch > .ui-track > .ui-knob { width: 14px; height: 14px; border-radius: 7px; background: white; transition: 120ms }
+switch:checked > .ui-track { background: var(--accent) }
+switch:checked > .ui-track > .ui-knob { translate: 14px 0 }
 
-slider { height: 20px; min-width: 60px; cursor: pointer }
-slider > .track { position: absolute; left: 0; right: 0; top: 8px; height: 4px; border-radius: 2px; background: var(--control-hover) }
-slider > .track > .fill { height: 4px; border-radius: 2px; background: var(--accent) }
-slider > .thumb {
+slider { height: 20px; min-width: 40px; cursor: pointer }
+slider > .ui-track { position: absolute; left: 0; right: 0; top: 8px; height: 4px; border-radius: 2px; background: var(--control-hover) }
+slider > .ui-track > .ui-fill { height: 4px; border-radius: 2px; background: var(--accent) }
+slider > .ui-thumb {
     position: absolute; top: 3px; width: 14px; height: 14px; border-radius: 7px;
     background: white; box-shadow: 0 1px 3px var(--shadow); transition: 90ms
 }
 
 progress { height: 6px; border-radius: 3px; background: var(--control-hover); overflow: hidden }
-progress > .fill { height: 100%; background: var(--accent) }
+progress > .ui-fill { height: 100%; background: var(--accent) }
 
 input {
     height: 28px; padding: 4px 8px; min-width: 40px; border-radius: var(--radius);
@@ -847,7 +847,7 @@ input {
 }
 input:hover { border-color: var(--muted) }
 input:focus { border-color: var(--accent) }
-input.invalid { border-color: var(--danger) }
+input.ui-invalid { border-color: var(--danger) }
 
 select {
     height: 28px; padding: 4px 26px 4px 10px; min-width: 60px; border-radius: var(--radius);
@@ -866,25 +866,53 @@ option:checked { color: var(--accent-text); background: var(--accent) }
 
 panel {
     background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
-    box-shadow: 0 8px 28px var(--shadow); overflow: hidden
+    box-shadow: 0 8px 28px var(--shadow); overflow: hidden; pointer-events: all
 }
-panel > .title { display: flex; align-items: center; gap: 8px; padding: 8px 12px; min-height: 36px; font-weight: bold; white-space: nowrap; flex-shrink: 0 }
-panel.movable > .title { cursor: move }
+panel > .ui-title { display: flex; align-items: center; gap: 8px; padding: 8px 12px; min-height: 36px; font-weight: bold; white-space: nowrap; flex-shrink: 0 }
+panel.ui-movable > .ui-title { cursor: move }
 root > panel { position: absolute; left: 16px; top: 16px; width: 300px; max-height: 92% }
-panel > .body { padding: 4px 12px 12px 12px; gap: 6px; overflow: auto }
+panel > .ui-body { flex: 1 1 auto; min-height: 0; padding: 4px 12px 12px 12px; gap: 6px; overflow: auto }
+grip { position: absolute; z-index: 20; pointer-events: all; cursor: ew-resize }
+grip.ui-left { left: -1px; top: 0; bottom: 0; width: 5px }
+grip.ui-right { right: -1px; top: 0; bottom: 0; width: 5px }
+grip.ui-bottom { left: 0; right: 0; bottom: -1px; height: 5px; cursor: ns-resize }
+grip.ui-corner { right: -1px; bottom: -1px; width: 15px; height: 15px; z-index: 21; cursor: nwse-resize }
+panel.ui-collapsed > grip.ui-bottom, panel.ui-collapsed > grip.ui-corner { display: none }
+
+divider { flex: 0 0 9px; margin: -4px 0; z-index: 10; pointer-events: all; cursor: ns-resize; color: var(--line) }
+divider.ui-upright { margin: 0 -4px; cursor: ew-resize }
+divider:hover, divider:active { color: var(--accent) }
+
+dock { display: flex; flex-direction: column; flex: 1; min-height: 0 }
+dock > .ui-middle { display: flex; flex: 1; min-height: 80px }
+dock > .ui-middle > .ui-center { flex: 1; min-width: 80px }
+dock divider.ui-left { margin: 0 -4px 0 -5px }
+dock divider.ui-right { margin: 0 -5px 0 -4px }
+dock divider.ui-bottom { margin: -4px 0 -5px }
+region { display: flex; flex-direction: column; flex: 0 0 300px; min-width: 180px; min-height: 0; overflow: hidden; background: var(--background) }
+region.ui-bottom { flex-direction: row; flex-basis: 200px; min-height: 80px }
+region > panel { flex: 0 1 auto; min-height: 37px; background: transparent; border: none; border-radius: 0; box-shadow: none }
+region > panel:last-child { flex: 1 1 auto }
+region.ui-bottom > panel { flex: 1 1 0; min-width: 120px }
+dock > panel { position: absolute; width: 320px; max-height: 80% }
+region > panel > .ui-title, dock > panel > .ui-title { cursor: move }
+dock > panel.ui-moving { opacity: 0.8 }
+drop { position: absolute; pointer-events: none; background: var(--accent); opacity: 0.4; border-radius: 3px }
+
 section { gap: 6px; flex-shrink: 0 }
-section > .header { display: flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; font-weight: bold; white-space: nowrap }
-section > .body { gap: 6px; padding: 0 0 6px 0; flex-shrink: 0 }
+section > .ui-header { display: flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; font-weight: bold; white-space: nowrap }
+section > .ui-body { gap: 6px; padding: 0 0 6px 0; flex-shrink: 0 }
 
 tabs { display: flex; flex-direction: column }
-tabs > .bar { display: flex; gap: 2px; border-bottom: 1px solid var(--line); flex-shrink: 0 }
-tabs > .pages { flex: 1; min-height: 0 }
+tabs > .ui-bar { display: flex; gap: 2px; border-bottom: 1px solid var(--line); flex-shrink: 0 }
+tabs > .ui-pages { flex: 1; min-height: 0 }
 page { padding: 10px 0; gap: 6px }
 tab { padding: 7px 12px 8px 12px; color: var(--muted); white-space: nowrap; cursor: pointer; border-bottom: 2px solid transparent; transition: 90ms }
 tab:hover { color: var(--text) }
 tab:checked { color: var(--text); border-color: var(--accent) }
 
-plot { height: 64px; min-width: 60px; color: var(--accent) }
+plot { min-height: 60px; font-size: 12px; background: var(--field); border-radius: var(--radius) }
+sparkline { height: 64px; min-width: 60px; color: var(--accent) }
 color {
     height: 28px; padding: 4px 8px; min-width: 60px; border-radius: var(--radius);
     background: var(--field); border: 1px solid var(--line); cursor: pointer; transition: 90ms

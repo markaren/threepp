@@ -41,6 +41,7 @@ set(publicHeaders
         "threepp/core/Shader.hpp"
         "threepp/core/Uniform.hpp"
 
+        "threepp/ui/Dock.hpp"
         "threepp/ui/Document.hpp"
         "threepp/ui/DrawList.hpp"
         "threepp/ui/Element.hpp"
@@ -492,6 +493,7 @@ set(sources
         "threepp/animation/PropertyBinding.cpp"
         "threepp/animation/PropertyMixer.cpp"
 
+        "threepp/ui/Dock.cpp"
         "threepp/ui/Document.cpp"
         "threepp/ui/DrawList.cpp"
         "threepp/ui/Element.cpp"

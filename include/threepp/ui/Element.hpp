@@ -137,6 +137,8 @@ namespace threepp::ui {
         // before stay unless named again; an empty value takes one away.
         Element& setStyle(std::string_view css);
         Element& setStyle(const std::string& property, const std::string& value);
+        // What setStyle gave `property`; empty if nothing.
+        [[nodiscard]] std::string ownStyle(std::string_view property) const;
         [[nodiscard]] const ComputedStyle& style() const { return style_; }
 
         // ---- Content and state ----

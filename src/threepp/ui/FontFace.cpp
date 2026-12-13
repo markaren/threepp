@@ -241,7 +241,7 @@ size_t GlyphAtlas::KeyHash::operator()(const Key& k) const {
     size_t h = k.face;
     h = h * 1000003u + static_cast<size_t>(k.c);
     h = h * 1000003u + static_cast<size_t>(k.size);
-    return h * 5u + static_cast<size_t>(k.phase);
+    return h * 8u + static_cast<size_t>(k.phase);
 }
 
 std::pair<int, int> GlyphAtlas::place(int w, int h) {
@@ -273,10 +273,10 @@ std::pair<int, int> GlyphAtlas::place(int w, int h) {
     return at;
 }
 
-const GlyphAtlas::Glyph& GlyphAtlas::glyph(const FontFace& face, char32_t c, float pixelSize, int phase) {
+const GlyphAtlas::Glyph& GlyphAtlas::glyph(const FontFace& face, char32_t c, float pixelSize, int phase, bool turned) {
 
     const int size = static_cast<int>(std::lround(pixelSize * 8.f));
-    const Key key{face.id(), c, size, phase};
+    const Key key{face.id(), c, size, phase + (turned ? 4 : 0)};
     if (const auto it = glyphs_.find(key); it != glyphs_.end()) return it->second;
 
     const auto& outline = face.outline(c);
@@ -287,16 +287,23 @@ const GlyphAtlas::Glyph& GlyphAtlas::glyph(const FontFace& face, char32_t c, flo
 
         const RowFit fit(face, em);
         const float shift = static_cast<float>(phase) * 0.25f;
-        g.left = static_cast<int>(std::floor(outline.xMin * em + shift));
-        g.top = -static_cast<int>(std::ceil(fit(outline.yMax * em)));
-        g.w = std::min(width_ - 2, static_cast<int>(std::ceil(outline.xMax * em + shift)) - g.left);
-        g.h = std::min(kAtlasMaxHeight / 2, -static_cast<int>(std::floor(fit(outline.yMin * em))) - g.top);
+        // From the pen, in pixels, y up.
+        const auto shown = [&](float x, float y) {
+            const float along = x * em + shift, above = fit(y * em);
+            return turned ? Vector2(-above, along) : Vector2(along, above);
+        };
+        const Vector2 a = shown(outline.xMin, outline.yMin), b = shown(outline.xMax, outline.yMax);
+        g.left = static_cast<int>(std::floor(std::min(a.x, b.x)));
+        g.top = -static_cast<int>(std::ceil(b.y));
+        g.w = std::min(width_ - 2, static_cast<int>(std::ceil(std::max(a.x, b.x))) - g.left);
+        g.h = std::min(kAtlasMaxHeight / 2, -static_cast<int>(std::floor(a.y)) - g.top);
 
         if (g.w > 0 && g.h > 0) {
             Coverage coverage(g.w, g.h);
             for (const auto& contour : outline.contours) {
                 const auto at = [&](const Vector2& p) {
-                    return Vector2(p.x * em + shift - static_cast<float>(g.left), -fit(p.y * em) - static_cast<float>(g.top));
+                    const Vector2 q = shown(p.x, p.y);
+                    return Vector2(q.x - static_cast<float>(g.left), -q.y - static_cast<float>(g.top));
                 };
                 for (size_t i = 0; i < contour.size(); ++i) coverage.edge(at(contour[i]), at(contour[(i + 1) % contour.size()]));
             }

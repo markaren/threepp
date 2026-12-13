@@ -53,9 +53,39 @@ began on the scene goes on undisturbed when it crosses a panel.
 |---|---|
 | `TextOverlay` | A line of text in a corner, added to the scene like an object |
 | `ui::Panel` | Controls for what you are working on, a line of code each |
-| `ui::Document` with elements and CSS | The interface of an application |
+| `ui::Dock` | The frame of an application: panels at the sides that the user resizes and moves |
+| `ui::Document` with elements and CSS | An interface of your own design |
 | `ui::Surface` | The same, on an object in the scene |
 | `ImguiContext` | You have Dear ImGui code, or want its immediate mode. Both can be open at once |
+
+## Coming from Dear ImGui
+
+In ImGui the interface is code that runs every frame. Here it is made once and stays, and a control is given the
+variable it is for.
+
+```cpp
+// Dear ImGui                                              // threepp::ui
+ImguiFunctionalContext gui(canvas, renderer, [&] {         ui::Document ui(canvas);
+    ImGui::Begin("Vehicle");                               auto& panel = ui.add<ui::Panel>("Vehicle");
+    ImGui::SliderFloat("Speed", &speed, 0, 10);            panel.slider("Speed", speed, 0, 10);
+    ImGui::Checkbox("Lights", &lights);                    panel.checkbox("Lights", lights);
+    if (ImGui::Button("Stop")) speed = 0;                  panel.button("Stop", [&] { speed = 0; });
+    ImGui::Text("%.1f fps", fps);                          panel.value("Rate", [&] { return ui::format(fps, 1) + " fps"; });
+    if (docked) ImGui::Text("Docked");                     auto& note = panel.label("Docked");
+    ImGui::End();
+});
+IOCapture capture;                                         // the pointer is kept from the scene already
+capture.preventMouseEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
+canvas.setIOCapture(&capture);
+
+gui.render();               // every frame                 note.setVisible(docked);    // every frame
+                                                           ui.render(renderer);
+```
+
+What comes and goes with `if` in ImGui is an element that is shown and hidden here, and a list that changes is
+filled again when it does (`clear()`, then `add`). For a debug window that is rewritten as you go, ImGui's way is
+shorter. For an interface that has to look designed, follow things in the scene, stand in it, or be laid out for
+any window, this one has the styles and the layout.
 
 ## Panels
 
@@ -67,9 +97,7 @@ view.color("Paint", material->color);
 view.select("Mode", mode, {"Idle", "Follow", "Dock"});     // int& mode
 view.number("Gain", gain, 0.01);
 view.value("Frame", [&] { return ui::format(ms, 1) + " ms"; });   // asked every frame
-auto& plot = view.plot("Depth");
-plot.push(depth);                                          // every frame
-panel.setMovable().setCollapsible();
+panel.setMovable().setResizable().setCollapsible();        // by its title, its edges, a double click
 ```
 
 A control given a variable shows it as it is every frame and writes what the user chooses. The
@@ -83,6 +111,48 @@ panel.row("Axis 1", joint);
 ```
 
 `onChange` hears what the user does and never what the program sets.
+
+### Plots
+
+`ui::Plot` is threepp's `Plot` in a panel: the same options and series, laid out for the size the element
+gets, in the font and colours of the interface.
+
+```cpp
+auto& plot = panel.plot({.yLabel = "speed [m/s]", .window = 10});
+const auto wanted = plot.addSeries("wanted"), measured = plot.addSeries("measured");
+measured->add(time, speed);                                // every sample
+plot.plot()->setYLimits(0, 12);
+```
+
+In Python: `panel.plot(y_label="speed [m/s]", window=10)`, `plot.add_series("wanted")`. It is as large as its
+options say until its style gives it a size, and `flex: 1` has it fill the panel. A `Plot` that stands in the scene or
+in a `PlotOverlay` can be shown here as well: `ui.add<ui::Plot>(plot)`.
+
+Where there is room for the shape of a signal and nothing else, `panel.sparkline("Load").push(load)` draws its
+last values as a bare line.
+
+## Docked panels
+
+```cpp
+auto& dock = ui.add<ui::Dock>();                           // fills what it is in
+auto& joints = dock.addPanel("Joints");                    // at the left
+auto& errors = dock.addPanel("Tracking error", ui::Dock::Side::Bottom);
+errors.plot({.yLabel = "error [mm]", .window = 10}).setStyle("flex: 1");
+dock.setSideSize(ui::Dock::Side::Bottom, 240);
+...
+const auto view = dock.center().bounds();                  // what the panels leave
+```
+
+The user drags the border between two panels, or between a side and the view, and a double click on it goes back
+to the size it had. A panel is dragged by its title to another place, another side, or into the open, where it
+floats and is resized by its edges. A double click on the title folds it. A side with no panel in it takes no room.
+From the program, `dock.dock(panel, side, index)` and `dock.undock(panel, {x, y})` do the same.
+
+There are no tabs of docked panels, and the arrangement is not saved between runs; `panels(side)` and the
+`bounds()` of the panels are what a program would store.
+
+The border is an element of its own. In any row or column, `ui::Divider` between two elements lets the user resize
+them: the one that does not grow if there is one, else both. It stops at their `min-width` or `min-height`.
 
 ## Elements and CSS
 
@@ -102,8 +172,8 @@ bar.add<ui::Label>("Running").addClass("state");
 bar.setClass("alarm", fault);
 ```
 
-The root fills the window and is a column, so a docked application frame is bars of fixed height
-and a middle with `flex: 1`. `element.bounds()` is where an element came to lie, which is how the 3D
+The root fills the window and is a column, so a fixed frame is bars of a set height and a middle with
+`flex: 1`. `element.bounds()` is where an element came to lie, which is how the 3D
 picture can be centred in the space a frame leaves it (`camera.setViewOffset`, see `ui_robot`).
 
 Or write it as HTML, and find the elements by their id:
@@ -162,6 +232,10 @@ ui.addStyleSheet(ui::lightTheme());
 `--background` (docked frames), `--surface` (floating panels), `--raised` (menus), `--control` with
 `-hover` and `-active`, `--field`, `--line`, `--text`, `--muted`, `--accent` with `-hover` and
 `-text`, `--danger`, `--warning`, `--ok`, `--radius`, `--shadow`.
+
+A control is an element named after it (`slider`, `checkbox`, `select`, `input`, `panel`, `tabs`, ...) and is restyled
+as any other. The parts it is made of have classes that begin with `ui-`, `slider > .ui-thumb` or `panel > .ui-title` say,
+so a plain name is always yours. `primary`, `danger` and `flat` are there for a button, `muted` and `caption` for text.
 
 Text is Roboto. `ui.addFont("Inter", *FontLoader().load("Inter.ttf"))` names another for
 `font-family`.

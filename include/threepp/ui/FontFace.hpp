@@ -68,8 +68,9 @@ namespace threepp::ui {
         };
 
         // `pixelSize` is the em in pixels, `phase` the quarter pixel (0..3) the
-        // pen stands at.
-        const Glyph& glyph(const FontFace& face, char32_t c, float pixelSize, int phase);
+        // pen stands at along the line. `turned` is a quarter turn to the left, for
+        // a line that reads upwards.
+        const Glyph& glyph(const FontFace& face, char32_t c, float pixelSize, int phase, bool turned = false);
 
         [[nodiscard]] int width() const { return width_; }
         [[nodiscard]] int height() const { return height_; }
@@ -85,7 +86,7 @@ namespace threepp::ui {
             unsigned int face;
             char32_t c;
             int size;// 1/8 pixel
-            int phase;
+            int phase;// 4 and up: turned
             bool operator==(const Key&) const = default;
         };
         struct KeyHash {
