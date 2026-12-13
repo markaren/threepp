@@ -54,5 +54,24 @@ int main() {
     const auto rgb = renderer.readRGBPixels();
     check(std::abs(rgb[0] - ui_parity::kBackground[0]) <= 2 && std::abs(rgb[(30 * ui_parity::kWidth + 40) * 3] - ui_parity::kBackground[0]) <= 2, "the next frame starts clean");
 
+    // The window changes size, and the interface with it.
+    ui::Document interface(*vk.canvas);
+    interface.setScale(1.f);
+    ui_parity::addCornerMark(interface);
+    vk.canvas->onWindowResize([&](WindowSize size) { renderer.setSize(size); });
+    for (const auto& [width, height] : {std::pair{500, 400}, std::pair{260, 200}}) {
+        vk.canvas->setSize({width, height});
+        bool there = false;
+        for (int frame = 0; frame < 4; ++frame) {
+            vk.canvas->animateOnce([&] {
+                renderer.render(*scene, *camera);
+                interface.render(renderer, 0.f);
+                if (frame == 3) there = ui_parity::markInCorner(renderer.readRGBPixels(), width, height);
+            });
+        }
+        check(there && interface.size().w == static_cast<float>(width) && interface.size().h == static_cast<float>(height),
+              "resized to " + std::to_string(width) + " x " + std::to_string(height));
+    }
+
     return failures ? 1 : 0;
 }

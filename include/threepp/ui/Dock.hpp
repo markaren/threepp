@@ -63,7 +63,7 @@ namespace threepp::ui {
 
         // Puts a panel at a side, as number `index` there (below 0: last).
         void dock(Panel& panel, Side side, int index = -1);
-        // Lets a panel float, its upper left corner at `at` in the document.
+        // Lets a panel float, its upper left corner at `at` from that of the dock.
         void undock(Panel& panel, const Vector2& at);
 
         [[nodiscard]] Side sideOf(const Panel& panel) const;

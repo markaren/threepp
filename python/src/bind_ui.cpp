@@ -565,7 +565,7 @@ namespace threepp_py {
                 .def("dock", [](Dock& d, Panel& panel, const std::string& at, int index) { d.dock(panel, side(at), index); },
                      py::arg("panel"), py::arg("side"), py::arg("index") = -1, "Puts a panel at a side, as number `index` there (below 0: last).")
                 .def("undock", [](Dock& d, Panel& panel, float x, float y) { d.undock(panel, {x, y}); }, py::arg("panel"), py::arg("x"), py::arg("y"),
-                     "Lets a panel float, its upper left corner there.")
+                     "Lets a panel float, its upper left corner there, counted from that of the dock.")
                 .def("side_of", [](const Dock& d, const Panel& panel) { return name(d.sideOf(panel)); }, py::arg("panel"))
                 .def("panels", [](const Dock& d, const std::optional<std::string>& at) { return d.panels(side(at)); }, py::arg("side"), ref, "Those at a side, in order.")
                 .def("set_side_size", [](Dock& d, const std::string& at, float size) { d.setSideSize(side(at), size); }, py::arg("side"), py::arg("size"),

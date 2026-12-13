@@ -104,6 +104,7 @@ def main():
         print("wrote", args.shot)
         return
 
+    canvas.on_window_resize(lambda w, h: renderer.set_size(w, h))
     clock = tp.Clock()
     canvas.animate(lambda: frame(clock.get_delta()))
 

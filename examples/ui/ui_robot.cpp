@@ -338,6 +338,9 @@ int main(int argc, char** argv) {
 
     scene->background = Color(0x9aa3ab);
 
+    // The interface is as large as what the renderer draws.
+    canvas.onWindowResize([&](WindowSize size) { renderer->setSize(size); });
+
     if (!shot.empty()) {
         for (int i = 0; i < frames; ++i) {
             canvas.animateOnce([&] {

@@ -565,7 +565,9 @@ void Layout::placeAbsolute(Element& parent, Element& child) {
         }
         const float s = std::max(0.f, size - a.value_or(0.f) - b.value_or(0.f) - margins);
         if (a && b) return Room::exact(horizontal ? clampWidth(s, child, in.w) : clampHeight(s, child, in.h));
-        return Room::atMost(s);
+        // A height it has not been given is that of what is in it, also where that
+        // is more than there is room for: max-height limits it.
+        return horizontal ? Room::atMost(s) : Room::free();
     };
     const Room w = room(l.width, left, right, in.w, m[1] + m[3], true);
     const Room h = room(l.height, top, bottom, in.h, m[0] + m[2], false);

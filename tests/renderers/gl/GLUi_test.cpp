@@ -51,6 +51,43 @@ TEST_CASE("GL: the interface is drawn as the CPU rasterizer draws it") {
     renderer.dispose();
 }
 
+TEST_CASE("GL: the interface follows the size of the window") {
+
+    auto& canvas = glCanvas();
+    const auto before = canvas.size();
+    GLRenderer renderer(canvas);
+    renderer.setClearColor(background());
+    // The canvas is every test's, and keeps its listeners.
+    static GLRenderer* current = nullptr;
+    current = &renderer;
+    canvas.onWindowResize([](WindowSize size) {
+        if (current) current->setSize(size);
+    });
+    const auto resize = [&](int width, int height) {
+        canvas.setSize({width, height});
+        // Some window systems say so a little later.
+        for (int i = 0; i < 50 && (canvas.size().width() != width || canvas.size().height() != height); ++i) canvas.animateOnce([] {});
+    };
+    auto scene = Scene::create();
+    auto camera = PerspectiveCamera::create(60, 1.f, 0.1f, 10);
+
+    ui::Document doc(canvas);
+    doc.setScale(1.f);
+    ui_parity::addCornerMark(doc);
+    for (const auto& [width, height] : {std::pair{500, 400}, std::pair{260, 200}}) {
+        resize(width, height);
+        renderer.render(*scene, *camera);
+        doc.render(renderer, 0.f);
+        CAPTURE(width, height, doc.size().w, doc.size().h);
+        CHECK(doc.size().w == static_cast<float>(width));
+        CHECK(doc.size().h == static_cast<float>(height));
+        CHECK(ui_parity::markInCorner(topDown(renderer.readRGBPixels(), width, height), width, height));
+    }
+    resize(before.width(), before.height());
+    current = nullptr;
+    renderer.dispose();
+}
+
 TEST_CASE("GL: a scene looks the same after an interface has been drawn") {
 
     GLRenderer renderer(glCanvas());

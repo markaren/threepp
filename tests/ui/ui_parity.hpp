@@ -72,6 +72,25 @@ namespace ui_parity {
         return doc;
     }
 
+    // A mark of 20 by 20 in the lower right corner, wherever that is.
+    inline void addCornerMark(threepp::ui::Document& doc) {
+        doc.add<threepp::ui::Element>().setStyle("position: absolute; right: 0; bottom: 0; width: 20px; height: 20px; background: #ff0000");
+    }
+
+    // Whether a picture `width` wide has that mark, and has it there only. `rgb`
+    // has row 0 at the top.
+    inline bool markInCorner(const std::vector<unsigned char>& rgb, int width, int height) {
+        if (rgb.size() != static_cast<size_t>(width) * height * 3) return false;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const auto* p = &rgb[(static_cast<size_t>(y) * width + x) * 3];
+                const bool marked = p[0] > 250 && p[1] < 5 && p[2] < 5;
+                if (marked != (x >= width - 20 && y >= height - 20)) return false;
+            }
+        }
+        return true;
+    }
+
     struct Difference {
         int worst{0};
         int beyond{0};// channels more than 2 levels apart

@@ -971,6 +971,51 @@ TEST_CASE("a panel is dragged out, across and back in between") {
     doc.update(0.f);
 }
 
+TEST_CASE("a window that shrinks takes its panels along") {
+
+    ui::Document doc(1200, 700);
+    doc.add<ui::Element>().setStyle("height: 40px; flex-shrink: 0");
+    auto& dock = doc.add<ui::Dock>();
+    auto &a = dock.addPanel("A"), &b = dock.addPanel("B", ui::Dock::Side::Right), &c = dock.addPanel("C", ui::Dock::Side::Bottom);
+    auto& d = dock.addPanel("D");
+    for (int i = 0; i < 4; ++i) d.slider("Value", 1.f, 0.f, 10.f, {});
+    dock.undock(d, {800, 250});
+    auto& own = doc.add<ui::Panel>("Own");
+    own.setMovable().label("text");
+    own.setStyle("left: 900px; top: 600px");
+    const auto settle = [&](float w, float h) {
+        doc.setSize(w, h);
+        for (int i = 0; i < 3; ++i) doc.update(0.f);
+    };
+    settle(1200, 700);
+    CHECK(d.bounds().x == Approx(800));
+    CHECK(d.bounds().y == Approx(290));// from the corner of the dock
+    const float height = d.bounds().h;
+
+    settle(640, 420);
+    CHECK(dock.center().bounds().w >= 120);
+    CHECK(a.bounds().w == Approx(b.bounds().w));
+    CHECK(b.bounds().right() == Approx(640));
+    CHECK(c.bounds().bottom() == Approx(420));
+    for (auto* p : {&d, &own}) {// to be taken hold of again
+        CHECK(p->bounds().right() <= 640.5f);
+        CHECK(p->title().bounds().bottom() <= 420.5f);
+    }
+    CHECK(d.bounds().h == Approx(height));
+
+    settle(1200, 700);
+    CHECK(a.bounds().w == Approx(300));// what it had before
+    CHECK(c.bounds().h == Approx(200));
+
+    // At the lower edge it runs out of the window, and is not squeezed.
+    drag(doc, {d.bounds().x + 40, d.bounds().y + 15}, {600, 690});
+    CHECK(dock.sideOf(d) == ui::Dock::Side::Bottom);
+    dock.undock(d, {400, 600});
+    settle(1200, 700);
+    CHECK(d.bounds().h == Approx(height));
+    CHECK(d.bounds().y == Approx(640));
+}
+
 TEST_CASE("a plot in a panel is threepp's plot, laid out for the size it gets") {
 
     ui::Document doc(600, 400);

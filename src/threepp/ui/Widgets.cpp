@@ -1266,6 +1266,19 @@ void Panel::setCollapsed(bool collapsed) {
     }
 }
 
+void Panel::update(float dt) {
+
+    Fields::update(dt);
+
+    // Where the window has shrunk away from a panel the user has put somewhere,
+    // the panel comes along.
+    if ((!movable_ && grips_.empty()) || !parent() || !style().layout.absolute) return;
+    const Rect in = parent()->bounds(), box = bounds();
+    if (in.w < 1.f || in.h < 1.f || box.w < 1.f) return;
+    if (!ownStyle("left").empty() && box.x > in.right() - 39.f) setStyle("left", std::to_string(std::max(0.f, in.w - box.w)) + "px");
+    if (!ownStyle("top").empty() && box.y > in.bottom() - title_->bounds().h + 1.f) setStyle("top", std::to_string(std::max(0.f, in.h - box.h)) + "px");
+}
+
 void Panel::handle(InputEvent& event) {
 
     if (event.type == InputEvent::Type::DoubleClick && collapsible_ && title_->bounds().contains(event.position)) {

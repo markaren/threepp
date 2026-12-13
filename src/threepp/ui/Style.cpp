@@ -884,12 +884,12 @@ divider.ui-upright { margin: 0 -4px; cursor: ew-resize }
 divider:hover, divider:active { color: var(--accent) }
 
 dock { display: flex; flex-direction: column; flex: 1; min-height: 0 }
-dock > .ui-middle { display: flex; flex: 1; min-height: 80px }
-dock > .ui-middle > .ui-center { flex: 1; min-width: 80px }
+dock > .ui-middle { display: flex; flex: 1; min-height: 120px }
+dock > .ui-middle > .ui-center { flex: 1; min-width: 120px }
 dock divider.ui-left { margin: 0 -4px 0 -5px }
 dock divider.ui-right { margin: 0 -5px 0 -4px }
 dock divider.ui-bottom { margin: -4px 0 -5px }
-region { display: flex; flex-direction: column; flex: 0 0 300px; min-width: 180px; min-height: 0; overflow: hidden; background: var(--background) }
+region { display: flex; flex-direction: column; flex: 0 1 300px; min-width: 180px; min-height: 0; overflow: hidden; background: var(--background) }
 region.ui-bottom { flex-direction: row; flex-basis: 200px; min-height: 80px }
 region > panel { flex: 0 1 auto; min-height: 37px; background: transparent; border: none; border-radius: 0; box-shadow: none }
 region > panel:last-child { flex: 1 1 auto }

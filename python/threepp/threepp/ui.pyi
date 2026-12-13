@@ -67,7 +67,7 @@ class Dock(Element):
         ...
     def undock(self, panel: Panel, x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """
-        Lets a panel float, its upper left corner there.
+        Lets a panel float, its upper left corner there, counted from that of the dock.
         """
     @property
     def center(self) -> Element:

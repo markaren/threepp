@@ -21,6 +21,11 @@ panel.slider("Speed", speed, 0, 10);          // float& speed
 panel.checkbox("Lights", lights);             // bool& lights
 panel.button("Stop", [&] { speed = 0; });
 
+canvas.onWindowResize([&](WindowSize size) {
+    camera->aspect = size.aspect();
+    camera->updateProjectionMatrix();
+    renderer.setSize(size);                   // the interface is as large as this
+});
 canvas.animate([&] {
     renderer.render(*scene, *camera);
     ui.render(renderer);                      // after the scene, every frame
@@ -34,6 +39,12 @@ ui = tp.ui.Document(canvas)
 panel = ui.add(tp.ui.Panel("Vehicle"))
 panel.slider("Speed", vehicle, "speed", 0, 10)
 panel.button("Stop", vehicle.stop)
+
+def resize(width, height):
+    camera.aspect = width / max(height, 1)
+    camera.update_projection_matrix()
+    renderer.set_size(width, height)
+canvas.on_window_resize(resize)
 
 def animate():
     renderer.render(scene, camera)
@@ -147,6 +158,7 @@ The user drags the border between two panels, or between a side and the view, an
 to the size it had. A panel is dragged by its title to another place, another side, or into the open, where it
 floats and is resized by its edges. A double click on the title folds it. A side with no panel in it takes no room.
 From the program, `dock.dock(panel, side, index)` and `dock.undock(panel, {x, y})` do the same.
+In a smaller window the sides give way to the view, down to their `min-width`, and a floating panel stays in reach.
 
 There are no tabs of docked panels, and the arrangement is not saved between runs; `panels(side)` and the
 `bounds()` of the panels are what a program would store.

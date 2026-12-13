@@ -255,10 +255,9 @@ void Dock::undock(Panel& panel, const Vector2& at) {
     const auto keep = panel.shared_from_this();
     const float width = sideOf(panel) == Side::None ? 0.f : std::min(panel.bounds().w, kFloating);
     release(panel);
-    const Rect in = bounds();
     if (width > 0.f) panel.setStyle("width", px(width));
-    panel.setStyle("left", px(at.x - in.x));
-    panel.setStyle("top", px(at.y - in.y));
+    panel.setStyle("left", px(at.x));
+    panel.setStyle("top", px(at.y));
     panel.setStyle("z-index", std::to_string(++front_));
     panel.setResizable(true);
     append(keep);
@@ -354,6 +353,7 @@ void Dock::handle(InputEvent& event) {
     } else if (event.type == InputEvent::Type::PointerMove && held) {
 
         const Vector2 p = event.position;
+        const Rect in = bounds();
         if (!dragging_) {
             if (std::abs(p.x - pressed_.x) + std::abs(p.y - pressed_.y) < kStart) return;
             dragging_ = true;
@@ -362,14 +362,14 @@ void Dock::handle(InputEvent& event) {
             held->addClass("ui-moving");
             if (sideOf(*held) != Side::None) {
                 grab_.x = std::min(grab_.x, std::min(held->bounds().w, kFloating) * 0.8f);
-                undock(*held, {p.x - grab_.x, p.y - grab_.y});
+                undock(*held, {p.x - grab_.x - in.x, p.y - grab_.y - in.y});
             }
         }
         // Some of the title stays in reach.
-        const Rect in = bounds(), b = held->bounds();
+        const Rect b = held->bounds();
         held->setStyle("right:; bottom:; translate:");
         held->setStyle("left", px(std::clamp(p.x - grab_.x - in.x, kLeast - b.w, std::max(0.f, in.w - kLeast))));
-        held->setStyle("top", px(std::clamp(p.y - grab_.y - in.y, 0.f, std::max(0.f, in.h - 30.f))));
+        held->setStyle("top", px(std::clamp(p.y - grab_.y - in.y, 0.f, std::max(0.f, in.h - held->title().bounds().h))));
 
         const Place place = placeAt(p);
         hint_->setVisible(place.side != Side::None);

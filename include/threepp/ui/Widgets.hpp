@@ -408,6 +408,8 @@ namespace threepp::ui {
         void setCollapsed(bool collapsed);
         [[nodiscard]] bool collapsed() const { return collapsed_; }
 
+        void update(float dt) override;
+
         [[nodiscard]] Element& body() override { return *body_; }
         [[nodiscard]] Element& title() { return *title_; }
         void handle(InputEvent& event) override;
