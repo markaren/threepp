@@ -1090,12 +1090,11 @@ namespace threepp {
         [[nodiscard]] float fogMarchRtRange() const;
         // The fog march at half resolution (off by default): a pass of its own
         // marches a quarter of the pixels, blends each with its reprojected
-        // history (about ten frames' worth; sky pixels take the frame's march
-        // alone), and the shade takes each pixel's value from the half-res taps
-        // whose leg is as long as its own; a pixel with no such tap (the sky in
-        // a gap between leaves) marches its own. Ray-traced shadows only; with
-        // shadow maps the march stays per pixel. Its cost is
-        // FrameTimings::fogMarchMs.
+        // history (about ten frames' worth, the sky's too), and the shade takes
+        // each pixel's value from the half-res taps whose leg is as long as its
+        // own; a pixel with no such tap (the sky in a gap between leaves)
+        // marches its own. Ray-traced shadows only; with shadow maps the march
+        // stays per pixel. Its cost is FrameTimings::fogMarchMs.
         void setFogMarchHalfRes(bool on);
         [[nodiscard]] bool fogMarchHalfRes() const;
         // Count the deferred shade's ray queries by category into
