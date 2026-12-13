@@ -22,7 +22,7 @@ Command line:
 | --- | --- |
 | `scene.json` | open this document on start |
 | `--vulkan` | use the Vulkan backend (OpenGL is the default and the supported path) |
-| `--selftest` | drive the editor through its acceptance suite and exit non-zero on a failure. Every failure line names its section and file:line, and the summary repeats them under the per-section wall times, so one run localizes |
+| `--selftest` | drive the editor through its acceptance suite, without showing a window, and exit non-zero on a failure. Every failure line names its section and file:line, and the summary repeats them under the per-section wall times, so one run localizes |
 | `--selftest=<filter>` | run only the matching sections: comma-separated case-insensitive terms, each an exact section name or a substring (`--selftest=terrain,splat`). A filter matching no section lists the section names and exits non-zero |
 | `--urdf=<file>` | selftest only: also exercise the URDF import and round trip |
 | `--character=<file>` | selftest only: run the character section against this rigged model (e.g. threepp_data's `xbot.glb`) instead of the rig it generates |

@@ -104,6 +104,9 @@ extern "C" void glfwSetWindowTitle(void* window, const char* title);
 // The same, for carrying a maximized window across a backend restart.
 extern "C" int glfwGetWindowAttrib(void* window, int attrib);
 extern "C" void glfwMaximizeWindow(void* window);
+// The same, for giving an unattended run's hidden window the size it asked for.
+extern "C" void glfwSetWindowAttrib(void* window, int attrib, int value);
+extern "C" void glfwSetWindowSize(void* window, int width, int height);
 
 using namespace threepp;
 using namespace threepp::editor;
@@ -211,6 +214,17 @@ namespace {
 
     // GLFW_MAXIMIZED, for the declaration above.
     constexpr int kGlfwMaximized = 0x00020008;
+    // GLFW_DECORATED, likewise.
+    constexpr int kGlfwDecorated = 0x00020005;
+
+    // A run nobody watches: --selftest, and a --screenshot capture (unless
+    // --bench, which run() serves first, takes it). It reads its pictures back
+    // from the framebuffer, so a window on the desktop would only take the
+    // keyboard focus from whoever is working there, and vsync only cap its pace.
+    bool unattended(const EditorApp::Options& options) {
+
+        return options.selfTest || (options.bench <= 0 && !options.screenshot.empty());
+    }
 
     Canvas::Parameters canvasParameters(const EditorApp::Options& options) {
 
@@ -221,7 +235,9 @@ namespace {
                               // A timed pass measures the RENDERER. With vsync on, the
                               // swapchain is FIFO and every frame time is quantized to
                               // the refresh interval, which measures the monitor.
-                              .vsync(benchWantsVsync(options))
+                              .vsync(!unattended(options) && benchWantsVsync(options))
+                              // Created hidden and never shown; see unattended().
+                              .headless(unattended(options))
                               .exitOnKeyEscape(false);
         // A backend restart comes back in the window it left. A maximized one
         // is maximized again once it exists, from the default size, so that
@@ -427,6 +443,14 @@ EditorApp::EditorApp(const Options& options)
     drainLibraryLog();
 
     if (options_.resume && options_.resume->maximized) glfwMaximizeWindow(canvas_.windowPtr());
+
+    // Windows clamps a captioned window to the desktop even while it is hidden,
+    // and ImGui lays the panels out in that window. Without a caption it is a
+    // popup, which is not clamped; nobody sees it either way.
+    if (unattended(options_) && canvas_.windowPtr()) {
+        glfwSetWindowAttrib(canvas_.windowPtr(), kGlfwDecorated, 0);
+        glfwSetWindowSize(canvas_.windowPtr(), kDefaultWidth, kDefaultHeight);
+    }
 
     renderer_->shadowMap().enabled = true;
     renderer_->shadowMap().type = ShadowMap::PFC;
