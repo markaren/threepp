@@ -988,17 +988,8 @@ namespace threepp::cluster {
         }
 
         std::string envString(const char* name) {
-#if defined(_WIN32)
-            char* buf = nullptr;
-            size_t len = 0;
-            if (_dupenv_s(&buf, &len, name) != 0 || !buf) return {};
-            std::string s(buf);
-            std::free(buf);
-            return s;
-#else
-            const char* v = std::getenv(name);
-            return v ? std::string(v) : std::string();
-#endif
+            const char* value = std::getenv(name);
+            return value ? value : "";
         }
 
     }// namespace
