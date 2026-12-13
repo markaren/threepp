@@ -470,6 +470,10 @@ uint clusterCellBase(ivec2 px, float viewDist) {
 // feeds a temporal accumulator, so fresh directions every frame integrate
 // instead of flickering.
 float shadowRayVisTo(vec3 orig, vec3 P, uint gi, vec2 xi, uint cellBase) {
+    // One shadow ray and one glass ray in the code for the two kinds of light:
+    // each inline ray-query site costs the driver's compile on its own.
+    vec3  dir;
+    float tMax;
     if (gi < lights.dirCount) {
         vec3        L    = normalize(lights.dirLights[gi].direction);
         murkSunLeg(P, L);// submerged: the occluder test follows the refracted leg
@@ -481,32 +485,34 @@ float shadowRayVisTo(vec3 orig, vec3 P, uint gi, vec2 xi, uint cellBase) {
             const float a = TWO_PI * xi.x;
             L = normalize(L + (t * cos(a) + b * sin(a)) * (sqrt(xi.y) * tanR));
         }
-        const vec3  o = skinWrapOrigin(orig, L);// skin past its edge between light and shadow: orig off skin
-        const float v = shadowVis(o, L, 1e30);
-        return v > 0.0 ? v * glassTransmittance(o, L, 1e30) : 0.0;// the glass the sun comes through
-    }
-    const uint li = min(clusterGrid[cellBase + 1u + (gi - lights.dirCount)],
-                        pc.clusterLightCount - 1u);
-    const vec3  lp   = clusterLights[li].position;
-    const float srcR = clusterLights[li].radius;
-    vec3  toL  = lp - P;
-    float dist = length(toL);
-    if (dist < 1e-4) return 1.0;
-    toL /= dist;
-    if (srcR > 0.0) {
-        const vec3 up = abs(toL.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-        const vec3 t  = normalize(cross(up, toL));
-        const vec3 b  = cross(toL, t);
-        const float a = TWO_PI * xi.x;
-        const vec3 lp2 = lp + (t * cos(a) + b * sin(a)) * (sqrt(xi.y) * srcR);
-        toL  = lp2 - P;
-        dist = length(toL);
+        dir  = L;
+        tMax = 1e30;
+    } else {
+        const uint li = min(clusterGrid[cellBase + 1u + (gi - lights.dirCount)],
+                            pc.clusterLightCount - 1u);
+        const vec3  lp   = clusterLights[li].position;
+        const float srcR = clusterLights[li].radius;
+        vec3  toL  = lp - P;
+        float dist = length(toL);
         if (dist < 1e-4) return 1.0;
         toL /= dist;
+        if (srcR > 0.0) {
+            const vec3 up = abs(toL.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+            const vec3 t  = normalize(cross(up, toL));
+            const vec3 b  = cross(toL, t);
+            const float a = TWO_PI * xi.x;
+            const vec3 lp2 = lp + (t * cos(a) + b * sin(a)) * (sqrt(xi.y) * srcR);
+            toL  = lp2 - P;
+            dist = length(toL);
+            if (dist < 1e-4) return 1.0;
+            toL /= dist;
+        }
+        dir  = toL;
+        tMax = dist - 1e-2;
     }
-    const vec3  o = skinWrapOrigin(orig, toL);// skin past its edge between light and shadow: orig off skin
-    const float v = shadowVis(o, toL, dist - 1e-2);
-    return v > 0.0 ? v * glassTransmittance(o, toL, dist - 1e-2) : 0.0;// the glass the lamp shines through
+    const vec3  o = skinWrapOrigin(orig, dir);// skin past its edge between light and shadow: orig off skin
+    const float v = shadowVis(o, dir, tMax);
+    return v > 0.0 ? v * glassTransmittance(o, dir, tMax) : 0.0;// the glass the light comes through
 }
 
 // Analytic/stochastic direct-light split (Heitz et al. 2018 ratio estimator).
@@ -741,7 +747,37 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
             vec3        Ls     = normalize(lights.dirLights[0].direction);
             murkSunLeg(orig, Ls);// submerged: refracted leg
             const float sunVis = sunShadowVis(skinWrapOrigin(orig, Ls), Ls, pc.sunTanHalfAngle, /*cheapHit=*/false);
-            visEst = mix(visEst, sunVis, lw[0] / wSum);
+            // THE OTHER LIGHTS get rays of their own. visEst above drew the sun
+            // among them, so its mean holds the sun already: folding sunVis into
+            // it by the sun's share took the rest down by (1 - share) a second
+            // time, and a moving caster's shadow lost the fill light in it (a key
+            // of 2 and a fill of 1: 0.044 where the same shadow at rest gives
+            // 0.19). One ray a light while they are three or fewer, else three
+            // draws spread evenly over their weights, which is the same thing for
+            // equal lights. Static numbers per pixel, as sunShadowVis's: the
+            // history may be one frame long here, and the release compare wants an
+            // estimate that stands still.
+            const float restW = smRest - lw[0];
+            float       rest  = 0.0;
+            if (restW > 1e-4 * wSum) {
+                uint nRest = 0u;
+                for (uint i = 1u; i < nL && nRest < 3u; ++i)
+                    if (lw[i] > 1e-8) ++nRest;
+                for (uint s = 0u; s < nRest; ++s) {
+                    const float xi   = (float(s) + blueNoiseAnim(uvec2(px), 0u, 60u + s * 3u)) / float(nRest) * restW;
+                    const vec2  disc = vec2(blueNoiseAnim(uvec2(px), 0u, 61u + s * 3u),
+                                            blueNoiseAnim(uvec2(px), 0u, 62u + s * 3u));
+                    float acc  = 0.0;
+                    uint  pick = 0xFFFFFFFFu;
+                    for (uint i = 1u; i < nL; ++i) {
+                        acc += lw[i];
+                        if (xi <= acc && lw[i] > 1e-8) { pick = i; break; }
+                    }
+                    rest += pick == 0xFFFFFFFFu ? 1.0 : shadowRayVisTo(orig, P, pick, disc, cellBase);
+                }
+                rest /= float(max(nRest, 1u));
+            }
+            visEst = (smMapped + lw[0] * sunVis + restW * rest) / wSum;
             gShadowSunTopUp = true;
         }
     }
