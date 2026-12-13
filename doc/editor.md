@@ -424,9 +424,10 @@ file untouched and a diff is something somebody authored.
 Shortcuts are suppressed while somebody is typing (a text field has focus) or a menu or a
 modal is open, and picking is suppressed whenever the pointer is over a panel.
 
-The hierarchy is drawn with `threepp::ui` (see [ui.md](ui.md)) and the other panels with
-ImGui. An ImGui window without content stands in the hierarchy's place, so that everything
-which asks ImGui who has the mouse gets the right answer there too.
+The menus and the hierarchy are drawn with `threepp::ui` (see [ui.md](ui.md)) and the other
+panels with ImGui. An ImGui window without content stands in their place, and over the whole
+window while a menu is open, so that everything which asks ImGui who has the mouse gets the
+right answer there too.
 
 ---
 

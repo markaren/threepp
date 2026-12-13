@@ -588,7 +588,9 @@ EditorApp::EditorApp(const Options& options)
                sculptOwnsMouse();
     };
     ioCapture_.preventScrollEvent = [this] { return !nativeOwnsMouse() && ImGui::GetIO().WantCaptureMouse; };
-    ioCapture_.preventKeyboardEvent = [this] { return !native_->focused() && ImGui::GetIO().WantCaptureKeyboard; };
+    ioCapture_.preventKeyboardEvent = [this] {
+        return !native_->focused() && !native_->wantsKeyboard() && ImGui::GetIO().WantCaptureKeyboard;
+    };
     buildNativeUi();
     canvas_.setIOCapture(&ioCapture_);
 
@@ -1077,6 +1079,7 @@ void EditorApp::frame(float dt) {
     if (!benchSkipUi_) {
         renderNativeUi();
         ui_->render();
+        native_->renderPopups(*renderer_);
     }
 
     updateWindowTitle();
@@ -1166,6 +1169,7 @@ void EditorApp::drawUi() {
     // a layout that no longer exists.
     frameTextureSlots_.clear();
 
+    nativeHovered_ = false;
     drawMenuBar();
     // Before the panels: the Scripts tab lives in the bottom panel, and which
     // scripts are in it — if any — is decided here.
@@ -1375,15 +1379,13 @@ void EditorApp::drawUi() {
         ImGui::EndPopup();
     }
 
-    drawViewportContextMenu();
-
     handleShortcuts();
 
     // After every panel has drawn, so the texture slot rows a drop may have
     // landed on are known for this frame.
     resolveTextureDrops(io.MousePos.x, io.MousePos.y);
 
-    // Structural edits parked by the hierarchy walk.
+    // What was chosen in a menu, and structural edits parked by the hierarchy.
     if (deferred_) {
         auto operation = std::move(deferred_);
         deferred_ = nullptr;
@@ -1423,12 +1425,12 @@ void EditorApp::drawUi() {
         ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !gizmo_->isDragging()) {
         const auto drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Right, 0.f);
         if (std::abs(drag.x) < 3.f * contentScale_ && std::abs(drag.y) < 3.f * contentScale_) {
-            viewportCtx_ = pickAt(io.MousePos.x, io.MousePos.y, /*deselectOnMiss=*/false);
-            ImGui::OpenPopup("##viewportCtx");
+            auto* picked = pickAt(io.MousePos.x, io.MousePos.y, /*deselectOnMiss=*/false);
+            openObjectMenu(picked, {io.MousePos.x * toNative(), io.MousePos.y * toNative()});
         }
     }
-    // The same menu on a row of the hierarchy, which has set what it is about.
-    if (std::exchange(objectMenuWanted_, false)) ImGui::OpenPopup("##viewportCtx");
+
+    shareInputWithNativeUi();
 }
 
 
@@ -3832,69 +3834,6 @@ Object3D* EditorApp::pickAt(float mouseX, float mouseY, bool deselectOnMiss) {
     return nullptr;
 }
 
-void EditorApp::drawViewportContextMenu() {
-
-    if (!ImGui::BeginPopup("##viewportCtx")) return;
-
-    // The stored pointer is only trusted while it is still THE selection:
-    // whoever removes an object re-points the selection first (see Selection),
-    // so a mismatch means the world changed under the open menu.
-    if (viewportCtx_ && selection_.get() != viewportCtx_) {
-        ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-        return;
-    }
-
-    const bool editable = !isPlaying();
-
-    if (auto* object = viewportCtx_) {
-        // Also what a right click on a row of the hierarchy opens.
-        if (ImGui::BeginMenu("Add", editable)) {
-            drawAddMenu(*object);
-            ImGui::EndMenu();
-        }
-        ImGui::Separator();
-        // The rename edit box lives in the hierarchy row, which it brings on
-        // screen.
-        if (ImGui::MenuItem("Rename", nullptr, false, editable)) {
-            renaming_ = object;
-        }
-        if (ImGui::MenuItem("Copy Name", nullptr, false, !object->name.empty())) {
-            ImGui::SetClipboardText(object->name.c_str());
-        }
-        if (ImGui::MenuItem("Save as Prefab...", nullptr, false, editable)) {
-            beginSavePrefab(*object);
-        }
-        if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, editable)) {
-            deferred_ = [this] { duplicateSelected(); };
-        }
-        if (ImGui::MenuItem("Focus", "F")) focusSelected();
-        if (ImGui::MenuItem(object->visible ? "Hide" : "Show", nullptr, false, editable)) {
-            auto* target = object;
-            const bool before = object->visible;
-            commands_.execute(makeProperty<bool>(
-                    before ? "Hide" : "Show", {},
-                    [target](const bool& value) { target->visible = value; },
-                    before, !before));
-            document_.setDirty(true);
-        }
-        ImGui::Separator();
-        if (ImGui::MenuItem("Delete", "Del", false, editable)) {
-            deferred_ = [this] { deleteSelected(); };
-        }
-    } else {
-        // Empty space: the click has nothing to act on, so the menu is about
-        // what could be here instead.
-        if (ImGui::BeginMenu("Add", editable)) {
-            drawAddMenu(document_.scene());
-            ImGui::EndMenu();
-        }
-    }
-
-    ImGui::EndPopup();
-}
-
-
 // ----------------------------------------------------------- viewport camera
 
 Camera& EditorApp::viewCamera() {
@@ -4602,17 +4541,6 @@ void EditorApp::applyGizmoMode() {
     // toolbar buttons and the W/E/R/Q shortcuts, and a mode change while
     // playing records the mode without putting the parked gizmo back on screen.
     gizmo_->visible = gizmoActive();
-}
-
-bool EditorApp::keysAreTaken() const {
-
-    // Panels keep keyboard focus after a click (selecting in the hierarchy
-    // does it), and WantCaptureKeyboard stays true the whole time — gating on
-    // it made every shortcut dead until the viewport was clicked again. Only
-    // real text entry and open popups may swallow the keys.
-    return ImGui::GetIO().WantTextInput || native_->wantsKeyboard() ||
-           ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
-           fileBrowser_.isOpen();
 }
 
 void EditorApp::handleShortcuts() {

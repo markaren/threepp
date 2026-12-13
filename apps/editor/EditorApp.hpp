@@ -88,6 +88,9 @@ namespace threepp {
 
 namespace threepp::ui {
     class Document;
+    class Element;
+    class Menu;
+    class MenuBar;
     class Panel;
     class Tree;
 }// namespace threepp::ui
@@ -243,27 +246,46 @@ namespace threepp::editor {
         void drawBottomPanel();
         void drawStatusBar();
 
-        // Hierarchy helpers
-        void drawAddMenu(Object3D& parent);
-
-        // --- the panels that are threepp::ui and not ImGui (the hierarchy) ---
+        // --- what is threepp::ui and not ImGui: the menus and the hierarchy ---
         //
-        // They are drawn after the scene and before ImGui, so that its menus and
-        // dialogs go over them. Each has an ImGui window without any content in
-        // its place, which keeps WantCaptureMouse true there: whoever asks that
-        // before picking or orbiting needs to know of nothing new.
+        // It is drawn after the scene and before ImGui, whose dialogs go over it,
+        // and the menus that are open after ImGui (NativeUi.cpp). Each panel has an
+        // ImGui window without any content in its place, which keeps WantCaptureMouse
+        // true there: whoever asks that before picking or orbiting needs to know of
+        // nothing new. An open menu has one over the whole window.
         void buildNativeUi();
+        void buildMenuBar();
+        void buildHierarchy();
+        // Every frame, before ImGui's.
         void renderNativeUi();
+        void updateMenuBar();
+        void updateHierarchy();
+        // In ImGui's frame: the window that stands in for a panel, and at the end of
+        // it who has the pointer and the keys.
+        void hostNative(const char* id, float x, float y, float width, float height);
+        void shareInputWithNativeUi();
+        // UI units per unit of ImGui's layout.
+        [[nodiscard]] float toNative() const;
+        void placeNative(ui::Element& element, float x, float y, float width, float height) const;
         // The pointer is over such a panel and nothing of ImGui's covers it, or it
-        // was pressed there and is still held.
+        // was pressed there and is still held, or a menu is open.
         [[nodiscard]] bool nativeOwnsMouse() const;
         // Somebody is typing, or a menu or a dialog is open: no shortcut, and no
         // key for what is being played.
         [[nodiscard]] bool keysAreTaken() const;
 
-        // Right-click in the viewport: object actions on whatever was picked,
-        // or the Add menu when the click landed on empty space.
-        void drawViewportContextMenu();
+        // The menus (panels/MenuBar.cpp). What is chosen runs inside the frame, as
+        // deferred_: nothing else changes the scene or opens a dialog from within
+        // an input event.
+        void fillFileMenu(ui::Menu& menu);
+        void fillEditMenu(ui::Menu& menu);
+        void fillViewMenu(ui::Menu& menu);
+        void fillAddMenu(ui::Menu& menu, Object3D& parent);
+        // Of a right click in the viewport or on a row of the hierarchy: what can be
+        // done with `object`, or without one what can be added to the scene. `at` is
+        // in UI units.
+        void openObjectMenu(Object3D* object, const Vector2& at);
+        std::function<void()> atFrameEnd(std::function<void()> what);
 
         // Inspector sections
         void drawObjectSection(Object3D& object);
@@ -1466,9 +1488,15 @@ namespace threepp::editor {
         Raycaster raycaster_;
         std::unique_ptr<ImguiContext> ui_;
         std::unique_ptr<ui::Document> native_;
+        ui::MenuBar* menuBar_ = nullptr;
+        ui::Element* addMenu_ = nullptr;
+        ui::Element* titleLabel_ = nullptr;
         ui::Panel* hierarchyPanel_ = nullptr;
         ui::Tree* hierarchyTree_ = nullptr;
-        bool hierarchyHovered_ = false;// as of ImGui's last frame
+        // As of ImGui's last frame.
+        bool nativeHovered_ = false;
+        bool nativeMenuShown_ = false;
+        bool nativeHadKeys_ = false;
         IOCapture ioCapture_;
         // The handler outlives the gizmo (rebuilt on every projection change);
         // each rebuild takes a fresh subscription on it.
@@ -1833,16 +1861,15 @@ namespace threepp::editor {
         VulkanViewPane dockPane_;
         // Object3D* the hierarchy wants to scroll into view next frame.
         Object3D* scrollTo_ = nullptr;
-        // What the viewport context menu was opened on (nullptr = empty space).
-        // Checked against the selection every frame the popup is up: anything
+        // The menu of openObjectMenu() and what it is about (nullptr = empty
+        // space). Checked against the selection every frame it is open: anything
         // that re-points the selection (a delete, Play swapping the graph)
         // closes the menu rather than acting through a stale pointer.
-        Object3D* viewportCtx_ = nullptr;
-        // To be opened next frame, on viewportCtx_: asked for by the hierarchy.
-        bool objectMenuWanted_ = false;
-        // Structural edits requested from inside a tree walk (delete, reparent,
-        // add) run here, after the walk, so nothing mutates the children vector
-        // we are iterating.
+        std::weak_ptr<ui::Element> objectMenu_;
+        Object3D* menuObject_ = nullptr;
+        // What was chosen in a menu, and structural edits requested from an input
+        // event or inside a walk of the tree (delete, reparent, add): run at the
+        // end of the frame, when nothing iterates over what they change.
         std::function<void()> deferred_;
     };
 

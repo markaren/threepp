@@ -38,6 +38,7 @@ add_executable(threepp_editor
         TerrainSculptTool.cpp
         ToolPalette.cpp
         TreeOverlay.cpp
+        NativeUi.cpp
         ViewGizmo.cpp
         ViewportMarkers.cpp
         VulkanViewPane.cpp
