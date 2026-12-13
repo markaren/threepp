@@ -308,7 +308,7 @@ namespace threepp_py {
                 "footprints summed over the screen area), so the total submitted count lands "
                 "near target_splats_per_pixel * screen pixels by construction and the SAME "
                 "argument value keeps its meaning across the switch. Raise it when the camera "
-                "stands INSIDE the scan; the calico demo runs 8.\n\n"
+                "stands INSIDE the scan; 8 works well there.\n\n"
                 "Call once per frame, before render(), with the RENDER resolution's height. The "
                 "cloud carries its own hysteresis state (per node on the per-node path), so "
                 "nothing has to be kept on the Python side. A cloud with no LOD table is left "

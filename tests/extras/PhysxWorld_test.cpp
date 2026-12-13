@@ -250,7 +250,7 @@ namespace {
 
     PhysxWorld::Settings zUpSettings() {
         PhysxWorld::Settings s;
-        s.gravity = Vector3(0.f, 0.f, -9.81f);// the Spot / calico convention
+        s.gravity = Vector3(0.f, 0.f, -9.81f);// the Spot convention
         return s;
     }
 

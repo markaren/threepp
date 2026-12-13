@@ -18,7 +18,7 @@ This module replaces it with onboard PERCEPTION, the way a real legged robot doe
 `ForwardDepthScanner` also owns two optional visualizations (both auto-hidden during the scan so the
 sensor never sees them): the raw colored point cloud, and the 45-cell grid the policy actually consumes.
 
-Used by play_spot_steps.py, spot_slam.py and calico/spot_calico.py.
+Used by play_spot_steps.py and spot_slam.py.
 """
 import math
 
