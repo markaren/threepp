@@ -954,6 +954,13 @@ struct Canvas::Impl {
     static void mouse_callback(GLFWwindow* w, int button, int action, int) {
         const auto p = static_cast<Impl*>(glfwGetWindowUserPointer(w));
 
+#ifdef __EMSCRIPTEN__
+        // A finger comes down where nothing has moved to.
+        double x, y;
+        glfwGetCursorPos(w, &x, &y);
+        if (static_cast<float>(x) != p->lastMousePos_.x || static_cast<float>(y) != p->lastMousePos_.y) cursor_callback(w, x, y);
+#endif
+
         switch (action) {
             case GLFW_PRESS:
                 p->scope.onMousePressedEvent(button, p->lastMousePos_, MouseAction::PRESS);
