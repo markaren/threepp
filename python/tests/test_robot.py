@@ -79,3 +79,40 @@ def test_urdf_set_joint_values_vector():
     robot = _robot()
     robot.set_joint_values([0.25])
     assert robot.joint_values() == pytest.approx([0.25], abs=1e-4)
+
+
+def test_joint_speed_limit():
+    robot = _robot()
+    assert robot.get_joint_speed_limit(0) == pytest.approx(1.0)
+    assert robot.get_articulated_joint_info()[0].max_speed == pytest.approx(1.0)
+    robot.set_joint_speed_limit(0, 0.5)
+    assert robot.get_joint_speed_limit(0) == pytest.approx(0.5)
+    robot.set_joint_speed_limit(0, None)
+    assert robot.get_joint_speed_limit(0) is None
+
+
+def test_ik_solver():
+    robot = _robot()
+    robot.update_matrix()
+    options = tp.IkOptions()
+    options.task = tp.IkTask.Pose
+    options.tool_link = "arm"
+    options.tool_offset = tp.Matrix4().make_translation(0.3, 0.0, 0.0)
+    solver = tp.IkSolver(robot, options)
+    assert solver.solved_dofs == [0]
+
+    target = solver.tool_transform([0.6])
+    q, result = solver.solve([0.0], target)
+    assert result.converged and result.restarts == 0
+    assert q == pytest.approx([0.6], abs=1e-4)
+
+    # With a dt it is one control step, and the joint may do 1 rad/s.
+    q, result = solver.solve([0.0], target, 0.1)
+    assert not result.converged
+    assert q == pytest.approx([0.1], abs=1e-3)
+
+    options.locked_dofs = [0]
+    assert tp.IkSolver(robot, options).solved_dofs == []
+    options.tool_link = "nose"
+    with pytest.raises(ValueError):
+        tp.IkSolver(robot, options)

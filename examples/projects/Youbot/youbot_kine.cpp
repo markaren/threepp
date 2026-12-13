@@ -254,12 +254,10 @@ int main() {
     IkOptions ikOptions;
     ikOptions.task = IkTask::Position;// point the tool at the target; any wrist angle will do
     // Distances are decimetres here, so the metre-scale defaults are scaled by
-    // ten: the tolerance, the per-iteration trust region, and the damping alike
-    // (damping is compared against the Jacobian's singular values, which grow
-    // with the arm).
-    ikOptions.positionTolerance = 1e-3f;
-    ikOptions.maxPositionStep = 0.5f;
-    ikOptions.damping = 0.8f;
+    // ten: the tolerance, and the damping too (it is compared against the
+    // Jacobian's singular values, which grow with the arm).
+    ikOptions.positionTolerance = 1e-4f;
+    ikOptions.damping = 0.05f;
     // The solve runs once per frame, so it is a tracker rather than a one-shot:
     // a handful of iterations per frame is plenty, and the speed cap turns what
     // is left of the error into smooth motion instead of a snap.

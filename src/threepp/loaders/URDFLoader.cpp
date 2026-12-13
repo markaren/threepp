@@ -107,6 +107,16 @@ namespace {
                 .max = max};
     }
 
+    // A limit of zero is how exporters write "not known" (a joint that may not
+    // move is a fixed one), so it reads as no limit.
+    std::optional<float> getMaxSpeed(const pugi::xml_node& node) {
+        const auto velocity = node.child("limit").attribute("velocity");
+        if (!velocity) return {};
+        const auto speed = utils::parseFloat(velocity.value());
+        if (!(speed > 0.f)) return {};
+        return speed;
+    }
+
     Robot::JointInfo parseInfo(const pugi::xml_node& node) {
 
         auto axis = parseTupleString(node.child("axis")
@@ -119,7 +129,8 @@ namespace {
                 .name = node.attribute("name").value(),
                 .range = getRange(node),
                 .parent = node.child("parent").attribute("link").value(),
-                .child = node.child("child").attribute("link").value()};
+                .child = node.child("child").attribute("link").value(),
+                .maxSpeed = getMaxSpeed(node)};
     }
 
     // Robot models reference the same mesh file from <visual> and <collision>

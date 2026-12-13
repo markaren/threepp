@@ -2699,13 +2699,13 @@ class DisplacedMesh(Mesh):
         """
         Drop the wave climate map: one sea everywhere again.
         """
-    def sample_height(self, world_x: typing.SupportsFloat | typing.SupportsIndex, world_z: typing.SupportsFloat | typing.SupportsIndex, cascade_mask: typing.SupportsInt | typing.SupportsIndex = 7) -> float:
-        """
-        Combined wave height (m) at a world XZ. cascade_mask selects cascades (bit i = cascade i). Returns 0 until a Vulkan render() has run.
-        """
     def sample_displacements(self, rest_x: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], rest_z: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], cascade_mask: typing.SupportsInt | typing.SupportsIndex = 7) -> numpy.typing.NDArray[numpy.float32]:
         """
         Where the waves have carried the water that lies at rest at each point: an N x 3 float32 array of (dx, height, dz) in metres, so it is now at (rest_x + dx, height, rest_z + dz). sample_heights asks what is at a place; this follows the same water, as the foam on it does. 0 until a Vulkan render() has run.
+        """
+    def sample_height(self, world_x: typing.SupportsFloat | typing.SupportsIndex, world_z: typing.SupportsFloat | typing.SupportsIndex, cascade_mask: typing.SupportsInt | typing.SupportsIndex = 7) -> float:
+        """
+        Combined wave height (m) at a world XZ. cascade_mask selects cascades (bit i = cascade i). Returns 0 until a Vulkan render() has run.
         """
     def sample_heights(self, world_x: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], world_z: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], cascade_mask: typing.SupportsInt | typing.SupportsIndex = 7) -> numpy.typing.NDArray[numpy.float32]:
         """
@@ -2757,7 +2757,7 @@ class DisplacedMesh(Mesh):
     @property
     def rt_proxy_cells(self) -> int:
         """
-        The surface the rays see: the acceleration structure is built over every s-th grid line, s chosen so the traced grid has at most this many cells a side (the raster draws the full grid). 0 = trace the full grid. Read when the renderer first sees the mesh.
+        The surface the rays see: the acceleration structure is built over every s-th grid line, s chosen so the traced grid has at most this many cells a side (the raster draws the full grid). 0 = trace the full grid. Read when the renderer first sees the mesh. tp.Ocean does not read it: its patch mesh traces a fixed set of triangles.
         """
     @rt_proxy_cells.setter
     def rt_proxy_cells(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
@@ -4402,45 +4402,39 @@ class IkOptions:
     @property
     def damping(self) -> float:
         """
-        DLS damping; must be > 0 — it is what lets the solve succeed at a singularity instead of flinging the arm.
+        The damping that remains when the error is gone: more follows a target through a singularity more calmly, less more exactly. Must be > 0.
         """
     @damping.setter
     def damping(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def max_iterations(self) -> int:
+    def locked_dofs(self) -> list[int]:
+        """
+        Global indices of chain joints the solver must leave where they are, such as a waist two arms share. Read when the solver is made. A list COPY in both directions, like rest_pose.
+        """
+    @locked_dofs.setter
+    def locked_dofs(self, arg0: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
         ...
+    @property
+    def max_iterations(self) -> int:
+        """
+        Per attempt. Every solve takes at least one step, so a target that creeps by less than the tolerance is still followed smoothly.
+        """
     @max_iterations.setter
     def max_iterations(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
     def max_joint_speed(self) -> float:
         """
-        Per-call joint speed cap in rad/s or m/s, applied against the joint values as they arrived. Zero disables it; needs a non-zero dt.
+        Joint speed cap in rad/s or m/s, for running slower than the robot can. With a dt, each joint is held to the lower of this and its own limit (Robot.get_joint_speed_limit); zero leaves only its own. A tool that cannot keep up falls behind on the straight line to the target, not off it.
         """
     @max_joint_speed.setter
     def max_joint_speed(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def max_orientation_step(self) -> float:
-        """
-        radians
-        """
-    @max_orientation_step.setter
-    def max_orientation_step(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
-        ...
-    @property
-    def max_position_step(self) -> float:
-        """
-        Largest correction one iteration will attempt, in metres. A Gauss-Newton step is a LOCAL statement; clamping keeps it inside the trust region. Travel per solve is bounded by max_iterations * step. Zero disables the clamp.
-        """
-    @max_position_step.setter
-    def max_position_step(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
-        ...
-    @property
     def null_space_damping(self) -> float:
         """
-        Damping for the null-space PROJECTION — much smaller than `damping`, or the posture bias leaks into the tool pose and the arm never reports convergence.
+        Damping for the null-space PROJECTION. Keep it small, or the posture bias leaks into the tool pose.
         """
     @null_space_damping.setter
     def null_space_damping(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
@@ -4470,14 +4464,6 @@ class IkOptions:
     def position_tolerance(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def prismatic_step(self) -> float:
-        """
-        Finite-difference probe for prismatic joints (metres).
-        """
-    @prismatic_step.setter
-    def prismatic_step(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
-        ...
-    @property
     def rest_pose(self) -> list[float]:
         """
         Rest posture, indexed by GLOBAL dof like every other joint vector. A list COPY in both directions: assign the property to change it; appending to, or indexing into, what the getter returned changes nothing.
@@ -4488,18 +4474,18 @@ class IkOptions:
     @property
     def rest_pose_gain(self) -> float:
         """
-        Null-space rest-posture pull per iteration; zero disables it. Only does anything on a redundant arm.
+        Null-space rest-posture pull: the share of the way to rest_pose that one iteration goes; zero disables it. Only does anything on a redundant arm. A control loop makes about one pull per call, so the faster the loop, the smaller this should be.
         """
     @rest_pose_gain.setter
     def rest_pose_gain(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def revolute_step(self) -> float:
+    def restarts(self) -> int:
         """
-        Finite-difference probe for revolute joints (radians).
+        How many other starting postures to try when the solve from q does not converge. They are the same every time, so a solve repeats exactly. If none converges, the answer is the one found from q. Never used when a dt is given.
         """
-    @revolute_step.setter
-    def revolute_step(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+    @restarts.setter
+    def restarts(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
     def target_axis(self) -> Vector3:
@@ -4518,9 +4504,17 @@ class IkOptions:
     def tool_axis(self, arg0: Vector3) -> None:
         ...
     @property
+    def tool_link(self) -> str:
+        """
+        The link the solver drives; empty for the robot's end effector. Each solver keeps its own, so one Robot can carry several: a leg each on a quadruped, an arm each on a torso. Read when the solver is made.
+        """
+    @tool_link.setter
+    def tool_link(self, arg0: str) -> None:
+        ...
+    @property
     def tool_offset(self) -> Matrix4:
         """
-        Flange -> tool centre point (Matrix4). The solve drives the TCP, so a tool of any length or mounting is described here rather than in the URDF.
+        Tool link -> tool centre point (Matrix4). The solve drives the TCP, so a tool of any length or mounting is described here rather than in the URDF.
         """
     @tool_offset.setter
     def tool_offset(self, arg0: Matrix4) -> None:
@@ -4531,11 +4525,13 @@ class IkResult:
     @property
     def converged(self) -> bool:
         """
-        Both errors are inside tolerance — judged on the TRUE error, so the step clamp never fakes it.
+        Both errors are inside tolerance, at the joint values returned: a step the speed limits cut short has not converged.
         """
     @property
     def iterations(self) -> int:
-        ...
+        """
+        over all attempts
+        """
     @property
     def orientation_error(self) -> float:
         """
@@ -4546,16 +4542,23 @@ class IkResult:
         """
         metres
         """
+    @property
+    def restarts(self) -> int:
+        """
+        other starting postures tried
+        """
 class IkSolver:
     def __init__(self, robot: Robot, options: IkOptions = ...) -> None:
         """
-        Damped-least-squares IK over the robot's root-to-end-effector chain.
+        Damped-least-squares IK over the robot's root-to-tool chain.
         
-        Joint ranges and the solvable DOF set are cached at construction, so a Robot that is re-parsed or given a new end effector needs a fresh solver.
+        The chain, the joint ranges and the speed limits are read at construction, so a Robot that is re-parsed needs a fresh solver. Raises if `tool_link` is unknown.
         """
     def solve(self, q: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], target: typing.Any, dt: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> tuple[list[float], IkResult]:
         """
-        Step q toward placing the tool at `target` (Vector3 = point, Matrix4 = full pose). q is a FULL joint vector indexed by global dof; only `solved_dofs` are modified. Returns (new_q, IkResult) — the input list is left alone. `dt` is used solely by the max_joint_speed cap.
+        Move q so that it puts the tool at `target` (Vector3 = point, Matrix4 = full pose). q is a FULL joint vector indexed by global dof; only `solved_dofs` are modified. Returns (new_q, IkResult) — the input list is left alone.
+        
+        With a `dt` in seconds this is one control step: no joint moves faster than its limit, and the arm never jumps to another configuration. Without one it searches for a posture, which may be far from q.
         """
     def tool_transform(self, q: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> Matrix4:
         """
@@ -4572,7 +4575,7 @@ class IkSolver:
     @property
     def solved_dofs(self) -> list[int]:
         """
-        The DOF indices this solver is allowed to move (robot.chain_dofs).
+        The DOF indices this solver is allowed to move: the joints that carry its tool, less locked_dofs.
         """
 class IkTask:
     """
@@ -5463,6 +5466,11 @@ class JointInfo:
     @property
     def child(self) -> str:
         ...
+    @property
+    def max_speed(self) -> float | None:
+        """
+        Speed limit in rad/s or m/s (URDF <limit velocity>), or None.
+        """
     @property
     def name(self) -> str:
         ...
@@ -8522,7 +8530,7 @@ class ParticleField(Mesh):
         @property
         def fog(self) -> float:
             """
-            Share of the camera leg's fog (scene.fog, set_height_fog, the underwater murk) that dims the sprites: exp(-fog x optical depth). 1 (default) = physical; 0 = unfogged, as material.fog = False; in between for sky-scale sprites km away, whose sky is fogged by a horizon band, not by its distance. Vulkan only.
+            Share of the camera leg's fog (scene.fog, set_height_fog, the underwater murk) that dims the sprites: exp(-fog x optical depth). 1 (default) = physical; 0 = unfogged, as material.fog = False; in between for sky-scale sprites km away, whose sky is fogged by a horizon band, not by its distance.
             """
         @fog.setter
         def fog(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
@@ -9527,20 +9535,20 @@ class ParticleField(Mesh):
             def detail(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
                 ...
             @property
-            def extent(self) -> float:
-                """
-                m: the side of the square round the view it looks for them in.
-                """
-            @extent.setter
-            def extent(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
-                ...
-            @property
             def drops(self) -> float:
                 """
                 A scale on drop_size.
                 """
             @drops.setter
             def drops(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def extent(self) -> float:
+                """
+                m: the side of the square round the view it looks for them in.
+                """
+            @extent.setter
+            def extent(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
                 ...
             @property
             def lift(self) -> float:
@@ -11726,6 +11734,10 @@ class Robot(Object3D):
         ...
     def get_joint_ranges(self, deg: bool = False) -> list[JointRange]:
         ...
+    def get_joint_speed_limit(self, index: typing.SupportsInt | typing.SupportsIndex) -> float | None:
+        """
+        Speed limit in rad/s or m/s, or None when the joint has none.
+        """
     def get_joint_value(self, index: typing.SupportsInt | typing.SupportsIndex, deg: bool = False) -> float:
         ...
     def joint_values(self, deg: bool = False) -> list[float]:
@@ -11733,6 +11745,10 @@ class Robot(Object3D):
     def set_end_effector(self, link_name: str) -> None:
         """
         Retarget FK/IK at the named link. Recomputes the root-to-tool path and therefore `chain_dofs`. Raises if the link is unknown.
+        """
+    def set_joint_speed_limit(self, index: typing.SupportsInt | typing.SupportsIndex, limit: typing.SupportsFloat | typing.SupportsIndex | None) -> None:
+        """
+        Set a speed limit the description leaves out, or replace the one it gives; None removes it. An IkSolver reads it when it is made.
         """
     def set_joint_value(self, index: typing.SupportsInt | typing.SupportsIndex, value: typing.SupportsFloat | typing.SupportsIndex, deg: bool = False) -> None:
         ...
@@ -14801,7 +14817,7 @@ class VulkanRenderer:
         
         CALL IT AFTER THE FIRST render(): the exports are sized from the G-buffer / swapchain extents, which exist only once a frame has run.
         
-        SYNC: render() -> sync_frame_interop() -> read the tensors -> next render(). Host ordering is the only cross-API synchronization; there is no shared semaphore.
+        SYNC: render() -> sync_frame_interop() -> read the tensors -> next render(). Host ordering is the only cross-API synchronization; there is no shared semaphore. The buffers hold zeros until the next render() copies into them. Inside canvas.animate, sync_frame_interop() ends the frame: render a HUD or pane before it.
         
         SINGLE-BUFFERED: the tensors are live views of renderer memory that the next render() overwrites. Clone what you need to keep.
         
@@ -14924,7 +14940,7 @@ class VulkanRenderer:
         """
     def read_gbuffer_aov_raw(self, aov: str, view: typing.SupportsInt | typing.SupportsIndex = 0) -> typing.Any:
         """
-        The raw bytes of one G-buffer attachment of the last rendered frame as (H, W, bytes_per_pixel) uint8, or None. No decode: this is the host readback the zero-copy frame-interop path is checked byte-for-byte against. Applications want read_depth / read_instance_ids / read_aovs_typed instead.
+        The raw bytes of one G-buffer attachment of the last rendered frame as (H, W, bytes_per_pixel) uint8, or None. Inside canvas.animate the read ends the frame, as read_pixels() does. No decode: this is the host readback the zero-copy frame-interop path is checked byte-for-byte against. Applications want read_depth / read_instance_ids / read_aovs_typed instead.
         """
     def read_instance_ids(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.uint32]:
         """
@@ -15215,7 +15231,7 @@ class VulkanRenderer:
     @property
     def count_rays(self) -> bool:
         """
-        Count the deferred shade's ray queries per frame by category into frame_timings (rays_sun, rays_soft_sun, rays_translucency, rays_fog, rays_gi, rays_reflections, rays_other, rays_total) and the alpha-cutout tests their shadow rays paid (shadow_alpha_tests). Off by default; off costs nothing, on adds one atomic per subgroup per query.
+        Count the deferred shade's ray queries per frame by category into frame_timings (rays_sun, rays_soft_sun, rays_translucency, rays_fog, rays_gi, rays_reflections, rays_other, rays_total) and the alpha-cutout tests their shadow rays paid (shadow_alpha_tests). Off by default; off costs nothing, on, each pixel counts its rays and adds them up once at the end.
         """
     @count_rays.setter
     def count_rays(self, arg1: bool) -> None:
@@ -15423,7 +15439,7 @@ class VulkanRenderer:
     @property
     def fog_march_half_res(self) -> bool:
         """
-        Run the sun's fog march at half resolution in a pass of its own (frame_timings fog_march_ms), each pixel blended with its reprojected history (about ten frames; sky pixels take the frame's march alone), and upsampled by matching each pixel's distance. Ray-traced shadows only. Off by default.
+        Run the sun's fog march at half resolution in a pass of its own (frame_timings fog_march_ms), each pixel blended with its reprojected history (about ten frames; sky pixels take the frame's march alone), and upsampled by matching each pixel's distance; a pixel with no match (the sky between leaves) marches its own. Ray-traced shadows only. Off by default.
         """
     @fog_march_half_res.setter
     def fog_march_half_res(self, arg1: bool) -> None:

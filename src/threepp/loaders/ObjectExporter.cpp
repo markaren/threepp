@@ -1616,6 +1616,7 @@ namespace {
             if (info.range) {
                 entry["limit"] = json::array({info.range->min, info.range->max});
             }
+            if (info.maxSpeed) entry["maxSpeed"] = *info.maxSpeed;
 
             const auto [position, rotation] = robot.jointRestPose(i);
             entry["rest"] = json::array({noNegativeZero(position.x),

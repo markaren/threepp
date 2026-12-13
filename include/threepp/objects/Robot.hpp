@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -45,6 +46,17 @@ namespace threepp {
 
             std::string parent;
             std::string child;
+
+            // The fastest the joint may be driven, in rad/s or m/s: URDF's
+            // <limit velocity>. Empty when the description does not say.
+            std::optional<float> maxSpeed{};
+        };
+
+        // One joint on the way from the robot to a link: see chainTo().
+        struct ChainJoint {
+            size_t index;  // into jointInfos() and jointDof()
+            Matrix4 origin;// the joint's frame at zero, in the moving frame of the
+                           // chain joint before it (in the robot's, for the first)
         };
 
         Robot() = default;
@@ -122,6 +134,32 @@ namespace threepp {
         // way to reach further.
         [[nodiscard]] const std::vector<size_t>& chainDofs() const {
             return chainDofs_;
+        }
+
+        // The joints that carry `link`, root first, whichever link is the end
+        // effector. This is what lets several solvers share one robot, each with
+        // a tool of its own: a leg each on a quadruped, an arm each on a torso.
+        //
+        // Throws std::invalid_argument for a link the robot does not have. An
+        // empty name gives an empty chain, as a robot with no joints does.
+        [[nodiscard]] std::vector<ChainJoint> chainTo(const std::string& link) const {
+            if (link.empty()) return {};
+
+            const auto path = pathTo(link, inboundJoints());
+            if (path.empty() && !hasLink(link)) {
+                throw std::invalid_argument("Robot::chainTo: no link named '" + link + "'");
+            }
+
+            std::vector<ChainJoint> chain;
+            chain.reserve(path.size());
+            const auto links = staticLinks(path);
+            for (size_t k = 0; k < path.size(); ++k) {
+                const auto& rest = origPose_.at(joints_.at(path[k]).get());
+                auto origin = links[k];
+                origin.multiply(Matrix4().makeRotationFromQuaternion(rest.second).setPosition(rest.first));
+                chain.push_back({path[k], origin});
+            }
+            return chain;
         }
 
         [[nodiscard]] Matrix4 getEndEffectorTransform() const {
@@ -387,6 +425,20 @@ namespace threepp {
             return ranges;
         }
 
+        // The joint's speed limit in rad/s or m/s; empty when it has none.
+        [[nodiscard]] std::optional<float> getJointSpeedLimit(size_t index) const {
+            return articulatedJoints_.at(index).second.maxSpeed;
+        }
+
+        // For a description that leaves the limit out, or a run that should not
+        // be held to the one it gives. Empty removes it.
+        void setJointSpeedLimit(size_t index, std::optional<float> limit) {
+            articulatedJoints_.at(index).second.maxSpeed = limit;
+            for (size_t i = 0; i < jointDof_.size(); ++i) {
+                if (jointDof_[i] == static_cast<int>(index)) jointInfos_[i].maxSpeed = limit;
+            }
+        }
+
         [[nodiscard]] std::vector<JointInfo> getArticulatedJointInfo() const {
             std::vector<JointInfo> info(numDOF());
             for (unsigned i = 0; i < numDOF(); i++) {
@@ -514,63 +566,84 @@ namespace threepp {
             return best.empty() ? jointInfos_.back().child : best;
         }
 
-        // Resolve the root-to-tip joint path, walking the child->parent link
-        // relations backwards from the end-effector link. Cheap, and only ever
-        // runs on finalize() or an explicit setEndEffector().
-        void rebuildChain() {
-            chain_.clear();
-            chainDofs_.clear();
-            if (joints_.empty()) return;
-
-            // child link name -> the joint that drives it. A link has exactly
-            // one inbound joint in a well-formed URDF, so this is a function.
+        // child link name -> the joint that drives it. A link has exactly one
+        // inbound joint in a well-formed URDF, so this is a function.
+        [[nodiscard]] std::unordered_map<std::string, size_t> inboundJoints() const {
             std::unordered_map<std::string, size_t> inbound;
-            std::unordered_set<std::string> parents;
             for (size_t i = 0; i < jointInfos_.size(); ++i) {
                 inbound.emplace(jointInfos_[i].child, i);
-                parents.insert(jointInfos_[i].parent);
             }
+            return inbound;
+        }
 
-            if (eeLink_.empty()) {
-                eeLink_ = deepestLeaf(inbound, parents);
-            }
+        [[nodiscard]] bool hasLink(const std::string& name) const {
+            return std::ranges::any_of(links_, [&](const auto& link) { return link->name == name; }) ||
+                   std::ranges::any_of(jointInfos_, [&](const auto& info) {
+                       return info.parent == name || info.child == name;
+                   });
+        }
 
-            std::string link = eeLink_;
+        // The joints from the root to `link`, root first, found by walking the
+        // child->parent link relations backwards from it.
+        [[nodiscard]] std::vector<size_t> pathTo(std::string link,
+                                                 const std::unordered_map<std::string, size_t>& inbound) const {
+            std::vector<size_t> path;
             std::unordered_set<std::string> visited;
             while (true) {
                 auto it = inbound.find(link);
                 if (it == inbound.end()) break;// reached the root link
                 if (!visited.insert(link).second) break;// cycle: malformed tree
-                chain_.push_back(it->second);
+                path.push_back(it->second);
                 link = jointInfos_[it->second].parent;
             }
+            std::ranges::reverse(path);
+            return path;
+        }
 
-            std::ranges::reverse(chain_);
+        // Resolve the root-to-tip joint path. Cheap, and only ever runs on
+        // finalize() or an explicit setEndEffector().
+        void rebuildChain() {
+            chain_.clear();
+            chainDofs_.clear();
+            if (joints_.empty()) return;
 
+            const auto inbound = inboundJoints();
+            if (eeLink_.empty()) {
+                std::unordered_set<std::string> parents;
+                for (const auto& info : jointInfos_) parents.insert(info.parent);
+                eeLink_ = deepestLeaf(inbound, parents);
+            }
+
+            chain_ = pathTo(eeLink_, inbound);
             for (const size_t i : chain_) {
                 const int dof = jointDof_.at(i);
                 if (dof >= 0) chainDofs_.push_back(static_cast<size_t>(dof));
             }
+            chainLinks_ = staticLinks(chain_);
+        }
 
-            // The static transform from each chain joint's predecessor (the previous chain
-            // joint, or the robot itself for the first) down to the joint node's parent.
-            //
-            // A URDF robot hangs each joint directly off a link that sits at identity under
-            // the previous joint, so this is the identity throughout and the chain is just
-            // the product of joint origins. A robot built from USD is not: the composed
-            // stage puts the up-axis conversion and the asset's own Xforms above the first
-            // joint, and each joint frame sits under its parent body's prim, wherever that
-            // body sits under the joint before it. Leaving those out made
-            // computeEndEffectorTransform() disagree with the scene graph by metres (and
-            // the IK built on it reach for the wrong point). The nodes on these paths are
-            // not joints, so their local transforms never change and are read once here.
-            chainLinks_.clear();
+        // The static transform from each joint's predecessor on `path` (the previous joint,
+        // or the robot itself for the first) down to the joint node's parent.
+        //
+        // A URDF robot hangs each joint directly off a link that sits at identity under
+        // the previous joint, so this is the identity throughout and the chain is just
+        // the product of joint origins. A robot built from USD is not: the composed
+        // stage puts the up-axis conversion and the asset's own Xforms above the first
+        // joint, and each joint frame sits under its parent body's prim, wherever that
+        // body sits under the joint before it. Leaving those out made
+        // computeEndEffectorTransform() disagree with the scene graph by metres (and
+        // the IK built on it reach for the wrong point). The nodes on these paths are
+        // not joints, so their local transforms never change and are read once.
+        [[nodiscard]] std::vector<Matrix4> staticLinks(const std::vector<size_t>& path) const {
+            std::vector<Matrix4> links;
+            links.reserve(path.size());
             const Object3D* previous = this;
-            for (const size_t i : chain_) {
+            for (const size_t i : path) {
                 const Object3D* joint = joints_.at(i).get();
-                chainLinks_.push_back(staticPath(previous, joint->parent).value_or(Matrix4()));
+                links.push_back(staticPath(previous, joint->parent).value_or(Matrix4()));
                 previous = joint;
             }
+            return links;
         }
 
         // The product of the local transforms on the way down from `ancestor` (exclusive) to

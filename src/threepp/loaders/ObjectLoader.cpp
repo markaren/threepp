@@ -436,6 +436,7 @@ namespace {
                     const auto& l = entry["limit"];
                     info.range = Robot::JointRange{l[0].get<float>(), l[1].get<float>()};
                 }
+                if (entry.contains("maxSpeed")) info.maxSpeed = entry["maxSpeed"].get<float>();
 
                 // The node is sitting in its DRIVEN pose, which is the document's
                 // to keep; the rest pose is the one the table needs.

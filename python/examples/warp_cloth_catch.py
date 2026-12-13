@@ -2624,8 +2624,11 @@ class Arm:
         self.robot.position.set(*[float(v) for v in base_xyz])
         self.robot.rotate_x(-math.pi / 2)   # URDF is Z-up; the scene is Y-up
         self.robot.update_matrix()
+        # JOINT_SPEED is the rig's own cap, above what the real arms may do (an
+        # FR3 turns its big joints at 2.62 rad/s), so it replaces their limits.
+        for k in range(self.robot.num_dof):
+            self.robot.set_joint_speed_limit(k, JOINT_SPEED)
         opts = tp.IkOptions()
-        opts.max_joint_speed = JOINT_SPEED
         opts.position_tolerance = 0.002
         # A 3-DOF position task on a 5-DOF arm leaves two joints free, and left
         # to itself the solver folds them into the shortest pose -- which sits
@@ -2721,7 +2724,7 @@ class Arm:
     def plan(self, target, dt):
         """Solve the corner and hand the joint vector to the drives.
 
-        ONE solve per tick. The max_joint_speed cap is applied per CALL, so
+        ONE solve per tick. The joint speed limits are applied per CALL, so
         looping the solver N times over the same dt quietly multiplies the cap by
         N -- measured, six calls at a 5 rad/s cap let joints run at 30 rad/s, and
         that is what made the arms look janky. solve() already iterates

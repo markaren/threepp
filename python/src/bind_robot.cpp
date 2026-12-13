@@ -68,6 +68,8 @@ namespace threepp_py {
                 .def_readonly("name", &Robot::JointInfo::name)
                 .def_readonly("parent", &Robot::JointInfo::parent)
                 .def_readonly("child", &Robot::JointInfo::child)
+                .def_readonly("max_speed", &Robot::JointInfo::maxSpeed,
+                              "Speed limit in rad/s or m/s (URDF <limit velocity>), or None.")
                 // std::optional<JointRange> -> JointRange or None
                 .def_property_readonly("range", [](const Robot::JointInfo& j) -> py::object {
                     if (j.range) return py::cast(*j.range);
@@ -94,6 +96,11 @@ namespace threepp_py {
                 .def("get_joint_range", &Robot::getJointRange,
                      py::arg("index"), py::arg("deg") = false)
                 .def("get_joint_ranges", &Robot::getJointRanges, py::arg("deg") = false)
+                .def("get_joint_speed_limit", &Robot::getJointSpeedLimit, py::arg("index"),
+                     "Speed limit in rad/s or m/s, or None when the joint has none.")
+                .def("set_joint_speed_limit", &Robot::setJointSpeedLimit, py::arg("index"), py::arg("limit").none(true),
+                     "Set a speed limit the description leaves out, or replace the one it "
+                     "gives; None removes it. An IkSolver reads it when it is made.")
                 .def("get_articulated_joint_info", &Robot::getArticulatedJointInfo)
                 // FK: world transform of the end-effector (last joint). The
                 // _transform getter reflects the current joint values; compute_*
@@ -123,9 +130,9 @@ namespace threepp_py {
 
         // ---- Inverse kinematics (damped least squares) ----------------------
         // Header-only C++ solver, see extras/kinematics/InverseKinematics.hpp.
-        // The solve is INCREMENTAL: it steps q toward the target, bounded by
-        // maxIterations * maxPositionStep, so a real-time caller runs it once
-        // per frame and an offline one loops until `converged`.
+        // With a dt, solve() is one control step, held to the joint speed limits:
+        // a real-time caller runs it once per tick. Without one it searches for
+        // a posture, from other starting points too if it has to.
         py::enum_<IkTask>(m, "IkTask", "How much of the tool pose the solve must reproduce.")
                 .value("Position", IkTask::Position, "3-DOF: reach the point, any orientation.")
                 .value("AxisAlign", IkTask::AxisAlign,
@@ -137,8 +144,13 @@ namespace threepp_py {
         py::class_<IkOptions>(m, "IkOptions")
                 .def(py::init<>())
                 .def_readwrite("task", &IkOptions::task)
+                .def_readwrite("tool_link", &IkOptions::toolLink,
+                               "The link the solver drives; empty for the robot's end effector. "
+                               "Each solver keeps its own, so one Robot can carry several: a leg "
+                               "each on a quadruped, an arm each on a torso. Read when the solver "
+                               "is made.")
                 .def_readwrite("tool_offset", &IkOptions::toolOffset,
-                               "Flange -> tool centre point (Matrix4). The solve drives the TCP, "
+                               "Tool link -> tool centre point (Matrix4). The solve drives the TCP, "
                                "so a tool of any length or mounting is described here rather "
                                "than in the URDF.")
                 .def_readwrite("tool_axis", &IkOptions::toolAxis,
@@ -146,39 +158,45 @@ namespace threepp_py {
                                "for an approach direction).")
                 .def_readwrite("target_axis", &IkOptions::targetAxis,
                                "AxisAlign only, in WORLD space.")
-                .def_readwrite("max_iterations", &IkOptions::maxIterations)
+                .def_readwrite("max_iterations", &IkOptions::maxIterations,
+                               "Per attempt. Every solve takes at least one step, so a target that "
+                               "creeps by less than the tolerance is still followed smoothly.")
                 .def_readwrite("position_tolerance", &IkOptions::positionTolerance, "metres")
                 .def_readwrite("orientation_tolerance", &IkOptions::orientationTolerance, "radians")
-                .def_readwrite("max_position_step", &IkOptions::maxPositionStep,
-                               "Largest correction one iteration will attempt, in metres. A "
-                               "Gauss-Newton step is a LOCAL statement; clamping keeps it inside "
-                               "the trust region. Travel per solve is bounded by "
-                               "max_iterations * step. Zero disables the clamp.")
-                .def_readwrite("max_orientation_step", &IkOptions::maxOrientationStep, "radians")
+                .def_readwrite("restarts", &IkOptions::restarts,
+                               "How many other starting postures to try when the solve from q does "
+                               "not converge. They are the same every time, so a solve repeats "
+                               "exactly. If none converges, the answer is the one found from q. "
+                               "Never used when a dt is given.")
                 .def_readwrite("damping", &IkOptions::damping,
-                               "DLS damping; must be > 0 — it is what lets the solve succeed at a "
-                               "singularity instead of flinging the arm.")
+                               "The damping that remains when the error is gone: more follows a "
+                               "target through a singularity more calmly, less more exactly. Must "
+                               "be > 0.")
                 .def_readwrite("orientation_weight", &IkOptions::orientationWeight,
                                "Weight on the orientation rows relative to position. Below 1 the "
                                "solver reaches the point first and straightens up after, which "
                                "reads as natural motion.")
-                .def_readwrite("revolute_step", &IkOptions::revoluteStep,
-                               "Finite-difference probe for revolute joints (radians).")
-                .def_readwrite("prismatic_step", &IkOptions::prismaticStep,
-                               "Finite-difference probe for prismatic joints (metres).")
                 .def_readwrite("rest_pose_gain", &IkOptions::restPoseGain,
-                               "Null-space rest-posture pull per iteration; zero disables it. "
-                               "Only does anything on a redundant arm.")
+                               "Null-space rest-posture pull: the share of the way to rest_pose that "
+                               "one iteration goes; zero disables it. Only does anything on a "
+                               "redundant arm. A control loop makes about one pull per call, so the "
+                               "faster the loop, the smaller this should be.")
                 .def_readwrite("rest_pose", &IkOptions::restPose,
                                "Rest posture, indexed by GLOBAL dof like every other joint vector. "
                                "A list COPY in both directions: assign the property to change it; appending to, or indexing into, what the getter returned changes nothing.")
                 .def_readwrite("null_space_damping", &IkOptions::nullSpaceDamping,
-                               "Damping for the null-space PROJECTION — much smaller than `damping`, "
-                               "or the posture bias leaks into the tool pose and the arm never "
-                               "reports convergence.")
+                               "Damping for the null-space PROJECTION. Keep it small, or the posture "
+                               "bias leaks into the tool pose.")
                 .def_readwrite("max_joint_speed", &IkOptions::maxJointSpeed,
-                               "Per-call joint speed cap in rad/s or m/s, applied against the joint "
-                               "values as they arrived. Zero disables it; needs a non-zero dt.")
+                               "Joint speed cap in rad/s or m/s, for running slower than the robot "
+                               "can. With a dt, each joint is held to the lower of this and its own "
+                               "limit (Robot.get_joint_speed_limit); zero leaves only its own. A tool "
+                               "that cannot keep up falls behind on the straight line to the target, "
+                               "not off it.")
+                .def_readwrite("locked_dofs", &IkOptions::lockedDofs,
+                               "Global indices of chain joints the solver must leave where they are, "
+                               "such as a waist two arms share. Read when the solver is made. A list "
+                               "COPY in both directions, like rest_pose.")
                 .def("__repr__", [](const IkOptions& o) {
                     std::ostringstream s;
                     s << "IkOptions(task=" << static_cast<int>(o.task)
@@ -188,12 +206,13 @@ namespace threepp_py {
                 });
 
         py::class_<IkResult>(m, "IkResult")
-                .def_readonly("iterations", &IkResult::iterations)
+                .def_readonly("iterations", &IkResult::iterations, "over all attempts")
+                .def_readonly("restarts", &IkResult::restarts, "other starting postures tried")
                 .def_readonly("position_error", &IkResult::positionError, "metres")
                 .def_readonly("orientation_error", &IkResult::orientationError, "radians")
                 .def_readonly("converged", &IkResult::converged,
-                              "Both errors are inside tolerance — judged on the TRUE error, so "
-                              "the step clamp never fakes it.")
+                              "Both errors are inside tolerance, at the joint values returned: a "
+                              "step the speed limits cut short has not converged.")
                 .def("__repr__", [](const IkResult& r) {
                     std::ostringstream s;
                     s << "IkResult(iterations=" << r.iterations
@@ -208,9 +227,10 @@ namespace threepp_py {
                          return std::make_unique<IkSolver>(robot, std::move(options));
                      }),
                      py::arg("robot"), py::arg("options") = IkOptions(), py::keep_alive<1, 2>(),
-                     "Damped-least-squares IK over the robot's root-to-end-effector chain.\n\n"
-                     "Joint ranges and the solvable DOF set are cached at construction, so a "
-                     "Robot that is re-parsed or given a new end effector needs a fresh solver.")
+                     "Damped-least-squares IK over the robot's root-to-tool chain.\n\n"
+                     "The chain, the joint ranges and the speed limits are read at construction, so "
+                     "a Robot that is re-parsed needs a fresh solver. Raises if `tool_link` is "
+                     "unknown.")
                 .def("solve", [](const IkSolver& s, std::vector<float> q, const py::object& target, float dt) {
                     // q is copied in and handed back: the C++ solve mutates in
                     // place, which a Python caller passing a list would never
@@ -224,10 +244,13 @@ namespace threepp_py {
                     return py::make_tuple(std::move(q), r);
                 },
                      py::arg("q"), py::arg("target"), py::arg("dt") = 0.f,
-                     "Step q toward placing the tool at `target` (Vector3 = point, Matrix4 = "
+                     "Move q so that it puts the tool at `target` (Vector3 = point, Matrix4 = "
                      "full pose). q is a FULL joint vector indexed by global dof; only "
                      "`solved_dofs` are modified. Returns (new_q, IkResult) — the input list is "
-                     "left alone. `dt` is used solely by the max_joint_speed cap.")
+                     "left alone.\n\n"
+                     "With a `dt` in seconds this is one control step: no joint moves faster than "
+                     "its limit, and the arm never jumps to another configuration. Without one it "
+                     "searches for a posture, which may be far from q.")
                 .def("tool_transform", &IkSolver::toolTransform, py::arg("q"),
                      "The tool centre point for a joint vector, in the robot's PARENT frame "
                      "(FK composed with tool_offset). Call robot.update_matrix() first if the "
@@ -237,7 +260,8 @@ namespace threepp_py {
                               [](IkSolver& s, const IkOptions& o) { s.options() = o; },
                               "Solver options. Reading gives a COPY — assign back to change them.")
                 .def_property_readonly("solved_dofs", [](const IkSolver& s) { return s.solvedDofs(); },
-                                       "The DOF indices this solver is allowed to move (robot.chain_dofs).");
+                                       "The DOF indices this solver is allowed to move: the joints that "
+                                       "carry its tool, less locked_dofs.");
 
         // ---- URDFLoader -----------------------------------------------------
         py::class_<URDFLoader>(m, "URDFLoader")

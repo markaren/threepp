@@ -423,7 +423,6 @@ namespace {
         o.toolAxis.set(0.f, 0.f, 1.f);   // fr3_hand_tcp +Z is the approach axis
         o.targetAxis.set(0.f, -1.f, 0.f);// straight down, in world
         o.orientationWeight = 0.30f;     // reach first, straighten up second
-        o.damping = 0.12f;
 
         // A per-frame controller budget, not a solve-to-convergence one: the
         // planner only ever hands over a setpoint a few millimetres away, so a
@@ -448,11 +447,7 @@ namespace {
 
     // The DLS solver this demo grew is now library code:
     // include/threepp/extras/kinematics/InverseKinematics.hpp. It kept the
-    // finite-difference Jacobian, the tool-axis constraint and the null-space
-    // rest posture, and fixed three things that were latent here — an
-    // anti-parallel tool direction being a converged fixed point, the
-    // null-space projector leaking enough into the task to prevent
-    // convergence, and an unclamped first step diving into the joint limits.
+    // tool-axis constraint and the null-space rest posture.
 
     // ========================================================================
     // Cartesian motion planner

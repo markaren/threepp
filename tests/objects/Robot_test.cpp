@@ -16,11 +16,14 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include "threepp/loaders/ObjectExporter.hpp"
+#include "threepp/loaders/ObjectLoader.hpp"
 #include "threepp/loaders/URDFLoader.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/objects/Robot.hpp"
 
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 
 using namespace threepp;
@@ -515,4 +518,51 @@ TEST_CASE("Scene-graph and analytic FK agree when static nodes sit between the j
         REQUIRE_THAT(fromGraph.y, WithinAbs(fromCompute.y, 1e-5));
         REQUIRE_THAT(fromGraph.z, WithinAbs(fromCompute.z, 1e-5));
     }
+}
+
+TEST_CASE("A joint's speed limit comes from the URDF and stays with the robot") {
+
+    auto robot = slider(R"(<limit lower="-1" upper="1" effort="1" velocity="0.4"/>)");
+    REQUIRE(robot);
+    REQUIRE(robot->getJointSpeedLimit(0).has_value());
+    CHECK_THAT(*robot->getJointSpeedLimit(0), WithinAbs(0.4f, 1e-6));
+
+    // Zero is how exporters write "not known", and is no limit; so is silence.
+    CHECK_FALSE(slider(R"(<limit lower="-1" upper="1" effort="1" velocity="0"/>)")->getJointSpeedLimit(0));
+    CHECK_FALSE(slider(R"(<limit lower="-1" upper="1"/>)")->getJointSpeedLimit(0));
+
+    // Both tables a robot keeps its joints in hold the new one.
+    robot->setJointSpeedLimit(0, 0.25f);
+    CHECK(robot->getJointSpeedLimit(0) == 0.25f);
+    CHECK(robot->jointInfos().front().maxSpeed == 0.25f);
+
+    const auto copy = robot->clone<Robot>();
+    REQUIRE(copy);
+    CHECK(copy->getJointSpeedLimit(0) == 0.25f);
+
+    ObjectExporter exporter;
+    ObjectLoader loader;
+    const auto saved = loader.parse(exporter.toJson(*robot));
+    REQUIRE(saved);
+    auto* restored = saved->as<Robot>();
+    REQUIRE(restored);
+    CHECK(restored->getJointSpeedLimit(0) == 0.25f);
+
+    robot->setJointSpeedLimit(0, std::nullopt);
+    CHECK_FALSE(robot->getJointSpeedLimit(0));
+    CHECK_FALSE(robot->jointInfos().front().maxSpeed);
+}
+
+TEST_CASE("chainTo finds the joints to any link, and no link it does not have") {
+
+    auto robot = slider();
+    REQUIRE(robot);
+
+    const auto chain = robot->chainTo("carriage");
+    REQUIRE(chain.size() == 1);
+    CHECK(robot->jointInfos().at(chain[0].index).name == "slide");
+
+    CHECK(robot->chainTo("base").empty());// the root: nothing carries it
+    CHECK(robot->chainTo("").empty());
+    CHECK_THROWS_AS(robot->chainTo("gripper"), std::invalid_argument);
 }
