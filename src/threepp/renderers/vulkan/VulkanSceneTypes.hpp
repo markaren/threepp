@@ -337,6 +337,11 @@ namespace threepp::vulkan::impl {
         // fadeKnown is false on a span fresh from an expansion, which a lean
         // diff may still follow: its words are re-packed whatever the source.
         bool fadeKnown = false;
+        // The scene build (sceneBuildSerial_) whose fade refresh found the span
+        // laid out anew. What changed in its rows on that frame came with the
+        // layout, and no meshMovedBits_ or drawRowFlagBits_ bit names it
+        // (SpanDrawCache reads all its rows again).
+        uint64_t laidOutSerial = 0;
         const FloatBufferAttribute* fadeAttr = nullptr;
         unsigned int fadeVersion = ~0u;
         float meshFade = 1.f;
