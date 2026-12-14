@@ -76,8 +76,9 @@ namespace {
         for (const auto& a : figure.axes) {
             for (const auto& m : a->marks) {
                 if (const auto* s = dynamic_cast<const Series*>(m.get())) {
+                    const auto *ofX = drawn(*m).names(true), *names = ofX ? ofX : drawn(*m).names(false);
                     out += (a->x.label.empty() ? "x" : a->x.label) + "\t" + (s->label().empty() ? (a->y.label.empty() ? "y" : a->y.label) : s->label()) + "\n";
-                    for (size_t i = 0; i < s->size(); ++i) out += number(s->xs()[i]) + "\t" + number(s->ys()[i]) + "\n";
+                    for (size_t i = 0; i < s->size(); ++i) out += (names && i < names->size() ? (*names)[i] : number(s->xs()[i])) + "\t" + number(s->ys()[i]) + "\n";
                     out += "\n";
                 } else if (const auto* f = dynamic_cast<const Field*>(m.get())) {
                     const Grid& g = f->grid();
@@ -113,22 +114,23 @@ std::optional<size_t> View::Impl::legendAt(const AxesState& a, const Vector2& p)
 void View::Impl::aim(AxesState& a, bool ofX, const Range& to, bool home) {
     const Scale& now = ofX ? a.layout.x : a.layout.y;
     state->tied(a, ofX, [&](AxisState& axis) {
+        if (!axis.zoomed || !homes.contains(&axis)) homes[&axis] = axis.zoomed.value_or(Range{now.lo, now.hi});
         auto it = std::find_if(moves.begin(), moves.end(), [&](const Move& m) { return m.axis == &axis; });
         if (it == moves.end()) {
             // The other axes that are tied may have turned the other way.
             moves.push_back({&axis, axis.zoomed.value_or(Range{now.lo, now.hi}), axis.zoomed.value_or(Range{now.lo, now.hi}), false, now.log});
             it = moves.end() - 1;
+            axis.zoomed = it->now;
         }
         it->to = to;
         it->home = home;
-        if (!homes.contains(&axis)) homes[&axis] = Range{now.lo, now.hi};
     });
 }
 
 void View::Impl::set(AxesState& a, bool ofX, const Range& to) {
     const Scale& now = ofX ? a.layout.x : a.layout.y;
     state->tied(a, ofX, [&](AxisState& axis) {
-        if (!homes.contains(&axis)) homes[&axis] = axis.zoomed ? *axis.zoomed : Range{now.lo, now.hi};
+        if (!axis.zoomed || !homes.contains(&axis)) homes[&axis] = axis.zoomed.value_or(Range{now.lo, now.hi});
         std::erase_if(moves, [&](const Move& m) { return m.axis == &axis; });
         axis.zoomed = to;
     });
@@ -188,6 +190,11 @@ bool View::Impl::animate(float dt) {
     if (moves.empty()) return false;
     const double k = 1 - std::exp(-16.0 * dt);
     for (auto& m : moves) {
+        if (!m.axis->zoomed) {// the program has set other limits meanwhile
+            homes.erase(m.axis);
+            m.done = true;
+            continue;
+        }
         const auto step = [&](double from, double to) { return m.log && from > 0 && to > 0 ? from * std::pow(to / from, k) : from + (to - from) * k; };
         m.now = {step(m.now.first, m.to.first), step(m.now.second, m.to.second)};
         const double span = std::abs(m.to.second - m.to.first);
@@ -222,7 +229,8 @@ View::View(Figure figure): Element("figure"), figure_(std::move(figure)), impl_(
                 const auto file = std::filesystem::path(name.empty() ? "plot" : name).replace_extension(ending);
                 try {
                     figure_.save(file);
-                    impl_->say("Saved " + std::filesystem::absolute(file).string());
+                    const auto where = std::filesystem::absolute(file).u8string();
+                    impl_->say("Saved " + std::string(where.begin(), where.end()));
                 } catch (const std::exception& e) {
                     impl_->say(e.what());
                 }
@@ -233,8 +241,9 @@ View::View(Figure figure): Element("figure"), figure_(std::move(figure)), impl_(
         menu.item("Save as SVG", save(".svg"));
         menu.item("Save as PDF", save(".pdf"));
         menu.item("Copy the data", [this] {
-            if (document()) document()->setClipboard(table(*impl_->state));
-            impl_->say("Copied");
+            const std::string data = table(*impl_->state);
+            if (document() && !data.empty()) document()->setClipboard(data);
+            impl_->say(data.empty() ? "Nothing here can be copied" : "Copied");
             markForPaint();
         });
         menu.item("Show everything", [this] {

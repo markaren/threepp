@@ -2,9 +2,12 @@
 
 #include "Internal.hpp"
 
+#include "threepp/utils/PathText.hpp"
+
 #include <fstream>
 #include <numbers>
 #include <stdexcept>
+#include <system_error>
 
 using namespace threepp;
 using namespace threepp::plot;
@@ -27,7 +30,8 @@ namespace {
     }
 
     Range widened(Range r, bool log) {
-        if (r.first != r.second) return r;
+        // What differs by no more than rounding is one value.
+        if (std::abs(r.second - r.first) > 5.0e-15 * std::max(std::abs(r.first), std::abs(r.second))) return r;
         if (log) return {r.first / 2, r.first * 2};
         const double by = r.first == 0 ? 0.5 : std::abs(r.first) * 0.1;
         return {r.first - by, r.first + by};
@@ -36,8 +40,8 @@ namespace {
     // The limits of one axis if nobody sets them; `most` ticks fit on it.
     Range automatic(const AxesState& a, const Extent::Axis& e, bool ofX, double most) {
 
-        if (const auto* names = a.names(ofX)) {
-            const double end = static_cast<double>(names->size()) - 0.5;
+        if (const Names names = a.names(ofX)) {
+            const double end = static_cast<double>(names.all.size()) - 0.5;
             return ofX ? Range{-0.5, end} : Range{end, -0.5};
         }
         if (e.empty()) return e.log ? Range{1, 10} : Range{0, 1};
@@ -56,7 +60,22 @@ namespace {
         return roomy(lo, hi, most, e.zero && lo >= 0, e.zero && hi <= 0);
     }
 
-    Ticks ticksOf(const AxesState& a, const AxisState& s, bool ofX, Range r, double most) { return ticksFor(s, a.names(ofX), r, most); }
+    // The limits that were set, or those of the data. A logarithm has nothing to show
+    // from zero down, so an end there is that of the data.
+    Range limitsOf(const AxesState& a, const AxisState& s, const Extent::Axis& e, bool ofX, double most) {
+        const Range own = automatic(a, e, ofX, most);
+        if (!s.limits) return own;
+        Range r = *s.limits;
+        double& low = r.first <= r.second ? r.first : r.second;
+        const double high = std::max(r.first, r.second);
+        if (s.kind == ScaleKind::Log && low <= 0 && high > 0) low = own.first < high ? own.first : high * 1.0e-3;
+        return r;
+    }
+
+    Ticks ticksOf(const AxesState& a, const AxisState& s, bool ofX, Range r, double most) {
+        const Names names = a.names(ofX);
+        return ticksFor(s, names ? &names.all : nullptr, r, most);
+    }
 
     float widest(const Pen& pen, const Ticks& ticks, float size) {
         float w = 0.f;
@@ -145,17 +164,25 @@ namespace {
             const size_t every = std::max<size_t>(1, static_cast<size_t>(std::ceil(static_cast<double>(s.steps.size()) / std::max(1.0, most))));
             Ticks out;
             out.exponent = t.exponent;
-            for (size_t i = 0; i < s.steps.size(); i += every) out.ticks.push_back({s.steps[i], formatValue(s.steps[i])});
+            const auto texts = formatValues(s.steps);
+            for (size_t i = 0; i < s.steps.size(); i += every) out.ticks.push_back({s.steps[i], texts[i]});
             if (out.exponent.empty()) return out;
             return t;
         }
-        Ticks t = s.log ? logTicks(s.range.first, s.range.second, most) : linearTicks(s.range.first, s.range.second, most);
-        std::erase_if(t.ticks, [&](const Tick& k) { return k.minor || k.at < s.range.first - 1.0e-9 * std::abs(s.range.first) || k.at > s.range.second * (1 + 1.0e-9) + 1.0e-12; });
+        Ticks t;
+        if (s.range.first == s.range.second) {// one value, of one colour
+            t.ticks.push_back({s.range.first, formatValue(s.range.first)});
+            return t;
+        }
+        t = s.log ? logTicks(s.range.first, s.range.second, most) : linearTicks(s.range.first, s.range.second, most);
+        const double slack = 1.0e-6 * (s.range.second - s.range.first);
+        std::erase_if(t.ticks, [&](const Tick& k) { return k.minor || k.at < s.range.first - slack || k.at > s.range.second + slack; });
         return t;
     }
 
     float barRoom(const ColorScale& s, const Pen& pen, float height, float size) {
-        return 18.f + kBarWidth + 7.f + widest(pen, barTicks(s, height, size), size) + (s.label.empty() ? 0.f : size * 1.7f);
+        const Ticks ticks = barTicks(s, height, size);
+        return 18.f + kBarWidth + 7.f + widest(pen, ticks, size) + (s.label.empty() && ticks.exponent.empty() ? 0.f : size * 1.7f);
     }
 
     void drawBar(Pen& pen, const Theme& theme, const ColorScale& s, const Rect& room) {
@@ -165,18 +192,19 @@ namespace {
         const auto band = [&](float top, float bottom, const Rgba& a, const Rgba& b) {
             pen.band({{bar.x, top}, {bar.right(), top}}, {{bar.x, bottom}, {bar.right(), bottom}}, {top, bottom}, a, b);
         };
+        // Each goes a pixel under the next, so that there are no seams.
         if (!s.steps.empty()) {
             for (size_t i = 0; i + 1 < s.steps.size(); ++i) {
                 const Rgba c = s(0.5 * (s.steps[i] + s.steps[i + 1]));
                 const float top = at(s.steps[i + 1]), bottom = at(s.steps[i]);
-                pen.box({bar.x, top, bar.w, bottom - top}, c);
+                pen.box({bar.x, top, bar.w, bottom - top + (i == 0 ? 0.f : 1.f)}, c);
             }
         } else {
             constexpr int n = 64;
-            for (int i = 0; i < n; ++i) {// each a little under the next, so that no file has seams
+            for (int i = 0; i < n; ++i) {
                 const double t0 = static_cast<double>(i) / n, t1 = static_cast<double>(i + 1) / n;
                 const float top = bar.bottom() - static_cast<float>(t1) * bar.h, bottom = bar.bottom() - static_cast<float>(t0) * bar.h;
-                band(top, i == 0 ? bottom : bottom + 0.5f, s.map(t1), s.map(t0));
+                band(top, i == 0 ? bottom : bottom + 1.f, s.map(t1), s.map(t0));
             }
         }
         const Ticks ticks = barTicks(s, bar.h, size);
@@ -239,7 +267,7 @@ namespace {
         double mostX = std::max(2.f, area.w / (fs * 5.f));
         l.xTicks = ticksOf(a, a.x, true, p.x, mostX);
         p.turned = p.wrapped = false;
-        const bool named = a.names(true) != nullptr || a.x.fixedSet;
+        const bool named = a.names(true) || a.x.fixedSet;
         const auto overlaps = [&](auto&& widthOf) {
             const Scale s{p.x.first, p.x.second, 0.f, area.w, a.x.kind == ScaleKind::Log};
             float end = -1.0e9f;
@@ -268,6 +296,10 @@ namespace {
                 l.xTicks = ticksOf(a, a.x, true, p.x, mostX);
             }
         }
+
+        const auto stepOf = [](const AxisState& s, const Ticks& t) { return s.kind == ScaleKind::Linear && !s.fixedSet ? t.step : 0.0; };
+        a.x.step = stepOf(a.x, l.xTicks);
+        a.y.step = stepOf(a.y, l.yTicks);
 
         if (a.polar) {
             m.l = fs * 2.f;
@@ -444,22 +476,22 @@ namespace {
         }
 
         if (a.is3d()) {
-            drawSpace(a, pen, theme, l.area);
+            drawSpace(a, pen, theme, l.area, highlight);
             return;
         }
 
-        const bool framed = !a.bare && !p.plain;
+        const bool framed = !a.bare && !p.plain, namesX = static_cast<bool>(a.names(true)), namesY = static_cast<bool>(a.names(false));
         if (framed && a.polar) {
             drawPolarGrid(a, pen, theme);
         } else if (framed) {
             if (a.grid) {
                 for (const auto& t : l.yTicks.ticks) {
-                    if (a.names(false)) break;
+                    if (namesY) break;
                     const float y = l.y(t.at);
                     pen.box({l.area.x, std::round(y) - 0.5f, l.area.w, 1.f}, t.minor ? theme.grid.faded(0.35f) : theme.grid);
                 }
                 for (const auto& t : l.xTicks.ticks) {
-                    if (a.names(true)) break;
+                    if (namesX) break;
                     const float at = l.x(t.at);
                     pen.box({std::round(at) - 0.5f, l.area.y, 1.f, l.area.h}, theme.grid.faded(t.minor ? 0.22f : 0.65f));
                 }
@@ -495,12 +527,12 @@ namespace {
             // A picture or a map is its own ground.
             const Extent e = extentOf(a);
             const bool covered = e.x.exact && e.y.exact;
-            const bool zeroY = !covered && !l.y.log && !a.names(false) && l.y.part(0) >= -1.0e-6 && l.y.part(0) <= 1 + 1.0e-6;
-            const bool zeroX = !covered && !l.x.log && !a.names(true) && a.x.kind != ScaleKind::Time && l.x.part(0) > 1.0e-6 && l.x.part(0) < 1 - 1.0e-6;
+            const bool zeroY = !covered && !l.y.log && !namesY && l.y.part(0) >= -1.0e-6 && l.y.part(0) <= 1 + 1.0e-6;
+            const bool zeroX = !covered && !l.x.log && !namesX && a.x.kind != ScaleKind::Time && l.x.part(0) > 1.0e-6 && l.x.part(0) < 1 - 1.0e-6;
             const float y = zeroY ? l.y(0) : l.area.bottom();
             if (!covered) pen.box({l.area.x, std::round(y) - 0.5f, l.area.w, 1.f}, theme.axis);
             if (zeroX) pen.box({std::round(l.x(0)) - 0.5f, l.area.y, 1.f, l.area.h}, theme.axis);
-            if (a.names(false) && !covered) pen.box({std::round(zeroX || l.x.log ? l.area.x : l.x(0)) - 0.5f, l.area.y, 1.f, l.area.h}, theme.axis);
+            if (namesY && !covered) pen.box({std::round(zeroX || l.x.log ? l.area.x : l.x(0)) - 0.5f, l.area.y, 1.f, l.area.h}, theme.axis);
         }
         draw(3, 9);
 
@@ -591,11 +623,38 @@ std::vector<int> AxesState::slots() const {
     return out;
 }
 
-const std::vector<std::string>* AxesState::names(bool ofX) const {
+Names AxesState::names(bool ofX) const {
+    Names out;
     for (const auto& m : marks) {
-        if (const auto* n = drawn(*m).names(ofX)) return n;
+        auto& places = out.of.emplace_back();
+        const auto* own = drawn(*m).names(ofX);
+        if (!own) continue;
+        // The first of its name that this mark has not taken yet, or a new one.
+        const size_t known = out.all.size();
+        std::vector<bool> taken(known, false);
+        size_t from = 0;
+        for (const auto& name : *own) {
+            while (from < known && taken[from]) ++from;
+            size_t k = from;
+            while (k < known && (taken[k] || out.all[k] != name)) ++k;
+            if (k < known) {
+                taken[k] = true;
+                places.push_back(k);
+            } else {
+                places.push_back(out.all.size());
+                out.all.push_back(name);
+            }
+        }
     }
-    return nullptr;
+    return out;
+}
+
+std::vector<size_t> AxesState::places(const Drawn& mark, bool ofX) const {
+    auto all = names(ofX);
+    for (size_t i = 0; i < marks.size(); ++i) {
+        if (&drawn(*marks[i]) == &mark) return std::move(all.of[i]);
+    }
+    return {};
 }
 
 Frame AxesState::frame(Pen& pen, const Theme& theme, size_t mark, int slot) const {
@@ -670,8 +729,8 @@ void FigureState::layout(Pen& pen, const Theme& theme, const Rect& box) {
             if (p.a->is3d()) continue;
             const Extent e = extentOf(*p.a);
             const float w = p.a->layout.cell.w - p.m.l - p.m.r, h = p.a->layout.cell.h - p.m.t - p.m.b;
-            p.x = p.a->x.limits.value_or(automatic(*p.a, e.x, true, std::max(2.f, w / (fs * 5.f))));
-            p.y = p.a->y.limits.value_or(automatic(*p.a, e.y, false, std::max(2.f, h / (fs * 2.9f))));
+            p.x = limitsOf(*p.a, p.a->x, e.x, true, std::max(2.f, w / (fs * 5.f)));
+            p.y = limitsOf(*p.a, p.a->y, e.y, false, std::max(2.f, h / (fs * 2.9f)));
             if (p.a->polar) {
                 p.x = {0, 2 * std::numbers::pi};
                 if (!p.a->y.limits && p.a->y.kind == ScaleKind::Linear && p.y.first > 0) p.y.first = 0;
@@ -681,15 +740,25 @@ void FigureState::layout(Pen& pen, const Theme& theme, const Rect& box) {
             if (!(ofX ? linkX : linkY)) continue;
             Range all{kInf, -kInf};
             const auto takesPart = [&](const Plan& p) { return !p.plain && !p.a->polar; };
+            const auto axis = [&](const Plan& p) -> AxisState& { return ofX ? p.a->x : p.a->y; };
+            const auto isSet = [&](const Plan& p) { return takesPart(p) && axis(p).limits; };
+            // The mouse zooms all of them, so if one is not the program has taken it back.
+            if (std::any_of(plans.begin(), plans.end(), [&](const Plan& p) { return takesPart(p) && !axis(p).zoomed; })) {
+                for (auto& p : plans) {
+                    if (takesPart(p)) axis(p).zoomed.reset();
+                }
+            }
+            // Limits that were set for one are those of all.
+            const auto set = std::find_if(plans.begin(), plans.end(), isSet);
             for (auto& p : plans) {
-                if (!takesPart(p)) continue;
+                if (set != plans.end() ? !isSet(p) : !takesPart(p)) continue;
                 const Range& r = ofX ? p.x : p.y;
                 all = {std::min(all.first, std::min(r.first, r.second)), std::max(all.second, std::max(r.first, r.second))};
             }
+            const auto rises = [&](const Plan& p) { return ofX ? p.x.first <= p.x.second : p.y.first <= p.y.second; };
+            const std::optional<bool> up = set != plans.end() ? std::optional(rises(*set)) : std::nullopt;
             for (auto& p : plans) {
-                if (!takesPart(p) || (ofX ? p.a->x : p.a->y).limits) continue;
-                Range& r = ofX ? p.x : p.y;
-                r = r.first <= r.second ? all : Range{all.second, all.first};
+                if (takesPart(p)) (ofX ? p.x : p.y) = up.value_or(rises(p)) ? all : Range{all.second, all.first};
             }
         }
         for (auto& p : plans) {
@@ -817,10 +886,12 @@ Axes& Axes::zLabel(std::string text) {
     return *this;
 }
 Axes& Axes::xLimits(double from, double to) {
+    state_->x.zoomed.reset();
     change(*state_, state_->x.limits, Range{from, to});
     return *this;
 }
 Axes& Axes::yLimits(double from, double to) {
+    state_->y.zoomed.reset();
     change(*state_, state_->y.limits, Range{from, to});
     return *this;
 }
@@ -931,17 +1002,20 @@ void Axes::remove(const MarkPtr& mark) {
         if (m == mark) state_->version += m->version() + 1;
     }
     std::erase(state_->marks, mark);
+    state_->space.reset();
 }
 
 void Axes::clear() {
     for (const auto& m : state_->marks) state_->version += m->version();
     state_->marks.clear();
+    // It knows marks by where they are, and a new one may come to be where one was.
+    state_->space.reset();
     ++state_->version;
 }
 
 const std::vector<MarkPtr>& Axes::marks() const { return state_->marks; }
-Range Axes::xLimits() const { return {state_->layout.x.lo, state_->layout.x.hi}; }
-Range Axes::yLimits() const { return {state_->layout.y.lo, state_->layout.y.hi}; }
+Range Axes::xLimits() const { return state_->is3d() ? state_->layout.box[0] : Range{state_->layout.x.lo, state_->layout.x.hi}; }
+Range Axes::yLimits() const { return state_->is3d() ? state_->layout.box[1] : Range{state_->layout.y.lo, state_->layout.y.hi}; }
 
 // ---- Figure --------------------------------------------------------------------------------
 
@@ -1082,7 +1156,7 @@ std::string Figure::pdf() const {
 
 void Figure::save(const std::filesystem::path& file, float scale) const {
 
-    std::string kind = file.extension().string();
+    std::string kind = utils::pathToUtf8(file.extension());
     std::transform(kind.begin(), kind.end(), kind.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     std::string bytes;
     if (kind == ".png") {
@@ -1095,8 +1169,9 @@ void Figure::save(const std::filesystem::path& file, float scale) const {
     } else {
         throw std::runtime_error("plot: a figure is saved as .png, .svg or .pdf, not '" + kind + "'");
     }
-    if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path());
+    std::error_code none;// if there is no folder the file says so
+    if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), none);
     std::ofstream out(file, std::ios::binary);
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!out) throw std::runtime_error("plot: '" + file.string() + "' cannot be written");
+    if (!out) throw std::runtime_error("plot: '" + utils::pathToUtf8(file) + "' cannot be written");
 }

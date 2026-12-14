@@ -134,13 +134,18 @@ namespace threepp::plot {
         float from{0}, to{1};
         bool log{false};
 
+        // What is further out than this many times the length of the axis is brought
+        // back to there.
+        static constexpr double kFar = 40;
+
         [[nodiscard]] double part(double v) const {
             if (log) return v > 0 ? std::log(v / lo) / std::log(hi / lo) : -kInf;
             return (v - lo) / (hi - lo);
         }
-        [[nodiscard]] float operator()(double v) const {
-            return from + static_cast<float>(std::clamp(part(v), -40.0, 40.0) * (to - from));
-        }
+        [[nodiscard]] float at(double part) const { return from + static_cast<float>(std::clamp(part, -kFar, kFar) * (to - from)); }
+        [[nodiscard]] float operator()(double v) const { return at(part(v)); }
+        // A part of the way from one value to another.
+        [[nodiscard]] float between(double a, double b, double way) const { return at(part(a) + (part(b) - part(a)) * way); }
         [[nodiscard]] double invert(float p) const { return value((p - from) / (to - from)); }
         [[nodiscard]] double value(double part) const { return log ? lo * std::pow(hi / lo, part) : lo + part * (hi - lo); }
         // Values in a unit of the figure, near the middle.
@@ -170,6 +175,8 @@ namespace threepp::plot {
     std::string formatNumber(double v, double step, bool compact = false);
     // Four significant figures.
     std::string formatValue(double v);
+    // The same of values that rise, or with the decimals that tell them apart.
+    std::vector<std::string> formatValues(const std::vector<double>& values);
     std::string formatWith(const std::string& format, double v);
     // The step of the last decimal that any of the values has, of at most `decimals`.
     double commonStep(const std::vector<double>& values, int decimals);
@@ -184,6 +191,7 @@ namespace threepp::plot {
         std::vector<std::pair<double, std::string>> fixed;
         bool fixedSet{false};
         std::function<std::string(double)> format;
+        double step{0};// between its ticks as last laid out, if it is linear
     };
 
     // What the data covers.
@@ -309,6 +317,15 @@ namespace threepp::plot {
     // A number as the axis writes it, with the digits to read it by.
     std::string readNumber(const AxisState& axis, double v);
 
+    // The names along an axis: those of all its marks, each once, in the order they
+    // come. One that a mark has twice is there twice.
+    struct Names {
+        std::vector<std::string> all;
+        std::vector<std::vector<size_t>> of;// where each mark's own are
+
+        explicit operator bool() const { return !all.empty(); }
+    };
+
     // ---- The state ----------------------------------------------------------------
 
     struct View3 {
@@ -355,7 +372,8 @@ namespace threepp::plot {
         [[nodiscard]] bool isBare() const;
         // The theme's colour each mark starts at.
         [[nodiscard]] std::vector<int> slots() const;
-        [[nodiscard]] const std::vector<std::string>* names(bool ofX) const;
+        [[nodiscard]] Names names(bool ofX) const;
+        [[nodiscard]] std::vector<size_t> places(const Drawn& mark, bool ofX) const;// of its names
         [[nodiscard]] Frame frame(Pen& pen, const Theme& theme, size_t mark, int slot) const;
     };
 
@@ -389,7 +407,7 @@ namespace threepp::plot {
     };
 
     // Draws axes of three dimensions into their cell (Space.cpp).
-    void drawSpace(AxesState& axes, Pen& pen, const Theme& theme, const Rect& area);
+    void drawSpace(AxesState& axes, Pen& pen, const Theme& theme, const Rect& area, const FigureState::Highlight* highlight);
     void readSpace(const AxesState& axes, const Theme& theme, const Vector2& at, Reading& reading);
 
     // The ticks of an axis: those it was given, its names, or as many as `most`.

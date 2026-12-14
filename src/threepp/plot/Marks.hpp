@@ -5,6 +5,7 @@
 
 #include "Internal.hpp"
 
+#include <initializer_list>
 #include <span>
 #include <utility>
 
@@ -18,13 +19,33 @@ namespace threepp::plot {
         [[nodiscard]] const Mark& mark() const override { return *this; }
     };
 
+    // A field that has more to each of its points than the grid says: x and y of their
+    // own, other values. Field::set asks it before it takes another grid.
+    class Fitted {
+
+    public:
+        virtual ~Fitted() = default;
+
+        // Throws std::invalid_argument if `grid` cannot take the place of the one there is.
+        virtual void fits(const Grid& grid) const = 0;
+    };
+
     // A line as it is drawn: its points in the frame, parted at the gaps, no more of
-    // them than show. `from` has the sample of each.
+    // them than show. `from` has the sample of each, or where between two it is.
     struct Piece {
         Points points;
-        std::vector<size_t> from;
+        std::vector<double> from;
     };
     std::vector<Piece> pieces(const Frame& f, std::span<const double> xs, std::span<const double> ys, bool ascending, Step step = Step::None);
+
+    // Parts of the way from one sample to the next where it comes to Scale::kFar, in
+    // order. With a point there, what is further out can be brought back and the line
+    // in the plot stays where it is.
+    struct Way {
+        const Scale& scale;
+        double from, to;
+    };
+    std::vector<double> cuts(std::initializer_list<Way> ways);
 
     // Between a line and the height `base` of the frame, strongest at its top.
     void fillTo(const Frame& f, const Points& line, float base, const Rgba& color, float opacity);
@@ -42,11 +63,12 @@ namespace threepp::plot {
         template<class F>
         void draw(const Frame& f, const Rect& where, size_t version, F&& fill) const {
 
-            const float d = f.pen.density();
             const Rect r = where.intersect(f.area);
+            // No more pixels than a texture can have.
+            const float d = std::min(f.pen.density(), 8190.f / std::max({1.f, r.w, r.h}));
             const float x0 = std::round(r.x * d), y0 = std::round(r.y * d), x1 = std::round(r.right() * d), y1 = std::round(r.bottom() * d);
             const int w = static_cast<int>(x1 - x0), h = static_cast<int>(y1 - y0);
-            if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return;
+            if (w <= 0 || h <= 0) return;
 
             const std::array<double, 12> key{static_cast<double>(version), x0, y0, x1, y1, d, f.x.lo, f.x.hi, f.y.lo, f.y.hi, f.theme.background.r + 2.0 * f.theme.middle.r, static_cast<double>(f.x.log + 2 * f.y.log)};
             if (key != key_ || pixels_.w != w) {

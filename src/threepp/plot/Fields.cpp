@@ -22,6 +22,17 @@ namespace {
 
     void write(Pixels& p, int i, int j, std::uint32_t color) { std::memcpy(&p.rgba[(static_cast<size_t>(j) * p.w + i) * 4], &color, 4); }
 
+    // What a grid of so many parts covers of an axis. A logarithm has no place for zero,
+    // and begins at the first part that is above it.
+    void cover(Extent::Axis& axis, const Range& range, int parts) {
+        axis.add(range.first);
+        axis.add(range.second);
+        const double span = range.second - range.first;
+        for (int k = 1; axis.log && k < parts; ++k) {
+            if (const double v = range.first + span * k / parts; v > 1.0e-9 * std::abs(span)) axis.add(v);
+        }
+    }
+
     // ---- Heat maps ----------------------------------------------------------------
 
     class HeatMark: public Made<Field> {
@@ -47,8 +58,9 @@ namespace {
 
         void extend(Extent& e, const AxesState&) const override {
             const auto [x, y] = reach();
-            for (const double v : {x.first, x.second}) e.x.add(v);
-            for (const double v : {y.first, y.second}) e.y.add(v);
+            // The points of the grid, and the edges of its cells.
+            cover(e.x, x, style.smooth ? grid_.cols - 1 : 2 * grid_.cols);
+            cover(e.y, y, style.smooth ? grid_.rows - 1 : 2 * grid_.rows);
             e.x.exact = e.y.exact = true;
         }
 
@@ -113,14 +125,21 @@ namespace {
             grid_ = std::move(grid);
             label_ = style.label;
             color_ = style.color;
+            std::vector<double> at;
+            std::copy_if(style.at.begin(), style.at.end(), std::back_inserter(at), [](double v) { return std::isfinite(v); });
+            std::sort(at.begin(), at.end());
+            at.erase(std::unique(at.begin(), at.end()), at.end());
+            style.at = std::move(at);
         }
 
-        [[nodiscard]] int layer() const override { return style.fill ? 0 : 1; }
+        // One level has nothing between it and another.
+        [[nodiscard]] bool filled() const { return style.fill && style.at.size() != 1; }
+        [[nodiscard]] int layer() const override { return filled() ? 0 : 1; }
         [[nodiscard]] int colors() const override { return 0; }
 
         void extend(Extent& e, const AxesState&) const override {
-            for (const double v : {grid_.x.first, grid_.x.second}) e.x.add(v);
-            for (const double v : {grid_.y.first, grid_.y.second}) e.y.add(v);
+            cover(e.x, grid_.x, grid_.cols - 1);
+            cover(e.y, grid_.y, grid_.rows - 1);
             e.x.exact = e.y.exact = true;
         }
 
@@ -129,14 +148,13 @@ namespace {
             const Range data = colorRange(style.range, style.map, grid_.range());
             const double step = niceStep(data.first, data.second, style.levels);
             std::vector<double> out;
-            for (double i = std::floor(data.first / step + 1.0e-9); (i - 1) * step < data.second - 1.0e-9 * step; ++i) out.push_back(i * step);
+            for (double i = std::floor(data.first / step + 1.0e-9); out.size() < 2 || (i - 1) * step < data.second - 1.0e-9 * step; ++i) out.push_back(i * step);
             return out;
         }
 
         [[nodiscard]] std::optional<ColorScale> scale(const Theme& theme) const override {
             const auto at = levels();
-            if (at.size() < 2) return std::nullopt;
-            ColorScale s{style.map.on(theme), {at.front(), at.back()}, style.label, style.bar && style.fill};
+            ColorScale s{style.map.on(theme), {at.front(), at.back()}, style.label, style.bar && filled()};
             s.steps = at;
             return s;
         }
@@ -145,7 +163,6 @@ namespace {
 
             const auto at = levels();
             const auto colors = scale(f.theme);
-            if (!colors) return;
 
             if (fineOf_ != version_) {
                 fineOf_ = version_;
@@ -156,7 +173,7 @@ namespace {
                 }
             }
 
-            if (style.fill) {
+            if (filled()) {
                 const Vector2 a = f.at(grid_.x.first, grid_.y.first), b = f.at(grid_.x.second, grid_.y.second);
                 const Rect where{std::min(a.x, b.x), std::min(a.y, b.y), std::abs(b.x - a.x), std::abs(b.y - a.y)};
                 painted_.draw(f, where, version_, [&](Pixels& out, const std::vector<double>& xs, const std::vector<double>& ys) {
@@ -164,13 +181,21 @@ namespace {
                     std::vector<Rgba> bands;
                     for (size_t i = 0; i + 1 < at.size(); ++i) bands.push_back((*colors)(0.5 * (at[i] + at[i + 1])));
                     const double dx = out.w > 1 ? (xs[1] - xs[0]) * 0.25 : 0, dy = out.h > 1 ? (ys[1] - ys[0]) * 0.25 : 0;
+                    // What is past levels that were given stays empty. Between its points the
+                    // finer grid may go a little past the data, which is not meant.
+                    const Range data = grid_.range();
+                    const double slack = 1.0e-9 * (at.back() - at.front());
+                    const auto isPast = [&](double v) {
+                        const double held = std::clamp(v, data.first, data.second);
+                        return !style.at.empty() && (held < at.front() - slack || held > at.back() + slack);
+                    };
                     ThreadPool::shared().parallelFor(0, out.h, [&](int j) {
                         for (int i = 0; i < out.w; ++i) {
                             float r = 0, g = 0, b = 0;
                             int n = 0;
                             for (const auto& [ox, oy] : {std::pair{-1, -1}, std::pair{1, -1}, std::pair{-1, 1}, std::pair{1, 1}}) {
                                 const double v = fine_.sample(xs[i] + ox * dx, ys[j] + oy * dy);
-                                if (!std::isfinite(v)) continue;
+                                if (!std::isfinite(v) || isPast(v)) continue;
                                 const auto k = std::clamp<std::ptrdiff_t>(std::upper_bound(at.begin(), at.end(), v) - at.begin() - 1, 0, static_cast<std::ptrdiff_t>(bands.size()) - 1);
                                 r += bands[k].r;
                                 g += bands[k].g;
@@ -187,10 +212,11 @@ namespace {
 
             if (!style.lines) return;
             const float size = f.theme.fontSize * 0.82f;
+            const auto texts = formatValues(at);
             std::vector<Rect> taken;
             for (size_t l = 0; l < lines_.size(); ++l) {
                 const Rgba band = (*colors)(at[l]);
-                const Rgba color = color_ ? *color_ : style.fill ? (luminance(band) > 0.3f ? Rgba(0, 0, 0, 0.4f) : Rgba(1, 1, 1, 0.45f)) : band;
+                const Rgba color = color_ ? *color_ : filled() ? (luminance(band) > 0.3f ? Rgba(0, 0, 0, 0.4f) : Rgba(1, 1, 1, 0.45f)) : band;
                 for (const auto& line : lines_[l]) {
                     Points points;
                     for (const auto& p : line) {
@@ -200,13 +226,13 @@ namespace {
                         f.pen.stroke(points, style.width, color);
                         continue;
                     }
-                    number(f, points, formatValue(at[l]), size, color, style.fill ? inkOn(band) : f.theme.text, taken);
+                    number(f, points, texts[l], size, color, filled() ? inkOn(band) : f.theme.text, taken);
                 }
             }
         }
 
         [[nodiscard]] std::vector<LegendKey> keys(const Frame& f) const override {
-            if (label_.empty() || style.fill || !color_) return {};
+            if (label_.empty() || filled() || !color_) return {};
             return {{label_, color_.valueOr(f.theme.text)}};
         }
 
@@ -308,6 +334,7 @@ namespace {
             return ColorScale{style.map.on(theme), colorRange(style.range, style.map, data), style.label, style.bar};
         }
 
+        // Where column i and row j of the axes are.
         [[nodiscard]] Rect cell(size_t i, size_t j, const Frame& f) const {
             const float x0 = f.x(static_cast<double>(i) - 0.5), x1 = f.x(static_cast<double>(i) + 0.5), y0 = f.y(static_cast<double>(j) - 0.5), y1 = f.y(static_cast<double>(j) + 0.5);
             return Rect{std::min(x0, x1), std::min(y0, y1), std::abs(x1 - x0), std::abs(y1 - y0)}.inset(1.f);
@@ -318,11 +345,12 @@ namespace {
             std::vector<double> all;
             for (const auto& row : cells) all.insert(all.end(), row.begin(), row.end());
             const double step = commonStep(all, style.decimals);
+            const auto cols = f.axes.places(*this, true), rows = f.axes.places(*this, false);
             for (size_t j = 0; j < down.size(); ++j) {
                 for (size_t i = 0; i < across.size(); ++i) {
                     const double v = cells[j][i];
                     if (!std::isfinite(v)) continue;
-                    const Rect r = cell(i, j, f);
+                    const Rect r = cell(cols[i], rows[j], f);
                     const Rgba color = (*colors)(v);
                     f.pen.box(r, color, {3, 3, 3, 3});
                     if (!style.numbers) continue;
@@ -338,11 +366,16 @@ namespace {
         [[nodiscard]] std::vector<LegendKey> keys(const Frame&) const override { return {}; }
 
         void read(const Frame& f, const Pick& pick, Reading& r) const override {
-            const long i = std::lround(pick.x), j = std::lround(pick.y);
-            if (i < 0 || j < 0 || i >= static_cast<long>(across.size()) || j >= static_cast<long>(down.size())) return;
+            const auto cols = f.axes.places(*this, true), rows = f.axes.places(*this, false);
+            const auto nearest = [](const std::vector<size_t>& places, double at) {
+                const long k = std::lround(at);
+                return k < 0 ? places.size() : static_cast<size_t>(std::find(places.begin(), places.end(), static_cast<size_t>(k)) - places.begin());
+            };
+            const size_t i = nearest(cols, pick.x), j = nearest(rows, pick.y);
+            if (i >= across.size() || j >= down.size()) return;
             r.head = down[j] + " \xC2\xB7 " + across[i];
             r.rows.push_back({(*scale(f.theme))(cells[j][i]), label_, formatValue(cells[j][i]), LegendKey::Kind::Box});
-            r.box = cell(i, j, f);
+            r.box = cell(cols[i], rows[j], f);
         }
     };
 
@@ -359,8 +392,8 @@ namespace {
         [[nodiscard]] int colors() const override { return 0; }
 
         void extend(Extent& e, const AxesState&) const override {
-            for (const double v : {x.first, x.second}) e.x.add(v);
-            for (const double v : {y.first, y.second}) e.y.add(v);
+            cover(e.x, x, w);
+            cover(e.y, y, h);
             e.x.exact = e.y.exact = true;
         }
 
@@ -435,6 +468,9 @@ namespace {
             const double cell = (rx.second - rx.first) / style.across, high = (ry.second - ry.first) / style.across / shape_ * 0.6;
             for (const double v : {rx.first - cell, rx.second + cell}) e.x.add(v);
             for (const double v : {ry.first - high, ry.second + high}) e.y.add(v);
+            // A logarithm may have no place for the half cell before them.
+            for (size_t i = 0; e.x.log && i < xs.size(); ++i) e.x.add(xs[i]);
+            for (size_t i = 0; e.y.log && i < ys.size(); ++i) e.y.add(ys[i]);
             e.x.exact = e.y.exact = true;
         }
 
@@ -543,6 +579,7 @@ namespace {
                 Range r{kInf, -kInf};
                 for (const double v : ofX ? xs : ys) {
                     if (std::isfinite(v)) r = {std::min(r.first, v), std::max(r.second, v)};
+                    axis.add(v);
                 }
                 axis.add(r.first - part * (r.second - r.first));
                 axis.add(r.second + part * (r.second - r.first));
@@ -559,12 +596,14 @@ namespace {
             float unit;
             if (style.scale > 0) {
                 unit = static_cast<float>(style.scale / f.y.perUnit());
-            } else {// the longest as long as the arrows are apart
+            } else {// the longest as long as the arrows are apart, on a grid or in a row
                 Range x{kInf, -kInf}, y{kInf, -kInf};
                 for (const double v : xs) x = {std::min(x.first, v), std::max(x.second, v)};
                 for (const double v : ys) y = {std::min(y.first, v), std::max(y.second, v)};
-                const float area = std::abs((f.x(x.second) - f.x(x.first)) * (f.y(y.second) - f.y(y.first)));
-                unit = 1.15f * std::sqrt(std::max(area, 1.f) / static_cast<float>(std::max<size_t>(1, xs.size()))) / static_cast<float>(std::max(1.0e-300, lengths.second));
+                const float w = std::abs(f.x(x.second) - f.x(x.first)), h = std::abs(f.y(y.second) - f.y(y.first)), n = static_cast<float>(std::max<size_t>(1, xs.size()));
+                // One alone, or all from one point, have nothing to go by.
+                const float apart = std::max(w, h) < 1.f ? 40.f : std::max(std::sqrt(w * h / n), std::max(w, h) / n);
+                unit = 1.15f * apart / static_cast<float>(std::max(1.0e-300, lengths.second));
             }
             for (size_t i = 0; i < xs.size(); ++i) {
                 const double l = std::hypot(us[i], vs[i]);
@@ -617,8 +656,8 @@ namespace {
         [[nodiscard]] int colors() const override { return style.map ? 0 : 1; }
 
         void extend(Extent& e, const AxesState&) const override {
-            for (const double a : {u.x.first, u.x.second}) e.x.add(a);
-            for (const double a : {u.y.first, u.y.second}) e.y.add(a);
+            cover(e.x, u.x, u.cols - 1);
+            cover(e.y, u.y, u.rows - 1);
             e.x.exact = e.y.exact = true;
         }
 

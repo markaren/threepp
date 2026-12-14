@@ -364,10 +364,14 @@ namespace {
         return 9;
     }
 
-    std::string formatValue(double value, int decimals) {
+    // A value as an axis with ticks `step` apart writes it, or with `more` decimals.
+    std::string formatValue(double value, double step, int more = 0) {
         char buffer[48];
+        const int decimals = decimalsOf(step) + more;
         if (std::abs(value) >= 1e7 || decimals > 6) {
-            std::snprintf(buffer, sizeof buffer, "%.4g", value);
+            // As many digits as tell one tick from the next.
+            const double digits = value == 0 ? 0 : std::floor(std::log10(std::abs(value))) - std::floor(std::log10(step)) + 2 + more;
+            std::snprintf(buffer, sizeof buffer, "%.*g", static_cast<int>(std::clamp(digits, 4., 15.)), value);
         } else {
             if (std::abs(value) < 0.5 * std::pow(10.0, -decimals)) value = 0;// no "-0"
             std::snprintf(buffer, sizeof buffer, "%.*f", decimals, value);
@@ -657,7 +661,7 @@ struct Plot::Impl {
         // A single series is named by the title, unless there is none to do it.
         if (named > 0 && (series.size() > 1 || options.legendValues || options.title.empty())) {
             const Range scale = fixedY ? *fixedY : data.value_or(Range{0, 1});
-            const int decimals = std::min(6, decimalsOf(niceStep(scale.second - scale.first, 5)) + 1);
+            const double step = niceStep(scale.second - scale.first, 5);
             const float keyWidth = std::round(14 * s);
             const float keyHeight = std::max(2.f, std::round(3 * s));
             const float between = std::round(14 * s);
@@ -675,7 +679,7 @@ struct Plot::Impl {
                     // each change is rasterized.
                     const auto [at, y] = se.points_.back();
                     if (options.window <= 0 || legend.value.empty() || at < legend.valueAt || at - legend.valueAt >= options.window / 100) {
-                        legend.value = std::isfinite(y) ? formatValue(y, decimals) : std::string();
+                        legend.value = std::isfinite(y) ? formatValue(y, step, 1) : std::string();
                         legend.valueAt = at;
                     }
                 }
@@ -731,7 +735,7 @@ struct Plot::Impl {
         std::vector<std::pair<double, Label>> yTicks;
         float widest = 0;
         for (const double v : ticksOf(yLimits, yStep)) {
-            const auto label = out.label(formatValue(v, decimalsOf(yStep)), true);
+            const auto label = out.label(formatValue(v, yStep), true);
             widest = std::max(widest, label.width);
             yTicks.emplace_back(v, label);
         }
@@ -771,7 +775,7 @@ struct Plot::Impl {
                 const float x = std::round(static_cast<float>(px(v)) - hairline / 2);
                 out.rule(Surface::Rule::Grid, x, plotBottom, x + hairline, plotTop);
                 if (!options.xTickLabels) continue;
-                const auto label = out.label(formatValue(v, decimalsOf(xStep)), true);
+                const auto label = out.label(formatValue(v, xStep), true);
                 const float at = std::round(x + hairline / 2 - 0.5f * label.width);
                 if (at < lastEnd + gap / 2 || at + label.width > width) continue;
                 place(label, x + hairline / 2, plotBottom - tickGap, 0.5f, 1);
