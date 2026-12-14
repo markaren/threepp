@@ -61,6 +61,10 @@ size_t List::rowAt(const Element* element) const {
     return !element || it == rows_.end() ? count_ : first_ + static_cast<size_t>(it - rows_.begin());
 }
 
+bool List::isRow(const Element* element) const {
+    return std::ranges::find(rows_, element) != rows_.end();
+}
+
 void List::sync() {
 
     if (const float room = contentBox().h; wanted_ && count_ > 0 && room > 0.f) {
@@ -262,8 +266,8 @@ void Tree::update(float dt) {
     if (live_ || !asked_) ask();
     sync();
 
-    // Rows that are gone, and those that should look otherwise.
-    std::erase_if(shown_, [&](const auto& entry) { return rowAt(entry.first) >= count(); });
+    // Rows that are gone (sync() has deleted them), and those that should look otherwise.
+    std::erase_if(shown_, [&](const auto& entry) { return !isRow(entry.first); });
     for (size_t i = firstShown(); i < firstShown() + shownCount() && i < nodes_.size(); ++i) {
         Element& element = *row(i);
         Shown now{nodes_[i], {}};
