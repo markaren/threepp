@@ -242,12 +242,46 @@ vec3 emissiveIrradiance(vec3 P, vec3 N, int EM_SAMPLES, bool doShadows, inout ui
 // gi_bounce.glsl's directional-light leg: the probe pass has no murk.
 vec3 giSunLeg(vec3 P, inout vec3 L) { return vec3(1.0); }
 
+#include "sea_bounce.glsl"
+// The light on the sea at P (deferred_shade_30's giSeaLight).
+vec3 probeSeaLight(vec3 P, vec2 xi) {
+    const vec3  up  = vec3(0.0, 1.0, 0.0);
+    const float top = float(max(pc.envMipCount, 1u) - 1u);
+    return seaSkyLight(sampleEnvLod(up, top))
+         * seaOpenSky(P, dot(sampleEnvLod(up, 0.7 * top), vec3(0.2126, 0.7152, 0.0722)), xi);
+}
+
 // distFalloff, the analytic-light pick and giHitDirect, shared with
 // deferred_shade.comp's giRadiance.
 // A probe ray's hit weighs a bounded draw of the lamps when the scene has many
 // (hit_lamps.glsl): the store's average over frames takes the draw's noise.
 #define GI_BOUNCE_LAMP_STRATA 16
 #include "gi_bounce.glsl"
+
+// A probe ray's traversal, to its committed hit.
+void traceProbe(rayQueryEXT rq, vec3 origin, vec3 dir, float tMax) {
+    if ((pc.flags & 8u) == 0u) {
+        rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, kRayMaskOpaque, origin, 1e-4, dir, tMax);
+        while (rayQueryProceedEXT(rq)) {}
+        return;
+    }
+    // Bit 3 (setIndirectOpaqueCutouts off): a pure cutout's transparent
+    // texel is passed inside the traversal, as shadowVis passes it, so a
+    // probe under a card tree's crown sees the sky through the gaps and the
+    // lit leaves, not a closed roof. kIndirectCutoutPassMax texels in, the
+    // next is the hit (vulkan_shared.h).
+    rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoneEXT, kRayMaskOpaque, origin, 1e-4, dir, tMax);
+    uint passed = 0u;
+    while (rayQueryProceedEXT(rq)) {
+        if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+        if (cutoutTexelMiss(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false),
+                            rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
+                            rayQueryGetIntersectionBarycentricsEXT(rq, false)) &&
+            ++passed < kIndirectCutoutPassMax)
+            continue;
+        rayQueryConfirmIntersectionEXT(rq);
+    }
+}
 
 // ── One probe ray (giRadiance's shading + the probe feedback tap) ───────────
 // Returns the radiance arriving at the probe from `dir`. Emitter EMISSION at
@@ -270,78 +304,126 @@ vec3 probeRayRadiance(vec3 origin, vec3 dir, bool doShadows, inout uint seed,
     sealedDark = 0.0;
     hitDist  = 1e30;
     rayQueryEXT rq;
-    if ((pc.flags & 8u) == 0u) {
-        rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, kRayMaskOpaque, origin, 1e-4, dir, 1e30);
-        while (rayQueryProceedEXT(rq)) {}
-    } else {
-        // Bit 3 (setIndirectOpaqueCutouts off): a pure cutout's transparent
-        // texel is passed inside the traversal, as shadowVis passes it, so a
-        // probe under a card tree's crown sees the sky through the gaps and the
-        // lit leaves, not a closed roof. kIndirectCutoutPassMax texels in, the
-        // next is the hit (vulkan_shared.h).
-        rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoneEXT, kRayMaskOpaque, origin, 1e-4, dir, 1e30);
-        uint passed = 0u;
-        while (rayQueryProceedEXT(rq)) {
-            if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
-            if (cutoutTexelMiss(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false),
-                                rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
-                                rayQueryGetIntersectionBarycentricsEXT(rq, false)) &&
-                ++passed < kIndirectCutoutPassMax)
-                continue;
-            rayQueryConfirmIntersectionEXT(rq);
+    // The sea sends the ray on, as it does giRadiance's (sea_bounce.glsl). The
+    // depth map keeps the sheet's distance: what is under it is another place
+    // than what is over it, and neither side's points take the other's probes.
+    // 0.7 of the chain, as envDiffuseLod in deferred_shade_10_lighting_utils: the
+    // top mip is the sphere mean, which lit every probe with the same colour
+    const float skyLod = 0.7 * float(max(pc.envMipCount, 1u) - 1u);
+    vec3      o = origin, tput = vec3(1.0), rad = vec3(0.0);
+    float     tMax = 1e30, seaF = 0.0;
+    int       sea = kSeaNone;
+    bool      milk = false;
+    vec3      seaP = vec3(0.0), seaN = vec3(0.0), milkDiff = vec3(0.0);
+    SeaColumn col;
+    bool      first = true;// no sea met yet
+    for (int leg = 0;; ++leg) {
+        traceProbe(rq, o, dir, tMax);
+        const bool hit = rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+        if (!hit && sea != kSeaDown) return tput * sampleEnvLod(dir, skyLod);// sky (sun-free)
+        const int   id    = hit ? rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true) : 0;
+        const bool  water = hit && seaSheet(id);
+        const float t     = hit ? rayQueryGetIntersectionTEXT(rq, true) : tMax;
+        if (sea == kSeaDown) {
+            const bool  bed   = hit && !water;
+            const float way   = bed ? t : 1e6;
+            const float share = seaScatterShare(col);
+            if (share > 0.0 && rnd(seed) < share) {
+                milk     = true;
+                milkDiff = seaScatterDiff(col, share, seaF, way);
+                break;
+            }
+            if (!bed) return tput * col.body;
+            vec3 veil;
+            const vec3 through = seaBedSeen(col, dir, way, veil);
+            rad  = tput * veil;
+            tput *= through;
+            break;
         }
-    }
-    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT)
-        // 0.7 of the chain, as envDiffuseLod in deferred_shade_10_lighting_utils: the
-        // top mip is the sphere mean, which lit every probe with the same colour
-        return sampleEnvLod(dir, 0.7 * float(max(pc.envMipCount, 1u) - 1u));// sky (sun-free)
-
-    const int          hitId  = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
-    const MaterialDesc hm     = entryMat(hitId);
-    const int    primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
-    const vec2   bary   = rayQueryGetIntersectionBarycentricsEXT(rq, true);
-    const float  tHit   = rayQueryGetIntersectionTEXT(rq, true);
-    const mat4x3 w2o    = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
-    hitDist = tHit;
-    vec3 hitN; vec2 hitUv;
-    fetchHit(hitId, primId, bary, w2o, hitN, hitUv);
-
-    const vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo);
-    if (hm.roughness < 0.0) return hAlbedo;// unlit hit
-
-    if (dot(hitN, -dir) < 0.0) {
-        if (hm.sideMode == 0) {
-            // Interior of FRONT-only geometry: shade it dark (an enclosed
-            // backface sees nothing) and report it so the validity estimate
-            // can exclude probes buried in walls.
-            backface = 1.0;
-            hitDist  = tHit * 0.2;
-            return vec3(0.0);
+        if (!water) break;
+        if (leg == 0) hitDist = t;
+        const int    seaPrim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+        const mat4x3 seaW2o  = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
+        vec2 seaUv;
+        fetchHit(id, seaPrim, rayQueryGetIntersectionBarycentricsEXT(rq, true), seaW2o, seaN, seaUv);
+        if (!seaFromAir(id, seaPrim, seaW2o, dir, seaN)) {// from under it: on into the air
+            if (leg >= kSeaLegs) return tput * sampleEnvLod(dir, skyLod);
+            o += dir * (t + seaStep(t));
+            first = false;
+            continue;
         }
-        // Double/back-sided surfaces (curtains, foliage cards) are legitimate
-        // shading sides — flip like giRadiance does, no validity penalty for the
-        // hit itself. A DOUBLE-sided back is remembered for the sealed-in test
-        // below; not a Back-sided one (sideMode 1), where the side behind the
-        // normal is the ONLY rendered side, as in a room modelled inside-out.
-        if (hm.sideMode == 2) sealedDark = 1.0;
-        hitN = -hitN;
+        const MaterialDesc wm = entryMat(id);
+        seaP = o + dir * t;
+        seaF = seaMirrorShare(wm.ior, dir, seaN);
+        first = false;
+        const bool  last = sea == kSeaMirror || leg >= kSeaLegs;// the mirror ray met the next wave: no more rays
+        const float off  = max(max(1e-3, t * 1e-4), max(max(abs(seaP.x), abs(seaP.y)), abs(seaP.z)) * 1e-5);
+        if (!last && rnd(seed) < seaF) {
+            sea = kSeaMirror;
+            o   = seaP + seaN * off;
+            dir = seaMirrorDir(dir, seaN);
+            continue;
+        }
+        col = seaColumn(wm, -dir, probeSeaLight(seaP, vec2(rnd(seed), rnd(seed))));
+        if (last) return tput * mix(col.body, sampleEnvLod(seaMirrorDir(dir, seaN), skyLod), seaF);
+        if (col.reach <= 0.0) return tput * col.body;
+        sea  = kSeaDown;
+        o    = seaP - seaN * off;
+        dir  = seaDownDir(dir, seaN, wm.ior);
+        tMax = col.reach;
     }
-    const vec3 hitP = origin + dir * tHit;
+
+    // The surface the ray ended on, or the milky water (seaP) in its stead.
+    vec3 hitP = seaP, hitN = seaN, diff = milkDiff;
+    if (!milk) {
+        const int          hitId  = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+        const MaterialDesc hm     = entryMat(hitId);
+        const int    primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+        const vec2   bary   = rayQueryGetIntersectionBarycentricsEXT(rq, true);
+        const float  tHit   = rayQueryGetIntersectionTEXT(rq, true);
+        const mat4x3 w2o    = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
+        if (first) hitDist = tHit;
+        vec2 hitUv;
+        fetchHit(hitId, primId, bary, w2o, hitN, hitUv);
+
+        const vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo);
+        if (hm.roughness < 0.0) return rad + tput * hAlbedo;// unlit hit
+
+        if (dot(hitN, -dir) < 0.0) {
+            if (hm.sideMode == 0) {
+                // Interior of FRONT-only geometry: shade it dark (an enclosed
+                // backface sees nothing) and report it so the validity estimate
+                // can exclude probes buried in walls.
+                if (!first) return rad;// past the sea: not the probe's own surroundings
+                backface = 1.0;
+                hitDist  = tHit * 0.2;
+                return vec3(0.0);
+            }
+            // Double/back-sided surfaces (curtains, foliage cards) are legitimate
+            // shading sides — flip like giRadiance does, no validity penalty for the
+            // hit itself. A DOUBLE-sided back is remembered for the sealed-in test
+            // below; not a Back-sided one (sideMode 1), where the side behind the
+            // normal is the ONLY rendered side, as in a room modelled inside-out.
+            if (hm.sideMode == 2 && first) sealedDark = 1.0;
+            hitN = -hitN;
+        }
+        hitP = o + dir * tHit;
+        // Metalness must be factor × TEXTURE (blue channel): glTF defaults
+        // metallicFactor to 1.0 and masks dielectrics in the map (Khronos Sponza:
+        // 24/25 materials), so the raw factor alone zeroes the diffuse albedo and
+        // kills the bounce entirely. Mirrors traceRadiance's per-hit sampling.
+        float hMetal = clamp(hm.metalness, 0.0, 1.0);
+        if (hm.metalnessTexIndex >= 0)
+            hMetal *= textureLod(albedoMaps[nonuniformEXT(clamp(hm.metalnessTexIndex, 0, int(kMaxMaterialTextures) - 1))],
+                                 (hm.uvTransformRoughMetal * vec3(hitUv, 1.0)).xy, 0.0).b;
+        diff = hAlbedo * (1.0 - hMetal) * (1.0 / PI);
+    }
     SHADOW_EPS = max(1e-3, max(max(abs(hitP.x), abs(hitP.y)), abs(hitP.z)) * 1e-5);
     const vec3 shadowOrig = hitP + hitN * SHADOW_EPS;
-    // Metalness must be factor × TEXTURE (blue channel): glTF defaults
-    // metallicFactor to 1.0 and masks dielectrics in the map (Khronos Sponza:
-    // 24/25 materials), so the raw factor alone zeroes the diffuse albedo and
-    // kills the bounce entirely. Mirrors traceRadiance's per-hit sampling.
-    float hMetal = clamp(hm.metalness, 0.0, 1.0);
-    if (hm.metalnessTexIndex >= 0)
-        hMetal *= textureLod(albedoMaps[nonuniformEXT(clamp(hm.metalnessTexIndex, 0, int(kMaxMaterialTextures) - 1))],
-                             (hm.uvTransformRoughMetal * vec3(hitUv, 1.0)).xy, 0.0).b;
-    const vec3 diff = hAlbedo * (1.0 - hMetal) * (1.0 / PI);
-
     // Analytic lights + emitter NEE at the hit (gi_bounce.glsl, the same
     // shading giRadiance uses).
     vec3 lit = giHitDirect(hitP, hitN, shadowOrig, diff, doShadows, seed);
+    if (milk) return tput * (lit + diff * col.light);
     // First-order light reached this point: whatever it is the inside of, it
     // is not sealed off. Tested BEFORE the feedback tap, which leaks a little
     // light through a thin shell from the probes outside it and would make a
@@ -350,7 +432,7 @@ vec3 probeRayRadiance(vec3 origin, vec3 dir, bool doShadows, inout uint seed,
     // FEEDBACK: the hit surface's own indirect — last update's probe field.
     // This single tap is the multi-bounce recursion (bounce N reads N-1).
     lit += diff * probeIrradiance(hitP, hitN);
-    return lit;
+    return rad + tput * lit;
 }
 
 // ── Per-workgroup SH reduction ───────────────────────────────────────────────

@@ -2,6 +2,28 @@
 // rect-light form factor, analytic-light pick weighting, and
 // shadeDiffuseDirect (emissive + direct analytic + diffuse IBL).
 
+#include "sea_bounce.glsl"
+// The light on the sea as shadeWater has it, and how much of it reaches the
+// sheet at P (seaOpenSky).
+vec3 giSeaLight(float maxLod) { return seaSkyLight(sampleEnvBare(vec3(0.0, 1.0, 0.0), maxLod)); }
+float giSeaCover(vec3 P, vec2 xi) {
+    return seaOpenSky(P, dot(sampleEnvDiffuse(vec3(0.0, 1.0, 0.0)), vec3(0.2126, 0.7152, 0.0722)), xi);
+}
+// The column under it: the murk where the scene has declared one, else the
+// water material's own, as shadeWater picks it. d = the way down.
+SeaColumn giSeaColumn(MaterialDesc wm, vec3 V, vec3 d, vec3 light) {
+    SeaColumn c = seaColumn(wm, V, light);
+    if (murkLive() && fog.murkDensity >= kMurkIsWater) {
+        c.body    = applyMurkSky(d);
+        c.sigma   = fog.murkSigma;
+        c.veil    = fog.murkSigma;
+        c.sunWay  = 0.0;// murkSunLeg takes the sun down to the bed
+        c.reach   = min(seaReach(fog.murkSigma, 0.0), 1.0e4);
+        c.scatter = vec3(0.0);
+    }
+    return c;
+}
+
 // envInt = the shaded surface's MaterialDesc.envMapIntensity. It scales the
 // SKY the gather sees -- the rays that miss, and (deterministic path) the
 // near-hit env fill -- and nothing else: a ray that lands on geometry brings
@@ -118,18 +140,43 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool d
         vec3        dir  = normalize(T * hemi.x + B * hemi.y + N * hemi.z);
         const float dg   = dot(dir, Ng);
         if (dg < 0.0) dir -= (2.0 * dg) * Ng;// as above
-        rayQueryEXT rq;
-        // kRayMaskOpaque: blend decals / glass must not block sky visibility —
-        // with 0xFF + force-opaque, a transparent text quad on a hull painted
-        // a dark env-occlusion rectangle onto the surface behind it.
-        traceIndirect(rq, gl_RayFlagsNoneEXT, kRayMaskOpaque, orig, 1e-3, dir, SKY_DIST);
-        const float hs = gHairGather ? hairGatherScale(gHairCrossed) : 1.0;// a hair pixel's ray past the cards round it
-        if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-            acc  += sampleEnvDiffuse(dir) * (envInt * hs);
-            open += 1.0;
-        } else {
-            const float t = rayQueryGetIntersectionTEXT(rq, true);
-            hitHack += clamp(t / AO_RADIUS, 0.0, 1.0) * sampleEnvDiffuse(dir) * (envInt * hs);
+        vec3  ro   = orig;
+        float run  = 0.0;// the way gone under the water
+        float hs   = 1.0;
+        for (int leg = 0; leg < kSeaLegs; ++leg) {
+            rayQueryEXT rq;
+            // kRayMaskOpaque: blend decals / glass must not block sky visibility —
+            // with 0xFF + force-opaque, a transparent text quad on a hull painted
+            // a dark env-occlusion rectangle onto the surface behind it.
+            traceIndirect(rq, gl_RayFlagsNoneEXT, kRayMaskOpaque, ro, 1e-3, dir, SKY_DIST);
+            if (leg == 0 && gHairGather) hs = hairGatherScale(gHairCrossed);// a hair pixel's ray past the cards round it
+            if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+                acc  += sampleEnvDiffuse(dir) * (envInt * hs);
+                open += 1.0;
+                break;
+            }
+            const float t  = rayQueryGetIntersectionTEXT(rq, true);
+            const int   id = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+            if (seaSheet(id)) {
+                const int    prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+                const mat4x3 w2o  = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
+                vec3 n; vec2 uv;
+                fetchHit(id, prim, rayQueryGetIntersectionBarycentricsEXT(rq, true), w2o, n, uv);
+                if (!seaFromAir(id, prim, w2o, dir, n)) {// from under it: on into the air
+                    run += t + seaStep(t);
+                    ro   = orig + dir * run;
+                    continue;
+                }
+                // From the air: the sky it mirrors and its deep colour, no second ray.
+                const MaterialDesc wm = entryMat(id);
+                const float F = seaMirrorShare(wm.ior, dir, n);
+                acc += hs * mix(giSeaColumn(wm, -dir, seaDownDir(dir, n, wm.ior), giSeaLight(maxLod)).body
+                                    * giSeaCover(ro + dir * t, vec2(0.5)),
+                                sampleEnvDiffuse(seaMirrorDir(dir, n)), F);
+                break;
+            }
+            hitHack += clamp((run + t) / AO_RADIUS, 0.0, 1.0) * sampleEnvDiffuse(dir) * (envInt * hs);
+            break;
         }
     }
     openness = open / float(GI_RAYS);

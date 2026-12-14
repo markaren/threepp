@@ -374,12 +374,7 @@ float probeEnvFillVis(vec3 P, vec3 N, float maxLod) {
 // looking down the column (V.y). The same numbers as the primary's, so the strait
 // seen through a windscreen reads as the strait beside the glass.
 vec3 waterHitBody(MaterialDesc wm, vec3 V, float maxLod) {
-    vec3 tint = vec3(1.0);
-    if (wm.attenuationDistance > 0.0)
-        tint = pow(max(wm.attenuationColor, vec3(1e-6)), vec3(2.0 * wm.thickness / wm.attenuationDistance));
-    const float skyLum    = dot(sampleEnvBare(vec3(0.0, 1.0, 0.0), maxLod), vec3(0.2126, 0.7152, 0.0722));
-    const float depthFade = mix(1.0, 0.4, clamp(V.y, 0.0, 1.0));
-    return tint * (skyLum * 0.35 + lights.ambient) * depthFade;
+    return seaBody(wm, V, seaSkyLight(sampleEnvBare(vec3(0.0, 1.0, 0.0), maxLod)));
 }
 
 // envInt = the PRIMARY surface's MaterialDesc.envMapIntensity, passed down
@@ -1399,71 +1394,170 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
     missed = false;
     gGiRayHitMoved = false;// set below on a 1-bounce hit on a MOVING mesh (GI dwell cut)
     rayQueryEXT rq;
-    // kRayMaskOpaque: the cheap GI bounce passes through blend decals/glass and
-    // shades the opaque surface behind them (shading a decal quad as an opaque
-    // dark wall painted indirect darkening onto its receiver). A cutout's
-    // transparent texel is passed too when the indirect cutout test is on
-    // (traceIndirect); force-opaque otherwise, as it was.
-    traceIndirect(rq, gl_RayFlagsNoneEXT, kRayMaskOpaque, origin, 1e-3, dir, 1e30);
-    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
-        missed = true;// sky visible along this ray — feeds the openness estimate
-        return sampleEnvDiffuse(dir) * envInt;// escaped → sky (the env 1st-bounce term)
+    // The sea sends the ray on (sea_bounce.glsl): o and dir are the leg in hand,
+    // tput what its end counts for, rad what the water in front of it sends back.
+    vec3      o = origin, tput = vec3(1.0), rad = vec3(0.0);
+    float     tMax = 1e30, seaF = 0.0;
+    int       sea = kSeaNone;
+    bool      milk = false;// the ray ended in the water itself: shaded at seaP as a diffuse body
+    bool      deep = false;// ... or found no bed: rad is all there is, and sky what the sheet mirrors
+    vec3      sky = vec3(0.0);
+    vec3      seaP = vec3(0.0), seaN = vec3(0.0), milkDiff = vec3(0.0);
+    SeaColumn col;
+    bool      first = true;// no sea met yet
+    uint      haired = 0u;
+    for (int leg = 0;; ++leg) {
+        // kRayMaskOpaque: the cheap GI bounce passes through blend decals/glass and
+        // shades the opaque surface behind them (shading a decal quad as an opaque
+        // dark wall painted indirect darkening onto its receiver). A cutout's
+        // transparent texel is passed too when the indirect cutout test is on
+        // (traceIndirect); force-opaque otherwise, as it was.
+        traceIndirect(rq, gl_RayFlagsNoneEXT, kRayMaskOpaque, o, 1e-3, dir, tMax);
+        if (leg == 0) haired = gHairCrossed; else gHairCrossed = haired;// the caller's: the cards round the origin
+        const bool hit = rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+        if (!hit && sea != kSeaDown) {
+            missed = sea == kSeaNone;// sky visible along this ray — feeds the openness estimate
+            return tput * sampleEnvDiffuse(dir) * (missed ? envInt : 1.0);// escaped → sky (the env 1st-bounce term)
+        }
+        const int   id    = hit ? rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true) : 0;
+        const bool  water = hit && seaSheet(id);
+        const float t     = hit ? rayQueryGetIntersectionTEXT(rq, true) : tMax;
+        if (sea == kSeaDown) {
+            // Under the sheet: the bed, or none in reach (a crest the ray comes out of is none).
+            const bool  bed   = hit && !water;
+            const float way   = bed ? t : 1e6;// (milky water glows from deeper than a bed is looked for)
+            const float share = seaScatterShare(col);
+            if (share > 0.0 && rnd(seed) < share) {
+                milk     = true;
+                milkDiff = seaScatterDiff(col, share, seaF, way);
+                break;
+            }
+            if (!bed) {
+                deep = true;
+                rad  = tput * col.body;
+                break;
+            }
+            vec3 veil;
+            const vec3 through = seaBedSeen(col, dir, way, veil);
+            rad  = tput * veil;
+            tput *= through;
+            break;
+        }
+        if (!water) break;
+        if (leg == 0) gGiRayHitMoved = (geoms[id].flags & kGeomFlagMoved) != 0u;
+        const int    seaPrim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+        const mat4x3 seaW2o  = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
+        vec2 seaUv;
+        fetchHit(id, seaPrim, rayQueryGetIntersectionBarycentricsEXT(rq, true), seaW2o, seaN, seaUv);
+        if (!seaFromAir(id, seaPrim, seaW2o, dir, seaN)) {// from under it: on into the air
+            if (leg >= kSeaLegs) {// wave after wave: the sky past them
+                missed = sea == kSeaNone;
+                return tput * sampleEnvDiffuse(dir) * (missed ? envInt : 1.0);
+            }
+            o += dir * (t + seaStep(t));
+            first = false;
+            continue;
+        }
+        const MaterialDesc wm = entryMat(id);
+        seaP = o + dir * t;
+        seaF = seaMirrorShare(wm.ior, dir, seaN);
+        first = false;
+        const float off  = max(SHADOW_EPS, t * 1e-4);
+        const bool  last = sea == kSeaMirror || leg >= kSeaLegs;// the mirror ray met the next wave: no more rays
+        if (!last && rnd(seed) < seaF) {
+            sea = kSeaMirror;
+            o   = seaP + seaN * off;
+            dir = seaMirrorDir(dir, seaN);
+            continue;
+        }
+        const vec3 down = seaDownDir(dir, seaN, wm.ior);
+        col = giSeaColumn(wm, -dir, down, giSeaLight(maxLod));
+        sea = kSeaDown;
+        if (last || col.reach <= 0.0) {
+            deep = true;
+            rad  = tput * col.body * (last ? 1.0 - seaF : 1.0);
+            if (last) sky = tput * seaF * sampleEnvDiffuse(seaMirrorDir(dir, seaN));
+            break;
+        }
+        o    = seaP - seaN * off;
+        dir  = down;
+        tMax = col.reach;
     }
-
-    const int          hitId  = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
-    const MaterialDesc hm     = entryMat(hitId);
-    const int    primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
-    const vec2   bary   = rayQueryGetIntersectionBarycentricsEXT(rq, true);
-    const float  tHit   = rayQueryGetIntersectionTEXT(rq, true);
-    const mat4x3 w2o    = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
-    vec3 hitN; vec2 hitUv;
-    fetchHit(hitId, primId, bary, w2o, hitN, hitUv);
-
-    const vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo);
-    gGiRayHitMoved = (geoms[hitId].flags & kGeomFlagMoved) != 0u;// moving 1-bounce hit (before the unlit early-out — those count too)
-    if (hm.roughness < 0.0) return hAlbedo;// unlit hit (e.g. a pure-emissive proxy)
-
-    if (dot(hitN, -dir) < 0.0) hitN = -hitN;
-    const vec3 hitP       = origin + dir * tHit;
-    const vec3 shadowOrig = hitP + hitN * SHADOW_EPS;
-    // Metalness = factor × TEXTURE (blue channel), like traceRadiance's hits.
-    // glTF defaults metallicFactor to 1.0 and masks dielectrics in the map
-    // (Khronos Sponza: 24/25 materials) — the raw factor alone made
-    // (1 − metalness) zero the diffuse albedo, silently killing the whole
-    // 1-bounce gather on such assets (the "corridor renders near-black" bug).
-    float hMetal = clamp(hm.metalness, 0.0, 1.0);
-    if (hm.metalnessTexIndex >= 0)
-        hMetal *= textureLod(albedoMaps[nonuniformEXT(clamp(hm.metalnessTexIndex, 0, int(kMaxMaterialTextures) - 1))],
-                             (hm.uvTransformRoughMetal * vec3(hitUv, 1.0)).xy, 0.0).b;
-    const vec3 diff = hAlbedo * (1.0 - hMetal) * (1.0 / PI);
-
-    // Emitter EMISSION is SUPPRESSED in the GI bounce. The DIRECT term (emitter → the
-    // shaded surface) is owned by ReSTIR DI / emissiveNEE at the primary, so re-adding
-    // the emitter's glow when a GI ray lands on it DOUBLE-COUNTS the direct light — a
-    // path tracer's MIS prevents exactly this; the cheap GI has no MIS. The hit's
-    // DIFFUSE bounce (loops below) + its own emitter-NEE (emissiveIrradiance) stay —
-    // that's legitimate INDIRECT. Same principle as gSuppressReflEmitter for reflections.
-    // Was `lit = hEmissive`, which over-brightened every emitter-lit surface (worst where
-    // GI rays point at the emitter — e.g. a floor under it = the floor>wall over-count).
-    // Analytic lights + emitter NEE at the hit: giHitLit, giHitDirect's diffuse
-    // (which the probe rays share) and the glossy lobe below.
-    // GLOSSY BOUNCE: the hit's specular lobe toward the surface the ray left,
-    // metals included, on the shadow rays the diffuse traces. Lambert alone
-    // dropped every glint the sun and the lamps make off varnish, tile and metal,
-    // and the bounce saw a metal as black: the research scenes' classroom, its
-    // sun on varnished desks, read 29.5 % median error against the path tracer,
-    // 21.6 % with the lobe, for under 0.05 ms. Water is left to the reflection
-    // path: its glint would be a lone spike in a diffuse gather.
-    const bool glossy = geoms[hitId].foamAddress == 0ul;
-    float hRough = 1.0;
-    if (glossy) {
-        hRough = clamp(hm.roughness, 0.0, 1.0);
-        if (hm.roughnessTexIndex >= 0)
-            hRough *= textureLod(albedoMaps[nonuniformEXT(clamp(hm.roughnessTexIndex, 0, int(kMaxMaterialTextures) - 1))],
-                                 (hm.uvTransformRoughMetal * vec3(hitUv, 1.0)).xy, 0.0).g;
+    // What stands over the water takes its share of the light in it. Asked here,
+    // once: in the loop the one probe read cost a harbour about a millisecond.
+    float cover = 1.0;
+    if (sea == kSeaDown) {
+        cover = giSeaCover(seaP, vec2(rnd(seed), rnd(seed)));
+        rad  *= cover;
     }
-    vec3 lit = giHitLit(hitP, hitN, shadowOrig, diff, glossy, -dir, mix(vec3(0.04), hAlbedo, hMetal),
+    if (deep) return rad + sky;
+    // The surface the ray ended on, or the milky water (seaP) in its stead.
+    int   hitId = 0;
+    vec3  hitP = seaP, hitN = seaN, diff = milkDiff, hF0 = vec3(0.04), glow = vec3(0.0);
+    float hRough = 1.0, tHit = 0.0;
+    bool  glossy = false;
+    if (!milk) {
+        hitId  = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+        const MaterialDesc hm     = entryMat(hitId);
+        const int    primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+        const vec2   bary   = rayQueryGetIntersectionBarycentricsEXT(rq, true);
+        tHit                = rayQueryGetIntersectionTEXT(rq, true);
+        const mat4x3 w2o    = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
+        vec2 hitUv;
+        fetchHit(hitId, primId, bary, w2o, hitN, hitUv);
+
+        const vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo);
+        if (first) gGiRayHitMoved = (geoms[hitId].flags & kGeomFlagMoved) != 0u;// moving 1-bounce hit (before the unlit early-out — those count too)
+        if (hm.roughness < 0.0) return rad + tput * hAlbedo;// unlit hit (e.g. a pure-emissive proxy)
+
+        if (dot(hitN, -dir) < 0.0) hitN = -hitN;
+        hitP = o + dir * tHit;
+        // Metalness = factor × TEXTURE (blue channel), like traceRadiance's hits.
+        // glTF defaults metallicFactor to 1.0 and masks dielectrics in the map
+        // (Khronos Sponza: 24/25 materials) — the raw factor alone made
+        // (1 − metalness) zero the diffuse albedo, silently killing the whole
+        // 1-bounce gather on such assets (the "corridor renders near-black" bug).
+        float hMetal = clamp(hm.metalness, 0.0, 1.0);
+        if (hm.metalnessTexIndex >= 0)
+            hMetal *= textureLod(albedoMaps[nonuniformEXT(clamp(hm.metalnessTexIndex, 0, int(kMaxMaterialTextures) - 1))],
+                                 (hm.uvTransformRoughMetal * vec3(hitUv, 1.0)).xy, 0.0).b;
+        diff = hAlbedo * (1.0 - hMetal) * (1.0 / PI);
+
+        // Emitter EMISSION is SUPPRESSED in the GI bounce. The DIRECT term (emitter → the
+        // shaded surface) is owned by ReSTIR DI / emissiveNEE at the primary, so re-adding
+        // the emitter's glow when a GI ray lands on it DOUBLE-COUNTS the direct light — a
+        // path tracer's MIS prevents exactly this; the cheap GI has no MIS. The hit's
+        // DIFFUSE bounce (loops below) + its own emitter-NEE (emissiveIrradiance) stay —
+        // that's legitimate INDIRECT. Same principle as gSuppressReflEmitter for reflections.
+        // Was `lit = hEmissive`, which over-brightened every emitter-lit surface (worst where
+        // GI rays point at the emitter — e.g. a floor under it = the floor>wall over-count).
+        // Analytic lights + emitter NEE at the hit: giHitLit, giHitDirect's diffuse
+        // (which the probe rays share) and the glossy lobe below.
+        // GLOSSY BOUNCE: the hit's specular lobe toward the surface the ray left,
+        // metals included, on the shadow rays the diffuse traces. Lambert alone
+        // dropped every glint the sun and the lamps make off varnish, tile and metal,
+        // and the bounce saw a metal as black: the research scenes' classroom, its
+        // sun on varnished desks, read 29.5 % median error against the path tracer,
+        // 21.6 % with the lobe, for under 0.05 ms. Water is left to the reflection
+        // path: its glint would be a lone spike in a diffuse gather.
+        glossy = geoms[hitId].foamAddress == 0ul;
+        if (glossy) {
+            hRough = clamp(hm.roughness, 0.0, 1.0);
+            if (hm.roughnessTexIndex >= 0)
+                hRough *= textureLod(albedoMaps[nonuniformEXT(clamp(hm.roughnessTexIndex, 0, int(kMaxMaterialTextures) - 1))],
+                                     (hm.uvTransformRoughMetal * vec3(hitUv, 1.0)).xy, 0.0).g;
+        }
+        hF0 = mix(vec3(0.04), hAlbedo, hMetal);
+        // A glow-only emissive (setEmissiveCastsLight, kGeomFlagGlowOnly) is in no
+        // emitter list, so neither ReSTIR DI nor any NEE above carries its light:
+        // a GI ray that lands on it is the one path its glow has to what is near
+        // it. Keep its emission here, where every other emitter's is suppressed.
+        if ((geoms[hitId].flags & kGeomFlagGlowOnly) != 0u)
+            glow = hitTex(hm.emissiveTexIndex, hm.uvTransformEmissive, hitUv, hm.emissive * hm.emissiveIntensity);
+    }
+    vec3 lit = giHitLit(hitP, hitN, hitP + hitN * SHADOW_EPS, diff, glossy, -dir, hF0,
                         max(hRough, kGiSpecRoughFloor), doShadows, seed);
+    if (milk) return tput * (lit + diff * col.light * cover);
     // PROBE GRID (multi-bounce, on by default): the hit's INDIRECT irradiance from
     // the world-space SH-L1 cache — the bounce 2..∞ light plus the sky the
     // hit actually sees (probe rays that escape through real openings). The
@@ -1472,12 +1566,6 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
     // counts (see probe_common.glsl). vec3(0) when probeGrid.enabled == 0.
     // A hit facing the origin across a gap the grid cannot resolve takes the
     // lower of its own lookup and the origin's (probeIrradianceAtHit).
-    lit += diff * probeIrradianceAtHit(hitP, hitN, origin, orgN, orgClear, tHit);
-    // A glow-only emissive (setEmissiveCastsLight, kGeomFlagGlowOnly) is in no
-    // emitter list, so neither ReSTIR DI nor any NEE above carries its light:
-    // a GI ray that lands on it is the one path its glow has to what is near
-    // it. Keep its emission here, where every other emitter's is suppressed.
-    if ((geoms[hitId].flags & kGeomFlagGlowOnly) != 0u)
-        lit += hitTex(hm.emissiveTexIndex, hm.uvTransformEmissive, hitUv, hm.emissive * hm.emissiveIntensity);
-    return lit;
+    lit += diff * probeIrradianceAtHit(hitP, hitN, origin, orgN, orgClear, first ? tHit : 1e30);
+    return rad + tput * (lit + glow);
 }

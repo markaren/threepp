@@ -321,42 +321,62 @@ void main() {
         const bool  isLong = (s == longIdx);
         const float tmax   = isLong ? SKY_TMAX : AO_RADIUS;
 
-        rayQueryEXT rq;
-        // Every ray takes its NEAREST hit: the distance feeds the occlusion
-        // falloff below, and "the first hit the traversal happens to find" is not
-        // a well-defined distance where surfaces overlap along the ray (terrain
-        // tile skirts under a cliff shell). It depends on the acceleration
-        // structure's layout, which a per-frame GPU build does not reproduce
-        // across runs: the sensor determinism audit measured a 1-LSB scatter on
-        // distant terrain from exactly this, with every closest-hit consumer in
-        // the frame exact. The long ray needs it too, to tell the near field's
-        // hits from those beyond. kRayMaskOpaque (0x01) skips blend/transmissive
-        // instances so a glass pane / decal doesn't paint an occlusion rectangle
-        // behind it.
-        if ((pc.flags & 2147483648u) == 0u) {
-            rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, 0x01u, orig, 1e-3, dir, tmax);
-            while (rayQueryProceedEXT(rq)) {}
-        } else {
-            // Bit 31 (setIndirectOpaqueCutouts off): a pure cutout's transparent
-            // texel is passed inside the traversal (cutoutTexelMiss above), so a
-            // card crown's holes let the sky ray and the open near-field
-            // directions through instead of closing the hemisphere at the first
-            // card. kIndirectCutoutPassMax texels in, the next is the hit.
-            rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoneEXT, 0x01u, orig, 1e-3, dir, tmax);
-            uint passed = 0u;
-            while (rayQueryProceedEXT(rq)) {
-                if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
-                if (cutoutTexelMiss(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false),
-                                    rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
-                                    rayQueryGetIntersectionBarycentricsEXT(rq, false)) &&
-                    ++passed < kIndirectCutoutPassMax)
-                    continue;
-                rayQueryConfirmIntersectionEXT(rq);
+        bool  committed = false;
+        float t         = tmax;
+        float run       = 0.0;// the way gone under the water
+        for (int leg = 0; leg < 3; ++leg) {
+            rayQueryEXT rq;
+            // Every ray takes its NEAREST hit: the distance feeds the occlusion
+            // falloff below, and "the first hit the traversal happens to find" is not
+            // a well-defined distance where surfaces overlap along the ray (terrain
+            // tile skirts under a cliff shell). It depends on the acceleration
+            // structure's layout, which a per-frame GPU build does not reproduce
+            // across runs: the sensor determinism audit measured a 1-LSB scatter on
+            // distant terrain from exactly this, with every closest-hit consumer in
+            // the frame exact. The long ray needs it too, to tell the near field's
+            // hits from those beyond. kRayMaskOpaque (0x01) skips blend/transmissive
+            // instances so a glass pane / decal doesn't paint an occlusion rectangle
+            // behind it.
+            if ((pc.flags & 2147483648u) == 0u) {
+                rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, 0x01u, orig + dir * run, 1e-3, dir, tmax - run);
+                while (rayQueryProceedEXT(rq)) {}
+            } else {
+                // Bit 31 (setIndirectOpaqueCutouts off): a pure cutout's transparent
+                // texel is passed inside the traversal (cutoutTexelMiss above), so a
+                // card crown's holes let the sky ray and the open near-field
+                // directions through instead of closing the hemisphere at the first
+                // card. kIndirectCutoutPassMax texels in, the next is the hit.
+                rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoneEXT, 0x01u, orig + dir * run, 1e-3, dir, tmax - run);
+                uint passed = 0u;
+                while (rayQueryProceedEXT(rq)) {
+                    if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+                    if (cutoutTexelMiss(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false),
+                                        rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
+                                        rayQueryGetIntersectionBarycentricsEXT(rq, false)) &&
+                        ++passed < kIndirectCutoutPassMax)
+                        continue;
+                    rayQueryConfirmIntersectionEXT(rq);
+                }
             }
+            committed = rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+            t         = committed ? run + rayQueryGetIntersectionTEXT(rq, true) : tmax;
+            // The sea met from UNDER it is no lid: the ray goes on into the air, to
+            // the sky or to what stands over the water (sea_bounce.glsl). Met from the
+            // air it is a floor like any other: what it sends back is the gather's.
+            if (!committed) break;
+            const int e = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+            if (geoms[e].foamAddress == 0ul || mats[geoms[e].flags >> kGeomFlagMaterialShift].transmission <= 0.0) break;
+            const int    prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+            const mat4x3 w2o  = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
+            vec3 n; vec2 uv;
+            fetchHit(e, prim, rayQueryGetIntersectionBarycentricsEXT(rq, true), w2o, n, uv);
+            const vec3 f = fetchFacetNormal(e, prim, w2o);
+            if (dot(dir, f) * dot(f, n) < 0.0) break;// from the air (seaFromAir)
+            run = t + max(1e-3, (t - run) * 1e-4);
+            committed = false;
+            t         = tmax;
+            if (run >= tmax) break;
         }
-        const bool committed =
-            rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
-        const float t = committed ? rayQueryGetIntersectionTEXT(rq, true) : tmax;
 
         // NEAR-FIELD occlusion falls off linearly with hit distance: a contact
         // hit occludes fully; an occluder near AO_RADIUS barely. Applied to the
