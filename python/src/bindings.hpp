@@ -186,6 +186,7 @@ namespace threepp_py {
     void init_text(py::module_& m);  // fonts, Text2D/Text3D, TextSprite, SVGLoader
     void init_vulkan(py::module_& m);// no-op unless built with the Vulkan backend
     void init_ui(py::module_& m);    // threepp.ui: the native user interface; after init_render and init_vulkan
+    void init_plot(py::module_& m);  // threepp.plot: figures; after init_ui
     void init_imgui(py::module_& m); // no-op unless built with imgui
     // RoomEnvironment, PMREMGenerator and the EffectComposer passes (GL only);
     // after init_render (GLRenderer) and init_math (Box3).

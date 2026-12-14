@@ -71,6 +71,12 @@ namespace ui_parity {
             p.line({r.x + 2, r.y + 30}, {r.x + 90, r.y + 1}, 0.4f, {1.f, 1.f, 1.f});
             p.triangle({r.x + 60, r.y + 6}, {r.x + 74, r.y + 14.5f}, {r.x + 57, r.y + 22}, {0.9f, 0.3f, 0.5f, 0.8f});
             p.triangle({r.x + 60, r.y + 25}, {r.x + 63, r.y + 36}, {r.x + 74, r.y + 31}, {0.4f, 0.7f, 1.f});
+            // A translucent line that turns, with a colour for each point, a band between two
+            // lines, the same upright, and a marker of every shape.
+            p.polyline({{r.x + 3, r.y + 8}, {r.x + 16, r.y + 3}, {r.x + 22, r.y + 16}, {r.x + 36, r.y + 9}, {r.x + 52, r.y + 15}}, 5.f, {{1.f, 0.2f, 0.2f, 0.6f}, {1.f, 1.f, 0.2f, 0.6f}, {0.2f, 1.f, 0.2f, 0.6f}, {0.2f, 0.6f, 1.f, 0.6f}, {1.f, 0.2f, 1.f, 0.6f}});
+            p.band({{r.x + 40, r.y + 20}, {r.x + 47.3f, r.y + 23}, {r.x + 58, r.y + 19}}, {{r.x + 40, r.y + 27}, {r.x + 47.3f, r.y + 24}, {r.x + 58, r.y + 28}}, {r.y + 19, r.y + 28}, {0.9f, 0.9f, 1.f, 0.9f}, {0.2f, 0.3f, 0.9f, 0.5f});
+            p.band({{r.x + 4, r.y + 14}, {r.x + 7, r.y + 22.6f}, {r.x + 3, r.y + 30}}, {{r.x + 9, r.y + 14}, {r.x + 8, r.y + 22.6f}, {r.x + 12, r.y + 30}}, {r.x + 3, r.x + 12}, {0.f, 1.f, 0.6f, 0.8f}, {0.f, 0.4f, 1.f, 0.8f}, true);
+            for (int i = 0; i < 9; ++i) p.marker(static_cast<ui::Marker>(i), {r.x + 5.3f + 8.2f * static_cast<float>(i), r.y + 34.4f}, 3.1f, {1.f, 0.6f, 0.2f, 0.9f}, i % 2 == 0 ? 1.1f : 0.f, {1.f, 1.f, 1.f});
         }).setStyle("height: 40px");
 
         doc->update(0.f);

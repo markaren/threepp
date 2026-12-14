@@ -74,9 +74,15 @@ controls, material fixes, the newer post-processing passes).
 * Procedural terrain, trees, grass, roads, conveyors, bird flocks and a log cabin; real-world
   terrain built from Norwegian open data (`terrain::GeoScene`)
 * Audio via [miniaudio](https://miniaud.io/docs/manual/index.html), with ray-traced occlusion and reverb (`AcousticScene`)
+* [Plotting](doc/plot.md): lines, bars, distributions, fields, spectrograms and lit 3D surfaces, saved as PNG, SVG or
+  PDF without a GPU, shown live in a window or a panel, or standing in the scene
 * A native [user interface](doc/ui.md): panels, controls, plots and labels styled with CSS, over the
   picture or on an object in the scene; and [Dear ImGui](https://github.com/ocornut/imgui) integration
 * Builds on Windows, Linux, macOS, MinGW and with Emscripten
+
+![Terrain with a flight path, a sonar beam, streamlines, a position error, a spectrogram and a histogram in one figure](doc/screenshots/plot_showcase.jpg)<br>
+*One figure drawn by `threepp.plot`, the terrain included, from about a hundred lines of Python
+([plot_showcase.py](python/examples/plot_showcase.py); the fjord and the data are made up)*
 
 ## Applications
 

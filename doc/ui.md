@@ -127,6 +127,9 @@ panel.row("Axis 1", joint);
 
 ### Plots
 
+For charts of every kind, with zoom, readout and files, put a figure into the panel: `panel.body().add<plot::View>(fig)`,
+see [plot.md](plot.md). What follows is the plain line plot.
+
 `ui::Plot` is threepp's `Plot` in a panel: the same options and series, laid out for the size the element
 gets, in the font and colours of the interface.
 

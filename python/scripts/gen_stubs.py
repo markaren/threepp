@@ -11,6 +11,7 @@ package structure:
     python/threepp/threepp/__init__.pyi   # the threepp.threepp module
     python/threepp/threepp/imgui.pyi      # the threepp.threepp.imgui submodule
     python/threepp/threepp/ui.pyi         # the threepp.threepp.ui submodule
+    python/threepp/threepp/plot.pyi       # the threepp.threepp.plot submodule
     python/threepp/threepp/editor.pyi     # HAND-MAINTAINED — see HAND_MAINTAINED
 
 A single flat `threepp.pyi` cannot express the `imgui` submodule, which is why
@@ -46,7 +47,7 @@ MODULE = "threepp.threepp"
 # Files the generator is expected to produce, relative to the package dir. An
 # exact match is required: a new native submodule (or a dropped one) should
 # surface here as a hard failure rather than as a silently half-updated stub.
-EXPECTED = {"__init__.pyi", "editor.pyi", "imgui.pyi", "ui.pyi"}
+EXPECTED = {"__init__.pyi", "editor.pyi", "imgui.pyi", "plot.pyi", "ui.pyi"}
 
 # HAND-MAINTAINED stubs: restored verbatim after stubgen runs, never generated.
 #

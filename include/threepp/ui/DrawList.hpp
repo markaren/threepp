@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace threepp {
@@ -86,11 +87,15 @@ namespace threepp::ui {
             Shadow = 1,// rounded box blurred by `softness`, left out inside the box uv.xy to uv.zw
             Glyph = 2, // coverage from the glyph atlas, uv.xy its first texel
             Image = 3, // the command's texture, rounded, uv.xy to uv.zw across it
-            Line = 4,  // round-capped segment from uv.xy to uv.zw
+            Line = 4,  // round-capped segment from uv.xy to uv.zw, its colour going from the
+                       // first to the second; cut off at each end by the line that has
+                       // the normal radii.yz, and (radii.w, params.y); 0: not cut
             Arc = 5,   // ring sector, angles uv.x to uv.y, clockwise from +x
-            Area = 6,  // under a segment whose ends are at heights uv.x and uv.y;
-                       // the two fills are met at heights uv.z and uv.w
-            Triangle = 7// uv.xy, uv.zw and radii.xy, clockwise as seen
+            Area = 6,  // between a segment whose ends are at heights uv.x and uv.y and one
+                       // at uv.z and uv.w; the two fills are met at heights radii.x and
+                       // radii.y; params.y = 1: x for y
+            Triangle = 7,// uv.xy, uv.zw and radii.xy, clockwise as seen
+            Mark = 8   // the Marker uv.x of radius uv.y, with a ring uv.z wide outside it
         };
 
         float rect[4]{};  // x, y, w, h
@@ -125,6 +130,18 @@ namespace threepp::ui {
         void rasterize(std::vector<unsigned char>& rgba, int width, int height) const;
     };
 
+    // The shapes of the points of a plot. `radius` is that of a circle of about the
+    // same area.
+    enum class Marker { Circle,
+                        Square,
+                        Diamond,
+                        TriangleUp,
+                        TriangleDown,
+                        Plus,
+                        Cross,
+                        Star,
+                        Hexagon };
+
     struct BoxPaint {
         Rgba fill;
         std::optional<Rgba> fill2;// with it, a linear gradient from fill
@@ -149,12 +166,24 @@ namespace threepp::ui {
         void image(const Rect& rect, const std::shared_ptr<Texture>& texture, const Radii& radii = {},
                    const Rgba& tint = {1.f, 1.f, 1.f, 1.f}, const std::array<float, 4>& uv = {0.f, 0.f, 1.f, 1.f});
         void line(const Vector2& from, const Vector2& to, float thickness, const Rgba& color);
+        // Segments that are joined: where one ends the next takes over, so a
+        // translucent line is as translucent at its corners.
         void polyline(const std::vector<Vector2>& points, float thickness, const Rgba& color);
+        // With a colour for each point.
+        void polyline(const std::vector<Vector2>& points, float thickness, const std::vector<Rgba>& colors);
+        // `ring` is drawn around it, outside `radius`.
+        void marker(Marker shape, const Vector2& center, float radius, const Rgba& fill, float ring = 0.f, const Rgba& ringColor = {});
         // Ring sector about `center`; angles in radians, clockwise from +x.
         void arc(const Vector2& center, float radius, float thickness, float from, float to, const Rgba& color);
         void triangle(const Vector2& a, const Vector2& b, const Vector2& c, const Rgba& color);
         // Fills from a polyline (x ascending) down to `baseline`.
         void area(const std::vector<Vector2>& points, float baseline, const Rgba& top, const Rgba& bottom);
+        // Fills from one polyline down to another with the same x (ascending). The
+        // colour goes from the first at the height between.first to the second at
+        // between.second. `upright`: the same with x and y exchanged, from the left
+        // one to the right one.
+        void band(const std::vector<Vector2>& above, const std::vector<Vector2>& below, const std::pair<float, float>& between,
+                  const Rgba& first, const Rgba& second, bool upright = false);
         // One line of UTF-8 text from `x`, its baseline at `baseline`. Returns
         // where the next character would start.
         float text(std::string_view text, float x, float baseline, const FontFace& face, float size,
@@ -185,6 +214,7 @@ namespace threepp::ui {
         std::vector<Clip> clips_;
         std::vector<float> opacities_{1.f};
 
+        void polyline(const std::vector<Vector2>& points, float thickness, const std::uint32_t* colors, size_t stride);
         Primitive& push(Primitive::Kind kind, const Rect& pixels, const std::shared_ptr<Texture>& image = nullptr);
         [[nodiscard]] Rect snapped(const Rect& rect) const;
         [[nodiscard]] std::uint32_t color(const Rgba& c) const;

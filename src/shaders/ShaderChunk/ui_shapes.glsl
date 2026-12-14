@@ -47,12 +47,39 @@ float uiBeyond(vec2 p, vec2 a, vec2 b) {
     return dot(p - a, vec2(e.y, -e.x)) / max(length(e), 1.0e-6);
 }
 
+// How far outside a marker of radius r about the origin, y down. DrawList.hpp names them.
+float uiMarker(vec2 p, int shape, float r) {
+    vec2 a = abs(p);
+    if (shape == 1) return max(a.x, a.y) - 0.886 * r;                      // square
+    if (shape == 2) return (a.x + a.y - 1.2 * r) * 0.70711;                // diamond
+    if (shape == 3 || shape == 4) {                                        // triangles
+        float y = shape == 3 ? p.y : -p.y;
+        return max(y - 0.6 * r, a.x * 0.86603 - y * 0.5 - 0.6 * r);
+    }
+    if (shape == 5 || shape == 6) {                                        // plus, cross
+        if (shape == 6) a = vec2(a.x + a.y, abs(a.x - a.y)) * 0.70711;
+        return max(max(a.x, a.y) - r, min(a.x, a.y) - 0.27 * r);
+    }
+    if (shape == 7) {                                                      // star
+        float turn = atan(p.x, -p.y), fifth = 2.0 * UI_PI / 5.0;
+        turn = abs(mod(turn + 0.5 * fifth, fifth) - 0.5 * fifth);
+        vec2 q = length(p) * vec2(sin(turn), cos(turn)) - vec2(0.0, 1.2 * r);
+        return dot(q, vec2(0.80902, 0.58779));
+    }
+    if (shape == 8) return max(a.x, a.x * 0.5 + a.y * 0.86603) - 0.86603 * r;// hexagon, a corner up
+    return length(p) - r;                                                  // circle
+}
+
 vec4 uiOver(vec4 top, vec4 under) {
     return top + under * (1.0 - top.a);
 }
 
-// `p` is the pixel's centre; colours in and out are premultiplied.
+// `p` is the pixel's centre, or close to it; colours in and out are premultiplied.
 vec4 uiShade(vec2 p, vec4 rect, vec4 clip, vec4 radii, vec4 uv, vec4 params, vec4 fill, vec4 fill2, vec4 border) {
+
+    // Interpolated across the quad it is off by a hair, and by another in the quad beside
+    // it: where two share an edge, a pixel on it would get both of them, or neither.
+    p = floor(p) + 0.5;
 
     int kind = int(params.x + 0.5);
     vec2 halfSize = rect.zw * 0.5;
@@ -83,10 +110,15 @@ vec4 uiShade(vec2 p, vec4 rect, vec4 clip, vec4 radii, vec4 uv, vec4 params, vec
 
     } else if (kind == 4) {// line
         vec2 b = uv.zw - uv.xy, a = p - uv.xy;
-        float len2 = dot(b, b);
-        float t = len2 > 0.0 ? clamp(dot(a, b) / len2, 0.0, 1.0) : 0.0;
-        float w = max(radii.x, 1.0);
-        c = fill * (clamp(0.5 + w * 0.5 - length(a - b * t), 0.0, 1.0) * min(radii.x, 1.0));
+        // Where two segments of a polyline meet, each pixel belongs to one of them.
+        vec2 from = radii.yz, to = vec2(radii.w, params.y);
+        if (dot(a, from) >= 0.0 && (dot(to, to) == 0.0 || dot(p - uv.zw, to) < 0.0)) {
+            float len2 = dot(b, b);
+            float t = len2 > 0.0 ? clamp(dot(a, b) / len2, 0.0, 1.0) : 0.0;
+            float w = max(radii.x, 1.0);
+            float off = length(a - b * t);
+            c = mix(fill, fill2, t) * (clamp(0.5 + w * 0.5 - off, 0.0, 1.0) * min(radii.x, 1.0));
+        }
 
     } else if (kind == 5) {// arc
         float r = length(q);
@@ -101,11 +133,19 @@ vec4 uiShade(vec2 p, vec4 rect, vec4 clip, vec4 radii, vec4 uv, vec4 params, vec
         float d = max(uiBeyond(p, uv.xy, uv.zw), max(uiBeyond(p, uv.zw, radii.xy), uiBeyond(p, radii.xy, uv.xy)));
         c = fill * clamp(0.5 - d, 0.0, 1.0);
 
+    } else if (kind == 8) {// marker
+        float d = uiMarker(q, int(uv.x + 0.5), uv.y);
+        c = mix(border, fill, clamp(0.5 - d, 0.0, 1.0)) * clamp(0.5 - d + uv.z, 0.0, 1.0);
+
     } else {// area
-        if (p.x >= rect.x && p.x < rect.x + rect.z && p.y <= rect.y + rect.w) {
-            float slope = (uv.y - uv.x) / rect.z;
-            float top = uv.x + slope * (p.x - rect.x);
-            c = mix(fill, fill2, clamp((p.y - uv.z) / (uv.w - uv.z), 0.0, 1.0)) * clamp(0.5 + (p.y - top) / sqrt(1.0 + slope * slope), 0.0, 1.0);
+        vec2 s = params.y > 0.5 ? p.yx : p;
+        vec2 side = params.y > 0.5 ? rect.yw : rect.xz;
+        // Pixels whose centre it has, so that its neighbours leave no seam.
+        if (s.x >= side.x && s.x < side.x + side.y) {
+            vec2 slope = (uv.yw - uv.xz) / side.y;
+            vec2 edge = uv.xz + slope * (s.x - side.x);
+            vec2 cover = clamp(0.5 + vec2(s.y - edge.x, edge.y - s.y) / sqrt(1.0 + slope * slope), 0.0, 1.0);
+            c = mix(fill, fill2, clamp((s.y - radii.x) / (radii.y - radii.x), 0.0, 1.0)) * max(cover.x + cover.y - 1.0, 0.0);
         }
     }
 

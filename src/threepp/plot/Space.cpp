@@ -1,0 +1,1364 @@
+// Plots in three dimensions. What is data is rendered here, on the CPU, into a
+// picture with depth, light, shadows and smooth edges, so that a figure looks the same
+// in a window, in a file and on a machine without a GPU. The walls, the ticks and
+// the text around it are drawn as everywhere else. Axes::object() gives the same
+// things as meshes, for a scene and its renderer.
+
+#include "Marks.hpp"
+
+#include "threepp/core/BufferGeometry.hpp"
+#include "threepp/extras/curves/CatmullRomCurve3.hpp"
+#include "threepp/geometries/BoxGeometry.hpp"
+#include "threepp/geometries/SphereGeometry.hpp"
+#include "threepp/geometries/TubeGeometry.hpp"
+#include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/objects/Group.hpp"
+#include "threepp/objects/InstancedMesh.hpp"
+#include "threepp/objects/Mesh.hpp"
+#include "threepp/textures/Texture.hpp"
+#include "threepp/utils/ThreadPool.hpp"
+
+#include <cstring>
+#include <numbers>
+#include <stdexcept>
+
+using namespace threepp;
+using namespace threepp::plot;
+
+namespace threepp::plot {
+
+    // ---- What there is to render, in the box: x and y on its floor, z up, its
+    // longest side 1 and its middle at the origin. ------------------------------------
+
+    struct Corner {
+        Vector3 at, normal;
+        float value{0};     // 0 to 1, along the colours
+        float u{0}, v{0};   // a mesh line wherever one of them is whole
+        float level{0};     // a contour wherever it is whole
+        float open{1};      // what reaches it of the light from all around
+        float lit{1};       // and of the light from one side
+        float tone{1};      // makes its colour darker
+    };
+
+    struct Solid {
+        std::vector<Corner> corners;
+        std::vector<std::uint32_t> faces;
+        std::vector<Vector3> colors;// linear, 256 of them
+        bool mesh{false}, contours{false}, flat{false}, banded{false};
+        float opacity{1};
+        // Of a field of heights: its columns and rows, for what shades what.
+        int cols{0}, rows{0};
+    };
+
+    struct Ball {
+        Vector3 at;
+        float radius;// units of the figure, in the middle of the box
+        Vector3 color;
+    };
+
+    struct Rod {
+        Vector3 a, b;
+        float radius;
+        Vector3 colorA, colorB;
+    };
+
+    struct Scene3 {
+        const Theme& theme;
+        Scale x, y, z;// to the box
+        std::vector<Solid> solids;
+        std::vector<Ball> balls;
+        std::vector<Rod> rods;
+        // Drawn on the floor with lines.
+        std::vector<std::pair<std::vector<Vector3>, Rgba>> floor;
+        std::vector<std::pair<Vector3, float>> spots;// shadows of balls
+
+        [[nodiscard]] Vector3 at(double px, double py, double pz) const { return {x(px), y(py), z(pz)}; }
+    };
+
+    class Drawn3: public Drawn {
+    public:
+        [[nodiscard]] bool is3d() const override { return true; }
+        void draw(const Frame&) const override {}
+        virtual void build(Scene3& scene, const Rgba& color) const = 0;
+        // Points that can be read, and what is said of them.
+        struct Spot {
+            double x, y, z;
+            std::string extra;
+        };
+        virtual void spots(const std::function<void(const Spot&)>&) const {}
+    };
+
+    // A picture being rendered, with more samples than pixels.
+    class Raster {
+
+    public:
+        static constexpr int kBand = 32;// rows that one thread takes at a time
+        int w{0}, h{0};
+        std::vector<float> depth;  // 1 / distance: larger is nearer, 0: nothing there
+        std::vector<Vector3> color;// linear
+        std::vector<float> cover;
+
+        // Empties it. The memory stays, as getting it anew takes longer than filling it.
+        void start(int width, int height) {
+            w = width;
+            h = height;
+            const size_t n = static_cast<size_t>(w) * h;
+            if (depth.size() < n) {
+                depth.resize(n);
+                color.resize(n);
+                cover.resize(n);
+            }
+            ThreadPool::shared().parallelFor(0, bands(), [&](int band) {
+                const size_t from = static_cast<size_t>(band) * kBand * w, to = std::min(n, from + static_cast<size_t>(kBand) * w);
+                std::fill(depth.begin() + static_cast<std::ptrdiff_t>(from), depth.begin() + static_cast<std::ptrdiff_t>(to), 0.f);
+                std::fill(cover.begin() + static_cast<std::ptrdiff_t>(from), cover.begin() + static_cast<std::ptrdiff_t>(to), 0.f);
+            });
+        }
+
+        [[nodiscard]] int bands() const { return (h + kBand - 1) / kBand; }
+
+        // Sorts things into the bands they are in, by the rows they span.
+        template<class F>
+        [[nodiscard]] std::vector<std::vector<std::uint32_t>> sorted(size_t count, F&& rows) const {
+            std::vector<std::vector<std::uint32_t>> out(bands());
+            for (size_t i = 0; i < count; ++i) {
+                const auto [lo, hi] = rows(i);
+                if (!(hi >= 0.f) || !(lo < static_cast<float>(h))) continue;
+                const int a = std::max(0, static_cast<int>(lo) / kBand), b = std::min(bands() - 1, static_cast<int>(hi) / kBand);
+                for (int k = a; k <= b; ++k) out[k].push_back(static_cast<std::uint32_t>(i));
+            }
+            return out;
+        }
+    };
+
+    struct SpaceCache {
+        std::vector<double> key;
+        Pixels pixels;
+        Rect place;// of the picture
+        Raster raster, translucent;
+        std::vector<double> sceneKey;
+        std::unique_ptr<Scene3> scene;
+    };
+
+}// namespace threepp::plot
+
+namespace {
+
+    constexpr float kPi = std::numbers::pi_v<float>;
+
+    void need(bool ok, const std::string& what) {
+        if (!ok) throw std::invalid_argument("plot: " + what);
+    }
+
+    // Vector3's own are calls into another file, which is most of the time of a pixel.
+    inline float dot(const Vector3& a, const Vector3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+    inline void shrink(Vector3& v, float by) {
+        v.x *= by;
+        v.y *= by;
+        v.z *= by;
+    }
+
+    Vector3 linear(const Rgba& c) {
+        const Color k = c.toColor();
+        return {k.r, k.g, k.b};
+    }
+
+    std::vector<Vector3> linearMap(const Colormap& map) {
+        std::vector<Vector3> out(256);
+        for (int i = 0; i < 256; ++i) out[i] = linear(map(i / 255.0));
+        return out;
+    }
+
+    Vector3 lookup(const std::vector<Vector3>& map, float t) {
+        if (map.size() == 1) return map.front();
+        const float at = std::clamp(t, 0.f, 1.f) * static_cast<float>(map.size() - 1);
+        const auto i = std::min(static_cast<size_t>(at), map.size() - 2);
+        const float f = at - static_cast<float>(i);
+        const Vector3 &a = map[i], &b = map[i + 1];
+        return {a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f};
+    }
+
+    Range rangeOf(const Values& values) {
+        Range r{kInf, -kInf};
+        for (const double v : values) {
+            if (std::isfinite(v)) r = {std::min(r.first, v), std::max(r.second, v)};
+        }
+        return r.first <= r.second ? r : Range{0, 1};
+    }
+
+    // How open each point of a field of heights is to the sky: one less what the horizon
+    // takes of it, over twelve directions.
+    void open(Solid& s) {
+        const int cols = s.cols, rows = s.rows;
+        ThreadPool::shared().parallelFor(0, rows, [&](int j) {
+            for (int i = 0; i < cols; ++i) {
+                Corner& c = s.corners[static_cast<size_t>(j) * cols + i];
+                float taken = 0.f;
+                constexpr int ways = 12;
+                for (int w = 0; w < ways; ++w) {
+                    const float a = 2.f * kPi * (static_cast<float>(w) + 0.5f) / ways, dx = std::cos(a), dy = std::sin(a);
+                    float steepest = 0.f;
+                    for (float far = 1.f; far < 0.3f * static_cast<float>(std::max(cols, rows)); far *= 1.5f) {
+                        const int u = i + static_cast<int>(std::lround(dx * far)), v = j + static_cast<int>(std::lround(dy * far));
+                        if (u < 0 || v < 0 || u >= cols || v >= rows) break;
+                        const Vector3& q = s.corners[static_cast<size_t>(v) * cols + u].at;
+                        const float run = std::hypot(q.x - c.at.x, q.y - c.at.y);
+                        // What is far away counts for less.
+                        if (run > 0.f && std::isfinite(q.z)) steepest = std::max(steepest, (q.z - c.at.z) / run * (1.f - std::min(1.f, run / 0.55f)));
+                    }
+                    taken += steepest / std::sqrt(1.f + steepest * steepest);
+                }
+                c.open = 1.f - taken / ways;
+            }
+        });
+    }
+
+    // What the heights between a point and the light leave of it, with soft borders.
+    void shade(Solid& s, const Vector3& light) {
+        const int cols = s.cols, rows = s.rows;
+        if (cols < 2 || rows < 2 || light.z <= 0.f) return;
+        const Vector3 &p0 = s.corners.front().at, &p1 = s.corners[static_cast<size_t>(cols) * rows - 1].at;
+        const float cellX = (p1.x - p0.x) / static_cast<float>(cols - 1), cellY = (p1.y - p0.y) / static_cast<float>(rows - 1);
+        // One step of the way is one cell along the longer side.
+        float stepX = light.x / cellX, stepY = light.y / cellY;
+        const float longer = std::max(std::abs(stepX), std::abs(stepY));
+        if (!(longer > 1.0e-6f) || !std::isfinite(longer)) return;
+        const float rise = light.z / longer, length = std::hypot(light.x, light.y) / longer;
+        stepX /= longer;
+        stepY /= longer;
+        ThreadPool::shared().parallelFor(0, rows, [&](int j) {
+            for (int i = 0; i < cols; ++i) {
+                Corner& c = s.corners[static_cast<size_t>(j) * cols + i];
+                float most = 0.f, x = static_cast<float>(i), y = static_cast<float>(j);
+                for (int k = 1; k < cols + rows; ++k) {
+                    x += stepX;
+                    y += stepY;
+                    if (x < 0.f || y < 0.f || x > static_cast<float>(cols - 1) || y > static_cast<float>(rows - 1)) break;
+                    const int u = std::min(static_cast<int>(x), cols - 2), v = std::min(static_cast<int>(y), rows - 2);
+                    const float fx = x - static_cast<float>(u), fy = y - static_cast<float>(v);
+                    const auto z = [&](int a, int b) { return s.corners[static_cast<size_t>(b) * cols + a].at.z; };
+                    const float h = (z(u, v) * (1 - fx) + z(u + 1, v) * fx) * (1 - fy) + (z(u, v + 1) * (1 - fx) + z(u + 1, v + 1) * fx) * fy;
+                    const float over = h - (c.at.z + rise * static_cast<float>(k));
+                    if (std::isfinite(over)) most = std::max(most, over / (0.16f * length * static_cast<float>(k)) + 0.5f);
+                    if (c.at.z + rise * static_cast<float>(k) > 0.75f) break;
+                }
+                c.lit = 1.f - std::clamp(most, 0.f, 1.f);
+            }
+        });
+        // The border of a shadow follows the grid in steps; its neighbours even them out.
+        std::vector<float> even(static_cast<size_t>(cols) * rows);
+        ThreadPool::shared().parallelFor(0, rows, [&](int j) {
+            for (int i = 0; i < cols; ++i) {
+                float sum = 0.f, n = 0.f;
+                for (int v = std::max(0, j - 1); v <= std::min(rows - 1, j + 1); ++v) {
+                    for (int u = std::max(0, i - 1); u <= std::min(cols - 1, i + 1); ++u) {
+                        const float k = (u == i ? 2.f : 1.f) * (v == j ? 2.f : 1.f);
+                        sum += k * s.corners[static_cast<size_t>(v) * cols + u].lit;
+                        n += k;
+                    }
+                }
+                even[static_cast<size_t>(j) * cols + i] = sum / n;
+            }
+        });
+        for (size_t i = 0; i < even.size(); ++i) s.corners[i].lit = even[i];
+    }
+
+    // Faces and normals of a grid of corners.
+    void weave(Solid& s, int cols, int rows) {
+        const auto at = [&](int i, int j) -> const Vector3& { return s.corners[static_cast<size_t>(std::clamp(j, 0, rows - 1)) * cols + std::clamp(i, 0, cols - 1)].at; };
+        const auto finite = [](const Vector3& p) { return std::isfinite(p.x + p.y + p.z); };
+        for (int j = 0; j < rows; ++j) {
+            for (int i = 0; i < cols; ++i) {
+                Vector3 du = at(i + 1, j), dv = at(i, j + 1);
+                const Vector3 &c = at(i, j), &l = at(i - 1, j), &d = at(i, j - 1);
+                du = finite(du) ? du : c;
+                dv = finite(dv) ? dv : c;
+                du.sub(finite(l) ? l : c);
+                dv.sub(finite(d) ? d : c);
+                Vector3 n;
+                n.crossVectors(du, dv);
+                const float length = n.length();
+                s.corners[static_cast<size_t>(j) * cols + i].normal = length > 1.0e-12f ? n.multiplyScalar(1.f / length) : Vector3(0, 0, 1);
+            }
+        }
+        for (int j = 0; j + 1 < rows; ++j) {
+            for (int i = 0; i + 1 < cols; ++i) {
+                const auto a = static_cast<std::uint32_t>(j * cols + i), b = a + 1, c = a + static_cast<std::uint32_t>(cols), d = c + 1;
+                const bool fa = finite(s.corners[a].at), fb = finite(s.corners[b].at), fc = finite(s.corners[c].at), fd = finite(s.corners[d].at);
+                // Along the diagonal that bends less.
+                if (std::abs(s.corners[a].at.z - s.corners[d].at.z) < std::abs(s.corners[b].at.z - s.corners[c].at.z)) {
+                    if (fa && fb && fd) s.faces.insert(s.faces.end(), {a, b, d});
+                    if (fa && fd && fc) s.faces.insert(s.faces.end(), {a, d, c});
+                } else {
+                    if (fa && fb && fc) s.faces.insert(s.faces.end(), {a, b, c});
+                    if (fb && fd && fc) s.faces.insert(s.faces.end(), {b, d, c});
+                }
+            }
+        }
+    }
+
+    // Sides from the edges of a field of heights down to the floor, darker the deeper,
+    // into `s`, which may be the field's own.
+    void wall(Solid& s, const Solid& field, int cols, int rows, float floor) {
+        const auto side = [&](int count, const Vector3& normal, auto&& at) {
+            for (int k = 0; k + 1 < count; ++k) {
+                const Corner a = field.corners[at(k)], b = field.corners[at(k + 1)];
+                if (!std::isfinite(a.at.z) || !std::isfinite(b.at.z)) continue;
+                const auto first = static_cast<std::uint32_t>(s.corners.size());
+                for (const auto& [from, down] : {std::pair{&a, true}, std::pair{&b, true}, std::pair{&b, false}, std::pair{&a, false}}) {
+                    Corner c = *from;
+                    if (down) c.at.z = std::min(floor, c.at.z);
+                    c.normal = normal;
+                    c.u = c.v = c.level = 0.5f;
+                    c.open = c.lit = 1.f;
+                    c.tone = down ? 0.35f : 0.9f;
+                    s.corners.push_back(c);
+                }
+                s.faces.insert(s.faces.end(), {first, first + 1, first + 2, first, first + 2, first + 3});
+            }
+        };
+        const auto index = [cols](int i, int j) { return static_cast<size_t>(j) * cols + i; };
+        // Each the way round that has the outside to its right.
+        side(cols, {0, -1, 0}, [&](int k) { return index(k, 0); });
+        side(rows, {1, 0, 0}, [&](int k) { return index(cols - 1, k); });
+        side(cols, {0, 1, 0}, [&](int k) { return index(cols - 1 - k, rows - 1); });
+        side(rows, {-1, 0, 0}, [&](int k) { return index(0, rows - 1 - k); });
+    }
+
+    // ---- The marks -------------------------------------------------------------------
+
+    template<class Base>
+    class Made3: public Base, public Drawn3 {
+    public:
+        [[nodiscard]] const Mark& mark() const override { return *this; }
+    };
+
+    class SurfaceMark: public Made3<Field> {
+
+    public:
+        SurfaceStyle style;
+        std::optional<std::pair<Grid, Grid>> shape;// x and y of its points, if they are not on a grid
+
+        SurfaceMark(Grid z, SurfaceStyle s): style(std::move(s)) {
+            grid_ = std::move(z);
+            label_ = style.label;
+            color_ = style.color;
+        }
+
+        [[nodiscard]] int colors() const override { return 0; }
+
+        void extend(Extent& e, const AxesState&) const override {
+            if (shape) {
+                for (const double v : shape->first.z) e.x.add(v);
+                for (const double v : shape->second.z) e.y.add(v);
+            } else {
+                for (const double v : {grid_.x.first, grid_.x.second}) e.x.add(v);
+                for (const double v : {grid_.y.first, grid_.y.second}) e.y.add(v);
+            }
+            for (const double v : grid_.z) e.z.add(v);
+        }
+
+        [[nodiscard]] std::optional<ColorScale> scale(const Theme& theme) const override {
+            if (color_) return std::nullopt;
+            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, style.values ? style.values->range() : grid_.range()), style.label, style.bar};
+        }
+
+        [[nodiscard]] double step() const {
+            const Range r = grid_.range();
+            return niceStep(r.first, r.second, std::max(1, style.contours > 0 ? style.contours : 10));
+        }
+
+        void build(Scene3& scene, const Rgba&) const override {
+
+            const auto colors = scale(scene.theme);
+            Solid s;
+            s.colors = colors ? linearMap(colors->map) : std::vector{linear(*color_)};
+            s.opacity = style.opacity;
+            s.mesh = style.lines > 0;
+            s.contours = style.contours > 0;
+            const int cols = grid_.cols, rows = grid_.rows;
+            const double level = step();
+            const auto lines = [&](int n) { return static_cast<float>(std::max(1, static_cast<int>(std::lround(static_cast<double>(n - 1) / std::max(1, style.lines))))); };
+            const float everyU = lines(cols), everyV = lines(rows);
+            s.corners.resize(static_cast<size_t>(cols) * rows);
+            for (int j = 0; j < rows; ++j) {
+                for (int i = 0; i < cols; ++i) {
+                    Corner& c = s.corners[static_cast<size_t>(j) * cols + i];
+                    const double z = grid_.at(i, j);
+                    const double x = shape ? shape->first.at(i, j) : grid_.x.first + (grid_.x.second - grid_.x.first) * i / std::max(1, cols - 1);
+                    const double y = shape ? shape->second.at(i, j) : grid_.y.first + (grid_.y.second - grid_.y.first) * j / std::max(1, rows - 1);
+                    c.at = scene.at(x, y, z);
+                    if (!std::isfinite(z)) c.at.z = std::numeric_limits<float>::quiet_NaN();
+                    const double v = style.values ? style.values->at(i, j) : z;
+                    c.value = colors ? static_cast<float>(colors->part(v)) : 0.f;
+                    c.u = static_cast<float>(i) / everyU;
+                    c.v = static_cast<float>(j) / everyV;
+                    c.level = static_cast<float>(z / level);
+                }
+            }
+            weave(s, cols, rows);
+            if (!shape) {
+                s.cols = cols;
+                s.rows = rows;
+                open(s);
+            }
+
+            if (style.floor && colors) {// the same from above, in bands
+                Solid flat = s;
+                flat.flat = flat.banded = flat.contours = true;
+                flat.mesh = false;
+                flat.opacity = 1;
+                flat.cols = flat.rows = 0;
+                for (auto& c : flat.corners) c.at.z = scene.z.from + 0.0015f;
+                scene.solids.push_back(std::move(flat));
+            }
+            if (style.solid && !shape) {
+                // Where the top has the colours of a map the sides say nothing, and are gray.
+                if (colors && s.opacity >= 1.f) {
+                    Solid sides;
+                    sides.colors = {linear(scene.theme.background.mix(Rgba::hex(0x8a7f74), 0.62f).withAlpha(1.f))};
+                    wall(sides, s, cols, rows, scene.z.from);
+                    scene.solids.push_back(std::move(sides));
+                } else {
+                    wall(s, s, cols, rows, scene.z.from);
+                }
+            }
+            scene.solids.push_back(std::move(s));
+        }
+
+        [[nodiscard]] std::vector<LegendKey> keys(const Frame& f) const override {
+            if (label_.empty() || !color_) return {};
+            return {{label_, color_.valueOr(f.theme.text), LegendKey::Kind::Box}};
+        }
+
+        void spots(const std::function<void(const Spot&)>& put) const override {
+            for (int j = 0; j < grid_.rows; ++j) {
+                for (int i = 0; i < grid_.cols; ++i) {
+                    const double x = shape ? shape->first.at(i, j) : grid_.x.first + (grid_.x.second - grid_.x.first) * i / std::max(1, grid_.cols - 1);
+                    const double y = shape ? shape->second.at(i, j) : grid_.y.first + (grid_.y.second - grid_.y.first) * j / std::max(1, grid_.rows - 1);
+                    put({x, y, grid_.at(i, j), {}});
+                }
+            }
+        }
+    };
+
+    class Scatter3Mark: public Made3<Mark> {
+
+    public:
+        Values xs, ys, zs;
+        Scatter3Style style;
+        double mean{1};
+
+        Scatter3Mark(Values x, Values y, Values z, Scatter3Style s): xs(std::move(x)), ys(std::move(y)), zs(std::move(z)), style(std::move(s)) {
+            label_ = style.label;
+            color_ = style.color;
+            double sum = 0;
+            for (const double v : style.sizes) sum += std::max(0.0, v);
+            if (!style.sizes.empty()) mean = std::max(1.0e-300, sum / static_cast<double>(style.sizes.size()));
+        }
+
+        void extend(Extent& e, const AxesState&) const override {
+            for (const double v : xs) e.x.add(v);
+            for (const double v : ys) e.y.add(v);
+            for (const double v : zs) e.z.add(v);
+            e.x.tight = e.y.tight = false;
+        }
+
+        [[nodiscard]] std::optional<ColorScale> scale(const Theme& theme) const override {
+            if (style.values.empty()) return std::nullopt;
+            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, rangeOf(style.values)), style.colorLabel};
+        }
+
+        void build(Scene3& scene, const Rgba& color) const override {
+            const auto colors = scale(scene.theme);
+            for (size_t i = 0; i < xs.size(); ++i) {
+                if (!std::isfinite(xs[i] + ys[i] + zs[i])) continue;
+                const Vector3 p = scene.at(xs[i], ys[i], zs[i]);
+                const float r = style.size * 0.5f * (i < style.sizes.size() ? static_cast<float>(std::sqrt(std::max(0.0, style.sizes[i]) / mean)) : 1.f);
+                scene.balls.push_back({p, r, linear(colors ? (*colors)(style.values[i]) : color)});
+                if (xs.size() <= 3000) scene.spots.emplace_back(Vector3(p.x, p.y, scene.z.from), r);
+                if (style.drop) scene.floor.push_back({{p, {p.x, p.y, scene.z.from}}, scene.theme.muted.faded(0.5f)});
+            }
+        }
+
+        [[nodiscard]] std::vector<LegendKey> keys(const Frame& f) const override {
+            if (label_.empty()) return {};
+            return {{label_, style.values.empty() ? f.color : f.theme.muted, LegendKey::Kind::Dot}};
+        }
+
+        void spots(const std::function<void(const Spot&)>& put) const override {
+            for (size_t i = 0; i < xs.size(); ++i) put({xs[i], ys[i], zs[i], i < style.values.size() ? (style.colorLabel.empty() ? "value" : style.colorLabel) + "\t" + formatValue(style.values[i]) : std::string()});
+        }
+    };
+
+    class Line3Mark: public Made3<Mark> {
+
+    public:
+        Values xs, ys, zs;
+        Line3Style style;
+
+        Line3Mark(Values x, Values y, Values z, Line3Style s): xs(std::move(x)), ys(std::move(y)), zs(std::move(z)), style(std::move(s)) {
+            label_ = style.label;
+            color_ = style.color;
+        }
+
+        void extend(Extent& e, const AxesState&) const override {
+            for (const double v : xs) e.x.add(v);
+            for (const double v : ys) e.y.add(v);
+            for (const double v : zs) e.z.add(v);
+            e.x.tight = e.y.tight = false;
+        }
+
+        [[nodiscard]] std::optional<ColorScale> scale(const Theme& theme) const override {
+            if (style.values.empty()) return std::nullopt;
+            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, rangeOf(style.values)), style.colorLabel};
+        }
+
+        void build(Scene3& scene, const Rgba& color) const override {
+            const auto colors = scale(scene.theme);
+            const auto colorAt = [&](size_t i) { return linear(colors ? (*colors)(style.values[i]) : color); };
+            std::vector<Vector3> under;
+            // Fainter the longer it is, as it goes over itself the more often.
+            const Rgba dark(0, 0, 0, (isDark(scene.theme) ? 0.4f : 0.16f) / std::max(1.f, std::sqrt(static_cast<float>(xs.size()) / 300.f)));
+            for (size_t i = 0; i < xs.size(); ++i) {
+                const bool here = std::isfinite(xs[i] + ys[i] + zs[i]);
+                if (here) {
+                    const Vector3 p = scene.at(xs[i], ys[i], zs[i]);
+                    under.emplace_back(p.x, p.y, scene.z.from);
+                    if (i + 1 < xs.size() && std::isfinite(xs[i + 1] + ys[i + 1] + zs[i + 1])) scene.rods.push_back({p, scene.at(xs[i + 1], ys[i + 1], zs[i + 1]), style.width * 0.5f, colorAt(i), colorAt(i + 1)});
+                }
+                if ((!here || i + 1 == xs.size()) && !under.empty()) {
+                    if (style.shadow) scene.floor.emplace_back(std::move(under), dark);
+                    under = {};
+                }
+            }
+        }
+
+        void spots(const std::function<void(const Spot&)>& put) const override {
+            for (size_t i = 0; i < xs.size(); ++i) put({xs[i], ys[i], zs[i], i < style.values.size() ? (style.colorLabel.empty() ? "value" : style.colorLabel) + "\t" + formatValue(style.values[i]) : std::string()});
+        }
+    };
+
+    class Bars3Mark: public Made3<Field> {
+
+    public:
+        Bars3Style style;
+
+        Bars3Mark(Grid grid, Bars3Style s): style(std::move(s)) {
+            grid_ = std::move(grid);
+            label_ = style.label;
+            color_ = style.color;
+        }
+
+        [[nodiscard]] int colors() const override { return style.map ? 0 : 1; }
+        [[nodiscard]] double cellX() const { return grid_.cols > 1 ? (grid_.x.second - grid_.x.first) / (grid_.cols - 1) : 1; }
+        [[nodiscard]] double cellY() const { return grid_.rows > 1 ? (grid_.y.second - grid_.y.first) / (grid_.rows - 1) : 1; }
+
+        void extend(Extent& e, const AxesState&) const override {
+            for (const double k : {-0.5, 0.5}) {
+                for (const double v : {grid_.x.first, grid_.x.second}) e.x.add(v + k * cellX());
+                for (const double v : {grid_.y.first, grid_.y.second}) e.y.add(v + k * cellY());
+            }
+            e.z.add(0);
+            e.z.zero = true;
+            for (const double v : grid_.z) e.z.add(v);
+        }
+
+        [[nodiscard]] std::optional<ColorScale> scale(const Theme& theme) const override {
+            if (!style.map || color_) return std::nullopt;
+            return ColorScale{style.map->on(theme), colorRange(style.range, *style.map, grid_.range()), style.label, style.bar};
+        }
+
+        void build(Scene3& scene, const Rgba& color) const override {
+
+            const auto colors = scale(scene.theme);
+            Solid s;
+            s.colors = colors ? linearMap(colors->map) : std::vector{linear(color)};
+            s.opacity = style.opacity;
+            const double hx = 0.5 * style.width * cellX(), hy = 0.5 * style.width * cellY();
+            for (int j = 0; j < grid_.rows; ++j) {
+                for (int i = 0; i < grid_.cols; ++i) {
+                    const double h = grid_.at(i, j);
+                    if (!std::isfinite(h) || h == 0) continue;
+                    const double x = grid_.x.first + cellX() * i, y = grid_.y.first + cellY() * j;
+                    const Vector3 lo = scene.at(x - hx, y - hy, std::min(0.0, h)), hi = scene.at(x + hx, y + hy, std::max(0.0, h));
+                    const float value = colors ? static_cast<float>(colors->part(h)) : 0.f;
+                    const auto height = [&](int a, int b) { return a < 0 || b < 0 || a >= grid_.cols || b >= grid_.rows || !std::isfinite(grid_.at(a, b)) ? lo.z : scene.z(std::max(0.0, grid_.at(a, b))); };
+                    const auto side = [&](const Vector3& n, const std::array<Vector3, 4>& q, float neighbour) {
+                        const auto first = static_cast<std::uint32_t>(s.corners.size());
+                        // It is dark down between bars, as far up as the one next to it.
+                        const float depth = std::clamp((neighbour - lo.z) / std::max(1.0e-4f, hi.z - lo.z), 0.f, 1.f);
+                        for (int k = 0; k < 4; ++k) {
+                            Corner c;
+                            c.at = q[k];
+                            c.normal = n;
+                            c.value = value;
+                            c.open = n.z > 0.5f ? 1.f : q[k].z < hi.z - 1.0e-6f ? 0.72f - 0.4f * depth : 1.f - 0.35f * (neighbour > hi.z ? 1.f : 0.f);
+                            s.corners.push_back(c);
+                        }
+                        s.faces.insert(s.faces.end(), {first, first + 1, first + 2, first, first + 2, first + 3});
+                    };
+                    side({0, 0, 1}, {Vector3(lo.x, lo.y, hi.z), Vector3(hi.x, lo.y, hi.z), Vector3(hi.x, hi.y, hi.z), Vector3(lo.x, hi.y, hi.z)}, 0.f);
+                    side({0, 0, -1}, {Vector3(lo.x, lo.y, lo.z), Vector3(lo.x, hi.y, lo.z), Vector3(hi.x, hi.y, lo.z), Vector3(hi.x, lo.y, lo.z)}, 0.f);
+                    side({1, 0, 0}, {Vector3(hi.x, lo.y, lo.z), Vector3(hi.x, hi.y, lo.z), Vector3(hi.x, hi.y, hi.z), Vector3(hi.x, lo.y, hi.z)}, height(i + 1, j));
+                    side({-1, 0, 0}, {Vector3(lo.x, hi.y, lo.z), Vector3(lo.x, lo.y, lo.z), Vector3(lo.x, lo.y, hi.z), Vector3(lo.x, hi.y, hi.z)}, height(i - 1, j));
+                    side({0, 1, 0}, {Vector3(hi.x, hi.y, lo.z), Vector3(lo.x, hi.y, lo.z), Vector3(lo.x, hi.y, hi.z), Vector3(hi.x, hi.y, hi.z)}, height(i, j + 1));
+                    side({0, -1, 0}, {Vector3(lo.x, lo.y, lo.z), Vector3(hi.x, lo.y, lo.z), Vector3(hi.x, lo.y, hi.z), Vector3(lo.x, lo.y, hi.z)}, height(i, j - 1));
+                }
+            }
+            scene.solids.push_back(std::move(s));
+        }
+
+        [[nodiscard]] std::vector<LegendKey> keys(const Frame& f) const override {
+            if (label_.empty() || (style.map && !color_)) return {};
+            return {{label_, f.color, LegendKey::Kind::Box}};
+        }
+
+        void spots(const std::function<void(const Spot&)>& put) const override {
+            for (int j = 0; j < grid_.rows; ++j) {
+                for (int i = 0; i < grid_.cols; ++i) put({grid_.x.first + cellX() * i, grid_.y.first + cellY() * j, grid_.at(i, j), {}});
+            }
+        }
+    };
+
+    // ---- Seeing it -----------------------------------------------------------------------
+
+    struct Eye {
+        Vector3 right, up, back;// back is towards the viewer
+        float far{4.2f}, focal{1};
+        Vector2 center;
+
+        Eye(const View3& v, const Rect& area, float room) {
+            const auto az = static_cast<float>(v.azimuth * std::numbers::pi / 180), el = static_cast<float>(std::clamp(v.elevation, -89.9, 89.9) * std::numbers::pi / 180);
+            back = {std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el)};
+            right = {-std::sin(az), std::cos(az), 0};
+            up = {-std::sin(el) * std::cos(az), -std::sin(el) * std::sin(az), std::cos(el)};
+            // As large as fits however it is turned, so that it does not grow and shrink
+            // on the way round.
+            float wide = 1.0e-3f, top = 1.0e9f, bottom = -1.0e9f;
+            for (int i = 0; i < 24; ++i) {
+                const float a = 2.f * kPi * static_cast<float>(i) / 24.f, r = 0.5f * static_cast<float>(std::hypot(v.sx, v.sy));
+                for (const float z : {-0.5f, 0.5f}) {
+                    const float h = z * static_cast<float>(v.sz), depth = far - (r * std::cos(a) * std::cos(el) + h * std::sin(el));
+                    wide = std::max(wide, std::abs(r * std::sin(a)) / depth);
+                    const float y = -(h * std::cos(el) - r * std::cos(a) * std::sin(el)) / depth;
+                    top = std::min(top, y);
+                    bottom = std::max(bottom, y);
+                }
+            }
+            const float over = 0.35f * room, under = 0.9f * room;// nothing is written above it
+            focal = static_cast<float>(v.zoom) * std::min((0.5f * area.w - room) / wide, (area.h - over - under) / (bottom - top));
+            center = {area.center().x, area.y + over + 0.5f * (area.h - over - under) - 0.5f * (top + bottom) * focal / static_cast<float>(v.zoom)};
+        }
+
+        // Where it is seen, and how far away.
+        [[nodiscard]] Vector3 operator()(const Vector3& p) const {
+            const float depth = far - p.dot(back), k = focal / depth;
+            return {center.x + p.dot(right) * k, center.y - p.dot(up) * k, depth};
+        }
+        [[nodiscard]] Vector2 flat(const Vector3& p) const {
+            const Vector3 q = (*this)(p);
+            return {q.x, q.y};
+        }
+    };
+
+    struct Light {
+        Vector3 key, half;// towards it, and between it and the viewer
+
+        explicit Light(const Eye& eye) {
+            // Over the left shoulder.
+            key = eye.up;
+            key.multiplyScalar(0.55f);
+            Vector3 left = eye.right;
+            key.add(left.multiplyScalar(-0.75f));
+            Vector3 toward = eye.back;
+            key.add(toward.multiplyScalar(0.55f));
+            key.z = std::max(key.z, 0.45f);
+            key.normalize();
+            half = key;
+            half.add(eye.back);
+            half.normalize();
+        }
+
+        [[nodiscard]] Vector3 on(const Vector3& color, const Vector3& n, float open, float lit, float shine) const {
+            const float facing = std::max(0.f, dot(n, key)) * lit;
+            const float around = 0.40f * open * open * (0.78f + 0.22f * n.z);
+            const float light = around + 0.78f * facing;
+            // To the power of 32, which std::pow takes most of the time of a pixel for.
+            float gloss = std::max(0.f, dot(n, half));
+            for (int i = 0; i < 5; ++i) gloss *= gloss;
+            gloss *= shine * lit;
+            return {color.x * light + gloss, color.y * light + gloss, color.z * light + gloss};
+        }
+    };
+
+    float lineCover(float value, float slope, float half) {
+        // How much of a line `half` pixels to each side is at `value`, where it has one at
+        // every whole number.
+        if (slope <= 0.f) return 0.f;
+        const float away = std::abs(value - std::round(value)) / slope;
+        const float c = std::clamp(0.5f + half - away, 0.f, 1.f);
+        // Where they crowd together there are none.
+        return c * std::clamp((1.f / slope - 4.f) / 6.f, 0.f, 1.f);
+    }
+
+    void rasterize(Raster& out, Solid& solid, const Eye& eye, const Light& light, float scale, const Vector2& origin, const Raster* before) {
+
+        struct Seen {
+            float x, y, w;
+        };
+        std::vector<Seen> seen(solid.corners.size());
+        for (size_t i = 0; i < seen.size(); ++i) {
+            const Vector3 p = eye(solid.corners[i].at);
+            seen[i] = {(p.x - origin.x) * scale, (p.y - origin.y) * scale, 1.f / p.z};
+        }
+        if (solid.cols > 0 && !solid.flat) shade(solid, light.key);
+
+        const size_t count = solid.faces.size() / 3;
+        const auto bands = out.sorted(count, [&](size_t i) {
+            const float a = seen[solid.faces[3 * i]].y, b = seen[solid.faces[3 * i + 1]].y, c = seen[solid.faces[3 * i + 2]].y;
+            return std::pair{std::min({a, b, c}), std::max({a, b, c})};
+        });
+
+        ThreadPool::shared().parallelFor(0, out.bands(), [&](int band) {
+            const int top = band * Raster::kBand, bottom = std::min(out.h, top + Raster::kBand);
+            for (const auto i : bands[band]) {
+                const std::uint32_t* f = &solid.faces[3 * static_cast<size_t>(i)];
+                const Corner &a = solid.corners[f[0]], &b = solid.corners[f[1]], &c = solid.corners[f[2]];
+                const Seen &A = seen[f[0]], &B = seen[f[1]], &C = seen[f[2]];
+                const float area = (B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x);
+                if (std::abs(area) < 1.0e-8f || !std::isfinite(area)) continue;
+                const float k = 1.f / area;
+                // The weights of b and c, and how they change over a pixel.
+                const float bx = (C.y - A.y) * k, by = (A.x - C.x) * k, cx = (A.y - B.y) * k, cy = (B.x - A.x) * k;
+                const auto slope = [&](float va, float vb, float vc) { return std::hypot((vb - va) * bx + (vc - va) * cx, (vb - va) * by + (vc - va) * cy); };
+                const float su = solid.mesh ? slope(a.u, b.u, c.u) : 0.f, sv = solid.mesh ? slope(a.v, b.v, c.v) : 0.f, sl = solid.contours ? slope(a.level, b.level, c.level) : 0.f;
+
+                const int x0 = std::max(0, static_cast<int>(std::floor(std::min({A.x, B.x, C.x}) - 0.5f))), x1 = std::min(out.w - 1, static_cast<int>(std::ceil(std::max({A.x, B.x, C.x}))));
+                const int y0 = std::max(top, static_cast<int>(std::floor(std::min({A.y, B.y, C.y}) - 0.5f))), y1 = std::min(bottom - 1, static_cast<int>(std::ceil(std::max({A.y, B.y, C.y}))));
+                for (int y = y0; y <= y1; ++y) {
+                    for (int x = x0; x <= x1; ++x) {
+                        const float px = static_cast<float>(x) + 0.5f - A.x, py = static_cast<float>(y) + 0.5f - A.y;
+                        const float wb = px * bx + py * by, wc = px * cx + py * cy, wa = 1.f - wb - wc;
+                        if (wa < -1.0e-5f || wb < -1.0e-5f || wc < -1.0e-5f) continue;
+                        const size_t at = static_cast<size_t>(y) * out.w + x;
+                        const float w = A.w * wa + B.w * wb + C.w * wc;
+                        if (w <= out.depth[at] || (before && w <= before->depth[at] * 1.00002f)) continue;// a side that two share is the opaque one's
+                        const auto mix = [&](float va, float vb, float vc) { return va * wa + vb * wb + vc * wc; };
+
+                        float value = mix(a.value, b.value, c.value);
+                        const float level = solid.contours ? mix(a.level, b.level, c.level) : 0.f;
+                        Vector3 color = lookup(solid.colors, value);
+                        if (solid.banded && sl > 0.f && std::abs(b.level - a.level) + std::abs(c.level - a.level) > 0.f) {
+                            // The colour in the middle of the band it is in.
+                            const float per = (b.value - a.value) * (b.level - a.level) + (c.value - a.value) * (c.level - a.level);
+                            const float run = (b.level - a.level) * (b.level - a.level) + (c.level - a.level) * (c.level - a.level);
+                            color = lookup(solid.colors, value + (std::floor(level) + 0.5f - level) * per / run);
+                        }
+                        if (!solid.flat) {
+                            Vector3 n(mix(a.normal.x, b.normal.x, c.normal.x), mix(a.normal.y, b.normal.y, c.normal.y), mix(a.normal.z, b.normal.z, c.normal.z));
+                            shrink(n, 1.f / std::sqrt(std::max(1.0e-12f, dot(n, n))));
+                            // Seen from behind, unless it only looks so at the rim.
+                            if (dot(n, eye.back) < -0.15f) shrink(n, -1.f);
+                            color = light.on(color, n, mix(a.open, b.open, c.open), mix(a.lit, b.lit, c.lit), 0.05f);
+                        }
+                        shrink(color, mix(a.tone, b.tone, c.tone));
+                        const float bright = color.x * 0.21f + color.y * 0.72f + color.z * 0.07f;
+                        if (solid.mesh) {
+                            const float line = 0.30f * std::max(lineCover(mix(a.u, b.u, c.u), su, 0.4f * scale * 0.5f), lineCover(mix(a.v, b.v, c.v), sv, 0.4f * scale * 0.5f));
+                            shrink(color, 1.f - line);
+                        }
+                        if (solid.contours) {
+                            const float line = 0.6f * lineCover(level, sl, 0.5f * scale * 0.5f);
+                            const float ink = solid.flat ? 0.f : bright > 0.35f ? 0.f : 1.f;
+                            color = {color.x + (ink - color.x) * line, color.y + (ink - color.y) * line, color.z + (ink - color.z) * line};
+                        }
+                        out.depth[at] = w;
+                        out.color[at] = color;
+                        out.cover[at] = 1.f;
+                    }
+                }
+            }
+        });
+    }
+
+    void rasterize(Raster& out, const std::vector<Ball>& balls, const Eye& eye, const Light& light, float scale, const Vector2& origin) {
+
+        struct Seen {
+            float x, y, r, w, k;
+        };
+        std::vector<Seen> seen;
+        for (const auto& b : balls) {
+            const Vector3 p = eye(b.at);
+            const float k = eye.far / p.z;
+            seen.push_back({(p.x - origin.x) * scale, (p.y - origin.y) * scale, b.radius * scale * k, 1.f / p.z, p.z / eye.focal / scale});
+        }
+        const auto bands = out.sorted(seen.size(), [&](size_t i) { return std::pair{seen[i].y - seen[i].r, seen[i].y + seen[i].r}; });
+        ThreadPool::shared().parallelFor(0, out.bands(), [&](int band) {
+            const int top = band * Raster::kBand, bottom = std::min(out.h, top + Raster::kBand);
+            for (const auto i : bands[band]) {
+                const Seen& s = seen[i];
+                for (int y = std::max(top, static_cast<int>(s.y - s.r)); y <= std::min(bottom - 1, static_cast<int>(s.y + s.r)); ++y) {
+                    for (int x = std::max(0, static_cast<int>(s.x - s.r)); x <= std::min(out.w - 1, static_cast<int>(s.x + s.r)); ++x) {
+                        const float dx = (static_cast<float>(x) + 0.5f - s.x) / s.r, dy = (static_cast<float>(y) + 0.5f - s.y) / s.r, in = 1.f - dx * dx - dy * dy;
+                        if (in <= 0.f) continue;
+                        const float dz = std::sqrt(in);
+                        const float w = 1.f / (1.f / s.w - dz * s.r * s.k);
+                        const size_t at = static_cast<size_t>(y) * out.w + x;
+                        if (w <= out.depth[at]) continue;
+                        Vector3 n = eye.right, up = eye.up, back = eye.back;
+                        n.multiplyScalar(dx).add(up.multiplyScalar(-dy)).add(back.multiplyScalar(dz));
+                        out.depth[at] = w;
+                        out.color[at] = light.on(balls[i].color, n, 1.f, 1.f, 0.35f);
+                        out.cover[at] = 1.f;
+                    }
+                }
+            }
+        });
+    }
+
+    void rasterize(Raster& out, const std::vector<Rod>& rods, const Eye& eye, const Light& light, float scale, const Vector2& origin) {
+
+        struct Seen {
+            Vector3 a, b;
+            float r;
+        };
+        std::vector<Seen> seen;
+        for (const auto& rod : rods) {
+            Vector3 a = eye(rod.a), b = eye(rod.b);
+            for (Vector3* p : {&a, &b}) *p = {(p->x - origin.x) * scale, (p->y - origin.y) * scale, 1.f / p->z};
+            seen.push_back({a, b, std::max(0.5f * scale, rod.radius * scale)});
+        }
+        const auto bands = out.sorted(seen.size(), [&](size_t i) { return std::pair{std::min(seen[i].a.y, seen[i].b.y) - seen[i].r, std::max(seen[i].a.y, seen[i].b.y) + seen[i].r}; });
+        ThreadPool::shared().parallelFor(0, out.bands(), [&](int band) {
+            const int top = band * Raster::kBand, bottom = std::min(out.h, top + Raster::kBand);
+            for (const auto i : bands[band]) {
+                const auto& [a, b, r] = seen[i];
+                const float ex = b.x - a.x, ey = b.y - a.y, length2 = ex * ex + ey * ey;
+                const int y0 = std::max(top, static_cast<int>(std::min(a.y, b.y) - r)), y1 = std::min(bottom - 1, static_cast<int>(std::max(a.y, b.y) + r));
+                const int x0 = std::max(0, static_cast<int>(std::min(a.x, b.x) - r)), x1 = std::min(out.w - 1, static_cast<int>(std::max(a.x, b.x) + r));
+                for (int y = y0; y <= y1; ++y) {
+                    for (int x = x0; x <= x1; ++x) {
+                        const float px = static_cast<float>(x) + 0.5f - a.x, py = static_cast<float>(y) + 0.5f - a.y;
+                        const float t = length2 > 0.f ? std::clamp((px * ex + py * ey) / length2, 0.f, 1.f) : 0.f;
+                        const float qx = px - ex * t, qy = py - ey * t, away = std::sqrt(qx * qx + qy * qy);
+                        if (away > r) continue;
+                        const float nx = qx / r, ny = qy / r, nz = std::sqrt(std::max(0.f, 1.f - nx * nx - ny * ny));
+                        const float far = 1.f / (a.z + (b.z - a.z) * t), round = t > 0.f && t < 1.f ? 1.f : 0.6f,// the round end of one lies under the side of the next
+                                    w = 1.f / (far - round * nz * r * far / eye.focal / scale);
+                        const size_t at = static_cast<size_t>(y) * out.w + x;
+                        if (w <= out.depth[at]) continue;
+                        Vector3 n = eye.right, up = eye.up, back = eye.back;
+                        n.multiplyScalar(nx).add(up.multiplyScalar(-ny)).add(back.multiplyScalar(nz));
+                        const Vector3 &ca = rods[i].colorA, &cb = rods[i].colorB;
+                        out.depth[at] = w;
+                        out.color[at] = light.on({ca.x + (cb.x - ca.x) * t, ca.y + (cb.y - ca.y) * t, ca.z + (cb.z - ca.z) * t}, n, 1.f, 1.f, 0.2f);
+                        out.cover[at] = 1.f;
+                    }
+                }
+            }
+        });
+    }
+
+    void render(SpaceCache& cache, const Eye& eye, const Rect& area, float density) {
+
+        constexpr int more = 2;// samples to a pixel, each way
+        Scene3& scene = *cache.scene;
+        cache.pixels = {};
+
+        // Only as much of the area as there is something in.
+        float x0 = 1.0e9f, y0 = 1.0e9f, x1 = -1.0e9f, y1 = -1.0e9f;
+        const auto add = [&](const Vector3& at, float around) {
+            const Vector3 p = eye(at);
+            if (!std::isfinite(p.x + p.y)) return;
+            x0 = std::min(x0, p.x - around);
+            y0 = std::min(y0, p.y - around);
+            x1 = std::max(x1, p.x + around);
+            y1 = std::max(y1, p.y + around);
+        };
+        for (const auto& s : scene.solids) {
+            for (const auto& c : s.corners) add(c.at, 1.f);
+        }
+        for (const auto& b : scene.balls) add(b.at, 1.4f * b.radius + 1.f);
+        for (const auto& r : scene.rods) {
+            add(r.a, 1.4f * r.radius + 1.f);
+            add(r.b, 1.4f * r.radius + 1.f);
+        }
+        const Rect seen = Rect{x0, y0, x1 - x0, y1 - y0}.intersect(area);
+        const float left = std::floor(seen.x * density), top = std::floor(seen.y * density);
+        const int w = static_cast<int>(std::ceil(seen.right() * density) - left), h = static_cast<int>(std::ceil(seen.bottom() * density) - top);
+        if (seen.w <= 0.f || seen.h <= 0.f || w < 1 || h < 1 || w > 8192 || h > 8192) return;
+        cache.place = {left / density, top / density, static_cast<float>(w) / density, static_cast<float>(h) / density};
+
+        const float scale = density * more;
+        const Vector2 origin(cache.place.x, cache.place.y);
+        const Light light(eye);
+
+        Raster& out = cache.raster;
+        out.start(w * more, h * more);
+        for (auto& s : scene.solids) {
+            if (s.opacity >= 1.f) rasterize(out, s, eye, light, scale, origin, nullptr);
+        }
+        rasterize(out, scene.rods, eye, light, scale, origin);
+        rasterize(out, scene.balls, eye, light, scale, origin);
+        // Of what is translucent, the side in front is seen, over what is behind it.
+        for (auto& s : scene.solids) {
+            if (s.opacity >= 1.f) continue;
+            Raster& one = cache.translucent;
+            one.start(out.w, out.h);
+            rasterize(one, s, eye, light, scale, origin, &out);
+            for (size_t i = 0; i < static_cast<size_t>(one.w) * one.h; ++i) {
+                if (one.cover[i] <= 0.f) continue;
+                const float a = s.opacity, b = out.cover[i] * (1.f - a), all = a + b;
+                Vector3 &c = out.color[i], &o = one.color[i];
+                c = {(o.x * a + c.x * b) / all, (o.y * a + c.y * b) / all, (o.z * a + c.z * b) / all};
+                out.cover[i] = all;
+            }
+        }
+
+        // From light to bytes by a table; it is done for every pixel.
+        static const std::vector<unsigned char> encode = [] {
+            std::vector<unsigned char> t(4097);
+            for (int i = 0; i <= 4096; ++i) {
+                const float c = static_cast<float>(i) / 4096.f;
+                t[i] = static_cast<unsigned char>(std::lround(255.f * (c <= 0.0031308f ? 12.92f * c : 1.055f * std::pow(c, 1.f / 2.4f) - 0.055f)));
+            }
+            return t;
+        }();
+
+        cache.pixels = {w, h, std::vector<unsigned char>(static_cast<size_t>(w) * h * 4, 0), nullptr};
+        Pixels& pixels = cache.pixels;
+        ThreadPool::shared().parallelFor(0, h, [&](int y) {
+            for (int x = 0; x < w; ++x) {
+                float r = 0, g = 0, b = 0, a = 0;
+                for (int j = 0; j < more; ++j) {
+                    for (int i = 0; i < more; ++i) {
+                        const size_t at = static_cast<size_t>(y * more + j) * out.w + x * more + i;
+                        const float c = out.cover[at];
+                        const Vector3& k = out.color[at];
+                        // Light beyond white would win over the edge it is averaged with.
+                        r += std::min(k.x, 1.f) * c;
+                        g += std::min(k.y, 1.f) * c;
+                        b += std::min(k.z, 1.f) * c;
+                        a += c;
+                    }
+                }
+                if (a <= 0.f) continue;
+                const auto byte = [&](float v) { return encode[static_cast<size_t>(std::clamp(v / a, 0.f, 1.f) * 4096.f)]; };
+                unsigned char* p = &pixels.rgba[(static_cast<size_t>(y) * w + x) * 4];
+                p[0] = byte(r);
+                p[1] = byte(g);
+                p[2] = byte(b);
+                p[3] = static_cast<unsigned char>(std::lround(255.f * a / (more * more)));
+            }
+        });
+    }
+
+    // ---- Axes of three dimensions -----------------------------------------------------------
+
+    std::array<Range, 3> limitsOf(const AxesState& a) {
+
+        Extent e;
+        e.x.log = a.x.kind == ScaleKind::Log;
+        e.y.log = a.y.kind == ScaleKind::Log;
+        for (const auto& m : a.marks) {
+            if (m->visible()) drawn(*m).extend(e, a);
+        }
+        std::array<Range, 3> out;
+        int k = 0;
+        for (const auto& [axis, state] : {std::pair{&e.x, &a.x}, std::pair{&e.y, &a.y}, std::pair{&e.z, &a.z}}) {
+            Range r = axis->empty() ? Range{0, 1} : Range{axis->lo, axis->hi};
+            if (r.first == r.second) r = {r.first - std::max(0.5, std::abs(r.first) * 0.1), r.second + std::max(0.5, std::abs(r.second) * 0.1)};
+            const double span = r.second - r.first;
+            if (k == 2) {
+                r = roomy(r.first, r.second, 5, axis->zero && r.first >= 0, axis->zero && r.second <= 0);
+            } else if (!axis->tight) {
+                r = {r.first - 0.04 * span, r.second + 0.04 * span};
+            }
+            if (state->limits) r = *state->limits;
+            out[k++] = r;
+        }
+        return out;
+    }
+
+    std::unique_ptr<Scene3> sceneOf(const AxesState& a, const Theme& theme, const std::array<Range, 3>& box) {
+        const View3& v = a.view;
+        const auto half = [](double s) { return static_cast<float>(0.5 * s); };
+        auto scene = std::make_unique<Scene3>(Scene3{theme,
+                                                     Scale{box[0].first, box[0].second, -half(v.sx), half(v.sx), a.x.kind == ScaleKind::Log},
+                                                     Scale{box[1].first, box[1].second, -half(v.sy), half(v.sy), a.y.kind == ScaleKind::Log},
+                                                     Scale{box[2].first, box[2].second, -half(v.sz), half(v.sz), false},
+                                                     {}, {}, {}, {}, {}});
+        const auto slots = a.slots();
+        for (size_t i = 0; i < a.marks.size(); ++i) {
+            if (!a.marks[i]->visible()) continue;
+            if (const auto* m = dynamic_cast<const Drawn3*>(a.marks[i].get())) m->build(*scene, a.marks[i]->color().valueOr(theme.series[static_cast<size_t>(slots[i]) % theme.series.size()]));
+        }
+        return scene;
+    }
+
+    constexpr float kRoom = 3.1f;// for what is written around the box, in sizes of the font
+
+}// namespace
+
+void threepp::plot::drawSpace(AxesState& a, Pen& pen, const Theme& theme, const Rect& area) {
+
+    const View3 view = a.turned.value_or(a.view);
+    const float fs = theme.fontSize, size = fs * 0.9f;
+    const auto box = limitsOf(a);
+    a.layout.box = box;
+    const Eye eye(view, area, a.bare ? fs * 0.5f : fs * kRoom);
+
+    // ---- What is rendered, if anything has changed since ----
+    if (!a.space) a.space = std::make_shared<SpaceCache>();
+    auto& cache = *a.space;
+    std::vector<double> key{view.sx, view.sy, view.sz, box[0].first, box[0].second, box[1].first, box[1].second, box[2].first, box[2].second, static_cast<double>(a.x.kind), static_cast<double>(a.y.kind), theme.background.r, theme.background.g, theme.middle.r, theme.text.r, theme.series.front().r, theme.series.front().g};
+    for (const auto& m : a.marks) {
+        key.push_back(static_cast<double>(m->version()));
+        key.push_back(m->visible());
+        key.push_back(static_cast<double>(reinterpret_cast<std::uintptr_t>(m.get()) & 0xffffffffu));
+    }
+    if (key != cache.sceneKey || !cache.scene) {
+        cache.sceneKey = key;
+        cache.scene = sceneOf(a, theme, box);
+        cache.key.clear();
+    }
+    auto& scene = *cache.scene;
+
+    const float d = pen.density();
+    const std::vector<double> seen{view.azimuth, view.elevation, view.zoom, view.sx, view.sy, view.sz, area.x, area.y, area.w, area.h, d, fs};
+    if (seen != cache.key) {
+        cache.key = seen;
+        render(cache, eye, area, d);
+    }
+
+    // ---- The walls behind it ----
+    const float hx = scene.x.to, hy = scene.y.to, hz = scene.z.to;
+    const float wallX = eye.back.x > 0 ? -hx : hx, wallY = eye.back.y > 0 ? -hy : hy, ground = eye.back.z > 0 ? -hz : hz;
+    const double most = std::clamp((area.w + area.h) / (fs * 11.0), 3.0, 7.0);
+    const auto ticksX = ticksFor(a.x, nullptr, box[0], most), ticksY = ticksFor(a.y, nullptr, box[1], most), ticksZ = ticksFor(a.z, nullptr, box[2], std::clamp(area.h / (fs * 5.0), 3.0, 6.0));
+
+    if (!a.bare) {
+        const auto wall = [&](const std::array<Vector3, 4>& q, float tone) {
+            Points p;
+            for (const auto& c : q) p.push_back(eye.flat(c));
+            pen.polygon(p, theme.text.faded(tone));
+        };
+        wall({Vector3(-hx, -hy, ground), Vector3(hx, -hy, ground), Vector3(hx, hy, ground), Vector3(-hx, hy, ground)}, 0.055f);
+        wall({Vector3(wallX, -hy, -hz), Vector3(wallX, hy, -hz), Vector3(wallX, hy, hz), Vector3(wallX, -hy, hz)}, 0.03f);
+        wall({Vector3(-hx, wallY, -hz), Vector3(hx, wallY, -hz), Vector3(hx, wallY, hz), Vector3(-hx, wallY, hz)}, 0.015f);
+
+        const Rgba line = theme.axis.faded(0.55f);
+        const auto stroke = [&](const Vector3& p, const Vector3& q, const Rgba& c, float w = 1.f) { pen.stroke({eye.flat(p), eye.flat(q)}, w, c); };
+        if (a.grid) {
+            for (const auto& t : ticksX.ticks) {
+                const float x = scene.x(t.at);
+                stroke({x, -hy, ground}, {x, hy, ground}, line);
+                stroke({x, wallY, -hz}, {x, wallY, hz}, line);
+            }
+            for (const auto& t : ticksY.ticks) {
+                const float y = scene.y(t.at);
+                stroke({-hx, y, ground}, {hx, y, ground}, line);
+                stroke({wallX, y, -hz}, {wallX, y, hz}, line);
+            }
+            for (const auto& t : ticksZ.ticks) {
+                const float z = scene.z(t.at);
+                stroke({-hx, wallY, z}, {hx, wallY, z}, line);
+                stroke({wallX, -hy, z}, {wallX, hy, z}, line);
+            }
+        }
+        const Rgba edge = theme.axis;
+        stroke({wallX, wallY, -hz}, {wallX, wallY, hz}, edge);
+        stroke({-hx, wallY, ground}, {hx, wallY, ground}, edge);
+        stroke({wallX, -hy, ground}, {wallX, hy, ground}, edge);
+    }
+
+    // ---- What lies on the floor, and what stands on it ----
+    if (eye.back.z > 0) {
+        const Rgba dark = isDark(theme) ? Rgba(0, 0, 0, 0.2f) : Rgba(0, 0, 0, 0.1f);
+        for (const auto& [at, r] : scene.spots) {
+            const float k = r * eye.far / eye(at).z;
+            Points p;
+            for (int i = 0; i < 16; ++i) p.push_back(eye.flat(at) + Vector2(k * std::cos(2 * kPi * i / 16.f), k * std::max(0.15f, eye.back.z) * std::sin(2 * kPi * i / 16.f)));
+            pen.polygon(p, dark);
+        }
+        for (const auto& [line, color] : scene.floor) {
+            Points p;
+            for (const auto& q : line) p.push_back(eye.flat(q));
+            pen.stroke(p, line.size() == 2 ? 1.f : 2.f, color);
+        }
+    }
+    if (cache.pixels.w > 0) pen.image(cache.place, cache.pixels);
+    if (a.bare) return;
+
+    // ---- What is written at it ----
+    std::vector<Rect> written;
+    const auto write = [&](const Ticks& ticks, const std::string& name, const Scale& scale, const std::function<Vector3(float)>& at, const Vector3& outwards, bool upright = false) {
+        // Away from the box, as it is seen.
+        const Vector3 mid = at(0.f);
+        Vector3 further = mid;
+        Vector3 o = outwards;
+        further.add(o.multiplyScalar(0.1f));
+        Vector2 way = eye.flat(further) - eye.flat(mid);
+        const float length = std::sqrt(way.x * way.x + way.y * way.y);
+        way = length > 1.0e-4f ? way / length : Vector2(0, 1);
+        float widest = 0.f;
+        for (const auto& t : ticks.ticks) {
+            if (t.text.empty()) continue;
+            const Vector2 p = eye.flat(at(scale(t.at)));
+            pen.stroke({p, p + way * 4.f}, 1.f, theme.axis);
+            const float w = pen.textWidth(t.text, size);
+            widest = std::max(widest, w);
+            const Vector2 q = p + way * (fs * 0.75f);
+            const float x = q.x + (way.x - 1.f) * 0.5f * w, y = q.y + size * 0.35f + way.y * size * 0.45f;
+            // Where two axes end in one corner there is room for one number.
+            const Rect place{x - 2.f, y - size * 0.8f, w + 4.f, size * 0.9f};
+            if (std::any_of(written.begin(), written.end(), [&](const Rect& r) { return r.intersect(place).w > 0.f && r.intersect(place).h > 0.f; })) continue;
+            written.push_back(place);
+            pen.text(t.text, x, y, size, theme.muted);
+        }
+        std::string label = name;
+        if (!ticks.exponent.empty()) label += (label.empty() ? "" : "  ") + ticks.exponent;
+        if (label.empty()) return;
+        const float w = pen.textWidth(label, size);
+        const Vector2 q = eye.flat(mid) + way * (fs * 1.25f + std::abs(way.x) * widest + std::abs(way.y) * size * 1.1f);
+        if (upright) {
+            pen.textUp(label, std::clamp(q.x + (way.x > 0.f ? size : 0.f), a.layout.cell.x + size * 0.8f, a.layout.cell.right() - 2.f), q.y, size, theme.text.mix(theme.muted, 0.4f), Align::Center);
+            return;
+        }
+        // Kept inside, whole.
+        const float x = std::clamp(q.x + (way.x - 1.f) * 0.5f * w, a.layout.cell.x, std::max(a.layout.cell.x, a.layout.cell.right() - w));
+        pen.text(label, x, std::clamp(q.y + size * 0.35f + way.y * size * 0.45f, a.layout.cell.y + size, a.layout.cell.bottom() - 2.f), size, theme.text.mix(theme.muted, 0.4f));
+    };
+    const float frontX = -wallX, frontY = -wallY;
+    write(ticksX, a.x.label, scene.x, [&](float v) { return Vector3(v, frontY, ground); }, {0, frontY, 0});
+    write(ticksY, a.y.label, scene.y, [&](float v) { return Vector3(frontX, v, ground); }, {frontX, 0, 0});
+    const Vector2 one = eye.flat({frontX, wallY, 0}), other = eye.flat({wallX, frontY, 0});
+    if (one.x < other.x) write(ticksZ, a.z.label, scene.z, [&](float v) { return Vector3(frontX, wallY, v); }, {frontX, 0, 0}, true);
+    else write(ticksZ, a.z.label, scene.z, [&](float v) { return Vector3(wallX, frontY, v); }, {0, frontY, 0}, true);
+}
+
+void threepp::plot::readSpace(const AxesState& a, const Theme& theme, const Vector2& at, Reading& r) {
+
+    if (!a.space || !a.space->scene) return;
+    const Eye eye(a.turned.value_or(a.view), a.layout.area, a.bare ? theme.fontSize * 0.5f : theme.fontSize * kRoom);
+    const auto& scene = *a.space->scene;
+    const auto slots = a.slots();
+    float best = 1.0e9f;
+    for (size_t i = 0; i < a.marks.size(); ++i) {
+        const auto* m = dynamic_cast<const Drawn3*>(a.marks[i].get());
+        if (!m || !a.marks[i]->visible()) continue;
+        m->spots([&](const Drawn3::Spot& s) {
+            if (!std::isfinite(s.x + s.y + s.z)) return;
+            const Vector3 p = eye(scene.at(s.x, s.y, s.z));
+            const float away = std::hypot(p.x - at.x, p.y - at.y);
+            if (away > 12.f) return;
+            // Among those under the pointer, the one in front.
+            const float rank = away + 40.f * p.z;
+            if (rank >= best) return;
+            best = rank;
+            const Rgba color = a.marks[i]->color().valueOr(theme.series[static_cast<size_t>(slots[i]) % theme.series.size()]);
+            r = {};
+            r.head = a.marks[i]->label();
+            r.rows.push_back({{}, a.x.label.empty() ? "x" : a.x.label, readNumber(a.x, s.x)});
+            r.rows.push_back({{}, a.y.label.empty() ? "y" : a.y.label, readNumber(a.y, s.y)});
+            r.rows.push_back({{}, a.z.label.empty() ? "z" : a.z.label, readNumber(a.z, s.z)});
+            if (const size_t tab = s.extra.find('\t'); tab != std::string::npos) r.rows.push_back({{}, s.extra.substr(0, tab), s.extra.substr(tab + 1)});
+            r.dots.emplace_back(Vector2(p.x, p.y), color);
+            r.distance = away;
+        });
+    }
+}
+
+// ---- As meshes ------------------------------------------------------------------------------
+
+std::shared_ptr<Object3D> Axes::object() const {
+
+    const auto& a = *state_;
+    need(a.is3d(), "only axes of three dimensions can stand in a scene");
+    const Theme theme = a.figure ? a.figure->theme() : Theme::standard();
+    const auto scene = sceneOf(a, theme, limitsOf(a));
+    const auto floor = scene->z.from;
+    // y is up in a scene, and z in a plot.
+    const auto turned = [&](const Vector3& p) { return Vector3(p.x, p.z - floor, -p.y); };
+
+    auto group = Group::create();
+    group->name = "plot";
+    for (const auto& s : scene->solids) {
+        // The colours are a picture, the map along it and its darker tones up it, and not at
+        // the corners: that is right between the corners as well, and where light rays meet it.
+        constexpr int tones = 16;
+        const int wide = static_cast<int>(s.colors.size());
+        std::vector<unsigned char> pixels;
+        for (int j = 0; j < tones; ++j) {
+            for (const auto& k : s.colors) {
+                Color c;
+                const float tone = static_cast<float>(j) / (tones - 1);
+                c.r = k.x * tone;
+                c.g = k.y * tone;
+                c.b = k.z * tone;
+                const auto packed = Rgba::fromColor(c).packed();
+                for (int i = 0; i < 4; ++i) pixels.push_back(static_cast<unsigned char>(packed >> (8 * i) & 255u));
+            }
+        }
+        auto map = Texture::create(Image(std::move(pixels), static_cast<unsigned int>(wide), tones));
+        map->colorSpace = ColorSpace::sRGB;
+        map->generateMipmaps = false;
+        map->minFilter = map->magFilter = Filter::Linear;
+        map->wrapS = map->wrapT = TextureWrapping::ClampToEdge;
+        map->needsUpdate();
+
+        std::vector<float> position, normal, uv;
+        // Water stands a hair inside the land around it, so that they do not share a side.
+        const float inside = s.opacity < 1.f ? 0.997f : 1.f;
+        const auto middle = [](float t, int n) { return (std::clamp(t, 0.f, 1.f) * static_cast<float>(n - 1) + 0.5f) / static_cast<float>(n); };
+        for (const auto& c : s.corners) {
+            Vector3 p = std::isfinite(c.at.z) ? turned(c.at) : Vector3();
+            p.x *= inside;
+            p.z *= inside;
+            position.insert(position.end(), {p.x, p.y, p.z});
+            normal.insert(normal.end(), {c.normal.x, c.normal.z, -c.normal.y});
+            uv.insert(uv.end(), {middle(c.value, wide), middle(c.tone, tones)});
+        }
+        std::vector<unsigned int> index(s.faces.begin(), s.faces.end());
+        auto geometry = BufferGeometry::create();
+        geometry->setIndex(index);
+        geometry->setAttribute("position", FloatBufferAttribute::create(position, 3));
+        geometry->setAttribute("normal", FloatBufferAttribute::create(normal, 3));
+        geometry->setAttribute("uv", FloatBufferAttribute::create(uv, 2));
+        auto material = MeshStandardMaterial::create();
+        material->map = map;
+        material->roughness = 0.45f;
+        material->side = Side::Double;
+        material->transparent = s.opacity < 1.f;
+        material->opacity = s.opacity;
+        auto mesh = Mesh::create(geometry, material);
+        mesh->castShadow = mesh->receiveShadow = true;
+        group->add(mesh);
+    }
+    // A unit of the figure, where the box is as wide as a plot of ordinary size.
+    constexpr float unit = 1.f / 420.f;
+    if (!scene->balls.empty()) {
+        auto material = MeshStandardMaterial::create();
+        material->roughness = 0.3f;
+        auto mesh = InstancedMesh::create(SphereGeometry::create(1.f, 24, 16), material, scene->balls.size());
+        for (size_t i = 0; i < scene->balls.size(); ++i) {
+            const auto& b = scene->balls[i];
+            const float r = b.radius * unit;
+            Matrix4 m;
+            m.makeScale(r, r, r);
+            m.setPosition(turned(b.at));
+            mesh->setMatrixAt(i, m);
+            Color c;
+            c.r = b.color.x;
+            c.g = b.color.y;
+            c.b = b.color.z;
+            mesh->setColorAt(i, c);
+        }
+        mesh->instanceMatrix()->needsUpdate();
+        mesh->castShadow = mesh->receiveShadow = true;
+        mesh->frustumCulled = false;
+        group->add(mesh);
+    }
+    if (!scene->rods.empty()) {
+        // A ring at each end. The colours are a picture here as well: those of all of them in
+        // a row, as many as a texture is wide.
+        const size_t count = scene->rods.size(), wide = std::min<size_t>(count + 1, 4096);
+        std::vector<unsigned char> pixels;
+        for (size_t i = 0; i < wide; ++i) {
+            const size_t k = wide > 1 ? i * count / (wide - 1) : 0;
+            const Vector3& tone = k < count ? scene->rods[k].colorA : scene->rods.back().colorB;
+            Color c;
+            c.r = tone.x;
+            c.g = tone.y;
+            c.b = tone.z;
+            const auto packed = Rgba::fromColor(c).packed();
+            for (int b = 0; b < 4; ++b) pixels.push_back(static_cast<unsigned char>(packed >> (8 * b) & 255u));
+        }
+        auto map = Texture::create(Image(std::move(pixels), static_cast<unsigned int>(wide), 1));
+        map->colorSpace = ColorSpace::sRGB;
+        map->generateMipmaps = false;
+        map->minFilter = map->magFilter = Filter::Linear;
+        map->wrapS = map->wrapT = TextureWrapping::ClampToEdge;
+        map->needsUpdate();
+        std::vector<float> position, normal, uv;
+        std::vector<unsigned int> index;
+        constexpr int sides = 10;
+        for (size_t number = 0; number < count; ++number) {
+            const auto& rod = scene->rods[number];
+            const Vector3 p = turned(rod.a), q = turned(rod.b);
+            Vector3 way = q;
+            way.sub(p);
+            if (way.length() < 1.0e-7f) continue;
+            way.normalize();
+            Vector3 u;
+            u.crossVectors(way, std::abs(way.y) < 0.9f ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalize();
+            Vector3 v;
+            v.crossVectors(way, u);
+            const auto first = static_cast<unsigned int>(position.size() / 3);
+            const float r = std::max(0.5f, rod.radius) * unit;
+            for (int k = 0; k < sides; ++k) {
+                const float c = std::cos(2 * kPi * k / sides), s = std::sin(2 * kPi * k / sides);
+                const Vector3 n(u.x * c + v.x * s, u.y * c + v.y * s, u.z * c + v.z * s);
+                for (const auto& [at, along] : {std::pair{&p, number}, std::pair{&q, number + 1}}) {
+                    position.insert(position.end(), {at->x + n.x * r, at->y + n.y * r, at->z + n.z * r});
+                    normal.insert(normal.end(), {n.x, n.y, n.z});
+                    uv.insert(uv.end(), {(static_cast<float>(along) / static_cast<float>(count) * static_cast<float>(wide - 1) + 0.5f) / static_cast<float>(wide), 0.5f});
+                }
+                const unsigned int i = first + 2 * k, j = first + 2 * ((k + 1) % sides);
+                index.insert(index.end(), {i, j, i + 1, j, j + 1, i + 1});
+            }
+        }
+        auto geometry = BufferGeometry::create();
+        geometry->setIndex(index);
+        geometry->setAttribute("position", FloatBufferAttribute::create(position, 3));
+        geometry->setAttribute("normal", FloatBufferAttribute::create(normal, 3));
+        geometry->setAttribute("uv", FloatBufferAttribute::create(uv, 2));
+        auto material = MeshStandardMaterial::create();
+        material->map = map;
+        material->roughness = 0.35f;
+        auto mesh = Mesh::create(geometry, material);
+        mesh->castShadow = mesh->receiveShadow = true;
+        group->add(mesh);
+    }
+    return group;
+}
+
+// ---- Axes: what makes them -------------------------------------------------------------------
+
+namespace {
+    template<class T>
+    std::shared_ptr<T> put(AxesState& axes, std::shared_ptr<T> mark) {
+        axes.marks.push_back(mark);
+        ++axes.version;
+        return mark;
+    }
+}// namespace
+
+FieldPtr Axes::surface(Grid z, SurfaceStyle style) {
+    need(z.cols > 1 && z.rows > 1, "a surface takes a grid of two columns and rows or more");
+    need(!style.values || (style.values->cols == z.cols && style.values->rows == z.rows), "the values of a surface are a grid of its size");
+    return put(*state_, std::make_shared<SurfaceMark>(std::move(z), std::move(style)));
+}
+
+FieldPtr Axes::surface(const Grid& x, const Grid& y, const Grid& z, SurfaceStyle style) {
+    need(z.cols > 1 && z.rows > 1 && x.cols == z.cols && y.cols == z.cols && x.rows == z.rows && y.rows == z.rows, "a surface takes three grids of one size");
+    auto mark = std::make_shared<SurfaceMark>(z, std::move(style));
+    mark->shape = std::pair{x, y};
+    return put(*state_, mark);
+}
+
+MarkPtr Axes::scatter3(Values xs, Values ys, Values zs, Scatter3Style style) {
+    need(xs.size() == ys.size() && xs.size() == zs.size(), "as many x, y and z");
+    need(style.values.empty() || style.values.size() == xs.size(), "as many values as points");
+    need(style.sizes.empty() || style.sizes.size() == xs.size(), "as many sizes as points");
+    return put(*state_, std::make_shared<Scatter3Mark>(std::move(xs), std::move(ys), std::move(zs), std::move(style)));
+}
+
+MarkPtr Axes::line3(Values xs, Values ys, Values zs, Line3Style style) {
+    need(xs.size() == ys.size() && xs.size() == zs.size(), "as many x, y and z");
+    need(style.values.empty() || style.values.size() == xs.size(), "as many values as points");
+    return put(*state_, std::make_shared<Line3Mark>(std::move(xs), std::move(ys), std::move(zs), std::move(style)));
+}
+
+FieldPtr Axes::bars3(Grid heights, Bars3Style style) { return put(*state_, std::make_shared<Bars3Mark>(std::move(heights), std::move(style))); }
