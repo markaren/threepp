@@ -172,7 +172,7 @@ class VecTask:
             raise TypeError(f"{type(self).__name__} must define act_dim")
         self.K = num_envs
         self.dt = 1.0 / self.control_hz
-        self.max_steps = int(self.episode_s * self.control_hz)
+        self.max_steps = int(round(self.episode_s * self.control_hz))
         if build_robot is None:                                  # sim-less task: override simulate()
             self.sim = None
             self.device = torch.device(device)
@@ -313,6 +313,8 @@ class VecTask:
     # ---- the PPO env protocol --------------------------------------------------------
     def _reset_all(self):
         self._reset_envs(torch.arange(self.K, device=self.device))
+        for v in (self._ep_term or {}).values():      # the rewards of the episodes cut short here
+            v.zero_()
         if self.settle_steps:
             zero = torch.zeros(self.K, self.act_dim, device=self.device)
             self.settling = True          # tasks skip perturbations while the spawn settles
@@ -446,6 +448,7 @@ class VecTask:
         d = torch.nonzero(done, as_tuple=False).squeeze(-1)
         self._accumulate(terms, d)   # needs steps[d] pre-zero for the episode lengths
         if d.numel() > 0:
+            term_obs = term_obs.clone()  # observe() may hand out a buffer the reset writes to
             self.on_done(d)
             self._reset_envs(d)
             if self.sim is not None:

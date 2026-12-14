@@ -40,11 +40,10 @@ Pixel coordinates
     count from the pixel EDGE instead (pixel i centred on i + 0.5): add 0.5 to cx, cy for them.
 
 The unlit material
-    Under the Vulkan renderer ``MeshBasicMaterial`` is LIT, so a "flat" board would carry
-    shading. ``Board.mesh`` instead uses a ``MeshStandardMaterial`` with a black ``color``,
-    roughness 1, metalness 0 and the pattern in ``emissive_map`` with emissive white: the
-    pixels show the pattern itself, independent of the lights (a light still adds a little
-    diffuse on top unless the scene is dark; keep the target scene unlit or dim).
+    ``Board.mesh`` uses a ``MeshStandardMaterial`` with a black ``color``, roughness 1,
+    metalness 0 and the pattern in ``emissive_map`` with emissive white: the pixels show the
+    pattern itself. A light still adds a little on top, so keep the target scene unlit or
+    dim. (``MeshBasicMaterial`` takes no light at all, on either renderer.)
     ``emissive_intensity`` scales white; 1.0 under the default tone mapping reads near full
     scale.
 """
@@ -357,25 +356,30 @@ def rodrigues(rvec) -> np.ndarray:
     return np.eye(3) + math.sin(th) * K + (1 - math.cos(th)) * (K @ K)
 
 
+def quat_from_matrix(R) -> np.ndarray:
+    """3x3 rotation matrix -> unit quaternion (x, y, z, w) with w >= 0. It is worked out from
+    its largest component (Shepperd), so a float32 matrix near 180 degrees loses nothing."""
+    R = np.asarray(R, np.float64)
+    tr = np.trace(R)
+    if tr > 0:
+        q = [R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1], 1.0 + tr]
+    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
+        q = [1.0 + R[0, 0] - R[1, 1] - R[2, 2], R[0, 1] + R[1, 0], R[0, 2] + R[2, 0], R[2, 1] - R[1, 2]]
+    elif R[1, 1] > R[2, 2]:
+        q = [R[0, 1] + R[1, 0], 1.0 + R[1, 1] - R[0, 0] - R[2, 2], R[1, 2] + R[2, 1], R[0, 2] - R[2, 0]]
+    else:
+        q = [R[0, 2] + R[2, 0], R[1, 2] + R[2, 1], 1.0 + R[2, 2] - R[0, 0] - R[1, 1], R[1, 0] - R[0, 1]]
+    q = np.array(q) / np.linalg.norm(q)
+    return -q if q[3] < 0 else q
+
+
 def rodrigues_inverse(R) -> np.ndarray:
     """3x3 rotation matrix -> axis-angle ``rvec`` (shape (3,)), like ``cv2.Rodrigues``."""
-    R = np.asarray(R, np.float64)
-    c = max(-1.0, min(1.0, (np.trace(R) - 1.0) / 2.0))
-    th = math.acos(c)
-    if th < 1e-9:
+    q = quat_from_matrix(R)
+    s = float(np.linalg.norm(q[:3]))          # sin(angle / 2)
+    if s < 1e-12:
         return np.zeros(3)
-    if math.pi - th < 1e-6:
-        # Near 180 degrees: axis from the symmetric part.
-        A = (R + np.eye(3)) / 2.0
-        k = np.sqrt(np.clip(np.diag(A), 0, None))
-        i = int(np.argmax(k))
-        k[i] = math.sqrt(max(A[i, i], 0.0))
-        for jj in range(3):
-            if jj != i:
-                k[jj] = A[i, jj] / k[i]
-        return k / np.linalg.norm(k) * th
-    w = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (2 * math.sin(th))
-    return w * th
+    return q[:3] / s * 2.0 * math.atan2(s, q[3])
 
 
 def pose_matrix(rvec, tvec) -> np.ndarray:
@@ -413,20 +417,7 @@ def _set_world_pose(obj, M: np.ndarray):
     at identity or no parent; the object's own scale is kept)."""
     R = M[:3, :3]
     t = M[:3, 3]
-    # rotation matrix -> quaternion (Shepperd)
-    tr = np.trace(R)
-    if tr > 0:
-        S = math.sqrt(tr + 1.0) * 2
-        w, x, y, z = 0.25 * S, (R[2, 1] - R[1, 2]) / S, (R[0, 2] - R[2, 0]) / S, (R[1, 0] - R[0, 1]) / S
-    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
-        S = math.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2]) * 2
-        w, x, y, z = (R[2, 1] - R[1, 2]) / S, 0.25 * S, (R[0, 1] + R[1, 0]) / S, (R[0, 2] + R[2, 0]) / S
-    elif R[1, 1] > R[2, 2]:
-        S = math.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2]) * 2
-        w, x, y, z = (R[0, 2] - R[2, 0]) / S, (R[0, 1] + R[1, 0]) / S, 0.25 * S, (R[1, 2] + R[2, 1]) / S
-    else:
-        S = math.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1]) * 2
-        w, x, y, z = (R[1, 0] - R[0, 1]) / S, (R[0, 2] + R[2, 0]) / S, (R[1, 2] + R[2, 1]) / S, 0.25 * S
+    x, y, z, w = quat_from_matrix(R)
     parent = getattr(obj, "parent", None)
     if parent is not None:
         P = _np_matrix_world(parent)
@@ -471,7 +462,8 @@ def project_points(object_points, rvec, tvec, K, dist=None) -> np.ndarray:
 
     Returns (N, 2) pixel coordinates, OpenCV convention (pixel centres on integers).
     ``K`` is the 3x3 camera matrix or a dict with fx, fy, cx, cy (e.g.
-    ``renderer.camera_intrinsics``).
+    ``renderer.camera_intrinsics``). ``dist`` with more coefficients than those five (OpenCV's
+    rational, thin prism and tilted models) raises unless the rest are zero.
     """
     if isinstance(K, dict):
         K = np.array([[K["fx"], 0, K["cx"]], [0, K["fy"], K["cy"]], [0, 0, 1]], np.float64)
@@ -482,6 +474,8 @@ def project_points(object_points, rvec, tvec, K, dist=None) -> np.ndarray:
     y = Xc[:, 1] / Xc[:, 2]
     if dist is not None:
         d = list(np.asarray(dist, np.float64).ravel()) + [0.0] * 5
+        if any(d[5:]):
+            raise ValueError(f"project_points: only k1, k2, p1, p2, k3 are modelled, dist has more: {d[5:-5]}")
         k1, k2, p1, p2, k3 = d[:5]
         r2 = x * x + y * y
         radial = 1 + k1 * r2 + k2 * r2 * r2 + k3 * r2 ** 3

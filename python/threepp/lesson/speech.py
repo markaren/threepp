@@ -25,11 +25,14 @@ __all__ = ["DEFAULT_WORDS", "spoken", "Narration", "VOICE_LEAD", "VOICE_TAIL", "
 DEFAULT_WORDS = MappingProxyType({"IMU": "I M U", "GNSS": "G N S S", "fps": "frames per second",
                                   "threepp": "three p p", "FR3": "F R 3", "PhysX": "[PhysX](/fˈɪzˌɛks/)",
                                   "three.js": "three J S"})
-_UNITS = [("m/s²", "metres per second squared"), ("°/s", "degrees per second"),
+_UNITS = [("m/s²", "metres per second squared"), ("°/s", "degrees per second"), ("mm/s", "millimetres per second"),
+          ("cm/s", "centimetres per second"), ("m/s", "metres per second"),
           ("ms", "milliseconds"), ("mm", "millimetres"), ("cm", "centimetres"), ("s", "seconds"),
           ("m", "metres"), ("%", "percent"), ("°", "degrees")]
 
-_UNIT_RE = re.compile(r"(\d)[  ]?(" + "|".join(re.escape(u) for u, _ in _UNITS) + r")(?![A-Za-z²])")
+# (a number, then a unit; not a decade, "the 1990s" or "the '60s")
+_UNIT_RE = re.compile(r"(?<!\d)(?!(?<=the )[12]\d\d0s\b|(?<=['’])\d0s\b)(\d+(?:[.,]\d+)*)[  ]?("
+                      + "|".join(re.escape(u) for u, _ in _UNITS) + r")(?![A-Za-z²])")
 
 
 def spoken(text, words=None):
@@ -37,7 +40,11 @@ def spoken(text, words=None):
     `words` {written: spoken} extends DEFAULT_WORDS; substitutions run in that order."""
     t = text.replace("×", " by ")
     units = dict(_UNITS)
-    t = _UNIT_RE.sub(lambda m: m.group(1) + " " + units[m.group(2)], t)
+
+    def in_words(m):
+        unit = units[m.group(2)]
+        return m.group(1) + " " + (re.sub(r"s\b", "", unit, count=1) if m.group(1) == "1" else unit)    # 1 metre per second
+    t = _UNIT_RE.sub(in_words, t)
     for k, v in {**DEFAULT_WORDS, **(words or {})}.items():
         t = re.sub(r"(?<![\w])" + re.escape(k) + r"(?![\w])", v, t)
     return t.replace(" ", " ")
@@ -141,8 +148,24 @@ class Narration:
             self._worker = None
 
     def _synth(self, say, path):
-        if self._clone:
-            return self._synth_clone(say, path)
+        """The line's WAV and its word times beside it. They take their names when both are whole, so that an
+        interrupted reading is not found in the cache."""
+        part = path[:-4] + ".part.wav"
+        if not any(ch.isalnum() for ch in say):              # nothing to say
+            self._write(part, np.zeros(0, np.float32), [])
+        elif self._clone:
+            self._synth_clone(say, part)
+        else:
+            self._synth_kokoro(say, part)
+        for end in (".words.json", ".wav"):
+            os.replace(part[:-4] + end, path[:-4] + end)
+
+    def _write(self, path, samples, words):
+        write_wav(path, samples, self.RATE)
+        with open(path[:-4] + ".words.json", "w", encoding="utf-8") as f:
+            json.dump([[w, round(a, 3), round(b, 3)] for w, a, b in words], f)
+
+    def _synth_kokoro(self, say, path):
         if self._pipe is None:
             try:
                 from kokoro import KPipeline
@@ -164,9 +187,7 @@ class Narration:
                     words.append((tk.text.strip(".,;:!?"), off + tk.start_ts, off + tk.end_ts))
             chunks.append(a)
             off += len(a) / self.RATE
-        write_wav(path, np.concatenate(chunks), self.RATE)
-        with open(path[:-4] + ".words.json", "w", encoding="utf-8") as f:
-            json.dump([[w, round(a, 3), round(b, 3)] for w, a, b in words], f)
+        self._write(path, np.concatenate(chunks or [np.zeros(0, np.float32)]), words)
 
 
 VOICE_LEAD, VOICE_TAIL = 0.15, 0.45     # speech starts this far into a caption, and ends this far before its end
@@ -175,15 +196,17 @@ SLACK = VOICE_LEAD + VOICE_TAIL + 0.3    # a caption laid out from its speech ou
 
 def overruns(spans, seconds, holds=(), margin=0.0):
     """[(i, t, extra)]: every caption i whose line needs more time than it gets, and how much
-    more, placed at t, the moment its speech should have ended (VOICE_TAIL before its end).
+    more, placed at t, the moment its speech should have ended (VOICE_TAIL before its end, or the
+    middle of a caption shorter than that).
     A line gets the time from VOICE_LEAD into its caption to t, plus any holds (t, d) in that
     window: the picture stands still there, the voice goes on. Each overrun found counts as a
     hold for the captions after it. `spans` [(start, end)] and `seconds` go in step."""
     holds, out = list(holds), []
     for i, ((a, b), need) in enumerate(zip(spans, seconds)):
-        q, p = a + VOICE_LEAD, b - VOICE_TAIL
+        # a hold at or before a caption's start puts off the caption and its line with it
+        q, p = a + VOICE_LEAD, b - VOICE_TAIL if b - a > VOICE_TAIL else 0.5 * (a + b)
         have = p - q + sum(d for h, d in holds if q <= h < p)
-        if need + margin > have:
+        if need > 0 and need + margin > have:
             out.append((i, p, need + margin - have))
             holds.append((p, need + margin - have))
     return out

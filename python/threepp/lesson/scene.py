@@ -11,6 +11,7 @@ import numpy as np
 
 import threepp as tp
 
+from ..vision.targets import quat_from_matrix
 from .timing import clamp01
 
 __all__ = ["hex_rgb", "to_hex", "standard", "Stage", "mat4", "set_pose", "quat_y_to", "xray", "ghost",
@@ -205,24 +206,7 @@ def set_pose(obj, M):
     """Place `obj` at a 4x4 numpy pose in its parent's frame (position and rotation)."""
     M = np.asarray(M, float)
     obj.position.set(*M[:3, 3])
-    R = M[:3, :3]
-    w = math.sqrt(max(0.0, 1.0 + R[0, 0] + R[1, 1] + R[2, 2])) / 2.0
-    if w > 1e-4:
-        x = (R[2, 1] - R[1, 2]) / (4 * w)
-        y = (R[0, 2] - R[2, 0]) / (4 * w)
-        z = (R[1, 0] - R[0, 1]) / (4 * w)
-    else:  # 180 degree turn: pick the largest diagonal
-        i = int(np.argmax(np.diag(R)))
-        if i == 0:
-            x = math.sqrt(max(0.0, 1 + R[0, 0] - R[1, 1] - R[2, 2])) / 2
-            y, z, w = (R[0, 1] + R[1, 0]) / (4 * x), (R[0, 2] + R[2, 0]) / (4 * x), (R[2, 1] - R[1, 2]) / (4 * x)
-        elif i == 1:
-            y = math.sqrt(max(0.0, 1 + R[1, 1] - R[0, 0] - R[2, 2])) / 2
-            x, z, w = (R[0, 1] + R[1, 0]) / (4 * y), (R[1, 2] + R[2, 1]) / (4 * y), (R[0, 2] - R[2, 0]) / (4 * y)
-        else:
-            z = math.sqrt(max(0.0, 1 + R[2, 2] - R[0, 0] - R[1, 1])) / 2
-            x, y, w = (R[0, 2] + R[2, 0]) / (4 * z), (R[1, 2] + R[2, 1]) / (4 * z), (R[1, 0] - R[0, 1]) / (4 * z)
-    obj.quaternion.set(x, y, z, w)
+    obj.quaternion.set(*quat_from_matrix(M[:3, :3]))
 
 
 def quat_y_to(d):
@@ -413,7 +397,7 @@ def tube_arrays(points, radius, sides=12):
     b = i * sides + (j + 1) % sides
     c = (i + 1) * sides + j
     d = (i + 1) * sides + (j + 1) % sides
-    idx = np.stack([a, c, b, b, c, d], axis=-1).reshape(-1)
+    idx = np.stack([a, b, c, b, d, c], axis=-1).reshape(-1)
     return (pos.reshape(-1, 3).astype(np.float32), nrm.reshape(-1, 3).astype(np.float32),
             idx.astype(np.uint32))
 

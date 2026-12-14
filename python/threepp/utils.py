@@ -9,7 +9,8 @@ def fetch_file(url, cache_dir, name=None, *, user_agent="threepp"):
 
     *name* defaults to the last path component of the URL.
     The directory is created if absent.  An existing non-empty file is reused
-    without re-downloading.
+    without re-downloading.  A connection that ends before the whole file has
+    come raises OSError.
 
     Example::
 
@@ -26,7 +27,12 @@ def fetch_file(url, cache_dir, name=None, *, user_agent="threepp"):
     print(f"[fetch] {name} ...")
     req = urllib.request.Request(url, headers={"User-Agent": user_agent})
     tmp = dest.with_name(dest.name + ".part")
-    with urllib.request.urlopen(req) as resp, open(tmp, "wb") as f:
-        shutil.copyfileobj(resp, f)
+    with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as f:
+        shutil.copyfileobj(resp, f)          # (a closed connection reads as the end of the file)
+        size = resp.headers.get("Content-Length")
+    got = tmp.stat().st_size
+    if size is not None and got != int(size):
+        tmp.unlink()
+        raise OSError(f"fetch_file: {url} ended after {got} of {size} bytes")
     tmp.replace(dest)
     return str(dest)

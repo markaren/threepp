@@ -77,6 +77,31 @@ def test_project_points_matches_cv2():
     assert np.abs(T.project_points(b.object_points, rv, tv, K, dist) - ref.reshape(-1, 2)).max() < 1e-4  # cv2 returns float32
 
 
+def test_project_points_refuses_a_lens_it_does_not_model():
+    K, p = {"fx": 500.0, "fy": 500.0, "cx": 319.5, "cy": 239.5}, [[0.1, 0.1, 0.0]]
+    with pytest.raises(ValueError, match="0.07"):
+        T.project_points(p, [0, 0, 0], [0, 0, 1], K, [0.1, 0, 0, 0, 0, 0.07, 0, 0])
+    plain = T.project_points(p, [0, 0, 0], [0, 0, 1], K, [0.1, 0, 0, 0, 0])
+    assert np.array_equal(T.project_points(p, [0, 0, 0], [0, 0, 1], K, [0.1, 0, 0, 0, 0, 0, 0, 0]), plain)
+
+
+def test_pose_of_an_object_that_faces_the_camera():
+    """In OpenCV's axes such an object is turned by about 180 degrees, and threepp's matrices are float32."""
+    rng = np.random.default_rng(0)
+    for tilt in (0.0, 1e-4, 1e-3, 1e-2):
+        for _ in range(50):
+            cam, obj = tp.PerspectiveCamera(50, 1.5, 0.1, 100), tp.Object3D()
+            cam.position.set(*rng.uniform(-3, 3, 3))
+            cam.look_at(*rng.uniform(-1, 1, 3))
+            cam.add(obj)
+            obj.position.set(0, 0, -1)
+            obj.rotation.set(tilt, float(rng.uniform(-0.5, 0.5)), 0)
+            cam.update_matrix_world(True)
+            pose = np.linalg.inv(np.float64(cam.matrix_world.to_numpy())) @ obj.matrix_world.to_numpy()
+            rvec, tvec = T.threepp_pose_to_opencv(pose)
+            assert np.abs(T.opencv_pose_to_threepp(rvec, tvec) - pose).max() < 1e-5
+
+
 def test_cv2_finds_the_flat_boards():
     cv2 = pytest.importorskip("cv2")
     b = T.checkerboard(9, 6, 0.03, px_per_square=40)

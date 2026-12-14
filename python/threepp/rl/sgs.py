@@ -44,6 +44,8 @@ class SuccessGuidedSampler:
         """
         if mode not in self.MODES:
             raise ValueError(f"mode must be one of {self.MODES}, got {mode!r}")
+        if temperature <= 0.0:
+            raise ValueError(f"temperature must be positive, got {temperature}")
         self.n, self.device, self.mode = int(n_cells), torch.device(device), mode
         self.target, self.kappa, self.temperature = float(target), float(kappa), float(temperature)
         self.window, self.eps, self.optimistic = int(window), float(eps), bool(optimistic)
@@ -81,7 +83,7 @@ class SuccessGuidedSampler:
             return w / w.sum()
         if self.mode == "uniform":
             return w / w.sum()
-        logits = torch.log(w + self.eps) / max(self.temperature, 1.0)
+        logits = torch.log(w + self.eps) / self.temperature
         return torch.softmax(logits, 0)
 
     # ---- the two hooks -----------------------------------------------------------

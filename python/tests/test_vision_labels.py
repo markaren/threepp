@@ -71,10 +71,36 @@ def test_dataset_writer(tmp_path):
     root = tmp_path / "ds"
     assert (root / "images/train/000000.png").exists() and (root / "images/val/000001.png").exists()
     assert (root / "classes.txt").read_text().split() == ["edge", "block"]
-    y = (root / "dataset.yaml").read_text()
-    assert "train: images/train" in y and "val: images/val" in y and "  1: block" in y
+    y = (root / "dataset.yaml").read_text(encoding="utf-8")
+    assert "train: images/train" in y and "val: images/val" in y and '  1: "block"' in y
     lab = (root / "labels/train/000000.txt").read_text().split("\n")
     assert lab[0].startswith("0 ") and lab[1].startswith("1 ")  # edge -> 0, block -> 1
+
+
+def test_dataset_names_stay_names(tmp_path):
+    """Names that YAML would read as something else, or that the system's code page lacks."""
+    names = ["båt", "no", "007", "sign: stop", "\u8239"]
+    L.DatasetWriter(tmp_path / "ds", dict(enumerate(names)))
+    y = (tmp_path / "ds" / "dataset.yaml").read_text(encoding="utf-8")
+    read = [json.loads(line.split(": ", 1)[1]) for line in y.split("names:\n")[1].splitlines()]     # (quoted as in JSON)
+    assert read == names
+    assert (tmp_path / "ds" / "classes.txt").read_text(encoding="utf-8").splitlines() == names
+
+
+def test_dataset_rerun_never_mixes_the_splits(tmp_path):
+    ids, cls = _ids()
+    rgb = np.zeros((40, 60, 3), np.uint8)
+
+    def run(val_every, frames):
+        w = L.DatasetWriter(tmp_path / "ds", {1: "edge", 2: "block"}, val_every=val_every)
+        for _ in range(frames):
+            w.add(rgb, ids, cls)
+    run(2, 4)
+    run(2, 5)                                                   # the same split: written over
+    with pytest.raises(ValueError, match="000001.png in 'val'"):
+        run(3, 4)
+    pictures = {s: {p.name for p in (tmp_path / "ds/images" / s).iterdir()} for s in ("train", "val")}
+    assert len(pictures["train"]) == 3 and len(pictures["val"]) == 2 and not pictures["train"] & pictures["val"]
 
 
 # --------------------------------------------------------------------------- #

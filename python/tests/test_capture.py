@@ -32,6 +32,8 @@ def test_png_round_trip(tmp_path):
     capture.write_png(tmp_path / "b.png", rgba)
     assert np.array_equal(capture.read_png(tmp_path / "a.png"), rgb)
     assert np.array_equal(capture.read_png(tmp_path / "b.png"), rgba)
+    with pytest.raises(ValueError, match="uint8"):
+        capture.write_png(tmp_path / "c.png", rgb / 255.0)
 
 
 def test_read_png_undoes_adaptive_filters(tmp_path):
@@ -63,6 +65,13 @@ def test_compare_metric_and_gate():
 
     # RGBA against RGB compares the first three channels; a float image is quantised
     assert capture.compare(np.dstack([a, a[..., :1]]), a / 255.0).identical
+
+    # a grey picture against a colour one, on all three channels
+    grey = np.full((20, 30), 100, np.uint8)
+    assert capture.compare(grey, a).identical
+    colour = a.copy()
+    colour[..., 2] = 250
+    assert capture.compare(grey, colour).max_delta == 150
 
 
 def test_gl_still_on_the_session_renderer(renderer, tmp_path):
