@@ -1008,7 +1008,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // reflected only its flicker PointLight's glint and never the flame body.
     // Match the primary leg: multiply the traced radiance by the medium's
     // transmittance and add the emission it produced, marched over the same
-    // volumes with the same expression (pdEmissiveLeg, 16 steps, emission +
+    // volumes with the same expression (pdEmissiveLeg, 16 steps a box, emission +
     // extinction only — see its header for what is deliberately left out).
     //
     // tMax is the reflected content's own distance so the march stops at the

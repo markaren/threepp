@@ -407,13 +407,22 @@ float pdSurfaceLightTransmittance(vec3 p, vec3 L) {
 // flame, being emission-dominated, loses nothing: emission is the term this
 // returns.
 //
-// Fixed step count, midpoint phase, no temporal jitter — the phase-2
+// A fixed step count A BOX, midpoint phase, no temporal jitter — the phase-2
 // determinism contract. 16 rather than the primary march's 24+: a reflected
 // image is Fresnel-weighted (F ≈ 0.02 face-on), perturbed by the wave normals
 // that already dither the sampling across neighbouring pixels, and never the
 // subject of the frame. If a banding shell ever shows, F0's sanctioned answer
 // is the per-PIXEL hash offset (spatial dither, no frame term), not jitter.
-const int kPdLegSteps = 16;
+//
+// Each box takes the steps over its OWN chord, as the primary march's do
+// (pdBoxOnRay): the march takes the finest step of the boxes it is in, ends a
+// step at a box's face and goes straight across a gap. 16 steps over the whole
+// run from the first box to the last put them 13 m apart when a thin smoke
+// stood 200 m behind a campfire, and the fire's image in the pond was gone.
+// The boxes are looked up again at every step instead of kept in arrays: this
+// is inlined into the deferred shade, which is near the SPIR-V id limit.
+const int kPdLegSteps    = 16;
+const int kPdLegStations = kMaxDensityFields * (kPdLegSteps + 4);// every box's steps, its faces and the gaps
 
 // Returns the leg's transmittance; `emis` receives the emitted radiance
 // accumulated along it, already self-occluded by the medium in front of it.
@@ -425,26 +434,32 @@ float pdEmissiveLeg(vec3 ro, vec3 rd, float tMax, out vec3 emis) {
     const uint n = min(pd.counts.x, uint(kMaxDensityFields));
     if (n == 0u || pd.counts.y == 0u) return 1.0;
 
-    // Union of the ray's box overlaps — one interval, as applyParticleFog
-    // does it, so two plumes that share a yard share the step budget.
-    float t0 = tMax, t1 = 0.0;
     const vec3 inv = 1.0 / rd;// ±inf on axis-parallel components is fine below
-    for (uint i = 0u; i < n; ++i) {
-        const vec3  bmin  = pd.boxMin[i].xyz;
-        const vec3  bsize = 1.0 / pd.boxInvSize[i].xyz;
-        const vec3  ta = (bmin - ro) * inv;
-        const vec3  tb = (bmin + bsize - ro) * inv;
-        const vec3  lo = min(ta, tb), hi = max(ta, tb);
-        const float e = max(max(lo.x, lo.y), max(lo.z, 0.0));
-        const float x = min(min(hi.x, hi.y), min(hi.z, tMax));
-        if (x > e) { t0 = min(t0, e); t1 = max(t1, x); }
-    }
-    if (t1 <= t0) return 1.0;
-
-    const float dt = (t1 - t0) / float(kPdLegSteps);
-    float tau = 0.0;
-    for (int s = 0; s < kPdLegSteps; ++s) {
-        const vec3 x = ro + rd * (t0 + (float(s) + 0.5) * dt);
+    float t = 0.0, tau = 0.0;
+    for (int s = 0; s < kPdLegStations; ++s) {
+        // From t to the next face, at the finest step of the boxes t is in.
+        const float now = t + 1e-5 * t + 1e-4;// (two faces this close are one)
+        float face = 1e30, want = 1e30;
+        for (uint i = 0u; i < n; ++i) {
+            const vec3  bmin  = pd.boxMin[i].xyz;
+            const vec3  bsize = 1.0 / pd.boxInvSize[i].xyz;
+            const vec3  ta = (bmin - ro) * inv;
+            const vec3  tb = (bmin + bsize - ro) * inv;
+            const vec3  lo = min(ta, tb), hi = max(ta, tb);
+            const float e = max(max(lo.x, lo.y), max(lo.z, 0.0));
+            const float x = min(min(hi.x, hi.y), min(hi.z, tMax));
+            if (!(x > e) || x <= now) continue;// missed, or behind t
+            face = min(face, e > now ? e : x);
+            want = min(want, e > now ? 1e30 : (x - e) / float(kPdLegSteps));
+        }
+        if (face >= 1e30) break;// no box left
+        if (want >= 1e30) {     // between boxes
+            t = face;
+            continue;
+        }
+        const float dt = min(want, face - t);
+        const vec3  x  = ro + rd * (t + 0.5 * dt);
+        t += dt;
         float sig = 0.0;
         vec3  em  = vec3(0.0);
         for (uint i = 0u; i < n; ++i) {

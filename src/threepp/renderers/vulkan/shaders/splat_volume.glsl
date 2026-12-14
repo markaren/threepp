@@ -26,10 +26,12 @@
 // uniform count gate — and none of the coupling.
 //
 // ── WHAT THE MARCH IS AND IS NOT ─────────────────────────────────────────────
-// svLeg is pdEmissiveLeg's structural twin: the same union-of-intervals clip,
-// the same midpoint phase, no jitter, the same Beer-Lambert ordering, the same
-// tau > 8 early-out, the same skip-don't-clamp in-box test. The one divergence
-// is the step COUNT, adaptive 16..64 (see kSvLegSteps below for why fixed 16
+// svLeg is pdEmissiveLeg's structural twin: the same walk from box to box, each
+// at its own step, the same midpoint phase, no jitter, the same Beer-Lambert
+// ordering and the same emission over a step (a dense step gives its radiance
+// once, however long it is), the same tau > 8 early-out, the same
+// skip-don't-clamp in-box test. The one divergence
+// is the step COUNT a box, adaptive 16..64 (see kSvLegSteps below for why fixed 16
 // starved building-scale volumes). What it DELIBERATELY OMITS is exactly what pdEmissiveLeg omits,
 // under the same house rule — ONE medium model, no second differently-wrong
 // copy of the full march (see pdEmissiveLeg's header, "WHAT IS DELIBERATELY
@@ -95,8 +97,8 @@ layout(set = 0, binding = 71) uniform SplatVolumeUbo {
 // ~100 m box, 16 steps is ~6 m of sampling against metre-scale voxels — the
 // march was throwing away resolution the bake had already paid for, while the
 // basket-sized case (0.3 m box, mm voxels) was over-resolved at the same
-// count. So the count follows the ray: enough steps to sample at half the
-// smallest intersected volume's voxel edge (params[i].y), floored at 16
+// count. So the count follows the ray: enough steps over each volume's own
+// chord to sample at half its voxel edge (params[i].y), floored at 16
 // (short grazing clips), capped at 64 (a step is one rgba16f tap per live
 // volume, so the cap bounds the worst reflective pixel at 4x the old cost —
 // against a march measured at 0.028 ms, headroom, not a budget).
@@ -107,6 +109,7 @@ layout(set = 0, binding = 71) uniform SplatVolumeUbo {
 // is a per-PIXEL hash offset (spatial dither, no frame term), not jitter.
 const int kSvLegSteps    = 16;
 const int kSvLegStepsMax = 64;
+const int kSvLegStations = kMaxSplatVolumes * (kSvLegStepsMax + 4);// every volume's steps, its faces and the gaps
 
 // Transmittance of the leg [ro, ro + rd*tMax]; `emis` receives the radiance
 // emitted along it, already self-occluded by the medium in front of it.
@@ -122,39 +125,37 @@ float svLeg(vec3 ro, vec3 rd, float tMax, out vec3 emis) {
     const uint n = min(sv.counts.x, uint(kMaxSplatVolumes));
     if (n == 0u) return 1.0;
 
-    // Union of the ray's box overlaps — ONE interval, as pdEmissiveLeg does it,
-    // so two clouds that share a courtyard share the step budget. The smallest
-    // voxel among the volumes that actually overlap THIS ray sets the sampling
-    // target; a volume the ray misses must not shrink another volume's steps.
-    float t0 = tMax, t1 = 0.0;
-    float minVox = 1e30;
     const vec3 inv = 1.0 / rd;// ±inf on axis-parallel components is fine below
-    for (uint i = 0u; i < n; ++i) {
-        const vec3  ta = (sv.worldBoxMin[i].xyz - ro) * inv;
-        const vec3  tb = (sv.worldBoxMax[i].xyz - ro) * inv;
-        const vec3  lo = min(ta, tb), hi = max(ta, tb);
-        const float e = max(max(lo.x, lo.y), max(lo.z, 0.0));
-        const float x = min(min(hi.x, hi.y), min(hi.z, tMax));
-        if (x > e) {
-            t0 = min(t0, e);
-            t1 = max(t1, x);
-            minVox = min(minVox, sv.params[i].y);
+    float t = 0.0, tau = 0.0;
+    for (int s = 0; s < kSvLegStations; ++s) {
+        // From t to the next box's face, at the finest step of the boxes t is
+        // in (pdEmissiveLeg's walk).
+        const float now = t + 1e-5 * t + 1e-4;// (two faces this close are one)
+        float face = 1e30, want = 1e30;
+        for (uint i = 0u; i < n; ++i) {
+            const vec3  ta = (sv.worldBoxMin[i].xyz - ro) * inv;
+            const vec3  tb = (sv.worldBoxMax[i].xyz - ro) * inv;
+            const vec3  lo = min(ta, tb), hi = max(ta, tb);
+            const float e = max(max(lo.x, lo.y), max(lo.z, 0.0));
+            const float x = min(min(hi.x, hi.y), min(hi.z, tMax));
+            if (!(x > e) || x <= now) continue;// missed, or behind t
+            face = min(face, e > now ? e : x);
+            if (e > now) continue;
+            // Half-voxel sampling where the chord affords it, clamped to the
+            // [16, 64] band above. A zero/unset voxel size (a degenerate box)
+            // degrades to 16 steps rather than to a huge loop.
+            const float vox = sv.params[i].y;
+            want = min(want, (x - e) / (vox > 1e-6 ? clamp(ceil((x - e) / (0.5 * vox)), float(kSvLegSteps), float(kSvLegStepsMax))
+                                                   : float(kSvLegSteps)));
         }
-    }
-    if (t1 <= t0) return 1.0;
-
-    // Half-voxel sampling where the interval affords it, clamped to the
-    // [16, 64] band above. A zero/unset voxel size (an old UBO, a degenerate
-    // box) degrades to the fixed-16 march rather than to a huge loop.
-    int steps = kSvLegSteps;
-    if (minVox > 1e-6 && minVox < 1e29) {
-        steps = clamp(int(ceil((t1 - t0) / (0.5 * minVox))), kSvLegSteps, kSvLegStepsMax);
-    }
-
-    const float dt = (t1 - t0) / float(steps);
-    float tau = 0.0;
-    for (int s = 0; s < steps; ++s) {
-        const vec3 x = ro + rd * (t0 + (float(s) + 0.5) * dt);
+        if (face >= 1e30) break;// no box left
+        if (want >= 1e30) {     // between boxes
+            t = face;
+            continue;
+        }
+        const float dt = min(want, face - t);
+        const vec3  x  = ro + rd * (t + 0.5 * dt);
+        t += dt;
         float sig = 0.0;
         vec3  em  = vec3(0.0);
         for (uint i = 0u; i < n; ++i) {
@@ -179,8 +180,9 @@ float svLeg(vec3 ro, vec3 rd, float tMax, out vec3 emis) {
         // emission is attenuated by the medium IN FRONT of it, not including its
         // own slab.
         const float tr = exp(-tau);
-        tau  += sig * dt;
-        emis += em * (tr * dt);
+        const float od = sig * dt;
+        tau  += od;
+        emis += em * (tr * (od > 1e-4 ? (1.0 - exp(-od)) / sig : dt));// as pdEmissiveLeg's
         if (tau > 8.0) break;// e^-8: nothing behind this survives
     }
     return exp(-tau);
