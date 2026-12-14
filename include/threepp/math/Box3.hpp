@@ -82,6 +82,7 @@ namespace threepp {
 
         // Computes the world-axis-aligned bounding box of an Object3D (including its children),
         // accounting for the object's, and children's, world transforms.
+        // A skinned mesh is boxed as its bones pose it, which walks its vertices.
         // The function may result in a larger box than strictly necessary.
         Box3& setFromObject(Object3D& object, bool precise = false);
 

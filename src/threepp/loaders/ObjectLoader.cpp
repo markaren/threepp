@@ -18,6 +18,7 @@
 #include "threepp/geometries/OctahedronGeometry.hpp"
 #include "threepp/geometries/PolyhedronGeometry.hpp"
 #include "threepp/geometries/TorusKnotGeometry.hpp"
+#include "threepp/lights/SpotLightShadow.hpp"
 #include "threepp/lights/lights.hpp"
 #include "threepp/loaders/AssetSource.hpp"
 #include "threepp/loaders/SogLoader.hpp"
@@ -65,6 +66,8 @@
 #include <limits>
 #include <optional>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 using json = nlohmann::json;
 using namespace threepp;
@@ -89,6 +92,11 @@ namespace {
         // say which archive it came from — see resolveLinkedAsset.
         const ZipReader* archive{nullptr};
         const std::filesystem::path& archivePath;
+        // Objects that name a skeleton or a light target, which are looked up
+        // once the tree is complete. By object, not by uuid: a document may
+        // hold two of one uuid.
+        std::vector<std::pair<std::shared_ptr<Object3D>, std::string>>& skinned;
+        std::vector<std::pair<std::shared_ptr<Object3D>, std::string>>& aimed;
     };
 
     std::shared_ptr<BufferGeometry> lookupGeometry(const json& j, const ParseContext& ctx) {
@@ -119,7 +127,12 @@ namespace {
 
         if (j["material"].is_array()) {
             for (const auto& entry : j["material"]) {
-                if (auto m = resolve(entry.get<std::string>())) out.push_back(m);
+                // An empty slot keeps its place: a geometry's groups count them.
+                if (entry.is_null()) {
+                    out.push_back(nullptr);
+                } else if (auto m = resolve(entry.get<std::string>())) {
+                    out.push_back(m);
+                }
             }
         } else if (j["material"].is_string()) {
             if (auto m = resolve(j["material"].get<std::string>())) out.push_back(m);
@@ -132,7 +145,7 @@ namespace {
 
         if (!target || !j.contains("array")) return;
 
-        const auto source = j["array"].get<std::vector<float>>();
+        const auto source = floatsFrom(j["array"]);
         auto& dst = target->array();
         const auto n = std::min(source.size(), dst.size());
         std::copy_n(source.begin(), n, dst.begin());
@@ -147,6 +160,9 @@ namespace {
         shadow.bias = value(j, "bias", shadow.bias);
         shadow.normalBias = value(j, "normalBias", shadow.normalBias);
         shadow.radius = value(j, "radius", shadow.radius);
+        shadow.intensity = value(j, "intensity", shadow.intensity);
+        shadow.autoUpdate = value(j, "autoUpdate", shadow.autoUpdate);
+        if (auto* spot = dynamic_cast<SpotLightShadow*>(&shadow)) spot->focus = value(j, "focus", spot->focus);
         if (j.contains("mapSize")) shadow.mapSize = vector2From(j["mapSize"], shadow.mapSize);
 
         if (!j.contains("camera") || !shadow.camera) return;
@@ -174,6 +190,30 @@ namespace {
         shadow.camera->updateProjectionMatrix();
     }
 
+    // three.js's `view`: the part of a larger picture this camera draws.
+    void applyView(Camera& camera, const json& j) {
+
+        if (!j.contains("view") || !j["view"].is_object()) return;
+
+        const auto& view = j["view"];
+        camera.view = CameraView{value(view, "enabled", true),
+                                 value(view, "fullWidth", 1.f), value(view, "fullHeight", 1.f),
+                                 value(view, "offsetX", 0.f), value(view, "offsetY", 0.f),
+                                 value(view, "width", 1.f), value(view, "height", 1.f)};
+    }
+
+    // Where a light aims whose target was no node of the scene.
+    void applyTargetPosition(const LightWithTarget& light, const json& j) {
+
+        if (!j.contains("threeppTargetPosition") || j["threeppTargetPosition"].size() < 3) return;
+
+        const auto& at = j["threeppTargetPosition"];
+        // A light just made aims at the target it holds itself.
+        auto& target = const_cast<Object3D&>(light.target());
+        target.position.set(numberFrom(at[0]), numberFrom(at[1]), numberFrom(at[2]));
+        target.updateMatrixWorld(true);
+    }
+
     std::shared_ptr<Object3D> createSplatCloud(const json& j, const ParseContext& ctx);
 
     std::shared_ptr<Object3D> createObject(const json& j, const ParseContext& ctx) {
@@ -190,7 +230,7 @@ namespace {
 
             if (j.contains("background")) {
                 if (j["background"].is_number()) {
-                    scene->background = Background(colorFrom(j["background"]));
+                    scene->background = Background(colorFrom(j, "background"));
                 } else if (j["background"].is_string()) {
                     const auto it = ctx.textures.find(j["background"].get<std::string>());
                     if (it != ctx.textures.end()) scene->background = Background(it->second);
@@ -208,13 +248,8 @@ namespace {
             const auto readEuler = [&](const char* key, Euler& e) {
                 if (!j.contains(key) || !j[key].is_array() || j[key].size() < 3) return;
                 const auto& a = j[key];
-                static const char* orderNames[] = {"XYZ", "YZX", "ZXY", "XZY", "YXZ", "ZYX"};
                 auto order = Euler::default_order;
-                if (a.size() > 3 && a[3].is_string()) {
-                    for (int i = 0; i < 6; ++i) {
-                        if (a[3].get<std::string>() == orderNames[i]) order = static_cast<Euler::RotationOrders>(i);
-                    }
-                }
+                if (a.size() > 3 && a[3].is_string()) order = rotationOrderFromJson(a[3].get<std::string>()).value_or(order);
                 e.set(a[0].get<float>(), a[1].get<float>(), a[2].get<float>(), order);
             };
             readEuler("backgroundRotation", scene->backgroundRotation);
@@ -224,11 +259,23 @@ namespace {
                 const auto& fog = j["fog"];
                 const auto fogType = value<std::string>(fog, "type", "Fog");
                 if (fogType == "FogExp2") {
-                    scene->fog = FogExp2(colorFrom(fog["color"]), value(fog, "density", 0.00025f));
+                    scene->fog = FogExp2(colorFrom(fog, "color"), value(fog, "density", 0.00025f));
                 } else {
-                    scene->fog = Fog(colorFrom(fog["color"]), value(fog, "near", 1.f), value(fog, "far", 1000.f));
+                    scene->fog = Fog(colorFrom(fog, "color"), value(fog, "near", 1.f), value(fog, "far", 1000.f));
                 }
             }
+
+            if (j.contains("threeppWind") && j["threeppWind"].is_object()) {
+                const auto& wind = j["threeppWind"];
+                if (wind.contains("toward")) scene->wind.toward = vector2From(wind["toward"], scene->wind.toward);
+                scene->wind.strength = value(wind, "strength", 0.f);
+                scene->wind.time = value(wind, "time", 0.f);
+            }
+            if (j.contains("threeppOverrideMaterial") && j["threeppOverrideMaterial"].is_string()) {
+                const auto it = ctx.materials.find(j["threeppOverrideMaterial"].get<std::string>());
+                if (it != ctx.materials.end()) scene->overrideMaterial = it->second;
+            }
+            scene->autoUpdate = value(j, "threeppAutoUpdate", true);
 
             return scene;
         }
@@ -241,6 +288,7 @@ namespace {
             camera->focus = value(j, "focus", 10.f);
             camera->filmGauge = value(j, "filmGauge", 35.f);
             camera->filmOffset = value(j, "filmOffset", 0.f);
+            applyView(*camera, j);
             camera->updateProjectionMatrix();
             return camera;
         }
@@ -251,38 +299,43 @@ namespace {
                     value(j, "top", 1.f), value(j, "bottom", -1.f),
                     value(j, "near", 0.1f), value(j, "far", 2000.f));
             camera->zoom = value(j, "zoom", 1.f);
+            applyView(*camera, j);
             camera->updateProjectionMatrix();
             return camera;
         }
 
         if (type == "AmbientLight") {
-            return AmbientLight::create(colorFrom(j.value("color", 0xffffffu)), value(j, "intensity", 1.f));
+            return AmbientLight::create(colorFrom(j, "color"), value(j, "intensity", 1.f));
         }
         if (type == "DirectionalLight") {
-            auto light = DirectionalLight::create(colorFrom(j.value("color", 0xffffffu)), value(j, "intensity", 1.f));
+            auto light = DirectionalLight::create(colorFrom(j, "color"), value(j, "intensity", 1.f));
+            applyTargetPosition(*light, j);
             if (j.contains("shadow")) applyShadow(*light, j["shadow"]);
             return light;
         }
         if (type == "PointLight") {
-            auto light = PointLight::create(colorFrom(j.value("color", 0xffffffu)), value(j, "intensity", 1.f),
+            auto light = PointLight::create(colorFrom(j, "color"), value(j, "intensity", 1.f),
                                             value(j, "distance", 0.f), value(j, "decay", 1.f));
+            light->radius = value(j, "threeppRadius", 0.f);
             if (j.contains("shadow")) applyShadow(*light, j["shadow"]);
             return light;
         }
         if (type == "SpotLight") {
-            auto light = SpotLight::create(colorFrom(j.value("color", 0xffffffu)), value(j, "intensity", 1.f),
+            auto light = SpotLight::create(colorFrom(j, "color"), value(j, "intensity", 1.f),
                                            value(j, "distance", 0.f), value(j, "angle", math::PI / 3),
                                            value(j, "penumbra", 0.f), value(j, "decay", 1.f));
+            light->radius = value(j, "threeppRadius", 0.f);
+            applyTargetPosition(*light, j);
             if (j.contains("shadow")) applyShadow(*light, j["shadow"]);
             return light;
         }
         if (type == "HemisphereLight") {
-            return HemisphereLight::create(colorFrom(j.value("color", 0xffffffu)),
-                                           colorFrom(j.value("groundColor", 0xffffffu)),
+            return HemisphereLight::create(colorFrom(j, "color"),
+                                           colorFrom(j, "groundColor"),
                                            value(j, "intensity", 1.f));
         }
         if (type == "RectAreaLight") {
-            return RectAreaLight::create(colorFrom(j.value("color", 0xffffffu)), value(j, "intensity", 1.f),
+            return RectAreaLight::create(colorFrom(j, "color"), value(j, "intensity", 1.f),
                                          value(j, "width", 1.f), value(j, "height", 1.f));
         }
 
@@ -300,16 +353,38 @@ namespace {
         }
 
         if (type == "InstancedMesh") {
-            auto mesh = InstancedMesh::create(geometry, material, value(j, "count", size_t(0)));
+            // The matrices are written for every row there is room for, which can
+            // be more than are drawn.
+            const auto count = value(j, "count", size_t(0));
+            size_t rows = count;
+            if (j.contains("instanceMatrix") && j["instanceMatrix"].contains("array")) {
+                rows = std::max(rows, j["instanceMatrix"]["array"].size() / 16);
+            }
+            auto mesh = InstancedMesh::create(geometry, material, rows);
+            mesh->setCount(count);
             if (materials.size() > 1) mesh->setMaterials(materials);
             if (j.contains("instanceMatrix")) applyInstanceAttribute(mesh->instanceMatrix(), j["instanceMatrix"]);
-            if (j.contains("instanceColor") && mesh->count() > 0) {
+            if (j.contains("instanceColor") && rows > 0) {
                 // Allocate the per-instance colour buffer through the public API
-                // before filling it in. A count-0 mesh has no buffer to allocate
-                // (and setColorAt would rightly throw), so skip it.
+                // before filling it in. A mesh with no rows has no buffer to
+                // allocate (and setColorAt would rightly throw), so skip it.
                 Color c;
                 mesh->setColorAt(0, c);
                 applyInstanceAttribute(mesh->instanceColor(), j["instanceColor"]);
+            }
+            if (j.contains("threeppInstanceFade") && rows > 0) {
+                mesh->setFadeAt(0, 1.f);
+                applyInstanceAttribute(mesh->instanceFade(), j["threeppInstanceFade"]);
+            }
+            if (j.contains("threeppSway") && j["threeppSway"].is_object()) {
+                const auto& sway = j["threeppSway"];
+                auto& s = mesh->sway.emplace();
+                s.lean = value(sway, "lean", s.lean);
+                s.flutter = value(sway, "flutter", s.flutter);
+                s.flutterHz = value(sway, "flutterHz", s.flutterHz);
+                if (sway.contains("pivot") && sway["pivot"].size() >= 3) {
+                    s.pivot.set(numberFrom(sway["pivot"][0]), numberFrom(sway["pivot"][1]), numberFrom(sway["pivot"][2]));
+                }
             }
             return mesh;
         }
@@ -334,6 +409,8 @@ namespace {
             auto spriteMaterial = std::dynamic_pointer_cast<SpriteMaterial>(material);
             auto sprite = Sprite::create(spriteMaterial ? spriteMaterial : SpriteMaterial::create());
             if (j.contains("center")) sprite->center = vector2From(j["center"], {0.5f, 0.5f});
+            sprite->screenSpace = value(j, "threeppScreenSpace", false);
+            if (j.contains("threeppScreenAnchor")) sprite->screenAnchor = vector2From(j["threeppScreenAnchor"], sprite->screenAnchor);
             return sprite;
         }
         if (type == "Group") return Group::create();
@@ -430,13 +507,13 @@ namespace {
 
                 if (entry.contains("axis") && entry["axis"].size() >= 3) {
                     const auto& a = entry["axis"];
-                    info.axis.set(a[0].get<float>(), a[1].get<float>(), a[2].get<float>());
+                    info.axis.set(numberFrom(a[0]), numberFrom(a[1]), numberFrom(a[2]));
                 }
                 if (entry.contains("limit") && entry["limit"].size() >= 2) {
                     const auto& l = entry["limit"];
-                    info.range = Robot::JointRange{l[0].get<float>(), l[1].get<float>()};
+                    info.range = Robot::JointRange{numberFrom(l[0]), numberFrom(l[1])};
                 }
-                if (entry.contains("maxSpeed")) info.maxSpeed = entry["maxSpeed"].get<float>();
+                if (entry.contains("maxSpeed")) info.maxSpeed = numberFrom(entry["maxSpeed"]);
 
                 // The node is sitting in its DRIVEN pose, which is the document's
                 // to keep; the rest pose is the one the table needs.
@@ -444,9 +521,8 @@ namespace {
                 Quaternion restRotation{node->quaternion};
                 if (entry.contains("rest") && entry["rest"].size() >= 7) {
                     const auto& r = entry["rest"];
-                    restPosition.set(r[0].get<float>(), r[1].get<float>(), r[2].get<float>());
-                    restRotation.set(r[3].get<float>(), r[4].get<float>(),
-                                     r[5].get<float>(), r[6].get<float>());
+                    restPosition.set(numberFrom(r[0]), numberFrom(r[1]), numberFrom(r[2]));
+                    restRotation.set(numberFrom(r[3]), numberFrom(r[4]), numberFrom(r[5]), numberFrom(r[6]));
                 }
 
                 robot.addJoint(refer(node), info, restPosition, restRotation);
@@ -543,6 +619,11 @@ namespace {
     // matrix is composed from them. Returns whether the entry placed the node.
     bool readTransform(const json& j, Object3D& object) {
 
+        // First: an order set on a node that is already turned turns it again.
+        if (const auto order = rotationOrderFromJson(value<std::string>(j, "threeppRotationOrder", ""))) {
+            object.rotation.setOrder(*order);
+        }
+
         if (j.contains("matrix")) {
             object.matrix->copy(matrixFrom(j["matrix"]));
             object.matrix->decompose(object.position, object.quaternion, object.scale);
@@ -554,11 +635,11 @@ namespace {
             const auto it = j.find(key);
             if (it == j.end() || !it->is_array() || it->size() < count) return nullptr;
             for (std::size_t i = 0; i < count; ++i) {
-                if (!(*it)[i].is_number()) return nullptr;
+                if (!(*it)[i].is_number() && !(*it)[i].is_null()) return nullptr;
             }
             return &*it;
         };
-        const auto at = [](const json& a, std::size_t i) { return a[i].get<float>(); };
+        const auto at = [](const json& a, std::size_t i) { return numberFrom(a[i]); };
 
         bool placed = false;
         if (const auto* p = numbers("position", 3)) {
@@ -567,14 +648,7 @@ namespace {
         }
         if (const auto* r = numbers("rotation", 3)) {
             std::optional<Euler::RotationOrders> order;
-            if (r->size() > 3 && (*r)[3].is_string()) {
-                static const std::pair<const char*, Euler::RotationOrders> orders[] = {
-                        {"XYZ", Euler::XYZ}, {"YZX", Euler::YZX}, {"ZXY", Euler::ZXY}, {"XZY", Euler::XZY}, {"YXZ", Euler::YXZ}, {"ZYX", Euler::ZYX}};
-                const auto name = (*r)[3].get<std::string>();
-                for (const auto& [text, value] : orders) {
-                    if (name == text) order = value;
-                }
-            }
+            if (r->size() > 3 && (*r)[3].is_string()) order = rotationOrderFromJson((*r)[3].get<std::string>());
             object.rotation.set(at(*r, 0), at(*r, 1), at(*r, 2), order);
             placed = true;
         }
@@ -589,6 +663,19 @@ namespace {
 
         if (placed) object.updateMatrix();
         return placed;
+    }
+
+    // `up`, and the node state three.js has no key for; each is written only
+    // when it was set.
+    void readNodeState(const json& j, Object3D& object) {
+
+        if (j.contains("up") && j["up"].size() >= 3) {
+            object.up.set(numberFrom(j["up"][0]), numberFrom(j["up"][1]), numberFrom(j["up"][2]));
+        }
+        object.resident = value(j, "threeppResident", object.resident);
+        object.setRayShadowDistance(value(j, "threeppRayShadowDistance", object.rayShadowDistance()));
+        object.setRayShadowFrom(value(j, "threeppRayShadowFrom", object.rayShadowFrom()));
+        if (j.contains("threeppRayCastShadow")) object.setRayCastShadow(value(j, "threeppRayCastShadow", true));
     }
 
     // Replays the edits the document recorded on top of a freshly imported
@@ -621,6 +708,7 @@ namespace {
             }
 
             readTransform(entry, node);
+            readNodeState(entry, node);
 
             node.visible = value(entry, "visible", true);
             node.castShadow = value(entry, "castShadow", false);
@@ -734,7 +822,12 @@ namespace {
                 return nullptr;
             }
 
-            extracted.emplace(markEntry, holder->read(markEntry));
+            try {
+                extracted.emplace(markEntry, holder->read(markEntry));
+            } catch (const std::exception& e) {
+                ctx.warnings.add("could not read '" + markEntry + "' of '" + markArchive + "': " + e.what());
+                return nullptr;
+            }
             if (!extracted->ok()) {
                 ctx.warnings.add("could not extract '" + markEntry + "' from '" + markArchive + "'");
                 return nullptr;
@@ -779,6 +872,7 @@ namespace {
         // The placeholder's own position, quaternion and scale, not its matrix
         // decomposed: a decomposition gives other floats than the document's.
         imported->position.copy(placeholder.position);
+        imported->rotation.setOrder(placeholder.rotation.getOrder());
         imported->quaternion.copy(placeholder.quaternion);
         imported->scale.copy(placeholder.scale);
         imported->matrix->copy(*placeholder.matrix);
@@ -788,6 +882,11 @@ namespace {
         imported->visible = placeholder.visible;
         imported->frustumCulled = placeholder.frustumCulled;
         imported->renderOrder = placeholder.renderOrder;
+        imported->up.copy(placeholder.up);
+        imported->resident = placeholder.resident;
+        imported->setRayShadowDistance(placeholder.rayShadowDistance());
+        imported->setRayShadowFrom(placeholder.rayShadowFrom());
+        imported->setRayCastShadow(placeholder.rayCastShadow());
         applyLayers(*imported, placeholder.layers.mask());
         imported->userData = placeholder.userData;
 
@@ -841,7 +940,12 @@ namespace {
                 why = "archive '" + markArchive + "' has no entry '" + markEntry + "'";
                 return false;
             }
-            extracted.emplace(markEntry, holder->read(markEntry));
+            try {
+                extracted.emplace(markEntry, holder->read(markEntry));
+            } catch (const std::exception& e) {
+                why = "could not read '" + markEntry + "' of '" + markArchive + "': " + e.what();
+                return false;
+            }
             if (!extracted->ok()) {
                 why = "could not extract '" + markEntry + "' from '" + markArchive + "'";
                 return false;
@@ -967,6 +1071,24 @@ namespace {
         object.userData[splatSourceKey] = mark;
     }
 
+    // The glowing quad a RectAreaLight builds for itself is written among its
+    // children. The light made here has its own already: that one takes the
+    // written quad's place, and any more of them are copies.
+    void adoptQuad(RectAreaLight& light, std::vector<std::shared_ptr<Object3D>>& children) {
+
+        auto& quad = *light.mesh();
+        bool adopted = false;
+        std::erase_if(children, [&](const std::shared_ptr<Object3D>& child) {
+            if (child->name != quad.name || !child->is<Mesh>()) return false;
+            if (!std::exchange(adopted, true)) {
+                quad.copy(*child, false);
+                quad.uuid = child->uuid;
+                while (!child->children.empty()) quad.add(child->children.front()->shared_from_this());
+            }
+            return true;
+        });
+    }
+
     std::shared_ptr<Object3D> parseObject(const json& j, const ParseContext& ctx) {
 
         auto object = createObject(j, ctx);
@@ -976,6 +1098,7 @@ namespace {
         object->name = value<std::string>(j, "name", "");
 
         readTransform(j, *object);
+        readNodeState(j, *object);
         // (only a node written as a matrix carries the flag, as in three.js)
         if (j.contains("matrix")) object->matrixAutoUpdate = value(j, "matrixAutoUpdate", true);
 
@@ -988,6 +1111,17 @@ namespace {
         if (j.contains("layers") && j["layers"].is_number()) {
             applyLayers(*object, static_cast<unsigned int>(j["layers"].get<std::int64_t>()));
         }
+
+        if (auto* mesh = object->as<Mesh>(); mesh && j.contains("threeppFade")) {
+            mesh->setFade(value(j, "threeppFade", 1.f), value(j, "threeppFadeComplement", false));
+        }
+        if (auto* morphed = object->as<ObjectWithMorphTargetInfluences>();
+            morphed && j.contains("morphTargetInfluences") && j["morphTargetInfluences"].is_array()) {
+            morphed->morphTargetInfluences() = floatsFrom(j["morphTargetInfluences"]);
+        }
+
+        if (j.contains("skeleton") && j["skeleton"].is_string()) ctx.skinned.emplace_back(object, j["skeleton"].get<std::string>());
+        if (j.contains("target") && j["target"].is_string()) ctx.aimed.emplace_back(object, j["target"].get<std::string>());
 
         if (j.contains("userData")) applyUserData(*object, j["userData"], ctx.warnings);
         restampSplatSource(*object, j, ctx);
@@ -1014,6 +1148,7 @@ namespace {
                 if (auto child = parseObject(entry, ctx)) children.push_back(child);
             }
         }
+        if (auto* light = object->as<RectAreaLight>()) adoptQuad(*light, children);
 
         auto* lod = object->as<LOD>();
 
@@ -1101,74 +1236,43 @@ namespace {
         return skeletons;
     }
 
-    void bindSkeletons(Object3D& root, const SkeletonMap& skeletons, const json& objectJson, Warnings& warnings) {
+    void bindSkeletons(const std::vector<std::pair<std::shared_ptr<Object3D>, std::string>>& skinned,
+                       const SkeletonMap& skeletons, Warnings& warnings) {
 
         if (skeletons.empty()) return;
 
-        // The skeleton uuid lives on the SkinnedMesh JSON entry, so walk the
-        // document in parallel with the tree.
-        std::unordered_map<std::string, std::string> meshToSkeleton;
+        for (const auto& [object, uuid] : skinned) {
 
-        const std::function<void(const json&)> collect = [&](const json& j) {
-            if (j.contains("skeleton") && j.contains("uuid")) {
-                meshToSkeleton[j["uuid"].get<std::string>()] = j["skeleton"].get<std::string>();
-            }
-            if (j.contains("children")) {
-                for (const auto& child : j["children"]) collect(child);
-            }
-        };
-        collect(objectJson);
+            auto* mesh = object->as<SkinnedMesh>();
+            if (!mesh) continue;
 
-        root.traverse([&](Object3D& o) {
-            auto* mesh = o.as<SkinnedMesh>();
-            if (!mesh) return;
-
-            const auto it = meshToSkeleton.find(mesh->uuid);
-            if (it == meshToSkeleton.end()) return;
-
-            const auto skeleton = skeletons.find(it->second);
+            const auto skeleton = skeletons.find(uuid);
             if (skeleton == skeletons.end()) {
-                warnings.add("undefined skeleton '" + it->second + "'");
-                return;
+                warnings.add("undefined skeleton '" + uuid + "'");
+                continue;
             }
 
             mesh->bind(skeleton->second, mesh->bindMatrix);
-        });
+        }
     }
 
     // A directional or spot light's `target` names another node of the document,
     // as three.js writes it. A uuid that is not in the document leaves the
     // default target, silently: three.js writes one for every target that was
     // never added to the scene.
-    void bindLightTargets(Object3D& root, const json& objectJson) {
+    void bindLightTargets(Object3D& root, const std::vector<std::pair<std::shared_ptr<Object3D>, std::string>>& aimed) {
 
-        std::unordered_map<std::string, std::string> lightToTarget;
-
-        const std::function<void(const json&)> collect = [&](const json& j) {
-            if (j.contains("target") && j["target"].is_string() && j.contains("uuid")) {
-                lightToTarget[j["uuid"].get<std::string>()] = j["target"].get<std::string>();
-            }
-            if (j.contains("children")) {
-                for (const auto& child : j["children"]) collect(child);
-            }
-        };
-        collect(objectJson);
-
-        if (lightToTarget.empty()) return;
+        if (aimed.empty()) return;
 
         std::unordered_map<std::string, Object3D*> byUuid;
         root.traverse([&](Object3D& o) { byUuid.emplace(o.uuid, &o); });
 
-        root.traverse([&](Object3D& o) {
-            auto* light = dynamic_cast<LightWithTarget*>(&o);
-            if (!light) return;
+        for (const auto& [object, uuid] : aimed) {
 
-            const auto it = lightToTarget.find(o.uuid);
-            if (it == lightToTarget.end()) return;
-
-            const auto target = byUuid.find(it->second);
-            if (target != byUuid.end()) light->setTarget(*target->second);
-        });
+            auto* light = dynamic_cast<LightWithTarget*>(object.get());
+            const auto target = byUuid.find(uuid);
+            if (light && target != byUuid.end()) light->setTarget(*target->second);
+        }
     }
 
 }// namespace
@@ -1189,13 +1293,18 @@ std::shared_ptr<Object3D> ObjectLoader::parse(const std::string& jsonText) {
 
     Warnings warnings;
 
-    const auto j = json::parse(jsonText, nullptr, false);
+    const auto document = json::parse(jsonText, nullptr, false);
 
-    if (j.is_discarded() || !j.is_object()) {
+    if (document.is_discarded() || !document.is_object()) {
         warnings.add("malformed JSON");
         warnings_ = std::move(warnings.messages);
         return nullptr;
     }
+
+    // A project the three.js editor saved keeps its scene's document one level
+    // down.
+    const bool project = !document.contains("object") && document.contains("scene") && document["scene"].is_object();
+    const auto& j = project ? document["scene"] : document;
 
     if (!j.contains("object")) {
         warnings.add("document has no 'object' entry");
@@ -1210,19 +1319,21 @@ std::shared_ptr<Object3D> ObjectLoader::parse(const std::string& jsonText) {
 
         const auto animations = parseAnimations(j.contains("animations") ? j["animations"] : json(), warnings);
         const auto geometries = parseGeometries(j.contains("geometries") ? j["geometries"] : json(), buffers, warnings);
-        const auto images = parseImages(j.contains("images") ? j["images"] : json(), source, warnings);
+        const auto images = parseImages(j.contains("images") ? j["images"] : json(),
+                                        j.contains("textures") ? j["textures"] : json(), source, warnings);
         const auto textures = parseTextures(j.contains("textures") ? j["textures"] : json(), images);
         const auto materials = parseMaterials(j.contains("materials") ? j["materials"] : json(), textures, warnings);
 
+        std::vector<std::pair<std::shared_ptr<Object3D>, std::string>> skinned, aimed;
         const ParseContext ctx{geometries, materials, textures, animations, warnings,
-                               resourcePath_, archive_.get(), archivePath_};
+                               resourcePath_, archive_.get(), archivePath_, skinned, aimed};
 
         auto object = parseObject(j["object"], ctx);
 
         if (object) {
             const auto skeletons = parseSkeletons(j.contains("skeletons") ? j["skeletons"] : json(), *object, warnings);
-            bindSkeletons(*object, skeletons, j["object"], warnings);
-            bindLightTargets(*object, j["object"]);
+            bindSkeletons(skinned, skeletons, warnings);
+            bindLightTargets(*object, aimed);
         }
 
         warnings_ = std::move(warnings.messages);
@@ -1241,6 +1352,13 @@ std::shared_ptr<Object3D> ObjectLoader::parse(const std::string& jsonText) {
 }
 
 std::shared_ptr<Object3D> ObjectLoader::load(const std::filesystem::path& path) {
+
+    warnings_.clear();
+    const auto fail = [&](const std::string& why) -> std::shared_ptr<Object3D> {
+        THREEPP_LOG(kLogObject, Error) << "Cannot load " << path.string() << ": " << why;
+        warnings_.push_back("cannot load '" + utils::pathToUtf8(path) + "': " + why);
+        return nullptr;
+    };
 
     std::string text;
 
@@ -1269,16 +1387,12 @@ std::shared_ptr<Object3D> ObjectLoader::load(const std::filesystem::path& path) 
 
         } catch (const std::exception& e) {
 
-            THREEPP_LOG(kLogObject, Error) << "Cannot load " << path.string() << ": " << e.what();
-            return nullptr;
+            return fail(e.what());
         }
 
         if (!archive_->has(objectjson::archiveDocument)) {
 
-            THREEPP_LOG(kLogObject, Error) << "Cannot load " << path.string() << ": the archive has no "
-                                        << objectjson::archiveDocument;
-            archive_.reset();
-            return nullptr;
+            return fail(std::string("the archive has no ") + objectjson::archiveDocument);
         }
 
         try {
@@ -1288,8 +1402,7 @@ std::shared_ptr<Object3D> ObjectLoader::load(const std::filesystem::path& path) 
 
         } catch (const std::exception& e) {
 
-            THREEPP_LOG(kLogObject, Error) << "Cannot load " << path.string() << ": " << e.what();
-            return nullptr;
+            return fail(e.what());
         }
 
         // Absolute, because it goes into the assetSource mark of anything
@@ -1301,10 +1414,7 @@ std::shared_ptr<Object3D> ObjectLoader::load(const std::filesystem::path& path) 
     } else {
 
         std::ifstream in(path, std::ios::binary);
-        if (!in) {
-            THREEPP_LOG(kLogObject, Error) << "Cannot open " << path.string();
-            return nullptr;
-        }
+        if (!in) return fail("the file cannot be opened");
 
         text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     }

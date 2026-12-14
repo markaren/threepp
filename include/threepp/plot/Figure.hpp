@@ -177,7 +177,7 @@ namespace threepp::plot {
         Colormap map{};
         std::optional<Range> range{};
         int levels = 10;
-        Values at{};       // the levels themselves
+        Values at{};       // the levels themselves; past them nothing is filled
         bool fill = true;  // between the levels
         bool lines = true;
         bool numbers = false;// on the lines
@@ -426,6 +426,8 @@ namespace threepp::plot {
     class Field: public Mark {
 
     public:
+        // Throws std::invalid_argument if a surface has x, y or values of its own, and
+        // the grid is of another size than they are.
         virtual void set(Grid grid);
         [[nodiscard]] const Grid& grid() const { return grid_; }
 
@@ -526,7 +528,7 @@ namespace threepp::plot {
 
         // Between two lines: a tolerance, a confidence interval.
         DrawingPtr band(Values xs, Values low, Values high, BandStyle style = {});
-        // Areas on top of each other.
+        // Areas on top of each other; what is below zero goes downwards.
         StackPtr stack(Values xs, std::vector<Values> ys, StackStyle style = {});
 
         // ---- Shapes, in units of the axes: one, or as many as there are numbers.
@@ -547,10 +549,13 @@ namespace threepp::plot {
 
         // ---- Bars ----
 
-        // In polar axes they stand around the middle: a wind rose.
+        // Bars, boxes and violins of one name stand at one place, whichever call they are
+        // from and whatever order it has them in. In polar axes bars stand around the
+        // middle: a wind rose.
         SeriesPtr bars(std::vector<std::string> names, Values heights, BarStyle style = {});
         // At the positions xs.
         SeriesPtr bars(Values xs, Values heights, BarStyle style = {});
+        // Throws std::invalid_argument if a part is below zero.
         DrawingPtr pie(std::vector<std::string> names, Values parts, PieStyle style = {});
 
         // ---- Distributions ----
@@ -621,6 +626,7 @@ namespace threepp::plot {
         Axes& zLabel(std::string text);
 
         // Fixed; without them they follow the data. High before low turns an axis round.
+        // On a logarithmic axis an end at zero or below is that of the data.
         Axes& xLimits(double from, double to);
         Axes& yLimits(double from, double to);
         Axes& zLimits(double from, double to);
@@ -716,7 +722,8 @@ namespace threepp::plot {
         // How the columns and rows share the room: {2, 1} is two thirds and one.
         Figure& columns(std::vector<float> shares);
         Figure& rows(std::vector<float> shares);
-        // All axes have the x (y) limits of all of them, zoomed and panned together.
+        // All axes have the x (y) limits of all of them, or those that are set for one,
+        // and are zoomed and panned together.
         Figure& linkX(bool on = true);
         Figure& linkY(bool on = true);
 

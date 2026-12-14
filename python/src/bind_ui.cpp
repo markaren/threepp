@@ -37,6 +37,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -108,10 +109,36 @@ namespace {
         return [f = keep(f)] { guarded("threepp.ui handler", [&] { (*f)(); }); };
     }
 
+    // As it reads, 0.3, and not what a double makes of it, 0.30000001192092896.
+    py::object python(float value) {
+        for (const int digits : {6, 7, 8}) {
+            char* text = PyOS_double_to_string(value, 'g', digits, 0, nullptr);
+            if (!text) throw py::error_already_set();
+            const double read = PyOS_string_to_double(text, nullptr, nullptr);
+            PyMem_Free(text);
+            if (static_cast<float>(read) == value) return py::float_(read);
+        }
+        return py::float_(value);
+    }
+
+    template<class T>
+    py::object python(const T& value) { return py::cast(value); }
+
+    // The same where `before` is now: in the place of an int a whole number stays one.
+    template<class T>
+    py::object python(const T& value, [[maybe_unused]] const py::object& before) {
+        if constexpr (std::is_floating_point_v<T>) {
+            if (PyIndex_Check(before.ptr()) && !PyBool_Check(before.ptr()) && std::isfinite(value) && value == std::floor(value)) {
+                return py::reinterpret_steal<py::object>(PyLong_FromDouble(value));
+            }
+        }
+        return python(value);
+    }
+
     template<class T>
     std::function<void(T)> listener(const py::object& f) {
         if (f.is_none()) return {};
-        return [f = keep(f)](T value) { guarded("threepp.ui handler", [&] { (*f)(value); }); };
+        return [f = keep(f)](T value) { guarded("threepp.ui handler", [&] { (*f)(python(value)); }); };
     }
 
     // What a control is bound to: an attribute of an object, an entry of a dict,
@@ -129,20 +156,22 @@ namespace {
             }
             const bool item = py::isinstance<py::dict>(target);
             const auto object = keep(target), key = keep(name);
-            const auto get = [object, key, item]() -> T {
-                return item ? py::object((*object)[*key]).cast<T>() : object->attr(key->cast<std::string>().c_str()).template cast<T>();
+            const auto get = [object, key, item]() -> py::object {
+                if (item) return (*object)[*key];
+                return object->attr(key->cast<std::string>().c_str());
             };
-            value = get();
+            value = get().template cast<T>();
             const auto last = std::make_shared<T>(value);
             binding.emplace(
                     [get, last]() -> T {
-                        guarded("threepp.ui binding", [&] { *last = get(); });
+                        guarded("threepp.ui binding", [&] { *last = get().template cast<T>(); });
                         return *last;
                     },
-                    [object, key, item](const T& v) {
+                    [object, key, item, get](const T& v) {
                         guarded("threepp.ui binding", [&] {
-                            if (item) (*object)[*key] = py::cast(v);
-                            else py::setattr(*object, key->cast<std::string>().c_str(), py::cast(v));
+                            const py::object now = python(v, get());
+                            if (item) (*object)[*key] = now;
+                            else py::setattr(*object, key->cast<std::string>().c_str(), now);
                         });
                     });
         }
@@ -168,6 +197,12 @@ namespace {
         }
         return it->second;
     }
+
+    // What a handler gets: a copy, which it may keep, and what it happened to with it.
+    struct PyEvent: ui::InputEvent {
+        explicit PyEvent(const InputEvent& e): InputEvent(e), held(e.target ? e.target->shared_from_this() : nullptr) {}
+        std::shared_ptr<ui::Element> held;
+    };
 
     std::tuple<float, float, float, float> box(const ui::Rect& r) { return {r.x, r.y, r.w, r.h}; }
 
@@ -253,14 +288,12 @@ namespace {
     class PyTree: public ui::Tree {
 
     public:
-        PyTree(const py::function& children, const py::object& row) {
-            setChildren([this, children = keep(children)](Id parent) {
+        PyTree(const py::function& children, const py::object& row): ask_(keep(children)) {
+            setChildren([this](Id parent) {
                 std::vector<Id> ids;
                 guarded("threepp.ui tree", [&] {
+                    ids = below(parent);
                     if (parent == 0) sweep();
-                    const py::object below = (*children)(Nodes::all().find(parent));
-                    if (below.is_none()) return;
-                    for (const auto& child : below) ids.push_back(idOf(py::reinterpret_borrow<py::object>(child)));
                 });
                 return ids;
             });
@@ -306,20 +339,63 @@ namespace {
                 ids_[node] = id;
                 Nodes::all().objects.emplace(id, node);
             }
-            seen_[id] = round_;
+            seen_[id].round = round_;
             return id;
         }
 
     private:
+        struct Seen {
+            unsigned int round{0};
+            std::optional<Id> in;// none: it has not come up in the tree yet
+        };
+
+        std::shared_ptr<py::object> ask_;
         py::dict ids_;// by equality, so that a string is as good as an object
-        std::unordered_map<Id, unsigned int> seen_;
+        std::unordered_map<Id, Seen> seen_;
         unsigned int round_{0};
+
+        std::vector<Id> below(Id parent) {
+            std::vector<Id> ids;
+            const py::object nodes = (*ask_)(Nodes::all().find(parent));
+            if (nodes.is_none()) return ids;
+            for (const auto& child : nodes) {
+                if (child.is_none()) continue;// that is what holds the outermost
+                ids.push_back(idOf(py::reinterpret_borrow<py::object>(child)));
+                seen_[ids.back()].in = parent;
+            }
+            return ids;
+        }
+
+        [[nodiscard]] bool late(const Seen& seen) const { return seen.round + 3 < round_; }
+
+        // Whether it is in the tree, where nobody has asked for it lately: in a closed branch.
+        bool isThere(Id id) {
+            if (id == 0) return true;
+            const auto it = seen_.find(id);
+            if (it == seen_.end()) return false;
+            Seen& seen = it->second;
+            if (!late(seen)) return true;
+            if (!seen.in) {
+                seen.round = round_;
+                return true;
+            }
+            const Id in = *seen.in;
+            if (in == id) return false;// a ring
+            seen.in = id;
+            if (isThere(in)) below(in);
+            return !late(seen);
+        }
 
         // Lets go of what has not been in the tree for a while.
         void sweep() {
             ++round_;
+            std::vector<Id> hidden;
+            for (const auto& [id, seen] : seen_) {
+                if (late(seen) && remembers(id)) hidden.push_back(id);
+            }
+            for (const Id id : hidden) isThere(id);
             for (auto it = seen_.begin(); it != seen_.end();) {
-                if (it->second + 3 >= round_) {
+                if (!late(it->second)) {
                     ++it;
                     continue;
                 }
@@ -356,7 +432,7 @@ namespace {
             guarded("threepp.ui binding", [&] {
                 auto o = object();
                 const auto put = [&](const char* axis, float value) {
-                    if (std::abs(o.attr(axis).cast<float>() * scale - value) > 1.0e-6f) o.attr(axis) = value / scale;
+                    if (o.attr(axis).cast<float>() * scale != value) o.attr(axis) = value / scale;
                 };
                 put("x", v.x);
                 put("y", v.y);
@@ -391,21 +467,22 @@ namespace threepp_py {
 
         // ---- Events ------------------------------------------------------------
 
-        py::class_<InputEvent>(m, "Event", "What a handler given to Element.on gets.")
-                .def_property_readonly("type", [](const InputEvent& e) {
+        py::class_<PyEvent>(m, "Event", "What a handler given to Element.on gets.")
+                .def_property_readonly("type", [](const PyEvent& e) {
                     for (const auto& [name, type] : eventTypes()) {
                         if (type == e.type) return name;
                     }
                     return std::string();
                 })
-                .def_property_readonly("target", [](const InputEvent& e) { return e.target; }, ref)
-                .def_property_readonly("position", [](const InputEvent& e) { return Point(e.position.x, e.position.y); }, "Of the pointer, (x, y) in the document.")
-                .def_property_readonly("delta", [](const InputEvent& e) { return Point(e.delta.x, e.delta.y); }, "pointermove: since the last one. wheel: notches.")
+                .def_property_readonly("target", [](const PyEvent& e) { return e.held; })
+                .def_property_readonly("position", [](const PyEvent& e) { return Point(e.position.x, e.position.y); }, "Of the pointer, (x, y) in the document.")
+                .def_property_readonly("delta", [](const PyEvent& e) { return Point(e.delta.x, e.delta.y); }, "pointermove: since the last one. wheel: notches.")
                 .def_readonly("button", &InputEvent::button, "0 left, 1 right, 2 middle.")
-                .def_property_readonly("key", [](const InputEvent& e) { return keyName(e.key); }, "As Canvas.on_key_pressed names it.")
-                .def_property_readonly("shift", [](const InputEvent& e) { return (e.mods & InputEvent::Shift) != 0; })
-                .def_property_readonly("control", [](const InputEvent& e) { return (e.mods & InputEvent::Control) != 0; })
-                .def_property_readonly("alt", [](const InputEvent& e) { return (e.mods & InputEvent::Alt) != 0; })
+                .def_property_readonly("key", [](const PyEvent& e) { return keyName(e.key); }, "As Canvas.on_key_pressed names it.")
+                .def_property_readonly("character", [](const PyEvent& e) { return e.character ? std::u32string(1, e.character) : std::u32string(); }, "text: what was typed.")
+                .def_property_readonly("shift", [](const PyEvent& e) { return (e.mods & InputEvent::Shift) != 0; })
+                .def_property_readonly("control", [](const PyEvent& e) { return (e.mods & InputEvent::Control) != 0; })
+                .def_property_readonly("alt", [](const PyEvent& e) { return (e.mods & InputEvent::Alt) != 0; })
                 .def_readwrite("handled", &InputEvent::handled, "wheel, keydown: set it to keep the event from the scene.")
                 .def("stop_propagation", &InputEvent::stopPropagation, "Keeps the event from the element's ancestors.");
 
@@ -419,9 +496,13 @@ namespace threepp_py {
                          return child;
                      },
                      py::arg("child"), "Appends a child and returns it.")
-                .def("insert", &Element::insert, py::arg("index"), py::arg("child"))
+                .def("insert", [](Element& e, size_t index, const std::shared_ptr<Element>& child) {
+                         if (!child) throw py::type_error("insert: an Element is wanted, not None");
+                         e.insert(index, child);
+                     },
+                     py::arg("index"), py::arg("child"))
                 .def("remove", &Element::remove, "Takes the element out of its parent.")
-                .def("clear", &Element::clear, "Removes all children.")
+                .def("clear", &Element::clear, "Removes all children: of a Panel, Section, Tabs, List or Dock what was put into it, of a TextArea the text.")
                 .def_property_readonly("parent", &Element::parent, ref)
                 .def_property_readonly("children", &Element::children)
                 .def("find", [](const Element& e, const std::string& id) { return e.find(id); }, py::arg("id"), ref, "The first descendant with that id, or None.")
@@ -444,11 +525,9 @@ namespace threepp_py {
                 .def("on", [](Element& e, const std::string& type, const py::function& f) {
                          return e.on(eventType(type), [f = keep(f)](InputEvent& event) {
                              guarded("threepp.ui handler", [&] {
-                                 // A copy, so that a handler may keep it.
-                                 const auto copy = std::make_shared<InputEvent>(event);
-                                 const py::object passed = py::cast(*copy, py::return_value_policy::copy);
+                                 const py::object passed = py::cast(PyEvent(event));
                                  (*f)(passed);
-                                 const auto& after = passed.cast<const InputEvent&>();
+                                 const auto& after = passed.cast<const PyEvent&>();
                                  event.stopped = after.stopped;
                                  event.handled = after.handled;
                              });
@@ -753,6 +832,7 @@ namespace threepp_py {
                 .def(py::init<std::string>(), py::arg("type") = "fields")
                 .def_property_readonly("body", [](Fields& f) -> Element& { return f.body(); }, ref, "Where the rows go.")
                 .def("row", [](Fields& f, const std::string& name, const std::shared_ptr<Element>& control) {
+                         if (!control) throw py::type_error("row: an Element is wanted, not None");
                          f.row(name, control);
                          return control;
                      },

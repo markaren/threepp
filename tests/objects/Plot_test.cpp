@@ -164,6 +164,25 @@ TEST_CASE("Plot: x tick labels can be left out") {
     for (const auto& text : textsOf(*plot)) CHECK(std::stod(text) < 2);
 }
 
+TEST_CASE("Plot: ticks that lie close together at large numbers are told apart") {
+
+    auto plot = Plot::create();
+    plot->addSeries()->set(std::vector<double>{1.7657e9, 1.7657e9 + 60}, std::vector<double>{2.00001e7, 2.00003e7});
+    plot->update();
+
+    auto texts = textsOf(*plot);
+    CHECK(contains(texts, "1765700020"));// 20 seconds apart
+    CHECK(contains(texts, "20000200"));
+    std::sort(texts.begin(), texts.end());
+    CHECK(std::adjacent_find(texts.begin(), texts.end()) == texts.end());
+
+    // What four digits tell apart has no more of them.
+    auto wide = Plot::create();
+    wide->addSeries()->set(std::vector<double>{0, 1}, std::vector<double>{1e7, 4e7});
+    wide->update();
+    CHECK(contains(textsOf(*wide), "2e+07"));
+}
+
 TEST_CASE("Plot: fixed ranges") {
 
     auto plot = Plot::create();

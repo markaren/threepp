@@ -111,7 +111,7 @@ namespace threepp::ui {
         void insert(size_t index, std::shared_ptr<Element> child);
         // Takes the element out of its parent. It is destroyed unless somebody holds it.
         void remove();
-        void clear();
+        virtual void clear();
 
         [[nodiscard]] Element* parent() const { return parent_; }
         [[nodiscard]] const std::vector<std::shared_ptr<Element>>& children() const { return children_; }

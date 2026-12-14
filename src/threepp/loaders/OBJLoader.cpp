@@ -3,12 +3,14 @@
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/loaders/MTLLoader.hpp"
+#include "threepp/loaders/NumberText.hpp"
 #include "threepp/materials/materials.hpp"
 #include "threepp/objects/LineSegments.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/utils/StringUtils.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <fstream>
@@ -84,28 +86,43 @@ namespace {
         return vertex;
     }
 
-    // A token from_chars does not take goes to utils::parseInt or parseFloat,
-    // which decide what it does: throw, or warn and read 0.
+    // 0, which no element has, for a token that is not a number.
     inline int parseIndex(std::string_view token) {
         int value{};
-        if (std::from_chars(token.data(), token.data() + token.size(), value).ec == std::errc()) return value;
-        return utils::parseInt(std::string{token});
+        std::from_chars(token.data(), token.data() + token.size(), value);
+        return value;
     }
 
-    inline float parseCoordinate(std::string_view token) {
+    // What from_chars does not take: a number with a leading '+' or out of a
+    // float's range, or no number, which reads as 0. Apart from the fast path,
+    // which is inlined.
+    float unusualCoordinate(std::string_view token, bool& unreadable) {
+        float value{};
+        if (!detail::parseNumber(token, value)) unreadable = true;
+        return value;
+    }
+
+    inline float parseCoordinate(std::string_view token, bool& unreadable) {
 #if defined(__cpp_lib_to_chars)// libc++ lacks float from_chars (see ColladaLoader.cpp)
         float value{};
         if (std::from_chars(token.data(), token.data() + token.size(), value).ec == std::errc()) return value;
 #endif
-        return utils::parseFloat(std::string{token});
+        return unusualCoordinate(token, unreadable);
     }
 
     // std::getline over a file read in large blocks: a line is a view into the
-    // block, good until the next call.
+    // block, good until the next call. A UTF-8 byte order mark is passed over.
     class LineReader {
 
     public:
-        explicit LineReader(const std::filesystem::path& path): in_(path, std::ios::binary) {}
+        explicit LineReader(const std::filesystem::path& path): in_(path, std::ios::binary) {
+            std::array<char, 3> mark{};
+            in_.read(mark.data(), mark.size());
+            if (std::string_view(mark.data(), mark.size()) != "\xEF\xBB\xBF") {
+                in_.clear();
+                in_.seekg(0);
+            }
+        }
 
         bool next(std::string_view& line) {
             for (;;) {
@@ -400,7 +417,7 @@ namespace {
             }
 
             std::optional<size_t> ta, tb, tc;
-            if (!ua.empty()) {
+            if (!ua.empty() && !ub.empty() && !uc.empty()) {
                 const auto uvLen = uvs.size();
                 ta = parseUvIndex(ua, uvLen);
                 tb = parseUvIndex(ub, uvLen);
@@ -412,7 +429,7 @@ namespace {
             }
 
             std::optional<size_t> nia, nib, nic;
-            if (!na.empty()) {
+            if (!na.empty() && !nb.empty() && !nc.empty()) {
                 const auto nLen = normals.size();
                 nia = parseVertexOrNormalIndex(na, nLen);
                 nib = (na == nb) ? nia : parseVertexOrNormalIndex(nb, nLen);
@@ -444,7 +461,7 @@ namespace {
             if (ca) addColor(*ca, *cb, *cc);
         }
 
-        void addPointGeometry(const std::vector<std::string>& verts) {
+        void addPointGeometry(const std::vector<std::string_view>& verts) {
 
             object->geometry.type = "Points";
 
@@ -467,7 +484,7 @@ namespace {
         // pushes the bare vertex run, which LineSegments then pairs up wrongly
         // for anything longer than two vertices.) Texture coordinates travel
         // with the vertices only when every vertex of the record has one.
-        void addLineGeometry(const std::vector<std::string>& verts, const std::vector<std::string>& uvTokens) {
+        void addLineGeometry(const std::vector<std::string_view>& verts, const std::vector<std::string_view>& uvTokens) {
 
             object->geometry.type = "Line";
 
@@ -543,6 +560,7 @@ struct OBJLoader::Impl {
         size_t shortLines = 0;
 
         std::vector<FaceVertex> face;// one `f` line's, kept for its capacity
+        std::string joined;
 
         std::string_view line;
         while (reader.next(line)) {
@@ -554,6 +572,19 @@ struct OBJLoader::Impl {
 
             if (lineFirstChar == '#') continue;
 
+            if (line.back() == '\\') {// goes on in the next line
+
+                joined.clear();
+                while (!line.empty() && line.back() == '\\') {
+                    joined.append(line.substr(0, line.size() - 1)).push_back(' ');
+                    if (!reader.next(line)) line = {};
+                    line = trimmed(line);
+                }
+                joined.append(line);
+                line = trimmed(joined);
+                if (line.empty()) continue;
+            }
+
             if (lineFirstChar == 'v') {
 
                 // Fields are separated by any run of whitespace. Nothing is read
@@ -564,11 +595,12 @@ struct OBJLoader::Impl {
                     data[fields] = nextField<isSpace>(rest);
                     if (data[fields].empty()) break;
                 }
-                // A missing component reads as 0 (the spec's default for a
-                // texture coordinate's v). The line is still kept, because
-                // dropping it would shift every later index.
+                // A component that is missing or is not a number reads as 0 (the
+                // spec's default for a texture coordinate's v). The line is still
+                // kept, because dropping it would shift every later index.
+                bool unreadable = false;
                 auto component = [&](size_t i) {
-                    return i < fields ? parseCoordinate(data[i]) : 0.f;
+                    return i < fields ? parseCoordinate(data[i], unreadable) : 0.f;
                 };
 
                 if (data[0] == "v") {
@@ -578,7 +610,7 @@ struct OBJLoader::Impl {
                     // `v x y z r g b`. Colours are kept index-parallel with the
                     // vertices: once one vertex has a colour, the vertices before
                     // it and any later vertex without one are white.
-                    if (fields >= 7) {
+                    if (fields >= 7 && data[4].front() != '#' && data[5].front() != '#') {
                         state.colors.resize(state.vertices.size() - 3, 1.f);
                         state.colors.insert(state.colors.end(), {component(4), component(5), component(6)});
                     } else if (!state.colors.empty()) {
@@ -591,13 +623,14 @@ struct OBJLoader::Impl {
                     if (fields < 2) ++shortLines;
                     state.uvs.insert(state.uvs.end(), {component(1), component(2)});
                 }
+                if (unreadable) ++shortLines;
             } else if (lineFirstChar == 'f') {
 
                 // A face's fields are separated by any run of spaces or tabs.
                 face.clear();
                 for (auto rest = trimmed(line.substr(1));;) {
                     const auto token = nextField<isSpaceOrTab>(rest);
-                    if (token.empty()) break;
+                    if (token.empty() || token.front() == '#') break;
                     face.push_back(splitFaceVertex(token));
                 }
 
@@ -612,24 +645,26 @@ struct OBJLoader::Impl {
             } else if (lineFirstChar == 'l') {
 
                 // `l v1 v2 v3 ...` or `l v1/vt1 v2/vt2 ...`: a polyline.
-                auto lineData = utils::trim(std::string{line.substr(1)});
-                auto tokens = utils::split(lineData, ' ');
-                std::vector<std::string> lineVertices;
-                std::vector<std::string> lineUvs;
-                for (const auto& token : tokens) {
-                    if (token.empty()) continue;
-                    const auto parts = utils::split(token, '/');
-                    if (!parts.empty() && !parts[0].empty()) lineVertices.push_back(parts[0]);
-                    if (parts.size() > 1 && !parts[1].empty()) lineUvs.push_back(parts[1]);
+                std::vector<std::string_view> lineVertices;
+                std::vector<std::string_view> lineUvs;
+                for (auto rest = line.substr(1);;) {
+                    const auto token = nextField<isSpaceOrTab>(rest);
+                    if (token.empty() || token.front() == '#') break;
+                    const auto vertex = splitFaceVertex(token);
+                    if (!vertex.v.empty()) lineVertices.push_back(vertex.v);
+                    if (!vertex.vt.empty()) lineUvs.push_back(vertex.vt);
                 }
                 state.addLineGeometry(lineVertices, lineUvs);
 
             } else if (lineFirstChar == 'p') {
 
-                auto lineData = utils::trim(std::string{line.substr(1)});
-                auto pointData = utils::split(lineData, ' ');
-
-                state.addPointGeometry(pointData);
+                std::vector<std::string_view> points;
+                for (auto rest = line.substr(1);;) {
+                    const auto token = nextField<isSpaceOrTab>(rest);
+                    if (token.empty() || token.front() == '#') break;
+                    points.push_back(token);
+                }
+                state.addPointGeometry(points);
 
             } else if (lineFirstChar == 's') {
 
@@ -680,7 +715,7 @@ struct OBJLoader::Impl {
 
         if (shortLines > 0) {
             THREEPP_LOG(kLog, Warn) << path.string() << ": " << shortLines
-                                    << " v, vn or vt lines have too few numbers; the missing ones read as 0";
+                                    << " v, vn or vt lines have a number that is missing or cannot be read; it reads as 0";
         }
 
         if (state.badIndexCount > 0) {

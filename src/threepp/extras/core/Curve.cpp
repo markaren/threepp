@@ -20,6 +20,8 @@ void Curve<T>::getPointAt(float u, T& target) const {
 template<class T>
 std::vector<T> Curve<T>::getPoints(unsigned int divisions) const {
 
+    if (isEmpty()) return {};
+
     std::vector<T> points(divisions + 1);
 
     for (unsigned d = 0; d <= divisions; d++) {
@@ -32,6 +34,8 @@ std::vector<T> Curve<T>::getPoints(unsigned int divisions) const {
 
 template<class T>
 std::vector<T> Curve<T>::getSpacedPoints(unsigned int divisions) const {
+
+    if (isEmpty()) return {};
 
     std::vector<T> points(divisions + 1);
 
@@ -59,6 +63,8 @@ std::vector<float> Curve<T>::getLengths() const {
 
 template<class T>
 std::vector<float> Curve<T>::getLengths(int divisions) const {
+
+    if (isEmpty()) return std::vector<float>(divisions + 1, 0.f);
 
     if (static_cast<int>(this->cacheArcLengths.size()) == divisions + 1 && !this->needsUpdate) {
 
@@ -111,6 +117,9 @@ float Curve<T>::getUtoTmapping(float u, std::optional<float> distance) const {
 
         targetArcLength = u * arcLengths[il - 1];
     }
+
+    // u may lie a little outside of 0 .. 1, as one summed from time steps does
+    targetArcLength = std::clamp(targetArcLength, 0.f, arcLengths[il - 1]);
 
     // binary search for the index with largest value smaller than target u distance
 

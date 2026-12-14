@@ -267,7 +267,7 @@ TEST_CASE("angleTo") {
 
     CHECK_THAT(a.angleTo(a), Catch::Matchers::WithinRel(0.));
     CHECK_THAT(a.angleTo(b), Catch::Matchers::WithinRel(math::PI));
-    CHECK_THAT(a.angleTo(c), Catch::Matchers::WithinRel(0.));
+    CHECK(a.angleTo(c) < 1e-6f);// a float's 2 pi is a little off a full turn
 }
 
 TEST_CASE("rotateTowards") {

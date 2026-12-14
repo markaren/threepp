@@ -31,6 +31,7 @@
 
 #include <PxPhysicsAPI.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -129,15 +130,17 @@ namespace threepp {
             // Something we were touching went away. PhysX does not follow a
             // removal with a TOUCH_LOST, so without this the sensor would report
             // a permanent touch against a body that no longer exists.
-            if (releaseTouch(actor, /*all*/ true)) pendingEnded_ = true;
+            if (std::erase_if(touching_, [&](const Touch& t) { return t.actor == actor; }) > 0) pendingEnded_ = true;
         }
 
         /// True once registered against a live rigid body.
         [[nodiscard]] bool attached() const { return actor_ != nullptr; }
 
-        /// Re-arm: clear the buffer, the latch and any pending observations.
+        /// Re-arm: clear the buffer, the edges and any pending observations. The
+        /// latch stays: it says what the body touches now, and PhysX does not
+        /// report a touch again that it has reported before. A body moved away
+        /// for the reset loses its touches in the next substep.
         void reset() {
-            touching_.clear();
             clearPending();
             ring_.clear();
             resetTiming();
@@ -174,41 +177,41 @@ namespace threepp {
         [[nodiscard]] bool inContact() const { return !touching_.empty(); }
 
         /// How many distinct bodies are currently being touched.
-        [[nodiscard]] std::size_t touchCount() const { return touching_.size(); }
-
-    private:
-        // Currently-touching bodies, refcounted by shape pair: one body can touch
-        // this one through several shapes, and a LOST on one of them must not
-        // clear a touch the others are still holding. A plain boolean latch got
-        // this wrong in both directions — it cleared while still touching, and it
-        // never cleared when the other body was removed outright.
-        struct Touch {
-            ::physx::PxRigidActor* actor;
-            int pairs;
-        };
-
-        void acquireTouch(::physx::PxRigidActor* other) {
-            for (auto& t: touching_) {
-                if (t.actor == other) {
-                    ++t.pairs;
-                    return;
-                }
+        [[nodiscard]] std::size_t touchCount() const {
+            std::size_t bodies = 0;
+            for (auto it = touching_.begin(); it != touching_.end(); ++it) {
+                if (std::none_of(touching_.begin(), it, [&](const Touch& t) { return t.actor == it->actor; })) ++bodies;
             }
-            touching_.push_back({other, 1});
+            return bodies;
         }
 
-        // Drop one shape pair against `other` (or every pair, when the body is
-        // gone outright). Returns true if the last pair went away.
-        bool releaseTouch(const ::physx::PxRigidActor* other, bool all) {
-            for (auto it = touching_.begin(); it != touching_.end(); ++it) {
-                if (it->actor != other) continue;
-                if (all || --it->pairs <= 0) {
-                    touching_.erase(it);
-                    return true;
-                }
-                return false;
-            }
-            return false;
+    private:
+        // The shape pairs in touch: one body can touch this one through several
+        // shapes, and a LOST on one of them must not clear a touch the others are
+        // still holding. Named, not counted, since a pair can be found twice
+        // without being lost in between (see ContactEvent).
+        struct Touch {
+            const ::physx::PxRigidActor* actor;
+            const ::physx::PxShape* own;
+            const ::physx::PxShape* other;
+
+            bool operator==(const Touch&) const = default;
+        };
+
+        [[nodiscard]] bool touches(const ::physx::PxRigidActor* other) const {
+            return std::any_of(touching_.begin(), touching_.end(), [&](const Touch& t) { return t.actor == other; });
+        }
+
+        // Returns true if the pair was not in touch already.
+        bool acquireTouch(const Touch& touch) {
+            if (std::find(touching_.begin(), touching_.end(), touch) != touching_.end()) return false;
+            touching_.push_back(touch);
+            return true;
+        }
+
+        // Returns true if that was the last pair against the same body.
+        bool releaseTouch(const Touch& touch) {
+            return std::erase(touching_, touch) > 0 && !touches(touch.actor);
         }
 
         void detach() {
@@ -233,13 +236,9 @@ namespace threepp {
 
         // Called from inside fetchResults(), once per reported pair per substep.
         void accumulate(const ContactEvent& e) {
-            if (e.touchFound) {
-                acquireTouch(e.other);
-                pendingBegan_ = true;
-            }
-            if (e.touchLost) {
-                if (releaseTouch(e.other, /*all*/ false)) pendingEnded_ = true;
-            }
+            const Touch touch{e.other, e.selfShape, e.otherShape};
+            if (e.touchFound && acquireTouch(touch)) pendingBegan_ = true;
+            if (e.touchLost && releaseTouch(touch)) pendingEnded_ = true;
 
             for (::physx::PxU32 i = 0; i < e.pointCount; ++i) {
                 const auto& p = e.points[i];

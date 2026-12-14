@@ -17,9 +17,11 @@
 
 #include "pugixml.hpp"
 #include "threepp/loaders/ModelLoader.hpp"
+#include "threepp/loaders/UriText.hpp"
 #include "threepp/loaders/xacro/Expand.hpp"
 #include "threepp/loaders/xacro/PackageResolver.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include "threepp/utils/Log.hpp"
@@ -97,11 +99,15 @@ namespace {
         return Robot::JointType::Fixed;
     }
 
+    // Of lower and upper, the one that is not given is 0. A continuous joint has
+    // no limits, whatever its <limit> says.
     std::optional<Robot::JointRange> getRange(const pugi::xml_node& node) {
         const auto limit = node.child("limit");
-        if (!limit || !limit.attribute("lower") || !limit.attribute("upper")) return {};
-        const auto min = utils::parseFloat(limit.attribute("lower").value());
-        const auto max = utils::parseFloat(limit.attribute("upper").value());
+        if (!limit.attribute("lower") && !limit.attribute("upper")) return {};
+        if (std::string_view(node.attribute("type").value()) == "continuous") return {};
+        const auto min = utils::parseFloat(limit.attribute("lower").as_string("0"));
+        const auto max = utils::parseFloat(limit.attribute("upper").as_string("0"));
+        if (min > max) return {};
         return Robot::JointRange{
                 .min = min,
                 .max = max};
@@ -184,42 +190,62 @@ namespace {
         return {};
     }
 
+    void warn(std::vector<std::string>& diagnostics, const std::string& text) {
+
+        const auto line = "[URDFLoader] warning: " + text;
+        if (std::ranges::find(diagnostics, line) != diagnostics.end()) return;// one mesh, many links
+
+        THREEPP_LOG(kLog, Warn) << text;
+        diagnostics.push_back(line);
+    }
+
     // package://pkg/rel, resolved by the same PackageResolver $(find pkg) uses, with the
-    // basePath-relative and walk-up attempts kept as fallbacks.
+    // basePath-relative and walk-up attempts kept as fallbacks. Empty, with a warning,
+    // when there is no such file.
     std::filesystem::path getModelPath(xacro::PackageResolver* packages,
-                                       const std::filesystem::path& basePath, std::string_view fileName) {
+                                       const std::filesystem::path& basePath, std::string_view fileName,
+                                       std::vector<std::string>& diagnostics) {
+        if (detail::isFileUri(std::string(fileName))) {
+            return detail::pathFromFileUri(std::string(fileName));
+        }
         if (!fileName.starts_with("package://")) {
             return basePath / fileName;
         }
 
         const std::string uri(fileName.substr(10));
         const auto relative = std::filesystem::path(uri);
+        std::string why = "there is no such file";
 
         if (packages) {
             const auto slash = uri.find('/');
             const std::string package = uri.substr(0, slash);
             const std::filesystem::path tail =
                     slash == std::string::npos ? std::filesystem::path{} : std::filesystem::path(uri.substr(slash + 1));
-            if (const auto dir = packages->resolve(package, basePath)) {
+            std::vector<std::string> tried;
+            if (const auto dir = packages->resolve(package, basePath, &tried)) {
                 if (auto p = *dir / tail; exists(p)) return p;
+            } else {
+                why = "cannot find package '" + package + "'; tried:";
+                for (const auto& t : tried) why += "\n  " + t;
             }
         }
 
         if (auto p = basePath / relative; exists(p)) return p;
 
-        const auto pkgRoot = findPackageRoot(basePath);
-        if (pkgRoot.empty()) return {};
+        if (const auto pkgRoot = findPackageRoot(basePath); !pkgRoot.empty()) {
+            if (auto p = pkgRoot / relative; exists(p)) return p;
+            if (auto p = pkgRoot.parent_path() / relative; exists(p)) return p;
+        }
 
-        if (auto p = pkgRoot / relative; exists(p)) return p;
-        if (auto p = pkgRoot.parent_path() / relative; exists(p)) return p;
-
+        warn(diagnostics, "the mesh '" + std::string(fileName) + "' is left out: " + why);
         return {};
     }
 
     std::shared_ptr<Object3D> parseGeometryNode(xacro::PackageResolver* packages, const std::filesystem::path& path,
-                                                Loader<Group>* loader, const pugi::xml_node& geometry) {
+                                                Loader<Group>* loader, const pugi::xml_node& geometry,
+                                                std::vector<std::string>& diagnostics) {
         if (const auto mesh = geometry.child("mesh")) {
-            const auto fileName = getModelPath(packages, path.parent_path(), mesh.attribute("filename").value());
+            const auto fileName = getModelPath(packages, path.parent_path(), mesh.attribute("filename").value(), diagnostics);
             if (fileName.empty()) {
                 return nullptr;
             }
@@ -280,7 +306,8 @@ namespace {
     // a capsule, mesh approximated by its bounding box (articulation links take primitive shapes).
     URDFArticulationDesc::Collision parseCollisionShape(xacro::PackageResolver* packages,
                                                         const pugi::xml_node& collisionNode,
-                                                        const std::filesystem::path& path, Loader<Group>* loader) {
+                                                        const std::filesystem::path& path, Loader<Group>* loader,
+                                                        std::vector<std::string>& diagnostics) {
         using Coll = URDFArticulationDesc::Collision;
         Coll c;
         if (!collisionNode) return c;
@@ -313,7 +340,7 @@ namespace {
             return c;
         }
         if (const auto mesh = geometry.child("mesh")) {// trimesh -> ONE convex hull
-            const auto fileName = getModelPath(packages, path.parent_path(), mesh.attribute("filename").value());
+            const auto fileName = getModelPath(packages, path.parent_path(), mesh.attribute("filename").value(), diagnostics);
             if (!fileName.empty() && loader) {
                 if (auto obj = loader->load(fileName)) {
                     if (const auto scale = mesh.attribute("scale")) {
@@ -377,7 +404,8 @@ namespace {
     // The link's first <visual> as a link-frame subtree (origin-positioned Group + geometry), for the
     // articulation builder to parent under the collider so the robot renders as its real meshes.
     std::shared_ptr<Object3D> parseFirstVisual(xacro::PackageResolver* packages, const pugi::xml_node& linkNode,
-                                               const std::filesystem::path& path, Loader<Group>* loader) {
+                                               const std::filesystem::path& path, Loader<Group>* loader,
+                                               std::vector<std::string>& diagnostics) {
         const auto visual = linkNode.child("visual");
         if (!visual) return nullptr;
         auto group = Group::create();
@@ -385,7 +413,7 @@ namespace {
             group->position.copy(parseTupleString(origin.attribute("xyz").value()));
             applyRotation(group, parseTupleString(origin.attribute("rpy").value()));
         }
-        if (auto obj = parseGeometryNode(packages, path, loader, visual.child("geometry"))) {
+        if (auto obj = parseGeometryNode(packages, path, loader, visual.child("geometry"), diagnostics)) {
             if (const auto material = visual.child("material"); material && material.child("color")) {
                 const auto mtl = getMaterial(material);
                 obj->traverseType<Mesh>([mtl](Mesh& mesh) { mesh.setMaterial(mtl); });
@@ -409,12 +437,9 @@ namespace {
         const auto count = std::distance(nodes.begin(), nodes.end());
         if (count < 2) return;
 
-        const std::string text =
-                "link '" + name + "' has " + std::to_string(count) + " <" + tag +
-                "> elements; the articulation uses the first and ignores " + std::to_string(count - 1) +
-                " (" + model + ")";
-        THREEPP_LOG(kLog, Warn) << text;
-        diagnostics.push_back("[URDFLoader] warning: " + text);
+        warn(diagnostics, "link '" + name + "' has " + std::to_string(count) + " <" + tag +
+                                  "> elements; the articulation uses the first and ignores " + std::to_string(count - 1) +
+                                  " (" + model + ")");
     }
 
     // Walk the URDF link/joint tree (root first) into a flat articulation description.
@@ -476,7 +501,7 @@ namespace {
                 L.jointOrigin = originMatrix(joint);
             }
             warnExtraElements(diagnostics, linkNode, name, "collision", "one collider per link");
-            L.collision = parseCollisionShape(packages, linkNode.child("collision"), path, loader);
+            L.collision = parseCollisionShape(packages, linkNode.child("collision"), path, loader, diagnostics);
             if (const auto m = parseInertialMass(linkNode)) {
                 L.hasMass = true;
                 L.mass = *m;
@@ -485,7 +510,7 @@ namespace {
             // asked for no visual subtree at all, so reporting the ones it "ignored" is noise.
             if (loadVisuals) {
                 warnExtraElements(diagnostics, linkNode, name, "visual", "one visual subtree per link");
-                L.visual = parseFirstVisual(packages, linkNode, path, loader);
+                L.visual = parseFirstVisual(packages, linkNode, path, loader, diagnostics);
             }
             const int myIdx = static_cast<int>(desc.links.size());
             desc.links.push_back(std::move(L));
@@ -595,10 +620,10 @@ struct URDFLoader::Impl {
         if (xacro::needsProcessing(doc)) {
             pugi::xml_document processed;
             if (!expandXacro(doc, baseDir / "(string)", processed, urdf)) return nullptr;
-            return loadFromXml(processed, baseDir);
+            return loadFromXml(processed, baseDir / "(string)");
         }
 
-        return loadFromXml(doc, baseDir);
+        return loadFromXml(doc, baseDir / "(string)");
     }
 
     URDFArticulationDesc parseArticulation(const std::filesystem::path& path, bool loadVisuals = true) {
@@ -655,7 +680,7 @@ struct URDFLoader::Impl {
                     applyRotation(group, parseTupleString(origin.attribute("rpy").value()));
                 }
 
-                if (auto visualObject = parseGeometryNode(&packages, path, &cachingLoader, visual.child("geometry"))) {
+                if (auto visualObject = parseGeometryNode(&packages, path, &cachingLoader, visual.child("geometry"), diagnostics)) {
                     group->add(visualObject);
                 }
 
@@ -686,7 +711,7 @@ struct URDFLoader::Impl {
                 material->wireframe = true;
                 material->color = Color::white;
 
-                if (auto colliderObject = parseGeometryNode(&packages, path, &cachingLoader, collider.child("geometry"))) {
+                if (auto colliderObject = parseGeometryNode(&packages, path, &cachingLoader, collider.child("geometry"), diagnostics)) {
                     group->add(colliderObject);
 
                     colliderObject->traverseType<Mesh>([material](Mesh& mesh) {

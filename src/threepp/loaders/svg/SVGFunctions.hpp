@@ -535,6 +535,9 @@ namespace threepp::svg {
             }
         }
 
+        // No height, or coordinates too large to compare: such a path surrounds nothing.
+        if (baseIntersections.empty()) return AHole{simplePath.identifier, false, simplePath.identifier};
+
         const auto firstXOfPath = baseIntersections[0].point.x;
 
         // build up the path hierarchy
@@ -786,8 +789,9 @@ namespace threepp::svg {
         curve.yRadius = 1.f / rt2sqrt;
         curve.aRotation = std::atan2(ed.sn, ed.cs);
 
-        const auto isFullEllipse =
-                std::fmod((curve.aEndAngle - curve.aStartAngle), (2 * math::PI)) < std::numeric_limits<float>::epsilon();
+        // The end angle is the smaller one in an arc that is swept clockwise.
+        const auto sweep = std::abs(curve.aEndAngle - curve.aStartAngle);
+        const auto isFullEllipse = sweep < std::numeric_limits<float>::epsilon() || sweep > 2 * math::PI - 1e-5f;
 
         // Do not touch angles of a full ellipse because after transformation they
         // would converge to a sinle value effectively removing the whole curve
@@ -825,7 +829,7 @@ namespace threepp::svg {
 
     inline void transfEllipseNoSkew(EllipseCurve& curve, const Matrix3& m) {
 
-        // Faster shortcut if no skew is applied
+        // Faster shortcut for a transform that keeps the ellipse's axes at right angles
         // (e.g, a euclidean transform of a group containing the ellipse)
 
         const auto sx = getTransformScaleX(m);
@@ -846,7 +850,8 @@ namespace threepp::svg {
                         ? std::atan2(m.elements[1], m.elements[0])
                         : std::atan2(-m.elements[3], m.elements[4]);
 
-        curve.aRotation += theta;
+        // A mirror turns the ellipse's own rotation the other way.
+        curve.aRotation = isTransformFlipped(m) ? theta - curve.aRotation : curve.aRotation + theta;
 
         if (isTransformFlipped(m)) {
 
@@ -854,6 +859,19 @@ namespace threepp::svg {
             curve.aEndAngle *= -1;
             curve.aClockwise = !curve.aClockwise;
         }
+    }
+
+    // Whether m keeps the axes of `curve` at right angles. A scale that differs between
+    // x and y keeps only those of an ellipse that lies along x and y. A scale of 0 leaves
+    // a line or a point, which has no axes to keep.
+    inline bool keepsEllipseAxes(const EllipseCurve& curve, const Matrix3& m) {
+
+        if (isTransformSkewed(m)) return false;
+
+        const auto sx = getTransformScaleX(m);
+        const auto sy = getTransformScaleY(m);
+
+        return curve.aRotation == 0 || sx == 0 || sy == 0 || std::abs(sx - sy) <= 1e-6f * std::max(sx, sy);
     }
 
     inline void transformPath(ShapePath& path, const Matrix3& m) {
@@ -904,13 +922,13 @@ namespace threepp::svg {
 
                     // Transform ellipse shape parameters
 
-                    if (isTransformSkewed(m)) {
+                    if (keepsEllipseAxes(*ellipseCurve, m)) {
 
-                        transfEllipseGeneric(*ellipseCurve, m);
+                        transfEllipseNoSkew(*ellipseCurve, m);
 
                     } else {
 
-                        transfEllipseNoSkew(*ellipseCurve, m);
+                        transfEllipseGeneric(*ellipseCurve, m);
                     }
                 }
             }

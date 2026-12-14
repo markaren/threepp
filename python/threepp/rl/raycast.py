@@ -99,9 +99,28 @@ def _compile():
 # --------------------------------------------------------------------------- #
 #  Collecting the static geometry a build_world closure creates
 # --------------------------------------------------------------------------- #
+def _field_mesh(heights, cell, origin, up_axis):
+    """The surface of a static height field as a Mesh, each cell cut along the diagonal PhysX cuts it."""
+    h = np.asarray(heights, np.float32)
+    h = np.where(np.isfinite(h), h, h[np.isfinite(h)].min())         # as the collider has it
+    row, col = np.indices(h.shape)
+    q = np.arange(h.size).reshape(h.shape)
+    v00, v01, v10, v11 = q[:-1, :-1], q[:-1, 1:], q[1:, :-1], q[1:, 1:]
+    if up_axis in ("y", "Y"):
+        p = np.stack([origin.x + col * cell, origin.y + h, origin.z + row * cell], axis=-1)
+        f = np.stack([v00, v10, v01, v01, v10, v11], axis=-1)
+    else:
+        p = np.stack([origin.x + col * cell, origin.y + row * cell, origin.z + h], axis=-1)
+        f = np.stack([v00, v01, v11, v00, v11, v10], axis=-1)
+    g = tp.BufferGeometry()
+    g.set_attribute("position", np.ascontiguousarray(p.reshape(-1, 3), np.float32))
+    g.set_index(np.ascontiguousarray(f.reshape(-1), np.uint32))
+    return tp.Mesh(g, tp.MeshBasicMaterial())
+
+
 class CollectedWorld:
     """A PhysxWorld stand-in that forwards every call and keeps a reference to each Mesh
-    passed to an `add*` method.
+    passed to an `add*` method, and a Mesh of each static height field.
 
     A `build_world` closure drops its meshes on the floor the moment it returns -- PhysX has
     cooked them and no longer needs the threepp objects. Wrapping the world is how the scan
@@ -127,6 +146,11 @@ class CollectedWorld:
             return attr(obj, *args, **kwargs)
         return record
 
+    def add_static_heightfield(self, heights, cell, origin, thickness=0.5, up_axis="z"):
+        body = self._world.add_static_heightfield(heights, cell, origin, thickness=thickness, up_axis=up_axis)
+        self.meshes.append(_field_mesh(heights, cell, origin, up_axis))
+        return body
+
     @property
     def world(self):
         """The wrapped PhysxWorld, for the calls that must see the real thing."""
@@ -138,8 +162,9 @@ def object_soup(objects):
     soup -> (verts [V,3] float32, faces [F,3] int32).
 
     Non-indexed geometry -- a `set_from_points` soup, as the heightfield env builds -- is
-    taken as consecutive triples. Anything without a position attribute is skipped, so
-    handing this a whole scene root is safe.
+    taken as consecutive triples. An InstancedMesh gives its triangles once per instance.
+    Anything without a position attribute is skipped, so handing this a whole scene root is
+    safe.
     """
     verts, faces, base = [], [], 0
     for root in objects:
@@ -156,9 +181,12 @@ def object_soup(objects):
             f = (np.arange(len(p), dtype=np.int32).reshape(-1, 3) if idx is None
                  else idx.astype(np.int32).reshape(-1, 3))
             m = o.matrix_world.to_numpy()
-            verts.append(p @ m[:3, :3].T + m[:3, 3])
-            faces.append(f + base)
-            base += len(p)
+            places = ([m @ o.get_matrix_at(i).to_numpy() for i in range(o.count)]
+                      if isinstance(o, tp.InstancedMesh) else [m])
+            for m in places:
+                verts.append(p @ m[:3, :3].T + m[:3, 3])
+                faces.append(f + base)
+                base += len(p)
     if not verts:
         raise ValueError("object_soup: no triangles found (no Mesh with a position attribute)")
     return (np.concatenate(verts).astype(np.float32),
@@ -199,15 +227,20 @@ class TerrainRays:
         verts = np.ascontiguousarray(verts, dtype=np.float32)
         faces = np.ascontiguousarray(faces, dtype=np.int32)
         self.n_tris = len(faces)
-        axis = "xyz".index(up)
-        lo, hi = float(verts[:, axis].min()), float(verts[:, axis].max())
-        self.h0 = float(hi + 1.0) if h0 is None else float(h0)
-        self.far = float((self.h0 - lo) + 1.0) if far is None else float(far)
+        self._axis = "xyz".index(up)
+        self._given = h0, far
+        self._span(float(verts[:, self._axis].min()), float(verts[:, self._axis].max()))
 
         self._points = wp.array(verts, dtype=wp.vec3, device=self._wp_device)
         self.mesh = wp.Mesh(points=self._points,
                             indices=wp.array(faces.reshape(-1), dtype=wp.int32,
                                              device=self._wp_device))
+
+    def _span(self, lo, hi):
+        """Where the rays start and how far they run over terrain between the heights `lo` and `hi`."""
+        h0, far = self._given
+        self.h0 = float(hi + 1.0) if h0 is None else float(h0)
+        self.far = float((self.h0 - lo) + 1.0) if far is None else float(far)
 
     def _stream(self):
         """torch's current stream as a Warp stream, so every launch is ordered with the torch work around it
@@ -230,7 +263,8 @@ class TerrainRays:
         """Ground height under each (a, b) -- (x, y) for up='z', (x, z) for up='y'.
 
         `a` and `b` are torch tensors of any matching shape; the result has that shape.
-        Points with no surface within `far` below the ray origin get `miss`.
+        Points with no surface within `far` below the ray origin get `miss`. Another `h0` alone
+        moves the rays' start and leaves their end where it was.
 
         The result is a FRESH tensor unless `out` is given. An earlier version handed back a view
         of one reused buffer, which silently aliased the moment a caller held two results at once
@@ -249,11 +283,11 @@ class TerrainRays:
             raise ValueError(f"heights: out has {out.numel()} elements, need {n}")
         else:
             out = out.reshape(-1)
+        start = self.h0 if h0 is None else float(h0)
         wp.launch(self._cast, dim=n,
                   inputs=[self.mesh.id, wp.from_torch(af), wp.from_torch(bf),
-                          self._ax, self._bx, self._up,
-                          self.h0 if h0 is None else float(h0),
-                          self.far if far is None else float(far),
+                          self._ax, self._bx, self._up, start,
+                          self.far + (start - self.h0) if far is None else float(far),
                           self.miss if miss is None else float(miss)],
                   outputs=[wp.from_torch(out)], device=self._wp_device, stream=self._stream())
         return out.view(a.shape)
@@ -295,12 +329,15 @@ class TerrainRays:
     def refit(self, verts):
         """Update the vertex positions in place and refit the BVH -- for terrain that moves
         between episodes. Cheaper than a rebuild, but only valid while the topology and the
-        vertex count are unchanged."""
+        vertex count are unchanged. The rays' start and reach follow the new heights, unless the
+        constructor was given them; a captured CUDA graph keeps those of its capture."""
         v = torch.as_tensor(verts, device=self.device, dtype=torch.float32).contiguous()
         if v.numel() != self._points.size * 3:
             raise ValueError(f"refit: expected {self._points.size} vertices, got {v.numel() // 3}")
         self._wp.copy(self._points, self._wp.from_torch(v.view(-1, 3), dtype=self._wp.vec3))
         self.mesh.refit()
+        if None in self._given:
+            self._span(*torch.stack(torch.aminmax(v.view(-1, 3)[:, self._axis])).tolist())
 
     def __repr__(self):
         return (f"TerrainRays({self.n_tris} tris, up={self.up!r}, "

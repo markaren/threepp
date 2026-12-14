@@ -17,8 +17,8 @@ namespace {
 
     constexpr float kSmall = 0.72f, kUp = 0.38f, kDown = -0.17f;
 
-    // Parts text into what stands on the line, above it and below it. Superscript
-    // digits that a font may not have are written as raised ones.
+    // Parts text into what stands on the line, above it and below it. Superscript and
+    // subscript digits that a font may not have are written as raised and lowered ones.
     std::vector<Run> runs(std::string_view text) {
 
         std::vector<Run> out;
@@ -42,14 +42,16 @@ namespace {
             const size_t here = pos;
             const char32_t ch = ui::nextCodePoint(text, pos);
             std::string_view plain;
-            if (ch == 0x2070 || (ch >= 0x2074 && ch <= 0x2079)) plain = std::string_view("0123456789").substr(ch - 0x2070, 1);
+            const bool low = ch >= 0x2080 && ch <= 0x208b;
+            if (ch >= 0x2080 && ch <= 0x2089) plain = std::string_view("0123456789").substr(ch - 0x2080, 1);
+            else if (ch == 0x2070 || (ch >= 0x2074 && ch <= 0x2079)) plain = std::string_view("0123456789").substr(ch - 0x2070, 1);
             else if (ch == 0x00b9) plain = "1";
             else if (ch == 0x00b2) plain = "2";
             else if (ch == 0x00b3) plain = "3";
-            else if (ch == 0x207b) plain = "\xE2\x88\x92";
+            else if (ch == 0x207b || ch == 0x208b) plain = "\xE2\x88\x92";
             if (!plain.empty()) {
                 put(text.substr(from, here - from), 0.f, 1.f);
-                put(plain, kUp, kSmall);
+                put(plain, low ? kDown : kUp, kSmall);
                 from = pos;
             }
         }

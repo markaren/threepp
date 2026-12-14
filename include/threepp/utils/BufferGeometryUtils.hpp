@@ -11,10 +11,16 @@ namespace threepp {
 
     class Object3D;
 
+    // One geometry of all of them, morph targets included. They must have the same
+    // attributes and the same number of morph targets, and all or none an index;
+    // otherwise, or with a null among them, the result is null and a warning says why.
     std::shared_ptr<BufferGeometry> mergeBufferGeometries(const std::vector<BufferGeometry*>& geometries, bool useGroups = false);
 
     std::shared_ptr<BufferGeometry> mergeBufferGeometries(const std::vector<std::shared_ptr<BufferGeometry>>& geometries, bool useGroups = false);
 
+    // Makes one vertex of those that agree in every attribute and morph target, each
+    // value rounded to a multiple of `tolerance`. Values closer than a tenth of it
+    // always agree.
     std::shared_ptr<BufferGeometry> mergeVertices(const BufferGeometry& geometry, float tolerance = 1e-4f);
 
     std::shared_ptr<BufferGeometry> simplifyGeometry(const BufferGeometry& geometry, float ratio, float error = 1e-2f);

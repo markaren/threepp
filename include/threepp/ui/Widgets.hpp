@@ -61,6 +61,7 @@ namespace threepp::ui {
         Checkbox& bind(Binding<bool> value);
         Checkbox& onChange(std::function<void(bool)> handler);
         Element& setText(std::string text) override;
+        void clear() override {}// its parts stay
 
         void handle(InputEvent& event) override;
         void update(float dt) override;
@@ -92,23 +93,31 @@ namespace threepp::ui {
         [[nodiscard]] float min() const { return min_; }
         [[nodiscard]] float max() const { return max_; }
         [[nodiscard]] float step() const { return step_; }
+        // The number next to it in a Panel follows.
         void setRange(float min, float max, float step = 0.f);
         Slider& bind(float& variable) { return bind(Binding(variable)); }
         Slider& bind(Binding<float> value);
         Slider& onChange(std::function<void(float)> handler);
         // As if the user had: snaps to the step, writes the variable, tells the handlers.
         void choose(float value);
+        void clear() override {}// its parts stay
 
         void handle(InputEvent& event) override;
         void update(float dt) override;
 
     private:
+        friend class Fields;// which puts a number next to it
+
         float min_, max_, step_, value_;
         Binding<float> bound_;
         Element* fill_;
         Element* thumb_;
+        std::function<void()> ranged_;// tells that number
 
         void show();
+        // Goes to the place nearest to `value`, and tells. It begins an edit, unless it is
+        // part of one that has.
+        void take(float value, bool begins);
     };
 
     // One line of text to type in. Type "input".
@@ -126,13 +135,16 @@ namespace threepp::ui {
         Size measure(float maxWidth) override;
         void paint(Painter& painter, const Rect& content) override;
         void handle(InputEvent& event) override;
+        void update(float dt) override;
 
     protected:
+        void edited() override { typed_ = true; }
         [[nodiscard]] size_t indexAt(const Vector2& position) const override;
 
     private:
         std::function<void(const std::string&)> submit_;
-        std::string before_;// when the keyboard came: Escape goes back to it
+        std::string before_;// what was there before the typing: Escape goes back to it
+        bool typed_{false};
         float scrollX_{0.f};
 
         [[nodiscard]] float xOf(size_t index) const;
@@ -141,7 +153,8 @@ namespace threepp::ui {
     };
 
     // A number: dragged sideways to change it (with Shift ten times as fast, with Alt a
-    // tenth), clicked to type it, or stepped with the arrow keys.
+    // tenth), clicked to type it, or stepped with the arrow keys. One typed beyond its range
+    // becomes the end of that, at Enter or when the field is left.
     class NumberField: public TextField {
 
     public:
@@ -166,16 +179,20 @@ namespace threepp::ui {
         void edited() override;
 
     private:
+        friend class Fields;
+
         double value_, step_;
         double min_{-std::numeric_limits<double>::infinity()}, max_{std::numeric_limits<double>::infinity()};
         int decimals_;
         Binding<double> number_;
         std::optional<double> speed_;
         bool fresh_{false}; // the press that comes now has brought the keyboard
+        bool typing_{false};// the text is the user's, from when the keyboard comes until Enter
         bool armed_{false}, dragging_{false};
         float pressedAt_{0.f};
         double dragged_{0.0};
-        double valueBefore_{0.0};// when the keyboard came, for Escape
+        std::optional<double> before_;// the first change since the keyboard came, for Escape
+        std::optional<double> beyond_;// typed, and out of range
 
         void show();
         void choose(double value);
@@ -194,6 +211,7 @@ namespace threepp::ui {
         VectorField& onChange(std::function<void(const Vector3&)> handler);
         // 0, 1, 2: to give it a range, say.
         [[nodiscard]] NumberField& field(int axis) const { return *fields_[axis]; }
+        void clear() override {}// its parts stay
 
         void update(float dt) override;
 
@@ -267,6 +285,7 @@ namespace threepp::ui {
         void setValue(float value);
         // Shown, never written.
         Progress& bind(std::function<float()> value);
+        void clear() override {}// its parts stay
         void update(float dt) override;
 
     private:
@@ -342,7 +361,7 @@ namespace threepp::ui {
         void paint(Painter& painter, const Rect& content) override;
 
     private:
-        size_t capacity_;
+        size_t capacity_, across_;// how many it keeps, and how many its width has room for
         std::vector<float> values_;
         bool fixed_{false};
         float min_{0.f}, max_{1.f};
@@ -404,6 +423,11 @@ namespace threepp::ui {
 
         // Where the rows go.
         [[nodiscard]] virtual Element& body() { return *this; }
+        // Takes the rows away; the title stays.
+        void clear() override;
+
+    private:
+        static std::shared_ptr<Element> withNumber(const std::shared_ptr<Slider>& slider);
     };
 
     // A box with a title. On the root it floats at the top left until the style
@@ -462,6 +486,8 @@ namespace threepp::ui {
         // whether the page goes: not yet, if there is something to ask first.
         Fields& addPage(const std::string& name, std::function<bool()> onClose);
         void removePage(const Element& page);
+        // Takes all pages away.
+        void clear() override;
         void setPageName(const Element& page, const std::string& name);
         [[nodiscard]] int indexOf(const Element& page) const;
         [[nodiscard]] int count() const;

@@ -90,7 +90,15 @@ namespace threepp {
         Quaternion& setFromUnitVectors(const Vector3& vFrom, const Vector3& vTo);
 
         [[nodiscard]] float angleTo(const Quaternion& q) const {
-            return 2 * std::acos(std::abs(std::clamp(this->dot(q), -1.0f, 1.0f)));
+            // From the lengths of the difference and the sum, which hold small
+            // angles where the cosine is 1 to the last digit.
+            const float s = this->dot(q) < 0 ? -1.f : 1.f;
+
+            const float dx = x - s * q.x, dy = y - s * q.y, dz = z - s * q.z, dw = w - s * q.w;
+            const float ax = x + s * q.x, ay = y + s * q.y, az = z + s * q.z, aw = w + s * q.w;
+
+            return 4 * std::atan2(std::sqrt(dx * dx + dy * dy + dz * dz + dw * dw),
+                                  std::sqrt(ax * ax + ay * ay + az * az + aw * aw));
         }
 
         Quaternion& rotateTowards(const Quaternion& q, float step);

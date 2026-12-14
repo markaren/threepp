@@ -7,7 +7,9 @@
 #include "threepp/constants.hpp"
 #include "threepp/core/BufferAttribute.hpp"
 #include "threepp/core/BufferGeometry.hpp"
+#include "threepp/loaders/NumberText.hpp"
 #include "threepp/loaders/TextureLoader.hpp"
+#include "threepp/loaders/UriText.hpp"
 #include "threepp/materials/MeshPhongMaterial.hpp"
 #include "threepp/math/Color.hpp"
 #include "threepp/math/MathUtils.hpp"
@@ -31,6 +33,7 @@
 #include <cstdlib>
 #include <functional>
 #include "threepp/utils/Log.hpp"
+#include <optional>
 #include <sstream>
 #include <unordered_map>
 
@@ -45,11 +48,12 @@ namespace {
     // Bulk parsers for whitespace-separated numeric XML arrays. COLLADA files
     // carry arrays with hundreds of thousands of entries, so these avoid the
     // istringstream-per-array overhead. reserveHint typically comes from the
-    // element's count attribute; 0 means unknown.
+    // element's count attribute; 0 means unknown. A number takes two characters
+    // of the text or more, which bounds what a damaged count reserves.
 
     std::vector<float> parseFloatArray(const std::string& text, size_t reserveHint = 0) {
         std::vector<float> result;
-        result.reserve(reserveHint);
+        result.reserve(std::min(reserveHint, text.size() / 2 + 1));
         const char* p = text.c_str();
         const char* const end = p + text.size();
         while (p != end) {
@@ -75,15 +79,18 @@ namespace {
                 continue;
             }
 #endif
-            // skip malformed token
+            const char* const token = p;
             while (p != end && !std::isspace(static_cast<unsigned char>(*p))) ++p;
+            // a number out of a float's range keeps its place; a malformed token is skipped
+            float number{};
+            if (detail::parseNumber({token, static_cast<size_t>(p - token)}, number)) result.push_back(number);
         }
         return result;
     }
 
     std::vector<int> parseIntArray(const std::string& text, size_t reserveHint = 0) {
         std::vector<int> result;
-        result.reserve(reserveHint);
+        result.reserve(std::min(reserveHint, text.size() / 2 + 1));
         const char* p = text.c_str();
         const char* const end = p + text.size();
         while (p != end) {
@@ -130,12 +137,18 @@ namespace {
         int maxOffset{0};
     };
 
+    // Where an input's index lies in the tuple of one corner. Bounded, because a
+    // damaged file may give any number.
+    int inputOffset(const pugi::xml_node& input) {
+        return std::clamp(input.attribute("offset").as_int(0), 0, 255);
+    }
+
     struct GeometryData {
         std::string id;
         std::string name;// name attribute; falls back to id when absent
         std::unordered_map<std::string, Source> sources;
-        // <vertices id="..."> maps to a source id (POSITION semantic)
-        std::unordered_map<std::string, std::string> verticesMap;
+        // the inputs of each <vertices id="...">
+        std::unordered_map<std::string, std::vector<Input>> vertices;
         std::vector<Primitive> primitives;
     };
 
@@ -157,14 +170,16 @@ namespace {
     }
 
     Color parseColorNode(const pugi::xml_node& node) {
-        const std::string text = node.child_value();
-        auto parts = utils::split(text, ' ');
+        const auto parts = parseFloatArray(node.child_value());
         if (parts.size() >= 3) {
-            return Color(utils::parseFloat(parts[0]),
-                         utils::parseFloat(parts[1]),
-                         utils::parseFloat(parts[2]));
+            return Color(parts[0], parts[1], parts[2]);
         }
         return Color(1.f, 1.f, 1.f);
+    }
+
+    float parseFloatNode(const pugi::xml_node& node, float fallback) {
+        const auto parts = parseFloatArray(node.child_value());
+        return parts.empty() ? fallback : parts[0];
     }
 
     void parseSources(const pugi::xml_node& meshNode, GeometryData& geo) {
@@ -186,29 +201,23 @@ namespace {
         }
     }
 
-    void parseVertices(const pugi::xml_node& meshNode, GeometryData& geo) {
-        for (const auto& verts : meshNode.children("vertices")) {
-            const std::string id = verts.attribute("id").value();
-            for (const auto& input : verts.children("input")) {
-                const std::string semantic = input.attribute("semantic").value();
-                if (semantic == "POSITION") {
-                    geo.verticesMap[id] = stripHash(input.attribute("source").value());
-                }
-            }
-        }
-    }
-
     std::vector<Input> parseInputs(const pugi::xml_node& prim) {
         std::vector<Input> inputs;
         for (const auto& inp : prim.children("input")) {
             Input i;
             i.semantic = inp.attribute("semantic").value();
             i.source = stripHash(inp.attribute("source").value());
-            i.offset = inp.attribute("offset").as_int(0);
+            i.offset = inputOffset(inp);
             i.set = inp.attribute("set").as_int(0);
             inputs.push_back(i);
         }
         return inputs;
+    }
+
+    void parseVertices(const pugi::xml_node& meshNode, GeometryData& geo) {
+        for (const auto& verts : meshNode.children("vertices")) {
+            geo.vertices[verts.attribute("id").value()] = parseInputs(verts);
+        }
     }
 
     int maxOffset(const std::vector<Input>& inputs) {
@@ -265,17 +274,8 @@ namespace {
         return geo;
     }
 
-    // Resolve the actual source id for a given input, accounting for <vertices> indirection
     const Source* resolveSource(const Input& input, const GeometryData& geo) {
-        std::string sourceId = input.source;
-
-        // If this is a VERTEX input, look up via vertices map
-        if (input.semantic == "VERTEX") {
-            auto it = geo.verticesMap.find(sourceId);
-            if (it != geo.verticesMap.end()) sourceId = it->second;
-        }
-
-        auto it = geo.sources.find(sourceId);
+        auto it = geo.sources.find(input.source);
         if (it == geo.sources.end()) return nullptr;
         return &it->second;
     }
@@ -304,7 +304,7 @@ namespace {
 
         size_t vCursor = 0;
         for (size_t vi = 0; vi < numVerts; ++vi) {
-            const int n = sd.vcount[vi];
+            const int n = std::max(0, sd.vcount[vi]);
 
             // Keep the 4 strongest influences via sorted insertion — no per-vertex
             // allocation or full sort.
@@ -363,15 +363,29 @@ namespace {
     std::shared_ptr<BufferGeometry> buildGeometry(const GeometryData& geo, const Primitive& prim,
                                                   const SkinData* skin = nullptr) {
         // Find inputs
-        const Input* posInput = nullptr;
-        const Input* normalInput = nullptr;
-        const Input* uvInput = nullptr;
+        std::optional<Input> posInput, normalInput, uvInput;
         for (const auto& inp : prim.inputs) {
-            if (inp.semantic == "VERTEX") posInput = &inp;
+            if (inp.semantic == "VERTEX") posInput = inp;
             else if (inp.semantic == "NORMAL")
-                normalInput = &inp;
+                normalInput = inp;
             else if (inp.semantic == "TEXCOORD" && inp.set == 0)
-                uvInput = &inp;
+                uvInput = inp;
+        }
+
+        // VERTEX stands for the inputs of a <vertices>, all indexed at its offset:
+        // the positions, and the normals and texture coordinates the primitive
+        // gives none of itself.
+        if (posInput) {
+            if (const auto it = geo.vertices.find(posInput->source); it != geo.vertices.end()) {
+                for (auto inp : it->second) {
+                    inp.offset = posInput->offset;
+                    if (inp.semantic == "POSITION") posInput = inp;
+                    else if (inp.semantic == "NORMAL" && !normalInput)
+                        normalInput = inp;
+                    else if (inp.semantic == "TEXCOORD" && inp.set == 0 && !uvInput)
+                        uvInput = inp;
+                }
+            }
         }
 
         const Source* posSource = posInput ? resolveSource(*posInput, geo) : nullptr;
@@ -397,8 +411,8 @@ namespace {
         // Copy `n` floats from an accessor position, zero-filling when the source
         // index is out of range (malformed input must not read out of bounds).
         auto fetch = [](const Source& src, int idx, float* out, int n) {
-            const size_t base = static_cast<size_t>(src.offset) + static_cast<size_t>(idx) * src.stride;
-            if (idx < 0 || base + n > src.data.size()) {
+            const long long base = src.offset + static_cast<long long>(idx) * src.stride;
+            if (idx < 0 || base < 0 || base + n > static_cast<long long>(src.data.size())) {
                 std::fill_n(out, n, 0.f);
                 return;
             }
@@ -586,15 +600,13 @@ namespace {
         // shininess
         auto shininessNode = shading.child("shininess");
         if (shininessNode) {
-            auto floatNode = shininessNode.child("float");
-            if (floatNode) effect.shininess = utils::parseFloat(floatNode.child_value());
+            effect.shininess = parseFloatNode(shininessNode.child("float"), effect.shininess);
         }
 
         // transparency
         auto transparencyNode = shading.child("transparency");
         if (transparencyNode) {
-            auto floatNode = transparencyNode.child("float");
-            if (floatNode) effect.transparency = utils::parseFloat(floatNode.child_value());
+            effect.transparency = parseFloatNode(transparencyNode.child("float"), effect.transparency);
         }
 
         return effect;
@@ -784,6 +796,16 @@ namespace {
         return result;
     }
 
+    // <init_from> is a URI. Some writers put a plain file name there, which may
+    // hold a '%' of its own, so a file of that very name comes first.
+    std::filesystem::path imagePath(const std::filesystem::path& baseDir, const std::string& uri) {
+        if (detail::isFileUri(uri)) return detail::pathFromFileUri(uri);
+
+        auto path = baseDir / utils::pathFromUtf8(uri);
+        std::error_code ec;
+        return std::filesystem::exists(path, ec) ? path : baseDir / utils::pathFromUtf8(detail::percentDecode(uri));
+    }
+
 }// namespace
 
 struct ColladaLoader::Impl {
@@ -888,7 +910,7 @@ struct ColladaLoader::Impl {
                 int maxOff = 0;
                 for (const auto& inp : vw.children("input")) {
                     const std::string sem = inp.attribute("semantic").value();
-                    const int off = inp.attribute("offset").as_int(0);
+                    const int off = inputOffset(inp);
                     maxOff = std::max(maxOff, off);
                     if (sem == "JOINT") sd.jointOffset = off;
                     else if (sem == "WEIGHT") {
@@ -932,9 +954,9 @@ struct ColladaLoader::Impl {
         std::unordered_map<std::string, std::filesystem::path> images;
         for (const auto& img : root.child("library_images").children("image")) {
             const std::string id = img.attribute("id").value();
-            const std::string filename = img.child_value("init_from");
-            if (!filename.empty()) {
-                images[id] = baseDir / filename;
+            const auto uri = utils::trim(img.child_value("init_from"));
+            if (!uri.empty()) {
+                images[id] = imagePath(baseDir, uri);
             }
         }
 
@@ -1012,12 +1034,26 @@ struct ColladaLoader::Impl {
         };
         std::vector<PendingSkin> pendingSkins;
 
+        // What an <instance_node> may name: any node of the document, most often
+        // one of <library_nodes>.
+        std::unordered_map<std::string, pugi::xml_node> nodeElements;
+        const std::function<void(const pugi::xml_node&)> indexNodes = [&](const pugi::xml_node& parent) {
+            for (const auto& child : parent.children("node")) {
+                nodeElements.emplace(child.attribute("id").value(), child);
+                indexNodes(child);
+            }
+        };
+        for (const auto& library : root.children("library_nodes")) indexNodes(library);
+        for (const auto& vs : visualScenes.children("visual_scene")) indexNodes(vs);
+        std::vector<pugi::xml_node> openNodes;// being parsed, outermost first
+
         // Helper: parse a node recursively
         std::function<void(const pugi::xml_node&, Object3D&)> parseNode;
         parseNode = [&](const pugi::xml_node& nodeXml, Object3D& parent) {
             const std::string nodeId = nodeXml.attribute("id").value();
             const std::string nodeSid = nodeXml.attribute("sid").value();
             const std::string nodeType = nodeXml.attribute("type").value();
+            openNodes.push_back(nodeXml);
 
             // JOINT nodes become Bones so that future SkinnedMesh support can
             // resolve them via Skeleton::getBoneByName. Other nodes are Groups.
@@ -1132,11 +1168,24 @@ struct ColladaLoader::Impl {
                 }
             }
 
+            for (const auto& instNode : nodeXml.children("instance_node")) {
+                const std::string url = instNode.attribute("url").value();
+                const auto it = nodeElements.find(stripHash(url));
+                if (it == nodeElements.end()) {
+                    THREEPP_LOG(kLog, Warn) << path.string() << ": the node '" << nodeName << "' instances '" << url
+                                            << "', which is not in the file";
+                    continue;
+                }
+                // a node inside itself would not end
+                if (std::ranges::find(openNodes, it->second) == openNodes.end()) parseNode(it->second, *group);
+            }
+
             // Recurse into child nodes
             for (const auto& child : nodeXml.children("node")) {
                 parseNode(child, *group);
             }
 
+            openNodes.pop_back();
             parent.add(group);
         };
 

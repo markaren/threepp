@@ -74,10 +74,10 @@ divided by the image size. COCO `area` is the visible pixel count.
 
 ### Unlit targets
 
-Under the Vulkan renderer `MeshBasicMaterial` is lit (on GL it is unlit, and the board
-below reads the same: white and black at full scale). `Board.mesh` uses a
-`MeshStandardMaterial` with black `color`, roughness 1, the pattern in `emissive_map` and
-emissive white. Measured with a dim hemisphere light: white squares >= 0.9, black <= 0.05
+`Board.mesh` uses a `MeshStandardMaterial` with black `color`, roughness 1, the pattern in
+`emissive_map` and emissive white, so it shows the pattern itself on both renderers. A light
+adds a little diffuse on top; a `MeshBasicMaterial`, which no light reaches, is the choice for
+a brightly lit scene of your own. Measured with a dim hemisphere light: white squares >= 0.9, black <= 0.05
 of full scale (`tests/test_vision_targets.py`).
 
 ## How a course uses it

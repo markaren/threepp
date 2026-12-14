@@ -60,7 +60,10 @@ def test_scene_override_material():
         del material
         assert type(scene.override_material) is make  # the scene holds it
         assert scene.override_material.name == make.__name__
+        # ... and what it hands back is as good as the one it was given
+        mesh = tp.Mesh(tp.BoxGeometry(), scene.override_material)
+        assert type(mesh.material) is make and mesh.material.name == make.__name__
     scene.override_material = None
     assert scene.override_material is None
-    with pytest.raises((TypeError, RuntimeError)):
+    with pytest.raises(TypeError, match="Material"):
         scene.override_material = "red"

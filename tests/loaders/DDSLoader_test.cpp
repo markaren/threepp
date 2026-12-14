@@ -37,6 +37,50 @@ namespace {
 
 }// namespace
 
+TEST_CASE("DDSLoader flips the rows inside the blocks of every S3TC and RGTC kind") {
+
+    using Bytes = std::vector<unsigned char>;
+
+    // The last 4 bytes of a colour block: one byte of 2-bit indices per pixel row.
+    const Bytes colour{0x11, 0x22, 0x33, 0x44, 0x00, 0x55, 0xAA, 0xFF};
+    const Bytes colourFlipped{0x11, 0x22, 0x33, 0x44, 0xFF, 0xAA, 0x55, 0x00};
+
+    // A BC4 block: two end points, then 12 bits (four 3-bit indices) per pixel row.
+    const auto bc4 = [](std::uint64_t row0, std::uint64_t row1, std::uint64_t row2, std::uint64_t row3) {
+        const std::uint64_t bits = row0 | row1 << 12 | row2 << 24 | row3 << 36;
+        Bytes block{200, 100};
+        for (int i = 0; i < 6; ++i) block.push_back(static_cast<unsigned char>(bits >> (8 * i)));
+        return block;
+    };
+    const Bytes alpha = bc4(01111, 02222, 03333, 04444);
+    const Bytes alphaFlipped = bc4(04444, 03333, 02222, 01111);
+
+    const auto join = [](Bytes a, const Bytes& b) {
+        a.insert(a.end(), b.begin(), b.end());
+        return a;
+    };
+
+    // A 4x4 image of one block, by FourCC or, through a DX10 header, by DXGI_FORMAT.
+    const auto load = [](const char* fourCC, std::uint32_t dxgi, const Bytes& block) {
+        auto data = craftDds(4, 4, 1, 0);
+        std::memcpy(data.data() + 84, fourCC, 4);
+        if (dxgi) {
+            data.resize(data.size() + 20);
+            std::memcpy(data.data() + 128, &dxgi, 4);
+        }
+        data.insert(data.end(), block.begin(), block.end());
+        const auto texture = DDSLoader().loadFromMemory(data, true);
+        return texture ? texture->image().data() : Bytes{};
+    };
+
+    CHECK(load("DX10", 71, colour) == colourFlipped);// BC1
+    CHECK(load("DX10", 72, colour) == colourFlipped);// BC1 sRGB
+    CHECK(load("DX10", 77, join(alpha, colour)) == join(alphaFlipped, colourFlipped));// BC3
+    CHECK(load("DX10", 78, join(alpha, colour)) == join(alphaFlipped, colourFlipped));// BC3 sRGB
+    for (const char* name : {"ATI1", "BC4U"}) CHECK(load(name, 0, alpha) == alphaFlipped);
+    for (const char* name : {"ATI2", "BC5U"}) CHECK(load(name, 0, join(alpha, alpha)) == join(alphaFlipped, alphaFlipped));
+}
+
 TEST_CASE("DDSLoader rejects dimensions whose mip size wraps 32-bit") {
 
     // 262144 x 262144 makes blocksX * blocksY * blockBytes wrap to 0 in 32-bit

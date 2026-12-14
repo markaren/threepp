@@ -45,6 +45,7 @@ Categories (`THREEPP_LOG=<category>:debug` shows a category's diagnostics):
 | `core.canvas` | the window, GLFW errors, the GL context |
 | `core.color` | unknown color names |
 | `core.controls` | orbit, trackball and transform controls |
+| `core.font` | characters a font has no glyph for |
 | `core.geometry` | bounding volumes, line distances, geometry merges |
 | `core.gl` | the GLAD loader |
 | `core.material` | material values that are not recognised |
@@ -74,6 +75,7 @@ Categories (`THREEPP_LOG=<category>:debug` shows a category's diagnostics):
 | `loader.urdf` | URDF and xacro: missing geometry loaders, duplicate link elements, xacro warnings and errors |
 | `loader.object` | the JSON scene loader and exporter: the messages `warnings()` also returns, files that do not open |
 | `loader.model` | `ModelLoader` and background loads (`AsyncGroup`) |
+| `ui` | the user interface: style properties and values it does not know, errors in markup, what it leaves out of an SVG |
 | `vulkan.validation` | validation layer errors and warnings, strict-validation verdicts |
 | `vulkan.device` | the GPU, ray tracing, surface, swapchain and present mode (extension notes at debug) |
 | `vulkan.pipeline_cache` | pipeline cache load and save (debug) |
@@ -182,8 +184,6 @@ cancelled: a renderer destroyed while one runs leaves it to process exit, or wit
 | `THREEPP_VK_FOG_HALF_RES` | flag | off | Starts the fog march (`fog_march.comp`) at half resolution, as `setFogMarchHalfRes(true)` would; the setter wins. | per renderer | A/B hatch |
 
 ## Path tracer
-
-These four are parsed by hand: on unless the value is exactly `0`.
 
 | Variable | Kind | Default | Effect | Read | Notes |
 |---|---|---|---|---|---|
@@ -311,8 +311,9 @@ starting with `0` forces the feature off for every ocean, anything else forces i
 | `THREEPP_SHADE_DUMP_MAX` | integer | 8 | Last frame serial of the shade image dump window. | per call | diagnostic |
 | `THREEPP_SHADE_DUMP_NAMES` | string (comma-separated) | unset: all images | Substring filter on the image names the shade dump writes. | per call | diagnostic |
 
-## Python lesson toolkit
+## Python package
 
 | Variable | Kind | Default | Effect | Read | Notes |
 |---|---|---|---|---|---|
 | `THREEPP_VOICES` | string (directory) | unset: `~/.threepp/voices` | Folder `threepp.lesson` looks in for a cloned voice's profile, `<voice>.json`. A narration voice with no profile there is a Kokoro voice. | per `Narration` | |
+| `THREEPP_WARM_DIR` | string (directory) | unset: `~/.threepp/warm` | Where `threepp.warm` keeps the address of each script it has running. | once | |

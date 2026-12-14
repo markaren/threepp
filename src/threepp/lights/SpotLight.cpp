@@ -39,6 +39,13 @@ void SpotLight::dispose() {
     this->shadow->dispose();
 }
 
+void SpotLight::updateMatrixWorld(bool force) {
+
+    Light::updateMatrixWorld(force);
+
+    shareTarget(this);
+}
+
 void SpotLight::copy(const Object3D& source, bool recursive) {
     Light::copy(source, recursive);
 

@@ -670,12 +670,13 @@ namespace threepp::terrain {
                 }
                 const float eave = b.groundMin + b.roof.eave;
                 const float ridge = b.groundMin + b.roof.ridge;
-                const bool pitched = b.roof.kind != "flat" && (ridge - eave) > 0.8f &&
+                // A pitched roof is one tent over the outline: it would close a courtyard.
+                const bool pitched = holes.empty() && b.roof.kind != "flat" && (ridge - eave) > 0.8f &&
                                      b.roofShape != "flat";
                 if (!pitched) {
                     kind = K_FLAT;
                     yTop = yWallTop = std::max(ridge, b.groundMin + 1.5f);
-                } else if (b.roof.kind == "hipped" && holes.empty()) {
+                } else if (b.roof.kind == "hipped") {
                     ++st.skeletonTried;
                     // The skeleton gets its OWN simplified ring. The wall ring
                     // has to keep its vertex count (the fascia strip runs 1:1

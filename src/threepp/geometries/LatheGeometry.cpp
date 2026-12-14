@@ -59,7 +59,7 @@ LatheGeometry::LatheGeometry(const std::vector<Vector2>& points, unsigned int se
         const auto sin = std::sin(phi);
         const auto cos = std::cos(phi);
 
-        for (unsigned j = 0; j <= (points.size() - 1); j++) {
+        for (unsigned j = 0; j < points.size(); j++) {
 
             // vertex
 
@@ -86,7 +86,7 @@ LatheGeometry::LatheGeometry(const std::vector<Vector2>& points, unsigned int se
 
     for (unsigned i = 0; i < segments; i++) {
 
-        for (unsigned j = 0; j < (points.size() - 1); j++) {
+        for (unsigned j = 0; j + 1 < points.size(); j++) {
 
             const auto base = j + i * points.size();
 

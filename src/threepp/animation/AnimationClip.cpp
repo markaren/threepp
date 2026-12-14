@@ -41,8 +41,6 @@ std::shared_ptr<AnimationClip> AnimationClip::findByName(const std::vector<std::
 
 std::shared_ptr<AnimationClip> AnimationClip::findByName(const Object3D& object, const std::string& name) {
 
-    if (!object.geometry()) return nullptr;
-
     for (auto& clip : object.animations) {
 
         if (clip->name_ == name) {

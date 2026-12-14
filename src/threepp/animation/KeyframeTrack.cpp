@@ -8,20 +8,9 @@
 #include "threepp/math/interpolants/LinearInterpolant.hpp"
 
 #include <cmath>
-#include <iostream>
 #include <stdexcept>
 
-#include "threepp/utils/Log.hpp"
 using namespace threepp;
-
-namespace {
-    constinit log::Category kLog{"core.animation"};
-}
-
-namespace {
-
-
-}// namespace
 
 Interpolation KeyframeTrack::defaultInterpolation = Interpolation::Linear;
 
@@ -211,7 +200,15 @@ KeyframeTrack& KeyframeTrack::optimize() {
 
 std::unique_ptr<Interpolant> KeyframeTrack::createInterpolant(std::vector<float>* result) const {
 
-   return createInterpolant_(times_, values_, getValueSize(), result);
+    const auto valueSize = static_cast<int>(getValueSize());
+
+    switch (interpolation_) {
+        case Interpolation::Discrete: return InterpolantFactoryMethodDiscrete(times_, values_, valueSize, result);
+        case Interpolation::Smooth: return InterpolantFactoryMethodSmooth(times_, values_, valueSize, result);
+        case Interpolation::Linear: break;
+    }
+
+    return InterpolantFactoryMethodLinear(times_, values_, valueSize, result);
 }
 
 size_t KeyframeTrack::getValueSize() const {
@@ -253,54 +250,5 @@ void KeyframeTrack::makeAdditive() {
 
 void KeyframeTrack::setInterpolation(Interpolation interpolation) {
 
-    std::optional<InterpolantFactory> factoryMethod;
-
-    switch (interpolation) {
-        case Interpolation::Discrete:
-            factoryMethod = [this](const std::vector<float>& times, const std::vector<float>& values, int valueSize, std::vector<float>* result) {
-                return this->InterpolantFactoryMethodDiscrete(times, values, valueSize, result);
-            };
-            break;
-        case Interpolation::Linear:
-            factoryMethod = [this](const std::vector<float>& times, const std::vector<float>& values, int valueSize, std::vector<float>* result) {
-                return this->InterpolantFactoryMethodLinear(times, values, valueSize, result);
-            };
-            break;
-        case Interpolation::Smooth:
-            factoryMethod = [this](const std::vector<float>& times, const std::vector<float>& values, int valueSize, std::vector<float>* result) {
-                return this->InterpolantFactoryMethodSmooth(times, values, valueSize, result);
-            };
-            break;
-    }
-
-    if (!factoryMethod) {
-
-        const std::string message{"KeyframeTrack: Unsupported interpolation type: " +
-                                  ValueTypeName() + "keyframe track named " + name_};
-
-        if (!createInterpolant_) {
-
-            // fall back to default, unless the default itself is messed up
-            if (interpolation != defaultInterpolation) {
-
-                setInterpolation(defaultInterpolation);
-            } else {
-
-                throw std::runtime_error(message);
-            }
-        }
-
-        THREEPP_LOG(kLog, Warn) << "Track '" << name_ << "' (" << ValueTypeName()
-                                << ") does not support the requested interpolation; it keeps its previous one or the default";
-        return;
-    }
-
-    // Record the mode, not just the factory. This assignment was missing
-    // entirely, and interpolation_ has no default initialiser, so every track
-    // ever built read an INDETERMINATE value out of getInterpolation(). That is
-    // undefined behaviour, and it is observable: optimize() branches on
-    // `getInterpolation() == Smooth` to decide whether to drop redundant
-    // keyframes, and the Python binding exposes it as `track.interpolation`.
     interpolation_ = interpolation;
-    createInterpolant_ = *factoryMethod;
 }

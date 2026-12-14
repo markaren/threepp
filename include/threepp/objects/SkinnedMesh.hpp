@@ -6,6 +6,9 @@
 
 #include "threepp/objects/Skeleton.hpp"
 
+#include <cstdint>
+#include <vector>
+
 namespace threepp {
 
     class SkinnedMesh: public Mesh {
@@ -53,6 +56,13 @@ namespace threepp {
         const Box3& posedBoundingBox();
         const Sphere& posedBoundingSphere();
 
+        // A sphere in WORLD space around the mesh as posed, for culling: the
+        // bones' positions, each grown by the farthest that the vertices it
+        // moves lie from it. Looser than posedBoundingSphere(), and it walks
+        // the bones only; the vertices are walked again when the geometry's
+        // positions, the skeleton or the bind matrix change. Without a skeleton, the geometry's own sphere.
+        Sphere boneBoundingSphere();
+
         // Shares the source's skeleton, as three.js does; a copy with its own
         // bones needs them cloned and bound separately.
         void copy(const Object3D& source, bool recursive = true) override;
@@ -70,6 +80,16 @@ namespace threepp {
         Sphere posedSphere_;
 
         void computePosedBounds();
+
+        // Per bone, how far the vertices it moves reach from it in its own
+        // space, negative for a bone that moves none; and what that was
+        // measured from.
+        std::vector<float> boneReach_;
+        std::uint32_t reachPositions_ = 0;
+        const Skeleton* reachSkeleton_ = nullptr;
+        Matrix4 reachBindMatrix_;
+
+        void computeBoneReach(const FloatBufferAttribute& position);
 
     public:
         static std::shared_ptr<SkinnedMesh> create(const std::shared_ptr<BufferGeometry>& geometry, const std::shared_ptr<Material>& material) {

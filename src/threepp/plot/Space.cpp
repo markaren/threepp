@@ -38,6 +38,7 @@ namespace threepp::plot {
         float open{1};      // what reaches it of the light from all around
         float lit{1};       // and of the light from one side
         float tone{1};      // makes its colour darker
+        std::uint32_t spot{0};// of those that Drawn3::spots gives, the one it stands for
     };
 
     struct Solid {
@@ -48,6 +49,10 @@ namespace threepp::plot {
         float opacity{1};
         // Of a field of heights: its columns and rows, for what shades what.
         int cols{0}, rows{0};
+        // The corners from `cuts` on are where the box cuts it, and have the light of one inside.
+        size_t cuts{0};
+        std::vector<std::uint32_t> inside;
+        size_t mark{0};// of the axes
     };
 
     struct Ball {
@@ -73,18 +78,68 @@ namespace threepp::plot {
         bool arrow;
     };
 
+    // Points and lines of one opacity.
+    struct Cloud {
+        std::vector<Ball> balls;
+        std::vector<Rod> rods;
+        float opacity{1};
+    };
+
+    // What is on the limits is within them.
+    constexpr float kHair = 1.0e-4f;
+
+    inline Vector3 between(const Vector3& a, const Vector3& b, float t) { return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t}; }
+
     struct Scene3 {
         const Theme& theme;
         Scale x, y, z;// to the box
         std::vector<Solid> solids;
-        std::vector<Ball> balls;
-        std::vector<Rod> rods;
+        std::vector<Cloud> clouds = std::vector<Cloud>(1);// what is opaque, and each mark that is not
         // Drawn on the floor with lines.
         std::vector<std::pair<std::vector<Vector3>, Rgba>> floor;
-        std::vector<std::pair<Vector3, float>> spots;// shadows of balls
+        struct Shadow {
+            Vector3 at;
+            float radius, opacity;
+        };
+        std::vector<Shadow> shadows;// of balls
         std::vector<Word> words;
+        float fade{1};// of the mark being built, where another stands out
 
         [[nodiscard]] Vector3 at(double px, double py, double pz) const { return {x(px), y(py), z(pz)}; }
+        [[nodiscard]] Vector3 half() const { return {x.to, y.to, z.to}; }
+        [[nodiscard]] bool holds(const Vector3& p) const { return std::abs(p.x) <= x.to + kHair && std::abs(p.y) <= y.to + kHair && std::abs(p.z) <= z.to + kHair; }
+
+        // Where a mark of this opacity puts its points and lines.
+        Cloud& cloud(float opacity) {
+            opacity *= fade;
+            return opacity >= 1.f ? clouds.front() : clouds.emplace_back(Cloud{{}, {}, opacity});
+        }
+
+        // Leaves of a rod what is in the box. Returns whether there is any.
+        [[nodiscard]] bool cut(Rod& rod) const {
+            float from = 0.f, to = 1.f;
+            for (size_t k = 0; k < 3; ++k) {
+                const float a = rod.a[k], way = rod.b[k] - a, end = half()[k] + kHair;
+                if (way == 0.f) {
+                    if (std::abs(a) > end) return false;
+                    continue;
+                }
+                const float p = (-end - a) / way, q = (end - a) / way;
+                from = std::max(from, std::min(p, q));
+                to = std::min(to, std::max(p, q));
+            }
+            if (from > to) return false;
+            const Rod all = rod;
+            if (from > 0.f) {
+                rod.a = between(all.a, all.b, from);
+                rod.colorA = between(all.colorA, all.colorB, from);
+            }
+            if (to < 1.f) {
+                rod.b = between(all.a, all.b, to);
+                rod.colorB = between(all.colorA, all.colorB, to);
+            }
+            return true;
+        }
         // A step (u, v, w) from a point, in the box.
         [[nodiscard]] Vector3 way(double px, double py, double pz, double u, double v, double w) const {
             const auto along = [](const Scale& s, double at, double by) {
@@ -190,7 +245,7 @@ namespace {
 
     Vector3 lookup(const std::vector<Vector3>& map, float t) {
         if (map.size() == 1) return map.front();
-        const float at = std::clamp(t, 0.f, 1.f) * static_cast<float>(map.size() - 1);
+        const float at = (t > 0.f ? std::min(t, 1.f) : 0.f) * static_cast<float>(map.size() - 1);// 0 if it is not a number
         const auto i = std::min(static_cast<size_t>(at), map.size() - 2);
         const float f = at - static_cast<float>(i);
         const Vector3 &a = map[i], &b = map[i + 1];
@@ -308,32 +363,107 @@ namespace {
         }
     }
 
-    // Sides from the edges of a field of heights down to the floor, darker the deeper,
-    // into `s`, which may be the field's own.
+    // A side from an edge down to the floor, darker the deeper.
+    void stand(Solid& s, Corner a, Corner b, const Vector3& normal, float floor) {
+        if (!std::isfinite(a.at.z) || !std::isfinite(b.at.z)) return;
+        // The way that has the outside to its right.
+        if ((b.at.y - a.at.y) * normal.x - (b.at.x - a.at.x) * normal.y < 0.f) std::swap(a, b);
+        const auto first = static_cast<std::uint32_t>(s.corners.size());
+        for (const auto& [from, down] : {std::pair{&a, true}, std::pair{&b, true}, std::pair{&b, false}, std::pair{&a, false}}) {
+            Corner c = *from;
+            if (down) c.at.z = std::min(floor, c.at.z);
+            c.normal = normal;
+            c.u = c.v = c.level = 0.5f;
+            c.open = c.lit = 1.f;
+            c.tone = down ? 0.35f : 0.9f;
+            s.corners.push_back(c);
+        }
+        s.faces.insert(s.faces.end(), {first, first + 1, first + 2, first, first + 2, first + 3});
+    }
+
+    // Sides from the edges of a field of heights down to the floor, into `s`, which may
+    // be the field's own.
     void wall(Solid& s, const Solid& field, int cols, int rows, float floor) {
-        const auto side = [&](int count, const Vector3& normal, auto&& at) {
-            for (int k = 0; k + 1 < count; ++k) {
-                const Corner a = field.corners[at(k)], b = field.corners[at(k + 1)];
-                if (!std::isfinite(a.at.z) || !std::isfinite(b.at.z)) continue;
-                const auto first = static_cast<std::uint32_t>(s.corners.size());
-                for (const auto& [from, down] : {std::pair{&a, true}, std::pair{&b, true}, std::pair{&b, false}, std::pair{&a, false}}) {
-                    Corner c = *from;
-                    if (down) c.at.z = std::min(floor, c.at.z);
-                    c.normal = normal;
-                    c.u = c.v = c.level = 0.5f;
-                    c.open = c.lit = 1.f;
-                    c.tone = down ? 0.35f : 0.9f;
-                    s.corners.push_back(c);
-                }
-                s.faces.insert(s.faces.end(), {first, first + 1, first + 2, first, first + 2, first + 3});
-            }
+        const auto at = [&](int i, int j) -> const Corner& { return field.corners[static_cast<size_t>(j) * cols + i]; };
+        // Columns and rows may run down.
+        const float x = at(cols - 1, 0).at.x < at(0, 0).at.x ? -1.f : 1.f, y = at(0, rows - 1).at.y < at(0, 0).at.y ? -1.f : 1.f;
+        for (int i = 0; i + 1 < cols; ++i) {
+            stand(s, at(i, 0), at(i + 1, 0), {0, -y, 0}, floor);
+            stand(s, at(i, rows - 1), at(i + 1, rows - 1), {0, y, 0}, floor);
+        }
+        for (int j = 0; j + 1 < rows; ++j) {
+            stand(s, at(0, j), at(0, j + 1), {-x, 0, 0}, floor);
+            stand(s, at(cols - 1, j), at(cols - 1, j + 1), {x, 0, 0}, floor);
+        }
+    }
+
+    // Leaves of a solid what is in the box. Where x or y is cut, `walls` gets a side down to
+    // the floor.
+    void cut(Solid& s, const Vector3& half, Solid* walls = nullptr) {
+
+        // How far a point is beyond one of the six sides.
+        const auto beyond = [&](const Vector3& p, int side) {
+            const float at = side < 2 ? p.x : side < 4 ? p.y : p.z, end = side < 2 ? half.x : side < 4 ? half.y : half.z;
+            return (side % 2 ? at : -at) - end - kHair;
         };
-        const auto index = [cols](int i, int j) { return static_cast<size_t>(j) * cols + i; };
-        // Each the way round that has the outside to its right.
-        side(cols, {0, -1, 0}, [&](int k) { return index(k, 0); });
-        side(rows, {1, 0, 0}, [&](int k) { return index(cols - 1, k); });
-        side(cols, {0, 1, 0}, [&](int k) { return index(cols - 1 - k, rows - 1); });
-        side(rows, {-1, 0, 0}, [&](int k) { return index(0, rows - 1 - k); });
+        const auto out = [&](const Corner& c) { return std::max({std::abs(c.at.x) - half.x, std::abs(c.at.y) - half.y, std::abs(c.at.z) - half.z}) > kHair; };
+        if (std::none_of(s.corners.begin(), s.corners.end(), out)) return;
+
+        s.cuts = s.corners.size();
+        std::vector<std::uint32_t> faces, piece, rest;
+        std::vector<std::tuple<Corner, Corner, Vector3>> edges;
+        for (size_t i = 0; i < s.faces.size(); i += 3) {
+            piece.assign(s.faces.begin() + static_cast<std::ptrdiff_t>(i), s.faces.begin() + static_cast<std::ptrdiff_t>(i) + 3);
+            if (std::none_of(piece.begin(), piece.end(), [&](std::uint32_t k) { return out(s.corners[k]); })) {
+                faces.insert(faces.end(), piece.begin(), piece.end());
+                continue;
+            }
+            for (int side = 0; side < 6; ++side) {
+                rest.clear();
+                for (size_t k = 0; k < piece.size(); ++k) {
+                    const std::uint32_t one = piece[k], next = piece[(k + 1) % piece.size()];
+                    const Corner a = s.corners[one], b = s.corners[next];
+                    const float da = beyond(a.at, side), db = beyond(b.at, side);
+                    if (da <= 0.f) rest.push_back(one);
+                    if ((da <= 0.f) == (db <= 0.f)) continue;
+                    const float t = da / (da - db);
+                    const auto mix = [t](float from, float to) { return from + (to - from) * t; };
+                    Corner c = da <= 0.f ? a : b;
+                    c.at = between(a.at, b.at, t);
+                    c.normal = between(a.normal, b.normal, t);
+                    c.value = mix(a.value, b.value);
+                    c.u = mix(a.u, b.u);
+                    c.v = mix(a.v, b.v);
+                    c.level = mix(a.level, b.level);
+                    c.open = mix(a.open, b.open);
+                    c.tone = mix(a.tone, b.tone);
+                    rest.push_back(static_cast<std::uint32_t>(s.corners.size()));
+                    s.corners.push_back(c);
+                    s.inside.push_back(da <= 0.f ? one : next);
+                }
+                std::swap(piece, rest);
+            }
+            for (size_t k = 2; k < piece.size(); ++k) faces.insert(faces.end(), {piece[0], piece[k - 1], piece[k]});
+            for (size_t k = 0; walls && k < piece.size(); ++k) {
+                const std::uint32_t one = piece[k], next = piece[(k + 1) % piece.size()];
+                if (one < s.cuts || next < s.cuts) continue;
+                const Corner &a = s.corners[one], &b = s.corners[next];
+                if (std::abs(a.at.x - b.at.x) + std::abs(a.at.y - b.at.y) < 1.0e-6f) continue;// upright: of a side that is there
+                for (int side = 0; side < 4; ++side) {
+                    if (std::abs(beyond(a.at, side)) + std::abs(beyond(b.at, side)) > 4.0e-5f) continue;
+                    const float way = side % 2 ? 1.f : -1.f;
+                    edges.emplace_back(a, b, side < 2 ? Vector3(way, 0, 0) : Vector3(0, way, 0));
+                }
+            }
+        }
+        s.faces = std::move(faces);
+        // What is gone casts no shadow, nor do corners of one cut that another took away.
+        std::vector<bool> used(s.corners.size());
+        for (const std::uint32_t k : s.faces) used[k] = true;
+        for (size_t i = 0; i < s.corners.size(); ++i) {
+            if (!used[i] && (i >= s.cuts || out(s.corners[i]))) s.corners[i].at.z = std::numeric_limits<float>::quiet_NaN();
+        }
+        for (const auto& [a, b, normal] : edges) stand(*walls, a, b, normal, -half.z);
     }
 
     // ---- The marks -------------------------------------------------------------------
@@ -385,6 +515,9 @@ namespace {
             } else {
                 for (const double v : {grid_.x.first, grid_.x.second}) e.x.add(v);
                 for (const double v : {grid_.y.first, grid_.y.second}) e.y.add(v);
+                // A logarithm begins at the first that is above zero.
+                for (int i = 1; e.x.log && i + 1 < grid_.cols; ++i) e.x.add(grid_.x.first + (grid_.x.second - grid_.x.first) * i / (grid_.cols - 1));
+                for (int j = 1; e.y.log && j + 1 < grid_.rows; ++j) e.y.add(grid_.y.first + (grid_.y.second - grid_.y.first) * j / (grid_.rows - 1));
             }
             for (const double v : grid_.z) e.z.add(v);
         }
@@ -404,7 +537,7 @@ namespace {
             const auto colors = scale(scene.theme);
             Solid s;
             s.colors = colors ? linearMap(colors->map) : std::vector{linear(*color_)};
-            s.opacity = style.opacity;
+            s.opacity = style.opacity * scene.fade;
             s.mesh = style.lines > 0;
             s.contours = style.contours > 0;
             const int cols = grid_.cols, rows = grid_.rows;
@@ -414,14 +547,16 @@ namespace {
             s.corners.resize(static_cast<size_t>(cols) * rows);
             for (int j = 0; j < rows; ++j) {
                 for (int i = 0; i < cols; ++i) {
-                    Corner& c = s.corners[static_cast<size_t>(j) * cols + i];
+                    const size_t spot = static_cast<size_t>(j) * cols + i;
+                    Corner& c = s.corners[spot];
+                    c.spot = static_cast<std::uint32_t>(spot);
                     const double z = grid_.at(i, j);
                     const double x = shape ? shape->first.at(i, j) : grid_.x.first + (grid_.x.second - grid_.x.first) * i / std::max(1, cols - 1);
                     const double y = shape ? shape->second.at(i, j) : grid_.y.first + (grid_.y.second - grid_.y.first) * j / std::max(1, rows - 1);
-                    c.at = scene.at(x, y, z);
-                    if (!std::isfinite(z)) c.at.z = std::numeric_limits<float>::quiet_NaN();
                     const double v = style.values ? style.values->at(i, j) : z;
-                    c.value = colors ? static_cast<float>(colors->part(v)) : 0.f;
+                    c.at = scene.at(x, y, z);
+                    if (!std::isfinite(z + v)) c.at.z = std::numeric_limits<float>::quiet_NaN();// a hole
+                    else if (colors) c.value = static_cast<float>(colors->part(v));
                     c.u = static_cast<float>(i) / everyU;
                     c.v = static_cast<float>(j) / everyV;
                     c.level = static_cast<float>(z / level);
@@ -429,6 +564,14 @@ namespace {
             }
             weave(s, cols, rows);
             if (!shape) {
+                // It is seen from above, whichever way its columns and rows run.
+                const Vector3 &p = s.corners.front().at, &q = s.corners.back().at;
+                if ((q.x - p.x) * (q.y - p.y) < 0.f) {
+                    for (auto& c : s.corners) {
+                        if (c.normal.z < 0.f) c.normal.multiplyScalar(-1.f);
+                    }
+                    for (size_t i = 0; i < s.faces.size(); i += 3) std::swap(s.faces[i + 1], s.faces[i + 2]);
+                }
                 s.cols = cols;
                 s.rows = rows;
                 open(s);
@@ -436,23 +579,31 @@ namespace {
 
             if (style.floor && colors) {// the same from above, in bands
                 Solid flat = s;
-                flat.flat = flat.banded = flat.contours = true;
+                flat.flat = flat.contours = true;
+                flat.banded = !style.values;// the bands are those of the height
                 flat.mesh = false;
-                flat.opacity = 1;
+                flat.opacity = scene.fade;
                 flat.cols = flat.rows = 0;
                 for (auto& c : flat.corners) c.at.z = scene.z.from + 0.0015f;
+                cut(flat, scene.half());
                 scene.solids.push_back(std::move(flat));
             }
             if (style.solid && !shape) {
                 // Where the top has the colours of a map the sides say nothing, and are gray.
-                if (colors && s.opacity >= 1.f) {
+                if (colors && style.opacity >= 1.f) {
                     Solid sides;
                     sides.colors = {linear(scene.theme.background.mix(Rgba::hex(0x8a7f74), 0.62f).withAlpha(1.f))};
+                    sides.opacity = scene.fade;
                     wall(sides, s, cols, rows, scene.z.from);
+                    cut(sides, scene.half());
+                    cut(s, scene.half(), &sides);
                     scene.solids.push_back(std::move(sides));
                 } else {
                     wall(s, s, cols, rows, scene.z.from);
+                    cut(s, scene.half(), &s);
                 }
+            } else {
+                cut(s, scene.half());
             }
             scene.solids.push_back(std::move(s));
         }
@@ -513,6 +664,7 @@ namespace {
         void build(Scene3& scene, const Rgba& color) const override {
             const auto colors = scale(scene.theme);
             const auto xs = this->xs(), ys = this->ys(), zs = this->zs(), values = this->values(), sizes = beside(1);
+            Cloud& cloud = scene.cloud(style.opacity);
             double sum = 0, n = 0;
             for (const double v : sizes) {
                 if (!std::isfinite(v)) continue;
@@ -523,10 +675,11 @@ namespace {
             for (size_t i = 0; i < xs.size(); ++i) {
                 if (!shown(scene, xs[i], ys[i], zs[i])) continue;
                 const Vector3 p = scene.at(xs[i], ys[i], zs[i]);
+                if (!scene.holds(p)) continue;
                 const float r = style.size * 0.5f * (!sizes.empty() && std::isfinite(sizes[i]) ? static_cast<float>(std::sqrt(std::max(0.0, sizes[i]) / mean)) : 1.f);
-                scene.balls.push_back({p, r, linear(colors ? (*colors)(values[i], scene.theme.muted) : color)});
-                if (xs.size() <= 3000) scene.spots.emplace_back(Vector3(p.x, p.y, scene.z.from), r);
-                if (style.drop) scene.floor.push_back({{p, {p.x, p.y, scene.z.from}}, scene.theme.muted.faded(0.5f)});
+                if (r > 0.f) cloud.balls.push_back({p, r, linear(colors ? (*colors)(values[i], scene.theme.muted) : color)});
+                if (r > 0.f && xs.size() <= 3000) scene.shadows.push_back({Vector3(p.x, p.y, scene.z.from), r, cloud.opacity});
+                if (style.drop) scene.floor.push_back({{p, {p.x, p.y, scene.z.from}}, scene.theme.muted.faded(0.5f * cloud.opacity)});
             }
         }
 
@@ -557,21 +710,29 @@ namespace {
             const auto colors = scale(scene.theme);
             const auto xs = this->xs(), ys = this->ys(), zs = this->zs(), values = this->values();
             const auto colorAt = [&](size_t i) { return linear(colors ? (*colors)(values[i], scene.theme.muted) : color); };
+            const auto here = [&](size_t i) { return shown(scene, xs[i], ys[i], zs[i]); };
+            Cloud& cloud = scene.cloud(style.opacity);
             std::vector<Vector3> under;
+            size_t last = 0;// the point it has come to
             // Fainter the longer it is, as it goes over itself the more often.
-            const Rgba dark(0, 0, 0, (isDark(scene.theme) ? 0.4f : 0.16f) / std::max(1.f, std::sqrt(static_cast<float>(xs.size()) / 300.f)));
-            for (size_t i = 0; i < xs.size(); ++i) {
-                const bool here = shown(scene, xs[i], ys[i], zs[i]);
-                if (here) {
-                    const Vector3 p = scene.at(xs[i], ys[i], zs[i]);
-                    under.emplace_back(p.x, p.y, scene.z.from);
-                    if (i + 1 < xs.size() && shown(scene, xs[i + 1], ys[i + 1], zs[i + 1])) scene.rods.push_back({p, scene.at(xs[i + 1], ys[i + 1], zs[i + 1]), style.width * 0.5f, colorAt(i), colorAt(i + 1)});
+            const Rgba dark(0, 0, 0, cloud.opacity * (isDark(scene.theme) ? 0.4f : 0.16f) / std::max(1.f, std::sqrt(static_cast<float>(xs.size()) / 300.f)));
+            const auto end = [&] {
+                if (style.shadow && !under.empty()) scene.floor.emplace_back(std::move(under), dark);
+                under = {};
+            };
+            for (size_t i = 0; i + 1 < xs.size(); ++i) {
+                if (!here(i) || !here(i + 1)) continue;
+                Rod rod{scene.at(xs[i], ys[i], zs[i]), scene.at(xs[i + 1], ys[i + 1], zs[i + 1]), style.width * 0.5f, colorAt(i), colorAt(i + 1)};
+                if (!scene.cut(rod)) continue;
+                if (under.empty() || i != last || under.back().x != rod.a.x || under.back().y != rod.a.y) {
+                    end();
+                    under.emplace_back(rod.a.x, rod.a.y, scene.z.from);
                 }
-                if ((!here || i + 1 == xs.size()) && !under.empty()) {
-                    if (style.shadow) scene.floor.emplace_back(std::move(under), dark);
-                    under = {};
-                }
+                under.emplace_back(rod.b.x, rod.b.y, scene.z.from);
+                last = i + 1;
+                cloud.rods.push_back(rod);
             }
+            end();
         }
 
         [[nodiscard]] std::vector<LegendKey> keys(const Frame& f) const override {
@@ -582,11 +743,11 @@ namespace {
         void spots(const std::function<void(const Spot&)>& put) const override { tell(style.colorLabel, put); }
     };
 
-    void arrow(Scene3& scene, const Vector3& a, const Vector3& way, float width, const Vector3& color) {
+    void arrow(Cloud& cloud, const Vector3& a, const Vector3& way, float width, const Vector3& color) {
         const float length = way.length();
         if (!(length > 1.0e-6f) || !std::isfinite(length)) return;
         Vector3 tip = way;
-        scene.rods.push_back({a, tip.add(a), width * 0.5f, color, color, true});
+        cloud.rods.push_back({a, tip.add(a), width * 0.5f, color, color, true});
     }
 
     // Arrows as a shaft and a head each, and the others as they are. `unit` is one of the
@@ -661,9 +822,12 @@ namespace {
             if (longest <= 0.f) return;
             // The longest about as long as they are apart.
             const float by = style.scale > 0 ? static_cast<float>(style.scale) : std::clamp(0.9f / std::cbrt(static_cast<float>(n)), 0.07f, 0.24f) / longest;
+            Cloud& cloud = scene.cloud(1.f);
             for (size_t i = 0; i < n; ++i) {
                 if (!std::isfinite(of[0][i] + of[1][i] + of[2][i] + length(i))) continue;
-                arrow(scene, scene.at(of[0][i], of[1][i], of[2][i]), ways[i].multiplyScalar(by), style.width, linear(colors ? (*colors)(length(i)) : color));
+                const Vector3 at = scene.at(of[0][i], of[1][i], of[2][i]);
+                if (!scene.holds(at)) continue;
+                arrow(cloud, at, ways[i].multiplyScalar(by), style.width, linear(colors ? (*colors)(length(i)) : color));
             }
         }
 
@@ -706,19 +870,20 @@ namespace {
 
         void build(Scene3& scene, const Rgba&) const override {
             static const std::array<Vector3, 3> colors{linear(Rgba::hex(0xe5484d)), linear(Rgba::hex(0x2fa866)), linear(Rgba::hex(0x3d86f5))};
+            Cloud& cloud = scene.cloud(1.f);
             for (size_t i = 0; i < poses.size(); ++i) {
                 const auto& e = poses[i].elements;
                 const Vector3 p = scene.at(e[12], e[13], e[14]);
-                if (!std::isfinite(p.x + p.y + p.z)) continue;
+                if (!scene.holds(p)) continue;
                 for (int k = 0; k < 3; ++k) {
                     Vector3 way = scene.way(e[12], e[13], e[14], e[4 * k], e[4 * k + 1], e[4 * k + 2]);
                     const float length = way.length();
                     if (!(length > 0.f)) continue;
                     // As long as the others, however the box stretches them.
                     way.multiplyScalar(style.size > 0 ? static_cast<float>(style.size) : 0.1f / length);
-                    arrow(scene, p, way, style.width, colors[k]);
+                    arrow(cloud, p, way, style.width, colors[k]);
                 }
-                scene.balls.push_back({p, style.width * 0.75f, linear(scene.theme.text)});
+                cloud.balls.push_back({p, style.width * 0.75f, linear(scene.theme.text)});
                 if (i < style.names.size()) scene.words.push_back({p, style.names[i], scene.theme.text, 0.f, 16.f, false});
             }
         }
@@ -756,7 +921,7 @@ namespace {
             e.z.add(z);
         }
         void build(Scene3& scene, const Rgba&) const override {
-            if (const Vector3 p = scene.at(x, y, z); std::isfinite(p.x + p.y + p.z)) scene.words.push_back({p, label_, color_.valueOr(scene.theme.text), style.dx, style.dy, style.arrow});
+            if (const Vector3 p = scene.at(x, y, z); scene.holds(p)) scene.words.push_back({p, label_, color_.valueOr(scene.theme.text), style.dx, style.dy, style.arrow});
         }
         [[nodiscard]] std::vector<LegendKey> keys(const Frame&) const override { return {}; }
     };
@@ -796,14 +961,20 @@ namespace {
             const auto colors = scale(scene.theme);
             Solid s;
             s.colors = colors ? linearMap(colors->map) : std::vector{linear(color)};
-            s.opacity = style.opacity;
+            s.opacity = style.opacity * scene.fade;
             const double hx = 0.5 * style.width * cellX(), hy = 0.5 * style.width * cellY();
             for (int j = 0; j < grid_.rows; ++j) {
                 for (int i = 0; i < grid_.cols; ++i) {
                     const double h = grid_.at(i, j);
                     if (!std::isfinite(h) || h == 0) continue;
                     const double x = grid_.x.first + cellX() * i, y = grid_.y.first + cellY() * j;
-                    const Vector3 lo = scene.at(x - hx, y - hy, std::min(0.0, h)), hi = scene.at(x + hx, y + hy, std::max(0.0, h));
+                    // As much of it as is in the box, whichever way the axes and the grid run.
+                    const Vector3 p = scene.at(x - hx, y - hy, 0), q = scene.at(x + hx, y + hy, h), half = scene.half();
+                    Vector3 lo = p, hi = p;
+                    lo.min(q).max({-half.x, -half.y, -half.z});
+                    hi.max(q).min(half);
+                    if (!(lo.x < hi.x && lo.y < hi.y && lo.z <= hi.z)) continue;
+                    const int right = q.x < p.x ? -1 : 1, back = q.y < p.y ? -1 : 1;
                     const float value = colors ? static_cast<float>(colors->part(h)) : 0.f;
                     const auto height = [&](int a, int b) { return a < 0 || b < 0 || a >= grid_.cols || b >= grid_.rows || !std::isfinite(grid_.at(a, b)) ? lo.z : scene.z(std::max(0.0, grid_.at(a, b))); };
                     const auto side = [&](const Vector3& n, const std::array<Vector3, 4>& q, float neighbour) {
@@ -815,6 +986,7 @@ namespace {
                             c.at = q[k];
                             c.normal = n;
                             c.value = value;
+                            c.spot = static_cast<std::uint32_t>(j * grid_.cols + i);
                             c.open = n.z > 0.5f ? 1.f : q[k].z < hi.z - 1.0e-6f ? 0.72f - 0.4f * depth : 1.f - 0.35f * (neighbour > hi.z ? 1.f : 0.f);
                             s.corners.push_back(c);
                         }
@@ -822,10 +994,10 @@ namespace {
                     };
                     side({0, 0, 1}, {Vector3(lo.x, lo.y, hi.z), Vector3(hi.x, lo.y, hi.z), Vector3(hi.x, hi.y, hi.z), Vector3(lo.x, hi.y, hi.z)}, 0.f);
                     side({0, 0, -1}, {Vector3(lo.x, lo.y, lo.z), Vector3(lo.x, hi.y, lo.z), Vector3(hi.x, hi.y, lo.z), Vector3(hi.x, lo.y, lo.z)}, 0.f);
-                    side({1, 0, 0}, {Vector3(hi.x, lo.y, lo.z), Vector3(hi.x, hi.y, lo.z), Vector3(hi.x, hi.y, hi.z), Vector3(hi.x, lo.y, hi.z)}, height(i + 1, j));
-                    side({-1, 0, 0}, {Vector3(lo.x, hi.y, lo.z), Vector3(lo.x, lo.y, lo.z), Vector3(lo.x, lo.y, hi.z), Vector3(lo.x, hi.y, hi.z)}, height(i - 1, j));
-                    side({0, 1, 0}, {Vector3(hi.x, hi.y, lo.z), Vector3(lo.x, hi.y, lo.z), Vector3(lo.x, hi.y, hi.z), Vector3(hi.x, hi.y, hi.z)}, height(i, j + 1));
-                    side({0, -1, 0}, {Vector3(lo.x, lo.y, lo.z), Vector3(hi.x, lo.y, lo.z), Vector3(hi.x, lo.y, hi.z), Vector3(lo.x, lo.y, hi.z)}, height(i, j - 1));
+                    side({1, 0, 0}, {Vector3(hi.x, lo.y, lo.z), Vector3(hi.x, hi.y, lo.z), Vector3(hi.x, hi.y, hi.z), Vector3(hi.x, lo.y, hi.z)}, height(i + right, j));
+                    side({-1, 0, 0}, {Vector3(lo.x, hi.y, lo.z), Vector3(lo.x, lo.y, lo.z), Vector3(lo.x, lo.y, hi.z), Vector3(lo.x, hi.y, hi.z)}, height(i - right, j));
+                    side({0, 1, 0}, {Vector3(hi.x, hi.y, lo.z), Vector3(lo.x, hi.y, lo.z), Vector3(lo.x, hi.y, hi.z), Vector3(hi.x, hi.y, hi.z)}, height(i, j + back));
+                    side({0, -1, 0}, {Vector3(lo.x, lo.y, lo.z), Vector3(hi.x, lo.y, lo.z), Vector3(hi.x, lo.y, hi.z), Vector3(lo.x, lo.y, hi.z)}, height(i, j - back));
                 }
             }
             scene.solids.push_back(std::move(s));
@@ -851,6 +1023,7 @@ namespace {
         Vector2 center;
 
         Eye(const View3& v, const Rect& area, float room) {
+            room = std::min(room, 0.25f * std::min(area.w, area.h));
             const auto az = static_cast<float>(v.azimuth * std::numbers::pi / 180), el = static_cast<float>(std::clamp(v.elevation, -89.9, 89.9) * std::numbers::pi / 180);
             far *= std::max(1.f, static_cast<float>(v.sz));// out of the way of a tall box
             back = {std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el)};
@@ -935,7 +1108,10 @@ namespace {
             const Vector3 p = eye(solid.corners[i].at);
             seen[i] = {(p.x - origin.x) * scale, (p.y - origin.y) * scale, 1.f / p.z};
         }
-        if (solid.cols > 0 && !solid.flat) shade(solid, light.key);
+        if (solid.cols > 0 && !solid.flat) {
+            shade(solid, light.key);
+            for (size_t i = 0; i < solid.inside.size(); ++i) solid.corners[solid.cuts + i].lit = solid.corners[solid.inside[i]].lit;
+        }
 
         const size_t count = solid.faces.size() / 3;
         const auto bands = out.sorted(count, [&](size_t i) {
@@ -1005,7 +1181,7 @@ namespace {
         });
     }
 
-    void rasterize(Raster& out, const std::vector<Ball>& balls, const Eye& eye, const Light& light, float scale, const Vector2& origin) {
+    void rasterize(Raster& out, const std::vector<Ball>& balls, const Eye& eye, const Light& light, float scale, const Vector2& origin, const Raster* before) {
 
         struct Seen {
             float x, y, r, w, k;
@@ -1028,7 +1204,7 @@ namespace {
                         const float dz = std::sqrt(in);
                         const float w = 1.f / (1.f / s.w - dz * s.r * s.k);
                         const size_t at = static_cast<size_t>(y) * out.w + x;
-                        if (w <= out.depth[at]) continue;
+                        if (w <= out.depth[at] || (before && w <= before->depth[at])) continue;
                         Vector3 n = eye.right, up = eye.up, back = eye.back;
                         n.multiplyScalar(dx).add(up.multiplyScalar(-dy)).add(back.multiplyScalar(dz));
                         out.depth[at] = w;
@@ -1040,7 +1216,7 @@ namespace {
         });
     }
 
-    void rasterize(Raster& out, const std::vector<Rod>& rods, const Eye& eye, const Light& light, float scale, const Vector2& origin) {
+    void rasterize(Raster& out, const std::vector<Rod>& rods, const Eye& eye, const Light& light, float scale, const Vector2& origin, const Raster* before) {
 
         struct Seen {
             Vector3 a, b;
@@ -1098,7 +1274,7 @@ namespace {
                         const float far = 1.f / (a.z + (b.z - a.z) * t), round = t > 0.f && t < 1.f ? 1.f : 0.6f,// the round end of one lies under the side of the next
                                     w = 1.f / (far - round * nz * r * far / eye.focal / scale);
                         const size_t at = static_cast<size_t>(y) * out.w + x;
-                        if (w <= out.depth[at]) continue;
+                        if (w <= out.depth[at] || (before && w <= before->depth[at])) continue;
                         Vector3 n = eye.right, up = eye.up, back = eye.back;
                         n.multiplyScalar(nx).add(up.multiplyScalar(-ny)).add(back.multiplyScalar(nz));
                         const Vector3 &ca = rods[i].colorA, &cb = rods[i].colorB;
@@ -1130,15 +1306,20 @@ namespace {
         for (const auto& s : scene.solids) {
             for (const auto& c : s.corners) add(c.at, 1.f);
         }
-        for (const auto& b : scene.balls) add(b.at, 1.4f * b.radius + 1.f);
-        for (const auto& r : scene.rods) {
-            add(r.a, (r.arrow ? 4.8f : 1.4f) * r.radius + 1.f);
-            add(r.b, (r.arrow ? 4.8f : 1.4f) * r.radius + 1.f);
+        for (const auto& cloud : scene.clouds) {
+            for (const auto& b : cloud.balls) add(b.at, 1.4f * b.radius + 1.f);
+            for (const auto& r : cloud.rods) {
+                add(r.a, (r.arrow ? 4.8f : 1.4f) * r.radius + 1.f);
+                add(r.b, (r.arrow ? 4.8f : 1.4f) * r.radius + 1.f);
+            }
         }
         const Rect seen = Rect{x0, y0, x1 - x0, y1 - y0}.intersect(area);
+        if (seen.w <= 0.f || seen.h <= 0.f) return;
+        // A picture of this many pixels a side takes two gigabytes while it is made.
+        density = std::min(density, 5000.f / std::max(seen.w, seen.h));
         const float left = std::floor(seen.x * density), top = std::floor(seen.y * density);
         const int w = static_cast<int>(std::ceil(seen.right() * density) - left), h = static_cast<int>(std::ceil(seen.bottom() * density) - top);
-        if (seen.w <= 0.f || seen.h <= 0.f || w < 1 || h < 1 || w > 8192 || h > 8192) return;
+        if (w < 1 || h < 1) return;
         cache.place = {left / density, top / density, static_cast<float>(w) / density, static_cast<float>(h) / density};
 
         const float scale = density * more;
@@ -1150,17 +1331,48 @@ namespace {
         for (auto& s : scene.solids) {
             if (s.opacity >= 1.f) rasterize(out, s, eye, light, scale, origin, nullptr);
         }
-        rasterize(out, parted(scene.rods, eye.far / eye.focal), eye, light, scale, origin);
-        rasterize(out, scene.balls, eye, light, scale, origin);
-        // Of what is translucent, the side in front is seen, over what is behind it.
+        const float unit = eye.far / eye.focal;
+        rasterize(out, parted(scene.clouds.front().rods, unit), eye, light, scale, origin, nullptr);
+        rasterize(out, scene.clouds.front().balls, eye, light, scale, origin, nullptr);
+        // Of what is translucent, the side in front is seen, over what is behind it: the one
+        // whose middle is furthest away comes first.
+        struct Veil {
+            Solid* solid;
+            const Cloud* cloud;
+            double near{0};
+            size_t points{0};
+            void add(const Vector3& p, const Eye& eye) {
+                if (!std::isfinite(p.x + p.y + p.z)) return;
+                near += dot(p, eye.back);
+                ++points;
+            }
+            [[nodiscard]] double middle() const { return near / static_cast<double>(std::max<size_t>(1, points)); }
+        };
+        std::vector<Veil> veils;
         for (auto& s : scene.solids) {
             if (s.opacity >= 1.f) continue;
+            auto& veil = veils.emplace_back(Veil{&s, nullptr});
+            for (const auto& c : s.corners) veil.add(c.at, eye);
+        }
+        for (const auto& cloud : scene.clouds) {
+            if (cloud.opacity >= 1.f) continue;
+            auto& veil = veils.emplace_back(Veil{nullptr, &cloud});
+            for (const auto& b : cloud.balls) veil.add(b.at, eye);
+            for (const auto& r : cloud.rods) veil.add(r.a, eye);
+        }
+        std::stable_sort(veils.begin(), veils.end(), [](const Veil& a, const Veil& b) { return a.middle() < b.middle(); });
+        for (const auto& veil : veils) {
             Raster& one = cache.translucent;
             one.start(out.w, out.h);
-            rasterize(one, s, eye, light, scale, origin, &out);
+            if (veil.solid) {
+                rasterize(one, *veil.solid, eye, light, scale, origin, &out);
+            } else {
+                rasterize(one, parted(veil.cloud->rods, unit), eye, light, scale, origin, &out);
+                rasterize(one, veil.cloud->balls, eye, light, scale, origin, &out);
+            }
             for (size_t i = 0; i < static_cast<size_t>(one.w) * one.h; ++i) {
                 if (one.cover[i] <= 0.f) continue;
-                const float a = s.opacity, b = out.cover[i] * (1.f - a), all = a + b;
+                const float a = veil.solid ? veil.solid->opacity : veil.cloud->opacity, b = out.cover[i] * (1.f - a), all = a + b;
                 Vector3 &c = out.color[i], &o = one.color[i];
                 c = {(o.x * a + c.x * b) / all, (o.y * a + c.y * b) / all, (o.z * a + c.z * b) / all};
                 out.cover[i] = all;
@@ -1218,30 +1430,35 @@ namespace {
         std::array<Range, 3> out;
         int k = 0;
         for (const auto& [axis, state] : {std::pair{&e.x, &a.x}, std::pair{&e.y, &a.y}, std::pair{&e.z, &a.z}}) {
-            Range r = axis->empty() ? (axis->log ? Range{1, 10} : Range{0, 1}) : Range{axis->lo, axis->hi};
-            if (axis->log) {// room is a factor there
-                if (r.first == r.second) r = {r.first / 2, r.second * 2};
-                const double room = axis->tight ? 1.0 : std::pow(r.second / r.first, 0.04);
-                r = {r.first / room, r.second * room};
-            } else {
-                if (r.first == r.second) r = {r.first - std::max(0.5, std::abs(r.first) * 0.1), r.second + std::max(0.5, std::abs(r.second) * 0.1)};
-                const double span = r.second - r.first;
-                if (k == 2) {
-                    r = roomy(r.first, r.second, 5, axis->zero && r.first >= 0, axis->zero && r.second <= 0);
-                } else if (!axis->tight) {
-                    r = {r.first - 0.04 * span, r.second + 0.04 * span};
-                }
+            Range r = axis->empty() ? Range{axis->log ? 1 : 0, axis->log ? 10 : 1} : Range{axis->lo, axis->hi};
+            if (r.first == r.second) r = axis->log ? Range{r.first / 2, r.second * 2} : Range{r.first - std::max(0.5, std::abs(r.first) * 0.1), r.second + std::max(0.5, std::abs(r.second) * 0.1)};
+            const double span = r.second - r.first;
+            if (k == 2) {
+                r = roomy(r.first, r.second, 5, axis->zero && r.first >= 0, axis->zero && r.second <= 0);
+            } else if (!axis->tight) {
+                const double room = std::pow(r.second / r.first, 0.04);
+                r = axis->log ? Range{r.first / room, r.second * room} : Range{r.first - 0.04 * span, r.second + 0.04 * span};
             }
-            if (state->limits) r = *state->limits;
-            // A logarithm has nothing to show from zero down.
-            if (axis->log && (r.first <= 0 || r.second <= 0)) r = {std::max(r.second, 1.0) * 1.0e-3, std::max(r.second, 1.0)};
+            if (state->limits && std::isfinite(state->limits->first + state->limits->second) && state->limits->first != state->limits->second) {
+                const Range own = r;
+                r = *state->limits;
+                // A logarithm has nothing to show from zero down, so an end there is that of the data.
+                double &low = r.first < r.second ? r.first : r.second, &high = r.first < r.second ? r.second : r.first;
+                if (axis->log && high <= 0) r = own;
+                else if (axis->log && low <= 0) low = own.first < high ? own.first : high * 1.0e-3;
+            }
             out[k++] = r;
         }
         return out;
     }
 
-    // The view, with the sides of the box as long as what they stand for if that is asked.
-    View3 sized(View3 v, const AxesState& a, const std::array<Range, 3>& box) {
+    // As it is seen: turned by the mouse, and with the sides of the box as long as what
+    // they stand for if that is asked.
+    View3 viewOf(const AxesState& a, const std::array<Range, 3>& box) {
+        View3 v = a.turned.value_or(a.view);
+        v.sx = a.view.sx;
+        v.sy = a.view.sy;
+        v.sz = a.view.sz;
         if (!a.equal || a.x.kind == ScaleKind::Log || a.y.kind == ScaleKind::Log) return v;
         const auto span = [&](int k) { return std::abs(box[k].second - box[k].first); };
         const double most = std::max(span(0), span(1));
@@ -1251,18 +1468,24 @@ namespace {
         return v;
     }
 
-    std::unique_ptr<Scene3> sceneOf(const AxesState& a, const Theme& theme, const std::array<Range, 3>& box) {
-        const View3 v = sized(a.view, a, box);
+    // With `forward`, the mark of that number stands out from the others.
+    std::unique_ptr<Scene3> sceneOf(const AxesState& a, const Theme& theme, const std::array<Range, 3>& box, std::optional<size_t> forward = {}) {
+        const View3 v = viewOf(a, box);
         const auto half = [](double s) { return static_cast<float>(0.5 * s); };
         auto scene = std::make_unique<Scene3>(Scene3{theme,
                                                      Scale{box[0].first, box[0].second, -half(v.sx), half(v.sx), a.x.kind == ScaleKind::Log},
                                                      Scale{box[1].first, box[1].second, -half(v.sy), half(v.sy), a.y.kind == ScaleKind::Log},
                                                      Scale{box[2].first, box[2].second, -half(v.sz), half(v.sz), false},
-                                                     {}, {}, {}, {}, {}, {}});
+                                                     {}});
         const auto slots = a.slots();
         for (size_t i = 0; i < a.marks.size(); ++i) {
             if (!a.marks[i]->visible()) continue;
-            if (const auto* m = dynamic_cast<const Drawn3*>(a.marks[i].get())) m->build(*scene, a.marks[i]->color().valueOr(theme.series[static_cast<size_t>(slots[i]) % theme.series.size()]));
+            const auto* m = dynamic_cast<const Drawn3*>(a.marks[i].get());
+            if (!m) continue;
+            const size_t before = scene->solids.size();
+            scene->fade = forward && *forward != i ? 0.22f : 1.f;
+            m->build(*scene, a.marks[i]->color().valueOr(theme.series[static_cast<size_t>(slots[i]) % theme.series.size()]));
+            for (size_t k = before; k < scene->solids.size(); ++k) scene->solids[k].mark = i;
         }
         return scene;
     }
@@ -1271,18 +1494,22 @@ namespace {
 
 }// namespace
 
-void threepp::plot::drawSpace(AxesState& a, Pen& pen, const Theme& theme, const Rect& area) {
+void threepp::plot::drawSpace(AxesState& a, Pen& pen, const Theme& theme, const Rect& area, const FigureState::Highlight* highlight) {
 
     const float fs = theme.fontSize, size = fs * 0.9f;
     const auto box = limitsOf(a);
-    const View3 view = sized(a.turned.value_or(a.view), a, box);
+    const View3 view = viewOf(a, box);
+    const auto forward = highlight && highlight->axes == &a ? std::optional(highlight->mark) : std::nullopt;
     a.layout.box = box;
     const Eye eye(view, area, a.bare ? fs * 0.5f : fs * kRoom);
 
     // ---- What is rendered, if anything has changed since ----
     if (!a.space) a.space = std::make_shared<SpaceCache>();
     auto& cache = *a.space;
-    std::vector<double> key{view.sx, view.sy, view.sz, box[0].first, box[0].second, box[1].first, box[1].second, box[2].first, box[2].second, static_cast<double>(a.x.kind), static_cast<double>(a.y.kind), theme.background.r, theme.background.g, theme.middle.r, theme.text.r, theme.series.front().r, theme.series.front().g};
+    std::vector<double> key{view.sx, view.sy, view.sz, box[0].first, box[0].second, box[1].first, box[1].second, box[2].first, box[2].second, static_cast<double>(a.x.kind), static_cast<double>(a.y.kind), forward ? static_cast<double>(*forward) : -1.0};
+    const auto add = [&](const Rgba& c) { key.insert(key.end(), {c.r, c.g, c.b, c.a}); };
+    for (const Rgba& c : {theme.background, theme.text, theme.muted, theme.grid, theme.axis, theme.middle}) add(c);
+    for (const Rgba& c : theme.series) add(c);
     for (const auto& m : a.marks) {
         key.push_back(static_cast<double>(m->version()));
         key.push_back(m->visible());
@@ -1290,7 +1517,7 @@ void threepp::plot::drawSpace(AxesState& a, Pen& pen, const Theme& theme, const 
     }
     if (key != cache.sceneKey || !cache.scene) {
         cache.sceneKey = key;
-        cache.scene = sceneOf(a, theme, box);
+        cache.scene = sceneOf(a, theme, box, forward);
         cache.key.clear();
     }
     auto& scene = *cache.scene;
@@ -1304,7 +1531,7 @@ void threepp::plot::drawSpace(AxesState& a, Pen& pen, const Theme& theme, const 
 
     // ---- The walls behind it ----
     const float hx = scene.x.to, hy = scene.y.to, hz = scene.z.to;
-    const float wallX = eye.back.x > 0 ? -hx : hx, wallY = eye.back.y > 0 ? -hy : hy, ground = eye.back.z > 0 ? -hz : hz;
+    const float wallX = eye.back.x > 0 ? -hx : hx, wallY = eye.back.y > 0 ? -hy : hy, ground = eye.back.z >= 0 ? -hz : hz;
     const double most = std::clamp((area.w + area.h) / (fs * 11.0), 3.0, 7.0);
     const auto ticksX = ticksFor(a.x, nullptr, box[0], most), ticksY = ticksFor(a.y, nullptr, box[1], most), ticksZ = ticksFor(a.z, nullptr, box[2], std::clamp(area.h / (fs * 5.0) * std::min(1.0, view.sz / 0.5), view.sz < 0.25 ? 1.0 : 3.0, 6.0));
 
@@ -1344,13 +1571,13 @@ void threepp::plot::drawSpace(AxesState& a, Pen& pen, const Theme& theme, const 
     }
 
     // ---- What lies on the floor, and what stands on it ----
-    if (eye.back.z > 0) {
+    if (eye.back.z >= 0) {
         const Rgba dark = isDark(theme) ? Rgba(0, 0, 0, 0.2f) : Rgba(0, 0, 0, 0.1f);
-        for (const auto& [at, r] : scene.spots) {
+        for (const auto& [at, r, opacity] : scene.shadows) {
             const float k = r * eye.far / eye(at).z;
             Points p;
             for (int i = 0; i < 16; ++i) p.push_back(eye.flat(at) + Vector2(k * std::cos(2 * kPi * i / 16.f), k * std::max(0.15f, eye.back.z) * std::sin(2 * kPi * i / 16.f)));
-            pen.polygon(p, dark);
+            pen.polygon(p, dark.faded(opacity));
         }
         for (const auto& [line, color] : scene.floor) {
             Points p;
@@ -1436,33 +1663,68 @@ void threepp::plot::drawSpace(AxesState& a, Pen& pen, const Theme& theme, const 
 void threepp::plot::readSpace(const AxesState& a, const Theme& theme, const Vector2& at, Reading& r) {
 
     if (!a.space || !a.space->scene) return;
-    const Eye eye(sized(a.turned.value_or(a.view), a, a.layout.box), a.layout.area, a.bare ? theme.fontSize * 0.5f : theme.fontSize * kRoom);
+    const Eye eye(viewOf(a, a.layout.box), a.layout.area, a.bare ? theme.fontSize * 0.5f : theme.fontSize * kRoom);
     const auto& scene = *a.space->scene;
     const auto slots = a.slots();
+
+    // The surface or the bar the pointer is on, the one in front.
+    const Solid* on = nullptr;
+    std::uint32_t spot = 0;
+    float nearest = 0.f, hidden = 0.f;// 1 / distance: of it, and of what cannot be seen through
+    std::vector<Vector3> seen;
+    for (const auto& s : scene.solids) {
+        if (s.flat) continue;
+        seen.clear();
+        for (const auto& c : s.corners) seen.push_back(eye(c.at));
+        for (size_t i = 0; i < s.faces.size(); i += 3) {
+            const std::uint32_t* f = &s.faces[i];
+            const Vector3 &A = seen[f[0]], &B = seen[f[1]], &C = seen[f[2]];
+            const float area = (B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x);
+            const float wb = ((at.x - A.x) * (C.y - A.y) - (at.y - A.y) * (C.x - A.x)) / area, wc = ((B.x - A.x) * (at.y - A.y) - (B.y - A.y) * (at.x - A.x)) / area, wa = 1.f - wb - wc;
+            if (!(wa >= 0.f && wb >= 0.f && wc >= 0.f)) continue;
+            const float w = wa / A.z + wb / B.z + wc / C.z;
+            if (s.opacity >= 1.f) hidden = std::max(hidden, w);
+            if (w <= nearest) continue;
+            nearest = w;
+            on = &s;
+            spot = s.corners[f[wa >= wb && wa >= wc ? 0 : wb >= wc ? 1 : 2]].spot;
+        }
+    }
+
+    const auto read = [&](size_t i, const Drawn3::Spot& s, const Vector3& p) {
+        const Rgba color = a.marks[i]->color().valueOr(theme.series[static_cast<size_t>(slots[i]) % theme.series.size()]);
+        r = {};
+        r.head = a.marks[i]->label();
+        r.rows.push_back({{}, a.x.label.empty() ? "x" : a.x.label, readNumber(a.x, s.x)});
+        r.rows.push_back({{}, a.y.label.empty() ? "y" : a.y.label, readNumber(a.y, s.y)});
+        r.rows.push_back({{}, a.z.label.empty() ? "z" : a.z.label, readNumber(a.z, s.z)});
+        if (const size_t tab = s.extra.find('\t'); tab != std::string::npos) r.rows.push_back({{}, s.extra.substr(0, tab), s.extra.substr(tab + 1)});
+        r.dots.emplace_back(Vector2(p.x, p.y), color);
+        r.distance = std::hypot(p.x - at.x, p.y - at.y);
+    };
+
     float best = 1.0e9f;
     for (size_t i = 0; i < a.marks.size(); ++i) {
         const auto* m = dynamic_cast<const Drawn3*>(a.marks[i].get());
-        if (!m || !a.marks[i]->visible()) continue;
+        if (!m || !a.marks[i]->visible() || (on && dynamic_cast<const Field*>(a.marks[i].get()))) continue;
         m->spots([&](const Drawn3::Spot& s) {
             if (!std::isfinite(s.x + s.y + s.z)) return;
-            const Vector3 p = eye(scene.at(s.x, s.y, s.z));
+            const Vector3 in = scene.at(s.x, s.y, s.z), p = eye(in);
             const float away = std::hypot(p.x - at.x, p.y - at.y);
-            if (away > 12.f) return;
+            // A ball that lies on a surface is not under it.
+            if (away > 12.f || !scene.holds(in) || 1.f / p.z < 0.99f * hidden) return;
             // Among those under the pointer, the one in front.
             const float rank = away + 40.f * p.z;
             if (rank >= best) return;
             best = rank;
-            const Rgba color = a.marks[i]->color().valueOr(theme.series[static_cast<size_t>(slots[i]) % theme.series.size()]);
-            r = {};
-            r.head = a.marks[i]->label();
-            r.rows.push_back({{}, a.x.label.empty() ? "x" : a.x.label, readNumber(a.x, s.x)});
-            r.rows.push_back({{}, a.y.label.empty() ? "y" : a.y.label, readNumber(a.y, s.y)});
-            r.rows.push_back({{}, a.z.label.empty() ? "z" : a.z.label, readNumber(a.z, s.z)});
-            if (const size_t tab = s.extra.find('\t'); tab != std::string::npos) r.rows.push_back({{}, s.extra.substr(0, tab), s.extra.substr(tab + 1)});
-            r.dots.emplace_back(Vector2(p.x, p.y), color);
-            r.distance = away;
+            read(i, s, p);
         });
     }
+    if (best < 1.0e9f || !on || on->mark >= a.marks.size()) return;
+    std::uint32_t k = 0;
+    dynamic_cast<const Drawn3&>(*a.marks[on->mark]).spots([&](const Drawn3::Spot& s) {
+        if (k++ == spot) read(on->mark, s, eye(scene.at(s.x, s.y, s.z)));
+    });
 }
 
 // ---- As meshes ------------------------------------------------------------------------------
@@ -1508,7 +1770,7 @@ std::shared_ptr<Object3D> Axes::object() const {
         const float inside = s.opacity < 1.f ? 0.997f : 1.f;
         const auto middle = [](float t, int n) { return (std::clamp(t, 0.f, 1.f) * static_cast<float>(n - 1) + 0.5f) / static_cast<float>(n); };
         for (const auto& c : s.corners) {
-            Vector3 p = std::isfinite(c.at.z) ? turned(c.at) : Vector3();
+            Vector3 p = std::isfinite(c.at.x + c.at.y + c.at.z) ? turned(c.at) : Vector3();
             p.x *= inside;
             p.z *= inside;
             position.insert(position.end(), {p.x, p.y, p.z});
@@ -1532,12 +1794,15 @@ std::shared_ptr<Object3D> Axes::object() const {
         group->add(mesh);
     }
     constexpr float unit = kUnit;
-    if (!scene->balls.empty()) {
+    const auto ballsOf = [&](const Cloud& cloud) {
+        if (cloud.balls.empty()) return;
         auto material = MeshStandardMaterial::create();
         material->roughness = 0.3f;
-        auto mesh = InstancedMesh::create(SphereGeometry::create(1.f, 24, 16), material, scene->balls.size());
-        for (size_t i = 0; i < scene->balls.size(); ++i) {
-            const auto& b = scene->balls[i];
+        material->transparent = cloud.opacity < 1.f;
+        material->opacity = cloud.opacity;
+        auto mesh = InstancedMesh::create(SphereGeometry::create(1.f, 24, 16), material, cloud.balls.size());
+        for (size_t i = 0; i < cloud.balls.size(); ++i) {
+            const auto& b = cloud.balls[i];
             const float r = b.radius * unit;
             Matrix4 m;
             m.makeScale(r, r, r);
@@ -1553,11 +1818,12 @@ std::shared_ptr<Object3D> Axes::object() const {
         mesh->castShadow = mesh->receiveShadow = true;
         mesh->frustumCulled = false;
         group->add(mesh);
-    }
-    if (!scene->rods.empty()) {
+    };
+    const auto rodsOf = [&](const Cloud& cloud) {
+        if (cloud.rods.empty()) return;
         // A ring at each end. The colours are a picture here as well: those of all of them in
         // a row, as many as a texture is wide.
-        const auto rods = parted(scene->rods, unit);
+        const auto rods = parted(cloud.rods, unit);
         const size_t count = rods.size(), wide = std::min<size_t>(count + 1, 4096);
         std::vector<unsigned char> pixels;
         for (size_t i = 0; i < wide; ++i) {
@@ -1632,9 +1898,15 @@ std::shared_ptr<Object3D> Axes::object() const {
         auto material = MeshStandardMaterial::create();
         material->map = map;
         material->roughness = 0.35f;
+        material->transparent = cloud.opacity < 1.f;
+        material->opacity = cloud.opacity;
         auto mesh = Mesh::create(geometry, material);
         mesh->castShadow = mesh->receiveShadow = true;
         group->add(mesh);
+    };
+    for (const auto& cloud : scene->clouds) {
+        ballsOf(cloud);
+        rodsOf(cloud);
     }
     return group;
 }

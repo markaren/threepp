@@ -2,7 +2,9 @@
 #ifndef THREEPP_PROPERTYBINDING_HPP
 #define THREEPP_PROPERTYBINDING_HPP
 
+#include <charconv>
 #include <iostream>
+#include <memory>
 #include <variant>
 #include <vector>
 
@@ -21,6 +23,27 @@ namespace threepp {
         using GetterFn = void (*)(PropertyBinding*, std::vector<float>&, size_t);
         using SetterFn = void (*)(PropertyBinding*, const std::vector<float>&, size_t);
 
+        // An object the track drives, and whether it is still there: removing
+        // one that only its parent owned destroys it, also while its action
+        // plays. One that no shared_ptr owns has to outlive the binding.
+        struct Target {
+
+            Object3D* object = nullptr;
+
+            Target() = default;
+            explicit Target(Object3D* object)
+                : object(object), owner(object->weak_from_this()), owned(!owner.expired()) {}
+
+            [[nodiscard]] bool gone() const {
+
+                return owned && owner.expired();
+            }
+
+        private:
+            std::weak_ptr<Object3D> owner;
+            bool owned = false;
+        };
+
     public:
         struct TrackResults {
             std::string nodeName;
@@ -32,37 +55,42 @@ namespace threepp {
 
         void setValue(const std::vector<float>& buffer, size_t offset) {
 
+            if (targetObject.gone()) return;
+
             _setValue(this, buffer, offset);
         }
 
         void getValue(std::vector<float>& buffer, size_t offset) {
 
+            if (targetObject.gone()) return;
+
             _getValue(this, buffer, offset);
         }
 
-        static std::shared_ptr<PropertyBinding> create(Object3D* root, const std::string& path, const std::optional<TrackResults>& parsedPath) {
+        static std::shared_ptr<PropertyBinding> create(Object3D* root, const std::string& path, const std::optional<TrackResults>& parsedPath, size_t valueSize) {
 
-            return std::shared_ptr<PropertyBinding>(new PropertyBinding(root, path, parsedPath));
+            return std::shared_ptr<PropertyBinding>(new PropertyBinding(root, path, parsedPath, valueSize));
         }
 
     private:
         friend class AnimationMixer;
 
-        Object3D* rootNode;
+        Target rootNode;
         Object3D* node = nullptr;
 
         std::string path{};
         TrackResults parsedPath;
+        size_t valueSize;// of one key
 
         using ResolvedProperty = std::variant<Vector3*, Quaternion*>;
         ResolvedProperty resolvedProperty;
 
-        Object3D* targetObject = nullptr;
+        Target targetObject;
         // Sibling primitives that share the same morph weights. A glTF mesh
         // with several primitives becomes a Group of Meshes, and mesh-level
         // weights apply to ALL of them — but bind() picks one as targetObject,
         // so the rest are driven through here. Empty for everything else.
-        std::vector<Object3D*> extraTargets;
+        std::vector<Target> extraTargets;
         std::string propertyName;
 
         // Write a single morph influence onto obj (if it carries any),
@@ -76,8 +104,8 @@ namespace threepp {
             }
         }
 
-        PropertyBinding(Object3D* rootNode, const std::string& path, const std::optional<TrackResults>& parsedPath)
-            : rootNode(rootNode), path(path), parsedPath(parsedPath.value_or(parseTrackName(path))) {
+        PropertyBinding(Object3D* rootNode, const std::string& path, const std::optional<TrackResults>& parsedPath, size_t valueSize)
+            : rootNode(rootNode), path(path), parsedPath(parsedPath.value_or(parseTrackName(path))), valueSize(valueSize) {
 
             this->_getValue = _getValue_unbound;
             this->_setValue = _setValue_unbound;
@@ -99,23 +127,33 @@ namespace threepp {
             that->setValue(sourceArray, offset);
         }
 
+        // -1 for another property, and for a target given by its name.
         static int parseMorphIndex(const std::string& name) {
             if (name.size() > 23 && name.compare(0, 22, "morphTargetInfluences[") == 0 && name.back() == ']') {
-                return std::stoi(name.substr(22, name.size() - 23));
+                const char* end = name.data() + name.size() - 1;
+                int index = -1;
+                if (const auto read = std::from_chars(name.data() + 22, end, index); read.ptr == end) return index;
             }
             return -1;
+        }
+
+        // The floats a key of `property` takes, 0 if that is not known.
+        static size_t sizeOf(const std::string& property) {
+            if (property == "quaternion") return 4;
+            if (property == "position" || property == "scale") return 3;
+            return 0;
         }
 
         static void _getValue_direct(PropertyBinding* that, std::vector<float>& buffer, size_t offset) {
 
             if (that->propertyName == "quaternion") {
-                that->targetObject->quaternion.toArray(buffer, offset);
+                that->targetObject.object->quaternion.toArray(buffer, offset);
             } else if (that->propertyName == "position") {
-                that->targetObject->position.toArray(buffer, offset);
+                that->targetObject.object->position.toArray(buffer, offset);
             } else if (that->propertyName == "scale") {
-                that->targetObject->scale.toArray(buffer, offset);
+                that->targetObject.object->scale.toArray(buffer, offset);
             } else if (int idx = parseMorphIndex(that->propertyName); idx >= 0) {
-                if (auto* m = dynamic_cast<ObjectWithMorphTargetInfluences*>(that->targetObject)) {
+                if (auto* m = dynamic_cast<ObjectWithMorphTargetInfluences*>(that->targetObject.object)) {
                     auto& inf = m->morphTargetInfluences();
                     buffer[offset] = idx < static_cast<int>(inf.size()) ? inf[idx] : 0.f;
                 }
@@ -128,19 +166,21 @@ namespace threepp {
         static void _setValue_direct_setMatrixWorldNeedsUpdate(PropertyBinding* that, const std::vector<float>& buffer, size_t offset) {
 
             if (that->propertyName == "quaternion") {
-                that->targetObject->quaternion.fromArray(buffer, offset);
+                that->targetObject.object->quaternion.fromArray(buffer, offset);
             } else if (that->propertyName == "position") {
-                that->targetObject->position.fromArray(buffer, offset);
+                that->targetObject.object->position.fromArray(buffer, offset);
             } else if (that->propertyName == "scale") {
-                that->targetObject->scale.fromArray(buffer, offset);
+                that->targetObject.object->scale.fromArray(buffer, offset);
             } else if (int idx = parseMorphIndex(that->propertyName); idx >= 0) {
-                applyMorphInfluence(that->targetObject, idx, buffer[offset]);
-                for (auto* t : that->extraTargets) applyMorphInfluence(t, idx, buffer[offset]);
+                applyMorphInfluence(that->targetObject.object, idx, buffer[offset]);
+                for (const auto& t : that->extraTargets) {
+                    if (!t.gone()) applyMorphInfluence(t.object, idx, buffer[offset]);
+                }
             } else {
                 THREEPP_LOG_ONCE(kPropertyBindingLog, Warn) << "Animation property '" << that->propertyName
                                                             << "' cannot be written; the track does not animate it";
             }
-            that->targetObject->matrixWorldNeedsUpdate = true;
+            that->targetObject.object->matrixWorldNeedsUpdate = true;
         }
 
         // Material property setters/getters (for glTF KHR_animation_pointer).

@@ -13,6 +13,9 @@ namespace threepp {
     class ConvexGeometry: public BufferGeometry {
 
     public:
+        // True if `v` lies in the hull, or outside by no more than `tolerance`.
+        // A negative tolerance stands for the hull's own, the rounding of its
+        // points: a millionth of its size, or more far from the origin.
         [[nodiscard]] bool containsPoint(const Vector3& v, float tolerance = -1) const;
 
         [[nodiscard]] const std::string& type() const override;

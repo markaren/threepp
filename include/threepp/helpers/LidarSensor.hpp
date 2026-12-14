@@ -37,7 +37,12 @@ namespace threepp {
      * on a raster backend, position and distance are populated from the
      * cube-face depth read and the remaining `LidarReturn` fields are left at
      * sentinel defaults (intensity = 0, normal = 0, hitInstanceId = -1),
-     * because the raster pipeline has no material or geometry data. On a
+     * because the raster pipeline has no material or geometry data. A beam
+     * that falls between pixels gets the range its surface has there,
+     * interpolated from the four pixels around it; at an edge, where those are
+     * not on one surface (their depths part by more than 4 units of the 16-bit
+     * depth, i.e. far / 16000, with no such step beside it), and next to a
+     * miss, it gets the depth of the nearest pixel. On a
      * `VulkanRenderer` the returns carry the tracer's intensity / normal /
      * hitInstanceId; sentinel returns (misses, fog scatter) and near-clip hits
      * are dropped to match the raster output shape.

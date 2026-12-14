@@ -353,6 +353,7 @@ std::shared_ptr<Object3D> Object3D::detachChild(Object3D& object) {
         structureChanged();
 
         child->parent = nullptr;
+        child->matrixWorldNeedsUpdate = true;// its world transform is its local one now
         child->dispatchEvent("remove", child);
     }
 
@@ -425,6 +426,7 @@ void Object3D::clear() {
         if (!children.empty() && std::ranges::find(children, object) != children.end()) continue;
 
         object->parent = nullptr;
+        object->matrixWorldNeedsUpdate = true;
 
         object->dispatchEvent("remove");
     }
@@ -532,8 +534,7 @@ void Object3D::updateMatrixWorld(bool force) {
                std::memcmp(matrix->elements.data(), composedMatrix_.data(), sizeof(composedMatrix_)) != 0) {
 
         // matrixAutoUpdate == false means `matrix` is driven externally:
-        // helpers alias another object's matrixWorld (CameraHelper, the light
-        // helpers), loaders bake static transforms, users write it directly.
+        // it may alias another object's matrixWorld, loaders bake static transforms, users write it directly.
         // These writes used to propagate only because the unconditional
         // every-frame compose at the scene root force-cascaded the world
         // multiply to every descendant; with updateMatrix()'s early-out that
@@ -618,7 +619,7 @@ void Object3D::copy(const Object3D& source, bool recursive) {
     this->matrixWorld->copy(*source.matrixWorld);
 
     this->matrixAutoUpdate = source.matrixAutoUpdate;
-    this->matrixWorldNeedsUpdate = source.matrixWorldNeedsUpdate;
+    this->matrixWorldNeedsUpdate = true;// matrixWorld is the one under the source's parent
 
     this->layers.mask_ = source.layers.mask_;
     this->visible = source.visible;
@@ -699,27 +700,26 @@ Object3D::Object3D(Object3D&& source) noexcept: Object3D() {
     this->scale.copy(source.scale);
     this->position.copy(source.position);
 
-    // The rotation and the quaternion, value for value: a float_view assigned
-    // from another float_view takes the value without notifying, so the pair
-    // keeps the source's numbers exactly (they are already in step). Each
+    // The rotation and the quaternion, value for value and without notifying,
+    // so the pair keeps the source's numbers exactly (they are already in step). Each
     // object keeps its own change callbacks: this one's from the delegated
     // constructor, and the source's, which may stay in its parent's children.
     this->rotation.order_ = source.rotation.order_;
-    this->rotation.x = source.rotation.x;
-    this->rotation.y = source.rotation.y;
-    this->rotation.z = source.rotation.z;
-    this->quaternion.x = source.quaternion.x;
-    this->quaternion.y = source.quaternion.y;
-    this->quaternion.z = source.quaternion.z;
-    this->quaternion.w = source.quaternion.w;
+    this->rotation.x.value_ = source.rotation.x;
+    this->rotation.y.value_ = source.rotation.y;
+    this->rotation.z.value_ = source.rotation.z;
+    this->quaternion.x.value_ = source.quaternion.x;
+    this->quaternion.y.value_ = source.quaternion.y;
+    this->quaternion.z.value_ = source.quaternion.z;
+    this->quaternion.w.value_ = source.quaternion.w;
 
     // The matrices live by value inside the object, so "moving" them copies
     // the 64-byte payloads into our own storage — which also leaves the
     // moved-from source with VALID matrices (it may still sit in its parent's
     // children list, see above; stealing the old shared_ptrs left it with
     // nulls and a guaranteed deref on the next traversal). When the source's
-    // handle was re-pointed at external storage (helpers alias another
-    // object's matrixWorld), transfer the alias itself instead.
+    // handle was re-pointed at external storage (another object's
+    // matrixWorld), transfer the alias itself instead.
     if (source.matrix.get() == &source.matrixLocal_) {
         this->matrixLocal_.copy(source.matrixLocal_);
     } else {
@@ -788,7 +788,10 @@ Object3D::~Object3D() {
     // order) already see parent == nullptr and skip the erase above — so they
     // never reach back into a half-destroyed parent.
     for (auto* child : children) {
-        if (child->parent == this) child->parent = nullptr;
+        if (child->parent != this) continue;
+
+        child->parent = nullptr;
+        child->matrixWorldNeedsUpdate = true;
     }
     children.clear();
 }

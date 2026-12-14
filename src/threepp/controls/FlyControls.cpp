@@ -243,8 +243,11 @@ struct FlyControls::Impl {
 
             if (!scope.dragToLook || scope.pimpl_->mouseStatus > 0) {
 
-                const float halfWidth = static_cast<float>(scope.pimpl_->eventSource.size().width()) / 2;
-                const float halfHeight = static_cast<float>(scope.pimpl_->eventSource.size().height()) / 2;
+                const auto size = scope.pimpl_->eventSource.size();
+                if (size.width() <= 0 || size.height() <= 0) return;// a minimised window
+
+                const float halfWidth = static_cast<float>(size.width()) / 2;
+                const float halfHeight = static_cast<float>(size.height()) / 2;
 
                 scope.pimpl_->moveState.yawLeft = -((pos.x) - halfWidth) / halfWidth;
                 scope.pimpl_->moveState.pitchDown = ((pos.y) - halfHeight) / halfHeight;

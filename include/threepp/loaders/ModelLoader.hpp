@@ -15,8 +15,9 @@ namespace threepp {
 
     public:
         // Dispatches to the appropriate loader based on file extension.
-        // Supported: .obj, .dae, .gltf, .glb, .stl, .json (a three.js/threepp
-        // scene document - the format the editor saves), plus .usd* where
+        // Supported: .obj, .dae, .gltf, .glb, .stl, .json and .tpz (a
+        // three.js/threepp scene document and its single-file archive - the
+        // formats the editor saves), plus .usd* where
         // that loader is built in. FBX: convert with scripts/fbx_to_gltf.py.
         [[nodiscard]] std::shared_ptr<Group> load(const std::filesystem::path& path) override;
 

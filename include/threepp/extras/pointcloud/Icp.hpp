@@ -89,8 +89,9 @@ namespace threepp {
      * `pose` maps the source points into the target's frame and must be seeded
      * with a reasonable initial guess (e.g. a motion-model prediction); it is
      * refined in place. Increments are applied on the left (premultiplied),
-     * because the per-correspondence Jacobian is expressed about the global,
-     * already-transformed source points.
+     * because the per-correspondence Jacobian is expressed in the target's
+     * frame, about the middle of the already-transformed source: the result
+     * does not depend on how far from the origin the cloud lies.
      *
      * The target's voxelSize should be >= maxCorrespondenceDistance so the
      * grid's 27-cell nearest-neighbour search is exact.
@@ -101,6 +102,19 @@ namespace threepp {
         if (source.empty() || target.empty()) return result;
 
         const double s2 = static_cast<double>(opts.robustSigma) * opts.robustSigma;
+
+        double sx = 0.0, sy = 0.0, sz = 0.0;
+        std::size_t finite = 0;
+        for (const auto& sp : source) {
+            if (!detail::isFinite(sp)) continue;
+            sx += sp.x;
+            sy += sp.y;
+            sz += sp.z;
+            ++finite;
+        }
+        if (finite == 0) return result;
+        const auto n = static_cast<double>(finite);
+        const Vector3 sourceMiddle(static_cast<float>(sx / n), static_cast<float>(sy / n), static_cast<float>(sz / n));
 
         // One non-zero entry of a Jacobian row: which column, and its coefficient.
         struct Term {
@@ -115,6 +129,9 @@ namespace threepp {
             double A[6][6] = {{0}};
             double g[6] = {0};
             int count = 0;
+
+            Vector3 c = sourceMiddle;
+            c.applyMatrix4(pose);
 
             Vector3 q, m;
             for (const auto& sp : source) {
@@ -133,7 +150,8 @@ namespace threepp {
                 double w = s2 / (s2 + d2);
                 w *= w;
 
-                // Residual model: m - q = (-[q]x) * omega + I * t.
+                // Residual model, q from here on relative to the middle c:
+                // m - q = (-[q]x) * omega + I * t.
                 // Jacobian J (3x6), columns = [omega(3) | t(3)]:
                 //     row x: {  0,  qz, -qy, 1, 0, 0 }
                 //     row y: {-qz,   0,  qx, 0, 1, 0 }
@@ -142,7 +160,7 @@ namespace threepp {
                 // products below touch 3x3 entries of A instead of 6x6 — this runs
                 // once per correspondence per iteration, which is hot enough to be
                 // worth spelling the sparsity out.
-                const double qx = q.x, qy = q.y, qz = q.z;
+                const double qx = q.x - c.x, qy = q.y - c.y, qz = q.z - c.z;
                 const Term J[3][3] = {
                         {{1, qz}, {2, -qy}, {3, 1.0}},
                         {{0, -qz}, {2, qx}, {4, 1.0}},
@@ -177,9 +195,13 @@ namespace threepp {
             if (ang > 1e-9f) {
                 dq.setFromAxisAngle(Vector3(omega.x / ang, omega.y / ang, omega.z / ang), ang);
             }
-            Matrix4 inc;
-            inc.compose(trans, dq, Vector3(1, 1, 1));
-            pose.premultiply(inc);
+            // The turn is about c, then the shift.
+            Vector3 position;
+            position.setFromMatrixPosition(pose);
+            position.sub(c).applyQuaternion(dq).add(c).add(trans);
+            Matrix4 turn;
+            turn.makeRotationFromQuaternion(dq);
+            pose.premultiply(turn).setPosition(position);
 
             result.iterations = iter + 1;
             if (trans.length() < opts.translationTolerance && ang < opts.rotationTolerance) {

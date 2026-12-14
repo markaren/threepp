@@ -19,6 +19,8 @@ def test_timing_and_speech(tmp_path):
     tl = lesson.Timeline().add("a", 0.0, 2.0).then("b", 3.0, gap=1.0)
     assert tl.span("b") == (3.0, 6.0) and tl.duration == 6.0
     assert tl.p("a", 1.0) == pytest.approx(0.5) and tl.which(4.0) == "b"
+    tl.then("c", 1.0, gap=2.0)                                        # a 0..2, b 3..6, c 8..9
+    assert [tl.which(t) for t in (-1.0, 2.5, 7.0, 8.0, 99.0)] == ["a", "a", "b", "c", "c"]
 
     k = lesson.Keys([(0.0, [0, 0, 0]), (2.0, [2, 4, 6])])
     assert np.allclose(k(1.0), [1, 2, 3]) and np.allclose(k(-1.0), [0, 0, 0]) and np.allclose(k(9.0), [2, 4, 6])
@@ -52,6 +54,55 @@ def test_timing_and_speech(tmp_path):
     extra = lesson.overruns([(0.0, 4.0), (10.0, 20.0)], [5.0, 1.0], holds=[(2.0, 0.5)])
     assert len(extra) == 1 and extra[0][:2] == (0, pytest.approx(4.0 - lesson.VOICE_TAIL))
     assert extra[0][2] == pytest.approx(5.0 - (4.0 - lesson.VOICE_TAIL - lesson.VOICE_LEAD + 0.5))
+
+
+def test_every_line_ends_within_its_caption():
+    """The film's holds give each line the time it needs, in a caption too short to be read as well."""
+    rng = np.random.default_rng(0)
+    for _ in range(300):
+        t, caps = 0.0, []
+        for length in rng.uniform(0.1, 6.0, 5):
+            caps.append((t, t + length))
+            t += length + rng.uniform(0.0, 1.0)
+        need = rng.uniform(0.3, 8.0, 5)
+        tm = lesson.TimeMap()
+        for _, at, d in lesson.overruns(caps, need):
+            tm.add(at, d, ("voice", None))
+        for (a, b), s in zip(caps, need):
+            assert tm.film(a) + lesson.VOICE_LEAD + s <= tm.film(b) + 1e-9
+    assert lesson.overruns([(0.0, 0.2)], [0.0]) == []                  # nothing to say takes no time
+
+
+def test_spoken_units():
+    say = lesson.spoken
+    assert say("5 m/s, 20 mm/s and 9.81 m/s²") == ("5 metres per second, 20 millimetres per second and "
+                                                   "9.81 metres per second squared")
+    assert say("1 s, 1 m/s, 11 s, 0.1 m, 1%") == "1 second, 1 metre per second, 11 seconds, 0.1 metres, 1 percent"
+    assert say("in the 1990s and the '60s, for 30s") == "in the 1990s and the '60s, for 30 seconds"
+
+
+def test_narration_cache(tmp_path, monkeypatch):
+    """A clip and its word times take their names together, when both are whole; a caption without a word is a clip of no
+    length."""
+    from types import SimpleNamespace as Obj
+    from threepp.lesson import speech
+
+    def pipeline(**_):
+        token = Obj(text="Alpha.", start_ts=0.1, end_ts=0.4)
+        return lambda say, voice, speed: [Obj(audio=np.full(12000, 0.2, np.float32), tokens=[token])] if say else []
+    monkeypatch.setitem(sys.modules, "kokoro", Obj(KPipeline=pipeline))
+    narr = lesson.Narration(cache_dir=str(tmp_path))
+
+    def interrupted(path, samples, rate):
+        open(path, "wb").write(b"RIFF")
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(speech, "write_wav", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            narr.clip("Alpha.")
+    assert len(narr.clip("Alpha.")) == 12000 and narr.word_times("Alpha.") == [("Alpha", 0.1, 0.4)]
+    assert len(narr.clip("")) == 0 and len(narr.clip("...")) == 0 and narr.word_times("...") == []
+    assert not list(tmp_path.glob("*.part.*"))
 
 
 def test_speech_stretch(tmp_path):
@@ -127,6 +178,60 @@ def test_film(tmp_path, monkeypatch):
             film.write(frame)
             1 / 0
     assert not (tmp_path / "b.mp4").exists() and not (tmp_path / "b.mp4.part.mp4").exists()
+
+
+def _decoded(path, *args):
+    import subprocess
+    from threepp.lesson import media
+    return subprocess.run([media.ffmpeg_exe(), "-loglevel", "error", "-i", str(path), *args, "-"],
+                          capture_output=True, check=True).stdout
+
+
+def test_film_is_as_long_as_its_frames(tmp_path):
+    from threepp.lesson import media
+    if media.ffmpeg_exe() is None:
+        pytest.skip("no ffmpeg (imageio-ffmpeg or PATH)")
+    wav, rate, w, h = tmp_path / "tone.wav", 16000, 320, 180
+    noise = np.random.default_rng(0).integers(0, 256, (h, w, 3), dtype=np.uint8)
+    for seconds in (0.5, 9.0):                                          # shorter and longer than the 4 s of picture
+        media.write_wav(str(wav), 0.5 * np.sin(2 * np.pi * 440 * np.arange(int(seconds * rate)) / rate), rate)
+        out = tmp_path / f"{seconds}.mp4"
+        with lesson.Film(out, w, h, fps=25, preset="ultrafast", audio=wav) as film:      # (paths, not strings)
+            for k in range(100):
+                film.write(np.roll(noise, k, axis=1))
+        assert film.path == str(out)
+        assert len(_decoded(out, "-map", "0:v", "-f", "rawvideo", "-pix_fmt", "gray")) == 100 * w * h
+        sound = len(_decoded(out, "-map", "0:a", "-f", "s16le", "-ac", "1", "-ar", str(rate))) / 2 / rate
+        assert sound == pytest.approx(min(seconds, 4.0), abs=0.1)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["0.5.mp4", "9.0.mp4", "tone.wav"]
+
+
+def test_film_takes_its_own_frames_only(tmp_path):
+    from threepp.lesson import media
+    if media.ffmpeg_exe() is None:
+        pytest.skip("no ffmpeg (imageio-ffmpeg or PATH)")
+    with pytest.raises(ValueError, match="65x49"):
+        lesson.Film(tmp_path / "odd.mp4", 65, 49)
+    for frame, why in ((np.zeros((48, 80, 3), np.uint8), "80x48.*64x48"), (np.zeros((48, 64, 4), np.uint8), r"\(48, 64, 4\)"),
+                       (np.full((48, 64, 3), 0.5), "uint8")):
+        with pytest.raises(ValueError, match=why):
+            with lesson.Film(tmp_path / "a.mp4", 64, 48) as film:
+                film.write(frame)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_film_colours(tmp_path):
+    """The file says BT.709, so its picture is converted with that matrix, by any ffmpeg."""
+    from threepp.lesson import media
+    if media.ffmpeg_exe() is None:
+        pytest.skip("no ffmpeg (imageio-ffmpeg or PATH)")
+    with lesson.Film(tmp_path / "green.mp4", 64, 48, fps=10, crf=1, preset="ultrafast") as film:
+        for _ in range(2):
+            film.write(np.full((48, 64, 3), (0, 255, 0), np.uint8))
+    y, u, v = (p[len(p) // 2] for p in np.split(np.frombuffer(
+        _decoded(tmp_path / "green.mp4", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv444p"), np.uint8), 3))
+    assert (y, u, v) == (pytest.approx(173, abs=1), pytest.approx(42, abs=1), pytest.approx(26, abs=1))
+    assert "scale=out_color_matrix=bt709:out_range=tv" in film.cmd     # (ffmpeg 7 gets it right without)
 
 
 def test_film_grab():
@@ -221,6 +326,22 @@ def test_media(tmp_path):
     assert (w, h) == (5, 7) and not raw[:, 0].any()                   # filter type 0 on every row
     assert np.array_equal(raw[:, 1:].reshape(h, w, 3), img)
 
+    from PIL import Image
+    rgba = rng.integers(0, 256, (7, 5, 4), dtype=np.uint8)
+    for a in (rgba, rgba[:, :, 0]):                                    # with alpha, and grey
+        lesson.write_png(p, a)
+        got = np.asarray(Image.open(p))
+        assert np.array_equal(got if a.ndim == 3 else got[:, :, 0], a)
+
+    import wave
+    with wave.open(str(tmp_path / "two.wav"), "wb") as w2:             # 0.5 and -0.25 in the two channels
+        w2.setnchannels(2)
+        w2.setsampwidth(2)
+        w2.setframerate(8000)
+        w2.writeframes(np.tile(np.array([16384, -8192], "<i2"), 800).tobytes())
+    sound, rate = lesson.read_wav(str(tmp_path / "two.wav"))
+    assert rate == 8000 and len(sound) == 800 and sound == pytest.approx(0.125, abs=1e-4)
+
     s = tmp_path / "a.srt"
     lesson.write_srt(str(s), [(0.5, 2.25, "Hello."), (61.0, 3725.5, "Spoken, not drawn.", False)])
     assert s.read_text(encoding="utf-8") == ("1\n00:00:00,500 --> 00:00:02,250\nHello.\n\n"
@@ -259,6 +380,68 @@ def test_run_modes(tmp_path, capsys):
     assert rec["captions"][1]["drawn"] is False and rec["captions"][1]["film_start"] == pytest.approx(2.0)
     assert len(list((gate / "stills").glob("*.png"))) == 2 and (gate / "demo_sheet.png").exists()
     assert (gate / "demo.srt").read_text(encoding="utf-8") == srt
+
+
+def test_run_with_captions_at_the_end(tmp_path, monkeypatch, capsys):
+    from threepp.lesson import cli
+
+    class Film(list):
+        path = "film"
+
+        def __init__(self, *args, **kw):
+            super().__init__()
+
+        def __enter__(self):
+            films.append(self)
+            return self
+
+        def __exit__(self, *exc):
+            pass
+        write = list.append
+
+    class Voice:
+        RATE, words = lesson.Narration.RATE, None
+
+        def __init__(self, *args, **kw):
+            pass
+
+        def clip(self, text):
+            return np.full(Voice.RATE, 0.5, np.float32)
+    films = []
+    monkeypatch.setattr(cli, "Film", Film)
+    monkeypatch.setattr(cli, "Narration", Voice)
+
+    def film(duration, caption, *argv):
+        lesson.run("end", duration, lambda w, h: (lambda t: np.zeros((h, w, 3), np.uint8), [caption]), fps=10,
+                   argv=["--outdir", str(tmp_path), *argv])
+        return len(films[-1]) / 10 if films else None
+    # a 1 s line in the last tenth of a second: the film waits until it is said, from VOICE_LEAD into the caption
+    assert film(3.0, (2.9, 3.0, "Last words.")) == pytest.approx(2.9 + lesson.VOICE_LEAD + 1.0 + 0.05, abs=0.1)
+    assert "ends before this line" not in capsys.readouterr().out
+    assert film(3.0, (3.0, 3.5, "Too late.")) == 3.0
+    assert "ends before this line has been said: 'Too late.'" in capsys.readouterr().out
+    film(0.4, (0.0, 0.3, "Short."), "--sheet", "--no-voice")
+    assert (tmp_path / "end_sheet.png").exists()
+
+
+def test_tube_faces_outwards():
+    t = np.linspace(0.0, 6.0, 40)
+    pos, nrm, idx = lesson.tube_arrays(np.c_[np.cos(t), np.sin(t), 0.2 * t], 0.05)
+    a, b, c = pos[idx.reshape(-1, 3)].transpose(1, 0, 2)
+    assert (np.einsum("ij,ij->i", np.cross(b - a, c - a), nrm[idx[::3]]) > 0).all()
+
+
+def test_set_pose_near_a_half_turn():
+    """A float32 matrix of a turn by about 90 or 180 degrees comes back as that turn."""
+    from threepp.vision.targets import rodrigues
+    obj, M = tp.Object3D(), np.eye(4)
+    axes = [np.eye(3)[i] * s for i in range(3) for s in (1, -1)] + [np.array([0.6, 0.0, 0.8]), np.array([0.48, 0.6, -0.64])]
+    for axis in axes:
+        for angle in (90.0, 179.0, 179.9, 179.99, 180.0, 180.01):
+            M[:3, :3] = np.float32(rodrigues(np.radians(angle) * axis))
+            lesson.set_pose(obj, M)
+            obj.update_matrix_world(True)
+            assert np.abs(obj.matrix_world.to_numpy() - M).max() < 1e-5, (axis, angle)
 
 
 def test_stage_and_hud_render(renderer):

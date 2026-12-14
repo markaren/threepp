@@ -87,6 +87,10 @@ namespace threepp {
         virtual ~Curve() = default;
 
     protected:
+        // True for a curve with nothing to take a point from: it has no points
+        // to list and a length of 0, and getPoint() throws std::logic_error.
+        [[nodiscard]] virtual bool isEmpty() const { return false; }
+
         mutable bool needsUpdate{false};
         mutable std::vector<float> cacheArcLengths;
     };

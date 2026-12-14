@@ -1,6 +1,7 @@
 
 #include "threepp/geometries/DecalGeometry.hpp"
 
+#include "threepp/core/AttributeView.hpp"
 #include "threepp/objects/Mesh.hpp"
 
 using namespace threepp;
@@ -200,6 +201,8 @@ DecalGeometry::DecalGeometry(
     Matrix4 projectorMatrixInverse;
     projectorMatrixInverse.copy(projectorMatrix).invert();
 
+    bool hasNormals = true;
+
     // generate buffers
 
     auto pushDecalVertex = [&](std::vector<DecalVertex>& decalVertices, Vector3& vertex, Vector3& normal) {
@@ -223,8 +226,18 @@ DecalGeometry::DecalGeometry(
 
         const auto& geometry = mesh.geometry();
 
-        auto positionAttribute = geometry->getAttribute<float>("position");
-        auto normalAttribute = geometry->getAttribute<float>("normal");
+        const auto positionAttribute = geometry ? geometry->getAttribute<float>("position") : nullptr;
+
+        if (!positionAttribute) return;
+
+        // a mesh without normals gives none, and the decal gets its faces' own below
+        const FloatAttributeView normalView(geometry->getAttribute("normal"));
+        hasNormals = static_cast<bool>(normalView);
+
+        const auto readVertex = [&](unsigned int i) {
+            positionAttribute->setFromBufferAttribute(vertex, i);
+            if (hasNormals) normal.fromArray(normalView, static_cast<size_t>(i) * normalView.itemSize());
+        };
 
         // first, create an array of 'DecalVertex' objects
         // three consecutive 'DecalVertex' objects represent a single face
@@ -239,8 +252,7 @@ DecalGeometry::DecalGeometry(
 
             for (int i = 0; i < index->count(); i++) {
 
-                positionAttribute->setFromBufferAttribute(vertex, index->getX(i));
-                normalAttribute->setFromBufferAttribute(normal, index->getX(i));
+                readVertex(index->getX(i));
 
                 pushDecalVertex(decalVertices, vertex, normal);
             }
@@ -251,8 +263,7 @@ DecalGeometry::DecalGeometry(
 
             for (int i = 0; i < positionAttribute->count(); i++) {
 
-                positionAttribute->setFromBufferAttribute(vertex, i);
-                normalAttribute->setFromBufferAttribute(normal, i);
+                readVertex(i);
 
                 pushDecalVertex(decalVertices, vertex, normal);
             }
@@ -294,6 +305,8 @@ DecalGeometry::DecalGeometry(
     setAttribute("position", FloatBufferAttribute::create(vertices, 3));
     setAttribute("normal", FloatBufferAttribute::create(normals, 3));
     setAttribute("uv", FloatBufferAttribute::create(uvs, 2));
+
+    if (!hasNormals) computeVertexNormals();
 }
 
 std::shared_ptr<DecalGeometry> DecalGeometry::create(const Mesh& mesh, const Vector3& position, const Euler& orientation, const Vector3& size) {

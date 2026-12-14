@@ -1,6 +1,8 @@
 
 #include "threepp/ui/Dock.hpp"
 
+#include "threepp/utils/NumberText.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -14,7 +16,7 @@ namespace {
     constexpr float kEdge = 44.f;   // from here to the edge of the dock, a panel is taken in
     constexpr float kFloating = 320.f;
 
-    std::string px(float v) { return std::to_string(v) + "px"; }
+    std::string px(float v) { return utils::writeNumber(v) + "px"; }
 
     bool shown(const Element& e) { return e.visible() && e.style().layout.display != Display::None; }
 
@@ -91,7 +93,7 @@ void Divider::drag(float by) {
             const float size = c.get() == a ? first : c.get() == b ? both - first
                                                                    : sizeOf(*c);
             remember(*c);
-            c->setStyle("flex", std::to_string(std::max(size, 1.f)) + " 1 0");
+            c->setStyle("flex", utils::writeNumber(std::max(size, 1.f)) + " 1 0");
         }
     } else {
         const bool first = !grows(*a);
@@ -266,6 +268,12 @@ void Dock::undock(Panel& panel, const Vector2& at) {
 
 void Dock::setSideSize(Side side, float size) {
     if (Element* r = region(side)) r->setStyle("flex-basis", px(size));
+}
+
+void Dock::clear() {
+    for (Element* r : {left_, right_, bottom_}) r->clear();
+    for (Panel* panel : panels(Side::None)) panel->remove();
+    Dock::update(0.f);
 }
 
 void Dock::update(float) {

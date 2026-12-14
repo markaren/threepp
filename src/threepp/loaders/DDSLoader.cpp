@@ -99,6 +99,7 @@ namespace threepp {
         uint32_t blockBytes(uint32_t glFmt) {
             if (glFmt == GL_COMPRESSED_RGB_S3TC_DXT1_EXT  ||
                 glFmt == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT ||
+                glFmt == GL_COMPRESSED_SRGB_S3TC_DXT1_EXT ||
                 glFmt == GL_COMPRESSED_RED_RGTC1)
                 return 8;
             return 16;
@@ -140,9 +141,11 @@ namespace threepp {
 
         inline void flipBlockInPlace(uint8_t* b, uint32_t glFmt) {
             const bool isDXT1 = (glFmt == GL_COMPRESSED_RGB_S3TC_DXT1_EXT ||
-                                  glFmt == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT);
+                                  glFmt == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT ||
+                                  glFmt == GL_COMPRESSED_SRGB_S3TC_DXT1_EXT);
             const bool isDXT3 = (glFmt == GL_COMPRESSED_RGBA_S3TC_DXT3_EXT);
-            const bool isDXT5 = (glFmt == GL_COMPRESSED_RGBA_S3TC_DXT5_EXT);
+            const bool isDXT5 = (glFmt == GL_COMPRESSED_RGBA_S3TC_DXT5_EXT ||
+                                  glFmt == GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT);
             const bool isBC4  = (glFmt == GL_COMPRESSED_RED_RGTC1);
             const bool isBC5  = (glFmt == GL_COMPRESSED_RG_RGTC2);
 
@@ -240,8 +243,9 @@ namespace threepp {
                 if      (fcc == makeFourCC('D','X','T','1')) glFmt = GL_COMPRESSED_RGB_S3TC_DXT1_EXT;
                 else if (fcc == makeFourCC('D','X','T','3')) glFmt = GL_COMPRESSED_RGBA_S3TC_DXT3_EXT;
                 else if (fcc == makeFourCC('D','X','T','5')) glFmt = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
-                else if (fcc == makeFourCC('A','T','I','1')) glFmt = GL_COMPRESSED_RED_RGTC1;
-                else if (fcc == makeFourCC('A','T','I','2')) glFmt = GL_COMPRESSED_RG_RGTC2;
+                // Two names each: ATI's, and the one DirectXTex writes.
+                else if (fcc == makeFourCC('A','T','I','1') || fcc == makeFourCC('B','C','4','U')) glFmt = GL_COMPRESSED_RED_RGTC1;
+                else if (fcc == makeFourCC('A','T','I','2') || fcc == makeFourCC('B','C','5','U')) glFmt = GL_COMPRESSED_RG_RGTC2;
                 else if (fcc == makeFourCC('D','X','1','0')) {
                     if (size < dataOffset + sizeof(DDSHeaderDXT10)) {
                         THREEPP_LOG(kLog, Error) << "The DDS DX10 header is truncated; the texture is not loaded";

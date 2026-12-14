@@ -308,11 +308,11 @@ void PropertyBinding::bind() {
 
     const auto& propertyName = parsedPath.propertyName;
 
-    if (!this->node) {
+    if (!this->node && !this->rootNode.gone()) {
 
         // No fallback to the root: a clip that names a bone this model lacks
         // would pose the whole model with that bone's keys.
-        targetObject = findNode(this->rootNode, parsedPath.nodeName);
+        targetObject = findNode(this->rootNode.object, parsedPath.nodeName);
 
         this->node = targetObject;
     }
@@ -325,6 +325,13 @@ void PropertyBinding::bind() {
     if (!targetObject) {
 
         THREEPP_LOG(kLog, Warn) << "Track '" << this->path << "' names a node that is not in the scene; the track does nothing";
+        return;
+    }
+
+    if (this->valueSize < sizeOf(propertyName)) {
+
+        THREEPP_LOG(kLog, Warn) << "Track '" << this->path << "' has " << this->valueSize << " values a key and '" << propertyName
+                                << "' takes " << sizeOf(propertyName) << "; the track does nothing";
         return;
     }
 
@@ -350,11 +357,11 @@ void PropertyBinding::bind() {
         if (!morphChildren.empty()) {
             targetObject = morphChildren.front();
             for (size_t i = 1; i < morphChildren.size(); ++i)
-                this->extraTargets.push_back(morphChildren[i]);
+                this->extraTargets.emplace_back(morphChildren[i]);
         }
     }
 
-    this->targetObject = targetObject;
+    this->targetObject = Target(targetObject);
     this->propertyName = propertyName;
 
     // select getter / setter
@@ -368,13 +375,13 @@ void PropertyBinding::bind() {
 }
 
 void PropertyBinding::_setValue_material(PropertyBinding* that, const std::vector<float>& buffer, size_t offset) {
-    auto* proxy = dynamic_cast<MaterialAnimationProxy*>(that->targetObject);
+    auto* proxy = dynamic_cast<MaterialAnimationProxy*>(that->targetObject.object);
     if (!proxy || !proxy->targetMaterial) return;
     setMaterialProperty(proxy->targetMaterial.get(), that->propertyName, buffer, offset);
 }
 
 void PropertyBinding::_getValue_material(PropertyBinding* that, std::vector<float>& buffer, size_t offset) {
-    auto* proxy = dynamic_cast<MaterialAnimationProxy*>(that->targetObject);
+    auto* proxy = dynamic_cast<MaterialAnimationProxy*>(that->targetObject.object);
     if (!proxy || !proxy->targetMaterial) return;
     getMaterialProperty(proxy->targetMaterial.get(), that->propertyName, buffer, offset);
 }

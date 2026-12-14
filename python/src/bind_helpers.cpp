@@ -76,13 +76,15 @@ namespace threepp_py {
                      }),
                      py::arg("box"), py::arg("color") = Color(0xffff00));
 
+        // The helpers below watch their object without owning it. One that is gone
+        // leaves the helper as it was last drawn.
+
         // ---- BoxHelper -------------------------------------------------------
         py::class_<BoxHelper, LineSegments, std::shared_ptr<BoxHelper>>(m, "BoxHelper")
                 .def(py::init([](const py::handle& obj, const Color& color) {
                          return BoxHelper::create(*as_object3d(obj), color);
                      }),
-                     py::arg("object"), py::arg("color") = Color(0xffff00),
-                     py::keep_alive<1, 2>())
+                     py::arg("object"), py::arg("color") = Color(0xffff00))
                 .def("update", &BoxHelper::update)
                 .def("set_from_object", [](BoxHelper& self, const py::handle& obj) -> BoxHelper& {
                          return self.setFromObject(*as_object3d(obj));
@@ -106,7 +108,7 @@ namespace threepp_py {
         // ---- CameraHelper ----------------------------------------------------
         py::class_<CameraHelper, LineSegments, std::shared_ptr<CameraHelper>>(m, "CameraHelper")
                 .def(py::init([](Camera& camera) { return CameraHelper::create(camera); }),
-                     py::arg("camera"), py::keep_alive<1, 2>())
+                     py::arg("camera"))
                 .def("update", &CameraHelper::update);
 
         // ---- SkeletonHelper --------------------------------------------------
@@ -114,15 +116,14 @@ namespace threepp_py {
                 .def(py::init([](const py::handle& root) {
                          return SkeletonHelper::create(*as_object3d(root));
                      }),
-                     py::arg("skeleton"), py::keep_alive<1, 2>());
+                     py::arg("skeleton"));
 
         // ---- DirectionalLightHelper ------------------------------------------
         py::class_<DirectionalLightHelper, Object3D, std::shared_ptr<DirectionalLightHelper>>(m, "DirectionalLightHelper")
                 .def(py::init([](DirectionalLight& light, float size, std::optional<Color> color) {
                          return DirectionalLightHelper::create(light, size, color);
                      }),
-                     py::arg("light"), py::arg("size") = 1.f, py::arg("color") = py::none(),
-                     py::keep_alive<1, 2>())
+                     py::arg("light"), py::arg("size") = 1.f, py::arg("color") = py::none())
                 .def("update", &DirectionalLightHelper::update);
 
         // ---- HemisphereLightHelper -------------------------------------------
@@ -130,8 +131,7 @@ namespace threepp_py {
                 .def(py::init([](HemisphereLight& light, float size, std::optional<Color> color) {
                          return HemisphereLightHelper::create(light, size, color);
                      }),
-                     py::arg("light"), py::arg("size") = 1.f, py::arg("color") = py::none(),
-                     py::keep_alive<1, 2>())
+                     py::arg("light"), py::arg("size") = 1.f, py::arg("color") = py::none())
                 .def_readwrite("color", &HemisphereLightHelper::color)
                 .def("update", &HemisphereLightHelper::update);
 
@@ -140,8 +140,7 @@ namespace threepp_py {
                 .def(py::init([](PointLight& light, float sphere_size, std::optional<Color> color) {
                          return PointLightHelper::create(light, sphere_size, color);
                      }),
-                     py::arg("light"), py::arg("sphere_size") = 1.f, py::arg("color") = py::none(),
-                     py::keep_alive<1, 2>())
+                     py::arg("light"), py::arg("sphere_size") = 1.f, py::arg("color") = py::none())
                 .def("update", &PointLightHelper::update);
 
         // ---- SpotLightHelper -------------------------------------------------
@@ -149,8 +148,7 @@ namespace threepp_py {
                 .def(py::init([](SpotLight& light, std::optional<Color> color) {
                          return SpotLightHelper::create(light, color);
                      }),
-                     py::arg("light"), py::arg("color") = py::none(),
-                     py::keep_alive<1, 2>())
+                     py::arg("light"), py::arg("color") = py::none())
                 .def("update", &SpotLightHelper::update);
     }
 

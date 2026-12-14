@@ -38,6 +38,7 @@ namespace threepp::ui {
         MenuItem& setIcon(std::shared_ptr<Svg> icon);
 
         Element& setText(std::string text) override;
+        void clear() override {}// its parts stay
 
     private:
         friend class Menu;
@@ -118,7 +119,7 @@ namespace threepp::ui {
         Element* foot_{nullptr};
         std::weak_ptr<Element> primary_;
         std::function<void()> cancel_;
-        bool seen_{false};
+        std::weak_ptr<Element> seenIn_;// the opening that has given it the keyboard
 
         // Enter and Escape, where nothing in it wanted them.
         bool answer(Key key);

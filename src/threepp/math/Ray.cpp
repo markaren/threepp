@@ -215,7 +215,8 @@ void Ray::intersectSphere(const Sphere& sphere, Vector3& target) const {
 
     _vector.subVectors(sphere.center, this->origin);
     const auto tca = _vector.dot(this->direction);
-    const auto d2 = _vector.dot(_vector) - tca * tca;
+    // from the nearest point of the ray: the difference of the two squares has no digits left far away
+    const auto d2 = _vector.addScaledVector(this->direction, -tca).lengthSq();
     const auto radius2 = sphere.radius * sphere.radius;
 
     if (d2 > radius2) {

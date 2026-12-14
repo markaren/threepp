@@ -46,6 +46,9 @@ std::string threepp::plot::readNumber(const AxisState& axis, double v) {
         std::snprintf(text, sizeof(text), "%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
         return day + " " + text;
     }
+    // Where four figures are coarser than a tenth of what is between two ticks, that.
+    const double fine = 0.1 * axis.step, size = std::abs(v);
+    if (fine > 0 && size > 0 && size < 1.0e15 && fine < std::pow(10., std::floor(std::log10(size)) - 3)) return formatNumber(v, fine);
     return formatValue(v);
 }
 
@@ -112,6 +115,19 @@ int Frame::crowd(const Rect& place) const {
     return n;
 }
 
+std::vector<double> threepp::plot::cuts(std::initializer_list<Way> ways) {
+    std::vector<double> out;
+    for (const auto& [scale, from, to] : ways) {
+        const double a = scale.part(from), b = scale.part(to);
+        for (const double edge : {-Scale::kFar, Scale::kFar}) {
+            if ((a < edge) == (b < edge)) continue;
+            if (const double way = (edge - a) / (b - a); way > 0 && way < 1) out.push_back(way);
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 std::vector<Piece> threepp::plot::pieces(const Frame& f, std::span<const double> xs, std::span<const double> ys, bool ascending, Step step) {
 
     std::vector<Piece> out;
@@ -130,17 +146,26 @@ std::vector<Piece> threepp::plot::pieces(const Frame& f, std::span<const double>
     const auto usable = [&](size_t i) { return std::isfinite(xs[i]) && std::isfinite(ys[i]) && !(f.y.log && ys[i] <= 0) && !(f.x.log && xs[i] <= 0) && !(f.polar && !f.shows(xs[i], ys[i])); };
 
     Piece piece;
-    const auto put = [&](const Vector2& p, size_t i) {
-        if (step != Step::None && !piece.points.empty()) {
-            const Vector2 last = piece.points.back();
-            const float turn = step == Step::After ? p.x : step == Step::Before ? last.x : 0.5f * (last.x + p.x);
-            for (const Vector2& corner : {Vector2(turn, last.y), Vector2(turn, p.y)}) {
-                piece.points.push_back(corner);
-                piece.from.push_back(i);
+    const auto put = [&](size_t i) {
+        const Vector2 p = f.at(xs[i], ys[i]);
+        if (!piece.points.empty()) {
+            const auto before = static_cast<size_t>(piece.from.back());
+            if (step != Step::None) {
+                const Vector2 last = piece.points.back();
+                const float turn = step == Step::After ? p.x : step == Step::Before ? last.x : f.polar ? 0.5f * (last.x + p.x) : f.x.between(xs[before], xs[i], 0.5);
+                for (const Vector2& corner : {Vector2(turn, last.y), Vector2(turn, p.y)}) {
+                    piece.points.push_back(corner);
+                    piece.from.push_back(static_cast<double>(i));
+                }
+            } else if (!f.polar) {
+                for (const double way : cuts({{f.x, xs[before], xs[i]}, {f.y, ys[before], ys[i]}})) {
+                    piece.points.emplace_back(f.x.between(xs[before], xs[i], way), f.y.between(ys[before], ys[i], way));
+                    piece.from.push_back(static_cast<double>(before) + static_cast<double>(i - before) * way);
+                }
             }
         }
         piece.points.push_back(p);
-        piece.from.push_back(i);
+        piece.from.push_back(static_cast<double>(i));
     };
     const auto close = [&] {
         if (!piece.points.empty()) out.push_back(std::move(piece));
@@ -153,7 +178,7 @@ std::vector<Piece> threepp::plot::pieces(const Frame& f, std::span<const double>
     const bool thin = sorted && step == Step::None && static_cast<float>(end - begin) > 4.f * columns;
     if (!thin) {
         for (size_t i = begin; i < end; ++i) {
-            if (usable(i)) put(f.at(xs[i], ys[i]), i);
+            if (usable(i)) put(i);
             else close();
         }
         close();
@@ -176,7 +201,7 @@ std::vector<Piece> threepp::plot::pieces(const Frame& f, std::span<const double>
         }
         std::array<size_t, 4> keep{i, std::min(low, high), std::max(low, high), k};
         for (size_t j = 0; j < 4; ++j) {
-            if (j == 0 || keep[j] != keep[j - 1]) put(f.at(xs[keep[j]], ys[keep[j]]), keep[j]);
+            if (j == 0 || keep[j] != keep[j - 1]) put(keep[j]);
         }
         i = k + 1;
     }
@@ -452,11 +477,19 @@ namespace {
             const float glow = style.glow.value_or(f.theme.glow);
             const auto parts = pieces(f, xs(), ys(), ascending_, style.step);
             const auto colors = scale(f.theme);
+            const auto isSample = [](double from) { return from == std::floor(from); };
+            const auto valueAt = [&](double from) {
+                const auto k = static_cast<size_t>(from), next = isSample(from) ? k : k + 1;
+                if (next >= v.size()) return kNaN;
+                return v[k] + (v[next] - v[k]) * (from - static_cast<double>(k));
+            };
 
             if (stems) {
                 const float base = f.y(f.base());
                 for (const auto& part : parts) {
-                    for (const auto& p : part.points) f.pen.stroke({f.polar ? f.round.center : Vector2(p.x, base), p}, style.width, color);
+                    for (size_t i = 0; i < part.points.size(); ++i) {
+                        if (isSample(part.from[i])) f.pen.stroke({f.polar ? f.round.center : Vector2(part.points[i].x, base), part.points[i]}, style.width, color);
+                    }
                 }
             }
             if (glow > 0.f && !stems) {
@@ -474,16 +507,23 @@ namespace {
                 // Once round, a line in polar axes closes.
                 if (f.polar && parts.size() == 1 && line.size() > 2 && style.fill > 0.f) line.push_back(line.front());
                 if (colors) {
+                    // Where the line was cut the colour is that of the cut, and not of a
+                    // sample that was brought back to the same place.
+                    const auto isCut = [&](size_t i, size_t other) { return other < part.from.size() && isSample(part.from[i]) && !isSample(part.from[other]) && line[i] == line[other]; };
+                    Points points;
                     std::vector<Rgba> each;
-                    each.reserve(line.size());
                     for (size_t i = 0; i < line.size(); ++i) {
-                        const size_t k = part.from[std::min(i, part.from.size() - 1)];
-                        each.push_back((*colors)(v[k], f.theme.muted).faded(style.opacity));
+                        const size_t k = std::min(i, part.from.size() - 1);
+                        if (isCut(k, k - 1) || isCut(k, k + 1)) continue;
+                        points.push_back(line[i]);
+                        each.push_back((*colors)(valueAt(part.from[k]), f.theme.muted).faded(style.opacity));
                     }
-                    f.pen.stroke(line, style.width, each);
+                    f.pen.stroke(points, style.width, each);
                 } else {
                     f.pen.stroke(line, style.width, color, style.dash);
                 }
+                // One sample between two gaps is a dot.
+                if (line.size() == 1 && size() > 1 && !style.marker) f.pen.marker(Marker::Circle, line.front(), style.width * 0.5f + 1.f, colors ? (*colors)(valueAt(part.from.front()), f.theme.muted).faded(style.opacity) : color);
             }
 
             const bool alone = size() == 1;
@@ -491,7 +531,8 @@ namespace {
                 const auto shape = style.marker.value_or(Marker::Circle);
                 for (const auto& part : pieces(f, xs(), ys(), ascending_)) {
                     for (size_t i = 0; i < part.points.size(); ++i) {
-                        const Rgba c = colors ? (*colors)(v[part.from[i]], f.theme.muted) : color;
+                        if (!isSample(part.from[i])) continue;
+                        const Rgba c = colors ? (*colors)(v[static_cast<size_t>(part.from[i])], f.theme.muted) : color;
                         f.pen.marker(shape, part.points[i], style.size * 0.5f, c, 1.5f, f.theme.background);
                     }
                 }
@@ -614,9 +655,14 @@ namespace {
                     sxy += (x[i] - mx) * (y[i] - my);
                 }
                 if (sxx > 0) {
-                    const auto at = [&](double v) { return f.at(v, my + (v - mx) * sxy / sxx); };
-                    f.pen.stroke({at(lo), at(hi)}, 4.5f, f.theme.background.faded(0.7f));
-                    f.pen.stroke({at(lo), at(hi)}, 2.f, colors ? f.theme.text : f.color);
+                    const auto height = [&](double v) { return my + (v - mx) * sxy / sxx; };
+                    Points line{f.at(lo, height(lo))};
+                    if (!f.polar) {
+                        for (const double way : cuts({{f.x, lo, hi}, {f.y, height(lo), height(hi)}})) line.emplace_back(f.x.between(lo, hi, way), f.y.between(height(lo), height(hi), way));
+                    }
+                    line.push_back(f.at(hi, height(hi)));
+                    f.pen.stroke(line, 4.5f, f.theme.background.faded(0.7f));
+                    f.pen.stroke(line, 2.f, colors ? f.theme.text : f.color);
                 }
             }
         }
@@ -674,8 +720,7 @@ namespace {
         void extend(Extent& e, const AxesState&) const override {
             for (size_t i = 0; i < size(); ++i) {
                 e.x.add(xs()[i]);
-                e.y.add(ys()[i] + up(i));
-                e.y.add(ys()[i] - down(i));
+                for (const double v : {ys()[i], ys()[i] + up(i), ys()[i] - down(i)}) e.y.add(v);
             }
             e.x.tight = false;
         }
@@ -685,8 +730,8 @@ namespace {
                 const double x = xs()[i], y = ys()[i];
                 if (!std::isfinite(x) || !std::isfinite(y)) continue;
                 const Vector2 p = f.at(x, y);
-                whisker(f.pen, p, f.at(x, y + up(i)), style.cap, style.width, f.color);
-                whisker(f.pen, p, f.at(x, f.y.log ? std::max(y - down(i), f.base()) : y - down(i)), style.cap, style.width, f.color);
+                if (std::isfinite(up(i))) whisker(f.pen, p, f.at(x, y + up(i)), style.cap, style.width, f.color);
+                if (std::isfinite(down(i))) whisker(f.pen, p, f.at(x, f.y.log ? std::max(y - down(i), f.base()) : y - down(i)), style.cap, style.width, f.color);
                 if (style.marker) f.pen.marker(*style.marker, p, style.size * 0.5f, f.color, 1.5f, f.theme.background);
             }
         }
@@ -728,24 +773,36 @@ namespace {
             int slot{0}, slots{1};
             double spacing{1};
             bool last{true};// nothing is stacked on it
+            std::vector<double> at;// each bar along the axis
             std::map<double, std::pair<double, double>> below;// sums of what is under it, up and down
         };
+
+        // The x of each bar; of names, where they are among those of the axis.
+        [[nodiscard]] std::vector<double> positions(const std::vector<size_t>& places) const {
+            std::vector<double> out(xs().begin(), xs().end());
+            for (double& x : out) {
+                if (x >= 0 && x < static_cast<double>(places.size()) && x == std::floor(x)) x = static_cast<double>(places[static_cast<size_t>(x)]);
+            }
+            return out;
+        }
 
         [[nodiscard]] double start(size_t i, const Place& place) const {
             if (!from().empty()) return from()[i];
             if (!style.stacked) return 0;
-            const auto it = place.below.find(xs()[i]);
+            const auto it = place.below.find(place.at[i]);
             return it == place.below.end() ? 0 : ys()[i] >= 0 ? it->second.first : it->second.second;
         }
+        [[nodiscard]] double upTo(size_t i, const Place& place) const { return from().empty() ? start(i, place) + ys()[i] : ys()[i]; }
 
         [[nodiscard]] Place place(const AxesState& axes) const {
             Place p;
             int slot = -1;
             bool mine = false;
             std::map<double, std::pair<double, double>> sums;
-            double spacing = kInf;
-            for (const auto& other : axes.marks) {
-                const auto* bars = dynamic_cast<const BarMark*>(other.get());
+            const Names names = axes.names(!style.horizontal);
+            double spacing = names ? 1 : kInf;
+            for (size_t k = 0; k < axes.marks.size(); ++k) {
+                const auto* bars = dynamic_cast<const BarMark*>(axes.marks[k].get());
                 if (!bars || (!bars->visible() && bars != this)) continue;
                 if (!bars->style.stacked || slot < 0) {
                     ++slot;
@@ -754,12 +811,14 @@ namespace {
                 } else if (mine) {
                     p.last = false;
                 }
+                const auto x = bars->positions(names.of[k]);
+                const auto y = bars->ys();
                 if (bars == this) {
                     p.slot = slot;
+                    p.at = x;
                     p.below = sums;
                     mine = true;
                 }
-                const auto x = bars->xs(), y = bars->ys();
                 for (size_t i = 0; i < x.size(); ++i) {
                     auto& [up, down] = sums[x[i]];
                     if (std::isfinite(y[i])) (y[i] >= 0 ? up : down) += y[i];
@@ -781,16 +840,15 @@ namespace {
             auto& value = style.horizontal ? e.x : e.y;
             const Place p = place(axes);
             for (size_t i = 0; i < size(); ++i) {
-                along.add(xs()[i] - 0.5 * p.spacing);
-                along.add(xs()[i] + 0.5 * p.spacing);
-                const double at = start(i, p);
-                value.add(at);
-                value.add(from().empty() ? at + ys()[i] : ys()[i]);
+                for (const double half : {-0.5, 0.0, 0.5}) along.add(p.at[i] + half * p.spacing);
+                const double to = upTo(i, p);
+                value.add(start(i, p));
+                value.add(to);
                 // For a number beyond its end.
                 if (style.numbers && !style.stacked && from().empty()) value.add(ys()[i] * (style.horizontal ? 1.1 : 1.04));
                 if (!errors().empty()) {
-                    value.add(at + ys()[i] + errors()[i]);
-                    value.add(at + ys()[i] - errors()[i]);
+                    value.add(to + errors()[i]);
+                    value.add(to - errors()[i]);
                 }
             }
             value.zero = value.zero || from().empty();
@@ -810,11 +868,11 @@ namespace {
         [[nodiscard]] Bar bar(size_t i, const Place& p, const Frame& f) const {
 
             const Scale &along = style.horizontal ? f.y : f.x, &value = style.horizontal ? f.x : f.y;
-            const double from = start(i, p), to = this->from().empty() ? from + ys()[i] : ys()[i];
+            const double from = start(i, p), to = upTo(i, p);
             const auto room = static_cast<float>(p.spacing * style.width / along.perUnit());
             const float width = std::min(room / static_cast<float>(p.slots), 64.f), all = width * static_cast<float>(p.slots);
             const float gap = p.slots > 1 ? std::min(2.f, width * 0.15f) : 0.f;
-            const float left = along(xs()[i]) - 0.5f * all + width * static_cast<float>(p.slot) + 0.5f * gap;
+            const float left = along(p.at[i]) - 0.5f * all + width * static_cast<float>(p.slot) + 0.5f * gap;
             float a = value(value.log ? std::max(from, std::min(value.lo, value.hi)) : from), b = value(to);
             const bool up = style.horizontal ? b >= a : b <= a;
             // A line of the background parts what is stacked.
@@ -847,21 +905,21 @@ namespace {
             double x0, x1, y0, y1;
         };
         [[nodiscard]] Wedge wedge(size_t i, const Place& p) const {
-            const double all = p.spacing * style.width, one = all / p.slots, x = xs()[i] - 0.5 * all + one * p.slot, at = start(i, p);
-            return {x, x + one, at, from().empty() ? at + ys()[i] : ys()[i]};
+            const double all = p.spacing * style.width, one = all / p.slots, x = p.at[i] - 0.5 * all + one * p.slot;
+            return {x, x + one, start(i, p), upTo(i, p)};
         }
 
         void drawRound(const Frame& f, const Place& p) const {
             const float size = f.theme.fontSize * 0.92f;
             const double step = style.numbers ? commonStep({ys().begin(), ys().end()}, 2) : 1;
             for (size_t i = 0; i < this->size(); ++i) {
-                if (!std::isfinite(ys()[i])) continue;
+                if (!std::isfinite(ys()[i]) || !std::isfinite(p.at[i])) continue;
                 const Wedge w = wedge(i, p);
                 const Rgba color = colorOf(i, f).faded(style.opacity);
                 f.sector(w.x0, w.x1, w.y0, w.y1, color);
                 const double middle = 0.5 * (w.x0 + w.x1);
                 if (!p.last) f.pen.stroke(f.ring(w.y1, w.x0, w.x1), 1.f, f.theme.background);// parts it from what is stacked on it
-                if (!errors().empty()) {
+                if (!errors().empty() && std::isfinite(errors()[i])) {
                     whisker(f.pen, f.at(middle, w.y1), f.at(middle, w.y1 + errors()[i]), 4.f, 1.5f, f.theme.text);
                     whisker(f.pen, f.at(middle, w.y1), f.at(middle, w.y1 - errors()[i]), 4.f, 1.5f, f.theme.text);
                 }
@@ -879,7 +937,9 @@ namespace {
             const float size = f.theme.fontSize * 0.92f;
             const double step = style.numbers ? commonStep({ys().begin(), ys().end()}, 2) : 1;
             for (size_t i = 0; i < this->size(); ++i) {
-                if (!std::isfinite(ys()[i])) continue;
+                if (!std::isfinite(ys()[i]) || !std::isfinite(p.at[i])) continue;
+                // From zero down a logarithm has no place for its end.
+                if ((style.horizontal ? f.x : f.y).log && upTo(i, p) <= 0) continue;
                 const Bar b = bar(i, p, f);
                 const Rgba color = colorOf(i, f).faded(style.opacity);
                 if (f.theme.glow > 0.f && b.rect.w > 1.f && b.rect.h > 1.f) f.pen.shadow(b.rect, 4.f, 18.f, color.faded(0.55f * f.theme.glow));
@@ -887,7 +947,7 @@ namespace {
 
                 Vector2 tip = b.tip;
                 if (!errors().empty() && std::isfinite(errors()[i])) {
-                    const double value = start(i, p) + ys()[i], e = errors()[i];
+                    const double value = upTo(i, p), e = errors()[i];
                     const auto at = [&](double v) { return style.horizontal ? Vector2(f.x(v), tip.y) : Vector2(tip.x, f.y(v)); };
                     const float cap = std::min(5.f, 0.25f * (style.horizontal ? b.rect.h : b.rect.w));
                     whisker(f.pen, at(value), at(value + e), cap, 1.5f, f.theme.text);
@@ -917,9 +977,9 @@ namespace {
             const Place p = place(f.axes);
             const double along = style.horizontal && !f.polar ? pick.y : pick.x;
             for (size_t i = 0; i < size(); ++i) {
-                double away = std::abs(along - xs()[i]);
+                double away = std::abs(along - p.at[i]);
                 if (f.polar) away = std::min(std::fmod(away, 2 * std::numbers::pi / f.round.per), std::abs(2 * std::numbers::pi / f.round.per - std::fmod(away, 2 * std::numbers::pi / f.round.per)));
-                if (away > 0.5 * p.spacing || !std::isfinite(ys()[i])) continue;
+                if (!(away <= 0.5 * p.spacing) || !std::isfinite(ys()[i])) continue;
                 if (!f.polar) {
                     const Bar b = bar(i, p, f);
                     const Rect near{b.rect.x - 3.f, b.rect.y - 3.f, b.rect.w + 6.f, b.rect.h + 6.f};
@@ -987,24 +1047,32 @@ namespace {
                 above.clear();
                 below.clear();
             };
+            const auto put = [&](float x, float ya, float yb) {
+                above.emplace_back(x, std::min(ya, yb));
+                below.emplace_back(x, std::max(ya, yb));
+            };
+            const auto bottom = [&](size_t i) { return f.y.log ? std::max(low[i], f.base()) : low[i]; };
             for (size_t i = 0; i < xs.size(); ++i) {
-                const double a = low[i], b = high[i];
-                if (!std::isfinite(xs[i]) || !std::isfinite(a) || !std::isfinite(b)) {
+                if (!std::isfinite(xs[i]) || !std::isfinite(low[i]) || !std::isfinite(high[i])) {
                     close();
                     continue;
                 }
                 if (f.polar) {
-                    if (!f.shows(xs[i], std::min(a, b))) {
+                    const double a = std::min(low[i], high[i]), b = std::max(low[i], high[i]);
+                    if (!f.shows(xs[i], a)) {
                         close();
                         continue;
                     }
-                    above.push_back(f.at(xs[i], std::min(std::max(a, b), std::max(f.y.lo, f.y.hi))));
-                    below.push_back(f.at(xs[i], std::min(a, b)));
+                    above.push_back(f.at(xs[i], std::min(b, std::max(f.y.lo, f.y.hi))));
+                    below.push_back(f.at(xs[i], a));
                     continue;
                 }
-                const float x = f.x(xs[i]), ya = f.y(f.y.log ? std::max(a, f.base()) : a), yb = f.y(b);
-                above.emplace_back(x, std::min(ya, yb));
-                below.emplace_back(x, std::max(ya, yb));
+                if (!above.empty()) {
+                    for (const double way : cuts({{f.x, xs[i - 1], xs[i]}, {f.y, bottom(i - 1), bottom(i)}, {f.y, high[i - 1], high[i]}})) {
+                        put(f.x.between(xs[i - 1], xs[i], way), f.y.between(bottom(i - 1), bottom(i), way), f.y.between(high[i - 1], high[i], way));
+                    }
+                }
+                put(f.x(xs[i]), f.y(bottom(i)), f.y(high[i]));
             }
             close();
         }
@@ -1028,7 +1096,9 @@ namespace {
     public:
         Values xs;
         std::vector<Values> parts;
-        std::vector<std::vector<double>> sums;// [0] is the ground
+        // What is above zero on top of each other, and what is below it downwards. [0] is
+        // the ground.
+        std::vector<std::vector<double>> over, under;
         StackStyle style;
 
         StackMark(Values x, std::vector<Values> ys, StackStyle s): style(std::move(s)) { set(std::move(x), std::move(ys)); }
@@ -1038,16 +1108,21 @@ namespace {
             xs = std::move(x);
             parts = std::move(ys);
             ++version_;
-            sums.assign(1, std::vector(xs.size(), 0.0));
-            for (const auto& part : parts) {
-                auto next = sums.back();
-                for (size_t i = 0; i < next.size(); ++i) next[i] += std::isfinite(part[i]) ? part[i] : 0.0;
-                sums.push_back(std::move(next));
+            for (auto* sums : {&over, &under}) {
+                sums->assign(1, std::vector(xs.size(), 0.0));
+                for (const auto& part : parts) {
+                    auto next = sums->back();
+                    for (size_t i = 0; i < next.size(); ++i) next[i] += !std::isfinite(part[i]) ? 0.0 : sums == &over ? std::max(0.0, part[i]) : std::min(0.0, part[i]);
+                    sums->push_back(std::move(next));
+                }
             }
             if (style.share) {
-                const auto total = sums.back();
-                for (auto& line : sums) {
-                    for (size_t i = 0; i < line.size(); ++i) line[i] = total[i] != 0 ? line[i] / total[i] : 0;
+                std::vector<double> total(xs.size());
+                for (size_t i = 0; i < total.size(); ++i) total[i] = over.back()[i] - under.back()[i];
+                for (auto* sums : {&over, &under}) {
+                    for (auto& line : *sums) {
+                        for (size_t i = 0; i < line.size(); ++i) line[i] = total[i] > 0 ? line[i] / total[i] : 0;
+                    }
                 }
             }
         }
@@ -1060,20 +1135,44 @@ namespace {
         void extend(Extent& e, const AxesState&) const override {
             for (const double v : xs) e.x.add(v);
             e.y.add(0);
-            for (const double v : sums.back()) e.y.add(v);
+            for (const auto* sums : {&over, &under}) {
+                for (const double v : sums->back()) e.y.add(v);
+            }
             e.y.zero = true;
+        }
+
+        // One area, between its side to the ground and the other.
+        void area(const Frame& f, const std::vector<double>& inner, const std::vector<double>& outer, const Rgba& color) const {
+            Points above, below, edge;
+            const auto put = [&](const Vector2& a, const Vector2& b) {
+                const bool up = f.polar || a.y <= b.y;
+                above.push_back(up ? a : b);
+                below.push_back(up ? b : a);
+                edge.push_back(a);
+            };
+            std::optional<size_t> before;
+            for (size_t i = 0; i < xs.size(); ++i) {
+                if (!std::isfinite(xs[i])) continue;
+                if (before && !f.polar) {
+                    const size_t k = *before;
+                    for (const double way : cuts({{f.x, xs[k], xs[i]}, {f.y, inner[k], inner[i]}, {f.y, outer[k], outer[i]}})) {
+                        const float x = f.x.between(xs[k], xs[i], way);
+                        put({x, f.y.between(outer[k], outer[i], way)}, {x, f.y.between(inner[k], inner[i], way)});
+                    }
+                }
+                put(f.at(xs[i], outer[i]), f.at(xs[i], inner[i]));
+                before = i;
+            }
+            f.pen.band(above, below, {0.f, 1.f}, color, color);
+            f.pen.stroke(edge, 1.5f, f.theme.background);
         }
 
         void draw(const Frame& f) const override {
             for (size_t k = 0; k < parts.size(); ++k) {
-                Points above, below;
-                for (size_t i = 0; i < xs.size(); ++i) {
-                    above.push_back(f.at(xs[i], sums[k + 1][i]));
-                    below.push_back(f.at(xs[i], sums[k][i]));
-                }
                 const Rgba color = colorOf(k, f).faded(style.opacity);
-                f.pen.band(above, below, {0.f, 1.f}, color, color);
-                f.pen.stroke(above, 1.5f, f.theme.background);
+                const bool falls = under[k] != under[k + 1];
+                if (!falls || over[k] != over[k + 1]) area(f, over[k], over[k + 1], color);
+                if (falls) area(f, under[k], under[k + 1], color);
             }
         }
 
@@ -1089,7 +1188,7 @@ namespace {
             if (r.head.empty()) r.head = readNumber(f.axes.x, xs[*i]);
             r.line = f.x(xs[*i]);
             for (size_t k = parts.size(); k-- > 0;) {
-                const double v = style.share ? sums[k + 1][*i] - sums[k][*i] : parts[k][*i];
+                const double v = style.share ? over[k + 1][*i] - over[k][*i] + under[k + 1][*i] - under[k][*i] : parts[k][*i];
                 r.rows.push_back({colorOf(k, f), k < style.labels.size() ? style.labels[k] : "", readNumber(f.axes.y, v), LegendKey::Kind::Box});
             }
         }
@@ -1097,11 +1196,19 @@ namespace {
 
     // ---- Distributions -----------------------------------------------------------------------------------
 
+    // Where a logarithm begins if what is drawn reaches down to zero: at the first of
+    // the sorted samples that it has a place for.
+    void addPositive(Extent::Axis& axis, const std::vector<double>& sorted) {
+        if (const auto it = std::upper_bound(sorted.begin(), sorted.end(), 0.0); axis.log && it != sorted.end()) axis.add(*it);
+    }
+
     class HistogramMark: public Made<Drawing> {
 
     public:
         HistogramStyle style;
         std::vector<double> samples;// sorted
+        // 0.6 is the third edge of bins of 0.2, and 0.6 / 0.2 a little less than three.
+        static constexpr double kEdge = 1.0e-6;
         double lo{0}, width{1};
         std::vector<double> heights;
 
@@ -1131,17 +1238,17 @@ namespace {
             if (bins <= 0) {
                 const double n = static_cast<double>(samples.size());
                 const double size = 2 * (quantile(samples, 0.75) - quantile(samples, 0.25)) / std::cbrt(n);
-                bins = std::clamp(size > 0 ? static_cast<int>(std::ceil((hi - lo) / size)) : static_cast<int>(std::ceil(std::log2(n) + 1)), 1, 200);
+                bins = static_cast<int>(std::clamp(std::ceil(size > 0 ? (hi - lo) / size : std::log2(n) + 1), 1.0, 200.0));
                 if (!style.range) {// on round numbers
                     const double step = niceStep(lo, hi, bins);
-                    lo = std::floor(lo / step) * step;
+                    lo = std::floor(lo / step + kEdge) * step;
                     bins = std::max(1, static_cast<int>(std::ceil((hi - lo) / step - 1.0e-9)));
                     hi = lo + bins * step;
                 }
             }
             width = (hi - lo) / bins;
             heights.assign(bins, 0);
-            for (const double v : samples) ++heights[std::clamp(static_cast<int>((v - lo) / width), 0, bins - 1)];
+            for (const double v : samples) ++heights[std::clamp(static_cast<int>((v - lo) / width + kEdge), 0, bins - 1)];
             if (style.density) {
                 for (double& h : heights) h /= static_cast<double>(samples.size()) * width;
             }
@@ -1153,6 +1260,7 @@ namespace {
             if (samples.empty()) return;
             e.x.add(lo);
             e.x.add(lo + width * static_cast<double>(heights.size()));
+            addPositive(e.x, samples);
             e.y.add(0);
             for (const double h : heights) e.y.add(h);
             e.y.zero = true;
@@ -1273,6 +1381,7 @@ namespace {
                 if (g.sorted.empty()) continue;
                 value.add(violin && !g.at.empty() ? g.at.front() : g.sorted.front());
                 value.add(violin && !g.at.empty() ? g.at.back() : g.sorted.back());
+                addPositive(value, g.sorted);
             }
             if (style.horizontal) value.tight = false;
         }
@@ -1287,10 +1396,11 @@ namespace {
                 return Rect{std::min(p.x, q.x), std::min(p.y, q.y), std::abs(p.x - q.x), std::abs(p.y - q.y)};
             };
 
+            const auto places = f.axes.places(*this, !flat);
             for (size_t i = 0; i < groups.size(); ++i) {
                 const Group& g = groups[i];
                 if (g.sorted.empty()) continue;
-                const float c = along(static_cast<double>(i));
+                const float c = along(static_cast<double>(places[i]));
                 const Rgba color = colorOf(i, f);
 
                 if (violin && !g.at.empty()) {
@@ -1347,7 +1457,8 @@ namespace {
 
         void read(const Frame& f, const Pick& pick, Reading& r) const override {
             const double at = style.horizontal ? pick.y : pick.x;
-            const auto i = static_cast<size_t>(std::max(0L, std::lround(at)));
+            const auto places = f.axes.places(*this, !style.horizontal);
+            const auto i = static_cast<size_t>(std::find(places.begin(), places.end(), static_cast<size_t>(std::max(0L, std::lround(at)))) - places.begin());
             if (at < -0.5 || i >= groups.size() || groups[i].sorted.empty()) return;
             const Group& g = groups[i];
             const Rgba c = colorOf(i, f);
@@ -1693,6 +1804,7 @@ SeriesPtr Axes::bars(Values xs, Values heights, BarStyle style) {
 
 DrawingPtr Axes::pie(std::vector<std::string> names, Values parts, PieStyle style) {
     need(names.size() == parts.size(), countText(names.size()) + " names and " + countText(parts.size()) + " parts");
+    need(std::none_of(parts.begin(), parts.end(), [](double v) { return v < 0; }), "a part of a whole is not below zero");
     return put(*state_, std::make_shared<PieMark>(std::move(names), std::move(parts), std::move(style)));
 }
 

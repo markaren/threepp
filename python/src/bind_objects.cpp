@@ -94,7 +94,7 @@ namespace threepp_py {
                 .def_property_readonly("children", [](T& o) { return o.children; }, py::return_value_policy::reference)
                 .def("add", [](T& self, const py::args& children) {
                     for (const auto& ch : children) self.add(as_object3d_or_null(ch));
-                })
+                }, kAddDoc)
                 .def("remove", [](T& self, const py::handle& child) { self.remove(*as_object3d(child)); }, py::arg("object"))
                 .def("remove_from_parent", [](T& o) { o.removeFromParent(); })
                 .def("clear", [](T& o) { o.clear(); })
@@ -142,7 +142,7 @@ namespace threepp_py {
                  py::arg("geometry") = std::shared_ptr<BufferGeometry>{}, py::arg("material") = py::none())
                 .def_property_readonly("geometry", &Mesh::geometry)
                 .def_property_readonly("material", [](Mesh& self) { return PyMaterial(material_to_py(self.material())); })
-                .def("set_geometry", &Mesh::setGeometry, py::arg("geometry"))
+                .def("set_geometry", &Mesh::setGeometry, py::arg("geometry").none(false))
                 .def("set_material", [](Mesh& self, const py::object& mat) { self.setMaterial(as_material(mat)); }, py::arg("material"))
                 .def("set_fade", &Mesh::setFade, py::arg("fade"), py::arg("complement") = false,
                      "Dithered LOD crossfade (Vulkan): draw this share of the mesh's pixels, 1 = all (the "
@@ -187,8 +187,9 @@ namespace threepp_py {
                             [=](Sky& s, float v) { uniform(s, "mieDirectionalG").value<float>() = v; },
                             "How tightly that glow hugs the sun, 0..1 (0.8 = the model's).")
                     .def_property(
-                            "sun_position", [=](Sky& s) { return uniform(s, "sunPosition").value<Vector3>(); },
+                            "sun_position", [=](Sky& s) -> Vector3& { return uniform(s, "sunPosition").value<Vector3>(); },
                             [=](Sky& s, const Vector3& v) { uniform(s, "sunPosition").value<Vector3>().copy(v); },
+                            py::return_value_policy::reference_internal,
                             "Where the sun stands, as a direction from the origin (its length does not matter); "
                             "copy a DirectionalLight's position here to keep the two in step.");
         }
@@ -312,8 +313,15 @@ namespace threepp_py {
                               py::return_value_policy::reference_internal,
                               "An InstanceSway to make the instances lean with scene.wind, or None (the default).")
                 .def_property_readonly("count", &InstancedMesh::count)
-                .def("set_count", &InstancedMesh::setCount, py::arg("count"),
-                     "Draw the first `count` instances. Within the capacity the mesh was created with (Vulkan) "
+                .def("set_count", [](InstancedMesh& im, size_t count) {
+                    const size_t capacity = im.instanceMatrix()->array().size() / 16;
+                    if (count > capacity) {
+                        throw py::value_error("set_count: " + std::to_string(count) +
+                                              " exceeds the instance capacity " + std::to_string(capacity));
+                    }
+                    im.setCount(count);
+                }, py::arg("count"),
+                     "Draw the first `count` instances; ValueError past the instance capacity. Within the capacity the mesh was created with (Vulkan) "
                      "this is a slot edit, not a structural rebuild, but it still walks the scene: fine on "
                      "events, too dear every frame on a large scene; a pool that grows and shrinks often keeps "
                      "a high-water count and parks the unused instances out of sight instead.")
@@ -331,7 +339,7 @@ namespace threepp_py {
                     const auto n = static_cast<size_t>(matrices.shape(0));
                     auto& dst = im.instanceMatrix()->array();
                     const size_t capacity = dst.size() / 16;
-                    if (offset + n > capacity) {
+                    if (offset > capacity || n > capacity - offset) {
                         throw py::value_error("set_matrices: offset + N = " + std::to_string(offset + n) +
                                               " exceeds the instance capacity " + std::to_string(capacity));
                     }
@@ -382,7 +390,7 @@ namespace threepp_py {
                     }
                     const auto n = static_cast<size_t>(colors.shape(0));
                     const size_t capacity = im.instanceMatrix()->array().size() / 16;
-                    if (offset + n > capacity) {
+                    if (offset > capacity || n > capacity - offset) {
                         throw py::value_error("set_colors: offset + N = " + std::to_string(offset + n) +
                                               " exceeds the instance capacity " + std::to_string(capacity));
                     }
@@ -410,10 +418,10 @@ namespace threepp_py {
                     const auto f = py::array_t<float, py::array::c_style | py::array::forcecast>::ensure(fades);
                     if (!f || f.ndim() != 1) throw py::value_error("set_fades: fades must have shape (N,)");
                     const auto n = static_cast<size_t>(f.shape(0));
-                    if (offset + n > im.instanceMatrix()->array().size() / 16) {
+                    const size_t capacity = im.instanceMatrix()->array().size() / 16;
+                    if (offset > capacity || n > capacity - offset) {
                         throw py::value_error("set_fades: offset + N = " + std::to_string(offset + n) +
-                                              " exceeds the instance capacity " +
-                                              std::to_string(im.instanceMatrix()->array().size() / 16));
+                                              " exceeds the instance capacity " + std::to_string(capacity));
                     }
                     if (py::isinstance<py::bool_>(complement)) {
                         // One flag for the whole run: no per-instance array to build.
@@ -456,8 +464,9 @@ namespace threepp_py {
                               [](GrassMesh& g) { return g.params.windStrength; },
                               [](GrassMesh& g, float v) { g.params.windStrength = v; })
                 .def_property("wind_dir",
-                              [](GrassMesh& g) { return g.params.windDir; },
-                              [](GrassMesh& g, const Vector2& v) { g.params.windDir = v; })
+                              [](GrassMesh& g) -> Vector2& { return g.params.windDir; },
+                              [](GrassMesh& g, const Vector2& v) { g.params.windDir = v; },
+                              py::return_value_policy::reference_internal)
                 .def_property("time",
                               [](GrassMesh& g) { return g.params.time; },
                               [](GrassMesh& g, float v) { g.params.time = v; },
@@ -666,22 +675,26 @@ namespace threepp_py {
         py::class_<Scene, Object3D, std::shared_ptr<Scene>>(m, "Scene")
                 .def(py::init(&Scene::create))
                 .def_readwrite("wind", &Scene::wind, "The scene's SceneWind (InstancedMesh.sway).")
-                // Accepts a hex int / Color (solid color) or a Texture (e.g. an
-                // equirect HDR from RGBELoader) for an image backdrop.
                 .def_property("background",
                               [](Scene& s) { return s.background; },
                               [](Scene& s, const py::object& v) {
-                                  if (py::isinstance<Texture>(v)) {
+                                  if (v.is_none()) {
+                                      s.background = Background();
+                                  } else if (py::isinstance<Texture>(v)) {
                                       s.background = Background(v.cast<std::shared_ptr<Texture>>());
                                   } else {
                                       s.background = v.cast<Background>();// int / Color / Background
                                   }
-                              })
+                              },
+                              "What is behind the scene: a Color or a hex int, or a Texture (an equirect HDR from "
+                              "RGBELoader, say). Assign None for nothing.")
                 // The image-based-lighting environment map (an equirect HDR Texture
                 // from RGBELoader). Drives IBL on standard/physical materials; the GL
                 // renderer PMREM-prefilters it. None to clear.
                 .def_readwrite("environment", &Scene::environment)
-                .def_readwrite("override_material", &Scene::overrideMaterial)
+                .def_property("override_material",
+                              [](const Scene& s) { return PyMaterial(material_to_py(s.overrideMaterial)); },
+                              [](Scene& s, const py::object& mat) { s.overrideMaterial = as_material(mat); })
                 .def_readwrite("auto_update", &Scene::autoUpdate)
                 // three.js background/environment knobs (GL only; Vulkan ignores
                 // them). The rotations are Euler values mutable in place, like

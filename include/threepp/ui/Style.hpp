@@ -22,6 +22,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -109,10 +110,12 @@ namespace threepp::ui {
         Rgba background;
         Rgba background2;// the far end of a gradient
         Rgba borderColor;
+        std::array<std::optional<Rgba>, 4> sideColors;// top, right, bottom, left: where it is another
         BoxShadow shadow;
         float opacity{1.f};
         Length translate[2]{0.f, 0.f};
 
+        [[nodiscard]] Rgba border(int side) const { return sideColors[side].value_or(borderColor); }
         [[nodiscard]] Looks mix(const Looks& to, float t) const;
         bool operator==(const Looks&) const = default;
     };
@@ -146,8 +149,9 @@ namespace threepp::ui {
 
             float fontSize{14.f};// resolved, in UI units
             bool bold{false};
-            std::string fontFamily;
+            std::string fontFamily;// or several, separated by commas: the first there is
             float lineHeight{1.35f};// of the font size
+            float linePixels{0.f};  // what it was given in pixels, as it is inherited; 0: by the font size
             float letterSpacing{0.f};
             bool noWrap{false};
             bool ellipsis{false};

@@ -120,10 +120,17 @@ namespace threepp::road {
     public:
         // controlPoints: world-space path. Their Y is ignored — elevations come
         // from conformTo(). Needs at least two points to form a curve; with fewer
-        // the centerline degenerates to the points themselves.
-        explicit RoadGenerator(std::vector<Vector3> controlPoints, RoadParams params = {})
+        // the centerline degenerates to the points themselves. A path that ends on
+        // the point it starts from is a circuit: one smooth curve all the way round.
+        //
+        // The first `leadIn` and the last `leadOut` points are not part of the road:
+        // they are its neighbours, which shape the curve, its tangents and its camber
+        // at either end. A road built in pieces gives each piece two of them a side,
+        // and the pieces meet edge to edge.
+        explicit RoadGenerator(std::vector<Vector3> controlPoints, RoadParams params = {},
+                               int leadIn = 0, int leadOut = 0)
             : params_(params), controlPoints_(std::move(controlPoints)) {
-            buildCenterline();
+            buildCenterline(leadIn, leadOut);
             buildSpatialHash();
         }
 
@@ -203,11 +210,12 @@ namespace threepp::road {
             // hash neighbours, gathered by nearestSampleIndex) for the true
             // point-to-segment distance, not just point-to-point.
             float best = std::numeric_limits<float>::max();
+            float t;
             for (int idx : scratchCandidates_) {
                 // segment (idx-1, idx) and (idx, idx+1)
-                if (idx > 0) best = std::min(best, distPointToSegmentSq(x, z, idx - 1, idx));
+                if (idx > 0) best = std::min(best, distPointToSegmentSq(x, z, idx - 1, idx, t));
                 if (idx + 1 < static_cast<int>(samples_.size()))
-                    best = std::min(best, distPointToSegmentSq(x, z, idx, idx + 1));
+                    best = std::min(best, distPointToSegmentSq(x, z, idx, idx + 1, t));
             }
             if (best == std::numeric_limits<float>::max()) {
                 // Degenerate: single-sample centerline — fall back to point dist.
@@ -230,11 +238,25 @@ namespace threepp::road {
             return math::smoothstep(corridor, paved, d);
         }
 
-        // Smoothed centerline elevation of the nearest centerline sample to (x,z).
+        // Smoothed centerline elevation at the nearest point of the centerline to (x,z).
         [[nodiscard]] float centerHeightAt(float x, float z) const {
             const int nearest = nearestSampleIndex(x, z);
             if (nearest < 0) return 0.f;
-            return samples_[nearest].height;
+            float best = std::numeric_limits<float>::max();
+            float height = samples_[nearest].height;
+            const auto consider = [&](int i) {// segment (i, i+1)
+                if (i < 0 || i + 1 >= static_cast<int>(samples_.size())) return;
+                float t;
+                const float dSq = distPointToSegmentSq(x, z, i, i + 1, t);
+                if (dSq >= best) return;
+                best = dSq;
+                height = noise::lerp(samples_[i].height, samples_[i + 1].height, t);
+            };
+            for (int idx : scratchCandidates_) {
+                consider(idx - 1);
+                consider(idx);
+            }
+            return height;
         }
 
         // Convenience blend the demo uses for its unified ground height:
@@ -349,10 +371,12 @@ namespace threepp::road {
             const auto tileOf = [&](float arc) {
                 return static_cast<int>(std::floor((arc + vOffsetMeters) / tile));
             };
+            bool opened = false;// the node before this sample opened its tile at the same place
             for (size_t i = 0; i < n; ++i) {
                 const int ti = tileOf(samples_[i].arcLength);
                 const bool flip = mirrorAlternateTiles && ((ti & 1) != 0);
-                emit(i, 0.f, flip, i != 0);
+                emit(i, 0.f, flip, i != 0 && !opened);
+                opened = false;
                 if (!mirrorAlternateTiles || i + 1 >= n) continue;
                 // Cross every tile boundary between this sample and the next
                 // (sample spacing is sub-metre against a ~96 m tile, so this is
@@ -364,9 +388,10 @@ namespace threepp::road {
                     if (span <= 1e-6f) break;
                     const float sB = static_cast<float>(tb) * tile - vOffsetMeters;
                     const float t = std::clamp((sB - a0) / span, 0.f, 1.f);
-                    if (t <= 1e-6f || t >= 1.f - 1e-6f) continue;
-                    emit(i, t, flip, true);                        // closes tile tb-1
-                    emit(i, t, ((tb & 1) != 0), false);            // opens tile tb
+                    // On a sample, that sample's own node is one half of the pair.
+                    if (t > 1e-6f) emit(i, t, ((tb - 1) & 1) != 0, true);// closes tile tb-1
+                    if (t < 1.f - 1e-6f) emit(i, t, (tb & 1) != 0, false);// opens tile tb
+                    else opened = true;
                 }
             }
             const size_t nNodes = nodes.size();
@@ -1203,10 +1228,11 @@ namespace threepp::road {
             float height = 0.f; // smoothed centerline elevation (after conformTo)
             Vector3 tangent{0.f, 0.f, 1.f};// unit forward (XZ)
             Vector3 right{1.f, 0.f, 0.f};  // unit right = tangent × up, normalised (XZ)
+            float curvature = 0.f;// signed (1/m)-ish, > 0 = left turn; 0 at an open end
         };
 
         // ── centerline construction ──────────────────────────────────────────
-        void buildCenterline() {
+        void buildCenterline(int leadIn, int leadOut) {
             samples_.clear();
             if (controlPoints_.empty()) return;
 
@@ -1223,7 +1249,9 @@ namespace threepp::road {
             flat.reserve(controlPoints_.size());
             for (const auto& cp : controlPoints_) flat.emplace_back(cp.x, 0.f, cp.z);
 
-            CatmullRomCurve3 curve(flat, /*closed*/ false, CatmullRomCurve3::centripetal);
+            const bool circuit = flat.size() > 3 && flat.front().distanceTo(flat.back()) < 1e-3f;
+            if (circuit) flat.pop_back();
+            CatmullRomCurve3 curve(flat, circuit, CatmullRomCurve3::centripetal);
 
             const int sps = std::max(params_.samplesPerSegment, 1);
             const int total = static_cast<int>(controlPoints_.size() - 1) * sps + 1;
@@ -1237,6 +1265,7 @@ namespace threepp::road {
                 s.pos = Vector3(p.x, 0.f, p.z);
                 samples_.push_back(s);
             }
+            if (circuit) samples_.back().pos = samples_.front().pos;
 
             // Cumulative arc length along the XZ polyline.
             samples_[0].arcLength = 0.f;
@@ -1250,9 +1279,10 @@ namespace threepp::road {
             // Unit tangent (central difference) and right vector (tangent × up).
             const Vector3 up{0.f, 1.f, 0.f};
             const size_t n = samples_.size();
+            const auto before = [&](size_t i) { return i > 0 ? i - 1 : (circuit ? n - 2 : 0); };
+            const auto after = [&](size_t i) { return i + 1 < n ? i + 1 : (circuit ? 1 : n - 1); };
             for (size_t i = 0; i < n; ++i) {
-                const size_t im = (i == 0) ? 0 : i - 1;
-                const size_t ip = (i + 1 < n) ? i + 1 : n - 1;
+                const size_t im = before(i), ip = after(i);
                 Vector3 tan(samples_[ip].pos.x - samples_[im].pos.x, 0.f,
                             samples_[ip].pos.z - samples_[im].pos.z);
                 if (tan.length() < 1e-6f) tan = Vector3(0.f, 0.f, 1.f);
@@ -1263,6 +1293,27 @@ namespace threepp::road {
                 if (right.length() < 1e-6f) right = Vector3(1.f, 0.f, 0.f);
                 right.normalize();
                 samples_[i].right = right;
+            }
+
+            // Curvature from the turn of the tangent between the neighbouring samples.
+            for (size_t i = 0; i < n; ++i) {
+                const size_t im = before(i), ip = after(i);
+                if (im == i || ip == i) continue;
+                const Vector3& t0 = samples_[im].tangent;
+                const Vector3& t1 = samples_[ip].tangent;
+                // Signed turn: cross.y of the two XZ tangents (>0 = left turn).
+                const float cross = t0.z * t1.x - t0.x * t1.z;
+                // Normalise the turn by an arc-length span so it reads as curvature.
+                const float span = (im < ip) ? samples_[ip].arcLength - samples_[im].arcLength
+                                             : samples_[1].arcLength + samples_[n - 1].arcLength - samples_[n - 2].arcLength;
+                samples_[i].curvature = cross / std::max(span, 1e-3f);
+            }
+
+            if (leadIn > 0 || leadOut > 0) {
+                samples_.erase(samples_.end() - static_cast<std::ptrdiff_t>(leadOut) * sps, samples_.end());
+                samples_.erase(samples_.begin(), samples_.begin() + static_cast<std::ptrdiff_t>(leadIn) * sps);
+                const float start = samples_.front().arcLength;
+                for (auto& s : samples_) s.arcLength -= start;
             }
         }
 
@@ -1325,14 +1376,15 @@ namespace threepp::road {
             return best;
         }
 
-        // Squared point-to-segment distance against segment (i0, i1) in XZ.
-        [[nodiscard]] float distPointToSegmentSq(float x, float z, int i0, int i1) const {
+        // Squared point-to-segment distance against segment (i0, i1) in XZ; writes
+        // where on it the nearest point is (0 at i0, 1 at i1).
+        [[nodiscard]] float distPointToSegmentSq(float x, float z, int i0, int i1, float& t) const {
             const Vector3& a = samples_[i0].pos;
             const Vector3& b = samples_[i1].pos;
             const float abx = b.x - a.x, abz = b.z - a.z;
             const float apx = x - a.x, apz = z - a.z;
             const float abLenSq = abx * abx + abz * abz;
-            float t = (abLenSq > 1e-12f) ? (apx * abx + apz * abz) / abLenSq : 0.f;
+            t = (abLenSq > 1e-12f) ? (apx * abx + apz * abz) / abLenSq : 0.f;
             t = std::clamp(t, 0.f, 1.f);
             const float cx = a.x + t * abx, cz = a.z + t * abz;
             const float dx = x - cx, dz = z - cz;
@@ -1341,20 +1393,10 @@ namespace threepp::road {
 
         // ── banking ──────────────────────────────────────────────────────────
         // Signed camber roll (radians) at sample i, banked INTO the curve so the
-        // outer edge lifts. Curvature is estimated from the turn of the tangent
-        // between the neighbouring samples (the signed XZ cross product).
+        // outer edge lifts.
         [[nodiscard]] float bankingAngle(size_t i) const {
-            const size_t n = samples_.size();
-            if (n < 3 || i == 0 || i + 1 >= n) return 0.f;
-            const Vector3& t0 = samples_[i - 1].tangent;
-            const Vector3& t1 = samples_[i + 1].tangent;
-            // Signed turn: cross.y of the two XZ tangents (>0 = left turn).
-            const float cross = t0.z * t1.x - t0.x * t1.z;
-            // Normalise the turn by an arc-length span so it reads as curvature.
-            const float ds = std::max(samples_[i + 1].arcLength - samples_[i - 1].arcLength, 1e-3f);
-            const float curvature = cross / ds;// signed (1/m)-ish
-            const float t = std::clamp(curvature * params_.bankingCurvatureScale, -1.f, 1.f);
-            // Sign: a left turn (cross>0) should lift the right (+lat) edge so the
+            const float t = std::clamp(samples_[i].curvature * params_.bankingCurvatureScale, -1.f, 1.f);
+            // Sign: a left turn (curvature>0) should lift the right (+lat) edge so the
             // road banks into the curve. lat*sin(bank) is the per-vertex camber, so
             // bank>0 lifts +lat. Left turn => outer edge is +lat => bank>0. Matches t.
             return t * params_.maxBanking;

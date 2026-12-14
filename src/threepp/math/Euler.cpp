@@ -67,16 +67,24 @@ Euler& Euler::setFromRotationMatrix(const Matrix4& m, std::optional<RotationOrde
 
     const float EPS = 0.9999999f;
 
-    switch (order.value_or(this->order_)) {
+    // From here to 90 degrees (the middle angle) the elements the other two are
+    // read from are near 0 and mostly rounding. The last angle is then read from
+    // the rows turned back by the first, so it makes up for what that came out as.
+    const float LOCK = 0.999f;
+
+    this->order_ = order.value_or(this->order_);
+
+    switch (this->order_) {
 
         case XYZ:
 
-            this->y.value_ = std::asin(std::clamp(m13, -1.0f, 1.0f));
+            this->y.value_ = std::atan2(m13, std::sqrt(m23 * m23 + m33 * m33));
 
             if (std::abs(m13) < EPS) {
 
                 this->x.value_ = std::atan2(-m23, m33);
-                this->z.value_ = std::atan2(-m12, m11);
+                this->z.value_ = std::abs(m13) < LOCK ? std::atan2(-m12, m11)
+                                                     : std::atan2(m33 * m21 - m23 * m31, m33 * m22 - m23 * m32);
 
             } else {
 
@@ -88,12 +96,13 @@ Euler& Euler::setFromRotationMatrix(const Matrix4& m, std::optional<RotationOrde
 
         case YXZ:
 
-            this->x.value_ = std::asin(-std::clamp(m23, -1.0f, 1.0f));
+            this->x.value_ = std::atan2(-m23, std::sqrt(m13 * m13 + m33 * m33));
 
             if (std::abs(m23) < EPS) {
 
                 this->y.value_ = std::atan2(m13, m33);
-                this->z.value_ = std::atan2(m21, m22);
+                this->z.value_ = std::abs(m23) < LOCK ? std::atan2(m21, m22)
+                                                     : std::atan2(m13 * m32 - m33 * m12, m33 * m11 - m13 * m31);
 
             } else {
 
@@ -105,11 +114,12 @@ Euler& Euler::setFromRotationMatrix(const Matrix4& m, std::optional<RotationOrde
 
         case ZXY:
 
-            this->x.value_ = std::asin(std::clamp(m32, -1.0f, 1.0f));
+            this->x.value_ = std::atan2(m32, std::sqrt(m12 * m12 + m22 * m22));
 
             if (std::abs(m32) < EPS) {
 
-                this->y.value_ = std::atan2(-m31, m33);
+                this->y.value_ = std::abs(m32) < LOCK ? std::atan2(-m31, m33)
+                                                     : std::atan2(m22 * m13 - m12 * m23, m22 * m11 - m12 * m21);
                 this->z.value_ = std::atan2(-m12, m22);
 
             } else {
@@ -122,11 +132,12 @@ Euler& Euler::setFromRotationMatrix(const Matrix4& m, std::optional<RotationOrde
 
         case ZYX:
 
-            this->y.value_ = std::asin(-std::clamp(m31, -1.0f, 1.0f));
+            this->y.value_ = std::atan2(-m31, std::sqrt(m11 * m11 + m21 * m21));
 
             if (std::abs(m31) < EPS) {
 
-                this->x.value_ = std::atan2(m32, m33);
+                this->x.value_ = std::abs(m31) < LOCK ? std::atan2(m32, m33)
+                                                     : std::atan2(m21 * m13 - m11 * m23, m11 * m22 - m21 * m12);
                 this->z.value_ = std::atan2(m21, m11);
 
             } else {
@@ -139,11 +150,12 @@ Euler& Euler::setFromRotationMatrix(const Matrix4& m, std::optional<RotationOrde
 
         case YZX:
 
-            this->z.value_ = std::asin(std::clamp(m21, -1.0f, 1.0f));
+            this->z.value_ = std::atan2(m21, std::sqrt(m11 * m11 + m31 * m31));
 
             if (std::abs(m21) < EPS) {
 
-                this->x.value_ = std::atan2(-m23, m22);
+                this->x.value_ = std::abs(m21) < LOCK ? std::atan2(-m23, m22)
+                                                     : std::atan2(m11 * m32 - m31 * m12, m11 * m33 - m31 * m13);
                 this->y.value_ = std::atan2(-m31, m11);
 
             } else {
@@ -156,12 +168,13 @@ Euler& Euler::setFromRotationMatrix(const Matrix4& m, std::optional<RotationOrde
 
         case XZY:
 
-            this->z.value_ = std::asin(-std::clamp(m12, -1.0f, 1.0f));
+            this->z.value_ = std::atan2(-m12, std::sqrt(m22 * m22 + m32 * m32));
 
             if (std::abs(m12) < EPS) {
 
                 this->x.value_ = std::atan2(m32, m22);
-                this->y.value_ = std::atan2(m13, m11);
+                this->y.value_ = std::abs(m12) < LOCK ? std::atan2(m13, m11)
+                                                     : std::atan2(m32 * m21 - m22 * m31, m22 * m33 - m32 * m23);
 
             } else {
 

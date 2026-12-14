@@ -11,11 +11,8 @@ using namespace threepp;
 
 
 SpotLightHelper::SpotLightHelper(SpotLight& light, std::optional<Color> color)
-    : light(&light), color(color) {
+    : light(light), color(color) {
 
-    this->light->updateMatrixWorld();
-
-    this->matrix = this->light->matrixWorld;
     this->matrixAutoUpdate = false;
 
     auto geometry = BufferGeometry::create();
@@ -55,17 +52,28 @@ std::shared_ptr<SpotLightHelper> SpotLightHelper::create(SpotLight& light, std::
     return std::shared_ptr<SpotLightHelper>(new SpotLightHelper(light, color));
 }
 
+void SpotLightHelper::updateMatrixWorld(bool force) {
+
+    if (const auto* light = this->light.get()) this->matrix->copy(*light->matrixWorld);
+
+    Object3D::updateMatrixWorld(force);
+}
+
 void SpotLightHelper::update() {
 
-    this->light->updateMatrixWorld();
+    auto* light = this->light.get();
+    if (!light) return;
 
-    const auto coneLength = (this->light->distance > 0) ? this->light->distance : 1000;
-    const auto coneWidth = coneLength * std::tan(this->light->angle);
+    light->updateMatrixWorld();
+    this->matrix->copy(*light->matrixWorld);
+
+    const auto coneLength = (light->distance > 0) ? light->distance : 1000;
+    const auto coneWidth = coneLength * std::tan(light->angle);
 
     this->cone->scale.set(coneWidth, coneWidth, coneLength);
 
     static thread_local Vector3 _vector;
-    _vector.setFromMatrixPosition(*this->light->target().matrixWorld);
+    _vector.setFromMatrixPosition(*light->target().matrixWorld);
 
     this->cone->lookAt(_vector);
 
@@ -75,6 +83,6 @@ void SpotLightHelper::update() {
 
     } else {
 
-        this->cone->materialAs<MaterialWithColor>()->color.copy(this->light->color);
+        this->cone->materialAs<MaterialWithColor>()->color.copy(light->color);
     }
 }

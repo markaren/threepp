@@ -3,6 +3,7 @@
 #ifndef THREEPP_POINTLIGHTHELPER_HPP
 #define THREEPP_POINTLIGHTHELPER_HPP
 
+#include "threepp/core/ObjectRef.hpp"
 #include "threepp/objects/Mesh.hpp"
 
 #include <memory>
@@ -17,11 +18,13 @@ namespace threepp {
     public:
         void update();
 
+        void updateMatrixWorld(bool force = false) override;
+
         static std::shared_ptr<PointLightHelper> create(PointLight& light, float sphereSize, std::optional<Color> color = std::nullopt);
 
     private:
         std::optional<Color> color;
-        PointLight* light;
+        ObjectRef<PointLight> light;
 
         PointLightHelper(PointLight& light, float sphereSize, std::optional<Color> color);
     };

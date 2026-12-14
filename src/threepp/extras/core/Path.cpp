@@ -78,6 +78,8 @@ Path& Path::bezierCurveTo(float aCP1x, float aCP1y, float aCP2x, float aCP2y, fl
 
 Path& Path::splineThru(const std::vector<Vector2>& pts) {
 
+    if (pts.empty()) return *this;
+
     auto npts = std::vector<Vector2>{this->currentPoint};
     npts.insert(npts.end(), pts.begin(), pts.end());
 

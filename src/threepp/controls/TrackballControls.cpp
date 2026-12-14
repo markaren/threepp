@@ -74,6 +74,13 @@ struct TrackballControls::Impl {
         update();
     }
 
+    // A minimised window is 0 x 0, and a drag is measured against its size.
+    [[nodiscard]] bool hasArea() const {
+
+        const auto size = canvas.size();
+        return size.width() > 0 && size.height() > 0;
+    }
+
     // Drag position projected onto the virtual trackball, in [-1, 1]-ish units with
     // y pointing up. Both axes are divided by the width so a circular mouse gesture
     // stays circular on a non-square viewport.
@@ -309,6 +316,10 @@ struct TrackballControls::Impl {
 
     ~Impl() {
 
+        // The move and up listeners are registered for as long as a drag lasts.
+        auto& listener = static_cast<MyMouseListener&>(*mouseListener);
+        canvas.removeMouseListener(listener.mouseMoveListener);
+        canvas.removeMouseListener(listener.mouseUpListener);
         canvas.removeMouseListener(*mouseListener);
     }
 
@@ -320,7 +331,7 @@ struct TrackballControls::Impl {
 
         void onMouseMove(const Vector2& pos) override {
 
-            if (!scope.enabled) return;
+            if (!scope.enabled || !scope.pimpl_->hasArea()) return;
 
             auto& p = *scope.pimpl_;
 
@@ -368,7 +379,7 @@ struct TrackballControls::Impl {
 
         void onMouseDown(int button, const Vector2& pos) override {
 
-            if (!scope.enabled || scope.pimpl_->state != NONE) return;
+            if (!scope.enabled || !scope.pimpl_->hasArea() || scope.pimpl_->state != NONE) return;
 
             auto& p = *scope.pimpl_;
 

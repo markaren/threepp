@@ -121,10 +121,10 @@ class TrainView:
         print(f"[view] {len(self.envs)} robots on {self.n} lanes, left to right: "
               + ", ".join(f"{s}:{f}" for s, f in enumerate(names)))
 
-    def _resize(self, size):
-        self.camera.aspect = size.aspect()
+    def _resize(self, width, height):
+        self.camera.aspect = width / max(height, 1)
         self.camera.update_projection_matrix()
-        self.renderer.set_size(size)
+        self.renderer.set_size(width, height)
 
     def _add_terrain(self, codes):
         # Without shadows, rings of one colour run together and a foot on a lower ring reads as sinking into the one

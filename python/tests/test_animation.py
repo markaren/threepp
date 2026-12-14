@@ -1,4 +1,6 @@
 
+import pytest
+
 import threepp as tp
 
 
@@ -11,6 +13,19 @@ def test_animation_clip_construction():
     # find_by_name resolves out of a list, three.js-style
     assert tp.AnimationClip.find_by_name([clip], "bounce") is not None
     assert tp.AnimationClip.find_by_name([clip], "nope") is None
+
+
+def test_none_where_a_clip_is_needed_raises():
+    _, clip, mixer = _bounce_setup()
+    action = mixer.clip_action(clip)
+    with pytest.raises(TypeError):
+        mixer.clip_action(tp.AnimationClip.find_by_name([clip], "nope"))
+    with pytest.raises(TypeError):
+        action.cross_fade_to(None, 0.5)
+    with pytest.raises(ValueError):
+        tp.AnimationClip.find_by_name([None], "bounce")
+    with pytest.raises(ValueError):
+        tp.AnimationClip("empty", 1.0, [None])
 
 
 def _bounce_setup():

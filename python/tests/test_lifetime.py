@@ -10,6 +10,7 @@ opponent cars never died (about 80 MB of GPU memory and 250 MB of RAM per race o
 import gc
 import weakref
 
+import numpy as np
 import pytest
 
 import threepp as tp
@@ -99,6 +100,157 @@ def test_a_light_target_lookup_keeps_only_what_it_must():
     assert default_target.position.y == 2.0
     del default_target
     assert _alive({"light": ref}) == []
+
+
+def _witness(node):
+    """A weakref that dies with the C++ side of `node`: the helper put in it holds the Python box."""
+    box = tp.Box3(tp.Vector3(0, 0, 0), tp.Vector3(1, 1, 1))
+    node.add(tp.Box3Helper(box))
+    return weakref.ref(box)
+
+
+def _at(position):
+    return position.x, position.y, position.z
+
+
+def test_a_light_keeps_the_target_it_was_given():
+    def lamp():
+        light, target = tp.SpotLight(), tp.Object3D()
+        target.position.set(1, 2, 3)
+        light.set_target(target)
+        return light  # the only name of the target ends here
+
+    light = lamp()
+    others = [tp.Object3D() for _ in range(200)]
+    for other in others:
+        other.position.set(100, 0, 0)
+    target = light.get_target()
+    assert _at(target.position) == (1, 2, 3)
+    assert all(target is not other for other in others)
+
+    # ... and one that was taken out of the scene.
+    scene, aim = tp.Scene(), tp.Group()
+    aim.position.set(4, 5, 6)
+    scene.add(aim, light)
+    light.set_target(aim)
+    scene.remove(aim)
+    del aim
+    gc.collect()
+    assert _at(light.get_target().position) == (4, 5, 6)
+
+
+@pytest.mark.parametrize("aimed_first", [False, True])
+def test_a_light_below_its_own_target_does_not_keep_it_alive(aimed_first):
+    car, lamp = tp.Group(), tp.SpotLight()
+    car.position.set(7, 0, 0)
+    witness = _witness(car)
+    if aimed_first:
+        lamp.set_target(car)
+        car.add(lamp)
+    else:
+        car.add(lamp)
+        lamp.set_target(car)
+    car.update_matrix_world()
+    assert lamp.get_target() is car
+    del car
+    gc.collect()
+    assert witness() is None
+    assert _at(lamp.get_target().position) == (0, 0, 0)  # back to the built-in target
+
+    # A target below the light goes with it.
+    light, aim = tp.DirectionalLight(), tp.Object3D()
+    witness = _witness(light)
+    light.add(aim)
+    light.set_target(aim)
+    light.update_matrix_world()
+    assert light.get_target() is aim
+    del light, aim
+    gc.collect()
+    assert witness() is None
+
+
+def test_a_hit_keeps_the_object_it_is_on():
+    scene = tp.Scene()
+    scene.add(tp.Mesh(tp.BoxGeometry(), tp.MeshBasicMaterial()))
+    scene.children[0].name = "crate"
+    scene.update_matrix_world()
+    # The ray meets the diagonal of the front face: both of its triangles are hit.
+    hits = tp.Raycaster(tp.Vector3(0, 0, 5), tp.Vector3(0, 0, -1)).intersect_objects(scene.children)
+    assert len(hits) == 2
+    for hit in hits:
+        scene.remove(hit.object)
+    gc.collect()
+    assert len(scene.children) == 0
+    assert [hit.object.name for hit in hits] == ["crate", "crate"]
+
+
+HELPERS = {
+    "DirectionalLight": (tp.DirectionalLight, tp.DirectionalLightHelper),
+    "PointLight": (tp.PointLight, tp.PointLightHelper),
+    "SpotLight": (tp.SpotLight, tp.SpotLightHelper),
+    "HemisphereLight": (tp.HemisphereLight, tp.HemisphereLightHelper),
+    "Camera": (tp.PerspectiveCamera, tp.CameraHelper),
+}
+
+
+@pytest.mark.parametrize("name", list(HELPERS))
+def test_a_helper_stays_as_it_was_when_its_object_is_gone(name):
+    make, helper = HELPERS[name]
+    scene, watched = tp.Scene(), make()
+    scene.add(helper(watched))
+    watched.position.set(1, 2, 3)
+    watched.update_matrix_world()
+    scene.update_matrix_world()
+    assert _at(scene.children[0].get_world_position()) == (1, 2, 3)
+
+    witness = _witness(watched)
+    del watched
+    gc.collect()
+    assert witness() is None  # the helper does not keep it
+    others = [make() for _ in range(200)]
+    for other in others:
+        other.position.set(9, 9, 9)
+        other.update_matrix_world()
+    scene.children[0].update()
+    scene.update_matrix_world()
+    assert _at(scene.children[0].get_world_position()) == (1, 2, 3)
+
+
+def test_a_skeleton_helper_stays_as_it_was_when_its_skeleton_is_gone():
+    scene, rig, hip, knee = tp.Scene(), tp.Group(), tp.Bone(), tp.Bone()
+    knee.position.set(0, -2, 0)
+    hip.add(knee)
+    rig.add(hip)
+    scene.add(rig, tp.SkeletonHelper(rig))
+    scene.update_matrix_world()
+    helper = scene.children[1]
+    line = helper.geometry.get_attribute("position")
+    assert line.tolist() == [[0, -2, 0], [0, 0, 0]]
+
+    scene.remove(rig)
+    del rig, hip, knee
+    gc.collect()
+    others = [tp.Bone() for _ in range(200)]
+    for parent, child in zip(others[::2], others[1::2]):
+        child.position.set(9, 9, 9)
+        parent.add(child)
+        parent.update_matrix_world()
+    scene.update_matrix_world()
+    assert helper.geometry.get_attribute("position").tolist() == line.tolist()
+
+
+@pytest.mark.parametrize("name", ["position", "normal"])
+def test_a_cloth_raises_when_its_attribute_was_replaced(name):
+    geometry = tp.PlaneGeometry(1, 1, 3, 3)
+    cloth = tp.ClothMesh(geometry)
+    cloth.update(0.01)
+    geometry.update_attribute(name, geometry.get_attribute(name))  # in place: the same attribute
+    cloth.update(0.01)
+    geometry.set_attribute(name, np.zeros((16, 3), np.float32))
+    with pytest.raises(RuntimeError, match="replaced"):
+        cloth.update(0.01)
+    with pytest.raises(RuntimeError, match="replaced"):
+        cloth.write()
 
 
 # --- PhysX handles. An articulation, a link or a body is a thin handle on raw PhysX pointers

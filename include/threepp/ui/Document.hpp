@@ -29,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -182,7 +183,7 @@ namespace threepp::ui {
 
         // Input by hand, in UI units: for a document without a window, and for
         // tests. Each returns whether the interface used it.
-        bool pointerMove(const Vector2& position);
+        bool pointerMove(const Vector2& position, int mods = 0);
         bool pointerDown(int button = 0, int mods = 0);
         bool pointerUp(int button = 0, int mods = 0);
         bool pointerLeave();
@@ -196,7 +197,7 @@ namespace threepp::ui {
                                Beside };
 
         // Shows an element over everything, next to `owner` or at a point. It is gone
-        // at Escape or a press anywhere else, and with its owner. One opened from
+        // at Escape or a press anywhere else, and when its owner is gone or hidden. One opened from
         // within another leaves that open, and goes when it goes.
         void openPopup(std::shared_ptr<Element> popup, Element& owner, PopupSide side = PopupSide::Below);
         void openPopup(std::shared_ptr<Element> popup, const Vector2& at);
@@ -209,6 +210,7 @@ namespace threepp::ui {
         [[nodiscard]] Element* popupOf(const Element& owner) const;
         [[nodiscard]] Element* popupOwner(const Element& popup) const;
 
+        // `family` as in font-family: several, separated by commas, for the first there is.
         [[nodiscard]] const FontFace& face(const std::string& family, bool bold) const;
         [[nodiscard]] std::string clipboard() const;
         void setClipboard(const std::string& text);
@@ -240,6 +242,7 @@ namespace threepp::ui {
         std::vector<StyleSheet> sheets_;
         std::map<std::string, Family, std::less<>> families_;
         Family defaultFamily_;
+        mutable std::set<std::string, std::less<>> unknownFamilies_;// told of in the log
 
         float width_{0.f}, height_{0.f};// pixels
         float scale_{1.f};
@@ -260,6 +263,7 @@ namespace threepp::ui {
         int sceneButtons_{0};// held since one on the scene
         std::vector<std::weak_ptr<Element>> hovered_;// innermost first
         std::weak_ptr<Element> pressed_;
+        int pressedWith_{0};// the button
         std::weak_ptr<Element> focused_;
         std::weak_ptr<Element> scrolling_;// its thumb is being dragged
         float scrollGrab_{0.f};
@@ -273,6 +277,7 @@ namespace threepp::ui {
             bool owned;
             PopupSide side;
             Vector2 at;
+            bool measured{false};// laid out once, so its size is known
         };
         struct Modal {
             std::shared_ptr<Element> backdrop;
@@ -281,7 +286,6 @@ namespace threepp::ui {
         };
         std::vector<Popup> popups_;// each opened from within the one before
         std::vector<Modal> modals_;
-        bool popupsNew_{false};    // not laid out yet, so their size is unknown
 
         std::weak_ptr<Element> editing_;
 
@@ -304,6 +308,7 @@ namespace threepp::ui {
         void placeAnchors();
         void placePopups();
         void closePopupsFrom(size_t index);
+        void dropGone();
         void beginEdit(Element& element);
         void endEditIn(const Element& element);
         // The element that would take it at the pointer, with its handler.
@@ -313,6 +318,7 @@ namespace threepp::ui {
         void moveFocus(int direction);
         [[nodiscard]] Element* hit(Element& element, const Vector2& point, const Vector2& shift) const;
         [[nodiscard]] Vector2 fromWindow(const Vector2& position) const;
+        [[nodiscard]] int heldMods() const;
 
         // InputLayer
         bool onMouseDown(int button, const Vector2& pos) override;

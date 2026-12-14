@@ -26,6 +26,13 @@ void DirectionalLight::dispose() {
     this->shadow->dispose();
 }
 
+void DirectionalLight::updateMatrixWorld(bool force) {
+
+    Light::updateMatrixWorld(force);
+
+    shareTarget(this);
+}
+
 void DirectionalLight::copy(const Object3D& source, bool recursive) {
     Light::copy(source, recursive);
 

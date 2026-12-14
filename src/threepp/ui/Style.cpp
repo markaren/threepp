@@ -3,10 +3,10 @@
 
 #include "threepp/ui/Element.hpp"
 #include "threepp/utils/Log.hpp"
+#include "threepp/utils/NumberText.hpp"
 
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
 #include <mutex>
 #include <numbers>
 #include <unordered_map>
@@ -29,7 +29,8 @@ namespace {
         THREEPP_LOG(kLog, Warn) << message;
     }
 
-    bool isSpace(char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; }
+    // std::isspace goes by the locale, where a byte of a UTF-8 letter may be a space.
+    bool isSpace(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 
     std::string_view trim(std::string_view s) {
         while (!s.empty() && isSpace(s.front())) s.remove_prefix(1);
@@ -73,17 +74,8 @@ namespace {
     }
 
     bool parseNumber(std::string_view text, float& value, std::string_view& rest) {
-        char buffer[32];
-        const size_t n = std::min(text.size(), sizeof(buffer) - 1);
-        std::copy_n(text.data(), n, buffer);
-        buffer[n] = 0;
-        // strtof also reads "inf", "nan" and hex, which are not CSS.
-        const char first = buffer[0];
-        if (!(std::isdigit(static_cast<unsigned char>(first)) || first == '-' || first == '+' || first == '.')) return false;
-        char* end = nullptr;
-        value = std::strtof(buffer, &end);
-        if (end == buffer) return false;
-        rest = text.substr(end - buffer);
+        if (!utils::readNumber(text, value)) return false;
+        rest = text;
         return true;
     }
 
@@ -151,6 +143,11 @@ namespace {
         std::vector<std::string_view> words;// of the value
 
         [[nodiscard]] float em() const { return style.layout.fontSize; }
+
+        [[nodiscard]] std::optional<Rgba> color(std::string_view text) const {
+            if (text == "currentColor" || text == "currentcolor") return style.looks.color;
+            return Rgba::parse(text);
+        }
     };
 
     using Apply = std::function<bool(Context&)>;
@@ -203,17 +200,24 @@ namespace {
         };
     }
 
-    Apply color(std::function<Rgba&(ComputedStyle&)> field) {
-        return [field = std::move(field)](Context& c) {
-            if (c.value == "currentColor" || c.value == "currentcolor") {
-                field(c.style) = c.style.looks.color;
-                return true;
-            }
-            const auto v = Rgba::parse(c.value);
+    // One to four colours, as the sides; `side` -1 for all of them.
+    bool borderColor(Context& c, int side) {
+        if (c.words.empty() || c.words.size() > (side < 0 ? 4u : 1u)) return false;
+        std::array<Rgba, 4> colors;
+        for (size_t i = 0; i < c.words.size(); ++i) {
+            const auto v = c.color(c.words[i]);
             if (!v) return false;
-            field(c.style) = *v;
+            colors[i] = *v;
+        }
+        auto& looks = c.style.looks;
+        if (side >= 0) {
+            looks.sideColors[side] = colors[0];
             return true;
-        };
+        }
+        looks.borderColor = colors[0];
+        looks.sideColors = {};
+        if (c.words.size() > 1) looks.sideColors = {colors[0], colors[1], colors[c.words.size() > 2 ? 2 : 0], colors[c.words.size() > 3 ? 3 : 1]};
+        return true;
     }
 
     // "1px solid #333", "none"; `side` -1 for all of them.
@@ -226,14 +230,20 @@ namespace {
                 float px = 0.f;
                 if (w == "solid") continue;
                 if (parsePixels(w, c.em(), c.rootFontSize, px)) width = px;
-                else if (const auto v = Rgba::parse(w)) paint = v;
+                else if (const auto v = c.color(w)) paint = v;
                 else return false;
             }
         }
         for (int i = 0; i < 4; ++i) {
             if (side < 0 || side == i) c.style.layout.border[i] = width;
         }
-        if (paint) c.style.looks.borderColor = *paint;
+        if (!paint) return true;
+        if (side < 0) {
+            c.style.looks.borderColor = *paint;
+            c.style.looks.sideColors = {};
+        } else {
+            c.style.looks.sideColors[side] = *paint;
+        }
         return true;
     }
 
@@ -254,7 +264,8 @@ namespace {
             std::array<std::optional<Rgba>, 2> stops;
             for (int i = 0; i < 2; ++i) {
                 const auto words = split(parts[i], ' ');
-                if (words.empty() || !(stops[i] = Rgba::parse(words.front()))) return false;
+                if (words.empty() || !(stops[i] = c.color(words.front()))) return false;
+                if (words.size() > 1 && words[1] != (i == 0 ? "0%" : "100%")) warnOnce("'" + std::string(c.value) + "': where its colours stand is not understood, they go from one end to the other");
             }
             looks.background = *stops[0];
             looks.background2 = *stops[1];
@@ -262,7 +273,7 @@ namespace {
             c.style.gradientAngle = angle;
             return true;
         }
-        const auto v = Rgba::parse(c.value);
+        const auto v = c.color(c.value);
         if (!v) return false;
         looks.background = looks.background2 = *v;
         c.style.gradient = false;
@@ -283,7 +294,7 @@ namespace {
             if (parsePixels(w, c.em(), c.rootFontSize, px)) {
                 if (n >= fields.size()) return false;
                 *fields[n++] = px;
-            } else if (const auto v = Rgba::parse(w)) {
+            } else if (const auto v = c.color(w)) {
                 s.color = *v;
             } else {
                 return false;// "inset", a second shadow
@@ -385,17 +396,14 @@ namespace {
     }
 
     bool lineHeight(Context& c) {
-        if (c.value == "normal") {
-            c.style.layout.lineHeight = 1.35f;
-            return true;
-        }
-        float v = 0.f;
+        float v = 1.35f;
         std::string_view unit;
-        if (!parseNumber(c.value, v, unit)) return false;
-        if (unit.empty() || unit == "em") c.style.layout.lineHeight = v;
-        else if (unit == "%") c.style.layout.lineHeight = v / 100.f;
-        else if (unit == "px") c.style.layout.lineHeight = v / c.em();
-        else return false;
+        if (c.value != "normal" && !parseNumber(c.value, v, unit)) return false;
+        c.style.layout.linePixels = unit == "px" ? v : 0.f;
+        if (unit == "%") v /= 100.f;
+        else if (unit == "px") v /= c.em();
+        else if (!unit.empty() && unit != "em") return false;
+        c.style.layout.lineHeight = v;
         return true;
     }
 
@@ -474,6 +482,7 @@ namespace {
             t["padding"] = sides([](ComputedStyle& s) -> std::array<Length, 4>& { return s.layout.padding; });
             t["inset"] = sides([](ComputedStyle& s) -> std::array<Length, 4>& { return s.layout.inset; });
             t["border"] = [](Context& c) { return border(c, -1); };
+            t["border-color"] = [](Context& c) { return borderColor(c, -1); };
             t["border-width"] = [](Context& c) {
                 std::array<float, 4> w{};
                 if (c.words.empty() || c.words.size() > 4) return false;
@@ -492,6 +501,8 @@ namespace {
                 t["padding-" + names[i]] = length([i](ComputedStyle& s) -> Length& { return s.layout.padding[i]; });
                 t[names[i]] = length([i](ComputedStyle& s) -> Length& { return s.layout.inset[i]; });
                 t["border-" + names[i]] = [i](Context& c) { return border(c, i); };
+                t["border-" + names[i] + "-color"] = [i](Context& c) { return borderColor(c, i); };
+                t["border-" + names[i] + "-width"] = [i](Context& c) { return parsePixels(c.value, c.em(), c.rootFontSize, c.style.layout.border[i]); };
             }
             t["position"] = keyword<bool>({{"absolute", true}, {"fixed", true}, {"relative", false}, {"static", false}},
                                           [](ComputedStyle& s) -> bool& { return s.layout.absolute; });
@@ -502,11 +513,14 @@ namespace {
             t["font-size"] = fontSize;
             t["font-weight"] = fontWeight;
             t["font-family"] = [](Context& c) {
-                auto first = split(c.value, ',');
-                if (first.empty()) return false;
-                auto name = first.front();
-                if (name.size() > 1 && (name.front() == '"' || name.front() == '\'')) name = name.substr(1, name.size() - 2);
-                c.style.layout.fontFamily = std::string(name);
+                std::string families;
+                for (auto name : split(c.value, ',')) {
+                    if (name.size() > 1 && (name.front() == '"' || name.front() == '\'')) name = name.substr(1, name.size() - 2);
+                    if (!families.empty()) families += ',';
+                    families += name;
+                }
+                if (families.empty()) return false;
+                c.style.layout.fontFamily = std::move(families);
                 return true;
             };
             t["line-height"] = lineHeight;
@@ -521,7 +535,7 @@ namespace {
                                                  [](ComputedStyle& s) -> TextAlign& { return s.layout.textAlign; });
 
             t["color"] = [](Context& c) {
-                if (c.value == "inherit") {
+                if (c.value == "inherit" || c.value == "currentColor" || c.value == "currentcolor") {
                     c.style.looks.color = c.parent.looks.color;
                     return true;
                 }
@@ -531,7 +545,6 @@ namespace {
             };
             t["background"] = background;
             t["background-color"] = background;
-            t["border-color"] = color([](ComputedStyle& s) -> Rgba& { return s.looks.borderColor; });
             t["border-radius"] = radius;
             t["box-shadow"] = boxShadow;
             t["opacity"] = number([](ComputedStyle& s) -> float& { return s.looks.opacity; });
@@ -582,6 +595,9 @@ Looks Looks::mix(const Looks& to, float t) const {
     out.background = background.mix(to.background, t);
     out.background2 = background2.mix(to.background2, t);
     out.borderColor = borderColor.mix(to.borderColor, t);
+    for (int i = 0; i < 4; ++i) {
+        if (sideColors[i] || to.sideColors[i]) out.sideColors[i] = border(i).mix(to.border(i), t);
+    }
     out.shadow = {shadow.x + (to.shadow.x - shadow.x) * t, shadow.y + (to.shadow.y - shadow.y) * t,
                   shadow.blur + (to.shadow.blur - shadow.blur) * t, shadow.spread + (to.shadow.spread - shadow.spread) * t,
                   shadow.color.mix(to.shadow.color, t)};
@@ -692,6 +708,19 @@ void StyleSheet::add(std::string_view css) {
     const std::string clean = withoutComments(css);
     std::string_view rest = clean;
     while (true) {
+        rest = trim(rest);
+        if (rest.starts_with('@')) {
+            // @media and the like: up to its ';', or with all that is in its braces.
+            size_t end = std::min(rest.find_first_of(";{"), rest.size());
+            warnOnce("stylesheet: '" + std::string(trim(rest.substr(0, end))) + "' is left out");
+            for (int depth = 0; end < rest.size(); ++end) {
+                if (rest[end] == '{') ++depth;
+                else if (rest[end] == '}') --depth;
+                if (depth <= 0 && (rest[end] == '}' || rest[end] == ';')) break;
+            }
+            rest.remove_prefix(std::min(end + 1, rest.size()));
+            continue;
+        }
         const auto open = rest.find('{');
         if (open == std::string_view::npos) {
             if (!trim(rest).empty()) warnOnce("stylesheet: '" + std::string(trim(rest)) + "' has no { }");

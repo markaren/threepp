@@ -66,6 +66,9 @@ def test_transform_batch_rejects_bad_shapes():
         batch.set(np.zeros((n, 7)), np.array([n]), np.ones((1, 3)))
     with pytest.raises(ValueError):
         tp.TransformBatch([tp.Group(), None])
+    for read in (batch.get, batch.get_world):  # a float32 array would be filled as a copy and thrown away
+        with pytest.raises(TypeError):
+            read(np.zeros((n, 7), np.float32))
 
 
 physx = pytest.mark.skipif(not getattr(tp, "HAS_PHYSX", False), reason="no PhysX in this build")

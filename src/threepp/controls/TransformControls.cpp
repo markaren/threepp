@@ -237,7 +237,7 @@ struct TransformControls::Impl {
                 }
 
                 this->object->updateMatrixWorld();
-                this->object->parent->updateMatrixWorld();
+                if (this->object->parent) this->object->parent->updateMatrixWorld();
 
                 this->_positionStart.copy(this->object->position);
                 this->_quaternionStart.copy(this->object->quaternion);
@@ -487,7 +487,7 @@ struct TransformControls::Impl {
 
         if (this->state.dragging && this->state.axis) {
 
-            this->scope.dispatchEvent("mouseUp", &this->state.mode);
+            this->scope.dispatchEvent("mouseUp", this->state.mode);
         }
 
         this->state.dragging = false;
@@ -558,6 +558,10 @@ void TransformControls::updateMatrixWorld(bool force) {
         if (!pimpl_->object->parent) {
 
             THREEPP_LOG_ONCE(kLog, Warn) << "TransformControls: the attached object has no parent; add it to the scene first";
+
+            pimpl_->_parentPosition.set(0, 0, 0);
+            pimpl_->_parentQuaternion.identity();
+            pimpl_->_parentScale.set(1, 1, 1);
 
         } else {
 

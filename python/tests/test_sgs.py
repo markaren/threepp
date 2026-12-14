@@ -58,3 +58,13 @@ def test_baselines():
     _fill(f, [0.0, 0.3, 0.6, 1.0])
     pr = f.probs()
     assert pr.argmax().item() == 2 and pr[0].item() == pytest.approx(pr[3].item())
+
+
+def test_temperature_below_one_sharpens():
+    sharp, plain = (SuccessGuidedSampler(3, DEV, temperature=t, optimistic=False) for t in (0.5, 1.0))
+    for s in (sharp, plain):
+        s.record(torch.tensor([0, 0, 1, 1], device=DEV), torch.tensor([1, 0, 1, 1], device=DEV, dtype=torch.bool))
+    p = plain.probs() ** 2                              # softmax(x / 0.5) is softmax(x) squared, and normalised
+    assert torch.allclose(sharp.probs(), p / p.sum(), atol=1e-6)
+    with pytest.raises(ValueError, match="temperature"):
+        SuccessGuidedSampler(3, DEV, temperature=0.0)

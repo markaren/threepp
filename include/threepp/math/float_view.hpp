@@ -30,20 +30,10 @@ namespace threepp {
         float_view(float_view&& o) noexcept
             : value_(o.value_) {}
 
-        // Structural assignment transfers the value but keeps each side wired to its own
-        // parent; user-facing edits go through operator=(float), which notifies.
+        // Takes the value, and notifies as any other edit does: each side stays wired to its own parent.
         float_view& operator=(const float_view& o) {
 
-            value_ = o.value_;
-
-            return *this;
-        }
-
-        float_view& operator=(float_view&& o) noexcept {
-
-            value_ = o.value_;
-
-            return *this;
+            return *this = o.value_;
         }
 
         operator float() const {
@@ -107,11 +97,9 @@ namespace threepp {
             return *this;
         }
 
-        constexpr float_view& clamp(float min, float max) {
+        float_view& clamp(float min, float max) {
 
-            value_ = std::max(min, std::min(max, value_));
-
-            return *this;
+            return *this = std::max(min, std::min(max, value_));
         }
 
         // Observe a callback owned elsewhere; the referent must outlive this float_view.
@@ -132,6 +120,7 @@ namespace threepp {
 
         friend class Euler;
         friend class Quaternion;
+        friend class Object3D;
     };
 
 }// namespace threepp

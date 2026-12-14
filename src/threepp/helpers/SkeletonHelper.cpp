@@ -47,6 +47,7 @@ SkeletonHelper::SkeletonHelper(Object3D& object)
 
         if (bone->parent && bone->parent->is<Bone>()) {
 
+            links.emplace_back(*bone);
             vertices.insert(vertices.end(), {0, 0, 0, 0, 0, 0});
             colors.insert(colors.end(), {color1.r, color1.g, color1.b, color2.r, color2.g, color2.b});
         }
@@ -62,7 +63,7 @@ SkeletonHelper::SkeletonHelper(Object3D& object)
     m->toneMapped = false;
     m->transparent = true;
 
-    this->matrix = object.matrixWorld;
+    this->matrix->copy(*object.matrixWorld);
     this->matrixAutoUpdate = false;
 }
 
@@ -73,28 +74,30 @@ const std::vector<Bone*>& SkeletonHelper::getBones() const {
 
 void SkeletonHelper::updateMatrixWorld(bool force) {
 
-    auto position = geometry_->getAttribute<float>("position");
+    if (const auto* root = this->root.get()) {
 
-    _matrixWorldInv.copy(*this->root.matrixWorld).invert();
+        this->matrix->copy(*root->matrixWorld);
 
-    int j = 0;
-    for (auto& bone : bones) {
+        auto position = geometry_->getAttribute<float>("position");
 
-        if (bone->parent && bone->parent->is<Bone>()) {
+        _matrixWorldInv.copy(*root->matrixWorld).invert();
+
+        for (size_t i = 0; i < links.size(); ++i) {
+
+            const auto* bone = links[i].get();
+            if (!bone || !bone->parent) continue;
 
             _boneMatrix.multiplyMatrices(_matrixWorldInv, *bone->matrixWorld);
             _vector.setFromMatrixPosition(_boneMatrix);
-            position->setXYZ(j, _vector.x, _vector.y, _vector.z);
+            position->setXYZ(2 * i, _vector.x, _vector.y, _vector.z);
 
             _boneMatrix.multiplyMatrices(_matrixWorldInv, *bone->parent->matrixWorld);
             _vector.setFromMatrixPosition(_boneMatrix);
-            position->setXYZ(j + 1, _vector.x, _vector.y, _vector.z);
-
-            j += 2;
+            position->setXYZ(2 * i + 1, _vector.x, _vector.y, _vector.z);
         }
-    }
 
-    geometry_->getAttribute("position")->needsUpdate();
+        position->needsUpdate();
+    }
 
     Object3D::updateMatrixWorld(force);
 }

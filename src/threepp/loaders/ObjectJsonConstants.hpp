@@ -8,10 +8,12 @@
 
 #include "threepp/constants.hpp"
 #include "threepp/core/BufferAttribute.hpp"
+#include "threepp/math/Euler.hpp"
 #include "threepp/utils/PathText.hpp"
 
 #include <algorithm>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 namespace threepp::objectjson {
@@ -146,6 +148,18 @@ namespace threepp::objectjson {
             case AttributeType::Int8: return "Int8Array";
         }
         return "Float32Array";
+    }
+
+    // --------------------------------------------------------- rotation order
+    // Indexed by Euler::RotationOrders; the names three.js uses.
+    inline constexpr const char* rotationOrderNames[] = {"XYZ", "YZX", "ZXY", "XZY", "YXZ", "ZYX"};
+
+    inline std::optional<Euler::RotationOrders> rotationOrderFromJson(const std::string& name) {
+
+        for (int i = 0; i < 6; ++i) {
+            if (name == rotationOrderNames[i]) return static_cast<Euler::RotationOrders>(i);
+        }
+        return std::nullopt;
     }
 
     // ---------------------------------------------------------- scene archive

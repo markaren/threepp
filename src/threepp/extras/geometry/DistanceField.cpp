@@ -210,23 +210,51 @@ struct SurfaceSet::Part {
         std::unordered_map<int, Vector3> corners;
         std::unordered_map<std::uint64_t, Vector3> edges;
 
+        const auto edgeOf = [](const std::array<int, 3>& f, int k) {
+            const int u = f[k], v = f[(k + 1) % 3];
+            return u < v ? edgeKey(u, v) : edgeKey(v, u);
+        };
+
         double volume = 0.0;
         const auto middle = box.getCenter();
+        const float reach = std::max({std::abs(box.min().x), std::abs(box.min().y), std::abs(box.min().z),
+                                      std::abs(box.max().x), std::abs(box.max().y), std::abs(box.max().z)});
+        std::vector<std::size_t> inLine;// faces with their corners in line, whose own normal is rounding
         for (std::size_t i = 0; i < faces.size(); ++i) {
             const auto& f = faces[i];
             const auto a = soup.vertices[f[0]] - middle, b = soup.vertices[f[1]] - middle, c = soup.vertices[f[2]] - middle;
             auto n = Vector3().crossVectors(b - a, c - a);
+            const float longest = std::sqrt(std::max({a.distanceToSquared(b), b.distanceToSquared(c), c.distanceToSquared(a)}));
+            if (!(n.length() > std::min(1e-6f * reach, 1e-2f * longest) * longest)) {
+                inLine.push_back(i);
+                continue;
+            }
             volume += static_cast<double>(n.dot(a));
             n.normalize();
             normals[i][0] = n;
-
-            const std::array<Vector3, 3> p{a, b, c};
+            for (int k = 0; k < 3; ++k) edges[edgeOf(f, k)] += n;
+        }
+        // Such a face turns the way the faces round it do; one that has only others
+        // like it round it has to wait for them.
+        for (std::size_t left = 0; left != inLine.size();) {
+            left = inLine.size();
+            std::erase_if(inLine, [&](std::size_t i) {
+                Vector3 n;
+                for (int k = 0; k < 3; ++k) n += edges[edgeOf(faces[i], k)];
+                if (n.lengthSq() == 0.f) return false;
+                n.normalize();
+                normals[i][0] = n;
+                for (int k = 0; k < 3; ++k) edges[edgeOf(faces[i], k)] += n;
+                return true;
+            });
+        }
+        for (std::size_t i = 0; i < faces.size(); ++i) {
+            const auto& f = faces[i];
             for (int k = 0; k < 3; ++k) {
-                const int u = f[k], v = f[(k + 1) % 3];
-                edges[u < v ? edgeKey(u, v) : edgeKey(v, u)] += n;
-                const auto e1 = p[(k + 1) % 3] - p[k], e2 = p[(k + 2) % 3] - p[k];
+                const auto& p = soup.vertices[f[k]];
+                const auto e1 = soup.vertices[f[(k + 1) % 3]] - p, e2 = soup.vertices[f[(k + 2) % 3]] - p;
                 const float angle = std::atan2(Vector3().crossVectors(e1, e2).length(), e1.dot(e2));
-                corners[u] += n * angle;
+                corners[f[k]] += normals[i][0] * angle;
             }
         }
 
@@ -234,9 +262,8 @@ struct SurfaceSet::Part {
         for (std::size_t i = 0; i < faces.size(); ++i) {
             const auto& f = faces[i];
             for (int k = 0; k < 3; ++k) {
-                const int u = f[k], v = f[(k + 1) % 3];
-                normals[i][1 + k] = edges[u < v ? edgeKey(u, v) : edgeKey(v, u)];
-                normals[i][4 + k] = corners[u];
+                normals[i][1 + k] = edges[edgeOf(f, k)];
+                normals[i][4 + k] = corners[f[k]];
             }
             for (auto& n : normals[i]) n.multiplyScalar(outward);
         }
@@ -470,10 +497,14 @@ namespace {
         return a + (b - a) * t;
     }
 
+    bool finite(const Vector3& p) {
+        return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+    }
+
 }// namespace
 
 float DistanceField::distance(const Vector3& point) const {
-    if (empty()) return infinity;
+    if (empty() || !finite(point)) return infinity;
     const auto s = spot(values_, point);
     const auto c = corners(values_, s.node);
     const auto& t = s.t;
@@ -484,7 +515,7 @@ float DistanceField::distance(const Vector3& point) const {
 }
 
 Vector3 DistanceField::gradient(const Vector3& point) const {
-    if (empty()) return {};
+    if (empty() || !finite(point)) return {};
     const auto s = spot(values_, point);
     const auto c = corners(values_, s.node);
     const auto& t = s.t;

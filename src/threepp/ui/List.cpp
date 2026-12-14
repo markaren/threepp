@@ -3,9 +3,11 @@
 
 #include "threepp/ui/Document.hpp"
 #include "threepp/ui/Menu.hpp"
+#include "threepp/utils/NumberText.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 using namespace threepp;
 using namespace threepp::ui;
@@ -15,7 +17,7 @@ namespace {
     constexpr size_t kMore = 4;       // rows above and below those that are seen
     constexpr float kOpensAfter = 0.6f;// seconds something is held over a closed branch
 
-    std::string px(float v) { return std::to_string(v) + "px"; }
+    std::string px(float v) { return utils::writeNumber(v) + "px"; }
 
 }// namespace
 
@@ -32,6 +34,12 @@ void List::setCount(size_t count) {
     if (count == count_) return;
     count_ = count;
     markForLayout();
+}
+
+void List::clear() {
+    for (Element* r : rows_) r->remove();
+    rows_.clear();
+    setCount(0);
 }
 
 void List::setFill(Fill fill) {
@@ -234,26 +242,26 @@ void Tree::fill(Element& row, const Shown& what) {
     }
     if (what.row.icon) row.add<ImageView>(what.row.icon).setStyle("width: 14px; height: 14px");
     if (what.node.id == renaming_) {
-        auto& field = row.add<TextField>(what.row.text);
+        const bool begun = name_.has_value();
+        if (!begun) name_ = what.row.text;
+        auto& field = row.add<TextField>(*name_);
         field.addClass("ui-rename");
-        const auto done = [this, &field, id = what.node.id](bool keep, bool byKey) {
-            if (renaming_ != id) return;
-            renaming_ = 0;
-            const std::string text = field.text();
-            if (byKey && document()) document()->focus(this);
-            if (keep && renamed_ && !text.empty()) renamed_(id, text);
-        };
-        field.on(InputEvent::Type::KeyDown, [done](InputEvent& event) {
+        field.onChange([this, id = what.node.id](const std::string& text) {
+            if (renaming_ == id) name_ = text;
+        });
+        field.on(InputEvent::Type::KeyDown, [this, id = what.node.id](InputEvent& event) {
             if (event.key != Key::ENTER && event.key != Key::ESCAPE) return;
             event.stopPropagation();
             event.handled = true;
-            done(event.key == Key::ENTER, true);
+            if (renaming_ == id) endRename(event.key == Key::ENTER, true);
         });
-        field.on(InputEvent::Type::Blur, [done](InputEvent&) { done(true, false); });
+        field.on(InputEvent::Type::Blur, [this, id = what.node.id](InputEvent&) {
+            if (renaming_ == id) endRename(true);
+        });
         field.on(InputEvent::Type::Click, [](InputEvent& event) { event.stopPropagation(); });
         field.on(InputEvent::Type::DoubleClick, [](InputEvent& event) { event.stopPropagation(); });
         field.focus();
-        field.selectAll();
+        if (!begun) field.selectAll();
     } else {
         row.add<Label>(what.row.text).addClass("ui-label");
     }
@@ -264,7 +272,10 @@ void Tree::fill(Element& row, const Shown& what) {
 void Tree::update(float dt) {
 
     if (live_ || !asked_) ask();
+    if (renaming_ && indexOf(renaming_) >= nodes_.size()) endRename(false);// it is gone
     sync();
+    // Scrolled out of sight, its field has been left.
+    if (name_ && !row(indexOf(renaming_))) endRename(true);
 
     // Rows that are gone (sync() has deleted them), and those that should look otherwise.
     std::erase_if(shown_, [&](const auto& entry) { return !isRow(entry.first); });
@@ -347,7 +358,16 @@ Tree& Tree::onRename(std::function<void(Id, const std::string&)> handler) {
 }
 
 void Tree::rename(Id id) {
+    if (id == renaming_) return;
+    endRename(true);
     if (renamed_ && reveal(id)) renaming_ = id;
+}
+
+void Tree::endRename(bool keep, bool byKey) {
+    const Id id = std::exchange(renaming_, 0);
+    const auto name = std::exchange(name_, std::nullopt);
+    if (byKey && document()) document()->focus(this);
+    if (keep && name && !name->empty() && renamed_) renamed_(id, *name);
 }
 
 Tree& Tree::setMenu(std::function<void(Id, Menu&)> fill) {

@@ -110,6 +110,7 @@ namespace threepp_py {
                 .def_readwrite("z", &Vector4::z)
                 .def_readwrite("w", &Vector4::w)
                 .def("set", &Vector4::set, py::arg("x"), py::arg("y"), py::arg("z"), py::arg("w"), py::return_value_policy::reference_internal)
+                .def("__eq__", [](const Vector4& a, const Vector4& b) { return a == b; }, py::is_operator())
                 .def("__repr__", [](const Vector4& v) {
                     std::ostringstream o;
                     o << "Vector4(" << v.x << ", " << v.y << ", " << v.z << ", " << v.w << ")";
@@ -170,6 +171,10 @@ namespace threepp_py {
                 .def_property("z", [](const Euler& e) { return float(e.z); }, [](Euler& e, float v) { e.z = v; })
                 .def_property("order", &Euler::getOrder, &Euler::setOrder)
                 .def("set", [](Euler& e, float x, float y, float z) -> Euler& { return e.set(x, y, z); }, py::arg("x"), py::arg("y"), py::arg("z"), py::return_value_policy::reference_internal)
+                .def("__eq__", [](const Euler& a, const Euler& b) {
+                    return float(a.x) == float(b.x) && float(a.y) == float(b.y) && float(a.z) == float(b.z) &&
+                           a.getOrder() == b.getOrder();
+                }, py::is_operator())
                 .def("__repr__", [](const Euler& e) {
                     std::ostringstream o;
                     o << "Euler(" << float(e.x) << ", " << float(e.y) << ", " << float(e.z) << ")";
@@ -190,6 +195,7 @@ namespace threepp_py {
                 .def("normalize", &Quaternion::normalize, py::return_value_policy::reference_internal)
                 .def("invert", &Quaternion::invert, py::return_value_policy::reference_internal)
                 .def("slerp", &Quaternion::slerp, py::arg("qb"), py::arg("t"), py::return_value_policy::reference_internal)
+                .def("__eq__", [](const Quaternion& a, const Quaternion& b) { return a == b; }, py::is_operator())
                 .def("__repr__", [](const Quaternion& q) {
                     std::ostringstream o;
                     o << "Quaternion(" << float(q.x) << ", " << float(q.y) << ", " << float(q.z) << ", " << float(q.w) << ")";
@@ -203,6 +209,7 @@ namespace threepp_py {
                 .def("invert", &Matrix3::invert, py::return_value_policy::reference_internal)
                 .def("transpose", &Matrix3::transpose, py::return_value_policy::reference_internal)
                 .def("determinant", &Matrix3::determinant)
+                .def("__eq__", [](const Matrix3& a, const Matrix3& b) { return a == b; }, py::is_operator())
                 .def("elements", [](const Matrix3& m) { return std::vector<float>(m.elements.begin(), m.elements.end()); })
                 // (3,3) row-major float32 — the standard math layout, so `M @ v`
                 // works directly. (`elements()` is the raw column-major buffer.)
@@ -240,6 +247,7 @@ namespace threepp_py {
                 .def("make_scale", &Matrix4::makeScale, py::arg("x"), py::arg("y"), py::arg("z"), py::return_value_policy::reference_internal)
                 .def("compose", &Matrix4::compose, py::arg("position"), py::arg("quaternion"), py::arg("scale"), py::return_value_policy::reference_internal)
                 .def("set_position", py::overload_cast<float, float, float>(&Matrix4::setPosition), py::arg("x"), py::arg("y"), py::arg("z"), py::return_value_policy::reference_internal)
+                .def("__eq__", [](const Matrix4& a, const Matrix4& b) { return a == b; }, py::is_operator())
                 .def("elements", [](const Matrix4& m) { return std::vector<float>(m.elements.begin(), m.elements.end()); })
                 // (4,4) row-major float32 — the standard math layout, so `M @ v`
                 // works directly (e.g. K, or a world / view / projection matrix).
@@ -258,6 +266,7 @@ namespace threepp_py {
                 .def(py::init<const Vector3&, const Vector3&>(), py::arg("min"), py::arg("max"))
                 .def("min", &Box3::min, py::return_value_policy::reference_internal)
                 .def("max", &Box3::max, py::return_value_policy::reference_internal)
+                .def("__eq__", [](const Box3& a, const Box3& b) { return a == b; }, py::is_operator())
                 .def("is_empty", &Box3::isEmpty)
                 .def("get_center", py::overload_cast<>(&Box3::getCenter, py::const_))
                 .def("get_size", py::overload_cast<>(&Box3::getSize, py::const_))

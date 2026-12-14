@@ -51,6 +51,7 @@ namespace threepp_py {
         THREEPP_CAST_MAT(SpriteMaterial)
         THREEPP_CAST_MAT(ShadowMaterial)
 #undef THREEPP_CAST_MAT
+        if (!py::isinstance<Material>(h)) throw py::type_error("expected a Material, got " + type_name(h));
         return h.cast<std::shared_ptr<Material>>();
     }
 

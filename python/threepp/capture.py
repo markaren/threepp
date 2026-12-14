@@ -75,7 +75,10 @@ MIN_SAFE_WIDTH = 232
 # --------------------------------------------------------------------------- #
 
 def write_png(path, rgb):
-    """Write an (H, W, 3) or (H, W, 4) uint8 array as a PNG. Returns the path."""
+    """Write an (H, W), (H, W, 3) or (H, W, 4) uint8 array as a PNG. Returns the path."""
+    rgb = np.asarray(rgb)
+    if rgb.dtype.kind == "f":
+        raise ValueError(f"write_png: expected uint8, 0 to 255, got {rgb.dtype}")
     rgb = np.ascontiguousarray(rgb, np.uint8)
     if rgb.ndim == 2:
         rgb = rgb[:, :, None].repeat(3, axis=2)
@@ -228,10 +231,12 @@ class Diff:
 def compare(a, b, thresh: int = DEFAULT_HOT_THRESH) -> Diff:
     """Compare two pictures: Frames, uint8 arrays, or PNG paths, in any mix.
 
-    An RGBA image is compared with an RGB one on its first three channels. Float arrays
-    in 0..1 are quantised to uint8 first.
+    An RGBA image is compared with an RGB one on its first three channels, a grey one on all
+    three. Float arrays in 0..1 are quantised to uint8 first.
     """
     ia, ib = _as_image(a), _as_image(b)
+    if ia.shape[2] != ib.shape[2]:
+        ia, ib = (x.repeat(3, axis=2) if x.shape[2] == 1 else x for x in (ia, ib))
     c = min(ia.shape[2], ib.shape[2])
     ia, ib = ia[:, :, :c], ib[:, :, :c]
     if ia.shape != ib.shape:

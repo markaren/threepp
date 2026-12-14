@@ -10,9 +10,8 @@ using namespace threepp;
 DirectionalLightHelper::DirectionalLightHelper(DirectionalLight& light, float size, std::optional<Color> color)
     : color(color), light(light) {
 
-    this->light.updateMatrixWorld();
+    light.updateMatrixWorld();
 
-    this->matrix = this->light.matrixWorld;
     this->matrixAutoUpdate = false;
 
     auto geometry = BufferGeometry::create();
@@ -41,14 +40,26 @@ DirectionalLightHelper::DirectionalLightHelper(DirectionalLight& light, float si
     this->update();
 }
 
+void DirectionalLightHelper::updateMatrixWorld(bool force) {
+
+    if (const auto* light = this->light.get()) this->matrix->copy(*light->matrixWorld);
+
+    Object3D::updateMatrixWorld(force);
+}
+
 void DirectionalLightHelper::update() {
+
+    const auto* light = this->light.get();
+    if (!light) return;
+
+    this->matrix->copy(*light->matrixWorld);
 
     static thread_local Vector3 _v1;
     static thread_local Vector3 _v2;
     static thread_local Vector3 _v3;
 
-    _v1.setFromMatrixPosition(*this->light.matrixWorld);
-    _v2.setFromMatrixPosition(*this->light.target().matrixWorld);
+    _v1.setFromMatrixPosition(*light->matrixWorld);
+    _v2.setFromMatrixPosition(*light->target().matrixWorld);
     _v3.subVectors(_v2, _v1);
 
     this->lightPlane->lookAt(_v2);
@@ -60,8 +71,8 @@ void DirectionalLightHelper::update() {
 
     } else {
 
-        this->lightPlane->materialAs<MaterialWithColor>()->color.copy(this->light.color);
-        this->targetLine->materialAs<MaterialWithColor>()->color.copy(this->light.color);
+        this->lightPlane->materialAs<MaterialWithColor>()->color.copy(light->color);
+        this->targetLine->materialAs<MaterialWithColor>()->color.copy(light->color);
     }
 
     this->targetLine->lookAt(_v2);

@@ -107,11 +107,16 @@ class Timeline:
         return min(a, b)
 
     def which(self, t):
+        """The beat t is in; between two beats and after the last one, the one that ended last; before
+        them all, the first. None without beats."""
         for n in self.order:
             s, e = self.beats[n]
             if s <= t < e:
                 return n
-        return self.order[-1] if self.order else None
+        over = [n for n in self.order if self.beats[n][1] <= t]
+        if over:
+            return max(over, key=self.end)
+        return min(self.order, key=self.start) if self.order else None
 
 
 def envelope(t, t_in, t_out, fade_in=0.5, fade_out=0.5):

@@ -271,7 +271,7 @@ namespace threepp::terrain {
             if (tp.falloff == Falloff::None) return 1.f;
             const float half = tp.worldSize * 0.5f;
             const float r = std::sqrt(wx * wx + wz * wz) / std::max(half, 1e-3f);
-            if (tp.falloff == Falloff::Radial) return math::smoothstep(1.0f, tp.falloffStart, r);
+            if (tp.falloff == Falloff::Radial) return math::smoothstep(1.0f, std::min(tp.falloffStart, 0.999f), r);
 
             // Cone: concave flanks (steepening upward), a crater inside the rim.
             const float k = std::max(tp.falloffStart, 0.1f);

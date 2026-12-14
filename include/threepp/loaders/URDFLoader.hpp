@@ -98,6 +98,7 @@ namespace threepp {
 
         std::shared_ptr<Robot> load(const std::filesystem::path& path);
 
+        // `baseDir` is the directory relative mesh paths and includes resolve against.
         std::shared_ptr<Robot> parse(const std::filesystem::path& baseDir, const std::string& xml);
 
         // Parse a URDF (xacro supported, same as load) into a flat articulation description for the
@@ -110,8 +111,8 @@ namespace threepp {
         // Why the most recent load/parse/parseArticulation went the way it did: the xacro
         // expansion's errors and warnings, plus the plain-XML failures (unreadable file,
         // malformed document, no <robot> root) — warnings first, then errors, each group in
-        // the order it was produced. Cleared at the start of every call, so an empty list
-        // after a successful one is meaningful.
+        // the order it was produced — and the package:// meshes that were not found. Cleared
+        // at the start of every call, so an empty list after a successful one is meaningful.
         //
         // Each is also logged in loader.urdf — the console tools and the examples have no
         // other place to show them. Keeping them here is for the callers that do: the

@@ -17,6 +17,8 @@ namespace threepp {
 
         void update();
 
+        void updateMatrixWorld(bool force = false) override;
+
         ~CameraHelper() override;
 
     private:

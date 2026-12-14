@@ -37,6 +37,7 @@ set(publicHeaders
         "threepp/core/InterleavedBuffer.hpp"
         "threepp/core/InterleavedBufferAttribute.hpp"
         "threepp/core/Object3D.hpp"
+        "threepp/core/ObjectRef.hpp"
         "threepp/core/Raycaster.hpp"
         "threepp/core/Shader.hpp"
         "threepp/core/Uniform.hpp"
@@ -382,11 +383,15 @@ set(privateHeaders
         "threepp/utils/Base64.hpp"
         "threepp/utils/RegexUtil.hpp"
         "threepp/utils/TriangleIntersect.hpp"
+        "threepp/utils/NumberText.hpp"
+        "threepp/utils/ZipCrc.hpp"
         "threepp/utils/ZipName.hpp"
 
         "threepp/loaders/HdrTexture.hpp"
+        "threepp/loaders/NumberText.hpp"
         "threepp/loaders/ObjectJsonConstants.hpp"
         "threepp/loaders/ObjectJsonParse.hpp"
+        "threepp/loaders/UriText.hpp"
         "threepp/loaders/gltf/GLTFParser.hpp"
 
         "threepp/loaders/exr/PizDecode.hpp"

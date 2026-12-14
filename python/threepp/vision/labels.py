@@ -217,7 +217,8 @@ class DatasetWriter:
     ``classes`` maps the RENDERER's class id (what you passed to ``set_class_id``) to a
     name; YOLO indices are assigned in sorted class-id order (``yolo_index``).
     Every ``val_every``-th frame goes to ``val`` (deterministic, so a re-run splits the
-    same way). Train with ``yolo detect train data=root/dataset.yaml``.
+    same way). A re-run into the same folder writes over the pictures there, and leaves those a
+    longer run had more of; one whose ``val_every`` splits them another way is refused. Train with ``yolo detect train data=root/dataset.yaml``.
     """
 
     def __init__(self, root: Union[str, os.PathLike], classes: Dict[int, str], *,
@@ -234,25 +235,33 @@ class DatasetWriter:
         self._write_meta()
 
     def _write_meta(self):
+        def quoted(s):                        # a JSON string is a YAML one; bare, `no` or `007` is not a string
+            return json.dumps(str(s), ensure_ascii=False)
         names = list(self.classes.values())
-        (self.root / "classes.txt").write_text("\n".join(names) + "\n")
+        (self.root / "classes.txt").write_text("\n".join(names) + "\n", encoding="utf-8")
         y = ["# Ultralytics YOLO dataset written by threepp.vision.labels.DatasetWriter",
-             f"path: {self.root.resolve().as_posix()}", "train: images/train", "val: images/val",
+             f"path: {quoted(self.root.resolve().as_posix())}", "train: images/train", "val: images/val",
              "names:"]
-        y += [f"  {i}: {n}" for i, n in enumerate(names)]
-        (self.root / "dataset.yaml").write_text("\n".join(y) + "\n")
+        y += [f"  {i}: {quoted(n)}" for i, n in enumerate(names)]
+        (self.root / "dataset.yaml").write_text("\n".join(y) + "\n", encoding="utf-8")
 
     def add(self, rgb: np.ndarray, instance_ids: np.ndarray, class_ids: np.ndarray,
             split: Optional[str] = None) -> List[Box]:
         """Store one frame (PNG + label file). Returns the boxes written."""
         from threepp.capture import write_png  # stdlib + numpy PNG writer
 
-        if split is None:
+        chosen = split is not None
+        if not chosen:
             split = "val" if (self.val_every > 0 and self.count % self.val_every == self.val_every - 1) else "train"
         H, W = np.asarray(instance_ids).shape
         boxes = [b for b in instance_boxes(instance_ids, class_ids, min_pixels=self.min_pixels)
                  if b.cls in self.yolo_index]
         stem = f"{self.count:06d}"
+        for other in {"train", "val"} - {split}:
+            if not chosen and (self.root / "images" / other / f"{stem}.png").exists():
+                raise ValueError(f"DatasetWriter: {self.root} holds {stem}.png in {other!r} from a run that split "
+                                 f"its frames another way, and {split!r} would get it too. Delete the folder's "
+                                 "images and labels, or write to a new folder")
         write_png(str(self.root / "images" / split / f"{stem}.png"), np.asarray(rgb)[:, :, :3])
         write_yolo(self.root / "labels" / split / f"{stem}.txt", boxes, W, H, self.yolo_index)
         self.count += 1

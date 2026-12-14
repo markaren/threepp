@@ -55,45 +55,60 @@ namespace {
 
     bool given(const py::object& o) { return !o.is_none(); }
 
-    // Dates as seconds since 1970, or nothing if they are not dates.
-    std::optional<py::array> seconds(const py::array& a, const py::object& from) {
+    // What can be gone through only once, as a list.
+    py::object kept(const py::object& o) {
+        if (PyIter_Check(o.ptr())) return py::list(o);
+        return o;
+    }
+
+    [[noreturn]] void refuse(const py::object& o) { throw py::type_error("plot: expected numbers, got " + std::string(py::str(py::type::of(o)))); }
+
+    // As an array of numpy's; what is masked is NaN or no date.
+    py::array array(const py::object& from) {
         const auto np = py::module_::import("numpy");
-        const char kind = a.dtype().kind();
-        if (kind == 'M') {
-            const py::object s = a.attr("astype")("datetime64[us]").attr("astype")("int64").attr("astype")("float64").attr("__truediv__")(1.0e6);
-            return py::array(np.attr("where")(np.attr("isnat")(a), std::numeric_limits<double>::quiet_NaN(), s));
+        py::object o = kept(from);
+        if (py::isinstance(o, np.attr("ma").attr("MaskedArray"))) {
+            o = o.attr("dtype").attr("kind").cast<std::string>() == "M" ? o.attr("filled")(np.attr("datetime64")("NaT")) : o.attr("astype")("float64").attr("filled")(std::nan(""));
         }
-        if (kind != 'O' || a.size() == 0) return std::nullopt;
-        const py::object first = py::list(a.attr("ravel")())[0];
-        if (!py::hasattr(first, "timestamp") || !py::hasattr(first, "tzinfo")) return std::nullopt;
-        if (first.attr("tzinfo").is_none()) return py::array(np.attr("array")(from, "datetime64[us]").attr("astype")("int64").attr("astype")("float64").attr("__truediv__")(1.0e6));
+        py::array a = py::array::ensure(o);
+        // One object, and not what it holds: the values of a dict.
+        if (a && a.ndim() == 0 && a.dtype().kind() == 'O' && py::hasattr(o, "__iter__") && !py::isinstance<py::dict>(o)) a = py::array::ensure(py::list(o));
+        if (!a) {
+            PyErr_Clear();
+            refuse(from);
+        }
+        return a;
+    }
+
+    // Dates as seconds since 1970, or nothing if they are not dates.
+    std::optional<py::array> seconds(const py::array& a) {
+        const auto np = py::module_::import("numpy");
+        const auto since = [&](const py::object& dates) {
+            const py::object us = dates.attr("astype")("datetime64[us]");
+            return py::array(np.attr("where")(np.attr("isnat")(us), std::nan(""), us.attr("astype")("int64").attr("astype")("float64").attr("__truediv__")(1.0e6)));
+        };
+        const char kind = a.dtype().kind();
+        if (kind == 'M') return since(a);
+        if (kind != 'O') return std::nullopt;
+        const py::list all(a.attr("ravel")());
+        const auto first = std::find_if(all.begin(), all.end(), [](const py::handle& d) { return !d.is_none(); });
+        if (first == all.end() || !py::isinstance(*first, py::module_::import("datetime").attr("date"))) return std::nullopt;
+        if (!py::hasattr(*first, "tzinfo") || (*first).attr("tzinfo").is_none()) return since(a);
         py::list out;
-        for (const auto& d : py::list(a.attr("ravel")())) out.append(d.attr("timestamp")());
+        for (const auto& d : all) out.append(d.is_none() ? py::object(py::float_(std::nan(""))) : d.attr("timestamp")());
         return py::array(np.attr("array")(out, "float64"));
     }
 
-    // A masked array with gaps where it is masked, and everything else as it is.
-    py::object unmasked(const py::object& o) {
-        if (!py::isinstance<py::array>(o) || !py::hasattr(o, "mask") || !py::hasattr(o, "filled")) return o;
-        if (o.attr("dtype").attr("kind").cast<std::string>() == "M") return o.attr("filled")(py::module_::import("numpy").attr("datetime64")("NaT"));
-        return o.attr("astype")("float64").attr("filled")(std::numeric_limits<double>::quiet_NaN());
-    }
-
-    Values values(const py::object& from, bool* dates = nullptr) {
-        if (!given(from)) return {};
-        const py::object o = unmasked(from);
-        py::array a = py::array::ensure(o);
-        if (!a) {
-            PyErr_Clear();
-            throw py::type_error("plot: expected numbers, got " + std::string(py::str(py::type::of(o))));
-        }
+    Values values(const py::object& o, bool* dates = nullptr) {
+        if (!given(o)) return {};
+        py::array a = array(o);
         if (a.dtype().kind() == 'U' || a.dtype().kind() == 'S') throw py::type_error("plot: expected numbers, got text. Names go to bars(), box() and violin(), or to x_ticks()");
-        if (auto s = seconds(a, o)) {
+        if (auto s = seconds(a)) {
             if (dates) *dates = true;
             a = *s;
         }
         const Array numbers = Array::ensure(a);
-        if (!numbers) throw py::error_already_set();
+        if (!numbers) refuse(o);
         return std::vector<double>(numbers.data(), numbers.data() + numbers.size());
     }
 
@@ -182,8 +197,9 @@ namespace {
         return Theme::named(o.cast<std::string>());
     }
 
-    // The ends of evenly spaced coordinates, or (low, high) as they are.
-    std::optional<Range> ends(const py::object& o, py::ssize_t count, const char* name, Axes* axes) {
+    // The ends of evenly spaced coordinates, or (low, high) as they are. Those of `axes`
+    // are its x or y, and may be dates.
+    std::optional<Range> ends(const py::object& o, py::ssize_t count, const char* name, Axes* axes = nullptr) {
         if (!given(o)) return std::nullopt;
         const auto v = axes ? along(*axes, o, name[0] == 'x') : values(o);
         if (v.size() == 2) return Range{v[0], v[1]};
@@ -196,8 +212,9 @@ namespace {
     }
 
     Grid grid(const py::object& z, const py::object& x = py::none(), const py::object& y = py::none(), Axes* axes = nullptr) {
-        const Array a = Array::ensure(unmasked(z));
-        if (!a) throw py::error_already_set();
+        if (py::isinstance<Grid>(z)) return z.cast<Grid>();
+        const Array a = Array::ensure(array(z));
+        if (!a) refuse(z);
         if (a.ndim() != 2) throw py::value_error("plot: a grid has two dimensions, [row, column]; this has " + std::to_string(a.ndim()));
         return {static_cast<int>(a.shape(1)), static_cast<int>(a.shape(0)), std::vector<double>(a.data(), a.data() + a.size()), ends(x, a.shape(1), "x", axes), ends(y, a.shape(0), "y", axes)};
     }
@@ -211,11 +228,15 @@ namespace {
         return g;
     }
 
-    // [row, column] or [row, column, channel], bytes or numbers from 0 to 1.
+    // [row, column] or [row, column, channel]: bytes, numbers from 0 to 1, or a mask.
     threepp::Image picture(const py::object& o) {
         py::array p = py::array::ensure(o);
         if (!p || p.ndim() < 2 || p.ndim() > 3 || (p.ndim() == 3 && p.shape(2) > 4)) throw py::value_error("plot: a picture is [row, column] or [row, column, 1 to 4 channels]");
-        if (p.dtype().kind() == 'f') {
+        const char kind = p.dtype().kind();
+        if (kind == 'b') p = p.attr("astype")("uint8").attr("__mul__")(255);
+        if ((kind == 'i' || kind == 'u') && p.size() > 0 && (p.attr("min")().cast<double>() < 0 || p.attr("max")().cast<double>() > 255))
+            throw py::value_error("plot: a picture is bytes, 0 to 255, or numbers from 0 to 1. heatmap() shows numbers of any range");
+        if (kind == 'f') {
             const auto np = py::module_::import("numpy");
             p = np.attr("round")(np.attr("clip")(p, 0, 1).attr("__mul__")(255)).attr("astype")("uint8");
         }
@@ -449,8 +470,8 @@ namespace threepp_py {
 
         axes.def("line", [](Axes& a, const py::object& x, const py::object& y, const std::string& label, const py::object& color, float width, const py::object& d, float fill, const py::object& mark, float size, const py::object& st, const py::object& v, const py::object& map, const py::object& r, const std::string& colorLabel, std::optional<float> glow, float opacity) {
             LineStyle s{.label = label, .color = ink(color), .width = width, .dash = dash(d), .fill = fill, .marker = marker(mark), .size = size, .step = step(st), .values = values(v), .map = colormap(map), .range = range(r), .colorLabel = colorLabel, .glow = glow, .opacity = opacity};
-            if (!given(x)) return a.line(std::move(s));
-            if (!given(y)) return a.line(values(x), std::move(s));
+            if (!given(x) && !given(y)) return a.line(std::move(s));
+            if (!given(x) || !given(y)) return a.line(given(x) ? values(x) : along(a, y, false), std::move(s));
             return a.line(along(a, x), along(a, y, false), std::move(s)); },
                  py::arg("x") = none, py::arg("y") = none, py::kw_only(), py::arg("label") = "", py::arg("color") = none, py::arg("width") = 2.0, py::arg("dash") = none, py::arg("fill") = 0.0, py::arg("marker") = none, py::arg("size") = 7.0, py::arg("step") = none, py::arg("values") = none, py::arg("map") = none, py::arg("range") = none, py::arg("color_label") = "", py::arg("glow") = none, py::arg("opacity") = 1.0,
                  "A line: line(x, y), line(y), or line() to add(x, y) to.\n\n"
@@ -495,10 +516,11 @@ namespace threepp_py {
             auto [names, parts] = groups(ys, labels);
             if (!py::isinstance<py::dict>(ys) && !given(labels)) names.clear();
             return a.stack(along(a, x), std::move(parts), {.labels = std::move(names), .colors = inks(colors), .share = share, .opacity = opacity}); },
-                 py::arg("x"), py::arg("ys"), py::kw_only(), py::arg("labels") = none, py::arg("colors") = none, py::arg("share") = false, py::arg("opacity") = 0.9, "Areas on top of each other: {'hydro': y, 'wind': y}, or a list of them and labels.");
+                 py::arg("x"), py::arg("ys"), py::kw_only(), py::arg("labels") = none, py::arg("colors") = none, py::arg("share") = false, py::arg("opacity") = 0.9, "Areas on top of each other, and downwards what is below zero: {'hydro': y, 'wind': y}, or a list of them and labels.");
 
-        axes.def("bars", [](Axes& a, const py::object& names, const py::object& heights, const std::string& label, const py::object& color, bool horizontal, bool stacked, const py::object& from, const py::object& errors, bool numbers, const py::object& colors, float width, float opacity) {
+        axes.def("bars", [](Axes& a, const py::object& which, const py::object& heights, const std::string& label, const py::object& color, bool horizontal, bool stacked, const py::object& from, const py::object& errors, bool numbers, const py::object& colors, float width, float opacity) {
             BarStyle s{.label = label, .color = ink(color), .horizontal = horizontal, .stacked = stacked, .from = along(a, from, horizontal), .errors = values(errors), .numbers = numbers, .colors = inks(colors), .width = width, .opacity = opacity};
+            const py::object names = kept(which);
             if (py::isinstance<py::dict>(names)) {
                 std::vector<std::string> keys;
                 std::vector<double> v;
@@ -516,7 +538,7 @@ namespace threepp_py {
             if (auto keys = texts(names)) return a.bars(std::move(*keys), std::move(v), std::move(s));
             return a.bars(along(a, names, !horizontal), std::move(v), std::move(s)); },
                  py::arg("names"), py::arg("heights") = none, py::kw_only(), py::arg("label") = "", py::arg("color") = none, py::arg("horizontal") = false, py::arg("stacked") = false, py::arg("from_") = none, py::arg("errors") = none, py::arg("numbers") = false, py::arg("colors") = none, py::arg("width") = 0.72, py::arg("opacity") = 1.0,
-                 "Bars: bars({'a': 3, 'b': 5}), bars(names, heights) or bars(x, heights). Call it again for a second set beside the first, or stacked=True on top of it. "
+                 "Bars: bars({'a': 3, 'b': 5}), bars(names, heights) or bars(x, heights). Call it again for a second set beside the first, or stacked=True on top of it; bars of one name stand together. "
                  "from_ is where each starts, if not at zero: a range, a step of a plan. In polar axes they stand around the middle: a wind rose.");
 
         axes.def("pie", [](Axes& a, const py::object& parts, const py::object& names, const py::object& colors, float hole, bool shares, const std::string& middle) {
@@ -558,11 +580,11 @@ namespace threepp_py {
 
         axes.def("contour", [](Axes& a, const py::object& z, const py::object& x, const py::object& y, const std::string& label, const py::object& map, const py::object& r, const py::object& levels, bool fill, bool lines, bool numbers, const py::object& color, float width, bool bar, float opacity) {
             ContourStyle s{.label = label, .map = colormap(map), .range = range(r), .fill = fill, .lines = lines, .numbers = numbers, .color = ink(color), .width = width, .bar = bar, .opacity = opacity};
-            if (py::isinstance<py::int_>(levels)) s.levels = levels.cast<int>();
+            if (py::isinstance(levels, py::module_::import("numbers").attr("Integral"))) s.levels = levels.cast<int>();
             else s.at = values(levels);
             return a.contour(grid(z, x, y, &a), std::move(s)); },
                  py::arg("z"), py::arg("x") = none, py::arg("y") = none, py::kw_only(), py::arg("label") = "", py::arg("map") = none, py::arg("range") = none, py::arg("levels") = 10, py::arg("fill") = true, py::arg("lines") = true, py::arg("numbers") = false, py::arg("color") = none, py::arg("width") = 1.2, py::arg("bar") = true, py::arg("opacity") = 1.0,
-                 "Lines of equal z[row, column] with the colours between them. levels is about how many, or the levels themselves; numbers writes them on the lines.");
+                 "Lines of equal z[row, column] with the colours between them. levels is about how many, or the levels themselves, with nothing filled past them; numbers writes them on the lines.");
 
         axes.def("table", [](Axes& a, const py::object& cells, std::vector<std::string> rows, std::vector<std::string> cols, const std::string& label, const py::object& map, const py::object& r, bool numbers, int decimals, bool bar) {
             const auto g = grid(cells);
@@ -574,7 +596,7 @@ namespace threepp_py {
                  py::arg("cells"), py::arg("rows"), py::arg("columns"), py::kw_only(), py::arg("label") = "", py::arg("map") = none, py::arg("range") = none, py::arg("numbers") = true, py::arg("decimals") = 2, py::arg("bar") = false, "A table as colours: a confusion matrix, correlations. Its first row is at the top.");
 
         axes.def("image", [](Axes& a, const py::object& p, const py::object& x, const py::object& y) { return a.image(picture(p), range(x), range(y)); },
-                 py::arg("picture"), py::arg("x") = none, py::arg("y") = none, "A picture as a camera gives it, [row, column, channel] from the top: bytes, or numbers from 0 to 1.");
+                 py::arg("picture"), py::arg("x") = none, py::arg("y") = none, "A picture as a camera gives it, [row, column, channel] from the top: bytes, numbers from 0 to 1, or a mask.");
 
         axes.def("arrows", [](Axes& a, const py::object& x, const py::object& y, const py::object& u, const py::object& v, const std::string& label, const py::object& color, const py::object& map, const py::object& r, double scale, float width) {
             return a.arrows(along(a, x), along(a, y, false), values(u), values(v), {.label = label, .color = ink(color), .map = given(map) ? std::optional(colormap(map)) : std::nullopt, .range = range(r), .scale = scale, .width = width}); },
@@ -637,13 +659,13 @@ namespace threepp_py {
                  "z[row, column] as a lit surface. x and y are its coordinates or (low, high); as two-dimensional arrays they give it any shape. "
                  "values colours it by another quantity, contours draws lines of equal height on it, floor the same as a map under it, and solid gives it sides down to the floor: a block of land, a body of water.");
 
-        axes.def("scatter3", [](Axes& a, const py::object& x, const py::object& y, const py::object& z, const std::string& label, const py::object& color, float size, const py::object& sizes, const py::object& v, const py::object& map, const py::object& r, const std::string& colorLabel, bool drop) {
-            return a.scatter3(along(a, x), along(a, y, false), values(z), {.label = label, .color = ink(color), .size = size, .sizes = values(sizes), .values = values(v), .map = colormap(map), .range = range(r), .colorLabel = colorLabel, .drop = drop}); },
-                 py::arg("x") = none, py::arg("y") = none, py::arg("z") = none, py::kw_only(), py::arg("label") = "", py::arg("color") = none, py::arg("size") = 9.0, py::arg("sizes") = none, py::arg("values") = none, py::arg("map") = none, py::arg("range") = none, py::arg("color_label") = "", py::arg("drop") = false, "Balls in space, or nothing yet to add(x, y, z) to; drop hangs each on a line from the floor.");
+        axes.def("scatter3", [](Axes& a, const py::object& x, const py::object& y, const py::object& z, const std::string& label, const py::object& color, float size, const py::object& sizes, const py::object& v, const py::object& map, const py::object& r, const std::string& colorLabel, bool drop, float opacity) {
+            return a.scatter3(along(a, x), along(a, y, false), values(z), {.label = label, .color = ink(color), .size = size, .sizes = values(sizes), .values = values(v), .map = colormap(map), .range = range(r), .colorLabel = colorLabel, .drop = drop, .opacity = opacity}); },
+                 py::arg("x") = none, py::arg("y") = none, py::arg("z") = none, py::kw_only(), py::arg("label") = "", py::arg("color") = none, py::arg("size") = 9.0, py::arg("sizes") = none, py::arg("values") = none, py::arg("map") = none, py::arg("range") = none, py::arg("color_label") = "", py::arg("drop") = false, py::arg("opacity") = 1.0, "Balls in space, or nothing yet to add(x, y, z) to; drop hangs each on a line from the floor.");
 
-        axes.def("line3", [](Axes& a, const py::object& x, const py::object& y, const py::object& z, const std::string& label, const py::object& color, float width, const py::object& v, const py::object& map, const py::object& r, const std::string& colorLabel, bool shadow) {
-            return a.line3(along(a, x), along(a, y, false), values(z), {.label = label, .color = ink(color), .width = width, .values = values(v), .map = colormap(map), .range = range(r), .colorLabel = colorLabel, .shadow = shadow}); },
-                 py::arg("x") = none, py::arg("y") = none, py::arg("z") = none, py::kw_only(), py::arg("label") = "", py::arg("color") = none, py::arg("width") = 3.0, py::arg("values") = none, py::arg("map") = none, py::arg("range") = none, py::arg("color_label") = "", py::arg("shadow") = true, "A line through space, or nothing yet to add(x, y, z) to: a trajectory, with its shadow on the floor.");
+        axes.def("line3", [](Axes& a, const py::object& x, const py::object& y, const py::object& z, const std::string& label, const py::object& color, float width, const py::object& v, const py::object& map, const py::object& r, const std::string& colorLabel, bool shadow, float opacity) {
+            return a.line3(along(a, x), along(a, y, false), values(z), {.label = label, .color = ink(color), .width = width, .values = values(v), .map = colormap(map), .range = range(r), .colorLabel = colorLabel, .shadow = shadow, .opacity = opacity}); },
+                 py::arg("x") = none, py::arg("y") = none, py::arg("z") = none, py::kw_only(), py::arg("label") = "", py::arg("color") = none, py::arg("width") = 3.0, py::arg("values") = none, py::arg("map") = none, py::arg("range") = none, py::arg("color_label") = "", py::arg("shadow") = true, py::arg("opacity") = 1.0, "A line through space, or nothing yet to add(x, y, z) to: a trajectory, with its shadow on the floor.");
 
         axes.def("arrows3", [](Axes& a, const py::object& x, const py::object& y, const py::object& z, const py::object& u, const py::object& v, const py::object& w, const std::string& label, const py::object& color, const py::object& map, const py::object& r, double scale, float width) {
             return a.arrows3(values(x), values(y), values(z), values(u), values(v), values(w), {.label = label, .color = ink(color), .map = given(map) ? std::optional(colormap(map)) : std::nullopt, .range = range(r), .scale = scale, .width = width}); },

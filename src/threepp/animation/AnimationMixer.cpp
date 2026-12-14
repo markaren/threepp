@@ -87,7 +87,7 @@ struct AnimationMixer::Impl {
                     path = prototypeAction->_propertyBindings[i]->binding->parsedPath;
                 }
                 binding = std::make_shared<PropertyMixer>(
-                        PropertyBinding::create(root, trackName, path),
+                        PropertyBinding::create(root, trackName, path, track->getValueSize()),
                         track->ValueTypeName(), track->getValueSize());
 
                 ++binding->referenceCount;

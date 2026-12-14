@@ -2,6 +2,7 @@
 #include "threepp/extras/core/Font.hpp"
 #include "threepp/extras/core/Shape.hpp"
 #include "threepp/extras/core/ShapePath.hpp"
+#include "threepp/math/Box2.hpp"
 #include "threepp/utils/Log.hpp"
 #include "threepp/utils/StringUtils.hpp"
 
@@ -129,6 +130,27 @@ namespace {
         return paths;
     }
 
+    // A contour that runs the other way round is taken for a hole. One that lies outside
+    // every outline of its glyph is a part of it, as the letter under the accent of U+03CE.
+    void freeParts(std::vector<Shape>& shapes) {
+
+        if (std::ranges::all_of(shapes, [](const Shape& shape) { return shape.holes.empty(); })) return;
+
+        std::vector<Box2> outlines;
+        for (const auto& shape : shapes) outlines.push_back(Box2().setFromPoints(shape.getPoints()));
+
+        std::vector<Shape> parts;
+        for (auto& shape : shapes) {
+            std::erase_if(shape.holes, [&](const std::shared_ptr<Path>& hole) {
+                const auto box = Box2().setFromPoints(hole->getPoints());
+                if (std::ranges::any_of(outlines, [&](const Box2& outline) { return outline.containsBox(box); })) return false;
+                parts.emplace_back().curves = hole->curves;
+                return true;
+            });
+        }
+        shapes.insert(shapes.end(), parts.begin(), parts.end());
+    }
+
 }// namespace
 
 const Font::Glyph* Font::glyphOrFallback(char32_t c) const {
@@ -165,7 +187,8 @@ std::vector<Shape> Font::generateShapes(const std::string& text, float size) con
 
     for (const auto& path : paths) {
 
-        const auto pathShapes = path.toShapes();
+        auto pathShapes = path.toShapes();
+        freeParts(pathShapes);
         shapes.insert(shapes.end(), pathShapes.begin(), pathShapes.end());
     }
 

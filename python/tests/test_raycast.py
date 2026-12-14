@@ -1,15 +1,15 @@
 """threepp.rl.raycast / .perception — the BVH terrain query and the camera that limits it.
 
-Needs Warp, torch and a CUDA device; no PhysX and no renderer, since the BVH is built from
-plain threepp meshes. Skips cleanly everywhere else.
+Needs Warp and torch, and the tests on `step_world` a CUDA device; no PhysX and no renderer, since
+the BVH is built from plain threepp meshes. Skips cleanly everywhere else.
 """
 
+import numpy as np
 import pytest
 import threepp as tp
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("warp")
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 
 from threepp.rl.raycast import CollectedWorld, TerrainRays, object_soup   # noqa: E402
 from threepp.rl.perception import PerceivedScan                          # noqa: E402
@@ -18,6 +18,8 @@ from threepp.rl.perception import PerceivedScan                          # noqa:
 @pytest.fixture(scope="module")
 def step_world():
     """Flat ground at z=0 with a 0.5 m riser occupying x in [2.0, 2.3]."""
+    if not torch.cuda.is_available():
+        pytest.skip("needs a CUDA device")
     g = tp.Mesh(tp.BoxGeometry(40, 40, 1.0), tp.MeshStandardMaterial())
     g.position.set(0, 0, -0.5)
     w = tp.Mesh(tp.BoxGeometry(0.3, 6, 0.5), tp.MeshStandardMaterial())
@@ -128,3 +130,61 @@ def test_unknown_cells_read_as_flat(step_world):
     ahead, _ = ps.read(root, quat, x, y)
     assert ps.last_known.item() == 0
     assert ahead.item() == 0.0
+
+
+def _at(rays, *points):
+    """Heights under (a, b) points, on the CPU."""
+    p = torch.tensor(points, dtype=torch.float32)
+    return rays.heights(p[:, 0], p[:, 1]).tolist()
+
+
+def test_refit_follows_terrain_out_of_its_first_heights():
+    verts = np.array([[0, 0, 0], [4, 0, 0], [4, 4, 0], [0, 4, 0]], np.float32)
+    faces = np.array([[0, 1, 2], [0, 2, 3]], np.int32)
+    rays = TerrainRays(verts, faces, device="cpu")
+    for dz in (3.0, -5.0):
+        rays.refit(verts + np.float32([0, 0, dz]))
+        assert _at(rays, (1, 2)) == pytest.approx([dz], abs=1e-5)
+    p = torch.tensor([1.0])
+    assert rays.heights(p, p, h0=50.0).item() == pytest.approx(-5.0, abs=1e-4)     # from higher up, to the same end
+    fixed = TerrainRays(verts, faces, device="cpu", h0=1.0, far=2.0)
+    fixed.refit(verts - np.float32([0, 0, 5]))
+    assert _at(fixed, (1, 2)) == [fixed.miss]                                        # the caller's own span stays
+
+
+def test_every_instance_is_in_the_soup():
+    boxes = tp.InstancedMesh(tp.BoxGeometry(1, 1, 1), tp.MeshBasicMaterial(), 4)
+    m = np.tile(np.eye(4, dtype=np.float32), (4, 1, 1))
+    m[:, 0, 3], m[:, 1, 3] = [5, 10, 15, 20], [1, 2, 3, 4]
+    boxes.set_matrices(m)
+    boxes.set_count(3)                                                               # the fourth is not drawn
+    boxes.position.set(0, 1, 0)
+    rays = TerrainRays.from_objects([boxes], device="cpu", up="y")
+    assert rays.n_tris == 36
+    assert _at(rays, (0, 0), (5, 0), (10, 0), (15, 0), (20, 0)) == pytest.approx([-10, 2.5, 3.5, 4.5, -10], abs=1e-5)
+
+
+def test_collected_world_has_the_static_height_field():
+    class FakeWorld:
+        def add_static_heightfield(self, heights, cell, origin, thickness, up_axis):
+            return heights.shape, cell, thickness, up_axis
+
+    field = np.array([[0, 1, 0], [np.nan, 0, 2]], np.float32)                        # rows are y (z when y is up)
+    for up in ("z", "y"):
+        rec = CollectedWorld(FakeWorld())
+        assert rec.add_static_heightfield(field, 2.0, tp.Vector3(10, 20, 30), up_axis=up) == ((2, 3), 2.0, 0.5, up)
+        rays = TerrainRays.from_objects(rec.meshes, device="cpu", up=up)
+        b, base = (20, 30) if up == "z" else (30, 20)
+        got = _at(rays, (12, b), (14, b + 2), (10, b + 2), (11, b + 1), (13, b + 1))
+        # the middles of the two cells lie on PhysX's diagonals: 00 to 11 with z up, 01 to 10 with y up
+        middles = [0.0, 1.5] if up == "z" else [0.5, 0.0]
+        assert got == pytest.approx([base + h for h in (1, 2, 0, *middles)], abs=1e-4)
+
+
+def test_deformable_heights_past_the_end_of_a_long_strip():
+    from threepp.terrain_deform import DeformableTerrain
+    strip = DeformableTerrain((0.0, 0.0), 0.5, (3000, 4), device="cpu", z0=0.25,
+                              init_height=np.linspace(0.0, 1.0, 3000)[:, None])
+    x = torch.tensor([[0.0, 1499.5, 1499.25, 5000.0, -3.0]])
+    h = strip.heights(x, torch.full_like(x, 1.5))[0].tolist()
+    assert h == pytest.approx([0.25, 1.25, 1.25 - 0.5 / 2999, 0.25, 0.25], abs=1e-4)

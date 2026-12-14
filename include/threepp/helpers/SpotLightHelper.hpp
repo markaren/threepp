@@ -3,7 +3,7 @@
 #ifndef THREEPP_SPOTLIGHTHELPER_HPP
 #define THREEPP_SPOTLIGHTHELPER_HPP
 
-#include "threepp/core/Object3D.hpp"
+#include "threepp/core/ObjectRef.hpp"
 #include "threepp/math/Color.hpp"
 
 #include <memory>
@@ -19,10 +19,12 @@ namespace threepp {
     public:
         void update();
 
+        void updateMatrixWorld(bool force = false) override;
+
         static std::shared_ptr<SpotLightHelper> create(SpotLight& light, std::optional<Color> color = std::nullopt);
 
     private:
-        SpotLight* light;
+        ObjectRef<SpotLight> light;
         std::optional<Color> color;
 
         LineSegments* cone;

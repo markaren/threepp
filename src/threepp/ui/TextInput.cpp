@@ -128,6 +128,7 @@ void TextInput::announce() {
     if (bound_.write) bound_.write(text_);
     edited();
     changed();
+    if (!is(Focused)) endEdit();// the program's: no Enter or Blur will come
 }
 
 void TextInput::replace(size_t from, size_t to, const std::string& with, bool typed) {
@@ -213,7 +214,8 @@ void TextInput::handle(InputEvent& event) {
             endEdit();
             break;
         case InputEvent::Type::KeyDown: {
-            const bool control = (event.mods & (InputEvent::Control | InputEvent::Super)) != 0;
+            // With Alt it is AltGr, which types a letter.
+            const bool control = (event.mods & (InputEvent::Control | InputEvent::Super)) != 0 && (event.mods & InputEvent::Alt) == 0;
             const bool shift = (event.mods & InputEvent::Shift) != 0;
             event.handled = true;
             if (event.key == Key::LEFT) moveTo(from != to && !shift ? from : previous(caret_, control), shift);
@@ -231,7 +233,8 @@ void TextInput::handle(InputEvent& event) {
                     if (event.key == Key::X) replace(from, to, "");
                 }
             } else if (control && event.key == Key::V) {
-                if (document()) insert(document()->clipboard());
+                // Without text in it, a picture say, what is selected stays.
+                if (const std::string text = document() ? document()->clipboard() : ""; !text.empty()) insert(text);
             } else {
                 event.handled = false;
             }
@@ -243,7 +246,14 @@ void TextInput::handle(InputEvent& event) {
 
 void TextInput::update(float dt) {
     // While it is being typed in, what it is bound to has what was typed.
-    if (bound_.read) setText(bound_.read());
+    if (bound_.read) {
+        if (std::string now = bound_.read(); now != text_) {
+            size_t at = std::min(caret_, now.size());
+            while (at > 0 && at < now.size() && (static_cast<unsigned char>(now[at]) & 0xC0) == 0x80) --at;
+            setText(std::move(now));
+            if (is(Focused)) moveTo(at, false);// it may have made something else of what was typed
+        }
+    }
     if (!is(Focused)) return;
     const bool before = std::fmod(blink_, 1.f) < 0.5f;
     blink_ += dt;

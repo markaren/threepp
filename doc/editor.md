@@ -20,7 +20,7 @@ Command line:
 
 | flag | meaning |
 | --- | --- |
-| `scene.json` | open this document on start |
+| `scene.json` | open this document on start (a `.tpz` too) |
 | `--vulkan` | use the Vulkan backend (OpenGL is the default and the supported path) |
 | `--selftest` | drive the editor through its acceptance suite, without showing a window, and exit non-zero on a failure. Every failure line names its section and file:line, and the summary repeats them under the per-section wall times, so one run localizes |
 | `--selftest=<filter>` | run only the matching sections: comma-separated case-insensitive terms, each an exact section name or a substring (`--selftest=terrain,splat`). A filter matching no section lists the section names and exits non-zero |
@@ -29,7 +29,7 @@ Command line:
 | `--environment=<file>` | light the scene from a `.hdr`/`.exr` and show it as the background, as File > Set Environment does |
 | `--frames=N` | render N frames and exit — for smoke tests |
 | `--play` | press Play as soon as the scene is open — with `--frames`, a whole play session without a hand on the mouse |
-| `--example=<slug>` | open a [shipped example](#shipped-examples) instead of the template scene (`hover-arena`) |
+| `--example=<slug>` | open a [shipped example](#shipped-examples) instead of the template scene (`hover-arena`, `timber-yard`) |
 | `--screenshot=<png>` | write PNGs and exit. With no document of its own it builds the spline-tube acceptance scenario and writes one file per view; **with a `scene.json` or `--example` it photographs that instead**, honouring the three flags below |
 | `--seconds=N` | how long that pass plays before the first shot (default 3) |
 | `--keys=W,A` | hold these keys for those seconds, then let go — a scene you are meant to *drive* cannot be reviewed standing still |
@@ -43,8 +43,11 @@ Command line:
 
 Two layers, deliberately separated:
 
-**`threepp/extras/editor/*` — the reusable core.** Part of the threepp library,
-with no ImGui, no window and no GL/Vulkan dependency. It is what a different
+**`threepp/extras/editor/*` — the reusable core.** A static library of its own,
+`threepp_editor_core` (in `editor-core/`), with no ImGui, no window and no
+GL/Vulkan dependency. `threepp::threepp` does not carry it and it is not
+installed: a project that builds threepp from source links the target, and gets
+the headers with it. It is what a different
 front end (a Qt tool, a Python binding, a batch script) would build on — and
 what [`threepp_player`](player.md), the second front end that ships, is built
 on:
@@ -413,8 +416,11 @@ file untouched and a diff is something somebody authored.
 | `Shift` (hold) | snap while dragging |
 | `F` | frame selection |
 | `Shift+F` | follow selection — chase camera, works while playing |
+| `F2` | rename, in the hierarchy |
 | `Del` | delete selection |
 | `Esc` | deselect |
+| numpad `1` / `3` / `7`, or `Alt` with the digit | front / right / top view; with `Ctrl` the opposite side |
+| numpad `5`, or `Alt+5` | perspective / orthographic |
 | `Ctrl+D` | duplicate |
 | `Ctrl+Z` | undo |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | redo |
@@ -433,9 +439,18 @@ right answer there too.
 
 ## File format
 
-The editor's document format is **three.js "Object" JSON, metadata version
-4.5** — exactly what `ObjectExporter` writes and `ObjectLoader` reads. There is
-no editor-specific format and no sidecar file.
+A document is **three.js "Object" JSON, metadata version 4.5** — exactly what
+`ObjectExporter` writes and `ObjectLoader` reads. There is no editor-specific
+format. It is stored in one of two ways:
+
+* **`.tpz`**, what a new document saves as: a zip archive with the JSON
+  (`scene.json`), the texture images in their original encoding (`images/`) and
+  the geometry as binary (`buffers/`).
+* **`.json`**: one text file, with the texture images in it as base64 PNG
+  data-URIs.
+
+Either stands on its own, except that a `.json` only points at a splat scan and at
+a model kept by reference.
 
 Two consequences worth knowing:
 
@@ -443,16 +458,15 @@ Two consequences worth knowing:
   round-trip, which is what lets the editor re-resolve the selection after a
   reload or a play-mode restore.
 * Output is deterministic: saving an unchanged scene twice produces
-  byte-identical files, so documents diff cleanly in version control.
+  byte-identical files, so a `.json` diffs cleanly in version control.
 
-Saved documents embed texture images as base64 PNG data-URIs, so a scene file
-stands on its own.
-
-Two threepp extensions ride alongside the standard keys, both on an object
-entry, both ignored by three.js and by any reader that does not know them:
+Three threepp extensions ride alongside the standard keys, all on an object
+entry, all ignored by three.js and by any reader that does not know them:
 `threeppAsset` (a linked subtree — a path plus a table of per-node edits, in
-place of the children) and `threeppRobot` (a robot's joint table — see
-[Robots](#robots-urdf-in-userdata)). Neither invents a new object type: the
+place of the children), `threeppRobot` (a robot's joint table — see
+[Robots](#robots-urdf-in-userdata)) and `threeppSplat` (a Gaussian splat scan,
+saved by reference — see [vulkan_splats.md](vulkan_splats.md)). None invents a
+new object type: the
 object still declares itself as what it is, so an old reader gets the same
 scene, just without the behaviour the extension restores.
 
@@ -471,8 +485,9 @@ afterwards. The cost is one detach/attach per save; the benefit is that
 ### Opening a document: `editorView` / `editorFollow`
 
 Two optional keys on the **scene root** say how a document wants to be looked at.
-They are read by the open paths — File ▸ Open, File ▸ Open Example, a `.json`
-dropped on the window, a scene named on the command line — and by nothing else:
+They are read by the open paths — File ▸ Open, File ▸ Open Example, a `.tpz`
+or `.json` dropped on the window, a scene named on the command line — and by
+nothing else:
 
 ```
 userData["editorView"]    0,4.6,21@0,2.2,14        (camera position @ orbit target)
@@ -920,7 +935,10 @@ once when the constraint exceeds its break threshold; every break also gets a
 console line, listener or not. `on_break()` takes no payload on purpose — the
 handle is the named way to the facts, so `joint.break_force` inside the
 callback IS the failure measurement (same doctrine that moved the scene out of
-`start()`'s argument list). The standalone wheel binds the same runtime
+`start()`'s argument list). `threepp.editor.create_joint(body_a, body_b,
+position)` builds a joint during Play, a fixed weld unless its `params` say
+otherwise, and the handle's `release()` lets go: that is how a gripper picks
+something up and puts it down. The standalone wheel binds the same runtime
 type as `threepp.Joint` (with `Joint.Params` / `Joint.Type`), taking two
 `RigidBody` handles — or `None` for the world — and a world-space frame;
 there the pair is `reaction()` and `break_wrench()`.
@@ -1355,16 +1373,18 @@ class Spinner:
         pass
 ```
 
-Every method is optional; missing ones are skipped. There are five more:
+Every method is optional; missing ones are skipped. There are six more:
 `fixed_update(self, dt)`, which runs on the *physics* clock rather than on the
 frame (see [The physics clock](#the-physics-clock-fixed_update)),
 `on_collision_enter(self, contact)` / `on_collision_exit(self, contact)`, which
 run when the body governing the object starts and stops touching another (see
-[Collisions](#collisions-on_collision_enter--on_collision_exit)), and
+[Collisions](#collisions-on_collision_enter--on_collision_exit)),
 `on_trigger_enter(self, other)` / `on_trigger_exit(self, other)`, which run when
 a body enters and leaves a [trigger volume](#trigger-volumes) — on the volume's
 script and on the entering body's alike (see
-[Trigger volumes](#trigger-volumes-on_trigger_enter--on_trigger_exit)). In a file, the
+[Trigger volumes](#trigger-volumes-on_trigger_enter--on_trigger_exit)), and
+`on_break(self)`, which runs on a joint's script when the joint gives way (see
+[Joints](#joints-in-userdata)). In a file, the
 class is the one whose name matches it (`spinner.py` → `Spinner`,
 case-insensitively), or — failing that — the single class in the file that
 defines `update()`. Anything else is reported rather than guessed at.
@@ -1610,7 +1630,8 @@ whether it has finished. A script may run as many as it likes.
   from `fixed_update`, where you are standing inside a physics substep — the
   coroutine still runs frame-paced, where it belongs. Registration works from any
   script method: `start`, `update`, `fixed_update`, the collision, trigger and
-  break callbacks, `stop`, and from inside another coroutine.
+  break callbacks, and from inside another coroutine. Not from `stop`: it is
+  accepted there, but nothing runs it any more.
 * **A yielded generator costs no frame of its own.** It is pushed onto the same
   task and entered immediately, and the parent resumes the moment it returns —
   so `yield self.approach(marker)` reads like a call, and nesting three deep is
@@ -2192,13 +2213,14 @@ concrete surface. The same move works on an `Object3D` from
 object is the concrete subclass.
 
 The stubs are a *superset* of what the editor serves: they are generated from
-the full wheel module, which also binds the renderers, loaders, physics and
-sensors that the script host deliberately leaves out. `threepp.Mesh` completes
-and works; `threepp.GLTFLoader` completes and raises `AttributeError` at Play.
+the full wheel module, which also binds the renderers, the sensors, audio and
+more that the script host deliberately leaves out. `threepp.Mesh` completes
+and works; `threepp.GLRenderer` completes and raises `AttributeError` at Play.
 
 `threepp/editor.pyi` is the exception, and the reason it is **hand-maintained**.
 `threepp.editor` runs the superset the other way: `RigidBody`, `SoftBody`,
-`Articulation` and the three `*_from_object` lookups come from
+`Articulation`, `Joint`, `Vehicle`, their `*_from_object` lookups, `raycast`,
+`world` and `create_joint` come from
 `python/src/bind_editor_physics.cpp`, which only *this* app compiles
 (`apps/editor/CMakeLists.txt`, registered by `ScriptModule.cpp` behind
 `THREEPP_EDITOR_WITH_PHYSX`). They are handles onto a live `PhysicsPlaySession`,
@@ -2276,9 +2298,9 @@ Python wheel is built from (`python/src/bind_*.cpp`), linked into the editor and
 registered with `PYBIND11_EMBEDDED_MODULE`. Importing a wheel-built `threepp`
 into the embedded interpreter instead would register a second, independent set
 of C++ types, and the editor would be handing scripts objects that module has
-never seen. Eleven areas are linked — math, textures, core, geometries, curves,
-materials, objects, animation, cameras, lights, robot — and the renderer,
-loader, physics, sensor and Vulkan areas are deliberately left out: a script has
+never seen. Linked are math, textures, core, geometries, curves, materials,
+objects, animation, cameras, lights, loaders and robot, and physics in a PhysX
+build. The renderers, the sensors and the rest are left out: a script has
 no business creating a window, and the editor already owns the ones that exist.
 
 ### Generators in `userData`
@@ -2433,7 +2455,7 @@ cheap — the command carries forty floats, not a canopy — and what makes a
 deleted half come back on the next frame.
 
 **Two clocks**, because the halves of the work cost three orders of magnitude
-apart (measured, RelWithDebInfo, across the four presets):
+apart (measured, RelWithDebInfo, on four of the presets):
 
 | | cost | when |
 | --- | --- | --- |
@@ -2469,7 +2491,7 @@ The curve's own parameters ride in the same flat format as physics and
 animation:
 
 ```
-type=centripetal;closed=0;tension=0.5;samples=24;mesh=none;radius=0.25;radialSegments=8;width=4;uvLength=4
+type=centripetal;closed=0;tension=0.5;samples=24;mesh=none;radius=0.25;radialSegments=8
 ```
 
 | key | values | meaning |
@@ -2478,7 +2500,7 @@ type=centripetal;closed=0;tension=0.5;samples=24;mesh=none;radius=0.25;radialSeg
 | `closed` | `0`, `1` | join the last point back to the first |
 | `tension` | `0`…`1` | `catmullrom` only — stored and inert for the other two, as in three.js |
 | `samples` | `1`…`200` | curve samples per segment; drives the overlay *and* what the mesh is fitted from |
-| `mesh` | `none`, `tube` | what the spline generates as real geometry
+| `mesh` | `none`, `tube` | what the spline generates as real geometry |
 | `radius` | metres | `tube` — cross-section radius |
 | `radialSegments` | `3`…`64` | `tube` — sides of the cross-section |
 
@@ -2697,7 +2719,8 @@ simulation.
 **A conveyor works without the editor.** Everything above is plain scene
 content, so a saved document carries the whole machine. An external consumer —
 a soft-body simulation, a headless data generator — rebuilds the physics in a
-few lines against its own `PhysxWorld`:
+few lines against its own `PhysxWorld`, linking `threepp_editor_core` for
+`ConveyorConfig`:
 
 ```cpp
 #include "threepp/extras/conveyor/ConveyorPhysics.hpp"
@@ -3031,9 +3054,8 @@ That last point is the design constraint the whole thing is built around.
 `drain()` *empties* a sensor's ring, so the session is the only party allowed to
 call it — a second drainer would leave the panel plotting half the data. Handles
 therefore read the session's own retained copies, never a live sensor and never
-PhysX state. Which is also what makes them safe at Stop: physics stops *first*,
-so anything reaching into a sensor from a script's `stop()` would be reading
-through a torn-down SDK.
+PhysX state. A script's `stop()` can read them too: scripts stop before the
+sensors and physics do.
 
 **The encoder fans out.** An encoder authored for `All joints` becomes one live
 encoder *per DOF* (see [Joint sensors](#joint-sensors)), so
@@ -3066,6 +3088,12 @@ Otherwise the contract is the physics handles' contract, for the same reasons:
 Vision sensors (depth, lidar) are deliberately **not** here: a scan is tens of
 thousands of points, which wants a buffer protocol rather than a per-sample
 handle. Read those from the overlay, the panel, or a CSV recording for now.
+
+A colour camera does have a handle: `camera_from_object(obj)`, in a build without
+PhysX too. `image` is the newest frame as RGB bytes, top row first, `width` and
+`height` its size, `time` when it was taken. `frames` counts the captures since
+Play, so a change in it says that there is a new one. `save(path)` writes it to
+a file.
 
 A vision sensor's **Near** and **Far** bound the *range* it can report — a blind
 sphere of radius Near, out to a maximum range of Far — and mean exactly the same
@@ -3112,15 +3140,18 @@ it into a fresh template scene.
 a duplicated object lost its physics setup (and anything else an application had
 attached). three.js copies `userData` in `Object3D.copy`, so this was a parity
 bug rather than a design choice; it is fixed, with a test in
-`tests/core/Object3d_test.cpp`.
+`tests/core/Object3D_test.cpp`.
 
 ---
 
 ## Extending Play mode with your own runtime
 
-`PlaySession` is three methods:
+`PlaySession` is three methods and a name. It comes with the
+`threepp_editor_core` target:
 
 ```cpp
+#include "threepp/extras/editor/PlaySession.hpp"
+
 class MyRuntime : public threepp::editor::PlaySession {
 public:
     void start(threepp::Scene& scene) override;  // build your state from the scene
@@ -3169,8 +3200,10 @@ depth or lidar scan needs a renderer, not a physics world) in every build, while
 the live IMU/contact/joint sensors. In a build without the SDK a body or joint
 sensor is authored, counted, and carries a status naming the missing build.
 
-Three sessions ship, and they start in this order: physics, then the animation
-player, then scripts. Scripts run last on purpose — a script's transform edits
+The sessions that ship start in this order: physics, conveyors, particle fields,
+granular chutes, splat surfaces, characters, the animation player, flocks, sound,
+sensors, scripts. `PlayRuntime.hpp` says why each stands where it does and which
+build it needs. Scripts run last on purpose — a script's transform edits
 are the final word for the frame, after the simulation and the mixer have had
 their say.
 
@@ -3186,7 +3219,7 @@ validation and data generation.
 threepp_player arena.json --headless --episodes=100 --seconds=20 --record=runs
 ```
 
-It registers the same four sessions in the same order, runs each episode as a
+It registers the same sessions in the same order, runs each episode as a
 full play/stop cycle (so episodes are independent), records what the sensors
 measured, and exits nonzero if any script raised or the document would not play
 — which is what makes a scene something CI can gate on. See
@@ -3241,7 +3274,7 @@ measured, and exits nonzero if any script raised or the document would not play
   under it without touching the file, and the next save puts the file's version
   back. Undo what you did in VS Code, or stop the session before undoing here.
   The stubs are also a superset of what a script can reach — they come from the
-  full wheel module, while the script host binds ten areas of it — so a name
+  full wheel module, while the script host binds a part of it — so a name
   that completes is not proof that it exists at Play.
 * **Generators have no parameters yet.** `userData["generatorFields"]` round-trips,
   but the values are not injected into the run and the inspector shows no inputs

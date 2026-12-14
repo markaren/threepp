@@ -234,15 +234,7 @@ Quaternion& Quaternion::slerp(const Quaternion& qb, float t) {
         this->copy(qb);
     }
 
-    if (cosHalfTheta >= 1.0) {
-
-        this->w.value_ = w;
-        this->x.value_ = x;
-        this->y.value_ = y;
-        this->z.value_ = z;
-
-        return *this;
-    }
+    if (w == this->w.value_ && x == this->x.value_ && y == this->y.value_ && z == this->z.value_) return *this;
 
     const float sqrSinHalfTheta = 1.f - cosHalfTheta * cosHalfTheta;
 

@@ -14,6 +14,7 @@
 #include "threepp/geometries/OctahedronGeometry.hpp"
 #include "threepp/geometries/PolyhedronGeometry.hpp"
 #include "threepp/geometries/TorusKnotGeometry.hpp"
+#include "threepp/lights/SpotLightShadow.hpp"
 #include "threepp/lights/lights.hpp"
 #include "threepp/materials/materials.hpp"
 #include "threepp/materials/MeshDepthMaterial.hpp"
@@ -33,8 +34,10 @@
 #include "threepp/objects/Sprite.hpp"
 #include "threepp/scenes/Scene.hpp"
 #include "threepp/textures/CubeTexture.hpp"
+#include "threepp/textures/DataTexture3D.hpp"
 
 #include "ObjectJsonConstants.hpp"
+#include "ObjectJsonParse.hpp"
 #include "threepp/utils/FileBytes.hpp"
 #include "threepp/loaders/AssetSource.hpp"
 #include "threepp/loaders/SplatLoader.hpp"
@@ -54,8 +57,10 @@
 #include <cmath>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include "threepp/utils/Log.hpp"
 #include <map>
+#include <memory>
 #include <any>
 #include <optional>
 #include <sstream>
@@ -75,6 +80,14 @@ using namespace threepp;
 using namespace threepp::objectjson;
 
 namespace {
+
+    // One kind of shared resource, as far as it has been written.
+    template<class T>
+    struct Written {
+
+        std::unordered_map<const T*, std::string> ids;
+        std::unordered_map<std::string, T*> owners;
+    };
 
     // Collector for the shared, uuid-keyed top-level arrays. Insertion order is
     // scene-traversal order, which makes exports reproducible run to run.
@@ -97,7 +110,22 @@ namespace {
 
         std::vector<std::string> warnings;
 
-        std::unordered_set<std::string> seen;
+        Written<BufferGeometry> geometryIds;
+        Written<Material> materialIds;
+        Written<Texture> textureIds;
+        Written<Skeleton> skeletonIds;
+        Written<const AnimationClip> clipIds;
+
+        // Nodes written under another uuid than their own; see nameNodes.
+        std::unordered_map<const Object3D*, std::string> nodeIds;
+
+        // The last geometry of each type built from its parameters alone; see
+        // asBuilt.
+        struct Built {
+            json parameters;
+            std::shared_ptr<BufferGeometry> geometry;
+        };
+        std::unordered_map<std::string, Built> built;
 
         // The linked assets that travel inside this archive: source (a path, or
         // a "<archive>|<entry>" mark) -> entry name. Filled in one pass before
@@ -121,9 +149,37 @@ namespace {
             return utils::pathToUtf8(relative);
         }
 
-        bool claim(const std::string& uuid) {
+        // The uuid a resource is written under, and whether it is yet to be
+        // written. Two different ones can share a uuid (a file loaded twice
+        // into a scene keeps its uuids): `same` says whether the resource is
+        // what is already written under it, and if not it gets one of its own.
+        template<class T, class Same>
+        std::pair<std::string, bool> claim(Written<T>& written, T& resource, const std::string& uuid,
+                                           const char* kind, const Same& same) {
 
-            return seen.insert(uuid).second;
+            if (const auto it = written.ids.find(&resource); it != written.ids.end()) return {it->second, false};
+
+            std::string id = uuid;
+            for (int n = 2;; ++n) {
+
+                const auto [owner, first] = written.owners.emplace(id, &resource);
+                if (first || same(*owner->second)) {
+
+                    if (first && id != uuid) {
+                        warn("two different " + std::string(kind) + " objects share the uuid '" + uuid +
+                             "' - the second is written as '" + id + "'");
+                    }
+                    written.ids.emplace(&resource, id);
+                    return {id, first};
+                }
+                id = uuid + "-" + std::to_string(n);
+            }
+        }
+
+        [[nodiscard]] const std::string& nodeId(const Object3D& node) const {
+
+            const auto it = nodeIds.find(&node);
+            return it == nodeIds.end() ? node.uuid : it->second;
         }
 
         void warn(std::string message) {
@@ -277,7 +333,7 @@ namespace {
             if (sourceIsFile) {
                 if (auto bytes = utils::readFileBytes(utils::pathFromUtf8(source))) {
                     const auto ext = utils::pathToUtf8(utils::pathFromUtf8(source).extension());
-                    path = std::string(archiveSplatDir) + object.uuid + (ext.empty() ? ".ply" : ext);
+                    path = std::string(archiveSplatDir) + meta.nodeId(object) + (ext.empty() ? ".ply" : ext);
                     meta.archive->add(path, std::move(*bytes));
                 }
             }
@@ -287,7 +343,7 @@ namespace {
                               "' came from a SOG folder, which cannot travel inside an archive - "
                               "its splats are written as a .ply member instead");
                 }
-                path = std::string(archiveSplatDir) + object.uuid + ".ply";
+                path = std::string(archiveSplatDir) + meta.nodeId(object) + ".ply";
                 std::ostringstream out(std::ios::binary);
                 writeSplatPly(*cloud, out);
                 const auto ply = out.view();
@@ -303,11 +359,11 @@ namespace {
 
             const auto dir = meta.resourcePath / splatSidecarDir;
             std::filesystem::create_directories(dir, ec);
-            const auto file = dir / (object.uuid + ".ply");
+            const auto file = dir / (meta.nodeId(object) + ".ply");
             std::ofstream out(file, std::ios::binary);
             writeSplatPly(*cloud, out);
             if (out) {
-                path = std::string(splatSidecarDir) + object.uuid + ".ply";
+                path = std::string(splatSidecarDir) + meta.nodeId(object) + ".ply";
                 embedded = true;
             } else {
                 meta.warn("'" + (object.name.empty() ? object.uuid : object.name) +
@@ -386,6 +442,10 @@ namespace {
     // Returns whether the matrix form was written.
     bool writeTransform(json& out, const Object3D& object) {
 
+        if (const auto order = object.rotation.getOrder(); order != Euler::default_order) {
+            out["threeppRotationOrder"] = rotationOrderNames[static_cast<int>(order)];
+        }
+
         if (!object.matrixAutoUpdate) {
             out["matrix"] = toArray(*object.matrix);
             return true;
@@ -397,9 +457,30 @@ namespace {
         return false;
     }
 
-    unsigned int hex(const Color& c) {
+    // `up` (three.js's key) and the node state three.js has none for, each only
+    // when it was set.
+    void writeNodeState(json& out, const Object3D& object) {
 
-        return c.getHex();
+        if (!object.up.equals(Vector3(0, 1, 0))) out["up"] = toArray(object.up);
+        if (object.resident) out["threeppResident"] = true;
+        if (object.rayShadowDistance() != 0) out["threeppRayShadowDistance"] = object.rayShadowDistance();
+        if (object.rayShadowFrom() != 0) out["threeppRayShadowFrom"] = object.rayShadowFrom();
+        if (object.rayCastShadow()) out["threeppRayCastShadow"] = *object.rayCastShadow();
+    }
+
+    // The hex three.js reads, which holds a component up to 1. A brighter colour
+    // is written as the hex of its hue and the factor it is multiplied by.
+    void writeColor(json& out, const char* key, const Color& c) {
+
+        const float peak = std::max({c.r, c.g, c.b});
+        // within what the hex rounds away
+        if (!(peak > 1.f + 0.5f / 255.f)) {
+            out[key] = c.getHex();
+            return;
+        }
+        Color hue(c);
+        out[key] = hue.multiplyScalar(1.f / peak).getHex();
+        out["threeppColorScale"][key] = peak;
     }
 
     json writeUserData(const std::unordered_map<std::string, std::any>& userData, Meta& meta) {
@@ -451,6 +532,8 @@ namespace {
         const int channels = image.channels();
         if (channels < 1 || channels > 4) return std::nullopt;
         if (image.width() == 0 || image.height() == 0) return std::nullopt;
+        // The slices of a 3D texture go in one below the other.
+        const int rows = static_cast<int>(image.height() * std::max(image.depth(), 1u));
 
         std::vector<unsigned char> pixels;
         if (image.isFloat()) {
@@ -474,7 +557,7 @@ namespace {
         const int stride = static_cast<int>(image.width()) * channels;
         if (!stbi_write_png_to_func(pngWriter, &png,
                                     static_cast<int>(image.width()),
-                                    static_cast<int>(image.height()),
+                                    rows,
                                     channels, pixels.data(), stride)) {
             return std::nullopt;
         }
@@ -638,6 +721,36 @@ namespace {
         return std::nullopt;
     }
 
+    bool sameImage(const Image& a, const Image& b) {
+
+        if (a.width() != b.width() || a.height() != b.height() || a.depth() != b.depth() ||
+            a.compressedFormat != b.compressedFormat ||
+            a.isFloat() != b.isFloat() || a.isHalfFloat() != b.isHalfFloat()) return false;
+        if (a.isFloat()) return a.data<float>() == b.data<float>();
+        if (a.isHalfFloat()) return a.data<std::uint16_t>() == b.data<std::uint16_t>();
+        return a.data<unsigned char>() == b.data<unsigned char>();
+    }
+
+    // Whether the bytes a texture came from still hold its pixels. Only one
+    // that asked for another upload after its loader did (needsUpdate) is
+    // decoded again to see: most such changed a filter or the wrapping.
+    bool pixelsAsLoaded(const Texture& texture) {
+
+        if (texture.version() <= 1 || texture.images().empty()) return true;
+
+        const auto original = originalBytes(texture);
+        if (!original) return true;
+
+        const auto& image = texture.images().front();
+        const auto decoded = decodeImageBytes(original->bytes, image.channels(), original->flipY);
+        if (decoded.images.empty()) return true;
+
+        const auto& first = decoded.images.front();
+        // Floats kept as halves cannot be told apart from edited ones here.
+        if (first.isFloat() != image.isFloat() || first.isHalfFloat() != image.isHalfFloat()) return true;
+        return sameImage(first, image);
+    }
+
     std::string mimeType(std::string extension) {
 
         std::transform(extension.begin(), extension.end(), extension.begin(),
@@ -657,22 +770,25 @@ namespace {
     //   original bytes  the file the texture was loaded from, copied whole.
     //                   Re-reading it is an import like any other, so the loader
     //                   decodes it with flipY defaulted to true, exactly as
-    //                   ImageStorage::Reference does with the same bytes on disk.
+    //                   ImageStorage::Reference does with the same bytes on disk;
+    //                   a texture decoded the other way says so on its entry.
     //   retained bytes  a texture that came out of a .glb has no file, but it
     //                   does still have the encoded bytes it was decoded from.
     //                   Just as original, and just as free — but the importer
     //                   picked the row order (glTF decodes top-down), so the
     //                   entry states it when it is not the default.
-    //   PNG fallback    a procedural texture, or a cube map, has neither. The
+    //   PNG fallback    a procedural texture, or a cube map, has neither, and
+    //                   one whose pixels were changed since has no use for them
+    //                   (`asLoaded` false, see pixelsAsLoaded). The
     //                   rows are written in the order the texture holds them, so
     //                   the entry says flipY: false — the same contract the
     //                   base64 form has always had.
     bool writeArchiveImage(const Texture& texture, const std::vector<Image>& images,
-                           const std::string& imageUuid, json& entry, Meta& meta) {
+                           const std::string& imageUuid, bool asLoaded, json& entry, Meta& meta) {
 
         const std::string base = std::string(archiveImageDir) + imageUuid;
 
-        if (canReference(texture)) {
+        if (asLoaded && canReference(texture)) {
 
             // The texture's source file, verbatim. An archive stores these
             // bytes rather than re-encoding the pixels: they are already
@@ -684,6 +800,7 @@ namespace {
                 const auto name = base + utils::pathToUtf8(texture.sourceFile.extension());
                 meta.archive->add(name, std::move(*bytes));
                 entry["url"] = name;
+                if (!texture.flipY) entry["flipY"] = false;
                 return true;
             }
 
@@ -693,7 +810,7 @@ namespace {
         }
 
         // One blob is one image, so this is no use to a cube map's six faces.
-        if (const auto& encoded = texture.encodedSource; !encoded.empty() && images.size() != 6) {
+        if (const auto& encoded = texture.encodedSource; asLoaded && !encoded.empty() && images.size() != 6) {
 
             const auto name = base + encoded.extension;
             meta.archive->add(name, std::vector<unsigned char>{encoded.bytes->begin(), encoded.bytes->end()});
@@ -729,9 +846,10 @@ namespace {
         return true;
     }
 
-    // Emits the `images` entry backing `texture` and returns its uuid, or an
-    // empty string when there is no CPU-side pixel data to embed.
-    std::string writeImage(const Texture& texture, Meta& meta) {
+    // Emits the `images` entry backing `texture`, written under `textureUuid`,
+    // and returns its uuid, or an empty string when there is no CPU-side pixel
+    // data to embed.
+    std::string writeImage(const Texture& texture, const std::string& textureUuid, bool asLoaded, Meta& meta) {
 
         const auto& images = texture.images();
         if (images.empty()) return {};
@@ -739,12 +857,11 @@ namespace {
         // Deterministic and stable across a single export: the image entry is
         // keyed off the owning texture, which is what three.js effectively does
         // too (it stamps a uuid onto the HTMLImage the first time it sees it).
-        const std::string imageUuid = texture.uuid() + "-image";
-
-        if (!meta.claim(imageUuid)) return imageUuid;
+        const std::string imageUuid = textureUuid + "-image";
 
         json entry;
         entry["uuid"] = imageUuid;
+        if (const auto depth = images.front().depth(); depth > 0) entry["threeppDepth"] = depth;
 
         const bool isCube = images.size() == 6;
 
@@ -754,7 +871,7 @@ namespace {
         // nothing left for the setting to choose between.
         if (meta.archive) {
 
-            if (!writeArchiveImage(texture, images, imageUuid, entry, meta)) return {};
+            if (!writeArchiveImage(texture, images, imageUuid, asLoaded, entry, meta)) return {};
 
             entry["threeppChannels"] = images.front().channels();
             meta.images.push_back(entry);
@@ -763,14 +880,15 @@ namespace {
 
         // A path reference stands in for the whole entry — the pixels are
         // already on disk, in a better format than a re-encoded PNG.
-        if (meta.imageStorage == ImageStorage::Reference && canReference(texture)) {
+        if (asLoaded && meta.imageStorage == ImageStorage::Reference && canReference(texture)) {
             entry["url"] = meta.reference(texture.sourceFile);
+            if (!texture.flipY) entry["flipY"] = false;
             entry["threeppChannels"] = images.front().channels();
             meta.images.push_back(entry);
             return imageUuid;
         }
 
-        if (!isCube && lossyAsPng(images.front())) {
+        if (asLoaded && !isCube && lossyAsPng(images.front())) {
             if (auto original = originalBytes(texture)) {
                 entry["url"] = "data:" + mimeType(original->extension) + ";base64," + utils::base64Encode(original->bytes);
                 // A data URI decodes with flipY false unless its entry says otherwise.
@@ -802,9 +920,8 @@ namespace {
         return imageUuid;
     }
 
-    std::string writeTexture(Texture& texture, Meta& meta) {
-
-        if (!meta.claim(texture.uuid())) return texture.uuid();
+    // A texture's entry without its image.
+    json textureEntry(const Texture& texture) {
 
         json entry;
         entry["uuid"] = texture.uuid();
@@ -816,10 +933,22 @@ namespace {
         entry["offset"] = toArray(texture.offset);
         entry["center"] = toArray(texture.center);
         entry["rotation"] = texture.rotation;
+        if (texture.channel != 0) entry["channel"] = texture.channel;
+        if (!texture.matrixAutoUpdate) {
+            json matrix = json::array();
+            for (const auto e : texture.matrix.elements) matrix.push_back(noNegativeZero(e));
+            entry["threeppMatrix"] = matrix;
+        }
 
         entry["wrap"] = json::array({as_integer(texture.wrapS), as_integer(texture.wrapT)});
 
+        if (const auto* volume = dynamic_cast<const DataTexture3D*>(&texture);
+            volume && volume->wrapR != TextureWrapping::ClampToEdge) {
+            entry["threeppWrapR"] = as_integer(volume->wrapR);
+        }
+
         entry["format"] = formatToJson(texture.format);
+        if (texture.internalFormat) entry["internalFormat"] = *texture.internalFormat;
         entry["type"] = as_integer(texture.type);
         entry["encoding"] = colorSpaceToJsonEncoding(texture.colorSpace);
         // threepp's NoColorSpace has no three.js counterpart; keep the exact
@@ -842,18 +971,35 @@ namespace {
 
         entry["generateMipmaps"] = texture.generateMipmaps;
 
+        return entry;
+    }
+
+    std::string writeTexture(Texture& texture, Meta& meta) {
+
+        const auto [uuid, first] = meta.claim(meta.textureIds, texture, texture.uuid(), "texture", [&](const Texture& other) {
+            return textureEntry(other) == textureEntry(texture) &&
+                   std::equal(texture.images().begin(), texture.images().end(),
+                              other.images().begin(), other.images().end(), sameImage);
+        });
+        if (!first) return uuid;
+
+        json entry = textureEntry(texture);
+        entry["uuid"] = uuid;
+
         if (meta.imageStorage != ImageStorage::Omit) {
+
+            const bool asLoaded = pixelsAsLoaded(texture);
 
             // Reference mode is best-effort per texture: one that never came
             // from a file (procedural, or unpacked from inside a .glb) has
             // nothing to point at, so it embeds instead. Say so, because the
             // document is then not as small - or as portable - as asked for.
-            if (!meta.archive && meta.imageStorage == ImageStorage::Reference && !canReference(texture)) {
+            if (!meta.archive && meta.imageStorage == ImageStorage::Reference && !(asLoaded && canReference(texture))) {
                 meta.warn("texture '" + (texture.name.empty() ? texture.uuid() : texture.name) +
                           "' cannot be referenced - embedded instead");
             }
 
-            const auto imageUuid = writeImage(texture, meta);
+            const auto imageUuid = writeImage(texture, uuid, asLoaded, meta);
             if (imageUuid.empty()) {
                 meta.warn("texture '" + texture.uuid() +
                           "' has no CPU-side image data - written without an image reference");
@@ -864,7 +1010,7 @@ namespace {
 
         meta.textures.push_back(entry);
 
-        return texture.uuid();
+        return uuid;
     }
 
     void writeTextureSlot(json& data, const char* key, const std::shared_ptr<Texture>& texture, Meta& meta) {
@@ -876,9 +1022,7 @@ namespace {
 
     // ----------------------------------------------------------- materials
 
-    std::string writeMaterial(Material& material, Meta& meta) {
-
-        if (!meta.claim(material.uuid())) return material.uuid();
+    json materialEntry(Material& material, Meta& meta) {
 
         json data;
         data["uuid"] = material.uuid();
@@ -886,7 +1030,7 @@ namespace {
         if (!material.name.empty()) data["name"] = material.name;
 
         if (auto* m = dynamic_cast<MaterialWithColor*>(&material)) {
-            data["color"] = hex(m->color);
+            writeColor(data, "color", m->color);
         }
         if (auto* m = dynamic_cast<MaterialWithRoughness*>(&material)) {
             data["roughness"] = m->roughness;
@@ -900,16 +1044,16 @@ namespace {
             // r129 wrote a single `sheen` colour. threepp only carries the split
             // sheenColor/sheenRoughness pair of later revisions, so that key is
             // neither written here nor read back by ObjectLoader.
-            data["sheenColor"] = hex(m->sheenColor);
+            writeColor(data, "sheenColor", m->sheenColor);
             data["sheenRoughness"] = m->sheenRoughness;
         }
         if (auto* m = dynamic_cast<MaterialWithEmissive*>(&material)) {
-            data["emissive"] = hex(m->emissive);
+            writeColor(data, "emissive", m->emissive);
             data["emissiveIntensity"] = m->emissiveIntensity;
             writeTextureSlot(data, "emissiveMap", m->emissiveMap, meta);
         }
         if (auto* m = dynamic_cast<MaterialWithSpecular*>(&material)) {
-            data["specular"] = hex(m->specular);
+            writeColor(data, "specular", m->specular);
             data["shininess"] = m->shininess;
         }
         if (auto* m = dynamic_cast<MaterialWithClearcoat*>(&material)) {
@@ -934,9 +1078,9 @@ namespace {
         }
         if (auto* m = dynamic_cast<MaterialWithAttenuation*>(&material)) {
             data["attenuationDistance"] = m->attenuationDistance;
-            data["attenuationColor"] = hex(m->attenuationColor);
+            writeColor(data, "attenuationColor", m->attenuationColor);
             data["scatterDistance"] = m->scatterDistance;
-            data["scatterColor"] = hex(m->scatterColor);
+            writeColor(data, "scatterColor", m->scatterColor);
         }
         if (auto* m = dynamic_cast<MaterialWithIridescence*>(&material)) {
             data["iridescence"] = m->iridescence;
@@ -945,7 +1089,7 @@ namespace {
         }
         if (auto* m = dynamic_cast<MaterialWithPbrSpecular*>(&material)) {
             data["specularIntensity"] = m->specularIntensity;
-            data["specularColor"] = hex(m->specularColor);
+            writeColor(data, "specularColor", m->specularColor);
         }
         if (auto* m = dynamic_cast<MaterialWithMap*>(&material)) {
             writeTextureSlot(data, "map", m->map, meta);
@@ -1014,7 +1158,17 @@ namespace {
         }
         if (auto* m = dynamic_cast<MaterialWithTranslucency*>(&material)) {
             data["threeppTranslucency"] = m->translucency;
-            data["threeppTranslucencyColor"] = hex(m->translucencyColor);
+            writeColor(data, "threeppTranslucencyColor", m->translucencyColor);
+        }
+        if (auto* m = dynamic_cast<MaterialWithHair*>(&material)) {
+            if (m->hair != 0) data["threeppHair"] = m->hair;
+        }
+        if (auto* m = dynamic_cast<MaterialWithSkin*>(&material)) {
+            if (m->skin != 0) data["threeppSkin"] = m->skin;
+            if (m->skinScatter != 1) data["threeppSkinScatter"] = m->skinScatter;
+        }
+        if (auto* m = dynamic_cast<MaterialWithPlanarReflection*>(&material)) {
+            if (m->planarReflectionDistortion != 2) data["threeppPlanarReflectionDistortion"] = m->planarReflectionDistortion;
         }
         if (auto* m = dynamic_cast<MaterialWithSpecularMap*>(&material)) {
             writeTextureSlot(data, "specularMap", m->specularMap, meta);
@@ -1085,11 +1239,6 @@ namespace {
         if (auto* m = dynamic_cast<ShaderMaterial*>(&material)) {
             data["vertexShader"] = m->vertexShader;
             data["fragmentShader"] = m->fragmentShader;
-            if (!m->uniforms.empty()) {
-                // Uniform values are a deep, backend-flavoured variant; three.js
-                // serializes them but threepp defers (see ObjectLoader docs).
-                meta.warn("ShaderMaterial '" + material.uuid() + "': uniforms are not serialized");
-            }
         }
 
         // base Material state
@@ -1123,6 +1272,16 @@ namespace {
 
         if (material.shadowSide) data["shadowSide"] = as_integer(*material.shadowSide);
 
+        if (!material.clippingPlanes.empty()) {
+            json planes = json::array();
+            for (const auto& plane : material.clippingPlanes) {
+                planes.push_back(json{{"normal", toArray(plane.normal)}, {"constant", plane.constant}});
+            }
+            data["clippingPlanes"] = planes;
+        }
+        if (material.clipIntersection) data["clipIntersection"] = true;
+        if (material.clipShadows) data["clipShadows"] = true;
+
         data["polygonOffset"] = material.polygonOffset;
         data["polygonOffsetFactor"] = material.polygonOffsetFactor;
         data["polygonOffsetUnits"] = material.polygonOffsetUnits;
@@ -1141,9 +1300,27 @@ namespace {
         // Only written when set, so the common case costs no bytes.
         if (material.textureAnimatedHint) data["threeppTextureAnimatedHint"] = true;
 
+        return data;
+    }
+
+    std::string writeMaterial(Material& material, Meta& meta) {
+
+        const auto [uuid, first] = meta.claim(meta.materialIds, material, material.uuid(), "material", [&](Material& other) {
+            return materialEntry(other, meta) == materialEntry(material, meta);
+        });
+        if (!first) return uuid;
+
+        json data = materialEntry(material, meta);
+        data["uuid"] = uuid;
         meta.materials.push_back(data);
 
-        return material.uuid();
+        if (auto* m = dynamic_cast<ShaderMaterial*>(&material); m && !m->uniforms.empty()) {
+            // Uniform values are a deep, backend-flavoured variant; three.js
+            // serializes them but threepp defers (see ObjectLoader docs).
+            meta.warn("ShaderMaterial '" + material.uuid() + "': uniforms are not serialized");
+        }
+
+        return uuid;
     }
 
     // ---------------------------------------------------------- geometries
@@ -1176,9 +1353,24 @@ namespace {
         const auto* typed = dynamic_cast<const TypedBufferAttribute<T>*>(&attribute);
         if (!typed) return false;
 
+        // An interleaved attribute stands in a buffer it shares; only its own
+        // numbers are written.
+        std::vector<T> own;
+        const auto items = typed->items();
+        const auto itemSize = static_cast<std::size_t>(attribute.itemSize());
+        const bool interleaved = items.stride != itemSize;
+        if (interleaved) {
+            own.reserve(items.count * itemSize);
+            for (std::size_t i = 0; i < items.count; ++i) {
+                const T* item = items.data + i * items.stride;
+                own.insert(own.end(), item, item + itemSize);
+            }
+        }
+        const auto& array = interleaved ? own : typed->array();
+
         if (!sink) {
 
-            data["array"] = typed->array();
+            data["array"] = array;
             return true;
         }
 
@@ -1188,7 +1380,6 @@ namespace {
         // for a reader that memcpys.
         while (sink->blob.size() % 4 != 0) sink->blob.push_back(0);
 
-        const auto& array = typed->array();
         const auto bytes = array.size() * sizeof(T);
 
         data["url"] = sink->url;
@@ -1351,19 +1542,97 @@ namespace {
         return false;
     }
 
+    bool sameAttribute(const BufferAttribute& a, const BufferAttribute& b) {
+
+        if (a.type() != b.type() || a.itemSize() != b.itemSize() || a.normalized() != b.normalized()) return false;
+
+        const auto sameArray = [&]<class T>(const T&) {
+            const auto* x = dynamic_cast<const TypedBufferAttribute<T>*>(&a);
+            const auto* y = dynamic_cast<const TypedBufferAttribute<T>*>(&b);
+            return x && y && x->array() == y->array();
+        };
+        switch (a.type()) {
+            case AttributeType::Float: return sameArray(float{});
+            case AttributeType::UInt32: return sameArray(0u);
+            case AttributeType::UInt16: return sameArray(std::uint16_t{});
+            case AttributeType::Int16: return sameArray(std::int16_t{});
+            case AttributeType::UInt8: return sameArray(std::uint8_t{});
+            case AttributeType::Int8: return sameArray(std::int8_t{});
+        }
+        return false;
+    }
+
+    // Attributes, index, groups and morph targets.
+    bool sameContents(const BufferGeometry& a, const BufferGeometry& b) {
+
+        if (a.getAttributes().size() != b.getAttributes().size()) return false;
+        for (const auto& [name, attribute] : a.getAttributes()) {
+            const auto* other = b.getAttribute(name);
+            if (!other || !sameAttribute(*attribute, *other)) return false;
+        }
+
+        const auto* index = a.getIndex();
+        const auto* otherIndex = b.getIndex();
+        if (!index != !otherIndex || (index && index->array() != otherIndex->array())) return false;
+
+        if (!std::equal(a.groups.begin(), a.groups.end(), b.groups.begin(), b.groups.end(), [](const auto& g, const auto& h) {
+                return g.start == h.start && g.count == h.count && g.materialIndex == h.materialIndex;
+            })) return false;
+
+        const auto morphs = [](const BufferGeometry& g) {
+            std::map<std::string, std::vector<const BufferAttribute*>> out;
+            for (const auto& [name, targets] : g.getMorphAttributes()) {
+                for (const auto& target : targets) out[name].push_back(target.get());
+            }
+            return out;
+        };
+        if (a.getMorphAttributes().empty() && b.getMorphAttributes().empty()) return true;
+        const auto mine = morphs(a), others = morphs(b);
+        return std::equal(mine.begin(), mine.end(), others.begin(), others.end(), [](const auto& x, const auto& y) {
+            return x.first == y.first && std::equal(x.second.begin(), x.second.end(), y.second.begin(), y.second.end(),
+                                                    [](const auto* p, const auto* q) { return sameAttribute(*p, *q); });
+        });
+    }
+
+    // Whether a geometry is still what its parameters build: a translate(), a
+    // heightfield written into a plane or an attribute added to a sphere is not
+    // in them. Nothing on the geometry records an edit, so it is compared with
+    // one built anew, which geometries of the same parameters share.
+    bool asBuilt(const BufferGeometry& geometry, const json& parameters, Meta& meta) {
+
+        auto& built = meta.built[geometry.type()];
+        if (!built.geometry || built.parameters != parameters) {
+            built = {parameters, parseParametricGeometry(geometry.type(), nlohmann::json(parameters))};
+        }
+        return built.geometry && sameContents(geometry, *built.geometry);
+    }
+
     std::string writeGeometry(BufferGeometry& geometry, Meta& meta) {
 
-        if (!meta.claim(geometry.uuid)) return geometry.uuid;
+        const auto [uuid, first] = meta.claim(meta.geometryIds, geometry, geometry.uuid, "geometry", [&](const BufferGeometry& other) {
+            json parameters, otherParameters;
+            writeParametricGeometry(geometry, parameters);
+            writeParametricGeometry(other, otherParameters);
+            return geometry.type() == other.type() && geometry.name == other.name && parameters == otherParameters &&
+                   geometry.drawRange.start == other.drawRange.start && geometry.drawRange.count == other.drawRange.count &&
+                   sameContents(geometry, other);
+        });
+        if (!first) return uuid;
 
         json data;
-        data["uuid"] = geometry.uuid;
+        data["uuid"] = uuid;
         data["type"] = geometry.type();
         if (!geometry.name.empty()) data["name"] = geometry.name;
 
-        if (writeParametricGeometry(geometry, data)) {
+        if (const auto& range = geometry.drawRange; range.start != 0 || range.count < std::numeric_limits<int>::max() / 2) {
+            data["threeppDrawRange"] = json::array({range.start, range.count});
+        }
 
+        if (json parameters; writeParametricGeometry(geometry, parameters) && asBuilt(geometry, parameters, meta)) {
+
+            data.update(parameters);
             meta.geometries.push_back(data);
-            return geometry.uuid;
+            return uuid;
         }
 
         // Universal data form. `type` stays whatever the class reports; a
@@ -1378,7 +1647,7 @@ namespace {
         // loader both keep verbatim, so the name is stable across a round trip
         // and two saves of the same scene name the same member.
         std::vector<unsigned char> blob;
-        const std::string url = std::string(archiveBufferDir) + geometry.uuid + ".bin";
+        const std::string url = std::string(archiveBufferDir) + uuid + ".bin";
         BinarySink sink{blob, url};
         BinarySink* const into = meta.archive ? &sink : nullptr;
 
@@ -1442,7 +1711,7 @@ namespace {
 
         meta.geometries.push_back(data);
 
-        return geometry.uuid;
+        return uuid;
     }
 
     // ----------------------------------------------------------- animations
@@ -1459,9 +1728,7 @@ namespace {
         return data;
     }
 
-    std::string writeAnimation(const AnimationClip& clip, Meta& meta) {
-
-        if (!meta.claim(clip.uuid())) return clip.uuid();
+    json animationEntry(const AnimationClip& clip) {
 
         json data;
         data["uuid"] = clip.uuid();
@@ -1475,23 +1742,33 @@ namespace {
         }
         data["tracks"] = tracks;
 
+        return data;
+    }
+
+    std::string writeAnimation(const AnimationClip& clip, Meta& meta) {
+
+        const auto [uuid, first] = meta.claim(meta.clipIds, clip, clip.uuid(), "animation clip", [&](const AnimationClip& other) {
+            return animationEntry(other) == animationEntry(clip);
+        });
+        if (!first) return uuid;
+
+        json data = animationEntry(clip);
+        data["uuid"] = uuid;
         meta.animations.push_back(data);
 
-        return clip.uuid();
+        return uuid;
     }
 
     // ------------------------------------------------------------ skeletons
 
-    std::string writeSkeleton(Skeleton& skeleton, Meta& meta) {
-
-        if (!meta.claim(skeleton.uuid())) return skeleton.uuid();
+    json skeletonEntry(const Skeleton& skeleton, const Meta& meta) {
 
         json data;
         data["uuid"] = skeleton.uuid();
 
         json bones = json::array();
         for (const auto& bone : skeleton.bones) {
-            if (bone) bones.push_back(bone->uuid);
+            if (bone) bones.push_back(meta.nodeId(*bone));
         }
         data["bones"] = bones;
 
@@ -1501,9 +1778,21 @@ namespace {
         }
         data["boneInverses"] = inverses;
 
+        return data;
+    }
+
+    std::string writeSkeleton(Skeleton& skeleton, Meta& meta) {
+
+        const auto [uuid, first] = meta.claim(meta.skeletonIds, skeleton, skeleton.uuid(), "skeleton", [&](const Skeleton& other) {
+            return skeletonEntry(other, meta) == skeletonEntry(skeleton, meta);
+        });
+        if (!first) return uuid;
+
+        json data = skeletonEntry(skeleton, meta);
+        data["uuid"] = uuid;
         meta.skeletons.push_back(data);
 
-        return skeleton.uuid();
+        return uuid;
     }
 
     // -------------------------------------------------- linked asset subtrees
@@ -1540,6 +1829,7 @@ namespace {
             entry["name"] = node.name;
 
             writeTransform(entry, node);
+            writeNodeState(entry, node);
 
             if (!node.visible) entry["visible"] = false;
             if (node.castShadow) entry["castShadow"] = true;
@@ -1571,7 +1861,7 @@ namespace {
     // survives anything that keeps identities — including the play copy.
     // Ignored by three.js and by any older threepp: they read the same
     // hierarchy, just frozen, exactly as they did before this existed.
-    json writeArticulation(Robot& robot) {
+    json writeArticulation(Robot& robot, const Meta& meta) {
 
         json out;
         // The resolved link, not "" for the default: the default is derived
@@ -1581,7 +1871,7 @@ namespace {
 
         json links = json::array();
         for (const auto& link : robot.links()) {
-            if (link) links.push_back(link->uuid);
+            if (link) links.push_back(meta.nodeId(*link));
         }
         out["links"] = links;
 
@@ -1601,7 +1891,7 @@ namespace {
             const auto& info = infos[i];
 
             json entry;
-            entry["node"] = nodes[i]->uuid;
+            entry["node"] = meta.nodeId(*nodes[i]);
             entry["name"] = info.name;
             entry["type"] = info.type == Robot::JointType::Revolute    ? "revolute"
                             : info.type == Robot::JointType::Prismatic ? "prismatic"
@@ -1707,6 +1997,34 @@ namespace {
 
     // -------------------------------------------------------------- objects
 
+    // Skeletons and light targets name their nodes by uuid, and an archive
+    // names a splat cloud's file by it. Of two nodes that share one (a file
+    // loaded twice into a scene), the second such gets one of its own.
+    void nameNodes(Object3D& root, Meta& meta) {
+
+        std::unordered_set<const Object3D*> aimedAt;
+        root.traverse([&](Object3D& o) {
+            if (const auto* light = dynamic_cast<const LightWithTarget*>(&o)) aimedAt.insert(&light->target());
+        });
+
+        std::unordered_set<std::string> taken;
+        root.traverse([&](Object3D& o) {
+            if (taken.insert(o.uuid).second) return;
+            if (!o.is<Bone>() && !aimedAt.contains(&o) && o.type() != "SplatCloud") return;
+
+            int n = 2;
+            std::string id;
+            do id = o.uuid + "-" + std::to_string(n++);
+            while (!taken.insert(id).second);
+            meta.nodeIds.emplace(&o, id);
+        });
+
+        if (!meta.nodeIds.empty()) {
+            meta.warn(std::to_string(meta.nodeIds.size()) +
+                      " node(s) that others refer to share their uuid with another - each is written under a new one");
+        }
+    }
+
     json writeObject(Object3D& object, Meta& meta, bool includeMatrix = true);
 
     json writeShadow(LightShadow& shadow, Meta& meta) {
@@ -1716,6 +2034,9 @@ namespace {
         data["normalBias"] = shadow.normalBias;
         data["radius"] = shadow.radius;
         data["mapSize"] = toArray(shadow.mapSize);
+        if (shadow.intensity != 1) data["intensity"] = shadow.intensity;
+        if (!shadow.autoUpdate) data["autoUpdate"] = false;
+        if (const auto* spot = dynamic_cast<const SpotLightShadow*>(&shadow); spot && spot->focus != 1) data["focus"] = spot->focus;
 
         if (shadow.camera) {
             data["camera"] = writeObject(*shadow.camera, meta, false);
@@ -1761,7 +2082,7 @@ namespace {
                                : "only self-contained formats (.glb) can travel inside an archive"));
         }
 
-        data["uuid"] = object.uuid;
+        data["uuid"] = meta.nodeId(object);
         data["type"] = object.type();
         if (!object.name.empty()) data["name"] = object.name;
 
@@ -1777,6 +2098,7 @@ namespace {
 
         if (includeMatrix) {
             if (writeTransform(data, object)) data["matrixAutoUpdate"] = false;
+            writeNodeState(data, object);
         }
 
         // ---- splat cloud
@@ -1838,24 +2160,33 @@ namespace {
             data["near"] = ortho->nearPlane;
             data["far"] = ortho->farPlane;
         }
+        if (auto* camera = dynamic_cast<Camera*>(&object); camera && camera->view && camera->view->enabled) {
+            const auto& view = *camera->view;
+            data["view"] = json{{"enabled", true},
+                                {"fullWidth", view.fullWidth}, {"fullHeight", view.fullHeight},
+                                {"offsetX", view.offsetX}, {"offsetY", view.offsetY},
+                                {"width", view.width}, {"height", view.height}};
+        }
 
         // ---- lights
         if (auto* light = dynamic_cast<Light*>(&object)) {
-            data["color"] = hex(light->color);
+            writeColor(data, "color", light->color);
             data["intensity"] = light->intensity;
 
             if (auto* hemi = dynamic_cast<HemisphereLight*>(light)) {
-                data["groundColor"] = hex(hemi->groundColor);
+                writeColor(data, "groundColor", hemi->groundColor);
             }
             if (auto* point = dynamic_cast<PointLight*>(light)) {
                 data["distance"] = point->distance;
                 data["decay"] = point->decay;
+                if (point->radius != 0) data["threeppRadius"] = point->radius;
             }
             if (auto* spot = dynamic_cast<SpotLight*>(light)) {
                 data["distance"] = spot->distance;
                 data["angle"] = spot->angle;
                 data["penumbra"] = spot->penumbra;
                 data["decay"] = spot->decay;
+                if (spot->radius != 0) data["threeppRadius"] = spot->radius;
             }
             if (auto* rect = dynamic_cast<RectAreaLight*>(light)) {
                 data["width"] = rect->width;
@@ -1866,9 +2197,16 @@ namespace {
             }
             // three.js's key. A target with a parent is a node of a scene graph;
             // the default target and a loose object have none, and a loader has
-            // nothing to find them by.
+            // nothing to find them by, so of those the place is written.
             if (const auto* aimed = dynamic_cast<const LightWithTarget*>(light)) {
-                if (aimed->target().parent) data["target"] = aimed->target().uuid;
+                const auto& target = aimed->target();
+                if (target.parent) {
+                    data["target"] = meta.nodeId(target);
+                } else {
+                    Vector3 at = target.position;
+                    if (!target.matrixAutoUpdate) at.setFromMatrixPosition(*target.matrix);
+                    if (!at.equals(Vector3())) data["threeppTargetPosition"] = toArray(at);
+                }
             }
         }
 
@@ -1876,7 +2214,7 @@ namespace {
         if (auto* scene = dynamic_cast<Scene*>(&object)) {
             if (!scene->background.empty()) {
                 if (scene->background.isColor()) {
-                    data["background"] = hex(scene->background.color());
+                    writeColor(data, "background", scene->background.color());
                 } else if (auto tex = scene->background.texture()) {
                     data["background"] = writeTexture(*tex, meta);
                 }
@@ -1887,9 +2225,8 @@ namespace {
             // three.js r186 Scene.toJSON names. Rotations are written only when
             // set, so a document without them stays byte-identical (three.js
             // writes them unconditionally).
-            static const char* orderNames[] = {"XYZ", "YZX", "ZXY", "XZY", "YXZ", "ZYX"};
-            const auto eulerArray = [&](const Euler& e) {
-                return json::array({static_cast<float>(e.x), static_cast<float>(e.y), static_cast<float>(e.z), orderNames[static_cast<int>(e.getOrder())]});
+            const auto eulerArray = [](const Euler& e) {
+                return json::array({static_cast<float>(e.x), static_cast<float>(e.y), static_cast<float>(e.z), rotationOrderNames[static_cast<int>(e.getOrder())]});
             };
             const auto isZero = [](const Euler& e) { return static_cast<float>(e.x) == 0 && static_cast<float>(e.y) == 0 && static_cast<float>(e.z) == 0; };
             if (scene->backgroundBlurriness > 0) data["backgroundBlurriness"] = scene->backgroundBlurriness;
@@ -1898,14 +2235,26 @@ namespace {
             if (scene->environmentIntensity != 1) data["environmentIntensity"] = scene->environmentIntensity;
             if (!isZero(scene->environmentRotation)) data["environmentRotation"] = eulerArray(scene->environmentRotation);
             if (scene->fog) {
+                json entry;
                 if (std::holds_alternative<Fog>(*scene->fog)) {
                     const auto& fog = std::get<Fog>(*scene->fog);
-                    data["fog"] = json{{"type", "Fog"}, {"color", hex(fog.color)}, {"near", fog.nearPlane}, {"far", fog.farPlane}};
+                    entry["type"] = "Fog";
+                    writeColor(entry, "color", fog.color);
+                    entry["near"] = fog.nearPlane;
+                    entry["far"] = fog.farPlane;
                 } else {
                     const auto& fog = std::get<FogExp2>(*scene->fog);
-                    data["fog"] = json{{"type", "FogExp2"}, {"color", hex(fog.color)}, {"density", fog.density}};
+                    entry["type"] = "FogExp2";
+                    writeColor(entry, "color", fog.color);
+                    entry["density"] = fog.density;
                 }
+                data["fog"] = entry;
             }
+            if (const auto& wind = scene->wind; wind.strength != 0 || wind.time != 0 || !wind.toward.equals(SceneWind().toward)) {
+                data["threeppWind"] = json{{"toward", toArray(wind.toward)}, {"strength", wind.strength}, {"time", wind.time}};
+            }
+            if (scene->overrideMaterial) data["threeppOverrideMaterial"] = writeMaterial(*scene->overrideMaterial, meta);
+            if (!scene->autoUpdate) data["threeppAutoUpdate"] = false;
         }
 
         // ---- instancing
@@ -1913,6 +2262,28 @@ namespace {
             data["count"] = instanced->count();
             if (auto* m = instanced->instanceMatrix()) data["instanceMatrix"] = writeAttribute(*m);
             if (auto* c = instanced->instanceColor()) data["instanceColor"] = writeAttribute(*c);
+            // (fade, complement) per row; (1, 0) is one drawn in full
+            if (auto* f = instanced->instanceFade()) {
+                const auto& rows = f->array();
+                bool faded = false;
+                for (std::size_t i = 0; i + 1 < rows.size(); i += 2) faded = faded || rows[i] != 1.f || rows[i + 1] != 0.f;
+                if (faded) data["threeppInstanceFade"] = writeAttribute(*f);
+            }
+            if (const auto& sway = instanced->sway) {
+                data["threeppSway"] = json{{"lean", sway->lean}, {"flutter", sway->flutter}, {"flutterHz", sway->flutterHz}, {"pivot", toArray(sway->pivot)}};
+            }
+        }
+
+        // ---- mesh state
+        if (const auto* mesh = dynamic_cast<const Mesh*>(&object)) {
+            if (mesh->fade() != 1.f) data["threeppFade"] = mesh->fade();
+            if (mesh->fadeComplement()) data["threeppFadeComplement"] = true;
+        }
+        if (auto* morphed = dynamic_cast<ObjectWithMorphTargetInfluences*>(&object)) {
+            const auto& influences = morphed->morphTargetInfluences();
+            if (std::any_of(influences.begin(), influences.end(), [](float v) { return v != 0.f; })) {
+                data["morphTargetInfluences"] = influences;
+            }
         }
 
         // ---- skinning
@@ -1930,7 +2301,7 @@ namespace {
             json levels = json::array();
             for (const auto& level : lod->getLevels()) {
                 if (!level.object) continue;
-                levels.push_back(json{{"object", level.object->uuid}, {"distance", level.distance}});
+                levels.push_back(json{{"object", meta.nodeId(*level.object)}, {"distance", level.distance}});
             }
             data["levels"] = levels;
         }
@@ -1938,6 +2309,8 @@ namespace {
         // ---- sprite pivot (threepp extension; ignored by three.js)
         if (auto* sprite = dynamic_cast<Sprite*>(&object)) {
             data["center"] = toArray(sprite->center);
+            if (sprite->screenSpace) data["threeppScreenSpace"] = true;
+            if (!sprite->screenAnchor.equals(Vector2(0, 1))) data["threeppScreenAnchor"] = toArray(sprite->screenAnchor);
         }
 
         // ---- articulation (threepp extension; ignored by three.js)
@@ -1946,7 +2319,7 @@ namespace {
         // are regenerated by that re-import, so there they would resolve to
         // nothing.
         if (auto* robot = dynamic_cast<Robot*>(&object)) {
-            data["threeppRobot"] = writeArticulation(*robot);
+            data["threeppRobot"] = writeArticulation(*robot, meta);
         }
 
         // ---- geometry / material
@@ -1962,8 +2335,13 @@ namespace {
                 data["material"] = writeMaterial(*materials.front(), meta);
             } else if (materials.size() > 1) {
                 json arr = json::array();
+                // (an empty slot is written: a geometry's groups count them)
                 for (const auto& m : materials) {
-                    if (m) arr.push_back(writeMaterial(*m, meta));
+                    if (m) {
+                        arr.push_back(writeMaterial(*m, meta));
+                    } else {
+                        arr.push_back(nullptr);
+                    }
                 }
                 data["material"] = arr;
             }
@@ -1994,10 +2372,37 @@ namespace {
             // A parent whose children were all dropped writes no children key
             // at all, rather than an empty array nothing else in the format
             // produces.
-            if (!arr.empty()) data["children"] = arr;
+            if (!arr.empty()) data["children"] = std::move(arr);
         }
 
         return data;
+    }
+
+    // JSON has neither infinity nor NaN. An infinity is written as a number no
+    // float holds, which reads back as one; a NaN as null. Returns how many NaN
+    // there were that no entry with a uuid has been named for.
+    std::size_t storeNonFinite(json& node, Meta& meta) {
+
+        if (auto* number = node.get_ptr<json::number_float_t*>()) {
+
+            if (std::isnan(*number)) {
+                node = nullptr;
+                return 1;
+            }
+            if (std::isinf(*number)) *number = std::copysign(1e39, *number);
+            return 0;
+        }
+        if (!node.is_structured()) return 0;
+
+        std::size_t nans = 0;
+        for (auto& child : node) nans += storeNonFinite(child, meta);
+
+        if (nans == 0 || !node.contains("uuid")) return nans;
+
+        const auto name = node.value("name", std::string());
+        meta.warn("'" + (name.empty() ? node["uuid"].get<std::string>() : name) + "' holds " + std::to_string(nans) +
+                  " NaN - JSON has no number for it, and it is written as null");
+        return 0;
     }
 
 }// namespace
@@ -2025,6 +2430,8 @@ std::string ObjectExporter::write(Object3D& object, const ObjectExporterOptions&
     // Before the walk: the asset entry names are numbered over the whole
     // scene's sources, and writeObject only ever sees one subtree at a time.
     if (archive && options.models == ModelStorage::Reference) writeArchiveAssets(object, meta);
+
+    nameNodes(object, meta);
 
     json output;
     output["metadata"] = json{
@@ -2062,7 +2469,9 @@ std::string ObjectExporter::write(Object3D& object, const ObjectExporterOptions&
     if (!meta.skeletons.empty()) output["skeletons"] = meta.skeletons;
     if (!meta.animations.empty()) output["animations"] = meta.animations;
 
-    output["object"] = objectJson;
+    output["object"] = std::move(objectJson);
+
+    storeNonFinite(output, meta);
 
     warnings_ = std::move(meta.warnings);
 

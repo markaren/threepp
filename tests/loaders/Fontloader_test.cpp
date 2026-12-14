@@ -349,3 +349,22 @@ TEST_CASE("the default font has every letter of Latin-1") {
     // A letter with an accent takes the room of the letter.
     CHECK(font.advance("\xC3\x85lesund") == font.advance("Alesund"));
 }
+
+TEST_CASE("a part of a glyph that runs the other way round is no hole") {
+
+    // As the letter under the accent of U+03CE in the default font.
+    const auto font = FontLoader().defaultFont();
+    const auto ink = [&](const std::string& text) {
+        const auto image = font.rasterize(text, 64);
+        size_t n = 0;
+        for (size_t i = 3; i < image.data().size(); i += 4) n += image.data()[i] > 127;
+        return n;
+    };
+    const std::string omega = "\xCF\x89", accented = "\xCF\x8E";
+    CHECK(font.generateShapes(accented).size() == 2);
+    CHECK(ink(accented) > ink(omega));
+    // A hole stays one.
+    const auto o = font.generateShapes("o");
+    REQUIRE(o.size() == 1);
+    CHECK(o.front().holes.size() == 1);
+}

@@ -36,3 +36,20 @@ def test_from_numpy_rejects_bad_input():
         tp.ScalarField.from_numpy(np.zeros((4, 4), np.float32), tp.Vector3(), 1.0)
     with pytest.raises(RuntimeError):
         tp.ScalarField.from_numpy(np.zeros((2, 2, 2), np.float32), tp.Vector3(), 0.0)
+
+
+def test_a_voxel_without_a_size_raises():
+    import pytest
+    for size in (0.0, -1.0, float("nan")):
+        with pytest.raises(ValueError, match="voxel_size"):
+            tp.voxel_downsample(np.zeros((4, 3), np.float32), size)
+        with pytest.raises(ValueError, match="voxel_size"):
+            tp.VoxelGrid(size)
+
+
+def test_a_node_outside_the_field_raises():
+    import pytest
+    f = tp.ScalarField.from_numpy(np.zeros((2, 3, 4), np.float32), tp.Vector3(), 1.0)
+    for node in ((4, 0, 0), (0, 3, 0), (0, 0, 2), (-1, 0, 0)):
+        with pytest.raises(IndexError):
+            f.at(*node)

@@ -261,6 +261,13 @@ struct OrbitControls::Impl {
         return this->camera.position.distanceTo(this->scope.target);
     }
 
+    // A minimised window is 0 x 0, and a drag is measured against its size.
+    [[nodiscard]] bool hasArea() const {
+
+        const auto size = canvas.size();
+        return size.width() > 0 && size.height() > 0;
+    }
+
     void rotateLeft(float angle) {
 
         sphericalDelta.theta -= angle;
@@ -301,6 +308,8 @@ struct OrbitControls::Impl {
     }
 
     void pan(float deltaX, float deltaY) {
+
+        if (!hasArea()) return;
 
         Vector3 offset;
 
@@ -415,6 +424,8 @@ struct OrbitControls::Impl {
     }
 
     void handleMouseMoveRotate(const Vector2& pos) {
+
+        if (!hasArea()) return;
 
         rotateEnd.copy(pos);
 

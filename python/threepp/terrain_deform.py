@@ -1091,10 +1091,10 @@ class DeformableTerrain:
         fx = (x - ox) / self.cell
         fy = (y - oy) / self.cell
         on = ((fx >= 0.0) & (fx <= self.nx - 1.0) & (fy >= 0.0) & (fy <= self.ny - 1.0))
-        fx = fx.clamp(0.0, self.nx - 1.0001)
-        fy = fy.clamp(0.0, self.ny - 1.0001)
-        ix = fx.long()
-        iy = fy.long()
+        fx = fx.clamp(0.0, self.nx - 1.0)
+        fy = fy.clamp(0.0, self.ny - 1.0)
+        ix = fx.long().clamp(max=self.nx - 2)
+        iy = fy.long().clamp(max=self.ny - 2)
         tx = fx - ix
         ty = fy - iy
         flat = self._h_torch.view(self.K, self.nx * self.ny)

@@ -60,6 +60,7 @@ namespace threepp_py {
         py::class_<SplatLoader>(m, "SplatLoader")
                 .def(py::init<>())
                 .def_static("load_ply", &SplatLoader::loadPly, py::arg("path"),
+                            py::call_guard<py::gil_scoped_release>(),
                             "Load a 3D-Gaussian-Splatting .ply (the format 3DGS optimisers emit) "
                             "into a SplatData. Header-driven: files with/without normals, extra "
                             "per-splat properties or any SH degree all parse. Raises RuntimeError "
@@ -96,6 +97,7 @@ namespace threepp_py {
                         py::arg("path"), py::arg("sigma") = 0.f, py::arg("sigma_per_spacing") = 1.0f,
                         py::arg("opacity") = 1.f, py::arg("use_normals") = true,
                         py::arg("normal_thickness") = 0.15f,
+                        py::call_guard<py::gil_scoped_release>(),
                         "Load a colour-only point-cloud .ply (binary or ascii; red/green/blue, "
                         "nx/ny/nz and intensity honoured) as a SplatData of degree-0 Gaussians, "
                         "one per point. sigma 0 sizes them from the cloud's median neighbour "

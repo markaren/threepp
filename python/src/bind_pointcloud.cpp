@@ -18,6 +18,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 
 using namespace threepp;
@@ -47,6 +48,10 @@ namespace {
         return arr;
     }
 
+    void requireVoxelSize(float size) {
+        if (!(size > 0.f)) throw std::invalid_argument("voxel_size must be > 0");
+    }
+
 }// namespace
 
 namespace threepp_py {
@@ -57,7 +62,10 @@ namespace threepp_py {
         py::class_<VoxelGrid>(m, "VoxelGrid",
                 "Voxel-hash spatial index. O(1) insert, nearest-neighbour queries over the "
                 "27 surrounding voxels. Use voxelSize >= search radius for exact results.")
-                .def(py::init<float, std::size_t, float>(),
+                .def(py::init([](float voxel_size, std::size_t max_points_per_voxel, float min_spacing) {
+                         requireVoxelSize(voxel_size);
+                         return VoxelGrid(voxel_size, max_points_per_voxel, min_spacing);
+                     }),
                      py::arg("voxel_size"),
                      py::arg("max_points_per_voxel") = 20,
                      py::arg("min_spacing") = 0.f)
@@ -100,6 +108,7 @@ namespace threepp_py {
         // ---- voxel_downsample -----------------------------------------------
         m.def("voxel_downsample",
               [](const py::array_t<float, py::array::c_style | py::array::forcecast>& arr, float voxel_size) {
+                  requireVoxelSize(voxel_size);
                   auto pts = numpyToPoints(arr);
                   return pointsToNumpy(voxelDownsample(pts, voxel_size));
               },

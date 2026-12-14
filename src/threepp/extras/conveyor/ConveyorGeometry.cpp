@@ -15,30 +15,40 @@ namespace threepp::conveyor {
 
     namespace {
 
-        // The shared per-point frame every strip builder uses: tangent (centered
-        // where possible), horizontal lateral and belt normal. Matches
-        // segmentOrientation so ribbons line up with the per-segment belt frame.
-        void frameAt(const std::vector<Vector3>& centerline, std::size_t i,
-                     Vector3& t, Vector3& lat, Vector3& nv) {
+        // The shared per-point frame every strip builder uses: tangent (bisecting
+        // the turn at an interior point), horizontal lateral and belt normal.
+        // Matches segmentOrientation so ribbons line up with the per-segment belt
+        // frame. Returns the mitre: how much longer than the strip is wide its edge
+        // along the lateral has to be, 1 / cos(half the turn), at most 2.
+        float frameAt(const std::vector<Vector3>& centerline, std::size_t i,
+                      Vector3& t, Vector3& lat, Vector3& nv) {
 
-            const std::size_t n = centerline.size();
-            if (i == 0) {
-                t.subVectors(centerline[1], centerline[0]);
-            } else if (i + 1 == n) {
-                t.subVectors(centerline[n - 1], centerline[n - 2]);
-            } else {
-                t.subVectors(centerline[i + 1], centerline[i - 1]);
-            }
+            const auto direction = [&](std::size_t a) {
+                Vector3 d;
+                d.subVectors(centerline[a + 1], centerline[a]);
+                const float len = d.length();
+                return len < 1e-6f ? Vector3() : d.multiplyScalar(1.f / len);
+            };
+            const Vector3 in = i > 0 ? direction(i - 1) : Vector3();
+            t.copy(in);
+            if (i + 1 < centerline.size()) t.add(direction(i));
+            if (t.length() < 1e-6f) t.copy(in);// a double-back has no bisector
             if (t.length() < 1e-6f) t.set(1, 0, 0);
             t.normalize();
 
             const Vector3 up(0, 1, 0);
+            float mitre = 1.f;
             if (std::abs(t.dot(up)) > 0.999f) {
                 lat.set(0, 0, 1);
             } else {
                 lat.crossVectors(t, up).normalize();
+                Vector3 latIn;
+                latIn.crossVectors(in, up);
+                const float len = latIn.length();
+                if (len > 1e-3f) mitre = 1.f / std::max(lat.dot(latIn) / len, 0.5f);
             }
             nv.crossVectors(lat, t).normalize();
+            return mitre;
         }
 
         float pathLength(const std::vector<Vector3>& pts) {
@@ -90,11 +100,11 @@ namespace threepp::conveyor {
             if (i > 0) runLen += centerline[i].distanceTo(centerline[i - 1]);
 
             Vector3 t, lat, nv;
-            frameAt(centerline, i, t, lat, nv);
+            const float edge = hw * frameAt(centerline, i, t, lat, nv);
 
             const Vector3& c = centerline[i];
-            pos.insert(pos.end(), {c.x - lat.x * hw, c.y - lat.y * hw, c.z - lat.z * hw});
-            pos.insert(pos.end(), {c.x + lat.x * hw, c.y + lat.y * hw, c.z + lat.z * hw});
+            pos.insert(pos.end(), {c.x - lat.x * edge, c.y - lat.y * edge, c.z - lat.z * edge});
+            pos.insert(pos.end(), {c.x + lat.x * edge, c.y + lat.y * edge, c.z + lat.z * edge});
             nrm.insert(nrm.end(), {nv.x, nv.y, nv.z, nv.x, nv.y, nv.z});
             uv.insert(uv.end(), {0.f, runLen, 1.f, runLen});
         }
@@ -601,7 +611,7 @@ namespace threepp::conveyor {
                 const float d2 = (p.x - qx) * (p.x - qx) + (p.z - qz) * (p.z - qz);
                 if (d2 < best) {
                     best = d2;
-                    out.station = station[i] + std::sqrt(len2) * u;
+                    out.station = station[i] + (station[i + 1] - station[i]) * u;
                 }
             }
             Vector3 c, lat;
@@ -723,23 +733,23 @@ namespace threepp::conveyor {
         for (std::size_t i = 0; i < n; ++i) {
             if (i > 0) arc[i] = arc[i - 1] + centerline[i].distanceTo(centerline[i - 1]);
             Vector3 t, lat, nv;
-            frameAt(centerline, i, t, lat, nv);
+            const float mitre = frameAt(centerline, i, t, lat, nv);
             lats[i] = lat;
             nvs[i] = nv;
             Vector3 p = centerline[i];
-            p.addScaledVector(lat, o);
+            p.addScaledVector(lat, o * mitre);
             Vector3 top = p;
             top.addScaledVector(nv, profile.railTopOffset);
             Vector3 bottom = p;
             bottom.addScaledVector(nv, profile.railTopOffset - profile.railHeight);
             corners[i * 4 + 0] = bottom;
-            corners[i * 4 + 0].addScaledVector(lat, -ht);
+            corners[i * 4 + 0].addScaledVector(lat, -ht * mitre);
             corners[i * 4 + 1] = bottom;
-            corners[i * 4 + 1].addScaledVector(lat, ht);
+            corners[i * 4 + 1].addScaledVector(lat, ht * mitre);
             corners[i * 4 + 2] = top;
-            corners[i * 4 + 2].addScaledVector(lat, ht);
+            corners[i * 4 + 2].addScaledVector(lat, ht * mitre);
             corners[i * 4 + 3] = top;
-            corners[i * 4 + 3].addScaledVector(lat, -ht);
+            corners[i * 4 + 3].addScaledVector(lat, -ht * mitre);
         }
 
         std::vector<float> pos, nrm, uv;
@@ -801,8 +811,8 @@ namespace threepp::conveyor {
             }
             // Corners run bottom-left, bottom-right, top-right, top-left; wind
             // so the cap faces along the outward normal.
-            if (end == 0) idx.insert(idx.end(), {base, base + 2, base + 1, base, base + 3, base + 2});
-            else idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+            if (end == 0) idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+            else idx.insert(idx.end(), {base, base + 2, base + 1, base, base + 3, base + 2});
         }
 
         geom->setAttribute("position", FloatBufferAttribute::create(pos, 3));

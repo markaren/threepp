@@ -103,6 +103,8 @@ Subscription EventDispatcher::subscribe(const std::string& type, std::function<v
 
 void EventDispatcher::addEventListener(const std::string& type, EventListener& listener) {
 
+    if (hasEventListener(type, listener)) return;
+
     if (!registry_) registry_ = std::make_shared<ListenerRegistry>();
 
     registry_->byType[type].push_back({registry_->nextId++, &listener, {}});

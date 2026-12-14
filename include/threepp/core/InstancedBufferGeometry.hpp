@@ -49,6 +49,14 @@ namespace threepp {
             return typeName;
         }
 
+        [[nodiscard]] std::shared_ptr<BufferGeometry> clone() const override {
+
+            auto geometry = create(instanceCount);
+            geometry->copy(*this);
+
+            return geometry;
+        }
+
         static std::shared_ptr<InstancedBufferGeometry> create(size_t instanceCount = 0) {
 
             return std::make_shared<InstancedBufferGeometry>(instanceCount);

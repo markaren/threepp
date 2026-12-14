@@ -249,14 +249,17 @@ std::vector<Shape> SVGLoader::createShapes(const SVGData& data) {
         }
 
         //
+        // Past both ends, also where 1 is less than the step between two floats.
+        const auto margin = 1 + 1e-6f * std::max(std::abs(minX), std::abs(maxX));
+
         if (scanlineMaxX <= maxX) {
 
-            scanlineMaxX = maxX + 1;
+            scanlineMaxX = maxX + margin;
         }
 
         if (scanlineMinX >= minX) {
 
-            scanlineMinX = minX - 1;
+            scanlineMinX = minX - margin;
         }
 
         return svg::SimplePath{p->curves, points, shapeutils::isClockWise(points), -1, Box2({minX, minY}, {maxX, maxY})};
@@ -293,7 +296,7 @@ std::vector<Shape> SVGLoader::createShapes(const SVGData& data) {
 
             for (const auto& h : isAHole) {
 
-                if (h->isHole && h->_for == p.identifier) {
+                if (h && h->isHole && h->_for == p.identifier) {
 
                     const auto& hole = simplePaths[h->identifier];
                     auto path = std::make_shared<Path>();
@@ -1278,7 +1281,9 @@ Matrix3 SVGLoader::Impl::parseNodeTransform(const pugi::xml_node& node) const {
 
         for (int tIndex = static_cast<int>(transformsTexts.size()) - 1; tIndex >= 0; tIndex--) {
 
-            const auto transformText = utils::trim(transformsTexts[tIndex]);
+            // commas may stand between the transforms, and spaces before the '('
+            auto transformText = utils::trim(transformsTexts[tIndex]);
+            transformText.erase(0, transformText.find_first_not_of(", \t\r\n"));
 
             if (transformText.empty()) continue;
 
@@ -1287,7 +1292,7 @@ Matrix3 SVGLoader::Impl::parseNodeTransform(const pugi::xml_node& node) const {
 
             if (openParPos != std::string::npos && openParPos > 0 && openParPos < closeParPos) {
 
-                const auto transformType = transformText.substr(0, openParPos);
+                const auto transformType = utils::trim(transformText.substr(0, openParPos));
 
                 const auto array = svg::parseFloats(transformText.substr(openParPos + 1, closeParPos - openParPos - 1));
 

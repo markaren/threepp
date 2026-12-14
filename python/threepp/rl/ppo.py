@@ -154,9 +154,20 @@ def compute_gae(rew, val, done, last_val, term_val, gamma=0.99, lam=0.95):
     return adv, adv + val
 
 
+def _plain(v):
+    """`v` with Python's own numbers and lists for numpy's, which load_policy's weights_only refuses."""
+    if isinstance(v, (np.generic, np.ndarray)):
+        return v.tolist()
+    if isinstance(v, dict):
+        return {_plain(k): _plain(x) for k, x in v.items()}
+    if type(v) in (list, tuple):
+        return type(v)(_plain(x) for x in v)
+    return v
+
+
 def save_policy(path, ac, norm, meta):
     torch.save({"model": ac.state_dict(), "norm": norm.state() if norm is not None else None,
-                "meta": meta}, path)
+                "meta": _plain(meta)}, path)
 
 
 def load_policy(path, device):

@@ -105,7 +105,8 @@ const FontFace::Outline& FontFace::outline(char32_t c) const {
     if (const auto it = outlines_.find(c); it != outlines_.end()) return it->second;
 
     Outline out;
-    if (const auto* glyph = font_.glyphOrFallback(c)) {
+    // Of white space a tab is as wide as a space, and the '\r' of a line break is nothing.
+    if (const auto* glyph = c == U'\r' ? nullptr : font_.glyphOrFallback(c == U'\t' ? U' ' : c)) {
 
         const float k = 1.f / static_cast<float>(font_.resolution);
         out.advance = static_cast<float>(glyph->ha) * k;
@@ -309,7 +310,7 @@ std::vector<TextLine> threepp::ui::breakLines(std::string_view text, const FontF
             continue;
         }
         const float advance = face.advance(c, size) + letterSpacing;
-        if (c == U' ') {
+        if (c == U' ' || c == U'\t') {
             breakEnd = at;
             breakNext = pos;
             widthAtBreak = width;
@@ -337,7 +338,7 @@ float threepp::ui::widestWord(std::string_view text, const FontFace& face, float
     float widest = 0.f, word = 0.f;
     for (size_t pos = 0; pos < text.size();) {
         const char32_t c = nextCodePoint(text, pos);
-        if (c == U' ' || c == U'\n') {
+        if (c == U' ' || c == U'\t' || c == U'\n') {
             word = 0.f;
             continue;
         }

@@ -842,13 +842,10 @@ namespace threepp::splats {
 
                         const auto& tri = triTable[cube];
                         for (int t = 0; tri[t] != -1; t += 3) {
-                            // Reversed against the table's own order. Bourke's
-                            // tables set the cube bit for corners BELOW the
-                            // isolevel; MarchingCubes.hpp classifies with `>`
-                            // (it derives its normals from the field gradient,
-                            // so winding never mattered there), which winds the
-                            // triangles inward. A collider's triangles have to
-                            // face the free side, so they are swapped back.
+                            // Reversed against the table's own order, as
+                            // marchingCubes() does: Bourke's tables set the cube
+                            // bit for corners BELOW the isolevel, and a
+                            // collider's triangles have to face the free side.
                             out.indices.push_back(edgeVertex(vx, vy, vz, tri[t], val));
                             out.indices.push_back(edgeVertex(vx, vy, vz, tri[t + 2], val));
                             out.indices.push_back(edgeVertex(vx, vy, vz, tri[t + 1], val));

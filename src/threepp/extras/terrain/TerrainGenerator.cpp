@@ -7,8 +7,10 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 
 namespace threepp::terrain {
@@ -123,13 +125,20 @@ namespace threepp::terrain {
         j["forestColor"] = p.forestColor;
         j["gravelColor"] = p.gravelColor;
         j["snowColor"] = p.snowColor;
+        // JSON has no infinity and dump() writes it as null; the largest float means
+        // the same to every parameter.
+        for (auto& v : j) {
+            if (v.is_number_float() && std::isinf(v.get<double>()))
+                v = std::copysign(static_cast<double>(std::numeric_limits<float>::max()), v.get<double>());
+        }
         return j.dump(2);
     }
 
-    bool fromJson(const std::string& json, TerrainParams& p) {
+    bool fromJson(const std::string& json, TerrainParams& out) try {
         const auto j = nlohmann::json::parse(json, nullptr, false);
         if (j.is_discarded() || !j.is_object()) return false;
 
+        TerrainParams p = out;
         // value(key, default) keeps the current field if the key is absent, so
         // older/partial configs load cleanly.
         p.seed = j.value("seed", p.seed);
@@ -178,7 +187,10 @@ namespace threepp::terrain {
         p.forestColor = j.value("forestColor", p.forestColor);
         p.gravelColor = j.value("gravelColor", p.gravelColor);
         p.snowColor = j.value("snowColor", p.snowColor);
+        out = p;
         return true;
+    } catch (const nlohmann::json::exception&) {
+        return false;// a key of the wrong type: `out` keeps what it had
     }
 
     bool saveConfig(const std::string& filePath, const TerrainParams& p) {

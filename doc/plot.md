@@ -43,7 +43,7 @@ fig.show();
 
 The two are one API. Names are `snake_case` in Python and `camelCase` in C++, and what is a keyword in Python is a
 field of the style in C++. Numbers can be in any container: numpy arrays, lists, `std::vector<float>`, `std::array<int, 5>`,
-`{1, 2, 3}`. A NaN leaves a gap in a line, and so does what is masked in a numpy array.
+`{1, 2, 3}`. A NaN leaves a gap in a line, and so do a masked value and a date that is none (`NaT`).
 
 ## Which chart do I want?
 
@@ -76,7 +76,8 @@ field of the style in C++. Numbers can be in any container: numpy arrays, lists,
 `plot_gallery --save out` writes them all.*
 
 Call a method again to add to the same plot: two histograms, a line over bars, a path over a surface. Bars called twice
-stand beside each other, and with `stacked=True` on top.
+stand beside each other, and with `stacked=True` on top. They are matched by name, in whatever order each call has them,
+and so are boxes and violins.
 
 ```python
 fig.bars(["fjord", "harbour"], [2.1, 1.7], label="shadows")
@@ -90,7 +91,11 @@ fig.contour(Grid([](double x, double y) { return std::sin(x) * y; }, {-3, 3}, {-
 fig.heatmap(Grid(cols, rows, values, Range{0, 10}, Range{0, 5}), {.label = "depth [m]"});
 ```
 
-The first row of a grid is at the lowest y. The first row of a `table` or an `image` is at the top.
+The first row of a grid is at the lowest y. The first row of a `table` or an `image` is at the top. A picture is bytes,
+numbers from 0 to 1, or a mask; numbers of any other range are a `heatmap`.
+
+`levels=` of a contour is about how many there are, or the levels themselves. Past levels of your own nothing is filled,
+and one alone is a line: `fig.contour(distance, levels=[0])`.
 
 ## Axes
 
@@ -99,7 +104,7 @@ decide yourself:
 
 ```python
 fig.y_limits(0, 100)               # high before low turns the axis round
-fig.x_log().y_log()
+fig.x_log().y_log()                # limits at or below zero are those of the data
 fig.equal()                        # one unit of x as long as one of y, and of z
 fig.polar(compass=True)            # x is an angle in radians; zero is up, clockwise
 fig.x_ticks([(0, "start"), (7, "turn")])
@@ -156,7 +161,7 @@ fig[0, 1].title("Error").histogram(errors)
 fig[1, 0:2].line(t, power)         # over two columns; fig.cell(1, 0, 1, 2) in C++
 
 fig.columns([2, 1])                # the first twice as wide
-fig.link_x()                       # zoomed and panned together
+fig.link_x()                       # one range of x, zoomed and panned together
 ```
 
 Plots in a column start on one line, whatever their labels take.
@@ -282,7 +287,8 @@ fig.surface(terrain, x, y, map="terrain", range=(-1500, 1500), lines=0, solid=Tr
 fig.surface(np.zeros((2, 2)), (0, 8), (0, 8), color="#3f9fe0", opacity=0.45, lines=0, solid=True)
 ```
 
-With x, y and z all two-dimensional, a surface can have any shape: a sphere, a hull.
+With x, y and z all two-dimensional, a surface can have any shape: a sphere, a hull. `x_limits`, `y_limits` and
+`z_limits` cut off what lies past them, and `equal()` holds for x and y.
 
 ### As an object in a scene
 
@@ -302,7 +308,7 @@ Axes, ticks and text are not part of it. Arrows and coordinate frames are.
 | | |
 |---|---|
 | `.png` | `fig.save("a.png", scale=2)`: two pixels to a unit of the figure |
-| `.svg`, `.pdf` | Sharp at any size. Fields and surfaces are pictures within them, of three pixels to a unit |
+| `.svg`, `.pdf` | Sharp at any size. Fields and surfaces are pictures within them, of three pixels to a unit and at most 8190 across |
 
 For a paper, take the theme `"paper"` and the size it will have in print. One unit is 0.75 points, so a column of 88 mm is
 333 units wide:

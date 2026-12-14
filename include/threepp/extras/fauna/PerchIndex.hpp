@@ -54,6 +54,11 @@
 //     copy of itself at the origin of the field. Reject it with the `filter`
 //     predicate, or bake a proxy; there is no in-tree way to enumerate instance
 //     transforms cheaply enough to be worth doing implicitly.
+//   · The spot table is filled first come, first served, in traversal order, up
+//     to `maxPerches`. A 100 m ground probed at 1 m offers ten thousand spots:
+//     added before the rooftops it leaves them none, and gets spots on one side
+//     only. Add the ground last, or raise the cap.
+//   · An invisible mesh is baked like any other. Reject it with `filter`.
 //
 // Header-only, dependency-free beyond threepp core (+ threepp/utils/BVH.hpp,
 // which is public and compiled into the library but is NOT pulled in by
@@ -227,10 +232,10 @@ namespace threepp::fauna {
 
                 const auto* index = geometry->getIndex();
                 const auto* position = geometry->getAttribute<float>("position");
-                if (!index || !position) return;
+                if (!position) return;
 
-                const int triCount = index->count() / 3;
                 const int vertCount = position->count();
+                const int triCount = (index ? index->count() : vertCount) / 3;
                 if (triCount <= 0 || vertCount <= 0) return;
 
                 MeshEntry entry;
@@ -780,14 +785,16 @@ namespace threepp::fauna {
                 // bake into a stall.
                 auto* position = entry.geometry->getAttribute<float>("position");
                 const auto* index = entry.geometry->getIndex();
-                if (!position || !index) {
+                if (!position) {
                     ++meshCursor_;
                     triCursor_ = 0;
                     ++work;
                     continue;
                 }
 
-                const auto& indices = index->array();
+                // Without an index the vertices are the corners, three by three.
+                const unsigned int* indices = index ? index->array().data() : nullptr;
+                const auto corners = static_cast<std::size_t>(index ? index->array().size() : position->count());
                 const auto vertCount = static_cast<unsigned int>(entry.vertCount);
                 const bool emitCandidates = entry.triCount > params_.bvhMaxTriangles;
 
@@ -797,13 +804,13 @@ namespace threepp::fauna {
                     ++triCursor_;
                     ++sampleTriDone_;
 
-                    if (base + 2 >= indices.size()) {
+                    if (base + 2 >= corners) {
                         ++work;
                         continue;
                     }
-                    const unsigned int ia = indices[base];
-                    const unsigned int ib = indices[base + 1];
-                    const unsigned int ic = indices[base + 2];
+                    const unsigned int ia = indices ? indices[base] : static_cast<unsigned int>(base);
+                    const unsigned int ib = indices ? indices[base + 1] : static_cast<unsigned int>(base + 1);
+                    const unsigned int ic = indices ? indices[base + 2] : static_cast<unsigned int>(base + 2);
                     if (ia >= vertCount || ib >= vertCount || ic >= vertCount) {
                         ++work;
                         continue;

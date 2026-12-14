@@ -65,9 +65,9 @@ namespace threepp {
         // "scan every frame" default the examples use. Cleared by beginScan().
         [[nodiscard]] bool scanDue() const { return rateHz() <= 0.0 || scanDue_; }
 
-        // Re-seed the noise stream from rangeNoise.seed and forget the last
-        // scan time. Call after an episode reset so two episodes with the same
-        // seed produce the same noise.
+        // Re-seed the noise stream from rangeNoise.seed, forget the last scan
+        // time and re-arm the rate gate. Call after an episode reset so two
+        // episodes with the same seed scan at the same times with the same noise.
         //
         // Virtual because a sensor may not apply the noise itself: DepthSensor
         // on Vulkan pushes its model down into a path-traced back-end that owns
@@ -77,6 +77,8 @@ namespace threepp {
             rng_ = SplitMix64{rangeNoise.seed};
             seededWith_ = rangeNoise.seed;
             lastScanTime_ = 0.0;
+            scanDue_ = false;
+            resetTiming();
         }
 
     protected:

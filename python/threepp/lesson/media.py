@@ -4,30 +4,16 @@ from __future__ import annotations
 
 import os
 import shutil
-import struct
 import subprocess
 import wave
-import zlib
+from fractions import Fraction
 
 import numpy as np
 
+from ..capture import write_png
+
 __all__ = ["write_png", "shrink", "ffmpeg_exe", "rawvideo_args", "FramePipe", "Film", "write_srt", "write_wav",
            "read_wav"]
-
-
-def write_png(path, rgb):
-    """Write an (H, W, 3) uint8 array as a PNG with only the standard library."""
-    rgb = np.ascontiguousarray(rgb, np.uint8)
-    h, w = rgb.shape[:2]
-    raw = b"".join(b"\x00" + rgb[y].tobytes() for y in range(h))   # filter type 0 per row
-
-    def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-    with open(path, "wb") as f:
-        f.write(b"\x89PNG\r\n\x1a\n")
-        f.write(chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)))
-        f.write(chunk(b"IDAT", zlib.compress(raw, 6)))
-        f.write(chunk(b"IEND", b""))
 
 
 def shrink(rgb, factor):
@@ -77,6 +63,9 @@ class FramePipe:
         self._from = self._edit = None       # grab(): the renderer that still has a frame of ours, and its edit
 
     def write(self, rgb):
+        rgb = np.asarray(rgb)
+        if rgb.dtype.kind == "f":
+            raise ValueError(f"a frame is uint8, 0 to 255, not {rgb.dtype}")
         self.p.stdin.write(np.ascontiguousarray(rgb, np.uint8))   # the array's own buffer, no copy
         self.n += 1
 
@@ -145,47 +134,84 @@ class Film(FramePipe):
                 film.grab(renderer)
 
     Written to <path>.part.mp4 and renamed by `close()`; as a context manager, closed when the block ends and aborted (the part file
-    removed) when it raises. `audio`: a sound file muxed in as AAC, starting `audio_offset` seconds
-    into it. `audio_delay`: seconds of silence before it starts (a voice that comes in after the
+    removed) when it raises. `width` and `height` are even, as H.264's halved colour asks for, and every
+    frame is of that size. `audio`: a sound file muxed in as AAC, starting `audio_offset` seconds
+    into it; the film is as long as its frames, whether the sound is shorter or longer. `audio_delay`:
+    seconds of silence before it starts (a voice that comes in after the
     picture); the silence is part of the track, so every player keeps it (a start offset on the
     stream is ignored by some)."""
 
     def __init__(self, path, width, height, fps=60, crf=16, preset="slow", threads=0, audio=None, audio_offset=0.0,
                  audio_delay=0.0):
+        if width % 2 or height % 2:
+            raise ValueError(f"Film: the width and height must be even, not {width}x{height}")
         exe = ffmpeg_exe()
         if exe is None:
             raise RuntimeError('Film needs ffmpeg: pip install imageio-ffmpeg (or "threepp[lesson]"), or put an '
                                "ffmpeg executable on PATH")
-        self.path = path
-        self.tmp = path + ".part.mp4"
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        self.path = os.fspath(path)
+        self.tmp = self.path + ".part.mp4"
+        self._cut = self.path + ".cut.mp4"
+        self.size = (width, height)
+        self._fps = None                     # with a sound, to end it with the picture
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         cmd = rawvideo_args(exe, width, height, fps)
         if audio:
-            cmd += ["-ss", f"{audio_offset:.3f}", "-i", audio, "-map", "0:v", "-map", "1:a"]
+            cmd += ["-ss", f"{audio_offset:.3f}", "-i", os.fspath(audio), "-map", "0:v", "-map", "1:a"]
             if audio_delay > 0:
                 cmd += ["-af", f"adelay={int(round(audio_delay * 1000))}:all=1"]
-            cmd += ["-c:a", "aac", "-b:a", "192k", "-shortest"]
-        cmd += ["-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-pix_fmt", "yuv420p",
+            cmd += ["-c:a", "aac", "-b:a", "192k"]
+            self._fps = Fraction(str(fps))
+        # ffmpeg before 7 converts with the BT.601 matrix whatever -colorspace says: that only writes the tag
+        cmd += ["-vf", "scale=out_color_matrix=bt709:out_range=tv",
+                "-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-pix_fmt", "yuv420p",
                 "-profile:v", "high", "-movflags", "+faststart", "-color_primaries", "bt709",
                 "-color_trc", "bt709", "-colorspace", "bt709"]
         if threads:
             cmd += ["-threads", str(threads)]
         super().__init__(cmd + [self.tmp])
 
+    def write(self, rgb):
+        rgb = np.asarray(rgb)
+        w, h = self.size
+        if rgb.shape != (h, w, 3):
+            got = f"{rgb.shape[1]}x{rgb.shape[0]}" if rgb.ndim == 3 and rgb.shape[2] == 3 else f"of shape {rgb.shape}"
+            raise ValueError(f"Film: the frame is {got}, the film takes {w}x{h}, shape {(h, w, 3)}")
+        super().write(rgb)
+
     def close(self):
-        rc = super().close()
+        try:
+            rc = super().close()
+        except BaseException:
+            self.abort()
+            raise
         if rc != 0:
+            self.abort()
             raise RuntimeError(f"ffmpeg exited {rc}")
+        if self._fps and self.n:
+            self._end_with_the_picture()
         os.replace(self.tmp, self.path)
         return self.path
+
+    def _end_with_the_picture(self):
+        """Cut the sound where the frames end. Every frame is on disk by now, so a failure keeps the part file."""
+        # (ffmpeg's -shortest would end the film with a shorter sound, and lose the frames after it)
+        try:
+            subprocess.run([self.cmd[0], "-y", "-loglevel", "error", "-i", self.tmp, "-map", "0", "-c", "copy",
+                            "-t", f"{float(self.n / self._fps):.6f}", "-movflags", "+faststart",
+                            self._cut], stdin=subprocess.DEVNULL, check=True)
+            os.replace(self._cut, self.tmp)
+        except (OSError, subprocess.CalledProcessError) as e:
+            raise RuntimeError(f"Film: the sound could not be cut to the picture; the whole film is in {self.tmp}") from e
 
     def abort(self):
         """Stop ffmpeg and remove the part file: a failed loop leaves no film behind."""
         super().abort()
-        try:
-            os.remove(self.tmp)
-        except OSError:
-            pass
+        for p in (self.tmp, self._cut):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
 
 
 def write_srt(path, captions):
@@ -209,6 +235,11 @@ def write_wav(path, samples, rate):
 
 
 def read_wav(path):
+    """(samples, rate) of a 16-bit WAV: float in [-1, 1], several channels mixed to one."""
     with wave.open(path, "rb") as w:
+        if w.getsampwidth() != 2:
+            raise ValueError(f"read_wav: {path} is {8 * w.getsampwidth()}-bit, only 16-bit is read here")
         data = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(np.float32) / 32767
+        if w.getnchannels() > 1:
+            data = data.reshape(-1, w.getnchannels()).mean(axis=1)
         return data, w.getframerate()

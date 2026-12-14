@@ -111,7 +111,7 @@ class Axes:
         
         dash is '-', '--', ':' or '-.'; fill the opacity of the area down to zero; marker 'o', 's', 'D', '^', 'v', '+', 'x', '*' or 'h'; step 'after', 'before' or 'middle'. values, one for each point, colour it by map.
         """
-    def line3(self, x: typing.Any = None, y: typing.Any = None, z: typing.Any = None, *, label: str = '', color: typing.Any = None, width: typing.SupportsFloat | typing.SupportsIndex = 3.0, values: typing.Any = None, map: typing.Any = None, range: typing.Any = None, color_label: str = '', shadow: bool = True) -> Series3:
+    def line3(self, x: typing.Any = None, y: typing.Any = None, z: typing.Any = None, *, label: str = '', color: typing.Any = None, width: typing.SupportsFloat | typing.SupportsIndex = 3.0, values: typing.Any = None, map: typing.Any = None, range: typing.Any = None, color_label: str = '', shadow: bool = True, opacity: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> Series3:
         """
         A line through space, or nothing yet to add(x, y, z) to: a trajectory, with its shadow on the floor.
         """
@@ -153,7 +153,7 @@ class Axes:
         """
         Points. sizes makes each one's area follow a number, values its colour; trend draws the least-squares line.
         """
-    def scatter3(self, x: typing.Any = None, y: typing.Any = None, z: typing.Any = None, *, label: str = '', color: typing.Any = None, size: typing.SupportsFloat | typing.SupportsIndex = 9.0, sizes: typing.Any = None, values: typing.Any = None, map: typing.Any = None, range: typing.Any = None, color_label: str = '', drop: bool = False) -> Series3:
+    def scatter3(self, x: typing.Any = None, y: typing.Any = None, z: typing.Any = None, *, label: str = '', color: typing.Any = None, size: typing.SupportsFloat | typing.SupportsIndex = 9.0, sizes: typing.Any = None, values: typing.Any = None, map: typing.Any = None, range: typing.Any = None, color_label: str = '', drop: bool = False, opacity: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> Series3:
         """
         Balls in space, or nothing yet to add(x, y, z) to; drop hangs each on a line from the floor.
         """

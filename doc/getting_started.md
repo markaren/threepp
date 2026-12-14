@@ -124,8 +124,9 @@ Almost every `threepp` program is these five things wired together:
   `VulkanRenderer` implement it. Everything a portable program needs — `render`, `setSize`,
   `setClearColor`, `shadowMap()`, `toneMapping`, `setRenderTarget`, `readRGBPixels` — lives on
   the base.
-- **`Scene`** is just an `Object3D` with three extra fields: `background` (color, texture or
-  cube texture), `environment` (an image-based lighting map), and `fog`.
+- **`Scene`** is an `Object3D` that also holds what applies to the whole picture: `background`
+  (color, texture or cube texture), `environment` (an image-based lighting map), the intensity and
+  rotation of both, `fog`, `wind` and `overrideMaterial`.
 - **`Camera`** is an `Object3D` too, which is why you position it with `camera.position` and
   aim it with `camera.lookAt(...)`. `PerspectiveCamera` and `OrthographicCamera` add the
   projection.
@@ -211,15 +212,20 @@ if (auto* m = node.materialAs<MeshStandardMaterial>()) m->roughness = 0.4f;
 
 ### Matrix updates
 
-Reading a world position **after** you changed a transform but **before** the renderer ran needs
+Reading `matrixWorld` **after** you changed a transform but **before** the renderer ran needs
 an explicit update:
 
 ```cpp
 obj->position.set(1, 2, 3);
 obj->updateMatrixWorld();          // this node and descendants
-Vector3 world;
-obj->getWorldPosition(world);
+Vector3 tip{0, 1, 0};
+tip.applyMatrix4(*obj->matrixWorld);
 ```
+
+It does not update the parents. If one of those moved, call it on the topmost one, or use
+`obj->updateWorldMatrix(true, true)`. `getWorldPosition`, `getWorldQuaternion`, `getWorldScale`,
+`getWorldDirection`, `localToWorld` and `worldToLocal` bring the node and its parents up to date
+themselves, so they need no call.
 
 `Scene::autoUpdate` (default `true`) is what makes the renderer call `updateMatrixWorld()` for
 you each frame. Setting `matrixAutoUpdate = false` on a node means *you* own its `matrix` — the
@@ -343,7 +349,7 @@ Materials are a family, ordered by cost and realism:
 | Material | Lighting | Use for |
 |---|---|---|
 | `MeshBasicMaterial` | none (unlit) | Flat color, debug, UI, emissive-looking things |
-| `MeshLambertMaterial` | per-vertex diffuse | Cheap matte surfaces |
+| `MeshLambertMaterial` | per-pixel diffuse | Cheap matte surfaces |
 | `MeshPhongMaterial` | per-pixel + specular | The cheap "shiny" classic |
 | `MeshStandardMaterial` | physically based (metalness/roughness) | **The default choice.** Correct under environment maps. |
 | `MeshPhysicalMaterial` | PBR + clearcoat, transmission, sheen | Glass, car paint, fabric |
@@ -814,6 +820,8 @@ configure the API on the canvas.
 Render into a texture instead of the window:
 
 ```cpp
+#include "threepp/renderers/RenderTarget.hpp"
+
 RenderTarget target(512, 512, {});   // GLRenderTarget is a back-compat alias for this
 renderer.setRenderTarget(&target);
 renderer.render(scene, camera);
@@ -851,12 +859,13 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
 - `extras/geometry/` — `DistanceField`: how far the nearest surface is from anywhere and which way,
   for meshes of any shape and for points. `SurfaceSet` gives the same answer exactly.
 - `helpers/` sensors — `LidarSensor`, `PathTracedLidarSensor`, `DepthSensor`, `CameraSensor`,
-  `EventCameraSensor` and `SonarSensor` (Vulkan): ray-traced range, depth, image and event data
-  for perception work. `extras/sensors/` adds IMU, joint encoder, contact, force/torque and
-  vision sensors.
+  `EventCameraSensor`, and on Vulkan `SonarSensor`, `ImagingSonar` and `MarineRadar`: ray-traced
+  range, depth, image, event, sonar and radar data for perception work. `extras/sensors/` adds
+  IMU, joint encoder, contact, force/torque and vision sensors.
 - `loaders/URDFLoader` + `objects/Robot` — robot descriptions with articulated joints.
 - `extras/uav/` — `DownwashEffect`, the brownout dust a drone's rotors raise from the ground
   (Vulkan).
+- `extras/cloth/` — `ClothMesh`: flags, banners, sails and curtains, simulated on the CPU.
 
 **World building**
 - `extras/terrain/` — `TerrainGenerator`, quadtree-LOD `TileTerrain`, splat maps, and real-world
@@ -906,7 +915,7 @@ and `extras/environments/RoomEnvironment`.
 | Edited vertex data ignored | Attribute needs `needsUpdate()`. |
 | Z-fighting in a large scene | `nearPlane` far too small. |
 | Transparent objects sort wrong | Inherent to sorted alpha; use `renderOrder`, or `depthWrite = false`, or `alphaTest`. |
-| `getWorldPosition` returns stale values | Call `updateMatrixWorld()` after moving the node, before reading. |
+| `matrixWorld` holds the old transform | Call `updateMatrixWorld()` after moving the node, before reading it. |
 | Animation frozen | `mixer.update(dt)` not called each frame. |
 | Stack-object listener crashes | `addMouseListener`/`addKeyListener` are non-owning; the listener must stay alive while registered. Use the owning `onKeyPressed(lambda)` style to avoid the issue. |
 

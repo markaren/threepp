@@ -27,10 +27,11 @@ namespace {
     // Decimals that tell v from v + step.
     int decimalsFor(double step) {
         if (!(step > 0) || !std::isfinite(step)) return 0;
-        int d = 0;
+        int d = std::max(0, static_cast<int>(std::ceil(-std::log10(step) - 1.0e-9)));
         // 2.5 takes one more than 2.
-        while (d < 12 && std::abs(step * std::pow(10., d) - std::round(step * std::pow(10., d))) > 1.0e-6 * std::max(1.0, step * std::pow(10., d))) ++d;
-        return d;
+        const double first = step * std::pow(10., d);
+        if (std::abs(first - std::round(first)) > 1.0e-6 * first) ++d;
+        return std::min(d, 16);
     }
 
     std::string signedText(double v, const std::string& digits) {
@@ -144,6 +145,19 @@ std::string threepp::plot::formatValue(double v) {
     return signedText(v, separated(digits));
 }
 
+std::vector<std::string> threepp::plot::formatValues(const std::vector<double>& values) {
+    std::vector<std::string> out;
+    for (const double v : values) out.push_back(formatValue(v));
+    double gap = kInf;
+    for (size_t i = 0; i + 1 < values.size(); ++i) gap = std::min(gap, values[i + 1] - values[i]);
+    if (!(gap > 0) || std::adjacent_find(out.begin(), out.end()) == out.end()) return out;
+    // Each to a hundredth of what is between the nearest two.
+    double step = 1;
+    for (int d = 0; d < 16 && std::any_of(values.begin(), values.end(), [&](double v) { return std::abs(v - std::round(v / step) * step) > 0.01 * gap; }); ++d) step /= 10;
+    for (size_t i = 0; i < values.size(); ++i) out[i] = formatNumber(values[i], step);
+    return out;
+}
+
 std::string threepp::plot::formatWith(const std::string& format, double v) {
 
     // One conversion of a double, and nothing else that printf would take.
@@ -233,6 +247,7 @@ Ticks threepp::plot::logTicks(double lo, double hi, double most) {
 
     Ticks out;
     const double a = std::min(lo, hi), b = std::max(lo, hi);
+    if (!(a > 0 && b > a && std::isfinite(b))) return out;
     const double decades = std::log10(b / a);
     if (decades < 1.2) {// too few powers of ten to go by
         out = linearTicks(a, b, most);

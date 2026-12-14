@@ -18,7 +18,7 @@ namespace threepp {
             float thetaStart;
             float thetaLength;
 
-            explicit Params(float radius = 1, unsigned int segments = 16, float thetaStart = 0, float thetaLength = math::PI)
+            explicit Params(float radius = 1, unsigned int segments = 16, float thetaStart = 0, float thetaLength = math::TWO_PI)
                 : radius(radius), segments(segments), thetaStart(thetaStart), thetaLength(thetaLength) {}
         };
 

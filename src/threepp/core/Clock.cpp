@@ -9,16 +9,17 @@ using namespace threepp;
 struct Clock::Impl {
 
     Clock& scope;
-    std::chrono::time_point<std::chrono::system_clock> startTime_;
-    std::chrono::time_point<std::chrono::system_clock> oldTime_;
+    std::chrono::time_point<std::chrono::steady_clock> oldTime_;
+    // What elapsedTime is rounded from: a float sum of frame times runs fast
+    // after hours, and stops once a frame is less than half its last digit.
+    double elapsed_ = 0;
 
     explicit Impl(Clock& scope): scope(scope) {}
 
     void start() {
 
-        startTime_ = std::chrono::system_clock::now();
-
-        oldTime_ = startTime_;
+        oldTime_ = std::chrono::steady_clock::now();
+        elapsed_ = 0;
         scope.elapsedTime = 0;
         scope.running = true;
     }
@@ -38,7 +39,7 @@ struct Clock::Impl {
 
     float getDelta() {
 
-        float diff = 0;
+        double diff = 0;
 
         if (scope.autoStart && !scope.running) {
 
@@ -48,15 +49,19 @@ struct Clock::Impl {
 
         if (scope.running) {
 
-            const auto newTime = std::chrono::system_clock::now();
+            const auto newTime = std::chrono::steady_clock::now();
 
-            diff = std::chrono::duration_cast<std::chrono::microseconds>(newTime - oldTime_).count() / 1000000.0f;
+            diff = std::chrono::duration<double>(newTime - oldTime_).count();
             oldTime_ = newTime;
 
-            scope.elapsedTime += diff;
+            // elapsedTime is public: one set from outside is counted on from.
+            if (static_cast<float>(elapsed_) != scope.elapsedTime) elapsed_ = scope.elapsedTime;
+
+            elapsed_ += diff;
+            scope.elapsedTime = static_cast<float>(elapsed_);
         }
 
-        return diff;
+        return static_cast<float>(diff);
     }
 };
 

@@ -151,7 +151,7 @@ namespace threepp {
         /// Re-arm: clear the buffer and re-seed the noise from the current configs.
         void reset() {
             forceNoiseState_.reset(forceNoise);
-            torqueNoiseState_.reset(torqueNoise);
+            torqueNoiseState_.reset(torqueNoise, secondChannelSeed(forceNoise, torqueNoise));
             ring_.clear();
             breakSampled_ = false;
             resetTiming();

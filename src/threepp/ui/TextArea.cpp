@@ -94,6 +94,7 @@ TextArea::TextArea(std::string text, std::string placeholder): TextInput("textar
 TextArea& TextArea::setCode(bool code) {
     code_ = code;
     setClass("ui-code", code);
+    rows_.clear();
     laidOutWidth_ = -1.f;
     markForLayout();
     return *this;

@@ -8,6 +8,8 @@
 #include "threepp/renderers/Renderer.hpp"
 #include "threepp/ui/FontFace.hpp"
 #include "threepp/ui/Menu.hpp"
+#include "threepp/utils/Log.hpp"
+#include "threepp/utils/NumberText.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +18,8 @@ using namespace threepp;
 using namespace threepp::ui;
 
 namespace {
+
+    constinit log::Category kLog{"ui"};
 
     constexpr double kDoubleClick = 0.35;// seconds
     constexpr float kTooltipDelay = 0.5f;
@@ -27,6 +31,13 @@ namespace {
             if (element == ancestor) return true;
         }
         return false;
+    }
+
+    bool shown(const Element* element) {
+        for (; element; element = element->parent()) {
+            if (!element->visible() || element->style().layout.display == Display::None) return false;
+        }
+        return true;
     }
 
     PeripheralsEventSource::CursorShape shapeOf(Cursor cursor) {
@@ -43,7 +54,7 @@ namespace {
         }
     }
 
-    std::string px(float v) { return std::to_string(v) + "px"; }
+    std::string px(float v) { return utils::writeNumber(v) + "px"; }
 
 }// namespace
 
@@ -69,6 +80,7 @@ Document::~Document() {
         window_->removeInputLayer(*this);
         if (cursor_ != Cursor::Default) window_->setCursorShape(shapeOf(Cursor::Default));
     }
+    if (const auto e = focused_.lock()) e->setFlag(Element::Focused | Element::FocusVisible, false);
     root_->attach(nullptr);
 }
 
@@ -100,10 +112,20 @@ void Document::addFont(const std::string& family, const Font& regular, const Fon
 }
 
 const FontFace& Document::face(const std::string& family, bool bold) const {
-    const auto it = families_.find(family);
-    if (it == families_.end() && family == "monospace") return *FontFace::defaultMono();
-    const Family& f = it != families_.end() ? it->second : defaultFamily_;
-    return bold ? *f.bold : *f.regular;
+    const auto of = [bold](const Family& f) -> const FontFace& { return bold ? *f.bold : *f.regular; };
+    for (std::string_view rest = family; !rest.empty();) {
+        std::string_view name = rest.substr(0, rest.find(','));
+        rest.remove_prefix(std::min(name.size() + 1, rest.size()));
+        while (name.starts_with(' ')) name.remove_prefix(1);
+        if (const auto it = families_.find(name); it != families_.end()) return of(it->second);
+        if (name == "monospace") return *FontFace::defaultMono();
+        if (name == "sans-serif" || name == "system-ui" || name == "Roboto") return of(defaultFamily_);
+    }
+    if (!family.empty() && !unknownFamilies_.contains(family)) {
+        unknownFamilies_.insert(family);
+        THREEPP_LOG(kLog, Warn) << "font-family: there is no '" << family << "', Document::addFont names one";
+    }
+    return of(defaultFamily_);
 }
 
 // ---- Every frame -------------------------------------------------------------------
@@ -165,29 +187,29 @@ const DrawList& Document::update(float dt) {
     root_->advance(dt);
     updateTooltip(dt);
     if (drag_) scrollWhileDragging(dt);
-    placePopups();
 
     const ComputedStyle initial;
-    root_->computeStyle(initial, false);
-
-    bool moved = false;
-    if (layoutDirty_) {
+    const auto layOut = [&] {
+        root_->computeStyle(initial, false);
+        if (!layoutDirty_) return false;
         layoutDirty_ = false;
         Layout(width_ / scale_, height_ / scale_, root_->style_.layout.fontSize).run(*root_);
         ++counting_.layouts;
-        paintDirty_ = moved = true;
-    }
-    if (popupsNew_) {
+        return paintDirty_ = true;
+    };
+    const auto layOutPopups = [&] {
+        if (popups_.empty() || popups_.back().measured) return;
         // Now that their size is known, they can keep clear of the edges.
-        popupsNew_ = false;
+        for (auto& p : popups_) p.measured = true;
         placePopups();
-        root_->computeStyle(initial, false);
-        if (layoutDirty_) {
-            layoutDirty_ = false;
-            Layout(width_ / scale_, height_ / scale_, root_->style_.layout.fontSize).run(*root_);
-            ++counting_.layouts;
-        }
-    }
+        layOut();
+    };
+
+    root_->computeStyle(initial, false);
+    dropGone();
+    placePopups();
+    bool moved = layOut();
+    layOutPopups();
     if (!anchors_.empty()) {
         placeAnchors();
         moved |= paintDirty_;
@@ -195,12 +217,8 @@ const DrawList& Document::update(float dt) {
     if (moved && pointerInside_) {
         // Something else may be under a pointer that has not moved.
         refreshHover();
-        root_->computeStyle(initial, false);
-        if (layoutDirty_) {
-            layoutDirty_ = false;
-            Layout(width_ / scale_, height_ / scale_, root_->style_.layout.fontSize).run(*root_);
-            ++counting_.layouts;
-        }
+        layOut();
+        layOutPopups();
     }
 
     if (paintDirty_) {
@@ -305,6 +323,30 @@ void Document::placeAnchors() {
     }
 }
 
+// Elements that were taken out or hidden some other way than by the document, and not
+// put back since: there is nothing to type in, to finish or to answer any more.
+void Document::dropGone() {
+
+    const auto usable = [&](const Element& e) { return e.document() == this && shown(&e) && !e.disabled(); };
+    if (const auto e = focused_.lock(); e && !usable(*e)) {
+        if (e->document() == this) focus(nullptr);
+        else {
+            focused_.reset();
+            if (!e->document() || e->document()->focused() != e.get()) e->setFlag(Element::Focused | Element::FocusVisible, false);
+        }
+    }
+    if (const auto e = editing_.lock(); e && !usable(*e)) endEditIn(*e);
+    for (size_t i = 0; i < popups_.size(); ++i) {
+        if (popups_[i].element->document() != this) closePopupsFrom(i);
+    }
+    while (true) {
+        const auto it = std::ranges::find_if(modals_, [&](const Modal& m) { return m.dialog->document() != this; });
+        if (it == modals_.end()) return;
+        const auto dialog = it->dialog;
+        closeDialog(*dialog);
+    }
+}
+
 // ---- Pointer --------------------------------------------------------------------------
 
 Element* Document::hit(Element& e, const Vector2& point, const Vector2& outer) const {
@@ -384,7 +426,7 @@ bool Document::wantsPointer() const {
     return buttons_ != 0 || (sceneButtons_ == 0 && !hovered_.empty());
 }
 
-bool Document::pointerMove(const Vector2& position) {
+bool Document::pointerMove(const Vector2& position, int mods) {
 
     const Vector2 delta{position.x - pointer_.x, position.y - pointer_.y};
     const bool moved = delta.x != 0.f || delta.y != 0.f;
@@ -408,6 +450,7 @@ bool Document::pointerMove(const Vector2& position) {
 
     InputEvent event{InputEvent::Type::PointerMove};
     event.delta = delta;
+    event.mods = mods;
     if (const auto e = pressed_.lock()) {
         if (buttons_ == 1 && std::abs(position.x - pressPoint_.x) + std::abs(position.y - pressPoint_.y) >= kDragStart) {
             for (Element* up = e.get(); up; up = up->parent()) {
@@ -423,6 +466,7 @@ bool Document::pointerMove(const Vector2& position) {
         return true;
     }
     Element* over = elementAt(position);
+    const auto keep = over ? over->shared_from_this() : nullptr;
     setHovered(over);
     if (over) dispatch(event, *over);
     return over != nullptr;
@@ -477,6 +521,7 @@ bool Document::pointerDown(int button, int mods) {
     }
     if (pressed_.lock()) return true;// a second button during a press
     pressed_ = target;
+    pressedWith_ = button;
     pressPoint_ = pointer_;
     if (target->disabled()) return true;
 
@@ -516,7 +561,7 @@ bool Document::pointerUp(int button, int mods) {
         return true;
     }
     const auto pressed = pressed_.lock();
-    if (buttons_ != 0) return true;
+    if (pressed && button != pressedWith_) return true;// another one meanwhile
     pressed_.reset();
     if (!pressed) return true;
 
@@ -527,7 +572,7 @@ bool Document::pointerUp(int button, int mods) {
     up.mods = mods;
     dispatch(up, *pressed);
 
-    Element* over = elementAt(pointer_);
+    Element* over = pointerInside_ ? elementAt(pointer_) : nullptr;
     if (button == 0) {
         // The click is on what both the press and the release were on.
         Element* clicked = over;
@@ -567,8 +612,10 @@ bool Document::wheel(const Vector2& delta) {
     if (event.handled || event.stopped) return true;
 
     for (Element* e = keep.get(); e; e = e->parent()) {
-        if (e->style_.layout.overflow != Overflow::Scroll || e->maxScroll() <= 0.f) continue;
-        e->scrollTo(e->scrollTarget_ - delta.y * kWheelStep, true);
+        if (e->style_.layout.overflow != Overflow::Scroll) continue;
+        const float to = std::clamp(e->scrollTarget_ - delta.y * kWheelStep, 0.f, e->maxScroll());
+        if (to == e->scrollTarget_) continue;// at its end: what it is in goes on
+        e->scrollTo(to, true);
         break;
     }
     return true;// the scene behind a panel does not zoom, scrolled or not
@@ -584,6 +631,7 @@ bool Document::wantsKeyboard() const {
 void Document::focus(Element* element, bool byKeyboard) {
 
     if (element && (!element->focusable() || element->disabled() || element->document() != this)) element = nullptr;
+    const auto keep = element ? element->shared_from_this() : nullptr;
     const auto before = focused_.lock();
     if (element && element->usesKeys()) byKeyboard = true;
     if (before.get() == element) {
@@ -592,13 +640,19 @@ void Document::focus(Element* element, bool byKeyboard) {
     }
     if (element) focused_ = element->weak_from_this();
     else focused_.reset();
-    if (before) {
+    // (Focused: not one that is only about to get the focus, when its Blur handler asks for another)
+    if (before && before->is(Element::Focused)) {
         before->setFlag(Element::Focused | Element::FocusVisible, false);
         InputEvent event{InputEvent::Type::Blur};
         dispatch(event, *before);
+        // Who heard of it may have given the focus to another, or taken the element out.
+        if (focused_.lock() != keep) return;
+        if (element && element->document() != this) {
+            focused_.reset();
+            return;
+        }
     }
     if (element) {
-        const auto keep = element->shared_from_this();
         element->setFlag(Element::Focused, true);
         element->setFlag(Element::FocusVisible, byKeyboard);
         element->scrollIntoView();
@@ -688,7 +742,6 @@ void Document::openPopup(std::shared_ptr<Element> popup, Element& owner, PopupSi
     popup->onTop_ = true;
     root_->append(popup);
     popups_.push_back({std::move(popup), owner.weak_from_this(), true, side, {}});
-    popupsNew_ = true;
     placePopups();
 }
 
@@ -698,7 +751,6 @@ void Document::openPopup(std::shared_ptr<Element> popup, const Vector2& at) {
     popup->onTop_ = true;
     root_->append(popup);
     popups_.push_back({std::move(popup), {}, false, PopupSide::Below, at});
-    popupsNew_ = true;
     placePopups();
 }
 
@@ -741,15 +793,17 @@ void Document::placePopups() {
         const auto& p = popups_[i];
         Element& e = *p.element;
         const Size own{e.box_.w, e.box_.h};
+        // Measured at the left edge, where it is not narrowed by what is left of the room.
+        const auto setLeft = [&](float x) { e.setStyle("left", px(p.measured ? x : 0.f)); };
         if (!p.owned) {
             const bool fits = p.at.y + own.h <= view.h;
-            e.setStyle("left", px(std::clamp(p.at.x, 0.f, std::max(0.f, view.w - own.w))));
+            setLeft(std::clamp(p.at.x, 0.f, std::max(0.f, view.w - own.w)));
             e.setStyle("top", px(fits ? p.at.y : std::max(0.f, p.at.y - own.h)));
             e.setStyle("max-height", px(std::max(40.f, view.h - 8.f)));
             continue;
         }
         const auto owner = p.owner.lock();
-        if (!owner || owner->document() != this) {
+        if (!owner || owner->document() != this || !shown(owner.get())) {
             closePopupsFrom(i);
             return;
         }
@@ -758,14 +812,14 @@ void Document::placePopups() {
             // Beside all of the menu that its owner is in.
             const Rect edge = i > 0 ? popups_[i - 1].element->bounds() : at;
             const bool right = edge.right() + own.w - 2.f <= view.w || edge.x < own.w;
-            e.setStyle("left", px(right ? edge.right() - 2.f : edge.x - own.w + 2.f));
+            setLeft(right ? edge.right() - 2.f : edge.x - own.w + 2.f);
             e.setStyle("top", px(std::clamp(at.y - 5.f, 0.f, std::max(0.f, view.h - own.h))));
             e.setStyle("max-height", px(std::max(40.f, view.h - 8.f)));
             continue;
         }
         const float under = view.h - at.bottom(), above = at.y;
         const bool below = under >= std::min(220.f, above);
-        e.setStyle("left", px(std::clamp(at.x, 0.f, std::max(0.f, view.w - std::max(at.w, own.w)))));
+        setLeft(std::clamp(at.x, 0.f, std::max(0.f, view.w - std::max(at.w, own.w))));
         e.setStyle("min-width", px(at.w));
         e.setStyle("top", below ? px(at.bottom() + 4.f) : "");
         e.setStyle("bottom", below ? "" : px(view.h - at.y + 4.f));
@@ -794,6 +848,8 @@ Dialog& Document::openDialog(const std::string& title) {
 }
 
 void Document::openDialog(const std::shared_ptr<Dialog>& dialog) {
+
+    if (std::ranges::any_of(modals_, [&](const Modal& m) { return m.dialog == dialog; })) return;
 
     closePopup();
     cancelDrag();
@@ -975,20 +1031,27 @@ Vector2 Document::fromWindow(const Vector2& position) const {
             position.y / static_cast<float>(size.height()) * height_ / scale_};
 }
 
-bool Document::onMouseDown(int button, const Vector2& pos) {
-    pointerMove(fromWindow(pos));
+int Document::heldMods() const {
     int mods = 0;
     if (window_->isKeyDown(Key::LEFT_SHIFT)) mods |= InputEvent::Shift;
     if (window_->isKeyDown(Key::LEFT_CONTROL)) mods |= InputEvent::Control;
+    if (window_->isKeyDown(Key::LEFT_ALT)) mods |= InputEvent::Alt;
+    return mods;
+}
+
+bool Document::onMouseDown(int button, const Vector2& pos) {
+    const int mods = heldMods();
+    pointerMove(fromWindow(pos), mods);
     return pointerDown(button, mods);
 }
 
 bool Document::onMouseUp(int button, const Vector2& pos) {
-    pointerMove(fromWindow(pos));
-    return pointerUp(button);
+    const int mods = heldMods();
+    pointerMove(fromWindow(pos), mods);
+    return pointerUp(button, mods);
 }
 
-bool Document::onMouseMove(const Vector2& pos) { return pointerMove(fromWindow(pos)); }
+bool Document::onMouseMove(const Vector2& pos) { return pointerMove(fromWindow(pos), heldMods()); }
 
 bool Document::onMouseWheel(const Vector2& delta) { return wheel(delta); }
 

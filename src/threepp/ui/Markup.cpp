@@ -7,6 +7,7 @@
 #include "threepp/ui/Document.hpp"
 #include "threepp/ui/Widgets.hpp"
 #include "threepp/utils/Log.hpp"
+#include "threepp/utils/NumberText.hpp"
 #include "threepp/utils/StringUtils.hpp"
 
 #include <cctype>
@@ -22,7 +23,8 @@ namespace {
 
     using Attributes = std::map<std::string, std::string>;
 
-    bool isSpace(char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; }
+    // std::isspace goes by the locale, where a byte of a UTF-8 letter may be a space.
+    bool isSpace(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
 
     bool isName(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_'; }
 
@@ -75,7 +77,12 @@ namespace {
 
     float number(const Attributes& a, const std::string& name, float otherwise) {
         const auto it = a.find(name);
-        return it == a.end() ? otherwise : std::strtof(it->second.c_str(), nullptr);
+        if (it == a.end()) return otherwise;
+        std::string_view text = it->second;
+        while (!text.empty() && isSpace(text.front())) text.remove_prefix(1);
+        float v = 0.f;
+        utils::readNumber(text, v);
+        return v;
     }
 
     std::string text(const Attributes& a, const std::string& name, const std::string& otherwise = "") {
@@ -157,7 +164,7 @@ namespace {
                 const size_t from = words.front() == ' ' ? 1 : 0;
                 const std::string trimmed = words.substr(from, words.size() - from - (words.size() > from && words.back() == ' ' ? 1 : 0));
                 if (trimmed.empty()) return;
-                if (last && !elements) parent.setText(trimmed);
+                if (last && !elements && into == &parent) parent.setText(trimmed);
                 else into->add<Label>(trimmed);
             };
 

@@ -31,6 +31,11 @@ def contact_sheet(thumbs, cols=6):
     return sheet
 
 
+def _sheet_times(film_duration, every):
+    """Every `every` s from 0.5 s; the middle of a film shorter than that."""
+    return [float(t) for t in np.arange(0.5, film_duration, every)] or [0.5 * film_duration]
+
+
 def write_gate(out, name, captions, clips, narr, tm, duration, film_duration, frame, W, every):
     """`--gate DIR`: what a refactor of the toolkit must leave alone, from one setup().
     <name>.srt, the captions on the film clock (as --srt writes them); <name>.voice.json,
@@ -54,7 +59,7 @@ def write_gate(out, name, captions, clips, narr, tm, duration, film_duration, fr
         json.dump(record, fh, indent=1, ensure_ascii=False, default=repr)
 
     f = max(1, W // 480)
-    jobs = [(float(t), "sheet", k) for k, t in enumerate(np.arange(0.5, film_duration, every))]
+    jobs = [(t, "sheet", k) for k, t in enumerate(_sheet_times(film_duration, every))]
     jobs += [(0.5 * (tm.film(a) + tm.film(b)), "still", k) for k, (a, b, *_) in enumerate(captions)]
     thumbs = {}
     t0 = time.time()
@@ -176,7 +181,7 @@ def run(name, duration, setup, fps=60, speech=None, warn=None, argv=None):
         return
     if args.sheet:
         f = max(1, W // 480)
-        thumbs = [shrink(frame(float(t)), f) for t in np.arange(0.5, film_duration, args.every)]
+        thumbs = [shrink(frame(t), f) for t in _sheet_times(film_duration, args.every)]
         p = os.path.join(args.outdir, f"{name}_sheet.png")
         write_png(p, contact_sheet(thumbs))
         print("saved", p, f"({len(thumbs)} frames, every {args.every} s from 0.5 s, row-major)")
@@ -185,9 +190,11 @@ def run(name, duration, setup, fps=60, speech=None, warn=None, argv=None):
     audio = None
     if clips is not None:
         track = np.zeros(int(math.ceil(film_duration * Narration.RATE)) + 1, np.float32)
-        for (a, *_), c in zip(captions, clips):
+        for (a, _, txt, *_), c in zip(captions, clips):
             i0 = int(round((tm.film(a) + VOICE_LEAD) * Narration.RATE))
-            n = min(len(c), len(track) - i0)
+            n = max(0, min(len(c), len(track) - i0))
+            if n < len(c):
+                print(f"[voice] the film ends before this line has been said: {txt!r}")
             track[i0:i0 + n] += c[:n]
         audio = os.path.join(args.outdir, f"{name}.voice.wav")
         write_wav(audio, track, Narration.RATE)

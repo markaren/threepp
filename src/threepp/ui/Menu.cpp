@@ -326,8 +326,8 @@ void Dialog::close() {
 void Dialog::update(float dt) {
 
     Panel::update(dt);
-    if (seen_ || !document()) return;
-    seen_ = true;
+    if (!document() || seenIn_.lock().get() == parent()) return;
+    seenIn_ = parent()->weak_from_this();
     // The keyboard goes to what there is to type in, else to the answer that is
     // the likely one.
     Element *types = nullptr, *any = nullptr;

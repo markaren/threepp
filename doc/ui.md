@@ -52,6 +52,8 @@ def animate():
 canvas.animate(animate)
 ```
 
+An attribute that holds an int gets ints for whole numbers.
+
 What the pointer does over the interface stays there. `OrbitControls` and your own listeners on
 the canvas do not hear of it, nor of the keys while a text field is being typed in, and a drag that
 began on the scene goes on undisturbed when it crosses a panel.
@@ -161,7 +163,7 @@ inspector.onEdit([&] { before = stateOf(object); },        // nothing has been w
 Text fields have undo of their own while they are being typed in, and Escape takes back what was typed.
 
 A number is dragged sideways (with Shift ten times as fast, with Alt a tenth), clicked to type it, or stepped with the arrow
-keys. `panel.vector("Position", mesh->position)` is three of them.
+keys. One typed beyond its range becomes the end of it. `panel.vector("Position", mesh->position)` is three of them.
 
 ## Menus and dialogs
 
@@ -317,22 +319,33 @@ ui.find<ui::Slider>("gain")->bind(gain);
   (`a > b`) and lists (`a, b`). Specificity and order decide as in CSS.
 - **Variables**: `--name: value` on any rule, inherited, read with `var(--name)` or
   `var(--name, fallback)`.
+- Rules that begin with `@` are left out, with all that is in them.
 - **Units**: `px` (or none), `%`, `em`, `rem`, `vw`, `vh`, `auto`.
-- **Colours**: `#rgb` to `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, `transparent`, the common names.
+- **Colours**: `#rgb` to `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, `transparent`, `currentColor`, the names of CSS.
 
 | | Properties |
 |---|---|
 | Layout | `display` (`block` `flex` `grid` `none`), `flex-direction`, `flex-wrap`, `justify-content`, `align-items`, `align-self`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `gap`, `row-gap`, `column-gap`, `grid-template-columns`, `grid-column: span n` |
-| Box | `width`, `height`, `min-` and `max-` of both, `margin`, `padding`, `border`, `border-width`, `border-color` and each side of them, `position` (`absolute` or not), `top` `right` `bottom` `left` `inset`, `overflow` (`hidden`; `auto` scrolls up and down), `z-index` |
+| Box | `width`, `height`, `min-` and `max-` of both, `margin`, `padding`, `border`, `border-width`, `border-color` and each side of them (`border-left`, `border-left-color`), `position` (`absolute` or not), `top` `right` `bottom` `left` `inset`, `overflow` (`hidden`; `auto` scrolls up and down), `z-index` |
 | Text | `color`, `font-size`, `font-weight` (regular or bold), `font-family`, `line-height`, `letter-spacing`, `text-align`, `text-transform: uppercase`, `white-space: nowrap`, `text-overflow: ellipsis` |
-| Looks | `background` (a colour or a `linear-gradient` of two), `border-radius`, `box-shadow` (one), `opacity`, `translate`, `transition` (a time), `cursor`, `pointer-events` |
+| Looks | `background` (a colour or a `linear-gradient` of two, from one end to the other), `border-radius`, `box-shadow` (one), `opacity`, `translate`, `transition` (a time), `cursor`, `pointer-events` |
 
 A property or value it does not know is reported in the log, once.
 
 Where it differs from a browser:
 
 - Every size is a border-box size.
-- An absolutely placed element is placed in its parent, whatever the parent's `position`.
+- `display: block` is a flex column: `gap`, `align-items` and `justify-content` work in it. An
+  element in it that has a height of its own, or hides or scrolls what is too much, shrinks when the
+  block is given less height than it needs, unless it has `flex-shrink: 0` or the block scrolls. Between auto margins an element has the size of its content, or its `max-width`.
+- An absolutely placed element is placed in its parent, whatever the parent's `position`. It is drawn
+  in its turn among the parent's children, unless a `z-index` lifts it, and stays where it is when
+  the parent is scrolled.
+- A border without a colour has the colour of the text.
+- Only a row wraps: `flex-wrap` does nothing in a column. Its lines share the height it has, as with
+  `align-content: stretch`.
+- `opacity` fades each thing in an element by itself, so one shows through another in front of it.
+- Of two stylesheets the one added later wins, whatever the specificity; within one it decides.
 - A box that only arranges others lets the pointer through to the scene. An element stops it when it
   can be seen or has a handler for it; `pointer-events: all` and `none` overrule that.
 - `transition` takes one time, for colours, opacity, shadow and `translate`.
@@ -356,7 +369,7 @@ as any other. The parts it is made of have classes that begin with `ui-`, `slide
 so a plain name is always yours. `primary`, `danger` and `flat` are there for a button, `muted` and `caption` for text.
 
 Text is Roboto. `ui.addFont("Inter", *FontLoader().load("Inter.ttf"))` names another for
-`font-family`.
+`font-family`, which takes the first of its list that there is: `font-family: Inter, monospace`.
 
 ## Labels that follow the scene
 
