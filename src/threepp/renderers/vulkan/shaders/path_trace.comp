@@ -476,8 +476,8 @@ bool murkSunDir(vec3 x, vec3 L, out vec3 Lw, out vec3 trSun) {
     return true;
 }
 
-// The braid of the sun under a moving sea: the deferred shade's crest proxy
-// (murkSunScatter, murkSunCaustic), with its constants. Walk from x up the
+// The braid of the sun under a moving sea where no photons bring it: a crest
+// proxy, in the medium the deferred shade's own (murkSunScatter). Walk from x up the
 // in-water sun direction Lw to the surface plane, take the FFT fine cascade's
 // height where that light came in, and shape it: in the medium the shafts'
 // form, which lets the mean rise with the crests (a shaft is light added), on

@@ -749,10 +749,9 @@ float specularOcclusion(float NdotV, float ao, float roughness) {
 }
 
 // FORWARD DECLARATION, and the include order is the whole reason for it. The
-// dapple (caustics on submerged SURFACES) belongs with the shafts' own crest
-// proxy in _60 — same constants, same refraction, one place documenting that it
-// is a proxy and not a focusing determinant — but the two direct-light loops it
-// has to multiply live in _20 (analyticDirectSplit, the denoised-shadow path)
+// sun's net of light on submerged SURFACES belongs with the shafts in _60 (the
+// same refraction, the same murk), but the two direct-light loops it has to
+// multiply live in _20 (analyticDirectSplit, the denoised-shadow path)
 // and _30 (shadeDiffuseDirect, the inline path). A prototype here is cheaper
 // than splitting the murk constants across three files to satisfy an ordering.
 // Returns EXACTLY 1.0 with no murk, no ocean, or a point above the surface.

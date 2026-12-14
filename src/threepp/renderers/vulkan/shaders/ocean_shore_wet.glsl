@@ -51,7 +51,9 @@ vec2 oceanShoreWet(uint64_t addr, vec3 p, float restY) {
     // The waves reach unevenly along a shore: the band's edge is scalloped.
     const float n = 0.65 * oceanWetNoise(p.xz / 2.3) + 0.35 * oceanWetNoise(p.xz / 0.6 + 17.0);
     const float t = top * (0.82 + 0.36 * n) + 0.04;
-    const float wet  = wgt * (1.0 - smoothstep(t - 0.05, t + 0.03, h));
+    // Soaked as far as the waves come now and again; above that it dries from
+    // the top down, so the band has no edge of its own.
+    const float wet  = wgt * (0.45 * (1.0 - smoothstep(0.30 * t, 0.62 * t, h)) + 0.55 * (1.0 - smoothstep(0.45 * t, t + 0.04, h)));
     // (graded over the whole band: a sharp level would cut every bump of the
     // ground out as an island of dry shine)
     const float film = wet * smoothstep(-0.08, 0.0, h) * (1.0 - smoothstep(0.0, 1.2 * t, h));

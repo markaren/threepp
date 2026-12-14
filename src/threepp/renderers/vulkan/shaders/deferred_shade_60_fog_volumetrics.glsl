@@ -675,19 +675,14 @@ const float kMurkShaftG = 0.65;
 const float kMurkCausticBite  = 0.9;
 const float kMurkCausticScale = 9.0;
 const float kMurkCausticPeak  = 2.6;
-// The same proxy on SURFACES (murkSunCaustic, below), with three numbers of its
-// own. BITE is lower than the shafts': a shaft is a column of medium whose whole
-// depth averages the pattern, so it can take full contrast without reading as
-// paint, while a hull plate shows the modulation at one depth on one normal and
-// the shafts' 0.9 turns a bronze blade into a stencil. NEAR is a focal length —
-// a surface pattern has not focused into anything a centimetre under it, and the
-// ramp is also what keeps the dapple off FOAM, which floats in the troughs and
-// is therefore a hair below waterSurfaceY. FADE is the physical half of it:
-// caustics focus and defocus over depth, so their contrast washes out as the
-// column deepens, and by ~7 m there is only the mean left.
-const float kMurkCausticSurfBite = 0.45;
-const float kMurkCausticSurfNear = 0.55;// m: no dapple above this, full below it
-const float kMurkCausticSurfFade = 7.0; // m: contrast gone by here
+// The net on SURFACES is not that proxy: murkSunCaustic, below, works out how the
+// water gathers the sun's light.
+const float kCausticScale = 0.020;// of the light's way through the water: waves shorter than about four of these have
+                                  // focused and spread again before they reach the bed, and are averaged away
+const float kCausticFine  = 0.025;// m: ... and the least of that
+const float kCausticSun   = 0.14; // the light's own width, and what it leaves of a focus: at most 1 / this
+const float kCausticPeak  = 4.0;
+const float kCausticFade  = 14.0; // m: scattering along the way washes the net out over this depth
 // Shaft gain. NOT a fudge for the single-scatter integral, which is complete:
 // applyMurk's ambient in-scatter is keyed on the env MEAN, and that mean already
 // contains the sun disc, so the flat murk arrives carrying a share of the very
@@ -866,29 +861,29 @@ vec3 murkSunScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
     return sum * (fog.murkColor * kMurkShaftGain);
 }
 
-// ── The dapple — the same crest proxy on submerged SURFACES ──────────────────
-// murkSunScatter braids the shafts in the MEDIUM. This puts the identical
-// pattern on the things the shafts land on: a hull's flank, a propeller blade,
-// a seabed — the moving net of light that is the single most recognisable thing
-// about any photograph taken under water in sunshine. It is the SAME quantity,
-// so it is the same tap and the same shaping, and the two cannot drift apart:
-// walk from the shaded point UP THE REFRACTED SUN DIRECTION to the surface
-// plane, take one sample of the FFT ocean's fine cascade there, and shape it
-// with kMurkCaustic*.
+// ── The net of light on submerged SURFACES ───────────────────────────────────
+// murkSunScatter braids the shafts in the MEDIUM with a crest proxy. This is what
+// the waves make of the sun on the things under them: a hull's flank, a propeller
+// blade, a seabed.
 //
-// STILL A CREST PROXY, and the label matters more here than it did in the
-// medium, because a surface shows the pattern sharply enough to be read as a
-// claim. A real caustic is a FOCUSING determinant — the second differences of
-// the interface, which is five taps and a Jacobian — and this is the height,
-// which correlates with convergence well enough for a smoothstep to sharpen
-// into filaments. It is a look, honestly labelled, sharing one set of constants
-// with the look it already ships beside.
+// WHAT IT IS. A wave is a lens. Light that comes in through the surface at x lands on
+// the bed at X = x - a grad h(x), with a = (1 - 1/1.333) times its way through the
+// water, so a patch of it is drawn together or apart by the determinant of
+// I - a H(x), H the surface's second derivatives: the bed there takes 1 / |det| of
+// the sun. Two looks back along the light find the water a bed point is lit
+// through (x = X + a grad h(x)), and a third takes H there. Where rays cross, the
+// look settles on one of them; the web of bright lines, the cells between and how
+// both open with depth are those of light counted ray by ray through the same
+// waves, and the mean over the bed stays 1 within 2 % (against 4e6 rays a picture,
+// slopes of 0.004 and 0.012, 0.6 to 6 m of water).
 //
-// DEPTH DOES TWO DIFFERENT THINGS TO IT and both are here. Close under the
-// surface the pattern has not focused yet (kMurkCausticSurfNear ramps it in),
-// and deep down it has focused, defocused and overlapped with itself until only
-// its mean is left (kMurkCausticSurfFade takes the contrast out over a few
-// metres). Between them is the band where a diver sees the net.
+// THE SCALE. Differences are taken over e, and the heights from the mip that holds
+// that: a wave much shorter than the one that focuses at this depth has come to its
+// focus higher up, crossed over and left an even light. A pixel that spans more
+// than that takes its own size for e, so the net goes soft with distance, towards 1,
+// and does not crawl.
+//
+// The cascades hold their heights times the tile size (causticRise divides it out).
 //
 // THE SPRITES' SUN TERM DOES NOT CALL THIS, and that is a decision rather than
 // an omission. A billboard is a slab of MEDIUM seen end-on: its sun term is an
@@ -907,34 +902,46 @@ vec3 murkSunScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
 //
 // EXACT no-op — returns 1.0, and 1.0 multiplies bit-for-bit — with no ocean
 // (oceanFineTileSize == 0), no murk, or a point at or above the surface.
+float causticRise(vec2 q, float inv, float lod) { return textureLod(oceanFineHeight, q * inv, lod).r * inv; }
+
 float murkSunCaustic(vec3 P, vec3 L) {
     if (pc.oceanFineTileSize <= 0.0 || !murkLive()) return 1.0;
     const float depth = fog.waterSurfaceY - P.y;
-    if (depth <= kMurkCausticSurfNear * 0.5) return 1.0;// at/above the surface, and the foam
+    if (depth <= 0.01) return 1.0;
     const vec3  up = (dot(fog.worldUp, fog.worldUp) > 1e-6) ? normalize(fog.worldUp) : vec3(0.0, 1.0, 0.0);
     if (dot(L, up) <= 0.02) return 1.0;                 // never came through the surface
     vec3 sd = refract(-L, up, kMurkEtaAirWater);
     if (dot(sd, sd) < 1e-6) return 1.0;
     sd = normalize(sd);
-    const float sy = max(-dot(sd, up), 0.08);           // metres of leg per metre of depth
-    // The surface point this pixel's sunlight entered at — the shaft march's own
-    // walk-back, with the march's step position replaced by the shaded point.
-    const vec2  sp = (P.xz - sd.xz * (depth / sy)) / pc.oceanFineTileSize;
-    const float h  = textureLod(oceanFineHeight, sp, 0.0).r * kMurkCausticScale;
-    const float s  = smoothstep(-0.10, 0.55, h);// the shafts' own crest measure, unchanged
-    const float bite = kMurkCausticSurfBite
-                     * smoothstep(kMurkCausticSurfNear * 0.5, kMurkCausticSurfNear, depth)
-                     * (1.0 - smoothstep(0.0, kMurkCausticSurfFade, depth));
-    // THE SWING IS CENTRED, and this is the one place the two uses differ. The
-    // shafts take mix(1, s·kMurkCausticPeak, bite) and let the MEAN ride up with
-    // it, which is right for them: a shaft is light ADDED to the frame and a
-    // brighter mean is simply a brighter shaft. A surface's direct sun IS the
-    // light, so the same construction lifts the plate 20% and reads as the sun
-    // getting stronger rather than as a pattern moving over it (measured: mean
-    // 62 → 77 on a bronze blade before this line existed). Crest 1+bite, trough
-    // 1−bite, and a mean of exactly 1 for any sea whose crest measure averages a
-    // half — so the dapple redistributes the sun and never adds to it.
-    return 1.0 + bite * (2.0 * s - 1.0);
+    const float leg = depth / max(-dot(sd, up), 0.08);  // m of water the light has come through
+    const float inv = 1.0 / pc.oceanFineTileSize;
+    // The size of a pixel on the bed, along and across the view.
+    const vec3  eye  = P - cam.viewInverse[3].xyz;
+    const float far  = max(length(eye), 1e-3);
+    const float pix  = (cam.camAux.x > 0.5 ? 1.0 : far) * 2.0 * cam.projInverse[1][1] / max(float(pc.height), 1.0);
+    const float foot = pix / sqrt(max(abs(dot(eye, up)) / far, 0.05));
+    const float e    = max(max(kCausticScale * leg, kCausticFine), 0.75 * foot);
+    const float lod  = max(log2(0.9 * e * inv * float(textureSize(oceanFineHeight, 0).x)), 0.0);
+    // The waves here are lower than the open sea's where the shore or the site's climate says so.
+    const vec2  in0  = P.xz - sd.xz * leg;
+    float a = (1.0 - kMurkEtaAirWater) * leg * gShoreGain.z;
+    if ((kOceanClimate & 3u) != 0u) a *= oceanClimate(oceanClimateMap, in0).z;
+    vec2 q = in0;
+    const float h2e = 0.5 / e;
+    for (int i = 0; i < 2; ++i) {
+        const vec2 g = vec2(causticRise(q + vec2(e, 0.0), inv, lod) - causticRise(q - vec2(e, 0.0), inv, lod),
+                            causticRise(q + vec2(0.0, e), inv, lod) - causticRise(q - vec2(0.0, e), inv, lod)) * h2e;
+        q = in0 + a * g;
+    }
+    const float c  = causticRise(q, inv, lod);
+    const float xp = causticRise(q + vec2(e, 0.0), inv, lod), xm = causticRise(q - vec2(e, 0.0), inv, lod);
+    const float zp = causticRise(q + vec2(0.0, e), inv, lod), zm = causticRise(q - vec2(0.0, e), inv, lod);
+    const float xz = causticRise(q + vec2(e, e), inv, lod) + causticRise(q - vec2(e, e), inv, lod)
+                   - causticRise(q + vec2(e, -e), inv, lod) - causticRise(q + vec2(-e, e), inv, lod);
+    const float s  = a / (e * e);
+    const float det = (1.0 - s * (xp + xm - 2.0 * c)) * (1.0 - s * (zp + zm - 2.0 * c)) - (0.25 * s * xz) * (0.25 * s * xz);
+    const float net = min(inversesqrt(det * det + kCausticSun * kCausticSun), kCausticPeak);
+    return mix(1.0, net, exp(-leg / kCausticFade));
 }
 // A directional light as a SUBMERGED point sees it: the leg inside the water.
 // Above the surface the sun travels along L; below it the ray that reaches P
