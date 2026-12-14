@@ -402,7 +402,8 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   `threepp.ground_cover` draws grass and small plants by distance from the
   cameras and sensors (Vulkan): detailed meshes close by, wide plain blades
   further off, rows only for what is near, wind through `scene.wind`
-  (`examples/ground_cover_demo.py`).
+  (`examples/ground_cover_demo.py`). `update()` each frame, or `prepare()` on a
+  thread of its own while the frame renders and `commit()` after it.
 
 Naming follows Python conventions (`snake_case` methods/properties), e.g.
 `camera.update_projection_matrix()`, `renderer.set_clear_color(...)`.
