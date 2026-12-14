@@ -23,11 +23,10 @@
 //
 // Headless (dev):
 //   MarbleRun --shot out.png [--time T] [--cam X Y Z] [--target X Y Z] [--size WxH]
-//             [--ride] [--plain] [--circle] [--chimes] [--aperture A] [--marbles N]
+//             [--ride] [--plain] [--circle] [--aperture A] [--marbles N]
 //   MarbleRun --sequence <dir> [--fps F] ...
 //   (--plain turns the post chain off, --ride starts in the view from the marble,
-//   --circle keeps the camera circling from a --cam position, --chimes writes
-//   the notes although a capture is silent)
+//   --circle keeps the camera circling from a --cam position)
 
 #include "threepp/threepp.hpp"
 
@@ -221,7 +220,7 @@ namespace {
 int main(int argc, char** argv) {
 
     std::string shotPath, sequenceDir;
-    bool rideView = false, plain = false, circle = true, forceCircle = false, forceChimes = false;
+    bool rideView = false, plain = false, circle = true, forceCircle = false;
     float shotTime = 2;
     int sequenceFps = 30;
     int width = 1280, height = 720;
@@ -239,7 +238,6 @@ int main(int argc, char** argv) {
         else if (a == "--ride") rideView = true;
         else if (a == "--plain") plain = true;
         else if (a == "--circle") forceCircle = true;
-        else if (a == "--chimes") forceChimes = true;
         else if (a == "--size" && i + 1 < argc) std::sscanf(argv[++i], "%dx%d", &width, &height);
         else if ((a == "--cam" || a == "--target") && i + 3 < argc) {
             (a == "--cam" ? cameraPosition : target).set(std::stof(argv[i + 1]), std::stof(argv[i + 2]), std::stof(argv[i + 3]));
@@ -350,9 +348,9 @@ int main(int argc, char** argv) {
         mirror(r, scene, camera, geometry, material, group);
     });
 
-    // A capture is silent (with --chimes it still writes the notes, to check them).
+    // A capture is silent.
     std::unique_ptr<marblerun::Chimes> chimes;
-    if (!headless || forceChimes) {
+    if (!headless) {
         try {
             // heard from the hoops, by the camera: riding a marble, one hears them come and go
             chimes = std::make_unique<marblerun::Chimes>(sculpture.gatePositions(), camera, sculpture);
@@ -361,7 +359,7 @@ int main(int argc, char** argv) {
             std::cerr << "no sound: " << e.what() << std::endl;
         }
     }
-    if (chimes && !headless) {
+    if (chimes) {
         sculpture.onGate = [&](int gate, float speed) { chimes->ring(gate, speed); };
     }
 

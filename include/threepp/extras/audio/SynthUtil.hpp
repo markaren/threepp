@@ -9,8 +9,8 @@
 // needed exactly them.
 //
 // Header-only, like threepp/audio/WavFile.hpp next door, and free of the audio
-// module: this synthesises float samples, it does not play them. Pair it with
-// writeWav() and hand the file to Audio.
+// module: this synthesises float samples, it does not play them. Put them in an
+// AudioBuffer and hand that to Audio, or keep them with writeWav().
 //
 // DETERMINISM IS THE CONTRACT. Nothing here reads a clock or a global; feed the
 // same seeded PRNG and the same parameters and the same samples come out, which

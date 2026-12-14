@@ -15,15 +15,13 @@
 #if defined(THREEPP_WITH_AUDIO)
 
 #include "threepp/audio/Audio.hpp"
-#include "threepp/audio/WavFile.hpp"
 #include "threepp/extras/audio/SynthUtil.hpp"
 #include "threepp/math/MathUtils.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <filesystem>
 #include <memory>
-#include <string>
+#include <utility>
 
 namespace marblerun {
 
@@ -38,21 +36,17 @@ namespace marblerun {
             constexpr int scale[]{0, 2, 4, 7, 9};
             constexpr float lowest = 392.f;// G4
 
-            const auto folder = std::filesystem::temp_directory_path() / "threepp_marblerun";
-            std::filesystem::create_directories(folder);
-
             listener_.setMasterVolume(0.7f);
             ears.addRef(listener_);
 
             for (size_t i = 0; i < positions.size(); ++i) {
                 const int semitones = scale[i % 5] + 12 * static_cast<int>(i / 5);
-                const auto file = folder / ("chime_" + std::to_string(i) + ".wav");
-                threepp::audio::writeWav(file, strike(lowest * std::pow(2.f, static_cast<float>(semitones) / 12)), sampleRate);
+                auto note = threepp::AudioBuffer::create(strike(lowest * std::pow(2.f, static_cast<float>(semitones) / 12)), sampleRate);
 
                 // At full volume within arm's length, and fading with distance
                 // from there: the sculpture is under a metre across, so that
                 // from a marble's back the hoop ahead is far louder than the rest.
-                auto voice = std::make_unique<threepp::PositionalAudio>(listener_, file);
+                auto voice = std::make_unique<threepp::PositionalAudio>(listener_, std::move(note));
                 voice->position.copy(positions[i]);
                 voice->setMinDistance(0.6f);
                 voice->setRolloffFactor(1.f);
@@ -65,11 +59,8 @@ namespace marblerun {
         void ring(int index, float speed) {
             if (muted || index < 0 || index >= static_cast<int>(voices_.size())) return;
 
-            auto& voice = *voices_[index];
-            voice.stop();
-            voice.seekToStart();
-            voice.setVolume(std::clamp(0.2f + 0.7f * speed, 0.f, 0.7f));
-            voice.play();
+            // over what still rings of the marble before
+            voices_[index]->playOneShot(std::clamp(0.2f + 0.7f * speed, 0.f, 0.7f));
         }
 
     private:

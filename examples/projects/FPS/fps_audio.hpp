@@ -224,8 +224,6 @@ struct SoundBank {
 
     void init(Object3D& attachTo) {
         try {
-            const fs::path dir = fs::temp_directory_path() / "threepp_fps_sounds";
-            fs::create_directories(dir);
             struct Spec {
                 const char* name;
                 std::vector<std::vector<float>> variants;
@@ -253,18 +251,13 @@ struct SoundBank {
             listener = std::make_unique<AudioListener>();
             attachTo.addRef(*listener);
             for (auto& sp : specs) {
-                std::vector<std::string> paths;
-                if (!sp.file.empty()) {
-                    paths.push_back(sp.file);
-                } else {
-                    for (size_t k = 0; k < sp.variants.size(); ++k) {
-                        auto p = (dir / (sp.name + std::to_string(k) + ".wav")).string();
-                        threepp::audio::writeWav(p, sp.variants[k]);
-                        paths.push_back(std::move(p));
-                    }
+                std::vector<std::shared_ptr<AudioBuffer>> buffers;
+                if (sp.file.empty()) {
+                    for (auto& samples : sp.variants) buffers.push_back(AudioBuffer::create(std::move(samples)));
                 }
                 for (int i = 0; i < sp.voices; ++i) {
-                    auto a = std::make_unique<Audio>(*listener, paths[i % paths.size()]);
+                    auto a = buffers.empty() ? std::make_unique<Audio>(*listener, fs::path(sp.file))
+                                             : std::make_unique<Audio>(*listener, buffers[i % buffers.size()]);
                     a->setVolume(0.6f);
                     sp.dst->voices.push_back(std::move(a));
                 }
@@ -272,12 +265,10 @@ struct SoundBank {
 
             // enemy rifle fire: spatialised so it reads directionally
             {
-                std::string p = fs::exists(gunFile) ? gunFile : (dir / "shot0.wav").string();
-                if (!fs::exists(p)) {
-                    threepp::audio::writeWav(p, synthShot());
-                }
+                const auto buffer = fs::exists(gunFile) ? nullptr : AudioBuffer::create(synthShot());
                 for (int i = 0; i < 4; ++i) {
-                    auto a = std::make_unique<PositionalAudio>(*listener, p);
+                    auto a = buffer ? std::make_unique<PositionalAudio>(*listener, buffer)
+                                    : std::make_unique<PositionalAudio>(*listener, fs::path(gunFile));
                     a->setVolume(0.5f);
                     a->setDistanceModel(PositionalAudio::DistanceModel::Inverse);
                     a->setMinDistance(8.f);
