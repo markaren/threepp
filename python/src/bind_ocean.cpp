@@ -1,10 +1,7 @@
 // FFT-displaced ocean: DisplacedMesh + the ready-made Ocean convenience type.
 //
-// Gated on the Vulkan backend (THREEPP_PY_HAS_VULKAN). The FFT/displace/foam
-// pipeline that turns these surfaces into water and the wake field bound here
-// live in the Vulkan renderer, so on a GL-only build tp.Ocean /
-// tp.DisplacedMesh are simply absent, the same convention as
-// tp.VulkanRenderer (check tp.HAS_VULKAN before constructing one).
+// Bound on every build: tp.GLRenderer draws a tp.Ocean too (Ocean.hpp says
+// which of its controls it honours).
 //
 // Surface exposed: the wave Params, the adaptive-density MeshWarp, the CPU
 // height sampler, the vessels' footprints (HullExclusion: the hull displaces the
@@ -79,8 +76,6 @@ namespace threepp_py {
     }// namespace
 
 }// namespace threepp_py
-
-#ifdef THREEPP_PY_HAS_VULKAN
 
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
@@ -828,16 +823,3 @@ namespace threepp_py {
     }
 
 }// namespace threepp_py
-
-#else// THREEPP_PY_HAS_VULKAN not defined — GL-only build
-
-namespace threepp_py {
-
-    // The FFT ocean needs the Vulkan backend; tp.Ocean / tp.DisplacedMesh are
-    // absent on a GL-only build (mirrors init_vulkan's no-op fallback). The
-    // weather is renderer-free and stays.
-    void init_ocean(py::module_& m) { bindWeather(m); }
-
-}// namespace threepp_py
-
-#endif

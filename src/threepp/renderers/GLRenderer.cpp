@@ -563,7 +563,13 @@ struct GLRenderer::Impl {
         // stays untouched.
         injectEnvSunLight();
 
-        for (auto i = firstOcean; i < oceans_.size(); ++i) oceans_[i]->light(currentRenderState->getLightsArray());
+        if (firstOcean < oceans_.size()) {
+            const auto air = airOf(scene);
+            for (auto i = firstOcean; i < oceans_.size(); ++i) {
+                oceans_[i]->light(currentRenderState->getLightsArray());
+                oceans_[i]->air(air);
+            }
+        }
         for (auto i = firstLitParticles; i < litParticles_.size(); ++i) litParticles_[i]->light(currentRenderState->getLightsArray(), scope.useLegacyLights);
 
         //

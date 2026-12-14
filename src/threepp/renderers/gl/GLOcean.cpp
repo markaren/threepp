@@ -137,7 +137,31 @@ void GLOcean::update(Ocean& ocean, const Camera& camera, float time) {
     uniforms.at("bodyFade").setValue(0.6f);
     uniforms.at("boundsHalf").setValue(bounded ? Vector2(halfX, halfZ) : Vector2(0.f, 0.f));
     uniforms.at("boundsInverse").setValue(inverse);
+    uniforms.at("foam").setValue(std::clamp(p.foamAmount, 0.f, 1.f));
     applyLook(ocean, uniforms);
+}
+
+void GLOcean::air(const GLParticleVolumes::Air& air) {
+
+    if (!surface_) return;
+
+    const auto material = surface_->materialAs<ShaderMaterial>();
+    const bool mapped = air.map != nullptr;
+    if (mapped != (material->defines.count("AIR_MAP") > 0)) {
+        if (mapped) {
+            material->defines["AIR_MAP"] = "";
+            material->defines["ENVMAP_TYPE_CUBE_UV"] = "";
+        } else {
+            material->defines.clear();
+        }
+        material->needsUpdate();
+    }
+    auto& uniforms = material->uniforms;
+    uniforms.at("airOfSun").setValue(0.f);
+    uniforms.at("airLight").setValue(air.light);
+    uniforms.at("airMap").setValue(air.map);
+    uniforms.at("airToMap").setValue(air.toMap);
+    uniforms.at("airIntensity").setValue(air.intensity);
 }
 
 void GLOcean::light(const std::vector<Light*>& lights) {

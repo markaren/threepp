@@ -935,6 +935,21 @@ namespace threepp_py {
                     auto s = r.size();
                     return py::make_tuple(s.width(), s.height());
                 })
+                // As VulkanRenderer.sim_time: None stands for C++'s negative
+                // "on the wall clock".
+                .def_property("sim_time",
+                              [](const GLRenderer& r) -> std::optional<double> {
+                                  const double t = r.simTime();
+                                  if (t < 0.0) return std::nullopt;
+                                  return t;
+                              },
+                              [](GLRenderer& r, const std::optional<double>& v) {
+                                  r.setSimTime(v.has_value() ? *v : -1.0);
+                              },
+                              "Simulation time in seconds that the renderer's own animated things run by (an "
+                              "Ocean's waves, foam and wakes, wind, particles), or None while they run on the "
+                              "wall clock (the default). Set it each frame before render() for a stepped or "
+                              "filmed scene. None or a negative value returns to the wall clock.")
                 // Read the current framebuffer as a (H, W, 3) uint8 numpy array.
                 // OpenGL reads bottom-up; flip=True (default) returns the usual
                 // top-down image orientation.

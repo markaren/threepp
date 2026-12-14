@@ -12,16 +12,10 @@
 #ifndef THREEPP_WATERWAVES_HPP
 #define THREEPP_WATERWAVES_HPP
 
-#include "threepp/cameras/OrthographicCamera.hpp"
-#include "threepp/geometries/PlaneGeometry.hpp"
-#include "threepp/materials/ShaderMaterial.hpp"
+#include "WaterPass.hpp"
+
 #include "threepp/math/MathUtils.hpp"
-#include "threepp/objects/Mesh.hpp"
-#include "threepp/renderers/RenderTarget.hpp"
-#include "threepp/renderers/Renderer.hpp"
-#include "threepp/scenes/Scene.hpp"
 #include "threepp/textures/DataTexture.hpp"
-#include "threepp/utils/ScopeExit.hpp"
 
 #include <algorithm>
 #include <array>
@@ -78,63 +72,44 @@ namespace threepp {
         }
 
         // Moves the maps to `time`. The renderer's target and autoClear come
-        // back as they were.
-        void simulate(Renderer& renderer, float time, float choppiness) {
+        // back as they were. With `squeezeOnly` the squeeze() maps alone are
+        // moved, for a look at the sea as it was: simulate() again after it.
+        void simulate(Renderer& renderer, float time, float choppiness, bool squeezeOnly = false) {
 
-            if (!scene_) createPasses();
-            if (time == time_ && choppiness == choppiness_ && !spectrumChanged_) return;
-            time_ = time;
-            choppiness_ = choppiness;
-            spectrumChanged_ = false;
-
-            const auto previousTarget = renderer.getRenderTarget();
-            const auto previousAutoClear = renderer.autoClear;
-            utils::ScopeExit restore([&] {
-                renderer.autoClear = previousAutoClear;
-                renderer.setRenderTarget(previousTarget);
-            });
-            renderer.autoClear = false;// every pass writes every texel
-
-            spectrum_->uniforms["time"].setValue(time);
-            spectrum_->uniforms["tiles"].setValue(tiles_);
-            draw(renderer, spectrum_, ping_.get());
-
-            RenderTarget* source = ping_.get();
-            RenderTarget* destination = pong_.get();
-            for (int vertical = 0; vertical < 2; ++vertical) {
-                for (int stage = 2; stage <= kSize; stage *= 2) {
-                    butterfly_->uniforms["source"].setValue(source->texture.get());
-                    butterfly_->uniforms["stage"].setValue(stage);
-                    butterfly_->uniforms["vertical"].setValue(vertical);
-                    draw(renderer, butterfly_, destination);
-                    std::swap(source, destination);
-                }
+            if (!spectrum_) createPasses();
+            if (!squeezeOnly) {
+                if (time == time_ && choppiness == choppiness_ && !spectrumChanged_) return;
+                time_ = time;
+                choppiness_ = choppiness;
             }
-
-            resolve_->uniforms["source"].setValue(source->texture.get());
-            resolve_->uniforms["choppiness"].setValue(choppiness);
-            for (int cascade = 0; cascade < kCascades; ++cascade) {
-                resolve_->uniforms["cascade"].setValue(cascade);
-                resolve_->uniforms["derivatives"].setValue(0);
-                draw(renderer, resolve_, displacement_[cascade].get());
-                resolve_->uniforms["derivatives"].setValue(1);
-                draw(renderer, resolve_, derivatives_[cascade].get());
-            }
+            spectrumChanged_ = squeezeOnly;
+            WaterPass::run(renderer, [&] { transform(renderer, time, choppiness, squeezeOnly); });
         }
 
         // (x, height, z) displacement in metres, and in alpha the squared slope.
         [[nodiscard]] Texture* displacement(int cascade) {
 
-            if (!scene_) createPasses();
+            if (!spectrum_) createPasses();
             return displacement_[cascade]->texture.get();
         }
 
         // The surface's slope along x and z, and how far it is squeezed along each.
         [[nodiscard]] Texture* derivatives(int cascade) {
 
-            if (!scene_) createPasses();
+            if (!spectrum_) createPasses();
             return derivatives_[cascade]->texture.get();
         }
+
+        // How the sideways displacement D of the two longer grids changes over
+        // the water, at a choppiness of 1 whatever is drawn: dDx/dx, dDz/dz, dDx/dz.
+        [[nodiscard]] Texture* squeeze(int cascade) {
+
+            if (!spectrum_) createPasses();
+            return squeeze_[cascade]->texture.get();
+        }
+
+        // The root mean square slope of the waves longer than 3 m, the ones that break.
+        [[nodiscard]] float steepness() const { return steepness_; }
 
         // The length in metres each grid repeats after.
         [[nodiscard]] const Vector3& tiles() const { return tiles_; }
@@ -186,6 +161,7 @@ namespace threepp {
         bool generated_ = false;
         // The swell's shape times this holds its variance.
         float swellLevel_ = 0.f;
+        float steepness_ = 0.f;
         float time_ = 0.f;
         float choppiness_ = 0.f;
         bool spectrumChanged_ = true;
@@ -197,12 +173,11 @@ namespace threepp {
 
         std::shared_ptr<DataTexture> initial_ = DataTexture::create<float>(4, kSize * kCascades, kSize);
 
-        std::shared_ptr<Scene> scene_;
-        std::shared_ptr<OrthographicCamera> camera_;
-        std::shared_ptr<Mesh> quad_;
+        WaterPass pass_;
         std::shared_ptr<ShaderMaterial> spectrum_, butterfly_, resolve_;
         std::shared_ptr<RenderTarget> ping_, pong_;
         std::array<std::shared_ptr<RenderTarget>, kCascades> displacement_, derivatives_;
+        std::array<std::shared_ptr<RenderTarget>, 2> squeeze_;
 
         [[nodiscard]] Sample evaluate(float x, float z) const {
 
@@ -338,6 +313,7 @@ namespace threepp {
             // rather than swapping it for another.
             std::mt19937 random(7);
             std::normal_distribution<float> normal;
+            double slopeVariance = 0;
 
             for (int cascade = 0; cascade < kCascades; ++cascade) {
 
@@ -355,9 +331,9 @@ namespace threepp {
                         // The Nyquist row and column have no mirror image.
                         const bool inBand = k > 0.f && k >= bands[cascade] && k < bands[cascade + 1] &&
                                             i != kSize / 2 && j != kSize / 2;
-                        amplitude[j * kSize + i] = inBand
-                                                           ? std::complex<float>(re, im) * std::sqrt(density(kx, kz) * dk * dk * 0.25f)
-                                                           : std::complex<float>{};
+                        const float variance = inBand ? density(kx, kz) * dk * dk : 0.f;
+                        amplitude[j * kSize + i] = std::complex<float>(re, im) * std::sqrt(variance * 0.25f);
+                        if (k < math::TWO_PI / 3.f) slopeVariance += k * k * variance;
                     }
                 }
 
@@ -383,6 +359,8 @@ namespace threepp {
                 }
             }
 
+            steepness_ = static_cast<float>(std::sqrt(slopeVariance));
+
             const auto strength = [](const Mode& m) { return std::norm(m.forward) + std::norm(m.backward); };
             const auto kept = std::min<size_t>(kModes, modes.size());
             std::partial_sort(modes.begin(), modes.begin() + static_cast<std::ptrdiff_t>(kept), modes.end(),
@@ -395,23 +373,36 @@ namespace threepp {
             spectrumChanged_ = true;
         }
 
-        void draw(Renderer& renderer, const std::shared_ptr<ShaderMaterial>& material, RenderTarget* target) {
+        void transform(Renderer& renderer, float time, float choppiness, bool squeezeOnly) {
 
-            material->uniformsNeedUpdate = true;
-            quad_->setMaterial(material);
-            renderer.setRenderTarget(target);
-            renderer.render(*scene_, *camera_);
-        }
+            spectrum_->uniforms["time"].setValue(time);
+            spectrum_->uniforms["tiles"].setValue(tiles_);
+            pass_.draw(renderer, spectrum_, ping_.get());
 
-        static std::shared_ptr<ShaderMaterial> pass(const std::string& fragmentShader) {
+            RenderTarget* source = ping_.get();
+            RenderTarget* destination = pong_.get();
+            for (int vertical = 0; vertical < 2; ++vertical) {
+                for (int stage = 2; stage <= kSize; stage *= 2) {
+                    butterfly_->uniforms["source"].setValue(source->texture.get());
+                    butterfly_->uniforms["stage"].setValue(stage);
+                    butterfly_->uniforms["vertical"].setValue(vertical);
+                    pass_.draw(renderer, butterfly_, destination);
+                    std::swap(source, destination);
+                }
+            }
 
-            auto material = ShaderMaterial::create();
-            material->vertexShader = "void main() { gl_Position = vec4( position.xy, 0.0, 1.0 ); }";
-            material->fragmentShader = fragmentShader;
-            material->blending = Blending::None;
-            material->depthTest = false;
-            material->depthWrite = false;
-            return material;
+            resolve_->uniforms["source"].setValue(source->texture.get());
+            resolve_->uniforms["choppiness"].setValue(choppiness);
+            const auto resolve = [&](int cascade, int map, RenderTarget* target) {
+                resolve_->uniforms["cascade"].setValue(cascade);
+                resolve_->uniforms["map"].setValue(map);
+                pass_.draw(renderer, resolve_, target);
+            };
+            for (int cascade = 0; cascade < kCascades && !squeezeOnly; ++cascade) {
+                resolve(cascade, 0, displacement_[cascade].get());
+                resolve(cascade, 1, derivatives_[cascade].get());
+            }
+            for (int cascade = 0; cascade < 2; ++cascade) resolve(cascade, 2, squeeze_[cascade].get());
         }
 
         void createPasses() {
@@ -442,12 +433,14 @@ namespace threepp {
                 displacement_[cascade] = RenderTarget::create(kSize, kSize, map);
                 derivatives_[cascade] = RenderTarget::create(kSize, kSize, map);
             }
+            for (auto& target : squeeze_) target = RenderTarget::create(kSize, kSize, map);
 
             // h(k, t) from h0, and from it everything to be transformed. Two
             // real fields share one complex transform, as its real and
-            // imaginary parts. The lower half of the atlas holds height and the
-            // sideways displacement, the upper half the derivatives.
-            spectrum_ = pass(R"(
+            // imaginary parts. The lower half of the atlas holds height, the
+            // sideways displacement and its dDx/dz, the upper half the other
+            // derivatives.
+            spectrum_ = WaterPass::shader(R"(
                 uniform highp sampler2D initial;
                 uniform vec3 tiles;
                 uniform float time;
@@ -466,7 +459,7 @@ namespace threepp {
                     vec2 h = times( h0.xy, vec2( turn.x, - turn.y ) ) + times( h0.zw, turn );
                     vec2 ih = vec2( - h.y, h.x );
                     if ( at.y < N ) {
-                        gl_FragColor = vec4( h * ( 1.0 - k.x / len ), ih * ( k.y / len ) );
+                        gl_FragColor = vec4( h * ( 1.0 - k.x / len ), ih * ( k.y / len ) * ( 1.0 - k.x ) );
                     } else {
                         gl_FragColor = vec4( ih * k.x - h * k.y, - ( h * ( k.x * k.x / len ) + ih * ( k.y * k.y / len ) ) );
                     }
@@ -476,7 +469,7 @@ namespace threepp {
             spectrum_->uniforms["time"].setValue(0.f);
 
             // One Stockham stage of the inverse transform, along x or y.
-            butterfly_ = pass(R"(
+            butterfly_ = WaterPass::shader(R"(
                 uniform highp sampler2D source;
                 uniform int stage;
                 uniform int vertical;
@@ -500,30 +493,24 @@ namespace threepp {
             butterfly_->uniforms["stage"].setValue(2);
             butterfly_->uniforms["vertical"].setValue(0);
 
-            resolve_ = pass(R"(
+            resolve_ = WaterPass::shader(R"(
                 uniform highp sampler2D source;
                 uniform int cascade;
-                uniform int derivatives;
+                uniform int map;
                 uniform float choppiness;
                 const int N = 256;
                 void main() {
                     ivec2 at = ivec2( gl_FragCoord.xy ) + ivec2( cascade * N, 0 );
                     vec4 field = texelFetch( source, at, 0 );
                     vec4 slope = texelFetch( source, at + ivec2( 0, N ), 0 );
-                    gl_FragColor = derivatives == 0
+                    gl_FragColor = map == 0
                         ? vec4( choppiness * field.y, field.x, choppiness * field.z, dot( slope.xy, slope.xy ) )
-                        : vec4( slope.xy, choppiness * slope.zw );
+                        : ( map == 1 ? vec4( slope.xy, choppiness * slope.zw ) : vec4( slope.zw, field.w, 0.0 ) );
                 })");
             resolve_->uniforms["source"].setValue(ping_->texture.get());
             resolve_->uniforms["cascade"].setValue(0);
-            resolve_->uniforms["derivatives"].setValue(0);
+            resolve_->uniforms["map"].setValue(0);
             resolve_->uniforms["choppiness"].setValue(1.f);
-
-            scene_ = Scene::create();
-            camera_ = OrthographicCamera::create();
-            quad_ = Mesh::create(PlaneGeometry::create(2, 2), spectrum_);
-            quad_->frustumCulled = false;
-            scene_->add(quad_);
         }
     };
 

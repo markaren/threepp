@@ -1,7 +1,8 @@
 // Began as three.js r129's examples/js/objects/Water.js. Level water for the GL
 // renderer: wind waves simulated on the GPU (an FFT ocean), a planar mirror, a
 // view of what lies under the water that fades with depth into the water
-// colour, Fresnel between the two, and sun glitter.
+// colour, Fresnel between the two, sun glitter, and whitecaps where the waves
+// break.
 //
 // The waves are in metres, one world unit each. They displace the geometry's
 // vertices, so give it vertices to move: seaGeometry() for open water, or a
@@ -47,6 +48,10 @@ namespace threepp {
             // is opaque water, which also saves the scene pass that draws what
             // lies below. The "visibility" uniform changes it afterwards.
             std::optional<float> visibility;
+            // How much of the waves' whitecaps is drawn: 1 (default) is what
+            // breaks at this wind, next to nothing under 7 m/s; 0 is none. The
+            // "foam" uniform changes it afterwards.
+            std::optional<float> foam;
         };
 
         Water(const std::shared_ptr<BufferGeometry>& geometry, const Options& options);

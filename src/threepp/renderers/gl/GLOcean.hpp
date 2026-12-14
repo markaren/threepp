@@ -3,6 +3,7 @@
 #define THREEPP_GLOCEAN_HPP
 
 #include "threepp/objects/DisplacedMesh.hpp"
+#include "threepp/renderers/gl/GLParticleVolumes.hpp"
 
 #include <memory>
 #include <vector>
@@ -35,6 +36,9 @@ namespace threepp::gl {
 
         // Null until the first update().
         [[nodiscard]] Water* surface() const { return surface_.get(); }
+
+        // The light the sky sheds on its foam.
+        void air(const GLParticleVolumes::Air& air);
 
         void sampleHeights(const float* x, const float* z, float* out, size_t count) const override;
 

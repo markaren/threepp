@@ -18,6 +18,7 @@
 #include "threepp/utils/ScopeExit.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
+#include "WaterFoam.hpp"
 #include "WaterWaves.hpp"
 
 using namespace threepp;
@@ -92,6 +93,19 @@ namespace {
                                                 {"absorption", Uniform(Vector3(2.4f, 0.9f, 0.7f))},
                                                 // How much of the deep colour is lost looking straight down.
                                                 {"bodyFade", Uniform(0.f)},
+                                                // How much of the whitecaps is drawn (Options::foam).
+                                                {"foam", Uniform(1.f)},
+                                                {"foamLevels", Uniform()},
+                                                {"foamPhoto", Uniform()},
+                                                {"foamExtent", Uniform(0.f)},
+                                                {"foamPlume", Uniform(0.f)},
+                                                // The light the sky sheds on the foam, as radiance: a share
+                                                // of the sun's, until something that knows the sky says.
+                                                {"airLight", Uniform(Color(0, 0, 0))},
+                                                {"airOfSun", Uniform(0.35f)},
+                                                {"airMap", Uniform()},
+                                                {"airToMap", Uniform(Matrix3())},
+                                                {"airIntensity", Uniform(1.f)},
                                                 {"mirrorSampler", Uniform()},
                                                 {"mirrorDepth", Uniform()},
                                                 {"mirrorProjectionInverse", Uniform(Matrix4())},
@@ -116,11 +130,21 @@ namespace {
                 uniform highp sampler2D displacementMap1;
                 uniform highp sampler2D displacementMap2;
                 uniform vec3 waveTiles;
+                uniform vec3 sunColor;
+                uniform vec3 airLight;
+                uniform float airOfSun;
                 varying vec4 worldPosition;
                 varying vec2 restPosition;
                 varying vec4 clipPosition;
                 varying vec3 surfaceViewPosition;
+                varying vec3 skyLight;
                 #include <common>
+                #ifdef AIR_MAP
+                    #include <cube_uv_reflection_fragment>
+                    uniform sampler2D airMap;
+                    uniform mat3 airToMap;
+                    uniform float airIntensity;
+                #endif
                 #include <fog_pars_vertex>
                 #include <shadowmap_pars_vertex>
                 #include <logdepthbuf_pars_vertex>
@@ -144,6 +168,10 @@ namespace {
                     surfaceViewPosition = mvPosition.xyz;
                     gl_Position = projectionMatrix * mvPosition;
                     clipPosition = gl_Position;
+                    skyLight = airLight + airOfSun * sunColor;
+                    #ifdef AIR_MAP
+                        skyLight += textureCubeUV( airMap, airToMap * vec3( 0.0, 1.0, 0.0 ), 1.0 ).rgb * airIntensity;
+                    #endif
                     #include <beginnormal_vertex>
                     #include <defaultnormal_vertex>
                     #include <logdepthbuf_vertex>
@@ -179,10 +207,16 @@ namespace {
                 uniform vec3 sunDirection;
                 uniform vec3 eye;
                 uniform vec3 waterColor;
+                uniform float windDirection;
+                uniform highp sampler2D foamLevels;
+                uniform sampler2D foamPhoto;
+                uniform float foamExtent;
+                uniform float foamPlume;
                 varying vec4 worldPosition;
                 varying vec2 restPosition;
                 varying vec4 clipPosition;
                 varying vec3 surfaceViewPosition;
+                varying vec3 skyLight;
                 #include <common>
                 #include <packing>
                 #include <bsdfs>
@@ -226,7 +260,130 @@ namespace {
                     variance += max( texture2D( displacement, uv ).a - dot( here.xy, here.xy ), 0.0 );
                 }
 
+)" + std::string(WaterFoam::coverSource) + R"(
+                // Metres across one tile of each placement of the foam's photo.
+                const float TILE_A = 6.0;
+                const float TILE_B = 8.3;
+                const float TILE_C = 24.0;
+                const float TILE_D = 1.1;
+
+                // What is drawn of the foam under a pixel: how much of the water it
+                // hides, how milky the water under it is, and how its lumps lean.
+                struct Foam { float cover; float plume; vec2 lean; };
+
+                vec2 turned( float c, float s, vec2 v ) { return vec2( c * v.x - s * v.y, s * v.x + c * v.y ); }
+
+                // The photo at p over the footprint a, b: its fine pattern, one of two
+                // placements by pick (the mean of two foams is neither), and the same
+                // photo much larger.
+                vec2 photoAt( vec2 p, vec2 a, vec2 b, float pick ) {
+                    const vec2 B = vec2( 0.6216100, 0.7833269 );
+                    const vec2 C = vec2( 0.8253356, 0.5646425 );
+                    float nA = textureGrad( foamPhoto, p / TILE_A, a / TILE_A, b / TILE_A ).r;
+                    float nB = textureGrad( foamPhoto, ( turned( B.x, B.y, p ) + vec2( 3.1, - 1.7 ) ) / TILE_B,
+                        turned( B.x, B.y, a ) / TILE_B, turned( B.x, B.y, b ) / TILE_B ).r;
+                    float nC = textureGrad( foamPhoto, turned( C.x, C.y, p ) / TILE_C + vec2( 0.31, 0.77 ),
+                        turned( C.x, C.y, a ) / TILE_C, turned( C.x, C.y, b ) / TILE_C ).r;
+                    return vec2( mix( nA, nB, pick ), nC );
+                }
+
+                // The contrast a footprint, across x along, leaves in the photo laid at tile metres.
+                float photoKept( float tile, vec2 footprint ) {
+                    vec3 sizes = vec3( 1.0 / 8.0, 1.0 / 20.0, 1.0 / 50.0 ) * tile;
+                    vec3 x = footprint.x / sizes, y = footprint.y / sizes;
+                    return dot( vec3( 0.4, 0.35, 0.25 ), inversesqrt( 1.0 + x * x ) * inversesqrt( 1.0 + y * y ) );
+                }
+
+                // Two evenly spread values mixed, spread evenly again.
+                float evenMix( float a, float b, float w ) {
+                    float x = mix( a, b, w );
+                    float lo = min( w, 1.0 - w );
+                    float hi = 1.0 - lo;
+                    if ( lo < 1e-3 ) return x;
+                    if ( x < lo ) return x * x / ( 2.0 * lo * hi );
+                    if ( x > hi ) return 1.0 - ( 1.0 - x ) * ( 1.0 - x ) / ( 2.0 * lo * hi );
+                    return ( x - 0.5 * lo ) / hi;
+                }
+
+                // The whitecaps at the rest position q, whose change over a pixel is a, b.
+                // The foam's opacity is a curved function of its thickness and of the
+                // photo, so it is the opacity that is averaged over the pixel: the same
+                // foam from every distance.
+                Foam foamAt( vec2 q, vec2 a, vec2 b ) {
+
+                    Foam foam = Foam( 0.0, 0.0, vec2( 0.0 ) );
+                    float level = foamLevel( textureGrad( foamLevels, q / foamExtent, a / foamExtent, b / foamExtent ).g );
+                    vec2 footprint = vec2( min( length( a ), length( b ) ), max( length( a ), length( b ) ) );
+
+                    // Drawn out along the wind, as the breaker that ran over it left it.
+                    const float DRAWN_OUT = 1.8;
+                    vec2 wind = vec2( cos( windDirection ), sin( windDirection ) );
+                    mat2 toWind = mat2( wind.x / DRAWN_OUT, - wind.y, wind.y / DRAWN_OUT, wind.x );
+                    float pick = smoothstep( - 0.3, 0.3, sin( dot( q, vec2( 0.17, 0.09 ) ) + 1.7 * sin( dot( q, vec2( - 0.07, 0.12 ) ) ) ) );
+                    float masses = 0.5;
+
+                    if ( level > 1.0 / 512.0 ) {
+
+                        // Near the camera the same photo once more, at the size of its bubbles.
+                        const vec2 D = vec2( 0.2674988, 0.9635582 );
+                        float nearKept = photoKept( TILE_D, footprint );
+                        float nearShare = 0.38 * smoothstep( 0.55, 0.9, nearKept );
+                        float nearFoam = 0.5;
+                        vec2 nearLean = vec2( 0.0 );
+                        if ( nearShare > 0.0 ) {
+                            vec2 p = turned( D.x, D.y, q ) / TILE_D + vec2( 0.19, 0.53 );
+                            vec2 pa = turned( D.x, D.y, a ) / TILE_D, pb = turned( D.x, D.y, b ) / TILE_D;
+                            const float e = 0.012;
+                            nearFoam = textureGrad( foamPhoto, p, pa, pb ).r;
+                            nearLean.x = textureGrad( foamPhoto, p + turned( D.x, D.y, vec2( e, 0.0 ) ) / TILE_D, pa, pb ).r - nearFoam;
+                            nearLean.y = textureGrad( foamPhoto, p + turned( D.x, D.y, vec2( 0.0, e ) ) / TILE_D, pa, pb ).r - nearFoam;
+                        }
+
+                        const float W = 0.55;
+                        vec2 n = photoAt( toWind * q, toWind * a, toWind * b, pick );
+                        masses = n.y;
+                        float value = evenMix( evenMix( n.x, n.y, W ), nearFoam, nearShare );
+
+                        // The span of photo values under the pixel, never less than a thin edge.
+                        float fine = ( 1.0 - W ) * photoKept( mix( TILE_A, TILE_B, pick ) * sqrt( DRAWN_OUT ), footprint );
+                        float coarse = W * photoKept( TILE_C * sqrt( DRAWN_OUT ), footprint );
+                        float kept = sqrt( ( fine * fine + coarse * coarse ) / ( W * W + ( 1.0 - W ) * ( 1.0 - W ) ) );
+                        kept = length( vec2( ( 1.0 - nearShare ) * kept, nearShare * nearKept ) ) / length( vec2( 1.0 - nearShare, nearShare ) );
+                        float span = clamp( 1.0 - kept, 0.06, 1.0 );
+                        float middle = clamp( value, 0.5 * span, 1.0 - 0.5 * span ) - 1.0 + level;
+                        foam.cover = ( foamLayerInt( middle + 0.5 * span ) - foamLayerInt( middle - 0.5 * span ) ) / span;
+
+                        // A heap of bubbles, not a coat of paint: it leans with its lumps.
+                        float lumps = 0.45 * foam.cover * ( 1.0 - span );
+                        if ( lumps > 0.02 ) {
+                            const float e = 0.2;
+                            vec2 pa = toWind * a / TILE_A, pb = toWind * b / TILE_A;
+                            float here = textureGrad( foamPhoto, toWind * q / TILE_A, pa, pb ).r;
+                            foam.lean = lumps * vec2( textureGrad( foamPhoto, toWind * ( q + vec2( e, 0.0 ) ) / TILE_A, pa, pb ).r - here,
+                                textureGrad( foamPhoto, toWind * ( q + vec2( 0.0, e ) ) / TILE_A, pa, pb ).r - here );
+                        }
+                        foam.lean += 1.2 * nearShare * foam.cover * nearLean;
+                    }
+
+                    // A breaking crest drives air down, and the bubbles are longer coming
+                    // up than the foam is going: a pale cloud in the water, without an edge.
+                    if ( foamPlume > 0.0 ) {
+                        float texels = float( textureSize( foamLevels, 0 ).x ) / foamExtent;
+                        float lod = max( log2( max( 1.5, sqrt( footprint.x * footprint.y ) ) * texels ), 0.0 );
+                        int low = int( lod );
+                        vec2 cloud = mix( splineRead( foamLevels, q / foamExtent, low ).rg,
+                            splineRead( foamLevels, q / foamExtent, low + 1 ).rg, lod - float( low ) );
+                        float patches = smoothstep( 1.5, 9.0, footprint.y );
+                        float one = ( 1.0 - exp( - 2.4 * cloud.x ) ) * mix( 0.72, 1.08, smoothstep( 0.1, 0.9, masses ) );
+                        foam.plume = foamPlume * mix( one, min( 2.9 * cloud.y, 1.0 ), patches );
+                    }
+                    return foam;
+                }
+
                 void main() {
+                    vec2 restDx = dFdx( restPosition );
+                    vec2 restDy = dFdy( restPosition );
+
                     // Water with an edge ends where its rest position does.
                     if ( boundsHalf.x > 0.0 ) {
                         vec3 local = ( boundsInverse * vec4( restPosition.x, 0.0, restPosition.y, 1.0 ) ).xyz;
@@ -313,6 +470,26 @@ namespace {
                         }
                     }
 
+                    Foam foam = Foam( 0.0, 0.0, vec2( 0.0 ) );
+                    if ( foamExtent > 0.0 ) foam = foamAt( restPosition, restDx, restDy );
+                    vec3 foamLight = vec3( 0.0 );
+                    if ( foam.cover > 0.0 || foam.plume > 0.0 ) {
+
+                        vec3 foamNormal = normalize( surfaceNormal - vec3( foam.lean.x, 0.0, foam.lean.y ) );
+                        vec3 ambient = ambientLightColor;
+                        #if NUM_HEMI_LIGHTS > 0
+                            for ( int i = 0; i < NUM_HEMI_LIGHTS; i ++ ) ambient += hemisphereLights[ i ].skyColor;
+                        #endif
+                        #ifndef USE_LEGACY_LIGHTS
+                            ambient *= RECIPROCAL_PI;
+                        #endif
+                        foamLight = ambient + skyLight + sunColor * max( dot( foamNormal, sunDirection ), 0.0 ) * shadow;
+
+                        // The bubbles send light back in the water's own hue.
+                        vec3 hue = exp( - 0.6 * ( absorption - min( absorption.r, min( absorption.g, absorption.b ) ) ) );
+                        transmitted = mix( transmitted, 0.3 * hue * foamLight, foam.plume );
+                    }
+
                     // Sun glitter: GGX over the same slopes.
                     vec3 halfway = normalize( sunDirection + eyeDirection );
                     float NdotH = max( dot( surfaceNormal, halfway ), 0.0 );
@@ -324,6 +501,7 @@ namespace {
                         * smoothstep( -0.01, 0.03, sunDirection.y );
 
                     vec3 outgoingLight = mix( transmitted, reflection, reflectance ) + sunColor * glint * 3.0 * shadow;
+                    outgoingLight = mix( outgoingLight, 0.85 * foamLight, foam.cover );
 
                     gl_FragColor = vec4( outgoingLight, alpha * coverage );
                     #include <tonemapping_fragment>
@@ -405,6 +583,7 @@ struct Water::Impl {
 
         bindOwn(*material);
         material->uniforms["visibility"].setValue(visibility);
+        material->uniforms["foam"].setValue(std::clamp(options.foam.value_or(1.f), 0.f, 1.f));
         material->uniforms["windSpeed"].setValue(windSpeed);
         material->uniforms["windDirection"].setValue(windDirection);
         material->uniforms["choppiness"].setValue(choppiness);
@@ -421,7 +600,7 @@ struct Water::Impl {
             // The waves move even when the mirror below has nothing to show.
             if (own) {
                 updateWaves(*own);
-                waves_.simulate(*_renderer, own->uniforms.at("time").value<float>(), own->uniforms.at("choppiness").value<float>());
+                simulate(*_renderer, *own, *camera);
             }
 
             mirrorWorldPosition.setFromMatrixPosition(*water_.matrixWorld);
@@ -551,6 +730,35 @@ struct Water::Impl {
         material.uniforms.at("waveTiles").setValue(waves_.tiles());
     }
 
+    // Moves the waves and their foam to the time the uniforms say.
+    void simulate(Renderer& renderer, ShaderMaterial& material, const Camera& camera) {
+
+        auto& uniforms = material.uniforms;
+        WaterFoam::Settings settings;
+        settings.amount = uniforms.at("foam").value<float>();
+        settings.windSpeed = uniforms.at("windSpeed").value<float>();
+        settings.windDirection = uniforms.at("windDirection").value<float>();
+        settings.longest = uniforms.at("longestWave").value<float>();
+
+        // Round the camera, or the water's own middle where all of it fits in.
+        Vector3 middle;
+        if (settings.longest > 0.f && settings.longest <= WaterFoam::kLargest) {
+            middle.setFromMatrixPosition(Matrix4().copy(uniforms.at("boundsInverse").value<Matrix4>()).invert());
+        } else {
+            middle.setFromMatrixPosition(*camera.matrixWorld);
+        }
+        settings.centre.set(middle.x, middle.z);
+
+        foam_.simulate(renderer, waves_, uniforms.at("time").value<float>(), uniforms.at("choppiness").value<float>(), settings);
+        uniforms.at("foamExtent").setValue(foam_.extent());
+        if (foam_.extent() > 0.f) {
+            uniforms.at("foamLevels").setValue(foam_.levels());
+            uniforms.at("foamPhoto").setValue(foam_.photo());
+        }
+        uniforms.at("foamPlume").setValue(WaterFoam::plume(settings));
+        material.uniformsNeedUpdate = true;
+    }
+
     void sampleHeights(const float* x, const float* z, float* out, size_t count) {
 
         const auto material = std::dynamic_pointer_cast<ShaderMaterial>(water_.material());
@@ -635,6 +843,7 @@ private:
     Matrix4 refractionProjectionInverse;
     Matrix4 mirrorProjectionInverse;
     WaterWaves waves_;
+    WaterFoam foam_;
 
     std::shared_ptr<PerspectiveCamera> mirrorCamera = PerspectiveCamera::create();
     std::shared_ptr<RenderTarget> renderTarget;
