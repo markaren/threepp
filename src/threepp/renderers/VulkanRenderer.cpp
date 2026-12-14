@@ -61,8 +61,8 @@ namespace threepp {
                  !s.up->rayReconstructionFailing();
 #endif
         }
-        return rr && g0.rrDiffuseAlbedo.width == regionRenderExt_.width &&
-               g0.rrDiffuseAlbedo.height == regionRenderExt_.height;
+        return rr && g0.rrDiffuseAlbedo.width == region().renderExt.width &&
+               g0.rrDiffuseAlbedo.height == region().renderExt.height;
     }
 
     void VulkanRenderer::Impl::addSceneDispatchPasses(vulkan::rg::RenderGraph& g) {
@@ -151,7 +151,7 @@ namespace threepp {
                     photons = matTableRefs_[s] > 0 && matTable_[s].transmission > 0.f;
             }
             const bool sunPhotons = oceanFineTileSize > 0.f && shadowSun_.valid && shadowSun_.dir[1] > 0.f;
-            pathTracer_->prepare(f, regionRenderExt_.width, regionRenderExt_.height, photons, sunPhotons);
+            pathTracer_->prepare(f, region().renderExt.width, region().renderExt.height, photons, sunPhotons);
             vulkan::PathTracer::FrameInputs pin;
             pin.sunTanHalfAngle   = std::tan(sunAngularRadiusDeg_ * 0.017453292519943295f);
             pin.sunExtracted      = envSun_.found;
@@ -251,7 +251,7 @@ namespace threepp {
         if (clusterLightCountThisFrame_ > 0) {
             auto pass = g.addPass("clusterBuild", [this, f](VkCommandBuffer c) {
                 view().deferredShade_->recordClusterBuild(c, f, clusterLightCountThisFrame_,
-                                                          regionRenderExt_.width, regionRenderExt_.height, lampGridThisFrame_);
+                                                          region().renderExt.width, region().renderExt.height, lampGridThisFrame_);
             });
             shade.declare(g, pass, Stage::ClusterBuild, f);
         }
@@ -303,7 +303,7 @@ namespace threepp {
             const bool historyStale = view().shadeHistoryStale;
             auto pass = g.addPass("froxels", [this, f, historyStale](VkCommandBuffer c) {
                 gpuTimings_->begin(c, TP_Froxel, f);
-                view().deferredShade_->recordFroxels(c, f, regionRenderExt_.width, regionRenderExt_.height,
+                view().deferredShade_->recordFroxels(c, f, region().renderExt.width, region().renderExt.height,
                                                      deferredVolFog_, deferredVolDensity_, deferredVolAniso_,
                                                      sampleIndex,
                                                      view().deferredCamDeltaLen_, prepOut().deferredCamRotAngle,
@@ -319,7 +319,7 @@ namespace threepp {
         // cloudColor + cloudAux writes.
         if (cloudsEnabled_) {
             auto pass = g.addPass("cloudMarch", [this, f](VkCommandBuffer c) {
-                view().deferredShade_->recordCloudMarch(c, f, regionRenderExt_.width, regionRenderExt_.height,
+                view().deferredShade_->recordCloudMarch(c, f, region().renderExt.width, region().renderExt.height,
                                                         envImage.mipLevels, sampleIndex,
                                                         view().deferredCamDeltaLen_, prepOut().deferredCamRotAngle);
             });
@@ -346,7 +346,7 @@ namespace threepp {
         if (rtaoOn) {
             auto pass = g.addPass("rtao", [this, f](VkCommandBuffer c) {
                 gpuTimings_->begin(c, TP_Rtao, f);
-                view().deferredShade_->recordRtao(c, f, regionRenderExt_.width, regionRenderExt_.height,
+                view().deferredShade_->recordRtao(c, f, region().renderExt.width, region().renderExt.height,
                                                   sampleIndex,
                                                   /*cutoutTest=*/!indirectOpaqueCutouts_,
                                                   view().deferredCamDeltaLen_,
@@ -356,8 +356,8 @@ namespace threepp {
             shade.declare(g, pass, Stage::Rtao, f);
         }
         vulkan::DeferredShade::DispatchParams shadeParams{};
-        shadeParams.width              = regionRenderExt_.width;
-        shadeParams.height             = regionRenderExt_.height;
+        shadeParams.width              = region().renderExt.width;
+        shadeParams.height             = region().renderExt.height;
         shadeParams.envMipCount        = envImage.mipLevels;
         shadeParams.shadows            = activeShadowMode() != VulkanRenderer::ShadowMode::Off;
         shadeParams.shadowMaps         = view().shadowLive;
@@ -494,7 +494,7 @@ namespace threepp {
             if (shadeParams.rayRecon && lightingView == 0u) lightingView = 7u;
             auto pass = g.addPass("denoise", [this, f, viewMsaaSamples, shadeBActive, lightingView](VkCommandBuffer c) {
                 gpuTimings_->begin(c, TP_Denoise, f);// denoiseMs = deferred SVGF (4 GI passes + reflection pass)
-                view().deferredShade_->recordFilterAndComposite(c, f, regionRenderExt_.width, regionRenderExt_.height,
+                view().deferredShade_->recordFilterAndComposite(c, f, region().renderExt.width, region().renderExt.height,
                                                                 viewMsaaSamples, shadeBActive, preExpBits_,
                                                                 lightingView);
                 gpuTimings_->end(c, TP_Denoise, f);
@@ -510,7 +510,7 @@ namespace threepp {
         // a view attached the exposure came from a top-left crop of the frame.
         if (autoExposureEnabled_ && autoExposure_ && !view().secondary) {
             auto pass = g.addPass("autoExposure", [this, f](VkCommandBuffer c) {
-                autoExposure_->recordDispatch(c, f, regionRenderExt_.width, regionRenderExt_.height,
+                autoExposure_->recordDispatch(c, f, region().renderExt.width, region().renderExt.height,
                                               preExpHist_[f]);// meter un-bakes this
             });
             autoExposure_->declare(g, pass, f);
@@ -1669,8 +1669,8 @@ namespace threepp {
                 composeAovForRig(impl.lens_, rig, r.aov, impl.lensRigNear_, impl.lensRigFar_, r, faces);
             }
         } else if (viewHandle == 0u && (impl.lens_.active() || rollingTwin)) {
-            const float normK[4] = {0.5f * impl.prepOut_.projP0, 0.5f * impl.prepOut_.projP5,
-                                    0.5f * (1.f - impl.prepOut_.projP8), 0.5f * (1.f + impl.prepOut_.projP9)};
+            const float normK[4] = {0.5f * impl.primaryView().prepOut.projP0, 0.5f * impl.primaryView().prepOut.projP5,
+                                    0.5f * (1.f - impl.primaryView().prepOut.projP8), 0.5f * (1.f + impl.primaryView().prepOut.projP9)};
             // The rolling shutter follows the motion as RENDERED: a copy,
             // taken before the Motion entry itself is warped below.
             std::vector<uint8_t> motionCopy;
@@ -3296,8 +3296,8 @@ namespace threepp {
         // The projection -> pixel mapping, with OpenCV's half-pixel (pixel
         // centres on integers), is intrinsicsFromProjection in
         // cameras/SensorModel.hpp, shared with GLRenderer.
-        return intrinsicsFromProjection(impl.prepOut_.projP0, impl.prepOut_.projP5, impl.prepOut_.projP8,
-                                        impl.prepOut_.projP9, ext.width, ext.height);
+        return intrinsicsFromProjection(impl.primaryView().prepOut.projP0, impl.primaryView().prepOut.projP5, impl.primaryView().prepOut.projP8,
+                                        impl.primaryView().prepOut.projP9, ext.width, ext.height);
     }
 
     // The setters' clamping and finite checks are cameras/SensorModel.hpp's,

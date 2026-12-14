@@ -396,7 +396,7 @@ namespace threepp {
         }
         // At tau >= 1 a frame keeps about a triangle a pixel, and dense overlapping content several of them; give it
         // generously more than that (a list is 16 B a triangle). Below that, up to everything.
-        const uint64_t pixels = uint64_t(regionRenderExt_.width) * regionRenderExt_.height;
+        const uint64_t pixels = uint64_t(region().renderExt.width) * region().renderExt.height;
         uint64_t needTris = atMostTriangles, needClusters = atMostClusters;
         if (tauNow >= 1.0f) {
             needTris = std::min<uint64_t>(needTris, 8u * pixels);
@@ -427,7 +427,7 @@ namespace threepp {
         }
         // pixels per world unit at distance 1: half the render height times the projection's y scale (the same
         // for an orthographic camera, where it is pixels per unit at any distance)
-        const float height = static_cast<float>(regionRenderExt_.height);
+        const float height = static_cast<float>(region().renderExt.height);
         p.eyeK[3] = 0.5f * height * std::abs(view().currProjUnjit_[5]);
         p.lod[0] = tauNow;
         p.lod[1] = std::max(camera.nearPlane, 1e-4f);

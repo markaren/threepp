@@ -1,5 +1,5 @@
 // RenderGraphState: one of the state groups VulkanRenderer::Impl inherits (VulkanCoreImpl.hpp).
-// Owns recording: the frame render graph, the per-view record states,
+// Owns recording: the frame render graph,
 // CPU-parallel recording (record-apart buffers, the secondary views' prep) and the graph diagnostics.
 //
 // The members, their comments and their relative order are as they were in Impl;
@@ -30,28 +30,6 @@ namespace threepp::vulkan::impl {
         // The frame's render graph: every view's passes and the record tail,
         // built in full and then executed once (beginDeferredFrame).
         vulkan::rg::RenderGraph frameGraph_;
-
-        // ── Several views, one graph ────────────────────────────────────────
-        // Every view's passes are BUILT before any is RECORDED, so the CPU
-        // state a view's pass callbacks read at record time — the current
-        // view, the pane region, the draw lists buildIndirectDrawData made for
-        // its camera, the camera-derived scalars updateCameraUbo and
-        // uploadRasterCameraUbo leave in Impl members — would otherwise be the
-        // LAST view's. Each view's passes therefore open with a "view" pass
-        // (no resource uses) that applies what that view's build left behind,
-        // saved into viewRecordStates_[its index in views_] once its passes
-        // are built. The record tail opens with the primary's again.
-        struct ViewRecordState {
-            ViewContext* view = nullptr;
-            VkExtent2D   regionRenderExt{}, regionSwapExt{};
-            int32_t      regionDstX = 0, regionDstY = 0;
-            bool         occlActive = false;
-            ViewPrepOut  out;
-        };
-        std::vector<ViewRecordState> viewRecordStates_;
-        // The water's mirror view's, applied by its own "view" pass inside
-        // the primary's run of passes (addWaterMirrorPasses).
-        ViewRecordState waterMirrorRecordState_;
 
         std::map<std::string, std::string> rgDumped_;
         std::set<std::string> rgDiagnosticsReported_;

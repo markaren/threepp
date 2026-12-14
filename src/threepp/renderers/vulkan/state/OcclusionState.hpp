@@ -32,7 +32,8 @@ namespace threepp::vulkan::impl {
         VkRenderPass occlRenderPassAMS_ = VK_NULL_HANDLE;// MSAA siblings (created with the MS
         VkRenderPass occlRenderPassBMS_ = VK_NULL_HANDLE;// pass on the msaa toggle)
         // True while THIS frame's raster actually runs two-phase (published by
-        // the primary's indirect build; recordGbufferRaster branches on it).
+        // the primary's indirect build; recordGbufferRaster branches on it). The
+        // primary's alone: no secondary view is occlusion culled.
         bool occlActiveThisFrame_ = false;
 
         // Per-INSTANCE occlusion-cull bits. The two-phase cull's persistent

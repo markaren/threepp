@@ -13,17 +13,15 @@ void VulkanRenderer::Impl::updatePaneRegion() {
             // ── Split-screen pane region ───────────────────────────────────
             // When scissorTest is on, clip the deferred-render pane to the
             // scissor sub-rect: render region-sized at the image origin
-            // (gbuf/shade/denoise/bloom all read the members below), and
+            // (gbuf/shade/denoise/bloom all read the view's region), and
             // offset only the final TAA write to the scissor position.
             // Defaults to the full frame (byte-identical single-scene path)
             // when scissorTest is off.
             {
                 const VkExtent2D fullSwap   = ctx->swapchainExtent();
                 const VkExtent2D fullRender = renderExtent();
-                regionSwapExt_   = fullSwap;
-                regionRenderExt_ = fullRender;
-                regionDstX_ = 0;
-                regionDstY_ = 0;
+                PaneRegion& pane = primaryView().region;
+                pane = {fullRender, fullSwap, 0, 0};
                 if (scissorTest && scissor.z >= 1.f && scissor.w >= 1.f &&
                     fullSwap.width > 0 && fullSwap.height > 0) {
                     // Cap sx at width-1 (not width) so the sw clamp below always
@@ -33,12 +31,12 @@ void VulkanRenderer::Impl::updatePaneRegion() {
                     const int sw  = std::clamp(static_cast<int>(scissor.z), 1, static_cast<int>(fullSwap.width) - sx);
                     const int sh  = std::clamp(static_cast<int>(scissor.w), 1, static_cast<int>(fullSwap.height));
                     const int syB = std::clamp(static_cast<int>(scissor.y), 0, static_cast<int>(fullSwap.height) - sh);
-                    regionSwapExt_ = {static_cast<uint32_t>(sw), static_cast<uint32_t>(sh)};
-                    regionDstX_    = sx;
+                    pane.swapExt = {static_cast<uint32_t>(sw), static_cast<uint32_t>(sh)};
+                    pane.dstX    = sx;
                     // GL scissor y is from the bottom; the swapchain image is
                     // top-left origin → flip. Full-height panes map to 0.
-                    regionDstY_    = static_cast<int>(fullSwap.height) - (syB + sh);
-                    regionRenderExt_ = {
+                    pane.dstY    = static_cast<int>(fullSwap.height) - (syB + sh);
+                    pane.renderExt = {
                             std::max(1u, static_cast<uint32_t>(std::lround(
                                                  static_cast<double>(sw) * fullRender.width / fullSwap.width))),
                             std::max(1u, static_cast<uint32_t>(std::lround(
@@ -860,14 +858,14 @@ void VulkanRenderer::Impl::recordOverlayDepthPrepass(VkCommandBuffer cb) {
 
                 // Split-screen: clip the overlay depth prepass to the pane
                 // region. unjitDepth is full-res but the deferred-render
-                // pane lands at regionDst (size regionSwapExt) after the
+                // pane lands at the region's dst (size swapExt) after the
                 // TAA write, so the overlay's occluder depth must be laid
                 // down at the same place the color pass reads it. Both
                 // default to the full frame when scissorTest is off
                 // (byte-identical single-scene).
-                const VkViewport dvp{float(regionDstX_), float(regionDstY_),
-                                     float(regionSwapExt_.width), float(regionSwapExt_.height), 0.f, 1.f};
-                const VkRect2D   dsc{{regionDstX_, regionDstY_}, regionSwapExt_};
+                const VkViewport dvp{float(region().dstX), float(region().dstY),
+                                     float(region().swapExt.width), float(region().swapExt.height), 0.f, 1.f};
+                const VkRect2D   dsc{{region().dstX, region().dstY}, region().swapExt};
 
                 // The cheap form: the G-buffer's depth, resampled. No entry
                 // is touched (and so no CPU cull result is read —
@@ -1509,18 +1507,18 @@ void VulkanRenderer::Impl::recordSplatStampDraw(VkCommandBuffer cb, VkPipeline p
                                     &splatStampSets_[currentFrame], 0, nullptr);
             // Split-screen: the same pane the depth prepass laid its occluders
             // into, and the same one the TAA wrote this view's image to.
-            VkViewport vp{float(regionDstX_), float(regionDstY_),
-                          float(regionSwapExt_.width), float(regionSwapExt_.height), 0.f, 1.f};
+            VkViewport vp{float(region().dstX), float(region().dstY),
+                          float(region().swapExt.width), float(region().swapExt.height), 0.f, 1.f};
             vkCmdSetViewport(cb, 0, 1, &vp);
-            VkRect2D sc{{regionDstX_, regionDstY_}, regionSwapExt_};
+            VkRect2D sc{{region().dstX, region().dstY}, region().swapExt};
             vkCmdSetScissor(cb, 0, 1, &sc);
 
             SplatStampPC pc{};
             const VkExtent2D aov = renderExtent();
-            pc.aovScale[0]   = float(aov.width) / float(std::max(regionSwapExt_.width, 1u));
-            pc.aovScale[1]   = float(aov.height) / float(std::max(regionSwapExt_.height, 1u));
-            pc.paneOrigin[0] = float(regionDstX_);
-            pc.paneOrigin[1] = float(regionDstY_);
+            pc.aovScale[0]   = float(aov.width) / float(std::max(region().swapExt.width, 1u));
+            pc.aovScale[1]   = float(aov.height) / float(std::max(region().swapExt.height, 1u));
+            pc.paneOrigin[0] = float(region().dstX);
+            pc.paneOrigin[1] = float(region().dstY);
             pc.aovLimit[0]   = float(aov.width) - 1.f;
             pc.aovLimit[1]   = float(aov.height) - 1.f;
             // The reverse-Z projection the raster depth (and therefore the
@@ -1759,7 +1757,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 const float shiftY = unjittered ? view().taaJitterTexels_[1] : 0.f;
                 const float kSensorH = prepOut().filmHeightM;// sensor height (m)
                 const float pxScale  = static_cast<float>(colourExt.height) /
-                                      static_cast<float>(std::max(regionRenderExt_.height, 1u));
+                                      static_cast<float>(std::max(region().renderExt.height, 1u));
                 const float maxCocPx = 32.f * pxScale;
                 const float fl = (kSensorH * 0.5f) / std::max(prepOut().tanHalfFovY, 1e-3f);
                 const float S  = std::max(focusDistance_, fl * 2.f);
@@ -1769,7 +1767,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 auto pass = g.addPass(name, [this, f, dp, colourExt, cocScale, S, maxCocPx, shiftX, shiftY](VkCommandBuffer c) {
                     gpuTimings_->begin(c, TP_Dof, f);
                     dp->record(c, f, colourExt.width, colourExt.height, cocScale, S, maxCocPx,
-                               regionRenderExt_.width, regionRenderExt_.height, shiftX, shiftY);
+                               region().renderExt.width, region().renderExt.height, shiftX, shiftY);
                     gpuTimings_->end(c, TP_Dof, f);
                 });
                 dof.declare(g, pass, depth, colour);
@@ -1778,11 +1776,11 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             // External upscalers (DLSS/FSR) run full-frame only — split-screen
             // falls through to the TAA path.
             const bool upscalerFullFrame =
-                    regionDstX_ == 0 && regionDstY_ == 0 &&
-                    regionRenderExt_.width == ptExt.width &&
-                    regionRenderExt_.height == ptExt.height &&
-                    regionSwapExt_.width == ext.width &&
-                    regionSwapExt_.height == ext.height;
+                    region().dstX == 0 && region().dstY == 0 &&
+                    region().renderExt.width == ptExt.width &&
+                    region().renderExt.height == ptExt.height &&
+                    region().swapExt.width == ext.width &&
+                    region().swapExt.height == ext.height;
 #endif
             // The primary's DLSS resolves this frame with ray reconstruction
             // (the same verdict as the DLSS path below).
@@ -1792,13 +1790,13 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                               !dlss_->failing() && upscalerFullFrame && dofUpscaled_ && dofUpscaled_->valid();
 #endif
             if (dofOn && !dofAfterUpscale && dof_ && dof_->valid()) {
-                addDof(*dof_, sceneHdr, regionRenderExt_, /*unjittered=*/false, "dof");
+                addDof(*dof_, sceneHdr, region().renderExt, /*unjittered=*/false, "dof");
             }
 
             const auto addBloom = [&] {
                 if (bloomIntensity_ <= 0.0f) return;
                 auto pass = g.addPass("bloom", [this, f](VkCommandBuffer c) {
-                    view().bloom_->recordPyramid(c, f, regionRenderExt_.width, regionRenderExt_.height,
+                    view().bloom_->recordPyramid(c, f, region().renderExt.width, region().renderExt.height,
                                                  bloomIntensity_, bloomThreshold_, bloomClamp_);
                 });
                 view().bloom_->declare(g, pass, f, sceneHdr);
@@ -1811,7 +1809,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             const auto addUpscaledBloom = [&](rg::ImageHandle history) {
                 if (bloomIntensity_ <= 0.0f) return;
                 auto pass = g.addPass("bloom.source", [this, f](VkCommandBuffer c) {
-                    view().bloom_->recordSource(c, f, regionSwapExt_, regionRenderExt_);
+                    view().bloom_->recordSource(c, f, region().swapExt, region().renderExt);
                 });
                 view().bloom_->declareSource(pass, history, sceneHdr);
                 addBloom();
@@ -1845,11 +1843,11 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 }
                 const bool sprites = !secondary && bbLayerInPost_;
                 auto post = g.addPass("post", [this, f, exposureBits, effBloomIntensity, sprites](VkCommandBuffer c) {
-                    view().post_->recordDispatch(c, f, regionSwapExt_.width, regionSwapExt_.height,
+                    view().post_->recordDispatch(c, f, region().swapExt.width, region().swapExt.height,
                                                  static_cast<uint32_t>(toneMapping_),
                                                  exposureBits, preExpBits_, bgSolid_ ? &bgSolidColor_.r : nullptr,
                                                  effBloomIntensity,
-                                                 regionRenderExt_.width, regionRenderExt_.height,
+                                                 region().renderExt.width, region().renderExt.height,
                                                  /*hdrMode=*/true, sprites);
                 });
                 if (sprites) billboardHdrLayerPass_->declareRead(g, post, f, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
@@ -1869,7 +1867,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 const bool sharpen = sharpenStrength_ > 0.0f;
                 auto fin = g.addPass("finalize", [this, f, imageIndex, sharpen](VkCommandBuffer c) {
                     view().taa_->recordPostFinalize(c, f, imageIndex,
-                                                    regionSwapExt_.width, regionSwapExt_.height,
+                                                    region().swapExt.width, region().swapExt.height,
                                                     sharpen, sharpenStrength_);
                 });
                 if (sharpen) {
@@ -1946,15 +1944,15 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 din.outputImage  = view().taa_->historyImage(writeSlot);
                 din.outputView   = view().taa_->historyView(writeSlot);
                 din.outputFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-                din.renderWidth  = regionRenderExt_.width;
-                din.renderHeight = regionRenderExt_.height;
-                din.displayWidth = regionSwapExt_.width;
-                din.displayHeight = regionSwapExt_.height;
+                din.renderWidth  = region().renderExt.width;
+                din.renderHeight = region().renderExt.height;
+                din.displayWidth = region().swapExt.width;
+                din.displayHeight = region().swapExt.height;
                 din.jitterX      = prepOut().dlssJitterX;
                 din.jitterY      = prepOut().dlssJitterY;
                 // NDC-delta (GL Y-up) → render-pixel (texture Y-down): {0.5W, -0.5H}.
-                din.motionScaleX =  0.5f * static_cast<float>(regionRenderExt_.width);
-                din.motionScaleY = -0.5f * static_cast<float>(regionRenderExt_.height);
+                din.motionScaleX =  0.5f * static_cast<float>(region().renderExt.width);
+                din.motionScaleY = -0.5f * static_cast<float>(region().renderExt.height);
                 din.frameTimeDeltaMs = dlssDtMs;
                 din.preExposure  = preExp;
                 din.reset        = viewDlssReset;
@@ -2004,7 +2002,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 // the bloom is built from it. The upscaler hands the depth back
                 // intact (DlssUpscaler::restoreInputs).
                 if (dofAfterUpscale && dlssRr && !secondary) {
-                    addDof(*dofUpscaled_, history, regionSwapExt_, /*unjittered=*/true, "dof.upscaled");
+                    addDof(*dofUpscaled_, history, region().swapExt, /*unjittered=*/true, "dof.upscaled");
                 }
                 addUpscaledBloom(history);
                 addHdrPostAndFinalize(history);
@@ -2052,15 +2050,15 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 fin.motionLayout = kShaderRO;
                 fin.outputImage  = view().taa_->historyImage(writeSlot);
                 fin.outputFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-                fin.renderWidth  = regionRenderExt_.width;
-                fin.renderHeight = regionRenderExt_.height;
-                fin.displayWidth = regionSwapExt_.width;
-                fin.displayHeight = regionSwapExt_.height;
+                fin.renderWidth  = region().renderExt.width;
+                fin.renderHeight = region().renderExt.height;
+                fin.displayWidth = region().swapExt.width;
+                fin.displayHeight = region().swapExt.height;
                 fin.jitterX      = prepOut().fsrJitterX;
                 fin.jitterY      = prepOut().fsrJitterY;
                 // NDC-delta (GL Y-up) → render-pixel (texture Y-down): {0.5W, -0.5H}.
-                fin.motionScaleX =  0.5f * static_cast<float>(regionRenderExt_.width);
-                fin.motionScaleY = -0.5f * static_cast<float>(regionRenderExt_.height);
+                fin.motionScaleX =  0.5f * static_cast<float>(region().renderExt.width);
+                fin.motionScaleY = -0.5f * static_cast<float>(region().renderExt.height);
                 fin.nearPlane    = prepOut().fsrCamNear;
                 fin.farPlane     = prepOut().fsrCamFar;
                 fin.fovYRadians  = prepOut().fsrCamFovY;
@@ -2100,7 +2098,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 addBloom();
                 const auto taaInput = g.importImage("taa.input", view().taa_->inputImage(f), kColor, 1, kGeneral);
                 auto post = g.addPass("post", [this, f, exposureBits, effBloomIntensity](VkCommandBuffer c) {
-                    view().post_->recordDispatch(c, f, regionRenderExt_.width, regionRenderExt_.height,
+                    view().post_->recordDispatch(c, f, region().renderExt.width, region().renderExt.height,
                                                  static_cast<uint32_t>(toneMapping_),
                                                  exposureBits, preExpBits_, bgSolid_ ? &bgSolidColor_.r : nullptr,
                                                  effBloomIntensity, 0, 0, /*hdrMode=*/false);
@@ -2130,15 +2128,15 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 auto taa = g.addPass("taa", [this, f, imageIndex, alpha, taaDtFrames, ext, ptExt, sharpen, mblur](VkCommandBuffer c) {
                     gpuTimings_->begin(c, TP_TAA, f);
                     view().taa_->recordResolve(c, f, imageIndex,
-                                               regionRenderExt_.width, regionRenderExt_.height,
-                                               regionSwapExt_.width, regionSwapExt_.height,
+                                               region().renderExt.width, region().renderExt.height,
+                                               region().swapExt.width, region().swapExt.height,
                                                // setViewTaa(0, false), no upscaler: alpha 1 makes the
                                                // resolve a copy of the current frame; the camera
                                                // uploads already zeroed the jitter.
                                                alpha, taaDtFrames,
                                                sharpen, sharpen ? sharpenStrength_ : 0.f,
                                                view().taaSkyReproj_.data(),
-                                               static_cast<uint32_t>(regionDstX_), static_cast<uint32_t>(regionDstY_),
+                                               static_cast<uint32_t>(region().dstX), static_cast<uint32_t>(region().dstY),
                                                ptExt.width, ptExt.height, ext.width, ext.height,
                                                view().taaDepthLin_.data(), mblur,
                                                view().taaJitterTexels_[0], view().taaJitterTexels_[1]);
@@ -2795,9 +2793,9 @@ void VulkanRenderer::Impl::recordFieldBillboardHdrLayer(VkCommandBuffer cb, bool
             }
             // The overlay pass's pane (split-screen), which the sprites were
             // always drawn under.
-            const VkViewport vp{float(regionDstX_), float(regionDstY_),
-                                float(regionSwapExt_.width), float(regionSwapExt_.height), 0.f, 1.f};
-            const VkRect2D   sc{{regionDstX_, regionDstY_}, regionSwapExt_};
+            const VkViewport vp{float(region().dstX), float(region().dstY),
+                                float(region().swapExt.width), float(region().swapExt.height), 0.f, 1.f};
+            const VkRect2D   sc{{region().dstX, region().dstY}, region().swapExt};
             layer.beginSprites(cb, currentFrame, ownDepth ? layer.ownDepthView(currentFrame) : overlayDepth,
                                ownDepth ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
                                vp, sc);
@@ -3074,11 +3072,11 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                     // scene overlays — live point cloud, wireframes, lines — land
                     // in the deferred-render pane instead of spanning the whole
                     // window.
-                    // regionSwapExt_ == full extent when scissorTest is off.
-                    VkViewport vpDyn{float(regionDstX_), float(regionDstY_),
-                                     float(regionSwapExt_.width), float(regionSwapExt_.height), 0.f, 1.f};
+                    // region().swapExt == full extent when scissorTest is off.
+                    VkViewport vpDyn{float(region().dstX), float(region().dstY),
+                                     float(region().swapExt.width), float(region().swapExt.height), 0.f, 1.f};
                     vkCmdSetViewport(cb, 0, 1, &vpDyn);
-                    VkRect2D scDyn{{regionDstX_, regionDstY_}, regionSwapExt_};
+                    VkRect2D scDyn{{region().dstX, region().dstY}, region().swapExt};
                     vkCmdSetScissor(cb, 0, 1, &scDyn);
 
                     Matrix4 vpUnjitMat;
@@ -3262,7 +3260,7 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                                                vpUnjitMat.elements[7] != 0.f ||
                                                vpUnjitMat.elements[11] != 0.f;
                     const float pointAttenScale =
-                            vpPerspective ? 0.5f * float(regionSwapExt_.height) : 0.f;
+                            vpPerspective ? 0.5f * float(region().swapExt.height) : 0.f;
 
                     auto drawOverlayLine = [&](const LineEntry& le) {
                         std::shared_ptr<BufferGeometry> geomPtr;

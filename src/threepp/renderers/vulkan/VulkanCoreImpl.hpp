@@ -812,10 +812,21 @@ namespace threepp {
         }
         ViewContext&       view()       { return *viewPtr(); }
         const ViewContext& view() const { return *viewPtr(); }
-        ViewPrepOut& prepOut() {
-            auto* v = static_cast<ViewContext*>(vulkan::par::threadContext());
-            return v ? v->prepStage : prepOut_;
-        }
+        ViewPrepOut&       prepOut()       { return view().prepOut; }
+        PaneRegion&        region()        { return view().region; }
+        const PaneRegion&  region() const  { return view().region; }
+        // `v` as the current view for a scope, then the one before it again.
+        class ViewScope {
+        public:
+            ViewScope(Impl& impl, ViewContext& v) : impl_(impl), before_(impl.curView_) { impl.curView_ = &v; }
+            ~ViewScope() { impl_.curView_ = before_; }
+            ViewScope(const ViewScope&) = delete;
+            ViewScope& operator=(const ViewScope&) = delete;
+
+        private:
+            Impl&        impl_;
+            ViewContext* before_;
+        };
         // The primary view, by name, for the (many) places that mean "the
         // swapchain view" rather than "whichever view is being recorded".
         ViewContext&       primaryView()       { return *views_[0]; }
@@ -825,7 +836,7 @@ namespace threepp {
         // not culled yet (or an entry list that grew since) draws everything
         // rather than dropping geometry.
         [[nodiscard]] bool viewCulled(size_t i) const {
-            const auto& c = curView_->inFrustum;
+            const auto& c = view().inFrustum;
             return i >= c.size() || c[i] != 0;
         }
         // <<< VIEWCTX_END
@@ -971,7 +982,7 @@ namespace threepp {
         // (rasterCameraUbos, the prev-VP / prev-jitter / sky-reproject /
         //  depth-linearization TAA bookkeeping, and the prev camera pose all
         //  moved to ViewContext — see the RasterCameraData note there; the
-        //  camera's rotation since last frame is prepOut_.deferredCamRotAngle.)
+        //  camera's rotation since last frame is ViewPrepOut::deferredCamRotAngle.)
 
         void   resolveUpscalers();
         // DLSS can run: the feature exists, or it has not been asked for yet
@@ -1142,18 +1153,18 @@ namespace threepp {
         // the render extent; renderFrame calls it once a frame before the
         // frame records. Defined in VulkanCoreFrame.cpp.
         void syncDlssRayReconstruction();
-        // tan(fovY/2), stashed in updateCameraUbo: prepOut_.tanHalfFovY.
+        // tan(fovY/2), stashed in updateCameraUbo: ViewPrepOut::tanHalfFovY.
         // Sensor height in METRES, stashed in updateCameraUbo from
         // PerspectiveCamera::getFilmHeight() (filmGauge is the film WIDTH in
         // mm; the height follows from the camera's aspect). This is the one
         // sensor the whole camera model shares: FOV comes from it via
         // setFocalLength, and the DoF CoC + cameraIntrinsics() read it back.
         // 0.0197 = the default 35 mm gauge at 16:9. Non-perspective cameras
-        // keep whatever the last perspective camera left here:
-        // prepOut_.filmHeightM.
+        // keep whatever the view's last perspective camera left here:
+        // ViewPrepOut::filmHeightM.
         // Unjittered projection terms stashed in updateCameraUbo, consumed by
         // cameraIntrinsics(): [0]/[5] = 2n/(r-l), 2n/(t-b); [8]/[9] = frustum
-        // skew (non-zero under filmOffset / setViewOffset): prepOut_.projP*.
+        // skew (non-zero under filmOffset / setViewOffset): ViewPrepOut::projP*.
 
         // Is there any image formation left to do after the overlay pass?
         [[nodiscard]] bool sensorStageActive() const {
@@ -1218,7 +1229,7 @@ namespace threepp {
         // vertex stage reads. Parallel to particleFields_ /
         // particleFieldPass_->drawStates(), rebuilt by buildIndirectDrawData
         // (and restored from the view cache on its skip path, since the field's
-        // DrawInfo is as static as every other one): prepOut_.particleDrawSlots.
+        // DrawInfo is as static as every other one): ViewPrepOut::particleDrawSlots.
         // Definition moved to VulkanViewContext.hpp.
         using ParticleDrawSlot = vulkan::impl::ParticleDrawSlot;
 
@@ -2915,8 +2926,7 @@ namespace threepp {
         // so their albedo lerps over the already-rasterized receivers).
         // The static order means recordRasterGbufPass can issue at most 4
         // vkCmdDrawIndirect calls and skip the empty ones. The groups and the
-        // total of the view being built or recorded: prepOut_.indirectGroups
-        // and .indirectTotalDraws.
+        // total of a view: ViewPrepOut::indirectGroups and ::indirectTotalDraws.
 
         // Definition moved to VulkanViewContext.hpp.
         using SpanDrawPlan   = vulkan::impl::SpanDrawPlan;
@@ -4055,13 +4065,16 @@ namespace threepp {
         // graph (overlay, HUD render() calls, the present transition).
         VkCommandBuffer frameCb() const { return cmdBuffers[currentFrame]; }
 
-        void saveViewRecordState(ViewRecordState& s);
-        // Also silences the GPU timestamps for a secondary view: one query
-        // pool per frame-in-flight, one slot pair per pass, and a secondary
-        // re-running those passes would overwrite the primary's.
-        void applyViewRecordState(const ViewRecordState& s);
-        // The "view" pass that applies viewRecordStates_[index] at record time.
-        void addViewEnterPass(vulkan::rg::RenderGraph& g, size_t index);
+        // Makes `v` the view being built or recorded. Also silences the GPU
+        // timestamps for a secondary view: one query pool per frame-in-flight,
+        // one slot pair per pass, and a secondary re-running those passes would
+        // overwrite the primary's.
+        void enterView(ViewContext& v);
+        // Every view's passes are BUILT before any is RECORDED, so each view's
+        // run of passes opens with a "view" pass (no resource uses) that enters
+        // the view again at record time; the record tail opens with the
+        // primary's.
+        void addViewEnterPass(vulkan::rg::RenderGraph& g, ViewContext& v);
 
         // ── The water's mirror view (no ray query; VulkanCoreFrame.cpp) ──────
         // OceanState::waterMirrorView_. The UBOs of deferred binding 94, made
@@ -4245,13 +4258,11 @@ namespace threepp {
         // call always had.
         template<class F>
         void forEachLiveView(F&& fn) {
-            ViewContext* saved = curView_;
             for (auto& v : views_) {
                 if (v->pendingCreate || v->pendingDestroy) continue;
-                curView_ = v.get();
+                ViewScope scope(*this, *v);
                 fn();
             }
-            curView_ = saved;
         }
         // Copy every DISPLAYED secondary view's colour target into the primary's
         // swapchain image, at that view's rect. A pass after the secondaries
