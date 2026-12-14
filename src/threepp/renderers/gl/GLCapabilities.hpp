@@ -7,6 +7,7 @@
 
 #include <ostream>
 #include <string>
+#include <string_view>
 
 namespace threepp::gl {
 
@@ -65,7 +66,7 @@ namespace threepp::gl {
 
     private:
         GLCapabilities()
-            : maxAnisotropy(static_cast<int>(glGetParameterf(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT))),
+            : maxAnisotropy(anisotropyLimit()),
 
               maxTextures(glGetParameteri(GL_MAX_TEXTURE_IMAGE_UNITS)),
               maxVertexTextures(glGetParameteri(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS)),
@@ -83,6 +84,16 @@ namespace threepp::gl {
               floatVertexTextures(vertexTextures && floatFragmentTextures),
 
               maxSamples(glGetParameteri(GL_MAX_SAMPLES)) {}
+
+        // 1 on llvmpipe, Mesa's software rasteriser, whatever it reports. Its
+        // anisotropic filter in Mesa 23.2 (Ubuntu 22.04) loops over the texels of
+        // a pixel's footprint with no upper bound, and a frame of an Ocean does
+        // not finish. Where it does, the filter is most of the frame's time.
+        static int anisotropyLimit() {
+            const auto* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+            if (renderer && std::string_view(renderer).find("llvmpipe") != std::string_view::npos) return 1;
+            return static_cast<int>(glGetParameterf(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT));
+        }
     };
 
 }// namespace threepp::gl
