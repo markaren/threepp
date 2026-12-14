@@ -2740,7 +2740,7 @@ class DisplacedMesh(Mesh):
         """
     def sample_height(self, world_x: typing.SupportsFloat | typing.SupportsIndex, world_z: typing.SupportsFloat | typing.SupportsIndex, cascade_mask: typing.SupportsInt | typing.SupportsIndex = 7) -> float:
         """
-        Combined wave height (m) at a world XZ. cascade_mask selects cascades (bit i = cascade i). Returns 0 until a Vulkan render() has run.
+        Combined wave height (m) at a world XZ. cascade_mask selects cascades (bit i = cascade i; on GL all of them, whatever the mask). Returns 0 until a render() has run.
         """
     def sample_heights(self, world_x: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], world_z: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], cascade_mask: typing.SupportsInt | typing.SupportsIndex = 7) -> numpy.typing.NDArray[numpy.float32]:
         """
@@ -4113,6 +4113,14 @@ class GLRenderer:
         """
         Current sensor-noise settings as a dict.
         """
+    @property
+    def sim_time(self) -> float | None:
+        """
+        Simulation time in seconds that the renderer's own animated things run by (an Ocean's waves, foam and wakes, wind, particles), or None while they run on the wall clock (the default). Set it each frame before render() for a stepped or filmed scene. None or a negative value returns to the wall clock.
+        """
+    @sim_time.setter
+    def sim_time(self, arg1: typing.SupportsFloat | typing.SupportsIndex | None) -> None:
+        ...
     @property
     def tone_mapping_exposure(self) -> float:
         ...
@@ -8605,7 +8613,7 @@ class Object3D:
 class Ocean(DisplacedMesh):
     def __init__(self, size: typing.SupportsFloat | typing.SupportsIndex = 1000.0, resolution: typing.SupportsInt | typing.SupportsIndex = 512, wind_speed: typing.SupportsFloat | typing.SupportsIndex = 10.0, wind_theta: typing.SupportsFloat | typing.SupportsIndex = 0.6000000238418579, choppiness: typing.SupportsFloat | typing.SupportsIndex = 0.550000011920929, wave_scale: typing.SupportsFloat | typing.SupportsIndex = 1.0, tile_size_1: typing.SupportsFloat | typing.SupportsIndex = -1.0, tile_size_2: typing.SupportsFloat | typing.SupportsIndex = -1.0, fft_size: typing.SupportsInt | typing.SupportsIndex = 1024, size_z: typing.SupportsFloat | typing.SupportsIndex = 0.0, resolution_z: typing.SupportsInt | typing.SupportsIndex = 0, look: str = 'auto', fetch: typing.SupportsFloat | typing.SupportsIndex = 0.0, horizon: bool = False) -> None:
         """
-        A ready-to-use FFT ocean. Add it to a Scene and render with the Vulkan renderer. size is the local-X extent (m); size_z=0 makes a square, >0 a rectangle (the wave field is unaffected). horizon=True is the open sea: no edge, the water reaches the horizon (size then sets only the wave scale). The mesh is a quadtree of patches round the camera, fine near it and coarser with distance; resolution and resolution_z are not read. fft_size caps the per-cascade FFT resolutions (band-passed cascades auto-size below it). tile_size_1/2 default to -1 = auto: scaled from the larger extent (a 1000 m ocean gets the classic 127/9.3 bands, a 16 m pond gets dm-scale ripples); 0 disables a cascade, >0 pins it. Ponds also want wind_speed 2-5. look picks the water material: 'auto' = pond recipe under 100 m, ocean above; 'ocean'/'pond' pin it regardless of scale; 'fjord' is the glacial recipe whose turquoise comes from volume SCATTERING (Vulkan deferred only). fetch (m) = 0 is a fully developed sea (long swell); 20e3-40e3 gives the shorter, steeper JONSWAP chop of a coastal sea (see Params.fetch). wind_theta is the direction the wind blows TOWARD (radians, (cos, sin) in world XZ, 0 = toward +X).
+        A ready-to-use FFT ocean. Add it to a Scene and render with either renderer. size is the local-X extent (m); size_z=0 makes a square, >0 a rectangle (the wave field is unaffected). horizon=True is the open sea: no edge, the water reaches the horizon (size then sets only the wave scale). The mesh is a quadtree of patches round the camera, fine near it and coarser with distance; resolution and resolution_z are not read. fft_size caps the per-cascade FFT resolutions (band-passed cascades auto-size below it). tile_size_1/2 default to -1 = auto: scaled from the larger extent (a 1000 m ocean gets the classic 127/9.3 bands, a 16 m pond gets dm-scale ripples); 0 disables a cascade, >0 pins it. Ponds also want wind_speed 2-5. look picks the water material: 'auto' = pond recipe under 100 m, ocean above; 'ocean'/'pond' pin it regardless of scale; 'fjord' is the glacial recipe whose turquoise comes from volume SCATTERING (Vulkan deferred only). fetch (m) = 0 is a fully developed sea (long swell); 20e3-40e3 gives the shorter, steeper JONSWAP chop of a coastal sea (see Params.fetch). wind_theta is the direction the wind blows TOWARD (radians, (cos, sin) in world XZ, 0 = toward +X).
         """
     def set_weather(self, weather: Weather) -> None:
         """

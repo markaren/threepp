@@ -47,8 +47,8 @@
 //     wash.update(dt, origin, forward, velocity, propulsors);
 //     renderer.render(scene, camera);
 //
-// Vulkan only, as the wake field is: on a sea whose wake field is off
-// (resolution 0) the sources are simply never read.
+// On a sea whose wake field is off (resolution 0) the sources are simply never
+// read.
 
 #ifndef THREEPP_VESSELWASH_HPP
 #define THREEPP_VESSELWASH_HPP

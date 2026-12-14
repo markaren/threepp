@@ -10,6 +10,10 @@ add_test_executable(BC7Encode_test)
 # choppy-displacement inversion and the cascade-1 rotation. No device needed.
 add_test_executable(DisplacedMeshSampleHeight_test)
 
+# marine::VesselWash (what a vessel leaves on the ocean's wake field)
+# against the numbers of the Python class it is a port of. No device needed.
+add_test_executable(VesselWash_test)
+
 # Canvas manual placement, pre-window paths only: a requested position()
 # surfaces through the getter, and setPosition() before the window exists
 # records the request. The canvas is headless and never animated, so no window
@@ -255,10 +259,6 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # byte, while instances move, a count changes and the camera orbits.
     # Twice: ray traced where the GPU can, and in the no-ray-tracing mode.
     add_vulkan_test(VulkanDrawGen_test NORT)
-
-    # marine::VesselWash (what a vessel leaves on the ocean's wake field)
-    # against the numbers of the Python class it is a port of. No device needed.
-    add_test_executable(VesselWash_test)
 
     # RenderGraph barrier planning; CPU only (no device needed).
     add_test_executable(RenderGraph_test)

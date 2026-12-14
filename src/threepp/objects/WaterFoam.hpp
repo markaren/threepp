@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -56,8 +57,13 @@ namespace threepp {
                 return;
             }
 
-            // A sea first seen, or seen at another time, has not just begun: run up to it.
-            if (!running_ || step < 0.f || step > kGap) {
+            // A sea first seen, or seen at another time, has not just begun: run up
+            // to it. A long step that the frame itself took that long over is no
+            // jump: running up would make the next one as slow.
+            const auto now = std::chrono::steady_clock::now();
+            const float passed = std::chrono::duration<float>(now - seen_).count();
+            seen_ = now;
+            if (!running_ || step < 0.f || (step > kGap && step > 2.f * passed)) {
                 for (int i = kRunUp; i > 0; --i) {
                     const float then = time - static_cast<float>(i) * kRunUpStep;
                     waves.simulate(renderer, then, choppiness, true);
@@ -147,6 +153,7 @@ namespace threepp {
 
         bool lies_ = false, running_ = false;
         float time_ = 0.f, extent_ = 0.f;
+        std::chrono::steady_clock::time_point seen_;// when the last step was taken
         std::shared_ptr<ShaderMaterial> crest_;
         WaterPass pass_;
         std::array<std::shared_ptr<RenderTarget>, 2> levels_;// [0] is the newest

@@ -11,11 +11,23 @@
 // MAX_VESSELS.
 #include "bindings.hpp"
 
+#include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <memory>
+#include <string>
+#include <tuple>
 #include <vector>
 
+#include "threepp/core/BufferGeometry.hpp"
+#include "threepp/extras/marine/VesselWash.hpp"
+#include "threepp/materials/Material.hpp"
+#include "threepp/objects/DisplacedMesh.hpp"
+#include "threepp/objects/Mesh.hpp"
+#include "threepp/objects/Ocean.hpp"
 #include "threepp/scenes/Weather.hpp"
 
 namespace threepp_py {
@@ -76,23 +88,6 @@ namespace threepp_py {
     }// namespace
 
 }// namespace threepp_py
-
-#include <pybind11/numpy.h>
-#include <pybind11/stl.h>
-
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <string>
-#include <tuple>
-#include <vector>
-
-#include "threepp/core/BufferGeometry.hpp"
-#include "threepp/extras/marine/VesselWash.hpp"
-#include "threepp/materials/Material.hpp"
-#include "threepp/objects/DisplacedMesh.hpp"
-#include "threepp/objects/Mesh.hpp"
-#include "threepp/objects/Ocean.hpp"
 
 using namespace threepp;
 
@@ -461,11 +456,11 @@ namespace threepp_py {
                      "on the sea with its double-body flow's pressure; unlike a push it leaves no still dent, so "
                      "the water it raises at a bow is shown with its waves.")
                 // CPU mirror of the GPU wave height — for buoyancy / placing floats.
-                // Valid after a Vulkan render() has filled the height fields.
+                // Valid after a render() has filled the height fields.
                 .def("sample_height", &DisplacedMesh::sampleHeight,
                      py::arg("world_x"), py::arg("world_z"), py::arg("cascade_mask") = 0b111u,
                      "Combined wave height (m) at a world XZ. cascade_mask selects cascades "
-                     "(bit i = cascade i). Returns 0 until a Vulkan render() has run.")
+                     "(bit i = cascade i; on GL all of them, whatever the mask). Returns 0 until a render() has run.")
                 .def(
                         "sample_heights",
                         [](const DisplacedMesh& o, py::array_t<float, py::array::c_style | py::array::forcecast> x,
@@ -643,7 +638,7 @@ namespace threepp_py {
                      py::arg("fft_size") = 1024u,
                      py::arg("size_z") = 0.0f, py::arg("resolution_z") = 0u,
                      py::arg("look") = "auto", py::arg("fetch") = 0.0f, py::arg("horizon") = false,
-                     "A ready-to-use FFT ocean. Add it to a Scene and render with the Vulkan "
+                     "A ready-to-use FFT ocean. Add it to a Scene and render with either "
                      "renderer. size is the local-X extent (m); size_z=0 makes a square, >0 a "
                      "rectangle (the wave field is unaffected). horizon=True is the open sea: no "
                      "edge, the water reaches the horizon (size then sets only the wave scale). The "
