@@ -619,7 +619,8 @@ namespace threepp_py {
                 .def_static("create", &ParticleField::create, py::arg("config"),
                             "Create a field at its FINAL capacity (never resized — see Config.capacity). "
                             "Raises ValueError on capacity == 0.")
-                .def_property_readonly("config", &ParticleField::config)
+                .def_property_readonly("config", &ParticleField::config, py::return_value_policy::copy,
+                                       "A COPY of what the field was created with.")
                 .def_property_readonly("capacity", &ParticleField::capacity)
                 .def_property_readonly("live_count", &ParticleField::liveCount)
                 .def("set_live_count", &ParticleField::setLiveCount, py::arg("n"),
@@ -631,7 +632,7 @@ namespace threepp_py {
                      "Install the closed-form trajectory the device emitter evaluates. Free to call "
                      "every frame (O(1) bytes, published as push constants), so animating the wind "
                      "costs nothing. Raises on a HostRing / Interop field.")
-                .def_property_readonly("emitter", &ParticleField::emitter,
+                .def_property_readonly("emitter", &ParticleField::emitter, py::return_value_policy::copy,
                                        "A COPY of the current parameters — mutate it and hand it back "
                                        "to set_emitter().")
                 .def("set_emitter_time", &ParticleField::setEmitterTime,
@@ -646,7 +647,7 @@ namespace threepp_py {
                      "Move the centre of the toroidal follow box — pass the CAMERA's world position "
                      "(weather that follows anything else is not weather). Snapped to "
                      "emitter.follow_snap here; read the snapped point back from follow_center.")
-                .def_property_readonly("follow_center", &ParticleField::followCenter,
+                .def_property_readonly("follow_center", &ParticleField::followCenter, py::return_value_policy::copy,
                                        "The SNAPPED centre — use this, not the raw camera position, to "
                                        "place anything that must agree with the wrap box (above all "
                                        "density_repr.center).")

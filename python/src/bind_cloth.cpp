@@ -27,9 +27,13 @@
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
+#include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace threepp_py {
 
@@ -78,6 +82,43 @@ namespace threepp_py {
             }
             return out;
         }
+
+        // A ClothMesh writes into the position and normal attributes the geometry had when it
+        // was made. Writing after one was replaced would go to memory that is gone.
+        class GuardedClothMesh: public ClothMesh {
+
+        public:
+            GuardedClothMesh(std::shared_ptr<BufferGeometry> geometry, const Cloth::Params& params, float weld)
+                : ClothMesh(*geometry, params, weld), geometry_(std::move(geometry)),
+                  position_(attributeId("position")), normal_(attributeId("normal")) {}
+
+            void update(float dt) {
+                requireAttributes();
+                ClothMesh::update(dt);
+            }
+
+            void write() {
+                requireAttributes();
+                ClothMesh::write();
+            }
+
+        private:
+            std::shared_ptr<BufferGeometry> geometry_;
+            std::uint64_t position_;
+            std::uint64_t normal_;
+
+            [[nodiscard]] std::uint64_t attributeId(const std::string& name) const {
+                const auto* attribute = geometry_->getAttribute<float>(name);
+                return attribute ? attribute->id : 0;
+            }
+
+            void requireAttributes() const {
+                if (attributeId("position") != position_ || attributeId("normal") != normal_) {
+                    throw std::runtime_error("ClothMesh: the geometry's position or normal attribute was replaced; "
+                                             "write into it with update_attribute, or make a new ClothMesh");
+                }
+            }
+        };
 
         py::array_t<std::int64_t> indexArray(const std::vector<size_t>& v) {
             py::array_t<std::int64_t> out(static_cast<py::ssize_t>(v.size()));
@@ -211,30 +252,27 @@ namespace threepp_py {
                 // millisecond for a flag, shorter than a release is worth.
                 .def("step", &Cloth::step, py::arg("dt"), "Advance by dt seconds (clamped to params.max_step).");
 
-        py::class_<ClothMesh>(m, "ClothMesh",
-                              "A Cloth bound to a BufferGeometry: vertices that share a position become one "
-                              "particle, and update(dt) steps the cloth and writes positions and normals back. "
-                              "The cloth works in the geometry's own space, so keep the mesh unrotated and "
-                              "unscaled (or give gravity, wind, pins and colliders in its frame).")
+        py::class_<GuardedClothMesh>(m, "ClothMesh",
+                                     "A Cloth bound to a BufferGeometry: vertices that share a position become one "
+                                     "particle, and update(dt) steps the cloth and writes positions and normals back. "
+                                     "The cloth works in the geometry's own space, so keep the mesh unrotated and "
+                                     "unscaled (or give gravity, wind, pins and colliders in its frame).")
                 .def(py::init([](std::shared_ptr<BufferGeometry> geometry, const Cloth::Params& params, float weld) {
                          if (!geometry) throw std::invalid_argument("ClothMesh: geometry is None");
-                         return std::make_unique<ClothMesh>(*geometry, params, weld);
+                         return std::make_unique<GuardedClothMesh>(std::move(geometry), params, weld);
                      }),
-                     py::arg("geometry"), py::arg("params") = Cloth::Params{}, py::arg("weld_distance") = 1e-5f,
-                     // The ClothMesh writes into the geometry every update:
-                     // the geometry lives at least as long as it does.
-                     py::keep_alive<1, 2>())
+                     py::arg("geometry"), py::arg("params") = Cloth::Params{}, py::arg("weld_distance") = 1e-5f)
                 .def_property_readonly("cloth", py::overload_cast<>(&ClothMesh::cloth),
                                        py::return_value_policy::reference_internal)
                 .def("particle_of", &ClothMesh::particleOf, py::arg("vertex"),
                      "The particle a geometry vertex was welded into.")
-                .def("particles_where", [](const ClothMesh& c, const std::function<bool(const Vector3&)>& predicate) {
+                .def("particles_where", [](const GuardedClothMesh& c, const std::function<bool(const Vector3&)>& predicate) {
                          return indexArray(c.particlesWhere(predicate));
                      },
                      py::arg("predicate"),
                      "Indices (int64 array) of the particles whose present position satisfies "
                      "predicate(Vector3) -> bool; called once per particle, so a set-up call, not a per-frame one.")
-                .def("particles_where", [](const ClothMesh& c, float xMin, float xMax, float yMin, float yMax, float zMin, float zMax) {
+                .def("particles_where", [](const GuardedClothMesh& c, float xMin, float xMax, float yMin, float yMax, float zMin, float zMax) {
                          return indexArray(c.particlesWhere([&](const Vector3& p) {
                              return p.x >= xMin && p.x <= xMax && p.y >= yMin && p.y <= yMax && p.z >= zMin && p.z <= zMax;
                          }));
@@ -248,8 +286,8 @@ namespace threepp_py {
                      "Indices (int64 array) of the particles inside a box, bounds inclusive; for pinning an "
                      "edge or a corner without knowing the vertex layout. For any other predicate, test "
                      "cloth.positions with numpy.")
-                .def("update", &ClothMesh::update, py::arg("dt"), "Step the cloth by dt and write the geometry.")
-                .def("write", &ClothMesh::write,
+                .def("update", &GuardedClothMesh::update, py::arg("dt"), "Step the cloth by dt and write the geometry.")
+                .def("write", &GuardedClothMesh::write,
                      "Write the cloth's positions and normals into the geometry without stepping.");
     }
 

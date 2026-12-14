@@ -1,6 +1,7 @@
 import math
 
 import numpy as np
+import pytest
 
 import threepp as tp
 
@@ -46,3 +47,19 @@ def test_euler_floatview_and_order():
     e.y = 1.0
     assert abs(e.y - 1.0) < 1e-6
     assert e.order == tp.RotationOrder.XYZ
+
+
+@pytest.mark.parametrize("make, change", [
+    (lambda: tp.Vector4(1, 2, 3, 4), lambda v: v.set(1, 2, 3, 5)),
+    (lambda: tp.Quaternion(0, 1, 0, 0), lambda q: q.set(0, 1, 0, 0.5)),
+    (lambda: tp.Euler(1, 2, 3), lambda e: setattr(e, "order", tp.RotationOrder.ZYX)),
+    (lambda: tp.Matrix4(), lambda m: m.set_position(1, 0, 0)),
+    (lambda: tp.Box3(tp.Vector3(0, 0, 0), tp.Vector3(1, 1, 1)), lambda b: b.max().set(2, 2, 2)),
+], ids=["Vector4", "Quaternion", "Euler", "Matrix4", "Box3"])
+def test_values_compare_by_value(make, change):
+    assert tp.Matrix3() == tp.Matrix3()
+    a, b = make(), make()
+    assert a == b and not a != b
+    assert a != None  # noqa: E711
+    change(b)
+    assert a != b

@@ -161,7 +161,10 @@ namespace threepp_py {
         // ---- STLLoader (geometry only) ---------------------------------------
         py::class_<STLLoader>(m, "STLLoader")
                 .def(py::init<>())
-                .def("load", [](const STLLoader& l, const std::filesystem::path& path) { return l.load(path); }, py::arg("path"));
+                .def("load", [](const STLLoader& l, const std::filesystem::path& path) {
+                    py::gil_scoped_release release;
+                    return l.load(path);
+                }, py::arg("path"));
 
         // ---- GLTFResult ------------------------------------------------------
         // Mirrors three.js' `gltf` object: the loaded scene plus its animation

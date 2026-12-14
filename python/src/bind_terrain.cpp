@@ -21,6 +21,11 @@
 
 namespace threepp_py {
 
+    static std::array<float, 3> to_rgb(const std::vector<float>& c) {
+        if (c.size() != 3) throw py::value_error("a colour is (r, g, b), got " + std::to_string(c.size()) + " values");
+        return {c[0], c[1], c[2]};
+    }
+
     void init_terrain(py::module_& m) {
 
         using namespace threepp;
@@ -86,31 +91,31 @@ namespace threepp_py {
                 .def_readwrite("ao_max", &TerrainParams::aoMax)
                 .def_property("rock_color",
                         [](const TerrainParams& p) { return std::vector<float>(p.rockColor.begin(), p.rockColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.rockColor = {c[0], c[1], c[2]}; })
+                        [](TerrainParams& p, const std::vector<float>& c) { p.rockColor = to_rgb(c); })
                 .def_property("rock_band_color",
                         [](const TerrainParams& p) { return std::vector<float>(p.rockBandColor.begin(), p.rockBandColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.rockBandColor = {c[0], c[1], c[2]}; })
+                        [](TerrainParams& p, const std::vector<float>& c) { p.rockBandColor = to_rgb(c); })
                 .def_property("stain_color",
                         [](const TerrainParams& p) { return std::vector<float>(p.stainColor.begin(), p.stainColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.stainColor = {c[0], c[1], c[2]}; })
+                        [](TerrainParams& p, const std::vector<float>& c) { p.stainColor = to_rgb(c); })
                 .def_property("scree_color",
                         [](const TerrainParams& p) { return std::vector<float>(p.screeColor.begin(), p.screeColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.screeColor = {c[0], c[1], c[2]}; })
+                        [](TerrainParams& p, const std::vector<float>& c) { p.screeColor = to_rgb(c); })
                 .def_property("grass_color",
                         [](const TerrainParams& p) { return std::vector<float>(p.grassColor.begin(), p.grassColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.grassColor = {c[0], c[1], c[2]}; })
+                        [](TerrainParams& p, const std::vector<float>& c) { p.grassColor = to_rgb(c); })
                 .def_property("dry_color",
                         [](const TerrainParams& p) { return std::vector<float>(p.dryColor.begin(), p.dryColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.dryColor = {c[0], c[1], c[2]}; })
+                        [](TerrainParams& p, const std::vector<float>& c) { p.dryColor = to_rgb(c); })
                 .def_property("forest_color",
                         [](const TerrainParams& p) { return std::vector<float>(p.forestColor.begin(), p.forestColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.forestColor = {c[0], c[1], c[2]}; })
+                        [](TerrainParams& p, const std::vector<float>& c) { p.forestColor = to_rgb(c); })
                 .def_property("gravel_color",
                         [](const TerrainParams& p) { return std::vector<float>(p.gravelColor.begin(), p.gravelColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.gravelColor = {c[0], c[1], c[2]}; })
+                        [](TerrainParams& p, const std::vector<float>& c) { p.gravelColor = to_rgb(c); })
                 .def_property("snow_color",
                         [](const TerrainParams& p) { return std::vector<float>(p.snowColor.begin(), p.snowColor.end()); },
-                        [](TerrainParams& p, const std::vector<float>& c) { if (c.size() >= 3) p.snowColor = {c[0], c[1], c[2]}; });
+                        [](TerrainParams& p, const std::vector<float>& c) { p.snowColor = to_rgb(c); });
 
         // ── TerrainGenerator ──────────────────────────────────────────────────
         py::class_<TerrainGenerator>(m, "TerrainGenerator")

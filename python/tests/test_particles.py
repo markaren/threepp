@@ -46,6 +46,19 @@ def test_renderer_field_emitter_and_live_count():
         field.submit(np.zeros((4, 4), dtype=np.float32))
 
 
+def test_config_emitter_and_follow_center_are_copies():
+    field = rain_field(capacity=8)
+    field.config.capacity = 4000
+    assert field.capacity == 8 and field.config.capacity == 8
+    e = field.emitter
+    e.lifetime = 123.0
+    assert field.emitter.lifetime == pytest.approx(1.9)
+    field.set_emitter(e)
+    assert field.emitter.lifetime == 123.0
+    field.follow_center.x = 99.0
+    assert field.follow_center.x == 0.0
+
+
 def test_float_texture_roundtrip():
     sky = np.full((16, 32, 3), 0.25, dtype=np.float32)
     tex = tp.float_texture(sky)

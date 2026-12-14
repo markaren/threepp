@@ -21,6 +21,7 @@
 #include "threepp/animation/tracks/VectorKeyframeTrack.hpp"
 #include "threepp/core/Object3D.hpp"
 
+#include <algorithm>
 #include <optional>
 
 using namespace threepp;
@@ -83,7 +84,11 @@ namespace threepp_py {
 
         // ---- AnimationClip ---------------------------------------------------
         py::class_<AnimationClip, std::shared_ptr<AnimationClip>>(m, "AnimationClip")
-                .def(py::init<std::string, float, const std::vector<std::shared_ptr<KeyframeTrack>>&, AnimationBlendMode>(),
+                .def(py::init([](const std::string& name, float duration, const std::vector<std::shared_ptr<KeyframeTrack>>& tracks,
+                                 AnimationBlendMode blendMode) {
+                         if (std::ranges::any_of(tracks, [](const auto& t) { return !t; })) throw py::value_error("AnimationClip: a track is None");
+                         return std::make_shared<AnimationClip>(name, duration, tracks, blendMode);
+                     }),
                      py::arg("name"), py::arg("duration") = 1.f,
                      py::arg("tracks") = std::vector<std::shared_ptr<KeyframeTrack>>{},
                      py::arg("blend_mode") = AnimationBlendMode::Normal)
@@ -96,8 +101,9 @@ namespace threepp_py {
                 .def("make_additive", &AnimationClip::makeAdditive,
                      "Convert every track to additive form and mark the clip Additive.")
                 .def_static("find_by_name", [](const std::vector<std::shared_ptr<AnimationClip>>& clips, const std::string& name) {
+                    if (std::ranges::any_of(clips, [](const auto& c) { return !c; })) throw py::value_error("AnimationClip.find_by_name: a clip is None");
                     return AnimationClip::findByName(clips, name);
-                }, py::arg("clips"), py::arg("name"))
+                }, py::arg("clips"), py::arg("name"), "The first clip named `name`, or None.")
                 .def("__repr__", [](const AnimationClip& c) {
                     return "<threepp.AnimationClip name='" + c.name() + "' duration=" + std::to_string(c.getDuration()) + ">";
                 });
@@ -140,7 +146,7 @@ namespace threepp_py {
                 .def("get_effective_weight", &AnimationAction::getEffectiveWeight)
                 .def("fade_in", &AnimationAction::fadeIn, py::arg("duration"), py::return_value_policy::reference)
                 .def("fade_out", &AnimationAction::fadeOut, py::arg("duration"), py::return_value_policy::reference)
-                .def("cross_fade_to", &AnimationAction::crossFadeTo, py::arg("other"), py::arg("duration"), py::arg("warp") = false, py::return_value_policy::reference)
+                .def("cross_fade_to", &AnimationAction::crossFadeTo, py::arg("other").none(false), py::arg("duration"), py::arg("warp") = false, py::return_value_policy::reference)
                 .def("stop_fading", &AnimationAction::stopFading, py::return_value_policy::reference)
                 .def("set_effective_time_scale", &AnimationAction::setEffectiveTimeScale, py::arg("time_scale"), py::return_value_policy::reference)
                 .def("get_effective_time_scale", &AnimationAction::getEffectiveTimeScale)
@@ -163,7 +169,7 @@ namespace threepp_py {
                 .def_readwrite("time_scale", &AnimationMixer::timeScale)
                 .def("clip_action", [](AnimationMixer& mx, const std::shared_ptr<AnimationClip>& clip, std::optional<AnimationBlendMode> blendMode) {
                     return mx.clipAction(clip, nullptr, blendMode);
-                }, py::arg("clip"), py::arg("blend_mode") = std::nullopt, py::return_value_policy::reference_internal,
+                }, py::arg("clip").none(false), py::arg("blend_mode") = std::nullopt, py::return_value_policy::reference_internal,
                      "Return (creating if needed) the AnimationAction for a clip on this mixer's root.")
                 .def("stop_all_action", &AnimationMixer::stopAllAction)
                 .def("update", &AnimationMixer::update, py::arg("dt"),

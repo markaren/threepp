@@ -133,8 +133,8 @@ cd python
 python examples/headless_render.py
 ```
 
-The rest of `examples/`, by what it is about. One line per script, from its own
-module docstring.
+The rest of `examples/`, by what it is about: one line for each script, or for a folder
+that has a README of its own. Modules that only hold what several scripts share are not listed.
 
 **Basics**
 
@@ -145,6 +145,10 @@ module docstring.
 | [`examples/mouse_picking.py`](https://github.com/markaren/threepp/blob/master/python/examples/mouse_picking.py) | Mouse picking on an `InstancedMesh`: input callbacks, `Raycaster.set_from_camera`, and `set_matrices` from one numpy array per frame. `--headless` writes a still. |
 | [`examples/terrain_demo.py`](https://github.com/markaren/threepp/blob/master/python/examples/terrain_demo.py) | The procedural terrain generator, with its parameters on sliders. |
 | [`examples/tree_demo.py`](https://github.com/markaren/threepp/blob/master/python/examples/tree_demo.py) | The procedural tree generator, likewise. |
+| [`examples/gl_studio.py`](https://github.com/markaren/threepp/blob/master/python/examples/gl_studio.py) | Studio light, soft shadows, ambient occlusion and a selection outline on the OpenGL renderer. `--headless` writes a still. |
+| [`examples/plot_demo.py`](https://github.com/markaren/threepp/blob/master/python/examples/plot_demo.py) | Most of what `threepp.plot` draws, and a plot that is fed while you look at it. `--save` writes pictures without a window or a GPU. |
+| [`examples/plot_showcase.py`](https://github.com/markaren/threepp/blob/master/python/examples/plot_showcase.py) | One figure of six plots, a lit terrain among them. It is the one in the main README. |
+| [`examples/ground_cover_demo.py`](https://github.com/markaren/threepp/blob/master/python/examples/ground_cover_demo.py) | Grass near the camera and wide plain blades further off (`threepp.ground_cover`), with wind. Needs a Vulkan build. |
 
 **Sensors**
 
@@ -152,6 +156,9 @@ module docstring.
 | --- | --- |
 | [`examples/depth_sensor.py`](https://github.com/markaren/threepp/blob/master/python/examples/depth_sensor.py) | `DepthSensor` showcase: live coloured point cloud, incremental `VoxelGrid` map, marching-cubes surface. |
 | [`examples/torch_frames.py`](https://github.com/markaren/threepp/blob/master/python/examples/torch_frames.py) | Zero-copy frames out — the Vulkan renderer's images as live torch tensors. |
+| [`examples/vision/`](https://github.com/markaren/threepp/blob/master/python/examples/vision) | Machine vision with a known answer: a camera calibrated against the exact lens, and the defects of a real camera added one at a time. |
+| [`examples/scene_splats/`](https://github.com/markaren/threepp/blob/master/python/examples/scene_splats) | Gaussian splats trained on pictures of a threepp scene, and held against that scene. |
+| [`examples/splat_mapping/`](https://github.com/markaren/threepp/blob/master/python/examples/splat_mapping) | Gaussian-splat maps from a moving vehicle's camera, scored against the exact geometry. |
 
 **Physics and robots**
 
@@ -161,6 +168,11 @@ module docstring.
 | [`examples/stewart_balancer.py`](https://github.com/markaren/threepp/blob/master/python/examples/stewart_balancer.py) | A 6-leg Stewart platform balancing a ball along a rose curve: LQR + IK + stepper dynamics. |
 | [`examples/tendon_hand/`](https://github.com/markaren/threepp/blob/master/python/examples/tendon_hand) | A tendon-driven anthropomorphic hand, built so the mechanics are right, and a GPU-trained policy that holds on with it through a roll-over; see its [README](https://github.com/markaren/threepp/blob/master/python/examples/tendon_hand/README.md). |
 | [`examples/usv/`](https://github.com/markaren/threepp/blob/master/python/examples/usv) | Maritime Robotics' Mariner and Otter X sea drones, each built from one spec file by headless Blender, floating on the FFT ocean on their own buoyancy tables and driven by the Mariner's waterjet or the Otter X's azimuth pods (Vulkan); see the [README](https://github.com/markaren/threepp/blob/master/python/examples/usv/README.md). |
+| [`examples/demolition.py`](https://github.com/markaren/threepp/blob/master/python/examples/demolition.py) | Two wrecking balls through two towers of 3,120 bricks, all one `InstancedMesh`. Needs PhysX and Vulkan. |
+| [`examples/kuka_grasp/`](https://github.com/markaren/threepp/blob/master/python/examples/kuka_grasp) | A KUKA arm learns to grasp a cube and lift it by friction alone. |
+| [`examples/sgs_pendulum/`](https://github.com/markaren/threepp/blob/master/python/examples/sgs_pendulum) | Success-guided sampling, tried on a pool of pendulums. |
+| [`examples/strandbeest/`](https://github.com/markaren/threepp/blob/master/python/examples/strandbeest) | A wind-walking machine on Theo Jansen's leg linkage, simulated by PhysX. |
+| [`examples/uav/`](https://github.com/markaren/threepp/blob/master/python/examples/uav) | Six aircraft with their flight models and autopilots: the Skywalker X8, the Matrice 350 RTK, a racing quad, the Babyshark 260 VTOL, the Bixler 3 and the Aerosonde. |
 
 **Warp films** — NVIDIA Warp simulation rendered live by threepp. Each is
 self-contained; what they share lives in [`examples/warp_common.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_common.py).
@@ -200,12 +212,20 @@ runs standalone too.
 | [`examples/rigs/usv_rig.py`](https://github.com/markaren/threepp/blob/master/python/examples/rigs/usv_rig.py) | A boat on the FFT ocean for any scene: `StripHull` (Bonjean-strip buoyancy and a 6-DOF rigid body, held by a soft DP or moved by a drive), the drives of the Mariner, the Otter X and the Otter (thrust, resistance, helm, actuator nodes), `Footprint` (the water her hull displaces) and `Wash` (the propulsors' races and the hull's lane astern, as sources of the ocean's wake field). Imports no renderer. |
 | [`examples/rigs/evoque_rig.py`](https://github.com/markaren/threepp/blob/master/python/examples/rigs/evoque_rig.py) | The Range Rover Evoque for any scene: `Shell` (the model on four wheel rigs that turn, lamp materials, a paint; a box without the model) and `Car` (`PhysxVehicle` with the Evoque tuning under it, drawn between the last two physics steps), with the keyboard helm. `warp_mudsnow_drive.py` drives it. |
 
+**Creatures and ships made in code**
+
+| Script | What it shows |
+| --- | --- |
+| [`examples/chameleon/`](https://github.com/markaren/threepp/blob/master/python/examples/chameleon) | A chameleon sculpted, rigged and coloured in code; its eyes follow the mouse. OpenGL. |
+| [`examples/longship/`](https://github.com/markaren/threepp/blob/master/python/examples/longship) | A longship with her crew in a gale off Lofoten. Vulkan. |
+
 **Inverse design** — an optimiser, not an animator, decides the shape.
 
 | Script | What it shows |
 | --- | --- |
 | [`examples/lidar_sculpt.py`](https://github.com/markaren/threepp/blob/master/python/examples/lidar_sculpt.py) | Sculpting against a sensor: a body reshaped to hide from, or shout at, the engine's own LIDAR. |
 | [`examples/trajectoid.py`](https://github.com/markaren/threepp/blob/master/python/examples/trajectoid.py) | Draw a line and get the solid that rolls along it down a tilted table ([trajectoids](https://doi.org/10.1038/s41586-023-06306-y)), with PhysX rolling it and the distance from the line measured. Needs a PhysX build; Vulkan or GL. |
+| [`examples/magic_window.py`](https://github.com/markaren/threepp/blob/master/python/examples/magic_window.py) | A colour photograph made of light bent by three panes of clear glass. The relief of the glass is computed from the picture, and the Vulkan path tracer shows the result. Needs a GPU that traces rays. |
 
 **Probes** — instruments, not demos: each answers one question and prints (or
 writes) the answer. They live in [`examples/probes/`](https://github.com/markaren/threepp/blob/master/python/examples/probes) with
@@ -217,6 +237,9 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 | [`examples/probes/multiview_bench.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/multiview_bench.py) | E2: same-instant multi-view — the temporal-coherence triptych and the frame-time curve for 1 to 8 views. |
 | [`examples/probes/tendon_probe.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/tendon_probe.py) | Measures what PhysX articulation tendons actually do, before building a hand on them. |
 | [`examples/probes/idun_egl_smoke.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/idun_egl_smoke.py) | Hardware OpenGL on a display-less GPU node through EGL, and a check that the GPU drew it. |
+| [`examples/gazebo_audit/gazebo_audit.py`](https://github.com/markaren/threepp/blob/master/python/examples/gazebo_audit/gazebo_audit.py) | The sensor replay audit, applied to Gazebo. |
+| [`examples/isaac_audit/isaac_audit.py`](https://github.com/markaren/threepp/blob/master/python/examples/isaac_audit/isaac_audit.py) | The same, applied to Isaac Sim. |
+| [`examples/colab/make_sensor_audit_notebook.py`](https://github.com/markaren/threepp/blob/master/python/examples/colab/make_sensor_audit_notebook.py) | Writes the Colab notebook that runs the audit on a cloud GPU. |
 
 ## What's exposed
 
@@ -226,7 +249,9 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 - **Scene graph**: `Object3D`, `Scene`, `Group`, `Mesh`, `InstancedMesh`,
   `Points`, `Line`, `LineSegments`, `Sprite`. `obj.position.x = 1` mutates in
   place, exactly like three.js; `scene.add(a, b, c)`, `traverse`,
-  `get_object_by_name`, `children` all work.
+  `get_object_by_name`, `children` all work. Keep your own reference to an instance of a
+  class you derive from one of these: the scene keeps only the C++ object, which comes
+  back without your attributes and methods.
 - **Geometries**: `Box`, `Sphere`, `Plane`, `Cylinder`, `Cone`, `Capsule`,
   `Torus`, `TorusKnot`, `Circle`, `Ring`, `Icosahedron`, `Octahedron`, plus the
   swept/extruded pair — `TubeGeometry(curve, ...)` and
@@ -272,6 +297,8 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 - **Rendering**: `Canvas` (window / headless), `GLRenderer`
   (`render`, `set_clear_color`, `read_pixels` → numpy, `save_frame`, shadows,
   `tone_mapping` / `tone_mapping_exposure`), `OrbitControls`, `Clock`.
+- **Post-processing** (`GLRenderer`): `EffectComposer`, a chain of `RenderPass`, `GTAOPass`, `BokehPass`,
+  `UnrealBloomPass`, `OutlinePass` and `OutputPass`.
 - **Input and picking**: `Canvas.is_key_down` polling, `on_key_pressed` /
   `on_key_released` / `on_key_repeat` and `on_mouse_down` / `on_mouse_up` /
   `on_mouse_move` / `on_mouse_wheel` callbacks, `mouse_position()`, and a
@@ -290,6 +317,8 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 - **URDF robots**: `URDFLoader().load("robot.urdf")` → a `Robot` (an `Object3D`)
   with `set_joint_value(s)`, `get_joint_range(s)`, `num_dof`, and forward
   kinematics (`get_end_effector_transform()` / `compute_end_effector_transform`).
+- **Inverse kinematics**: `IkSolver` finds the joint values that put a `Robot`'s tool somewhere. `IkController`
+  moves it there step by step, inside its limits and clear of itself and of obstacles.
 - **Text on the screen**: `text = tp.TextOverlay()`, `scene.add(text)`, then
   `label = text.add_text("Speed 0 km/h", tp.TextPlace.TopLeft, size=20)` and
   `label.set_text(...)` when it changes. Drawn with the scene by both the GL and
@@ -300,7 +329,10 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   layer of your own, render a second scene through an `OrthographicCamera` with
   `renderer.auto_clear = False`. With `VulkanRenderer` both `render()` calls go
   inside `canvas.animate` / `canvas.animate_once`.
-- **Line plots**: `PlotOverlay` puts `Plot`s in the corners of the window, over
+- **Plots**: `threepp.plot` draws charts in two and three dimensions: saved as PNG, SVG or PDF without a
+  window or a GPU, shown in a window, or placed in a `tp.ui` panel. The guide is
+  [doc/plot.md](https://github.com/markaren/threepp/blob/master/doc/plot.md).
+- **Line plots over the scene**: `PlotOverlay` puts `Plot`s in the corners of the window, over
   the rendered scene, on both the GL and Vulkan renderers.
   `plot = plots.add(title="Angle", window=10)`, then
   `line = plot.add_series("angle")`, `line.add(t, v)` for a scrolling chart or
@@ -358,6 +390,9 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   float32), `read_instance_ids` (**raw** uint32 ids), `read_normals_float`,
   `read_motion`, `read_aovs_typed`. This is the "labels for free" path for
   synthetic-data generation.
+- **Range, sonar and radar sensors**: `DepthSensor` gives a point cloud on both renderers.
+  `PathTracedLidarSensor` (with a `LidarModel`), `SonarSensor`, `ImagingSonar` and `MarineRadar` trace through
+  the scene and need Vulkan with ray tracing.
 - **Labels on OpenGL**: `GLRenderer` has `set_instance_id`, `set_class_id`,
   `read_instance_ids`, `read_class_ids` and `read_aovs_typed` (`'rgb'`,
   `'instance_ids'`, `'class_ids'`) under the same names, for a machine without ray
@@ -371,6 +406,11 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   The low-level `tp.DisplacedMesh` (own geometry + material)
   is exposed too. Not tied to any "hero" object — see
   [`examples/vulkan_ocean.py`](https://github.com/markaren/threepp/blob/master/python/examples/vulkan_ocean.py).
+- **Cloth**: `ClothMesh` simulates a flag, a sail or a curtain on the CPU. It needs no PhysX.
+- **Outdoor scenes**: `Sky` (daylight from the sun's height), `TerrainGenerator`, `TreeGenerator`,
+  `MountainBackdrop` for the horizon, `Flock` for birds, and `GeoScene` for real terrain.
+- **Sound**: `AudioListener`, `Audio` and `PositionalAudio`. The wheels are built without it (`tp.HAS_AUDIO`); a
+  CMake build has it unless `THREEPP_WITH_AUDIO` is off.
 - **Pure-Python helpers** that ship in the package beside the native module:
   `threepp.cuda_interop` (a mesh's vertex buffers as CUDA arrays an external
   producer writes in place) and `threepp.torch_frames` (the Vulkan renderer's
@@ -399,6 +439,8 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   it once, and each look takes in what you edited since
   (`python -m threepp.warm serve film.py`, then `... look film.py --stills 2,6`).
   `threepp.lesson` is the experimental explainer-video toolkit (see below).
+  `threepp.vision` makes calibration targets, YOLO and COCO labels and raw camera images for machine
+  vision ([its README](https://github.com/markaren/threepp/blob/master/python/threepp/vision/README.md)).
   `threepp.ground_cover` draws grass and small plants by distance from the
   cameras and sensors (Vulkan): detailed meshes close by, wide plain blades
   further off, rows only for what is near, wind through `scene.wind`
@@ -495,6 +537,7 @@ threepp/py.typed                 # PEP 561 marker (makes the types count once in
 threepp/threepp/__init__.pyi     # the threepp.threepp extension module
 threepp/threepp/imgui.pyi        # the threepp.threepp.imgui submodule
 threepp/threepp/ui.pyi           # the threepp.threepp.ui submodule
+threepp/threepp/plot.pyi         # the threepp.threepp.plot submodule
 threepp/threepp/editor.pyi       # the threepp.threepp.editor submodule — HAND-MAINTAINED
 ```
 
@@ -553,11 +596,11 @@ Every other stub here is generated; `editor.pyi` is written by hand, and
 `threepp.editor` is served by two modules built from the same binding sources:
 this wheel, and the editor app's embedded interpreter. Only the editor compiles
 [`src/bind_editor_physics.cpp`](https://github.com/markaren/threepp/blob/master/python/src/bind_editor_physics.cpp) — `RigidBody`,
-`SoftBody`, `Articulation` and the three `*_from_object` lookups are handles onto
+`SoftBody`, `Articulation`, `Joint`, `Vehicle` and their lookups are handles onto
 a live `PhysicsPlaySession`, which nothing outside a running editor has, so the
 wheel does not bind them. The stub has to describe the **union** for a script
 author's completion to be right, and a stub generated from the wheel alone would
-delete the physics half (41 symbols).
+delete the physics half.
 
 So: change `bind_editor_physics.cpp`, and edit `editor.pyi` to match. The
 restore happens *after* the produced-files check, so a `threepp.editor` that
@@ -663,7 +706,7 @@ inside a draw callback, and call `ui.render(draw)` in the animate loop after
 `renderer.render(...)`:
 
 ```python
-ui = tp.ImguiContext(canvas)        # create AFTER the GLRenderer
+ui = tp.ImguiContext(canvas, renderer)   # create AFTER the renderer
 
 def draw():
     tp.imgui.begin("Controls")
@@ -687,7 +730,7 @@ Value-returning widgets give back `(changed, new_value)` tuples; `button` return
 gallery. `tp.HAS_IMGUI` reports availability.
 
 It works on **both** renderers — pass the renderer so the backend matches:
-`ImguiContext(canvas, gl_renderer)` (or `ImguiContext(canvas)`) for GL, and
+`ImguiContext(canvas, gl_renderer)` for GL, and
 `ImguiContext(canvas, vulkan_renderer)` for the Vulkan overlay (recorded into the
 deferred frame after the scene). Create the `ImguiContext` after the renderer. See
 `python` [examples/ui_demo.py](https://github.com/markaren/threepp/blob/master/python/examples/ui_demo.py) `--vulkan` for the Vulkan version.
@@ -791,7 +834,7 @@ last = imu.latest()                          # most recent sample (survives drai
 
 **Contract.** Attach to a node; set `rate_hz` (0 = every physics substep, else
 the sensor sub-samples). Read non-blocking: `latest()` is the most recent sample,
-`drain(out)` / `drain_array()` move everything accumulated since the last drain
+`drain()` / `drain_array()` move everything accumulated since the last drain
 out of a bounded ring buffer (default 2048; oldest dropped on overflow).
 `register_sensor` resolves the rigid body by walking up from the attachment node
 to the nearest ancestor added to the world — it raises immediately if there is

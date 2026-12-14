@@ -208,7 +208,9 @@ class AnimationClip:
     blend_mode: AnimationBlendMode
     @staticmethod
     def find_by_name(clips: collections.abc.Sequence[AnimationClip], name: str) -> AnimationClip:
-        ...
+        """
+        The first clip named `name`, or None.
+        """
     def __init__(self, name: str, duration: typing.SupportsFloat | typing.SupportsIndex = 1.0, tracks: collections.abc.Sequence[KeyframeTrack] = [], blend_mode: AnimationBlendMode = AnimationBlendMode.NORMAL) -> None:
         ...
     def __repr__(self) -> str:
@@ -936,6 +938,9 @@ class Bone(Object3D):
     def __init__(self) -> None:
         ...
 class Box3:
+    __hash__: typing.ClassVar[None] = None
+    def __eq__(self, arg0: Box3) -> bool:
+        ...
     @typing.overload
     def __init__(self) -> None:
         ...
@@ -1059,9 +1064,9 @@ class BufferGeometry:
         """
     def set_from_points(self, points: collections.abc.Sequence[Vector3]) -> BufferGeometry:
         ...
-    def set_index(self, data: typing.Annotated[numpy.typing.ArrayLike, numpy.uint32]) -> BufferGeometry:
+    def set_index(self, data: typing.Any) -> BufferGeometry:
         """
-        Give this geometry an index buffer, so its vertices can be shared between faces. Accepts a flat or (M, 3) integer array. Validated against the vertex count of the attributes already set, so set_attribute first. Sets the draw range to the whole index buffer; once indexed, a later set_attribute leaves the draw range alone.
+        Give this geometry an index buffer, so its vertices can be shared between faces. Accepts a flat or (M, 3) integer array. Validated against the vertex count of the attributes already set, so set_attribute first. Sets the draw range to the whole index buffer; once indexed, a later set_attribute leaves the draw range alone. Raises ValueError for an index that is not an integer or does not fit in 32 bits.
         """
     def to_non_indexed(self) -> BufferGeometry:
         """
@@ -3291,7 +3296,10 @@ class ErosionType:
     def value(self) -> int:
         ...
 class Euler:
+    __hash__: typing.ClassVar[None] = None
     order: RotationOrder
+    def __eq__(self, arg0: Euler) -> bool:
+        ...
     def __init__(self, x: typing.SupportsFloat | typing.SupportsIndex = 0.0, y: typing.SupportsFloat | typing.SupportsIndex = 0.0, z: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         ...
     def __repr__(self) -> str:
@@ -5395,7 +5403,7 @@ class InstancedMesh(Mesh):
         """
     def set_count(self, count: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
-        Draw the first `count` instances. Within the capacity the mesh was created with (Vulkan) this is a slot edit, not a structural rebuild, but it still walks the scene: fine on events, too dear every frame on a large scene; a pool that grows and shrinks often keeps a high-water count and parks the unused instances out of sight instead.
+        Draw the first `count` instances; ValueError past the instance capacity. Within the capacity the mesh was created with (Vulkan) this is a slot edit, not a structural rebuild, but it still walks the scene: fine on events, too dear every frame on a large scene; a pool that grows and shrinks often keeps a high-water count and parks the unused instances out of sight instead.
         """
     def set_fade_at(self, index: typing.SupportsInt | typing.SupportsIndex, fade: typing.SupportsFloat | typing.SupportsIndex, complement: bool = False) -> None:
         """
@@ -5498,7 +5506,7 @@ class Intersection:
     @property
     def object(self) -> Object3D:
         """
-        The intersected object: the same Python object you added to the scene. It must still be alive when this is read.
+        The intersected object: the same Python object you added to the scene. The hit keeps it alive.
         """
     @property
     def point(self) -> Vector3:
@@ -6282,7 +6290,9 @@ class Line(Object3D):
     def __repr__(self) -> str:
         ...
     def add(self, *args) -> None:
-        ...
+        """
+        Add each object as a child. The scene keeps the C++ object, not the Python one: keep a reference of your own to an instance of a class you derived, or children, parent and a raycast give it back as the threepp class, without your attributes and methods.
+        """
     def clear(self) -> None:
         ...
     def compute_line_distances(self) -> None:
@@ -6996,6 +7006,9 @@ class Material:
     def polygon_offset_units(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
 class Matrix3:
+    __hash__: typing.ClassVar[None] = None
+    def __eq__(self, arg0: Matrix3) -> bool:
+        ...
     def __init__(self) -> None:
         ...
     def determinant(self) -> float:
@@ -7011,6 +7024,9 @@ class Matrix3:
     def transpose(self) -> Matrix3:
         ...
 class Matrix4:
+    __hash__: typing.ClassVar[None] = None
+    def __eq__(self, arg0: Matrix4) -> bool:
+        ...
     def __init__(self) -> None:
         ...
     def compose(self, position: Vector3, quaternion: Quaternion, scale: Vector3) -> Matrix4:
@@ -7065,7 +7081,9 @@ class Mesh(Object3D):
     def __repr__(self) -> str:
         ...
     def add(self, *args) -> None:
-        ...
+        """
+        Add each object as a child. The scene keeps the C++ object, not the Python one: keep a reference of your own to an instance of a class you derived, or children, parent and a raycast give it back as the threepp class, without your attributes and methods.
+        """
     def clear(self) -> None:
         ...
     def get_object_by_name(self, name: str) -> Object3D:
@@ -8499,7 +8517,9 @@ class Object3D:
     def __repr__(self) -> str:
         ...
     def add(self, *args) -> None:
-        ...
+        """
+        Add each object as a child. The scene keeps the C++ object, not the Python one: keep a reference of your own to an instance of a class you derived, or children, parent and a raycast give it back as the threepp class, without your attributes and methods.
+        """
     def clear(self) -> None:
         ...
     def clone(self, recursive: bool = True) -> Object3D:
@@ -10325,7 +10345,9 @@ class ParticleField(Mesh):
         ...
     @property
     def config(self) -> ParticleField.Config:
-        ...
+        """
+        A COPY of what the field was created with.
+        """
     @property
     def density_repr(self) -> ParticleField.DensityRepr:
         ...
@@ -11270,7 +11292,9 @@ class Points(Object3D):
     def __repr__(self) -> str:
         ...
     def add(self, *args) -> None:
-        ...
+        """
+        Add each object as a child. The scene keeps the C++ object, not the Python one: keep a reference of your own to an instance of a class you derived, or children, parent and a raycast give it back as the threepp class, without your attributes and methods.
+        """
     def clear(self) -> None:
         ...
     def get_object_by_name(self, name: str) -> Object3D:
@@ -11542,6 +11566,9 @@ class PulseKind:
     def value(self) -> int:
         ...
 class Quaternion:
+    __hash__: typing.ClassVar[None] = None
+    def __eq__(self, arg0: Quaternion) -> bool:
+        ...
     def __init__(self, x: typing.SupportsFloat | typing.SupportsIndex = 0.0, y: typing.SupportsFloat | typing.SupportsIndex = 0.0, z: typing.SupportsFloat | typing.SupportsIndex = 0.0, w: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         ...
     def __repr__(self) -> str:
@@ -12222,7 +12249,6 @@ class Scene(Object3D):
     background_rotation: Euler
     environment: Texture
     environment_rotation: Euler
-    override_material: Material
     def __init__(self) -> None:
         ...
     def clear_fog(self) -> None:
@@ -12235,7 +12261,9 @@ class Scene(Object3D):
         """
     @property
     def background(self) -> Background:
-        ...
+        """
+        What is behind the scene: a Color or a hex int, or a Texture (an equirect HDR from RGBELoader, say). Assign None for nothing.
+        """
     @background.setter
     def background(self, arg1: typing.Any) -> None:
         ...
@@ -12262,6 +12290,12 @@ class Scene(Object3D):
         """
     @environment_intensity.setter
     def environment_intensity(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def override_material(self) -> Material | None:
+        ...
+    @override_material.setter
+    def override_material(self, arg1: typing.Any) -> None:
         ...
     @property
     def wind(self) -> SceneWind:
@@ -14296,9 +14330,9 @@ class Texture:
         """
         A copy of a uint8 texture's pixels as a (height, width, channels) uint8 array, rows in the texture's own order.
         """
-    def update_data(self, data: typing.Annotated[numpy.typing.ArrayLike, numpy.uint8]) -> None:
+    def update_data(self, data: typing.Any) -> None:
         """
-        Rewrite a uint8 texture's pixels in place from a (height, width, 3|4) uint8 array of the SAME size, and mark it dirty. For per-frame panels (sensor readouts) without churning texture allocations.
+        Rewrite a uint8 texture's pixels in place from a (height, width, 3|4) uint8 array of the SAME size, and mark it dirty. For per-frame panels (sensor readouts) without churning texture allocations. Raises ValueError for pixels that are not whole numbers from 0 to 255.
         """
     def update_float(self, data: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
         """
@@ -15053,6 +15087,9 @@ class Vector3:
     def z(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
 class Vector4:
+    __hash__: typing.ClassVar[None] = None
+    def __eq__(self, arg0: Vector4) -> bool:
+        ...
     def __init__(self, x: typing.SupportsFloat | typing.SupportsIndex = 0.0, y: typing.SupportsFloat | typing.SupportsIndex = 0.0, z: typing.SupportsFloat | typing.SupportsIndex = 0.0, w: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         ...
     def __repr__(self) -> str:
@@ -16532,9 +16569,9 @@ def clamp(value: typing.SupportsFloat | typing.SupportsIndex, low: typing.Suppor
     ...
 def damp(x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex, lambda_: typing.SupportsFloat | typing.SupportsIndex, dt: typing.SupportsFloat | typing.SupportsIndex) -> float:
     ...
-def data_texture(data: typing.Annotated[numpy.typing.ArrayLike, numpy.uint8], srgb: bool = True) -> Texture:
+def data_texture(data: typing.Any, srgb: bool = True) -> Texture:
     """
-    Build a Texture from a (height, width, 3|4) uint8 numpy array. srgb=True for colour maps (map, emissive_map); srgb=False for data maps (roughness_map, metalness_map, ao_map).
+    Build a Texture from a (height, width, 3|4) uint8 numpy array. srgb=True for colour maps (map, emissive_map); srgb=False for data maps (roughness_map, metalness_map, ao_map). Raises ValueError for pixels that are not whole numbers from 0 to 255, a float image among them.
     """
 def deg_to_rad(degrees: typing.SupportsFloat | typing.SupportsIndex) -> float:
     ...

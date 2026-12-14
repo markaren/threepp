@@ -208,14 +208,23 @@ namespace threepp_py {
         // meshes for faster GPU sim. Each returns a new BufferGeometry.
         m.def("merge_buffer_geometries",
               [](const std::vector<std::shared_ptr<BufferGeometry>>& geometries, bool use_groups) {
+                  for (const auto& g : geometries) {
+                      if (!g) throw std::invalid_argument("merge_buffer_geometries: a geometry is None");
+                  }
                   return mergeBufferGeometries(geometries, use_groups);
               },
               py::arg("geometries"), py::arg("use_groups") = false);
         m.def("merge_vertices",
-              [](const BufferGeometry& geometry, float tolerance) { return mergeVertices(geometry, tolerance); },
+              [](const BufferGeometry& geometry, float tolerance) {
+                  py::gil_scoped_release release;
+                  return mergeVertices(geometry, tolerance);
+              },
               py::arg("geometry"), py::arg("tolerance") = 1e-4f);
         m.def("simplify_geometry",
-              [](const BufferGeometry& geometry, float ratio, float error) { return simplifyGeometry(geometry, ratio, error); },
+              [](const BufferGeometry& geometry, float ratio, float error) {
+                  py::gil_scoped_release release;
+                  return simplifyGeometry(geometry, ratio, error);
+              },
               py::arg("geometry"), py::arg("ratio"), py::arg("error") = 1e-2f);
     }
 

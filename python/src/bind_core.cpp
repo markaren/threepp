@@ -19,7 +19,12 @@
 #include <algorithm>
 #include <any>
 #include <cstdint>
+#include <exception>
+#include <limits>
 #include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace threepp;
 
@@ -36,6 +41,9 @@ namespace threepp_py {
         if (py::isinstance<Mesh>(h)) return h.cast<std::shared_ptr<Mesh>>();
         if (py::isinstance<Points>(h)) return h.cast<std::shared_ptr<Points>>();
         if (py::isinstance<Line>(h)) return h.cast<std::shared_ptr<Line>>();
+        if (!h.is_none() && !py::isinstance<Object3D>(h)) {
+            throw py::type_error("expected an Object3D, got " + type_name(h));
+        }
         return h.cast<std::shared_ptr<Object3D>>();
     }
 
@@ -91,7 +99,44 @@ namespace threepp_py {
         o.userData[key] = value;
     }
 
+    // Triangle indices as uint32. A float or a number that does not fit would become another index.
+    static std::vector<unsigned int> to_indices(const py::object& data) {
+        const auto a = py::array::ensure(data);
+        if (!a) throw py::type_error("set_index: expected an integer array");
+        if (a.size() == 0) return {};
+        const char kind = a.dtype().kind();
+        if (kind != 'i' && kind != 'u') throw py::value_error("set_index: the indices must be integers");
+        if (kind == 'u' && a.itemsize() <= 4) {
+            const auto fits = py::array_t<std::uint32_t, py::array::c_style | py::array::forcecast>::ensure(a);
+            return {fits.data(), fits.data() + fits.size()};
+        }
+        const auto wide = py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>::ensure(a);
+        const std::int64_t* p = wide.data();
+        std::vector<unsigned int> out(static_cast<size_t>(wide.size()));
+        for (size_t i = 0; i < out.size(); ++i) {
+            if (p[i] < 0 || p[i] > std::numeric_limits<std::uint32_t>::max()) {
+                throw py::value_error("set_index: index " + std::to_string(p[i]) + " does not fit in 32 bits");
+            }
+            out[i] = static_cast<unsigned int>(p[i]);
+        }
+        return out;
+    }
+
     void init_core(py::module_& m) {
+
+        // What pybind11 throws where a value cannot be read as the type a def wants. Its own
+        // translation is a RuntimeError about the build flags of the module.
+        py::register_local_exception_translator([](std::exception_ptr p) {
+            try {
+                if (p) std::rethrow_exception(p);
+            } catch (const py::cast_error& e) {
+                std::string what = e.what();
+                if (const auto at = what.find(" to C++ type"); at != std::string::npos) {
+                    what = what.substr(0, at) + " to what this takes";
+                }
+                py::set_error(PyExc_TypeError, what.c_str());
+            }
+        });
 
         // ---- Layers ----------------------------------------------------------
         // 32-channel visibility mask: an object is drawn by a camera only if their
@@ -151,7 +196,7 @@ namespace threepp_py {
                 // A None child is Object3D::add's to ignore (it logs a warning).
                 .def("add", [](Object3D& self, const py::args& children) {
                     for (const auto& c : children) self.add(as_object3d_or_null(c));
-                })
+                }, kAddDoc)
                 .def("remove", [](Object3D& self, const py::handle& child) { self.remove(*as_object3d(child)); }, py::arg("object"))
                 // NB: Object3D methods are bound as lambdas taking `Object3D&`
                 // rather than `&Object3D::method`. pybind11 mishandles direct
@@ -313,7 +358,7 @@ namespace threepp_py {
                                 p[3] = o.quaternion[0], p[4] = o.quaternion[1], p[5] = o.quaternion[2], p[6] = o.quaternion[3];
                             }
                         },
-                        py::arg("out"),
+                        py::arg("out").noconvert(),
                         "Fill out ((len(batch), 7) float64, C order) with each object's LOCAL [px, py, pz, qx, qy, qz, "
                         "qw]: the rows set() takes. Releases the GIL while it reads.")
                 .def(
@@ -333,7 +378,7 @@ namespace threepp_py {
                                 p[3] = q[0], p[4] = q[1], p[5] = q[2], p[6] = q[3];
                             }
                         },
-                        py::arg("out"),
+                        py::arg("out").noconvert(),
                         "Fill out ((len(batch), 7) float64, C order) with each object's WORLD position and rotation, "
                         "decomposed from its matrix_world as it stands (update the roots' matrix_world first). "
                         "Releases the GIL while it reads.");
@@ -365,6 +410,7 @@ namespace threepp_py {
                                          py::array_t<float, py::array::c_style | py::array::forcecast> data) -> BufferGeometry& {
                     if (data.ndim() != 2) throw std::runtime_error("set_attribute: expected a 2-D (N, item_size) array");
                     const int n = static_cast<int>(data.shape(0)), item = static_cast<int>(data.shape(1));
+                    if (item < 1) throw std::runtime_error("set_attribute: item_size is 0");
                     const float* s = data.data();
                     auto attr = FloatBufferAttribute::create(std::vector<float>(s, s + static_cast<size_t>(n) * item), item);
                     attr->setUsage(DrawUsage::Dynamic);
@@ -446,12 +492,10 @@ namespace threepp_py {
                 // from Python at all.
                 //
                 // Takes any integer array (flat, or (M, 3) triangles) and stores it as uint32.
-                .def("set_index", [](BufferGeometry& g,
-                                     py::array_t<std::uint32_t, py::array::c_style | py::array::forcecast> data)
-                             -> BufferGeometry& {
-                    const auto n = static_cast<size_t>(data.size());
+                .def("set_index", [](BufferGeometry& g, const py::object& data) -> BufferGeometry& {
+                    auto indices = to_indices(data);
+                    const auto n = indices.size();
                     if (n % 3 != 0) throw std::runtime_error("set_index: index count must be a multiple of 3");
-                    const auto* p = data.data();
                     const auto nVerts = [&] {
                         size_t most = 0;
                         for (const auto& [_, attr]: g.getAttributes())
@@ -459,13 +503,13 @@ namespace threepp_py {
                         return most;
                     }();
                     if (nVerts > 0) {
-                        const auto bad = std::find_if(p, p + n, [&](std::uint32_t i) { return i >= nVerts; });
-                        if (bad != p + n)
+                        const auto bad = std::find_if(indices.begin(), indices.end(), [&](unsigned int i) { return i >= nVerts; });
+                        if (bad != indices.end())
                             throw std::runtime_error("set_index: index " + std::to_string(*bad) +
                                                      " is out of range for " + std::to_string(nVerts) +
                                                      " vertices (set the attributes first)");
                     }
-                    g.setIndex(std::vector<unsigned int>(p, p + n));
+                    g.setIndex(std::move(indices));
                     // An indexed draw counts INDICES, not vertices (GLRenderer.cpp clamps
                     // drawRange against index->count()), and set_attribute("position") on the
                     // not-yet-indexed geometry left drawRange at the vertex count — which for
@@ -480,7 +524,8 @@ namespace threepp_py {
                    "faces. Accepts a flat or (M, 3) integer array. Validated against the "
                    "vertex count of the attributes already set, so set_attribute first. "
                    "Sets the draw range to the whole index buffer; once indexed, a later "
-                   "set_attribute leaves the draw range alone.")
+                   "set_attribute leaves the draw range alone. Raises ValueError for an index that is not "
+                   "an integer or does not fit in 32 bits.")
                 .def("attribute_names", [](const BufferGeometry& g) {
                     std::vector<std::string> names;
                     names.reserve(g.getAttributes().size());

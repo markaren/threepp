@@ -117,3 +117,26 @@ def test_loaders_take_non_ascii_and_pathlib_paths(tmp_path):
         assert mesh_count(tp.OBJLoader().load(path)) == 1
     for path in (str(gltf), gltf):
         assert mesh_count(tp.GLTFLoader().load(path).scene) == 1
+
+
+def test_fetch_file_refuses_half_a_file(tmp_path, monkeypatch):
+    """A connection that closes early ends the read without an error; the stump must not be taken for the file."""
+    import io
+    import urllib.request
+    from email.message import Message
+
+    import pytest
+    from threepp.utils import fetch_file
+
+    def answers(body, length):
+        resp = io.BytesIO(body)
+        resp.headers = Message()
+        resp.headers["Content-Length"] = str(length)
+        monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: resp)
+    answers(b"x" * 300, 1000)
+    with pytest.raises(OSError, match="300 of 1000"):
+        fetch_file("http://localhost/a.hdr", tmp_path)
+    assert list(tmp_path.iterdir()) == []
+    answers(b"x" * 1000, 1000)
+    assert fetch_file("http://localhost/a.hdr", tmp_path) == str(tmp_path / "a.hdr")
+    assert (tmp_path / "a.hdr").stat().st_size == 1000

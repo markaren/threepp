@@ -1,4 +1,26 @@
+import numpy as np
+import pytest
+
 import threepp as tp
+
+
+@pytest.mark.parametrize("pixels", [np.full((4, 4, 3), 0.5), np.ones((4, 4, 3), bool),
+                                    np.full((4, 4, 3), 256), np.full((4, 4, 3), -1)],
+                         ids=["float", "bool", "256", "-1"])
+def test_pixels_that_are_not_bytes_raise(pixels):
+    tex = tp.data_texture(np.zeros((4, 4, 3), np.uint8))
+    with pytest.raises(ValueError, match="pixels must be"):
+        tp.data_texture(pixels)
+    with pytest.raises(ValueError, match="pixels must be"):
+        tex.update_data(pixels)
+    assert tex.to_numpy()[..., :3].max() == 0
+
+    # Whole numbers from 0 to 255 are pixels, whatever their type and order.
+    img = np.arange(4 * 4 * 4).reshape(4, 4, 4) * 4  # int64, up to 252
+    assert np.array_equal(tp.data_texture(img).to_numpy(), img)
+    assert np.array_equal(tp.data_texture(img.tolist()).to_numpy(), img)
+    tex.update_data(np.asfortranarray(img))
+    assert np.array_equal(tex.to_numpy(), img)
 
 
 def test_texture_loader(checker_texture):

@@ -12,11 +12,32 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 using namespace threepp;
 
 namespace threepp_py {
+
+    using Pixels = py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast>;
+
+    // `data` as 8-bit pixels. Anything that is not a whole number from 0 to 255 would become another colour.
+    static Pixels to_pixels(const py::object& data, const std::string& what) {
+        const auto a = py::array::ensure(data);
+        if (!a) throw py::type_error(what + ": expected a (height, width, channels) array");
+        const char kind = a.dtype().kind();
+        if (kind != 'u' && kind != 'i') {
+            throw py::value_error(what + ": the pixels must be uint8, not " + std::string(py::str(a.dtype())) +
+                                  "; for a float image in 0 to 1: (image * 255 + 0.5).astype(np.uint8)");
+        }
+        if (kind != 'u' || a.itemsize() != 1) {
+            const auto wide = py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>::ensure(a);
+            if (!std::all_of(wide.data(), wide.data() + wide.size(), [](std::int64_t v) { return v >= 0 && v <= 255; })) {
+                throw py::value_error(what + ": the pixels must be 0 to 255");
+            }
+        }
+        return Pixels::ensure(a);
+    }
 
     void init_textures(py::module_& m) {
 
@@ -97,6 +118,9 @@ namespace threepp_py {
                                  dst[i * 4 + 3] = 1.f;
                              }
                          }
+                         // No longer the picture of the file it came from
+                         t.sourceFile.clear();
+                         t.encodedSource = {};
                          t.needsUpdate();
                      },
                      py::arg("data"),
@@ -106,7 +130,8 @@ namespace threepp_py {
                 // every frame (a sensor readout panel, a live minimap). Same
                 // contract: same allocation, same Texture object, new pixels.
                 .def("update_data",
-                     [](Texture& t, py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> data) {
+                     [](Texture& t, const py::object& pixels) {
+                         const auto data = to_pixels(pixels, "update_data");
                          if (t.images().empty() || t.image().isFloat() || t.image().isHalfFloat())
                              throw std::runtime_error("update_data: not a uint8 texture (see tp.data_texture)");
                          if (data.ndim() != 3)
@@ -134,12 +159,15 @@ namespace threepp_py {
                                  dst[i * 4 + 3] = 255;
                              }
                          }
+                         t.sourceFile.clear();
+                         t.encodedSource = {};
                          t.needsUpdate();
                      },
                      py::arg("data"),
                      "Rewrite a uint8 texture's pixels in place from a (height, width, 3|4) uint8 "
                      "array of the SAME size, and mark it dirty. For per-frame panels "
-                     "(sensor readouts) without churning texture allocations.")
+                     "(sensor readouts) without churning texture allocations. Raises ValueError for "
+                     "pixels that are not whole numbers from 0 to 255.")
                 // update_data's counterpart: the pixels of a uint8 texture as a copy.
                 // The procedural bakers (TreeTextures, make_bark_textures) hand back a
                 // Texture; this is how their pixels reach a file or an asset builder.
@@ -172,8 +200,8 @@ namespace threepp_py {
         // TreeTextures), so a procedural material was not expressible from Python
         // at all. RGB or RGBA uint8, row-major, row 0 is v = 0.
         m.def("data_texture",
-              [](py::array_t<std::uint8_t, py::array::c_style | py::array::forcecast> data,
-                 bool srgb) -> std::shared_ptr<Texture> {
+              [](const py::object& pixels, bool srgb) -> std::shared_ptr<Texture> {
+                  const auto data = to_pixels(pixels, "data_texture");
                   if (data.ndim() != 3)
                       throw std::runtime_error("data_texture: expected a 3-D (height, width, channels) array");
                   const auto h = static_cast<unsigned int>(data.shape(0));
@@ -208,7 +236,8 @@ namespace threepp_py {
               py::arg("data"), py::arg("srgb") = true,
               "Build a Texture from a (height, width, 3|4) uint8 numpy array. "
               "srgb=True for colour maps (map, emissive_map); srgb=False for data "
-              "maps (roughness_map, metalness_map, ao_map).");
+              "maps (roughness_map, metalness_map, ao_map). Raises ValueError for pixels that "
+              "are not whole numbers from 0 to 255, a float image among them.");
 
         // ── HDR environments authored in Python ───────────────────────────────
         // data_texture above is uint8, which cannot carry a sky: an equirect env

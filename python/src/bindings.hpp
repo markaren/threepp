@@ -87,6 +87,17 @@ namespace threepp_py {
     // `self`, which owns it. Defined in bind_core.cpp.
     NamedObject<threepp::Object3D> node_to_py(threepp::Object3D* node, threepp::Object3D& self);
 
+    // The name of a Python object's class, for an error that says what came instead.
+    inline std::string type_name(const py::handle& h) {
+        return py::str(py::type::handle_of(h).attr("__name__"));
+    }
+
+    // Docstring of Object3D.add, bound at both Object3D binding sites.
+    inline constexpr const char* kAddDoc =
+            "Add each object as a child. The scene keeps the C++ object, not the Python one: keep a reference of "
+            "your own to an instance of a class you derived, or children, parent and a raycast give it back as the "
+            "threepp class, without your attributes and methods.";
+
     // Docstring of Object3D.resident, bound at both Object3D binding sites
     // (bind_core.cpp, and bind_objects.cpp for the virtual-base leaves).
     inline constexpr const char* kResidentDoc =

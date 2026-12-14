@@ -11,6 +11,7 @@
 #include "threepp/core/Raycaster.hpp"
 
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <utility>
 #include <vector>
@@ -18,6 +19,20 @@
 using namespace threepp;
 
 namespace threepp_py {
+
+    // A hit that shares the object it is on: it can still be read when the object
+    // has left the scene.
+    struct Hit: Intersection {
+
+        std::shared_ptr<Object3D> owner;
+
+        explicit Hit(const Intersection& i)
+            : Intersection(i), owner(i.object ? i.object->weak_from_this().lock() : nullptr) {}
+    };
+
+    static std::vector<Hit> to_hits(const std::vector<Intersection>& intersections) {
+        return {intersections.begin(), intersections.end()};
+    }
 
     void init_cameras(py::module_& m) {
 
@@ -90,19 +105,19 @@ namespace threepp_py {
         // Bound here rather than in init_core: set_from_camera takes a Camera, and
         // pybind11 resolves the type names in a signature (and so in the generated
         // stub) when the method is defined, so Camera must already be registered.
-        py::class_<Intersection>(m, "Intersection",
-                                 "One ray hit, as returned by Raycaster.intersect_object(s).")
+        py::class_<Hit>(m, "Intersection",
+                        "One ray hit, as returned by Raycaster.intersect_object(s).")
                 .def_readonly("distance", &Intersection::distance, "Distance from the ray origin to the hit (world units).")
-                .def_property_readonly("point", [](const Intersection& i) { return i.point; }, "The hit point in world space.")
-                .def_property_readonly("object", py::cpp_function([](const Intersection& i) { return i.object; }, py::return_value_policy::reference),
-                                       "The intersected object: the same Python object you added to the scene. It "
-                                       "must still be alive when this is read.")
-                .def_property_readonly("face_index", [](const Intersection& i) { return i.faceIndex; }, "Triangle index for a mesh hit, else None.")
-                .def_property_readonly("instance_id", [](const Intersection& i) { return i.instanceId; }, "Instance index for an InstancedMesh hit, else None.")
-                .def_property_readonly("index", [](const Intersection& i) { return i.index; }, "Vertex/segment index for a Points or Line hit, else None.")
-                .def_property_readonly("uv", [](const Intersection& i) { return i.uv; }, "Interpolated uv at the hit when the geometry has uvs, else None.")
-                .def_property_readonly("distance_to_ray", [](const Intersection& i) { return i.distanceToRay; }, "For Points hits: the point's distance to the ray, else None.")
-                .def("__repr__", [](const Intersection& i) {
+                .def_property_readonly("point", [](const Hit& i) { return i.point; }, "The hit point in world space.")
+                .def_property_readonly("object", py::cpp_function([](const Hit& i) { return i.object; }, py::return_value_policy::reference),
+                                       "The intersected object: the same Python object you added to the scene. The "
+                                       "hit keeps it alive.")
+                .def_property_readonly("face_index", [](const Hit& i) { return i.faceIndex; }, "Triangle index for a mesh hit, else None.")
+                .def_property_readonly("instance_id", [](const Hit& i) { return i.instanceId; }, "Instance index for an InstancedMesh hit, else None.")
+                .def_property_readonly("index", [](const Hit& i) { return i.index; }, "Vertex/segment index for a Points or Line hit, else None.")
+                .def_property_readonly("uv", [](const Hit& i) { return i.uv; }, "Interpolated uv at the hit when the geometry has uvs, else None.")
+                .def_property_readonly("distance_to_ray", [](const Hit& i) { return i.distanceToRay; }, "For Points hits: the point's distance to the ray, else None.")
+                .def("__repr__", [](const Hit& i) {
                     std::ostringstream ss;
                     ss << "Intersection(distance=" << i.distance;
                     if (i.object) ss << ", object=<" << i.object->type() << " name='" << i.object->name << "'>";
@@ -130,7 +145,7 @@ namespace threepp_py {
                 }, py::arg("coords"), py::arg("camera"), py::keep_alive<1, 3>(),
                    "Same, with coords as an (x, y) pair in NDC.")
                 .def("intersect_object", [](Raycaster& r, const py::handle& object, bool recursive) {
-                    return r.intersectObject(*as_object3d(object), recursive);
+                    return to_hits(r.intersectObject(*as_object3d(object), recursive));
                 }, py::arg("object"), py::arg("recursive") = false,
                    "Hits on object (and its descendants when recursive), nearest first; [] for a miss.")
                 .def("intersect_objects", [](Raycaster& r, const py::sequence& objects, bool recursive) {
@@ -141,7 +156,7 @@ namespace threepp_py {
                         held.push_back(as_object3d(o));
                         ptrs.push_back(held.back().get());
                     }
-                    return r.intersectObjects(ptrs, recursive);
+                    return to_hits(r.intersectObjects(ptrs, recursive));
                 }, py::arg("objects"), py::arg("recursive") = false,
                    "Hits on any of objects (and their descendants when recursive), nearest first.")
                 .def_readwrite("near", &Raycaster::nearPlane, "Hits closer than this are ignored.")

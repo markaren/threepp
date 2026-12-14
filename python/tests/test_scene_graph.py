@@ -235,3 +235,47 @@ def test_adding_none_is_still_ignored(make):
     child = tp.Group()
     parent.add(None, child)
     assert len(parent.children) == 1
+
+
+def test_a_value_of_the_wrong_type_raises_type_error():
+    for wrong in (5, "x", tp.Vector3(), tp.BoxGeometry()):
+        with pytest.raises(TypeError, match="Object3D"):
+            tp.Group().add(wrong)
+    with pytest.raises(TypeError, match="str"):
+        tp.Scene().background = "red"
+    with pytest.raises(TypeError, match="list"):
+        tp.SceneWind([1, 2, 3])
+
+
+def test_none_clears_the_background():
+    scene = tp.Scene()
+    scene.background = 0xFF0000
+    assert scene.background.is_color()
+    scene.background = None
+    assert not scene.background.is_color() and not scene.background.is_texture()
+
+
+def test_vectors_handed_out_by_sky_and_grass_are_live():
+    sky = tp.Sky()
+    sky.sun_position.set(1, 2, 3)
+    sky.sun_position.y = 5
+    assert sky.sun_position == tp.Vector3(1, 5, 3)
+    grass = tp.GrassMesh(tp.BoxGeometry(), tp.MeshBasicMaterial())
+    grass.wind_dir.set(0.5, 0.25)
+    assert grass.wind_dir == tp.Vector2(0.5, 0.25)
+
+
+def test_instances_past_the_capacity_raise():
+    np = pytest.importorskip("numpy")
+    inst = tp.InstancedMesh(tp.BoxGeometry(), tp.MeshBasicMaterial(), 4)
+    with pytest.raises(ValueError, match="capacity 4"):
+        inst.set_count(5)
+    inst.set_count(4)
+    assert inst.count == 4
+    for offset in (3, 5, 2**64 - 1):  # the last one plus 2 wraps round to 1
+        with pytest.raises(ValueError):
+            inst.set_matrices(np.zeros((2, 4, 4)), offset=offset)
+        with pytest.raises(ValueError):
+            inst.set_colors(np.zeros((2, 3)), offset=offset)
+        with pytest.raises(ValueError):
+            inst.set_fades(np.zeros(2), offset=offset)
