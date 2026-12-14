@@ -96,6 +96,10 @@ down to the characters `FontLoader` reads, without hinting or layout tables. Cop
 Roboto Project Authors (https://github.com/googlefonts/roboto-classic), under the SIL Open Font
 License 1.1, whose text is in [Roboto-OFL.txt](src/resources/fonts/Roboto-OFL.txt).
 
+**Colour maps** — viridis, magma, inferno and plasma (Nathaniel Smith, Stéfan van der Walt, Eric Firing) and
+cividis (Jamie Nuñez, Christopher Anderton, Ryan Renslow) are in `src/threepp/plot/ColormapData.hpp` as 33 colours
+each. They are released under CC0.
+
 **JetBrains Mono** — `src/resources/fonts/JetBrainsMono-Regular.ttf` is compiled in next to it, cut
 down the same way, as its `monospace`. Copyright 2020 The JetBrains Mono Project Authors
 (https://github.com/JetBrains/JetBrainsMono), under the SIL Open Font License 1.1, whose text is in

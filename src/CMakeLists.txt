@@ -41,6 +41,13 @@ set(publicHeaders
         "threepp/core/Shader.hpp"
         "threepp/core/Uniform.hpp"
 
+        "threepp/plot/Colormap.hpp"
+        "threepp/plot/Data.hpp"
+        "threepp/plot/Figure.hpp"
+        "threepp/plot/plot.hpp"
+        "threepp/plot/Theme.hpp"
+        "threepp/plot/View.hpp"
+
         "threepp/ui/Binding.hpp"
         "threepp/ui/Dock.hpp"
         "threepp/ui/Document.hpp"
@@ -353,6 +360,11 @@ set(privateHeaders
         "threepp/renderers/gl/GLObjects.hpp"
         "threepp/renderers/gl/GLOcean.hpp"
         "threepp/renderers/gl/GLUiPass.hpp"
+        "threepp/plot/ColormapData.hpp"
+        "threepp/plot/Internal.hpp"
+        "threepp/plot/Marks.hpp"
+        "threepp/plot/ViewImpl.hpp"
+
         "threepp/ui/Layout.hpp"
         "threepp/renderers/gl/GLParticleField.hpp"
         "threepp/renderers/gl/GLParticleVolumes.hpp"
@@ -499,6 +511,16 @@ set(sources
         "threepp/animation/KeyframeTrack.cpp"
         "threepp/animation/PropertyBinding.cpp"
         "threepp/animation/PropertyMixer.cpp"
+
+        "threepp/plot/Colormap.cpp"
+        "threepp/plot/Fields.cpp"
+        "threepp/plot/Figure.cpp"
+        "threepp/plot/Files.cpp"
+        "threepp/plot/Marks.cpp"
+        "threepp/plot/Numbers.cpp"
+        "threepp/plot/Pen.cpp"
+        "threepp/plot/Space.cpp"
+        "threepp/plot/View.cpp"
 
         "threepp/ui/Dock.cpp"
         "threepp/ui/Document.cpp"
@@ -859,6 +881,7 @@ if (THREEPP_WITH_GLFW)
 
     list(APPEND sources
             "threepp/canvas/Canvas.cpp"
+            "threepp/plot/Window.cpp"
     )
     if (NOT EMSCRIPTEN AND NOT THREEPP_USE_EXTERNAL_GLFW)
 
