@@ -3642,9 +3642,9 @@ void VulkanRenderer::Impl::resyncPrevVertices(SceneBuildFrame& sb) {
 
         }
 
-// What forces the TLAS fill and a full build even without motion: compacted BLASes,
-// hidden or shown entries and slot edits, and LOD fade changes.
-// Leaves: sb.instClassChanged.
+// What forces the TLAS fill even without motion: compacted BLASes, hidden or shown
+// entries and slot edits (a full build), and LOD fade changes (a refit).
+// Leaves: sb.instClassChanged, sb.rayMasksChanged.
 void VulkanRenderer::Impl::collectInstanceClassChanges(SceneBuildFrame& sb) {
             auto& instClassChanged = sb.instClassChanged;
             // Material patch FIRST, then the TLAS fill: the fill derives each
@@ -3668,14 +3668,17 @@ void VulkanRenderer::Impl::collectInstanceClassChanges(SceneBuildFrame& sb) {
                 ++drawInputsVersion_;
                 cachedEmissiveEntryCount_ = static_cast<size_t>(-1);
             }
-            // LOD fades: new words re-record the draws; a side of a
-            // crossfade taking over the shadows changes ray masks,
-            // which is a class change (a full TLAS build).
+            // LOD fades: new words re-record the draws.
             {
                 THREEPP_CPUPROF("scene.6f_lodFades");
                 const LodFadeChange fc = refreshLodFades(false);
                 if (fc.words) ++drawInputsVersion_;
-                if (fc.casters) instClassChanged = true;
+                // The side of a crossfade the rays meet is a bit of the
+                // instance's mask, which a refit may change (the instance
+                // definitions are what an update updates). Its rows are
+                // marked; a forest on the move had one or two flip on every
+                // frame, and each was a full build.
+                if (fc.casters) sb.rayMasksChanged = true;
             }
         }
 
@@ -3830,7 +3833,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
             if (rayShadowChanged) instClassChanged = true;
             // ...or the rows strayed so far by now that a new tree pays
             // (TlasDrift.hpp), though none of them moves this frame.
-            const bool tlasRowsStale = !matricesSame || bonesDirtyAny || displacedDirtyAny || grassDirtyAny || tetDirtyAny || geomDirtyAny || morphDirtyAny || interopDirtyAny || blasRefsChanged_ || instClassChanged || tlasDrift_.due(pendingTlasInstances_.size());
+            const bool tlasRowsStale = !matricesSame || bonesDirtyAny || displacedDirtyAny || grassDirtyAny || tetDirtyAny || geomDirtyAny || morphDirtyAny || interopDirtyAny || blasRefsChanged_ || instClassChanged || sb.rayMasksChanged || tlasDrift_.due(pendingTlasInstances_.size());
             // No ray query: no TLAS, so no instances to fill.
             if (tlasRowsStale && ctx->rayQuerySupported()) {
                 THREEPP_CPUPROF("scene.7_tlasRefitFill");

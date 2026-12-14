@@ -141,6 +141,7 @@ namespace threepp {
         // opacity dropping below 1) sets instClassChanged, which forces the
         // fill even on a frame with no motion, and a full build.
         bool instClassChanged = false;
+        bool rayMasksChanged = false;// rows whose ray mask alone changed (a crossfade's side): a refit
         std::vector<VkAccelerationStructureInstanceKHR> instances;
 
         // geomDescs are ENTRIES-indexed: one slot per entry, with
