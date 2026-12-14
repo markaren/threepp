@@ -71,10 +71,27 @@ namespace {
         uniform highp sampler2D state;
         uniform highp sampler2D flow;
         uniform bool thick;     // whether a source has a flux
-        vec4 readPatch( highp sampler2D map, vec2 uv, int p ) {
-            if ( uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 ) return vec4( 0.0 );
-            vec2 at = clamp( uv * float( side ), 0.5, float( side ) - 0.5 );
-            return textureLod( map, ( vec2( float( p * side ), 0.0 ) + at ) / vec2( textureSize( map, 0 ) ), 0.0 );
+        // Texel q of patch p in the last step's images: a patch moves by whole texels.
+        ivec2 lastOf( ivec2 q, int p ) {
+            return q + ivec2( round( ( place[ p ].xy - before[ p ].xy ) * float( side ) / place[ p ].z ) );
+        }
+        vec4 texelOf( highp sampler2D map, ivec2 q, int p ) {
+            return q.x < 0 || q.y < 0 || q.x >= side || q.y >= side ? vec4( 0.0 ) : texelFetch( map, q + ivec2( p * side, 0 ), 0 );
+        }
+        // What lies `shift` texels from texel q, between the four round it. Not
+        // the sampler's read: that tells 1/256 of a texel apart, and water that
+        // moves less in a step would stand still.
+        vec4 readPatch( highp sampler2D map, ivec2 q, vec2 shift, int p ) {
+            vec2 whole = floor( shift );
+            vec2 f = shift - whole;
+            ivec2 i = q + ivec2( whole );
+            vec2 at = vec2( i ) + f;
+            float end = float( side ) - 0.5;
+            if ( at.x < - 0.5 || at.y < - 0.5 || at.x > end || at.y > end ) return vec4( 0.0 );
+            ivec2 a = clamp( i, ivec2( 0 ), ivec2( side - 1 ) );
+            ivec2 b = clamp( i + 1, ivec2( 0 ), ivec2( side - 1 ) );
+            return mix( mix( texelOf( map, a, p ), texelOf( map, ivec2( b.x, a.y ), p ), f.x ),
+                mix( texelOf( map, ivec2( a.x, b.y ), p ), texelOf( map, b, p ), f.x ), f.y );
         }
         vec2 eddies( vec2 x, float T, float eddy ) {
             if ( T <= 1e-4 ) return vec2( 0.0 );
@@ -112,9 +129,10 @@ namespace {
             }
             return u;
         }
-        // uv is x in its patch at the last step.
-        vec2 movingAt( vec2 x, vec2 uv, int p ) {
-            return readPatch( flow, uv, p ).xy + eddies( x, readPatch( state, uv, p ).b, place[ p ].w ) + roundHull( x, p );
+        // How many texels the water at x goes in a step; was is x's texel at the last one.
+        vec2 movingAt( vec2 x, ivec2 was, int p ) {
+            vec2 v = texelOf( flow, was, p ).xy + eddies( x, texelOf( state, was, p ).b, place[ p ].w ) + roundHull( x, p );
+            return v * dt * float( side ) / place[ p ].z;
         }
 )";
 
@@ -128,31 +146,31 @@ namespace {
             gl_FragColor = vec4( 0.0 );
             if ( before[ p ].z < 1.5 ) return;
             vec2 x = place[ p ].xy + ( vec2( at.x - p * side, at.y ) + 0.5 ) * place[ p ].z / float( side );
-            vec2 uv = ( x - before[ p ].xy ) / place[ p ].z;
-            vec2 from = uv - movingAt( x, uv, p ) * dt / place[ p ].z;
-            gl_FragColor = ofFlow ? readPatch( flow, from, p ) * exp( - dt / flowLife ) : readPatch( state, from, p );
+            ivec2 was = lastOf( ivec2( at.x - p * side, at.y ), p );
+            vec2 back = - movingAt( x, was, p );
+            vec4 held = ofFlow ? readPatch( flow, was, back, p ) * exp( - dt / flowLife ) : readPatch( state, was, back, p );
+            gl_FragColor = halfRound( held, halfRoundNoise( uvec4( uvec2( at ), floatBitsToUint( time ), ofFlow ? 1u : 0u ) ) );
         })";
 
     // MacCormack: carry it back again and return half of what that lost, so
     // that a filament stays one. No new maximum comes of it.
     constexpr auto correctSource = R"(
         uniform highp sampler2D carried;
-        vec4 texelOf( ivec2 q, int p ) {
-            return q.x < 0 || q.y < 0 || q.x >= side || q.y >= side ? vec4( 0.0 ) : texelFetch( state, q + ivec2( p * side, 0 ), 0 );
-        }
         void main() {
             ivec2 at = ivec2( gl_FragCoord.xy );
             int p = at.x / side;
             gl_FragColor = vec4( 0.0 );
             if ( before[ p ].z < 1.5 ) return;
             vec2 x = place[ p ].xy + ( vec2( at.x - p * side, at.y ) + 0.5 ) * place[ p ].z / float( side );
-            vec2 uv = ( x - before[ p ].xy ) / place[ p ].z;
-            vec2 way = movingAt( x, uv, p ) * dt;
-            vec4 here = texelFetch( carried, at, 0 )
-                + 0.5 * ( readPatch( state, uv, p ) - readPatch( carried, ( x + way - place[ p ].xy ) / place[ p ].z, p ) );
-            ivec2 i = ivec2( floor( ( uv - way / place[ p ].z ) * float( side ) - 0.5 ) );
-            vec4 a = texelOf( i, p ), b = texelOf( i + ivec2( 1, 0 ), p ), c = texelOf( i + ivec2( 0, 1 ), p ), d = texelOf( i + ivec2( 1, 1 ), p );
-            gl_FragColor = clamp( here, min( min( a, b ), min( c, d ) ), max( max( a, b ), max( c, d ) ) );
+            ivec2 q = ivec2( at.x - p * side, at.y );
+            ivec2 was = lastOf( q, p );
+            vec2 way = movingAt( x, was, p );
+            vec4 here = texelFetch( carried, at, 0 ) + 0.5 * ( texelOf( state, was, p ) - readPatch( carried, q, way, p ) );
+            ivec2 i = was + ivec2( floor( - way ) );
+            vec4 a = texelOf( state, i, p ), b = texelOf( state, i + ivec2( 1, 0 ), p );
+            vec4 c = texelOf( state, i + ivec2( 0, 1 ), p ), d = texelOf( state, i + ivec2( 1, 1 ), p );
+            here = clamp( here, min( min( a, b ), min( c, d ) ), max( max( a, b ), max( c, d ) ) );
+            gl_FragColor = halfRound( here, halfRoundNoise( uvec4( uvec2( at ), floatBitsToUint( time ), 2u ) ) );
         })";
 
     // Mixing, decay, and what the producers lay down this step.
@@ -236,13 +254,8 @@ namespace {
                 s.a = max( s.a, c.calm * exp( - d2 / ( 2.56 * r2 ) ) * clamp( c.radius / 5.0, 0.04, 1.0 ) );
             }
 
-            if ( ofFlow ) {
-                gl_FragColor = vec4( v, 0.0, 0.0 );
-                return;
-            }
-            // Dithered to the channel's own step, or a short dt would round away.
-            if ( s.a > 0.0 ) s.a += ( wakeHash( ivec3( at, int( time * 977.0 ) ) ) - 0.5 ) * exp2( floor( log2( s.a ) ) - 10.0 );
-            gl_FragColor = max( s, vec4( 0.0 ) );
+            s = ofFlow ? vec4( v, 0.0, 0.0 ) : max( s, vec4( 0.0 ) );
+            gl_FragColor = halfRound( s, halfRoundNoise( uvec4( uvec2( at ), floatBitsToUint( time ), ofFlow ? 4u : 3u ) ) );
         })";
 
     // The waves of a patch: a small linear sea, periodic over its window, held
@@ -656,11 +669,11 @@ void WaterWake::setHulls(const DisplacedMesh& ocean, UniformMap& uniforms, const
 void WaterWake::createPasses() {
 
     const std::string patches = patchSource, sources = sourceSource, sea = seaSource;
-    const std::string moving = patches + sources + noiseSource() + flowSource;
+    const std::string moving = patches + sources + noiseSource() + WaterPass::halfRoundSource + flowSource;
     copy_ = WaterPass::shader(copySource);
     carry_ = WaterPass::shader(moving + carrySource);
     correct_ = WaterPass::shader(moving + correctSource);
-    settle_ = WaterPass::shader(patches + sources + noiseSource() + settleSource);
+    settle_ = WaterPass::shader(patches + sources + noiseSource() + WaterPass::halfRoundSource + settleSource);
     turn_ = WaterPass::shader(sea + sources + turnSource);
     pack_ = WaterPass::shader(sea + packSource);
     butterfly_ = WaterPass::shader(butterflySource);
