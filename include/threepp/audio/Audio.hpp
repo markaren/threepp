@@ -55,6 +55,13 @@ namespace threepp {
         // count of 0, and for a last frame that is not whole.
         static std::shared_ptr<AudioBuffer> create(std::vector<float> samples, unsigned int sampleRate = 44100, unsigned int channels = 1);
 
+        // The samples of a sound file (wav, mp3, flac), at the file's own rate
+        // and channels: to trim the silence a recording begins with, to mix or
+        // to filter it before it is played. Samples can exceed [-1, 1] where an
+        // mp3 was made from a recording at full level. Throws
+        // std::runtime_error if the file cannot be read.
+        static std::shared_ptr<AudioBuffer> load(const std::filesystem::path& file);
+
     private:
         std::vector<float> samples_;
         unsigned int sampleRate_;

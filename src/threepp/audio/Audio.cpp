@@ -42,6 +42,8 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -319,6 +321,25 @@ float AudioBuffer::duration() const {
 std::shared_ptr<AudioBuffer> AudioBuffer::create(std::vector<float> samples, unsigned int sampleRate, unsigned int channels) {
 
     return std::shared_ptr<AudioBuffer>(new AudioBuffer(std::move(samples), sampleRate, channels));
+}
+
+std::shared_ptr<AudioBuffer> AudioBuffer::load(const std::filesystem::path& file) {
+
+    std::ifstream in(file, std::ios::binary);
+    const std::vector<char> bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+
+    auto config = ma_decoder_config_init(ma_format_f32, 0, 0);
+    ma_uint64 frames = 0;
+    void* decoded = nullptr;
+    if (bytes.empty() || ma_decode_memory(bytes.data(), bytes.size(), &config, &frames, &decoded) != MA_SUCCESS) {
+        throw std::runtime_error("[AudioBuffer] Failed to load " + file.string());
+    }
+
+    const auto* first = static_cast<const float*>(decoded);
+    std::vector<float> samples(first, first + frames * config.channels);
+    ma_free(decoded, nullptr);
+
+    return create(std::move(samples), config.sampleRate, config.channels);
 }
 
 

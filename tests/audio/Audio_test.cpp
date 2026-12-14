@@ -96,6 +96,26 @@ TEST_CASE("an AudioBuffer says what it holds and refuses what it cannot") {
     CHECK_THROWS_AS(Audio(listener, std::shared_ptr<AudioBuffer>()), std::invalid_argument);
 }
 
+TEST_CASE("an AudioBuffer is loaded from a file at the file's own rate") {
+
+    const auto file = std::filesystem::temp_directory_path() / "threepp_audio_buffer_load.wav";
+    std::vector<float> samples(2205);
+    for (size_t i = 0; i < samples.size(); ++i) samples[i] = 0.5f * std::sin(static_cast<float>(i) * 0.05f);
+    audio::writeWav(file, samples, 22050);
+
+    const auto buffer = AudioBuffer::load(file);
+    std::filesystem::remove(file);
+
+    CHECK(buffer->sampleRate() == 22050);
+    CHECK(buffer->channels() == 1);
+    REQUIRE(buffer->samples().size() == samples.size());
+    for (size_t i = 0; i < samples.size(); i += 100) {
+        CHECK(buffer->samples()[i] == Approx(samples[i]).margin(1e-3));
+    }
+
+    CHECK_THROWS_AS(AudioBuffer::load("there_is_no_such_sound.wav"), std::runtime_error);
+}
+
 TEST_CASE("samples in memory are played as they are") {
 
     AudioListener listener;
