@@ -1,1 +1,1 @@
-add_example(NAME "plot_gallery")
+add_example(NAME "plot_gallery" WEB)

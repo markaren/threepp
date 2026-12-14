@@ -72,8 +72,8 @@ field of the style in C++. Numbers can be in any container: numpy arrays, lists,
 
 ![Figures of every kind](screenshots/plot_gallery.jpg)
 
-*[plot_gallery.cpp](../examples/plot/plot_gallery.cpp) has the code of each: `plot_gallery fields` opens one,
-`plot_gallery --save out` writes them all.*
+*[plot_gallery.cpp](../examples/plot/plot_gallery.cpp) has the code of each: `plot_gallery` shows them in a window with a
+list to switch between them, `plot_gallery fields` opens it at that one, `plot_gallery --save out` writes them all.*
 
 Call a method again to add to the same plot: two histograms, a line over bars, a path over a surface. Bars called twice
 stand beside each other, and with `stacked=True` on top. They are matched by name, in whatever order each call has them,
