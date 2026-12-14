@@ -1,6 +1,7 @@
 #version 460
 #extension GL_GOOGLE_include_directive : enable
 #include "spray_common.glsl"
+#include "spray_lamps.glsl"
 
 // The field's particles, far to near: what the sprites are drawn from (particlefield_billboard.vert, kBbSpray).
 //   fieldPos  xyz the parcel's place, w its drawn radius (m; < 0 no parcel)
@@ -9,6 +10,7 @@
 //   attrs     x, y the optical depth to the sun and to the sky above it, z its optical depth seen through, straight
 //             on (its water over its sprite's disc), w how dense the spray round it is (0 .. 255, whole) and whether it is
 //             mist or drops (the fraction: 0 fine .. 1 heavy)
+//   lampLight the light of the scene's lamps it sends to the eye, where there are any
 
 layout(local_size_x = 64) in;
 
@@ -50,6 +52,9 @@ void main() {
         fade *= 1.0 - smoothstep(3.5, 5.0, hid);
     }
     vec2  tau   = vec2(0.0);
+    const bool lamps = G.envRow[2].w > 0.5;
+    bool  onGrid = false;
+    vec3  once = vec3(0.0), many = vec3(0.0);
     const float dense = 1.0 - exp(-0.9 * spraySigma(G, s0.xyz, G.gridLo.xyz));
     {
         const vec3  g = (s0.xyz - G.gridLo.xyz) * G.gridLo.w - 0.5;
@@ -58,11 +63,17 @@ void main() {
             // One parcel that has left all the others is a handful of drops too far apart to see, not the round cluster
             // its sprite would draw.
             fade *= smoothstep(0.015, 0.090, dense);
+            onGrid = true;
             const vec3 f = g - vec3(b);
             for (int k = 0; k < 8; ++k) {
                 const ivec3 o = ivec3(k & 1, (k >> 1) & 1, k >> 2), c = b + o;
                 const vec3  w = mix(1.0 - f, f, vec3(o));
-                tau += w.x * w.y * w.z * unpackHalf2x16(SprayUint(G.light).v[c.x + n.x * (c.y + n.y * c.z)]);
+                const int   q = c.x + n.x * (c.y + n.y * c.z);
+                tau += w.x * w.y * w.z * unpackHalf2x16(SprayUint(G.light).v[q]);
+                if (lamps) {
+                    once += w.x * w.y * w.z * sprayUnpack(SprayUint(G.lampGrid).v[2 * q]);
+                    many += w.x * w.y * w.z * sprayUnpack(SprayUint(G.lampGrid).v[2 * q + 1]);
+                }
             }
         }
     }
@@ -74,4 +85,11 @@ void main() {
     const float own = min(s2.z / (3.14159265 * r * r), 0.035 + 0.9 * dense * dense);
     A.v[i] = vec4(tau, fade * own,
                   floor(dense * 255.0) + 0.999 * smoothstep(0.35, 1.1, s2.y));
+    if (lamps) {
+        // Off the grid there is no telling what spray is in the way.
+        if (!onGrid) sprayLampLight(G, s0.xyz, false, once, many);
+        // The shares a thin veil and a dense sheet send on: the sun's, in particlefield_billboard.vert.
+        const float thick = 1.0 - (1.0 - floor(dense * 255.0) / 255.0) * exp(-0.8 * fade * own);
+        SprayUint(G.lampLight).v[i] = sprayPack((once * (1.0 - 0.55 * thick) + many * (0.14 + 0.86 * thick)) / 3.14159265);
+    }
 }

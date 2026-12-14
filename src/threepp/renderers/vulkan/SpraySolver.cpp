@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 using namespace threepp;
 using namespace threepp::vulkan;
@@ -128,7 +129,8 @@ std::unique_ptr<SpraySolver> SpraySolver::create(VulkanContext& ctx, const Spray
         ok = ok && b.handle != VK_NULL_HANDLE && b.address != 0;
     };
     mk(s->globals_, sizeof(SprayGpuGlobals));
-    mk(s->sources_, sizeof(SprayGpuSource) * kSprayMaxSources + sizeof(SprayGpuPanel) * kSprayMaxPanels);
+    mk(s->sources_, sizeof(SprayGpuSource) * kSprayMaxSources + sizeof(SprayGpuPanel) * kSprayMaxPanels +
+                             sizeof(SprayGpuLamp) * kSprayMaxLamps);
     mk(s->state_, VkDeviceSize(capacity) * 48);
     mk(s->weights_, VkDeviceSize(kWindow * kWindow + 256) * 4);
     mk(s->density_, cells * 4);
@@ -173,7 +175,7 @@ std::unique_ptr<SpraySolver> SpraySolver::create(VulkanContext& ctx, const Spray
 
 SpraySolver::~SpraySolver() {
     for (Buffer* b : {&globals_, &sources_, &state_, &weights_, &density_, &sigma_, &light_, &keys_[0], &keys_[1], &hist_,
-                      &ring_, &attrs_, &readback_})
+                      &ring_, &attrs_, &readback_, &lampGrid_, &lampLight_})
         destroyBuffer(ctx_.allocator(), *b);
     if (pool_) vkDestroyDescriptorPool(ctx_.device(), pool_, nullptr);
 }
@@ -184,6 +186,7 @@ SprayPlan SpraySolver::plan(const ParticleField& field, const SprayView& view, c
     const auto& sp = field.spray();
     SprayPlan   out;
     out.frame = frame;
+    out.phase = std::clamp(field.billboardRepr().litPhaseG, -0.95f, 0.95f);
 
     // The count the frame that last used this slot sent back (its fence is behind us).
     if (readbackPtr_) {
@@ -390,6 +393,60 @@ SprayPlan SpraySolver::plan(const ParticleField& field, const SprayView& view, c
     return out;
 }
 
+void SpraySolver::light(SprayPlan& plan, const std::vector<SprayGpuLamp>& lamps) {
+
+    SprayGpuGlobals& G = plan.globals;
+    plan.lamps.clear();
+    G.envRow[2][3] = 0.f;
+    if (lamps.empty()) return;
+
+    // What each brings to the nearest place on the light grid.
+    const float                                side = 1.f / G.gridLo[3];
+    std::vector<std::pair<float, std::size_t>> by;
+    by.reserve(lamps.size());
+    for (std::size_t i = 0; i < lamps.size(); ++i) {
+        const SprayGpuLamp& l = lamps[i];
+        float               d2 = 0.f;
+        for (int a = 0; a < 3; ++a) {
+            const float lo = G.gridLo[a], hi = lo + side * static_cast<float>(G.gridN[a]);
+            const float d  = l.at[a] - std::clamp(l.at[a], lo, hi);
+            d2 += d * d;
+        }
+        const float d = std::sqrt(d2), lum = 0.2126f * l.colour[0] + 0.7152f * l.colour[1] + 0.0722f * l.colour[2];
+        if (!(lum > 0.f) || (l.at[3] > 0.f && d >= l.at[3])) continue;
+        by.emplace_back(lum / std::max(std::pow(std::max(d, 1.f), l.colour[3]), 1e-6f), i);
+    }
+    std::stable_sort(by.begin(), by.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    if (by.size() > kSprayMaxLamps) {
+        if (serial_ % 600u == 1u)
+            THREEPP_LOGF(kLogParticles, Warn, "Spray: %zu lamps reach it, the strongest %u light it", by.size(), kSprayMaxLamps);
+        by.resize(kSprayMaxLamps);
+    }
+    if (by.empty()) return;
+
+    if (lampGrid_.handle == VK_NULL_HANDLE || lampLight_.handle == VK_NULL_HANDLE) {
+        const auto mk = [&](Buffer& b, VkDeviceSize bytes) {
+            destroyBuffer(ctx_.allocator(), b);
+            b = createBuffer(ctx_.allocator(), ctx_.device(), bytes,
+                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, 0);
+            return b.handle != VK_NULL_HANDLE && b.address != 0;
+        };
+        if (!mk(lampGrid_, VkDeviceSize(grid_[0]) * grid_[1] * grid_[2] * 8) || !mk(lampLight_, VkDeviceSize(capacity_) * 4)) {
+            destroyBuffer(ctx_.allocator(), lampGrid_);
+            destroyBuffer(ctx_.allocator(), lampLight_);
+            return;
+        }
+    }
+    for (const auto& b : by) {
+        plan.lamps.push_back(lamps[b.second]);
+        plan.lamps.back().cone[2] = plan.phase;
+    }
+    G.envRow[2][3] = static_cast<float>(plan.lamps.size());
+    G.lampGrid     = lampGrid_.address;
+    G.lampLight    = lampLight_.address;
+}
+
 void SpraySolver::bind(const SprayPlan& plan, const SprayView& view, const SpraySea& sea) {
 
     // The sea's six images and the environment map (which stands in for a sea there is not).
@@ -429,6 +486,9 @@ void SpraySolver::record(VkCommandBuffer cb, const SprayPipelines& pl, const Spr
     if (!plan.panels.empty())
         vkCmdUpdateBuffer(cb, sources_.handle, sizeof(SprayGpuSource) * kSprayMaxSources,
                           plan.panels.size() * sizeof(SprayGpuPanel), plan.panels.data());
+    if (!plan.lamps.empty())
+        vkCmdUpdateBuffer(cb, sources_.handle, sizeof(SprayGpuSource) * kSprayMaxSources + sizeof(SprayGpuPanel) * kSprayMaxPanels,
+                          plan.lamps.size() * sizeof(SprayGpuLamp), plan.lamps.data());
     vkCmdFillBuffer(cb, density_.handle, 0, VK_WHOLE_SIZE, 0u);
     if (plan.reset) {
         vkCmdFillBuffer(cb, state_.handle, 0, VK_WHOLE_SIZE, 0u);
@@ -473,6 +533,7 @@ void SpraySolver::record(VkCommandBuffer cb, const SprayPipelines& pl, const Spr
     run(pl.light, 0, gx, gy, gz);
     computeBarrier(cb);
     run(pl.light, 1, gx, gy, gz);
+    if (!plan.lamps.empty()) run(pl.light, 3, gx, gy, gz);
 
     // Far to near.
     const std::uint32_t blocks = groups(capacity_, 1024);
