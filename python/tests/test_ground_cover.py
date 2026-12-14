@@ -1,4 +1,6 @@
 """threepp.ground_cover: which plants hold rows and what share of each is drawn. No renderer needed."""
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 
@@ -96,6 +98,40 @@ def test_a_walk_keeps_rows_in_place():
     want = near.colours[near.row_item[held[::40]]]
     assert np.abs(got - want).mean() < 0.2
     assert cover.stats["dropped"] == 0
+
+
+def test_a_walk_ends_where_a_jump_does():
+    """Only the rows near a band are looked at on the way: at every step they show what all of them looked at would."""
+    walked, _ = make()
+    for k in range(60):
+        eye = (1.3 * k - 40.0, 1.6, 0.5 * k)
+        walked.update(eye)
+        if k % 10 == 9:
+            fresh, _ = make()
+            fresh.update(eye)
+            for a, b in zip(walked.populations, fresh.populations):
+                assert drawn(a) == drawn(b), (k, a.name)
+
+
+def test_prepare_on_a_thread_and_commit_make_an_update():
+    once, M = make(colours=True)
+    halves, _ = make(colours=True)
+    with ThreadPoolExecutor(1) as worker:
+        for k in range(12):
+            eye = (2.1 * k, 1.6, -0.8 * k)
+            once.update(eye)
+            job = worker.submit(halves.prepare, eye)
+            job.result()
+            if k == 5:
+                shown = [drawn(p) for p in halves.populations]
+                with pytest.raises(RuntimeError):
+                    halves.prepare((0.0, 1.6, 0.0))
+                assert [drawn(p) for p in halves.populations] == shown, "nothing shows before commit()"
+            halves.commit()
+            for a, b in zip(once.populations, halves.populations):
+                assert drawn(a) == drawn(b), (k, a.name)
+    check_picture(halves, M, [eye])
+    halves.commit()                         # with nothing prepared, nothing to do
 
 
 def test_bad_bands_are_refused():

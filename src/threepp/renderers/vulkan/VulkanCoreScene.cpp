@@ -3137,6 +3137,10 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
                 for (size_t i = 0; i < entries.size(); ++i) {
                     if (!entryDisplacedDirty[i]) continue;
                     auto* dm = static_cast<DisplacedMesh*>(entries[i].mesh);
+                    // A hidden sea nobody asks the height of rests: no FFT, no
+                    // shore, no BLAS (2 ms). It runs on from the clock the
+                    // frame it is shown again.
+                    if (entries[i].hidden && !dm->wantsHeightReadback) continue;
                     auto stIt = displacedStates.find(dm);
                     if (stIt == displacedStates.end() || !deformStateMatches(*stIt->second, *dm)) continue;
                     syncOceanChop(*dm, *stIt->second);
@@ -3642,9 +3646,9 @@ void VulkanRenderer::Impl::resyncPrevVertices(SceneBuildFrame& sb) {
 
         }
 
-// What forces the TLAS fill and a full build even without motion: compacted BLASes,
-// hidden or shown entries and slot edits, and LOD fade changes.
-// Leaves: sb.instClassChanged.
+// What forces the TLAS fill even without motion: compacted BLASes, hidden or shown
+// entries and slot edits (a full build), and LOD fade changes (a refit).
+// Leaves: sb.instClassChanged, sb.rayMasksChanged.
 void VulkanRenderer::Impl::collectInstanceClassChanges(SceneBuildFrame& sb) {
             auto& instClassChanged = sb.instClassChanged;
             // Material patch FIRST, then the TLAS fill: the fill derives each
@@ -3668,14 +3672,17 @@ void VulkanRenderer::Impl::collectInstanceClassChanges(SceneBuildFrame& sb) {
                 ++drawInputsVersion_;
                 cachedEmissiveEntryCount_ = static_cast<size_t>(-1);
             }
-            // LOD fades: new words re-record the draws; a side of a
-            // crossfade taking over the shadows changes ray masks,
-            // which is a class change (a full TLAS build).
+            // LOD fades: new words re-record the draws.
             {
                 THREEPP_CPUPROF("scene.6f_lodFades");
                 const LodFadeChange fc = refreshLodFades(false);
                 if (fc.words) ++drawInputsVersion_;
-                if (fc.casters) instClassChanged = true;
+                // The side of a crossfade the rays meet is a bit of the
+                // instance's mask, which a refit may change (the instance
+                // definitions are what an update updates). Its rows are
+                // marked; a forest on the move had one or two flip on every
+                // frame, and each was a full build.
+                if (fc.casters) sb.rayMasksChanged = true;
             }
         }
 
@@ -3744,9 +3751,12 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                 // rebuilt the same desc (~25 casts and the texture walk).
                 std::optional<std::unordered_map<const Material*, MaterialDesc>> builtDescs;
                 for (size_t i = 0; i < entries.size(); ++i) {
+                    // Asked first: one material edited every frame (running
+                    // water's clock) had this walk read all 358k entries of a
+                    // planted scene to find the two that draw it, 2.7 ms.
+                    if (patchMatDescs && !entryMatDirty[i]) continue;// unchanged → keep its record
                     const MeshEntry& en = entries[i];
                     if (en.isOverlay) continue;// raster-overlay only — no MaterialDesc
-                    if (patchMatDescs && !entryMatDirty[i]) continue;// unchanged → keep its record
                     Mesh* m = en.mesh;
                     const Material* mat = m->material().get();
                     if (patchMatDescs && mat != memoMat && builtDescs) {
@@ -3827,7 +3837,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
             if (rayShadowChanged) instClassChanged = true;
             // ...or the rows strayed so far by now that a new tree pays
             // (TlasDrift.hpp), though none of them moves this frame.
-            const bool tlasRowsStale = !matricesSame || bonesDirtyAny || displacedDirtyAny || grassDirtyAny || tetDirtyAny || geomDirtyAny || morphDirtyAny || interopDirtyAny || blasRefsChanged_ || instClassChanged || tlasDrift_.due(pendingTlasInstances_.size());
+            const bool tlasRowsStale = !matricesSame || bonesDirtyAny || displacedDirtyAny || grassDirtyAny || tetDirtyAny || geomDirtyAny || morphDirtyAny || interopDirtyAny || blasRefsChanged_ || instClassChanged || sb.rayMasksChanged || tlasDrift_.due(pendingTlasInstances_.size());
             // No ray query: no TLAS, so no instances to fill.
             if (tlasRowsStale && ctx->rayQuerySupported()) {
                 THREEPP_CPUPROF("scene.7_tlasRefitFill");
