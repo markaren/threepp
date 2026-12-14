@@ -1146,9 +1146,9 @@ add_library(threepp::threepp ALIAS threepp)
 if (BUILD_SHARED_LIBS)
     target_compile_definitions(threepp PUBLIC THREEPP_SHARED)
 endif ()
-# On MSVC the DLL's export list is CMake's export-all list without the std::
-# template instantiations, which an import library has no room for (LNK1189
-# at 65 535 exports) and no consumer ever resolves through it.
+# On Windows the DLL exports everything but the std:: template instantiations,
+# which it has no room for (65 535 exports at most: LNK1189 from MSVC, "export
+# ordinal too large" from MinGW) and no consumer ever resolves through it.
 include(${PROJECT_SOURCE_DIR}/cmake/WindowsDllExports.cmake)
 threepp_windows_dll_exports(threepp)
 target_compile_features(threepp PUBLIC "cxx_std_20")

@@ -1,0 +1,32 @@
+/* What a shared threepp built by MinGW GCC does not export: everything in the
+ * standard library's namespaces. cmake/WindowsDllExports.cmake says why, and
+ * hands this to GNU ld as a version script, which for a DLL does one thing:
+ * take symbols out of the linker's automatic export.
+ *
+ * The patterns are mangled names, because a demangled function template begins
+ * with its return type ("void std::sort<...>(...)"). An S where a name begins
+ * is always std:: (St) or one of its abbreviations (Sa allocator, Ss string,
+ * So ostream, ...). K, R and O mark a const, & or && member, TV TT TI TS a
+ * vtable, VTT or type_info, Z something local to a function and GV its guard.
+ * A threepp function that only takes or returns a std type begins with
+ * _ZN7threepp and matches none of them.
+ */
+{
+    local:
+        _ZS*;
+        _ZNS*;
+        _ZNKS*;
+        _ZN[RO]S*;
+        _ZNK[RO]S*;
+        _ZT[VTIS]S*;
+        _ZT[VTIS]NS*;
+        _ZZS*;
+        _ZZNS*;
+        _ZZNKS*;
+        _ZGVZS*;
+        _ZGVZNS*;
+        _ZGVZNKS*;
+        _ZN9__gnu_cxx*;
+        _ZNK9__gnu_cxx*;
+        _ZT[VTIS]N9__gnu_cxx*;
+};

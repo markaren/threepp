@@ -49,6 +49,9 @@ namespace {
 
 using Catch::Approx;
 
+// As Audio.cpp, for the AudioBuffer that CoreAudio has on macOS.
+namespace threepp {
+
 namespace {
 
     // The left channel of the next frames of the mix.
@@ -287,3 +290,5 @@ TEST_CASE("one-shots go through the occlusion filter and the reverb send") {
     CHECK(occluded < 0.05f * open);
     CHECK(sound.isPlaying());
 }
+
+}// namespace threepp

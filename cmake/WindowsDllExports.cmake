@@ -1,8 +1,7 @@
-# The export list of a shared threepp on MSVC: everything CMake's
-# WINDOWS_EXPORT_ALL_SYMBOLS would export, minus what is defined inside
-# namespace std.
+# The export list of a shared threepp on Windows: everything the toolchain would
+# export by itself, minus what is defined inside namespace std.
 #
-# Why not WINDOWS_EXPORT_ALL_SYMBOLS as it is: it exports every external symbol
+# MSVC. Why not WINDOWS_EXPORT_ALL_SYMBOLS as it is: it exports every external symbol
 # in the library's object files, and most of those are the COMDAT instantiations
 # of std templates (std::vector<Vector3>::push_back and its kin) that every
 # translation unit instantiates for itself. On 2026-11-04 they were 67 000 of
@@ -24,15 +23,30 @@
 #
 # The rest of the export story is unchanged: static data members still need the
 # explicit THREEPP_API (include/threepp/export.hpp), as before.
+#
+# MinGW GCC. GNU ld exports every symbol of a DLL by itself, the same std
+# templates included, and a DLL numbers its exports with 16 bits. The Debug DLL
+# went past that on 2026-12-14 ("export ordinal too large: 67922" with GCC 16;
+# GCC 13 made 79 950, of which 65 000 were std:: or __gnu_cxx:: and 9 000
+# threepp's). No .def here: an explicit export list switches the automatic
+# export off, and with it the data members that need no THREEPP_API. A version
+# script (WindowsDllExports.map) takes the std names out and leaves the rest of
+# the automatic export as it is.
 
 set(_THREEPP_DLL_EXPORTS_TOOL_SOURCE "${CMAKE_CURRENT_LIST_DIR}/WindowsDllExports.cpp")
+set(_THREEPP_DLL_EXPORTS_MAP "${CMAKE_CURRENT_LIST_DIR}/WindowsDllExports.map")
 
 function(threepp_windows_dll_exports target)
-    if (NOT MSVC)
-        return()
-    endif ()
     get_target_property(_type ${target} TYPE)
     if (NOT _type STREQUAL "SHARED_LIBRARY")
+        return()
+    endif ()
+
+    if (MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_link_options(${target} PRIVATE "LINKER:--version-script=${_THREEPP_DLL_EXPORTS_MAP}")
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${_THREEPP_DLL_EXPORTS_MAP}")
+    endif ()
+    if (NOT MSVC)
         return()
     endif ()
 
