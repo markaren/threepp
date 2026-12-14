@@ -20,6 +20,8 @@ namespace threepp {
 
         void update();
 
+        void updateMatrixWorld(bool force = false) override;
+
         void dispose();
 
         static std::shared_ptr<HemisphereLightHelper> create(HemisphereLight& light, float size, const std::optional<Color>& color = std::nullopt);

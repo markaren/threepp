@@ -15,6 +15,8 @@ namespace threepp {
 
         void dispose() override;
 
+        void updateMatrixWorld(bool force = false) override;
+
         void copy(const Object3D& source, bool recursive) override;
 
         static std::shared_ptr<DirectionalLight> create(const Color& color = 0xffffff, std::optional<float> intensity = std::nullopt);

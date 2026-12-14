@@ -14,15 +14,11 @@
 #include "threepp/math/interpolants/DiscreteInterpolant.hpp"
 #include "threepp/math/interpolants/LinearInterpolant.hpp"
 
-#include <functional>
-
 namespace threepp {
 
     class Interpolant;
 
     class KeyframeTrack {
-
-        using InterpolantFactory = std::function<std::unique_ptr<Interpolant>(const Sample&, const Sample&, int, Sample*)>;
 
     public:
         static THREEPP_API Interpolation defaultInterpolation;
@@ -81,24 +77,19 @@ namespace threepp {
         std::string name_;
         std::vector<float> times_;
         std::vector<float> values_;
-        // Initialised here as well as in setInterpolation(): the constructor
-        // always calls setInterpolation, but a member holding an enum should
-        // never be able to start out indeterminate.
         Interpolation interpolation_{Interpolation::Linear};
 
-        std::function<std::unique_ptr<Interpolant>(const Sample&, const Sample&, int, Sample*)> createInterpolant_;
-
-        virtual std::unique_ptr<Interpolant> InterpolantFactoryMethodDiscrete(const Sample& times, const Sample& values, int valueSize, Sample* result) {
+        virtual std::unique_ptr<Interpolant> InterpolantFactoryMethodDiscrete(const Sample& times, const Sample& values, int valueSize, Sample* result) const {
 
             return std::make_unique<DiscreteInterpolant>(times, values, valueSize, result);
         }
 
-        virtual std::unique_ptr<Interpolant> InterpolantFactoryMethodLinear(const Sample& times, const Sample& values, int valueSize, Sample* result) {
+        virtual std::unique_ptr<Interpolant> InterpolantFactoryMethodLinear(const Sample& times, const Sample& values, int valueSize, Sample* result) const {
 
             return std::make_unique<LinearInterpolant>(times, values, valueSize, result);
         }
 
-        virtual std::unique_ptr<Interpolant> InterpolantFactoryMethodSmooth(const Sample& times, const Sample& values, int valueSize, Sample* result) {
+        virtual std::unique_ptr<Interpolant> InterpolantFactoryMethodSmooth(const Sample& times, const Sample& values, int valueSize, Sample* result) const {
 
             return std::make_unique<CubicInterpolant>(times, values, valueSize, result);
         }

@@ -107,7 +107,10 @@ bool math::isPowerOfTwo(int value) {
 
 int math::floorPowerOfTwo(float value) {
 
-    return std::pow(2.f, std::floor(std::log(value) / LN2));
+    // value = m * 2^e with m in [0.5, 1), exactly
+    int e;
+    std::frexp(value, &e);
+    return static_cast<int>(std::ldexp(1.f, e - 1));
 }
 
 int math::ceilPowerOfTwo(float value) {

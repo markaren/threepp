@@ -9,7 +9,7 @@ using namespace threepp;
 
 
 PointLightHelper::PointLightHelper(PointLight& light, float sphereSize, std::optional<Color> color)
-    : Mesh(nullptr, nullptr), color(color), light(&light) {
+    : Mesh(nullptr, nullptr), color(color), light(light) {
 
     geometry_ = SphereGeometry::create(sphereSize, 4, 2);
 
@@ -19,9 +19,9 @@ PointLightHelper::PointLightHelper(PointLight& light, float sphereSize, std::opt
     material->toneMapped = false;
     this->materials_[0] = std::move(material);
 
-    this->light->updateMatrixWorld();
+    light.updateMatrixWorld();
 
-    this->matrix = this->light->matrixWorld;
+    this->matrix->copy(*light.matrixWorld);
     this->matrixAutoUpdate = false;
 
     update();
@@ -32,7 +32,17 @@ std::shared_ptr<PointLightHelper> PointLightHelper::create(PointLight& light, fl
     return std::shared_ptr<PointLightHelper>(new PointLightHelper(light, sphereSize, color));
 }
 
+void PointLightHelper::updateMatrixWorld(bool force) {
+
+    if (const auto* light = this->light.get()) this->matrix->copy(*light->matrixWorld);
+
+    Mesh::updateMatrixWorld(force);
+}
+
 void PointLightHelper::update() {
+
+    const auto* light = this->light.get();
+    if (!light) return;
 
     if (this->color) {
 
@@ -40,6 +50,6 @@ void PointLightHelper::update() {
 
     } else {
 
-        this->materialAs<MaterialWithColor>()->color.copy(this->light->color);
+        this->materialAs<MaterialWithColor>()->color.copy(light->color);
     }
 }

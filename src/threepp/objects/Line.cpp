@@ -59,6 +59,13 @@ void Line::computeLineDistances() {
     if (!geometry_->hasIndex()) {
 
         const auto positionAttribute = geometry_->getAttribute<float>("position");
+
+        if (!positionAttribute) {
+
+            THREEPP_LOG(kLog, Warn) << "Line::computeLineDistances needs a float 'position' attribute; no distances are computed";
+            return;
+        }
+
         int vertexCount = positionAttribute->count();
         std::vector<float> lineDistances(vertexCount, 0.0f);
 
@@ -81,6 +88,8 @@ void Line::computeLineDistances() {
 void Line::raycast(const Raycaster& raycaster, std::vector<Intersection>& intersects) {
 
     auto geometry = this->geometry();
+    if (!geometry || !geometry->getAttribute<float>("position")) return;
+
     auto threshold = raycaster.params.lineThreshold;
     auto drawRange = geometry->drawRange;
 

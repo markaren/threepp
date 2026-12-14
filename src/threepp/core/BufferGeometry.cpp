@@ -6,8 +6,10 @@
 #include "threepp/math/Matrix3.hpp"
 #include "threepp/math/Matrix4.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <utility>
 
 #include "threepp/utils/Log.hpp"
@@ -24,25 +26,17 @@ namespace {
     template<class T>
     std::unique_ptr<BufferAttribute> convertTyped(TypedBufferAttribute<T>& attribute, const std::vector<unsigned int>& indices) {
 
-        const auto& array = attribute.array();
-        const auto itemSize = attribute.itemSize();
-        const auto normalized = attribute.normalized();
+        const auto items = attribute.items();// an interleaved attribute's array holds its neighbours too
+        const auto itemSize = static_cast<size_t>(attribute.itemSize());
 
         auto array2 = std::vector<T>(indices.size() * itemSize);
 
-        unsigned index = 0, index2 = 0;
+        for (size_t i = 0, l = indices.size(); i < l; i++) {
 
-        for (unsigned i = 0, l = indices.size(); i < l; i++) {
-
-            index = indices[i] * itemSize;
-
-            for (auto j = 0; j < itemSize; j++) {
-
-                array2[index2++] = array[index++];
-            }
+            std::copy_n(items.data + indices[i] * items.stride, itemSize, array2.data() + i * itemSize);
         }
 
-        return TypedBufferAttribute<T>::create(std::move(array2), itemSize, normalized);
+        return TypedBufferAttribute<T>::create(std::move(array2), attribute.itemSize(), attribute.normalized());
     }
 
     std::unique_ptr<BufferAttribute> convertBufferAttribute(BufferAttribute& _attribute, const std::vector<unsigned int>& indices) {
@@ -57,6 +51,24 @@ namespace {
         throw std::runtime_error("Unsupported operation");
     }
 
+    // A narrow attribute's values as floats.
+    std::unique_ptr<FloatBufferAttribute> widen(const BufferAttribute& attribute) {
+
+        const FloatAttributeView view(&attribute);
+
+        return FloatBufferAttribute::create(std::vector<float>(view.data(), view.data() + view.size()), attribute.itemSize());
+    }
+
+    // `attribute` itself if it is float, else a widened copy kept in `widened`.
+    const FloatBufferAttribute& asFloat(BufferAttribute& attribute, std::unique_ptr<FloatBufferAttribute>& widened) {
+
+        if (const auto* typed = attribute.typed<float>()) return *typed;
+
+        widened = widen(attribute);
+
+        return *widened;
+    }
+
     // The attribute `name` as a float attribute a transform can run on. A narrow
     // one (normal and tangent after compressAttributes) holds raw integers, so
     // transforming it in place would store a unit vector back as 0 and 1; it is
@@ -67,8 +79,7 @@ namespace {
 
         if (auto* typed = attribute->typed<float>()) return typed;
 
-        const FloatAttributeView view(attribute);
-        auto widened = FloatBufferAttribute::create(std::vector<float>(view.data(), view.data() + view.size()), attribute->itemSize());
+        auto widened = widen(*attribute);
         widened->setUsage(attribute->getUsage());
 
         auto* result = widened.get();
@@ -104,7 +115,8 @@ namespace {
 
             for (const auto& morph : *morphs) {
 
-                morph->typed<float>()->setFromBufferAttribute(morphBox);
+                std::unique_ptr<FloatBufferAttribute> widened;
+                asFloat(*morph, widened).setFromBufferAttribute(morphBox);
 
                 if (geometry.morphTargetsRelative) {
 
@@ -173,7 +185,8 @@ namespace {
 
             for (const auto& morph : *morphs) {
 
-                maxRadiusSq = farthestSq(sphere.center, *morph->typed<float>(),
+                std::unique_ptr<FloatBufferAttribute> widened;
+                maxRadiusSq = farthestSq(sphere.center, asFloat(*morph, widened),
                                          geometry.morphTargetsRelative ? &position : nullptr, maxRadiusSq);
             }
         }
@@ -287,7 +300,8 @@ void BufferGeometry::clearGroups() {
 BufferGeometry& BufferGeometry::setDrawRange(int start, int count) {
 
     this->drawRange.start = start;
-    this->drawRange.count = count;
+    // start + count is summed as int: the largest int is a usual "to the end"
+    this->drawRange.count = std::min(count, std::numeric_limits<int>::max() - std::max(start, 0));
 
     return *this;
 }

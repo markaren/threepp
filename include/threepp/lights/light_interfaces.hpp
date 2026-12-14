@@ -2,9 +2,11 @@
 #ifndef THREEPP_LIGHT_INTERFACES_HPP
 #define THREEPP_LIGHT_INTERFACES_HPP
 
+#include "threepp/core/ObjectRef.hpp"
 #include "threepp/lights/LightShadow.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <vector>
 
 namespace threepp {
@@ -25,17 +27,38 @@ namespace threepp {
     public:
         [[nodiscard]] const Object3D& target() const {
 
-            return target_ ? *target_ : defaultTarget;
+            const Object3D* target = target_.get();
+            return target ? *target : defaultTarget;
         }
 
+        // The light shares the target, so one taken out of the scene is still aimed at.
         void setTarget(Object3D& target) {
 
-            this->target_ = &target;
+            const auto kept = target.weak_from_this().lock();// the old target may be all that owns it
+            this->target_ = ObjectRef<Object3D>(target);
+            this->kept_.reset();
+            shareTarget(dynamic_cast<const Object3D*>(this));
         }
 
         virtual ~LightWithTarget() = default;
 
     protected:
+        // Called at every updateMatrixWorld(). A light below its own target does not
+        // share it: the two would keep each other alive.
+        void shareTarget(const Object3D* self) {
+
+            const Object3D* target = target_.get();
+            if (!target) return;
+
+            while (self && self != target) self = self->parent;
+
+            if (self) {
+                kept_.reset();
+            } else if (!kept_) {
+                kept_ = target_.share();
+            }
+        }
+
         // Called by a light's copy() after Object3D::copy has copied the
         // children. A target inside the source's own subtree (a loaded glTF
         // light's "target" child) was copied along with it, so the copy aims at
@@ -47,8 +70,9 @@ namespace threepp {
         // when the source has none.
         void copyTarget(const LightWithTarget& source, const Object3D& sourceObject, Object3D& self, bool recursive) {
 
-            this->target_ = nullptr;
-            Object3D* target = source.target_;
+            this->target_ = {};
+            this->kept_.reset();
+            Object3D* target = source.target_.get();
             if (!target) return;
 
             // The child-index path from the source down to its target, if the
@@ -63,7 +87,7 @@ namespace threepp {
                 node = parent;
             }
             if (node != &sourceObject) {
-                this->target_ = target;// outside the source: shared
+                setTarget(*target);// outside the source: shared
                 return;
             }
             if (!recursive && !path.empty()) return;// not copied: the default target
@@ -79,11 +103,12 @@ namespace threepp {
                 from = from->children[*it];
                 to = to->children[skip + *it];
             }
-            this->target_ = to;
+            setTarget(*to);
         }
 
     private:
-        Object3D* target_ = nullptr;
+        ObjectRef<Object3D> target_;
+        std::shared_ptr<Object3D> kept_;
         Object3D defaultTarget;
     };
 

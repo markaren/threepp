@@ -3,6 +3,7 @@
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
+#include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/objects/Sprite.hpp"
 #include "threepp/utils/TypeCast.hpp"
 
@@ -64,6 +65,10 @@ Frustum& Frustum::setFromProjectionMatrix(const Matrix4& m) {
 
 bool Frustum::intersectsObject(Object3D& object) const {
 
+    const auto geometry = object.geometry();
+
+    if (!geometry) return false;
+
     Sphere sphere{};
 
     if (auto instancedMesh = utils::typeCast<InstancedMesh>(&object)) {
@@ -72,9 +77,12 @@ bool Frustum::intersectsObject(Object3D& object) const {
 
         sphere.copy(instancedMesh->boundingSphere.value()).applyMatrix4(*object.matrixWorld);
 
-    } else {
+    } else if (auto skinned = utils::typeCast<SkinnedMesh>(&object)) {
 
-        const auto geometry = object.geometry();
+        // the bones place its vertices, not the geometry
+        sphere = skinned->boneBoundingSphere();
+
+    } else {
 
         if (!geometry->boundingSphere) geometry->computeBoundingSphere();
 

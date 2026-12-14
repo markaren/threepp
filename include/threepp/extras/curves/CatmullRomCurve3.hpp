@@ -37,6 +37,9 @@ namespace threepp {
 
         ~CatmullRomCurve3() override;
 
+    protected:
+        [[nodiscard]] bool isEmpty() const override { return points.empty(); }
+
     private:
         struct Impl;
         std::unique_ptr<Impl> pimpl_;

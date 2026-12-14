@@ -2,6 +2,7 @@
 #include "threepp/extras/curves/CatmullRomCurve3.hpp"
 
 #include <cmath>
+#include <stdexcept>
 #include <utility>
 
 using namespace threepp;
@@ -135,6 +136,14 @@ CatmullRomCurve3::CatmullRomCurve3(std::vector<Vector3> points, bool closed, Cur
 
 
 void CatmullRomCurve3::getPoint(float t, Vector3& point) const {
+
+    if (points.empty()) throw std::logic_error("CatmullRomCurve3: a curve without points has no point to give");
+
+    if (points.size() == 1) {
+
+        point.copy(points.front());
+        return;
+    }
 
     pimpl_->getPoint(t, point);
 }

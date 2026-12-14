@@ -364,6 +364,14 @@ void InstancedMesh::copy(const Object3D& source, bool recursive) {
             }
         }
 
+        if (maxCount_ != m->maxCount_) {
+
+            // sized for the old capacity
+            if (!m->instanceColor_) instanceColor_ = nullptr;
+            if (!m->instanceFade_) instanceFade_ = nullptr;
+            swayDraws_ = nullptr;
+        }
+
         count_ = m->count_;
         maxCount_ = m->maxCount_;
 

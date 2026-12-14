@@ -154,7 +154,7 @@ namespace threepp {
 
         void copy(const BufferGeometry& source);
 
-        [[nodiscard]] std::shared_ptr<BufferGeometry> clone() const;
+        [[nodiscard]] virtual std::shared_ptr<BufferGeometry> clone() const;
 
         ~BufferGeometry() override;
 

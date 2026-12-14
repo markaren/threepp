@@ -33,9 +33,17 @@ void LineSegments::computeLineDistances() {
     if (geometry_->getIndex() == nullptr) {
 
         const auto positionAttribute = geometry_->getAttribute<float>("position");
-        std::vector<float> lineDistances;
 
-        for (int i = 0, l = positionAttribute->count(); i < l; i += 2) {
+        if (!positionAttribute) {
+
+            THREEPP_LOG(kLog, Warn) << "LineSegments::computeLineDistances needs a float 'position' attribute; no distances are computed";
+            return;
+        }
+
+        const int vertexCount = positionAttribute->count();
+        std::vector<float> lineDistances(vertexCount, 0.0f);
+
+        for (int i = 0; i + 1 < vertexCount; i += 2) {
 
             positionAttribute->setFromBufferAttribute(_start, i);
             positionAttribute->setFromBufferAttribute(_end, i + 1);

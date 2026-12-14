@@ -98,6 +98,7 @@ namespace {
                                 if (influence == 0) continue;
 
                                 auto morphAttribute = morphPosition->at(i)->typed<float>();
+                                if (!morphAttribute) continue;
 
                                 morphAttribute->setFromBufferAttribute(_tempA, a);
                                 morphAttribute->setFromBufferAttribute(_tempB, b);
@@ -200,7 +201,7 @@ Mesh::Mesh(std::shared_ptr<BufferGeometry> geometry, std::vector<std::shared_ptr
 
 void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& intersects) {
 
-    if (material() == nullptr) return;
+    if (!geometry_ || material() == nullptr) return;
 
     static thread_local Sphere _sphere{};
 
@@ -396,7 +397,7 @@ void Mesh::copy(const Object3D& source, bool recursive) {
 
     if (const auto m = source.as<Mesh>()) {
 
-        // TODO morphs
+        morphTargetInfluences() = const_cast<Mesh*>(m)->morphTargetInfluences();// only read
 
         materials_ = m->materials_;
         geometry_ = m->geometry_;

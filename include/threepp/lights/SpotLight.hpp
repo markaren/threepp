@@ -30,6 +30,8 @@ namespace threepp {
 
         void dispose() override;
 
+        void updateMatrixWorld(bool force = false) override;
+
         void copy(const Object3D& source, bool recursive) override;
 
         static std::shared_ptr<SpotLight> create(const Color& color = 0xffffff, std::optional<float> intensity = std::nullopt, float distance = 0, float angle = math::PI / 3, float penumbra = 0, float decay = 1);

@@ -459,7 +459,7 @@ namespace threepp {
         // no user-side notification ever required.
         // When matrixAutoUpdate is false, updateMatrixWorld() reuses
         // composedMatrix_ as a snapshot of the externally-driven `matrix`
-        // (helpers alias another object's matrixWorld) so external writes
+        // (it may alias another object's matrixWorld) so external writes
         // still raise matrixWorldNeedsUpdate; composedPqs_ is NaN-poisoned in
         // that mode so re-enabling matrixAutoUpdate always recomposes.
         std::array<float, 10> composedPqs_{};

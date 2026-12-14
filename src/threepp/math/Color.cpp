@@ -648,12 +648,14 @@ Color& Color::convertLinearToSRGB() {
 
 Color& Color::setColorName(const std::string& style, ColorSpace colorSpace) {
 
-    if (!colorKeywords.contains(style)) {
+    const auto found = colorKeywords.find(utils::toLower(style));
+
+    if (found == colorKeywords.end()) {
         THREEPP_LOG(kLog, Warn) << "Unknown color name '" << style << "'; the color is unchanged";
         return *this;
     }
 
-    return setHex(colorKeywords.at(style), colorSpace);
+    return setHex(found->second, colorSpace);
 }
 
 Color& Color::lerpHSL(const Color& color, float alpha) {

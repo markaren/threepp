@@ -4,6 +4,7 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/core/Object3D.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
+#include "threepp/objects/SkinnedMesh.hpp"
 
 #include "threepp/math/Triangle.hpp"
 
@@ -201,7 +202,13 @@ Box3& Box3::expandByObject(Object3D& object, bool presice) {
 
     object.updateWorldMatrix(false, false);
 
-    if (auto instancedMesh = object.as<InstancedMesh>()) {
+    const auto geometry = object.geometry();
+
+    if (!geometry) {
+
+        // nothing of its own
+
+    } else if (auto instancedMesh = object.as<InstancedMesh>()) {
 
         Box3 _box{};
 
@@ -215,35 +222,51 @@ Box3& Box3::expandByObject(Object3D& object, bool presice) {
 
     } else {
 
-        const auto geometry = object.geometry();
+        auto skinned = object.as<SkinnedMesh>();
+        if (skinned && !skinned->skeleton) skinned = nullptr;
 
-        if (geometry) {
+        if (skinned) {
 
-        if (presice && geometry->getAttributes().contains("position")) {
+            // The bones place the vertices, and the walk may not have come to them yet.
+            for (const auto& bone : skinned->skeleton->bones) {
 
-                const auto position = geometry->getAttribute<float>("position");
-                for (unsigned i = 0, l = position->count(); i < l; i++) {
+                if (bone) bone->updateWorldMatrix(true, false);
+            }
+            skinned->updateMatrixWorld(true);
+        }
+
+        const auto position = geometry->getAttribute<float>("position");
+
+        if (presice && position) {
+
+            for (unsigned i = 0, l = position->count(); i < l; i++) {
+
+                if (skinned) {
+
+                    skinned->boneTransform(i, _vector);
+
+                } else {
 
                     position->setFromBufferAttribute(_vector, i);
-                    _vector.applyMatrix4(*object.matrixWorld);
-
-                    this->expandByPoint(_vector);
                 }
+                _vector.applyMatrix4(*object.matrixWorld);
 
-            } else {
-
-                if (!geometry->boundingBox) {
-
-                    geometry->computeBoundingBox();
-                }
-
-                Box3 _box{};
-
-                _box.copy(geometry->boundingBox.value());
-                _box.applyMatrix4(*object.matrixWorld);
-
-                this->union_(_box);
+                this->expandByPoint(_vector);
             }
+
+        } else {
+
+            if (!geometry->boundingBox) {
+
+                geometry->computeBoundingBox();
+            }
+
+            Box3 _box{};
+
+            _box.copy(skinned ? skinned->posedBoundingBox() : geometry->boundingBox.value());
+            _box.applyMatrix4(*object.matrixWorld);
+
+            this->union_(_box);
         }
     }
 

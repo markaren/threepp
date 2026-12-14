@@ -50,6 +50,9 @@ namespace threepp {
 
         std::vector<T> getPoints(unsigned int divisions = 12) const override;
 
+    protected:
+        [[nodiscard]] bool isEmpty() const override { return curves.empty(); }
+
     private:
         mutable std::optional<std::vector<float>> cacheLengths;
     };

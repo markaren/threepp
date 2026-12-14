@@ -3,6 +3,7 @@
 #ifndef THREEPP_BOXHELPER_HPP
 #define THREEPP_BOXHELPER_HPP
 
+#include "threepp/core/ObjectRef.hpp"
 #include "threepp/objects/LineSegments.hpp"
 
 namespace threepp {
@@ -19,7 +20,7 @@ namespace threepp {
         static std::shared_ptr<BoxHelper> create(Object3D& object, const Color& color = 0xffff00);
 
     private:
-        Object3D* object;
+        ObjectRef<Object3D> object;
 
         BoxHelper(Object3D& object, const Color& color);
     };

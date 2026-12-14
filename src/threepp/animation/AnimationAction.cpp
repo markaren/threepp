@@ -4,6 +4,8 @@
 #include "threepp/animation/AnimationMixer.hpp"
 #include "threepp/animation/PropertyMixer.hpp"
 
+#include <limits>
+
 using namespace threepp;
 
 AnimationAction::AnimationAction(AnimationMixer& mixer,
@@ -451,7 +453,7 @@ float AnimationAction::_updateTime(float deltaTime) {
         time -= duration * loopDelta;
         loopCount += std::abs(loopDelta);
 
-        int pending = (this->repetitions == -1) ? 1 : (this->repetitions - loopCount);
+        int pending = (this->repetitions == -1) ? std::numeric_limits<int>::max() : (this->repetitions - loopCount);
 
         if (this->repetitions != -1 && pending <= 0) {
             if (this->clampWhenFinished) this->paused = true;

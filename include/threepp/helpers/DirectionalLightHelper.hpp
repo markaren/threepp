@@ -3,7 +3,7 @@
 #ifndef THREEPP_DIRECTIONALLIGHTHELPER_HPP
 #define THREEPP_DIRECTIONALLIGHTHELPER_HPP
 
-#include "threepp/core/Object3D.hpp"
+#include "threepp/core/ObjectRef.hpp"
 #include "threepp/math/Color.hpp"
 
 namespace threepp {
@@ -16,6 +16,8 @@ namespace threepp {
     public:
         void update();
 
+        void updateMatrixWorld(bool force = false) override;
+
         static std::shared_ptr<DirectionalLightHelper> create(
                 DirectionalLight& light,
                 float size = 1,
@@ -24,7 +26,7 @@ namespace threepp {
     private:
         std::optional<Color> color;
 
-        DirectionalLight& light;
+        ObjectRef<DirectionalLight> light;
         std::shared_ptr<Line> lightPlane;
         std::shared_ptr<Line> targetLine;
 

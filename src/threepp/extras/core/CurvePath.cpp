@@ -5,6 +5,8 @@
 #include "threepp/extras/curves/LineCurve.hpp"
 #include "threepp/extras/curves/SplineCurve.hpp"
 
+#include <stdexcept>
+
 using namespace threepp;
 
 template<class T>
@@ -15,6 +17,8 @@ void CurvePath<T>::add(const std::shared_ptr<Curve<T>>& curve) {
 
 template<class T>
 void CurvePath<T>::closePath() {
+
+    if (curves.empty()) return;
 
     T startPoint;
     T endPoint;
@@ -30,6 +34,8 @@ void CurvePath<T>::closePath() {
 
 template<class T>
 void CurvePath<T>::getPoint(float t, T& target) const {
+
+    if (curves.empty()) throw std::logic_error("CurvePath: a path without curves has no point to give");
 
     auto d = t * this->getLength();
     auto curveLengths = this->getCurveLengths();
@@ -54,7 +60,7 @@ void CurvePath<T>::getPoint(float t, T& target) const {
         ++i;
     }
 
-    // t outside [0, 1], or a path with no curves.
+    // t outside [0, 1].
     target.makeNan();
 }
 
@@ -62,7 +68,7 @@ template<class T>
 float CurvePath<T>::getLength() const {
 
     auto lens = this->getCurveLengths();
-    return lens.back();
+    return lens.empty() ? 0.f : lens.back();
 }
 
 template<class T>
@@ -102,6 +108,8 @@ std::vector<float> CurvePath<T>::getCurveLengths() const {
 
 template<class T>
 std::vector<T> CurvePath<T>::getSpacedPoints(unsigned int divisions) const {
+
+    if (curves.empty()) return {};
 
     std::vector<T> points;
     points.reserve(divisions + 1);

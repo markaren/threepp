@@ -62,15 +62,14 @@ Vector3& Vector3::unproject(const Camera& camera) {
 
 float Vector3::angleTo(const Vector3& v) const {
 
-    const auto denominator = std::sqrt(lengthSq() * v.lengthSq());
+    if (lengthSq() * v.lengthSq() == 0) return math::PI / 2;
 
-    if (denominator == 0) return math::PI / 2;
+    // from the lengths of the difference and the sum of the directions, which
+    // hold small angles where the cosine is 1 to the last digit
+    const Vector3 a = clone().normalize();
+    const Vector3 b = v.clone().normalize();
 
-    const auto theta = dot(v) / denominator;
-
-    // clamp, to handle numerical problems
-
-    return std::acos(std::clamp(theta, -1.0f, 1.0f));
+    return 2 * std::atan2(a.distanceTo(b), (a + b).length());
 }
 
 Vector3& Vector3::setFromSpherical(const Spherical& s) {

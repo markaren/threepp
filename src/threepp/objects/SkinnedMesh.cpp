@@ -1,6 +1,10 @@
 
 #include "threepp/objects/SkinnedMesh.hpp"
 
+#include "threepp/core/AttributeView.hpp"
+
+#include <algorithm>
+
 using namespace threepp;
 
 namespace {
@@ -60,6 +64,8 @@ void SkinnedMesh::bind(const std::shared_ptr<Skeleton>& skeleton, std::optional<
 
     this->bindMatrix.copy(*bindMatrix);
     this->bindMatrixInverse.copy(*bindMatrix).invert();
+
+    this->reachSkeleton_ = nullptr;// the inverses may be new ones
 }
 
 void SkinnedMesh::pose() const {
@@ -145,6 +151,131 @@ const Sphere& SkinnedMesh::posedBoundingSphere() {
 
     if (posedBoundsDirty_) computePosedBounds();
     return posedSphere_;
+}
+
+void SkinnedMesh::computeBoneReach(const FloatBufferAttribute& position) {
+
+    reachPositions_ = position.revision();
+    reachSkeleton_ = skeleton.get();
+    reachBindMatrix_.copy(bindMatrix);
+
+    const size_t nBones = std::min(skeleton->bones.size(), skeleton->boneInverses.size());
+    boneReach_.assign(nBones, -1.f);
+
+    const auto skinIndex = geometry_->getAttribute<float>("skinIndex");
+    const auto skinWeight = geometry_->getAttribute<float>("skinWeight");
+    if (!skinIndex || !skinWeight) return;
+
+    const auto count = static_cast<size_t>(std::min({position.count(), skinIndex->count(), skinWeight->count()}));
+
+    // How far the morph targets can carry each vertex, all at full weight.
+    std::vector<float> morphReach(count, 0.f);
+    if (const auto morphs = geometry_->getMorphAttribute("position")) {
+
+        Vector3 base, target;
+        for (const auto& morph : *morphs) {
+
+            const FloatAttributeView view(morph.get());
+            if (view.itemSize() < 3) continue;
+
+            for (size_t i = 0, l = std::min(count, static_cast<size_t>(view.count())); i < l; ++i) {
+
+                target.set(view[i * view.itemSize()], view[i * view.itemSize() + 1], view[i * view.itemSize() + 2]);
+                if (!geometry_->morphTargetsRelative) {
+
+                    position.setFromBufferAttribute(base, i);
+                    target.sub(base);
+                }
+                morphReach[i] += target.length();
+            }
+        }
+    }
+
+    // From the mesh's space into each bone's.
+    std::vector<Matrix4> toBone(nBones);
+    std::vector<float> scale(nBones);
+    for (size_t b = 0; b < nBones; ++b) {
+
+        toBone[b].multiplyMatrices(skeleton->boneInverses[b], bindMatrix);
+        scale[b] = toBone[b].getMaxScaleOnAxis();
+    }
+
+    Vector3 vertex;
+    Vector4 bones, weights;
+    for (size_t i = 0; i < count; ++i) {
+
+        skinIndex->setFromBufferAttribute(bones, i);
+        skinWeight->setFromBufferAttribute(weights, i);
+
+        for (unsigned k = 0; k < 4; ++k) {
+
+            const auto b = static_cast<int>(bones[k]);
+            if (weights[k] == 0 || b < 0 || static_cast<size_t>(b) >= nBones) continue;
+
+            position.setFromBufferAttribute(vertex, i);
+            vertex.applyMatrix4(toBone[b]);
+            boneReach_[b] = std::max(boneReach_[b], vertex.length() + morphReach[i] * scale[b]);
+        }
+    }
+}
+
+Sphere SkinnedMesh::boneBoundingSphere() {
+
+    const auto position = geometry_ ? geometry_->getAttribute<float>("position") : nullptr;
+
+    if (position && skeleton && !skeleton->bones.empty()) {
+
+        if (reachPositions_ != position->revision() || reachSkeleton_ != skeleton.get() || reachBindMatrix_ != bindMatrix ||
+            boneReach_.size() != std::min(skeleton->bones.size(), skeleton->boneInverses.size())) {
+
+            computeBoneReach(*position);
+        }
+
+        // A posed vertex is a weighted mean of points within its bones' reach,
+        // so it lies in the hull of those spheres.
+        const auto boneSphere = [this](size_t b) {
+            const auto& world = *skeleton->bones[b]->matrixWorld;
+            return Sphere(Vector3().setFromMatrixPosition(world), boneReach_[b] * world.getMaxScaleOnAxis());
+        };
+
+        Box3 box;
+        for (size_t b = 0; b < boneReach_.size(); ++b) {
+
+            if (boneReach_[b] < 0 || !skeleton->bones[b]) continue;
+
+            const auto s = boneSphere(b);
+            box.expandByPoint(s.center - s.radius);
+            box.expandByPoint(s.center + s.radius);
+        }
+
+        if (!box.isEmpty()) {
+
+            Sphere sphere(box.getCenter(), 0.f);
+            for (size_t b = 0; b < boneReach_.size(); ++b) {
+
+                if (boneReach_[b] < 0 || !skeleton->bones[b]) continue;
+
+                const auto s = boneSphere(b);
+                sphere.radius = std::max(sphere.radius, sphere.center.distanceTo(s.center) + s.radius);
+            }
+
+            // Attached, the mesh's own transform cancels out of the skinning.
+            if (bindMode == BindMode::Detached) {
+
+                sphere.applyMatrix4(Matrix4().multiplyMatrices(*matrixWorld, bindMatrixInverse));
+            }
+
+            return sphere;
+        }
+    }
+
+    Sphere sphere;
+    if (geometry_) {
+
+        if (!geometry_->boundingSphere) geometry_->computeBoundingSphere();
+        sphere.copy(*geometry_->boundingSphere).applyMatrix4(*matrixWorld);
+    }
+    return sphere;
 }
 
 const Sphere* SkinnedMesh::raycastBoundingSphere() {

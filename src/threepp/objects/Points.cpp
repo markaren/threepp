@@ -77,6 +77,8 @@ std::shared_ptr<Points> Points::create(std::shared_ptr<BufferGeometry> geometry,
 void Points::raycast(const Raycaster& raycaster, std::vector<Intersection>& intersects) {
 
     const auto geometry = this->geometry();
+    if (!geometry || !geometry->getAttribute<float>("position")) return;
+
     const auto threshold = raycaster.params.pointsThreshold;
     const auto drawRange = geometry->drawRange;
 
@@ -134,6 +136,7 @@ void Points::copy(const Object3D& source, bool recursive) {
 
     if (auto p = source.as<Points>()) {
 
+        morphTargetInfluences() = const_cast<Points*>(p)->morphTargetInfluences();// only read
         materials_ = p->materials_;
         geometry_ = p->geometry_;
     }

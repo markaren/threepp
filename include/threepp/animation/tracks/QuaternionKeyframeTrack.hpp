@@ -18,7 +18,7 @@ namespace threepp {
             return "quaternion";
         }
 
-        std::unique_ptr<Interpolant> InterpolantFactoryMethodLinear(const Sample& times, const Sample& values, int valueSize, Sample* result) override {
+        std::unique_ptr<Interpolant> InterpolantFactoryMethodLinear(const Sample& times, const Sample& values, int valueSize, Sample* result) const override {
 
             return std::make_unique<QuaternionLinearInterpolant>(times, values, valueSize, result);
         }

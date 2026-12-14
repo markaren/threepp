@@ -1,6 +1,7 @@
 
 #include "threepp/helpers/HemisphereLightHelper.hpp"
 
+#include "threepp/core/ObjectRef.hpp"
 #include "threepp/geometries/OctahedronGeometry.hpp"
 #include "threepp/lights/HemisphereLight.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
@@ -20,15 +21,14 @@ namespace {
 struct HemisphereLightHelper::Impl {
 
     bool disposed = false;
-    HemisphereLight& light;
+    ObjectRef<HemisphereLight> light;
     HemisphereLightHelper& scope;
     std::shared_ptr<MeshBasicMaterial> material;
 
     Impl(HemisphereLightHelper& scope, HemisphereLight& light, float size)
         : light(light), scope(scope) {
 
-        this->light.updateMatrixWorld();
-        this->scope.matrix = light.matrixWorld;
+        light.updateMatrixWorld();
         this->scope.matrixAutoUpdate = false;
 
         auto geometry = OctahedronGeometry::create(size);
@@ -51,7 +51,17 @@ struct HemisphereLightHelper::Impl {
         this->update();
     }
 
+    void follow() {
+
+        if (const auto* light = this->light.get()) scope.matrix->copy(*light->matrixWorld);
+    }
+
     void update() {
+
+        const auto* light = this->light.get();
+        if (!light) return;
+
+        follow();
 
         auto& mesh = scope.children[0];
 
@@ -63,8 +73,8 @@ struct HemisphereLightHelper::Impl {
 
             const auto colors = mesh->geometry()->getAttribute<float>("color");
 
-            _color1.copy(this->light.color);
-            _color2.copy(this->light.groundColor);
+            _color1.copy(light->color);
+            _color2.copy(light->groundColor);
 
             for (unsigned i = 0, l = colors->count(); i < l; i++) {
 
@@ -76,7 +86,7 @@ struct HemisphereLightHelper::Impl {
             colors->needsUpdate();
         }
 
-        mesh->lookAt(_vector.setFromMatrixPosition(*this->light.matrixWorld).negate());
+        mesh->lookAt(_vector.setFromMatrixPosition(*light->matrixWorld).negate());
     }
 
     void dispose() {
@@ -98,6 +108,13 @@ HemisphereLightHelper::HemisphereLightHelper(HemisphereLight& light, float size,
 void HemisphereLightHelper::update() {
 
     pimpl_->update();
+}
+
+void HemisphereLightHelper::updateMatrixWorld(bool force) {
+
+    pimpl_->follow();
+
+    Object3D::updateMatrixWorld(force);
 }
 
 void HemisphereLightHelper::dispose() {

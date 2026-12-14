@@ -133,18 +133,22 @@ ShapePath& ShapePath::splineThru(const std::vector<Vector2>& pts) {
 
 std::vector<Shape> ShapePath::toShapes(bool isCCW) const {
 
-    if (subPaths.empty()) return {};
+    // a moveTo() that nothing was drawn from has no points to tell a hole by
+    auto paths = subPaths;
+    std::erase_if(paths, [](const auto& path) { return path->curves.empty(); });
+
+    if (paths.empty()) return {};
 
     std::vector<Shape> shapes;
 
-    if (subPaths.size() == 1) {
+    if (paths.size() == 1) {
 
         shapes.emplace_back();
-        shapes.back().curves = subPaths.front()->curves;
+        shapes.back().curves = paths.front()->curves;
         return shapes;
     }
 
-    bool holesFirst = !shapeutils::isClockWise(subPaths[0]->getPoints());
+    bool holesFirst = !shapeutils::isClockWise(paths[0]->getPoints());
     holesFirst = isCCW ? !holesFirst : holesFirst;
 
     std::vector<std::vector<NewShapeHoles>> betterShapeHoles;
@@ -155,7 +159,7 @@ std::vector<Shape> ShapePath::toShapes(bool isCCW) const {
     newShapes.emplace_back();
     newShapeHoles.emplace_back();
 
-    for (const auto& subPath : subPaths) {
+    for (const auto& subPath : paths) {
 
         const auto tmpPoints = subPath->getPoints();
         bool solid = shapeutils::isClockWise(tmpPoints);
@@ -180,7 +184,7 @@ std::vector<Shape> ShapePath::toShapes(bool isCCW) const {
     }
 
     // only Holes? -> probably all Shapes with wrong orientation
-    if (!newShapes[0]) return toShapesNoHoles(subPaths);
+    if (!newShapes[0]) return toShapesNoHoles(paths);
 
 
     if (newShapes.size() > 1) {

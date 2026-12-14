@@ -4,7 +4,12 @@
 #include <algorithm>
 #include <cmath>
 
+#include "threepp/utils/Log.hpp"
 using namespace threepp;
+
+namespace {
+    constinit log::Category kLog{"core.color"};
+}
 
 Lut::Lut(const std::string& colormap, int numberofcolors) {
 
@@ -26,7 +31,15 @@ Lut& Lut::setMax(float max) {
 }
 
 Lut& Lut::setColorMap(const std::string& colormap, int numberofcolors) {
-    this->map = ColorMapKeywords[colormap];
+
+    auto found = ColorMapKeywords.find(colormap);
+    if (found == ColorMapKeywords.end() || found->second.empty()) {
+
+        THREEPP_LOG(kLog, Warn) << "Lut: no color map named '" << colormap << "'; 'rainbow' is used";
+        found = ColorMapKeywords.find("rainbow");
+    }
+
+    this->map = found->second;
     this->n = numberofcolors;
 
     const float step = 1.f / static_cast<float>(this->n);
@@ -73,7 +86,9 @@ void Lut::copy(const Lut& lut) {
 Color Lut::getColor(float alpha) const {
     alpha = std::clamp(alpha, this->minV, this->maxV);
     alpha = (alpha - this->minV) / (this->maxV - this->minV);
-    const int colorPosition = static_cast<int>(std::round(alpha * static_cast<float>(this->n)));
+
+    // NaN for a value that is, and for a range without extent (flat data)
+    const int colorPosition = std::isnan(alpha) ? 0 : static_cast<int>(std::round(alpha * static_cast<float>(this->n)));
 
     return this->lut[colorPosition];
 }

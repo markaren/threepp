@@ -435,7 +435,7 @@ ExtrudeGeometry::ExtrudeGeometry(const std::vector<Shape>& shapes, const Extrude
 
                 if (!extrudeByPath) {
 
-                    v(placeholder, vert.x, vert.y, depth / static_cast<float>(steps * s));
+                    v(placeholder, vert.x, vert.y, depth * (static_cast<float>(s) / static_cast<float>(steps)));
 
                 } else {
 

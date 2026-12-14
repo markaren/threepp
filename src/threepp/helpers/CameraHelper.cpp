@@ -2,6 +2,7 @@
 #include "threepp/helpers/CameraHelper.hpp"
 
 #include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/core/ObjectRef.hpp"
 #include "threepp/materials/LineBasicMaterial.hpp"
 
 using namespace threepp;
@@ -12,7 +13,7 @@ struct CameraHelper::Impl {
     CameraHelper& scope;
 
     Camera _camera;
-    Camera& camera;
+    ObjectRef<Camera> camera;
     std::unordered_map<std::string, std::vector<size_t>> pointMap;
 
     explicit Impl(CameraHelper& scope, Camera& camera)
@@ -99,20 +100,28 @@ struct CameraHelper::Impl {
 
         camera.updateProjectionMatrix();
 
-        scope.matrix = camera.matrixWorld;
         scope.matrixAutoUpdate = false;
+        follow();
 
         update();
     }
 
+    void follow() {
+
+        if (const auto* watched = camera.get()) scope.matrix->copy(*watched->matrixWorld);
+    }
+
     void update() {
+
+        const auto* watched = camera.get();
+        if (!watched) return;
 
         float w = 1, h = 1;
 
         // we need just camera projection matrix inverse
         // world matrix must be identity
 
-        _camera.projectionMatrixInverse.copy(this->camera.projectionMatrixInverse);
+        _camera.projectionMatrixInverse.copy(watched->projectionMatrixInverse);
 
         // center / target
 
@@ -185,6 +194,13 @@ std::shared_ptr<CameraHelper> CameraHelper::create(Camera& camera) {
 void CameraHelper::update() {
 
     pimpl_->update();
+}
+
+void CameraHelper::updateMatrixWorld(bool force) {
+
+    pimpl_->follow();
+
+    LineSegments::updateMatrixWorld(force);
 }
 
 CameraHelper::~CameraHelper() = default;
