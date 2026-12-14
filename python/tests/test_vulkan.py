@@ -1668,6 +1668,37 @@ def test_half_res_fog_march_lights_the_haze_as_the_full_res_one(vk_renderer):
         r.disable_height_fog()
 
 
+def test_fog_glow_is_the_same_at_the_edge_of_a_wide_picture(vk_renderer):
+    """What a lamp gives the fog along one line of sight does not depend on where in the
+    picture that line is: the froxel slices are cut square to the view axis, and the way
+    through one is longer off it."""
+    r = vk_renderer
+    scene = tp.Scene()
+    scene.background = 0x000000
+    lamp = tp.PointLight(0xffffff, 60.0)
+    lamp.position.set(0, 4, -12)
+    scene.add(lamp)
+    half = np.tan(np.radians(50.0)) * W / H              # of the picture's width, at 1 m
+
+    def glow(turn):
+        cam = tp.PerspectiveCamera(100, W / H, 0.1, 1000)
+        cam.look_at(float(np.sin(turn)), 0.0, float(-np.cos(turn)))
+        r.reset_temporal_history()
+        for _ in range(20):
+            r.render(scene, cam)
+        x = int((0.5 - 0.5 * np.tan(turn) / half) * W)   # where the line down -z is
+        img = r.read_pixels()[..., :3].astype(np.float64) / 255.0
+        return float((img[H // 2 - 4:H // 2 + 4, x - 4:x + 4] ** 2.2).mean())
+
+    try:
+        r.set_height_fog(density=0.03, base_y=0.0, falloff=1e6, noise_amount=0.0)
+        middle, edge = glow(0.0), glow(float(np.arctan(0.9 * half)))
+        assert middle > 0.005, "the fog does not glow"
+        assert edge == pytest.approx(middle, rel=0.08), (middle, edge)
+    finally:
+        r.disable_height_fog()
+
+
 def test_scene_fog_is_air_under_an_explicit_height_fog(vk_renderer):
     """scene.fog under an explicit height fog stays in the medium as uniform air
     (GpuFogUbo::hfAir) instead of being dropped: a wall 300 m off and far above a
