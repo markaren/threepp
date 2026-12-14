@@ -630,8 +630,8 @@ Both renderers draw it with the scene, so there is no second camera and no secon
 Labels that share a place are lines below one another, and everything stays put when the window
 is resized. For more than text, with panels, controls and a layout, there is
 [the user interface](ui.md). `TextOverlay` is made of `TextSprite`s with `screenSpace` on; set that yourself, with
-`screenAnchor`, for a sprite or a picture at a place of its own. For plots on the screen, see
-`PlotOverlay` in `objects/Plot.hpp`.
+`screenAnchor`, for a sprite or a picture at a place of its own. For plots, on the
+screen and in files, see [plot.md](plot.md).
 
 The built-in font has ASCII, the letters of Latin-1 and Greek. A character it lacks is drawn as
 `?`, with a warning in the log; `FontLoader().load("font.ttf")` gives you one that has it, to pass
