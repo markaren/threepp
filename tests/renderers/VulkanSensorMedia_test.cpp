@@ -15,6 +15,7 @@
 //   * what a medium sends back falls with the square of its distance, as what
 //     a surface does; it did not fall at all, and a light haze 30 m away
 //     came back at full strength;
+//   * a mesh stretched along one axis has the normal of the surface it shows;
 //   * the event camera's own shading goes by the surface's normal; it took the
 //     stored one, which is packed into [0, 1], and so never faces away from a
 //     light on the positive side of an axis.
@@ -323,6 +324,27 @@ TEST_CASE("Lidar: what the fog sends back falls with the square of its distance"
     }
     CHECK(n > 1500);
     CHECK(worst < 0.01);
+}
+
+TEST_CASE("Lidar: a stretched mesh has the normal of the surface it shows") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+
+    // A ramp of 1 in 5, drawn out five times in depth: 45 degrees in the world.
+    auto geometry = PlaneGeometry::create(10, 10);
+    geometry->rotateX(-std::atan(0.2f));
+    auto ramp = Mesh::create(geometry, MeshStandardMaterial::create());
+    ramp->position.z = -10.f;
+    ramp->scale.z = 5.f;
+    rig.scene.add(ramp);
+    rig.scene.add(AmbientLight::create());
+    rig.frames(3);
+
+    const auto r = rig.scan({{Vector3(0, 0, 0), Vector3(0, 0, -1)}}, {}).front();
+    REQUIRE(r.returnNo == 1);
+    CHECK(r.normal.y == Catch::Approx(std::sqrt(0.5)).margin(0.002));
+    CHECK(r.normal.z == Catch::Approx(std::sqrt(0.5)).margin(0.002));
 }
 
 TEST_CASE("Event camera: a light from behind a surface does not light it") {
