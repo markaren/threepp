@@ -139,6 +139,13 @@ uint pcg(uint v) {
 float urand(uint key) {
     return float(pcg(key)) / 4294967296.0;
 }
+// A beam's random number in this scan, `stream` naming what it is for. The scan's
+// seed is hashed before the beam goes in: beam ^ seed alone gave every scan the
+// same set of numbers, dealt out to other beams, so the share of beams that fog
+// sent back never changed.
+uint beamKey(uint beam, uint stream) {
+    return pcg(beam ^ pcg(pc.rngSeed ^ pcg(stream)));
+}
 
 // Henyey-Greenstein phase function at back-scatter (cos θ = -1). Closed
 // form: (1 - g) / (4π (1 + g)²). For g = 0 (isotropic) returns 1/(4π).
@@ -386,7 +393,7 @@ void main() {
       // reproduces the deterministic single-ray legacy behaviour.
       vec3 rayDir;
       if (jitter) {
-          const uint sk1 = pcg(i ^ pc.rngSeed ^ (sIdx * 0x9E3779B9u + 0xCAFEBABEu));
+          const uint sk1 = beamKey(i, sIdx * 0x9E3779B9u + 0xCAFEBABEu);
           const uint sk2 = pcg(sk1 ^ 0xDEADBEEFu);
           const float u1 = float(sk1) / 4294967296.0;
           const float u2 = float(sk2) / 4294967296.0;
@@ -422,7 +429,7 @@ void main() {
         // medium entry point along the segment. Outside the medium
         // (waterL == 0) the sample lands at sentinel-infinity and the
         // surface trace always wins.
-        const uint  seedKey = pcg(i ^ pc.rngSeed ^ (sIdx * 0xBF58476Du + b * 2654435769u));
+        const uint  seedKey = beamKey(i, sIdx * 0xBF58476Du + b * 2654435769u);
         const float u01     = float(seedKey) / 4294967296.0;
         const float fogSW   = (sigmaT > 1.0e-6 && waterL > 0.0)
                 ? (-log(max(1.0e-6, 1.0 - u01)) / sigmaT)
@@ -443,7 +450,7 @@ void main() {
         float pdS   = 1.0e30;
         if (pdActive) {
             pdS = pdFreeFlight(rayOrigin, rayDir, segmentMax,
-                               pcg(i ^ pc.rngSeed ^ (sIdx * 0x27220A95u + b * 0x165667B1u + 0x9E3779B9u)),
+                               beamKey(i, sIdx * 0x27220A95u + b * 0x165667B1u + 0x9E3779B9u),
                                pdAlb, pdG);
         }
         const float volS        = min(fogS, pdS);

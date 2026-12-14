@@ -15,11 +15,14 @@ namespace {
 
     constexpr float kPi = std::numbers::pi_v<float>;
 
-    void need(bool ok, const std::string& what) {
-        if (!ok) throw std::invalid_argument("plot: " + what);
-    }
-
     std::string countText(size_t n) { return std::to_string(n); }
+
+    // 0, 1, 2, ...
+    Values counted(size_t n) {
+        std::vector<double> out(n);
+        std::iota(out.begin(), out.end(), 0.0);
+        return out;
+    }
 
 }// namespace
 
@@ -35,7 +38,7 @@ std::vector<LegendKey> Drawn::keys(const Frame& frame) const {
 std::string threepp::plot::readNumber(const AxisState& axis, double v) {
     if (axis.format) return axis.format(v);
     if (axis.kind == ScaleKind::Time) {
-        const auto day = timeTicks(v, v + 1, 1).context;
+        const auto day = dayText(v);
         const double within = v - std::floor(v / 86400) * 86400;
         if (within < 1) return day;
         const int s = static_cast<int>(within);
@@ -57,9 +60,38 @@ std::vector<std::uint32_t> threepp::plot::palette(const ColorScale& scale, float
 
 Vector2 Frame::at(double vx, double vy) const {
     if (!polar) return {x(vx), y(vy)};
-    const float r = std::abs(y.to - y.from) * static_cast<float>(std::clamp(y.part(vy), 0.0, 4.0));
-    const auto a = static_cast<float>(axes.compass ? vx - std::numbers::pi / 2 : -vx);
-    return {center.x + r * std::cos(a), center.y + r * std::sin(a)};
+    return round.center + round.out(vx) * out(vy);
+}
+
+bool Frame::shows(double vx, double vy) const {
+    if (y.part(vy) > 1.0001) return false;
+    const double once = 2 * std::numbers::pi / round.per;
+    return whole() || vx + std::ceil((x.lo - vx) / once - 1.0e-9) * once <= x.hi + 1.0e-9;
+}
+
+void Frame::sector(double x0, double x1, double y0, double y1, const Rgba& fill) const {
+    if (x0 > x1) std::swap(x0, x1);
+    if (!whole()) {
+        const double once = 2 * std::numbers::pi / round.per, by = std::ceil((x.lo - x1) / once) * once;
+        x0 = std::max(x0 + by, x.lo);
+        x1 = std::min(x1 + by, x.hi);
+    }
+    const float a = std::min(out(y0), round.radius), b = std::min(out(y1), round.radius);
+    if (!(x1 > x0) || a == b || !std::isfinite(a + b)) return;
+    const float from = round.turn(x0), to = round.turn(x1);
+    pen.sector(round.center, std::min(a, b), std::max(a, b), std::min(from, to), std::max(from, to), fill);
+}
+
+Points Frame::ring(double y, double x0, double x1) const {
+    const int n = std::clamp(static_cast<int>(std::abs(x1 - x0) * round.per * 90 / std::numbers::pi), 2, 360);
+    Points p;
+    for (int i = 0; i <= n; ++i) p.push_back(at(x0 + (x1 - x0) * i / n, y));
+    return p;
+}
+
+std::string Frame::readX(double v) const {
+    if (!polar || axes.x.format || axes.x.kind != ScaleKind::Linear) return readNumber(axes.x, v);
+    return formatValue(std::round(v * round.per * 1800 / std::numbers::pi) / 10) + "\xC2\xB0";
 }
 
 int Frame::crowd(const Rect& place) const {
@@ -111,7 +143,7 @@ std::vector<Piece> threepp::plot::pieces(const Frame& f, std::span<const double>
         end += end < n;
     }
 
-    const auto usable = [&](size_t i) { return std::isfinite(xs[i]) && std::isfinite(ys[i]) && !(f.y.log && ys[i] <= 0) && !(f.x.log && xs[i] <= 0); };
+    const auto usable = [&](size_t i) { return std::isfinite(xs[i]) && std::isfinite(ys[i]) && !(f.y.log && ys[i] <= 0) && !(f.x.log && xs[i] <= 0) && !(f.polar && !f.shows(xs[i], ys[i])); };
 
     Piece piece;
     const auto put = [&](size_t i) {
@@ -206,9 +238,12 @@ std::optional<size_t> threepp::plot::nearest(const Frame& f, const Pick& pick, s
 
     const size_t n = std::min(xs.size(), ys.size());
     if (n == 0) return std::nullopt;
-    if (ascending && !f.polar) {
-        auto i = static_cast<size_t>(std::lower_bound(xs.begin(), xs.begin() + static_cast<std::ptrdiff_t>(n), pick.x) - xs.begin());
-        if (i == n || (i > 0 && pick.x - xs[i - 1] < xs[i] - pick.x)) --i;
+    // In polar axes it is the direction that is pointed in, if there is one sample to each.
+    const bool once = f.polar && (xs[n - 1] - xs[0]) * f.round.per < 2 * std::numbers::pi + 1.0e-6;
+    if (ascending && (!f.polar || once)) {
+        const double at = f.polar ? f.round.x(pick.at - f.round.center, xs[0]) : pick.x;
+        auto i = static_cast<size_t>(std::lower_bound(xs.begin(), xs.begin() + static_cast<std::ptrdiff_t>(n), at) - xs.begin());
+        if (i == n || (i > 0 && at - xs[i - 1] < xs[i] - at)) --i;
         return i;
     }
     std::optional<size_t> best;
@@ -261,13 +296,41 @@ void Mark::setVisible(bool visible) {
     ++version_;
 }
 
-void Series::add(double x, double y) {
+namespace {
+
+    // A column of `count` numbers that goes with samples: what it is given, what it was if
+    // that still fits, or nothing.
+    void replace(std::vector<double>& column, const Values& by, size_t first, size_t count, const char* what) {
+        if (!by.empty()) {
+            need(by.size() == count, countText(by.size()) + " " + what + " for " + countText(count) + " samples");
+            column = by.data();
+            return;
+        }
+        if (column.empty()) return;
+        need(column.size() - first == count, countText(count) + " new samples, and " + countText(column.size() - first) + " " + what + " that go with them: give as many anew");
+        column.erase(column.begin(), column.begin() + static_cast<std::ptrdiff_t>(first));
+    }
+
+    // Adds one to a column that has or now gets one to a sample; `before` had none.
+    void extend(std::vector<double>& column, std::optional<double> by, size_t before) {
+        if (by && column.empty()) column.assign(before, kNaN);
+        if (by || !column.empty()) column.push_back(by.value_or(kNaN));
+    }
+
+    void dropFront(std::vector<double>& column, size_t count) {
+        if (!column.empty()) column.erase(column.begin(), column.begin() + static_cast<std::ptrdiff_t>(count));
+    }
+
+}// namespace
+
+void Series::append(double x, double y, std::optional<double> value) {
 
     if (xs_.size() > first_ && x < xs_.back()) {
         if (window_ > 0) clear();
         else ascending_ = false;
     }
     if (!std::isfinite(x)) ascending_ = false;
+    for (size_t k = 0; k < beside_.size(); ++k) extend(beside_[k], k == 0 ? value : std::nullopt, xs_.size());
     xs_.push_back(x);
     ys_.push_back(y);
     ++version_;
@@ -276,15 +339,26 @@ void Series::add(double x, double y) {
         // One sample stays from before the window, for the line that comes in from it.
         while (first_ + 1 < xs_.size() && xs_[first_ + 1] < x - window_) ++first_;
         if (first_ > 4096 && first_ > xs_.size() / 2) {
-            xs_.erase(xs_.begin(), xs_.begin() + static_cast<std::ptrdiff_t>(first_));
-            ys_.erase(ys_.begin(), ys_.begin() + static_cast<std::ptrdiff_t>(first_));
+            dropFront(xs_, first_);
+            dropFront(ys_, first_);
+            for (auto& column : beside_) dropFront(column, first_);
             first_ = 0;
         }
     }
 }
 
-void Series::set(Values xs, Values ys) {
+void Series::add(const Values& xs, const Values& ys, const Values& values) {
     need(xs.size() == ys.size(), countText(xs.size()) + " x and " + countText(ys.size()) + " y");
+    need(values.empty() || values.size() == xs.size(), countText(values.size()) + " values for " + countText(xs.size()) + " samples");
+    for (size_t i = 0; i < xs.size(); ++i) append(xs[i], ys[i], values.empty() ? std::nullopt : std::optional(values[i]));
+}
+
+void Series::set(Values xs, Values ys, Beside beside) {
+    need(xs.size() == ys.size(), countText(xs.size()) + " x and " + countText(ys.size()) + " y");
+    const std::array<std::pair<const Values*, const char*>, 5> given{std::pair{&beside.values, "values"}, std::pair{&beside.sizes, "sizes"}, std::pair{&beside.errors, "errors"}, std::pair{&beside.low, "lows"}, std::pair{&beside.from, "starts"}};
+    auto columns = beside_;// if one does not fit, nothing has changed
+    for (size_t k = 0; k < columns.size(); ++k) replace(columns[k], *given[k].first, first_, xs.size(), given[k].second);
+    beside_ = std::move(columns);
     xs_.assign(xs.begin(), xs.end());
     ys_.assign(ys.begin(), ys.end());
     first_ = 0;
@@ -293,14 +367,14 @@ void Series::set(Values xs, Values ys) {
 }
 
 void Series::set(Values ys) {
-    std::vector<double> xs(ys.size());
-    std::iota(xs.begin(), xs.end(), 0.0);
-    set(Values(std::move(xs)), std::move(ys));
+    auto xs = counted(ys.size());
+    set(std::move(xs), std::move(ys));
 }
 
 void Series::clear() {
     xs_.clear();
     ys_.clear();
+    for (auto& column : beside_) column.clear();
     first_ = 0;
     ascending_ = true;
     ++version_;
@@ -308,8 +382,57 @@ void Series::clear() {
 
 void Series::keep(double window) { window_ = window; }
 
+void Series3::append(double x, double y, double z, std::optional<double> value) {
+    for (size_t k = 0; k < beside_.size(); ++k) extend(beside_[k], k == 0 ? value : std::nullopt, at_[0].size());
+    at_[0].push_back(x);
+    at_[1].push_back(y);
+    at_[2].push_back(z);
+    ++version_;
+    drop();
+}
+
+void Series3::add(const Values& xs, const Values& ys, const Values& zs, const Values& values) {
+    need(xs.size() == ys.size() && xs.size() == zs.size(), "as many x, y and z");
+    need(values.empty() || values.size() == xs.size(), countText(values.size()) + " values for " + countText(xs.size()) + " samples");
+    for (size_t i = 0; i < xs.size(); ++i) append(xs[i], ys[i], zs[i], values.empty() ? std::nullopt : std::optional(values[i]));
+}
+
+void Series3::set(Values xs, Values ys, Values zs, Beside beside) {
+    need(xs.size() == ys.size() && xs.size() == zs.size(), "as many x, y and z");
+    auto columns = beside_;
+    replace(columns[0], beside.values, first_, xs.size(), "values");
+    replace(columns[1], beside.sizes, first_, xs.size(), "sizes");
+    beside_ = std::move(columns);
+    at_ = {xs.data(), ys.data(), zs.data()};
+    first_ = 0;
+    ++version_;
+    drop();
+}
+
+void Series3::clear() {
+    for (auto& column : at_) column.clear();
+    for (auto& column : beside_) column.clear();
+    first_ = 0;
+    ++version_;
+}
+
+void Series3::keep(size_t samples) {
+    most_ = samples;
+    ++version_;
+    drop();
+}
+
+void Series3::drop() {
+    if (most_ == 0) return;
+    first_ = std::max(first_, at_[0].size() - std::min(most_, at_[0].size()));
+    if (first_ > 4096 && first_ > at_[0].size() / 2) {
+        for (auto& column : at_) dropFront(column, first_);
+        for (auto& column : beside_) dropFront(column, first_);
+        first_ = 0;
+    }
+}
+
 void Field::set(Grid grid) {
-    if (const auto* own = dynamic_cast<const Fitted*>(this)) own->fits(grid);
     grid_ = std::move(grid);
     ++version_;
 }
@@ -328,6 +451,7 @@ namespace {
             label_ = style.label;
             color_ = style.color;
         }
+        void begin(Values xs, Values ys) { set(std::move(xs), std::move(ys), {.values = std::move(style.values)}); }
 
         [[nodiscard]] int layer() const override { return 3; }
 
@@ -342,16 +466,13 @@ namespace {
         }
 
         [[nodiscard]] std::optional<ColorScale> scale(const Theme& theme) const override {
-            if (style.values.empty()) return std::nullopt;
-            Range data{kInf, -kInf};
-            for (const double v : style.values) {
-                if (std::isfinite(v)) data = {std::min(data.first, v), std::max(data.second, v)};
-            }
-            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, data), style.colorLabel};
+            if (values().empty()) return std::nullopt;
+            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, rangeOf(values())), style.colorLabel};
         }
 
         void draw(const Frame& f) const override {
 
+            const auto v = values();
             const Rgba color = f.color.faded(style.opacity);
             const float glow = style.glow.value_or(f.theme.glow);
             const auto parts = pieces(f, xs(), ys(), ascending_, style.step);
@@ -359,15 +480,15 @@ namespace {
             const auto isSample = [](double from) { return from == std::floor(from); };
             const auto valueAt = [&](double from) {
                 const auto k = static_cast<size_t>(from), next = isSample(from) ? k : k + 1;
-                if (next >= style.values.size()) return kNaN;
-                return style.values[k] + (style.values[next] - style.values[k]) * (from - static_cast<double>(k));
+                if (next >= v.size()) return kNaN;
+                return v[k] + (v[next] - v[k]) * (from - static_cast<double>(k));
             };
 
             if (stems) {
                 const float base = f.y(f.base());
                 for (const auto& part : parts) {
                     for (size_t i = 0; i < part.points.size(); ++i) {
-                        if (isSample(part.from[i])) f.pen.stroke({{part.points[i].x, base}, part.points[i]}, style.width, color);
+                        if (isSample(part.from[i])) f.pen.stroke({f.polar ? f.round.center : Vector2(part.points[i].x, base), part.points[i]}, style.width, color);
                     }
                 }
             }
@@ -395,14 +516,14 @@ namespace {
                         const size_t k = std::min(i, part.from.size() - 1);
                         if (isCut(k, k - 1) || isCut(k, k + 1)) continue;
                         points.push_back(line[i]);
-                        each.push_back((*colors)(valueAt(part.from[k])).faded(style.opacity));
+                        each.push_back((*colors)(valueAt(part.from[k]), f.theme.muted).faded(style.opacity));
                     }
                     f.pen.stroke(points, style.width, each);
                 } else {
                     f.pen.stroke(line, style.width, color, style.dash);
                 }
                 // One sample between two gaps is a dot.
-                if (line.size() == 1 && size() > 1 && !style.marker) f.pen.marker(Marker::Circle, line.front(), style.width * 0.5f + 1.f, colors ? (*colors)(valueAt(part.from.front())).faded(style.opacity) : color);
+                if (line.size() == 1 && size() > 1 && !style.marker) f.pen.marker(Marker::Circle, line.front(), style.width * 0.5f + 1.f, colors ? (*colors)(valueAt(part.from.front()), f.theme.muted).faded(style.opacity) : color);
             }
 
             const bool alone = size() == 1;
@@ -411,8 +532,7 @@ namespace {
                 for (const auto& part : pieces(f, xs(), ys(), ascending_)) {
                     for (size_t i = 0; i < part.points.size(); ++i) {
                         if (!isSample(part.from[i])) continue;
-                        const auto k = static_cast<size_t>(part.from[i]);
-                        const Rgba c = colors && k < style.values.size() ? (*colors)(style.values[k]) : color;
+                        const Rgba c = colors ? (*colors)(v[static_cast<size_t>(part.from[i])], f.theme.muted) : color;
                         f.pen.marker(shape, part.points[i], style.size * 0.5f, c, 1.5f, f.theme.background);
                     }
                 }
@@ -423,7 +543,7 @@ namespace {
 
         [[nodiscard]] std::vector<LegendKey> keys(const Frame& f) const override {
             if (label_.empty()) return {};
-            return {{label_, f.color, stems ? LegendKey::Kind::Dot : LegendKey::Kind::Line, style.dash}};
+            return {{label_, values().empty() ? f.color : f.theme.muted, stems ? LegendKey::Kind::Dot : LegendKey::Kind::Line, style.dash}};
         }
 
         void read(const Frame& f, const Pick& pick, Reading& r) const override {
@@ -432,9 +552,10 @@ namespace {
             const Vector2 p = f.at(xs()[*i], ys()[*i]);
             // Beyond its ends a line has no value.
             if (ascending_ && !f.polar && std::abs(p.x - pick.at.x) > std::max(12.f, f.area.w * 0.05f)) return;
-            if (r.head.empty()) r.head = readNumber(f.axes.x, xs()[*i]);
+            if (r.head.empty()) r.head = f.readX(xs()[*i]);
             if (!f.polar && !r.line) r.line = p.x;
             r.rows.push_back({f.color, label_, readNumber(f.axes.y, ys()[*i])});
+            if (!values().empty()) r.rows.push_back({f.color, style.colorLabel.empty() ? "value" : style.colorLabel, formatValue(values()[*i])});
             r.dots.emplace_back(p, f.color);
             r.distance = std::min(r.distance, 0.f);
         }
@@ -461,10 +582,9 @@ namespace {
         explicit ScatterMark(ScatterStyle s): style(std::move(s)) {
             label_ = style.label;
             color_ = style.color;
-            double sum = 0;
-            for (const double v : style.sizes) sum += std::max(0.0, v);
-            mean_ = style.sizes.empty() ? 1 : std::max(1.0e-300, sum / static_cast<double>(style.sizes.size()));
         }
+        void begin(Values xs, Values ys) { set(std::move(xs), std::move(ys), {.values = std::move(style.values), .sizes = std::move(style.sizes)}); }
+        [[nodiscard]] std::span<const double> sizes() const { return beside(1); }
 
         [[nodiscard]] int layer() const override { return 4; }
 
@@ -475,22 +595,29 @@ namespace {
         }
 
         [[nodiscard]] std::optional<ColorScale> scale(const Theme& theme) const override {
-            if (style.values.empty()) return std::nullopt;
-            Range data{kInf, -kInf};
-            for (const double v : style.values) {
-                if (std::isfinite(v)) data = {std::min(data.first, v), std::max(data.second, v)};
-            }
-            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, data), style.colorLabel};
+            if (values().empty()) return std::nullopt;
+            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, rangeOf(values())), style.colorLabel};
         }
 
         [[nodiscard]] float radius(size_t i) const {
-            if (i >= style.sizes.size()) return style.size * 0.5f;
-            return style.size * 0.5f * static_cast<float>(std::sqrt(std::max(0.0, style.sizes[i]) / mean_));
+            const auto all = sizes();
+            if (all.empty() || !std::isfinite(all[i])) return style.size * 0.5f;
+            if (meanOf_ != version_) {
+                meanOf_ = version_;
+                double sum = 0, n = 0;
+                for (const double v : all) {
+                    if (!std::isfinite(v)) continue;
+                    sum += std::max(0.0, v);
+                    n += 1;
+                }
+                mean_ = std::max(1.0e-300, sum / n);
+            }
+            return style.size * 0.5f * static_cast<float>(std::sqrt(std::max(0.0, all[i]) / mean_));
         }
 
         void draw(const Frame& f) const override {
 
-            const auto x = xs(), y = ys();
+            const auto x = xs(), y = ys(), v = values();
             const auto colors = scale(f.theme);
             const float ring = x.size() < 800 ? 1.f : 0.f;
             const bool glows = f.theme.glow > 0.f && x.size() < 2000;
@@ -498,14 +625,14 @@ namespace {
             // The large ones first, so that the small ones are seen.
             std::vector<size_t> order(x.size());
             std::iota(order.begin(), order.end(), size_t{0});
-            if (!style.sizes.empty()) std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return radius(a) > radius(b); });
+            if (!sizes().empty()) std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return radius(a) > radius(b); });
 
             for (const size_t i : order) {
-                if (!std::isfinite(x[i]) || !std::isfinite(y[i])) continue;
+                if (!std::isfinite(x[i]) || !std::isfinite(y[i]) || (f.polar && !f.shows(x[i], y[i]))) continue;
                 const Vector2 p = f.at(x[i], y[i]);
                 const float r = radius(i);
                 if (!f.polar && (p.x < f.area.x - r || p.x > f.area.right() + r || p.y < f.area.y - r || p.y > f.area.bottom() + r)) continue;
-                const Rgba c = (colors && i < style.values.size() ? (*colors)(style.values[i]) : f.color).faded(style.opacity);
+                const Rgba c = (colors ? (*colors)(v[i], f.theme.muted) : f.color).faded(style.opacity);
                 if (glows) f.pen.shadow({p.x - r, p.y - r, 2.f * r, 2.f * r}, r, 4.f * r, c.faded(0.8f * f.theme.glow));
                 f.pen.marker(style.marker, p, r, c, ring, f.theme.background.faded(0.9f));
             }
@@ -542,7 +669,7 @@ namespace {
 
         [[nodiscard]] std::vector<LegendKey> keys(const Frame& f) const override {
             if (label_.empty()) return {};
-            return {{label_, style.values.empty() ? f.color : f.theme.muted, LegendKey::Kind::Dot, Dash::Solid, style.marker}};
+            return {{label_, values().empty() ? f.color : f.theme.muted, LegendKey::Kind::Dot, Dash::Solid, style.marker}};
         }
 
         void read(const Frame& f, const Pick& pick, Reading& r) const override {
@@ -555,15 +682,16 @@ namespace {
             r = {};
             r.distance = away;
             r.head = label_;
-            r.rows.push_back({f.color, f.axes.x.label.empty() ? "x" : f.axes.x.label, readNumber(f.axes.x, xs()[*i]), LegendKey::Kind::Dot});
+            r.rows.push_back({f.color, f.axes.x.label.empty() ? "x" : f.axes.x.label, f.readX(xs()[*i]), LegendKey::Kind::Dot});
             r.rows.push_back({f.color, f.axes.y.label.empty() ? "y" : f.axes.y.label, readNumber(f.axes.y, ys()[*i]), LegendKey::Kind::Dot});
-            if (*i < style.values.size()) r.rows.push_back({f.color, style.colorLabel.empty() ? "value" : style.colorLabel, formatValue(style.values[*i]), LegendKey::Kind::Dot});
-            if (*i < style.sizes.size()) r.rows.push_back({f.color, "size", formatValue(style.sizes[*i]), LegendKey::Kind::Dot});
+            if (!values().empty()) r.rows.push_back({f.color, style.colorLabel.empty() ? "value" : style.colorLabel, formatValue(values()[*i]), LegendKey::Kind::Dot});
+            if (!sizes().empty()) r.rows.push_back({f.color, "size", formatValue(sizes()[*i]), LegendKey::Kind::Dot});
             r.dots.emplace_back(p, f.color);
         }
 
     private:
-        double mean_;
+        mutable double mean_{1};
+        mutable size_t meanOf_{0};
     };
 
     // ---- Error bars ----------------------------------------------------------------------------
@@ -572,16 +700,22 @@ namespace {
 
     public:
         ErrorStyle style;
-        Values errors;
 
-        ErrorMark(Values errors, ErrorStyle s): style(std::move(s)), errors(std::move(errors)) {
+        ErrorMark(Values xs, Values ys, Values errors, ErrorStyle s): style(std::move(s)) {
             label_ = style.label;
             color_ = style.color;
+            set(std::move(xs), std::move(ys), {.errors = std::move(errors), .low = std::move(style.low)});
         }
 
         [[nodiscard]] int layer() const override { return 4; }
-        [[nodiscard]] double up(size_t i) const { return i < errors.size() ? errors[i] : 0; }
-        [[nodiscard]] double down(size_t i) const { return i < style.low.size() ? style.low[i] : up(i); }
+        [[nodiscard]] double up(size_t i) const {
+            const auto errors = beside(2);
+            return errors.empty() || !std::isfinite(errors[i]) ? 0 : errors[i];
+        }
+        [[nodiscard]] double down(size_t i) const {
+            const auto low = beside(3);
+            return low.empty() || !std::isfinite(low[i]) ? up(i) : low[i];
+        }
 
         void extend(Extent& e, const AxesState&) const override {
             for (size_t i = 0; i < size(); ++i) {
@@ -612,7 +746,7 @@ namespace {
             if (!i) return;
             const Vector2 p = f.at(xs()[*i], ys()[*i]);
             if (std::abs(p.x - pick.at.x) > 24.f) return;
-            if (r.head.empty()) r.head = readNumber(f.axes.x, xs()[*i]);
+            if (r.head.empty()) r.head = f.readX(xs()[*i]);
             r.rows.push_back({f.color, label_, readNumber(f.axes.y, ys()[*i]) + (up(*i) == down(*i) ? " \xC2\xB1 " + formatValue(up(*i)) : " +" + formatValue(up(*i)) + " \xE2\x88\x92" + formatValue(down(*i))), LegendKey::Kind::Dot});
             r.dots.emplace_back(p, f.color);
         }
@@ -630,6 +764,9 @@ namespace {
             label_ = style.label;
             color_ = style.color;
         }
+        void begin(Values xs, Values ys) { set(std::move(xs), std::move(ys), {.errors = std::move(style.errors), .from = std::move(style.from)}); }
+        [[nodiscard]] std::span<const double> errors() const { return beside(2); }
+        [[nodiscard]] std::span<const double> from() const { return beside(4); }
 
         // Where the bars of this mark are among those of the others.
         struct Place {
@@ -650,12 +787,12 @@ namespace {
         }
 
         [[nodiscard]] double start(size_t i, const Place& place) const {
-            if (i < style.from.size()) return style.from[i];
+            if (!from().empty()) return from()[i];
             if (!style.stacked) return 0;
             const auto it = place.below.find(place.at[i]);
             return it == place.below.end() ? 0 : ys()[i] >= 0 ? it->second.first : it->second.second;
         }
-        [[nodiscard]] double upTo(size_t i, const Place& place) const { return i < style.from.size() ? ys()[i] : start(i, place) + ys()[i]; }
+        [[nodiscard]] double upTo(size_t i, const Place& place) const { return from().empty() ? start(i, place) + ys()[i] : ys()[i]; }
 
         [[nodiscard]] Place place(const AxesState& axes) const {
             Place p;
@@ -694,6 +831,7 @@ namespace {
         }
 
         [[nodiscard]] int layer() const override { return 2; }
+        [[nodiscard]] bool bends() const override { return !style.horizontal; }
 
         [[nodiscard]] const std::vector<std::string>* names(bool ofX) const override { return named.empty() || ofX == style.horizontal ? nullptr : &named; }
 
@@ -707,13 +845,13 @@ namespace {
                 value.add(start(i, p));
                 value.add(to);
                 // For a number beyond its end.
-                if (style.numbers && !style.stacked && style.from.empty()) value.add(ys()[i] * (style.horizontal ? 1.1 : 1.04));
-                if (i < style.errors.size()) {
-                    value.add(to + style.errors[i]);
-                    value.add(to - style.errors[i]);
+                if (style.numbers && !style.stacked && from().empty()) value.add(ys()[i] * (style.horizontal ? 1.1 : 1.04));
+                if (!errors().empty()) {
+                    value.add(to + errors()[i]);
+                    value.add(to - errors()[i]);
                 }
             }
-            value.zero = value.zero || style.from.empty();
+            value.zero = value.zero || from().empty();
             if (style.horizontal) value.tight = false;
         }
 
@@ -752,13 +890,50 @@ namespace {
                 out.radii = up ? Radii{r, r, 0, 0} : Radii{0, 0, r, r};
                 out.tip = {left + 0.5f * thick, b};
             }
-            if (!style.from.empty()) out.radii = {r, r, r, r};
+            if (!this->from().empty()) out.radii = {r, r, r, r};
             return out;
+        }
+
+        [[nodiscard]] std::string written(size_t i, const Frame& f, double step) const {
+            const auto& axis = style.horizontal ? f.axes.x : f.axes.y;
+            if (axis.format || axis.kind == ScaleKind::Time) return readNumber(axis, ys()[i]);
+            return std::abs(ys()[i]) < 0.01 && ys()[i] != 0 ? formatValue(ys()[i]) : formatNumber(ys()[i], step);
+        }
+
+        // Around the middle of polar axes: from one x to another, and one y to another.
+        struct Wedge {
+            double x0, x1, y0, y1;
+        };
+        [[nodiscard]] Wedge wedge(size_t i, const Place& p) const {
+            const double all = p.spacing * style.width, one = all / p.slots, x = p.at[i] - 0.5 * all + one * p.slot;
+            return {x, x + one, start(i, p), upTo(i, p)};
+        }
+
+        void drawRound(const Frame& f, const Place& p) const {
+            const float size = f.theme.fontSize * 0.92f;
+            const double step = style.numbers ? commonStep({ys().begin(), ys().end()}, 2) : 1;
+            for (size_t i = 0; i < this->size(); ++i) {
+                if (!std::isfinite(ys()[i]) || !std::isfinite(p.at[i])) continue;
+                const Wedge w = wedge(i, p);
+                const Rgba color = colorOf(i, f).faded(style.opacity);
+                f.sector(w.x0, w.x1, w.y0, w.y1, color);
+                const double middle = 0.5 * (w.x0 + w.x1);
+                if (!p.last) f.pen.stroke(f.ring(w.y1, w.x0, w.x1), 1.f, f.theme.background);// parts it from what is stacked on it
+                if (!errors().empty() && std::isfinite(errors()[i])) {
+                    whisker(f.pen, f.at(middle, w.y1), f.at(middle, w.y1 + errors()[i]), 4.f, 1.5f, f.theme.text);
+                    whisker(f.pen, f.at(middle, w.y1), f.at(middle, w.y1 - errors()[i]), 4.f, 1.5f, f.theme.text);
+                }
+                if (style.numbers && p.last) f.pen.text(written(i, f, step), f.at(middle, w.y1).x + f.round.out(middle).x * size, f.at(middle, w.y1).y + f.round.out(middle).y * size + size * 0.36f, size, f.theme.text, Align::Center);
+            }
         }
 
         void draw(const Frame& f) const override {
 
             const Place p = place(f.axes);
+            if (f.polar) {
+                drawRound(f, p);
+                return;
+            }
             const float size = f.theme.fontSize * 0.92f;
             const double step = style.numbers ? commonStep({ys().begin(), ys().end()}, 2) : 1;
             for (size_t i = 0; i < this->size(); ++i) {
@@ -771,8 +946,8 @@ namespace {
                 f.pen.box(b.rect, color, b.radii);
 
                 Vector2 tip = b.tip;
-                if (i < style.errors.size() && std::isfinite(style.errors[i])) {
-                    const double value = upTo(i, p), e = style.errors[i];
+                if (!errors().empty() && std::isfinite(errors()[i])) {
+                    const double value = upTo(i, p), e = errors()[i];
                     const auto at = [&](double v) { return style.horizontal ? Vector2(f.x(v), tip.y) : Vector2(tip.x, f.y(v)); };
                     const float cap = std::min(5.f, 0.25f * (style.horizontal ? b.rect.h : b.rect.w));
                     whisker(f.pen, at(value), at(value + e), cap, 1.5f, f.theme.text);
@@ -781,8 +956,7 @@ namespace {
                 }
                 if (!style.numbers) continue;
 
-                const auto& format = style.horizontal ? f.axes.x.format : f.axes.y.format;
-                const std::string text = format ? format(ys()[i]) : std::abs(ys()[i]) < 0.01 && ys()[i] != 0 ? formatValue(ys()[i]) : formatNumber(ys()[i], step);
+                const std::string text = written(i, f, step);
                 const float w = f.pen.textWidth(text, size);
                 if (style.stacked || !p.last) {// in the middle, if there is room
                     if (w + 6.f < b.rect.w && size + 4.f < b.rect.h) f.pen.text(text, b.rect.center().x, b.rect.center().y + size * 0.36f, size, inkOn(color), Align::Center);
@@ -801,19 +975,23 @@ namespace {
 
         void read(const Frame& f, const Pick& pick, Reading& r) const override {
             const Place p = place(f.axes);
-            const double along = style.horizontal ? pick.y : pick.x;
+            const double along = style.horizontal && !f.polar ? pick.y : pick.x;
             for (size_t i = 0; i < size(); ++i) {
-                if (std::abs(along - p.at[i]) > 0.5 * p.spacing || !std::isfinite(ys()[i])) continue;
-                const Bar b = bar(i, p, f);
-                const Rect near{b.rect.x - 3.f, b.rect.y - 3.f, b.rect.w + 6.f, b.rect.h + 6.f};
-                if (near.contains(pick.at)) r.box = b.rect;
+                double away = std::abs(along - p.at[i]);
+                if (f.polar) away = std::min(std::fmod(away, 2 * std::numbers::pi / f.round.per), std::abs(2 * std::numbers::pi / f.round.per - std::fmod(away, 2 * std::numbers::pi / f.round.per)));
+                if (!(away <= 0.5 * p.spacing) || !std::isfinite(ys()[i])) continue;
+                if (!f.polar) {
+                    const Bar b = bar(i, p, f);
+                    const Rect near{b.rect.x - 3.f, b.rect.y - 3.f, b.rect.w + 6.f, b.rect.h + 6.f};
+                    if (near.contains(pick.at)) r.box = b.rect;
+                }
                 if (r.head.empty()) {
                     const auto k = static_cast<size_t>(std::lround(xs()[i]));
-                    r.head = k < named.size() && !named.empty() ? named[k] : readNumber(style.horizontal ? f.axes.y : f.axes.x, xs()[i]);
+                    r.head = k < named.size() && !named.empty() ? named[k] : style.horizontal ? readNumber(f.axes.y, xs()[i]) : f.readX(xs()[i]);
                 }
                 std::string value = readNumber(style.horizontal ? f.axes.x : f.axes.y, ys()[i]);
-                if (i < style.from.size()) value = readNumber(style.horizontal ? f.axes.x : f.axes.y, style.from[i]) + " \xE2\x80\x93 " + value;
-                if (i < style.errors.size()) value += " \xC2\xB1 " + formatValue(style.errors[i]);
+                if (!from().empty()) value = readNumber(style.horizontal ? f.axes.x : f.axes.y, from()[i]) + " \xE2\x80\x93 " + value;
+                if (!errors().empty()) value += " \xC2\xB1 " + formatValue(errors()[i]);
                 r.rows.push_back({colorOf(i, f), label_, value, LegendKey::Kind::Box});
                 r.distance = 0.f;
             }
@@ -822,15 +1000,24 @@ namespace {
 
     // ---- Bands and stacks ------------------------------------------------------------------------------
 
-    class BandMark: public Made<Mark> {
+    class BandMark: public Made<Drawing> {
 
     public:
         Values xs, low, high;
         BandStyle style;
 
-        BandMark(Values x, Values l, Values h, BandStyle s): xs(std::move(x)), low(std::move(l)), high(std::move(h)), style(std::move(s)) {
+        BandMark(Values x, Values l, Values h, BandStyle s): style(std::move(s)) {
             label_ = style.label;
             color_ = style.color;
+            set({std::move(x), std::move(l), std::move(h)});
+        }
+
+        void set(std::vector<Each> n) override {
+            need(n.size() == 3 && n[0].size() == n[1].size() && n[0].size() == n[2].size(), "a band is its x, its lows and its highs, as many of each");
+            xs = std::move(n[0]);
+            low = std::move(n[1]);
+            high = std::move(n[2]);
+            ++version_;
         }
 
         [[nodiscard]] int layer() const override { return 1; }
@@ -846,7 +1033,13 @@ namespace {
             Points above, below;
             const auto close = [&] {
                 const Rgba fill = f.color.faded(style.opacity);
-                f.pen.band(above, below, {0.f, 1.f}, fill, fill);
+                if (f.polar) {// out along one side and back along the other
+                    Points round = above;
+                    round.insert(round.end(), below.rbegin(), below.rend());
+                    if (above.size() > 1) f.pen.polygon(round, fill);
+                } else {
+                    f.pen.band(above, below, {0.f, 1.f}, fill, fill);
+                }
                 if (style.edge > 0.f) {
                     f.pen.stroke(above, style.edge, f.color);
                     f.pen.stroke(below, style.edge, f.color);
@@ -862,6 +1055,16 @@ namespace {
             for (size_t i = 0; i < xs.size(); ++i) {
                 if (!std::isfinite(xs[i]) || !std::isfinite(low[i]) || !std::isfinite(high[i])) {
                     close();
+                    continue;
+                }
+                if (f.polar) {
+                    const double a = std::min(low[i], high[i]), b = std::max(low[i], high[i]);
+                    if (!f.shows(xs[i], a)) {
+                        close();
+                        continue;
+                    }
+                    above.push_back(f.at(xs[i], std::min(b, std::max(f.y.lo, f.y.hi))));
+                    below.push_back(f.at(xs[i], a));
                     continue;
                 }
                 if (!above.empty()) {
@@ -881,14 +1084,14 @@ namespace {
 
         void read(const Frame& f, const Pick& pick, Reading& r) const override {
             const auto i = nearest(f, pick, xs.data(), high.data(), true);
-            if (!i || std::abs(f.x(xs[*i]) - pick.at.x) > std::max(12.f, f.area.w * 0.05f)) return;
-            if (r.head.empty()) r.head = readNumber(f.axes.x, xs[*i]);
-            if (!r.line) r.line = f.x(xs[*i]);
+            if (!i || (!f.polar && std::abs(f.x(xs[*i]) - pick.at.x) > std::max(12.f, f.area.w * 0.05f))) return;
+            if (r.head.empty()) r.head = f.readX(xs[*i]);
+            if (!r.line && !f.polar) r.line = f.x(xs[*i]);
             r.rows.push_back({f.color, label_, readNumber(f.axes.y, low[*i]) + " \xE2\x80\x93 " + readNumber(f.axes.y, high[*i]), LegendKey::Kind::Box});
         }
     };
 
-    class StackMark: public Made<Mark> {
+    class StackMark: public Made<Stack> {
 
     public:
         Values xs;
@@ -898,9 +1101,15 @@ namespace {
         std::vector<std::vector<double>> over, under;
         StackStyle style;
 
-        StackMark(Values x, std::vector<Values> ys, StackStyle s): xs(std::move(x)), parts(std::move(ys)), style(std::move(s)) {
+        StackMark(Values x, std::vector<Values> ys, StackStyle s): style(std::move(s)) { set(std::move(x), std::move(ys)); }
+
+        void set(Values x, std::vector<Values> ys) override {
+            need(!ys.empty() && std::all_of(ys.begin(), ys.end(), [&](const Values& v) { return v.size() == x.size(); }), "each area of a stack has as many y as there are x");
+            xs = std::move(x);
+            parts = std::move(ys);
+            ++version_;
             for (auto* sums : {&over, &under}) {
-                sums->emplace_back(xs.size(), 0.0);
+                sums->assign(1, std::vector(xs.size(), 0.0));
                 for (const auto& part : parts) {
                     auto next = sums->back();
                     for (size_t i = 0; i < next.size(); ++i) next[i] += !std::isfinite(part[i]) ? 0.0 : sums == &over ? std::max(0.0, part[i]) : std::min(0.0, part[i]);
@@ -920,6 +1129,7 @@ namespace {
 
         [[nodiscard]] int layer() const override { return 1; }
         [[nodiscard]] int colors() const override { return static_cast<int>(parts.size()); }
+        [[nodiscard]] bool bends() const override { return false; }
         [[nodiscard]] Rgba colorOf(size_t i, const Frame& f) const { return i < style.colors.size() ? style.colors[i].valueOr(f.series(static_cast<int>(i))) : f.series(static_cast<int>(i)); }
 
         void extend(Extent& e, const AxesState&) const override {
@@ -992,7 +1202,7 @@ namespace {
         if (const auto it = std::upper_bound(sorted.begin(), sorted.end(), 0.0); axis.log && it != sorted.end()) axis.add(*it);
     }
 
-    class HistogramMark: public Made<Mark> {
+    class HistogramMark: public Made<Drawing> {
 
     public:
         HistogramStyle style;
@@ -1005,7 +1215,15 @@ namespace {
         HistogramMark(const Values& values, HistogramStyle s): style(std::move(s)) {
             label_ = style.label;
             color_ = style.color;
-            for (const double v : values) {
+            set({values});
+        }
+
+        void set(std::vector<Each> n) override {
+            need(n.size() == 1, "a histogram is its samples");
+            ++version_;
+            samples.clear();
+            heights.clear();
+            for (const double v : n[0]) {
                 if (std::isfinite(v) && (!style.range || (v >= style.range->first && v <= style.range->second))) samples.push_back(v);
             }
             std::sort(samples.begin(), samples.end());
@@ -1057,6 +1275,11 @@ namespace {
         void draw(const Frame& f) const override {
             for (size_t i = 0; i < heights.size(); ++i) {
                 if (heights[i] <= 0) continue;
+                if (f.polar) {
+                    const double x = lo + width * static_cast<double>(i);
+                    f.sector(x + 0.04 * width, x + 0.96 * width, f.base(), heights[i], f.color.faded(style.opacity));
+                    continue;
+                }
                 const Rect r = box(i, f);
                 const float round = std::min({2.5f, r.w * 0.3f, r.h});
                 f.pen.box(r, f.color.faded(style.opacity), {round, round, 0, 0});
@@ -1079,16 +1302,18 @@ namespace {
         }
 
         void read(const Frame& f, const Pick& pick, Reading& r) const override {
-            const double at = (pick.x - lo) / width;
+            double at = (pick.x - lo) / width;
+            if (f.polar && at < 0) at += 2 * std::numbers::pi / f.round.per / width;
             if (!(at >= 0) || at >= static_cast<double>(heights.size())) return;
             const auto i = static_cast<size_t>(at);
+            if (r.head.empty() && f.polar) r.head = f.readX(lo + width * static_cast<double>(i)) + " \xE2\x80\x93 " + f.readX(lo + width * static_cast<double>(i + 1));
             if (r.head.empty()) r.head = formatNumber(lo + width * static_cast<double>(i), width) + " \xE2\x80\x93 " + formatNumber(lo + width * static_cast<double>(i + 1), width);
             r.rows.push_back({f.color, label_.empty() ? (style.density ? "density" : "count") : label_, formatValue(heights[i]), LegendKey::Kind::Box});
-            if (!r.box) r.box = box(i, f);
+            if (!r.box && !f.polar) r.box = box(i, f);
         }
     };
 
-    class SpreadMark: public Made<Mark> {
+    class SpreadMark: public Made<Groups> {
 
     public:
         SpreadStyle style;
@@ -1103,9 +1328,18 @@ namespace {
         std::vector<Group> groups;
         double widest{0};
 
-        SpreadMark(std::vector<std::string> names, const std::vector<Values>& data, SpreadStyle s, bool violin): style(std::move(s)), violin(violin), named(std::move(names)) {
+        SpreadMark(std::vector<std::string> names, const std::vector<Values>& data, SpreadStyle s, bool violin): style(std::move(s)), violin(violin) {
             label_ = style.label;
             color_ = style.color;
+            set(std::move(names), data);
+        }
+
+        void set(std::vector<std::string> names, const std::vector<Values>& data) override {
+            need(names.size() == data.size(), countText(names.size()) + " names and " + countText(data.size()) + " groups");
+            named = std::move(names);
+            groups.clear();
+            widest = 0;
+            ++version_;
             for (const auto& values : data) {
                 Group g;
                 for (const double v : values) {
@@ -1135,6 +1369,7 @@ namespace {
 
         [[nodiscard]] int layer() const override { return 2; }
         [[nodiscard]] const std::vector<std::string>* names(bool ofX) const override { return ofX == style.horizontal ? nullptr : &named; }
+        [[nodiscard]] bool bends() const override { return false; }
         [[nodiscard]] Rgba colorOf(size_t i, const Frame& f) const { return i < style.colors.size() ? style.colors[i].valueOr(f.color) : f.color; }
 
         void extend(Extent& e, const AxesState&) const override {
@@ -1237,7 +1472,7 @@ namespace {
 
     // ---- Pies -----------------------------------------------------------------------------------------------
 
-    class PieMark: public Made<Mark> {
+    class PieMark: public Made<Drawing> {
 
     public:
         std::vector<std::string> named;
@@ -1245,12 +1480,19 @@ namespace {
         PieStyle style;
         double total{0};
 
-        PieMark(std::vector<std::string> names, Values values, PieStyle s): named(std::move(names)), parts(std::move(values)), style(std::move(s)) {
-            for (const double v : parts) total += std::max(0.0, v);
+        PieMark(std::vector<std::string> names, Values values, PieStyle s): named(std::move(names)), style(std::move(s)) { set({std::move(values)}); }
+
+        void set(std::vector<Each> n) override {
+            need(n.size() == 1 && n[0].size() == named.size(), "a pie is " + countText(named.size()) + " parts, one to a name");
+            parts = std::move(n[0]);
+            total = 0;
+            for (const double v : parts) total += std::isfinite(v) ? std::max(0.0, v) : 0.0;
+            ++version_;
         }
 
         void extend(Extent&, const AxesState&) const override {}
         [[nodiscard]] bool bare() const override { return true; }
+        [[nodiscard]] bool bends() const override { return false; }
         [[nodiscard]] int colors() const override { return static_cast<int>(parts.size()); }
         [[nodiscard]] Rgba colorOf(size_t i, const Frame& f) const { return i < style.colors.size() ? style.colors[i].valueOr(f.series(static_cast<int>(i))) : f.series(static_cast<int>(i)); }
 
@@ -1319,7 +1561,7 @@ namespace {
 
     // ---- Notes -------------------------------------------------------------------------------------------------
 
-    class RuleMark: public Made<Mark> {
+    class RuleMark: public Made<Drawing> {
 
     public:
         double from, to;
@@ -1331,6 +1573,13 @@ namespace {
             color_ = style.color;
         }
 
+        void set(std::vector<Each> n) override {
+            need(n.size() == (span ? 2u : 1u) && n.front().size() == 1 && n.back().size() == 1, span ? "a span is where it begins and where it ends" : "a line across is one number");
+            from = n.front()[0];
+            to = n.back()[0];
+            ++version_;
+        }
+
         [[nodiscard]] int layer() const override { return span ? 0 : 5; }
         [[nodiscard]] int colors() const override { return 0; }
 
@@ -1340,10 +1589,37 @@ namespace {
             along.add(to);
         }
 
+        // In polar axes: a ring or a bearing, or what is between two of them.
+        void drawRound(const Frame& f, const Rgba& color, float size) const {
+            const double middle = 0.5 * (from + to);
+            if (span) {
+                if (upright) f.sector(from, to, f.y.lo, f.y.hi, color.faded(0.15f * style.opacity));
+                else f.sector(f.x.lo, f.x.hi, from, to, color.faded(0.15f * style.opacity));
+            } else if (upright && f.shows(from, f.y.lo)) {
+                f.pen.stroke({f.round.center, f.at(from, f.y.hi)}, style.width, color.faded(style.opacity), style.dash);
+            } else if (!upright && from <= f.y.hi) {
+                f.pen.stroke(f.ring(from, f.x.lo, f.x.hi), style.width, color.faded(style.opacity), style.dash);
+            }
+            if (label_.empty()) return;
+            // On the inside of the ring, a little off the first spoke; or beside the bearing.
+            const double x = upright ? middle : f.whole() ? f.x.lo + 0.375 * (f.x.hi - f.x.lo) : 0.5 * (f.x.lo + f.x.hi);
+            if (!f.shows(x, f.y.lo)) return;
+            const Vector2 p = upright ? f.at(x, f.y.hi) * 0.72f + f.round.center * 0.28f : f.round.center + f.round.out(x) * std::max(0.f, f.out(std::max(from, to)) - size * 0.9f);
+            const float w = f.pen.textWidth(label_, size);
+            Rgba ground = f.theme.background;
+            ground.a = std::min(ground.a, 0.6f);
+            f.pen.box({p.x - 0.5f * w - 3.f, p.y - size * 0.65f, w + 6.f, size * 1.3f}, ground, {3, 3, 3, 3});
+            f.pen.text(label_, p.x, p.y + size * 0.35f, size, f.theme.text.mix(f.theme.muted, 0.4f), Align::Center);
+        }
+
         void draw(const Frame& f) const override {
             const Rgba color = color_.valueOr(f.theme.muted);
             const float size = f.theme.fontSize * 0.92f;
             const Rgba ink = f.theme.muted;
+            if (f.polar) {
+                drawRound(f, color, size);
+                return;
+            }
             const Scale& along = upright ? f.x : f.y;
             const float a = along(from), b = along(to);
             if (span) {
@@ -1392,7 +1668,7 @@ namespace {
         [[nodiscard]] std::vector<LegendKey> keys(const Frame&) const override { return {}; }
     };
 
-    class NoteMark: public Made<Mark> {
+    class NoteMark: public Made<Drawing> {
 
     public:
         double x, y;
@@ -1401,6 +1677,13 @@ namespace {
         NoteMark(double x, double y, std::string text, NoteStyle s): x(x), y(y), style(std::move(s)) {
             label_ = std::move(text);
             color_ = style.color;
+        }
+
+        void set(std::vector<Each> n) override {
+            need(n.size() == 2 && n[0].size() == 1 && n[1].size() == 1, "a note is at one x and one y; setLabel() changes its text");
+            x = n[0][0];
+            y = n[1][0];
+            ++version_;
         }
 
         [[nodiscard]] int layer() const override { return 6; }
@@ -1450,17 +1733,6 @@ namespace {
 
 // ---- Axes: what makes them ------------------------------------------------------------------
 
-namespace {
-
-    template<class T>
-    std::shared_ptr<T> put(AxesState& axes, std::shared_ptr<T> mark) {
-        axes.marks.push_back(mark);
-        ++axes.version;
-        return mark;
-    }
-
-}// namespace
-
 SeriesPtr Axes::line(LineStyle style) {
     auto mark = std::make_shared<LineMark>(std::move(style));
     mark->keep(state_->window);
@@ -1469,16 +1741,14 @@ SeriesPtr Axes::line(LineStyle style) {
 
 SeriesPtr Axes::line(Values xs, Values ys, LineStyle style) {
     auto mark = std::make_shared<LineMark>(std::move(style));
-    mark->set(std::move(xs), std::move(ys));
+    mark->begin(std::move(xs), std::move(ys));
     mark->keep(state_->window);
     return put(*state_, mark);
 }
 
 SeriesPtr Axes::line(Values ys, LineStyle style) {
-    auto mark = std::make_shared<LineMark>(std::move(style));
-    mark->set(std::move(ys));
-    mark->keep(state_->window);
-    return put(*state_, mark);
+    auto xs = counted(ys.size());
+    return line(std::move(xs), std::move(ys), std::move(style));
 }
 
 SeriesPtr Axes::function(const std::function<double(double)>& f, Range x, LineStyle style) {
@@ -1493,64 +1763,58 @@ SeriesPtr Axes::scatter(ScatterStyle style) {
 }
 
 SeriesPtr Axes::scatter(Values xs, Values ys, ScatterStyle style) {
-    need(style.sizes.empty() || style.sizes.size() == xs.size(), "as many sizes as points");
-    need(style.values.empty() || style.values.size() == xs.size(), "as many values as points");
     auto mark = std::make_shared<ScatterMark>(std::move(style));
-    mark->set(std::move(xs), std::move(ys));
+    mark->begin(std::move(xs), std::move(ys));
+    mark->keep(state_->window);
     return put(*state_, mark);
 }
 
 SeriesPtr Axes::stem(Values xs, Values ys, LineStyle style) {
     auto mark = std::make_shared<LineMark>(std::move(style), true);
-    mark->set(std::move(xs), std::move(ys));
+    mark->begin(std::move(xs), std::move(ys));
     return put(*state_, mark);
 }
 
 SeriesPtr Axes::errorBars(Values xs, Values ys, Values errors, ErrorStyle style) {
     need(errors.size() == xs.size(), "as many errors as points");
-    auto mark = std::make_shared<ErrorMark>(std::move(errors), std::move(style));
-    mark->set(std::move(xs), std::move(ys));
-    return put(*state_, mark);
+    return put(*state_, std::make_shared<ErrorMark>(std::move(xs), std::move(ys), std::move(errors), std::move(style)));
 }
 
-MarkPtr Axes::band(Values xs, Values low, Values high, BandStyle style) {
-    need(xs.size() == low.size() && xs.size() == high.size(), "a band has as many lows and highs as x");
+DrawingPtr Axes::band(Values xs, Values low, Values high, BandStyle style) {
     return put(*state_, std::make_shared<BandMark>(std::move(xs), std::move(low), std::move(high), std::move(style)));
 }
 
-MarkPtr Axes::stack(Values xs, std::vector<Values> ys, StackStyle style) {
-    need(!ys.empty() && std::all_of(ys.begin(), ys.end(), [&](const Values& v) { return v.size() == xs.size(); }), "each area of a stack has as many y as there are x");
+StackPtr Axes::stack(Values xs, std::vector<Values> ys, StackStyle style) {
     return put(*state_, std::make_shared<StackMark>(std::move(xs), std::move(ys), std::move(style)));
 }
 
 SeriesPtr Axes::bars(std::vector<std::string> names, Values heights, BarStyle style) {
     need(names.size() == heights.size(), countText(names.size()) + " names and " + countText(heights.size()) + " heights");
     auto mark = std::make_shared<BarMark>(std::move(names), std::move(style));
-    mark->set(std::move(heights));
+    auto xs = counted(heights.size());
+    mark->begin(std::move(xs), std::move(heights));
     return put(*state_, mark);
 }
 
 SeriesPtr Axes::bars(Values xs, Values heights, BarStyle style) {
     auto mark = std::make_shared<BarMark>(std::vector<std::string>{}, std::move(style));
-    mark->set(std::move(xs), std::move(heights));
+    mark->begin(std::move(xs), std::move(heights));
     return put(*state_, mark);
 }
 
-MarkPtr Axes::pie(std::vector<std::string> names, Values parts, PieStyle style) {
+DrawingPtr Axes::pie(std::vector<std::string> names, Values parts, PieStyle style) {
     need(names.size() == parts.size(), countText(names.size()) + " names and " + countText(parts.size()) + " parts");
     need(std::none_of(parts.begin(), parts.end(), [](double v) { return v < 0; }), "a part of a whole is not below zero");
     return put(*state_, std::make_shared<PieMark>(std::move(names), std::move(parts), std::move(style)));
 }
 
-MarkPtr Axes::histogram(Values samples, HistogramStyle style) { return put(*state_, std::make_shared<HistogramMark>(samples, std::move(style))); }
+DrawingPtr Axes::histogram(Values samples, HistogramStyle style) { return put(*state_, std::make_shared<HistogramMark>(samples, std::move(style))); }
 
-MarkPtr Axes::box(std::vector<std::string> names, std::vector<Values> groups, SpreadStyle style) {
-    need(names.size() == groups.size(), countText(names.size()) + " names and " + countText(groups.size()) + " groups");
+GroupsPtr Axes::box(std::vector<std::string> names, std::vector<Values> groups, SpreadStyle style) {
     return put(*state_, std::make_shared<SpreadMark>(std::move(names), groups, std::move(style), false));
 }
 
-MarkPtr Axes::violin(std::vector<std::string> names, std::vector<Values> groups, SpreadStyle style) {
-    need(names.size() == groups.size(), countText(names.size()) + " names and " + countText(groups.size()) + " groups");
+GroupsPtr Axes::violin(std::vector<std::string> names, std::vector<Values> groups, SpreadStyle style) {
     return put(*state_, std::make_shared<SpreadMark>(std::move(names), groups, std::move(style), true));
 }
 
@@ -1583,9 +1847,9 @@ SeriesPtr Axes::spectrum(const Values& signal, double rate, LineStyle style) {
     return line(std::move(xs), std::move(ys), std::move(style));
 }
 
-MarkPtr Axes::hline(double y, RuleStyle style) { return put(*state_, std::make_shared<RuleMark>(y, y, false, false, std::move(style))); }
-MarkPtr Axes::vline(double x, RuleStyle style) { return put(*state_, std::make_shared<RuleMark>(x, x, true, false, std::move(style))); }
-MarkPtr Axes::hspan(double low, double high, RuleStyle style) { return put(*state_, std::make_shared<RuleMark>(low, high, false, true, std::move(style))); }
-MarkPtr Axes::vspan(double low, double high, RuleStyle style) { return put(*state_, std::make_shared<RuleMark>(low, high, true, true, std::move(style))); }
-MarkPtr Axes::text(double x, double y, const std::string& text, NoteStyle style) { return put(*state_, std::make_shared<NoteMark>(x, y, text, std::move(style))); }
-MarkPtr Axes::note(double x, double y, const std::string& text, NoteStyle style) { return put(*state_, std::make_shared<NoteMark>(x, y, text, std::move(style))); }
+DrawingPtr Axes::hline(double y, RuleStyle style) { return put(*state_, std::make_shared<RuleMark>(y, y, false, false, std::move(style))); }
+DrawingPtr Axes::vline(double x, RuleStyle style) { return put(*state_, std::make_shared<RuleMark>(x, x, true, false, std::move(style))); }
+DrawingPtr Axes::hspan(double low, double high, RuleStyle style) { return put(*state_, std::make_shared<RuleMark>(low, high, false, true, std::move(style))); }
+DrawingPtr Axes::vspan(double low, double high, RuleStyle style) { return put(*state_, std::make_shared<RuleMark>(low, high, true, true, std::move(style))); }
+DrawingPtr Axes::text(double x, double y, const std::string& text, NoteStyle style) { return put(*state_, std::make_shared<NoteMark>(x, y, text, std::move(style))); }
+DrawingPtr Axes::note(double x, double y, const std::string& text, NoteStyle style) { return put(*state_, std::make_shared<NoteMark>(x, y, text, std::move(style))); }

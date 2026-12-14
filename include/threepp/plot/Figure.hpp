@@ -14,17 +14,22 @@
 //   fig(1, 0).heatmap(field);
 //   fig(1, 1).surface(field);  // three dimensions, with the mouse to turn it
 //
-// Everything that draws returns the mark it made, for data that changes:
+// Everything that draws returns the mark it made, for data that changes. Its set()
+// takes what made it:
 //
 //   auto speed = fig.line({.label = "speed"});
 //   fig.window(10);            // the last ten units of x
 //   speed->add(time, value);   // whenever there is one
+//
+//   auto boat = fig.circle(0, 0, 2);
+//   boat->set({x, y, 2});
 //
 // Figures, axes and marks are handles: a copy is the same figure.
 
 #ifndef THREEPP_PLOT_FIGURE_HPP
 #define THREEPP_PLOT_FIGURE_HPP
 
+#include "threepp/math/Matrix4.hpp"
 #include "threepp/plot/Colormap.hpp"
 #include "threepp/plot/Data.hpp"
 #include "threepp/plot/Theme.hpp"
@@ -209,6 +214,15 @@ namespace threepp::plot {
         double density = 1;// of streamlines
     };
 
+    // Of polygons, circles, ellipses and rectangles.
+    struct ShapeStyle {
+        std::string label{};
+        Ink color{};
+        float opacity = 0.22f;// of what is inside
+        float edge = 1.5f;    // width of the line around it
+        Dash dash = Dash::Solid;
+    };
+
     struct PieStyle {
         std::vector<Ink> colors{};
         float hole = 0.62f;// of the radius; 0 for a pie
@@ -281,6 +295,21 @@ namespace threepp::plot {
         float opacity = 1;
     };
 
+    struct Arrow3Style {
+        std::string label{};
+        Ink color{};
+        std::optional<Colormap> map{};// by length
+        std::optional<Range> range{};
+        double scale = 0;// units of the axes to a unit of the arrow; 0: so that they do not overlap
+        float width = 2.5f;
+    };
+
+    struct FramesStyle {
+        std::vector<std::string> names{};// written at them
+        double size = 0;// how long the axes are, in units of the plot; 0: a tenth of it
+        float width = 3;
+    };
+
     struct FigureState;
     struct AxesState;
     struct Extent;
@@ -315,15 +344,30 @@ namespace threepp::plot {
         size_t version_{1};
     };
 
-    // One that has samples: a line, points, a band, bars.
+    // What goes with each sample besides where it is, for the marks that have a use
+    // for it. They begin as what the style said.
+    struct Beside {
+        Values values{};// its colour along the map: of lines and points
+        Values sizes{}; // of points
+        Values errors{};// of error bars and bars
+        Values low{};   // of error bars: for another length downwards
+        Values from{};  // of bars: where each starts
+    };
+
+    // One that has samples: a line, points, error bars, bars.
     class Series: public Mark {
 
     public:
         // Appends one. A y that is not finite leaves a gap. In axes with a window an
         // x below the last starts the series over.
-        void add(double x, double y);
-        // Replaces them. Throws std::invalid_argument unless there are as many of each.
-        void set(Values xs, Values ys);
+        void add(double x, double y) { append(x, y, {}); }
+        // With its value, in a line or points that are coloured by them.
+        void add(double x, double y, double value) { append(x, y, value); }
+        // Several at once.
+        void add(const Values& xs, const Values& ys, const Values& values = {});
+        // Replaces them. What is left out of `beside` stays as it is. Throws
+        // std::invalid_argument unless there are as many of each.
+        void set(Values xs, Values ys, Beside beside = {});
         // Against 0, 1, 2, ...
         void set(Values ys);
         void clear();
@@ -331,33 +375,134 @@ namespace threepp::plot {
         [[nodiscard]] size_t size() const { return xs_.size() - first_; }
         [[nodiscard]] std::span<const double> xs() const { return std::span(xs_).subspan(first_); }
         [[nodiscard]] std::span<const double> ys() const { return std::span(ys_).subspan(first_); }
+        // Empty if it has none.
+        [[nodiscard]] std::span<const double> values() const { return beside(0); }
 
         // Older samples than this many units of x go; 0: they stay. Axes::window sets it.
         void keep(double window);
 
     protected:
         std::vector<double> xs_, ys_;
-        size_t first_{0};// what is before has been dropped
+        std::array<std::vector<double>, 5> beside_;// as in Beside: empty, or one for each sample
+        size_t first_{0};                          // what is before has been dropped
         double window_{0};
         bool ascending_{true};
+
+        [[nodiscard]] std::span<const double> beside(size_t which) const { return beside_[which].empty() ? std::span<const double>() : std::span(beside_[which]).subspan(first_); }
+        void append(double x, double y, std::optional<double> value);
     };
 
-    // One on a grid: a heat map, contours, a surface.
+    // The same in three dimensions: a path, points.
+    class Series3: public Mark {
+
+    public:
+        void add(double x, double y, double z) { append(x, y, z, {}); }
+        void add(double x, double y, double z, double value) { append(x, y, z, value); }
+        void add(const Values& xs, const Values& ys, const Values& zs, const Values& values = {});
+        // Of `beside`, the values and the sizes.
+        void set(Values xs, Values ys, Values zs, Beside beside = {});
+        void clear();
+
+        [[nodiscard]] size_t size() const { return at_[0].size() - first_; }
+        [[nodiscard]] std::span<const double> xs() const { return std::span(at_[0]).subspan(first_); }
+        [[nodiscard]] std::span<const double> ys() const { return std::span(at_[1]).subspan(first_); }
+        [[nodiscard]] std::span<const double> zs() const { return std::span(at_[2]).subspan(first_); }
+        [[nodiscard]] std::span<const double> values() const { return beside(0); }
+
+        // Only the last so many stay, as a trail behind what moves; 0: all of them.
+        void keep(size_t samples);
+
+    protected:
+        std::array<std::vector<double>, 3> at_;
+        std::array<std::vector<double>, 2> beside_;// values and sizes
+        size_t first_{0}, most_{0};
+
+        [[nodiscard]] std::span<const double> beside(size_t which) const { return beside_[which].empty() ? std::span<const double>() : std::span(beside_[which]).subspan(first_); }
+        void append(double x, double y, double z, std::optional<double> value);
+        void drop();
+    };
+
+    // One on a grid: a heat map, contours, a table, bars in three dimensions.
     class Field: public Mark {
 
     public:
         // Throws std::invalid_argument if a surface has x, y or values of its own, and
         // the grid is of another size than they are.
-        void set(Grid grid);
+        virtual void set(Grid grid);
         [[nodiscard]] const Grid& grid() const { return grid_; }
 
     protected:
         Grid grid_;
     };
 
-    using SeriesPtr = std::shared_ptr<Series>;
-    using FieldPtr = std::shared_ptr<Field>;
+    class Surface: public Field {
+
+    public:
+        // One that is coloured by another quantity keeps it if the new heights are as
+        // many, and is given it anew with setValues().
+        using Field::set;
+        // Of any shape.
+        virtual void set(Grid x, Grid y, Grid z) = 0;
+        virtual void setValues(Grid values) = 0;
+    };
+
+    // One that is made of a few numbers, or lists of them: a band, a histogram, a pie,
+    // arrows, a limit, a note, a circle. set() takes them in the order they were given
+    // to the method that made it, and throws std::invalid_argument if they are others:
+    //
+    //   auto band = fig.band(x, low, high);
+    //   band->set({x, lower, higher});
+    //
+    // Of a shape, what is left out at the end stays as it was: circle->set({x, y}).
+    class Drawing: public Mark {
+
+    public:
+        virtual void set(std::vector<Each> numbers) = 0;
+    };
+
+    // Boxes and violins.
+    class Groups: public Mark {
+
+    public:
+        virtual void set(std::vector<std::string> names, const std::vector<Values>& groups) = 0;
+    };
+
+    class Stack: public Mark {
+
+    public:
+        virtual void set(Values xs, std::vector<Values> ys) = 0;
+    };
+
+    class Picture: public Mark {
+
+    public:
+        // Over the same ranges, whatever its size.
+        virtual void set(const threepp::Image& image) = 0;
+    };
+
+    class Streamlines: public Mark {
+
+    public:
+        virtual void set(Grid u, Grid v) = 0;
+    };
+
+    class Frames: public Mark {
+
+    public:
+        virtual void set(std::vector<Matrix4> poses) = 0;
+    };
+
     using MarkPtr = std::shared_ptr<Mark>;
+    using SeriesPtr = std::shared_ptr<Series>;
+    using Series3Ptr = std::shared_ptr<Series3>;
+    using FieldPtr = std::shared_ptr<Field>;
+    using SurfacePtr = std::shared_ptr<Surface>;
+    using DrawingPtr = std::shared_ptr<Drawing>;
+    using GroupsPtr = std::shared_ptr<Groups>;
+    using StackPtr = std::shared_ptr<Stack>;
+    using PicturePtr = std::shared_ptr<Picture>;
+    using StreamlinesPtr = std::shared_ptr<Streamlines>;
+    using FramesPtr = std::shared_ptr<Frames>;
 
     // ---- Axes ----
 
@@ -382,39 +527,57 @@ namespace threepp::plot {
         // ---- Areas ----
 
         // Between two lines: a tolerance, a confidence interval.
-        MarkPtr band(Values xs, Values low, Values high, BandStyle style = {});
+        DrawingPtr band(Values xs, Values low, Values high, BandStyle style = {});
         // Areas on top of each other; what is below zero goes downwards.
-        MarkPtr stack(Values xs, std::vector<Values> ys, StackStyle style = {});
+        StackPtr stack(Values xs, std::vector<Values> ys, StackStyle style = {});
+
+        // ---- Shapes, in units of the axes: one, or as many as there are numbers.
+        // Angles are in radians, anticlockwise. equal() has them keep their shape. ----
+
+        // A NaN parts one polygon from the next.
+        DrawingPtr polygon(Values xs, Values ys, ShapeStyle style = {});
+        // Turns equal() on.
+        DrawingPtr circle(Each xs, Each ys, Each radii, ShapeStyle style = {});
+        // `a` and `b` are its two radii: along x and y before it is turned.
+        DrawingPtr ellipse(Each xs, Each ys, Each a, Each b, Each angles = 0, ShapeStyle style = {});
+        // Its middle, its length along x and its width along y before it is turned: a
+        // vehicle at its heading.
+        DrawingPtr rectangle(Each xs, Each ys, Each lengths, Each widths, Each angles = 0, ShapeStyle style = {});
+        // How far a position may be off: the ellipse of a covariance, of four numbers
+        // to a point (row by row), that many standard deviations out.
+        DrawingPtr uncertainty(Each xs, Each ys, Values covariances, double deviations = 2, ShapeStyle style = {});
 
         // ---- Bars ----
 
         // Bars, boxes and violins of one name stand at one place, whichever call they are
-        // from and whatever order it has them in.
+        // from and whatever order it has them in. In polar axes bars stand around the
+        // middle: a wind rose.
         SeriesPtr bars(std::vector<std::string> names, Values heights, BarStyle style = {});
         // At the positions xs.
         SeriesPtr bars(Values xs, Values heights, BarStyle style = {});
         // Throws std::invalid_argument if a part is below zero.
-        MarkPtr pie(std::vector<std::string> names, Values parts, PieStyle style = {});
+        DrawingPtr pie(std::vector<std::string> names, Values parts, PieStyle style = {});
 
         // ---- Distributions ----
 
-        MarkPtr histogram(Values samples, HistogramStyle style = {});
-        MarkPtr box(std::vector<std::string> names, std::vector<Values> groups, SpreadStyle style = {});
-        MarkPtr violin(std::vector<std::string> names, std::vector<Values> groups, SpreadStyle style = {});
+        DrawingPtr histogram(Values samples, HistogramStyle style = {});
+        GroupsPtr box(std::vector<std::string> names, std::vector<Values> groups, SpreadStyle style = {});
+        GroupsPtr violin(std::vector<std::string> names, std::vector<Values> groups, SpreadStyle style = {});
         // Where many points are: counts in hexagons.
-        MarkPtr hexbin(Values xs, Values ys, HexbinStyle style = {});
+        DrawingPtr hexbin(Values xs, Values ys, HexbinStyle style = {});
 
         // ---- Fields ----
 
+        // In polar axes x is the angle and y the distance: what a sonar or a radar sees.
         FieldPtr heatmap(Grid grid, FieldStyle style = {});
         FieldPtr contour(Grid grid, ContourStyle style = {});
         // A table as colours: a confusion matrix, correlations. Its first row is at the top.
-        MarkPtr table(std::vector<std::string> rows, std::vector<std::string> cols, const std::vector<std::vector<double>>& cells, TableStyle style = {});
+        FieldPtr table(std::vector<std::string> rows, std::vector<std::string> cols, const std::vector<std::vector<double>>& cells, TableStyle style = {});
         // A picture, over the given ranges or one unit to a pixel, its first row at the top.
-        MarkPtr image(const threepp::Image& image, std::optional<Range> x = {}, std::optional<Range> y = {});
-        MarkPtr arrows(Values xs, Values ys, Values us, Values vs, ArrowStyle style = {});
+        PicturePtr image(const threepp::Image& image, std::optional<Range> x = {}, std::optional<Range> y = {});
+        DrawingPtr arrows(Values xs, Values ys, Values us, Values vs, ArrowStyle style = {});
         // Along the vector field (u, v). Both grids lie over the same ranges.
-        MarkPtr streamlines(Grid u, Grid v, ArrowStyle style = {});
+        StreamlinesPtr streamlines(Grid u, Grid v, ArrowStyle style = {});
 
         // ---- Signals ----
 
@@ -425,21 +588,33 @@ namespace threepp::plot {
 
         // ---- Notes ----
 
-        MarkPtr hline(double y, RuleStyle style = {});
-        MarkPtr vline(double x, RuleStyle style = {});
-        MarkPtr hspan(double low, double high, RuleStyle style = {});
-        MarkPtr vspan(double low, double high, RuleStyle style = {});
-        MarkPtr text(double x, double y, const std::string& text, NoteStyle style = {.dx = 0, .dy = 0, .arrow = false});
+        // In polar axes, a ring and a bearing.
+        DrawingPtr hline(double y, RuleStyle style = {});
+        DrawingPtr vline(double x, RuleStyle style = {});
+        DrawingPtr hspan(double low, double high, RuleStyle style = {});
+        DrawingPtr vspan(double low, double high, RuleStyle style = {});
+        DrawingPtr text(double x, double y, const std::string& text, NoteStyle style = {.dx = 0, .dy = 0, .arrow = false});
         // Text beside a point, with an arrow to it.
-        MarkPtr note(double x, double y, const std::string& text, NoteStyle style = {});
+        DrawingPtr note(double x, double y, const std::string& text, NoteStyle style = {});
 
-        // ---- Three dimensions. Axes that have one of these have only these. ----
+        // ---- Three dimensions. Axes that have one of these have only these: they throw
+        // std::invalid_argument when they are given others. ----
 
-        FieldPtr surface(Grid z, SurfaceStyle style = {});
+        SurfacePtr surface(Grid z, SurfaceStyle style = {});
         // Any shape: the three grids are the x, y and z of its points.
-        FieldPtr surface(const Grid& x, const Grid& y, const Grid& z, SurfaceStyle style = {});
-        MarkPtr scatter3(Values xs, Values ys, Values zs, Scatter3Style style = {});
-        MarkPtr line3(Values xs, Values ys, Values zs, Line3Style style = {});
+        SurfacePtr surface(const Grid& x, const Grid& y, const Grid& z, SurfaceStyle style = {});
+        Series3Ptr scatter3(Values xs, Values ys, Values zs, Scatter3Style style = {});
+        Series3Ptr line3(Values xs, Values ys, Values zs, Line3Style style = {});
+        // With nothing in it yet.
+        Series3Ptr scatter3(Scatter3Style style = {});
+        Series3Ptr line3(Line3Style style = {});
+        // (u, v, w) from each (x, y, z): velocities, forces, normals.
+        DrawingPtr arrows3(Values xs, Values ys, Values zs, Values us, Values vs, Values ws, Arrow3Style style = {});
+        // Coordinate frames: where things are and how they are turned, x in red, y in
+        // green and z in blue.
+        FramesPtr frames(std::vector<Matrix4> poses, FramesStyle style = {});
+        DrawingPtr text3(double x, double y, double z, const std::string& text, NoteStyle style = {.dx = 0, .dy = 0, .arrow = false});
+        DrawingPtr note3(double x, double y, double z, const std::string& text, NoteStyle style = {});
         FieldPtr bars3(Grid heights, Bars3Style style = {});
 
         // ---- The axes themselves ----
@@ -461,12 +636,14 @@ namespace threepp::plot {
         Axes& yLog(bool on = true);
         // x is in seconds since 1970, and the ticks are times and dates (UTC).
         Axes& xTime(bool on = true);
+        Axes& yTime(bool on = true);
         // Shows the last `units` of x, and lets go of what is older.
         Axes& window(double units);
-        // One unit of x as long as one of y.
+        // One unit of x as long as one of y, and of z in three dimensions.
         Axes& equal(bool on = true);
         // x is an angle in radians, y the distance from the middle. With `compass` zero
         // is up and angles go clockwise, in degrees; without, as in mathematics.
+        // xLimits() leaves a sector of it: the fan of a sonar.
         Axes& polar(bool compass = false);
 
         Axes& xTicks(std::vector<std::pair<double, std::string>> ticks);
@@ -477,6 +654,7 @@ namespace threepp::plot {
         Axes& zFormat(const std::string& format);
         Axes& xFormat(std::function<std::string(double)> format);
         Axes& yFormat(std::function<std::string(double)> format);
+        Axes& zFormat(std::function<std::string(double)> format);
 
         Axes& legend(Legend where);
         Axes& grid(bool on);
@@ -485,7 +663,7 @@ namespace threepp::plot {
 
         // Where a plot in three dimensions is seen from, in degrees: round it, and up.
         Axes& view(double azimuth, double elevation, double zoom = 1);
-        // The sides of its box.
+        // The sides of its box, where equal() does not say them.
         Axes& proportions(double x, double y, double z);
 
         void remove(const MarkPtr& mark);

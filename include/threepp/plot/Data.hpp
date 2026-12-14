@@ -63,6 +63,20 @@ namespace threepp::plot {
         std::vector<double> data_;
     };
 
+    // Numbers where one can stand for all of them: circle(xs, ys, 0.5).
+    class Each: public Values {
+
+    public:
+        using Values::Values;
+        Each() = default;
+        Each(Values values): Values(std::move(values)) {}// NOLINT(google-explicit-constructor)
+        template<class T>
+            requires(std::is_arithmetic_v<T>)
+        Each(T value): Values({static_cast<double>(value)}) {}// NOLINT(google-explicit-constructor)
+
+        [[nodiscard]] double operator[](size_t i) const { return data()[size() == 1 ? 0 : i]; }
+    };
+
     // Text that a number is not taken for: line({0, 1, 2}, {0, 1, 4}) is two lists
     // of numbers, and the second not a style.
     struct Label: std::string {

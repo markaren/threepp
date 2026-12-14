@@ -17,8 +17,11 @@ const int   kCloudShadowRes     = 512;
 vec3 cloudSunDir() {
     return (lights.dirCount > 0u) ? normalize(lights.dirLights[0].direction) : normalize(vec3(0.3, 0.85, 0.2));
 }
+// A sun lower than this (the sine, 2.9 degrees) shades as from here: its rays run
+// ever longer in the layer, and the map is taken no flatter.
+const float kCloudShadowLow = 0.05;
 vec2 cloudShadowPlane(vec3 P, vec3 L) {
-    return P.xz + L.xz * ((cloudShellBottom() - P.y) / max(L.y, 0.05));
+    return P.xz + L.xz * ((cloudShellBottom() - P.y) / max(L.y, kCloudShadowLow));
 }
 // Centred on the camera's own place, held to whole texels: a centre that slides
 // between them samples the field somewhere else every frame, and the shadows crawl.

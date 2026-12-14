@@ -2046,6 +2046,9 @@ namespace threepp {
         // Chop normals: builds their resources the first time the mesh asks,
         // resolves st.chopOn and points binding 13 to match (see the definition).
         void syncOceanChop(DisplacedMesh& dm, DisplacedMeshState& st);
+        // Once a frame, before the oceans are synced: the ones it draws, in the scene's order.
+        void shareOceanInputs(const std::vector<std::pair<DisplacedMesh*, DisplacedMeshState*>>& drawn);
+        bool releaseOceanInputs(const DisplacedMeshState& st);             // true when it held one
         void syncOceanCrestFoam(DisplacedMesh& dm, DisplacedMeshState& st);// called by syncOceanChop
         void syncOceanClimate(DisplacedMesh& dm, DisplacedMeshState& st);  // called by syncOceanChop
 

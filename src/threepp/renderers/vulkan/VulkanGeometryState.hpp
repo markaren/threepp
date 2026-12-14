@@ -609,6 +609,8 @@ namespace threepp::vulkan::impl {
         VkDescriptorSet displaceChopDS = VK_NULL_HANDLE;
         uint32_t chopFineIdx = 0;            // the finest enabled cascade (feeds chopMoments)
         bool     chopOn      = false;        // on this frame (resolved by syncOceanChop)
+        bool     drawn       = true;         // in the scene and shown this frame: only such an ocean takes the shade's
+                                             // ocean inputs (VulkanRenderer::Impl::shareOceanInputs)
         // Crest foam (DisplacedMesh::Params::crestFoam): the foam texture over
         // the water's rest coordinates and its pass. Null until the mesh first
         // turns the feature on with the chop normals on (it reads their

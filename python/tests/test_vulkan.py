@@ -487,6 +487,40 @@ def test_a_hidden_sea_goes_on_under_what_floats_in_it(vk_renderer):
 
 
 @pytest.mark.skipif(not hasattr(tp, "Ocean"), reason="Ocean needs the Vulkan build")
+def test_a_sea_is_not_shaded_by_the_one_before_it(vk_renderer):
+    """The shade has one set of sea inputs: they go with the sea that is drawn, though the
+    program still holds the one before it. A plain sea looks the same on its own and after
+    one that a zero wave climate had flattened."""
+    def picture(climate):
+        scene = tp.Scene()
+        scene.background = 0x8090a0
+        sun = tp.DirectionalLight(0xffffff, 2.0)
+        sun.position.set(30, 100, 0)
+        scene.add(sun)
+        ocean = tp.Ocean(size=300.0, resolution=64, wind_speed=8.0, fft_size=128)
+        if climate:
+            ocean.set_wave_climate(np.zeros((8, 8, 4), np.float32), -150.0, -150.0, 300.0, 300.0)
+        scene.add(ocean)
+        cam = tp.PerspectiveCamera(50, W / H, 0.1, 1000)
+        cam.position.set(0, 28, 1)
+        cam.look_at(0, 0, 0)
+        for i in range(20):
+            vk_renderer.sim_time = 30.0 + i / 60
+            vk_renderer.render(scene, cam)
+        return vk_renderer.read_pixels()[..., :3].astype(np.float64).mean(axis=2), ocean
+
+    try:
+        alone, _ = picture(False)
+        flat, held = picture(True)
+        after, _ = picture(False)
+        assert alone.std() > 3.0 * flat.std(), "the zero climate did not flatten the sea"
+        assert after.std() == pytest.approx(alone.std(), rel=0.05), (alone.std(), flat.std(), after.std())
+        assert after.mean() == pytest.approx(alone.mean(), rel=0.05)
+    finally:
+        vk_renderer.sim_time = None
+
+
+@pytest.mark.skipif(not hasattr(tp, "Ocean"), reason="Ocean needs the Vulkan build")
 def test_external_cascade_is_the_drawn_sea(vk_renderer):
     """A cascade supplied by the caller replaces its spectrum and inverse FFT: with one
     sine swell along x and a lower one along z on cascade 0, and the other cascades supplied
@@ -1666,6 +1700,74 @@ def test_half_res_fog_march_lights_the_haze_as_the_full_res_one(vk_renderer):
         r.fog_march_half_res = False
         r.fog_anisotropy = anisotropy
         r.disable_height_fog()
+
+
+def test_fog_glow_is_the_same_at_the_edge_of_a_wide_picture(vk_renderer):
+    """What a lamp gives the fog along one line of sight does not depend on where in the
+    picture that line is: the froxel slices are cut square to the view axis, and the way
+    through one is longer off it."""
+    r = vk_renderer
+    scene = tp.Scene()
+    scene.background = 0x000000
+    lamp = tp.PointLight(0xffffff, 60.0)
+    lamp.position.set(0, 4, -12)
+    scene.add(lamp)
+    half = np.tan(np.radians(50.0)) * W / H              # of the picture's width, at 1 m
+
+    def glow(turn):
+        cam = tp.PerspectiveCamera(100, W / H, 0.1, 1000)
+        cam.look_at(float(np.sin(turn)), 0.0, float(-np.cos(turn)))
+        r.reset_temporal_history()
+        for _ in range(20):
+            r.render(scene, cam)
+        x = int((0.5 - 0.5 * np.tan(turn) / half) * W)   # where the line down -z is
+        img = r.read_pixels()[..., :3].astype(np.float64) / 255.0
+        return float((img[H // 2 - 4:H // 2 + 4, x - 4:x + 4] ** 2.2).mean())
+
+    try:
+        r.set_height_fog(density=0.03, base_y=0.0, falloff=1e6, noise_amount=0.0)
+        middle, edge = glow(0.0), glow(float(np.arctan(0.9 * half)))
+        assert middle > 0.005, "the fog does not glow"
+        assert edge == pytest.approx(middle, rel=0.08), (middle, edge)
+    finally:
+        r.disable_height_fog()
+
+
+def test_a_setting_sun_stays_behind_an_overcast(vk_renderer):
+    """Under a closed cloud deck a wall facing the sun is dark for a sun well up and for one
+    just over the horizon alike."""
+    r = vk_renderer
+
+    def wall(elevation, clouds):
+        scene = tp.Scene()
+        scene.background = 0x000000
+        sun = tp.DirectionalLight(0xffffff, 1.5)
+        sun.position.set(0.0, 1000.0 * np.sin(np.radians(elevation)), 1000.0 * np.cos(np.radians(elevation)))
+        scene.add(sun)
+        mat = tp.MeshStandardMaterial()
+        mat.roughness = 1.0
+        mesh = tp.Mesh(tp.PlaneGeometry(40, 40), mat)
+        mesh.position.y = 10.0
+        scene.add(mesh)
+        cam = tp.PerspectiveCamera(50, W / H, 0.1, 1000)
+        cam.position.set(0, 10, 14)
+        cam.look_at(0, 10, 0)
+        if clouds:
+            r.set_clouds(coverage=1.0, density=2.0, bottom_y=600.0, top_y=1400.0)
+        else:
+            r.disable_clouds()
+        r.reset_temporal_history()
+        for _ in range(8):
+            r.render(scene, cam)
+        return float(r.read_pixels()[H // 2 - 10:H // 2 + 10, W // 2 - 10:W // 2 + 10, :3].mean())
+
+    try:
+        for elevation in (6.0, 2.0, 0.5):
+            clear, overcast = wall(elevation, False), wall(elevation, True)
+            assert clear > 60.0, (elevation, clear)
+            assert overcast < 0.2 * clear, (elevation, clear, overcast)
+    finally:
+        r.disable_clouds()
 
 
 def test_scene_fog_is_air_under_an_explicit_height_fog(vk_renderer):

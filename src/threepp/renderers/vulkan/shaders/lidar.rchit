@@ -133,25 +133,22 @@ void main() {
     const vec3 p1 = vec3(vb.p[i1 * 3 + 0], vb.p[i1 * 3 + 1], vb.p[i1 * 3 + 2]);
     const vec3 p2 = vec3(vb.p[i2 * 3 + 0], vb.p[i2 * 3 + 1], vb.p[i2 * 3 + 2]);
 
-    vec3 nObj = cross(p1 - p0, p2 - p0);
+    const vec3 nObj = cross(p1 - p0, p2 - p0);
     // Degenerate triangles (collinear verts) produce a zero cross. Bail
     // with a no-hit signal — the rgen treats negative distance / negative
     // instanceId as a miss.
-    const float nLen2 = dot(nObj, nObj);
-    if (nLen2 < 1e-20) {
+    if (dot(nObj, nObj) < 1e-20) {
         pl.instanceId = -1;
         pl.distance   = 0.0;
         pl.intensity  = 0.0;
         return;
     }
-    nObj *= inversesqrt(nLen2);
 
-    // Object→world transform for the normal. For uniform-scaled meshes the
-    // upper-3x3 of gl_ObjectToWorldEXT is correct; non-uniform scale would
-    // need the inverse-transpose. Most scene meshes use uniform scale, and
-    // the resulting renormalisation below masks small inaccuracies.
+    // The normal from the edges as they stand in the world, so a mesh stretched
+    // along one axis has the normal of the surface it shows (turning the
+    // object's own by the matrix is right for a uniform scale only).
     const mat3 objToWorld = mat3(gl_ObjectToWorldEXT);
-    vec3 nWorld = normalize(objToWorld * nObj);
+    vec3 nWorld = normalize(cross(objToWorld * (p1 - p0), objToWorld * (p2 - p0)));
 
     // Two-sided: flip the normal so it points toward the incoming ray.
     // sideMode 1 (Back-only) or 2 (Double) lets the sensor see back-faces

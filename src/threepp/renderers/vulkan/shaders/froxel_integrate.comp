@@ -82,6 +82,9 @@ void main() {
     // The column's ray is fixed; only the slice distance moves along it below.
     vec3 rayO, rayD;
     froxelWorldRay(uv, rayO, rayD);
+    // Metres along the ray per metre of view distance: the slices are cut
+    // square to the view axis, so off it the ray is longer in each of them.
+    const float slant = (cam.camAux.x > 0.5) ? 1.0 : length(rayD);
 
     vec3  L = vec3(0.0);
     float T = 1.0;
@@ -93,7 +96,7 @@ void main() {
     float z0 = 0.0;// slice 0 reaches the camera
     for (uint k = 0u; k < kFroxelZ; ++k) {
         const float z1  = froxelDist(float(k + 1u));
-        const float seg = z1 - z0;
+        const float seg = (z1 - z0) * slant;
         const vec3  S   = imageLoad(froxelScatterImage, ivec3(col, k)).rgb;
         // The two heterogeneous terms are evaluated SEPARATELY rather than
         // through mediumExtinction: their sum drives the in-scatter integral
