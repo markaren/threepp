@@ -619,7 +619,8 @@ namespace threepp {
             const size_t vertexCount = static_cast<size_t>(position_->count());
             const auto& pos = position_->array();
 
-            // Weld by quantised position.
+            // Weld what is within weldDistance. The grid's cells are twice that wide,
+            // so the particle a vertex belongs to is in one of at most two per axis.
             std::vector<Vector3> particles;
             vertexToParticle_.resize(vertexCount);
             {
@@ -630,15 +631,27 @@ namespace threepp {
                         return static_cast<size_t>(h);
                     }
                 };
-                std::unordered_map<std::array<std::int64_t, 3>, unsigned int, KeyHash> seen;
-                seen.reserve(vertexCount);
-                const float inv = 1.f / std::max(weldDistance, 1e-12f);
+                std::unordered_map<std::array<std::int64_t, 3>, std::vector<unsigned int>, KeyHash> cells;
+                cells.reserve(vertexCount);
+                const float reach = std::max(weldDistance, 1e-12f);
+                const auto cell = [&](float v) { return static_cast<std::int64_t>(std::floor(static_cast<double>(v) / (2.0 * reach))); };
+                const auto particleNear = [&](const Vector3& p) {
+                    for (auto x = cell(p.x - reach); x <= cell(p.x + reach); ++x)
+                        for (auto y = cell(p.y - reach); y <= cell(p.y + reach); ++y)
+                            for (auto z = cell(p.z - reach); z <= cell(p.z + reach); ++z) {
+                                const auto it = cells.find({x, y, z});
+                                if (it == cells.end()) continue;
+                                for (const unsigned int i : it->second) {
+                                    if (particles[i].distanceTo(p) <= reach) return i;
+                                }
+                            }
+                    const auto i = static_cast<unsigned int>(particles.size());
+                    particles.push_back(p);
+                    cells[{cell(p.x), cell(p.y), cell(p.z)}].push_back(i);
+                    return i;
+                };
                 for (size_t i = 0; i < vertexCount; ++i) {
-                    const Vector3 p{pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]};
-                    const std::array<std::int64_t, 3> k{std::llround(p.x * inv), std::llround(p.y * inv), std::llround(p.z * inv)};
-                    const auto [it, inserted] = seen.emplace(k, static_cast<unsigned int>(particles.size()));
-                    if (inserted) particles.push_back(p);
-                    vertexToParticle_[i] = it->second;
+                    vertexToParticle_[i] = particleNear({pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]});
                 }
             }
 

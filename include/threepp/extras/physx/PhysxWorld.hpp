@@ -75,10 +75,17 @@ namespace threepp {
      * relative to the pair's first actor, not to `self`. `selfIsFirst` says
      * which one `self` was, so a consumer that wants everything oriented
      * relative to its own body can flip accordingly.
+     *
+     * Touches are found and lost per PAIR OF SHAPES, which `selfShape` and
+     * `otherShape` name. A touch can be found again without having been lost:
+     * PhysX starts a pair over when either actor's filter data changes, which
+     * is what another watcher of either actor brings about.
      */
     struct ContactEvent {
         ::physx::PxRigidActor* self = nullptr;
         ::physx::PxRigidActor* other = nullptr;
+        const ::physx::PxShape* selfShape = nullptr;
+        const ::physx::PxShape* otherShape = nullptr;
         const ::physx::PxContactPairPoint* points = nullptr;
         ::physx::PxU32 pointCount = 0;
         bool selfIsFirst = true;
@@ -304,6 +311,8 @@ namespace threepp {
                     ContactEvent ev;
                     ev.self = e.watch;
                     ev.other = isFirst ? a1 : a0;
+                    ev.selfShape = cp.shapes[isFirst ? 0 : 1];
+                    ev.otherShape = cp.shapes[isFirst ? 1 : 0];
                     ev.points = pointBuf_;
                     ev.pointCount = n;
                     ev.selfIsFirst = isFirst;
@@ -1179,6 +1188,20 @@ namespace threepp {
                 }
                 for (const auto& a : associations_) {
                     if (a.obj == o) return a.actor;
+                }
+            }
+            return nullptr;
+        }
+
+        // The object at or above `obj` that this world moves with the actor
+        // findActor gives, or null when that actor is only associate()d.
+        [[nodiscard]] const Object3D* boundObject(const Object3D* obj) const {
+            for (const Object3D* o = obj; o != nullptr; o = o->parent) {
+                for (const auto& b : objBindings_) {
+                    if (b.obj == o) return o;
+                }
+                for (const auto& a : associations_) {
+                    if (a.obj == o) return nullptr;
                 }
             }
             return nullptr;

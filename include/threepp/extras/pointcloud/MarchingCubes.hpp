@@ -20,6 +20,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <stdexcept>
 #include <vector>
 
 namespace threepp {
@@ -32,7 +33,11 @@ namespace threepp {
         float cellSize{1.f};
 
         [[nodiscard]] bool empty() const { return data.empty(); }
+        // Throws std::out_of_range for a node outside the grid.
         [[nodiscard]] float at(int x, int y, int z) const {
+            if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) {
+                throw std::out_of_range("ScalarField::at: no such node");
+            }
             return data[static_cast<std::size_t>(x) + static_cast<std::size_t>(y) * nx +
                         static_cast<std::size_t>(z) * nx * ny];
         }
@@ -430,7 +435,13 @@ namespace threepp {
      * Extract a triangle mesh from a scalar field at `isolevel`. Corners with
      * value > isolevel are treated as inside. Per-vertex normals are the
      * normalised field gradient (pointing from high toward low values), giving
-     * smooth shading. Returns triangle soup (3 positions + 3 normals per tri).
+     * smooth shading. Triangles wind counter-clockwise seen from outside, the
+     * side the normals point to. Returns triangle soup (3 positions + 3 normals
+     * per tri).
+     *
+     * In a field of distances the inside is the LOW side, so both normals and
+     * winding come out facing in. Negate the field and the level for a surface
+     * that faces out.
      */
     [[nodiscard]] inline IsoMesh marchingCubes(const ScalarField& f, float isolevel) {
         IsoMesh out;
@@ -442,7 +453,11 @@ namespace threepp {
         const int nx = f.nx, ny = f.ny, nz = f.nz;
         const float cs = f.cellSize;
 
-        auto value = [&](int x, int y, int z) { return f.at(x, y, z); };
+        // Unchecked: the loops below stay on the grid.
+        auto value = [&](int x, int y, int z) {
+            return f.data[static_cast<std::size_t>(x) + static_cast<std::size_t>(y) * nx +
+                          static_cast<std::size_t>(z) * nx * ny];
+        };
         auto gradient = [&](int x, int y, int z) {
             const int xm = std::max(x - 1, 0), xp = std::min(x + 1, nx - 1);
             const int ym = std::max(y - 1, 0), yp = std::min(y + 1, ny - 1);
@@ -511,14 +526,16 @@ namespace threepp {
                         vnrm[e] = (len > 1e-12f) ? Vector3(-g.x / len, -g.y / len, -g.z / len) : Vector3(0, 1, 0);
                     }
 
+                    // The table winds for a bit set BELOW the isolevel, so its triangles
+                    // are taken the other way round.
                     const auto& tri = triTable[cubeindex];
                     for (int i = 0; tri[i] != -1; i += 3) {
                         out.positions.push_back(vpos[tri[i]]);
-                        out.positions.push_back(vpos[tri[i + 1]]);
                         out.positions.push_back(vpos[tri[i + 2]]);
+                        out.positions.push_back(vpos[tri[i + 1]]);
                         out.normals.push_back(vnrm[tri[i]]);
-                        out.normals.push_back(vnrm[tri[i + 1]]);
                         out.normals.push_back(vnrm[tri[i + 2]]);
+                        out.normals.push_back(vnrm[tri[i + 1]]);
                     }
                 }
             }

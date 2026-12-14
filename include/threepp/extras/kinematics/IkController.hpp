@@ -16,7 +16,7 @@
 //   IkController arm(*robot);
 //   auto& hand = arm.addGoal("fr3_hand_tcp");// starts out as where it is now
 //   arm.addObstacle(ConvexShape::box({.3f, .4f, .2f}), cratePose);
-//   arm.addObstacle(shelf);// a DistanceField: any shape at all
+//   arm.addObstacle(shelf);// a shared_ptr to a DistanceField: any shape at all
 //   ...
 //   hand.target = ...;// where it should be when this step ends
 //   arm.step(dt);

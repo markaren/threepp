@@ -120,6 +120,58 @@ namespace {
     // Vulkan side, so the two backends agree on the boundary too.
     constexpr float kMaxSlant = 1.7320508f;// sqrt(3), at the corner of a 90-degree face
 
+    // ── A beam between pixels ────────────────────────────────────────────────
+    //
+    // A beam meets a face between pixel centres, and the depth of the nearest
+    // one is not the beam's own: on ground seen at 1 degree it is 10 % off at 512
+    // pixels a face. Over a flat surface 1/depth is linear across the image, so
+    // the beam's depth is read off the four centres around it in 1/depth. Those
+    // four have to be on one surface; where they are not, or one of them missed,
+    // the nearest pixel's depth stands.
+
+    // One unit of the 16-bit depth, normalized (see decodeDepthRG).
+    constexpr float kDepthUnit = 1.f / 65025.f;
+
+    // Whether b and c, neighbours in a line of inverse depths a, b, c, d, are on
+    // one surface: they differ by at most 4 units of depth, or the step from b to
+    // c goes on at the same size, to within a quarter of it, on either side. An
+    // edge is a step with none beside it. 0 is a miss or off the face.
+    bool sameSurface(float a, float b, float c, float d) {
+        if (b == 0.f || c == 0.f) return false;
+        const float step = c - b;
+        const float unit = kDepthUnit * b * c;// of depth, in 1/depth here
+        if (std::abs(step) <= 4.f * unit) return true;
+        const float slack = 0.25f * std::abs(step) + 2.f * unit;
+        return (a != 0.f && std::abs(b - a - step) <= slack) ||
+               (d != 0.f && std::abs(d - c - step) <= slack);
+    }
+
+    // The normalized depth at (u, v) of a face, or the nearest pixel's.
+    float depthBetweenPixels(const unsigned char* pixels, int size, float u, float v, float nearest) {
+        if (size < 2) return nearest;
+        const auto inverse = [&](int x, int y) {
+            if (x < 0 || y < 0 || x >= size || y >= size) return 0.f;
+            const float d = sensorscan::decodeDepthRG(pixels + (static_cast<std::size_t>(y) * size + x) * 2);
+            return d > 0.f && d < sensorscan::kMissDepth ? 1.f / d : 0.f;
+        };
+        const float fx = (u + 1.f) * 0.5f * static_cast<float>(size) - 0.5f;
+        const float fy = (v + 1.f) * 0.5f * static_cast<float>(size) - 0.5f;
+        // At the rim there is no centre beyond the beam: the last two carry on.
+        const int x = std::clamp(static_cast<int>(std::floor(fx)), 0, size - 2);
+        const int y = std::clamp(static_cast<int>(std::floor(fy)), 0, size - 2);
+
+        const float q00 = inverse(x, y), q10 = inverse(x + 1, y);
+        const float q01 = inverse(x, y + 1), q11 = inverse(x + 1, y + 1);
+        if (!sameSurface(inverse(x - 1, y), q00, q10, inverse(x + 2, y)) ||
+            !sameSurface(inverse(x - 1, y + 1), q01, q11, inverse(x + 2, y + 1)) ||
+            !sameSurface(inverse(x, y - 1), q00, q01, inverse(x, y + 2)) ||
+            !sameSurface(inverse(x + 1, y - 1), q10, q11, inverse(x + 1, y + 2))) return nearest;
+
+        const float tx = fx - static_cast<float>(x), ty = fy - static_cast<float>(y);
+        const float q = (q00 * (1.f - tx) + q10 * tx) * (1.f - ty) + (q01 * (1.f - tx) + q11 * tx) * ty;
+        return 1.f / q;
+    }
+
 }// namespace
 
 // ---------------------------------------------------------------------------
@@ -400,10 +452,11 @@ void LidarSensor::unprojectBeams(std::vector<LidarReturn>& points) {
 
     for (const auto& b : beams_) {
         const unsigned char* px = facePixels[b.face] + (static_cast<unsigned>(b.pixelY) * faceSize_ + b.pixelX) * 2;
-        const float nd = sensorscan::decodeDepthRG(px);
+        const float nearest = sensorscan::decodeDepthRG(px);
 
-        if (nd >= sensorscan::kMissDepth) continue;
+        if (nearest >= sensorscan::kMissDepth) continue;
 
+        const float nd = depthBetweenPixels(facePixels[b.face], static_cast<int>(faceSize_), b.u, b.v, nearest);
         const float k = std::sqrt(b.u * b.u + b.v * b.v + 1.f);
         float depth, slant;
         if (!shellRange(nd, k, addNoise, depth, slant)) continue;

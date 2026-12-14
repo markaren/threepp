@@ -13,7 +13,10 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <string>
+#include <unordered_map>
+#include <utility>
 
 #include "threepp/utils/Log.hpp"
 using namespace threepp;
@@ -50,22 +53,20 @@ namespace {
                 return nullptr;
             }
 
-            arrayLength += attribute->array().size();
+            arrayLength += attribute->items().count * itemSize.value();
         }
 
+        std::vector<T> array;
+        array.reserve(arrayLength);
 
-        std::vector<T> array(arrayLength);
-        unsigned int offset = 0;
+        for (const auto* attribute : attributes) {
 
-        for (unsigned i = 0; i < attributes.size(); ++i) {
-
-            auto& arr = attributes[i]->array();
-
-            for (unsigned j = 0; j < arr.size(); j++) {
-                array[offset + j] = arr[j];
+            // Item by item: an interleaved attribute shares its array with others.
+            const auto items = attribute->items();
+            for (size_t i = 0; i < items.count; ++i) {
+                const T* item = items.data + i * items.stride;
+                array.insert(array.end(), item, item + itemSize.value());
             }
-
-            offset += arr.size();
         }
 
         return TypedBufferAttribute<T>::create(array, itemSize.value(), normalized.value());
@@ -91,16 +92,100 @@ namespace {
         return true;
     }
 
+    // Dispatch on the first geometry's scalar type; every supported
+    // TypedBufferAttribute instantiation merges, so narrow (glTF-preserved
+    // or compressAttributes) attributes survive a merge un-widened. A
+    // geometry whose matching attribute has a DIFFERENT scalar type fails
+    // the merge (typed<T> returns null → mergeAs yields nullptr).
+    std::unique_ptr<BufferAttribute> mergeAnyType(const std::vector<BufferAttribute*>& attr) {
+        std::unique_ptr<BufferAttribute> out;
+        mergeAs<unsigned int>(attr, out) ||
+                mergeAs<float>(attr, out) ||
+                mergeAs<std::uint16_t>(attr, out) ||
+                mergeAs<std::int16_t>(attr, out) ||
+                mergeAs<std::uint8_t>(attr, out) ||
+                mergeAs<std::int8_t>(attr, out);
+        return out;
+    }
+
+    // How many morph targets a geometry has for each attribute that has any.
+    std::map<std::string, size_t> morphTargetCounts(const BufferGeometry& geometry) {
+        std::map<std::string, size_t> counts;
+        for (const auto& [name, targets] : geometry.getMorphAttributes()) {
+            if (!targets.empty()) counts[name] = targets.size();
+        }
+        return counts;
+    }
+
+    // One attribute of a geometry that is welded, or one of its morph targets:
+    // its values, and those of the vertices kept so far.
+    struct WeldedAttribute {
+
+        const BufferAttribute* source;
+        const TypedBufferAttribute<unsigned int>* uints;// null for every other type
+        // Every non-uint attribute is read through a FloatAttributeView: zero-copy
+        // for float sources, widened (and denormalized) once for narrow ones. The
+        // welded output of a narrow source is therefore float — mergeVertices
+        // trades that compression away rather than failing; re-run
+        // compressAttributes() on the result to get it back.
+        FloatAttributeView floats;
+
+        std::vector<unsigned int> keptUints;
+        std::vector<float> keptFloats;
+
+        explicit WeldedAttribute(const BufferAttribute& attribute)
+            : source(&attribute), uints(dynamic_cast<const TypedBufferAttribute<unsigned int>*>(&attribute)),
+              floats(uints ? nullptr : &attribute) {}
+
+        [[nodiscard]] bool readable() const {
+            return uints || floats;
+        }
+
+        void keep(size_t vertex) {
+            const auto itemSize = static_cast<size_t>(source->itemSize());
+            for (size_t k = 0; k < itemSize; ++k) {
+                if (uints) keptUints.emplace_back(uints->array()[vertex * itemSize + k]);
+                else
+                    keptFloats.emplace_back(floats[vertex * itemSize + k]);
+            }
+        }
+
+        [[nodiscard]] std::unique_ptr<BufferAttribute> result() const {
+            if (uints) return TypedBufferAttribute<unsigned int>::create(keptUints, source->itemSize(), source->normalized());
+            // A widened narrow source was denormalized by the view, so the
+            // output floats are plain values — clear the normalized flag.
+            const bool wasNarrow = source->type() != AttributeType::Float;
+            return TypedBufferAttribute<float>::create(keptFloats, source->itemSize(), !wasNarrow && source->normalized());
+        }
+    };
+
+    // The cell a vertex falls in, one index per component of its attributes.
+    using WeldCell = std::vector<std::int64_t>;
+
+    struct WeldCellHash {
+        size_t operator()(const WeldCell& cell) const {
+            std::uint64_t h = 1469598103934665603ull;
+            for (const auto v : cell) h = (h ^ static_cast<std::uint64_t>(v)) * 1099511628211ull;
+            return static_cast<size_t>(h ^ (h >> 29));
+        }
+    };
+
 }// namespace
 
 std::shared_ptr<BufferGeometry> threepp::mergeBufferGeometries(const std::vector<BufferGeometry*>& geometries, bool useGroups) {
 
     if (geometries.empty()) return nullptr;
 
+    if (std::ranges::find(geometries, nullptr) != geometries.end()) {
+
+        THREEPP_LOG(kLog, Warn) << "mergeBufferGeometries: one of the geometries is null; nothing is merged";
+        return nullptr;
+    }
+
     bool isIndexed = geometries[0]->hasIndex();
 
     auto& attributesUsed = geometries[0]->getAttributes();
-
+    const auto morphTargets = morphTargetCounts(*geometries[0]);
 
     std::unordered_map<std::string, std::vector<BufferAttribute*>> attributes;
 
@@ -148,6 +233,23 @@ std::shared_ptr<BufferGeometry> threepp::mergeBufferGeometries(const std::vector
             return nullptr;
         }
 
+        // the same for the morph targets
+
+        if (morphTargetCounts(*geometry) != morphTargets ||
+            (!morphTargets.empty() && geometry->morphTargetsRelative != geometries[0]->morphTargetsRelative)) {
+
+            THREEPP_LOG(kLog, Warn) << "mergeBufferGeometries: geometry " << i
+                                    << " has other morph targets than the first; nothing is merged";
+            return nullptr;
+        }
+
+        if (isIndexed && !geometry->hasAttribute("position")) {
+
+            THREEPP_LOG(kLog, Warn) << "mergeBufferGeometries: geometry " << i
+                                    << " has no position attribute, so its index cannot be moved past the ones before; nothing is merged";
+            return nullptr;
+        }
+
         if (useGroups) {
 
             unsigned int count = 0;
@@ -156,9 +258,9 @@ std::shared_ptr<BufferGeometry> threepp::mergeBufferGeometries(const std::vector
 
                 count = geometry->getIndex()->count();
 
-            } else if (geometry->getAttribute<float>("position")) {
+            } else if (geometry->hasAttribute("position")) {
 
-                count = geometry->getAttribute<float>("position")->count();
+                count = geometry->getAttribute("position")->count();
 
             } else {
 
@@ -189,7 +291,7 @@ std::shared_ptr<BufferGeometry> threepp::mergeBufferGeometries(const std::vector
                 mergedIndex.emplace_back(index->getX(j) + indexOffset);
             }
 
-            indexOffset += geometry->getAttribute<float>("position")->count();
+            indexOffset += geometry->getAttribute("position")->count();
         }
 
         mergedGeometry->setIndex(mergedIndex);
@@ -199,18 +301,7 @@ std::shared_ptr<BufferGeometry> threepp::mergeBufferGeometries(const std::vector
 
     for (const auto& [name, attr] : attributes) {
 
-        // Dispatch on the first geometry's scalar type; every supported
-        // TypedBufferAttribute instantiation merges, so narrow (glTF-preserved
-        // or compressAttributes) attributes survive a merge un-widened. A
-        // geometry whose matching attribute has a DIFFERENT scalar type fails
-        // the merge (typed<T> returns null → mergeAs yields nullptr).
-        std::unique_ptr<BufferAttribute> mergedAttribute;
-        mergeAs<unsigned int>(attr, mergedAttribute) ||
-                mergeAs<float>(attr, mergedAttribute) ||
-                mergeAs<std::uint16_t>(attr, mergedAttribute) ||
-                mergeAs<std::int16_t>(attr, mergedAttribute) ||
-                mergeAs<std::uint8_t>(attr, mergedAttribute) ||
-                mergeAs<std::int8_t>(attr, mergedAttribute);
+        auto mergedAttribute = mergeAnyType(attr);
 
         if (!mergedAttribute) {
 
@@ -221,6 +312,31 @@ std::shared_ptr<BufferGeometry> threepp::mergeBufferGeometries(const std::vector
 
         mergedGeometry->setAttribute(name, std::move(mergedAttribute));
     }
+
+    // merge morph targets
+
+    for (const auto& [name, count] : morphTargets) {
+
+        auto* mergedTargets = mergedGeometry->getOrCreateMorphAttribute(name);
+
+        for (size_t target = 0; target < count; ++target) {
+
+            std::vector<BufferAttribute*> parts;
+            for (const auto* geometry : geometries) {
+                parts.emplace_back(geometry->getMorphAttributes().at(name)[target].get());
+            }
+
+            std::shared_ptr<BufferAttribute> merged = mergeAnyType(parts);
+            if (!merged) {
+
+                THREEPP_LOG(kLog, Warn) << "mergeBufferGeometries: morph target " << target << " of attribute '" << name
+                                        << "' could not be merged (its type differs between geometries or is not supported); nothing is merged";
+                return nullptr;
+            }
+            mergedTargets->emplace_back(std::move(merged));
+        }
+    }
+    mergedGeometry->morphTargetsRelative = geometries[0]->morphTargetsRelative;
 
     return mergedGeometry;
 }
@@ -252,105 +368,82 @@ std::shared_ptr<BufferGeometry> threepp::mergeVertices(const BufferGeometry& geo
     const unsigned int vertexCount = index ? index->count() : positionAttr->count();
 
     const auto& srcAttributes = geometry.getAttributes();
+    const auto& srcMorphs = geometry.getMorphAttributes();
 
-    std::unordered_map<std::string, std::vector<float>> floatArrays;
-    std::unordered_map<std::string, std::vector<unsigned int>> uintArrays;
-    std::unordered_map<std::string, int> itemSizes;
-    std::unordered_map<std::string, bool> normalizeds;
-
-    // Every non-uint attribute is read through a FloatAttributeView: zero-copy
-    // for float sources, widened (and denormalized) once for narrow ones. The
-    // welded output of a narrow source is therefore float — mergeVertices
-    // trades that compression away rather than failing; re-run
-    // compressAttributes() on the result to get it back.
-    std::unordered_map<std::string, FloatAttributeView> floatViews;
-
-    for (const auto& [name, attr] : srcAttributes) {
-
-        itemSizes[name] = attr->itemSize();
-        normalizeds[name] = attr->normalized();
-
-        if (attr->typed<unsigned int>()) {
-            uintArrays[name] = {};
-        } else {
-            FloatAttributeView view(attr.get());
-            if (!view) {
-                THREEPP_LOG(kLog, Warn) << "mergeVertices: attribute '" << name << "' has an unsupported type; it returns null";
-                return nullptr;
-            }
-            floatViews.emplace(name, std::move(view));
-            floatArrays[name] = {};
-        }
+    std::vector<std::pair<std::string, WeldedAttribute>> attributes;
+    for (const auto& [name, attr] : srcAttributes) attributes.emplace_back(name, WeldedAttribute(*attr));
+    const auto morphsBegin = attributes.size();
+    for (const auto& [name, targets] : srcMorphs) {
+        for (const auto& target : targets) attributes.emplace_back(name, WeldedAttribute(*target));
     }
 
-    const double shiftMultiplier = std::pow(10.0, std::log10(1.0 / static_cast<double>(tolerance)));
+    size_t components = 0;
+    for (const auto& [name, attribute] : attributes) {
 
-    std::unordered_map<std::string, unsigned int> hashToIndex;
+        if (!attribute.readable()) {
+            THREEPP_LOG(kLog, Warn) << "mergeVertices: attribute '" << name << "' has an unsupported type; it returns null";
+            return nullptr;
+        }
+        components += static_cast<size_t>(attribute.source->itemSize());
+    }
+
+    // Two vertices are one when all their values round to the same multiples of
+    // the tolerance. A value within `margin` of where the rounding turns also
+    // counts as the next multiple, so values closer than that are never parted.
+    constexpr double margin = 0.1;
+    constexpr size_t maxTurning = 8;// tried in every combination, so there has to be an end to them
+    const double perCell = 1.0 / static_cast<double>(tolerance);
+
+    std::unordered_map<WeldCell, unsigned int, WeldCellHash> cells;
     std::vector<unsigned int> newIndices;
     newIndices.reserve(vertexCount);
     unsigned int nextIndex = 0;
 
-    std::string hash;
+    WeldCell cell(components), other;
+    std::vector<std::pair<size_t, int>> turning;// which component, and to which side
 
     for (unsigned int i = 0; i < vertexCount; ++i) {
 
         const unsigned int srcIndex = index ? static_cast<unsigned int>(index->getX(i)) : i;
 
-        hash.clear();
+        turning.clear();
+        size_t component = 0;
+        for (const auto& [name, attribute] : attributes) {
 
-        for (const auto& [name, attr] : srcAttributes) {
+            const auto itemSize = static_cast<size_t>(attribute.source->itemSize());
+            for (size_t k = 0; k < itemSize; ++k, ++component) {
 
-            const int itemSize = itemSizes[name];
-
-            if (auto viewIt = floatViews.find(name); viewIt != floatViews.end()) {
-
-                const auto& view = viewIt->second;
-                for (int k = 0; k < itemSize; ++k) {
-                    const double v = static_cast<double>(view[srcIndex * itemSize + k]) * shiftMultiplier;
-                    hash += std::to_string(static_cast<long long>(v));
-                    hash += ',';
+                const size_t at = srcIndex * itemSize + k;
+                if (attribute.uints) {
+                    cell[component] = attribute.uints->array()[at];
+                    continue;
                 }
-
-            } else if (auto uAttr = attr->typed<unsigned int>()) {
-
-                const auto& arr = uAttr->array();
-                for (int k = 0; k < itemSize; ++k) {
-                    hash += std::to_string(arr[srcIndex * itemSize + k]);
-                    hash += ',';
+                const double value = attribute.floats[at] * perCell;
+                const double rounded = std::round(value);
+                cell[component] = std::llround(rounded);
+                if (std::abs(value - rounded) > 0.5 - margin && turning.size() < maxTurning) {
+                    turning.emplace_back(component, value > rounded ? 1 : -1);
                 }
             }
         }
 
-        auto it = hashToIndex.find(hash);
-        if (it != hashToIndex.end()) {
+        auto it = cells.find(cell);
+        for (unsigned int combination = 1; it == cells.end() && combination < 1u << turning.size(); ++combination) {
+            other = cell;
+            for (size_t k = 0; k < turning.size(); ++k) {
+                if (combination >> k & 1u) other[turning[k].first] += turning[k].second;
+            }
+            it = cells.find(other);
+        }
+
+        if (it != cells.end()) {
 
             newIndices.emplace_back(it->second);
 
         } else {
 
-            for (const auto& [name, attr] : srcAttributes) {
-
-                const int itemSize = itemSizes[name];
-
-                if (auto viewIt = floatViews.find(name); viewIt != floatViews.end()) {
-
-                    const auto& view = viewIt->second;
-                    auto& dst = floatArrays[name];
-                    for (int k = 0; k < itemSize; ++k) {
-                        dst.emplace_back(view[srcIndex * itemSize + k]);
-                    }
-
-                } else if (auto uAttr = attr->typed<unsigned int>()) {
-
-                    const auto& src = uAttr->array();
-                    auto& dst = uintArrays[name];
-                    for (int k = 0; k < itemSize; ++k) {
-                        dst.emplace_back(src[srcIndex * itemSize + k]);
-                    }
-                }
-            }
-
-            hashToIndex[hash] = nextIndex;
+            for (auto& [name, attribute] : attributes) attribute.keep(srcIndex);
+            cells.emplace(cell, nextIndex);
             newIndices.emplace_back(nextIndex);
             ++nextIndex;
         }
@@ -358,19 +451,14 @@ std::shared_ptr<BufferGeometry> threepp::mergeVertices(const BufferGeometry& geo
 
     auto result = BufferGeometry::create();
 
-    for (const auto& [name, attr] : srcAttributes) {
+    for (size_t i = 0; i < attributes.size(); ++i) {
 
-        if (floatViews.contains(name)) {
-            // A widened narrow source was denormalized by the view, so the
-            // output floats are plain values — clear the normalized flag.
-            const bool wasNarrow = attr->type() != AttributeType::Float;
-            result->setAttribute(name, TypedBufferAttribute<float>::create(
-                                               floatArrays[name], itemSizes[name],
-                                               wasNarrow ? false : normalizeds[name]));
-        } else if (attr->typed<unsigned int>()) {
-            result->setAttribute(name, TypedBufferAttribute<unsigned int>::create(uintArrays[name], itemSizes[name], normalizeds[name]));
-        }
+        const auto& [name, attribute] = attributes[i];
+        if (i < morphsBegin) result->setAttribute(name, attribute.result());
+        else
+            result->getOrCreateMorphAttribute(name)->emplace_back(attribute.result());
     }
+    result->morphTargetsRelative = geometry.morphTargetsRelative;
 
     result->setIndex(newIndices);
 
@@ -386,14 +474,13 @@ std::shared_ptr<BufferGeometry> threepp::simplifyGeometry(const BufferGeometry& 
     std::shared_ptr<BufferGeometry> geom;
     if (!geometry.getIndex()) {
         geom = mergeVertices(geometry);
-    } else {
-        geom = geometry.clone();
     }
+    if (!geom) geom = geometry.clone();
 
     auto* pos = geom->getAttribute<float>("position");
     auto* uv = geom->getAttribute<float>("uv");
     auto* idx = geom->getIndex();
-    if (!pos || !idx) return geom;
+    if (!pos || !idx || idx->count() == 0) return geom;
 
     const size_t vertexCount = pos->count();
     const size_t indexCount = idx->count();

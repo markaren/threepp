@@ -112,11 +112,16 @@ namespace {
     // The ray as the traversal reads it: origin, direction and a finite inverse
     // direction (a tiny component's inverse is clamped to +-1e30, so an origin
     // lying on a slab plane gives 0 * 1e30 = 0 rather than 0 * inf = NaN).
+    // `axis` is the one it moves along most, after the other two; `shear` and
+    // `scale` turn it into the unit ray along that axis (see hitTriangle).
     struct RayData {
         float o[3];
         float d[3];
         float inv[3];
         bool still[3];// no motion along this axis
+        int axis[3];
+        float shear[2];
+        float scale;
 
         explicit RayData(const Ray& ray) {
             for (int k = 0; k < 3; ++k) {
@@ -126,6 +131,14 @@ namespace {
                 const float i = 1.f / d[k];
                 inv[k] = std::abs(i) > 1e30f ? std::copysign(1e30f, d[k]) : i;
             }
+            int most = std::abs(d[1]) > std::abs(d[0]) ? 1 : 0;
+            if (std::abs(d[2]) > std::abs(d[most])) most = 2;
+            axis[0] = (most + 1) % 3;
+            axis[1] = (most + 2) % 3;
+            axis[2] = most;
+            scale = 1.f / d[most];
+            shear[0] = d[axis[0]] * scale;
+            shear[1] = d[axis[1]] * scale;
         }
 
         // Entry distance (in units of t) into the box, when the ray meets it within [0, tLimit].
@@ -149,7 +162,9 @@ namespace {
                 tFar = std::min(tFar, std::max(t0, t1));
             }
             tEntry = tNear;
-            return tNear <= tFar && tFar >= 0.f && tNear <= tLimit;
+            // The far side is let out by more than the rounding of the three
+            // products, so a ray through a box's corner still meets the box.
+            return tNear <= tFar * 1.000001f && tFar >= 0.f && tNear <= tLimit;
         }
     };
 
@@ -311,9 +326,9 @@ void BVH::buildTree() {
         sorted.emplace_back(t);
         RayTriangle& r = rayTriangles[i];
         for (int k = 0; k < 3; ++k) {
-            r.v0[k] = t.a()[k];
-            r.e1[k] = t.b()[k] - t.a()[k];
-            r.e2[k] = t.c()[k] - t.a()[k];
+            r.a[k] = t.a()[k];
+            r.b[k] = t.b()[k];
+            r.c[k] = t.c()[k];
         }
     }
     triangles = std::move(sorted);
@@ -663,24 +678,26 @@ namespace {
         return std::isfinite(ray.origin.x) && std::isfinite(ray.origin.y) && std::isfinite(ray.origin.z);
     }
 
-    // Moller-Trumbore, both faces; the t along the (unnormalized) direction, or
-    // a negative value on a miss.
+    // Both faces; the t along the (unnormalized) direction, or a negative value on
+    // a miss. Woop, Benthin and Wald, Watertight Ray/Triangle Intersection (2013):
+    // the triangle is sheared so that the ray runs along one axis through the
+    // origin, and the side of each edge the origin is on is worked out from that
+    // edge's two corners alone. Two triangles that share an edge therefore agree
+    // on it to the last bit, and at least one of them is hit.
     template<class RayTriangle>
     float hitTriangle(const RayTriangle& tri, const RayData& ray) {
-        const float* d = ray.d;
-        const float* e1 = tri.e1;
-        const float* e2 = tri.e2;
-        const float p[3] = {d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]};
-        const float det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+        const auto [x, y, z] = ray.axis;
+        const float az = tri.a[z] - ray.o[z], bz = tri.b[z] - ray.o[z], cz = tri.c[z] - ray.o[z];
+        const float ax = tri.a[x] - ray.o[x] - ray.shear[0] * az, ay = tri.a[y] - ray.o[y] - ray.shear[1] * az;
+        const float bx = tri.b[x] - ray.o[x] - ray.shear[0] * bz, by = tri.b[y] - ray.o[y] - ray.shear[1] * bz;
+        const float cx = tri.c[x] - ray.o[x] - ray.shear[0] * cz, cy = tri.c[y] - ray.o[y] - ray.shear[1] * cz;
+        const float u = cx * by - cy * bx;
+        const float v = ax * cy - ay * cx;
+        const float w = bx * ay - by * ax;
+        if ((u < 0.f || v < 0.f || w < 0.f) && (u > 0.f || v > 0.f || w > 0.f)) return -1.f;
+        const float det = u + v + w;
         if (det == 0.f) return -1.f;
-        const float invDet = 1.f / det;
-        const float s[3] = {ray.o[0] - tri.v0[0], ray.o[1] - tri.v0[1], ray.o[2] - tri.v0[2]};
-        const float u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) * invDet;
-        if (u < 0.f || u > 1.f) return -1.f;
-        const float q[3] = {s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]};
-        const float v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) * invDet;
-        if (v < 0.f || u + v > 1.f) return -1.f;
-        return (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * invDet;
+        return (u * az + v * bz + w * cz) * ray.scale / det;
     }
 
 }// namespace
@@ -749,17 +766,17 @@ bool BVH::raycastAny(const Ray& ray, float maxDistance) const {
 
 namespace {
 
-    // The squared distance from `p` to the triangle from v0 along e1 and e2, and the
-    // weights of its three corners at the nearest place (Ericson, Real-Time Collision
-    // Detection, 5.1.5). The weight of a corner that has no part in it is exactly 0.
+    // The squared distance from `p` to the triangle, and the weights of its three
+    // corners at the nearest place (Ericson, Real-Time Collision Detection, 5.1.5).
+    // The weight of a corner that has no part in it is exactly 0.
     template<class RayTriangle>
     float nearestOnTriangle(const RayTriangle& tri, const float (&p)[3], float (&w)[3]) {
         const auto dot = [](const float (&a)[3], const float (&b)[3]) {
             return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         };
-        const auto& ab = tri.e1;
-        const auto& ac = tri.e2;
-        const float ap[3] = {p[0] - tri.v0[0], p[1] - tri.v0[1], p[2] - tri.v0[2]};
+        const float ab[3] = {tri.b[0] - tri.a[0], tri.b[1] - tri.a[1], tri.b[2] - tri.a[2]};
+        const float ac[3] = {tri.c[0] - tri.a[0], tri.c[1] - tri.a[1], tri.c[2] - tri.a[2]};
+        const float ap[3] = {p[0] - tri.a[0], p[1] - tri.a[1], p[2] - tri.a[2]};
         const float bp[3] = {ap[0] - ab[0], ap[1] - ab[1], ap[2] - ab[2]};
         const float cp[3] = {ap[0] - ac[0], ap[1] - ac[1], ap[2] - ac[2]};
 
@@ -795,6 +812,20 @@ namespace {
         if (va <= 0.f && d4 - d3 >= 0.f && d5 - d6 >= 0.f) {
             const float t = (d4 - d3) / ((d4 - d3) + (d5 - d6));
             return at(0.f, 1.f - t, t);
+        }
+        // With its corners in line, to within 1e-5 of its longest edge, the three areas
+        // are rounding and any place on it could come out: take the nearest on its edges.
+        const float bc[3] = {ac[0] - ab[0], ac[1] - ab[1], ac[2] - ab[2]};
+        const float n[3] = {ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]};
+        const float ab2 = dot(ab, ab), ac2 = dot(ac, ac), bc2 = dot(bc, bc);
+        const float longest2 = std::max({ab2, ac2, bc2});
+        if (dot(n, n) <= 1e-10f * longest2 * longest2) {
+            const auto along = [](float d, float length2) { return length2 > 0.f ? std::clamp(d / length2, 0.f, 1.f) : 0.f; };
+            const float t = along(d1, ab2), u = along(d2, ac2), v = along(d4 - d3, bc2);
+            const float onAb = at(1.f - t, t, 0.f), onAc = at(1.f - u, 0.f, u), onBc = at(0.f, 1.f - v, v);
+            if (onAb <= onAc && onAb <= onBc) return at(1.f - t, t, 0.f);
+            if (onAc <= onBc) return at(1.f - u, 0.f, u);
+            return onBc;
         }
         const float s = 1.f / (va + vb + vc);
         return at(va * s, vb * s, vc * s);

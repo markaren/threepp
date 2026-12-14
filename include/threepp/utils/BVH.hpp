@@ -110,6 +110,8 @@ namespace threepp {
                                             float maxDistance = std::numeric_limits<float>::infinity());
 
         // Closest hit within maxDistance, or nullopt. The ray is in the BVH's local space.
+        // A ray that meets an edge or a corner hits: none slips between two triangles
+        // that share it.
         // A ray from a NaN or infinite origin hits nothing, here and in raycastAny.
         // Safe to call from several threads at once.
         [[nodiscard]] std::optional<RayHit> raycast(const Ray& ray, float maxDistance = std::numeric_limits<float>::infinity()) const;
@@ -159,11 +161,11 @@ namespace threepp {
             }
         };
 
-        // What the ray test reads per triangle: a vertex and the two edges from it.
+        // What the ray and nearest-point tests read per triangle: its corners.
         struct RayTriangle {
-            float v0[3];
-            float e1[3];
-            float e2[3];
+            float a[3];
+            float b[3];
+            float c[3];
         };
 
         int maxTrianglesPerNode;

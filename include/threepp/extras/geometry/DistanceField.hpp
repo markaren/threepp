@@ -98,14 +98,15 @@ namespace threepp {
         [[nodiscard]] float distance(const Vector3& point) const;
 
         // The direction in which the distance grows fastest, as steep as it does:
-        // about 1 long, and shorter where two surfaces are equally near.
+        // about 1 long, and shorter where two surfaces are equally near. A point that
+        // is not finite (a scan's missing return) is infinitely far and has none.
         [[nodiscard]] Vector3 gradient(const Vector3& point) const;
 
         [[nodiscard]] bool empty() const { return values_.empty(); }
         [[nodiscard]] Box3 bounds() const;
 
         // The grid itself. marchingCubes() at level d makes the surface d away from
-        // everything.
+        // everything, facing in; of the negated values at -d, facing out.
         [[nodiscard]] const ScalarField& values() const { return values_; }
 
     private:

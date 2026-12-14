@@ -39,6 +39,10 @@ namespace threepp {
                     static_cast<int>(std::floor(p.z * inv))};
         }
 
+        inline bool isFinite(const Vector3& p) {
+            return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+        }
+
     }// namespace detail
 
     /**
@@ -72,8 +76,9 @@ namespace threepp {
         [[nodiscard]] std::size_t size() const { return size_; }
         [[nodiscard]] float voxelSize() const { return voxelSize_; }
 
-        /// Insert a point. Returns true if it was stored (passed cap + spacing).
+        /// Insert a point. Returns true if it was stored (finite, passed cap + spacing).
         bool insert(const Vector3& p) {
+            if (!detail::isFinite(p)) return false;// a scan's missing return
             auto& cell = cells_[detail::voxelHashKey(p, inv_)];
             if (cap_ != 0 && cell.size() >= cap_) return false;
             for (const auto& q : cell) {
@@ -87,8 +92,9 @@ namespace threepp {
 
         /**
          * Nearest stored point to `query` within `maxDist`. Exact for any
-         * `maxDist`: the search visits every voxel the query ball overlaps.
-         * Returns false if no point is within range.
+         * `maxDist`, infinity included: the search visits every voxel the query
+         * ball overlaps, or every occupied one when those are fewer. Returns
+         * false if no point is within range, or the query is not finite.
          *
          * Each visited voxel costs a hash lookup plus a scan of its points, and
          * this is the inner loop of ICP (millions of calls per registration), so
@@ -99,15 +105,36 @@ namespace threepp {
          * full 3x3x3 neighbourhood the earlier version always walked.
          */
         bool nearest(const Vector3& query, float maxDist, Vector3& out) const {
-            if (cells_.empty() || maxDist <= 0.f) return false;
+            if (cells_.empty() || !(maxDist > 0.f) || !detail::isFinite(query)) return false;
+
+            float best = maxDist * maxDist;
+            bool found = false;
+            const auto search = [&](const std::vector<Vector3>& points) {
+                for (const auto& q : points) {
+                    const float ex = q.x - query.x, ey = q.y - query.y, ez = q.z - query.z;
+                    const float d2 = ex * ex + ey * ey + ez * ez;
+                    if (d2 < best) {
+                        best = d2;
+                        out = q;
+                        found = true;
+                    }
+                }
+            };
+
+            const double across = 2.0 * maxDist * inv_ + 1.0;
+            if (across * across * across > static_cast<double>(cells_.size())) {
+                for (const auto& [key, points] : cells_) {
+                    const float sx = axisGap(query.x, key.x), sy = axisGap(query.y, key.y), sz = axisGap(query.z, key.z);
+                    if (sx * sx + sy * sy + sz * sz < best) search(points);
+                }
+                return found;
+            }
 
             const detail::VoxelHashKey lo = detail::voxelHashKey(
                     Vector3(query.x - maxDist, query.y - maxDist, query.z - maxDist), inv_);
             const detail::VoxelHashKey hi = detail::voxelHashKey(
                     Vector3(query.x + maxDist, query.y + maxDist, query.z + maxDist), inv_);
 
-            float best = maxDist * maxDist;
-            bool found = false;
             for (int x = lo.x; x <= hi.x; ++x) {
                 // Distance from the query to this voxel's x-slab (0 when inside).
                 const float sx = axisGap(query.x, x);
@@ -119,16 +146,7 @@ namespace threepp {
                         const float sz = axisGap(query.z, z);
                         if (sx * sx + sy * sy + sz * sz >= best) continue;
                         const auto it = cells_.find({x, y, z});
-                        if (it == cells_.end()) continue;
-                        for (const auto& q : it->second) {
-                            const float ex = q.x - query.x, ey = q.y - query.y, ez = q.z - query.z;
-                            const float d2 = ex * ex + ey * ey + ez * ez;
-                            if (d2 < best) {
-                                best = d2;
-                                out = q;
-                                found = true;
-                            }
-                        }
+                        if (it != cells_.end()) search(it->second);
                     }
                 }
             }
@@ -176,13 +194,15 @@ namespace threepp {
 
     /**
      * Voxel-downsample a point cloud: return one representative point (the first
-     * encountered) per occupied voxel of size `voxelSize`.
+     * encountered) per occupied voxel of size `voxelSize`. Points that are not
+     * finite are left out.
      */
     [[nodiscard]] inline std::vector<Vector3> voxelDownsample(const std::vector<Vector3>& points, float voxelSize) {
         std::unordered_map<detail::VoxelHashKey, Vector3, detail::VoxelHashKeyHash> grid;
         grid.reserve(points.size());
         const float inv = 1.f / voxelSize;
         for (const auto& p : points) {
+            if (!detail::isFinite(p)) continue;
             grid.emplace(detail::voxelHashKey(p, inv), p);
         }
         std::vector<Vector3> out;

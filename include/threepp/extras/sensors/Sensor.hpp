@@ -104,6 +104,12 @@ namespace threepp {
      * where [X] is the measured quantity's unit and dt the seconds since the
      * previous sample. Determinism: given `seed` and the sequence of apply()
      * calls, the produced noise is identical across runs.
+     *
+     * That holds between sensors too: two of a kind with the same seed, the
+     * default one included, give the same noise sample for sample. Give each
+     * its own seed when their noise has to be independent. The channels of ONE
+     * sensor (gyro and accelerometer, force and torque) stay independent even
+     * with equal seeds.
      */
     struct NoiseModel {
         Vector3 whiteNoiseDensity{0.f, 0.f, 0.f};
@@ -125,8 +131,13 @@ namespace threepp {
         explicit GaussianNoise(const NoiseModel& model) { reset(model); }
 
         void reset(const NoiseModel& model) {
+            reset(model, model.seed);
+        }
+
+        // The same, drawing from `seed` instead of the model's own.
+        void reset(const NoiseModel& model, std::uint64_t seed) {
             model_ = model;
-            rng_ = SplitMix64{model.seed};
+            rng_ = SplitMix64{seed};
             bias_.set(0.f, 0.f, 0.f);
         }
 
@@ -158,6 +169,12 @@ namespace threepp {
         SplitMix64 rng_{0};
         Vector3 bias_{0.f, 0.f, 0.f};
     };
+
+    // The seed for a sensor's second noise channel. With the first one's seed it
+    // would draw the same numbers, and the two would carry one noise.
+    [[nodiscard]] inline std::uint64_t secondChannelSeed(const NoiseModel& first, const NoiseModel& second) {
+        return second.seed == first.seed ? second.seed ^ 0xD1B54A32D192ED03ULL : second.seed;
+    }
 
     /**
      * Noise config for a ranging measurement (a LIDAR / depth-camera return).
@@ -342,17 +359,25 @@ namespace threepp {
             // time it is, even on a substep where it does not sample. A pulled
             // sensor (vision) reads this to stamp a scan taken between ticks.
             simTime_ = simTime;
+            // Another world's clock, or one set back: it says nothing about the due time.
+            if (hasLast_ && simTime < lastSampleTime_) resetTiming();
 
             const bool gated = rateHz_ > 0.0;
-            if (gated && hasLast_ && simTime + 1e-9 < nextDue_) return;
+            const double period = gated ? 1.0 / rateHz_ : 0.0;
+            // The clock adds up a timestep rounded to float, so it can come to the due
+            // time a few parts in 1e8 of a period short. That counts as due.
+            const double slack = 1e-6 * period;
+            if (gated && hasLast_ && simTime + slack < nextDue_) return;
 
             const double sampleDt = hasLast_ ? (simTime - lastSampleTime_) : dt;
             sample(sampleDt, simTime);
             lastSampleTime_ = simTime;
 
             if (gated) {
-                const double period = 1.0 / rateHz_;
-                nextDue_ = hasLast_ ? nextDue_ + period : simTime + period;
+                // Sampled on the due time, so count on from the clock: the shortfall
+                // would otherwise add up until it cost a substep.
+                const bool onTime = !hasLast_ || std::abs(simTime - nextDue_) <= slack;
+                nextDue_ = (onTime ? simTime : nextDue_) + period;
                 // If the physics rate is slower than the requested rate we can
                 // never catch up; resync rather than let the due time fall
                 // arbitrarily far behind (which would pin the gate open and, on

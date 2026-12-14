@@ -158,7 +158,7 @@ namespace threepp {
             hasPrevPos_ = false;
             prevPos_ = 0.f;
             posNoiseState_.reset(positionNoise);
-            velNoiseState_.reset(velocityNoise);
+            velNoiseState_.reset(velocityNoise, secondChannelSeed(positionNoise, velocityNoise));
             ring_.clear();
             resetTiming();
         }

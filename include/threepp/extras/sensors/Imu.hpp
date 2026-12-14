@@ -28,10 +28,13 @@
 // alpha are 0 rather than an impulse spike from an undefined difference.
 //
 // Frames: gyro and accel are expressed in the attachment node's world frame.
-// The body->sensor offset is captured once at registration from the node's then
-// world pose vs the actor pose, so sampling does not depend on the visual
-// binding having been synced yet this substep (it hasn't — sensors sample
-// mid-step, the visuals sync at step() end).
+// The body->sensor offset is captured once at registration, so sampling does not
+// depend on the visual binding having been synced yet this substep (it hasn't —
+// sensors sample mid-step, the visuals sync at step() end). It is the node's pose
+// relative to the object the world moves with the body, both as the scene shows
+// them, which can be a substep late; registering during a run therefore gives
+// the same offset as before it. A node that follows the body by other means
+// (PhysxWorld::associate) is taken relative to the actor itself.
 
 #ifndef THREEPP_SENSORS_IMU_HPP
 #define THREEPP_SENSORS_IMU_HPP
@@ -138,18 +141,20 @@ namespace threepp {
             // + CoM); a static collider is not — treat it as a body at rest.
             body_ = actor_->is<PxRigidBody>();
 
-            // Capture the constant body->sensor rigid offset from the node's world
-            // pose at registration (consistent with the actor pose before stepping).
+            const auto poseOf = [](const Object3D& object) {
+                Vector3 p, s;
+                Quaternion q;
+                object.matrixWorld->decompose(p, q, s);
+                return PxTransform(PxVec3(p.x, p.y, p.z),
+                                   PxQuat(static_cast<float>(q.x), static_cast<float>(q.y),
+                                          static_cast<float>(q.z), static_cast<float>(q.w)));
+            };
             node()->updateWorldMatrix(true, false);
-            Vector3 sp, ss;
-            Quaternion sq;
-            node()->matrixWorld->decompose(sp, sq, ss);
-            const PxTransform bodyPose = actor_->getGlobalPose();
-            const PxQuat qSensorWorld(static_cast<float>(sq.x), static_cast<float>(sq.y),
-                                      static_cast<float>(sq.z), static_cast<float>(sq.w));
-            const PxVec3 pSensorWorld(sp.x, sp.y, sp.z);
-            qOffset_ = bodyPose.q.getConjugate() * qSensorWorld;
-            pOffset_ = bodyPose.q.rotateInv(pSensorWorld - bodyPose.p);
+            const Object3D* shown = world.boundObject(node());
+            const PxTransform bodyPose = shown ? poseOf(*shown) : actor_->getGlobalPose();
+            const PxTransform offset = bodyPose.transformInv(poseOf(*node()));
+            qOffset_ = offset.q;
+            pOffset_ = offset.p;
 
             reset();
         }
@@ -183,7 +188,7 @@ namespace threepp {
             prevLinVel_ = ::physx::PxVec3(0.f);
             prevAngVel_ = ::physx::PxVec3(0.f);
             gyroNoiseState_.reset(gyroNoise);
-            accelNoiseState_.reset(accelNoise);
+            accelNoiseState_.reset(accelNoise, secondChannelSeed(gyroNoise, accelNoise));
             ring_.clear();
             resetTiming();
         }

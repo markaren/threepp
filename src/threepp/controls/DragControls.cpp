@@ -119,9 +119,10 @@ struct DragControls::Impl: public MouseListener {
 
             if (scope->transformGroup == true) {
 
-                // look for the outermost group in the object's upper hierarchy
+                // look for the outermost group in the object's upper hierarchy;
+                // an object in none is dragged itself
 
-                _selected = findGroup(_intersections[0].object);
+                _selected = findGroup(_intersections[0].object, _intersections[0].object);
 
             } else {
 
@@ -137,7 +138,9 @@ struct DragControls::Impl: public MouseListener {
 
                 if (scope->mode == Mode::Translate) {
 
-                    _inverseMatrix.copy(*_selected->parent->matrixWorld).invert();
+                    if (_selected->parent) _inverseMatrix.copy(*_selected->parent->matrixWorld).invert();
+                    else
+                        _inverseMatrix.identity();
                     _offset.copy(_intersection).sub(_worldPosition.setFromMatrixPosition(*_selected->matrixWorld));
 
                 } else {
@@ -169,12 +172,13 @@ struct DragControls::Impl: public MouseListener {
     void updatePointer(Vector2 pos) {
 
         const auto rect = eventSource->size();
+        if (rect.width() <= 0 || rect.height() <= 0) return;// a minimised window
 
         _pointer.x = (pos.x / static_cast<float>(rect.width())) * 2 - 1;
         _pointer.y = -(pos.y / static_cast<float>(rect.height())) * 2 + 1;
     }
 
-    Object3D* findGroup(Object3D* obj, Object3D* group = nullptr) {
+    Object3D* findGroup(Object3D* obj, Object3D* group) {
 
         if (obj->is<Group>()) group = obj;
 
