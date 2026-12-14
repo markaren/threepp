@@ -772,6 +772,24 @@ vec3 giSunLeg(vec3 P, inout vec3 L) { return murkSunLeg(P, L); }
 // setUnderwaterAmbientFalloff at 0 (the default), no murk, or P at or above
 // the surface.
 vec3 murkAmbient(vec3 amb, vec3 P, vec3 dir);
+// Whether there is a murk at all, and what a ray down into it saturates to.
+bool murkLive();
+vec3 applyMurkSky(vec3 dir);
+// The murk is only the WATER BODY once it is dense enough to BE water. Below
+// this the scene is using setUnderwaterMurk as a haze/absorption stand-in, and
+// the one-medium branch (the `else if` in shadeWater's transmission, below)
+// would then paint the whole column with a near-transparent medium's in-scatter:
+// applyMurkSky is the t→∞ limit, so a σ_t of 0.0004 /m still returns
+// murkColor·fogLight at full strength and the water goes milk-grey from above.
+// 0.01 /m is an extinction length of 100 m — 600 m of visibility at the 6
+// optical depths the branch budgets. No sea is that clear: the clearest open
+// ocean (Jerlov I) runs ~0.03-0.04 /m and coastal water an order more, while
+// 0.01 and below is the range a demo picks when it wants a faint tint over a
+// kilometre, i.e. haze. A scene under the threshold keeps the material's own
+// Beer-Lambert body from above, which is what it was tuned against; from BELOW
+// nothing changes, because that branch and every other murk path are still on
+// murkLive() alone.
+const float kMurkIsWater = 0.01;
 
 #include "pcg_rng.glsl"
 #include "dielectric_media.glsl"// Media: the dielectrics a glass trace is inside (deferred_shade_40, _50)
