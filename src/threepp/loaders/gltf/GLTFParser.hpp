@@ -9,6 +9,7 @@
 #define THREEPP_GLTFPARSER_HPP
 
 #include "threepp/loaders/GLTFLoader.hpp"
+#include "threepp/loaders/UriText.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -58,33 +59,7 @@ namespace threepp::gltf {
     using json = nlohmann::json;
     namespace fs = std::filesystem;
 
-    // Percent-decode a glTF URI (RFC 3986). glTF texture URIs with spaces or
-    // other reserved chars arrive as e.g. "Base%20Color.jpg"; we must decode
-    // before using them as filesystem paths. Data URIs are handled separately
-    // and must NOT be passed here.
-    inline std::string percentDecode(const std::string& uri) {
-        std::string out;
-        out.reserve(uri.size());
-        auto hex = [](char c) -> int {
-            if (c >= '0' && c <= '9') return c - '0';
-            if (c >= 'a' && c <= 'f') return 10 + c - 'a';
-            if (c >= 'A' && c <= 'F') return 10 + c - 'A';
-            return -1;
-        };
-        for (size_t i = 0; i < uri.size(); ++i) {
-            if (uri[i] == '%' && i + 2 < uri.size()) {
-                int hi = hex(uri[i + 1]);
-                int lo = hex(uri[i + 2]);
-                if (hi >= 0 && lo >= 0) {
-                    out.push_back(static_cast<char>((hi << 4) | lo));
-                    i += 2;
-                    continue;
-                }
-            }
-            out.push_back(uri[i]);
-        }
-        return out;
-    }
+    using detail::percentDecode;
 
     // Read an already-open binary stream into a byte vector in one shot,
     // sizing the buffer from the file length instead of growing it a

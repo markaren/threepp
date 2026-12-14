@@ -1,11 +1,14 @@
 
 #include "threepp/loaders/STLLoader.hpp"
 
+#include "threepp/loaders/NumberText.hpp"
+#include "threepp/utils/Log.hpp"
+
+#include <array>
+#include <cmath>
 #include <cstring>
 #include <fstream>
-#include "threepp/utils/Log.hpp"
-#include <sstream>
-#include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -16,11 +19,25 @@ using namespace threepp;
 
 namespace {
 
+    constexpr bool isSpace(char c) {
+        return c == ' ' || (c >= '\t' && c <= '\r');
+    }
+
+    // The bytes as text, from the first letter on: no byte order mark, no space before it.
+    std::string_view textOf(const std::vector<char>& data) {
+
+        std::string_view text(data.data(), data.size());
+        if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
+        while (!text.empty() && isSpace(text.front())) text.remove_prefix(1);
+        return text;
+    }
+
     // A binary STL has a fixed layout: 80-byte header + uint32 face count + 50 bytes/face
     // (12-byte normal + 3*12-byte vertices + 2-byte attribute). An ASCII STL is text
     // starting with "solid " followed by "facet"/"vertex" keywords. Some binary writers
     // also start the header with "solid", so the size check is the primary discriminator
-    // (matching three.js' STLLoader heuristic).
+    // (matching three.js' STLLoader heuristic), and a file of another size that holds a
+    // zero byte is no text either.
     bool isBinary(const std::vector<char>& data) {
 
         constexpr size_t headerLength = 80;
@@ -39,14 +56,8 @@ namespace {
             return true;
         }
 
-        // Size didn't match: if the file does not begin with "solid", assume binary.
-        static const char solid[] = {'s', 'o', 'l', 'i', 'd'};
-        for (size_t i = 0; i < sizeof(solid); ++i) {
-            if (data[i] != solid[i]) {
-                return true;
-            }
-        }
-        return false;
+        const auto text = textOf(data);
+        return !text.starts_with("solid") || text.find('\0') != std::string_view::npos;
     }
 
     std::shared_ptr<BufferGeometry> parseBinary(const std::vector<char>& data) {
@@ -101,21 +112,33 @@ namespace {
         std::vector<float> vertices;
         std::vector<float> normals;
 
-        std::istringstream stream(std::string(data.begin(), data.end()));
-        std::string token;
+        auto rest = textOf(data);
+        const auto nextToken = [&rest] {
+            while (!rest.empty() && isSpace(rest.front())) rest.remove_prefix(1);
+            size_t end = 0;
+            while (end < rest.size() && !isSpace(rest[end])) ++end;
+            const auto token = rest.substr(0, end);
+            rest.remove_prefix(end);
+            return token;
+        };
+        const auto nextVector = [&nextToken] {
+            std::array<float, 3> v{};
+            for (auto& component : v) detail::parseNumber(nextToken(), component);
+            return v;
+        };
 
-        float nx = 0.f, ny = 0.f, nz = 0.f;
+        std::array<float, 3> normal{};
 
-        while (stream >> token) {
+        for (auto token = nextToken(); !token.empty(); token = nextToken()) {
             if (token == "facet") {
-                std::string keyword;
-                stream >> keyword;// "normal"
-                stream >> nx >> ny >> nz;
+                nextToken();// "normal"
+                normal = nextVector();
+                // Writers give a triangle without an area a normal of nan.
+                if (!std::isfinite(normal[0]) || !std::isfinite(normal[1]) || !std::isfinite(normal[2])) normal = {};
             } else if (token == "vertex") {
-                float x, y, z;
-                stream >> x >> y >> z;
-                vertices.insert(vertices.end(), {x, y, z});
-                normals.insert(normals.end(), {nx, ny, nz});
+                const auto vertex = nextVector();
+                vertices.insert(vertices.end(), vertex.begin(), vertex.end());
+                normals.insert(normals.end(), normal.begin(), normal.end());
             }
         }
 

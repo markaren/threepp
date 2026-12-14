@@ -3,7 +3,10 @@
 
 #include "threepp/loaders/SVGLoader.hpp"
 #include "threepp/math/Box2.hpp"
+#include "threepp/math/MathUtils.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 
 using namespace threepp;
@@ -230,6 +233,61 @@ TEST_CASE("translate with one argument moves along x only") {
     REQUIRE(data.size() == 1);
 
     CHECK(covers(data[0], 10, 0, 11, 1));
+}
+
+TEST_CASE("the transforms of a list may have commas between them and spaces before the (") {
+
+    for (const std::string list : {"translate(100,0) scale(2)", "translate(100,0),scale(2)", "translate (100 , 0) , scale\t(2)"}) {
+        const auto data = parse("<rect width='10' height='10' transform='" + list + "'/>");
+        REQUIRE(data.size() == 1);
+        CHECK(covers(data[0], 100, 0, 120, 20));
+    }
+}
+
+TEST_CASE("an arc is drawn where its transform puts it") {
+
+    struct Case {
+        std::string transform;
+        float a, b, c, d;// as in matrix(a b c d 0 0)
+    };
+    const float cos30 = std::cos(math::PI / 6), sin30 = 0.5f, tan20 = std::tan(math::PI / 9);
+    const std::vector<Case> cases{
+            {"rotate(30)", cos30, sin30, -sin30, cos30},
+            {"scale(-1 1)", -1, 0, 0, 1},
+            {"scale(2 -3)", 2, 0, 0, -3},
+            {"skewX(20)", 1, 0, tan20, 1},
+            {"scale(2 3) rotate(30)", 2 * cos30, 3 * sin30, -2 * sin30, 3 * cos30}};
+
+    for (const std::string arc : {"30 20 0 0 0", "30 20 0 1 0", "30 20 35 0 0", "30 20 35 0 1", "30 20 35 1 0", "30 20 35 1 1", "25 25 35 1 0"}) {
+
+        const std::string path = "d='M10 20A" + arc + " 40 35'/>";
+        const auto plain = parse("<path " + path).at(0).path.subPaths.at(0)->getSpacedPoints(400);
+
+        for (const auto& [transform, a, b, c, d] : cases) {
+
+            // The plain arc's points, each put through the matrix by hand.
+            std::vector<Vector2> expected;
+            for (const auto& p : plain) expected.emplace_back(a * p.x + c * p.y, b * p.x + d * p.y);
+
+            const auto drawn = parse("<path transform='" + transform + "' " + path).at(0).path.subPaths.at(0)->getSpacedPoints(16);
+
+            float worst = std::max(drawn.front().distanceTo(expected.front()), drawn.back().distanceTo(expected.back()));
+            for (const auto& p : drawn) {
+                float nearest = 1e9f;
+                for (const auto& q : expected) nearest = std::min(nearest, p.distanceTo(q));
+                worst = std::max(worst, nearest);
+            }
+            INFO(arc << " under " << transform);
+            CHECK(worst < 0.5f);
+        }
+    }
+}
+
+TEST_CASE("a path at coordinates where a float's step is more than 1 makes its shape") {
+
+    const auto data = parse(R"(<path d="M20000000 0h100v100h-100z"/>)");
+    REQUIRE(data.size() == 1);
+    CHECK(SVGLoader::createShapes(data[0]).size() == 1);
 }
 
 TEST_CASE("closepath returns to the start of its own subpath") {
