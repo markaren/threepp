@@ -34,8 +34,9 @@ namespace threepp::vulkan {
         constexpr VkFormat kAmpFormat   = VK_FORMAT_R32G32B32A32_SFLOAT;
         constexpr VkFormat kWorkFormat  = VK_FORMAT_R32G32_SFLOAT;// what the IFFT's shaders declare
         constexpr VkFormat kSlopeFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-        // The shore's images: its maps and its parcels' last surface, the flood's seeds.
+        // The shore's images: its maps, its parcels' last surface, the flood's seeds.
         constexpr VkFormat kShoreMapFormat  = VK_FORMAT_R16G16B16A16_SFLOAT;
+        constexpr VkFormat kShoreLastFormat = VK_FORMAT_R32G32B32A32_SFLOAT;
         constexpr VkFormat kShoreSeedFormat = VK_FORMAT_R32_UINT;
         // The flood's rounds: k = 32, 16, ..., 1, then 1 again (shore_jfa.comp).
         constexpr int32_t kShoreJfaSteps[7] = {32, 16, 8, 4, 2, 1, 1};
@@ -585,7 +586,7 @@ namespace threepp::vulkan {
             static const char* const kShoreNames[4] = {"ocean.shore.map", "ocean.shore.seedsA", "ocean.shore.seedsB",
                                                        "ocean.shore.lastSurface"};
             for (uint32_t i = 0; i < 4; ++i) {
-                arrayImage(ctx_, (i == 1 || i == 2) ? kShoreSeedFormat : kShoreMapFormat, st->res, kShoreLayers, 1,
+                arrayImage(ctx_, i == 0 ? kShoreMapFormat : i == 3 ? kShoreLastFormat : kShoreSeedFormat, st->res, kShoreLayers, 1,
                            kShoreNames[i], st->shoreImage[i], st->shoreAlloc[i], st->shoreView[i]);
             }
             std::array<VkDescriptorSetLayout, 5> sl{captureDsLayout_, captureDsLayout_, jfaDsLayout_, jfaDsLayout_,

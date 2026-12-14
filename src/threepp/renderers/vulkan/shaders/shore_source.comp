@@ -109,7 +109,9 @@ layout(set = 1, binding = 0) uniform sampler2DArray shoreMap;
 layout(set = 1, binding = 1, rgba16f) uniform image2DArray fieldState;
 layout(set = 1, binding = 2, rg16f)   uniform image2DArray fieldVel;
 // Each parcel's (eta, D) at the last step, a layer a window; .a 1 once written.
-layout(set = 1, binding = 3, rgba16f) uniform image2DArray lastSurface;
+// (Full floats: the water's speed is the difference of two steps over dt, and a
+// half float's half millimetre is half a metre a second at 960 steps.)
+layout(set = 1, binding = 3, rgba32f) uniform image2DArray lastSurface;
 
 // 120 bytes, mirrored by WakeFieldPipeline::ShoreSourcePush.
 layout(push_constant, scalar) uniform Pc {
