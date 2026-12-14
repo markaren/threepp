@@ -34,7 +34,6 @@
 
 #include "threepp/animation/AnimationMixer.hpp"
 #include "threepp/audio/Audio.hpp"
-#include "threepp/audio/WavFile.hpp"
 #include "threepp/canvas/Monitor.hpp"
 #include "threepp/extras/SpriteInteractor.hpp"
 #include "threepp/extras/audio/SynthUtil.hpp"

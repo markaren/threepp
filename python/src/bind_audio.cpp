@@ -1,10 +1,12 @@
-// Audio bindings: AudioListener (3D listener in scene graph), Audio (positional-
-// independent playback), PositionalAudio (spatialized sound as Object3D).
+// Audio bindings: AudioListener (3D listener in scene graph), AudioBuffer (samples
+// in memory), Audio (positional-independent playback), PositionalAudio
+// (spatialized sound as Object3D).
 // No-op when built without audio support (THREEPP_WITH_AUDIO=OFF).
 #include "bindings.hpp"
 
 #ifdef THREEPP_PY_HAS_AUDIO
 
+#include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 
@@ -33,6 +35,22 @@ namespace threepp_py {
                      "seconds, wet the bus output gain [0, 1]. Each sound sets its own share with "
                      "set_reverb_send.");
 
+        // ---- AudioBuffer -----------------------------------------------------
+        py::class_<AudioBuffer, std::shared_ptr<AudioBuffer>>(m, "AudioBuffer",
+                                                              "Sound held in memory, for any number of Audio and PositionalAudio to play.")
+                .def(py::init([](const py::array_t<float, py::array::c_style | py::array::forcecast>& samples, unsigned int sampleRate) {
+                         if (samples.ndim() != 1 && samples.ndim() != 2) {
+                             throw py::value_error("samples must be (frames,) or (frames, channels)");
+                         }
+                         const auto channels = samples.ndim() == 2 ? static_cast<unsigned int>(samples.shape(1)) : 1u;
+                         return AudioBuffer::create(std::vector<float>(samples.data(), samples.data() + samples.size()), sampleRate, channels);
+                     }),
+                     py::arg("samples"), py::arg("sample_rate") = 44100,
+                     "Copies samples in [-1, 1]: (frames,) for one channel, (frames, channels) for more.")
+                .def_property_readonly("sample_rate", &AudioBuffer::sampleRate)
+                .def_property_readonly("channels", &AudioBuffer::channels)
+                .def_property_readonly("duration", &AudioBuffer::duration, "In seconds.");
+
         // ---- Audio -----------------------------------------------------------
         // Non-copyable, non-movable: uses unique_ptr holder (pybind11 default).
         // Must be kept alive as long as it is in use; caller owns it.
@@ -41,8 +59,16 @@ namespace threepp_py {
                          return std::make_unique<Audio>(listener, file);
                      }),
                      py::arg("listener"), py::arg("file"), py::keep_alive<1, 2>())
+                .def(py::init([](AudioListener& listener, const std::shared_ptr<AudioBuffer>& buffer) {
+                         return std::make_unique<Audio>(listener, buffer);
+                     }),
+                     py::arg("listener"), py::arg("buffer"), py::keep_alive<1, 2>())
                 .def_property_readonly("is_playing", &Audio::isPlaying)
                 .def("play", &Audio::play)
+                .def("play_one_shot", &Audio::playOneShot, py::arg("volume") = 1.f, py::arg("rate") = 1.f,
+                     "Play the sound once, from the start, over whatever of it already sounds. Volume and "
+                     "rate are factors on those of set_volume and set_playback_rate. Sixteen can sound at a "
+                     "time; one more takes the place of the oldest.")
                 .def("stop", &Audio::stop)
                 .def("set_volume", &Audio::setVolume, py::arg("volume"))
                 .def("set_playback_rate", &Audio::setPlaybackRate, py::arg("rate"),
@@ -71,9 +97,19 @@ namespace threepp_py {
                          return std::make_shared<PositionalAudio>(listener, file);
                      }),
                      py::arg("listener"), py::arg("file"), py::keep_alive<1, 2>())
+                .def(py::init([](AudioListener& listener, const std::shared_ptr<AudioBuffer>& buffer) {
+                         return std::make_shared<PositionalAudio>(listener, buffer);
+                     }),
+                     py::arg("listener"), py::arg("buffer"), py::keep_alive<1, 2>())
                 // Audio methods
                 .def_property_readonly("is_playing", [](PositionalAudio& self) { return self.isPlaying(); })
                 .def("play", [](PositionalAudio& self) { self.play(); })
+                .def("play_one_shot", [](PositionalAudio& self, float volume, float rate) { self.playOneShot(volume, rate); },
+                     py::arg("volume") = 1.f, py::arg("rate") = 1.f,
+                     "Play the sound once, from the start, over whatever of it already sounds. It is heard "
+                     "from where this object is now until it has rung out, also when the object moves on. "
+                     "Volume and rate are factors on those of set_volume and set_playback_rate. Sixteen can "
+                     "sound at a time; one more takes the place of the oldest.")
                 .def("stop", [](PositionalAudio& self) { self.stop(); })
                 .def("set_volume", [](PositionalAudio& self, float v) { self.setVolume(v); }, py::arg("volume"))
                 .def("set_playback_rate", [](PositionalAudio& self, float r) { self.setPlaybackRate(r); }, py::arg("rate"),

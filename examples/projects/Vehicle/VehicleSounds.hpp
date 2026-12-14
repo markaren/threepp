@@ -4,8 +4,7 @@
 
 // Procedural audio rig for the PhysX vehicle demo. Same approach as the
 // FPS / Ocean examples: every loop and one-shot is synthesised once at
-// startup, written to a temp WAV (the Audio API loads files), then driven
-// each frame from PhysX telemetry:
+// startup and played from memory, driven each frame from PhysX telemetry:
 //   • road    — low rumble ∝ ground speed while any wheel touches.
 //   • wind    — gusty broadband that dominates at highway pace (∝ v²).
 //   • thud    — suspension one-shot on compression-rate spikes (curbs, jumps).
@@ -18,7 +17,6 @@
 // cycles over the loop length; noise/filter states crossfade over the seam.
 
 #include "threepp/audio/Audio.hpp"
-#include "threepp/audio/WavFile.hpp"
 #include "threepp/cameras/Camera.hpp"
 #include "threepp/extras/audio/SynthUtil.hpp"
 #include "threepp/extras/physx/PhysxVehicle.hpp"
@@ -28,10 +26,10 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace threepp::vehiclesound {
@@ -208,33 +206,19 @@ namespace threepp::vehiclesound {
         void init() {
             namespace d = detail;
             try {
-                const auto dir = std::filesystem::temp_directory_path() / "threepp_vehicle_sounds";
-                std::filesystem::create_directories(dir);
-                auto wav = [&](const char* name, const std::vector<float>& s) {
-                    const auto p = dir / name;
-                    threepp::audio::writeWav(p, s);
-                    return p;
-                };
-                const auto roadPath  = wav("road.wav", d::synthRoadLoop());
-                const auto windPath  = wav("wind.wav", d::synthWindLoop());
-                const auto hornPath  = wav("horn.wav", d::synthHornLoop());
-                const auto revPath   = wav("reverse.wav", d::synthReverseLoop());
-                const auto thudPath  = wav("thud.wav", d::synthThud());
-                const auto crashPath = wav("crash.wav", d::synthCrash());
-
                 listener = std::make_unique<AudioListener>();
-                auto loop = [&](std::unique_ptr<Audio>& a, const std::filesystem::path& p) {
-                    a = std::make_unique<Audio>(*listener, p);
+                auto loop = [&](std::unique_ptr<Audio>& a, std::vector<float> samples) {
+                    a = std::make_unique<Audio>(*listener, AudioBuffer::create(std::move(samples)));
                     a->setLooping(true);
                     a->setVolume(0.f);
                     a->play();
                 };
-                loop(road, roadPath);
-                loop(wind, windPath);
-                loop(horn, hornPath);
-                loop(reverseBeep, revPath);
-                thud = std::make_unique<Audio>(*listener, thudPath);
-                crash = std::make_unique<Audio>(*listener, crashPath);
+                loop(road, d::synthRoadLoop());
+                loop(wind, d::synthWindLoop());
+                loop(horn, d::synthHornLoop());
+                loop(reverseBeep, d::synthReverseLoop());
+                thud = std::make_unique<Audio>(*listener, AudioBuffer::create(d::synthThud()));
+                crash = std::make_unique<Audio>(*listener, AudioBuffer::create(d::synthCrash()));
                 ok = true;
             } catch (const std::exception& e) {
                 std::cerr << "[audio] disabled: " << e.what() << "\n";
@@ -302,12 +286,9 @@ namespace threepp::vehiclesound {
                 }
             }
             if (worstJounce > 0.f) {
-                thud->setVolume(std::clamp(worstJounce / 3.f, 0.25f, 1.f) * 0.8f);
                 // Tiny deterministic pitch variation so repeated hits don't machine-gun.
                 thudPitchFlip_ = !thudPitchFlip_;
-                thud->setPlaybackRate(thudPitchFlip_ ? 0.92f : 1.08f);
-                thud->seekToStart();
-                thud->play();
+                thud->playOneShot(std::clamp(worstJounce / 3.f, 0.25f, 1.f) * 0.8f, thudPitchFlip_ ? 0.92f : 1.08f);
             }
 
             // ── Crash: chassis Δv spike well beyond what tires can produce
@@ -321,10 +302,7 @@ namespace threepp::vehiclesound {
             if (haveVel_) {
                 const float jerk = vel.distanceTo(prevVel_) / dt;// m/s²
                 if (jerk > 60.f && crashCooldown_ <= 0.f) {
-                    crash->setVolume(std::clamp(jerk / 300.f, 0.3f, 1.f));
-                    crash->setPlaybackRate(0.9f + 0.2f * (thudPitchFlip_ ? 1.f : 0.f));
-                    crash->seekToStart();
-                    crash->play();
+                    crash->playOneShot(std::clamp(jerk / 300.f, 0.3f, 1.f), 0.9f + 0.2f * (thudPitchFlip_ ? 1.f : 0.f));
                     crashCooldown_ = 0.5f;
                 }
             }

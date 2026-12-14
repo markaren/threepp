@@ -44,6 +44,7 @@
 #include <cmath>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 
@@ -300,11 +301,68 @@ void AudioListener::updateMatrixWorld(bool force) {
 AudioListener::~AudioListener() = default;
 
 
+AudioBuffer::AudioBuffer(std::vector<float> samples, unsigned int sampleRate, unsigned int channels)
+    : samples_(std::move(samples)), sampleRate_(sampleRate), channels_(channels) {
+
+    if (samples_.empty()) throw std::invalid_argument("[AudioBuffer] No samples");
+    if (sampleRate_ == 0 || channels_ == 0) throw std::invalid_argument("[AudioBuffer] The sample rate and the channel count must be above 0");
+    if (samples_.size() % channels_ != 0) throw std::invalid_argument("[AudioBuffer] The number of samples is not a multiple of the channel count");
+}
+
+float AudioBuffer::duration() const {
+
+    return static_cast<float>(samples_.size() / channels_) / static_cast<float>(sampleRate_);
+}
+
+std::shared_ptr<AudioBuffer> AudioBuffer::create(std::vector<float> samples, unsigned int sampleRate, unsigned int channels) {
+
+    return std::shared_ptr<AudioBuffer>(new AudioBuffer(std::move(samples), sampleRate, channels));
+}
+
+
+namespace {
+
+    // One playing of a sound, with a read position of its own. The samples are
+    // shared: those of an AudioBuffer, or what the engine loaded from the file.
+    struct Voice {
+
+        ma_sound sound{};
+        ma_audio_buffer_ref memory{};// not used for a file
+        bool ready{false};
+        float volume{1};
+        unsigned int number{0};// the higher, the later it was started
+
+        Voice() = default;
+        Voice(const Voice&) = delete;
+        Voice& operator=(const Voice&) = delete;
+
+        [[nodiscard]] bool sounds() const {
+
+            return ma_sound_is_playing(&sound) && !ma_sound_at_end(&sound);
+        }
+
+        ~Voice() {
+
+            if (ready) ma_sound_uninit(&sound);
+        }
+    };
+
+}// namespace
+
+
 struct Audio::Impl {
 
-    ma_sound sound_{};
+    static constexpr size_t maxShots = 16;
+
     std::shared_ptr<AudioEngine> shared_;
     ma_engine* engine_;
+
+    std::filesystem::path file_;
+    std::shared_ptr<const AudioBuffer> buffer_;// plays this if set, else the file
+
+    std::unique_ptr<Voice> main_;             // play()
+    std::vector<std::unique_ptr<Voice>> shots_;// playOneShot(), made as they are needed
+    unsigned int started_{0};
 
     ma_lpf_node lpf_{};
     bool lpfActive_{false};
@@ -317,14 +375,118 @@ struct Audio::Impl {
     float occlusionGain_{1};
 
     Impl(AudioListener& ctx, const std::filesystem::path& file)
-        : shared_(ctx.pimpl_->shared), engine_(&shared_->engine) {
-        ma_result result = ma_sound_init_from_file(engine_, file.string().c_str(), MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr, nullptr, &sound_);
-        if (result != MA_SUCCESS) {
-            throw std::runtime_error("[Audio] Failed to load audio file");
-        }
+        : shared_(ctx.pimpl_->shared), engine_(&shared_->engine), file_(file) {
+
+        main_ = createVoice();
+        if (!main_) throw std::runtime_error("[Audio] Failed to load audio file");
     }
 
-    // sound -> [lpf] -> [splitter] -> {endpoint, reverb}. One place for the
+    Impl(AudioListener& ctx, std::shared_ptr<const AudioBuffer> buffer)
+        : shared_(ctx.pimpl_->shared), engine_(&shared_->engine), buffer_(std::move(buffer)) {
+
+        if (!buffer_) throw std::invalid_argument("[Audio] No audio buffer");
+
+        main_ = createVoice();
+        if (!main_) throw std::runtime_error("[Audio] Failed to play from an audio buffer");
+    }
+
+    // Null if miniaudio refuses. The first one is the sound's own voice, and the
+    // later ones of a file are copies of it.
+    std::unique_ptr<Voice> createVoice() {
+
+        auto voice = std::make_unique<Voice>();
+        constexpr ma_uint32 flags = MA_SOUND_FLAG_NO_SPATIALIZATION;
+
+        ma_result result;
+        if (buffer_) {
+
+            const auto& samples = buffer_->samples();
+            result = ma_audio_buffer_ref_init(ma_format_f32, buffer_->channels(), samples.data(), samples.size() / buffer_->channels(), &voice->memory);
+            if (result != MA_SUCCESS) return nullptr;
+
+            // Its init leaves the rate at 0, which plays as the engine's own.
+            voice->memory.sampleRate = buffer_->sampleRate();
+            result = ma_sound_init_from_data_source(engine_, &voice->memory, flags, nullptr, &voice->sound);
+
+        } else if (main_) {
+
+            result = ma_sound_init_copy(engine_, &main_->sound, flags, nullptr, &voice->sound);
+
+        } else {
+
+            result = ma_sound_init_from_file(engine_, file_.string().c_str(), flags, nullptr, nullptr, &voice->sound);
+        }
+        if (result != MA_SUCCESS) return nullptr;
+
+        voice->ready = true;
+
+        return voice;
+    }
+
+    template<class Function>
+    void forEachVoice(Function function) {
+
+        function(*main_);
+        for (auto& shot : shots_) function(*shot);
+    }
+
+    void playOneShot(float volume, float rate) {
+
+        Voice* voice = nullptr;
+        for (auto& shot : shots_) {
+            if (!shot->sounds()) {
+                voice = shot.get();
+                break;
+            }
+        }
+
+        if (!voice && shots_.size() < maxShots) {
+            if (auto created = createVoice()) {
+                ma_node_attach_output_bus(&created->sound, 0, chainHead(), 0);
+                voice = shots_.emplace_back(std::move(created)).get();
+            }
+        }
+
+        if (!voice) {
+            if (shots_.empty()) return;
+            voice = std::min_element(shots_.begin(), shots_.end(), [](const auto& a, const auto& b) { return a->number < b->number; })->get();
+        }
+
+        auto* sound = &voice->sound;
+        const auto* like = &main_->sound;
+
+        ma_sound_stop(sound);
+        ma_sound_seek_to_pcm_frame(sound, 0);
+
+        voice->number = ++started_;
+        voice->volume = volume;
+        ma_sound_set_volume(sound, userVolume_ * occlusionGain_ * volume);
+        ma_sound_set_pitch(sound, ma_sound_get_pitch(like) * rate);
+
+        if (ma_sound_is_spatialization_enabled(like)) {
+
+            const auto position = ma_sound_get_position(like), direction = ma_sound_get_direction(like);
+            ma_sound_set_spatialization_enabled(sound, MA_TRUE);
+            ma_sound_set_position(sound, position.x, position.y, position.z);
+            ma_sound_set_direction(sound, direction.x, direction.y, direction.z);
+            ma_sound_set_attenuation_model(sound, ma_sound_get_attenuation_model(like));
+            ma_sound_set_min_distance(sound, ma_sound_get_min_distance(like));
+            ma_sound_set_max_distance(sound, ma_sound_get_max_distance(like));
+            ma_sound_set_rolloff(sound, ma_sound_get_rolloff(like));
+        }
+
+        ma_sound_start(sound);
+    }
+
+    // Where the voices go in.
+    ma_node* chainHead() {
+
+        if (lpfActive_) return &lpf_;
+        if (splitterActive_) return &splitter_;
+        return ma_engine_get_endpoint(engine_);
+    }
+
+    // voices -> [lpf] -> [splitter] -> {endpoint, reverb}. One place for the
     // four lpf/splitter states, so splicing one never unpicks the other.
     // Spatialization lives inside the sound's own node, so panning and
     // attenuation survive the detour.
@@ -333,12 +495,9 @@ struct Audio::Impl {
         auto* endpoint = ma_engine_get_endpoint(engine_);
         auto* tail = splitterActive_ ? reinterpret_cast<ma_node*>(&splitter_) : endpoint;
 
-        if (lpfActive_) {
-            ma_node_attach_output_bus(&sound_, 0, &lpf_, 0);
-            ma_node_attach_output_bus(&lpf_, 0, tail, 0);
-        } else {
-            ma_node_attach_output_bus(&sound_, 0, tail, 0);
-        }
+        forEachVoice([&](Voice& voice) { ma_node_attach_output_bus(&voice.sound, 0, chainHead(), 0); });
+
+        if (lpfActive_) ma_node_attach_output_bus(&lpf_, 0, tail, 0);
 
         if (splitterActive_) {
             ma_node_attach_output_bus(&splitter_, 0, endpoint, 0);
@@ -373,7 +532,7 @@ struct Audio::Impl {
 
     void applyVolume() {
 
-        ma_sound_set_volume(&sound_, userVolume_ * occlusionGain_);
+        forEachVoice([this](Voice& voice) { ma_sound_set_volume(&voice.sound, userVolume_ * occlusionGain_ * voice.volume); });
     }
 
     void setOcclusion(float occlusion) {
@@ -415,7 +574,9 @@ struct Audio::Impl {
     }
 
     ~Impl() {
-        ma_sound_uninit(&sound_);
+        // ahead of the nodes they feed
+        shots_.clear();
+        main_.reset();
         if (splitterActive_) {
             ma_splitter_node_uninit(&splitter_, nullptr);
         }
@@ -428,21 +589,24 @@ struct Audio::Impl {
 Audio::Audio(AudioListener& ctx, const std::filesystem::path& file)
     : pimpl_(std::make_unique<Impl>(ctx, file)) {}
 
+Audio::Audio(AudioListener& ctx, std::shared_ptr<const AudioBuffer> buffer)
+    : pimpl_(std::make_unique<Impl>(ctx, std::move(buffer))) {}
+
 Audio::~Audio() = default;
 
 void Audio::setLooping(bool flag) {
 
-    ma_sound_set_looping(&pimpl_->sound_, flag);
+    ma_sound_set_looping(&pimpl_->main_->sound, flag);
 }
 
 void Audio::stop() {
 
-    ma_sound_stop(&pimpl_->sound_);
+    pimpl_->forEachVoice([](Voice& voice) { ma_sound_stop(&voice.sound); });
 }
 
 void Audio::seekToStart() {
 
-    ma_sound_seek_to_pcm_frame(&pimpl_->sound_, 0);
+    ma_sound_seek_to_pcm_frame(&pimpl_->main_->sound, 0);
 }
 
 void Audio::togglePlay() {
@@ -467,37 +631,58 @@ void Audio::setReverbSend(float send) {
 
 void Audio::setPlaybackRate(float rate) {
 
-    ma_sound_set_pitch(&pimpl_->sound_, rate);
+    ma_sound_set_pitch(&pimpl_->main_->sound, rate);
 }
 
 void Audio::play() {
 
-    ma_sound_start(&pimpl_->sound_);
+    ma_sound_start(&pimpl_->main_->sound);
+}
+
+void Audio::playOneShot(float volume, float rate) {
+
+    pimpl_->playOneShot(volume, rate);
 }
 
 bool Audio::isPlaying() const {
 
-    return ma_sound_is_playing(&pimpl_->sound_);
+    if (ma_sound_is_playing(&pimpl_->main_->sound)) return true;
+
+    return std::any_of(pimpl_->shots_.begin(), pimpl_->shots_.end(), [](const auto& shot) { return shot->sounds(); });
 }
 
 PositionalAudio::PositionalAudio(AudioListener& ctx, const std::filesystem::path& file): Audio(ctx, file) {
 
-    ma_sound_set_spatialization_enabled(&pimpl_->sound_, true);
+    ma_sound_set_spatialization_enabled(&pimpl_->main_->sound, true);
+}
+
+PositionalAudio::PositionalAudio(AudioListener& ctx, std::shared_ptr<const AudioBuffer> buffer): Audio(ctx, std::move(buffer)) {
+
+    ma_sound_set_spatialization_enabled(&pimpl_->main_->sound, true);
+}
+
+void PositionalAudio::playOneShot(float volume, float rate) {
+
+    // The scene may not have been drawn since this was moved.
+    updateWorldMatrix(true, false);
+    placeSound();
+
+    Audio::playOneShot(volume, rate);
 }
 
 void PositionalAudio::setMinDistance(float distance) {
 
-    ma_sound_set_min_distance(&pimpl_->sound_, distance);
+    ma_sound_set_min_distance(&pimpl_->main_->sound, distance);
 }
 
 void PositionalAudio::setMaxDistance(float distance) {
 
-    ma_sound_set_max_distance(&pimpl_->sound_, distance);
+    ma_sound_set_max_distance(&pimpl_->main_->sound, distance);
 }
 
 void PositionalAudio::setRolloffFactor(float rolloff) {
 
-    ma_sound_set_rolloff(&pimpl_->sound_, rolloff);
+    ma_sound_set_rolloff(&pimpl_->main_->sound, rolloff);
 }
 
 void PositionalAudio::setOcclusion(float occlusion) {
@@ -514,11 +699,16 @@ void PositionalAudio::setDistanceModel(DistanceModel model) {
         case DistanceModel::Linear: m = ma_attenuation_model_linear; break;
         case DistanceModel::Exponential: m = ma_attenuation_model_exponential; break;
     }
-    ma_sound_set_attenuation_model(&pimpl_->sound_, m);
+    ma_sound_set_attenuation_model(&pimpl_->main_->sound, m);
 }
 
 void PositionalAudio::updateMatrixWorld(bool force) {
     Object3D::updateMatrixWorld(force);
+
+    placeSound();
+}
+
+void PositionalAudio::placeSound() {
 
     // Into the file-local scratch, not into this object's own `scale`: writing
     // the decomposed WORLD scale back into the LOCAL one re-multiplies it by
@@ -529,6 +719,6 @@ void PositionalAudio::updateMatrixWorld(bool force) {
 
     _orientation.set(0, 0, -1).applyQuaternion(_quat);
 
-    ma_sound_set_position(&pimpl_->sound_, _pos.x, _pos.y, _pos.z);
-    ma_sound_set_direction(&pimpl_->sound_, _orientation.x, _orientation.y, _orientation.z);
+    ma_sound_set_position(&pimpl_->main_->sound, _pos.x, _pos.y, _pos.z);
+    ma_sound_set_direction(&pimpl_->main_->sound, _orientation.x, _orientation.y, _orientation.z);
 }

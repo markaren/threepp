@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <vector>
 
 
 namespace threepp {
@@ -37,19 +38,54 @@ namespace threepp {
         friend class Audio;
     };
 
+    // Sound held in memory: samples in [-1, 1], interleaved where there is more
+    // than one channel. It never changes once made, so any number of Audio can
+    // play the same one, and they keep it alive.
+    class AudioBuffer {
+
+    public:
+        [[nodiscard]] const std::vector<float>& samples() const { return samples_; }
+        [[nodiscard]] unsigned int sampleRate() const { return sampleRate_; }
+        [[nodiscard]] unsigned int channels() const { return channels_; }
+
+        // in seconds
+        [[nodiscard]] float duration() const;
+
+        // Throws std::invalid_argument for no samples, for a rate or a channel
+        // count of 0, and for a last frame that is not whole.
+        static std::shared_ptr<AudioBuffer> create(std::vector<float> samples, unsigned int sampleRate = 44100, unsigned int channels = 1);
+
+    private:
+        std::vector<float> samples_;
+        unsigned int sampleRate_;
+        unsigned int channels_;
+
+        AudioBuffer(std::vector<float> samples, unsigned int sampleRate, unsigned int channels);
+    };
+
     class Audio {
 
     public:
         Audio(AudioListener& ctx, const std::filesystem::path& file);
+
+        Audio(AudioListener& ctx, std::shared_ptr<const AudioBuffer> buffer);
 
         Audio(Audio&&) = delete;
         Audio& operator=(Audio&&) = delete;
         Audio(const Audio&) = delete;
         Audio& operator=(const Audio&) = delete;
 
+        // Whether any of it is heard, one-shots included.
         [[nodiscard]] bool isPlaying() const;
 
         void play();
+
+        // Plays the sound once, from the start, over whatever of it already
+        // sounds: a shot that does not cut off the tail of the last one. Volume
+        // and rate are factors on those set below. It never loops, and setVolume()
+        // and stop() reach it. Sixteen can sound at a time; one more takes the
+        // place of the oldest.
+        virtual void playOneShot(float volume = 1.f, float rate = 1.f);
 
         void setVolume(float volume);
 
@@ -67,6 +103,7 @@ namespace threepp {
 
         void togglePlay();
 
+        // Stops the one-shots too.
         void stop();
 
         // Rewind the playback cursor to the start. stop()/play() only
@@ -97,6 +134,12 @@ namespace threepp {
 
         PositionalAudio(AudioListener& ctx, const std::filesystem::path& file);
 
+        PositionalAudio(AudioListener& ctx, std::shared_ptr<const AudioBuffer> buffer);
+
+        // Heard from where this object is now, and from there until it has rung
+        // out: the object can move on, and start another one elsewhere.
+        void playOneShot(float volume = 1.f, float rate = 1.f) override;
+
         // World-space distance within which the sound plays at full volume.
         void setMinDistance(float distance);
         // Distance at which attenuation stops increasing (matters for the Linear model).
@@ -112,6 +155,9 @@ namespace threepp {
         void setOcclusion(float occlusion);
 
         void updateMatrixWorld(bool force) override;
+
+    private:
+        void placeSound();
     };
 
 }// namespace threepp

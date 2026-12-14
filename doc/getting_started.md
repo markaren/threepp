@@ -880,8 +880,8 @@ particles; OpenGL draws the sprites of its emitters and marches the smoke and fl
 `Water`, `Reflector`, `ParticleSprites`, `GrassMesh`, `DisplacedMesh`, `extras/effects/FireEffect`
 and `extras/environments/RoomEnvironment`.
 
-**Audio** — `audio/`: `Audio`, `PositionalAudio` and `AudioListener` on miniaudio, and
-`AcousticScene` for ray-traced occlusion and reverb.
+**Audio** — `audio/`: `Audio`, `PositionalAudio` and `AudioListener` on miniaudio, playing a file or
+samples in memory (`AudioBuffer`), and `AcousticScene` for ray-traced occlusion and reverb.
 
 **Tooling**
 - `ui/ui.hpp`: the native user interface, from a panel of sliders to a whole application's screen,
