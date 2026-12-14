@@ -260,6 +260,25 @@ Ticks threepp::plot::logTicks(double lo, double hi, double most) {
     return out;
 }
 
+namespace {
+
+    const char* const kMonths[]{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+
+    std::chrono::year_month_day dateOf(double t) {
+        using namespace std::chrono;
+        return floor<days>(sys_seconds(seconds(static_cast<long long>(std::floor(t)))));
+    }
+    // "14 Dec"
+    std::string shortText(const std::chrono::year_month_day& d) { return std::to_string(static_cast<unsigned>(d.day())) + " " + kMonths[static_cast<unsigned>(d.month()) - 1]; }
+
+}// namespace
+
+std::string threepp::plot::dayText(double t) {
+    if (std::abs(t) > 1.0e11) return formatValue(t);
+    const auto d = dateOf(t);
+    return shortText(d) + " " + std::to_string(static_cast<int>(d.year()));
+}
+
 Ticks threepp::plot::timeTicks(double lo, double hi, double most) {
 
     using namespace std::chrono;
@@ -267,8 +286,7 @@ Ticks threepp::plot::timeTicks(double lo, double hi, double most) {
     const double a = std::min(lo, hi), b = std::max(lo, hi), rough = (b - a) / std::max(1.0, most);
     if (!(b > a) || std::abs(a) > 1.0e11 || std::abs(b) > 1.0e11) return linearTicks(lo, hi, most);
 
-    static const char* months[]{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    const auto date = [](double t) { return year_month_day(floor<days>(sys_seconds(seconds(static_cast<long long>(std::floor(t)))))); };
+    const auto date = dateOf;
     const auto two = [](int v) { return (v < 10 ? "0" : "") + std::to_string(v); };
 
     constexpr double day = 86400;
@@ -293,15 +311,12 @@ Ticks threepp::plot::timeTicks(double lo, double hi, double most) {
             std::string text = two(h) + ":" + two(m);
             if (step < 60) text += ":" + two(s);
             if (step < 1) text += formatNumber(within - total, step).substr(1);
-            if (total == 0 && step >= 60 && i > 0) {
-                const auto d = date(t);
-                text = std::to_string(static_cast<unsigned>(d.day())) + " " + months[static_cast<unsigned>(d.month()) - 1];
-            }
+            if (total == 0 && step >= 60 && !out.ticks.empty()) text = shortText(date(t + 1));
             out.ticks.push_back({t, text});
             if (out.ticks.size() > 200) break;
         }
-        const auto d = date(a);
-        out.context = std::to_string(static_cast<unsigned>(d.day())) + " " + months[static_cast<unsigned>(d.month()) - 1] + " " + std::to_string(static_cast<int>(d.year()));
+        // The day of the first of them, which need not be that of where the axis begins.
+        out.context = dayText(out.ticks.empty() ? a : out.ticks.front().at + 1.0e-3);
         return out;
     }
 
@@ -312,11 +327,17 @@ Ticks threepp::plot::timeTicks(double lo, double hi, double most) {
         out.step = step * day;
         // From one Monday, so that weeks stay where they are when the view moves.
         const double monday = 4 * day;
+        auto year = first.year();
         for (double i = std::ceil((a - monday) / (step * day) - 1.0e-9); monday + i * step * day <= b; ++i) {
             const auto d = date(monday + i * step * day + 1);
-            out.ticks.push_back({monday + i * step * day, std::to_string(static_cast<unsigned>(d.day())) + " " + months[static_cast<unsigned>(d.month()) - 1]});
+            std::string text = shortText(d);
+            // The year under the axis is that of the first of them.
+            if (d.year() != year && !out.ticks.empty()) text += " " + std::to_string(static_cast<int>(d.year()));
+            year = d.year();
+            if (out.ticks.empty()) out.context = std::to_string(static_cast<int>(year));
+            out.ticks.push_back({monday + i * step * day, std::move(text)});
         }
-        out.context = std::to_string(static_cast<int>(first.year()));
+        if (out.ticks.empty()) out.context = std::to_string(static_cast<int>(first.year()));
         return out;
     }
     const double month = 30.4 * day;
@@ -327,7 +348,9 @@ Ticks threepp::plot::timeTicks(double lo, double hi, double most) {
             const double t = stamp(m / 1);
             if (t < a) continue;
             const bool newYear = m.month() == January;
-            out.ticks.push_back({t, newYear ? std::to_string(static_cast<int>(m.year())) : months[static_cast<unsigned>(m.month()) - 1]});
+            // Where the first of them does not say the year, it is under the axis.
+            if (out.ticks.empty() && !newYear) out.context = std::to_string(static_cast<int>(m.year()));
+            out.ticks.push_back({t, newYear ? std::to_string(static_cast<int>(m.year())) : kMonths[static_cast<unsigned>(m.month()) - 1]});
         }
         return out;
     }

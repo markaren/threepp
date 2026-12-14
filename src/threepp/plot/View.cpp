@@ -79,6 +79,10 @@ namespace {
                     out += (a->x.label.empty() ? "x" : a->x.label) + "\t" + (s->label().empty() ? (a->y.label.empty() ? "y" : a->y.label) : s->label()) + "\n";
                     for (size_t i = 0; i < s->size(); ++i) out += number(s->xs()[i]) + "\t" + number(s->ys()[i]) + "\n";
                     out += "\n";
+                } else if (const auto* path = dynamic_cast<const Series3*>(m.get())) {
+                    for (const auto* axis : {&a->x, &a->y, &a->z}) out += (axis->label.empty() ? (axis == &a->x ? "x" : axis == &a->y ? "y" : "z") : axis->label) + (axis == &a->z ? "\n" : "\t");
+                    for (size_t i = 0; i < path->size(); ++i) out += number(path->xs()[i]) + "\t" + number(path->ys()[i]) + "\t" + number(path->zs()[i]) + "\n";
+                    out += "\n";
                 } else if (const auto* f = dynamic_cast<const Field*>(m.get())) {
                     const Grid& g = f->grid();
                     for (int j = 0; j < g.rows; ++j) {
@@ -301,7 +305,7 @@ void View::paint(Painter& painter, const Rect& content) {
             if (a->is3d()) {
                 readSpace(*a, theme, *im.pointer, r);
             } else {
-                const Pick pick{*im.pointer, a->layout.x.invert(im.pointer->x), a->layout.y.invert(im.pointer->y)};
+                const Pick pick = a->pick(*im.pointer);
                 const auto slots = a->slots();
                 for (size_t i = 0; i < a->marks.size(); ++i) {
                     if (a->marks[i]->visible()) drawn(*a->marks[i]).read(a->frame(*pen, theme, i, slots[i]), pick, r);

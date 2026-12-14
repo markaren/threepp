@@ -363,6 +363,85 @@ namespace {
         return fig;
     }
 
+    Figure sonar() {
+        Figure fig({.title = "Polar axes", .width = 1200, .height = 460});
+        // What a sonar with 128 beams sees of a sea bed and a wreck on it.
+        const Grid echo([](double a, double r) {
+            const double bed = 34 - 3 * std::cos(2.5 * a) + 1.5 * std::sin(9 * a), wreck = std::exp(-std::pow((r - bed + 3) / 2.2, 2) - std::pow((a - 0.28) / 0.07, 2));
+            return 0.9 * std::exp(-std::pow((r - bed) / 0.9, 2)) + wreck + 0.35 * std::exp(-std::max(0.0, r - bed) / 4) * (r > bed) + 0.10 * std::abs(gauss());
+        }, {-0.85, 0.85}, {0, 45}, 128, 240);
+        fig.polar(true).xLimits(-0.85, 0.85).yLabel("range [m]").title("Sonar");
+        fig.heatmap(echo, {.map = "ember", .smooth = true, .bar = false});
+        fig.hline(40, {.label = "range gate"});
+
+        auto rose = fig(0, 1);
+        rose.polar(true).title("Wind, share of the time [%]");
+        const std::vector<std::string> from{"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+        rose.bars(from, {3, 4, 2, 5, 8, 11, 6, 3}, {.label = "to 5 m/s", .width = 0.9f});
+        rose.bars(from, {1, 2, 1, 3, 6, 9, 4, 2}, {.label = "to 10", .stacked = true, .width = 0.9f});
+        rose.bars(from, {0, 1, 0, 1, 3, 5, 2, 1}, {.label = "over", .stacked = true, .width = 0.9f});
+
+        auto map = fig(0, 2);
+        map.polar().title("A mode of a drum");
+        map.contour(Grid([](double a, double r) { return std::sin(r * 7) * std::cos(3 * a) * r; }, {0, 2 * pi}, {0, 1}, 91, 40), {.map = "balance", .bar = false});
+        return fig;
+    }
+
+    Figure harbour() {
+        Figure fig({.title = "Through the harbour", .width = 1000, .height = 560});
+        fig.xLabel("east [m]").yLabel("north [m]");
+        fig.polygon({-8, 22, 27, 10, -8}, {20, 22, 31, 36, 33}, {.label = "quay", .color = 0x8a94a6});
+        fig.circle({20, 41, 57}, {1, -5, 15}, {3, 4.5, 2.5}, {.label = "buoys and rocks", .color = "tomato"});
+
+        const auto east = [](double t) { return 66 * t; };
+        const auto north = [](double t) { return 12 * std::sin(4 * t) + 6 * t; };
+        const auto t = Values::linspace(0, 1, 200), k = Values::linspace(0.03, 0.97, 9);
+        fig.line(t.map(east), t.map(north), {.label = "track", .dash = Dash::Dashed});
+        // Less sure of where it is the longer it has sailed without a fix.
+        std::vector<double> covariance;
+        for (const double v : k) covariance.insert(covariance.end(), {0.6 + 5 * v, 1.6 * v, 1.6 * v, 0.5 + 2 * v});
+        fig.uncertainty(k.map(east), k.map(north), covariance, 2, {.label = "two deviations", .color = 0x43c59e, .edge = 1});
+        fig.rectangle(k.map(east), k.map(north), 5, 2, k.map([](double v) { return std::atan2(48 * std::cos(4 * v) + 6, 66); }), {.label = "boat", .color = 0xf5b942, .opacity = 0.75f});
+        return fig;
+    }
+
+    Figure arm() {
+        Figure fig({.title = "Frames and arrows", .width = 1200, .height = 600});
+
+        // An arm of five joints: where each is, and how it is turned.
+        std::vector<threepp::Matrix4> poses(1);
+        std::vector<double> x, y, z;
+        for (const double turn : {0.7, 0.5, 0.9, -0.6, 0.7}) {
+            threepp::Matrix4 rotate, along;
+            if (poses.size() == 1) rotate.makeRotationZ(static_cast<float>(turn));
+            else rotate.makeRotationY(static_cast<float>(turn));
+            along.makeTranslation(0, 0, 0.35f);
+            threepp::Matrix4 next = poses.back();
+            next.multiply(rotate).multiply(along);
+            poses.push_back(next);
+        }
+        for (const auto& pose : poses) {
+            x.push_back(pose.elements[12]);
+            y.push_back(pose.elements[13]);
+            z.push_back(pose.elements[14]);
+        }
+        fig.line3(x, y, z, {.color = 0x9aa4b2, .width = 8});
+        fig.frames(poses, {.size = 0.16});
+        fig.arrows3({x.back()}, {y.back()}, {z.back()}, {0}, {0}, {-0.45}, {.color = 0xf5b942, .scale = 1, .width = 4});
+        fig.note3(x.back(), y.back(), z.back(), "45 N");
+        fig.equal().view(-60, 18).xLabel("x [m]").yLabel("y [m]").zLabel("z [m]");
+
+        auto climb = fig(0, 1);
+        const auto t = Values::linspace(0, 6 * pi, 500), k = Values::linspace(0, 6 * pi, 40);
+        const auto px = [](double v) { return std::cos(v) * (3 + v / 6); };
+        const auto py = [](double v) { return std::sin(v) * (3 + v / 6); };
+        const auto slope = [](auto&& f) { return [f](double v) { return (f(v + 1e-4) - f(v - 1e-4)) / 2e-4; }; };
+        climb.line3(t.map(px), t.map(py), t.map([](double v) { return v / 3; }), {.color = 0x6b7280, .width = 2});
+        climb.arrows3(k.map(px), k.map(py), k.map([](double v) { return v / 3; }), k.map(slope(px)), k.map(slope(py)), k.map([](double) { return 1.0 / 3; }), {.label = "speed [m/s]", .map = Colormap("plasma")});
+        climb.equal().title("A climb, and how fast");
+        return fig;
+    }
+
     Figure neon() {
         Figure fig({.title = "Neon", .theme = Theme::neon()});
         for (int k = 0; k < 4; ++k) {
@@ -378,7 +457,7 @@ int main(int argc, char** argv) {
 
     const std::vector<std::pair<std::string, Figure (*)()>> gallery{
             {"lines", lines}, {"area", area}, {"scatter", scatter}, {"bars", bars}, {"distributions", distributions}, {"fields", fields}, {"tables", tables},
-            {"signals", signals}, {"polar", polar}, {"axes", axes}, {"stack", stack}, {"surface", surface}, {"terrain", terrain}, {"space", space}, {"neon", neon}};
+            {"signals", signals}, {"polar", polar}, {"sonar", sonar}, {"axes", axes}, {"stack", stack}, {"harbour", harbour}, {"surface", surface}, {"terrain", terrain}, {"space", space}, {"arm", arm}, {"neon", neon}};
 
     std::string folder, type = "png";
     float scale = 2;

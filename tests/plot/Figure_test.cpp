@@ -21,11 +21,11 @@ using Catch::Approx;
 
 namespace {
 
-    struct Picture {
+    struct Shot {
         int w{}, h{};
         std::vector<unsigned char> rgba;
 
-        explicit Picture(const Figure& figure, float scale = 1): rgba(figure.pixels(w, h, scale)) {}
+        explicit Shot(const Figure& figure, float scale = 1): rgba(figure.pixels(w, h, scale)) {}
 
         [[nodiscard]] std::array<int, 3> at(int x, int y) const {
             const auto* p = &rgba[(static_cast<size_t>(y) * w + x) * 4];
@@ -104,32 +104,32 @@ TEST_CASE("limits follow the data and end on ticks that are near") {
 
     Figure fig;
     fig.line({0, 10}, {0.5, 97});
-    Picture{fig};
+    Shot{fig};
     CHECK(fig.xLimits() == Range{0, 10});
     CHECK(fig.yLimits().first == 0);
     CHECK(fig.yLimits().second == 100);
 
     fig.clear();
     fig.line({0, 10}, {1000.2, 1000.9});// far from zero, which stays out of it
-    Picture{fig};
+    Shot{fig};
     CHECK(fig.yLimits().first > 1000);
     CHECK(fig.yLimits().second < 1001.1);
 
     fig.clear();
     fig.bars({"a", "b"}, {3, 7});
-    Picture{fig};
+    Shot{fig};
     CHECK(fig.yLimits().first == 0);
 
     fig.yLimits(-5, 5).xLimits(2, 1);
-    Picture{fig};
+    Shot{fig};
     CHECK(fig.yLimits() == Range{-5, 5});
     CHECK(fig.xLimits() == Range{2, 1});
 
     // Nothing, one point, and nothing but gaps.
     Figure empty;
-    CHECK_NOTHROW(Picture{empty});
+    CHECK_NOTHROW(Shot{empty});
     empty.line({3}, {4});
-    Picture{empty};
+    Shot{empty};
     CHECK(span(empty.yLimits()) > 0);
     const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
     Figure gaps;
@@ -141,7 +141,7 @@ TEST_CASE("limits follow the data and end on ticks that are near") {
     gaps(1, 1).pie({"a"}, {0});
     gaps(1, 2).box({"a"}, {Values{}});
     gaps(1, 3).scatter3({nan}, {1}, {1});
-    CHECK_NOTHROW(Picture{gaps});
+    CHECK_NOTHROW(Shot{gaps});
 }
 
 TEST_CASE("what is drawn is where the data is") {
@@ -149,7 +149,7 @@ TEST_CASE("what is drawn is where the data is") {
     Figure fig({.width = 400, .height = 300});
     fig.line({0, 1}, {0, 0}, {.width = 4});
     fig.yLimits(-1, 1).bare();
-    const Picture p(fig);
+    const Shot p(fig);
     // Across the middle of the plot, from side to side.
     CHECK(p.at(200, 149) == std::array{0x33, 0x8c, 0xed});
     CHECK(p.at(200, 100) == std::array{0x19, 0x19, 0x19});
@@ -160,7 +160,7 @@ TEST_CASE("what is drawn is where the data is") {
     const auto x = Values::linspace(0, 1, 300);
     faint.line(x, x.map([](double v) { return 0.3 * std::sin(6 * v); }), {.color = 0xffffff, .width = 6, .opacity = 0.5f});
     faint.yLimits(-1, 1).bare();
-    const Picture q(faint);
+    const Shot q(faint);
     int most = 0;
     for (int i = 20; i < 380; ++i) {
         for (int j = 20; j < 280; ++j) most = std::max(most, q.at(i, j)[0]);
@@ -178,7 +178,7 @@ TEST_CASE("a long line keeps its extremes") {
     Figure fig({.width = 500, .height = 300});
     fig.line(xs, ys, {.width = 1});
     fig.yLimits(-2, 10).bare();
-    const Picture p(fig);
+    const Shot p(fig);
     // The one high sample reaches up to nine of twelve.
     int top = p.h;
     for (int y = p.h - 1; y >= 0; --y) {
@@ -198,7 +198,7 @@ TEST_CASE("live data in a window lets go of what is old") {
     for (int i = 0; i < 100000; ++i) line->add(i * 0.01, std::sin(i * 0.01));
     CHECK(fig.version() > before);
     CHECK(line->size() < 1010);
-    Picture{fig};
+    Shot{fig};
     CHECK(fig.xLimits().second == Approx(999.99));
     CHECK(span(fig.xLimits()) == Approx(10));
 
@@ -238,12 +238,25 @@ TEST_CASE("every kind of mark draws something, in every theme") {
             {"spectrum", [&](Figure& f) { f.spectrum(noise, 1000); f.xLog(); }},
             {"spectrogram", [&](Figure& f) { f.spectrogram(noise, 1000); }},
             {"polar", [&](Figure& f) { f.polar().line(t, t, {.fill = 0.3f}); }},
+            {"fan", [&](Figure& f) { f.polar(true).xLimits(-0.7, 0.7).heatmap(Grid(field.cols, field.rows, field.z, Range{-0.7, 0.7}, Range{0, 9}), {.smooth = true}); }},
+            {"round map", [&](Figure& f) { f.polar().contour(Grid(field.cols, field.rows, field.z, Range{0, 6.07}, Range{0, 9})); }},
+            {"rose", [&](Figure& f) { f.polar(true); f.bars({"N", "E", "S", "W"}, {1, 2, 3, 2}, {.errors = {0.1, 0.1, 0.1, 0.1}, .numbers = true}); f.bars({"N", "E", "S", "W"}, {1, 1, 1, 1}, {.stacked = true}); }},
+            {"round histogram", [&](Figure& f) { f.polar().histogram(s); }},
+            {"round limits", [&](Figure& f) { f.polar(); f.hline(3, {.label = "gate"}); f.vline(1, {.label = "course"}); f.hspan(1, 2, {.label = "near"}); f.vspan(2, 3, {.label = "blind"}); f.band(t, t, t.map([](double v) { return v + 1; })); }},
+            {"polygon", [&](Figure& f) { f.polygon({0, 2, 1, std::nan(""), 4, 5, 5}, {0, 0, 2, 1, 1, 1, 2}); }},
+            {"circles", [&](Figure& f) { f.circle({1, 4}, 2, {1, 0.5}); }},
+            {"ellipse", [&](Figure& f) { f.ellipse(1, 2, 3, 1, 0.5, {.dash = Dash::Dashed}); }},
+            {"rectangles", [&](Figure& f) { f.rectangle(t, s, 0.5, 0.2, s, {.edge = 0}); }},
+            {"uncertainty", [&](Figure& f) { f.uncertainty({1, 2}, {1, 2}, {1, 0.3, 0.3, 1, 2, 0, 0, 1}); }},
             {"notes", [&](Figure& f) { f.line(t, s); f.hline(0.5, {.label = "limit"}); f.vline(2, {.label = "start"}); f.hspan(-1, 0, {.label = "low"}); f.vspan(3, 4, {.label = "night"}); f.note(1, 0.8, "here"); f.text(5, 0, "x^{2}"); }},
             {"time", [&](Figure& f) { f.line(t.map([](double v) { return 1.7e9 + v * 1e6; }), s); f.xTime(); }},
             {"surface", [&](Figure& f) { f.surface(field, {.contours = 5, .floor = true, .opacity = 0.7f}); }},
             {"shape", [&](Figure& f) { f.surface(field, field, field, {.color = "tomato"}); }},
             {"scatter3", [&](Figure& f) { f.scatter3(t, s, t, {.values = s, .drop = true}); }},
             {"line3", [&](Figure& f) { f.line3(t, s, t, {.values = s}); }},
+            {"arrows3", [&](Figure& f) { f.arrows3(t, s, t, s, t, t, {.map = Colormap("plasma")}); }},
+            {"frames", [&](Figure& f) { f.frames({Matrix4(), Matrix4().setPosition(1, 2, 3)}, {.names = {"base", "tool"}}); }},
+            {"notes in space", [&](Figure& f) { f.line3(t, s, t); f.text3(1, 0, 1, "here"); f.note3(5, 0, 5, "there"); }},
             {"bars3", [&](Figure& f) { f.bars3(field); }}};
 
     for (const auto& [name, put] : kinds) {
@@ -253,7 +266,7 @@ TEST_CASE("every kind of mark draws something, in every theme") {
             put(fig);
             // Besides what the axes are without it.
             Figure without({.width = 360, .height = 240, .theme = Theme::named(theme)});
-            const Picture a(fig), b(without);
+            const Shot a(fig), b(without);
             size_t differs = 0;
             for (size_t i = 0; i < a.rgba.size(); i += 4) differs += std::abs(a.rgba[i] - b.rgba[i]) + std::abs(a.rgba[i + 1] - b.rgba[i + 1]) + std::abs(a.rgba[i + 2] - b.rgba[i + 2]) > 30;
             CHECK(differs > 400);
@@ -277,7 +290,7 @@ TEST_CASE("plots of a column share their sides, and a hidden mark keeps its colo
     fig(1, 0).line({0, 1}, {0, 250000});
     const auto second = fig.line({0, 1}, {1, 0});
     fig.marks().front()->setVisible(false);
-    const Picture p(fig);
+    const Shot p(fig);
     CHECK(p.count(kSecond) > 100);
 
     // The left side of both plots is where their lowest line begins.
@@ -415,7 +428,7 @@ TEST_CASE("tied axes move together, and three dimensions turn") {
 
     Figure space;
     space.surface(Grid([](double x, double y) { return x * y; }, {-1, 1}, {-1, 1}, 20, 20));
-    const auto before = Picture(space).rgba;
+    const auto before = Shot(space).rgba;
     Desk turn(space);
     turn.doc.pointerMove({300, 250});
     turn.doc.pointerDown();
@@ -423,7 +436,7 @@ TEST_CASE("tied axes move together, and three dimensions turn") {
     turn.step();
     turn.doc.pointerUp();
     turn.dump("turned");
-    CHECK(Picture(space).rgba != before);
+    CHECK(Shot(space).rgba != before);
 }
 
 TEST_CASE("three dimensions as meshes look the way their faces do") {
@@ -433,6 +446,8 @@ TEST_CASE("three dimensions as meshes look the way their faces do") {
     fig.surface(Grid([](double x, double y) { return std::sin(x) + y; }, {0, 3}, {0, 3}, 20, 20));
     fig.line3({0, 1, 2}, {0, 2, 1}, {0, 1, 4});
     fig.scatter3({1, 2}, {1, 2}, {1, 2});
+    fig.arrows3({1, 1}, {1, 2}, {1, 3}, {1, 0}, {0, -1}, {0.5, 1});
+    fig.frames({Matrix4().setPosition(1, 1, 2)});
 
     const auto object = fig.object();
     REQUIRE(object->children.size() == 3);
@@ -460,4 +475,284 @@ TEST_CASE("three dimensions as meshes look the way their faces do") {
     CHECK(box.min().x >= -0.55f);
     CHECK(box.max().x <= 0.55f);
     CHECK(box.min().y >= -0.05f);
+}
+
+TEST_CASE("what draws takes new data, and no other") {
+
+    const auto t = Values::linspace(0, 6, 60);
+    const auto up = t.map([](double v) { return v + 1; }), wave = t.map([](double v) { return std::sin(v); });
+    const Grid one([](double x, double y) { return x * y; }, {0, 4}, {0, 2}, 20, 10), other([](double x, double y) { return x - y * y; }, {0, 4}, {0, 2}, 20, 10), larger([](double x, double y) { return x + y; }, {0, 4}, {0, 2}, 30, 15);
+    const Image red(std::vector<unsigned char>{255, 0, 0, 0, 0, 0}, 2, 1), green(std::vector<unsigned char>{0, 255, 0, 0, 255, 0, 9, 9, 9}, 3, 1);
+
+    const std::vector<std::pair<const char*, std::function<std::function<void()>(Figure&)>>> kinds{
+            {"line", [&](Figure& f) { return [m = f.line(t, wave)] { m->set(Values{0, 6}, Values{0, 1}); }; }},
+            {"coloured line", [&](Figure& f) { return [=, m = f.line(t, wave, {.values = t})] { m->set(Values{0, 6}, Values{0, 1}, {.values = {0, 1}}); }; }},
+            {"errors", [&](Figure& f) { return [=, m = f.errorBars(t, wave, t)] { m->set(Values{0, 6}, Values{0, 1}, {.errors = {1, 1}}); }; }},
+            {"bars", [&](Figure& f) { return [m = f.bars({"a", "b"}, {1, 2})] { m->set(Values{2, 1}); }; }},
+            {"band", [&](Figure& f) { return [=, m = f.band(t, t, up)] { m->set({t, wave, up}); }; }},
+            {"stack", [&](Figure& f) { return [=, m = f.stack(t, {t, up})] { m->set(t, {up, t}); }; }},
+            {"pie", [&](Figure& f) { return [m = f.pie({"a", "b"}, {1, 2})] { m->set({Values{2, 1}}); }; }},
+            {"histogram", [&](Figure& f) { return [=, m = f.histogram(wave)] { m->set({t}); }; }},
+            {"box", [&](Figure& f) { return [=, m = f.box({"a", "b"}, {t, wave})] { m->set({"a", "b", "c"}, {wave, t, up}); }; }},
+            {"hexbin", [&](Figure& f) { return [=, m = f.hexbin(t, wave)] { m->set({wave, t}); }; }},
+            {"heatmap", [&](Figure& f) { return [=, m = f.heatmap(one)] { m->set(larger); }; }},
+            {"contour", [&](Figure& f) { return [=, m = f.contour(one)] { m->set(other); }; }},
+            {"table", [&](Figure& f) { return [m = f.table({"a"}, {"b", "c"}, {{1, 2}})] { m->set(Grid(2, 1, {2, 1})); }; }},
+            {"image", [&](Figure& f) { return [=, m = f.image(red)] { m->set(green); }; }},
+            {"arrows", [&](Figure& f) { return [=, m = f.arrows(t, wave, t, wave)] { m->set({t, wave, wave, t}); }; }},
+            {"streamlines", [&](Figure& f) { return [=, m = f.streamlines(one, other)] { m->set(other, one); }; }},
+            {"limit", [&](Figure& f) { f.line(t, wave); return [m = f.hline(0.5)] { m->set({-0.5}); }; }},
+            {"span", [&](Figure& f) { f.line(t, wave); return [m = f.vspan(1, 2)] { m->set({3, 4}); }; }},
+            {"note", [&](Figure& f) { f.line(t, wave); return [m = f.note(1, 0, "x")] { m->set({4, 0}); }; }},
+            {"polygon", [&](Figure& f) { return [m = f.polygon({0, 1, 1}, {0, 0, 1})] { m->set({Values{0, 1, 0}, Values{0, 1, 1}}); }; }},
+            {"circle", [&](Figure& f) { f.line(t, wave); return [m = f.circle(1, 0, 1)] { m->set({4, 0, 1}); }; }},
+            {"surface", [&](Figure& f) { return [=, m = f.surface(one)] { m->set(larger); }; }},
+            {"line3", [&](Figure& f) { return [=, m = f.line3(t, wave, t)] { m->set(wave, t, t); }; }},
+            {"scatter3", [&](Figure& f) { return [=, m = f.scatter3(t, wave, t, {.values = t})] { m->set(Values{1, 2}, Values{1, 2}, Values{1, 2}, {.values = {1, 2}}); }; }},
+            {"arrows3", [&](Figure& f) { return [=, m = f.arrows3(t, wave, t, t, t, t)] { m->set({t, wave, t, wave, t, wave}); }; }},
+            {"frames", [&](Figure& f) { f.line3(t, wave, t); return [m = f.frames({Matrix4()})] { m->set({Matrix4().setPosition(3, 0, 3)}); }; }},
+            {"note3", [&](Figure& f) { f.line3(t, wave, t); return [m = f.note3(1, 0, 1, "x")] { m->set({3, 0, 3}); }; }}};
+
+    for (const auto& [name, make] : kinds) {
+        CAPTURE(name);
+        Figure fig({.width = 360, .height = 240});
+        const auto change = make(fig);
+        const auto before = Shot(fig).rgba;
+        const size_t version = fig.version();
+        change();
+        CHECK(fig.version() > version);
+        CHECK(Shot(fig).rgba != before);
+    }
+
+    Figure fig;
+    const auto line = fig.line(t, wave, {.values = t});
+    CHECK_THROWS_AS(line->set(Values{1, 2}, Values{1, 2}), std::invalid_argument);// which colours?
+    CHECK(line->size() == 60);
+    CHECK_NOTHROW(line->set(t, up));// the same ones
+    CHECK_THROWS_AS(fig.band(t, t, up)->set({t, up}), std::invalid_argument);
+    CHECK_NOTHROW(fig.circle(0, 0, 1)->set({1, 2}));// as large as it was
+    CHECK_THROWS_AS(fig.circle(0, 0, 1)->set({1}), std::invalid_argument);
+    CHECK_THROWS_AS(fig.pie({"a"}, {1})->set({Values{1, 2}}), std::invalid_argument);
+    CHECK_THROWS_AS(fig.hline(1)->set({Values{1, 2}}), std::invalid_argument);
+    Figure space;
+    CHECK_THROWS_AS(space.surface(one, {.values = one})->set(larger), std::invalid_argument);
+    CHECK_THROWS_AS(space.surface(one, one, one)->set(larger), std::invalid_argument);
+}
+
+TEST_CASE("samples bring their values, and let go of them together") {
+
+    Figure fig;
+    fig.window(10);
+    const auto line = fig.line({.map = "plasma"});
+    line->add(0, 1);
+    CHECK(line->values().empty());
+    line->add(1, 1, 5);
+    REQUIRE(line->values().size() == 2);
+    CHECK(std::isnan(line->values()[0]));
+    for (int i = 2; i < 20000; ++i) line->add(i * 0.01, 1, i);
+    CHECK(line->size() == line->values().size());
+    CHECK(line->values().back() == 19999);
+    CHECK(line->values().front() == Approx(line->xs().front() * 100));
+    line->add({200, 201}, {1, 2}, {7, 8});
+    CHECK(line->values().back() == 8);
+    CHECK_THROWS_AS(line->add({1, 2}, {1}), std::invalid_argument);
+
+    // One that has no value is drawn in gray, and not in the lowest colour.
+    Figure points({.width = 300, .height = 200});
+    points.bare();
+    const auto marks = points.scatter({1, 2}, {1, 1}, {.size = 40, .values = {0, 1}, .map = Colormap(std::vector<std::string>{"#ff0000", "#00ff00"}), .opacity = 1});
+    marks->add(3, 1);
+    const Shot p(points);
+    CHECK(p.count(0xff0000) > 300);
+    CHECK(p.count(0x00ff00) > 300);
+    CHECK(p.count(0x8f8e89, 40) > 300);
+
+    Figure space;
+    const auto trail = space.line3({.label = "path"});
+    trail->keep(100);
+    for (int i = 0; i < 30000; ++i) trail->add(i, i, i, i);
+    CHECK(trail->size() == 100);
+    CHECK(trail->xs().front() == 29900);
+    CHECK(trail->values().front() == 29900);
+    CHECK_NOTHROW(Shot(space));
+}
+
+TEST_CASE("polar axes have a place for fields and bars") {
+
+    const double pi = 3.14159265358979;
+    Figure fig({.width = 400, .height = 400});
+    fig.polar(true).bare();
+    // To the right everything is one, and nothing is anywhere else.
+    fig.heatmap(Grid(2, 2, {1, 1, 1, 1}, Range{pi / 2 - 0.2, pi / 2 + 0.2}, Range{0, 1}), {.map = Colormap(std::vector<std::string>{"#00ff00", "#00ff00"}), .bar = false});
+    const Shot right(fig);
+    CHECK(right.at(300, 200) == std::array{0, 255, 0});
+    CHECK(right.at(100, 200) == std::array{0x19, 0x19, 0x19});
+    CHECK(right.at(200, 100) == std::array{0x19, 0x19, 0x19});
+
+    // Limits of the angle leave a sector, which is as large as fits.
+    fig.xLimits(pi / 2 - 0.3, pi / 2 + 0.3);
+    CHECK(Shot(fig).count(0x00ff00) > right.count(0x00ff00) * 1.5);
+
+    // Four names stand for four directions, the first of them up.
+    Figure rose({.width = 400, .height = 400});
+    rose.polar(true).bare();
+    rose.bars({"N", "E", "S", "W"}, {1, 0.1, 0.1, 0.1}, {.color = 0x00ff00});
+    const Shot up(rose);
+    CHECK(up.at(200, 80) == std::array{0, 255, 0});
+    CHECK(up.at(200, 320) == std::array{0x19, 0x19, 0x19});
+    CHECK(up.at(80, 200) == std::array{0x19, 0x19, 0x19});
+
+    Figure round;
+    round.polar();
+    CHECK_THROWS_AS(round.table({"a"}, {"b"}, {{1}}), std::invalid_argument);
+    CHECK_THROWS_AS(round.image(Image(std::vector<unsigned char>{1, 2, 3}, 1, 1)), std::invalid_argument);
+    Figure flat;
+    flat.box({"a"}, {Values{1, 2, 3}});
+    CHECK_THROWS_AS(flat.polar(), std::invalid_argument);
+}
+
+TEST_CASE("three dimensions keep their proportions, and to themselves") {
+
+    const auto t = Values::linspace(0, 10, 50);
+    Figure fig;
+    fig.line3(t, t.map([](double v) { return std::sin(v); }), t.map([](double v) { return 40 + 2 * std::cos(v); }), {.shadow = false});
+    fig.xLimits(0, 10).yLimits(-1, 1).zLimits(38, 43);
+    const auto sides = [&] {
+        Box3 box;
+        box.setFromObject(*fig.object());
+        Vector3 size;
+        box.getSize(size);
+        return size;
+    };
+    CHECK(sides().z > 0.8f);// the box is as deep as it is wide
+    fig.equal();
+    CHECK(sides().x == Approx(1).margin(0.05));
+    CHECK(sides().z == Approx(0.2).margin(0.04));
+    CHECK(sides().y == Approx(0.4).margin(0.04));
+
+    // Several powers of ten, which once had no end.
+    for (const bool ofX : {true, false}) {
+        Figure log({.width = 300, .height = 200});
+        const auto powers = t.map([](double v) { return std::pow(10, v * 0.6); });
+        ofX ? log.xLog() : log.yLog();
+        log.line3(ofX ? powers : t, ofX ? t : powers, t);
+        log.scatter3({1, 0, -4}, {1, 0, -4}, {1, 2, 3});
+        CHECK_NOTHROW(Shot(log));
+    }
+
+    CHECK_THROWS_AS(fig.text(1, 1, "flat"), std::invalid_argument);
+    CHECK(fig.marks().size() == 1);
+    Figure flat;
+    flat.line({1, 2}, {1, 2});
+    CHECK_THROWS_AS(flat.line3({1}, {1}, {1}), std::invalid_argument);
+}
+
+TEST_CASE("shapes are as large as they are said to be") {
+
+    Figure fig({.width = 400, .height = 400});
+    fig.xLimits(-2, 2).yLimits(-2, 2).bare();
+    const auto extent = [&](int& wide, int& high) {
+        const Shot p(fig);
+        int x0 = p.w, x1 = 0, y0 = p.h, y1 = 0;
+        for (int y = 0; y < p.h; ++y) {
+            for (int x = 0; x < p.w; ++x) {
+                if (p.at(x, y)[1] < 128) continue;
+                x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+            }
+        }
+        wide = x1 - x0 + 1;
+        high = y1 - y0 + 1;
+    };
+    const ShapeStyle green{.color = 0x00ff00, .opacity = 1, .edge = 0};
+    int w, h, unit;
+    const auto circle = fig.circle(0, 0, 1, green);
+    extent(unit, h);
+    CHECK(unit == Approx(h).margin(2));
+    CHECK(unit > 150);
+
+    circle->setVisible(false);
+    const auto boat = fig.rectangle(0, 0, 2, 1, 0, green);
+    extent(w, h);
+    CHECK(w == Approx(unit).margin(2));
+    CHECK(h == Approx(unit / 2).margin(2));
+    boat->set({0, 0, 2, 1, 1.5707963});
+    extent(w, h);
+    CHECK(h == Approx(unit).margin(2));
+    boat->set({0, 0, 1, 1});// turned as it was
+    fig.remove(boat);
+
+    // One deviation of a variance of one along x, and of a quarter along y; then turned.
+    const auto off = fig.uncertainty(0, 0, {1, 0, 0, 0.25}, 1, green);
+    extent(w, h);
+    CHECK(w == Approx(unit).margin(2));
+    CHECK(h == Approx(unit / 2).margin(2));
+    off->set({0, 0, Values{0.25, 0, 0, 1}});
+    extent(w, h);
+    CHECK(h == Approx(unit).margin(2));
+
+    CHECK_THROWS_AS(fig.circle({1, 2, 3}, {1, 2}, 1), std::invalid_argument);
+    CHECK_THROWS_AS(fig.uncertainty(0, 0, {1, 2, 3}), std::invalid_argument);
+}
+
+TEST_CASE("the pointer reads what is round, and what is in space") {
+
+    const double pi = 3.14159265358979;
+    const auto hover = [](const Figure& fig, const Vector2& at, const char* name) {
+        Desk desk(fig);
+        const auto quiet = Shot(fig).rgba;
+        desk.doc.pointerMove(at);
+        desk.step(3);
+        desk.dump(name);
+        // Something is drawn at the pointer that is not there without it.
+        std::vector<unsigned char> still(800 * 500 * 4), moved(800 * 500 * 4);
+        desk.doc.update(0.f).rasterize(moved, 800, 500);
+        desk.doc.pointerLeave();
+        desk.step(3);
+        desk.doc.update(0.f).rasterize(still, 800, 500);
+        CHECK(moved != still);
+    };
+
+    Figure fan({.title = "Fan"});
+    fan.polar(true).xLimits(-0.8, 0.8).yLabel("range [m]");
+    fan.heatmap(Grid([](double a, double r) { return a * r; }, {-0.8, 0.8}, {0, 40}, 60, 40), {.label = "echo"});
+    hover(fan, {430, 200}, "read_fan");
+
+    Figure rose({.title = "Rose"});
+    rose.polar(true).bars({"N", "E", "S", "W"}, {3, 2, 1, 2}, {.label = "days"});
+    hover(rose, {400, 180}, "read_rose");
+
+    Figure round({.title = "Line and band"});
+    const auto t = Values::linspace(0, 2 * pi, 200);
+    round.polar();
+    round.band(t, t.map([](double) { return 1; }), t.map([](double) { return 2; }), {.label = "band"});
+    round.line(t, t.map([](double v) { return 1.5 + 0.3 * std::sin(v * 4); }), {.label = "line"});
+    hover(round, {480, 250}, "read_round");
+
+    Figure map({.title = "Map"});
+    map.circle(0, 0, 3, {.label = "rock"});
+    hover(map, {420, 260}, "read_map");
+
+    Figure space({.title = "Space"});
+    space.arrows3({0, 1, 2}, {0, 1, 2}, {0, 1, 2}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {.label = "speed"});
+    space.line3({0, 2}, {0, 2}, {0, 2});
+    hover(space, {400, 250}, "read_space");
+}
+
+TEST_CASE("the year under an axis is that of its first date") {
+
+    // Bars have room beside them, and here it is of the year before.
+    const auto under = [](bool bars) {
+        Figure fig({.width = 500, .height = 300});
+        const auto days = Values::linspace(0, 11, 12).map([](double d) { return 1767225600 + d * 86400; });// from 1 January 2026
+        const auto heights = days.map([](double v) { return std::fmod(v / 86400, 5) + 1; });
+        bars ? fig.bars(days, heights) : fig.line(days, heights, {.fill = 0.1f});
+        fig.xTime();
+        const Shot p(fig);
+        std::vector<int> out;
+        for (int y = 270; y < 300; ++y) {
+            for (int x = 0; x < 90; ++x) out.push_back(p.at(x, y)[0]);
+        }
+        return out;
+    };
+    CHECK(under(true) == under(false));
 }

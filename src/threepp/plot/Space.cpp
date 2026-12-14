@@ -58,8 +58,19 @@ namespace threepp::plot {
 
     struct Rod {
         Vector3 a, b;
-        float radius;
+        float radius;// units of the figure
         Vector3 colorA, colorB;
+        bool arrow{false};// with a head at b
+        float end{-1};    // its radius at b, if it is another: of such a head
+    };
+
+    // Text at a point, in front of everything.
+    struct Word {
+        Vector3 at;
+        std::string text;
+        Rgba color;
+        float dx, dy;
+        bool arrow;
     };
 
     struct Scene3 {
@@ -71,9 +82,21 @@ namespace threepp::plot {
         // Drawn on the floor with lines.
         std::vector<std::pair<std::vector<Vector3>, Rgba>> floor;
         std::vector<std::pair<Vector3, float>> spots;// shadows of balls
+        std::vector<Word> words;
 
         [[nodiscard]] Vector3 at(double px, double py, double pz) const { return {x(px), y(py), z(pz)}; }
+        // A step (u, v, w) from a point, in the box.
+        [[nodiscard]] Vector3 way(double px, double py, double pz, double u, double v, double w) const {
+            const auto along = [](const Scale& s, double at, double by) {
+                const double full = s.to - s.from;
+                return static_cast<float>(s.log ? by * full / (at * std::log(s.hi / s.lo)) : by * full / (s.hi - s.lo));
+            };
+            return {along(x, px, u), along(y, py, v), along(z, pz, w)};
+        }
     };
+
+    // A unit of the figure, where the box is as wide as a plot of ordinary size.
+    constexpr float kUnit = 1.f / 420.f;
 
     class Drawn3: public Drawn {
     public:
@@ -146,10 +169,6 @@ namespace {
 
     constexpr float kPi = std::numbers::pi_v<float>;
 
-    void need(bool ok, const std::string& what) {
-        if (!ok) throw std::invalid_argument("plot: " + what);
-    }
-
     // Vector3's own are calls into another file, which is most of the time of a pixel.
     inline float dot(const Vector3& a, const Vector3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
     inline void shrink(Vector3& v, float by) {
@@ -176,14 +195,6 @@ namespace {
         const float f = at - static_cast<float>(i);
         const Vector3 &a = map[i], &b = map[i + 1];
         return {a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f};
-    }
-
-    Range rangeOf(const Values& values) {
-        Range r{kInf, -kInf};
-        for (const double v : values) {
-            if (std::isfinite(v)) r = {std::min(r.first, v), std::max(r.second, v)};
-        }
-        return r.first <= r.second ? r : Range{0, 1};
     }
 
     // How open each point of a field of heights is to the sky: one less what the horizon
@@ -333,16 +344,36 @@ namespace {
         [[nodiscard]] const Mark& mark() const override { return *this; }
     };
 
-    class SurfaceMark: public Made3<Field> {
+    class SurfaceMark: public Made3<Surface> {
 
     public:
         SurfaceStyle style;
         std::optional<std::pair<Grid, Grid>> shape;// x and y of its points, if they are not on a grid
 
         SurfaceMark(Grid z, SurfaceStyle s): style(std::move(s)) {
-            grid_ = std::move(z);
             label_ = style.label;
             color_ = style.color;
+            set(std::move(z));
+        }
+
+        void set(Grid z) override {
+            need(!shape || (shape->first.cols == z.cols && shape->first.rows == z.rows), "this surface has a shape of its own: give it x, y and z, or as many z as it had");
+            put(std::move(z));
+        }
+        void set(Grid x, Grid y, Grid z) override {
+            need(x.cols == z.cols && y.cols == z.cols && x.rows == z.rows && y.rows == z.rows, "a surface takes three grids of one size");
+            put(std::move(z));
+            shape.emplace(std::move(x), std::move(y));
+        }
+        void setValues(Grid values) override {
+            need(values.cols == grid_.cols && values.rows == grid_.rows, "the values of a surface are a grid of its size");
+            style.values = std::move(values);
+            ++version_;
+        }
+        void put(Grid z) {
+            need(z.cols > 1 && z.rows > 1, "a surface takes a grid of two columns and rows or more");
+            need(!style.values || (style.values->cols == z.cols && style.values->rows == z.rows), "the values of a surface are a grid of its size");
+            Field::set(std::move(z));
         }
 
         [[nodiscard]] int colors() const override { return 0; }
@@ -442,40 +473,58 @@ namespace {
         }
     };
 
-    class Scatter3Mark: public Made3<Mark> {
+    // What paths and points share.
+    class Path3: public Made3<Series3> {
 
     public:
-        Values xs, ys, zs;
-        Scatter3Style style;
-        double mean{1};
-
-        Scatter3Mark(Values x, Values y, Values z, Scatter3Style s): xs(std::move(x)), ys(std::move(y)), zs(std::move(z)), style(std::move(s)) {
-            label_ = style.label;
-            color_ = style.color;
-            double sum = 0;
-            for (const double v : style.sizes) sum += std::max(0.0, v);
-            if (!style.sizes.empty()) mean = std::max(1.0e-300, sum / static_cast<double>(style.sizes.size()));
-        }
-
         void extend(Extent& e, const AxesState&) const override {
-            for (const double v : xs) e.x.add(v);
-            for (const double v : ys) e.y.add(v);
-            for (const double v : zs) e.z.add(v);
+            for (const double v : xs()) e.x.add(v);
+            for (const double v : ys()) e.y.add(v);
+            for (const double v : zs()) e.z.add(v);
             e.x.tight = e.y.tight = false;
         }
 
+    protected:
+        // Whether a sample is anywhere: a logarithm has no place for what is not above zero.
+        [[nodiscard]] static bool shown(const Scene3& s, double x, double y, double z) {
+            return std::isfinite(x + y + z) && !(s.x.log && x <= 0) && !(s.y.log && y <= 0);
+        }
+        void tell(const std::string& name, const std::function<void(const Spot&)>& put) const {
+            const auto x = xs(), y = ys(), z = zs(), v = values();
+            for (size_t i = 0; i < x.size(); ++i) put({x[i], y[i], z[i], v.empty() ? std::string() : (name.empty() ? "value" : name) + "\t" + formatValue(v[i])});
+        }
+    };
+
+    class Scatter3Mark: public Path3 {
+
+    public:
+        Scatter3Style style;
+
+        explicit Scatter3Mark(Scatter3Style s): style(std::move(s)) {
+            label_ = style.label;
+            color_ = style.color;
+        }
+
         [[nodiscard]] std::optional<ColorScale> scale(const Theme& theme) const override {
-            if (style.values.empty()) return std::nullopt;
-            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, rangeOf(style.values)), style.colorLabel};
+            if (values().empty()) return std::nullopt;
+            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, rangeOf(values())), style.colorLabel};
         }
 
         void build(Scene3& scene, const Rgba& color) const override {
             const auto colors = scale(scene.theme);
+            const auto xs = this->xs(), ys = this->ys(), zs = this->zs(), values = this->values(), sizes = beside(1);
+            double sum = 0, n = 0;
+            for (const double v : sizes) {
+                if (!std::isfinite(v)) continue;
+                sum += std::max(0.0, v);
+                n += 1;
+            }
+            const double mean = std::max(1.0e-300, sum / std::max(1.0, n));
             for (size_t i = 0; i < xs.size(); ++i) {
-                if (!std::isfinite(xs[i] + ys[i] + zs[i])) continue;
+                if (!shown(scene, xs[i], ys[i], zs[i])) continue;
                 const Vector3 p = scene.at(xs[i], ys[i], zs[i]);
-                const float r = style.size * 0.5f * (i < style.sizes.size() ? static_cast<float>(std::sqrt(std::max(0.0, style.sizes[i]) / mean)) : 1.f);
-                scene.balls.push_back({p, r, linear(colors ? (*colors)(style.values[i]) : color)});
+                const float r = style.size * 0.5f * (!sizes.empty() && std::isfinite(sizes[i]) ? static_cast<float>(std::sqrt(std::max(0.0, sizes[i]) / mean)) : 1.f);
+                scene.balls.push_back({p, r, linear(colors ? (*colors)(values[i], scene.theme.muted) : color)});
                 if (xs.size() <= 3000) scene.spots.emplace_back(Vector3(p.x, p.y, scene.z.from), r);
                 if (style.drop) scene.floor.push_back({{p, {p.x, p.y, scene.z.from}}, scene.theme.muted.faded(0.5f)});
             }
@@ -483,49 +532,40 @@ namespace {
 
         [[nodiscard]] std::vector<LegendKey> keys(const Frame& f) const override {
             if (label_.empty()) return {};
-            return {{label_, style.values.empty() ? f.color : f.theme.muted, LegendKey::Kind::Dot}};
+            return {{label_, values().empty() ? f.color : f.theme.muted, LegendKey::Kind::Dot}};
         }
 
-        void spots(const std::function<void(const Spot&)>& put) const override {
-            for (size_t i = 0; i < xs.size(); ++i) put({xs[i], ys[i], zs[i], i < style.values.size() ? (style.colorLabel.empty() ? "value" : style.colorLabel) + "\t" + formatValue(style.values[i]) : std::string()});
-        }
+        void spots(const std::function<void(const Spot&)>& put) const override { tell(style.colorLabel, put); }
     };
 
-    class Line3Mark: public Made3<Mark> {
+    class Line3Mark: public Path3 {
 
     public:
-        Values xs, ys, zs;
         Line3Style style;
 
-        Line3Mark(Values x, Values y, Values z, Line3Style s): xs(std::move(x)), ys(std::move(y)), zs(std::move(z)), style(std::move(s)) {
+        explicit Line3Mark(Line3Style s): style(std::move(s)) {
             label_ = style.label;
             color_ = style.color;
         }
 
-        void extend(Extent& e, const AxesState&) const override {
-            for (const double v : xs) e.x.add(v);
-            for (const double v : ys) e.y.add(v);
-            for (const double v : zs) e.z.add(v);
-            e.x.tight = e.y.tight = false;
-        }
-
         [[nodiscard]] std::optional<ColorScale> scale(const Theme& theme) const override {
-            if (style.values.empty()) return std::nullopt;
-            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, rangeOf(style.values)), style.colorLabel};
+            if (values().empty()) return std::nullopt;
+            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, rangeOf(values())), style.colorLabel};
         }
 
         void build(Scene3& scene, const Rgba& color) const override {
             const auto colors = scale(scene.theme);
-            const auto colorAt = [&](size_t i) { return linear(colors ? (*colors)(style.values[i]) : color); };
+            const auto xs = this->xs(), ys = this->ys(), zs = this->zs(), values = this->values();
+            const auto colorAt = [&](size_t i) { return linear(colors ? (*colors)(values[i], scene.theme.muted) : color); };
             std::vector<Vector3> under;
             // Fainter the longer it is, as it goes over itself the more often.
             const Rgba dark(0, 0, 0, (isDark(scene.theme) ? 0.4f : 0.16f) / std::max(1.f, std::sqrt(static_cast<float>(xs.size()) / 300.f)));
             for (size_t i = 0; i < xs.size(); ++i) {
-                const bool here = std::isfinite(xs[i] + ys[i] + zs[i]);
+                const bool here = shown(scene, xs[i], ys[i], zs[i]);
                 if (here) {
                     const Vector3 p = scene.at(xs[i], ys[i], zs[i]);
                     under.emplace_back(p.x, p.y, scene.z.from);
-                    if (i + 1 < xs.size() && std::isfinite(xs[i + 1] + ys[i + 1] + zs[i + 1])) scene.rods.push_back({p, scene.at(xs[i + 1], ys[i + 1], zs[i + 1]), style.width * 0.5f, colorAt(i), colorAt(i + 1)});
+                    if (i + 1 < xs.size() && shown(scene, xs[i + 1], ys[i + 1], zs[i + 1])) scene.rods.push_back({p, scene.at(xs[i + 1], ys[i + 1], zs[i + 1]), style.width * 0.5f, colorAt(i), colorAt(i + 1)});
                 }
                 if ((!here || i + 1 == xs.size()) && !under.empty()) {
                     if (style.shadow) scene.floor.emplace_back(std::move(under), dark);
@@ -534,9 +574,191 @@ namespace {
             }
         }
 
-        void spots(const std::function<void(const Spot&)>& put) const override {
-            for (size_t i = 0; i < xs.size(); ++i) put({xs[i], ys[i], zs[i], i < style.values.size() ? (style.colorLabel.empty() ? "value" : style.colorLabel) + "\t" + formatValue(style.values[i]) : std::string()});
+        [[nodiscard]] std::vector<LegendKey> keys(const Frame& f) const override {
+            if (label_.empty()) return {};
+            return {{label_, values().empty() ? f.color : f.theme.muted}};
         }
+
+        void spots(const std::function<void(const Spot&)>& put) const override { tell(style.colorLabel, put); }
+    };
+
+    void arrow(Scene3& scene, const Vector3& a, const Vector3& way, float width, const Vector3& color) {
+        const float length = way.length();
+        if (!(length > 1.0e-6f) || !std::isfinite(length)) return;
+        Vector3 tip = way;
+        scene.rods.push_back({a, tip.add(a), width * 0.5f, color, color, true});
+    }
+
+    // Arrows as a shaft and a head each, and the others as they are. `unit` is one of the
+    // figure in the box: a head is in proportion to the shaft, however large the box is.
+    std::vector<Rod> parted(const std::vector<Rod>& rods, float unit) {
+        std::vector<Rod> out;
+        out.reserve(rods.size());
+        for (const auto& rod : rods) {
+            if (!rod.arrow) {
+                out.push_back(rod);
+                continue;
+            }
+            const float length = rod.a.distanceTo(rod.b), head = std::min(0.5f * length, 10.f * rod.radius * unit);
+            Vector3 neck = rod.a;
+            neck.sub(rod.b).multiplyScalar(head / length).add(rod.b);
+            out.push_back({rod.a, neck, rod.radius, rod.colorA, rod.colorA});
+            out.push_back({neck, rod.b, rod.radius * 3.4f, rod.colorA, rod.colorA, false, 0.f});
+        }
+        return out;
+    }
+
+    class Arrows3Mark: public Made3<Drawing> {
+
+    public:
+        std::array<Values, 6> of;// x, y, z, u, v, w
+        Arrow3Style style;
+        Range lengths;
+
+        Arrows3Mark(std::vector<Each> numbers, Arrow3Style s): style(std::move(s)) {
+            label_ = style.label;
+            color_ = style.color;
+            set(std::move(numbers));
+        }
+
+        void set(std::vector<Each> n) override {
+            need(n.size() == 6 && std::all_of(n.begin(), n.end(), [&](const Each& v) { return v.size() == n[0].size(); }), "arrows are their x, y and z and their u, v and w, as many of each");
+            for (size_t i = 0; i < 6; ++i) of[i] = std::move(n[i]);
+            std::vector<double> all;
+            for (size_t i = 0; i < of[0].size(); ++i) all.push_back(length(i));
+            lengths = rangeOf(all);
+            ++version_;
+        }
+
+        [[nodiscard]] double length(size_t i) const { return std::hypot(of[3][i], of[4][i], of[5][i]); }
+        [[nodiscard]] int colors() const override { return style.map ? 0 : 1; }
+
+        void extend(Extent& e, const AxesState&) const override {
+            for (size_t i = 0; i < of[0].size(); ++i) {
+                for (const double k : {0.0, style.scale}) {
+                    e.x.add(of[0][i] + k * of[3][i]);
+                    e.y.add(of[1][i] + k * of[4][i]);
+                    e.z.add(of[2][i] + k * of[5][i]);
+                }
+            }
+            e.x.tight = e.y.tight = false;
+        }
+
+        [[nodiscard]] std::optional<ColorScale> scale(const Theme& theme) const override {
+            if (!style.map || color_) return std::nullopt;
+            return ColorScale{style.map->on(theme), style.range.value_or(lengths), style.label};
+        }
+
+        void build(Scene3& scene, const Rgba& color) const override {
+            const auto colors = scale(scene.theme);
+            const size_t n = of[0].size();
+            std::vector<Vector3> ways;
+            float longest = 0.f;
+            for (size_t i = 0; i < n; ++i) {
+                ways.push_back(scene.way(of[0][i], of[1][i], of[2][i], of[3][i], of[4][i], of[5][i]));
+                if (const float l = ways.back().length(); std::isfinite(l)) longest = std::max(longest, l);
+            }
+            if (longest <= 0.f) return;
+            // The longest about as long as they are apart.
+            const float by = style.scale > 0 ? static_cast<float>(style.scale) : std::clamp(0.9f / std::cbrt(static_cast<float>(n)), 0.07f, 0.24f) / longest;
+            for (size_t i = 0; i < n; ++i) {
+                if (!std::isfinite(of[0][i] + of[1][i] + of[2][i] + length(i))) continue;
+                arrow(scene, scene.at(of[0][i], of[1][i], of[2][i]), ways[i].multiplyScalar(by), style.width, linear(colors ? (*colors)(length(i)) : color));
+            }
+        }
+
+        [[nodiscard]] std::vector<LegendKey> keys(const Frame& f) const override {
+            if (label_.empty() || (style.map && !color_)) return {};
+            return {{label_, f.color}};
+        }
+
+        void spots(const std::function<void(const Spot&)>& put) const override {
+            for (size_t i = 0; i < of[0].size(); ++i) put({of[0][i], of[1][i], of[2][i], (label_.empty() ? "length" : label_) + "\t" + formatValue(length(i))});
+        }
+    };
+
+    class FramesMark: public Made3<Frames> {
+
+    public:
+        std::vector<Matrix4> poses;
+        FramesStyle style;
+
+        FramesMark(std::vector<Matrix4> p, FramesStyle s): style(std::move(s)) { set(std::move(p)); }
+
+        void set(std::vector<Matrix4> p) override {
+            poses = std::move(p);
+            ++version_;
+        }
+
+        [[nodiscard]] int colors() const override { return 0; }
+
+        void extend(Extent& e, const AxesState&) const override {
+            for (const auto& m : poses) {
+                for (int k = 0; k < 4; ++k) {// the ends of its axes, and where it is
+                    const auto at = [&](int row) { return m.elements[12 + row] + (k < 3 ? style.size * m.elements[4 * k + row] : 0.0); };
+                    e.x.add(at(0));
+                    e.y.add(at(1));
+                    e.z.add(at(2));
+                }
+            }
+            e.x.tight = e.y.tight = false;
+        }
+
+        void build(Scene3& scene, const Rgba&) const override {
+            static const std::array<Vector3, 3> colors{linear(Rgba::hex(0xe5484d)), linear(Rgba::hex(0x2fa866)), linear(Rgba::hex(0x3d86f5))};
+            for (size_t i = 0; i < poses.size(); ++i) {
+                const auto& e = poses[i].elements;
+                const Vector3 p = scene.at(e[12], e[13], e[14]);
+                if (!std::isfinite(p.x + p.y + p.z)) continue;
+                for (int k = 0; k < 3; ++k) {
+                    Vector3 way = scene.way(e[12], e[13], e[14], e[4 * k], e[4 * k + 1], e[4 * k + 2]);
+                    const float length = way.length();
+                    if (!(length > 0.f)) continue;
+                    // As long as the others, however the box stretches them.
+                    way.multiplyScalar(style.size > 0 ? static_cast<float>(style.size) : 0.1f / length);
+                    arrow(scene, p, way, style.width, colors[k]);
+                }
+                scene.balls.push_back({p, style.width * 0.75f, linear(scene.theme.text)});
+                if (i < style.names.size()) scene.words.push_back({p, style.names[i], scene.theme.text, 0.f, 16.f, false});
+            }
+        }
+
+        [[nodiscard]] std::vector<LegendKey> keys(const Frame&) const override { return {}; }
+
+        void spots(const std::function<void(const Spot&)>& put) const override {
+            for (size_t i = 0; i < poses.size(); ++i) put({poses[i].elements[12], poses[i].elements[13], poses[i].elements[14], i < style.names.size() ? "frame\t" + style.names[i] : std::string()});
+        }
+    };
+
+    class Note3Mark: public Made3<Drawing> {
+
+    public:
+        double x, y, z;
+        NoteStyle style;
+
+        Note3Mark(double x, double y, double z, std::string text, NoteStyle s): x(x), y(y), z(z), style(std::move(s)) {
+            label_ = std::move(text);
+            color_ = style.color;
+        }
+
+        void set(std::vector<Each> n) override {
+            need(n.size() == 3 && std::all_of(n.begin(), n.end(), [](const Each& v) { return v.size() == 1; }), "a note is at one x, one y and one z; setLabel() changes its text");
+            x = n[0][0];
+            y = n[1][0];
+            z = n[2][0];
+            ++version_;
+        }
+
+        [[nodiscard]] int colors() const override { return 0; }
+        void extend(Extent& e, const AxesState&) const override {
+            e.x.add(x);
+            e.y.add(y);
+            e.z.add(z);
+        }
+        void build(Scene3& scene, const Rgba&) const override {
+            if (const Vector3 p = scene.at(x, y, z); std::isfinite(p.x + p.y + p.z)) scene.words.push_back({p, label_, color_.valueOr(scene.theme.text), style.dx, style.dy, style.arrow});
+        }
+        [[nodiscard]] std::vector<LegendKey> keys(const Frame&) const override { return {}; }
     };
 
     class Bars3Mark: public Made3<Field> {
@@ -630,6 +852,7 @@ namespace {
 
         Eye(const View3& v, const Rect& area, float room) {
             const auto az = static_cast<float>(v.azimuth * std::numbers::pi / 180), el = static_cast<float>(std::clamp(v.elevation, -89.9, 89.9) * std::numbers::pi / 180);
+            far *= std::max(1.f, static_cast<float>(v.sz));// out of the way of a tall box
             back = {std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el)};
             right = {-std::sin(az), std::cos(az), 0};
             up = {-std::sin(el) * std::cos(az), -std::sin(el) * std::sin(az), std::cos(el)};
@@ -821,20 +1044,33 @@ namespace {
 
         struct Seen {
             Vector3 a, b;
-            float r;
+            float r, end;
+            // Of one that tapers: how open its foot is to the viewer, and the light on it.
+            float foot{0};
+            Vector3 under;
         };
         std::vector<Seen> seen;
         for (const auto& rod : rods) {
             Vector3 a = eye(rod.a), b = eye(rod.b);
             for (Vector3* p : {&a, &b}) *p = {(p->x - origin.x) * scale, (p->y - origin.y) * scale, 1.f / p->z};
-            seen.push_back({a, b, std::max(0.5f * scale, rod.radius * scale)});
+            Seen s{a, b, std::max(0.5f * scale, rod.radius * scale), 0.f, 0.f, {}};
+            s.end = rod.end < 0.f ? s.r : rod.end * scale;
+            if (rod.end >= 0.f) {
+                Vector3 way = rod.a;
+                way.sub(rod.b).normalize();
+                s.foot = dot(way, eye.back);
+                s.under = light.on(rod.colorA, way, 1.f, 1.f, 0.f);
+            }
+            seen.push_back(s);
         }
         const auto bands = out.sorted(seen.size(), [&](size_t i) { return std::pair{std::min(seen[i].a.y, seen[i].b.y) - seen[i].r, std::max(seen[i].a.y, seen[i].b.y) + seen[i].r}; });
         ThreadPool::shared().parallelFor(0, out.bands(), [&](int band) {
             const int top = band * Raster::kBand, bottom = std::min(out.h, top + Raster::kBand);
             for (const auto i : bands[band]) {
-                const auto& [a, b, r] = seen[i];
-                const float ex = b.x - a.x, ey = b.y - a.y, length2 = ex * ex + ey * ey;
+                const auto& [a, b, start, end, foot, under] = seen[i];
+                const bool tapers = rods[i].end >= 0.f;
+                float r = start;
+                const float ex = b.x - a.x, ey = b.y - a.y, length2 = ex * ex + ey * ey, length = std::sqrt(length2);
                 const int y0 = std::max(top, static_cast<int>(std::min(a.y, b.y) - r)), y1 = std::min(bottom - 1, static_cast<int>(std::max(a.y, b.y) + r));
                 const int x0 = std::max(0, static_cast<int>(std::min(a.x, b.x) - r)), x1 = std::min(out.w - 1, static_cast<int>(std::max(a.x, b.x) + r));
                 for (int y = y0; y <= y1; ++y) {
@@ -842,6 +1078,21 @@ namespace {
                         const float px = static_cast<float>(x) + 0.5f - a.x, py = static_cast<float>(y) + 0.5f - a.y;
                         const float t = length2 > 0.f ? std::clamp((px * ex + py * ey) / length2, 0.f, 1.f) : 0.f;
                         const float qx = px - ex * t, qy = py - ey * t, away = std::sqrt(qx * qx + qy * qy);
+                        if (tapers) {
+                            r = std::max(0.6f, start + (end - start) * t);
+                            const bool side = t > 0.f && away <= r;
+                            // Its foot is a disc, seen at a slant. It is in front if the tip points away.
+                            const float along = length > 0.f ? (px * ex + py * ey) / length : 0.f, across = length > 0.f ? (px * ey - py * ex) / length : std::hypot(px, py), flat = std::max(0.02f, std::abs(foot)) * start;
+                            if ((foot > 0.f || !side) && along * along / (flat * flat) + across * across / (start * start) <= 1.f) {
+                                const size_t at = static_cast<size_t>(y) * out.w + x;
+                                if (a.z <= out.depth[at]) continue;
+                                out.depth[at] = a.z;
+                                out.color[at] = foot > 0.f ? under : light.on(rods[i].colorA, eye.back, 1.f, 1.f, 0.f);
+                                out.cover[at] = 1.f;
+                                continue;
+                            }
+                            if (!side) continue;
+                        }
                         if (away > r) continue;
                         const float nx = qx / r, ny = qy / r, nz = std::sqrt(std::max(0.f, 1.f - nx * nx - ny * ny));
                         const float far = 1.f / (a.z + (b.z - a.z) * t), round = t > 0.f && t < 1.f ? 1.f : 0.6f,// the round end of one lies under the side of the next
@@ -881,8 +1132,8 @@ namespace {
         }
         for (const auto& b : scene.balls) add(b.at, 1.4f * b.radius + 1.f);
         for (const auto& r : scene.rods) {
-            add(r.a, 1.4f * r.radius + 1.f);
-            add(r.b, 1.4f * r.radius + 1.f);
+            add(r.a, (r.arrow ? 4.8f : 1.4f) * r.radius + 1.f);
+            add(r.b, (r.arrow ? 4.8f : 1.4f) * r.radius + 1.f);
         }
         const Rect seen = Rect{x0, y0, x1 - x0, y1 - y0}.intersect(area);
         const float left = std::floor(seen.x * density), top = std::floor(seen.y * density);
@@ -899,7 +1150,7 @@ namespace {
         for (auto& s : scene.solids) {
             if (s.opacity >= 1.f) rasterize(out, s, eye, light, scale, origin, nullptr);
         }
-        rasterize(out, scene.rods, eye, light, scale, origin);
+        rasterize(out, parted(scene.rods, eye.far / eye.focal), eye, light, scale, origin);
         rasterize(out, scene.balls, eye, light, scale, origin);
         // Of what is translucent, the side in front is seen, over what is behind it.
         for (auto& s : scene.solids) {
@@ -967,28 +1218,47 @@ namespace {
         std::array<Range, 3> out;
         int k = 0;
         for (const auto& [axis, state] : {std::pair{&e.x, &a.x}, std::pair{&e.y, &a.y}, std::pair{&e.z, &a.z}}) {
-            Range r = axis->empty() ? Range{0, 1} : Range{axis->lo, axis->hi};
-            if (r.first == r.second) r = {r.first - std::max(0.5, std::abs(r.first) * 0.1), r.second + std::max(0.5, std::abs(r.second) * 0.1)};
-            const double span = r.second - r.first;
-            if (k == 2) {
-                r = roomy(r.first, r.second, 5, axis->zero && r.first >= 0, axis->zero && r.second <= 0);
-            } else if (!axis->tight) {
-                r = {r.first - 0.04 * span, r.second + 0.04 * span};
+            Range r = axis->empty() ? (axis->log ? Range{1, 10} : Range{0, 1}) : Range{axis->lo, axis->hi};
+            if (axis->log) {// room is a factor there
+                if (r.first == r.second) r = {r.first / 2, r.second * 2};
+                const double room = axis->tight ? 1.0 : std::pow(r.second / r.first, 0.04);
+                r = {r.first / room, r.second * room};
+            } else {
+                if (r.first == r.second) r = {r.first - std::max(0.5, std::abs(r.first) * 0.1), r.second + std::max(0.5, std::abs(r.second) * 0.1)};
+                const double span = r.second - r.first;
+                if (k == 2) {
+                    r = roomy(r.first, r.second, 5, axis->zero && r.first >= 0, axis->zero && r.second <= 0);
+                } else if (!axis->tight) {
+                    r = {r.first - 0.04 * span, r.second + 0.04 * span};
+                }
             }
             if (state->limits) r = *state->limits;
+            // A logarithm has nothing to show from zero down.
+            if (axis->log && (r.first <= 0 || r.second <= 0)) r = {std::max(r.second, 1.0) * 1.0e-3, std::max(r.second, 1.0)};
             out[k++] = r;
         }
         return out;
     }
 
+    // The view, with the sides of the box as long as what they stand for if that is asked.
+    View3 sized(View3 v, const AxesState& a, const std::array<Range, 3>& box) {
+        if (!a.equal || a.x.kind == ScaleKind::Log || a.y.kind == ScaleKind::Log) return v;
+        const auto span = [&](int k) { return std::abs(box[k].second - box[k].first); };
+        const double most = std::max(span(0), span(1));
+        v.sx = span(0) / most;
+        v.sy = span(1) / most;
+        v.sz = std::clamp(span(2) / most, 0.01, 12.0);
+        return v;
+    }
+
     std::unique_ptr<Scene3> sceneOf(const AxesState& a, const Theme& theme, const std::array<Range, 3>& box) {
-        const View3& v = a.view;
+        const View3 v = sized(a.view, a, box);
         const auto half = [](double s) { return static_cast<float>(0.5 * s); };
         auto scene = std::make_unique<Scene3>(Scene3{theme,
                                                      Scale{box[0].first, box[0].second, -half(v.sx), half(v.sx), a.x.kind == ScaleKind::Log},
                                                      Scale{box[1].first, box[1].second, -half(v.sy), half(v.sy), a.y.kind == ScaleKind::Log},
                                                      Scale{box[2].first, box[2].second, -half(v.sz), half(v.sz), false},
-                                                     {}, {}, {}, {}, {}});
+                                                     {}, {}, {}, {}, {}, {}});
         const auto slots = a.slots();
         for (size_t i = 0; i < a.marks.size(); ++i) {
             if (!a.marks[i]->visible()) continue;
@@ -1003,9 +1273,9 @@ namespace {
 
 void threepp::plot::drawSpace(AxesState& a, Pen& pen, const Theme& theme, const Rect& area) {
 
-    const View3 view = a.turned.value_or(a.view);
     const float fs = theme.fontSize, size = fs * 0.9f;
     const auto box = limitsOf(a);
+    const View3 view = sized(a.turned.value_or(a.view), a, box);
     a.layout.box = box;
     const Eye eye(view, area, a.bare ? fs * 0.5f : fs * kRoom);
 
@@ -1036,7 +1306,7 @@ void threepp::plot::drawSpace(AxesState& a, Pen& pen, const Theme& theme, const 
     const float hx = scene.x.to, hy = scene.y.to, hz = scene.z.to;
     const float wallX = eye.back.x > 0 ? -hx : hx, wallY = eye.back.y > 0 ? -hy : hy, ground = eye.back.z > 0 ? -hz : hz;
     const double most = std::clamp((area.w + area.h) / (fs * 11.0), 3.0, 7.0);
-    const auto ticksX = ticksFor(a.x, nullptr, box[0], most), ticksY = ticksFor(a.y, nullptr, box[1], most), ticksZ = ticksFor(a.z, nullptr, box[2], std::clamp(area.h / (fs * 5.0), 3.0, 6.0));
+    const auto ticksX = ticksFor(a.x, nullptr, box[0], most), ticksY = ticksFor(a.y, nullptr, box[1], most), ticksZ = ticksFor(a.z, nullptr, box[2], std::clamp(area.h / (fs * 5.0) * std::min(1.0, view.sz / 0.5), view.sz < 0.25 ? 1.0 : 3.0, 6.0));
 
     if (!a.bare) {
         const auto wall = [&](const std::array<Vector3, 4>& q, float tone) {
@@ -1089,6 +1359,29 @@ void threepp::plot::drawSpace(AxesState& a, Pen& pen, const Theme& theme, const 
         }
     }
     if (cache.pixels.w > 0) pen.image(cache.place, cache.pixels);
+
+    for (const auto& word : scene.words) {
+        const Vector2 p = eye.flat(word.at);
+        const float w = pen.textWidth(word.text, fs);
+        Vector2 t = p + Vector2(word.dx, word.dy);
+        Align align = word.dx > 0.f ? Align::Left : word.dx < 0.f ? Align::Right : Align::Center;
+        if (word.dx > 0.f && t.x + w + 4.f > a.layout.cell.right()) {// on the side where there is room
+            t.x = p.x - word.dx;
+            align = Align::Right;
+        }
+        if (word.arrow) {
+            const Vector2 foot(t.x + (align == Align::Right ? 3.f : -3.f), t.y), d = foot - p;
+            const float length = std::sqrt(d.x * d.x + d.y * d.y);
+            if (length > 8.f) pen.stroke({p + d * (6.f / length), foot}, 1.2f, theme.muted);
+            pen.marker(Marker::Circle, p, 3.5f, theme.background, 1.6f, word.color);
+        }
+        // It is read over whatever is there.
+        Rgba under = theme.background;
+        under.a = std::min(under.a, 0.55f);
+        const float left = align == Align::Left ? t.x : align == Align::Right ? t.x - w : t.x - 0.5f * w;
+        pen.box({left - 3.f, t.y - fs * 0.62f, w + 6.f, fs * 1.24f}, under, {3, 3, 3, 3});
+        pen.text(word.text, left, t.y + fs * 0.35f, fs, word.color);
+    }
     if (a.bare) return;
 
     // ---- What is written at it ----
@@ -1118,7 +1411,9 @@ void threepp::plot::drawSpace(AxesState& a, Pen& pen, const Theme& theme, const 
             pen.text(t.text, x, y, size, theme.muted);
         }
         std::string label = name;
-        if (!ticks.exponent.empty()) label += (label.empty() ? "" : "  ") + ticks.exponent;
+        for (const auto& more : {ticks.exponent, ticks.context}) {
+            if (!more.empty()) label += (label.empty() ? "" : "  ") + more;
+        }
         if (label.empty()) return;
         const float w = pen.textWidth(label, size);
         const Vector2 q = eye.flat(mid) + way * (fs * 1.25f + std::abs(way.x) * widest + std::abs(way.y) * size * 1.1f);
@@ -1141,7 +1436,7 @@ void threepp::plot::drawSpace(AxesState& a, Pen& pen, const Theme& theme, const 
 void threepp::plot::readSpace(const AxesState& a, const Theme& theme, const Vector2& at, Reading& r) {
 
     if (!a.space || !a.space->scene) return;
-    const Eye eye(a.turned.value_or(a.view), a.layout.area, a.bare ? theme.fontSize * 0.5f : theme.fontSize * kRoom);
+    const Eye eye(sized(a.turned.value_or(a.view), a, a.layout.box), a.layout.area, a.bare ? theme.fontSize * 0.5f : theme.fontSize * kRoom);
     const auto& scene = *a.space->scene;
     const auto slots = a.slots();
     float best = 1.0e9f;
@@ -1236,8 +1531,7 @@ std::shared_ptr<Object3D> Axes::object() const {
         mesh->castShadow = mesh->receiveShadow = true;
         group->add(mesh);
     }
-    // A unit of the figure, where the box is as wide as a plot of ordinary size.
-    constexpr float unit = 1.f / 420.f;
+    constexpr float unit = kUnit;
     if (!scene->balls.empty()) {
         auto material = MeshStandardMaterial::create();
         material->roughness = 0.3f;
@@ -1263,11 +1557,12 @@ std::shared_ptr<Object3D> Axes::object() const {
     if (!scene->rods.empty()) {
         // A ring at each end. The colours are a picture here as well: those of all of them in
         // a row, as many as a texture is wide.
-        const size_t count = scene->rods.size(), wide = std::min<size_t>(count + 1, 4096);
+        const auto rods = parted(scene->rods, unit);
+        const size_t count = rods.size(), wide = std::min<size_t>(count + 1, 4096);
         std::vector<unsigned char> pixels;
         for (size_t i = 0; i < wide; ++i) {
             const size_t k = wide > 1 ? i * count / (wide - 1) : 0;
-            const Vector3& tone = k < count ? scene->rods[k].colorA : scene->rods.back().colorB;
+            const Vector3& tone = k < count ? rods[k].colorA : rods.back().colorB;
             Color c;
             c.r = tone.x;
             c.g = tone.y;
@@ -1285,7 +1580,7 @@ std::shared_ptr<Object3D> Axes::object() const {
         std::vector<unsigned int> index;
         constexpr int sides = 10;
         for (size_t number = 0; number < count; ++number) {
-            const auto& rod = scene->rods[number];
+            const auto& rod = rods[number];
             const Vector3 p = turned(rod.a), q = turned(rod.b);
             Vector3 way = q;
             way.sub(p);
@@ -1297,16 +1592,36 @@ std::shared_ptr<Object3D> Axes::object() const {
             v.crossVectors(way, u);
             const auto first = static_cast<unsigned int>(position.size() / 3);
             const float r = std::max(0.5f, rod.radius) * unit;
-            for (int k = 0; k < sides; ++k) {
+            const bool tapers = rod.end >= 0.f;
+            // It runs into the colour of the next, if that goes on from where it ends.
+            const bool joined = number + 1 == count || (!tapers && rods[number + 1].a.distanceTo(rod.b) < 1.0e-6f);
+            const float thin = tapers ? rod.end * unit : r, lean = (r - thin) / rod.a.distanceTo(rod.b);
+            const auto corner = [&](const Vector3& at, const Vector3& n, size_t along) {
+                position.insert(position.end(), {at.x, at.y, at.z});
+                normal.insert(normal.end(), {n.x, n.y, n.z});
+                uv.insert(uv.end(), {(static_cast<float>(along) / static_cast<float>(count) * static_cast<float>(wide - 1) + 0.5f) / static_cast<float>(wide), 0.5f});
+            };
+            const auto around = [&](int k) {
                 const float c = std::cos(2 * kPi * k / sides), s = std::sin(2 * kPi * k / sides);
-                const Vector3 n(u.x * c + v.x * s, u.y * c + v.y * s, u.z * c + v.z * s);
-                for (const auto& [at, along] : {std::pair{&p, number}, std::pair{&q, number + 1}}) {
-                    position.insert(position.end(), {at->x + n.x * r, at->y + n.y * r, at->z + n.z * r});
-                    normal.insert(normal.end(), {n.x, n.y, n.z});
-                    uv.insert(uv.end(), {(static_cast<float>(along) / static_cast<float>(count) * static_cast<float>(wide - 1) + 0.5f) / static_cast<float>(wide), 0.5f});
-                }
+                return Vector3(u.x * c + v.x * s, u.y * c + v.y * s, u.z * c + v.z * s);
+            };
+            for (int k = 0; k < sides; ++k) {
+                const Vector3 n = around(k);
+                Vector3 out(n.x + way.x * lean, n.y + way.y * lean, n.z + way.z * lean);
+                out.normalize();
+                corner({p.x + n.x * r, p.y + n.y * r, p.z + n.z * r}, out, number);
+                corner({q.x + n.x * thin, q.y + n.y * thin, q.z + n.z * thin}, out, joined ? number + 1 : number);
                 const unsigned int i = first + 2 * k, j = first + 2 * ((k + 1) % sides);
                 index.insert(index.end(), {i, j, i + 1, j, j + 1, i + 1});
+            }
+            if (!tapers) continue;
+            const auto foot = static_cast<unsigned int>(position.size() / 3);
+            const Vector3 down(-way.x, -way.y, -way.z);
+            corner(p, down, number);
+            for (int k = 0; k < sides; ++k) {
+                const Vector3 n = around(k);
+                corner({p.x + n.x * r, p.y + n.y * r, p.z + n.z * r}, down, number);
+                index.insert(index.end(), {foot, foot + 1 + static_cast<unsigned int>((k + 1) % sides), foot + 1 + static_cast<unsigned int>(k)});
             }
         }
         auto geometry = BufferGeometry::create();
@@ -1326,39 +1641,37 @@ std::shared_ptr<Object3D> Axes::object() const {
 
 // ---- Axes: what makes them -------------------------------------------------------------------
 
-namespace {
-    template<class T>
-    std::shared_ptr<T> put(AxesState& axes, std::shared_ptr<T> mark) {
-        axes.marks.push_back(mark);
-        ++axes.version;
-        return mark;
-    }
-}// namespace
+SurfacePtr Axes::surface(Grid z, SurfaceStyle style) { return put(*state_, std::make_shared<SurfaceMark>(std::move(z), std::move(style))); }
 
-FieldPtr Axes::surface(Grid z, SurfaceStyle style) {
-    need(z.cols > 1 && z.rows > 1, "a surface takes a grid of two columns and rows or more");
-    need(!style.values || (style.values->cols == z.cols && style.values->rows == z.rows), "the values of a surface are a grid of its size");
-    return put(*state_, std::make_shared<SurfaceMark>(std::move(z), std::move(style)));
-}
-
-FieldPtr Axes::surface(const Grid& x, const Grid& y, const Grid& z, SurfaceStyle style) {
-    need(z.cols > 1 && z.rows > 1 && x.cols == z.cols && y.cols == z.cols && x.rows == z.rows && y.rows == z.rows, "a surface takes three grids of one size");
+SurfacePtr Axes::surface(const Grid& x, const Grid& y, const Grid& z, SurfaceStyle style) {
     auto mark = std::make_shared<SurfaceMark>(z, std::move(style));
-    mark->shape = std::pair{x, y};
+    mark->set(x, y, z);
     return put(*state_, mark);
 }
 
-MarkPtr Axes::scatter3(Values xs, Values ys, Values zs, Scatter3Style style) {
-    need(xs.size() == ys.size() && xs.size() == zs.size(), "as many x, y and z");
-    need(style.values.empty() || style.values.size() == xs.size(), "as many values as points");
-    need(style.sizes.empty() || style.sizes.size() == xs.size(), "as many sizes as points");
-    return put(*state_, std::make_shared<Scatter3Mark>(std::move(xs), std::move(ys), std::move(zs), std::move(style)));
+Series3Ptr Axes::scatter3(Scatter3Style style) { return put(*state_, std::make_shared<Scatter3Mark>(std::move(style))); }
+Series3Ptr Axes::line3(Line3Style style) { return put(*state_, std::make_shared<Line3Mark>(std::move(style))); }
+
+Series3Ptr Axes::scatter3(Values xs, Values ys, Values zs, Scatter3Style style) {
+    Beside beside{.values = std::move(style.values), .sizes = std::move(style.sizes)};
+    auto mark = std::make_shared<Scatter3Mark>(std::move(style));
+    mark->set(std::move(xs), std::move(ys), std::move(zs), std::move(beside));
+    return put(*state_, mark);
 }
 
-MarkPtr Axes::line3(Values xs, Values ys, Values zs, Line3Style style) {
-    need(xs.size() == ys.size() && xs.size() == zs.size(), "as many x, y and z");
-    need(style.values.empty() || style.values.size() == xs.size(), "as many values as points");
-    return put(*state_, std::make_shared<Line3Mark>(std::move(xs), std::move(ys), std::move(zs), std::move(style)));
+Series3Ptr Axes::line3(Values xs, Values ys, Values zs, Line3Style style) {
+    Beside beside{.values = std::move(style.values)};
+    auto mark = std::make_shared<Line3Mark>(std::move(style));
+    mark->set(std::move(xs), std::move(ys), std::move(zs), std::move(beside));
+    return put(*state_, mark);
 }
+
+DrawingPtr Axes::arrows3(Values xs, Values ys, Values zs, Values us, Values vs, Values ws, Arrow3Style style) {
+    return put(*state_, std::make_shared<Arrows3Mark>(std::vector<Each>{std::move(xs), std::move(ys), std::move(zs), std::move(us), std::move(vs), std::move(ws)}, std::move(style)));
+}
+
+FramesPtr Axes::frames(std::vector<Matrix4> poses, FramesStyle style) { return put(*state_, std::make_shared<FramesMark>(std::move(poses), std::move(style))); }
+DrawingPtr Axes::text3(double x, double y, double z, const std::string& text, NoteStyle style) { return put(*state_, std::make_shared<Note3Mark>(x, y, z, text, std::move(style))); }
+DrawingPtr Axes::note3(double x, double y, double z, const std::string& text, NoteStyle style) { return put(*state_, std::make_shared<Note3Mark>(x, y, z, text, std::move(style))); }
 
 FieldPtr Axes::bars3(Grid heights, Bars3Style style) { return put(*state_, std::make_shared<Bars3Mark>(std::move(heights), std::move(style))); }
