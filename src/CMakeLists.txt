@@ -731,6 +731,7 @@ set(sources
         "threepp/objects/TextOverlay.cpp"
         "threepp/objects/TextSprite.cpp"
         "threepp/objects/Water.cpp"
+        "threepp/objects/WaterWake.cpp"
         "threepp/objects/GrassMesh.cpp"
         "threepp/objects/ParticleField.cpp"
         "threepp/objects/SplatCloud.cpp"

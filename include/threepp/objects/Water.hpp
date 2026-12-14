@@ -80,6 +80,9 @@ namespace threepp {
         // camera that travels, to keep it over the fine part.
         static std::shared_ptr<BufferGeometry> seaGeometry(float radius = 10000.f);
 
+        // How far apart its vertices are at a distance from its centre.
+        [[nodiscard]] static float seaSpacing(float distance);
+
         ~Water() override;
 
     protected:

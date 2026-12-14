@@ -3,6 +3,7 @@
 #define THREEPP_GLOCEAN_HPP
 
 #include "threepp/objects/DisplacedMesh.hpp"
+#include "threepp/objects/WaterWake.hpp"
 #include "threepp/renderers/gl/GLParticleVolumes.hpp"
 
 #include <memory>
@@ -45,6 +46,8 @@ namespace threepp::gl {
     private:
         std::shared_ptr<Water> surface_;
         float radius_ = 0.f;
+        bool vessels_ = false;
+        WaterWake wake_;
     };
 
 }// namespace threepp::gl

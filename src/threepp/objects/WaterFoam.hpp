@@ -80,7 +80,11 @@ namespace threepp {
         [[nodiscard]] float extent() const { return lies_ ? extent_ : 0.f; }
 
         // What foam looks like, from 0 to 1 with as much of it under any value as that value says.
-        [[nodiscard]] Texture* photo() const { return photo_.get(); }
+        [[nodiscard]] Texture* photo() {
+
+            if (!photo_) loadPhoto();
+            return photo_.get();
+        }
 
         // How much of the deep water the bubbles under a fresh whitecap hide: bigger breakers drive more air down.
         [[nodiscard]] static float plume(const Settings& settings) {
@@ -105,7 +109,10 @@ namespace threepp {
                     float u = pow( max( cover, 0.0 ), 0.4 );
                     return u * ( 0.75759371 + u * ( 0.05153944 + u * ( 0.57598719 + u * ( - 0.63623718 + u * ( 0.89578036 - 0.33529251 * u ) ) ) ) );
                 }
-                // A B-spline read, smooth where a bilinear one has a kink at every texel edge.
+)";
+
+        // A B-spline read, smooth where a bilinear one has a kink at every texel edge.
+        static constexpr auto splineSource = R"(
                 vec4 splineRead( highp sampler2D map, vec2 uv, int level ) {
                     vec2 size = vec2( textureSize( map, level ) );
                     vec2 at = uv * size - 0.5;
@@ -190,7 +197,7 @@ namespace threepp {
             std::swap(levels_[0], levels_[1]);
         }
 
-        void createPass() {
+        void loadPhoto() {
 
             photo_ = DataTexture::create<unsigned char>(1, oceanfoam::kTileSize, oceanfoam::kTileSize);
             auto& texels = photo_->image().data<unsigned char>();
@@ -202,6 +209,9 @@ namespace threepp {
             photo_->anisotropy = 8;
             photo_->generateMipmaps = true;
             photo_->needsUpdate();
+        }
+
+        void createPass() {
 
             crest_ = WaterPass::shader(std::string(R"(
                 uniform highp sampler2D before;
@@ -216,7 +226,7 @@ namespace threepp {
                 uniform vec2 wind;
                 uniform float lines;
                 uniform float time;
-)") + coverSource + R"(
+)") + coverSource + splineSource + R"(
                 const float THRESHOLD = )" + literal(kFoldJacobian) + R"(;
                 const float RAMP = )" + literal(kFoldRamp) + R"(;
                 const float REACH = )" + literal(kShortest) + R"(;
