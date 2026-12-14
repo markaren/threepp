@@ -1699,6 +1699,43 @@ def test_fog_glow_is_the_same_at_the_edge_of_a_wide_picture(vk_renderer):
         r.disable_height_fog()
 
 
+def test_a_setting_sun_stays_behind_an_overcast(vk_renderer):
+    """Under a closed cloud deck a wall facing the sun is dark for a sun well up and for one
+    just over the horizon alike."""
+    r = vk_renderer
+
+    def wall(elevation, clouds):
+        scene = tp.Scene()
+        scene.background = 0x000000
+        sun = tp.DirectionalLight(0xffffff, 1.5)
+        sun.position.set(0.0, 1000.0 * np.sin(np.radians(elevation)), 1000.0 * np.cos(np.radians(elevation)))
+        scene.add(sun)
+        mat = tp.MeshStandardMaterial()
+        mat.roughness = 1.0
+        mesh = tp.Mesh(tp.PlaneGeometry(40, 40), mat)
+        mesh.position.y = 10.0
+        scene.add(mesh)
+        cam = tp.PerspectiveCamera(50, W / H, 0.1, 1000)
+        cam.position.set(0, 10, 14)
+        cam.look_at(0, 10, 0)
+        if clouds:
+            r.set_clouds(coverage=1.0, density=2.0, bottom_y=600.0, top_y=1400.0)
+        else:
+            r.disable_clouds()
+        r.reset_temporal_history()
+        for _ in range(8):
+            r.render(scene, cam)
+        return float(r.read_pixels()[H // 2 - 10:H // 2 + 10, W // 2 - 10:W // 2 + 10, :3].mean())
+
+    try:
+        for elevation in (6.0, 2.0, 0.5):
+            clear, overcast = wall(elevation, False), wall(elevation, True)
+            assert clear > 60.0, (elevation, clear)
+            assert overcast < 0.2 * clear, (elevation, clear, overcast)
+    finally:
+        r.disable_clouds()
+
+
 def test_scene_fog_is_air_under_an_explicit_height_fog(vk_renderer):
     """scene.fog under an explicit height fog stays in the medium as uniform air
     (GpuFogUbo::hfAir) instead of being dropped: a wall 300 m off and far above a
