@@ -24,6 +24,9 @@
 // of two steps over their time, so the surface it keeps from the last step has
 // to be exact to far less than the water moves in one.
 //
+// And the whitecaps (foam_crest.comp), which are kept the same way: a sea's
+// foam is turned off and what lies on it is left to fade.
+//
 // Plain exit-code program, the same shape as the other Vulkan tests here.
 // Exits 42 (CTest "Skipped") when no Vulkan GPU is available.
 
@@ -119,6 +122,40 @@ namespace {
         read(run.left);
         scene.remove(*ocean);
         return run;
+    }
+
+    // What is left of a sea's whitecaps 2 s after they are turned off, as a
+    // share of what lay there; less than 0 when they are not read.
+    double whitecapsLeft(Canvas& canvas, VulkanRenderer& renderer, std::vector<std::shared_ptr<Ocean>>& keep, int rate) {
+        Scene scene;
+        PerspectiveCamera camera(50.f, float(kW) / kH, 0.5f, 3000.f);
+        camera.position.set(0.f, 34.f, 0.1f);
+        camera.lookAt(Vector3{0.f, 0.f, 0.f});
+        Ocean::Options opt;
+        opt.windSpeed = 12.f;// (more, and the wind's lines change how fast the foam goes)
+        auto ocean = Ocean::create(opt);
+        scene.add(ocean);
+        keep.push_back(ocean);
+        const auto frame = [&](double t) {
+            renderer.setSimTime(t);
+            canvas.animateOnce([&] { renderer.render(scene, camera); });
+        };
+        for (int i = 0; i <= 300; ++i) frame(25.0 + double(i) / 60.0);
+        std::vector<float> laid, left;
+        uint32_t res = 0;
+        float    extent = 0.f;
+        if (!renderer.readOceanCrestFoam(*ocean, laid, res, extent)) return -1;
+        ocean->params.foamAmount = 0.f;
+        for (int i = 1; i <= 2 * rate; ++i) frame(30.0 + double(i) / rate);
+        if (!renderer.readOceanCrestFoam(*ocean, left, res, extent)) return -1;
+        scene.remove(*ocean);
+        double a = 0, b = 0;
+        for (size_t k = 0; k < laid.size() && k < left.size(); ++k) {
+            if (laid[k] < 0.2f) continue;
+            a += laid[k];
+            b += left[k];
+        }
+        return a > 0 ? b / a : -1;
     }
 
     // The foam round a pile in a sea of 10 m/s (m2, the mean of eight readings
@@ -241,6 +278,11 @@ int main() {
             const char* what[5] = {"stirred water, foam (m2)", "stirred water, air (m2)", "stirred water, flow (m3/s)",
                                    "stirred water, foam's way (m)", "stirred water, foam squared"};
             for (int k = 0; k < 5; ++k) check(what[k], got[k], ref[k], 0.03 * std::abs(ref[k]));
+        }
+        for (const int rate : {60, 240, 960}) {
+            std::printf("whitecaps turned off, %d steps a second\n", rate);
+            const double want = std::exp(-2.0 / 2.5);// (kOceanCrestFoamTau)
+            check("share left after 2 s", whitecapsLeft(*gpu.canvas, *gpu.renderer, keep, rate), want, 0.01 * want);
         }
         if (gpu.renderer->rayTracingSupported()) {
             double at60 = 0;
