@@ -806,7 +806,9 @@ void main() {
         // A dense sheet has the sky's light as the foam on the water has it (deferred_shade_50_water_glass.glsl: the
         // same white under the same sky); a thin veil only scatters what comes from all round.
         const vec3  sky   = mix(G.sky[1].rgb, G.sky[0].rgb, dense) * 1.30 / (1.0 + 0.22 * A.y);
-        const vec3  light = V.sunRadiance * (geo * (once + many) / 3.14159265) + V.ambient + vec3(P.litAmbient) + sky;
+        // The lamps' light comes ready from the solver, which has their way through the spray (spray_publish.comp).
+        const vec3  lamps = G.envRow[2].w > 0.5 ? sprayUnpack(SprayUint(G.lampLight).v[pi]) : vec3(0.0);
+        const vec3  light = V.sunRadiance * (geo * (once + many) / 3.14159265) + V.ambient + vec3(P.litAmbient) + sky + lamps;
         // (no two handfuls alike: the light between neighbours is finer than the solver's grid holds)
         vColor.rgb = P.colorHot * light * (P.intensity * outScale * (0.78 + 0.44 * fract(num * 0.61803399))) * murkTint;
         // The water over its disc picks the picture's row (4 .. 0.01, ParticleField::sprayAtlas), and the mist it is

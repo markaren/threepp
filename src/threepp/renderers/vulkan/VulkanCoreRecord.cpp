@@ -244,7 +244,16 @@ void VulkanRenderer::Impl::addDeformAndTlasPasses(rg::RenderGraph& g) {
             if (particleFieldPass_ && particleFieldPass_->sprayActive()) {
                 auto pass = g.addPass("fields.spray", [this](VkCommandBuffer c) {
                     gpuTimings_->begin(c, vulkan::TP_Spray, currentFrame);
-                    particleFieldPass_->recordSpray(c, envImage.view, envImage.sampler, envImage.mipLevels);
+                    std::vector<vulkan::SprayGpuLamp> lamps;
+                    lamps.reserve(clusterCollect_.size());
+                    for (const GpuClusterLight& l : clusterCollect_) {
+                        const bool spot = l.type > 0.5f;
+                        lamps.push_back({{l.position[0], l.position[1], l.position[2], l.range},
+                                         {l.color[0], l.color[1], l.color[2], l.decay},
+                                         {l.direction[0], l.direction[1], l.direction[2], spot ? 1.f : 0.f},
+                                         {l.cosAngleOuter, l.cosAngleInner, 0.f, 0.f}});
+                    }
+                    particleFieldPass_->recordSpray(c, envImage.view, envImage.sampler, envImage.mipLevels, lamps);
                     gpuTimings_->end(c, vulkan::TP_Spray, currentFrame);
                 });
                 particleFieldPass_->declareSpray(g, pass, g.importMemory(kParticleFields));

@@ -829,7 +829,9 @@ namespace threepp::vulkan {
         void setSpraySea(SpraySeaFn fn) { spraySea_ = std::move(fn); }
         void setSprayView(const SprayView& v) { sprayView_ = v; }
         // `env`, its sampler and its levels: the environment map as it is when the pass is recorded.
-        void recordSpray(VkCommandBuffer cb, VkImageView env, VkSampler envSampler, std::uint32_t envMips);
+        // `lamps`: the scene's point and spot lights as the frame has them.
+        void recordSpray(VkCommandBuffer cb, VkImageView env, VkSampler envSampler, std::uint32_t envMips,
+                         const std::vector<SprayGpuLamp>& lamps);
         void declareSpray(rg::RenderGraph& g, rg::PassBuilder& pass, rg::BufferHandle fields) const;
         [[nodiscard]] bool sprayActive() const { return !sprayDispatch_.empty(); }
         // The parcels a spray field had in the air two frames ago; 0 for any other field.

@@ -704,7 +704,7 @@ namespace threepp_py {
                 .def_static("create_spray", &ParticleField::createSpray, py::arg("capacity") = 400'000u,
                             "Water thrown into the air (see Spray): a device-side pool of at most `capacity` parcels "
                             "of drops, thrown by the lines in spray.sources and by the breaking crests of "
-                            "spray.ocean, torn up and carried by the wind, lit by the sun through itself and drawn "
+                            "spray.ocean, torn up and carried by the wind, lit by the sun and the lamps through itself and drawn "
                             "far to near. Vulkan only.")
                 .def_property_readonly("spray", [](ParticleField& f) { return &f.spray(); },
                                        py::return_value_policy::reference_internal,

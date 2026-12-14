@@ -2316,7 +2316,8 @@ void ParticleFieldPass::declareSpray(rg::RenderGraph&, rg::PassBuilder& pass, rg
                                 VK_IMAGE_LAYOUT_UNDEFINED, true});
 }
 
-void ParticleFieldPass::recordSpray(VkCommandBuffer cb, VkImageView env, VkSampler envSampler, std::uint32_t envMips) {
+void ParticleFieldPass::recordSpray(VkCommandBuffer cb, VkImageView env, VkSampler envSampler, std::uint32_t envMips,
+                                    const std::vector<SprayGpuLamp>& lamps) {
 
     if (!sprayPipes_) return;
     sprayView_.env        = env;
@@ -2326,6 +2327,7 @@ void ParticleFieldPass::recordSpray(VkCommandBuffer cb, VkImageView env, VkSampl
         SpraySea sea{};
         if (d.ocean && spraySea_) sea.on = spraySea_(*d.ocean, sea);
         d.plan.globals.envRow[1][3] = static_cast<float>(std::max(envMips, 1u));
+        d.solver->light(d.plan, lamps);
         d.solver->bind(d.plan, sprayView_, sea);
         d.solver->record(cb, *sprayPipes_, d.plan);
     }

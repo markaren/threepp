@@ -3,6 +3,7 @@
 //   a line that throws fills the air at its rate, above it and not beside it;
 //   what it threw falls back on the water and is gone, and the picture is then the empty one again;
 //   a run on a pinned clock is the same every time;
+//   a lamp lights it as a sun of the same light there does, in its own colour, and only where its cone and range reach;
 //   what is thrown at a panel stays on the side it came from, and without the panel goes on.
 //
 // CTest runs it under strict validation (tests/renderers/CMakeLists.txt): the solver is a dozen passes over device
@@ -12,6 +13,9 @@
 // Headless: no window opens.
 
 #include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/lights/DirectionalLight.hpp"
+#include "threepp/lights/PointLight.hpp"
+#include "threepp/lights/SpotLight.hpp"
 #include "threepp/math/Color.hpp"
 #include "threepp/objects/ParticleField.hpp"
 #include "threepp/scenes/Scene.hpp"
@@ -129,6 +133,57 @@ int main() {
     for (std::size_t i = 0; i < one.size() && i < two.size(); ++i) worst = std::max(worst, std::abs(int(one[i]) - int(two[i])));
     check(count == r.sprayParcels(*field) && count > 0, "as many parcels: " + std::to_string(count) + " and " + std::to_string(r.sprayParcels(*field)));
     check(worst <= 2, "and the same picture (worst difference " + std::to_string(worst) + " of 255)");
+
+    std::printf("a lamp beside it\n");
+    {
+        // How much more of one channel (0 red .. 2 blue) there is over the jet than without a light.
+        const auto more = [&](const std::vector<unsigned char>& im, int c) {
+            double sum = 0;
+            int    n   = 0;
+            for (int y = int(0.35 * kH); y < int(0.70 * kH); ++y)
+                for (int x = int(0.46 * kW); x < int(0.54 * kW); ++x, ++n) {
+                    const std::size_t i = (std::size_t(y) * kW + x) * 3 + c;
+                    sum += double(im[i]) - double(one[i]);
+                }
+            return sum / std::max(n, 1);
+        };
+        const auto differ = [](const std::vector<unsigned char>& a, const std::vector<unsigned char>& b) {
+            int worst = a.size() == b.size() ? 0 : 255;
+            for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) worst = std::max(worst, std::abs(int(a[i]) - int(b[i])));
+            return worst;
+        };
+        // 240 cd from 5 m: 9.6 on the jet.
+        auto sun = DirectionalLight::create(Color(1.f, 0.f, 0.f), 9.6f);
+        sun->position.set(-5.f, 0.f, 0.f);
+        scene.add(sun);
+        const double asSun = more(again(), 0);
+        scene.remove(*sun);
+        const auto dark = again();// (a sun that has gone leaves its direction, which the drops' relief is drawn by)
+        auto target = Object3D::create();
+        target->position.set(0.f, 2.f, 0.f);
+        auto spot = SpotLight::create(Color(1.f, 0.f, 0.f), 240.f, 0.f, 0.35f, 0.2f, 2.f);
+        spot->position.set(-5.f, 2.f, 0.f);
+        spot->setTarget(*target);
+        scene.add(target);
+        scene.add(spot);
+        const auto   lit = again();
+        const double red = more(lit, 0), green = more(lit, 1);
+        check(red > 15. && std::abs(green) < 2., "a red spot makes it redder (" + num(red) + ") and no greener (" + num(green) + ")");
+        check(std::abs(red - asSun) < 0.15 * asSun, "as much as a sun of the same light (" + num(asSun) + ")");
+        target->position.set(-10.f, 2.f, 0.f);
+        check(differ(again(), dark) <= 2, "turned away it does nothing");
+        scene.remove(*spot);
+        auto point = PointLight::create(Color(0.f, 0.f, 1.f), 240.f, 3.f, 2.f);
+        point->position.set(-5.f, 2.f, 0.f);
+        scene.add(point);
+        check(differ(again(), dark) <= 2, "a point light whose range ends before it does nothing");
+        point->distance = 0.f;
+        const double blue = more(again(), 2);
+        check(std::abs(blue - asSun) < 0.15 * asSun, "and with no end to its range it lights it as the spot did (" + num(blue) + ")");
+        scene.remove(*point);
+        scene.remove(*target);
+        check(differ(again(), dark) <= 2, "and without a lamp the picture is the one before it");
+    }
 
     std::printf("it falls back\n");
     spray.sources.clear();

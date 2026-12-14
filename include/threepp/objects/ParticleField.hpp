@@ -1179,8 +1179,10 @@ namespace threepp {
         // grid (`lightExtent` round `focus`, `lightResolution` voxels along x
         // and z) carries the sun through it: spray shades itself, blazes
         // against the sun and greys with it behind you, and the scene's meshes
-        // shadow it (ray queries). The sky's light is the environment map's. The
-        // field's BillboardRepr draws it and createSpray sets that up.
+        // shadow it (ray queries). The sky's light is the environment map's.
+        // Point and spot lights, the sixteen strongest at the grid, light it the
+        // same way through the spray between, but no mesh shadows it from them.
+        // The field's BillboardRepr draws it and createSpray sets that up.
         //
         // THE CLOCK is the renderer's frame clock (VulkanRenderer::setSimTime,
         // else the wall's), which the ocean runs by. A run on a pinned clock

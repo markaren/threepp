@@ -34,6 +34,7 @@ namespace threepp::vulkan {
     inline constexpr std::uint32_t kSprayMaxSources = 512;// one vkCmdUpdateBuffer (64 KB) holds them
     inline constexpr std::uint32_t kSprayMaxHulls   = 8;
     inline constexpr std::uint32_t kSprayMaxPanels  = 16;
+    inline constexpr std::uint32_t kSprayMaxLamps   = 16;
 
     // Mirrors `SprayPc` in shaders/spray_common.glsl.
     struct SprayPc {
@@ -56,6 +57,12 @@ namespace threepp::vulkan {
     static_assert(sizeof(SprayGpuPanel) == 64, "SprayGpuPanel layout drift");
     static_assert(sizeof(SprayGpuSource) * kSprayMaxSources == 512 * 112, "spray_globals.glsl's kSprayPanelsAt");
 
+    // Mirrors `SprayLamp` there. The lamps lie after the last panel there can be.
+    struct SprayGpuLamp {
+        float at[4], colour[4], toward[4], cone[4];
+    };
+    static_assert(sizeof(SprayGpuLamp) == 64, "SprayGpuLamp layout drift");
+
     // Mirrors `SprayGlobals` in shaders/spray_globals.glsl, field for field.
     struct SprayGpuGlobals {
         float         clock[4];
@@ -67,7 +74,8 @@ namespace threepp::vulkan {
         float         hull[3 * kSprayMaxHulls][4];
         float         envRow[3][4];
         float         sky[2][4];// the device's own: the update stops before it
-        std::uint64_t state, sources, weights, density, sigma, light, keysA, keysB, hist, ring, fieldPos, fieldPrev, attrs;
+        std::uint64_t state, sources, weights, density, sigma, light, keysA, keysB, hist, ring, fieldPos, fieldPrev, attrs,
+                lampGrid, lampLight;
     };
     static_assert(offsetof(SprayGpuGlobals, hull) == 320 && offsetof(SprayGpuGlobals, sky) == 320 + 16 * 24 + 48 &&
                           offsetof(SprayGpuGlobals, state) == 784,
@@ -104,6 +112,8 @@ namespace threepp::vulkan {
         std::uint32_t               crests = 0;// candidates at most; 0: no sea, or none asked for
         std::vector<SprayGpuSource> sources;
         std::vector<SprayGpuPanel>  panels;
+        std::vector<SprayGpuLamp>   lamps;// light()
+        float                       phase = 0.35f;// the field's BillboardRepr::litPhaseG
         SprayGpuGlobals             globals{};
     };
 
@@ -139,6 +149,9 @@ namespace threepp::vulkan {
         // Once a frame, in its post-fence window: what the frame throws.
         SprayPlan plan(const ParticleField& field, const SprayView& view, const SpraySea& sea, std::uint64_t fieldPos,
                        std::uint64_t fieldPrev, std::uint32_t frame);
+        // Right before record(), when the frame's lights are known: the point and spot lights that reach the spray, the
+        // strongest at its grid first (`lamps` in world coordinates; cone.z is filled in here). None: none of it runs.
+        void light(SprayPlan& plan, const std::vector<SprayGpuLamp>& lamps);
         // Right before record(): the images this frame reads, as they are by then (an environment map or a sea that came
         // with this very frame is made after the plan, in the place of one that is gone). Writes that frame's
         // descriptor set.
@@ -158,6 +171,7 @@ namespace threepp::vulkan {
         VulkanContext& ctx_;
         std::uint32_t  capacity_ = 0, grid_[3]{0, 0, 0};
         Buffer globals_, sources_, state_, weights_, density_, sigma_, light_, keys_[2], hist_, ring_, attrs_, readback_;
+        Buffer lampGrid_, lampLight_;// made with the first lamp
         std::uint32_t* readbackPtr_ = nullptr;
 
         VkDescriptorPool                              pool_ = VK_NULL_HANDLE;

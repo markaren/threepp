@@ -10261,7 +10261,7 @@ class ParticleField(Mesh):
     @staticmethod
     def create_spray(capacity: typing.SupportsInt | typing.SupportsIndex = 400000) -> ParticleField:
         """
-        Water thrown into the air (see Spray): a device-side pool of at most `capacity` parcels of drops, thrown by the lines in spray.sources and by the breaking crests of spray.ocean, torn up and carried by the wind, lit by the sun through itself and drawn far to near. Vulkan only.
+        Water thrown into the air (see Spray): a device-side pool of at most `capacity` parcels of drops, thrown by the lines in spray.sources and by the breaking crests of spray.ocean, torn up and carried by the wind, lit by the sun and the lamps through itself and drawn far to near. Vulkan only.
         """
     def __repr__(self) -> str:
         ...

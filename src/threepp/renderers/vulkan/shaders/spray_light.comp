@@ -1,6 +1,7 @@
 #version 460
 #extension GL_GOOGLE_include_directive : enable
 #include "spray_common.glsl"
+#include "spray_lamps.glsl"
 
 // The light through the spray, on the grid the parcels put their water on.
 //
@@ -10,6 +11,7 @@
 // mode 1: from every voxel with spray at it or beside it, the optical depth toward the sun and straight up, by steps
 //   that grow with the way: two halves in G.light.
 // mode 2: the sky: its mean radiance from above and from all round, off the environment map's roughest levels.
+// mode 3: the lamps' light at every voxel, through the spray on the way (spray_lamps.glsl).
 
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 
@@ -60,12 +62,20 @@ void main() {
     if (c.y < n.y - 1) near += S.v[i + dy];
     if (c.z > 0) near += S.v[i - dz];
     if (c.z < n.z - 1) near += S.v[i + dz];
+    const float h = 1.0 / G.gridLo.w;
+    const vec3  x = G.gridLo.xyz + (vec3(c) + 0.5) * h;
+    if (pc.mode == 3u) {
+        // (empty voxels too: a parcel at the edge of its cloud reads them beside its own)
+        vec3 once, many;
+        sprayLampLight(G, x, near > 1e-5, once, many);
+        SprayUint(G.lampGrid).v[2 * i]     = sprayPack(once);
+        SprayUint(G.lampGrid).v[2 * i + 1] = sprayPack(many);
+        return;
+    }
     if (!(near > 1e-5)) {
         SprayUint(G.light).v[i] = 0u;
         return;
     }
-    const float h = 1.0 / G.gridLo.w;
-    const vec3  x = G.gridLo.xyz + (vec3(c) + 0.5) * h;
     float sun = 0.0, up = 0.0, t = 0.35 * h, step = 0.7 * h;
     for (int k = 0; k < 11; ++k) {
         sun += spraySigma(G, x + G.sun.xyz * t, G.gridLo.xyz) * step;
