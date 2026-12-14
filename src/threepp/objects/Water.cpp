@@ -31,6 +31,9 @@ namespace {
     constexpr float kSeaFinest = 0.4f;
     constexpr float kSeaStep = math::TWO_PI / kSeaSegments;
 
+    // How much wider than the view the mirror's is.
+    constexpr float kMirrorMargin = 1.3f;
+
     // The mean length of the edges at each vertex: how short a wave the mesh can
     // carry there.
     void addVertexSpacing(BufferGeometry& geometry) {
@@ -251,12 +254,72 @@ namespace {
                     return p.xyz / p.w;
                 }
 
-                // One mirror sample. Something nearer than this point of the water
-                // cannot show in it, so the level mirror's sample stands in. The
-                // sun comes from the glint; its disk here would only add fireflies.
-                vec3 mirrorSample( vec2 uv, vec2 levelUv, float viewDistance ) {
-                    if ( length( viewPositionAt( mirrorDepth, mirrorProjectionInverse, uv ) ) < viewDistance * 0.98 ) uv = levelUv;
-                    return min( texture2D( mirrorSampler, uv ).rgb, vec3( 6.0 ) );
+                // Where the mirror's camera sees a point, in its picture, and how far
+                // ahead of it.
+                vec3 inMirror( vec4 p ) {
+                    vec4 seen = textureMatrix * p;
+                    return vec3( seen.xy / seen.w, seen.w );
+                }
+
+                // (the sky, which is no nearer than anything, has the depth of the far plane)
+                float mirrorDistance( vec2 uv ) {
+                    return texture2D( mirrorDepth, uv ).x >= 1.0 ? 1e30 : - viewPositionAt( mirrorDepth, mirrorProjectionInverse, uv ).z;
+                }
+
+                // Where in the mirror's picture the ray from this point of the water
+                // along r ends: at the first thing it passes behind there, or at the
+                // sky. What only stands before the ray in that picture is not in the
+                // ray's way, and does not show.
+                vec2 mirrorWhere( vec3 r, float viewDistance ) {
+
+                    vec3 level = inMirror( worldPosition );
+                    vec3 away = inMirror( vec4( r, 0.0 ) );
+                    // A parallel view, or a ray back past the mirror's camera.
+                    if ( mirrorProjectionInverse[ 2 ][ 3 ] == 0.0 || away.z <= 0.0 ) return level.xy;
+
+                    vec2 open = level.xy;
+                    // Water beyond a hull is hidden from the mirror's camera, and its ray
+                    // until it has risen over her.
+                    bool clear = mirrorDistance( level.xy ) >= 0.98 * level.z;
+                    float last = 0.0;
+                    float far = max( 0.02 * viewDistance, 0.05 );
+                    for ( int i = 0; i < 10; ++ i ) {
+                        vec3 at = inMirror( vec4( worldPosition.xyz + r * far, 1.0 ) );
+                        if ( at.z <= 0.0 || any( lessThan( at.xy, vec2( 0.0 ) ) ) || any( greaterThan( at.xy, vec2( 1.0 ) ) ) ) break;
+                        if ( mirrorDistance( at.xy ) >= at.z ) {
+                            open = at.xy;
+                            clear = true;
+                        } else if ( clear ) {
+                            float near = last, beyond = far;
+                            for ( int k = 0; k < 5; ++ k ) {
+                                float middle = 0.5 * ( near + beyond );
+                                at = inMirror( vec4( worldPosition.xyz + r * middle, 1.0 ) );
+                                if ( mirrorDistance( at.xy ) < at.z ) beyond = middle;
+                                else near = middle;
+                            }
+                            at = inMirror( vec4( worldPosition.xyz + r * beyond, 1.0 ) );
+                            if ( at.z - mirrorDistance( at.xy ) < 0.25 * beyond + 0.01 * viewDistance + 0.1 ) return at.xy;
+                        }
+                        last = far;
+                        far *= 1.75;
+                    }
+                    // Nothing in its way: the sky, or what stands far off in front of it.
+                    // Where something near covers that, the sky over it has to do.
+                    float reach = level.z + last;
+                    if ( mirrorDistance( clamp( away.xy, 0.0, 1.0 ) ) > reach ) return away.xy;
+                    if ( clear ) return open;
+                    for ( int i = 1; i <= 6; ++ i ) {
+                        vec2 over = clamp( inMirror( vec4( normalize( r + vec3( 0.0, 0.08 * float( i * i ), 0.0 ) ), 0.0 ) ).xy, 0.0, 1.0 );
+                        if ( mirrorDistance( over ) > reach ) return over;
+                    }
+                    return away.xy;
+                }
+
+                // One mirror sample: not of something nearer than this point of the
+                // water, which cannot show in it. The sun comes from the glint; its
+                // disk here would only add fireflies.
+                vec3 mirrorSample( vec2 uv, vec2 middle, float nearest ) {
+                    return min( texture2D( mirrorSampler, mirrorDistance( uv ) < nearest ? middle : uv ).rgb, vec3( 6.0 ) );
                 }
 
                 vec3 sceneViewPosition( vec2 uv ) {
@@ -496,18 +559,17 @@ namespace {
 
                     // Mirror: look along the ray this wave actually reflects. It
                     // cannot go down into the sea.
-                    vec3 reflected = reflect( - eyeDirection, surfaceNormal );
+                    vec3 facet = normalize( vec3( surfaceNormal.xz * ( distortionScale / 3.7 ), surfaceNormal.y ).xzy );
+                    vec3 reflected = reflect( - eyeDirection, facet );
                     reflected.y = max( reflected.y, 0.02 );
-                    vec4 mirrorCoord = textureMatrix * vec4( worldPosition.xyz + normalize( reflected ) * viewDistance * distortionScale * 0.25, 1.0 );
-                    vec2 mirrorUv = mirrorCoord.xy / mirrorCoord.w;
-                    vec4 level = textureMatrix * worldPosition;
-                    vec2 levelUv = level.xy / level.w;
+                    vec2 mirrorUv = mirrorWhere( normalize( reflected ), viewDistance );
+                    float mirrorNearest = 0.98 * ( textureMatrix * worldPosition ).w;
                     // The waves within a pixel stretch the image up and down.
                     float stretch = slopeDeviation * 0.2;
                     vec3 reflection = vec3( 0.0 );
                     for ( int i = -2; i <= 2; i ++ ) {
                         vec2 offset = vec2( 0.0, float( i ) * 0.5 * stretch );
-                        reflection += mirrorSample( mirrorUv + offset, levelUv, viewDistance ) * ( 3.0 - abs( float( i ) ) ) / 9.0;
+                        reflection += mirrorSample( mirrorUv + offset, mirrorUv, mirrorNearest ) * ( 3.0 - abs( float( i ) ) ) / 9.0;
                     }
 
                     float shadow = getShadowMask();
@@ -729,7 +791,10 @@ struct Water::Impl {
             mirrorCamera->farPlane = camera->farPlane;// Used in WebGLBackground
 
             mirrorCamera->updateMatrixWorld();
-            mirrorCamera->projectionMatrix.copy(camera->projectionMatrix);// Update the texture matrix
+            // Update the texture matrix. The mirror sees a little past the view's
+            // edges, where the waves' reflections reach.
+            mirrorCamera->projectionMatrix.copy(camera->projectionMatrix);
+            for (const int element : {0, 5, 8, 9, 12, 13}) mirrorCamera->projectionMatrix.elements[element] /= kMirrorMargin;
 
             // Zero visibility is opaque water: nothing to draw beneath it.
             const bool seeThrough = own && own->uniforms.at("visibility").value<float>() > 0.f;
@@ -758,7 +823,10 @@ struct Water::Impl {
             // Now update projection matrix with new clip plane, implementing code from: http://www.terathon.com/code/oblique.html
             // Paper explaining this technique: http://www.terathon.com/lengyel/Lengyel-Oblique.pdf
 
-            mirrorPlane.setFromNormalAndCoplanarPoint(normal, mirrorWorldPosition);
+            // Where a wave or a hull's own trough lies under the water's level, the
+            // side that stands in it shows below that level too.
+            const float trough = own ? 2.5f * waves_.deviation() + (own->defines.count("VESSELS") > 0 ? 0.5f : 0.f) : 0.f;
+            mirrorPlane.setFromNormalAndCoplanarPoint(normal, Vector3().copy(mirrorWorldPosition).addScaledVector(normal, -trough));
             mirrorPlane.applyMatrix4(mirrorCamera->matrixWorldInverse);
             clipPlane.set(mirrorPlane.normal.x, mirrorPlane.normal.y, mirrorPlane.normal.z, mirrorPlane.constant);
             auto& projectionMatrix = mirrorCamera->projectionMatrix;

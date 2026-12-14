@@ -111,6 +111,9 @@ namespace threepp {
         // The root mean square slope of the waves longer than 3 m, the ones that break.
         [[nodiscard]] float steepness() const { return steepness_; }
 
+        // The standard deviation of the height, m.
+        [[nodiscard]] float deviation() const { return deviation_; }
+
         // The length in metres each grid repeats after.
         [[nodiscard]] const Vector3& tiles() const { return tiles_; }
 
@@ -161,7 +164,7 @@ namespace threepp {
         bool generated_ = false;
         // The swell's shape times this holds its variance.
         float swellLevel_ = 0.f;
-        float steepness_ = 0.f;
+        float steepness_ = 0.f, deviation_ = 0.f;
         float time_ = 0.f;
         float choppiness_ = 0.f;
         bool spectrumChanged_ = true;
@@ -313,7 +316,7 @@ namespace threepp {
             // rather than swapping it for another.
             std::mt19937 random(7);
             std::normal_distribution<float> normal;
-            double slopeVariance = 0;
+            double slopeVariance = 0, heightVariance = 0;
 
             for (int cascade = 0; cascade < kCascades; ++cascade) {
 
@@ -333,6 +336,7 @@ namespace threepp {
                                             i != kSize / 2 && j != kSize / 2;
                         const float variance = inBand ? density(kx, kz) * dk * dk : 0.f;
                         amplitude[j * kSize + i] = std::complex<float>(re, im) * std::sqrt(variance * 0.25f);
+                        heightVariance += variance;
                         if (k < math::TWO_PI / 3.f) slopeVariance += k * k * variance;
                     }
                 }
@@ -360,6 +364,7 @@ namespace threepp {
             }
 
             steepness_ = static_cast<float>(std::sqrt(slopeVariance));
+            deviation_ = static_cast<float>(std::sqrt(heightVariance));
 
             const auto strength = [](const Mode& m) { return std::norm(m.forward) + std::norm(m.backward); };
             const auto kept = std::min<size_t>(kModes, modes.size());

@@ -103,6 +103,7 @@ void GLOcean::update(Ocean& ocean, const Camera& camera, float time) {
         radius_ = radius;
         Water::Options options;
         options.fog = true;
+        options.textureWidth = options.textureHeight = 1024;
         surface_ = Water::create(Water::seaGeometry(radius), options);
         surface_->rotation.x = -math::PI / 2.f;
         surface_->frustumCulled = false;
