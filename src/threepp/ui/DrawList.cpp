@@ -109,6 +109,38 @@ namespace {
         return value;
     }
 
+    // How far outside a marker of radius r about the origin.
+    float markerDistance(float x, float y, int shape, float r) {
+        float ax = std::abs(x), ay = std::abs(y);
+        switch (static_cast<Marker>(shape)) {
+            case Marker::Square: return std::max(ax, ay) - 0.886f * r;
+            case Marker::Diamond: return (ax + ay - 1.2f * r) * 0.70711f;
+            case Marker::TriangleUp:
+            case Marker::TriangleDown: {
+                const float down = shape == static_cast<int>(Marker::TriangleUp) ? y : -y;
+                return std::max(down - 0.6f * r, ax * 0.86603f - down * 0.5f - 0.6f * r);
+            }
+            case Marker::Plus:
+            case Marker::Cross: {
+                if (shape == static_cast<int>(Marker::Cross)) {
+                    const float u = (ax + ay) * 0.70711f, v = std::abs(ax - ay) * 0.70711f;
+                    ax = u;
+                    ay = v;
+                }
+                return std::max(std::max(ax, ay) - r, std::min(ax, ay) - 0.27f * r);
+            }
+            case Marker::Star: {
+                const float fifth = 2.f * kPi / 5.f;
+                float turn = std::atan2(x, -y) + 0.5f * fifth;
+                turn = std::abs(turn - fifth * std::floor(turn / fifth) - 0.5f * fifth);
+                const float length = std::sqrt(x * x + y * y);
+                return length * std::sin(turn) * 0.80902f + (length * std::cos(turn) - 1.2f * r) * 0.58779f;
+            }
+            case Marker::Hexagon: return std::max(ax, ax * 0.5f + ay * 0.86603f) - 0.86603f * r;
+            default: return std::sqrt(x * x + y * y) - r;
+        }
+    }
+
     struct Premultiplied {
         float r{}, g{}, b{}, a{};
         [[nodiscard]] Premultiplied operator*(float k) const { return {r * k, g * k, b * k, a * k}; }
@@ -351,11 +383,17 @@ void DrawList::rasterize(std::vector<unsigned char>& rgba, int outWidth, int out
                         }
                         case Primitive::Line: {
                             const float ax = p.uv[0], ay = p.uv[1], bx = p.uv[2] - ax, by = p.uv[3] - ay;
+                            // Where two segments of a polyline meet, each pixel belongs to one of them.
+                            if ((fx - ax) * p.radii[1] + (fy - ay) * p.radii[2] < 0.f) continue;
+                            if ((p.radii[3] != 0.f || p.params[1] != 0.f) && (fx - p.uv[2]) * p.radii[3] + (fy - p.uv[3]) * p.params[1] >= 0.f) continue;
                             const float len2 = bx * bx + by * by;
                             const float t = len2 > 0.f ? clamp01(((fx - ax) * bx + (fy - ay) * by) / len2) : 0.f;
                             const float dx = fx - ax - bx * t, dy = fy - ay - by * t;
                             const float w = std::max(p.radii[0], 1.f);
-                            c = fill * (clamp01(0.5f + w * 0.5f - std::sqrt(dx * dx + dy * dy)) * std::min(p.radii[0], 1.f));
+                            const float off = std::sqrt(dx * dx + dy * dy);
+                            const float cover = clamp01(0.5f + w * 0.5f - off) * std::min(p.radii[0], 1.f);
+                            if (cover <= 0.f) continue;
+                            c = mix(fill, fill2, t) * cover;
                             break;
                         }
                         case Primitive::Arc: {
@@ -369,11 +407,23 @@ void DrawList::rasterize(std::vector<unsigned char>& rgba, int outWidth, int out
                             break;
                         }
                         case Primitive::Area: {
-                            if (fx < p.rect[0] || fx >= p.rect[0] + p.rect[2] || fy > p.rect[1] + p.rect[3]) continue;
-                            const float slope = (p.uv[1] - p.uv[0]) / p.rect[2];
-                            const float top = p.uv[0] + slope * (fx - p.rect[0]);
-                            const float cover = clamp01(0.5f + (fy - top) / std::sqrt(1.f + slope * slope));
-                            c = mix(fill, fill2, clamp01((fy - p.uv[2]) / (p.uv[3] - p.uv[2]))) * cover;
+                            const bool turned = p.params[1] > 0.5f;
+                            const float sx = turned ? fy : fx, sy = turned ? fx : fy;
+                            const float start = p.rect[turned ? 1 : 0], length = p.rect[turned ? 3 : 2];
+                            // Pixels whose centre it has, so that its neighbours leave no seam.
+                            if (sx < start || sx >= start + length) continue;
+                            const float slopeA = (p.uv[1] - p.uv[0]) / length, slopeB = (p.uv[3] - p.uv[2]) / length;
+                            const float a = p.uv[0] + slopeA * (sx - start), b = p.uv[2] + slopeB * (sx - start);
+                            const float cover = clamp01(0.5f + (sy - a) / std::sqrt(1.f + slopeA * slopeA)) + clamp01(0.5f + (b - sy) / std::sqrt(1.f + slopeB * slopeB)) - 1.f;
+                            if (cover <= 0.f) continue;
+                            c = mix(fill, fill2, clamp01((sy - p.radii[0]) / (p.radii[1] - p.radii[0]))) * cover;
+                            break;
+                        }
+                        case Primitive::Mark: {
+                            const float d = markerDistance(px, py, static_cast<int>(p.uv[0] + 0.5f), p.uv[1]);
+                            const float cover = clamp01(0.5f - d + p.uv[2]);
+                            if (cover <= 0.f) continue;
+                            c = mix(border, fill, clamp01(0.5f - d)) * cover;
                             break;
                         }
                         case Primitive::Triangle: {
@@ -552,11 +602,96 @@ void Painter::line(const Vector2& from, const Vector2& to, float thickness, cons
     p.uv[1] = ay;
     p.uv[2] = bx;
     p.uv[3] = by;
-    p.colors[0] = color(c);
+    p.colors[0] = p.colors[1] = color(c);
 }
 
 void Painter::polyline(const std::vector<Vector2>& points, float thickness, const Rgba& c) {
-    for (size_t i = 0; i + 1 < points.size(); ++i) line(points[i], points[i + 1], thickness, c);
+    const std::uint32_t packed = color(c);
+    polyline(points, thickness, &packed, 0);
+}
+
+void Painter::polyline(const std::vector<Vector2>& points, float thickness, const std::vector<Rgba>& colors) {
+    if (colors.size() < points.size()) return;
+    std::vector<std::uint32_t> packed(points.size());
+    for (size_t i = 0; i < points.size(); ++i) packed[i] = color(colors[i]);
+    polyline(points, thickness, packed.data(), 1);
+}
+
+void Painter::polyline(const std::vector<Vector2>& points, float thickness, const std::uint32_t* colors, size_t stride) {
+
+    const float w = thickness * scale_, pad = std::max(w, 1.f) * 0.5f;
+    if (w <= 0.f) return;
+
+    // The points without those that coincide, in pixels.
+    std::vector<Vector2> at;
+    std::vector<size_t> from;
+    at.reserve(points.size());
+    from.reserve(points.size());
+    for (size_t i = 0; i < points.size(); ++i) {
+        const Vector2 q = points[i] * scale_;
+        if (!at.empty() && std::abs(q.x - at.back().x) + std::abs(q.y - at.back().y) < 1.0e-3f) continue;
+        at.push_back(q);
+        from.push_back(i);
+    }
+    if (at.size() == 1 && points.size() > 1) {// all in one place: a dot
+        at.push_back(at.front());
+        from.push_back(from.front());
+    }
+
+    const Rect clip = clips_.back().rect;
+    const auto direction = [&](size_t i) {
+        const Vector2 d = at[i + 1] - at[i];
+        const float length = std::sqrt(d.x * d.x + d.y * d.y);
+        return std::pair{length > 0.f ? d / length : Vector2(), length};
+    };
+
+    std::pair<Vector2, float> now;
+    Vector2 cut;// the normal of the line that parts this segment from the one before
+    if (at.size() > 1) now = direction(0);
+    for (size_t i = 0; i + 1 < at.size(); ++i) {
+        const std::pair<Vector2, float> next = i + 2 < at.size() ? direction(i + 1) : std::pair<Vector2, float>{};
+        // It halves the turn. Segments too short for that overlap instead.
+        Vector2 after;
+        if (next.second > 0.f) {
+            const float cosine = std::clamp(now.first.dot(next.first), -1.f, 1.f);
+            const float halfTurn = std::sqrt((1.f - cosine) / std::max(1.f + cosine, 1.0e-6f));
+            if (std::min(now.second, next.second) > (pad + 1.f) * halfTurn) after = now.first + next.first;
+        }
+        const Vector2 &a = at[i], &b = at[i + 1];
+        const Rect px{std::min(a.x, b.x) - pad, std::min(a.y, b.y) - pad, std::abs(b.x - a.x) + 2.f * pad, std::abs(b.y - a.y) + 2.f * pad};
+        const std::uint32_t c0 = colors[from[i] * stride], c1 = colors[from[i + 1] * stride];
+        if (((c0 | c1) >> 24) != 0 && visible(px, clip, 1.f)) {
+            auto& p = push(Primitive::Line, px);
+            p.radii[0] = w;
+            p.radii[1] = cut.x;
+            p.radii[2] = cut.y;
+            p.radii[3] = after.x;
+            p.params[1] = after.y;
+            p.uv[0] = a.x;
+            p.uv[1] = a.y;
+            p.uv[2] = b.x;
+            p.uv[3] = b.y;
+            p.colors[0] = c0;
+            p.colors[1] = c1;
+        }
+        cut = after;
+        now = next;
+    }
+}
+
+void Painter::marker(Marker shape, const Vector2& center, float radius, const Rgba& fill, float ring, const Rgba& ringColor) {
+
+    const float r = radius * scale_, around = std::max(0.f, ring * scale_);
+    const float reach = 1.25f * r + around;
+    const Rect px{center.x * scale_ - reach, center.y * scale_ - reach, 2.f * reach, 2.f * reach};
+    if (r <= 0.f || (fill.a <= 0.f && (around <= 0.f || ringColor.a <= 0.f)) || !visible(px, clips_.back().rect, 1.f)) return;
+
+    auto& p = push(Primitive::Mark, px);
+    p.uv[0] = static_cast<float>(shape);
+    p.uv[1] = r;
+    p.uv[2] = around;
+    p.colors[0] = color(fill);
+    p.colors[2] = around > 0.f ? color(ringColor) : p.colors[0];
 }
 
 void Painter::arc(const Vector2& center, float radius, float thickness, float from, float to, const Rgba& c) {
@@ -595,23 +730,43 @@ void Painter::triangle(const Vector2& a, const Vector2& b, const Vector2& c, con
 
 void Painter::area(const std::vector<Vector2>& points, float baseline, const Rgba& top, const Rgba& bottom) {
 
-    if (points.size() < 2) return;
     float highest = baseline;
-    for (const auto& q : points) highest = std::min(highest, q.y);
-    if (highest >= baseline) return;
+    std::vector<Vector2> base;
+    base.reserve(points.size());
+    for (const auto& q : points) {
+        highest = std::min(highest, q.y);
+        base.emplace_back(q.x, baseline);
+    }
+    if (highest < baseline) band(points, base, {highest, baseline}, top, bottom);
+}
 
-    for (size_t i = 0; i + 1 < points.size(); ++i) {
-        const Vector2 &a = points[i], &b = points[i + 1];
-        const float y = std::min(a.y, b.y) * scale_;
-        const Rect px{a.x * scale_, y, (b.x - a.x) * scale_, baseline * scale_ - y};
-        if (px.w <= 0.f || px.h <= 0.f || !visible(px, clips_.back().rect)) continue;
+void Painter::band(const std::vector<Vector2>& above, const std::vector<Vector2>& below, const std::pair<float, float>& between,
+                   const Rgba& first, const Rgba& second, bool upright) {
+
+    const std::uint32_t c0 = color(first), c1 = color(second);
+    if ((c0 | c1) >> 24 == 0) return;
+
+    for (size_t i = 0; i + 1 < std::min(above.size(), below.size()); ++i) {
+        // Along the band, and across it.
+        const auto along = [&](const Vector2& q) { return (upright ? q.y : q.x) * scale_; };
+        const auto across = [&](const Vector2& q) { return (upright ? q.x : q.y) * scale_; };
+        const float start = along(above[i]), length = along(above[i + 1]) - start;
+        const float a0 = across(above[i]), a1 = across(above[i + 1]), b0 = across(below[i]), b1 = across(below[i + 1]);
+        const float low = std::min({a0, a1, b0, b1}), high = std::max({a0, a1, b0, b1});
+        if (!(length > 0.f)) continue;
+        const Rect px = upright ? Rect{low, start, high - low, length} : Rect{start, low, length, high - low};
+        if (!visible(px, clips_.back().rect, 1.f)) continue;
         auto& p = push(Primitive::Area, px);
-        p.uv[0] = a.y * scale_;
-        p.uv[1] = b.y * scale_;
-        p.uv[2] = highest * scale_;
-        p.uv[3] = baseline * scale_;
-        p.colors[0] = color(top);
-        p.colors[1] = color(bottom);
+        p.uv[0] = a0;
+        p.uv[1] = a1;
+        p.uv[2] = b0;
+        p.uv[3] = b1;
+        p.radii[0] = between.first * scale_;
+        p.radii[1] = between.second * scale_;
+        if (p.radii[0] == p.radii[1]) p.radii[1] += 1.f;
+        p.params[1] = upright ? 1.f : 0.f;
+        p.colors[0] = c0;
+        p.colors[1] = c1;
     }
 }
 
