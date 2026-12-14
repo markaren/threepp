@@ -29,6 +29,31 @@
 #include "threepp/utils/Log.hpp"
 using namespace threepp;
 
+#ifdef __EMSCRIPTEN__
+EM_JS_DEPS(threepp_canvas_clipboard, "$UTF8ToString");
+
+// GLFW's clipboard does nothing in a browser. This is the old way to copy, which
+// answers at once whether it did; navigator.clipboard only promises to, and is
+// missing on a page that is not served over https.
+EM_JS(int, threepp_copy_text, (const char* text), {
+    const before = document.activeElement;
+    const area = document.createElement("textarea");
+    area.value = UTF8ToString(text);
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    let done = false;
+    try {
+        done = document.execCommand("copy");
+    } catch (e) {
+    }
+    area.remove();
+    if (before) before.focus({preventScroll: true});
+    return done ? 1 : 0;
+});
+#endif
+
 namespace {
     constinit log::Category kLog{"core.canvas"};
 }
@@ -1139,10 +1164,14 @@ std::string Canvas::clipboardText() const {
     return {};
 }
 
-void Canvas::setClipboardText(const std::string& text) {
+bool Canvas::setClipboardText(const std::string& text) {
 
 #ifndef __EMSCRIPTEN__
-    if (pimpl_->window) glfwSetClipboardString(pimpl_->window, text.c_str());
+    if (!pimpl_->window) return false;
+    glfwSetClipboardString(pimpl_->window, text.c_str());
+    return true;
+#else
+    return threepp_copy_text(text.c_str()) != 0;
 #endif
 }
 

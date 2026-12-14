@@ -1619,6 +1619,33 @@ namespace {
 
 }// namespace
 
+TEST_CASE("text that could not be copied is not cut away") {
+
+    // A browser may refuse the clipboard.
+    struct Browser: Window {
+        bool allows{false};
+        std::string copied;
+        bool setClipboardText(const std::string& text) override {
+            if (allows) copied = text;
+            return allows;
+        }
+    } window;
+    ui::Document doc(window);
+    doc.setSize(400, 300);
+    auto& field = doc.add<ui::TextField>("keep me");
+    doc.update(0.f);
+    doc.focus(&field);
+
+    doc.key(Key::A, true, ui::InputEvent::Control);
+    doc.key(Key::X, true, ui::InputEvent::Control);
+    CHECK(field.text() == "keep me");
+
+    window.allows = true;
+    doc.key(Key::X, true, ui::InputEvent::Control);
+    CHECK(field.text().empty());
+    CHECK(window.copied == "keep me");
+}
+
 TEST_CASE("the canvas's listeners hear only what is not the interface's") {
 
     Window window;

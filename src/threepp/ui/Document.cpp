@@ -1017,9 +1017,10 @@ std::string Document::clipboard() const {
     return window_ ? window_->clipboardText() : ownClipboard_;
 }
 
-void Document::setClipboard(const std::string& text) {
-    if (window_) window_->setClipboardText(text);
-    else ownClipboard_ = text;
+bool Document::setClipboard(const std::string& text) {
+    if (window_) return window_->setClipboardText(text);
+    ownClipboard_ = text;
+    return true;
 }
 
 // ---- From the window ----------------------------------------------------------------------

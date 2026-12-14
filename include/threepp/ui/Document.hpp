@@ -213,7 +213,8 @@ namespace threepp::ui {
         // `family` as in font-family: several, separated by commas, for the first there is.
         [[nodiscard]] const FontFace& face(const std::string& family, bool bold) const;
         [[nodiscard]] std::string clipboard() const;
-        void setClipboard(const std::string& text);
+        // Returns whether it is there now: a browser may refuse.
+        bool setClipboard(const std::string& text);
         // Seconds of update() so far.
         [[nodiscard]] double time() const { return time_; }
 
