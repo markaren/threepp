@@ -166,6 +166,25 @@ vec4 stateAt(sampler2DArray tex, ivec2 q, int res, int layer) {
     return texelFetch(tex, ivec3(q, layer), 0);
 }
 
+// The four texels round texel q + shift, and the bilinear read there. Not the
+// sampler's: its weights are 1/256ths, and water that moves less than that of a
+// texel in a step (0.5 m/s over quarter metre texels at 960 steps a second)
+// would stand still. `shift` is kept apart from q, so it is exact however far
+// from the world's origin the patch lies.
+struct Tap {
+    vec4 c00, c10, c01, c11;
+    vec2 f;
+};
+Tap tapAt(sampler2DArray tex, ivec2 q, vec2 shift, int res, int layer) {
+    const vec2  fl = floor(shift);
+    const ivec2 i0 = q + ivec2(fl);
+    return Tap(stateAt(tex, i0, res, layer), stateAt(tex, i0 + ivec2(1, 0), res, layer),
+               stateAt(tex, i0 + ivec2(0, 1), res, layer), stateAt(tex, i0 + ivec2(1, 1), res, layer), shift - fl);
+}
+vec4 tapMean(Tap a) {
+    return mix(mix(a.c00, a.c10, a.f.x), mix(a.c01, a.c11, a.f.x), a.f.y);
+}
+
 // Whether a window coordinate of last step's images lies between the outer
 // texel centres (a bilinear read there takes nothing of the zero border).
 bool insideLast(vec2 uv, int res) {
@@ -218,6 +237,7 @@ void main() {
     const float dt   = tb.dt;
     const float eddy = p.eddy;
     const bool  history = p.live > 1.5;
+    const ivec2 was     = px + ivec2(round((origin - prevOrigin) / p.texel));// this texel in last step's images
     // The shore's near window, and the far one it reads past its edge (when
     // that one has last step's water).
     bool  coarse   = false;
@@ -245,9 +265,9 @@ void main() {
         }
         const vec2 uv0 = (x - prevOrigin) / p.size;
         const bool own0 = !coarse || insideLast(uv0, res);
-        const vec4 s0  = own0 ? textureLod(srcState0, vec3(uv0, layer), 0.0)
+        const vec4 s0  = own0 ? stateAt(srcState0, was, res, li)
                               : textureLod(srcState0, vec3((x - cOrigin) / cSize, cLayer), 0.0);
-        const vec2 v0  = own0 ? textureLod(srcVel, vec3(uv0, layer), 0.0).rg
+        const vec2 v0  = own0 ? stateAt(srcVel, was, res, li).rg
                               : textureLod(srcVel, vec3((x - cOrigin) / cSize, cLayer), 0.0).rg;
         const vec2 v   = v0 + wakeTurbulentFlow(x, tb.timeSec, s0.b, eddy) + wakeHullFlow(tb, x);
         const vec2 uvb = (x - v * dt - prevOrigin) / p.size;
@@ -257,9 +277,10 @@ void main() {
             putFlow(dst, tb.timeSec, textureLod(srcVel, vec3(cuv, cLayer), 0.0).rg * exp(-dt / tb.velocityLife));
             return;
         }
-        putState(dst, tb.timeSec, textureLod(srcState0, vec3(uvb, layer), 0.0));
+        const vec2 back = -v * dt / p.texel;
+        putState(dst, tb.timeSec, tapMean(tapAt(srcState0, was, back, res, li)));
         // the mean flow is carried too, eddies and all: the race meanders
-        putFlow(dst, tb.timeSec, textureLod(srcVel, vec3(uvb, layer), 0.0).rg * exp(-dt / tb.velocityLife));
+        putFlow(dst, tb.timeSec, tapMean(tapAt(srcVel, was, back, res, li)).rg * exp(-dt / tb.velocityLife));
         return;
     }
 
@@ -273,23 +294,19 @@ void main() {
             imageStore(dstState, dst, texelFetch(srcState1, dst, 0));
             return;
         }
-        const vec4 s0  = textureLod(srcState0, vec3(uv0, layer), 0.0);// what was here
-        const vec2 v   = textureLod(srcVel, vec3(uv0, layer), 0.0).rg + wakeTurbulentFlow(x, tb.timeSec, s0.b, eddy) +
+        const vec4 s0  = stateAt(srcState0, was, res, li);// what was here
+        const vec2 v   = stateAt(srcVel, was, res, li).rg + wakeTurbulentFlow(x, tb.timeSec, s0.b, eddy) +
                          wakeHullFlow(tb, x);
-        const vec4 s1  = texelFetch(srcState1, dst, 0);               // carried forward
-        const vec4 sb  = textureLod(srcState1, vec3((x + v * dt - origin) / p.size, layer), 0.0);// and back
+        const vec2 way = v * dt / p.texel;
+        const vec4 s1  = texelFetch(srcState1, dst, 0);                    // carried forward
+        const vec4 sb  = tapMean(tapAt(srcState1, px, way, res, li));// and back
         vec4 s = s1 + 0.5 * (s0 - sb);
         if (coarse && !insideLast((x - v * dt - prevOrigin) / p.size, res)) {
             imageStore(dstState, dst, s1);
             return;
         }
-        const vec2  st = ((x - v * dt - prevOrigin) / p.size) * float(res) - 0.5;
-        const ivec2 i0 = ivec2(floor(st));
-        const vec4 c00 = stateAt(srcState0, i0, res, li);
-        const vec4 c10 = stateAt(srcState0, i0 + ivec2(1, 0), res, li);
-        const vec4 c01 = stateAt(srcState0, i0 + ivec2(0, 1), res, li);
-        const vec4 c11 = stateAt(srcState0, i0 + ivec2(1, 1), res, li);
-        s = clamp(s, min(min(c00, c10), min(c01, c11)), max(max(c00, c10), max(c01, c11)));
+        const Tap  a   = tapAt(srcState0, was, -way, res, li);// the four that step 0 read
+        s = clamp(s, min(min(a.c00, a.c10), min(a.c01, a.c11)), max(max(a.c00, a.c10), max(a.c01, a.c11)));
         putState(dst, tb.timeSec, s);
         return;
     }
