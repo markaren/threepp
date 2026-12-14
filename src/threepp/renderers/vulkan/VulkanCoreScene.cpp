@@ -3137,6 +3137,10 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
                 for (size_t i = 0; i < entries.size(); ++i) {
                     if (!entryDisplacedDirty[i]) continue;
                     auto* dm = static_cast<DisplacedMesh*>(entries[i].mesh);
+                    // A hidden sea nobody asks the height of rests: no FFT, no
+                    // shore, no BLAS (2 ms). It runs on from the clock the
+                    // frame it is shown again.
+                    if (entries[i].hidden && !dm->wantsHeightReadback) continue;
                     auto stIt = displacedStates.find(dm);
                     if (stIt == displacedStates.end() || !deformStateMatches(*stIt->second, *dm)) continue;
                     syncOceanChop(*dm, *stIt->second);

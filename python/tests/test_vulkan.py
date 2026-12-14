@@ -432,10 +432,11 @@ def test_hud_pass_layers_by_render_order_like_gl(vk_canvas, vk_renderer, rendere
 _OCEAN_PROBES = [(0.0, 0.0), (13.5, -7.25), (-41.0, 30.5)]
 
 
-def _ocean_heights(renderer, *, t0, frames=4, dt=1.0 / 30.0, pace_s=0.0):
+def _ocean_heights(renderer, *, t0, frames=4, dt=1.0 / 30.0, pace_s=0.0, hide_after=None):
     """Render a fresh Ocean for `frames` frames with renderer.sim_time stepped
     from t0 by dt, sleeping pace_s of WALL time between frames, and return the
-    CPU-mirrored wave height at a few probes."""
+    CPU-mirrored wave height at a few probes. The sea is hidden from frame
+    `hide_after` on."""
     scene = tp.Scene()
     scene.background = 0x202830
     ocean = tp.Ocean(size=200.0, resolution=64, wind_speed=10.0, fft_size=128)
@@ -446,6 +447,8 @@ def _ocean_heights(renderer, *, t0, frames=4, dt=1.0 / 30.0, pace_s=0.0):
     ocean.sample_height(0.0, 0.0)  # arms the GPU->CPU height readback (sticky opt-in)
     for i in range(frames):
         renderer.sim_time = t0 + i * dt
+        if i == hide_after:
+            ocean.visible = False
         renderer.render(scene, cam)
         if pace_s:
             time.sleep(pace_s)
@@ -467,6 +470,18 @@ def test_sim_time_pins_ocean_against_frame_pacing(vk_renderer):
         # The pin is what drives the field: a different pinned time is a different sea.
         later = _ocean_heights(vk_renderer, t0=4.5)
         assert later != pytest.approx(fast, abs=1e-3)
+    finally:
+        vk_renderer.sim_time = None
+
+
+@pytest.mark.skipif(not hasattr(tp, "Ocean"), reason="Ocean needs the Vulkan build")
+def test_a_hidden_sea_goes_on_under_what_floats_in_it(vk_renderer):
+    """A hidden sea rests, but not one whose heights are asked for: a hull keeps floating on it."""
+    try:
+        seen = _ocean_heights(vk_renderer, t0=3.0, frames=20)
+        hidden = _ocean_heights(vk_renderer, t0=3.0, frames=20, hide_after=4)
+        assert any(abs(h) > 1e-3 for h in seen), "height mirror never filled"
+        assert hidden == pytest.approx(seen, abs=1e-4)
     finally:
         vk_renderer.sim_time = None
 
