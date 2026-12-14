@@ -3744,9 +3744,12 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                 // rebuilt the same desc (~25 casts and the texture walk).
                 std::optional<std::unordered_map<const Material*, MaterialDesc>> builtDescs;
                 for (size_t i = 0; i < entries.size(); ++i) {
+                    // Asked first: one material edited every frame (running
+                    // water's clock) had this walk read all 358k entries of a
+                    // planted scene to find the two that draw it, 2.7 ms.
+                    if (patchMatDescs && !entryMatDirty[i]) continue;// unchanged → keep its record
                     const MeshEntry& en = entries[i];
                     if (en.isOverlay) continue;// raster-overlay only — no MaterialDesc
-                    if (patchMatDescs && !entryMatDirty[i]) continue;// unchanged → keep its record
                     Mesh* m = en.mesh;
                     const Material* mat = m->material().get();
                     if (patchMatDescs && mat != memoMat && builtDescs) {
