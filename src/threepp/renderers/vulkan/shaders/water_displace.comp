@@ -268,6 +268,7 @@ float gC2Lod = 0.0;
 // point: the map changes over tens of metres, so its own gradient, against the
 // waves' slope a ratio of a wavelength to that, is left out of the normal. 1
 // without a map, which multiplies every read by exactly 1.
+vec3  gClimate = vec3(1.0);// the wave climate's gains at this vertex
 float gC0Gain = 1.0;
 float gC1Gain = 1.0;
 float gC2Gain = 1.0;
@@ -667,6 +668,7 @@ void main() {
     // The wave climate at the rest point (waveModel bit 8).
     if ((pc.waveModel & 256u) != 0u) {
         const vec4 cl = oceanClimate(waveClimate, rest.xz);
+        gClimate = cl.xyz;
         gC0Gain = cl.x;
         gC1Gain = cl.y;
         gC2Gain = cl.z;
@@ -694,12 +696,12 @@ void main() {
         // Over a beach's shallows the surf takes the long waves' place.
         float wgt;
         const float depth = oceanShoreFarDepth(pc.shoreAddr, rest.xz, wgt);
-        if (wgt > 0.0) surf = oceanSurfAt(pc.shoreAddr, rest.xz, gBend.amp, depth);
+        if (wgt > 0.0) surf = oceanSurfAt(pc.shoreAddr, rest.xz, gBend.amp * gClimate, depth);
         gSurfSlope = surf.slope;
         gC0Gain *= 1.0 - kSurfCalm * surf.env;
         gC1Gain *= 1.0 - kSurfCalm * surf.env;
         if (surf.env > 0.0) {// ... and the chop its share of the sea, where it is what the surf is made of
-            const vec3 hs = OceanShoreDepth(pc.shoreAddr).hs.xyz * gBend.amp;
+            const vec3 hs = OceanShoreDepth(pc.shoreAddr).hs.xyz * gBend.amp * gClimate;
             gC2Gain *= 1.0 - kSurfCalm * surf.env * hs.z * hs.z / max(dot(hs, hs), 1e-8);
         }
     }
@@ -777,8 +779,8 @@ void main() {
             gC0Gain = keep.x;
             gC1Gain = keep.y;
             // ... and each of the surf's crests runs up as it arrives.
-            eta += oceanSurfAt(pc.shoreAddr, rest.xz, gBend.amp, 0.35).raw;
-            const vec3 hsL = OceanShoreDepth(pc.shoreAddr).hs.xyz;
+            eta += oceanSurfAt(pc.shoreAddr, rest.xz, gBend.amp * gClimate, 0.35).raw;
+            const vec3 hsL = OceanShoreDepth(pc.shoreAddr).hs.xyz * gClimate;
             disp.y += wgt * oceanSwashLevel(eta, length(hsL), depth);
         }
     }

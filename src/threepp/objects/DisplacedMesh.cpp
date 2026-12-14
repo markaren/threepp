@@ -427,8 +427,9 @@ namespace threepp {
             }
             eta *= m.params.waveScale;
             // ... and each of the surf's crests runs up as it arrives.
-            eta += surfAt(v, x, z, b.amp, 0.35f).raw;
-            const float hsLong = std::sqrt(v[8] * v[8] + v[9] * v[9] + v[10] * v[10]);
+            eta += surfAt(v, x, z, {b.amp[0] * cl[0], b.amp[1] * cl[1], b.amp[2] * cl[2]}, 0.35f).raw;
+            const float hs0 = v[8] * cl[0], hs1 = v[9] * cl[1], hs2 = v[10] * cl[2];
+            const float hsLong = std::sqrt(hs0 * hs0 + hs1 * hs1 + hs2 * hs2);
             const float k = std::max(0.1f * hsLong, 1e-3f);
             const float share = kDown + (kUp - kDown) * smoothstepf(-k, k, eta);
             return wgt * (1.f - smoothstepf(kDeep0, kDeep1, depth)) * (share * eta + kSetup * hsLong);
@@ -511,12 +512,15 @@ namespace threepp {
         // cascades give way to it (kSurfCalm).
         float surfWgt = 0.f;
         const float surfDepth = farDepth(shoreDepth.data, worldX, worldZ, surfWgt);
-        const Surf surf = surfWgt > 0.f ? surfAt(shoreDepth.data, worldX, worldZ, b.amp, surfDepth) : Surf{};
+        // (the waves it is made of are as high as the site's climate lets them be)
+        const std::array<float, 3> here = hasWaveClimate() ? waveClimateGain(worldX, worldZ) : std::array<float, 3>{1.f, 1.f, 1.f};
+        const std::array<float, 3> arrives{b.amp[0] * here[0], b.amp[1] * here[1], b.amp[2] * here[2]};
+        const Surf surf = surfWgt > 0.f ? surfAt(shoreDepth.data, worldX, worldZ, arrives, surfDepth) : Surf{};
         const float calm = 1.f - 0.7f * surf.env;
         float calm2 = 1.f;// ... and the chop its share of the sea
         if (surf.env > 0.f) {
             const std::vector<float>& v = shoreDepth.data;
-            const float h0 = v[8] * b.amp[0], h1 = v[9] * b.amp[1], h2 = v[10] * b.amp[2];
+            const float h0 = v[8] * arrives[0], h1 = v[9] * arrives[1], h2 = v[10] * arrives[2];
             calm2 = 1.f - 0.7f * surf.env * h2 * h2 / std::max(h0 * h0 + h1 * h1 + h2 * h2, 1e-8f);
         }
         auto gains = [&](float qx, float qz) {

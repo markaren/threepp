@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <numbers>
 #include <vector>
 
@@ -68,6 +69,37 @@ namespace {
     std::shared_ptr<DisplacedMesh> makeMesh() {
         return DisplacedMesh::create(PlaneGeometry::create(1, 1),
                                      MeshBasicMaterial::create());
+    }
+
+    // The shore's table as the renderer reads it back (ocean_shore_depth.glsl),
+    // for a bed that rises along x from 6 m down at x = 0 to dry land at
+    // x = 60, with a surf of wavenumber 0.2 running up it. hs: the sea's
+    // significant height in each cascade.
+    std::vector<float> beachTable(float hs0, float hs1, float hs2) {
+        constexpr uint32_t res = 64, n = 32;
+        constexpr float kSide = 64.f, kK0 = 0.2f;
+        const auto word = [](uint32_t u) {
+            float f;
+            std::memcpy(&f, &u, sizeof(f));
+            return f;
+        };
+        const size_t depths = 20, bend = depths + 2u * res * res, surf = bend + 12u + 9u * n * n;
+        std::vector<float> v(surf + 4u + 3u * n * n, 0.f);
+        const float far[4] = {0.f, -32.f, kSide / res, 1.f};// window 1 alone is live
+        std::copy(far, far + 4, v.begin() + 4);
+        v[8] = hs0, v[9] = hs1, v[10] = hs2;
+        v[16] = word(res), v[17] = word(n);
+        v[18] = 1.f, v[19] = 2.f;// the surf's clocks
+        for (uint32_t j = 0; j < res; ++j)
+            for (uint32_t i = 0; i < res; ++i)
+                v[depths + res * res + j * res + i] = std::max(6.f - 0.1f * (float(i) + 0.5f), 0.f);
+        const float table[4] = {0.f, -32.f, kSide / n, 1.f};
+        std::copy(table, table + 4, v.begin() + std::ptrdiff_t(bend + 4u));
+        v[surf] = kK0;
+        for (uint32_t j = 0; j < n; ++j)
+            for (uint32_t i = 0; i < n; ++i)
+                v[surf + 4u + n * n + j * n + i] = 2.f * (float(i) + 0.5f);
+        return v;
     }
 
 }// namespace
@@ -203,4 +235,30 @@ TEST_CASE("sampleDisplacements follows the water sampleHeight finds where it wen
     for (size_t i = 0; i < x.size(); ++i) moved += d[3 * i] != 0.f || d[3 * i + 2] != 0.f;
     CHECK(moved == 0);
     CHECK(d[1] == mesh->sampleHeight(x[0], z[0]));
+}
+
+TEST_CASE("the surf is as high as the wave climate lets the sea be") {
+    // A climate of g everywhere and a sea of height H make the surf of a sea of height gH and no climate.
+    const float g = 0.4f;
+    auto sheltered = makeMesh(), small = makeMesh(), open = makeMesh();
+    sheltered->shoreDepth.data = open->shoreDepth.data = beachTable(0.8f, 0.5f, 0.2f);
+    small->shoreDepth.data = beachTable(g * 0.8f, g * 0.5f, g * 0.2f);
+    sheltered->setWaveClimate(std::vector<float>(2 * 2 * 4, g), 2, 2, -100.f, -100.f, 300.f, 300.f);
+
+    float worst = 0.f, most = 0.f, apart = 0.f;
+    for (float x = 6.f; x < 60.f; x += 0.31f) {
+        for (float z = -20.f; z < 20.f; z += 3.7f) {
+            const float h = sheltered->sampleHeight(x, z);
+            worst = std::max(worst, std::abs(h - small->sampleHeight(x, z)));
+            most  = std::max(most, std::abs(h));
+            apart = std::max(apart, std::abs(h - open->sampleHeight(x, z)));
+        }
+    }
+    CHECK(most > 0.05f);// there is a surf
+    CHECK(worst < 1e-4f);
+    CHECK(apart > 0.05f);// ... and the open sea's is another
+
+    // No waves let in: still water.
+    sheltered->setWaveClimate(std::vector<float>(2 * 2 * 4, 0.f), 2, 2, -100.f, -100.f, 300.f, 300.f);
+    CHECK(sheltered->sampleHeight(45.f, 0.f) == 0.f);
 }

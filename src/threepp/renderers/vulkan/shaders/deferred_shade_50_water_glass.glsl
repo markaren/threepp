@@ -1616,7 +1616,8 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             float       wgt;
             const float dFar = oceanShoreFarDepth(packUint2x32(sa), qs, wgt);
             if (wgt > 0.0) {
-                const OceanSurfFoam sfm = oceanSurfFoam(packUint2x32(sa), qs, gShoreAmp, dFar);
+                const vec3 clim = (kOceanClimate & 2u) != 0u ? oceanClimate(oceanClimateMap, qs).xyz : vec3(1.0);
+                const OceanSurfFoam sfm = oceanSurfFoam(packUint2x32(sa), qs, gShoreAmp * clim, dFar);
                 surfF     = sfm.cover;
                 surfFresh = sfm.fresh;
                 surfDrift = sfm.drift;

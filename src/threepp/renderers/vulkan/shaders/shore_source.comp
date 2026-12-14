@@ -91,14 +91,16 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 
 // The ocean's displace set (WaterDisplacePipeline's layout, the plain set):
-// its cascades at bindings 0-5. (10 and 11 are its ripples and its climate,
-// not read here.)
+// its cascades at bindings 0-5 and the site's wave climate at 11 (1 x 1 where it
+// has none). (10 is its ripples, not read here.)
 layout(set = 0, binding = 0) uniform sampler2D height0;
 layout(set = 0, binding = 1) uniform sampler2D displace0;
 layout(set = 0, binding = 2) uniform sampler2D height1;
 layout(set = 0, binding = 3) uniform sampler2D displace1;
 layout(set = 0, binding = 4) uniform sampler2D height2;
 layout(set = 0, binding = 5) uniform sampler2D displace2;
+layout(set = 0, binding = 11) uniform sampler2D waveClimate;
+#include "ocean_climate.glsl"
 
 // The shore map (distance m, direction to the solid, bed), a layer a window.
 layout(set = 1, binding = 0) uniform sampler2DArray shoreMap;
@@ -217,7 +219,7 @@ float collarGulp(vec2 x, float texel) {
 // cascades turned by the bed and spread or gathered by it (the bend: read at
 // W, their displacement turned with their crests, times their refraction
 // factors), not yet shoaled or held under the limit.
-vec3 surfaceAt(vec2 q, vec3 g, OceanShoreBend bd, out vec3 incoming) {
+vec3 surfaceAt(vec2 q, vec3 g, OceanShoreBend bd, vec3 clim, out vec3 incoming) {
     vec3 c0 = vec3(0.0), c1 = vec3(0.0), c2 = vec3(0.0);
     if ((pc.cascadeMask & 1u) != 0u) {
         const float inv = 1.0 / pc.tileSize0;
@@ -238,7 +240,7 @@ vec3 surfaceAt(vec2 q, vec3 g, OceanShoreBend bd, out vec3 incoming) {
         c2.xz = oceanShoreTurn(bd.turn2, textureLod(displace2, uv, 0.0).rg) * inv;
     }
     const vec3 k = vec3(pc.choppiness, pc.waveScale, pc.choppiness);
-    incoming = (bd.amp.x * c0 + bd.amp.y * c1 + bd.amp.z * c2) * k;
+    incoming = (bd.amp.x * clim.x * c0 + bd.amp.y * clim.y * c1 + bd.amp.z * clim.z * c2) * k;
     return (g.x * c0 + g.y * c1 + g.z * c2) * k;
 }
 
@@ -354,17 +356,18 @@ void main() {
     // sea by breaking it. Kept from step to step is the incoming surface.
     const vec2  q   = vec2(pc.originX, pc.originZ) + (vec2(px) + 0.5) * pc.texel;
     const OceanShoreBend bd = oceanShoreBend(pc.depthAddr, q);
-    vec3        g   = oceanShoreGainWith(pc.depthAddr, q, bd.amp);
+    const vec3  clim = textureSize(waveClimate, 0).y > 1 ? oceanClimate(waveClimate, q).xyz : vec3(1.0);
+    vec3        g   = oceanShoreGainWith(pc.depthAddr, q, bd.amp) * clim;
     // The beaches' surf, taking the long waves' place over the shallows: what
     // breaks is its wave before the depth held it (raw).
     float wFar;
     const float depthFar = oceanShoreFarDepth(pc.depthAddr, q, wFar);
-    const OceanSurf sf = oceanSurfAt(pc.depthAddr, q, bd.amp, wFar > 0.0 ? depthFar : 60.0);
+    const OceanSurf sf = oceanSurfAt(pc.depthAddr, q, bd.amp * clim, wFar > 0.0 ? depthFar : 60.0);
     // (a beach however far the camera is: what is laid here stays on the water)
     const float beach = max(sf.env, oceanSurfBeach(pc.depthAddr, q, wFar > 0.0 ? depthFar : 60.0));
     g.xy *= 1.0 - kSurfCalm * sf.env;
     vec3        s0;
-    vec3        s3  = surfaceAt(q, g, bd, s0);
+    vec3        s3  = surfaceAt(q, g, bd, clim, s0);
     s3 += vec3(sf.d.x, sf.eta, sf.d.y);
     // (the incoming long waves give way to the surf too, or both would break)
     s0 *= 1.0 - kSurfCalm * sf.env;
@@ -384,7 +387,7 @@ void main() {
     // would read as a surf zone, and run bores into its walls that feed their
     // own foam. The waterline moves with the drawn water (the swash below).
     const vec4  hs4 = sd.hs;
-    const vec3  hsIn = bd.amp * hs4.xyz;
+    const vec3  hsIn = bd.amp * clim * hs4.xyz;
     const float hh  = dot(hsIn, hsIn);
     const float gH  = hh > 1e-8 ? length(g * hs4.xyz) / sqrt(hh) : 1.0;
 
