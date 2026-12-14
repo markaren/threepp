@@ -114,6 +114,13 @@ def test_every_method_draws():
         "gray image": lambda f: f.image(np.arange(200, dtype=np.uint8).reshape(10, 20)),
         "arrows": lambda f: f.arrows(X, X, X, -X, map="plasma"),
         "streamlines": lambda f: f.streamlines(np.ones((9, 9)), np.zeros((9, 9))),
+        "fan": lambda f: f.polar(compass=True).x_limits(-0.6, 0.6).heatmap(z, (-0.6, 0.6), (0, 30), smooth=True),
+        "rose": lambda f: f.polar(compass=True).bars({"N": 1, "E": 2, "S": 3, "W": 2}),
+        "polygon": lambda f: f.polygon([0, 1, 1, np.nan, 2, 3, 3], [0, 0, 1, 0, 0, 0, 1]),
+        "circle": lambda f: f.circle([0, 3], 1, [1, 2]),
+        "ellipse": lambda f: f.ellipse(0, 0, 3, 1, 0.5, dash="--"),
+        "rectangle": lambda f: f.rectangle(X, X, 1, 0.5, X),
+        "uncertainty": lambda f: f.uncertainty([0, 1], [0, 1], np.stack([np.eye(2), 2 * np.eye(2)])),
         "spectrum": lambda f: f.spectrum(rng.normal(size=2000), 100),
         "spectrogram": lambda f: f.spectrogram(rng.normal(size=2000), 100),
         "notes": lambda f: (f.line(X), f.hline(1, "a"), f.vline(2, "b"), f.hspan(1, 2), f.vspan(3, 4), f.text(5, 5, "c"), f.note(6, 6, "d")),
@@ -122,6 +129,9 @@ def test_every_method_draws():
         "scatter3": lambda f: f.scatter3(X, X, X, values=X, drop=True),
         "line3": lambda f: f.line3(X, X, X, values=X),
         "bars3": lambda f: f.bars3(np.abs(z)),
+        "arrows3": lambda f: f.arrows3(X, X, X, -X, X, X, map="plasma"),
+        "frames": lambda f: f.frames(np.stack([np.eye(4), np.eye(4)]), names=["a", "b"]),
+        "notes in space": lambda f: (f.line3(X, X, X), f.text3(1, 1, 1, "a"), f.note3(5, 5, 5, "b")),
     }
     for name, put in draw.items():
         fig = plt.Figure(size=(320, 220))
@@ -166,3 +176,129 @@ def test_in_an_interface_and_in_a_scene():
     assert len(group.children) == 2  # the surface and its sides
     with pytest.raises(ValueError):
         plt.Figure().object()
+
+
+def test_set_takes_what_made_it():
+    z = np.arange(12.0).reshape(3, 4)
+    pose = np.eye(4)
+    pose[:3, 3] = 1, 2, 3
+    for make, data in [
+        (lambda f: f.line(X, X), (X, -X)),
+        (lambda f: f.bars({"a": 1, "b": 2}), ({"a": 3, "b": 4},)),
+        (lambda f: f.bars(["a", "b"], [1, 2]), (["a", "b"], [3, 4])),
+        (lambda f: f.band(X, X, X + 1), (X, X, X + 2)),
+        (lambda f: f.pie({"a": 1, "b": 2}), ({"a": 2, "b": 1},)),
+        (lambda f: f.histogram(X), (z,)),
+        (lambda f: f.box({"a": X}), ({"a": X, "b": -X},)),
+        (lambda f: f.stack(X, {"a": X, "b": X}), (X, [X, -X])),
+        (lambda f: f.table(z, list("abc"), list("defg")), (z + 1,)),
+        (lambda f: f.image(z), (z[:2],)),
+        (lambda f: f.arrows(X, X, X, X), (X, X, X, -X)),
+        (lambda f: f.streamlines(z, z), (z, -z)),
+        (lambda f: f.circle(1, 2, 3), (4, 5)),
+        (lambda f: f.hline(1), (2,)),
+        (lambda f: f.surface(z, values=z), (z * 2,)),
+        (lambda f: f.line3(X, X, X), (X, X, -X)),
+        (lambda f: f.arrows3([1], [1], [1], [1], [1], [1]), ([1], [1], [1], [1], [1], [2])),
+        (lambda f: f.frames(pose), (np.stack([np.eye(4), pose]),)),
+        (lambda f: f.note3(1, 1, 1, "n"), (2, 2, 2)),
+    ]:
+        fig = plt.Figure(size=(300, 200))
+        mark = make(fig)
+        before = fig.pixels(1)
+        mark.set(*data)
+        assert (fig.pixels(1) != before).any(), type(mark).__name__
+    fig = plt.Figure()
+    with pytest.raises(ValueError, match="band"):
+        fig.band(X, X, X).set(X, X)
+    with pytest.raises(ValueError, match="400"):
+        fig.line(X, X, values=X).set(np.zeros(400), np.zeros(400))
+
+
+def test_samples_one_by_one_and_many_at_once():
+    fig = plt.Figure()
+    line = fig.line(map="plasma")
+    line.add(0, 1)
+    line.add(1, 2, 5.0)
+    line.add(X + 2, X, X)
+    assert len(line) == 52
+    assert np.isnan(line.values[0]) and line.values[1] == 5
+    line.add(np.datetime64("2026-12-14"), 1)
+    assert line.x[-1] == dt.datetime(2026, 12, 14, tzinfo=dt.timezone.utc).timestamp()
+
+    path = fig[0, 1].line3()
+    path.keep(10)
+    path.add(X, X, X)
+    path.add(11, 11, 11)
+    assert len(path) == 10
+    assert path.z[-1] == 11
+
+
+def test_what_is_masked_or_no_date_is_a_gap():
+    fig = plt.Figure()
+    line = fig.line(X, np.ma.masked_greater(X, 5))
+    np.testing.assert_array_equal(np.isnan(line.y), X > 5)
+    whole = fig.line(np.arange(4), np.ma.masked_equal(np.arange(4), 2))
+    assert np.isnan(whole.y[2])
+    days = np.array(["2026-01-01", "NaT", "2026-01-03"], "datetime64[D]")
+    assert np.isnan(fig[0, 1].line(days, [1, 2, 3]).x[1])
+
+
+def test_dates_turn_the_axis_they_are_along():
+    days = np.arange("2026-01-01", "2026-03-01", dtype="datetime64[D]")
+    start = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc).timestamp()
+    z = np.zeros((5, len(days)))
+    # Seconds would be written at the side in full, and take room from the plot.
+    for put in (lambda f: f.line(np.arange(len(days)), days), lambda f: f.heatmap(z.T, (0, 4), days), lambda f: f.bars(days, days.astype(float), horizontal=True)):
+        told, untold = plt.Figure(size=(400, 300)), plt.Figure(size=(400, 300))
+        put(told)
+        put(untold)
+        untold.y_time(False)
+        assert (told.pixels(1) != untold.pixels(1)).any()
+    fig = plt.Figure()
+    fig.heatmap(z, days, (0, 4))
+    fig.pixels(1)
+    assert fig.x_range[0] == pytest.approx(start - 43200)
+    plan = plt.Figure()
+    plan.bars(["a", "b"], days[[20, 40]], from_=days[[0, 21]], horizontal=True)
+    plan.pixels(1)
+    assert plan.x_range[0] < start < plan.x_range[1]
+
+
+def test_a_field_stays_where_it_was():
+    fig = plt.Figure(size=(200, 150))
+    given = fig.heatmap(np.zeros((4, 5)), (10, 20), (0, 1), smooth=True)
+    given.set(np.zeros((8, 9)))
+    fig.pixels(1)
+    assert fig.x_range == (10, 20)
+    counted = fig[0, 1].heatmap(np.zeros((4, 5)), smooth=True)
+    counted.set(np.zeros((8, 9)))
+    fig.pixels(1)
+    assert fig[0, 1].x_range == (0, 8)
+
+
+def test_two_dimensions_have_no_place_in_three():
+    fig = plt.Figure()
+    fig.line3(X, X, X)
+    with pytest.raises(ValueError, match="text3"):
+        fig.text(1, 1, "a")
+    with pytest.raises(ValueError, match="two dimensions"):
+        flat = plt.Figure()
+        flat.line(X)
+        flat.line3(X, X, X)
+
+
+def test_numbers_are_written_by_a_function():
+    fig = plt.Figure(size=(200, 150)).y_format(lambda v: f"<{v:.0f}>")
+    fig.line(X)
+    plain = plt.Figure(size=(200, 150))
+    plain.line(X)
+    assert (fig.pixels(1) != plain.pixels(1)).any()
+
+
+def test_poses_are_matrices():
+    fig = plt.Figure()
+    fig.frames(np.eye(4))
+    fig.frames([tp.Matrix4(), tp.Matrix4()], size=2)
+    with pytest.raises(ValueError, match="4, 4"):
+        fig.frames(np.eye(3))
