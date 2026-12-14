@@ -343,7 +343,7 @@ namespace threepp::vulkan {
             // frame (setShoreWindows), what each map was taken of, and its
             // images: the maps (rgba16f: distance, direction, bed), the
             // flood's seeds (r32ui, two to ping-pong) and each window's
-            // parcels at the last step (rgba16f: eta, D), a layer a window.
+            // parcels at the last step (rgba32f: eta, D), a layer a window.
             std::array<float, kShoreLayers> shoreX{}, shoreZ{}, shoreSize{};
             float eyeX = 0.f, eyeZ = 0.f;// the camera they were placed round
             std::array<bool, kShoreLayers> shoreStepped{};// the window's patch was on in record()'s last step

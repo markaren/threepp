@@ -7,6 +7,7 @@
 #extension GL_KHR_shader_subgroup_vote                   : require
 #extension GL_GOOGLE_include_directive                   : enable
 
+#include "half_round.glsl"
 #include "ocean_wake_lists.glsl"
 #include "ocean_wake_tiles.glsl"
 
@@ -45,6 +46,11 @@
 //              SOURCES: capsules from where each producer was to where it is.
 //              A shore window (WakePatch::shore) takes the diffusion and the
 //              decay alone; shore_source.comp then lays the shore's foam in it.
+//
+// Every step changes what a texel holds by a little, so each of the three
+// rounds what it stores to the images' half floats itself, at random and right
+// on average (half_round.glsl): the foam fades, and the flow slows, by the
+// clock and not by the number of steps.
 //
 // The patch's origin moves by whole texels, so steps 0 and 1 read last step's
 // images through last step's origin and nothing is resampled by the move;
@@ -160,11 +166,42 @@ vec4 stateAt(sampler2DArray tex, ivec2 q, int res, int layer) {
     return texelFetch(tex, ivec3(q, layer), 0);
 }
 
+// The four texels round texel q + shift, and the bilinear read there. Not the
+// sampler's: its weights are 1/256ths, and water that moves less than that of a
+// texel in a step (0.5 m/s over quarter metre texels at 960 steps a second)
+// would stand still. `shift` is kept apart from q, so it is exact however far
+// from the world's origin the patch lies.
+struct Tap {
+    vec4 c00, c10, c01, c11;
+    vec2 f;
+};
+Tap tapAt(sampler2DArray tex, ivec2 q, vec2 shift, int res, int layer) {
+    const vec2  fl = floor(shift);
+    const ivec2 i0 = q + ivec2(fl);
+    return Tap(stateAt(tex, i0, res, layer), stateAt(tex, i0 + ivec2(1, 0), res, layer),
+               stateAt(tex, i0 + ivec2(0, 1), res, layer), stateAt(tex, i0 + ivec2(1, 1), res, layer), shift - fl);
+}
+vec4 tapMean(Tap a) {
+    return mix(mix(a.c00, a.c10, a.f.x), mix(a.c01, a.c11, a.f.x), a.f.y);
+}
+
 // Whether a window coordinate of last step's images lies between the outer
 // texel centres (a bilinear read there takes nothing of the zero border).
 bool insideLast(vec2 uv, int res) {
     const float h = 0.5 / float(res);
     return all(greaterThanEqual(uv, vec2(h))) && all(lessThanEqual(uv, vec2(1.0 - h)));
+}
+
+// This step's stores, rounded (half_round.glsl). The noise is the texel's, the
+// step's and the dispatch's, so the same steps leave the same water.
+vec4 storeNoise(ivec3 dst, float t, uint what) {
+    return halfRoundNoise(uvec4(uvec2(dst.xy), floatBitsToUint(t), uint(dst.z) | (pc.mode << 8u) | (what << 16u)));
+}
+void putState(ivec3 dst, float t, vec4 s) {
+    imageStore(dstState, dst, halfRound(s, storeNoise(dst, t, 0u)));
+}
+void putFlow(ivec3 dst, float t, vec2 v) {
+    imageStore(dstVel, dst, vec4(halfRound(v, storeNoise(dst, t, 1u).xy), 0.0, 0.0));
 }
 
 void main() {
@@ -200,6 +237,7 @@ void main() {
     const float dt   = tb.dt;
     const float eddy = p.eddy;
     const bool  history = p.live > 1.5;
+    const ivec2 was     = px + ivec2(round((origin - prevOrigin) / p.texel));// this texel in last step's images
     // The shore's near window, and the far one it reads past its edge (when
     // that one has last step's water).
     bool  coarse   = false;
@@ -217,8 +255,8 @@ void main() {
         if (!history) {
             if (coarse) {// a near window that starts takes the far one's water
                 const vec2 cuv = (x - cOrigin) / cSize;
-                imageStore(dstState, dst, textureLod(srcState0, vec3(cuv, cLayer), 0.0));
-                imageStore(dstVel, dst, vec4(textureLod(srcVel, vec3(cuv, cLayer), 0.0).rg, 0.0, 0.0));
+                putState(dst, tb.timeSec, textureLod(srcState0, vec3(cuv, cLayer), 0.0));
+                putFlow(dst, tb.timeSec, textureLod(srcVel, vec3(cuv, cLayer), 0.0).rg);
                 return;
             }
             imageStore(dstState, dst, vec4(0.0));
@@ -227,23 +265,22 @@ void main() {
         }
         const vec2 uv0 = (x - prevOrigin) / p.size;
         const bool own0 = !coarse || insideLast(uv0, res);
-        const vec4 s0  = own0 ? textureLod(srcState0, vec3(uv0, layer), 0.0)
+        const vec4 s0  = own0 ? stateAt(srcState0, was, res, li)
                               : textureLod(srcState0, vec3((x - cOrigin) / cSize, cLayer), 0.0);
-        const vec2 v0  = own0 ? textureLod(srcVel, vec3(uv0, layer), 0.0).rg
+        const vec2 v0  = own0 ? stateAt(srcVel, was, res, li).rg
                               : textureLod(srcVel, vec3((x - cOrigin) / cSize, cLayer), 0.0).rg;
         const vec2 v   = v0 + wakeTurbulentFlow(x, tb.timeSec, s0.b, eddy) + wakeHullFlow(tb, x);
         const vec2 uvb = (x - v * dt - prevOrigin) / p.size;
         if (coarse && !insideLast(uvb, res)) {// carried in from where only the far window held it
             const vec2 cuv = (x - v * dt - cOrigin) / cSize;
-            imageStore(dstState, dst, textureLod(srcState0, vec3(cuv, cLayer), 0.0));
-            imageStore(dstVel, dst,
-                       vec4(textureLod(srcVel, vec3(cuv, cLayer), 0.0).rg * exp(-dt / tb.velocityLife), 0.0, 0.0));
+            putState(dst, tb.timeSec, textureLod(srcState0, vec3(cuv, cLayer), 0.0));
+            putFlow(dst, tb.timeSec, textureLod(srcVel, vec3(cuv, cLayer), 0.0).rg * exp(-dt / tb.velocityLife));
             return;
         }
-        imageStore(dstState, dst, textureLod(srcState0, vec3(uvb, layer), 0.0));
+        const vec2 back = -v * dt / p.texel;
+        putState(dst, tb.timeSec, tapMean(tapAt(srcState0, was, back, res, li)));
         // the mean flow is carried too, eddies and all: the race meanders
-        imageStore(dstVel, dst,
-                   vec4(textureLod(srcVel, vec3(uvb, layer), 0.0).rg * exp(-dt / tb.velocityLife), 0.0, 0.0));
+        putFlow(dst, tb.timeSec, tapMean(tapAt(srcVel, was, back, res, li)).rg * exp(-dt / tb.velocityLife));
         return;
     }
 
@@ -257,24 +294,20 @@ void main() {
             imageStore(dstState, dst, texelFetch(srcState1, dst, 0));
             return;
         }
-        const vec4 s0  = textureLod(srcState0, vec3(uv0, layer), 0.0);// what was here
-        const vec2 v   = textureLod(srcVel, vec3(uv0, layer), 0.0).rg + wakeTurbulentFlow(x, tb.timeSec, s0.b, eddy) +
+        const vec4 s0  = stateAt(srcState0, was, res, li);// what was here
+        const vec2 v   = stateAt(srcVel, was, res, li).rg + wakeTurbulentFlow(x, tb.timeSec, s0.b, eddy) +
                          wakeHullFlow(tb, x);
-        const vec4 s1  = texelFetch(srcState1, dst, 0);               // carried forward
-        const vec4 sb  = textureLod(srcState1, vec3((x + v * dt - origin) / p.size, layer), 0.0);// and back
+        const vec2 way = v * dt / p.texel;
+        const vec4 s1  = texelFetch(srcState1, dst, 0);                    // carried forward
+        const vec4 sb  = tapMean(tapAt(srcState1, px, way, res, li));// and back
         vec4 s = s1 + 0.5 * (s0 - sb);
         if (coarse && !insideLast((x - v * dt - prevOrigin) / p.size, res)) {
             imageStore(dstState, dst, s1);
             return;
         }
-        const vec2  st = ((x - v * dt - prevOrigin) / p.size) * float(res) - 0.5;
-        const ivec2 i0 = ivec2(floor(st));
-        const vec4 c00 = stateAt(srcState0, i0, res, li);
-        const vec4 c10 = stateAt(srcState0, i0 + ivec2(1, 0), res, li);
-        const vec4 c01 = stateAt(srcState0, i0 + ivec2(0, 1), res, li);
-        const vec4 c11 = stateAt(srcState0, i0 + ivec2(1, 1), res, li);
-        s = clamp(s, min(min(c00, c10), min(c01, c11)), max(max(c00, c10), max(c01, c11)));
-        imageStore(dstState, dst, s);
+        const Tap  a   = tapAt(srcState0, was, -way, res, li);// the four that step 0 read
+        s = clamp(s, min(min(a.c00, a.c10), min(a.c01, a.c11)), max(max(a.c00, a.c10), max(a.c01, a.c11)));
+        putState(dst, tb.timeSec, s);
         return;
     }
 
@@ -307,17 +340,15 @@ void main() {
     s.b *= exp(-dt / tb.turbulenceLife);
     // The lane is the time the calm has left, as a share of laneLife: it
     // counts down and the short waves are back when it has run out
-    // (oceanWakeLane). A step shorter than half a half-float step of the
-    // channel would round away, so the count is dithered to it: the lane runs
-    // out at its own rate whatever the frame rate.
+    // (oceanWakeLane).
     s.a = max(s.a - dt / tb.laneLife, 0.0);
     // A shore window (WakePatch::shore) is fed by shore_source.comp after this
     // step and by nothing here: its flow is the foam's drift off the solid and
     // downwind, which is not a stream through still water, and the sea round a
     // pile keeps its short waves. So the rest of the step is the producers'.
     if (shore) {
-        imageStore(dstState, dst, max(vec4(s.rgb, 0.0), vec4(0.0)));
-        imageStore(dstVel, dst, vec4(v, 0.0, 0.0));
+        putState(dst, tb.timeSec, max(vec4(s.rgb, 0.0), vec4(0.0)));
+        putFlow(dst, tb.timeSec, v);
         return;
     }
     // A stream through still water is turbulent at about a quarter of its
@@ -391,18 +422,14 @@ void main() {
         s.a = max(s.a, sc.lane * wl * share);
         v = mix(v, sc.vel, min(w, 1.0));
     }
-    if (s.a > 0.0) {
-        // (the dither of the count above: half a step of the rgba16f channel at s.a either way)
-        const float ulp = exp2(floor(log2(s.a)) - 10.0);
-        s.a += (wkHash(ivec3(px, int(tb.timeSec * 977.0) + li * 131)) - 0.5) * ulp;
-    }
-    const vec4 so = max(s, vec4(0.0));
+    const vec4 so = halfRound(max(s, vec4(0.0)), storeNoise(dst, tb.timeSec, 0u));
+    const vec2 vo = halfRound(v, storeNoise(dst, tb.timeSec, 1u).xy);
     imageStore(dstState, dst, so);
-    imageStore(dstVel, dst, vec4(v, 0.0, 0.0));
+    imageStore(dstVel, dst, vec4(vo, 0.0, 0.0));
     // The tile holds water: the next step's list starts from it
     // (wake_tiles.comp). A workgroup is one tile, so is each of its subgroups.
     if (pc.flagsAddr != 0ul) {
-        const bool wet = any(notEqual(so, vec4(0.0))) || any(notEqual(v, vec2(0.0)));
+        const bool wet = any(notEqual(so, vec4(0.0))) || any(notEqual(vo, vec2(0.0)));
         if (subgroupAny(wet) && subgroupElect()) atomicOr(WakeTileWords(pc.flagsAddr).w[tile], WAKE_TILE_NZ);
     }
 }

@@ -417,6 +417,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # ripples and a stalled step.
     add_vulkan_test(VulkanWakeSparse_test)
 
+    # What the wake field holds fades by the clock: foam, air and lane against
+    # their lives' formulas, at 60, 240 and 960 steps a second.
+    add_vulkan_test(VulkanWakeFade_test)
+
     # Camera-model geometry: film gauge / focal length round-trip and the
     # reported cameraIntrinsics() checked against the renderer's own
     # projection. Numeric (not pixel) claims, so unlike the goldens this is

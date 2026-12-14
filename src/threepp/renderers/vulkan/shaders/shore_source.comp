@@ -7,6 +7,7 @@
 
 #include "ocean_cascade.glsl"    // oceanC1Domain / oceanC1World, sampleBicubicRG
 #include "ocean_shore_depth.glsl"// the depth, the sea's statistics, the cascades' gains over the bed
+#include "half_round.glsl"
 
 // THE SHORE'S FOAM: what the sea lays where it meets something solid, fed into
 // one of the shore's windows of the wake field (WakeFieldPipeline, the shore
@@ -108,7 +109,9 @@ layout(set = 1, binding = 0) uniform sampler2DArray shoreMap;
 layout(set = 1, binding = 1, rgba16f) uniform image2DArray fieldState;
 layout(set = 1, binding = 2, rg16f)   uniform image2DArray fieldVel;
 // Each parcel's (eta, D) at the last step, a layer a window; .a 1 once written.
-layout(set = 1, binding = 3, rgba16f) uniform image2DArray lastSurface;
+// (Full floats: the water's speed is the difference of two steps over dt, and a
+// half float's half millimetre is half a metre a second at 960 steps.)
+layout(set = 1, binding = 3, rgba32f) uniform image2DArray lastSurface;
 
 // 120 bytes, mirrored by WakeFieldPipeline::ShoreSourcePush.
 layout(push_constant, scalar) uniform Pc {
@@ -549,6 +552,8 @@ void main() {
     } else if (s.r > 0.01 || s.g > 0.01) {
         v = mix(v, drift, 1.0 - exp(-pc.dt / kDriftTau));
     }
-    imageStore(fieldState, dst, s);
-    imageStore(fieldVel, dst, vec4(v, 0.0, 0.0));
+    // (rounded as the field's own step does: the flow turns a little a step)
+    const uvec4 key = uvec4(uvec2(px), floatBitsToUint(pc.timeSec), pc.layer | (3u << 8u));
+    imageStore(fieldState, dst, halfRound(s, halfRoundNoise(key)));
+    imageStore(fieldVel, dst, vec4(halfRound(v, halfRoundNoise(key ^ uvec4(0u, 0u, 0u, 1u << 16u)).xy), 0.0, 0.0));
 }
