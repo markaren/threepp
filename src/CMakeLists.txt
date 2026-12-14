@@ -75,6 +75,7 @@ set(publicHeaders
         "threepp/extras/core/ShapePath.hpp"
         "threepp/extras/conveyor/ConveyorGeometry.hpp"
         "threepp/extras/effects/FireEffect.hpp"
+        "threepp/extras/marine/VesselWash.hpp"
         "threepp/extras/curves/CatmullRomCurve3.hpp"
         "threepp/extras/curves/CubicBezierCurve.hpp"
         "threepp/extras/curves/CubicBezierCurve3.hpp"
@@ -543,6 +544,7 @@ set(sources
         "threepp/extras/terrain/TerrainSurface.cpp"
         "threepp/extras/terrain/MountainBackdrop.cpp"
         "threepp/extras/terrain/GeoTerrainPack.cpp"
+        "threepp/extras/marine/VesselWash.cpp"
         "threepp/extras/uav/DownwashEffect.cpp"
         "threepp/extras/sensors/RealSenseL515.cpp"
         "threepp/extras/core/Curve.cpp"
@@ -729,6 +731,7 @@ set(sources
         "threepp/objects/TextOverlay.cpp"
         "threepp/objects/TextSprite.cpp"
         "threepp/objects/Water.cpp"
+        "threepp/objects/WaterWake.cpp"
         "threepp/objects/GrassMesh.cpp"
         "threepp/objects/ParticleField.cpp"
         "threepp/objects/SplatCloud.cpp"
@@ -783,6 +786,7 @@ set(sources
         "threepp/renderers/common/PreethamSky.cpp"
         # The cloud layer's noise as two tiling volumes (VulkanRenderer::setClouds).
         "threepp/renderers/common/CloudNoise.cpp"
+        "threepp/renderers/common/OceanFoamTile.cpp"
         "threepp/renderers/common/Lights.cpp"
         "threepp/renderers/common/WhiteBalance.cpp"
         "threepp/renderers/common/RenderLists.cpp"
@@ -916,8 +920,6 @@ if (THREEPP_WITH_VULKAN)
             # Depth fusion of a splat scan into a triangle surface: it reads the
             # Vulkan depth AOV, so it lives with the renderer that exports it.
             "threepp/splats/SplatSurface.hpp"
-            # What a vessel leaves on the ocean's wake field.
-            "threepp/extras/marine/VesselWash.hpp"
     )
     list(APPEND privateHeaders
             "threepp/renderers/vulkan/VulkanContext.hpp"
@@ -995,7 +997,6 @@ if (THREEPP_WITH_VULKAN)
             "threepp/helpers/ImagingSonar.cpp"
             "threepp/helpers/MarineRadar.cpp"
             "threepp/splats/SplatSurface.cpp"
-            "threepp/extras/marine/VesselWash.cpp"
             "threepp/renderers/vulkan/VmaImpl.cpp"
             "threepp/renderers/vulkan/VulkanContext.cpp"
             "threepp/renderers/vulkan/VulkanResources.cpp"

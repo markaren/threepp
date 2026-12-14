@@ -1,8 +1,8 @@
 # OceanFoamTile.inc
 
-The detail tile crest foam is drawn with (`DisplacedMesh::Params::crestFoam`,
-deferred shade binding 92): 512 x 512 bytes, one a texel, packed into
-little-endian 64-bit words. `VulkanCoreTextures.cpp` embeds it.
+The detail tile an ocean's foam is drawn with, by both renderers (deferred shade
+binding 92 in Vulkan, `foamPhoto` in GL's `Water`): 512 x 512 bytes, one a texel,
+packed into little-endian 64-bit words. `common/OceanFoamTile.cpp` embeds it.
 
 Source photograph: "Ocean foam drone view" by Tommy Lisbin, Huntington Beach,
 California, 2017. Published on Unsplash before 5 June 2017 under the Creative

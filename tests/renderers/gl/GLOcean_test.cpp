@@ -9,6 +9,7 @@
 
 #include <catch2/catch_approx.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 using namespace gltest;
@@ -138,4 +139,57 @@ TEST_CASE("an Ocean's waves run by the renderer's sim time on GL") {
     CHECK(later != first);
     CHECK(frameAt(1.0) == first);
     CHECK(sea.ocean->sampleHeight(5.f, 5.f) == height);
+}
+
+TEST_CASE("an Ocean's whitecaps and a vessel's wash are white on GL") {
+
+    GLRenderer renderer(glCanvas());
+    Ocean::Options options;
+    options.horizon = true;
+    options.windSpeed = 16.f;
+
+    // Straight down from 60 m, how many pixels are near white.
+    const auto white = [&](Sea& sea) {
+        sea.camera.position.set(0, 60, 0.01f);
+        sea.camera.lookAt(0, 0, 0);
+        renderer.render(*sea.scene, sea.camera);
+        const auto pixels = renderer.readRGBPixels();
+        int count = 0;
+        for (size_t i = 0; i < pixels.size(); i += 3) count += std::min({pixels[i], pixels[i + 1], pixels[i + 2]}) > 130;
+        return count;
+    };
+
+    SECTION("a gale breaks, and foamAmount takes its foam away") {
+        renderer.setSimTime(10.0);
+        Sea sea(options);
+        const int breaking = white(sea);
+        sea.ocean->params.foamAmount = 0.f;
+        renderer.setSimTime(10.1);
+        CHECK(breaking > white(sea) + 20);
+    }
+    SECTION("a source of foam leaves it on a calm sea") {
+        options.windSpeed = 1.f;
+        Sea sea(options);
+        auto& field = sea.ocean->wakeField;
+        field.resolution = 256;
+        sea.ocean->wakePatches[0].size = 60.f;
+        DisplacedMesh::WakeSource source;
+        source.radius = 6.f;
+        source.foam = 1.f;
+        source.x0 = source.x1 = 5.f;
+        for (int i = 0; i < 20; ++i) {
+            sea.ocean->clearWakeSources();
+            sea.ocean->addWakeSource(source);
+            renderer.setSimTime(1.0 + i / 30.0);
+            renderer.render(*sea.scene, sea.camera);
+        }
+        CHECK(white(sea) > 30);
+        // It dies out when nothing feeds it.
+        sea.ocean->clearWakeSources();
+        for (int i = 0; i < 80; ++i) {
+            renderer.setSimTime(2.0 + i / 4.0);
+            renderer.render(*sea.scene, sea.camera);
+        }
+        CHECK(white(sea) == 0);
+    }
 }

@@ -15,11 +15,12 @@
 // swell, wave scale and extent in the same Pierson-Moskowitz / JONSWAP sea
 // (Weather::significantWaveHeight holds for both), in the colours of the
 // ocean's material, lit by the strongest directional light, and sampleHeight
-// follows the sea it draws. It has no whitecaps or shore foam, no wakes or
-// vessel footprints (the water stands inside an open hull), no shoaling or
-// other shore behaviour, none of the crest controls, and no view from under
-// water. It assumes a level, Y-up ocean: yaw and translation are followed,
-// a tilt is not. The waves run by Renderer::setSimTime, or the wall clock.
+// follows the sea it draws. Its whitecaps (Params::foamAmount), the vessels'
+// footprints and the wake field, waves and all, follow the Vulkan renderer's.
+// It has no shore foam, no shoaling or other shore behaviour, none of the crest
+// controls, no hullContact, and no view from under water. It assumes a level,
+// Y-up ocean: yaw and translation are followed, a tilt is not. The waves run by
+// Renderer::setSimTime, or the wall clock.
 //
 // It is NOT tied to any "hero" object: the adaptive-density warp, the vessels'
 // footprints and the wake field all take world coordinates. Point the warp at

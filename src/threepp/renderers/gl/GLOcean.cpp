@@ -103,9 +103,17 @@ void GLOcean::update(Ocean& ocean, const Camera& camera, float time) {
         radius_ = radius;
         Water::Options options;
         options.fog = true;
+        options.textureWidth = options.textureHeight = 1024;
         surface_ = Water::create(Water::seaGeometry(radius), options);
         surface_->rotation.x = -math::PI / 2.f;
         surface_->frustumCulled = false;
+        // What vessels leave on the water moves with it, before it is drawn.
+        surface_->onBeforeRender = RenderCallback([this, &ocean, waves = *surface_->onBeforeRender](void* renderer, auto scene, auto view, auto geometry, auto drawn, auto group) {
+            auto& uniforms = drawn->template as<ShaderMaterial>()->uniforms;
+            if (vessels_) wake_.simulate(*static_cast<Renderer*>(renderer), ocean, uniforms.at("time").template value<float>(), uniforms);
+            waves(renderer, scene, view, geometry, drawn, group);
+        });
+        vessels_ = false;
     }
 
     surface_->position.copy(centre);
@@ -137,7 +145,42 @@ void GLOcean::update(Ocean& ocean, const Camera& camera, float time) {
     uniforms.at("bodyFade").setValue(0.6f);
     uniforms.at("boundsHalf").setValue(bounded ? Vector2(halfX, halfZ) : Vector2(0.f, 0.f));
     uniforms.at("boundsInverse").setValue(inverse);
+    uniforms.at("foam").setValue(std::clamp(p.foamAmount, 0.f, 1.f));
+
+    // The part of the shader that reads vessels comes in with the first of them, and stays.
+    if (!vessels_ && WaterWake::wanted(ocean)) {
+        vessels_ = true;
+        material->defines["VESSELS"] = "";
+        material->needsUpdate();
+    }
+    if (vessels_) {
+        WaterWake::setHulls(ocean, uniforms, [&](float x, float z) { return Water::seaSpacing(std::hypot(x - centre.x, z - centre.z)); });
+    }
     applyLook(ocean, uniforms);
+}
+
+void GLOcean::air(const GLParticleVolumes::Air& air) {
+
+    if (!surface_) return;
+
+    const auto material = surface_->materialAs<ShaderMaterial>();
+    const bool mapped = air.map != nullptr;
+    if (mapped != (material->defines.count("AIR_MAP") > 0)) {
+        if (mapped) {
+            material->defines["AIR_MAP"] = "";
+            material->defines["ENVMAP_TYPE_CUBE_UV"] = "";
+        } else {
+            material->defines.erase("AIR_MAP");
+            material->defines.erase("ENVMAP_TYPE_CUBE_UV");
+        }
+        material->needsUpdate();
+    }
+    auto& uniforms = material->uniforms;
+    uniforms.at("airOfSun").setValue(0.f);
+    uniforms.at("airLight").setValue(air.light);
+    uniforms.at("airMap").setValue(air.map);
+    uniforms.at("airToMap").setValue(air.toMap);
+    uniforms.at("airIntensity").setValue(air.intensity);
 }
 
 void GLOcean::light(const std::vector<Light*>& lights) {
