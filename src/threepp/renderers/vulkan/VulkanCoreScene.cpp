@@ -3134,6 +3134,16 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
                 // mirrors the queued meshes right after vkWaitForFences,
                 // from the readback slot that fence proves complete.
                 const float now = static_cast<float>(frameNowSec());
+                std::vector<std::pair<DisplacedMesh*, DisplacedMeshState*>> drawn;
+                for (const auto& sp : entrySpans_) {
+                    const auto& e = entries[sp.first];
+                    if (!e.isDisplaced || e.hidden) continue;
+                    auto*      dm   = static_cast<DisplacedMesh*>(e.mesh);
+                    const auto stIt = displacedStates.find(dm);
+                    if (stIt != displacedStates.end() && deformStateMatches(*stIt->second, *dm))
+                        drawn.emplace_back(dm, stIt->second.get());
+                }
+                shareOceanInputs(drawn);
                 for (size_t i = 0; i < entries.size(); ++i) {
                     if (!entryDisplacedDirty[i]) continue;
                     auto* dm = static_cast<DisplacedMesh*>(entries[i].mesh);
@@ -4392,51 +4402,18 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                                 std::remove_if(pendingDisplacedDeforms_.begin(), pendingDisplacedDeforms_.end(),
                                                [p = st.get()](const auto& d) { return std::get<1>(d) == p; }),
                                 pendingDisplacedDeforms_.end());
-                        // The deferred-shade inputs (bindings 13/14) cache this
-                        // state's fine-cascade height + foam views, set once in
-                        // ensureDisplacedState. Those images die with the state,
-                        // so the cache must fall back to the dummies before the
-                        // all-slots descriptor rewrite later in this build —
-                        // otherwise it writes destroyed VkImageViews into live
-                        // sets (VUID 02996), and the ICD dereferencing the dead
-                        // handle is the load-dependent access violation.
-                        for (const auto& c : st->cascades) {
-                            if (c.dyn && c.dyn->ht().view == oceanFineHeightView) {
-                                oceanFineHeightView = oceanFineHeightDummy.view;
-                                oceanFineTileSize   = 0.0f;
-                            }
-                        }
-                        // The chop normals' moment chain stood in for the
-                        // height view, with its own sampler.
-                        if (st->chopMoments && st->chopMoments->sampledView() == oceanFineHeightView) {
-                            oceanFineHeightView    = oceanFineHeightDummy.view;
-                            oceanFineHeightSampler = oceanFineHeightDummy.sampler;
-                            oceanFineTileSize      = 0.0f;
-                            oceanChopNormals       = false;
-                        }
-                        // Crest foam's texture (binding 91), the same way.
-                        if (st->crestFoam && st->crestFoam->sampledView() == oceanCrestFoamView) {
-                            oceanCrestFoamView    = oceanFoamDummy.view;
-                            oceanCrestFoamSampler = oceanFoamDummy.sampler;
-                            oceanCrestFoam        = false;
-                            oceanFoamTileSize     = 0.0f;
-                        }
-                        // The wave climate's map (binding 93), the same way.
-                        if (st->climateImage.view != VK_NULL_HANDLE) {
-                            if (st->climateImage.view == oceanClimateView) {
-                                oceanClimateView    = oceanFoamDummy.view;
-                                oceanClimateSampler = oceanFoamDummy.sampler;
-                                oceanClimateLayout  = VK_IMAGE_LAYOUT_GENERAL;
-                                oceanClimate        = 0u;
-                            }
+                        // The shade's ocean inputs may name this state's images.
+                        // Those die with the state, so the inputs must fall back
+                        // to the stand-ins before the all-slots descriptor
+                        // rewrite later in this build — otherwise it writes
+                        // destroyed VkImageViews into live sets (VUID 02996),
+                        // and the ICD dereferencing the dead handle is the
+                        // load-dependent access violation.
+                        releaseOceanInputs(*st);
+                        if (st->climateImage.view != VK_NULL_HANDLE)
                             destroyImage2D(ctx->allocator(), ctx->device(), st->climateImage);
-                        }
                         oceanWaveReflections = false;// the next ocean's sync sets it again
-                        if (st->wake) {
-                            if (st->wake->stateView() == oceanWakeView) oceanWakeView = wakeField_->dummyView();
-                            if (st->wake->rippleView() == oceanRippleView) oceanRippleView = wakeField_->dummyView();
-                            wakeField_->destroyState(*st->wake);
-                        }
+                        if (st->wake) wakeField_->destroyState(*st->wake);
                         if (st->blas) destroyBlasRecord(*st->blas);
                         if (st->scratchA.view  != VK_NULL_HANDLE) vkDestroyImageView(ctx->device(), st->scratchA.view, nullptr);
                         if (st->scratchA.image != VK_NULL_HANDLE) vmaDestroyImage(ctx->allocator(), st->scratchA.image, st->scratchA.alloc);

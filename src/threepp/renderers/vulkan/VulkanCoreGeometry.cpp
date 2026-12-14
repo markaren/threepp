@@ -5640,6 +5640,79 @@ VulkanRenderer::Impl::DisplacedMeshState* VulkanRenderer::Impl::ensureDisplacedS
             return raw;
         }
 
+void VulkanRenderer::Impl::shareOceanInputs(const std::vector<std::pair<DisplacedMesh*, DisplacedMeshState*>>& drawn) {
+            // The shade has one set of ocean inputs for the whole scene
+            // (OceanState), and an ocean that takes one keeps it. One that is
+            // not drawn any more gives them up here, though the program still
+            // holds it (a scene it goes back to, a hidden sea): a plain sea was
+            // shaded by the wave climate of the sea before it. A drawn ocean
+            // takes what nobody has: the fine height and the wakes here, the
+            // foam and the climate map as it is synced (syncOceanChop). With no
+            // ocean drawn nothing reads them, and they stay where they are.
+            for (const auto& [dm, st] : displacedStates) st->drawn = false;
+            for (const auto& [dm, st] : drawn) st->drawn = true;
+            if (drawn.empty()) return;
+            const auto [mesh, first] = drawn.front();
+            bool moved = false;
+            for (const auto& [dm, st] : displacedStates) {
+                if (!st->drawn && releaseOceanInputs(*st)) moved = true;
+            }
+            const auto& fine = first->cascades[first->chopFineIdx];
+            if (oceanFineHeightView == oceanFineHeightDummy.view && fine.dyn && fine.tileSize > 0.f) {
+                oceanFineHeightView    = fine.dyn->ht().view;// (syncOceanChop puts the moment chain in its place)
+                oceanFineHeightSampler = oceanFineHeightDummy.sampler;
+                oceanFineTileSize      = fine.tileSize;
+                moved                  = true;
+            }
+            if (first->wake && oceanWakeView == wakeField_->dummyView()) {
+                oceanWakeView = first->wake->stateView();
+                if (first->wake->rippleView() != VK_NULL_HANDLE) oceanRippleView = first->wake->rippleView();
+                moved = true;
+            }
+            if (oceanFoamTileSize <= 0.f) oceanFoamTileSize = mesh->crestFoamExtent();
+            // Each frame-in-flight slot rewrites its sets at the top of its own
+            // frame (see syncOceanChop).
+            if (moved) deferredDescDirty_.fill(true);
+        }
+
+bool VulkanRenderer::Impl::releaseOceanInputs(const DisplacedMeshState& st) {
+            // The shade's ocean inputs that name this ocean's images go back to
+            // the stand-ins: it is not drawn, or about to be destroyed.
+            bool held = false;
+            bool fine = st.chopMoments && st.chopMoments->sampledView() == oceanFineHeightView;
+            for (const auto& c : st.cascades) fine = fine || (c.dyn && c.dyn->ht().view == oceanFineHeightView);
+            if (fine) {
+                oceanFineHeightView    = oceanFineHeightDummy.view;
+                oceanFineHeightSampler = oceanFineHeightDummy.sampler;
+                oceanFineTileSize      = 0.0f;
+                oceanChopNormals       = false;
+                held                   = true;
+            }
+            if (st.crestFoam && st.crestFoam->sampledView() == oceanCrestFoamView) {
+                oceanCrestFoamView    = oceanFoamDummy.view;
+                oceanCrestFoamSampler = oceanFoamDummy.sampler;
+                oceanCrestFoam        = false;
+                oceanFoamTileSize     = 0.0f;
+                held                  = true;
+            }
+            if (st.climateImage.view != VK_NULL_HANDLE && st.climateImage.view == oceanClimateView) {
+                oceanClimateView    = oceanFoamDummy.view;
+                oceanClimateSampler = oceanFoamDummy.sampler;
+                oceanClimateLayout  = VK_IMAGE_LAYOUT_GENERAL;
+                oceanClimate        = 0u;
+                held                = true;
+            }
+            if (st.wake && st.wake->stateView() == oceanWakeView) {
+                oceanWakeView = wakeField_->dummyView();
+                held          = true;
+            }
+            if (st.wake && st.wake->rippleView() != VK_NULL_HANDLE && st.wake->rippleView() == oceanRippleView) {
+                oceanRippleView = wakeField_->dummyView();
+                held            = true;
+            }
+            return held;
+        }
+
 void VulkanRenderer::Impl::syncOceanChop(DisplacedMesh& dm, DisplacedMeshState& st) {
             // Chop normals (DisplacedMesh::Params::chopNormals), resolved once
             // per frame in the scene build, before the frame's fence wait and
@@ -5842,14 +5915,20 @@ void VulkanRenderer::Impl::syncOceanClimate(DisplacedMesh& dm, DisplacedMeshStat
                     ++n;
                 }
                 if (n > 0u) vulkan::updateDescriptorSets(ctx->device(), n, ws.data(), 0, nullptr);
-                // The shade's binding 93 is scene-global: the first ocean with
-                // a map holds it, as the crest foam's 91.
-                if (wasShade || (on && oceanClimateView == oceanFoamDummy.view)) {
-                    oceanClimateView    = on ? st.climateImage.view : oceanFoamDummy.view;
-                    oceanClimateSampler = on ? st.climateImage.sampler : oceanFoamDummy.sampler;
-                    oceanClimateLayout  = on ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+                if (wasShade) {
+                    oceanClimateView    = oceanFoamDummy.view;
+                    oceanClimateSampler = oceanFoamDummy.sampler;
+                    oceanClimateLayout  = VK_IMAGE_LAYOUT_GENERAL;
                     deferredDescDirty_.fill(true);
                 }
+            }
+            // The shade's binding 93 is scene-global: the first drawn ocean with
+            // a map holds it, as the crest foam's 91 (shareOceanInputs).
+            if (st.drawn && st.climateImage.view != VK_NULL_HANDLE && oceanClimateView == oceanFoamDummy.view) {
+                oceanClimateView    = st.climateImage.view;
+                oceanClimateSampler = st.climateImage.sampler;
+                oceanClimateLayout  = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                deferredDescDirty_.fill(true);
             }
             // The shade's spec constant 12, for the ocean that holds binding 93.
             if (st.climateImage.view != VK_NULL_HANDLE && oceanClimateView == st.climateImage.view) {
@@ -5901,9 +5980,10 @@ void VulkanRenderer::Impl::syncOceanCrestFoam(DisplacedMesh& dm, DisplacedMeshSt
             if (!st.crestFoam) return;
 
             // The shade's binding 91 is scene-global, like the foam
-            // accumulator's: the first ocean with crest foam holds it.
+            // accumulator's: the first drawn ocean with crest foam holds it
+            // (shareOceanInputs).
             const VkImageView mine = st.crestFoam->sampledView();
-            if (st.crestFoamOn && oceanCrestFoamView == oceanFoamDummy.view) {
+            if (st.crestFoamOn && st.drawn && oceanCrestFoamView == oceanFoamDummy.view) {
                 oceanCrestFoamView    = mine;
                 oceanCrestFoamSampler = st.crestFoam->sampler();
                 // Each frame-in-flight slot rewrites its sets at the top of its
@@ -5913,7 +5993,8 @@ void VulkanRenderer::Impl::syncOceanCrestFoam(DisplacedMesh& dm, DisplacedMeshSt
             // The shade compiles its crest-foam branch in only for a frame
             // that has it on (spec constant 8).
             if (oceanCrestFoamView == mine) {
-                oceanCrestFoam = st.crestFoamOn;
+                oceanCrestFoam    = st.crestFoamOn;
+                oceanFoamTileSize = dm.crestFoamExtent();
                 // The foam's photograph is laid along the wind, over rest
                 // coordinates that reach kilometres: turning it with every
                 // small change of the wind would slide the pattern over the

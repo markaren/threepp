@@ -487,6 +487,40 @@ def test_a_hidden_sea_goes_on_under_what_floats_in_it(vk_renderer):
 
 
 @pytest.mark.skipif(not hasattr(tp, "Ocean"), reason="Ocean needs the Vulkan build")
+def test_a_sea_is_not_shaded_by_the_one_before_it(vk_renderer):
+    """The shade has one set of sea inputs: they go with the sea that is drawn, though the
+    program still holds the one before it. A plain sea looks the same on its own and after
+    one that a zero wave climate had flattened."""
+    def picture(climate):
+        scene = tp.Scene()
+        scene.background = 0x8090a0
+        sun = tp.DirectionalLight(0xffffff, 2.0)
+        sun.position.set(30, 100, 0)
+        scene.add(sun)
+        ocean = tp.Ocean(size=300.0, resolution=64, wind_speed=8.0, fft_size=128)
+        if climate:
+            ocean.set_wave_climate(np.zeros((8, 8, 4), np.float32), -150.0, -150.0, 300.0, 300.0)
+        scene.add(ocean)
+        cam = tp.PerspectiveCamera(50, W / H, 0.1, 1000)
+        cam.position.set(0, 28, 1)
+        cam.look_at(0, 0, 0)
+        for i in range(20):
+            vk_renderer.sim_time = 30.0 + i / 60
+            vk_renderer.render(scene, cam)
+        return vk_renderer.read_pixels()[..., :3].astype(np.float64).mean(axis=2), ocean
+
+    try:
+        alone, _ = picture(False)
+        flat, held = picture(True)
+        after, _ = picture(False)
+        assert alone.std() > 3.0 * flat.std(), "the zero climate did not flatten the sea"
+        assert after.std() == pytest.approx(alone.std(), rel=0.05), (alone.std(), flat.std(), after.std())
+        assert after.mean() == pytest.approx(alone.mean(), rel=0.05)
+    finally:
+        vk_renderer.sim_time = None
+
+
+@pytest.mark.skipif(not hasattr(tp, "Ocean"), reason="Ocean needs the Vulkan build")
 def test_external_cascade_is_the_drawn_sea(vk_renderer):
     """A cascade supplied by the caller replaces its spectrum and inverse FFT: with one
     sine swell along x and a lower one along z on cascade 0, and the other cascades supplied
