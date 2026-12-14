@@ -58,6 +58,9 @@ namespace threepp::ui {
         [[nodiscard]] size_t shownCount() const { return rows_.size(); }
         // The number of the row that `element` is or stands in; count() for none.
         [[nodiscard]] size_t rowAt(const Element* element) const;
+        // Whether `element` is one of the rows that exist now. It is only compared, so it may
+        // be a row that has been deleted, which rowAt() would read.
+        [[nodiscard]] bool isRow(const Element* element) const;
         // Scrolls where it was asked to, and makes and takes away rows for that place.
         void sync();
 
