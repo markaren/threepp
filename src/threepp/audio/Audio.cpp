@@ -48,7 +48,9 @@
 #include <vector>
 
 
-using namespace threepp;
+// Not `using namespace threepp`: miniaudio includes CoreAudio on macOS, which has
+// an AudioBuffer of its own in the global namespace, and the name would mean both.
+namespace threepp {
 
 namespace {
 
@@ -722,3 +724,5 @@ void PositionalAudio::placeSound() {
     ma_sound_set_position(&pimpl_->main_->sound, _pos.x, _pos.y, _pos.z);
     ma_sound_set_direction(&pimpl_->main_->sound, _orientation.x, _orientation.y, _orientation.z);
 }
+
+}// namespace threepp
