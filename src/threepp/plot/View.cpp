@@ -4,6 +4,7 @@
 #include "ViewImpl.hpp"
 
 #include "threepp/ui/Menu.hpp"
+#include "threepp/utils/WebDownload.hpp"
 
 #include <filesystem>
 
@@ -233,8 +234,16 @@ View::View(Figure figure): Element("figure"), figure_(std::move(figure)), impl_(
                 const auto file = std::filesystem::path(name.empty() ? "plot" : name).replace_extension(ending);
                 try {
                     figure_.save(file);
+#ifdef __EMSCRIPTEN__
+                    // The page's own files are in its memory: the visitor gets a download.
+                    const bool offered = web::offerDownload(file);
+                    std::error_code ignored;
+                    std::filesystem::remove(file, ignored);
+                    impl_->say(offered ? "Downloading " + file.string() : "Could not save " + file.string());
+#else
                     const auto where = std::filesystem::absolute(file).u8string();
                     impl_->say("Saved " + std::string(where.begin(), where.end()));
+#endif
                 } catch (const std::exception& e) {
                     impl_->say(e.what());
                 }
@@ -246,8 +255,8 @@ View::View(Figure figure): Element("figure"), figure_(std::move(figure)), impl_(
         menu.item("Save as PDF", save(".pdf"));
         menu.item("Copy the data", [this] {
             const std::string data = table(*impl_->state);
-            if (document() && !data.empty()) document()->setClipboard(data);
-            impl_->say(data.empty() ? "Nothing here can be copied" : "Copied");
+            if (data.empty()) impl_->say("Nothing here can be copied");
+            else impl_->say(document() && document()->setClipboard(data) ? "Copied" : "Could not copy");
             markForPaint();
         });
         menu.item("Show everything", [this] {

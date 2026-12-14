@@ -91,7 +91,7 @@ namespace threepp {
 
         [[nodiscard]] std::string clipboardText() const override;
 
-        void setClipboardText(const std::string& text) override;
+        bool setClipboardText(const std::string& text) override;
 
         [[nodiscard]] float contentScale() const override;
 

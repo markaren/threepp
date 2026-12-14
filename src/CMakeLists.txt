@@ -267,6 +267,7 @@ set(publicHeaders
         "threepp/utils/PathText.hpp"
         "threepp/utils/StringUtils.hpp"
         "threepp/utils/TaskManager.hpp"
+        "threepp/utils/WebDownload.hpp"
         "threepp/utils/ZipReader.hpp"
         "threepp/utils/ZipWriter.hpp"
 
@@ -782,6 +783,7 @@ set(sources
         "threepp/utils/StringUtils.cpp"
         "threepp/utils/TaskManager.cpp"
         "threepp/utils/TriangleIntersect.cpp"
+        "threepp/utils/WebDownload.cpp"
         "threepp/utils/ZipReader.cpp"
         "threepp/utils/ZipWriter.cpp"
 

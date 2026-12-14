@@ -229,8 +229,8 @@ void TextInput::handle(InputEvent& event) {
             else if (control && event.key == Key::Y) redo();
             else if (control && (event.key == Key::C || event.key == Key::X)) {
                 if (from != to && document()) {
-                    document()->setClipboard(selectedText());
-                    if (event.key == Key::X) replace(from, to, "");
+                    // What could not be copied is not cut either, or it would be lost.
+                    if (document()->setClipboard(selectedText()) && event.key == Key::X) replace(from, to, "");
                 }
             } else if (control && event.key == Key::V) {
                 // Without text in it, a picture say, what is selected stays.

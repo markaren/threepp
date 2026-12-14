@@ -87,7 +87,9 @@ namespace threepp {
 
         [[nodiscard]] virtual std::string clipboardText() const { return {}; }
 
-        virtual void setClipboardText(const std::string& /*text*/) {}
+        // Returns whether it is there now. A browser may refuse, and takes it only in
+        // answer to a click or a key.
+        virtual bool setClipboardText(const std::string& /*text*/) { return false; }
 
         // How much larger than its size in window units the display wants an
         // interface: 1.5 where Windows scales by 150 %. 1 where the window's

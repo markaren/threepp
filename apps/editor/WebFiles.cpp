@@ -5,7 +5,10 @@
 
 #include <emscripten.h>
 
+#include "threepp/utils/WebDownload.hpp"
+
 #include <cstdlib>
+#include <iostream>
 #include <sstream>
 #include <string>
 
@@ -49,27 +52,6 @@ EM_JS(char*, threepp_editor_take_uploads, (), {
     return stringToNewUTF8(queue.join(String.fromCharCode(10)));
 });
 
-EM_JS(void, threepp_editor_offer_download, (const char* path), {
-    const p = UTF8ToString(path);
-    let data;
-    try {
-        data = FS.readFile(p);
-    } catch (e) {
-        console.error("download of " + p + " failed: " + e);
-        return;
-    }
-    const blob = new Blob([data], {type: "application/octet-stream"});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = p.substring(p.lastIndexOf("/") + 1);
-    a.style.display = "none";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-});
-
 namespace threepp::editor::web {
 
     void requestUpload(const std::filesystem::path& directory) {
@@ -94,7 +76,7 @@ namespace threepp::editor::web {
 
     void offerDownload(const std::filesystem::path& file) {
 
-        threepp_editor_offer_download(file.generic_string().c_str());
+        if (!threepp::web::offerDownload(file)) std::cerr << "download of " << file.generic_string() << " failed" << std::endl;
     }
 
 }// namespace threepp::editor::web
