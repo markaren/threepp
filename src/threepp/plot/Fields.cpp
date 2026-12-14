@@ -16,11 +16,35 @@ using namespace threepp::plot;
 
 namespace {
 
-    void need(bool ok, const std::string& what) {
-        if (!ok) throw std::invalid_argument("plot: " + what);
-    }
-
     void write(Pixels& p, int i, int j, std::uint32_t color) { std::memcpy(&p.rgba[(static_cast<size_t>(j) * p.w + i) * 4], &color, 4); }
+
+    // Four places in a pixel, none above another.
+    constexpr std::array<std::pair<float, float>, 4> kPlaces{std::pair{-0.125f, -0.375f}, std::pair{0.375f, -0.125f}, std::pair{-0.375f, 0.125f}, std::pair{0.125f, 0.375f}};
+
+    // What a field shows of polar axes, with smooth edges: `color` says the colour of an
+    // angle, from `from` on, and a distance, or nothing.
+    template<class F>
+    void paintRound(Pixels& out, const Painted::Places& places, double from, float opacity, F&& color) {
+        ThreadPool::shared().parallelFor(0, out.h, [&](int j) {
+            for (int i = 0; i < out.w; ++i) {
+                float r = 0, g = 0, b = 0;
+                int n = 0;
+                for (const auto& [right, down] : kPlaces) {
+                    const auto [x, y] = places.at(i, j, right, down, from);
+                    if (!std::isfinite(x)) continue;
+                    if (const std::optional<Rgba> c = color(x, y)) {
+                        r += c->r;
+                        g += c->g;
+                        b += c->b;
+                        ++n;
+                    }
+                }
+                if (n == 0) continue;
+                const float k = 1.f / static_cast<float>(n);
+                write(out, i, j, Rgba(r * k, g * k, b * k, opacity * static_cast<float>(n) * 0.25f).packed());
+            }
+        });
+    }
 
     // ---- Heat maps ----------------------------------------------------------------
 
@@ -45,10 +69,11 @@ namespace {
             return {{grid_.x.first - dx, grid_.x.second + dx}, {grid_.y.first - dy, grid_.y.second + dy}};
         }
 
-        void extend(Extent& e, const AxesState&) const override {
+        void extend(Extent& e, const AxesState& axes) const override {
             const auto [x, y] = reach();
             for (const double v : {x.first, x.second}) e.x.add(v);
-            for (const double v : {y.first, y.second}) e.y.add(v);
+            // Nothing is nearer than the middle.
+            for (const double v : {axes.polar && grid_.y.first >= 0 ? std::max(0.0, y.first) : y.first, y.second}) e.y.add(v);
             e.x.exact = e.y.exact = true;
         }
 
@@ -58,9 +83,30 @@ namespace {
 
         void draw(const Frame& f) const override {
             const auto [rx, ry] = reach();
+            if (f.polar) {
+                painted_.draw(f, discOf(f), version_, [&](Pixels& out, const Painted::Places& places) {
+                    const auto colors = scale(f.theme);
+                    const Grid whole = style.smooth ? closed(grid_) : Grid();
+                    std::vector<Rgba> table;
+                    for (int i = 0; i < 1024; ++i) table.push_back(colors->map(i / 1023.0));
+                    const double x0 = rx.first, y0 = ry.first, dx = (rx.second - rx.first) / grid_.cols, dy = (ry.second - ry.first) / grid_.rows;
+                    paintRound(out, places, x0, style.opacity, [&](double x, double y) -> std::optional<Rgba> {
+                        double v = kNaN;
+                        if (style.smooth) {
+                            v = whole.sample(x, y);
+                        } else if (const double c = std::floor((x - x0) / dx), r = std::floor((y - y0) / dy); c >= 0 && r >= 0 && c < grid_.cols && r < grid_.rows) {
+                            v = grid_.at(static_cast<int>(c), static_cast<int>(r));
+                        }
+                        if (!std::isfinite(v)) return std::nullopt;
+                        return table[static_cast<size_t>(std::clamp(colors->part(v), 0.0, 1.0) * 1023.0 + 0.5)];
+                    });
+                });
+                return;
+            }
             const Vector2 a = f.at(rx.first, ry.first), b = f.at(rx.second, ry.second);
             const Rect where{std::min(a.x, b.x), std::min(a.y, b.y), std::abs(b.x - a.x), std::abs(b.y - a.y)};
-            painted_.draw(f, where, version_, [&](Pixels& out, const std::vector<double>& xs, const std::vector<double>& ys) {
+            painted_.draw(f, where, version_, [&](Pixels& out, const Painted::Places& places) {
+                const auto &xs = places.xs, &ys = places.ys;
                 const auto colors = scale(f.theme);
                 const auto table = palette(*colors, style.opacity);
                 const double dx = rx.second - rx.first, dy = ry.second - ry.first;
@@ -83,15 +129,16 @@ namespace {
 
         void read(const Frame& f, const Pick& pick, Reading& r) const override {
             const auto [rx, ry] = reach();
-            const double cx = (pick.x - rx.first) / (rx.second - rx.first) * grid_.cols, cy = (pick.y - ry.first) / (ry.second - ry.first) * grid_.rows;
+            const double px = f.polar ? f.round.x(pick.at - f.round.center, rx.first) : pick.x;
+            const double cx = (px - rx.first) / (rx.second - rx.first) * grid_.cols, cy = (pick.y - ry.first) / (ry.second - ry.first) * grid_.rows;
             if (!(cx >= 0 && cy >= 0 && cx < grid_.cols && cy < grid_.rows)) return;
             const int c = static_cast<int>(cx), w = static_cast<int>(cy);
-            const double v = style.smooth ? grid_.sample(pick.x, pick.y) : grid_.at(c, w);
+            const double v = style.smooth ? grid_.sample(px, pick.y) : grid_.at(c, w);
             const auto colors = scale(f.theme);
             r.rows.push_back({(*colors)(v), label_.empty() ? "value" : label_, formatValue(v), LegendKey::Kind::Box});
-            r.rows.push_back({{}, f.axes.x.label.empty() ? "x" : f.axes.x.label, readNumber(f.axes.x, pick.x)});
-            r.rows.push_back({{}, f.axes.y.label.empty() ? "y" : f.axes.y.label, readNumber(f.axes.y, pick.y)});
-            if (style.smooth) return;
+            r.rows.push_back({{}, f.axes.x.label.empty() ? (f.polar ? "angle" : "x") : f.axes.x.label, f.readX(px)});
+            r.rows.push_back({{}, f.axes.y.label.empty() ? (f.polar ? "distance" : "y") : f.axes.y.label, readNumber(f.axes.y, pick.y)});
+            if (style.smooth || f.polar) return;
             const auto edgeX = [&](int k) { return f.x(rx.first + (rx.second - rx.first) * k / grid_.cols); };
             const auto edgeY = [&](int k) { return f.y(ry.first + (ry.second - ry.first) * k / grid_.rows); };
             const Rect cell{std::min(edgeX(c), edgeX(c + 1)), std::min(edgeY(w), edgeY(w + 1)), std::abs(edgeX(c + 1) - edgeX(c)), std::abs(edgeY(w + 1) - edgeY(w))};
@@ -110,7 +157,7 @@ namespace {
         ContourStyle style;
 
         ContourMark(Grid grid, ContourStyle s): style(std::move(s)) {
-            grid_ = std::move(grid);
+            set(std::move(grid));
             label_ = style.label;
             color_ = style.color;
         }
@@ -122,6 +169,11 @@ namespace {
             for (const double v : {grid_.x.first, grid_.x.second}) e.x.add(v);
             for (const double v : {grid_.y.first, grid_.y.second}) e.y.add(v);
             e.x.exact = e.y.exact = true;
+        }
+
+        void set(Grid grid) override {
+            need(grid.cols > 1 && grid.rows > 1, "contours take a grid of two columns and rows or more");
+            Field::set(std::move(grid));
         }
 
         [[nodiscard]] std::vector<double> levels() const {
@@ -147,19 +199,30 @@ namespace {
             const auto colors = scale(f.theme);
             if (!colors) return;
 
-            if (fineOf_ != version_) {
-                fineOf_ = version_;
-                fine_ = refined(grid_, std::clamp(240 / std::max(1, std::min(grid_.cols, grid_.rows)), 1, 16));
+            if (const size_t now = 2 * version_ + f.polar; fineOf_ != now) {
+                fineOf_ = now;
+                fine_ = refined(f.polar ? closed(grid_) : grid_, std::clamp(240 / std::max(1, std::min(grid_.cols, grid_.rows)), 1, 16));
                 lines_.clear();
                 if (style.lines) {
                     for (const double v : at) lines_.push_back(isolines(fine_, v));
                 }
             }
 
-            if (style.fill) {
+            if (style.fill && f.polar) {
+                painted_.draw(f, discOf(f), version_, [&](Pixels& out, const Painted::Places& places) {
+                    std::vector<Rgba> bands;
+                    for (size_t i = 0; i + 1 < at.size(); ++i) bands.push_back((*colors)(0.5 * (at[i] + at[i + 1])));
+                    paintRound(out, places, fine_.x.first, style.opacity, [&](double x, double y) -> std::optional<Rgba> {
+                        const double v = fine_.sample(x, y);
+                        if (!std::isfinite(v)) return std::nullopt;
+                        return bands[std::clamp<std::ptrdiff_t>(std::upper_bound(at.begin(), at.end(), v) - at.begin() - 1, 0, static_cast<std::ptrdiff_t>(bands.size()) - 1)];
+                    });
+                });
+            } else if (style.fill) {
                 const Vector2 a = f.at(grid_.x.first, grid_.y.first), b = f.at(grid_.x.second, grid_.y.second);
                 const Rect where{std::min(a.x, b.x), std::min(a.y, b.y), std::abs(b.x - a.x), std::abs(b.y - a.y)};
-                painted_.draw(f, where, version_, [&](Pixels& out, const std::vector<double>& xs, const std::vector<double>& ys) {
+                painted_.draw(f, where, version_, [&](Pixels& out, const Painted::Places& places) {
+                    const auto &xs = places.xs, &ys = places.ys;
                     // The colour of each band is that of its middle.
                     std::vector<Rgba> bands;
                     for (size_t i = 0; i + 1 < at.size(); ++i) bands.push_back((*colors)(0.5 * (at[i] + at[i + 1])));
@@ -194,7 +257,13 @@ namespace {
                 for (const auto& line : lines_[l]) {
                     Points points;
                     for (const auto& p : line) {
-                        points.push_back(f.at(fine_.x.first + (fine_.x.second - fine_.x.first) * p.x / (fine_.cols - 1), fine_.y.first + (fine_.y.second - fine_.y.first) * p.y / (fine_.rows - 1)));
+                        const double x = fine_.x.first + (fine_.x.second - fine_.x.first) * p.x / (fine_.cols - 1), y = fine_.y.first + (fine_.y.second - fine_.y.first) * p.y / (fine_.rows - 1);
+                        if (f.polar && !f.shows(x, y)) {
+                            if (points.size() > 1) f.pen.stroke(points, style.width, color);
+                            points.clear();
+                            continue;
+                        }
+                        points.push_back(f.at(x, y));
                     }
                     if (!style.numbers) {
                         f.pen.stroke(points, style.width, color);
@@ -211,12 +280,12 @@ namespace {
         }
 
         void read(const Frame& f, const Pick& pick, Reading& r) const override {
-            const double v = grid_.sample(pick.x, pick.y);
+            const double px = f.polar ? f.round.x(pick.at - f.round.center, grid_.x.first) : pick.x, v = grid_.sample(px, pick.y);
             if (!std::isfinite(v)) return;
             const auto colors = scale(f.theme);
             r.rows.push_back({colors ? (*colors)(v) : f.theme.text, label_.empty() ? "value" : label_, formatValue(v), LegendKey::Kind::Box});
-            r.rows.push_back({{}, f.axes.x.label.empty() ? "x" : f.axes.x.label, readNumber(f.axes.x, pick.x)});
-            r.rows.push_back({{}, f.axes.y.label.empty() ? "y" : f.axes.y.label, readNumber(f.axes.y, pick.y)});
+            r.rows.push_back({{}, f.axes.x.label.empty() ? (f.polar ? "angle" : "x") : f.axes.x.label, f.readX(px)});
+            r.rows.push_back({{}, f.axes.y.label.empty() ? (f.polar ? "distance" : "y") : f.axes.y.label, readNumber(f.axes.y, pick.y)});
         }
 
     private:
@@ -276,15 +345,24 @@ namespace {
 
     // ---- Tables ------------------------------------------------------------------------
 
-    class TableMark: public Made<Mark> {
+    class TableMark: public Made<Field> {
 
     public:
         std::vector<std::string> down, across;
-        std::vector<std::vector<double>> cells;
         TableStyle style;
 
-        TableMark(std::vector<std::string> rows, std::vector<std::string> cols, std::vector<std::vector<double>> cells, TableStyle s)
-            : down(std::move(rows)), across(std::move(cols)), cells(std::move(cells)), style(std::move(s)) { label_ = style.label; }
+        TableMark(std::vector<std::string> rows, std::vector<std::string> cols, Grid cells, TableStyle s)
+            : down(std::move(rows)), across(std::move(cols)), style(std::move(s)) {
+            label_ = style.label;
+            set(std::move(cells));
+        }
+
+        void set(Grid cells) override {
+            need(cells.rows == static_cast<int>(down.size()) && cells.cols == static_cast<int>(across.size()), "a table has a cell for each of its rows and columns");
+            Field::set(std::move(cells));
+        }
+        [[nodiscard]] bool bends() const override { return false; }
+        [[nodiscard]] double cellAt(size_t i, size_t j) const { return grid_.at(static_cast<int>(i), static_cast<int>(j)); }
 
         [[nodiscard]] int layer() const override { return 0; }
         [[nodiscard]] int colors() const override { return 0; }
@@ -299,13 +377,7 @@ namespace {
         }
 
         [[nodiscard]] std::optional<ColorScale> scale(const Theme& theme) const override {
-            Range data{kInf, -kInf};
-            for (const auto& row : cells) {
-                for (const double v : row) {
-                    if (std::isfinite(v)) data = {std::min(data.first, v), std::max(data.second, v)};
-                }
-            }
-            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, data), style.label, style.bar};
+            return ColorScale{style.map.on(theme), colorRange(style.range, style.map, grid_.range()), style.label, style.bar};
         }
 
         [[nodiscard]] Rect cell(size_t i, size_t j, const Frame& f) const {
@@ -315,12 +387,10 @@ namespace {
 
         void draw(const Frame& f) const override {
             const auto colors = scale(f.theme);
-            std::vector<double> all;
-            for (const auto& row : cells) all.insert(all.end(), row.begin(), row.end());
-            const double step = commonStep(all, style.decimals);
+            const double step = commonStep(grid_.z, style.decimals);
             for (size_t j = 0; j < down.size(); ++j) {
                 for (size_t i = 0; i < across.size(); ++i) {
-                    const double v = cells[j][i];
+                    const double v = cellAt(i, j);
                     if (!std::isfinite(v)) continue;
                     const Rect r = cell(i, j, f);
                     const Rgba color = (*colors)(v);
@@ -341,19 +411,39 @@ namespace {
             const long i = std::lround(pick.x), j = std::lround(pick.y);
             if (i < 0 || j < 0 || i >= static_cast<long>(across.size()) || j >= static_cast<long>(down.size())) return;
             r.head = down[j] + " \xC2\xB7 " + across[i];
-            r.rows.push_back({(*scale(f.theme))(cells[j][i]), label_, formatValue(cells[j][i]), LegendKey::Kind::Box});
+            r.rows.push_back({(*scale(f.theme))(cellAt(i, j)), label_, formatValue(cellAt(i, j)), LegendKey::Kind::Box});
             r.box = cell(i, j, f);
         }
     };
 
     // ---- Pictures -------------------------------------------------------------------------
 
-    class ImageMark: public Made<Mark> {
+    class ImageMark: public Made<Picture> {
 
     public:
         int w{0}, h{0}, channels{4};
         std::vector<unsigned char> bytes;// the first row at the top
         Range x, y;
+
+        ImageMark(const threepp::Image& image, std::optional<Range> over, std::optional<Range> up) {
+            set(image);
+            x = over.value_or(Range{0, w});
+            y = up.value_or(Range{0, h});
+        }
+
+        void set(const threepp::Image& image) override {
+            const auto& data = image.data<unsigned char>();
+            const int wide = static_cast<int>(image.width()), high = static_cast<int>(image.height());
+            need(wide > 0 && high > 0 && !data.empty(), "the picture is empty");
+            const int each = static_cast<int>(data.size() / (static_cast<size_t>(wide) * high));
+            need(each >= 1 && each <= 4, "a picture has one to four bytes to a pixel");
+            w = wide;
+            h = high;
+            channels = each;
+            bytes = data;
+            ++version_;
+        }
+        [[nodiscard]] bool bends() const override { return false; }
 
         [[nodiscard]] int layer() const override { return 0; }
         [[nodiscard]] int colors() const override { return 0; }
@@ -367,7 +457,8 @@ namespace {
         void draw(const Frame& f) const override {
             const Vector2 a = f.at(x.first, y.first), b = f.at(x.second, y.second);
             const Rect where{std::min(a.x, b.x), std::min(a.y, b.y), std::abs(b.x - a.x), std::abs(b.y - a.y)};
-            painted_.draw(f, where, version_, [&](Pixels& out, const std::vector<double>& xs, const std::vector<double>& ys) {
+            painted_.draw(f, where, version_, [&](Pixels& out, const Painted::Places& places) {
+                const auto &xs = places.xs, &ys = places.ys;
                 // The mean of the pixels that fall on one of the screen; or the one that
                 // it falls on, so that what is magnified shows its pixels.
                 const double sx = out.w > 1 ? std::abs(xs[1] - xs[0]) / std::abs(x.second - x.first) * w : 1, sy = out.h > 1 ? std::abs(ys[1] - ys[0]) / std::abs(y.second - y.first) * h : 1;
@@ -408,25 +499,30 @@ namespace {
 
     // ---- Hexagons ------------------------------------------------------------------------------
 
-    class HexbinMark: public Made<Mark> {
+    class HexbinMark: public Made<Drawing> {
 
     public:
         Values xs, ys;
         HexbinStyle style;
-        Range rx{kInf, -kInf}, ry{kInf, -kInf};
+        Range rx, ry;
 
-        HexbinMark(Values x, Values y, HexbinStyle s): xs(std::move(x)), ys(std::move(y)), style(std::move(s)) {
+        HexbinMark(Values x, Values y, HexbinStyle s): style(std::move(s)) {
             label_ = style.label;
-            for (const double v : xs) {
-                if (std::isfinite(v)) rx = {std::min(rx.first, v), std::max(rx.second, v)};
-            }
-            for (const double v : ys) {
-                if (std::isfinite(v)) ry = {std::min(ry.first, v), std::max(ry.second, v)};
-            }
+            set({std::move(x), std::move(y)});
+        }
+
+        void set(std::vector<Each> n) override {
+            need(n.size() == 2 && n[0].size() == n[1].size() && !n[0].empty(), "hexagons count points: as many x as y");
+            xs = std::move(n[0]);
+            ys = std::move(n[1]);
+            rx = rangeOf(xs);
+            ry = rangeOf(ys);
             if (!(rx.second > rx.first)) rx = {rx.first - 0.5, rx.first + 0.5};
             if (!(ry.second > ry.first)) ry = {ry.first - 0.5, ry.first + 0.5};
-            count(0.6);
+            count(shape_ > 0 ? shape_ : 0.6);
+            ++version_;
         }
+        [[nodiscard]] bool bends() const override { return false; }
 
         [[nodiscard]] int layer() const override { return 0; }
         [[nodiscard]] int colors() const override { return 0; }
@@ -517,20 +613,32 @@ namespace {
 
     // ---- Vector fields ------------------------------------------------------------------------------
 
-    class ArrowsMark: public Made<Mark> {
+    class ArrowsMark: public Made<Drawing> {
 
     public:
         Values xs, ys, us, vs;
         ArrowStyle style;
-        Range lengths{kInf, -kInf};
+        Range lengths{0, 1};
 
-        ArrowsMark(Values x, Values y, Values u, Values v, ArrowStyle s): xs(std::move(x)), ys(std::move(y)), us(std::move(u)), vs(std::move(v)), style(std::move(s)) {
+        ArrowsMark(Values x, Values y, Values u, Values v, ArrowStyle s): style(std::move(s)) {
             label_ = style.label;
             color_ = style.color;
+            set({std::move(x), std::move(y), std::move(u), std::move(v)});
+        }
+
+        void set(std::vector<Each> n) override {
+            need(n.size() == 4 && n[0].size() == n[1].size() && n[0].size() == n[2].size() && n[0].size() == n[3].size(), "arrows are their x, y, u and v, as many of each");
+            xs = std::move(n[0]);
+            ys = std::move(n[1]);
+            us = std::move(n[2]);
+            vs = std::move(n[3]);
+            ++version_;
+            lengths = {kInf, -kInf};
             for (size_t i = 0; i < us.size(); ++i) {
                 const double l = std::hypot(us[i], vs[i]);
                 if (std::isfinite(l)) lengths = {std::min(lengths.first, l), std::max(lengths.second, l)};
             }
+            if (lengths.first > lengths.second) lengths = {0, 1};
         }
 
         [[nodiscard]] int colors() const override { return style.map ? 0 : 1; }
@@ -596,7 +704,7 @@ namespace {
         }
     };
 
-    class StreamMark: public Made<Mark> {
+    class StreamMark: public Made<Streamlines> {
 
     public:
         Grid u, v;
@@ -608,10 +716,20 @@ namespace {
         std::vector<Line> lines;
         Range speeds{kInf, -kInf};
 
-        StreamMark(Grid gu, Grid gv, ArrowStyle s): u(std::move(gu)), v(std::move(gv)), style(std::move(s)) {
+        StreamMark(Grid gu, Grid gv, ArrowStyle s): style(std::move(s)) {
             label_ = style.label;
             color_ = style.color;
+            set(std::move(gu), std::move(gv));
+        }
+
+        void set(Grid gu, Grid gv) override {
+            need(gu.cols > 1 && gu.rows > 1 && gu.cols == gv.cols && gu.rows == gv.rows, "streamlines take two grids of one size");
+            u = std::move(gu);
+            v = std::move(gv);
+            lines.clear();
+            speeds = {kInf, -kInf};
             trace();
+            ++version_;
         }
 
         [[nodiscard]] int colors() const override { return style.map ? 0 : 1; }
@@ -744,57 +862,46 @@ namespace {
         }
     };
 
-    template<class T>
-    std::shared_ptr<T> put(AxesState& axes, std::shared_ptr<T> mark) {
-        axes.marks.push_back(mark);
-        ++axes.version;
-        return mark;
-    }
-
 }// namespace
+
+Grid threepp::plot::closed(const Grid& grid) {
+    if (grid.cols < 3) return grid;
+    const double step = (grid.x.second - grid.x.first) / (grid.cols - 1);
+    if (std::abs(grid.x.second + step - grid.x.first - 2 * std::numbers::pi) > 0.02 * step) return grid;
+    std::vector<double> z;
+    z.reserve(grid.z.size() + grid.rows);
+    for (int j = 0; j < grid.rows; ++j) {
+        for (int i = 0; i <= grid.cols; ++i) z.push_back(grid.at(i % grid.cols, j));
+    }
+    return {grid.cols + 1, grid.rows, std::move(z), Range{grid.x.first, grid.x.first + 2 * std::numbers::pi}, grid.y};
+}
 
 // ---- Axes: what makes them -----------------------------------------------------------------------------
 
 FieldPtr Axes::heatmap(Grid grid, FieldStyle style) { return put(*state_, std::make_shared<HeatMark>(std::move(grid), std::move(style))); }
-FieldPtr Axes::contour(Grid grid, ContourStyle style) {
-    need(grid.cols > 1 && grid.rows > 1, "contours take a grid of two columns and rows or more");
-    return put(*state_, std::make_shared<ContourMark>(std::move(grid), std::move(style)));
-}
+FieldPtr Axes::contour(Grid grid, ContourStyle style) { return put(*state_, std::make_shared<ContourMark>(std::move(grid), std::move(style))); }
 
-MarkPtr Axes::table(std::vector<std::string> rows, std::vector<std::string> cols, const std::vector<std::vector<double>>& cells, TableStyle style) {
+FieldPtr Axes::table(std::vector<std::string> rows, std::vector<std::string> cols, const std::vector<std::vector<double>>& cells, TableStyle style) {
     need(cells.size() == rows.size() && std::all_of(cells.begin(), cells.end(), [&](const auto& row) { return row.size() == cols.size(); }), "a table has a cell for each of its rows and columns");
-    return put(*state_, std::make_shared<TableMark>(std::move(rows), std::move(cols), cells, std::move(style)));
+    return put(*state_, std::make_shared<TableMark>(std::move(rows), std::move(cols), Grid(cells), std::move(style)));
 }
 
-MarkPtr Axes::image(const threepp::Image& image, std::optional<Range> x, std::optional<Range> y) {
-
-    auto mark = std::make_shared<ImageMark>();
-    mark->w = static_cast<int>(image.width());
-    mark->h = static_cast<int>(image.height());
-    const auto& bytes = image.data<unsigned char>();
-    need(mark->w > 0 && mark->h > 0 && !bytes.empty(), "the picture is empty");
-    mark->channels = static_cast<int>(bytes.size() / (static_cast<size_t>(mark->w) * mark->h));
-    need(mark->channels >= 1 && mark->channels <= 4, "a picture has one to four bytes to a pixel");
-    mark->bytes = bytes;
-    mark->x = x.value_or(Range{0, mark->w});
-    mark->y = y.value_or(Range{0, mark->h});
+PicturePtr Axes::image(const threepp::Image& image, std::optional<Range> x, std::optional<Range> y) {
+    const auto mark = put(*state_, std::make_shared<ImageMark>(image, x, y));
     if (!x && !y) state_->equal = true;
-    return put(*state_, mark);
+    return mark;
 }
 
-MarkPtr Axes::hexbin(Values xs, Values ys, HexbinStyle style) {
-    need(xs.size() == ys.size() && !xs.empty(), std::to_string(xs.size()) + " x and " + std::to_string(ys.size()) + " y");
+DrawingPtr Axes::hexbin(Values xs, Values ys, HexbinStyle style) {
     need(style.across > 0, "hexbin takes a cell across or more");
     return put(*state_, std::make_shared<HexbinMark>(std::move(xs), std::move(ys), std::move(style)));
 }
 
-MarkPtr Axes::arrows(Values xs, Values ys, Values us, Values vs, ArrowStyle style) {
-    need(xs.size() == ys.size() && xs.size() == us.size() && xs.size() == vs.size(), "arrows take as many x, y, u and v");
+DrawingPtr Axes::arrows(Values xs, Values ys, Values us, Values vs, ArrowStyle style) {
     return put(*state_, std::make_shared<ArrowsMark>(std::move(xs), std::move(ys), std::move(us), std::move(vs), std::move(style)));
 }
 
-MarkPtr Axes::streamlines(Grid u, Grid v, ArrowStyle style) {
-    need(u.cols > 1 && u.rows > 1 && u.cols == v.cols && u.rows == v.rows, "streamlines take two grids of one size");
+StreamlinesPtr Axes::streamlines(Grid u, Grid v, ArrowStyle style) {
     return put(*state_, std::make_shared<StreamMark>(std::move(u), std::move(v), std::move(style)));
 }
 

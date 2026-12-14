@@ -9,7 +9,8 @@
     fig.show()                    # a window to zoom, pan and read values in
 
 A figure is a grid of axes, `fig[row, col]`, which grows as you ask for them, and is itself
-the first of them. Whatever draws gives back its mark, for data that changes:
+the first of them. Whatever draws gives back its mark, for data that changes, whose set()
+takes what made it:
 
     speed = fig.window(10).line(label="speed")
     window = plt.Window(fig)
@@ -21,14 +22,41 @@ doc/plot.md is the guide, python/examples/plot_demo.py has one of most things.
 from .threepp.plot import (  # noqa: F401
     Axes,
     Colormap,
+    Drawing,
     Field,
     Figure,
+    Frames,
+    Groups,
     Mark,
+    Picture,
     Series,
+    Series3,
+    Stack,
+    Streamlines,
+    Surface,
     Theme,
     View,
     Window,
     set_theme,
 )
 
-__all__ = ["Axes", "Colormap", "Field", "Figure", "Mark", "Series", "Theme", "View", "Window", "set_theme"]
+__all__ = [
+    "Axes",
+    "Colormap",
+    "Drawing",
+    "Field",
+    "Figure",
+    "Frames",
+    "Groups",
+    "Mark",
+    "Picture",
+    "Series",
+    "Series3",
+    "Stack",
+    "Streamlines",
+    "Surface",
+    "Theme",
+    "View",
+    "Window",
+    "set_theme",
+]

@@ -16,6 +16,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -147,6 +148,22 @@ namespace threepp::plot {
         [[nodiscard]] double perUnit() const { return std::abs((hi - lo) / (to - from)); }
     };
 
+    // Of polar axes: x to an angle on the screen, clockwise from the right, and back.
+    struct Round {
+        Vector2 center;
+        float radius{0};
+        bool compass{false};
+        double per{1};// radians to a unit of x: less than one where x counts names
+
+        [[nodiscard]] float turn(double x) const { return static_cast<float>(compass ? x * per - 0.5 * std::numbers::pi : -x * per); }
+        [[nodiscard]] Vector2 out(double x) const { return {std::cos(turn(x)), std::sin(turn(x))}; }
+        // The x of a direction, at or after `from`.
+        [[nodiscard]] double x(const Vector2& way, double from) const {
+            const double a = std::atan2(static_cast<double>(way.y), static_cast<double>(way.x)), x = (compass ? a + 0.5 * std::numbers::pi : -a) / per, once = 2 * std::numbers::pi / per;
+            return x + std::ceil((from - x) / once - 1.0e-9) * once;
+        }
+    };
+
     struct Tick {
         double at;
         std::string text;
@@ -165,6 +182,8 @@ namespace threepp::plot {
     Ticks linearTicks(double lo, double hi, double most);
     Ticks logTicks(double lo, double hi, double most);
     Ticks timeTicks(double lo, double hi, double most);
+    // "14 Dec 2026", of seconds since 1970.
+    std::string dayText(double t);
     // `v` with as many decimals as tell it from v + step; thousands are separated,
     // and what is large gets a K, M or G if `compact`.
     std::string formatNumber(double v, double step, bool compact = false);
@@ -216,6 +235,8 @@ namespace threepp::plot {
             return range.second > range.first ? (v - range.first) / (range.second - range.first) : 0.5;
         }
         [[nodiscard]] Rgba operator()(double v) const { return map(part(v)); }
+        // `none` for what has no value.
+        [[nodiscard]] Rgba operator()(double v, const Rgba& none) const { return std::isfinite(v) ? (*this)(v) : none; }
     };
     // 1024 colours of it, as bytes.
     std::vector<std::uint32_t> palette(const ColorScale& scale, float opacity);
@@ -234,9 +255,20 @@ namespace threepp::plot {
         Rgba color; // the mark's
         int slot{0};// of the theme's colours
         bool polar{false};
-        Vector2 center;// of polar axes
+        Round round;// of polar axes
 
         [[nodiscard]] Vector2 at(double vx, double vy) const;
+        // How far from the middle of polar axes a y is.
+        [[nodiscard]] float out(double vy) const { return round.radius * static_cast<float>(std::clamp(y.part(vy), 0.0, 4.0)); }
+        // Polar axes that go all the way round, and whether they have a place for a point.
+        [[nodiscard]] bool whole() const { return (x.hi - x.lo) * round.per > 2 * std::numbers::pi - 1.0e-6; }
+        [[nodiscard]] bool shows(double vx, double vy) const;
+        // Between two y and two x of polar axes, as far as they reach.
+        void sector(double x0, double x1, double y0, double y1, const Rgba& fill) const;
+        // Along the ring at a y of polar axes.
+        [[nodiscard]] Points ring(double y, double x0, double x1) const;
+        // An x as it is read: an angle in polar axes.
+        [[nodiscard]] std::string readX(double v) const;
         [[nodiscard]] Rgba series(int offset) const { return theme.series[static_cast<size_t>(slot + offset) % theme.series.size()]; }
         // How much of the data is in a place where something is to be written.
         [[nodiscard]] int crowd(const Rect& place) const;
@@ -295,6 +327,8 @@ namespace threepp::plot {
         [[nodiscard]] virtual const std::vector<std::string>* names(bool /*ofX*/) const { return nullptr; }
         // Axes without any: a pie.
         [[nodiscard]] virtual bool bare() const { return false; }
+        // Whether polar axes have a place for it.
+        [[nodiscard]] virtual bool bends() const { return true; }
         // Told where it will be drawn. Returns whether that changes what it has, and the
         // axes have to be laid out again.
         virtual bool settle(const Frame&) const { return false; }
@@ -346,7 +380,8 @@ namespace threepp::plot {
             Scale x, y;
             Ticks xTicks, yTicks;
             bool polar{false};
-            Vector2 center;
+            Round round;
+            [[nodiscard]] const Vector2& center() const { return round.center; }
             std::vector<std::pair<Rect, size_t>> legend;// of each name, and the mark it is of
             std::array<Range, 3> box{};                 // in three dimensions
         } layout;
@@ -357,6 +392,10 @@ namespace threepp::plot {
         [[nodiscard]] std::vector<int> slots() const;
         [[nodiscard]] const std::vector<std::string>* names(bool ofX) const;
         [[nodiscard]] Frame frame(Pen& pen, const Theme& theme, size_t mark, int slot) const;
+        // What a place in the plot stands for.
+        [[nodiscard]] Pick pick(const Vector2& at) const;
+        // Throws std::invalid_argument if a mark has no place in these axes.
+        void admit(const Drawn& mark) const;
     };
 
     struct FigureState {

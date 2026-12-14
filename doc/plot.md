@@ -43,7 +43,7 @@ fig.show();
 
 The two are one API. Names are `snake_case` in Python and `camelCase` in C++, and what is a keyword in Python is a
 field of the style in C++. Numbers can be in any container: numpy arrays, lists, `std::vector<float>`, `std::array<int, 5>`,
-`{1, 2, 3}`. A NaN leaves a gap in a line.
+`{1, 2, 3}`. A NaN leaves a gap in a line, and so does what is masked in a numpy array.
 
 ## Which chart do I want?
 
@@ -63,9 +63,12 @@ field of the style in C++. Numbers can be in any container: numpy arrays, lists,
 | A camera image | `image(picture)` |
 | A vector field | `arrows(x, y, u, v)`, `streamlines(u, v, x, y)` |
 | What a signal consists of | `spectrum(signal, rate)`, `spectrogram(signal, rate)` |
-| A beam pattern, a compass rose | `polar()`, then `line(angle, radius)` |
+| A beam pattern, a wind rose, what a sonar sees | `polar()`, then `line(angle, radius)`, `bars({"N": 3, ...})`, `heatmap(z, angles, ranges)` |
+| Obstacles, zones, a vehicle on a map | `polygon(x, y)`, `circle(x, y, radius)`, `ellipse(...)`, `rectangle(x, y, length, width, angle)` |
+| How far a position may be off | `uncertainty(x, y, covariance)` |
 | Points, paths and bars in space | `scatter3(x, y, z)`, `line3(x, y, z)`, `bars3(heights)` |
-| A limit, an event, a remark | `hline(1.5, "limit")`, `vline(7, "start")`, `hspan`, `vspan`, `note(x, y, "peak")`, `text` |
+| Velocities, forces, poses in space | `arrows3(x, y, z, u, v, w)`, `frames(poses)` |
+| A limit, an event, a remark | `hline(1.5, "limit")`, `vline(7, "start")`, `hspan`, `vspan`, `note(x, y, "peak")`, `text`; `note3`, `text3` in space |
 
 ![Figures of every kind](screenshots/plot_gallery.jpg)
 
@@ -97,10 +100,10 @@ decide yourself:
 ```python
 fig.y_limits(0, 100)               # high before low turns the axis round
 fig.x_log().y_log()
-fig.equal()                        # one unit of x as long as one of y
+fig.equal()                        # one unit of x as long as one of y, and of z
 fig.polar(compass=True)            # x is an angle in radians; zero is up, clockwise
 fig.x_ticks([(0, "start"), (7, "turn")])
-fig.y_format("%.1f kW")
+fig.y_format("%.1f kW")            # or a function that writes a number
 fig.legend("ends")                 # 'top', 'ends', 'right', 'inside' or None
 fig.grid(False)
 fig.bare()                         # nothing but the data
@@ -109,8 +112,37 @@ fig.bare()                         # nothing but the data
 Each gives back what it was called on, so they can be chained. Text may have `x^{2}` and `x_{i}` in it, Greek letters and
 the usual signs.
 
-**Dates.** An x of `numpy.datetime64`, `datetime` or a pandas index makes a time axis by itself. In C++ give seconds since
-1970 and call `xTime()`.
+**Dates.** `numpy.datetime64`, `datetime` or a pandas index make the axis they are along one of time, x or y, also under a
+heat map and in three dimensions. A plan is bars from one date to another: `bars(steps, ends, from_=starts,
+horizontal=True)`. In C++ give seconds since 1970 and call `xTime()` or `yTime()`.
+
+**Polar axes.** `x_limits()` leaves a sector of the circle, as large as fits. That and a heat map is the picture of a sonar:
+
+```python
+fig.polar(compass=True).x_limits(-0.8, 0.8)
+fig.heatmap(echo, angles, ranges, map="ember", smooth=True)    # echo[range, angle]
+fig.hline(40, "range gate")                                    # a ring; vline is a bearing
+```
+
+`bars({"N": 3, "NE": 4, ...})` stand around the middle, the first of them up with `compass=True`, and can be stacked. Lines,
+points, bands, histograms, contours, limits and shapes go in polar axes as well. Boxes, stacked areas, tables and pictures
+do not, and say so.
+
+## Shapes
+
+Circles, ellipses and rectangles take one number or one for each of them, in units of the axes. Angles are in radians,
+anticlockwise.
+
+```python
+fig.polygon(quay_x, quay_y, label="quay")             # a NaN parts one from the next
+fig.circle([20, 41], [1, -5], [3, 4.5], label="rocks", color="tomato")
+fig.uncertainty(x, y, covariances)                    # [n, 2, 2], two deviations out
+fig.rectangle(x, y, 5, 2, heading, label="boat")
+fig.equal()                                           # circle() does this by itself
+```
+
+`opacity=` is that of what is inside, and `edge=` the width of the line around it. Two deviations of a position in two
+dimensions hold 86 % of where it may be; `deviations=2.45` holds 95 %.
 
 ## Several plots
 
@@ -158,11 +190,35 @@ while window.update():             # False once it is closed
     speed.add(time(), measure())
 ```
 
-`mark.set(x, y)` replaces the samples, `mark.visible` and `mark.label` do what they say, and the values of a heat map or a
-surface are replaced with `mark.set(z)`.
+`add` takes one sample or arrays of them. A line or points coloured by `values=` take the value of each as well:
+`speed.add(t, v, temperature)`.
+
+Everything can change, and by one rule: `set` takes what the method that made the mark took.
+
+```python
+heat = fig.heatmap(z)
+heat.set(z)                        # over the same x and y
+
+zone = fig.band(x, low, high)
+zone.set(x, lower, higher)
+
+boat = fig.rectangle(x, y, 5, 2, heading)
+boat.set(x, y, 5, 2, heading)      # what is left out at the end stays: boat.set(x, y)
+
+camera = fig[0, 1].image(picture)
+camera.set(picture)
+
+path = fig[0, 2].line3(label="drone")
+path.keep(500)                     # a trail: only the last 500 samples stay
+path.add(x, y, z)
+```
+
+In C++ it is the same, with the numbers of bands, shapes, limits and notes in braces: `boat->set({x, y, 5, 2, heading})`.
+`mark.visible` and `mark.label` do what they say.
 
 A plot is drawn again only when something about it changes. Three lines of 5000 samples that grow every frame cost about
-0.7 ms a frame on a desktop PC, and a plot at rest next to nothing. Of a long line only what can be told apart is drawn,
+0.7 ms a frame on a desktop PC, a path of 500 samples in three dimensions 0.6 ms and a sonar picture of 300 by 128
+3.5 ms, and a plot at rest next to nothing. Of a long line only what can be told apart is drawn,
 its extremes included: one of a million samples takes about 25 ms each time it changes.
 
 ## In your application
@@ -202,6 +258,21 @@ fig.x_label("east [m]").z_label("height [m]")
 fig.view(azimuth=-60, elevation=35).proportions(1, 1, 0.4)
 ```
 
+The sides of the box are what `proportions()` says. With `equal()`, a metre is as long along z as along x and y.
+
+```python
+fig.line3(*joints.T, width=8)
+fig.frames(poses, size=0.16)                          # [n, 4, 4]: x in red, y in green, z in blue
+fig.arrows3([x], [y], [z], [0], [0], [-0.45], scale=1, label="load")
+fig.note3(x, y, z, "45 N")
+fig.equal()
+```
+
+Arrows start at their points. Without `scale=` the longest is as long as there is room for; with `scale=1` an arrow is as
+long as it says, in units of the axes.
+
+Marks of two and of three dimensions do not mix in one plot: the second kind throws. Give it a plot of its own.
+
 Surfaces are lit, shade themselves and darken in their hollows. On a `surface`, `contours=10` draws lines of equal height,
 `floor=True` a map of them under it, `values=` colours it by another quantity, and `solid=True` gives it sides down to the
 floor. A block of land with the sea over its bed is two of them:
@@ -224,7 +295,7 @@ plot.position.set(0, 0.75, 0)
 scene.add(plot)
 ```
 
-Axes, ticks and text are not part of it.
+Axes, ticks and text are not part of it. Arrows and coordinate frames are.
 
 ## Files
 
@@ -286,7 +357,9 @@ Numbers become colours by a map, `map=`:
 | `ax.fill_between(x, lo, hi)` | `fig.band(x, lo, hi)` |
 | `ax.imshow(a)`, `ax.pcolormesh(x, y, z)`, `fig.colorbar(...)` | `fig.image(a)`, `fig.heatmap(z, x, y, label="...")` |
 | `ax.contourf(X, Y, Z)` and `ax.contour(X, Y, Z)` | `fig.contour(z, x, y)` |
-| `ax.quiver(X, Y, U, V)` | `fig.arrows(x, y, u, v)` |
+| `ax.quiver(X, Y, U, V)` | `fig.arrows(x, y, u, v)`, `fig.arrows3(x, y, z, u, v, w)` in three dimensions |
+| `ax.add_patch(Circle((x, y), r))`, `Polygon`, `Rectangle`, `Ellipse` | `fig.circle(x, y, r)`, `polygon`, `rectangle`, `ellipse` |
+| `line.set_data(x, y)`, `im.set_data(a)` | `mark.set(x, y)`, `mark.set(a)` |
 | `fig.add_subplot(projection="3d").plot_surface(X, Y, Z)` | `fig.surface(z, x, y)` |
 | `ax.set_xlabel("a")`, `ax.set_xlim(0, 1)`, `ax.set_xscale("log")` | `fig.x_label("a")`, `fig.x_limits(0, 1)`, `fig.x_log()` |
 | `plt.tight_layout()` | Nothing: it is laid out to fit |

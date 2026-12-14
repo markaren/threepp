@@ -4,6 +4,7 @@
 
 #include <fstream>
 #include <numbers>
+#include <numeric>
 #include <stdexcept>
 
 using namespace threepp;
@@ -53,6 +54,8 @@ namespace {
             const double room = e.tight ? 0 : 0.04 * span;
             return {e.zero && lo >= 0 ? lo : lo - room, e.zero && hi <= 0 ? hi : hi + room};
         }
+        // Dates have round places of their own.
+        if (a.y.kind == ScaleKind::Time) return {lo - 0.04 * span, hi + 0.04 * span};
         return roomy(lo, hi, most, e.zero && lo >= 0, e.zero && hi <= 0);
     }
 
@@ -274,12 +277,18 @@ namespace {
             m.r += fs * 2.f;
             m.t += fs * 1.3f;
             m.b = fs * 1.6f;
+            if (const auto* names = a.names(true)) {
+                const float more = std::max(0.f, std::accumulate(names->begin(), names->end(), 0.f, [&](float w, const std::string& n) { return std::max(w, pen.textWidth(n, size)); }) - fs);
+                m.l += more;
+                m.r += more;
+            }
+            if (!a.y.label.empty() || !l.yTicks.exponent.empty()) m.b += fs * 1.45f;
             p.m = m;
             return;
         }
         if (!a.bare) {
             m.l = std::min(widest(pen, l.yTicks, size), cell.w * 0.4f) + 8.f;
-            if (!a.y.label.empty() || !l.yTicks.exponent.empty()) m.l += size * 1.75f;
+            if (!a.y.label.empty() || !l.yTicks.exponent.empty() || !l.yTicks.context.empty()) m.l += size * 1.75f;
             m.b = fs * 1.6f;
             if (p.wrapped) m.b += fs * 1.2f;
             if (p.turned) m.b = std::min(widest(pen, l.xTicks, size) + 10.f, cell.h * 0.4f);
@@ -384,41 +393,82 @@ namespace {
         }
     }
 
-    void drawPolarGrid(AxesState& a, Pen& pen, const Theme& theme) {
+    // Degrees between the spokes of polar axes, of which there are to be at most a dozen.
+    double spokeStep(const Scale& x) {
+        for (const double step : {5., 10., 15.}) {
+            if ((x.hi - x.lo) * 180 / std::numbers::pi / step <= 10) return step;
+        }
+        return 30;
+    }
+
+    bool whole(const AxesState::Layout& l) { return (l.x.hi - l.x.lo) * l.round.per > 2 * std::numbers::pi - 1.0e-6; }
+
+    // `over` a picture that covers it: only the lines, as faint as they can be seen.
+    void drawPolarGrid(AxesState& a, Pen& pen, const Theme& theme, bool over = false) {
         const auto& l = a.layout;
-        const float R = std::abs(l.y.to - l.y.from), size = theme.fontSize * 0.92f;
+        const Rgba line = over ? theme.text.faded(0.2f) : theme.grid;
+        const float R = l.round.radius, size = theme.fontSize * 0.92f;
+        const bool all = whole(l);
         if (a.grid) {
             const auto ring = [&](float r, const Rgba& c) {
+                const int n = std::max(8, static_cast<int>(std::lround((l.x.hi - l.x.lo) * l.round.per * 90 / std::numbers::pi)));
                 Points p;
-                for (int i = 0; i <= 180; ++i) p.emplace_back(l.center.x + r * std::cos(2 * kPi * i / 180.f), l.center.y + r * std::sin(2 * kPi * i / 180.f));
+                for (int i = 0; i <= n; ++i) p.push_back(l.center() + l.round.out(l.x.lo + (l.x.hi - l.x.lo) * i / n) * r);
                 pen.stroke(p, 1.f, c);
             };
             for (const auto& t : l.yTicks.ticks) {
                 const float r = static_cast<float>(l.y.part(t.at)) * R;
-                if (r > 1.f && r < R - 1.f) ring(r, theme.grid);
+                if (r > 1.f && r < R - 1.f) ring(r, line);
             }
             ring(R, theme.axis);
         }
-        for (int i = 0; i < 12; ++i) {
-            const float turn = static_cast<float>(i) * kPi / 6.f, screen = a.compass ? turn - kPi / 2.f : -turn;
-            const Vector2 d(std::cos(screen), std::sin(screen));
-            if (a.grid) pen.stroke({l.center, l.center + d * R}, 1.f, theme.grid);
-            const std::string text = std::to_string(i * 30) + "\xC2\xB0";
-            const Vector2 p = l.center + d * (R + 7.f);
+        const auto spoke = [&](double x, const std::string& text) {
+            const Vector2 d = l.round.out(x);
+            if (a.grid) pen.stroke({l.center(), l.center() + d * R}, 1.f, line);
+            if (over) return;
+            const Vector2 p = l.center() + d * (R + 7.f);
             const float w = pen.textWidth(text, size);
             pen.text(text, p.x + (d.x - 1.f) * 0.5f * w, p.y + size * 0.35f + d.y * size * 0.45f, size, theme.muted);
+        };
+        if (const auto* names = a.names(true)) {
+            for (size_t i = 0; i < names->size(); ++i) spoke(static_cast<double>(i), (*names)[i]);
+        } else if (a.x.fixedSet) {
+            for (const auto& [at, text] : a.x.fixed) spoke(at, text);
+        } else {
+            const double unit = std::numbers::pi / 180, step = all ? 30 : spokeStep(l.x);
+            for (double i = std::ceil(l.x.lo / unit / step - 1.0e-6); i * step * unit <= l.x.hi + 1.0e-6 && !(all && i * step * unit > l.x.hi - 1.0e-6); ++i) {
+                // As it would be read: from nought to 360, or from a sector's own limits.
+                spoke(i * step * unit, formatNumber(i * step, 1) + "\xC2\xB0");
+            }
+        }
+        if (!all && a.grid) {
+            for (const double x : {l.x.lo, l.x.hi}) pen.stroke({l.center(), l.center() + l.round.out(x) * R}, 1.f, theme.axis);
         }
     }
 
     void drawPolarLabels(const AxesState& a, Pen& pen, const Theme& theme) {
         const auto& l = a.layout;
-        const float R = std::abs(l.y.to - l.y.from), size = theme.fontSize * 0.85f;
+        const float R = l.round.radius, size = theme.fontSize * 0.85f;
         // Between two of the spokes.
-        const float screen = a.compass ? kPi / 12.f - kPi / 2.f : -kPi / 12.f - kPi / 3.f;
+        const double unit = std::numbers::pi / 180;
+        const double x = a.names(true) ? 0.5 : whole(l) ? (a.compass ? 15 : 75) * unit : (std::ceil(l.x.lo / unit / spokeStep(l.x) - 1.0e-6) + 0.5) * spokeStep(l.x) * unit;
+        const Vector2 way = l.round.out(std::min(x, l.x.hi));
+        std::string label = a.y.label;
+        if (!l.yTicks.exponent.empty()) label += (label.empty() ? "" : "  ") + l.yTicks.exponent;
+        if (!label.empty()) {
+            // Under the circle, or right under what there is of it.
+            float x = l.center().x, under = l.cell.bottom() - theme.fontSize * 0.25f;
+            if (!whole(l)) {
+                const Vector2 one = l.center() + l.round.out(l.x.lo) * R, other = l.center() + l.round.out(l.x.hi) * R;
+                x = l.area.center().x;
+                under = std::min(under, std::max({l.center().y, one.y, other.y}) + theme.fontSize * 2.1f);
+            }
+            pen.text(label, x, under, theme.fontSize * 0.92f, theme.muted, Align::Center);
+        }
         for (const auto& t : l.yTicks.ticks) {
             const float r = static_cast<float>(l.y.part(t.at)) * R;
             if (r < 6.f || t.text.empty()) continue;
-            const Vector2 p = l.center + Vector2(std::cos(screen), std::sin(screen)) * r;
+            const Vector2 p = l.center() + way * r;
             const float w = pen.textWidth(t.text, size);
             Rgba ground = theme.background;
             ground.a = std::min(ground.a, 0.7f);
@@ -489,13 +539,16 @@ namespace {
             }
             pen.unclip();
         };
-        draw(0, 2);
+        draw(0, 0);
+        // What a sonar or a radar sees is read by its rings.
+        if (framed && a.polar && a.grid && extentOf(a).x.exact) drawPolarGrid(a, pen, theme, true);
+        draw(1, 2);
 
         if (framed && !a.polar) {// the line the data stands on
             // A picture or a map is its own ground.
             const Extent e = extentOf(a);
             const bool covered = e.x.exact && e.y.exact;
-            const bool zeroY = !covered && !l.y.log && !a.names(false) && l.y.part(0) >= -1.0e-6 && l.y.part(0) <= 1 + 1.0e-6;
+            const bool zeroY = !covered && !l.y.log && !a.names(false) && a.y.kind != ScaleKind::Time && l.y.part(0) >= -1.0e-6 && l.y.part(0) <= 1 + 1.0e-6;
             const bool zeroX = !covered && !l.x.log && !a.names(true) && a.x.kind != ScaleKind::Time && l.x.part(0) > 1.0e-6 && l.x.part(0) < 1 - 1.0e-6;
             const float y = zeroY ? l.y(0) : l.area.bottom();
             if (!covered) pen.box({l.area.x, std::round(y) - 0.5f, l.area.w, 1.f}, theme.axis);
@@ -533,7 +586,9 @@ namespace {
         if (!l.xTicks.exponent.empty()) pen.text(l.xTicks.exponent, l.area.right(), bottom, size, theme.muted, Align::Right);
         else if (!l.xTicks.context.empty()) pen.text(l.xTicks.context, l.area.x, bottom, size, theme.muted);
         std::string label = a.y.label;
-        if (!l.yTicks.exponent.empty()) label += (label.empty() ? "" : "  ") + l.yTicks.exponent;
+        for (const auto& more : {l.yTicks.exponent, l.yTicks.context}) {
+            if (!more.empty()) label += (label.empty() ? "" : "  ") + more;
+        }
         if (!label.empty()) pen.textUp(label, l.cell.x + size * 0.85f, l.area.center().y, size, theme.muted, Align::Center);
     }
 
@@ -599,7 +654,24 @@ const std::vector<std::string>* AxesState::names(bool ofX) const {
 }
 
 Frame AxesState::frame(Pen& pen, const Theme& theme, size_t mark, int slot) const {
-    return {pen, theme, *this, layout.area, layout.x, layout.y, marks[mark]->color().valueOr(theme.series[static_cast<size_t>(slot) % theme.series.size()]), slot, polar, layout.center};
+    return {pen, theme, *this, layout.area, layout.x, layout.y, marks[mark]->color().valueOr(theme.series[static_cast<size_t>(slot) % theme.series.size()]), slot, polar, layout.round};
+}
+
+Pick AxesState::pick(const Vector2& at) const {
+    const auto& l = layout;
+    if (!polar) return {at, l.x.invert(at.x), l.y.invert(at.y)};
+    const Vector2 way = at - l.round.center;
+    return {at, l.round.x(way, l.x.lo), l.y.value(std::sqrt(way.x * way.x + way.y * way.y) / std::max(1.f, l.round.radius))};
+}
+
+void AxesState::admit(const Drawn& mark) const {
+    const bool three = mark.is3d();
+    for (const auto& m : marks) {
+        if (drawn(*m).is3d() == three) continue;
+        throw std::invalid_argument(three ? "plot: these axes have two dimensions, and this mark has three. Give it axes of its own: fig[0, 1]"
+                                          : "plot: these axes have three dimensions, and this mark has two. Give it axes of its own, fig[0, 1], or use text3(), note3(), line3() and arrows3()");
+    }
+    if (polar && !mark.bends()) throw std::invalid_argument("plot: this has no place in polar axes, which take lines, points, bars, bands, histograms, heat maps, contours, limits and shapes");
 }
 
 // ---- FigureState --------------------------------------------------------------------------
@@ -673,7 +745,10 @@ void FigureState::layout(Pen& pen, const Theme& theme, const Rect& box) {
             p.x = p.a->x.limits.value_or(automatic(*p.a, e.x, true, std::max(2.f, w / (fs * 5.f))));
             p.y = p.a->y.limits.value_or(automatic(*p.a, e.y, false, std::max(2.f, h / (fs * 2.9f))));
             if (p.a->polar) {
-                p.x = {0, 2 * std::numbers::pi};
+                // All the way round, or the sector between two limits.
+                const double once = p.a->names(true) ? static_cast<double>(p.a->names(true)->size()) : 2 * std::numbers::pi;
+                if (p.x.first > p.x.second) std::swap(p.x.first, p.x.second);
+                if (!p.a->x.limits || p.a->names(true) || p.x.second - p.x.first > once - 1.0e-6) p.x = {0, once};
                 if (!p.a->y.limits && p.a->y.kind == ScaleKind::Linear && p.y.first > 0) p.y.first = 0;
             }
         }
@@ -728,10 +803,25 @@ void FigureState::layout(Pen& pen, const Theme& theme, const Rect& box) {
             if (p.plain) continue;
 
             if (a.polar) {
-                const float r = 0.5f * std::min(l.area.w, l.area.h);
-                l.center = l.area.center();
+                l.round.compass = a.compass;
+                l.round.per = a.names(true) ? 2 * std::numbers::pi / (p.x.second - p.x.first) : 1.0;
+                // As large as the part of the circle there is to show fits.
+                Rect shown{0.f, 0.f, 0.f, 0.f};
+                float right = 0.f, under = 0.f;
+                for (int i = 0; i <= 360; ++i) {
+                    const Vector2 d = l.round.out(p.x.first + (p.x.second - p.x.first) * i / 360);
+                    shown.x = std::min(shown.x, d.x);
+                    shown.y = std::min(shown.y, d.y);
+                    right = std::max(right, d.x);
+                    under = std::max(under, d.y);
+                }
+                shown.w = std::max(0.05f, right - shown.x);
+                shown.h = std::max(0.05f, under - shown.y);
+                const float r = std::min(l.area.w / shown.w, l.area.h / shown.h);
+                l.round.radius = r;
+                l.round.center = l.area.center() - Vector2(shown.x + 0.5f * shown.w, shown.y + 0.5f * shown.h) * r;
                 l.x = {p.x.first, p.x.second, l.area.x, l.area.right(), false};
-                l.y = {p.y.first, p.y.second, l.center.y, l.center.y - r, a.y.kind == ScaleKind::Log};
+                l.y = {p.y.first, p.y.second, l.round.center.y, l.round.center.y - r, a.y.kind == ScaleKind::Log};
                 continue;
             }
             if (a.equal && a.x.kind != ScaleKind::Log && a.y.kind != ScaleKind::Log) {
@@ -848,6 +938,10 @@ Axes& Axes::xTime(bool on) {
     change(*state_, state_->x.kind, on ? ScaleKind::Time : ScaleKind::Linear);
     return *this;
 }
+Axes& Axes::yTime(bool on) {
+    change(*state_, state_->y.kind, on ? ScaleKind::Time : ScaleKind::Linear);
+    return *this;
+}
 Axes& Axes::window(double units) {
     change(*state_, state_->window, std::max(0.0, units));
     for (const auto& m : state_->marks) {
@@ -860,6 +954,9 @@ Axes& Axes::equal(bool on) {
     return *this;
 }
 Axes& Axes::polar(bool compass) {
+    for (const auto& m : state_->marks) {
+        if (!drawn(*m).bends()) throw std::invalid_argument("plot: there is something in these axes that has no place in polar ones");
+    }
     state_->compass = compass;
     change(*state_, state_->polar, true);
     return *this;
@@ -891,8 +988,9 @@ namespace {
 }// namespace
 Axes& Axes::xFormat(const std::string& format) { return xFormat(formatter(format)); }
 Axes& Axes::yFormat(const std::string& format) { return yFormat(formatter(format)); }
-Axes& Axes::zFormat(const std::string& format) {
-    change(*state_, state_->z.format, formatter(format));
+Axes& Axes::zFormat(const std::string& format) { return zFormat(formatter(format)); }
+Axes& Axes::zFormat(std::function<std::string(double)> format) {
+    change(*state_, state_->z.format, std::move(format));
     return *this;
 }
 Axes& Axes::legend(Legend where) {

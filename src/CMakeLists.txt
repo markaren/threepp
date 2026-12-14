@@ -519,6 +519,7 @@ set(sources
         "threepp/plot/Marks.cpp"
         "threepp/plot/Numbers.cpp"
         "threepp/plot/Pen.cpp"
+        "threepp/plot/Shapes.cpp"
         "threepp/plot/Space.cpp"
         "threepp/plot/View.cpp"
 
