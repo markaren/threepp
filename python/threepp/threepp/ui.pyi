@@ -376,6 +376,11 @@ class Event:
         0 left, 1 right, 2 middle.
         """
     @property
+    def character(self) -> str:
+        """
+        text: what was typed.
+        """
+    @property
     def control(self) -> bool:
         ...
     @property

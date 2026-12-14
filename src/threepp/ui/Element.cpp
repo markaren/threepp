@@ -3,9 +3,12 @@
 
 #include "threepp/ui/Document.hpp"
 #include "threepp/ui/FontFace.hpp"
+#include "threepp/utils/StringUtils.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <string_view>
+#include <utility>
 
 using namespace threepp;
 using namespace threepp::ui;
@@ -37,15 +40,41 @@ namespace {
         if (open > 0) return value;
         const std::string inner = value.substr(at + 4, end - at - 5);
         const auto comma = inner.find(',');
-        std::string name = inner.substr(0, comma);
-        while (!name.empty() && name.back() == ' ') name.pop_back();
-        while (!name.empty() && name.front() == ' ') name.erase(0, 1);
+        const std::string name = utils::trim(inner.substr(0, comma));
         std::string by;
         if (variables) {
             if (const auto it = variables->find(name); it != variables->end()) by = it->second;
         }
-        if (by.empty() && comma != std::string::npos) by = inner.substr(comma + 1);
+        if (by.empty() && comma != std::string::npos) by = utils::trim(inner.substr(comma + 1));
         return substitute(value.substr(0, at) + by + value.substr(end), variables, depth + 1);
+    }
+
+    // Whether two of "border-left", "border-color" and "border-left-color" set one thing.
+    bool bordersOverlap(std::string_view a, std::string_view b) {
+        if (a.ends_with("radius") || b.ends_with("radius")) return a.ends_with("radius") && b.ends_with("radius");
+        const auto split = [](std::string_view border) {
+            border.remove_prefix(7);
+            for (const std::string_view side : {"top", "right", "bottom", "left"}) {
+                if (!border.starts_with(side)) continue;
+                border.remove_prefix(std::min(side.size() + 1, border.size()));
+                return std::pair(side, border);
+            }
+            return std::pair(std::string_view(), border);
+        };
+        const auto meet = [](std::string_view x, std::string_view y) { return x.empty() || y.empty() || x == y; };
+        const auto [sideA, whatA] = split(a);
+        const auto [sideB, whatB] = split(b);
+        return meet(sideA, sideB) && meet(whatA, whatB);
+    }
+
+    // Whether two properties can say the same thing: "padding" and "padding-left".
+    bool overlap(std::string_view a, std::string_view b) {
+        const auto holds = [](std::string_view all, std::string_view one) {
+            if (all == "inset") return one == "top" || one == "right" || one == "bottom" || one == "left";
+            if (all == "gap") return one == "row-gap" || one == "column-gap";
+            return one.size() > all.size() && one[all.size()] == '-' && one.starts_with(all);
+        };
+        return holds(a, b) || holds(b, a) || (a.starts_with("border-") && b.starts_with("border-") && bordersOverlap(a, b));
     }
 
     std::string upper(const std::string& text) {
@@ -126,7 +155,8 @@ void Element::attach(Document* document) {
     document_ = document;
     styled_ = false;
     styleDirty_ = true;
-    if (!document) flags_ &= ~(Hover | Active | Focused | FocusVisible);
+    // It keeps the focus while it is moved; Document::update takes it from what is gone.
+    if (!document) flags_ &= ~(Hover | Active);
     for (const auto& child : children_) child->attach(document);
 }
 
@@ -196,8 +226,10 @@ Element& Element::setStyle(std::string_view css) {
 Element& Element::setStyle(const std::string& property, const std::string& value) {
     const auto it = std::ranges::find_if(inline_, [&](const Declaration& d) { return d.property == property; });
     if (it != inline_.end()) {
-        if (it->value == value) return *this;
-        inline_.erase(it);// and to the end: of two that overlap, the later one counts
+        // To the end: of two that overlap, the later one counts.
+        const bool last = std::none_of(it + 1, inline_.end(), [&](const Declaration& d) { return overlap(d.property, property); });
+        if (it->value == value && last) return *this;
+        inline_.erase(it);
     } else if (value.empty()) {
         return *this;
     }
@@ -352,8 +384,9 @@ bool Element::stopsPointer() const {
     if (focusable_ || dragging_ || !tooltip_.empty()) return true;
     const auto& looks = style_.looks;
     if (looks.background.a > 0.f || (style_.gradient && looks.background2.a > 0.f)) return true;
-    const auto& border = style_.layout.border;
-    if (looks.borderColor.a > 0.f && border[0] + border[1] + border[2] + border[3] > 0.f) return true;
+    for (int i = 0; i < 4; ++i) {
+        if (style_.layout.border[i] > 0.f && looks.border(i).a > 0.f) return true;
+    }
     if (style_.layout.overflow == Overflow::Scroll && maxScroll() > 0.f) return true;
     return std::ranges::any_of(listeners_, [](const Listener& l) {
         return l.type <= InputEvent::Type::Wheel;// the pointer's
@@ -369,6 +402,9 @@ Vector2 Element::translation() const {
         switch (l.unit) {
             case Length::Percent: return l.value * own / 100.f;
             case Length::Em: return l.value * style_.layout.fontSize;
+            case Length::Rem: return l.value * (document_ ? document_->root().style_.layout.fontSize : 14.f);
+            case Length::Vw: return document_ ? l.value * document_->size().w / 100.f : 0.f;
+            case Length::Vh: return document_ ? l.value * document_->size().h / 100.f : 0.f;
             case Length::Auto: return 0.f;
             default: return l.value;
         }
@@ -461,6 +497,7 @@ void Element::restyle(const ComputedStyle& parent) {
     next.layout.bold = parent.layout.bold;
     next.layout.fontFamily = parent.layout.fontFamily;
     next.layout.lineHeight = parent.layout.lineHeight;
+    next.layout.linePixels = parent.layout.linePixels;
     next.layout.letterSpacing = parent.layout.letterSpacing;
     next.layout.noWrap = parent.layout.noWrap;
     next.layout.uppercase = parent.layout.uppercase;
@@ -501,11 +538,17 @@ void Element::restyle(const ComputedStyle& parent) {
     }
 
     const float rootFontSize = document_ ? document_->root().style_.layout.fontSize : 14.f;
-    for (const auto* d : cascade) {
-        if (isVariable(*d)) continue;
-        if (d->value.find("var(") == std::string::npos) applyDeclaration(next, parent, rootFontSize, d->property, d->value);
-        else applyDeclaration(next, parent, rootFontSize, d->property, substitute(d->value, next.variables.get()));
+    // What the others refer to, with em and currentColor, comes first.
+    const auto isBasic = [](const Declaration& d) { return d.property == "font-size" || d.property == "color"; };
+    for (const bool basic : {true, false}) {
+        for (const auto* d : cascade) {
+            if (isVariable(*d) || isBasic(*d) != basic) continue;
+            if (d->value.find("var(") == std::string::npos) applyDeclaration(next, parent, rootFontSize, d->property, d->value);
+            else applyDeclaration(next, parent, rootFontSize, d->property, substitute(d->value, next.variables.get()));
+        }
+        if (basic) next.looks.borderColor = next.looks.color;
     }
+    if (next.layout.linePixels > 0.f) next.layout.lineHeight = next.layout.linePixels / next.layout.fontSize;
 
     if (next.layout != style_.layout || !styled_) markForLayout();
     if (!styled_ || next.transition <= 0.f) {
@@ -676,36 +719,38 @@ void Element::paintTree(Painter& painter, const Vector2& outer) {
         paint.angle = style_.gradientAngle;
     }
     paint.radii = style_.radii;
-    const bool allRound = border[0] == border[1] && border[1] == border[2] && border[2] == border[3];
+    const std::array<Rgba, 4> ink{shown_.border(0), shown_.border(1), shown_.border(2), shown_.border(3)};
+    const bool allRound = std::ranges::all_of(border, [&](float b) { return b == border[0]; }) && std::ranges::all_of(ink, [&](const Rgba& c) { return c == ink[0]; });
     if (allRound) {
-        paint.border = shown_.borderColor;
+        paint.border = ink[0];
         paint.borderWidth = border[0];
     }
     painter.box(box, paint);
     if (!allRound) {
-        if (border[0] > 0.f) painter.fill({box.x, box.y, box.w, border[0]}, shown_.borderColor);
-        if (border[2] > 0.f) painter.fill({box.x, box.bottom() - border[2], box.w, border[2]}, shown_.borderColor);
-        if (border[3] > 0.f) painter.fill({box.x, box.y, border[3], box.h}, shown_.borderColor);
-        if (border[1] > 0.f) painter.fill({box.right() - border[1], box.y, border[1], box.h}, shown_.borderColor);
+        if (border[0] > 0.f) painter.fill({box.x, box.y, box.w, border[0]}, ink[0]);
+        if (border[2] > 0.f) painter.fill({box.x, box.bottom() - border[2], box.w, border[2]}, ink[2]);
+        if (border[3] > 0.f) painter.fill({box.x, box.y, border[3], box.h}, ink[3]);
+        if (border[1] > 0.f) painter.fill({box.right() - border[1], box.y, border[1], box.h}, ink[1]);
     }
 
-    this->paint(painter, {box.x + pad_[3], box.y + pad_[0], std::max(0.f, box.w - pad_[1] - pad_[3]), std::max(0.f, box.h - pad_[0] - pad_[2])});
+    const bool text = children_.empty() && !text_.empty();// its own, which is cut and scrolled as children are
+    const bool clips = style_.layout.overflow != Overflow::Visible && (text || !children_.empty());
+    const auto clip = [&] {
+        const Rect inside{box.x + border[3], box.y + border[0], box.w - border[1] - border[3], box.h - border[0] - border[2]};
+        painter.pushClip(inside, std::max(0.f, *std::ranges::max_element(style_.radii) - border[0]));
+    };
+    if (clips && text) clip();
+    this->paint(painter, {box.x + pad_[3], box.y + pad_[0] - (text ? scroll_ : 0.f), std::max(0.f, box.w - pad_[1] - pad_[3]), std::max(0.f, box.h - pad_[0] - pad_[2])});
 
-    if (!children_.empty()) {
-        const bool clips = style_.layout.overflow != Overflow::Visible;
-        if (clips) {
-            const Rect inside{box.x + border[3], box.y + border[0], box.w - border[1] - border[3], box.h - border[0] - border[2]};
-            painter.pushClip(inside, std::max(0.f, *std::ranges::max_element(style_.radii) - border[0]));
-        }
-        const bool apart = document_ && document_->popupsApart_;
-        for (Element* child : paintOrder()) {
-            if (!apart || !child->onTop_) child->paintTree(painter, shift);
-        }
-        if (const Rect thumb = scrollThumb(box); thumb.h > 0.f) {
-            painter.fill(thumb, shown_.color.faded(flags_ & Hover ? 0.38f : 0.18f), thumb.w * 0.5f);
-        }
-        if (clips) painter.popClip();
+    if (clips && !text) clip();
+    const bool apart = document_ && document_->popupsApart_;
+    for (Element* child : paintOrder()) {
+        if (!apart || !child->onTop_) child->paintTree(painter, shift);
     }
+    if (const Rect thumb = scrollThumb(box); thumb.h > 0.f) {
+        painter.fill(thumb, shown_.color.faded(flags_ & Hover ? 0.38f : 0.18f), thumb.w * 0.5f);
+    }
+    if (clips) painter.popClip();
 
     if (shown_.opacity < 1.f) painter.popOpacity();
 }

@@ -4,10 +4,16 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/input/PeripheralsEventSource.hpp"
+#include "threepp/objects/Mesh.hpp"
 #include "threepp/ui/ui.hpp"
 
 #include <any>
+#include <clocale>
+#include <limits>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -573,6 +579,284 @@ TEST_CASE("three numbers are one vector") {
     CHECK(field.field(2).contentBox().w > 36);// for -2.00
 }
 
+TEST_CASE("the number beside a slider is one edit with it, and goes by its range") {
+
+    ui::Document doc(400, 300);
+    auto& panel = doc.add<ui::Panel>();
+    float v = 0.f;
+    auto& slider = panel.slider("Speed", v, 0.f, 10.f);
+    auto& number = *slider.parent()->children()[1];
+    slider.setRange(0.f, 100.f, 1.f);
+    v = 50.f;
+    settle(doc);
+    CHECK(number.text() == "50");
+
+    Log log(panel, [&] { return ui::format(v, 0); });
+    click(doc, number);
+    type(doc, "42");
+    press(doc, Key::ENTER);
+    CHECK(log.take() == Said{"begin 50", "end 42"});
+
+    doc.focus(nullptr);
+    const auto at = number.bounds().center();
+    doc.pointerMove(at);
+    doc.pointerDown();
+    for (int i = 1; i <= 24; ++i) doc.pointerMove({at.x + static_cast<float>(i), at.y});
+    doc.pointerUp();
+    CHECK(v > 45.f);
+    CHECK(log.take() == Said{"begin 42", "end " + ui::format(v, 0)});
+}
+
+TEST_CASE("an edit ends also where no key and no button is let go of") {
+
+    ui::Document doc(400, 400);
+    auto& panel = doc.add<ui::Panel>();
+    float v = 0.f;
+    Color color(0xff0000);
+    auto& slider = panel.slider("Slider", v, 0.f, 10.f);
+    auto& paint = panel.color("Paint", color);
+    auto& area = panel.body().add<ui::TextArea>("two");
+    area.setStyle("height: 60px");
+    settle(doc);
+    Log log(panel, [&] { return ui::format(v, 0) + " " + area.text(); });
+
+    slider.choose(5.f);
+    CHECK(log.take() == Said{"begin 0 two", "end 5 two"});
+    area.insert("one ");
+    CHECK(log.take() == Said{"begin 5 two", "end 5 one two"});
+    area.undo();
+    CHECK(log.take() == Said{"begin 5 one two", "end 5 two"});
+
+    // Escape closes the picker under a drag.
+    click(doc, paint);
+    const auto picker = doc.popup()->children()[0]->bounds();
+    doc.pointerMove({picker.x + 150, picker.y + 30});
+    doc.pointerDown();
+    press(doc, Key::ESCAPE);
+    doc.pointerUp();
+    settle(doc);
+    CHECK(log.take().size() == 2);
+}
+
+TEST_CASE("a number typed beyond its range becomes the end of it") {
+
+    ui::Document doc(400, 300);
+    double v = 0.1;
+    auto& field = doc.add<ui::NumberField>(0.0, 0.1);
+    field.setRange(100, 0);// either way round
+    field.bind(v);
+    settle(doc);
+    CHECK(field.value() == 0.1);
+    click(doc, field);
+    type(doc, "250");
+    CHECK(field.hasClass("ui-invalid"));
+    press(doc, Key::ENTER);
+    CHECK(v == 100.0);
+    CHECK(field.text() == "100.0");
+    CHECK_FALSE(field.hasClass("ui-invalid"));
+
+    int n = 5;
+    auto& whole = doc.add<ui::NumberField>(0.0, 1.0);
+    whole.bind(n);
+    settle(doc);
+    click(doc, whole);
+    type(doc, "3000000000");
+    CHECK(n == std::numeric_limits<int>::max());
+    CHECK(ui::format(1.0e70, 0).size() == 71);
+    CHECK(ui::NumberField(3.0e-7, 1.0e-7).text() == "0.0000003");
+    CHECK(ui::NumberField(0.5, 1.0 / 3.0).text() == "0.500000");
+}
+
+TEST_CASE("a number field shows its variable when it is not being typed in, and Escape gives back the very value") {
+
+    ui::Document doc(400, 300);
+    double v = 1.0;
+    auto& field = doc.add<ui::NumberField>(0.0, 0.1);
+    field.bind(v);
+    settle(doc);
+    click(doc, field);
+    type(doc, "2");
+    v = 3.0;
+    settle(doc);
+    CHECK(field.text() == "2");
+    press(doc, Key::ENTER);
+    v = 0.1;
+    settle(doc);
+    CHECK(field.text() == "0.1");
+    field.selectAll();
+    type(doc, "7");
+    CHECK(v == 7.0);
+    press(doc, Key::ESCAPE);
+    CHECK(v == 0.1);
+
+    click(doc, field);
+    v = 9.0;
+    press(doc, Key::UP);// from what it is now
+    CHECK(v == Approx(9.1));
+
+    field.setReadOnly(true);
+    press(doc, Key::UP);
+    doc.focus(nullptr);
+    const auto at = field.bounds().center();
+    doc.pointerMove(at);
+    doc.pointerDown();
+    doc.pointerMove({at.x + 5, at.y});
+    doc.pointerMove({at.x + 50, at.y});
+    doc.pointerUp();
+    CHECK(v == Approx(9.1));
+}
+
+TEST_CASE("a slider stops at its last whole step, and its keys go the way it lies") {
+
+    ui::Document doc(400, 300);
+    auto& odd = doc.add<ui::Slider>(1.f, 10.f, 9.f, 2.f);
+    auto& tenths = doc.add<ui::Slider>(0.f, 1.f, 0.f, 0.1f);
+    auto& reversed = doc.add<ui::Slider>(10.f, 0.f, 5.f, 1.f);
+    settle(doc);
+    odd.focus();
+    press(doc, Key::RIGHT);
+    CHECK(odd.value() == 9.f);
+    press(doc, Key::END);
+    CHECK(odd.value() == 9.f);
+    tenths.focus();
+    press(doc, Key::END);
+    CHECK(tenths.value() == 1.f);
+
+    const auto thumb = [&] { return reversed.children()[1]->bounds().x; };
+    const float before = thumb();
+    reversed.focus();
+    press(doc, Key::RIGHT);
+    doc.update(1.f);
+    CHECK(reversed.value() == 4.f);
+    CHECK(thumb() > before);
+}
+
+TEST_CASE("numbers are written and read with a point, whatever the locale") {
+
+    const std::string before = std::setlocale(LC_NUMERIC, nullptr);
+    const bool comma = std::setlocale(LC_NUMERIC, "nb_NO.UTF-8") || std::setlocale(LC_NUMERIC, "de_DE.UTF-8");
+    ui::Document doc(400, 300);
+    float v = 2.5f;
+    auto& panel = doc.add<ui::Panel>();
+    auto& slider = panel.slider("Speed", v, 0.f, 10.f);
+    settle(doc);
+    const auto box = slider.bounds(), thumb = slider.children()[1]->bounds();
+    auto& number = *slider.parent()->children()[1];
+    const std::string shown = number.text();
+    click(doc, number);
+    type(doc, "3.5");
+    std::setlocale(LC_NUMERIC, before.c_str());
+    if (!comma) return;// there is no such locale here
+    CHECK(shown == "2.50");
+    CHECK(thumb.x - box.x == Approx(0.25f * (box.w - thumb.w)).margin(0.6));
+    CHECK(v == 3.5f);
+}
+
+TEST_CASE("a panel, tabs, a list and a dock are cleared and filled again") {
+
+    ui::Document doc(600, 500);
+    auto& dock = doc.add<ui::Dock>();
+    auto& panel = dock.addPanel("Inspector");
+    float v = 1.f;
+    panel.slider("A", v, 0, 10);
+    auto& section = panel.section("More");
+    section.label("x");
+    settle(doc);
+    section.clear();
+    section.label("y");
+    CHECK(section.body().children().size() == 1);
+    CHECK(section.children().size() == 2);// the heading stays
+    panel.clear();
+    CHECK(panel.body().children().empty());
+    auto& slider = panel.slider("B", v, 0, 10);
+    settle(doc);
+    CHECK(panel.title().text() == "Inspector");
+    CHECK(slider.bounds().y > panel.title().bounds().y);
+
+    auto& tabs = panel.body().add<ui::Tabs>();
+    tabs.addPage("a");
+    tabs.addPage("b");
+    tabs.clear();
+    CHECK(tabs.count() == 0);
+    CHECK(tabs.selected() == -1);
+    tabs.addPage("c").label("in c");
+    CHECK(tabs.selected() == 0);
+
+    auto& list = panel.body().add<ui::List>(50, [](size_t i, ui::Element& row) { row.add<ui::Label>(std::to_string(i)); });
+    list.setStyle("height: 60px");
+    auto& area = panel.body().add<ui::TextArea>("text");
+    settle(doc);
+    list.clear();
+    area.clear();
+    settle(doc);
+    CHECK(list.count() == 0);
+    CHECK_FALSE(list.row(0));
+    CHECK(area.text().empty());
+    list.setCount(2);
+    settle(doc);
+    CHECK(list.row(1));
+
+    // What a control is made of is not the user's to take away.
+    auto& vector = panel.body().add<ui::VectorField>(Vector3(1, 2, 3));
+    auto& box = panel.body().add<ui::Checkbox>("On");
+    auto& progress = panel.body().add<ui::Progress>(0.5f);
+    for (ui::Element* control : std::initializer_list<ui::Element*>{&slider, &vector, &box, &progress}) {
+        const size_t parts = control->children().size();
+        control->clear();
+        CHECK(control->children().size() == parts);
+    }
+    doc.openMenu([](ui::Menu& m) { m.item("Cut", {}).clear(); }, {10, 10});
+    CHECK_FALSE(item(doc, "Cut").children().empty());
+    doc.closePopup();
+
+    dock.addPanel("Floats", ui::Dock::Side::None);
+    dock.clear();
+    settle(doc);
+    CHECK(dock.panels(ui::Dock::Side::Left).empty());
+    CHECK(dock.panels(ui::Dock::Side::None).empty());
+    CHECK(dock.center().bounds().w == Approx(600));
+    dock.addPanel("Again");
+    settle(doc);
+    CHECK(dock.center().bounds().w < 600);
+}
+
+TEST_CASE("a long list of a select opens where the chosen one is") {
+
+    ui::Document doc(400, 500);
+    std::vector<std::string> options;
+    for (int i = 0; i < 100; ++i) options.push_back("option " + std::to_string(i));
+    auto& select = doc.add<ui::Select>(options, 90);
+    settle(doc);
+    click(doc, select);
+    const auto seen = [&](size_t i) {
+        const auto list = doc.popup()->bounds(), line = doc.popup()->children()[i]->bounds();
+        return line.y >= list.y - 1 && line.bottom() <= list.bottom() + 1;
+    };
+    REQUIRE(doc.popup());
+    CHECK(seen(90));
+    const auto* list = doc.popup();
+    for (int i = 0; i < 9; ++i) press(doc, Key::DOWN);
+    CHECK(select.index() == 99);
+    CHECK(doc.popup() == list);
+    CHECK(seen(99));
+}
+
+TEST_CASE("a sparkline that was filled goes on to its capacity") {
+
+    ui::Document doc(120, 40);
+    auto& line = doc.add<ui::Sparkline>(120);
+    line.setStyle("width: 120px; height: 40px; color: white");
+    line.setRange(0, 1);
+    line.setValues({0.f, 0.f, 0.f});
+    line.push(1.f);
+    for (int i = 0; i < 5; ++i) line.push(0.f);
+    std::vector<unsigned char> rgba(120 * 40 * 4, 0);
+    doc.update(0.f).rasterize(rgba, 120, 40);
+    int lit = 0;
+    for (size_t i = 0; i < 120 * 12; ++i) lit += rgba[i * 4 + 3] > 60;
+    CHECK(lit > 0);// the one above the rest is still there
+}
+
 // ---- Lists and trees ------------------------------------------------------------------------
 
 TEST_CASE("of a list only the rows that are seen exist") {
@@ -803,6 +1087,46 @@ TEST_CASE("things in a tree are renamed in their place") {
     CHECK(tree.selected() == 1);
 }
 
+TEST_CASE("a name being typed in a tree is kept when it goes out of sight, and dropped with its thing") {
+
+    ui::Document doc(300, 200);
+    Ids ids;
+    for (Id i = 1; i <= 500; ++i) ids.push_back(i);
+    std::vector<std::pair<Id, std::string>> renamed;
+    std::vector<std::pair<Id, Id>> moved;
+    auto& tree = doc.add<ui::Tree>();
+    tree.setStyle("height: 200px");
+    tree.setChildren([&](Id id) { return id == 0 ? ids : Ids{}; });
+    tree.setRow([](Id id, ui::Tree::Row& row) { row.text = std::to_string(id); });
+    tree.onRename([&](Id id, const std::string& name) { renamed.emplace_back(id, name); });
+    tree.setMovable([&](Id what, Id onto) { moved.emplace_back(what, onto); });
+    settle(doc);
+
+    tree.rename(3);
+    settle(doc);
+    type(doc, "typed");
+    tree.scrollTo(5000);
+    settle(doc);
+    CHECK(renamed == std::vector<std::pair<Id, std::string>>{{3, "typed"}});
+    CHECK_FALSE(doc.wantsKeyboard());
+
+    tree.scrollTo(0);
+    settle(doc);
+    tree.rename(2);
+    settle(doc);
+    type(doc, "gone");
+    std::erase(ids, 2);
+    settle(doc);
+    CHECK(renamed.size() == 1);
+    const auto from = tree.row(0)->bounds().center(), to = tree.row(1)->bounds().center();
+    doc.pointerMove(from);
+    doc.pointerDown();
+    doc.pointerMove({from.x, from.y + 6});
+    doc.pointerMove(to);
+    doc.pointerUp();
+    CHECK(moved == std::vector<std::pair<Id, Id>>{{1, 3}});
+}
+
 TEST_CASE("things in a tree are dragged into each other") {
 
     ui::Document doc(300, 400);
@@ -928,6 +1252,52 @@ TEST_CASE("typing is undone by the word and done again") {
     field.setReadOnly(true);
     type(doc, "y");
     CHECK(text == "new");
+}
+
+TEST_CASE("what is selected stays if the clipboard has no text, and AltGr types") {
+
+    ui::Document doc(400, 300);
+    auto& field = doc.add<ui::TextField>("abc");
+    settle(doc);
+    field.focus();
+    field.selectAll();
+    doc.setClipboard("");
+    press(doc, Key::V, ui::InputEvent::Control);
+    CHECK(field.text() == "abc");
+    press(doc, Key::END);
+    press(doc, Key::A, ui::InputEvent::Control | ui::InputEvent::Alt);
+    doc.text(U'\u0105');
+    CHECK(field.text() == "abc\xC4\x85");
+}
+
+TEST_CASE("a field goes with a program that writes to its variable") {
+
+    ui::Document doc(400, 300);
+    std::string text = "old";
+    auto& field = doc.add<ui::TextField>();
+    field.bind(text);
+    settle(doc);
+    field.focus();
+    text = "new";
+    settle(doc);
+    press(doc, Key::ESCAPE);// nothing was typed
+    CHECK(text == "new");
+
+    // A setter that makes capitals of what is typed leaves the caret where it is.
+    std::string capitals = "ABC";
+    auto& other = doc.add<ui::TextField>();
+    other.bind({[&] { return capitals; }, [&](const std::string& now) {
+                    capitals = now;
+                    for (char& c : capitals) {
+                        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 32);
+                    }
+                }});
+    settle(doc);
+    other.focus();
+    press(doc, Key::HOME);
+    type(doc, "x");
+    type(doc, "y");
+    CHECK(capitals == "XYABC");
 }
 
 TEST_CASE("text of many lines: lines, columns, selections and the clipboard") {
@@ -1058,6 +1428,18 @@ TEST_CASE("code is indented, numbered, scrolled and marked") {
     CHECK(area.line() > 3);
 }
 
+TEST_CASE("text that becomes code has its lines whole") {
+
+    ui::Document doc(300, 300);
+    auto& area = doc.add<ui::TextArea>("the quick brown fox jumps over the lazy dog and runs away from it");
+    area.setStyle("width: 120px; font-size: 14px");
+    settle(doc);
+    const float wrapped = area.children()[0]->bounds().h;
+    area.setCode();
+    settle(doc);
+    CHECK(area.children()[0]->bounds().h < wrapped * 0.5f);
+}
+
 TEST_CASE("a page of text fills what it is given, and scrolls by itself") {
 
     ui::Document doc(500, 300);
@@ -1092,6 +1474,88 @@ TEST_CASE("a textarea in markup keeps its text as it is written") {
     CHECK(area->text() == "if a < b:\n    <b>\n");
     CHECK(area->hasClass("ui-code"));
     CHECK(doc.find("after"));
+}
+
+TEST_CASE("a dialog that is opened again has the keyboard again") {
+
+    ui::Document doc(800, 600);
+    const auto dialog = std::make_shared<ui::Dialog>("Save as");
+    std::string name = "scene";
+    auto& field = dialog->textField("Name", name);
+    for (int i = 0; i < 2; ++i) {
+        doc.openDialog(dialog);
+        settle(doc);
+        CHECK(doc.focused() == &field);
+        press(doc, Key::ESCAPE);
+        CHECK_FALSE(doc.dialog());
+    }
+}
+
+// ---- Surfaces -----------------------------------------------------------------------------------
+
+namespace {
+
+    class Window: public PeripheralsEventSource {
+    public:
+        [[nodiscard]] WindowSize size() const override { return {400, 300}; }
+        void move(float x, float y) { onMouseMoveEvent({x, y}); }
+        void down(float x, float y, int button = 0) { onMousePressedEvent(button, {x, y}, MouseAction::PRESS); }
+        void up(float x, float y, int button = 0) { onMousePressedEvent(button, {x, y}, MouseAction::RELEASE); }
+        void press(Key key) { onKeyEvent({key, 0, 0}, KeyAction::PRESS); }
+    };
+
+}// namespace
+
+TEST_CASE("a surface and the pointer beside it") {
+
+    // 1 x 0.5 at the origin, so it is 150 x 75 in the middle of the window.
+    Window window;
+    PerspectiveCamera camera(90, 4.f / 3.f, 0.1f, 100);
+    camera.position.z = 1;
+    camera.updateMatrixWorld();
+    ui::Surface screen(200, 100, 1);
+    int clicks = 0, keys = 0;
+    float v = 0.f;
+    window.onKeyPressed([&](KeyEvent) { ++keys; });
+    screen.ui().add<ui::Button>("Go", [&] { ++clicks; }).setStyle("position: absolute; right: 0; bottom: 0; width: 50px; height: 30px");
+    screen.ui().add<ui::Select>(std::vector<std::string>{"a", "b"}).setStyle("position: absolute; left: 0; bottom: 0; width: 80px; height: 24px");
+    auto& slider = screen.ui().add<ui::Slider>(0.f, 10.f, 0.f);
+    slider.setStyle("position: absolute; left: 0; top: 0; width: 100px; height: 20px");
+    slider.bind(v);
+    screen.update(0.f);
+    screen.mesh()->updateMatrixWorld();
+    screen.usePointer(window, camera);
+
+    // Let go of off the panel, it is no click.
+    window.move(270, 183);
+    window.down(270, 183);
+    window.move(390, 290);
+    window.up(390, 290);
+    CHECK(clicks == 0);
+
+    // A press in the scene closes what is open, and the keys are the scene's.
+    window.move(140, 183);
+    window.down(140, 183);
+    window.up(140, 183);
+    screen.update(0.f);
+    REQUIRE(screen.ui().popup());
+    window.down(390, 290);
+    window.up(390, 290);
+    CHECK_FALSE(screen.ui().popup());
+    window.press(Key::W);
+    CHECK(keys == 1);
+
+    // Another button, pressed and let go of during a drag, does not end it, and the first does.
+    window.move(135, 120);
+    window.down(135, 120);
+    window.down(135, 120, 1);
+    window.up(135, 120, 1);
+    window.move(160, 120);
+    const float dragged = v;
+    CHECK(dragged > 1.f);
+    window.up(160, 120);
+    window.move(185, 120);
+    CHECK(v == dragged);
 }
 
 // ---- Tabs ---------------------------------------------------------------------------------------

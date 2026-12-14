@@ -195,7 +195,10 @@ Size Layout::flex(Element& e, Room w, Room h, bool commit, float x, float y) {
         if (const auto own = resolve(row ? cl.height : cl.width, c, row ? ph : pw)) {
             return Room::exact(row ? clampHeight(*own, c, ph) : clampWidth(*own, c, pw));
         }
-        const bool stretch = alignOf(c) == Align::Stretch && !(it.autoMargins & (1u << crossA | 1u << crossB));
+        // In a block, what a max-width limits is as wide as that lets it: margin: 0 auto
+        // centres it. Anything else between auto margins has the size of its content.
+        const bool limited = l.display == Display::Block && !cl.maxWidth.isAuto();
+        const bool stretch = alignOf(c) == Align::Stretch && (limited || !(it.autoMargins & (1u << crossA | 1u << crossB)));
         if (stretch && !wraps && crossRoom.mode == Room::Exact) {
             const float s = std::max(0.f, crossRoom.size - margins);
             return Room::exact(row ? clampHeight(s, c, ph) : clampWidth(s, c, pw));
@@ -229,7 +232,9 @@ Size Layout::flex(Element& e, Room w, Room h, bool commit, float x, float y) {
             return *natural;
         };
         if (row) {
-            it.min = clampWidth(automatic ? std::min(contentMinimum(*child), resolve(own, *child, of).value_or(kInfinity)) : 0.f, *child, pw);
+            const float least = automatic ? std::min(contentMinimum(*child), resolve(own, *child, of).value_or(kInfinity)) : 0.f;
+            preparePadding(*child, pw);// contentMinimum() left out the percentages
+            it.min = clampWidth(least, *child, pw);
             it.max = resolveOr(cl.maxWidth, *child, pw, kInfinity);
         } else {
             it.min = clampHeight(automatic && cl.shrink > 0.f ? std::min(contentSize(), resolve(own, *child, of).value_or(kInfinity)) : 0.f, *child, ph);
@@ -348,6 +353,10 @@ Size Layout::flex(Element& e, Room w, Room h, bool commit, float x, float y) {
         crossSum += line.cross;
     }
     crossSum += static_cast<float>(lines.size() - 1) * gapCross;
+    if (wraps && crossRoom.mode == Room::Exact && crossSum < crossRoom.size) {
+        for (auto& line : lines) line.cross += (crossRoom.size - crossSum) / static_cast<float>(lines.size());
+        crossSum = crossRoom.size;
+    }
 
     const auto outerOf = [](const Room& room, float inner, float pad) {
         return room.mode == Room::Exact ? room.size : std::min(inner + pad, room.size);
@@ -360,7 +369,10 @@ Size Layout::flex(Element& e, Room w, Room h, bool commit, float x, float y) {
 
     e.content_ = row ? Size{longest, crossSum} : Size{crossSum, longest};
     const float left = x + e.pad_[3], top = y + e.pad_[0] - e.scroll_;
+    // In reverse the line begins at the far end: of the room, or of what is scrolled.
     const bool reverse = isReverse(l);
+    const float extent = scrolls ? std::max(mainRoom.size, longest) : mainRoom.size;
+    const int before = reverse ? mainB : mainA, after = reverse ? mainA : mainB;
     float acrossAt = 0.f;
 
     for (const auto& line : lines) {
@@ -404,11 +416,11 @@ Size Layout::flex(Element& e, Room w, Room h, bool commit, float x, float y) {
         }
 
         for (size_t k = line.begin; k < line.end; ++k) {
-            auto& it = items[reverse ? line.end - 1 - (k - line.begin) : k];
+            auto& it = items[k];
             Element& c = *it.element;
             const auto& cl = c.style_.layout;
 
-            at += it.margin[mainA] + (it.autoMargins >> mainA & 1u ? autoMargin : 0.f);
+            at += it.margin[before] + (it.autoMargins >> before & 1u ? autoMargin : 0.f);
 
             const Align align = alignOf(c);
             const bool autoBefore = it.autoMargins >> crossA & 1u, autoAfter = it.autoMargins >> crossB & 1u;
@@ -426,10 +438,11 @@ Size Layout::flex(Element& e, Room w, Room h, bool commit, float x, float y) {
                 else if (align == Align::Baseline && row) across = above - baseline(c, pw);
             }
 
-            const Rect box = row ? Rect{left + at, top + acrossAt + across, it.main, it.cross}
-                                 : Rect{left + acrossAt + across, top + at, it.cross, it.main};
+            const float along = reverse ? extent - at - it.main : at;
+            const Rect box = row ? Rect{left + along, top + acrossAt + across, it.main, it.cross}
+                                 : Rect{left + acrossAt + across, top + along, it.cross, it.main};
             place(c, box);
-            at += it.main + it.margin[mainB] + (it.autoMargins >> mainB & 1u ? autoMargin : 0.f) + between;
+            at += it.main + it.margin[after] + (it.autoMargins >> after & 1u ? autoMargin : 0.f) + between;
         }
         acrossAt += line.cross + gapCross;
     }
@@ -598,16 +611,15 @@ void Layout::placeAbsolute(Element& parent, Element& child) {
 void Layout::place(Element& e, const Rect& box) {
 
     e.box_ = box;
-    if (e.children_.empty()) {
-        e.content_ = {};
-        return;
-    }
-    content(e, Room::exact(box.w), Room::exact(box.h), true, box.x, box.y);
+    const bool children = !e.children_.empty();
+    const bool text = !children && !e.text_.empty() && e.style_.layout.overflow == Overflow::Scroll;// moves as it is painted
+    if (children) content(e, Room::exact(box.w), Room::exact(box.h), true, box.x, box.y);
+    else e.content_ = text ? e.measure(std::max(0.f, box.w - e.pad_[1] - e.pad_[3])) : Size{};
 
     // The content may have become shorter than where it was scrolled to.
     if (e.scroll_ > 0.f && e.scroll_ > e.maxScroll()) {
         e.scroll_ = e.scrollTarget_ = e.maxScroll();
-        content(e, Room::exact(box.w), Room::exact(box.h), true, box.x, box.y);
+        if (children) content(e, Room::exact(box.w), Room::exact(box.h), true, box.x, box.y);
     }
     for (const auto& child : e.children_) {
         if (child->visible_ && child->style_.layout.display != Display::None && child->style_.layout.absolute) placeAbsolute(e, *child);

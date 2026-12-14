@@ -7,6 +7,7 @@
 #include "threepp/loaders/SVGLoader.hpp"
 #include "threepp/textures/Texture.hpp"
 #include "threepp/utils/Log.hpp"
+#include "threepp/utils/NumberText.hpp"
 #include "threepp/utils/StringUtils.hpp"
 
 #include "pugixml.hpp"
@@ -32,11 +33,9 @@ namespace {
     // Pixels, or nothing for a share of something (%, em).
     std::optional<float> length(const char* text) {
         const std::string s = utils::trim(text);
-        size_t n = 0;
-        while (n < s.size() && (std::isdigit(static_cast<unsigned char>(s[n])) || s[n] == '.' || s[n] == '+' || s[n] == '-')) ++n;
-        if (n == 0) return std::nullopt;
-        const float v = utils::parseFloat(s.substr(0, n));
-        const std::string unit = s.substr(n);
+        std::string_view unit = s;
+        float v = 0.f;
+        if (!utils::readNumber(unit, v)) return std::nullopt;
         const float k = unit.empty() || unit == "px" ? 1.f
                         : unit == "pt"               ? 96.f / 72.f
                         : unit == "pc"               ? 16.f
@@ -45,6 +44,14 @@ namespace {
                         : unit == "mm"               ? 96.f / 25.4f
                                                      : 0.f;
         return v * k > 0.f ? std::optional(v * k) : std::nullopt;
+    }
+
+    // A number or a percentage; `otherwise` for anything else.
+    float share(const std::string& text, float otherwise) {
+        std::string_view rest = text;
+        float v = 0.f;
+        if (!utils::readNumber(rest, v)) return otherwise;
+        return rest.starts_with('%') ? v / 100.f : v;
     }
 
     struct Paint {
@@ -79,12 +86,9 @@ namespace {
 
         std::vector<std::pair<float, Rgba>> stops;
         for (const auto& stop : gradient.children("stop")) {
-            const std::string at = property(stop, "offset");
-            float offset = at.empty() ? 0.f : utils::parseFloat(at);
-            if (at.ends_with('%')) offset /= 100.f;
-            offset = std::clamp(offset, stops.empty() ? 0.f : stops.back().first, 1.f);
+            const float offset = std::clamp(share(property(stop, "offset"), 0.f), stops.empty() ? 0.f : stops.back().first, 1.f);
             Rgba color = Rgba::parse(property(stop, "stop-color")).value_or(Rgba{0.f, 0.f, 0.f, 1.f});
-            if (const auto opacity = property(stop, "stop-opacity"); !opacity.empty()) color.a *= std::clamp(utils::parseFloat(opacity), 0.f, 1.f);
+            color.a *= std::clamp(share(property(stop, "stop-opacity"), 1.f), 0.f, 1.f);
             stops.emplace_back(offset, color);
         }
         if (stops.empty()) return std::nullopt;
@@ -355,7 +359,12 @@ std::shared_ptr<Svg> Svg::parse(const std::string& text) {
     std::string numbers = root.attribute("viewBox").value();
     std::ranges::replace(numbers, ',', ' ');
     std::istringstream in(numbers);
-    for (std::string word; in >> word;) box.push_back(utils::parseFloat(word));
+    for (std::string word; in >> word;) {
+        std::string_view rest = word;
+        float v = 0.f;
+        if (!utils::readNumber(rest, v)) break;
+        box.push_back(v);
+    }
 
     const auto width = length(root.attribute("width").value()), height = length(root.attribute("height").value());
     auto& i = *impl;

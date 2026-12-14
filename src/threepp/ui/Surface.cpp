@@ -107,7 +107,7 @@ bool Surface::onMouseMove(const Vector2& pos) {
     if (!at) {
         // A drag that runs off the edge of the panel goes on when it is back.
         if (!pressed_) document_.pointerLeave();
-        return pressed_;
+        return pressed_ != 0;
     }
     return document_.pointerMove(*at) || pressed_;
 }
@@ -115,6 +115,7 @@ bool Surface::onMouseMove(const Vector2& pos) {
 bool Surface::onMouseDown(int button, const Vector2& pos) {
     const auto at = meets(pos);
     if (!at) {
+        document_.closePopup();
         document_.focus(nullptr);
         return false;
     }
@@ -123,14 +124,16 @@ bool Surface::onMouseDown(int button, const Vector2& pos) {
         document_.pointerUp(button);
         return false;
     }
-    pressed_ = true;
+    pressed_ |= 1 << button;
     return true;
 }
 
 bool Surface::onMouseUp(int button, const Vector2& pos) {
-    if (!pressed_) return false;
+    const int bit = 1 << button;
+    if (!(pressed_ & bit)) return false;
     if (const auto at = meets(pos)) document_.pointerMove(*at);
-    pressed_ = false;
+    else document_.pointerLeave();
+    pressed_ &= ~bit;
     document_.pointerUp(button);
     return true;
 }

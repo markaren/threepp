@@ -24,6 +24,7 @@ namespace threepp::ui {
 
         // The caret stays where it was, as far as the new text goes.
         Element& setText(std::string text) override;
+        void clear() override { setText(""); }
         TextArea& bind(std::string& variable) { return bind(Binding(variable)); }
         TextArea& bind(Binding<std::string> value);
         TextArea& onChange(std::function<void(const std::string&)> handler);

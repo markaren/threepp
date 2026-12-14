@@ -10,6 +10,7 @@
 #include "threepp/ui/FontFace.hpp"
 #include "threepp/ui/ui.hpp"
 
+#include <clocale>
 #include <cmath>
 
 using namespace threepp;
@@ -178,6 +179,74 @@ TEST_CASE("wrapping fills line after line") {
     checkBox(row, 0, 0, 250, 110);
 }
 
+TEST_CASE("lines of a wrapped row share the height it has") {
+
+    ui::Document doc(400, 300);
+    auto& row = box(doc.root(), "display: flex; flex-wrap: wrap; align-items: center; width: 100px; height: 100px");
+    auto& a = box(row, "width: 60px; height: 20px");
+    doc.update(0.f);
+    checkBox(a, 0, 40, 60, 20);
+
+    auto& b = box(row, "width: 60px; align-self: stretch");
+    doc.update(0.f);
+    checkBox(a, 0, 20, 60, 20);// lines of 60 and 40: what one is taller by stays
+    checkBox(b, 0, 60, 60, 40);
+}
+
+TEST_CASE("in reverse a line begins at the far end") {
+
+    ui::Document doc(400, 300);
+    auto& row = box(doc.root(), "display: flex; flex-direction: row-reverse; gap: 10px; width: 300px; height: 40px");
+    auto& a = box(row, "width: 50px; margin-right: 5px");
+    auto& b = box(row, "width: 60px");
+    doc.update(0.f);
+    checkBox(a, 245, 0, 50, 40);
+    checkBox(b, 175, 0, 60, 40);
+    row.setStyle("justify-content: flex-end");
+    doc.update(0.f);
+    checkBox(b, 0, 0, 60, 40);
+    row.setStyle("justify-content: flex-start");
+    b.setStyle("margin-right: auto");
+    doc.update(0.f);
+    checkBox(b, 0, 0, 60, 40);
+
+    // What is taller than a column that scrolls can all be scrolled to.
+    auto& column = box(doc.root(), "display: flex; flex-direction: column-reverse; height: 100px; overflow: auto");
+    auto& first = box(column, "height: 80px");
+    auto& last = box(column, "height: 80px");
+    doc.update(0.f);
+    checkBox(last, 0, 40, 400, 80);
+    column.scrollTo(60.f);
+    doc.update(0.f);
+    checkBox(first, 0, 60, 400, 80);
+}
+
+TEST_CASE("auto margins centre what a max-width limits") {
+
+    ui::Document doc(1000, 300);
+    auto& page = box(doc.root(), "max-width: 600px; margin: 0 auto");
+    auto& text = page.add<ui::Label>("Hello");
+    auto& button = box(doc.root(), "margin: 0 auto; height: 10px");
+    box(button, "width: 70px");
+    doc.update(0.f);
+    CHECK(page.bounds().x == 200.f);
+    CHECK(page.bounds().w == 600.f);
+    CHECK(text.bounds().w == 600.f);
+    CHECK(button.bounds().w == 70.f);// without one it has the size of its content
+    doc.setSize(500, 300);
+    doc.update(0.f);
+    CHECK(page.bounds().w == 500.f);
+}
+
+TEST_CASE("padding in percent is there for an item of a row") {
+
+    ui::Document doc(300, 300);
+    auto& main = box(doc.root(), "display: flex; flex: 1; min-height: 0");
+    auto& inside = box(box(main, "flex: 1; padding: 10%"), "height: 10px");
+    doc.update(0.f);
+    checkBox(inside, 30, 30, 240, 10);
+}
+
 TEST_CASE("a grid has fixed, content and shared columns") {
 
     ui::Document doc(400, 300);
@@ -246,6 +315,18 @@ TEST_CASE("text wraps at spaces and at line breaks") {
     CHECK(text.substr(lines[2].begin, lines[2].end - lines[2].begin) == "jumps");
 }
 
+TEST_CASE("a tab is a space, and the rest of a Windows line break is nothing") {
+
+    const auto& face = *ui::FontFace::defaultRegular();
+    CHECK(face.width("a\tb", 20) == Approx(face.width("a b", 20)));
+    CHECK(face.width("ab\r", 20) == Approx(face.width("ab", 20)));
+    CHECK(face.outline(U'\r').contours.empty());
+    const auto lines = ui::breakLines("aaa\tbbb", face, 20, 0, face.width("aaa ", 20));
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0].end == 3);
+    CHECK(lines[1].begin == 4);
+}
+
 TEST_CASE("malformed UTF-8 neither hangs nor reads past the end") {
 
     for (const std::string bad : {"\xC3", "a\xE2\x82", "\xFF\xFE", "\xF0\x9F\x98", "\x80\x80"}) {
@@ -302,6 +383,8 @@ TEST_CASE("colours are read as CSS writes them") {
     CHECK(ui::Rgba::parse("rgba(0 0 0 / 50%)")->a == Approx(0.5f));
     CHECK(ui::Rgba::parse("hsl(120, 100%, 50%)")->packed() == ui::Rgba::hex(0x00ff00).packed());
     CHECK(ui::Rgba::parse("Tomato")->packed() == ui::Rgba::hex(0xff6347).packed());
+    CHECK(ui::Rgba::parse("DarkBlue") == ui::Rgba::hex(0x00008b));
+    CHECK(ui::Rgba::parse("rebeccapurple") == ui::Rgba::hex(0x663399));
     CHECK_FALSE(ui::Rgba::parse("#12345"));
     CHECK_FALSE(ui::Rgba::parse("no such colour"));
     // What a stylesheet names is what shows, and a scene colour comes back.
@@ -343,6 +426,98 @@ TEST_CASE("rules win by specificity, then by order, and inline over all") {
     two.removeClass("b");
     doc.update(0.f);
     CHECK(two.bounds().w == 30.f);
+}
+
+TEST_CASE("a style that is set again counts again") {
+
+    ui::Document doc(100, 100);
+    auto& a = box(doc.root(), "background: #ff0000; position: absolute; left: 30px");
+    a.setStyle("background-color: #0000ff; inset: 5px");
+    a.setStyle("background: #ff0000");
+    a.setStyle("left: 30px");
+    doc.update(0.f);
+    CHECK(a.style().looks.background == ui::Rgba(1, 0, 0));
+    CHECK(a.bounds().x == 30.f);
+}
+
+TEST_CASE("em, currentColor and line heights do not depend on the order") {
+
+    ui::Document doc(400, 300);
+    auto& a = box(doc.root(), "line-height: 40px; letter-spacing: 0.5em; border: 1px solid currentColor; font-size: 28px; color: #00ff00");
+    auto& small = a.add<ui::Label>("x");
+    small.setStyle("font-size: 14px");
+    doc.update(0.f);
+    CHECK(a.style().layout.lineHeight * 28.f == Approx(40));
+    CHECK(a.style().layout.letterSpacing == 14.f);
+    CHECK(a.style().looks.borderColor == ui::Rgba(0, 1, 0));
+    CHECK(small.bounds().h == Approx(40));// inherited in pixels
+    a.setStyle("line-height: 2");
+    doc.update(0.f);
+    CHECK(small.bounds().h == Approx(28));// and as a multiple
+}
+
+TEST_CASE("each side of a border has its colour") {
+
+    ui::Document doc(100, 100);
+    auto& a = box(doc.root(), "width: 50px; height: 50px; border: 2px solid #00ff00; border-left: 4px solid #ff0000; background: black");
+    {
+        const Picture p(doc);
+        CHECK(p.at(1, 25).r == 255);
+        CHECK(p.at(25, 1).g == 255);
+        CHECK(p.at(49, 25).g == 255);
+        CHECK(p.at(25, 49).g == 255);
+    }
+    a.setStyle("border-color: #0000ff; border-bottom-color: #ff0000; border-top-width: 6px");
+    const Picture p(doc);
+    CHECK(p.at(1, 25).b == 255);
+    CHECK(p.at(25, 5).b == 255);
+    CHECK(p.at(25, 49).r == 255);
+}
+
+TEST_CASE("units, families and rules that had no effect") {
+
+    ui::Document doc(400, 300);
+    auto& a = box(doc.root(), "position: absolute; left: 0; top: 0; width: 10px; height: 10px; translate: 2rem 50vh");
+    doc.update(0.f);
+    CHECK(a.bounds().x == 28.f);
+    CHECK(a.bounds().y == 150.f);
+    a.setStyle("translate: 100vw 0");
+    doc.update(0.f);
+    CHECK(a.bounds().x == 400.f);
+
+    a.setStyle("font-family: \"Not there\", monospace");
+    doc.update(0.f);
+    CHECK(&doc.face(a.style().layout.fontFamily, false) == ui::FontFace::defaultMono().get());
+
+    doc.addStyleSheet("@import 'x.css'; @media (max-width: 9px) { a { color: red } b { color: red } } .c { height: 33px } @font-face { } .d { width: 44px }");
+    auto& b = box(doc.root(), "");
+    b.addClass("c d");
+    doc.update(0.f);
+    CHECK(b.bounds().w == 44.f);
+    CHECK(b.bounds().h == 33.f);
+}
+
+TEST_CASE("numbers have a point and letters all their bytes, whatever the locale") {
+
+    const std::string before = std::setlocale(LC_ALL, nullptr);
+    for (const char* name : {"nb_NO.UTF-8", "de_DE.UTF-8", "de_DE.utf8", "Norwegian_Norway.1252", "German_Germany.1252"}) {
+        if (!std::setlocale(LC_ALL, name)) continue;// not on this machine
+        ui::Document doc(400, 300);
+        doc.load("<p id='p' style='width: 20.5px'>voil\xC3\xA0 tout</p><input id='s' type='range' min='0' max='1' value='0.25'>");
+        doc.openMenu([](ui::Menu& m) { m.item("x", [] {}); }, {10.5f, 20.f});
+        doc.update(0.f);
+        const auto color = ui::Rgba::parse("rgba(24, 26, 30, 0.94)");
+        const float width = doc.find("p")->bounds().w, value = doc.find<ui::Slider>("s")->value(), x = doc.popup()->bounds().x;
+        const std::string text = doc.find("p")->text();
+        std::setlocale(LC_ALL, before.c_str());
+        CAPTURE(name);
+        CHECK(color->a == Approx(0.94));
+        CHECK(width == 20.5f);
+        CHECK(value == 0.25f);
+        CHECK(x == 10.5f);
+        CHECK(text == "voil\xC3\xA0 tout");
+    }
+    std::setlocale(LC_ALL, before.c_str());
 }
 
 TEST_CASE("variables are inherited and may name others") {
@@ -408,6 +583,50 @@ TEST_CASE("overflow cuts, opacity fades, z-index lifts") {
     CHECK(p.at(40, 25).a == 128);
     CHECK(p.at(55, 25).a == 0);
     CHECK(p.at(70, 10).r == 255);
+}
+
+TEST_CASE("a clip is no rounder than a pill") {
+
+    ui::Document doc(100, 100);
+    auto& frame = box(doc.root(), "width: 80px; height: 40px; overflow: hidden; background: #0000ff");
+    box(frame, "height: 40px; background: #ff0000");
+    for (const char* radius : {"50%", "999px"}) {
+        frame.setStyle("border-radius", radius);
+        const Picture p(doc);
+        CHECK(p.at(40, 20).r == 255);
+        CHECK(p.at(2, 20).r == 255);
+        CHECK(p.at(2, 2).a == 0);
+    }
+}
+
+TEST_CASE("an element's own text is cut and scrolled as children are") {
+
+    ui::Document doc(300, 200);
+    const auto inkOutside = [&](int right, int bottom) {
+        const Picture p(doc);
+        int n = 0;
+        for (int y = 0; y < p.h; ++y) {
+            for (int x = 0; x < p.w; ++x) n += (x >= right || y >= bottom) && p.at(x, y).a > 0;
+        }
+        return n;
+    };
+    auto& line = box(doc.root(), "width: 60px; height: 20px; white-space: nowrap");
+    line.setText("A long line of text that goes on");
+    CHECK(inkOutside(60, 20) > 0);
+    line.setStyle("overflow: hidden");
+    CHECK(inkOutside(60, 20) == 0);
+    line.remove();
+
+    auto& log = box(doc.root(), "width: 100px; height: 60px; overflow: auto; line-height: 20px");
+    log.setText("1\n2\n3\n4\n5\n6\n7\n8");
+    CHECK(inkOutside(100, 60) == 0);
+    doc.pointerMove({20, 20});
+    CHECK(doc.wheel({0, -10}));
+    for (int i = 0; i < 100; ++i) doc.update(0.02f);
+    CHECK(log.scrollOffset() == Approx(100));// eight lines of 20, of which three are seen
+    log.setText("1");
+    doc.update(0.f);
+    CHECK(log.scrollOffset() == 0.f);
 }
 
 TEST_CASE("a shadow lies outside its box") {
@@ -487,6 +706,138 @@ TEST_CASE("a handler may take its element out of the tree") {
     CHECK(doc.root().children().empty());
     doc.update(0.f);
     CHECK_FALSE(doc.pointerMove({5, 5}));
+}
+
+TEST_CASE("a handler may take away what is to get the focus") {
+
+    ui::Document doc(400, 300);
+    auto& frame = box(doc.root(), "");
+    const auto fill = [&] {
+        frame.clear();
+        for (int i = 0; i < 2; ++i) frame.add<ui::TextField>("").setStyle("height: 30px");
+        frame.children()[0]->on(ui::InputEvent::Type::Blur, [&](ui::InputEvent&) { frame.clear(); });
+        doc.update(0.f);
+    };
+    fill();
+    frame.children()[0]->focus();
+    CHECK_NOTHROW(doc.key(Key::TAB, true));
+    CHECK(doc.focused() == nullptr);
+    CHECK_FALSE(doc.wantsKeyboard());
+
+    fill();
+    frame.children()[0]->focus();
+    CHECK_NOTHROW(click(doc, {50, 45}));
+    CHECK(doc.focused() == nullptr);
+}
+
+TEST_CASE("what cannot be seen or used does not keep the keyboard") {
+
+    ui::Document doc(400, 300);
+    auto& frame = box(doc.root(), "");
+    const auto field = std::make_shared<ui::TextField>("");
+    int begun = 0, ended = 0;
+    frame.onEdit([&] { ++begun; }, [&] { ++ended; });
+    frame.append(field);
+    const auto type = [&] {
+        doc.update(0.f);
+        field->focus();
+        doc.text(U'a');
+        CHECK(doc.wantsKeyboard());
+    };
+
+    type();
+    frame.setVisible(false);
+    doc.update(0.f);
+    CHECK_FALSE(doc.wantsKeyboard());
+    CHECK_FALSE(field->is(ui::Element::Focused));
+    CHECK(begun == 1);
+    CHECK(ended == 1);
+    doc.text(U'b');
+    CHECK(field->text() == "a");
+    frame.setVisible(true);
+
+    type();
+    frame.setStyle("display: none");
+    doc.update(0.f);
+    CHECK_FALSE(doc.wantsKeyboard());
+    frame.setStyle("display:");
+
+    type();
+    field->setDisabled(true);
+    doc.update(0.f);
+    CHECK_FALSE(doc.wantsKeyboard());
+    CHECK(ended == 3);
+    field->setDisabled(false);
+
+    // Out of the tree and in again at once is a move, and it goes on.
+    type();
+    field->remove();
+    frame.append(field);
+    doc.update(0.f);
+    CHECK(doc.focused() == field.get());
+    CHECK(field->is(ui::Element::Focused));
+    doc.text(U'c');
+    CHECK(field->text().ends_with("ac"));
+    field->remove();
+    doc.update(0.f);
+    CHECK(doc.focused() == nullptr);
+    CHECK_FALSE(field->is(ui::Element::Focused));
+}
+
+TEST_CASE("a menu or a dialog that was taken out is not open") {
+
+    ui::Document doc(400, 300);
+    auto& select = doc.add<ui::Select>(std::vector<std::string>{"A", "B"});
+    doc.update(0.f);
+    click(doc, select.bounds().center());
+    doc.update(0.f);
+    REQUIRE(doc.popup());
+    select.setVisible(false);
+    doc.update(0.f);
+    CHECK_FALSE(doc.popup());
+
+    doc.openMenu([](ui::Menu& m) { m.item("x", [] {}); }, {10, 10});
+    doc.update(0.f);
+    doc.root().clear();
+    doc.update(0.f);
+    CHECK_FALSE(doc.popup());
+    CHECK_FALSE(doc.wantsKeyboard());
+
+    doc.openDialog("One").remove();
+    doc.update(0.f);
+    CHECK(doc.dialog() == nullptr);
+    CHECK(doc.root().children().empty());
+}
+
+TEST_CASE("a menu has its width at the edge of the window as well") {
+
+    ui::Document doc(400, 300);
+    const auto fill = [](ui::Menu& m) { m.item("An item with a long name", [] {}); };
+    doc.openMenu(fill, {20, 20});
+    doc.update(0.f);
+    const float width = doc.popup()->bounds().w;
+    CHECK(doc.popup()->bounds().x == 20.f);
+    doc.openMenu(fill, {380, 20});
+    doc.update(0.f);
+    CHECK(doc.popup()->bounds().w == Approx(width));
+    CHECK(doc.popup()->bounds().right() == Approx(400));
+}
+
+TEST_CASE("another button meanwhile does not take the click") {
+
+    ui::Document doc(400, 300);
+    int clicks = 0;
+    auto& a = doc.add<ui::Button>("A", [&] { ++clicks; });
+    doc.update(0.f);
+    doc.pointerMove(a.bounds().center());
+    doc.pointerDown(0);
+    doc.pointerDown(1);
+    CHECK(doc.pointerUp(0));
+    CHECK(clicks == 1);
+    CHECK_FALSE(a.is(ui::Element::Active));
+    CHECK(doc.pointerUp(1));
+    CHECK(clicks == 1);
+    CHECK_FALSE(doc.holdsPointer());
 }
 
 TEST_CASE("a slider follows the pointer, its variable and the keys") {
@@ -702,6 +1053,27 @@ TEST_CASE("the wheel scrolls what is under it, and the scroll ends at the end") 
 
     doc.pointerMove({50, 200});
     CHECK_FALSE(doc.wheel({0, -1}));
+}
+
+TEST_CASE("the wheel goes on to what is around a list at its end") {
+
+    ui::Document doc(400, 300);
+    auto& page = box(doc.root(), "height: 200px; overflow: auto");
+    auto& list = box(page, "height: 100px; overflow: auto; background: black");
+    box(list, "height: 130px");
+    box(page, "height: 400px");
+    doc.update(0.f);
+    doc.pointerMove({50, 50});
+    const auto turn = [&] {
+        CHECK(doc.wheel({0, -1}));
+        for (int i = 0; i < 100; ++i) doc.update(0.02f);
+    };
+    turn();
+    CHECK(list.scrollOffset() == 30.f);
+    CHECK(page.scrollOffset() == 0.f);
+    turn();
+    CHECK(list.scrollOffset() == 30.f);
+    CHECK(page.scrollOffset() == 48.f);
 }
 
 TEST_CASE("tab walks the controls in order") {
@@ -1168,6 +1540,10 @@ TEST_CASE("the size of an SVG, and files that are none") {
     CHECK(size("<svg/>") == std::pair{1.f, 1.f});
     CHECK(size("nothing of the kind").first == -1.f);
     CHECK(size("").first == -1.f);
+    // What is no number in it is passed over.
+    CHECK(size(R"(<svg viewBox="none" width="-"><rect width="20" height="10"/></svg>)") == std::pair{20.f, 10.f});
+    CHECK(size(R"(<svg viewBox="+0 +0 24 12"/>)") == std::pair{24.f, 12.f});
+    CHECK(size(R"x(<svg viewBox="0 0 2 1"><linearGradient id="a"><stop offset="x" stop-opacity="none"/></linearGradient><rect width="2" height="1" fill="url(#a)"/></svg>)x") == std::pair{2.f, 1.f});
     CHECK_FALSE(ui::Svg::load("no such file.svg"));
 }
 
@@ -1291,6 +1667,30 @@ TEST_CASE("the canvas's listeners hear only what is not the interface's") {
     CHECK(downs == 2);
 }
 
+TEST_CASE("a drag hears of the keys that are held") {
+
+    Window window;
+    ui::Document doc(window);
+    doc.setSize(400, 300);
+    auto& a = box(doc.root(), "height: 100px; background: black");
+    int moved = 0, released = 0;
+    a.on(ui::InputEvent::Type::PointerMove, [&](ui::InputEvent& e) { moved = e.mods; });
+    a.on(ui::InputEvent::Type::PointerUp, [&](ui::InputEvent& e) { released = e.mods; });
+    doc.update(0.f);
+    window.down(50, 15);
+    window.move(60, 15);
+    CHECK(moved == 0);
+    window.press(Key::LEFT_SHIFT);
+    window.move(70, 15);
+    CHECK(moved == ui::InputEvent::Shift);
+    window.release(Key::LEFT_SHIFT);
+    window.press(Key::LEFT_ALT);
+    window.move(80, 15);
+    window.up(80, 15);
+    CHECK(moved == ui::InputEvent::Alt);
+    CHECK(released == ui::InputEvent::Alt);
+}
+
 TEST_CASE("an anchored element stands where the camera sees its point") {
 
     ui::Document doc(400, 200);
@@ -1404,6 +1804,16 @@ TEST_CASE("markup makes the widgets it names") {
     doc.update(0.f);
     CHECK(hud->bounds().w == 200.f);
     CHECK(hud->children().back()->text() == "One\ntwo");
+
+    // The text of a panel stands under its title.
+    doc.load("<panel id='info' title='Info'>Hello</panel><section id='more' title='More'>Hello</section>");
+    for (const char* id : {"info", "more"}) {
+        auto* panel = doc.find<ui::Fields>(id);
+        REQUIRE(panel);
+        REQUIRE(panel->body().children().size() == 1);
+        CHECK(panel->body().children()[0]->text() == "Hello");
+    }
+    CHECK(doc.find("info")->text() == "Info");
 
     // What is broken is read as far as it goes.
     doc.load("<div><span>unclosed");

@@ -79,7 +79,7 @@ namespace threepp::ui {
         PeripheralsEventSource* window_{nullptr};
         Camera* camera_{nullptr};
         std::vector<Object3D*> occluders_;
-        bool pressed_{false};
+        int pressed_{0};// the buttons, a bit each
 
         [[nodiscard]] std::optional<Vector2> meets(const Vector2& position) const;
 

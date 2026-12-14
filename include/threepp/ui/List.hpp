@@ -35,6 +35,8 @@ namespace threepp::ui {
 
         [[nodiscard]] size_t count() const { return count_; }
         virtual void setCount(size_t count);
+        // Takes all rows away.
+        void clear() override;
         void setFill(Fill fill);
         void setRowHeight(float height);
         [[nodiscard]] float rowHeight() const { return rowHeight_; }
@@ -125,7 +127,8 @@ namespace threepp::ui {
         // Opens what it is in and scrolls to it. Returns whether it is there.
         bool reveal(Id id);
 
-        // F2, or rename(): the name becomes a field. `handler` gets what was typed.
+        // F2, or rename(): the name becomes a field. `handler` gets what was typed, at Enter
+        // and when the field is left.
         Tree& onRename(std::function<void(Id, const std::string&)> handler);
         void rename(Id id);
 
@@ -142,6 +145,10 @@ namespace threepp::ui {
         void update(float dt) override;
         Element* dropMark() override;
         [[nodiscard]] bool usesKeys() const override { return true; }
+
+    protected:
+        // Whether it was told something of `id` that holds while that is not shown.
+        [[nodiscard]] bool remembers(Id id) const { return id == selected_ || open_.contains(id); }
 
     private:
         struct Node {
@@ -168,6 +175,7 @@ namespace threepp::ui {
         int levels_{1};
         float indent_{14.f};
         Id selected_{0}, renaming_{0}, pressed_{0};
+        std::optional<std::string> name_;// typed so far for what is being renamed
         bool live_{true}, asked_{false};
         Id over_{0};// held over it while something is dragged
         float overFor_{0.f};
@@ -176,6 +184,7 @@ namespace threepp::ui {
         void list(const std::vector<Id>& ids, int depth);
         void fill(Element& row, const Shown& what);
         void choose(size_t index);
+        void endRename(bool keep, bool byKey = false);
         [[nodiscard]] size_t indexOf(Id id) const;
         [[nodiscard]] Id idAt(const Element* element) const;
         [[nodiscard]] Id idAtPointer() const;

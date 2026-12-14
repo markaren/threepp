@@ -73,6 +73,9 @@ namespace threepp::ui {
         // The width of the left or right side, the height of the bottom one.
         void setSideSize(Side side, float size);
 
+        // Takes all panels away.
+        void clear() override;
+
         void handle(InputEvent& event) override;
         void update(float dt) override;
 
