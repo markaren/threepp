@@ -1637,8 +1637,8 @@ namespace threepp {
 
         // Split-screen: draw the pane region-sized at the origin (the render
         // pass still clears the whole gbuf, so outside the pane reads as sky).
-        // regionRenderExt_ == full render extent when scissorTest is off.
-        const VkExtent2D gbufReg = regionRenderExt_;
+        // region().renderExt == full render extent when scissorTest is off.
+        const VkExtent2D gbufReg = region().renderExt;
         VkViewport viewport{};
         viewport.x = 0.f;
         viewport.y = 0.f;

@@ -32,7 +32,7 @@ namespace threepp::vulkan::impl {
         // record site) — FSR needs near/far/vertical-FOV for depth
         // reconstruction — and the sub-pixel [-0.5,0.5] jitter applied to the
         // projection this frame, sourced from FSR's own sequence so the
-        // dispatch jitterOffset matches: prepOut_.fsrCam* and .fsrJitter*.
+        // dispatch jitterOffset matches: ViewPrepOut::fsrCam* and ::fsrJitter*.
         // Runtime on/off (setFsr), distinct from fsrActive_ (compiled + context
         // created). Default on so a THREEPP_WITH_FSR build uses FSR by default.
         bool   fsrEnabled_ = true;
@@ -50,7 +50,7 @@ namespace threepp::vulkan::impl {
         double dlssPrevTimeSec_ = -1.0;// for DLSS frameTimeDelta (ms)
         // The sub-pixel [-0.5,0.5] jitter applied to the projection this frame
         // (built-in Halton — DLSS's recommended sequence/phase count matches
-        // jitterPhaseCount_'s FSR2-style scaling): prepOut_.dlssJitter*.
+        // jitterPhaseCount_'s FSR2-style scaling): ViewPrepOut::dlssJitter*.
         // Runtime on/off (setDlss), distinct from dlssActive_. Default on so a
         // THREEPP_WITH_DLSS build uses DLSS by default.
         bool   dlssEnabled_ = true;

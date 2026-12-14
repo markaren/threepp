@@ -31,17 +31,6 @@ namespace threepp::vulkan::impl {
         bool scissorTest = false;
         bool autoClear_ = true;// mirrored from Renderer::autoClear each render()
 
-        // Split-screen (Increment 0): the primary deferred-render pane is
-        // clipped to the scissor sub-rect. The deferred pipeline renders the
-        // pane region-sized AT THE IMAGE ORIGIN (gbuf/shade/denoise/bloom);
-        // only the final TAA write is offset to the scissor position. All
-        // default to the full frame, so the single-scene path is
-        // byte-identical when scissorTest is off.
-        VkExtent2D regionRenderExt_{};// render-extent-space pane size
-        VkExtent2D regionSwapExt_{};  // swapchain-space pane size (TAA output)
-        int32_t    regionDstX_ = 0;   // swapchain write offset (image space)
-        int32_t    regionDstY_ = 0;
-
         std::unique_ptr<VulkanContext> ctx;
         // Device memory shared by frame-local scratch images (TransientPool):
         // declared right after ctx so it outlives every pass that binds images

@@ -1393,12 +1393,9 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // then the record tail. It is built in full first and recorded
             // once, so the barriers between views, and between the views and
             // the tail, come from the passes' declarations like every other.
-            // Each view's passes open with a "view" pass that puts back the
-            // CPU state its build left (viewRecordStates_); the build of the
-            // next view has overwritten it by the time anything records.
+            // Each view's passes open with a "view" pass (addViewEnterPass).
             auto& g = frameGraph_;
             g.reset();
-            viewRecordStates_.resize(views_.size());
             // frame.J_record: the primary's build here, plus the recording of
             // every pass below (executeGraph). INCLUSIVE of
             // frame.M3_instExpandRec (the head passes' recording) and of
@@ -1411,11 +1408,10 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 // Detail row: the primary's pass-list build alone (the
                 // recording of every pass is frame.J2_execute below).
                 THREEPP_CPUPROF("frame.J1_graphBuild");
-                addViewEnterPass(g, 0);
+                addViewEnterPass(g, primaryView());
                 waterMirrorSrc_ = &camera;// addWaterMirrorPasses mirrors it
                 addPrimaryViewPasses(g, imageIndex);
                 waterMirrorSrc_ = nullptr;
-                saveViewRecordState(viewRecordStates_[0]);
             }
 
             // Every secondary view, into the same graph and therefore the same
@@ -1445,7 +1441,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // that the books close, not that each is attributable.
             {
                 THREEPP_CPUPROF("frame.4_recordTail");
-                if (anySecondary) addViewEnterPass(g, 0);
+                if (anySecondary) addViewEnterPass(g, primaryView());
                 addPostViewTailPasses(g, imageIndex);
             }
             {
@@ -1453,9 +1449,9 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 THREEPP_CPUPROF("frame.J2_execute");// detail row: the recording alone
                 executeGraph(cmdBuffers[currentFrame], g, "frame");
             }
-            // Leave the primary's state standing for what follows the graph
-            // (the overlay below, HUD render() calls, readbacks).
-            applyViewRecordState(viewRecordStates_[0]);
+            // The primary for what follows the graph (the overlay below, HUD
+            // render() calls, readbacks).
+            enterView(primaryView());
             // The same key again: the registry sums a name across call sites.
             THREEPP_CPUPROF("frame.4_recordTail");
 
@@ -1815,8 +1811,7 @@ void VulkanRenderer::Impl::resolveUpscalers() {
             vkDeviceWaitIdle(ctx->device());
             // The primary's: a reallocation of a secondary view can be what
             // gets here first.
-            ViewContext* const saved = curView_;
-            curView_ = views_[0].get();
+            ViewScope primary(*this, primaryView());
 #if defined(THREEPP_WITH_DLSS)
             if (wantDlss) {
                 // DLSS feature at the display extent. NGX feature creation
@@ -1859,7 +1854,6 @@ void VulkanRenderer::Impl::resolveUpscalers() {
             if (fsrActiveForHdrPlumbing()) rewriteBloomDescriptors();
             if (view().taa_) view().taa_->invalidateHistory();
             markMaterialSamplerDirty();// the jitter gate follows the upscaler in use
-            curView_ = saved;
         }
 
 void VulkanRenderer::Impl::applyDlssRayReconstruction() {
@@ -2102,13 +2096,12 @@ VulkanRenderer::Impl::ViewContext* VulkanRenderer::Impl::findView(uint32_t handl
         }
 
 void VulkanRenderer::Impl::createSecondaryViewResources(ViewContext& v) {
-            // Runs with curView_ pointed at `v`, so every createXxx / rewriteXxx
+            // Runs with `v` as the current view, so every createXxx / rewriteXxx
             // below — all of which were made view-relative in the ViewContext
             // extraction — allocates into this view without knowing it exists.
             // That is the payoff of the extraction: the setup sequence here is
             // the same one the primary runs in the constructor.
-            ViewContext* saved = curView_;
-            curView_ = &v;
+            ViewScope scope(*this, v);
 
             const VkDeviceSize before = vmaAllocatedBytes();
 
@@ -2120,7 +2113,6 @@ void VulkanRenderer::Impl::createSecondaryViewResources(ViewContext& v) {
                 ensureHybridResources();
                 clearGbufImages();
                 v.allocatedBytes = vmaAllocatedBytes() - before;
-                curView_ = saved;
                 return;
             }
 
@@ -2189,7 +2181,6 @@ void VulkanRenderer::Impl::createSecondaryViewResources(ViewContext& v) {
             rewriteDeferredDescriptors();
 
             v.allocatedBytes = vmaAllocatedBytes() - before;
-            curView_ = saved;
         }
 
 void VulkanRenderer::Impl::destroySecondaryViewResources(ViewContext& v) {
@@ -2210,10 +2201,10 @@ void VulkanRenderer::Impl::destroySecondaryViewResources(ViewContext& v) {
             v.shadowMaps_.reset();
             v.bbLayer_.reset();
 
-            ViewContext* saved = curView_;
-            curView_ = &v;
-            destroyRasterGbufImages();
-            curView_ = saved;
+            {
+                ViewScope scope(*this, v);
+                destroyRasterGbufImages();
+            }
 
             for (auto& b : v.cameraUbos)         destroyBuffer(ctx->allocator(), b);
             for (auto& b : v.rasterCameraUbos)   destroyBuffer(ctx->allocator(), b);
@@ -2269,7 +2260,7 @@ void VulkanRenderer::Impl::applyPendingViewChanges() {
             for (auto& v : views_) {
                 if (!v->secondary || !v->splats || !v->bloom_) continue;
                 if (v->splatTarget != vulkan::SplatPass::kNoTarget) continue;
-                curView_ = v.get();
+                ViewScope scope(*this, *v);
                 ensureSplatTarget();
             }
             curView_ = views_[0].get();
@@ -2290,6 +2281,7 @@ uint32_t VulkanRenderer::Impl::addViewImpl(Camera& camera, uint32_t width, uint3
             v->id            = nextViewId_++;
             v->renderExt     = {renderWidth, renderHeight};
             v->outExt        = {width, height};
+            v->region        = {v->renderExt, v->outExt, 0, 0};
             v->camera        = &camera;
             v->cameraUuid    = camera.uuid;
             v->pendingCreate = true;
@@ -2337,8 +2329,7 @@ void VulkanRenderer::Impl::syncSideViewDlss() {
             for (size_t i = 1; i < views_.size(); ++i) {
                 ViewContext& v = *views_[i];
                 if (!v.lensRigFace || v.pendingCreate || v.pendingDestroy || !v.taa_) continue;
-                ViewContext* saved = curView_;
-                curView_ = &v;
+                ViewScope scope(*this, v);
                 auto& s = v.dlss;
                 // Follow the primary: the side views upscale exactly when it does.
                 const bool want = useDlss() && dlss_ && dlssActive_;
@@ -2350,7 +2341,6 @@ void VulkanRenderer::Impl::syncSideViewDlss() {
                         v.taa_->invalidateHistory();
                     }
                     if (ensureRrGuides()) rewriteDeferredDescriptors();// back to 1x1
-                    curView_ = saved;
                     continue;
                 }
                 if (!s.up) s.up = std::make_unique<vulkan::DlssUpscaler>(*ctx, kFramesInFlight);
@@ -2412,7 +2402,6 @@ void VulkanRenderer::Impl::syncSideViewDlss() {
                 } else if (ensureRrGuides()) {
                     rewriteDeferredDescriptors();
                 }
-                curView_ = saved;
             }
 #endif
         }
@@ -2535,61 +2524,30 @@ void VulkanRenderer::Impl::updateLensRig(Camera& camera) {
 
 // ── Multi-view: per-frame recording ─────────────────────────────────────────
 
-void VulkanRenderer::Impl::saveViewRecordState(ViewRecordState& s) {
-            s.view            = curView_;
-            s.regionRenderExt = regionRenderExt_;
-            s.regionSwapExt   = regionSwapExt_;
-            s.regionDstX      = regionDstX_;
-            s.regionDstY      = regionDstY_;
-            s.occlActive      = occlActiveThisFrame_;
-            s.out             = prepOut_;// assign: the particle slots keep their capacity
+void VulkanRenderer::Impl::enterView(ViewContext& v) {
+            curView_ = &v;
+            gpuTimings_->setSuppressed(v.secondary);
         }
 
-void VulkanRenderer::Impl::applyViewRecordState(const ViewRecordState& s) {
-            curView_             = s.view;
-            regionRenderExt_     = s.regionRenderExt;
-            regionSwapExt_       = s.regionSwapExt;
-            regionDstX_          = s.regionDstX;
-            regionDstY_          = s.regionDstY;
-            occlActiveThisFrame_ = s.occlActive;
-            prepOut_             = s.out;
-            // One query pool per frame-in-flight, one slot pair per pass — a
-            // secondary re-running those passes into the same command buffer
-            // would overwrite timestamps the primary already wrote. Record
-            // silently; lastFrameTimings() stays the primary's.
-            gpuTimings_->setSuppressed(s.view && s.view->secondary);
-        }
-
-void VulkanRenderer::Impl::addViewEnterPass(rg::RenderGraph& g, size_t index) {
-            // views_[0] is the primary; the state itself is saved after this
-            // view's passes are built, so it is read only when the pass runs.
+void VulkanRenderer::Impl::addViewEnterPass(rg::RenderGraph& g, ViewContext& v) {
             // The passes from here to the next view pass are tagged with the
             // view's public handle (0 for the primary): FrameTimings::passes
             // reports a row per pass per view under it.
-            g.setGroup(index == 0 ? 0u : views_[index]->id);
-            g.addPass(index == 0 ? "view.primary" : "view.secondary",
-                      [this, index](VkCommandBuffer) { applyViewRecordState(viewRecordStates_[index]); });
+            g.setGroup(v.id);
+            g.addPass(v.waterMirror ? "view.waterMirror" : v.secondary ? "view.secondary" : "view.primary",
+                      [this, &v](VkCommandBuffer) { enterView(v); });
         }
 
 bool VulkanRenderer::Impl::addSecondaryViewPasses(rg::RenderGraph& g) {
             if (views_.size() < 2u) return false;
 
-            // Saved so the build of the tail starts exactly where the primary
-            // left it. The pane region is primary state (split-screen scissor);
-            // a secondary always renders full-frame into its own target.
-            const ViewRecordState& primary = viewRecordStates_[0];
-
-            // The views' prep, when it ran on the pool (startSecondaryViewPrep):
-            // done, and its outputs in view order (joinSecondaryViewPrep).
+            // The views' prep, when it ran on the pool (startSecondaryViewPrep).
             const bool prepped = secondaryPrepStarted_;
             if (prepped) {
                 THREEPP_CPUPROF("frame.J9w_viewPrepJoin");
                 joinSecondaryViewPrep();
             }
 
-            // Silenced for the builds too, as the recording is (see
-            // applyViewRecordState).
-            gpuTimings_->setSuppressed(true);
             bool any = false;
 
             for (size_t i = 1; i < views_.size(); ++i) {
@@ -2599,19 +2557,10 @@ bool VulkanRenderer::Impl::addSecondaryViewPasses(rg::RenderGraph& g) {
                 if (v.pendingCreate || v.pendingDestroy) continue;
                 if (!v.camera || !v.taa_ || !v.deferredShade_) continue;
 
-                curView_ = &v;
+                enterView(v);
                 Camera& cam = *v.camera;
 
-                // Full-frame into this view's own target: no pane offset.
-                regionRenderExt_ = v.renderExt;
-                regionSwapExt_   = v.outExt;
-                regionDstX_      = 0;
-                regionDstY_      = 0;
-
-                if (prepped) {
-                    // What the view's prep left, as it would have stood here.
-                    prepOut_ = v.prepStage;
-                } else {
+                if (!prepped) {
                     // Per-camera CPU work. Everything world-space — the TLAS/BLAS
                     // build, deformers, lights, materials, motion matrices, the
                     // emissive CDF — was already done once for this frame by the
@@ -2637,9 +2586,7 @@ bool VulkanRenderer::Impl::addSecondaryViewPasses(rg::RenderGraph& g) {
                             [&] { prepareShadowMaps(cam); });
                 }
 
-                // This view's passes open with the pass that restores what its
-                // build leaves behind (saved below, once they are all built).
-                addViewEnterPass(g, i);
+                addViewEnterPass(g, v);
                 any = true;
 
                 // G-buffer passes, first in this view's run of passes. The
@@ -2678,12 +2625,11 @@ bool VulkanRenderer::Impl::addSecondaryViewPasses(rg::RenderGraph& g) {
                 // out — it is SHARED state and a secondary resizing it
                 // corrupts the open command buffer.
                 addSecondaryFieldBillboardPasses(g);
-                saveViewRecordState(viewRecordStates_[i]);
             }
 
             // Back to the primary for the tail's build (its recording gets the
             // same from the tail's own "view" pass).
-            applyViewRecordState(primary);
+            enterView(primaryView());
             return any;
         }
 
@@ -2699,9 +2645,8 @@ bool VulkanRenderer::Impl::addSecondaryViewPasses(rg::RenderGraph& g) {
 // draw cache and the shadow static-set generation are taken under their
 // locks, the stable ids are only read (a view that meets an object without
 // one is built again on the frame thread, in view order), the draw
-// statistics are counted per view, and every output the passes read lands in
-// the view's prepStage, taken in view order with what the serial loop would
-// have inherited from the view before (ViewPrepOut::inheritFrom).
+// statistics are counted per view, and every output the passes read is the
+// view's own (ViewContext::prepOut).
 //
 // Work that creates resources stays on the frame thread: a frame on which a
 // view would create its G-buffer or its shadow maps, or whose cameras share a
@@ -2743,7 +2688,7 @@ bool VulkanRenderer::Impl::startSecondaryViewPrep(Camera& primaryCamera) {
             bool ready = true;
             bool walk  = false;
             for (ViewContext* v : list) {
-                curView_ = v;
+                ViewScope scope(*this, *v);
                 ensureHybridResources();
                 if (shadowMaps && anyMap &&
                     (!v->shadowMaps_ || shadowPipeline_ == VK_NULL_HANDLE || !v->shadowMaps_->ready(currentFrame, sizes)))
@@ -2753,7 +2698,6 @@ bool VulkanRenderer::Impl::startSecondaryViewPrep(Camera& primaryCamera) {
                 v->camera->updateMatrixWorld(true);
                 walk = walk || cullWouldWalk(*v->camera);
             }
-            curView_ = views_[0].get();
             if (!ready) return false;
             if (walk) boxSpansForCull();
 
@@ -2763,7 +2707,6 @@ bool VulkanRenderer::Impl::startSecondaryViewPrep(Camera& primaryCamera) {
                 jobs.emplace_back([this, v] {
                     vulkan::par::ContextScope scope(v);
                     THREEPP_CPUPROF("frame.J9a_viewPrep");
-                    v->prepStage.unwritten();
                     v->prepDrawStats   = {};
                     v->prepIdsReadOnly = true;
                     v->prepIdMiss      = false;
@@ -2788,11 +2731,8 @@ void VulkanRenderer::Impl::joinSecondaryViewPrep() {
             secondaryPrep_.join();
             secondaryPrepStarted_ = false;
             // In view order: a view whose build met an object without a
-            // stable id is built again here, where the id is handed out; then
-            // the fields its prep left unwritten take the values the view
-            // before it left (the primary's for the first), as they would
-            // have in the serial loop, and its draw statistics are counted.
-            const ViewPrepOut* prev = &prepOut_;
+            // stable id is built again here, where the id is handed out, and
+            // its draw statistics are counted.
             for (ViewContext* v : secondaryPrepViews_) {
                 v->prepIdsReadOnly = false;
                 if (v->prepIdMiss) {
@@ -2803,8 +2743,6 @@ void VulkanRenderer::Impl::joinSecondaryViewPrep() {
                     buildIndirectDrawData(currentFrame);
                 }
                 drawStats_ += v->prepDrawStats;
-                v->prepStage.inheritFrom(*prev);
-                prev = &v->prepStage;
             }
         }
 
@@ -3777,16 +3715,8 @@ void VulkanRenderer::Impl::addWaterMirrorPasses(rg::RenderGraph& g) {
                 mc.farPlane  = sp->farPlane;
             }
 
-            // The primary's build state, put back once the mirror's is built.
-            ViewRecordState primaryMid;
-            saveViewRecordState(primaryMid);
-
-            curView_         = mv;
-            regionRenderExt_ = mv->renderExt;
-            regionSwapExt_   = mv->outExt;
-            regionDstX_      = 0;
-            regionDstY_      = 0;
-            mv->orthoFrame_  = false;
+            enterView(*mv);
+            mv->orthoFrame_ = false;
             // The secondary views' serial prep (addSecondaryViewPasses), less
             // the shadow maps: the mirror's hits are lit by the primary's.
             updateCameraUbo(currentFrame, mc);
@@ -3805,14 +3735,12 @@ void VulkanRenderer::Impl::addWaterMirrorPasses(rg::RenderGraph& g) {
             uploadRasterCameraUbo(currentFrame, mc);
             buildIndirectDrawData(currentFrame);
 
-            g.setGroup(mv->id);
-            g.addPass("view.waterMirror", [this](VkCommandBuffer) { applyViewRecordState(waterMirrorRecordState_); });
+            addViewEnterPass(g, *mv);
             addGbufferPasses(g);
-            saveViewRecordState(waterMirrorRecordState_);
-            g.setGroup(0u);
-            g.addPass("view.primary", [this](VkCommandBuffer) { applyViewRecordState(viewRecordStates_[0]); });
 
-            applyViewRecordState(primaryMid);
+            // Back to the primary, whose passes go on.
+            addViewEnterPass(g, primaryView());
+            enterView(primaryView());
         }
 
 }// namespace threepp

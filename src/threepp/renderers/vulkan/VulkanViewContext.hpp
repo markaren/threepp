@@ -131,21 +131,28 @@ namespace threepp::vulkan::impl {
         VkCullModeFlags      cull    = VK_CULL_MODE_BACK_BIT;// from the material's Side
     };
 
+    // The pane a view renders. The deferred pipeline renders it region-sized
+    // AT THE IMAGE ORIGIN (gbuf/shade/denoise/bloom); only the final TAA write
+    // is offset. A secondary's is its whole picture, set with its extents. The
+    // primary's is the whole frame, or the scissor rect in split screen
+    // (Impl::updatePaneRegion, each frame).
+    struct PaneRegion {
+        VkExtent2D renderExt{};// in render pixels
+        VkExtent2D swapExt{};  // in display pixels (the TAA's output)
+        int32_t    dstX = 0;   // where that output is written (image space)
+        int32_t    dstY = 0;
+    };
+
     // What one view's frame prep leaves for that view's passes: the draw
     // groups and particle slots of its indirect build, and what its camera
     // UBO upload stashed for passes that have no camera (DoF, intrinsics,
-    // FSR/DLSS dispatch, the reflection policy). The renderer's own copy
-    // (Impl::prepOut_) is what the passes being built or recorded read; a
-    // view's ViewRecordState carries a copy from its build to its recording.
+    // FSR/DLSS dispatch, the reflection policy). On the view
+    // (ViewContext::prepOut), since every view's passes are built before any
+    // is recorded.
     //
-    // Several fields are written only on some frames (an orthographic
-    // camera leaves tanHalfFovY standing, a frame without FSR the FSR
-    // stash, an empty draw list the groups' cull modes), so one view's prep
-    // inherits them from whatever ran before it: the previous view's. A
-    // prep that runs beside the others (THREEPP_VK_CPU_VIEWS) writes into
-    // its own copy, marked unwritten() first; inheritFrom() then gives the
-    // fields it did not write the previous view's values, in view order,
-    // which is what the serial loop would have left.
+    // Some fields are written only on some frames (an orthographic camera
+    // leaves tanHalfFovY standing, a frame without FSR the FSR stash): they
+    // keep what this view last had there.
     struct ViewPrepOut {
         std::array<DrawGroup, 4>      indirectGroups{};
         uint32_t                      indirectTotalDraws = 0;
@@ -162,46 +169,6 @@ namespace threepp::vulkan::impl {
         // projection matrices, column-major element arrays as threepp keeps them.
         std::array<float, 16> dlssWorldToView{}, dlssViewToClip{};
         float deferredCamRotAngle = 0.f;          // the camera's rotation since last frame
-
-        // A NaN no assignment in the renderer produces, as "not written".
-        static constexpr uint32_t kUnwrittenBits = 0x7FC0BEEFu;
-        static constexpr VkCullModeFlags kUnwrittenCull = VK_CULL_MODE_FLAG_BITS_MAX_ENUM;
-
-        void unwritten() {
-            for (auto& g : indirectGroups) g.cullMode = kUnwrittenCull;
-            float u;
-            std::memcpy(&u, &kUnwrittenBits, sizeof(u));
-            tanHalfFovY = filmHeightM = u;
-            fsrJitterX = fsrJitterY = fsrCamNear = fsrCamFar = fsrCamFovY = u;
-            dlssJitterX = dlssJitterY = u;
-            dlssWorldToView[0] = dlssViewToClip[0] = u;
-        }
-        void inheritFrom(const ViewPrepOut& prev) {
-            for (size_t b = 0; b < indirectGroups.size(); ++b)
-                if (indirectGroups[b].cullMode == kUnwrittenCull) indirectGroups[b].cullMode = prev.indirectGroups[b].cullMode;
-            const auto keep = [](float& mine, float theirs) {
-                uint32_t bits;
-                std::memcpy(&bits, &mine, sizeof(bits));
-                if (bits == kUnwrittenBits) mine = theirs;
-            };
-            keep(tanHalfFovY, prev.tanHalfFovY);
-            keep(filmHeightM, prev.filmHeightM);
-            keep(fsrJitterX, prev.fsrJitterX);
-            keep(fsrJitterY, prev.fsrJitterY);
-            keep(fsrCamNear, prev.fsrCamNear);
-            keep(fsrCamFar, prev.fsrCamFar);
-            keep(fsrCamFovY, prev.fsrCamFovY);
-            keep(dlssJitterX, prev.dlssJitterX);
-            keep(dlssJitterY, prev.dlssJitterY);
-            // A matrix is written whole, so its first element marks it.
-            const auto keepMatrix = [](std::array<float, 16>& mine, const std::array<float, 16>& theirs) {
-                uint32_t bits;
-                std::memcpy(&bits, &mine[0], sizeof(bits));
-                if (bits == kUnwrittenBits) mine = theirs;
-            };
-            keepMatrix(dlssWorldToView, prev.dlssWorldToView);
-            keepMatrix(dlssViewToClip, prev.dlssViewToClip);
-        }
     };
 
     // THREEPP_VK_DRAW_STATS=N: what the frame prep walked, summed over N
@@ -372,6 +339,11 @@ namespace threepp::vulkan::impl {
     // TLAS/BLAS, geometry/material descriptor tables, light UBOs, the env
     // map and its PMREM, probe GI (world-space by construction), and
     // `sampleIndex` (a clock, not a history).
+    //
+    // Whatever follows from the camera belongs here, however briefly it is
+    // needed. All views are built before any is recorded, and switching views
+    // moves one pointer (Impl::enterView): a camera's value kept on Impl would
+    // be the last view's by the time a pass reads it.
     struct ViewContext {
         // Group 0 — identity and geometry of the view itself.
         //
@@ -405,6 +377,7 @@ namespace threepp::vulkan::impl {
         // Native-res by scope fence, so these two are equal.
         VkExtent2D renderExt{};
         VkExtent2D outExt{};
+        PaneRegion region;
         // The camera this view renders. Held as a raw pointer with a uuid
         // alongside, NEVER as a bare pointer used as a cache key — pointers
         // get recycled in this codebase and a recycled Camera* silently
@@ -703,14 +676,14 @@ namespace threepp::vulkan::impl {
 
         // The frame prep's own scratch (ViewPrepScratch).
         ViewPrepScratch prep;
+        // ... and what it leaves for this view's passes.
+        ViewPrepOut prepOut;
         // THREEPP_VK_CPU_VIEWS: this view's prep running beside the others.
-        // Its outputs land in prepStage (Impl::prepOut() hands it out) until
-        // the frame thread takes them in view order; its draw statistics in
-        // prepDrawStats. prepIdsReadOnly: the stable-id table is only read
-        // while views prepare at once, so the ids a new object gets keep the
-        // serial loop's order; a build that met an object without one sets
-        // prepIdMiss and is built again on the frame thread.
-        ViewPrepOut prepStage;
+        // Its draw statistics land in prepDrawStats until the frame thread
+        // counts them in view order. prepIdsReadOnly: the stable-id table is
+        // only read while views prepare at once, so the ids a new object gets
+        // keep the serial loop's order; a build that met an object without one
+        // sets prepIdMiss and is built again on the frame thread.
         DrawStats   prepDrawStats;
         bool        prepIdsReadOnly = false;
         bool        prepIdMiss      = false;
