@@ -22,6 +22,31 @@ namespace threepp {
     class WaterPass {
 
     public:
+        // For a pass that changes what it kept in half floats by a little every
+        // step (a decay, a count-down): rounded toward zero that goes too fast
+        // the shorter the step is, and to the nearest it stops. halfRound goes to
+        // one of the two half floats round x, the nearer the likelier, so it is
+        // right on average and the target has nothing left to round; what a half
+        // float holds stays as it is. Under 2^-4 the step stays what it is there.
+        // half_round.glsl of the Vulkan renderer. KEEP IN SYNC.
+        static constexpr auto halfRoundSource = R"(
+        // Four numbers in [0, 1), the same for the same key (pcg4d, Jarzynski and Olano 2020).
+        vec4 halfRoundNoise( uvec4 v ) {
+            v = v * 1664525u + 1013904223u;
+            v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+            v ^= v >> 16u;
+            v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+            return vec4( v >> 8u ) * ( 1.0 / 16777216.0 );
+        }
+        vec4 halfRound( vec4 x, vec4 noise ) {
+            uvec4 e = max( ( floatBitsToUint( x ) >> 23u ) & 0xffu, uvec4( 123u ) );
+            vec4 unit = uintBitsToFloat( ( e - 10u ) << 23u );
+            vec4 q = x / unit;
+            vec4 k = floor( q );
+            return ( k + vec4( lessThan( noise, q - k ) ) ) * unit;
+        }
+)";
+
         static std::shared_ptr<ShaderMaterial> shader(std::string fragmentShader) {
 
             auto material = ShaderMaterial::create();

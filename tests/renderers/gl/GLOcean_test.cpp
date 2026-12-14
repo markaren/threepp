@@ -5,6 +5,7 @@
 #include "gl_test_helpers.hpp"
 
 #include "threepp/objects/Ocean.hpp"
+#include "threepp/objects/WaterWake.hpp"
 #include "threepp/scenes/Weather.hpp"
 
 #include <catch2/catch_approx.hpp>
@@ -57,6 +58,72 @@ namespace {
         const double mean = sum / static_cast<double>(h.size());
         return 4 * std::sqrt(squares / static_cast<double>(h.size()) - mean * mean);
     }
+
+    // Two patches of water a few seconds after a producer left them: one that
+    // lies still, one that a race stirs. Foam, air, churn and calm, 0 to 1.
+    struct Left {
+
+        static constexpr int side = 64;
+        static constexpr double seconds = 2;
+        std::vector<unsigned char> laid, after;
+
+        [[nodiscard]] static size_t at(int patch, int x, int z, int channel) { return 4 * (z * 2 * side + patch * side + x) + channel; }
+
+        Left(GLRenderer& renderer, int stepsPerSecond) {
+
+            Ocean::Options options;
+            options.windSpeed = 0.2f;
+            auto ocean = Ocean::create(options);
+            ocean->wakeField.resolution = side;
+            ocean->wakeField.patches = 2;
+            ocean->wakePatches[0].size = ocean->wakePatches[1].size = 16;
+            ocean->wakePatches[1].centerX = 100;
+            DisplacedMesh::WakeSource source;
+            source.radius = 1.6f;
+            source.foam = source.aeration = source.lane = 1;
+            for (const float x : {-4.f, 4.f}) {
+                for (const float z : {-4.f, 4.f}) {
+                    source.x0 = source.x1 = x;
+                    source.z0 = source.z1 = z;
+                    ocean->addWakeSource(source);
+                    auto race = source;
+                    race.x0 = race.x1 = x + 100;
+                    race.vx = 0.5f;
+                    race.turbulence = 0.1f;
+                    ocean->addWakeSource(race);
+                }
+            }
+
+            WaterWake wake;
+            UniformMap uniforms;
+            wake.simulate(renderer, *ocean, 10.f, uniforms);
+            laid = read(renderer, uniforms);
+            ocean->clearWakeSources();
+            const int steps = static_cast<int>(seconds * stepsPerSecond);
+            for (int i = 1; i <= steps; ++i) {
+                wake.simulate(renderer, *ocean, 10.f + static_cast<float>(i) / static_cast<float>(stepsPerSecond), uniforms);
+            }
+            after = read(renderer, uniforms);
+        }
+
+        static std::vector<unsigned char> read(GLRenderer& renderer, UniformMap& uniforms) {
+
+            RenderTarget::Options options;
+            options.format = Format::RGBA;
+            options.depthBuffer = false;
+            auto target = RenderTarget::create(2 * side, side, options);
+            auto copy = WaterPass::shader("uniform highp sampler2D field;"
+                                          "void main() { gl_FragColor = texelFetch( field, ivec2( gl_FragCoord.xy ), 0 ); }");
+            copy->uniforms["field"].setValue(uniforms.at("wakeField").value<Texture*>());
+            std::vector<unsigned char> pixels(2 * side * side * 4);
+            WaterPass pass;
+            WaterPass::run(renderer, [&] {
+                pass.draw(renderer, copy, target.get());
+                renderer.readPixels({0, 0}, {2 * side, side}, Format::RGBA, pixels.data());
+            });
+            return pixels;
+        }
+    };
 
 }// namespace
 
@@ -191,5 +258,68 @@ TEST_CASE("an Ocean's whitecaps and a vessel's wash are white on GL") {
             renderer.render(*sea.scene, sea.camera);
         }
         CHECK(white(sea) == 0);
+    }
+}
+
+TEST_CASE("what is left on an Ocean fades and drifts by the clock on GL") {
+
+    // The field is kept in half floats, and a short step changes it by less
+    // than they can tell apart, and moves it by less than a sampler can.
+    GLRenderer renderer(glCanvas());
+    const DisplacedMesh::WakeField lives;
+    const auto faded = [](double level, double life, double thinning) {
+        constexpr int steps = 1000;
+        for (int i = 0; i < steps; ++i) level *= std::exp(-Left::seconds / steps * (thinning + (1 - thinning) * level) / life);
+        return level;
+    };
+
+    double foam60 = 0, air60 = 0, way60 = 0;
+    for (const int rate : {60, 960}) {
+        const Left left(renderer, rate);
+        INFO(rate << " steps a second");
+
+        // On still water each texel goes by its life's formula.
+        double foam = 0, foamWant = 0, air = 0, airWant = 0, calm = 0, calmWant = 0;
+        int n = 0;
+        for (int z = 0; z < Left::side; ++z) {
+            for (int x = 0; x < Left::side; ++x) {
+                const auto was = [&](int c) { return left.laid[Left::at(0, x, z, c)] / 255.0; };
+                if (was(0) < 0.2 || was(3) < 0.1) continue;
+                foam += left.after[Left::at(0, x, z, 0)] / 255.0;
+                foamWant += faded(was(0), lives.foamLife, lives.foamThinning);
+                air += left.after[Left::at(0, x, z, 1)] / 255.0;
+                airWant += faded(was(1), lives.aerationLife, 2);
+                calm += left.after[Left::at(0, x, z, 3)] / 255.0;
+                calmWant += was(3) - Left::seconds / (lives.laneLife / (1 + 0.04 * 0.04));
+                ++n;
+            }
+        }
+        REQUIRE(n > 50);
+        CHECK(foam / foamWant == Catch::Approx(1).margin(0.02));
+        CHECK(air / airWant == Catch::Approx(1).margin(0.02));
+        CHECK(calm / calmWant == Catch::Approx(1).margin(0.02));
+
+        // On stirred water as much is left at any rate, and as far downstream.
+        double sum = 0, bubbles = 0, to = 0, laid = 0, from = 0;
+        for (int z = 0; z < Left::side; ++z) {
+            for (int x = 0; x < Left::side; ++x) {
+                const double now = left.after[Left::at(1, x, z, 0)] / 255.0, then = left.laid[Left::at(1, x, z, 0)] / 255.0;
+                sum += now;
+                to += now * x;
+                laid += then;
+                from += then * x;
+                bubbles += left.after[Left::at(1, x, z, 1)] / 255.0;
+            }
+        }
+        const double way = to / sum - from / laid;
+        if (rate == 60) {
+            foam60 = sum;
+            air60 = bubbles;
+            way60 = way;
+            CHECK(way > 0.5);
+        }
+        CHECK(sum / foam60 == Catch::Approx(1).margin(0.03));
+        CHECK(bubbles / air60 == Catch::Approx(1).margin(0.03));
+        CHECK(way / way60 == Catch::Approx(1).margin(0.05));
     }
 }

@@ -233,7 +233,7 @@ namespace threepp {
                 uniform vec2 wind;
                 uniform float lines;
                 uniform float time;
-)") + coverSource + splineSource + R"(
+)") + coverSource + splineSource + WaterPass::halfRoundSource + R"(
                 const float THRESHOLD = )" + literal(kFoldJacobian) + R"(;
                 const float RAMP = )" + literal(kFoldRamp) + R"(;
                 const float REACH = )" + literal(kShortest) + R"(;
@@ -345,6 +345,7 @@ namespace threepp {
                     float kept = old > 0.0 && lines > 0.0 ? pow( decay, lineFade( q ) ) : decay;
                     float level = max( old * kept, thickest * clamp( fold / RAMP, 0.0, 1.0 ) );
                     if ( level < 1.0 / 1024.0 ) level = 0.0;
+                    level = halfRound( vec4( level ), halfRoundNoise( uvec4( uvec2( gl_FragCoord.xy ), floatBitsToUint( time ), 0u ) ) ).x;
                     gl_FragColor = vec4( level, foamCover( level ), 0.0, 1.0 );
                 })");
         }

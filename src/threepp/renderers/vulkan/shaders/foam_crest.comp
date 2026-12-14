@@ -7,6 +7,7 @@
 
 #include "ocean_cascade.glsl"// cascade-1 domain rotation, sampleBicubicRG, OceanHull, hullLocal
 #include "ocean_foam_cover.glsl"// foamCover
+#include "half_round.glsl"
 
 // Crest foam (DisplacedMesh::Params::crestFoam, water::CrestFoam).
 //
@@ -368,9 +369,13 @@ void main() {
     float f = max(old * decay, deposit);
 #endif
     if (f < 1.0 / 1024.0) f = 0.0;// below anything the shade draws: a clean zero
+    // Rounded to the texture's half floats here, so that it fades by the clock
+    // and not by the number of steps (half_round.glsl).
+    const vec4 noise = halfRoundNoise(uvec4(uvec2(px), floatBitsToUint(pc.time), 0u));
+    f = halfRound(vec4(f), noise).x;
 #ifdef OCEAN_CLIMATE_LEVELS
     vec2 fl = max(old.ba * decay, pc.maxFoam * clamp(lv.yz * pc.invRamp, 0.0, 1.0) * hullFade);
-    fl = mix(fl, vec2(0.0), lessThan(fl, vec2(1.0 / 1024.0)));
+    fl = halfRound(mix(fl, vec2(0.0), lessThan(fl, vec2(1.0 / 1024.0))), noise.yz);
     imageStore(foam, px, vec4(f, foamCover(f), fl));
 #else
     imageStore(foam, px, vec4(f, foamCover(f), 0.0, 0.0));
