@@ -1,10 +1,10 @@
 
 #include "threepp/utils/ZipWriter.hpp"
 
+#include "threepp/utils/ZipCrc.hpp"
 #include "threepp/utils/ZipName.hpp"
 
 #include <algorithm>
-#include <array>
 #include <fstream>
 #include <stdexcept>
 
@@ -50,37 +50,6 @@ namespace {
     std::string named(const std::string& s) {
 
         return "\"" + s + "\"";
-    }
-
-    // CRC-32/ISO-HDLC, the one ZIP uses: reflected input and output, so the
-    // polynomial appears here bit-reversed (0x04C11DB7 -> 0xEDB88320) and the
-    // register shifts right rather than left. The table is built once, on the
-    // first archive written, rather than spelled out as 256 magic constants.
-    const std::array<std::uint32_t, 256>& crcTable() {
-
-        static const std::array<std::uint32_t, 256> table = [] {
-            std::array<std::uint32_t, 256> t{};
-            for (std::uint32_t i = 0; i < 256; ++i) {
-
-                std::uint32_t c = i;
-                for (int k = 0; k < 8; ++k) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-                t[i] = c;
-            }
-            return t;
-        }();
-
-        return table;
-    }
-
-    std::uint32_t crc32(const std::vector<unsigned char>& data) {
-
-        const auto& table = crcTable();
-        std::uint32_t c = 0xFFFFFFFFu;
-        for (const unsigned char byte : data) {
-
-            c = table[(c ^ byte) & 0xFFu] ^ (c >> 8);
-        }
-        return c ^ 0xFFFFFFFFu;
     }
 
     void put16(std::vector<unsigned char>& out, std::uint16_t v) {
@@ -147,14 +116,12 @@ void ZipWriter::add(std::string name, std::vector<unsigned char> data) {
              " bytes; entries of 4 GB or more need ZIP64, which is not supported");
     }
 
-    const auto duplicate = std::find_if(entries_.begin(), entries_.end(),
-                                        [&](const Entry& e) { return e.name == name; });
-    if (duplicate != entries_.end()) {
+    if (!names_.insert(name).second) {
 
         fail(named(name) + " was added twice; entry names must be unique");
     }
 
-    const auto crc = crc32(data);
+    const auto crc = utils::zipCrc(data.data(), data.size());
     entries_.push_back(Entry{std::move(name), std::move(data), crc});
 }
 

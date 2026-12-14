@@ -60,13 +60,20 @@
 #include "threepp/objects/Sprite.hpp"
 #include "threepp/scenes/Scene.hpp"
 #include "threepp/textures/CubeTexture.hpp"
+#include "threepp/textures/DataTexture3D.hpp"
 
 #include "ObjectJsonConstants.hpp"
 #include "threepp/utils/Base64.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
+#include <optional>
+#include <stdexcept>
 #include <string_view>
+#include <type_traits>
 
 using json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -238,18 +245,16 @@ namespace {
     // down - and so did any document referencing an image by path, which is how an environment
     // map is most naturally written.
     //
-    // An explicit `flipY` on the image entry overrides either default — which is
+    // An explicit `flipY` on the image entry overrides either default (and in a
+    // document three.js wrote, the texture's own does) — which is
     // how the archive says which of the two it holds. A member copied out of the
     // texture's source file is an import and takes the path default (true); one
     // the exporter had to re-encode carries flipY: false beside it, because
     // those rows went in verbatim.
-    DocumentImage decodeImage(const json& entry, const json& url, int channels,
+    DocumentImage decodeImage(const json& url, int channels, std::optional<bool> flipOverride,
                               const DocumentSource& source) {
 
         DocumentImage out;
-
-        const bool hasOverride = entry.contains("flipY") && entry["flipY"].is_boolean();
-        const bool override = hasOverride && entry["flipY"].get<bool>();
 
         // Where a single image came from is kept with it, so the next save
         // references the same file or stores the same bytes instead of a PNG
@@ -260,7 +265,7 @@ namespace {
             if (u.rfind("data:", 0) == 0) {
                 auto bytes = utils::decodeDataUri(u);
                 if (!bytes) return;
-                const bool flipY = hasOverride ? override : false;
+                const bool flipY = flipOverride.value_or(false);
                 if (!decodeBytes(out, *bytes, channels, flipY) || !single) return;
                 if (auto extension = extensionOf(*bytes); !extension.empty()) {
                     out.encodedSource = {std::make_shared<const std::vector<unsigned char>>(std::move(*bytes)),
@@ -274,14 +279,14 @@ namespace {
             if (source.archive && source.archive->has(u)) {
                 auto bytes = source.read(u);
                 if (!bytes) return;
-                const bool flipY = hasOverride ? override : true;
+                const bool flipY = flipOverride.value_or(true);
                 if (!decodeBytes(out, *bytes, channels, flipY) || !single) return;
                 out.encodedSource = {std::make_shared<const std::vector<unsigned char>>(std::move(*bytes)),
                                      utils::pathToUtf8(utils::pathFromUtf8(u).extension()), flipY};
                 return;
             }
             const auto path = source.resourcePath / utils::pathFromUtf8(u);
-            if (decodeFile(out, path, channels, hasOverride ? override : true) && single) out.sourceFile = path;
+            if (decodeFile(out, path, channels, flipOverride.value_or(true)) && single) out.sourceFile = path;
         };
 
         if (url.is_array()) {
@@ -294,6 +299,30 @@ namespace {
         }
 
         return out;
+    }
+
+    // The exporter puts this key on every texture. One without it is three.js's,
+    // whose `flipY` asks for the rows to be turned; here the decode does that.
+    bool writtenByThreeJs(const json& texture) {
+
+        return !texture.contains("threeppColorSpace");
+    }
+
+    // The slices of a 3D texture are stored one below the other.
+    bool splitSlices(DocumentImage& image, unsigned int depth) {
+
+        for (auto& i : image.images) {
+            if (i.isFloat() || i.isHalfFloat() || i.compressedFormat || i.height() % depth != 0) return false;
+            i = Image(std::move(i.data()), i.width(), i.height() / depth, depth);
+        }
+        return true;
+    }
+
+    ColorSpace colorSpaceFromName(const std::string& name) {
+
+        if (name == "srgb") return ColorSpace::sRGB;
+        if (name == "srgb-linear") return ColorSpace::Linear;
+        return ColorSpace::NoColorSpace;
     }
 
     // ----------------------------------------------------------- materials
@@ -347,7 +376,7 @@ namespace {
             if (j.contains(key) && j[key].is_boolean()) values[key] = j[key].get<bool>();
         };
         const auto setColor = [&](const char* key) {
-            if (j.contains(key) && j[key].is_number()) values[key] = colorFrom(j[key]);
+            if (j.contains(key) && j[key].is_number()) values[key] = colorFrom(j, key);
         };
         const auto setVector2 = [&](const char* key) {
             if (j.contains(key)) values[key] = vector2From(j[key], {1, 1});
@@ -586,9 +615,28 @@ namespace {
         if (auto* m = dynamic_cast<MaterialWithTranslucency*>(&material)) {
             getFloat("threeppTranslucency", m->translucency);
             if (j.contains("threeppTranslucencyColor") && j["threeppTranslucencyColor"].is_number()) {
-                m->translucencyColor.copy(colorFrom(j["threeppTranslucencyColor"]));
+                m->translucencyColor.copy(colorFrom(j, "threeppTranslucencyColor"));
             }
         }
+        if (auto* m = dynamic_cast<MaterialWithHair*>(&material)) getFloat("threeppHair", m->hair);
+        if (auto* m = dynamic_cast<MaterialWithSkin*>(&material)) {
+            getFloat("threeppSkin", m->skin);
+            getFloat("threeppSkinScatter", m->skinScatter);
+        }
+        if (auto* m = dynamic_cast<MaterialWithPlanarReflection*>(&material)) {
+            getFloat("threeppPlanarReflectionDistortion", m->planarReflectionDistortion);
+        }
+
+        if (j.contains("clippingPlanes") && j["clippingPlanes"].is_array()) {
+            for (const auto& plane : j["clippingPlanes"]) {
+                if (!plane.contains("normal") || plane["normal"].size() < 3) continue;
+                const auto& n = plane["normal"];
+                material.clippingPlanes.emplace_back(Vector3(numberFrom(n[0]), numberFrom(n[1]), numberFrom(n[2])),
+                                                     value(plane, "constant", 0.f));
+            }
+        }
+        material.clipIntersection = value(j, "clipIntersection", material.clipIntersection);
+        material.clipShadows = value(j, "clipShadows", material.clipShadows);
     }
 
     // ---------------------------------------------------------- geometries
@@ -596,7 +644,11 @@ namespace {
     template<class T>
     std::shared_ptr<BufferAttribute> makeAttribute(const json& array, int itemSize, bool normalized) {
 
-        return TypedBufferAttribute<T>::create(array.get<std::vector<T>>(), itemSize, normalized);
+        if constexpr (std::is_same_v<T, float>) {
+            return TypedBufferAttribute<T>::create(floatsFrom(array), itemSize, normalized);
+        } else {
+            return TypedBufferAttribute<T>::create(array.get<std::vector<T>>(), itemSize, normalized);
+        }
     }
 
     // The `url` form: the numbers are in a binary section instead of the JSON.
@@ -624,6 +676,11 @@ namespace {
         const auto type = value<std::string>(j, "type", "Float32Array");
         const int itemSize = value(j, "itemSize", 1);
         const bool normalized = value(j, "normalized", false);
+
+        if (itemSize < 1) {
+            warnings.add("attribute with an item size of " + std::to_string(itemSize) + " - skipped");
+            return nullptr;
+        }
 
         // Only the six types with an exact threepp counterpart can be read
         // straight out of a section; the two that are widened (Float64Array,
@@ -745,20 +802,6 @@ namespace {
 
         auto geometry = BufferGeometry::create();
 
-        // BufferGeometry's index is always uint32 host-side, so a three.js
-        // Uint16Array index widens here (lossless - indices are non-negative).
-        if (data.contains("index")) {
-
-            const auto& index = data["index"];
-            if (index.contains("array")) {
-                geometry->setIndex(index["array"].get<std::vector<unsigned int>>());
-            } else if (index.contains("url")) {
-                if (auto indices = parseBinaryIndex(index, buffers, warnings)) {
-                    geometry->setIndex(std::move(*indices));
-                }
-            }
-        }
-
         if (data.contains("attributes")) {
             for (auto it = data["attributes"].begin(); it != data["attributes"].end(); ++it) {
                 if (auto attribute = parseAttribute(it.value(), buffers, warnings)) {
@@ -767,11 +810,50 @@ namespace {
             }
         }
 
+        // Raycasts and the like read these once per vertex, without asking how
+        // many there are.
+        const auto* position = geometry->getAttribute("position");
+        const int vertices = position ? position->count() : 0;
+        for (const char* name : {"normal", "tangent", "uv", "uv2", "color", "skinIndex", "skinWeight"}) {
+            const auto* attribute = geometry->getAttribute(name);
+            if (!attribute || attribute->count() >= vertices) continue;
+            warnings.add("attribute '" + std::string(name) + "' has " + std::to_string(attribute->count()) +
+                         " items for " + std::to_string(vertices) + " vertices - skipped");
+            geometry->deleteAttribute(name);
+        }
+
+        // BufferGeometry's index is always uint32 host-side, so a three.js
+        // Uint16Array index widens here (lossless - indices are non-negative).
+        if (data.contains("index")) {
+
+            const auto& index = data["index"];
+            std::optional<std::vector<unsigned int>> indices;
+            if (index.contains("array")) {
+                indices = index["array"].get<std::vector<unsigned int>>();
+            } else if (index.contains("url")) {
+                indices = parseBinaryIndex(index, buffers, warnings);
+            }
+            if (indices && position && !indices->empty()) {
+                const auto last = *std::max_element(indices->begin(), indices->end());
+                if (last >= static_cast<unsigned int>(vertices)) {
+                    warnings.add("index names vertex " + std::to_string(last) + " of " + std::to_string(vertices) +
+                                 " - the geometry comes back unindexed");
+                    indices.reset();
+                }
+            }
+            if (indices) geometry->setIndex(std::move(*indices));
+        }
+
         if (data.contains("morphAttributes")) {
             for (auto it = data["morphAttributes"].begin(); it != data["morphAttributes"].end(); ++it) {
                 auto* target = geometry->getOrCreateMorphAttribute(it.key());
                 for (const auto& entry : it.value()) {
                     if (auto attribute = parseAttribute(entry, buffers, warnings)) target->push_back(attribute);
+                }
+                if (std::any_of(target->begin(), target->end(), [&](const auto& a) { return a->count() < vertices; })) {
+                    warnings.add("a morph target of '" + it.key() + "' has too few items for " +
+                                 std::to_string(vertices) + " vertices - skipped");
+                    target->clear();
                 }
             }
             geometry->morphTargetsRelative = value(data, "morphTargetsRelative", false);
@@ -788,77 +870,90 @@ namespace {
             const auto& bs = data["boundingSphere"];
             Vector3 center;
             if (bs.contains("center") && bs["center"].is_array() && bs["center"].size() >= 3) {
-                center.set(bs["center"][0].get<float>(), bs["center"][1].get<float>(), bs["center"][2].get<float>());
+                center.set(numberFrom(bs["center"][0]), numberFrom(bs["center"][1]), numberFrom(bs["center"][2]));
             }
-            geometry->boundingSphere = Sphere(center, value(bs, "radius", 0.f));
+            const float radius = bs.contains("radius") ? numberFrom(bs["radius"]) : 0.f;
+            // One with a NaN is left out, to be computed when it is asked for.
+            if (!std::isnan(center.x + center.y + center.z + radius)) geometry->boundingSphere = Sphere(center, radius);
         }
 
         return geometry;
     }
 
-    std::shared_ptr<BufferGeometry> parseParametricGeometry(const std::string& type, const json& j) {
+    // A count of segments. A negative one, read as unsigned, asks for four
+    // billion.
+    unsigned int countFrom(const json& j, const char* key, unsigned int fallback) {
+
+        const auto n = value<double>(j, key, fallback);
+        if (!(n >= 0 && n <= std::numeric_limits<unsigned int>::max())) {
+            throw std::runtime_error(std::string(key) + " is not a count");
+        }
+        return static_cast<unsigned int>(n);
+    }
+
+    std::shared_ptr<BufferGeometry> parametricGeometry(const std::string& type, const json& j) {
 
         if (type == "BoxGeometry") {
             return BoxGeometry::create(BoxGeometry::Params(
                     value(j, "width", 1.f), value(j, "height", 1.f), value(j, "depth", 1.f),
-                    value(j, "widthSegments", 1u), value(j, "heightSegments", 1u), value(j, "depthSegments", 1u)));
+                    countFrom(j, "widthSegments", 1), countFrom(j, "heightSegments", 1), countFrom(j, "depthSegments", 1)));
         }
         if (type == "SphereGeometry") {
             return SphereGeometry::create(SphereGeometry::Params(
-                    value(j, "radius", 1.f), value(j, "widthSegments", 32u), value(j, "heightSegments", 16u),
+                    value(j, "radius", 1.f), countFrom(j, "widthSegments", 32), countFrom(j, "heightSegments", 16),
                     value(j, "phiStart", 0.f), value(j, "phiLength", math::TWO_PI),
                     value(j, "thetaStart", 0.f), value(j, "thetaLength", math::PI)));
         }
         if (type == "PlaneGeometry") {
             return PlaneGeometry::create(PlaneGeometry::Params(
                     value(j, "width", 1.f), value(j, "height", 1.f),
-                    value(j, "widthSegments", 1u), value(j, "heightSegments", 1u)));
+                    countFrom(j, "widthSegments", 1), countFrom(j, "heightSegments", 1)));
         }
         if (type == "CylinderGeometry") {
             return CylinderGeometry::create(CylinderGeometry::Params(
                     value(j, "radiusTop", 1.f), value(j, "radiusBottom", 1.f), value(j, "height", 1.f),
-                    value(j, "radialSegments", 16u), value(j, "heightSegments", 1u), value(j, "openEnded", false),
+                    countFrom(j, "radialSegments", 16), countFrom(j, "heightSegments", 1), value(j, "openEnded", false),
                     value(j, "thetaStart", 0.f), value(j, "thetaLength", math::TWO_PI)));
         }
         if (type == "ConeGeometry") {
             return ConeGeometry::create(ConeGeometry::Params(
                     value(j, "radius", 1.f), value(j, "height", 1.f),
-                    value(j, "radialSegments", 16u), value(j, "heightSegments", 1u), value(j, "openEnded", false),
+                    countFrom(j, "radialSegments", 16), countFrom(j, "heightSegments", 1), value(j, "openEnded", false),
                     value(j, "thetaStart", 0.f), value(j, "thetaLength", math::TWO_PI)));
         }
         if (type == "CircleGeometry") {
             return CircleGeometry::create(CircleGeometry::Params(
-                    value(j, "radius", 1.f), value(j, "segments", 16u),
+                    value(j, "radius", 1.f), countFrom(j, "segments", 16),
                     value(j, "thetaStart", 0.f), value(j, "thetaLength", math::TWO_PI)));
         }
         if (type == "RingGeometry") {
             return RingGeometry::create(RingGeometry::Params(
                     value(j, "innerRadius", 0.5f), value(j, "outerRadius", 1.f),
-                    value(j, "thetaSegments", 16u), value(j, "phiSegments", 1u),
+                    countFrom(j, "thetaSegments", 16), countFrom(j, "phiSegments", 1),
                     value(j, "thetaStart", 0.f), value(j, "thetaLength", math::TWO_PI)));
         }
         if (type == "TorusGeometry") {
             return TorusGeometry::create(TorusGeometry::Params(
                     value(j, "radius", 1.f), value(j, "tube", 0.4f),
-                    value(j, "radialSegments", 20u), value(j, "tubularSegments", 64u),
+                    countFrom(j, "radialSegments", 20), countFrom(j, "tubularSegments", 64),
                     value(j, "arc", math::TWO_PI)));
         }
         if (type == "TorusKnotGeometry") {
             return TorusKnotGeometry::create(TorusKnotGeometry::Params(
                     value(j, "radius", 1.f), value(j, "tube", 0.4f),
-                    value(j, "tubularSegments", 64u), value(j, "radialSegments", 16u),
-                    value(j, "p", 2u), value(j, "q", 3u)));
+                    countFrom(j, "tubularSegments", 64), countFrom(j, "radialSegments", 16),
+                    countFrom(j, "p", 2), countFrom(j, "q", 3)));
         }
         if (type == "CapsuleGeometry") {
             return CapsuleGeometry::create(CapsuleGeometry::Params(
-                    value(j, "radius", 0.5f), value(j, "length", 1.f),
-                    value(j, "capSegments", 8u), value(j, "radialSegments", 16u)));
+                    value(j, "radius", 0.5f), value(j, "length", value(j, "height", 1.f)),// `height` in later three.js
+                    countFrom(j, "capSegments", 8), countFrom(j, "radialSegments", 16)));
         }
         if (type == "IcosahedronGeometry") {
-            return IcosahedronGeometry::create(value(j, "radius", 1.f), value(j, "detail", 0u));
+            return IcosahedronGeometry::create(value(j, "radius", 1.f), countFrom(j, "detail", 0));
         }
         if (type == "OctahedronGeometry") {
-            return OctahedronGeometry::create(value(j, "radius", 1.f), value(j, "detail", 0u));
+            return OctahedronGeometry::create(value(j, "radius", 1.f), countFrom(j, "detail", 0));
         }
         if (type == "LatheGeometry") {
             std::vector<Vector2> points;
@@ -872,7 +967,7 @@ namespace {
                 }
             }
             return LatheGeometry::create(LatheGeometry::Params(
-                    points, value(j, "segments", 12u),
+                    points, countFrom(j, "segments", 12),
                     value(j, "phiStart", 0.f), value(j, "phiLength", math::TWO_PI)));
         }
 
@@ -885,8 +980,8 @@ namespace {
 
         const auto name = value<std::string>(j, "name", "");
         const auto type = value<std::string>(j, "type", "number");
-        const auto times = j.contains("times") ? j["times"].get<std::vector<float>>() : std::vector<float>{};
-        const auto values = j.contains("values") ? j["values"].get<std::vector<float>>() : std::vector<float>{};
+        const auto times = j.contains("times") ? floatsFrom(j["times"]) : std::vector<float>{};
+        const auto values = j.contains("values") ? floatsFrom(j["values"]) : std::vector<float>{};
 
         std::optional<Interpolation> interpolation;
         if (j.contains("interpolation")) interpolation = interpolationFromJson(j["interpolation"].get<int>());
@@ -921,16 +1016,51 @@ namespace {
 
 namespace threepp::objectjson {
 
-    ImageMap parseImages(const json& j, const DocumentSource& source, Warnings& warnings) {
+    DocumentImage decodeImageBytes(const std::vector<unsigned char>& bytes, int channels, bool flipY) {
+
+        DocumentImage out;
+        decodeBytes(out, bytes, channels, flipY);
+        return out;
+    }
+
+    std::shared_ptr<BufferGeometry> parseParametricGeometry(const std::string& type, const json& j) {
+
+        return parametricGeometry(type, j);
+    }
+
+    ImageMap parseImages(const json& j, const json& textures, const DocumentSource& source, Warnings& warnings) {
 
         ImageMap images;
         if (!j.is_array()) return images;
 
+        std::unordered_map<std::string, bool> flips;
+        if (textures.is_array()) {
+            for (const auto& t : textures) {
+                if (!writtenByThreeJs(t) || !t.contains("image") || !t["image"].is_string()) continue;
+                if (t.contains("flipY") && t["flipY"].is_boolean()) flips[t["image"].get<std::string>()] = t["flipY"].get<bool>();
+            }
+        }
+
         for (const auto& entry : j) {
             if (!entry.contains("uuid") || !entry.contains("url")) continue;
 
-            const auto channels = value(entry, "threeppChannels", 4);
-            auto decoded = decodeImage(entry, entry["url"], channels, source);
+            int channels = value(entry, "threeppChannels", 4);
+            if (channels < 1 || channels > 4) channels = 4;
+
+            std::optional<bool> flipY;
+            if (const auto it = flips.find(entry["uuid"].get<std::string>()); it != flips.end()) flipY = it->second;
+            if (entry.contains("flipY") && entry["flipY"].is_boolean()) flipY = entry["flipY"].get<bool>();
+
+            DocumentImage decoded;
+            try {
+                decoded = decodeImage(entry["url"], channels, flipY, source);
+            } catch (const std::exception& e) {
+                warnings.add("could not decode image '" + entry["uuid"].get<std::string>() + "': " + e.what());
+                continue;
+            }
+            if (const auto depth = value(entry, "threeppDepth", 0u); depth > 0 && !splitSlices(decoded, depth)) {
+                decoded.images.clear();
+            }
 
             if (decoded.images.empty()) {
                 warnings.add("could not decode image '" + entry["uuid"].get<std::string>() + "'");
@@ -959,9 +1089,17 @@ namespace threepp::objectjson {
             std::vector<Image> imageData;
             if (image) imageData = image->images;
 
-            std::shared_ptr<Texture> texture = imageData.size() == 6
-                                                       ? std::static_pointer_cast<Texture>(CubeTexture::create(imageData))
-                                                       : Texture::create(imageData);
+            std::shared_ptr<Texture> texture;
+            if (imageData.size() == 6) {
+                texture = CubeTexture::create(imageData);
+            } else if (!imageData.empty() && imageData.front().depth() > 0) {
+                const auto& volume = imageData.front();
+                auto texture3D = DataTexture3D::create(volume.data(), volume.width(), volume.height(), volume.depth());
+                if (entry.contains("threeppWrapR")) texture3D->wrapR = static_cast<TextureWrapping>(entry["threeppWrapR"].get<int>());
+                texture = texture3D;
+            } else {
+                texture = Texture::create(imageData);
+            }
 
             if (image) {
                 texture->mipmaps() = image->mipmaps;
@@ -978,6 +1116,11 @@ namespace threepp::objectjson {
             if (entry.contains("offset")) texture->offset = vector2From(entry["offset"]);
             if (entry.contains("center")) texture->center = vector2From(entry["center"]);
             texture->rotation = value(entry, "rotation", 0.f);
+            texture->channel = value(entry, "channel", 0);
+            if (entry.contains("threeppMatrix") && entry["threeppMatrix"].size() == 9) {
+                for (size_t i = 0; i < 9; ++i) texture->matrix.elements[i] = numberFrom(entry["threeppMatrix"][i]);
+                texture->matrixAutoUpdate = false;
+            }
 
             if (entry.contains("wrap") && entry["wrap"].is_array() && entry["wrap"].size() >= 2) {
                 texture->wrapS = static_cast<TextureWrapping>(entry["wrap"][0].get<int>());
@@ -985,6 +1128,7 @@ namespace threepp::objectjson {
             }
 
             if (entry.contains("format")) texture->format = formatFromJson(entry["format"].get<int>());
+            if (const auto name = value<std::string>(entry, "internalFormat", ""); !name.empty()) texture->internalFormat = name;
             if (entry.contains("type")) texture->type = static_cast<Type>(entry["type"].get<int>());
             // The pixels decide between 8 bits and float: a document can tag a
             // float texture whose image it holds only as an 8-bit PNG, and an
@@ -1013,6 +1157,8 @@ namespace threepp::objectjson {
                 texture->colorSpace = static_cast<ColorSpace>(entry["threeppColorSpace"].get<int>());
             } else if (entry.contains("encoding")) {
                 texture->colorSpace = colorSpaceFromJsonEncoding(entry["encoding"].get<int>());
+            } else if (entry.contains("colorSpace") && entry["colorSpace"].is_string()) {
+                texture->colorSpace = colorSpaceFromName(entry["colorSpace"].get<std::string>());
             }
 
             if (entry.contains("minFilter")) texture->minFilter = static_cast<Filter>(entry["minFilter"].get<int>());
@@ -1021,8 +1167,8 @@ namespace threepp::objectjson {
 
             texture->unpackAlignment = value(entry, "unpackAlignment", 4);
             texture->generateMipmaps = value(entry, "generateMipmaps", true);
-            // Not three.js's `flipY` beside it, which is always false; see writeTexture.
-            texture->flipY = value(entry, "threeppFlipY", true);
+            // Beside "threeppFlipY" three.js's `flipY` is always false; see writeTexture.
+            texture->flipY = value(entry, "threeppFlipY", writtenByThreeJs(entry) ? value(entry, "flipY", true) : true);
 
             texture->needsUpdate();
 
@@ -1082,6 +1228,11 @@ namespace threepp::objectjson {
 
             std::shared_ptr<BufferGeometry> geometry;
 
+            if (type == "LatheGeometry" && (!entry.contains("points") || entry["points"].empty())) {
+                warnings.add("LatheGeometry '" + entry["uuid"].get<std::string>() + "' has no points - skipped");
+                continue;
+            }
+
             if (type == "BufferGeometry" || type == "InstancedBufferGeometry") {
                 if (entry.contains("data")) {
                     geometry = parseDataGeometry(entry["data"], buffers, warnings);
@@ -1089,7 +1240,12 @@ namespace threepp::objectjson {
                     geometry = BufferGeometry::create();
                 }
             } else {
-                geometry = parseParametricGeometry(type, entry);
+                try {
+                    geometry = parametricGeometry(type, entry);
+                } catch (const std::exception& e) {
+                    warnings.add("geometry '" + entry["uuid"].get<std::string>() + "' could not be built: " + e.what());
+                    continue;
+                }
                 if (!geometry && entry.contains("data")) {
                     geometry = parseDataGeometry(entry["data"], buffers, warnings);
                 }
@@ -1101,6 +1257,9 @@ namespace threepp::objectjson {
 
             geometry->uuid = entry["uuid"].get<std::string>();
             geometry->name = value<std::string>(entry, "name", "");
+            if (entry.contains("threeppDrawRange") && entry["threeppDrawRange"].size() >= 2) {
+                geometry->setDrawRange(entry["threeppDrawRange"][0].get<int>(), entry["threeppDrawRange"][1].get<int>());
+            }
 
             geometries[geometry->uuid] = geometry;
         }

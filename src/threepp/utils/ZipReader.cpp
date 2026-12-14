@@ -1,6 +1,7 @@
 
 #include "threepp/utils/ZipReader.hpp"
 
+#include "threepp/utils/ZipCrc.hpp"
 #include "threepp/utils/ZipName.hpp"
 
 #include <algorithm>
@@ -281,6 +282,7 @@ void ZipReader::parse() {
 
         const std::uint16_t flags = rd16(c + 8);
         const std::uint16_t method = rd16(c + 10);
+        const std::uint32_t crc = rd32(c + 16);
         const std::uint32_t compSize = rd32(c + 20);
         const std::uint32_t uncompSize = rd32(c + 24);
         const std::uint16_t nameLen = rd16(c + 28);
@@ -370,7 +372,7 @@ void ZipReader::parse() {
                  " bytes at offset " + std::to_string(dataOffset) + ", file is " + std::to_string(size) + " bytes)");
         }
 
-        const auto inserted = entries_.emplace(name, Entry{dataOffset, uncompSize});
+        const auto inserted = entries_.emplace(name, Entry{dataOffset, uncompSize, crc});
         if (inserted.second) {
 
             names_.push_back(name);
@@ -379,7 +381,7 @@ void ZipReader::parse() {
 
             // A repeated name is legal — appending to an archive can leave the
             // superseded record in place — and the later one is the live one.
-            inserted.first->second = Entry{dataOffset, uncompSize};
+            inserted.first->second = Entry{dataOffset, uncompSize, crc};
         }
     }
 }
@@ -403,6 +405,12 @@ std::vector<unsigned char> ZipReader::read(const std::string& name) const {
     const auto offset = static_cast<size_t>(it->second.offset);
     const auto length = static_cast<size_t>(it->second.size);
     const unsigned char* const first = bytes_.data() + offset;
+
+    if (const auto crc = it->second.crc; crc != 0 && utils::zipCrc(first, length) != crc) {
+
+        fail(quoted(name) + " is damaged: its " + std::to_string(length) + " bytes do not have the checksum " +
+             hex32(crc) + " the archive gives for them");
+    }
     return std::vector<unsigned char>(first, first + length);
 }
 

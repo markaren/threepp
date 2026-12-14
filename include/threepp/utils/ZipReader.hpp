@@ -36,8 +36,9 @@
 // entry count), a spanned archive, and any record or payload that runs past the
 // end of the file. It is pointed at arbitrary user files, so every offset is
 // bounds-checked in 64-bit arithmetic against the real file size before it is
-// used to index; a truncated or malformed archive throws, it never returns the
-// wrong bytes.
+// used to index, and an entry's bytes are held against the checksum the central
+// directory gives for them; a truncated or malformed archive throws, it never
+// returns the wrong bytes.
 
 #ifndef THREEPP_ZIPREADER_HPP
 #define THREEPP_ZIPREADER_HPP
@@ -69,8 +70,9 @@ namespace threepp {
         //
         // Throws std::runtime_error, with the offending entry and value in the
         // message, on anything it cannot represent. Validation is done here for
-        // every entry rather than lazily at read() time, so has() never promises
-        // bytes that a later read() would refuse to deliver.
+        // every entry rather than lazily at read() time, so the only thing read()
+        // can still refuse of an entry has() promises is its bytes, when they
+        // have been damaged.
         explicit ZipReader(const std::filesystem::path& path);
 
         // Lookup names are normalised: backslashes become forward slashes and a
@@ -80,7 +82,8 @@ namespace threepp {
 
         // The entry's uncompressed bytes, sized from the central directory.
         // Throws if there is no such entry — a caller that is unsure should ask
-        // has() first.
+        // has() first — and if the bytes do not have the entry's checksum. (One
+        // of 0 is taken as a writer that left it out.)
         [[nodiscard]] std::vector<unsigned char> read(const std::string& name) const;
 
         // Every entry, normalised, in central directory order. Directory
@@ -91,6 +94,7 @@ namespace threepp {
         struct Entry {
             std::uint64_t offset{};
             std::uint64_t size{};
+            std::uint32_t crc{};
         };
 
         // Walks the central directory of the already-loaded bytes_. Separate

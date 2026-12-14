@@ -127,8 +127,13 @@ namespace threepp::objectjson {
             const auto it = sections_.find(url);
             if (it != sections_.end()) return it->second ? &*it->second : nullptr;
 
-            auto bytes = source_.read(url);
-            if (!bytes) warnings.add("cannot read binary section '" + url + "'");
+            std::optional<std::vector<unsigned char>> bytes;
+            try {
+                bytes = source_.read(url);
+                if (!bytes) warnings.add("cannot read binary section '" + url + "'");
+            } catch (const std::exception& e) {
+                warnings.add("cannot read binary section '" + url + "': " + e.what());
+            }
 
             const auto inserted = sections_.emplace(url, std::move(bytes)).first;
             return inserted->second ? &*inserted->second : nullptr;
@@ -139,25 +144,42 @@ namespace threepp::objectjson {
         std::unordered_map<std::string, std::optional<std::vector<unsigned char>>> sections_;
     };
 
+    // A number inside an array. JSON has no NaN; one is written as null.
+    inline float numberFrom(const nlohmann::json& j) {
+
+        return j.is_null() ? std::numeric_limits<float>::quiet_NaN() : j.get<float>();
+    }
+
+    inline std::vector<float> floatsFrom(const nlohmann::json& j) {
+
+        std::vector<float> out;
+        out.reserve(j.size());
+        for (const auto& v : j) out.push_back(numberFrom(v));
+        return out;
+    }
+
     inline Matrix4 matrixFrom(const nlohmann::json& j) {
 
         Matrix4 m;
         if (j.is_array() && j.size() == 16) {
-            for (size_t i = 0; i < 16; ++i) m.elements[i] = j[i].get<float>();
+            for (size_t i = 0; i < 16; ++i) m.elements[i] = numberFrom(j[i]);
         }
         return m;
     }
 
     inline Vector2 vector2From(const nlohmann::json& j, const Vector2& fallback = {}) {
 
-        if (j.is_array() && j.size() >= 2) return {j[0].get<float>(), j[1].get<float>()};
+        if (j.is_array() && j.size() >= 2) return {numberFrom(j[0]), numberFrom(j[1])};
         return fallback;
     }
 
-    inline Color colorFrom(const nlohmann::json& j) {
+    // The colour `key` of an entry: a hex, and for one brighter than a hex can
+    // hold the factor beside it (see writeColor in ObjectExporter).
+    inline Color colorFrom(const nlohmann::json& j, const char* key) {
 
         Color c;
-        c.setHex(j.get<unsigned int>());
+        c.setHex(value(j, key, 0xffffffu));
+        if (j.contains("threeppColorScale")) c.multiplyScalar(value(j["threeppColorScale"], key, 1.f));
         return c;
     }
 
@@ -200,7 +222,10 @@ namespace threepp::objectjson {
     //
     // Defined in ObjectLoaderResources.cpp.
 
-    ImageMap parseImages(const nlohmann::json& j, const DocumentSource& source, Warnings& warnings);
+    // `textures` is the document's texture list: it says which images a three.js
+    // document wants turned.
+    ImageMap parseImages(const nlohmann::json& j, const nlohmann::json& textures,
+                         const DocumentSource& source, Warnings& warnings);
 
     TextureMap parseTextures(const nlohmann::json& j, const ImageMap& images);
 
@@ -209,6 +234,12 @@ namespace threepp::objectjson {
     GeometryMap parseGeometries(const nlohmann::json& j, BufferCache& buffers, Warnings& warnings);
 
     AnimationMap parseAnimations(const nlohmann::json& j, Warnings& warnings);
+
+    // An encoded image as the loader decodes one; no images when it cannot.
+    DocumentImage decodeImageBytes(const std::vector<unsigned char>& bytes, int channels, bool flipY);
+
+    // Null for a type that has no parametric form.
+    std::shared_ptr<BufferGeometry> parseParametricGeometry(const std::string& type, const nlohmann::json& j);
 
 }// namespace threepp::objectjson
 

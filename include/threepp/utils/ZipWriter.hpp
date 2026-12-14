@@ -40,6 +40,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -83,6 +84,7 @@ namespace threepp {
         };
 
         std::vector<Entry> entries_;
+        std::unordered_set<std::string> names_;
     };
 
 }// namespace threepp

@@ -30,10 +30,10 @@ std::shared_ptr<Group> ModelLoader::load(const std::filesystem::path& path) {
         return nullptr;
     }
 
-    if (ext == ".json") {
-        // A three.js "Object" JSON document - which is to say, a scene the
-        // threepp EDITOR saved. The one format this dispatch produced itself
-        // was the one it could not read back: every interchange format above
+    if (ext == ".json" || ext == ".tpz") {
+        // A three.js "Object" JSON document, alone or in its archive - which is
+        // to say, a scene the threepp EDITOR saved. The one format this
+        // dispatch produced itself was the one it could not read back: every interchange format above
         // and below routed, and File > Save's own output fell through to
         // "unsupported extension".
         //
