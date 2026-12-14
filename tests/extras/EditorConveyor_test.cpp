@@ -8,6 +8,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "threepp/core/BufferGeometry.hpp"
+#include "threepp/extras/conveyor/ConveyorGeometry.hpp"
 #include "threepp/extras/conveyor/ConveyorPhysics.hpp"
 #include "threepp/extras/editor/ConveyorConfig.hpp"
 #include "threepp/extras/editor/ConveyorPlaySession.hpp"
@@ -15,11 +17,13 @@
 #include "threepp/extras/editor/PhysicsPlaySession.hpp"
 #include "threepp/extras/editor/SceneDocument.hpp"
 
+#include "threepp/math/MathUtils.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/scenes/Scene.hpp"
 
 #include <PxPhysicsAPI.h>
 
+#include <cmath>
 #include <vector>
 
 using namespace threepp;
@@ -78,6 +82,45 @@ namespace {
 
 }// namespace
 
+
+TEST_CASE("a station on a climb is arc length, so a wall runs to the point it was set to") {
+
+    const float climb = 10.f * std::sin(math::PI / 6.f), run = 10.f * std::cos(math::PI / 6.f);
+    const std::vector<Vector3> belt{{0, 0, 0}, {run, climb, 0}};
+
+    CHECK(conveyor::projectOntoPath(belt.back(), belt).station == Catch::Approx(10.f));
+    const auto back = conveyor::projectOntoPath(conveyor::pointOnPath(belt, 5.f, 0.2f), belt);
+    CHECK(back.station == Catch::Approx(5.f));
+    CHECK(back.offset == Catch::Approx(0.2f));
+    CHECK(conveyor::followWall(belt, belt).back().distanceTo(belt.back()) < 1e-3f);
+}
+
+TEST_CASE("a belt keeps its width through a sharp corner, whatever the lengths of the legs") {
+
+    const std::vector<Vector3> belt{{0, 0, 0}, {10, 0, 0}, {10, 0, 1}};
+    const auto geometry = conveyor::ribbonGeometry(belt, 0.6f);
+    const auto& p = geometry->getAttribute<float>("position")->array();
+    // the cross-section at the corner, measured across each of the two legs
+    CHECK(std::abs(p[9] - p[6]) == Catch::Approx(0.6f));
+    CHECK(std::abs(p[11] - p[8]) == Catch::Approx(0.6f));
+}
+
+TEST_CASE("a rail is closed, its end caps facing out") {
+
+    conveyor::FrameProfile profile;
+    const auto rail = conveyor::railGeometry({{0, 1, 0}, {5, 1, 0}}, 0.6f, 1, profile);
+    const auto& p = rail->getAttribute<float>("position")->array();
+    const auto& index = rail->getIndex()->array();
+    const auto corner = [&](std::size_t i) {
+        const std::size_t v = index[i] * 3;
+        return Vector3(p[v], p[v + 1], p[v + 2]);
+    };
+    float volume = 0.f;// of the solid the triangles enclose: less if one faces in
+    for (std::size_t i = 0; i < index.size(); i += 3) {
+        volume += corner(i).dot(corner(i + 1).cross(corner(i + 2))) / 6.f;
+    }
+    CHECK(volume == Catch::Approx(5.f * profile.railHeight * profile.railThickness).epsilon(0.001));
+}
 
 TEST_CASE("a saved conveyor rebuilds belt physics that conveys, without the editor") {
 

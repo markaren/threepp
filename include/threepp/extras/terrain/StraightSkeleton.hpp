@@ -131,7 +131,9 @@ namespace threepp::terrain {
 
     // Drop vertices that sit within `collinearTol` of the line through their
     // neighbours and merge vertices closer than `minEdge`. OSM footprints carry
-    // both in quantity and both wreck a straight-skeleton event queue.
+    // both in quantity and both wreck a straight-skeleton event queue. On a curve
+    // (a tower, a round bay) every vertex is that close to its neighbours; when
+    // dropping them would move the area by more than 5 % they all stay.
     inline std::vector<Vector2> simplifyRing(const std::vector<Vector2>& in,
                                              float collinearTol = 0.25f, float minEdge = 0.5f) {
         std::vector<Vector2> r = in;
@@ -162,6 +164,7 @@ namespace threepp::terrain {
             if (r.size() > 3) {
                 std::vector<Vector2> out2;
                 out2.reserve(r.size());
+                bool dropped = false;
                 const size_t n = r.size();
                 for (size_t i = 0; i < n; ++i) {
                     const Vector2& a = r[(i + n - 1) % n];
@@ -172,13 +175,17 @@ namespace threepp::terrain {
                     if (l > 1e-4f && out2.size() + (n - i - 1) >= 3) {
                         const Vector2 ab(b.x - a.x, b.y - a.y);
                         if (std::abs(detail::ssCross(ac, ab)) / l < collinearTol) {
-                            changed = true;
+                            dropped = true;
                             continue;
                         }
                     }
                     out2.push_back(b);
                 }
-                if (out2.size() >= 3) r = out2;
+                const float area = detail::ssRingArea(r);
+                if (out2.size() >= 3 && std::abs(detail::ssRingArea(out2) - area) <= 0.05f * std::abs(area)) {
+                    r = out2;
+                    changed = changed || dropped;
+                }
             }
             if (!changed) break;
         }

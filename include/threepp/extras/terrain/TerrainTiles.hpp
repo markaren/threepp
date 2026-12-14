@@ -177,7 +177,9 @@ namespace threepp::terrain {
         float centerX = 0.f, centerZ = 0.f;
         int rootGrid = 4;  // rootGrid × rootGrid top-level tiles
         int maxDepth = 4;  // leaf tile = worldSize/rootGrid/2^maxDepth wide
-        int tileRes = 64;  // quads per tile side (verts = tileRes+1 squared)
+        // Quads per tile side (verts = tileRes+1 squared). An odd number is
+        // rounded up: a border meets a coarser tile at every second vertex.
+        int tileRes = 64;
 
         // LOD control: split when camera distance < splitFactor·tileSize,
         // merge back when distance > mergeFactor·tileSize. Keep a dead band
@@ -271,6 +273,7 @@ namespace threepp::terrain {
         explicit TileTerrain(TerrainProvider provider, TileTerrainOptions options = {})
             : provider_(std::move(provider)), o_(options) {
 
+            o_.tileRes += o_.tileRes & 1;
             buildSharedTopology();// index + uv identical for every tile at this res
 
             const float rootSize = o_.worldSize / static_cast<float>(o_.rootGrid);
@@ -359,7 +362,7 @@ namespace threepp::terrain {
             std::vector<unsigned char> wsNormal;// RGBA world-space normal map; empty = no albedo provider
             int albedoDim = 0;
             float minH = 0.f, maxH = 0.f;// tile height range (lattice extremes)
-            float meshErr = 0.f;         // max |lattice − mesh bilerp| (error-scaled LOD)
+            float meshErr = 1e30f;       // max |lattice − mesh bilerp| (error-scaled LOD); 1e30 = not measured (one texel per quad)
         };
 
         // Node states (encoded by mesh/kid presence):

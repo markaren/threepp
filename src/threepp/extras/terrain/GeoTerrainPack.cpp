@@ -4,6 +4,8 @@
 
 #include "threepp/extras/terrain/GeoTerrainPack.hpp"
 
+#include "threepp/utils/Log.hpp"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -17,6 +19,8 @@
 namespace threepp::terrain {
 
     namespace {
+
+        constinit log::Category kLog{"extras.terrain"};
 
         std::string readTextFile(const std::filesystem::path& p) {
             std::ifstream f(p, std::ios::binary);
@@ -32,6 +36,19 @@ namespace threepp::terrain {
             if (j.is_discarded())
                 throw std::runtime_error("GeoTerrainPack: malformed JSON in " + p.string());
             return j;
+        }
+
+        // The producer may emit an id (or typeVeg) as either a string or a number,
+        // e.g. an NVDB id as an integer.
+        std::string textAt(const nlohmann::json& object, const char* key) {
+            const auto it = object.find(key);
+            if (it == object.end()) return {};
+            const nlohmann::json& v = *it;
+            if (v.is_string()) return v.get<std::string>();
+            if (v.is_number_integer()) return std::to_string(v.get<long long>());
+            if (v.is_number_unsigned()) return std::to_string(v.get<unsigned long long>());
+            if (v.is_number_float()) return std::to_string(v.get<double>());
+            return {};
         }
 
     }// namespace
@@ -120,7 +137,7 @@ namespace threepp::terrain {
         return HeightGrid(std::move(acc), fd, world);
     }
 
-    GeoTerrainPack GeoTerrainPack::load(const std::string& path) {
+    GeoTerrainPack GeoTerrainPack::load(const std::string& path) try {
         namespace fs = std::filesystem;
         const fs::path packDir(path);
         if (!fs::is_directory(packDir))
@@ -191,7 +208,10 @@ namespace threepp::terrain {
             const std::uint64_t expectC =
                     static_cast<std::uint64_t>(r.dim) * static_cast<std::uint64_t>(r.dim);
             std::error_code ecc;
-            if (fs::exists(canopyPath) && fs::file_size(canopyPath, ecc) == expectC && !ecc) {
+            if (fs::exists(canopyPath) && (fs::file_size(canopyPath, ecc) != expectC || ecc)) {
+                THREEPP_LOG(kLog, Warn) << "GeoTerrainPack: " << canopyPath.string() << " is not dim*dim = " << expectC
+                                        << " bytes; the pack loads without a canopy";
+            } else if (fs::exists(canopyPath)) {
                 std::vector<unsigned char> raw(static_cast<size_t>(expectC));
                 std::ifstream cf(canopyPath, std::ios::binary);
                 if (cf) {
@@ -216,22 +236,12 @@ namespace threepp::terrain {
             const nlohmann::json roadDoc = parseJsonFile(roadsPath);
             const auto itRoads = roadDoc.find("roads");
             if (itRoads != roadDoc.end() && itRoads->is_array()) {
-                // The producer may emit id / typeVeg as either a string or a
-                // number (e.g. NVDB id as an integer, typeVeg as a label), so
-                // coerce both to string rather than assuming a JSON type.
-                const auto toStr = [](const nlohmann::json& v) -> std::string {
-                    if (v.is_string()) return v.get<std::string>();
-                    if (v.is_number_integer()) return std::to_string(v.get<long long>());
-                    if (v.is_number_unsigned()) return std::to_string(v.get<unsigned long long>());
-                    if (v.is_number_float()) return std::to_string(v.get<double>());
-                    return {};
-                };
                 for (const auto& rd : *itRoads) {
                     if (!rd.is_object()) continue;
                     GeoRoad road;
-                    if (auto it = rd.find("id"); it != rd.end()) road.id = toStr(*it);
+                    road.id = textAt(rd, "id");
                     road.category = rd.value("category", std::string{});
-                    if (auto it = rd.find("typeVeg"); it != rd.end()) road.typeVeg = toStr(*it);
+                    road.typeVeg = textAt(rd, "typeVeg");
                     road.width = rd.value("width", 6.f);
 
                     const auto itPts = rd.find("points");
@@ -267,7 +277,7 @@ namespace threepp::terrain {
                 for (const auto& bd : *itBlds) {
                     if (!bd.is_object()) continue;
                     GeoBuilding b;
-                    b.id = bd.value("id", std::string{});
+                    b.id = textAt(bd, "id");
                     b.type = bd.value("type", std::string{});
                     b.height = bd.value("height", 6.f);
                     b.groundMin = bd.value("groundMin", 0.f);
@@ -294,7 +304,7 @@ namespace threepp::terrain {
                             if (len > 1e-6f) rf.axis.set(ax / len, az / len);
                         }
                         if (!rf.kind.empty()) {
-                            rf.eave = std::clamp(rf.eave, 0.f, rf.ridge);
+                            rf.eave = std::clamp(rf.eave, 0.f, std::max(rf.ridge, 0.f));
                             b.roof = rf;
                         }
                     }
@@ -332,12 +342,13 @@ namespace threepp::terrain {
                     }
                     return ring;
                 };
+                // A field of the wrong type anywhere in an entry ends that entry only.
                 if (auto it = luDoc.find("polygons"); it != luDoc.end() && it->is_array()) {
-                    for (const auto& e : *it) {
+                    for (const auto& e : *it) try {
                         if (!e.is_object()) continue;
                         GeoLandUse::Polygon poly;
                         poly.cls = e.value("class", std::string{});
-                        poly.id = e.value("id", std::string{});
+                        poly.id = textAt(e, "id");
                         const auto itOuter = e.find("outer");
                         if (poly.cls.empty() || itOuter == e.end() || !itOuter->is_array()) continue;
                         poly.outer = parseRing(*itOuter);
@@ -350,36 +361,44 @@ namespace threepp::terrain {
                             }
                         }
                         pack.landuse.polygons.push_back(std::move(poly));
+                    } catch (const nlohmann::json::exception&) {
+                        continue;
                     }
                 }
                 if (auto it = luDoc.find("lines"); it != luDoc.end() && it->is_array()) {
-                    for (const auto& e : *it) {
+                    for (const auto& e : *it) try {
                         if (!e.is_object()) continue;
                         GeoLandUse::Line line;
                         line.cls = e.value("class", std::string{});
-                        line.id = e.value("id", std::string{});
+                        line.id = textAt(e, "id");
                         line.width = e.value("width", 2.f);
                         const auto itPts = e.find("points");
                         if (line.cls.empty() || itPts == e.end() || !itPts->is_array()) continue;
                         line.points = parseRing(*itPts);
                         if (line.points.size() < 2) continue;
                         pack.landuse.lines.push_back(std::move(line));
+                    } catch (const nlohmann::json::exception&) {
+                        continue;
                     }
                 }
                 if (auto it = luDoc.find("points"); it != luDoc.end() && it->is_array()) {
-                    for (const auto& e : *it) {
+                    for (const auto& e : *it) try {
                         if (!e.is_object()) continue;
                         GeoLandUse::Point pt;
                         pt.cls = e.value("class", std::string{});
                         if (pt.cls.empty()) continue;
                         pt.pos.set(e.value("x", 0.f), e.value("z", 0.f));
                         pack.landuse.points.push_back(std::move(pt));
+                    } catch (const nlohmann::json::exception&) {
+                        continue;
                     }
                 }
             }
         }
 
         return pack;
+    } catch (const nlohmann::json::exception& e) {
+        throw std::runtime_error("GeoTerrainPack: a field of the wrong type in " + path + ": " + e.what());
     }
 
 }// namespace threepp::terrain

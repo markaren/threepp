@@ -322,6 +322,7 @@ namespace threepp::road {
         [[nodiscard]] float groundHeight(float terrainH, float x, float z) const {
             const float outer = flattenMargin_;
             float bestW = 0.f;
+            float bestD = std::numeric_limits<float>::max();
             float bestH = terrainH;
             float bestTrench = 0.f;// trench profile [0..1] of the winning segment
             forEachNearbySegment(x, z, [&](const Seg& s) {
@@ -331,8 +332,10 @@ namespace threepp::road {
                 const float corridorHalf = s.corridorHalf;
                 if (d >= corridorHalf + outer) return;
                 const float w = 1.f - math::smoothstep(corridorHalf, corridorHalf + outer, d);
-                if (w > bestW) {
+                // Every segment whose corridor covers the point weighs 1: the nearest wins.
+                if (w > bestW || (w == bestW && d < bestD)) {
                     bestW = w;
+                    bestD = d;
                     bestH = s.ha + (s.hb - s.ha) * t;
                     // Trench profile: full depth under the paved band, smoothstep
                     // back to 0 at the corridor (shoulder-outer) edge so terrain
@@ -504,11 +507,8 @@ namespace threepp::road {
                     // Two-sample abutment overlap onto ground at both ends.
                     const size_t lo = (i >= 2) ? i - 2 : 0;
                     const size_t hi = std::min(cl.size(), j + 2);
-                    std::vector<Vector3> deck(cl.begin() + static_cast<std::ptrdiff_t>(lo),
-                                              cl.begin() + static_cast<std::ptrdiff_t>(hi));
                     i = j;
-                    if (deck.size() < 2) continue;
-                    if (auto mesh = buildRibbonPiece(r, deck, "bridge", span, texWidth, texHeight,
+                    if (auto mesh = buildRibbonPiece(r, cl, lo, hi, "bridge", span, texWidth, texHeight,
                                                      cum[lo])) {
                         group->add(mesh);
                         ++span;
@@ -559,9 +559,7 @@ namespace threepp::road {
                             len += std::sqrt(dx * dx + dz * dz);
                             ++e;
                         }
-                        std::vector<Vector3> pts(cl.begin() + static_cast<std::ptrdiff_t>(s),
-                                                 cl.begin() + static_cast<std::ptrdiff_t>(e + 1));
-                        if (auto mesh = buildRibbonPiece(r, pts, "roadchunk", piece, texWidth,
+                        if (auto mesh = buildRibbonPiece(r, cl, s, e + 1, "roadchunk", piece, texWidth,
                                                          texHeight, cum[s], /*patchDecals*/ true)) {
                             group->add(mesh);
                             ++piece;
@@ -1082,21 +1080,24 @@ namespace threepp::road {
             return mesh;
         }
 
-        // One ribbon sub-mesh over `pts` (a slice of a road's conformed dense
-        // centerline, y = final grade): sub-generator draped onto the slice's
+        // One ribbon sub-mesh over samples [lo, hi) of `cl` (a road's conformed
+        // dense centerline, y = final grade): sub-generator draped onto the slice's
         // own profile + the same material/texture recipe as buildMeshes.
         // Shared by buildBridgeMeshes (deck spans) and buildGroundChunkMeshes
         // (distance-culled near-detail chunks). Returns nullptr on degenerate
         // geometry.
         [[nodiscard]] std::shared_ptr<Mesh> buildRibbonPiece(const Road& r,
-                                                             const std::vector<Vector3>& pts,
+                                                             const std::vector<Vector3>& cl,
+                                                             size_t lo, size_t hi,
                                                              const char* namePrefix, int idx,
                                                              int texWidth, int texHeight,
                                                              float station = 0.f,
                                                              bool patchDecals = false) const {
             (void) texWidth;
             (void) texHeight;
-            if (pts.size() < 2) return nullptr;
+            if (hi < lo + 2) return nullptr;
+            const std::vector<Vector3> pts(cl.begin() + static_cast<std::ptrdiff_t>(lo),
+                                           cl.begin() + static_cast<std::ptrdiff_t>(hi));
             RoadParams p = paramsFor(r.spec);
             p.samplesPerSegment = 2;// slice points are already dense
             // Baked pipeline: the TERRAIN owns the verge (carveRoads bakes the
@@ -1115,7 +1116,19 @@ namespace threepp::road {
             // across a chunk seam as long as the piece's v starts at its GLOBAL
             // station along the road rather than at zero.
             p.textureTileLength = rules_.tileLength;
-            RoadGenerator gen(pts, p);
+            // Two samples of the road on either side of the piece as its lead; those of
+            // a circuit go on round.
+            const int n = static_cast<int>(cl.size()), from = static_cast<int>(lo), to = static_cast<int>(hi);
+            const bool circuit = n > 3 && cl.front().x == cl.back().x && cl.front().z == cl.back().z;
+            std::vector<Vector3> control;
+            int leadIn = 0, leadOut = 0;
+            for (int k = from - 2; k < to + 2; ++k) {
+                if ((k < 0 || k >= n) && !circuit) continue;
+                control.push_back(cl[(k < 0 || k >= n) ? (k + n - 1) % (n - 1) : k]);
+                if (k < from) ++leadIn;
+                if (k >= to) ++leadOut;
+            }
+            RoadGenerator gen(std::move(control), p, leadIn, leadOut);
             // "Ground" for the piece is its own profile — light smoothing keeps
             // a deck taut instead of re-draping it into the ravine/water it
             // exists to cross, and is a near-no-op for ground chunks (their

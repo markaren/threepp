@@ -263,8 +263,9 @@ MountainBackdrop::MountainBackdrop(MountainBackdropOptions options)
     // backwards across the last segment.
     const int cols = textured ? S + 1 : S;
     std::vector<float> radii;
-    for (float r = std::min(o.innerRadius, o.fullRadius) - 50.f; r < o.outerRadius; r += r * kTau / static_cast<float>(S)) {
-        radii.push_back(std::max(r, 1.f));
+    // two rings at least, also when the outer radius leaves no room for them
+    for (float r = std::max(std::min(o.innerRadius, o.fullRadius) - 50.f, 1.f); r < o.outerRadius || radii.size() < 2; r += r * kTau / static_cast<float>(S)) {
+        radii.push_back(r);
     }
     const int R = static_cast<int>(radii.size());
 

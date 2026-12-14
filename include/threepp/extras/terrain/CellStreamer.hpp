@@ -23,7 +23,9 @@
 //     the same ground EXACTLY — a coarse cell is a whole block of
 //     coarseFactor² fine cells, and a block is represented either by its
 //     coarse cell or by its fine cells, never by both — so the seam cannot
-//     double-plant a tree or leave a hole;
+//     double-plant a tree or leave a hole. A block changes level on the update
+//     after the last cell of the new one is built; until then those cells are
+//     attached hidden and the old level stays;
 //   • at most `maxCellBuildsPerFrame` cells BUILD per update, so a fly-in
 //     stays smooth. Activating a cached cell is free and is not budgeted.
 //     The first update builds everything in range in one go: a startup frame
@@ -90,7 +92,7 @@ namespace threepp::terrain {
         int removes = 0;  // detached by the last update()
         int pending = 0;  // wanted but not yet built (budget)
         int evictions = 0;// cached cells dropped by the last update() (evictRadius)
-        int prefetched = 0;// cells attached hidden, ahead of their ring (prefetchBand)
+        int prefetched = 0;// cells attached hidden: ahead of their ring (prefetchBand), or of their block's change of level
         int shows = 0;     // hidden cells shown by the last update()
         long long totalBuilds = 0, totalRemoves = 0, totalEvictions = 0;
     };
@@ -138,6 +140,13 @@ namespace threepp::terrain {
                                                            static_cast<float>(cz) * fcs, fcs);
                     }
             };
+            const auto built = [&](int bx, int bz, bool fine) {
+                if (!fine) return cells_.count(key(1, bx, bz)) != 0;
+                for (int i = 0; i < cf; ++i)
+                    for (int j = 0; j < cf; ++j)
+                        if (!cells_.count(key(0, bx * cf + j, bz * cf + i))) return false;
+                return true;
+            };
             const int b0x = ifloor((camPos.x - scan) / ccs);
             const int b1x = ifloor((camPos.x + scan) / ccs);
             const int b0z = ifloor((camPos.z - scan) / ccs);
@@ -167,6 +176,11 @@ namespace threepp::terrain {
                     if (twoLevel) {
                         const bool was = known && it->second.fine;
                         fine = was ? d <= o_.fineRadius * o_.removeSlack : d <= o_.fineRadius;
+                        if (known && fine != was && !built(bx, bz, fine)) {
+                            if (fine) fineCellsOf(bx, bz, prefetch);
+                            else prefetch[key(1, bx, bz)] = d;
+                            fine = was;
+                        }
                     }
                     if (known) {
                         it->second.fine = fine;
@@ -250,9 +264,9 @@ namespace threepp::terrain {
                 const float cs = level ? ccs : fcs;
                 auto content = build_(level, cxOf(k), czOf(k), cs);
                 if (content) {
-                    // With a band, every cell may spend time hidden: its meshes
-                    // keep (or get) their renderer entries while hidden.
-                    if (band > 0.f) content->traverse([](Object3D& o) { o.resident = true; });
+                    // A cell built hidden gets its renderer entries while hidden;
+                    // with a band, every cell may spend time hidden and keeps them.
+                    if (band > 0.f || !shown) content->traverse([](Object3D& o) { o.resident = true; });
                     content->visible = shown;
                     addRef(*content);
                 }
