@@ -20,7 +20,7 @@ A `Mesh` or `InstancedMesh` takes part when all of these hold:
 - it is static, opaque and drawn from float attributes: not skinned, morphed, displaced, a grass or
   particle field, a sensor-only or overlay mesh, a camera attachment, and its material has no alpha test,
   blend or transmission;
-- its `BufferGeometry` draws its whole index range (a `draw_range` that stops short, whenever it is set, draws the
+- its `BufferGeometry` draws its whole index range (one that `set_draw_range` stops short, whenever it is set, draws the
   standard way for as long as it does).
 
 No hierarchy is built for a geometry while every mesh that draws it has a material with an alpha test, blend or
@@ -110,8 +110,9 @@ take the nearest solid front face in that stretch, and start every ray a little 
 glass, blends and cutouts are not solid, a material draws the side it says, and every triangle in the stretch is a
 candidate, so a card the surface meets neither hides it nor is taken for it). Where the ray finds none (a silhouette, a
 surface seen past the stretch) the origin is lifted off the cut by 1.5 times its error instead
-(`ShadePush::lodTolPx`, `lodSnapSlab`, `lodLiftScale`, `SHADOW_EPS` in `deferred_shade_06_prologue_surface.glsl`, the
-same in `rtao.comp`). It is done on every frame that draws clusters; a pixel of any other mesh keeps its own surface,
+(`ShadePush::lodTolPx`, `clusterSnapReach` and `kClusterSnapLift` in `cluster_snap.glsl`, `SHADOW_EPS` in
+`deferred_shade_06_prologue_surface.glsl`, the same in `rtao.comp`). It is done on every frame that draws clusters;
+a pixel of any other mesh keeps its own surface,
 unless a virtualized mesh's triangles are in front of it (below).
 
 The nearest solid face of any mesh, not of the mesh that drew the pixel, because meshes laid on one another are cut apart.

@@ -56,14 +56,16 @@ controls, material fixes, the newer post-processing passes).
 * Ground-truth labels: stable instance ids and semantic classes per pixel on both backends
   (`readLabels`), through the same lens as the picture, and metric depth, normals and motion from
   the G-buffer (Vulkan); `addView` renders a whole camera rig from one scene build
-* Simulated sensors: lidar (VLP-16, HDL-32E, OS1-64, OS0-128 patterns), imaging sonar (Vulkan),
-  depth, colour and event cameras, IMU, joint encoders, contact and force/torque. Seeded and
-  sim-clock stamped: drive `setSimTime` from the same clock and a frame replays bit for bit
+* Simulated sensors: lidar (VLP-16, HDL-32E, OS1-64, OS0-128 patterns), imaging sonar and marine
+  radar (both Vulkan), depth, colour and event cameras, IMU, joint encoders, contact and
+  force/torque. Seeded and sim-clock stamped: drive `setSimTime` from the same clock and a frame
+  replays bit for bit
 * A physical camera: exposure from aperture, shutter and ISO, OpenCV intrinsics, lens distortion
   applied to both image and labels, and sensor noise
 * PhysX: rigid bodies, articulations built from URDF/xacro with PD drives, tendons and cables, soft
   bodies, GPU particles, vehicles, character controllers and V-HACD convex decomposition, plus a
   damped-least-squares IK solver
+* Cloth for flags, sails and curtains, simulated on the CPU (`ClothMesh`)
 * Soft and granular ground from Python on NVIDIA Warp: Bekker-Wong mud and snow, and MLS-MPM grains
   that carry a wheel, checked against terramechanics data
 * Zero-copy CUDA interop: an external producer such as NVIDIA Warp writes vertex buffers in place,

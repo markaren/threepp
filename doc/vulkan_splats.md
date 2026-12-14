@@ -4,7 +4,8 @@
 instanced unit quad with a CPU depth sort; the Vulkan path is a
 **compute tile rasterizer** — `src/threepp/renderers/vulkan/SplatPass.{hpp,cpp}`
 plus nine `splat_*.comp` shaders — that composites into the linear-HDR scene
-buffer between the deferred shade and the depth of field.
+buffer between the deferred shade and the depth of field. (Two more, `splat_bake_*`,
+make the reflection volume below, and `splat_checksum` is a diagnostic.)
 
 The GL path is the correctness oracle. `examples/objects/gaussian_splats.cpp`
 drives **both** backends from one scene so the comparison is of rasterizers and
@@ -44,6 +45,7 @@ Pipeline, all compute, one descriptor set layout shared by every stage:
 | `splat_project` | view transform, near/frustum cull, 3D→2D covariance (EWA), conic, tile rect, SH colour, atomic min/max over visible view distances |
 | `splat_scan` ×N | exclusive prefix sum over the per-splat tile counts (recursive) |
 | `splat_expand` | writes `(key, splatIndex)` for every covered tile at `offset[splat] + k` |
+| `splat_indirect` | writes the dispatch sizes of the sort and range stages from the number of entries |
 | `splat_radix` ×2 | per 4-bit digit: block histogram, then a stable scatter |
 | `splat_range` | tile → `[begin, end)` from the sorted keys |
 | `splat_raster` | one 16×16 workgroup per tile, one thread per pixel, front-to-back with a transmittance early-out |
@@ -125,7 +127,8 @@ changing what a tile fetches.
 ## Out of scope, on purpose
 
 Splats cast no shadows, contribute to no probe GI, do not participate in
-froxel fog or MSAA, and are invisible to the RT sensors.
+froxel fog or MSAA, and are invisible to the RT sensors. (They do have the
+analytic fog: see the end of [the depth AOV](#the-depth-aov-expected-and-median).)
 
 Reflections left this list on purpose: each cloud upload also bakes a small
 rgba16f density/radiance volume, and the deferred shade's traced reflection
@@ -156,7 +159,7 @@ longer means anything. Measured on the synthetic shell built at radius 1.000:
 the orbit finds 1.0338, the interior finds 0.9818, and their signed volumes have
 opposite sign — they are two different surfaces of one cloud, not two estimates
 of one. `SurfaceMesh::Stats::beyondCentreSamples` is the report-only tell that an
-orbit bake was the wrong call; `plans/splat-surface-bake.md` P6 has the numbers.
+orbit bake was the wrong call.
 
 **Raster visibility is PER VIEW, and off by default.** "Secondary view" is not
 a synonym for "sensor": an RGB camera preview (`CameraSensor`) and an editor
@@ -268,15 +271,12 @@ fourth is refused on stderr. And the town-scale cost above is the CALLER's
 choice, which is why this is a per-view switch and not a renderer mode: a
 dynamic-LOD app can quarter it by submitting coarser chunks, but the submission
 ranges are per-CLOUD state (`SplatCloud::setSubmitRanges`), so today a secondary
-view draws whatever the app selected for the PRIMARY this frame. Per-view LOD
-selection is the follow-up, recorded in `plans/splat-surface-bake.md`.
+view draws whatever the app selected for the PRIMARY this frame.
 
 ## The depth AOV: expected and median
 
-`VulkanRenderer::setSplatDepthAov(true)` — or, since P0 of
-`plans/splat-surface-bake.md`, `setSplatDepthAov(SplatDepthMode::Expected |
-::Median | ::Off)`, the bool being `Expected` so every pre-mode caller is
-untouched — exports what the raster already
+`VulkanRenderer::setSplatDepthAov(SplatDepthMode::Expected | ::Median | ::Off)`,
+or a bool, where `true` is `Expected`, exports what the raster already
 computes. The accumulation loop carries `D += viewDist * alpha * T` alongside
 the colour — it has to, because a rigid cloud's motion vectors are pure camera
 reprojection of a depth and this is that depth — and `expDist = D / (1 - T)`
@@ -649,8 +649,8 @@ Not implemented. Ordered by measured or estimated value.
    The scan chain is still host-sized and that is now the visible residue: at
    full view 8,724,270 entries of a 20M budget means the sort should have fallen
    to ~44 %, and it did (9.71 → 4.89), but the 8 × 625k-word histogram scan and
-   its ~64 barriers ride along at worst case regardless. Both remaining targets
-   in the plan (full view ≤23 ms, zoom ≤6 ms) were missed by 1–1.5 ms on exactly
+   its ~64 barriers ride along at worst case regardless. The two targets (full
+   view ≤23 ms, zoom ≤6 ms) were missed by 1–1.5 ms on exactly
    that. Making the scan indirect too is the follow-up, and it is a bigger change
    than this one: `recordScan` computes per-level counts AND scratch offsets on
    the host.
@@ -675,21 +675,18 @@ Not implemented. Ordered by measured or estimated value.
    dispatch-and-barrier bound, roughly 6 such units per pass, which is why only
    FEWER PASSES moves it much.
 
-   Now measured rather than estimated, and it is worth more than the −12 % this
-   line used to claim. With the per-stage timings (item 4) on the 5.0M
+   What the fixed size cost, with the per-stage timings (item 4) on the 5.0M
    Sanctuaire at 960×600: sort **9.86 ms** of a 28 ms frame with the basilica
    filling the screen, and **7.9 ms with the camera pointed at empty space** —
    i.e. 7.9 ms to sort ZERO entries, because the dispatch, the 16×39,063-word
-   histogram and its scan chain are all sized from a 20M-entry budget that is
-   `splatCount × 4` and never looks at the data. Only ~2 ms of the full-view
-   sort is the sort. The intuition that the tail blocks "read the count and
+   histogram and its scan chain were all sized from a 20M-entry budget that is
+   `splatCount × 4` and never looked at the data. Only ~2 ms of the full-view
+   sort was the sort. The intuition that the tail blocks "read the count and
    exit, so over-dispatch is nearly free" is WRONG by about 8 ms.
 
-   This is also the blocker for dynamic LOD: `maxSplats_` is a high-water mark,
-   so once the finest level has been resident the coarse levels keep paying the
-   fine level's sort. Rendering 625k splats with 5M resident would cost ~7.9 ms
-   of sort against ~0.6 ms earned, capping any dynamic scheme around 110 fps
-   however coarse it goes.
+   It had also stood in the way of dynamic LOD: the budget follows the largest
+   cloud resident, so a coarse selection out of 5M splats would have paid the
+   fine level's sort, ~7.9 ms against ~0.6 ms earned.
 2. **Chunk frustum culling before the sort.** ATLAS culls 5 k of 216 k and
    Sanctuaire 134 k of 5.0 M by the per-splat near/offscreen test alone, all of
    it *after* per-splat projection work. A coarse per-chunk AABB reject would

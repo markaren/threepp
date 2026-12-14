@@ -163,9 +163,9 @@ hidden-during-scan, so a lidar cannot range against somebody's debug arrow.
 | `apps/player/DebugDrawOverlay.{hpp,cpp}` | the drawn lines |
 | `apps/player/main.cpp` | the CLI |
 
-The player links the play core in `threepp` and the `threepp_editor_scripting`
-static library, and **no part of the editor application**. Its optional halves
-are gated exactly as the editor's are: no PhysX means a document plays without
+The player links two static libraries, the play core (`threepp_editor_core`, in
+`editor-core/`) and `threepp_editor_scripting`, and **no part of the editor
+application**. Its optional halves are gated exactly as the editor's are: no PhysX means a document plays without
 physics, no `THREEPP_EDITOR_WITH_PYTHON` means its scripts are loaded and not
 run. It follows `THREEPP_BUILD_EDITOR`, because that is where the scripting
 library is declared.
