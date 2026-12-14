@@ -1,15 +1,26 @@
 // One figure of every kind that threepp::plot draws, from a few lines each.
 //
-//   plot_gallery                         the names there are
-//   plot_gallery surface                 that one in a window
+//   plot_gallery                         all of them in a window, to switch between
+//   plot_gallery surface                 the same, opened at that one
+//   plot_gallery --list                  the names there are
 //   plot_gallery --save out [name...]    as pictures, without a window or a GPU
-//                [--theme light] [--type svg] [--scale 2]
+//                [--type svg] [--scale 2]
+//   --theme light                        with any of these; or dark, paper, neon
+//
+// In the window the arrows up and down go through the list as well.
+//
+// Headless (dev): plot_gallery [name] --shot file.png    a picture of that window
 //
 // All data here is made up.
 
+#include "threepp/canvas/Canvas.hpp"
+#include "threepp/core/Clock.hpp"
 #include "threepp/plot/plot.hpp"
+#include "threepp/renderers/GLRenderer.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -451,39 +462,147 @@ namespace {
         return fig;
     }
 
+    using Gallery = std::vector<std::pair<std::string, Figure (*)()>>;
+
+    // One window for the whole gallery: the list, and beside it the figure that is
+    // chosen there. A figure is made when it is first looked at, and then kept with
+    // its zoom and its view.
+    void browse(const Gallery& gallery, size_t first, const std::string& theme, const std::string& shot) {
+
+        namespace ui = threepp::ui;
+
+        threepp::Canvas canvas(threepp::Canvas::Parameters().title("Plot gallery").size(1440, 880).antialiasing(0).headless(!shot.empty()));
+        threepp::GLRenderer renderer(canvas);
+        canvas.onWindowResize([&](threepp::WindowSize size) { renderer.setSize(size); });
+
+        ui::Document document(canvas);
+        auto& dock = document.add<ui::Dock>();
+        dock.setSideSize(ui::Dock::Side::Left, 190);
+        auto& panel = dock.addPanel("Plots", ui::Dock::Side::Left);
+        auto& list = panel.body().add<ui::Tree>();
+        auto& stage = dock.center();
+        stage.setStyle("background: var(--surface)");
+
+        const std::vector<std::string> themes{"dark", "light", "paper", "neon"};
+        std::string look = theme;
+        std::vector<View*> views(gallery.size(), nullptr);
+        size_t chosen = first;
+
+        // A tree calls what holds its outermost things 0, so the figures start at 1.
+        const auto choose = [&](size_t i) {
+            if (views[chosen]) views[chosen]->setVisible(false);
+            if (!views[i]) {
+                random.seed(7);// the same data, whichever was looked at before
+                Figure figure = gallery[i].second();
+                // It takes the colours of the interface, where these themes are not among them.
+                if ((look == "paper" || look == "neon") && gallery[i].first != "neon") figure.theme(look);
+                views[i] = &stage.add<View>(figure);
+                views[i]->setStyle("flex: 1; min-height: 0");
+            }
+            views[i]->setVisible(true);
+            chosen = i;
+            list.setSelected(i + 1);
+            list.reveal(i + 1);
+        };
+        const auto dress = [&](const std::string& name) {
+            look = name;
+            document.clearStyleSheets();
+            const bool light = look == "light" || look == "paper";
+            if (light) document.addStyleSheet(ui::lightTheme());
+            // What a figure is drawn on. The themes let a little through it, for panels over a scene.
+            document.addStyleSheet(light ? ":root { --surface: #fafafb }" : ":root { --surface: #181a1e }");
+            stage.clear();
+            std::ranges::fill(views, nullptr);
+            choose(chosen);
+        };
+
+        list.setChildren([&](ui::Tree::Id parent) {
+            std::vector<ui::Tree::Id> all;
+            for (size_t i = 0; parent == 0 && i < gallery.size(); ++i) all.push_back(i + 1);
+            return all;
+        });
+        list.setRow([&](ui::Tree::Id id, ui::Tree::Row& row) {
+            row.text = gallery[id - 1].first;
+            row.text[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(row.text[0])));
+        });
+        list.onSelect([&](ui::Tree::Id id) { choose(id - 1); });
+
+        const auto at = std::ranges::find(themes, theme);
+        panel.select("Theme", static_cast<int>(at - themes.begin()), {"Dark", "Light", "Paper", "Neon"}, [&](int i) { dress(themes[i]); });
+
+        // What the interface has no use for comes here: the arrows, when the list does
+        // not have the keyboard.
+        const auto step = [&](threepp::KeyEvent event) {
+            if (event.key == threepp::Key::DOWN && chosen + 1 < gallery.size()) choose(chosen + 1);
+            else if (event.key == threepp::Key::UP && chosen > 0) choose(chosen - 1);
+        };
+        canvas.onKeyPressed(step);
+        canvas.onKeyRepeat(step);
+
+        dress(theme);
+
+        const auto frame = [&](float dt) {
+            renderer.clear();
+            document.render(renderer, dt);
+        };
+
+        if (!shot.empty()) {
+            constexpr int frames = 10;
+            for (int i = 0; i < frames; ++i) {
+                canvas.animateOnce([&] {
+                    frame(1.f / 60);
+                    if (i == frames - 1) renderer.writeFramebuffer(shot);
+                });
+            }
+            std::cout << "wrote " << shot << std::endl;
+            return;
+        }
+
+        threepp::Clock clock;
+        canvas.animate([&] { frame(clock.getDelta()); });
+    }
+
 }// namespace
 
 int main(int argc, char** argv) {
 
-    const std::vector<std::pair<std::string, Figure (*)()>> gallery{
+    const Gallery gallery{
             {"lines", lines}, {"area", area}, {"scatter", scatter}, {"bars", bars}, {"distributions", distributions}, {"fields", fields}, {"tables", tables},
             {"signals", signals}, {"polar", polar}, {"sonar", sonar}, {"axes", axes}, {"stack", stack}, {"harbour", harbour}, {"surface", surface}, {"terrain", terrain}, {"space", space}, {"arm", arm}, {"neon", neon}};
 
-    std::string folder, type = "png";
+    std::string folder, type = "png", theme = "dark", shot;
     float scale = 2;
+    bool list = false;
     std::vector<std::string> wanted;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--save" && i + 1 < argc) folder = argv[++i];
         else if (a == "--type" && i + 1 < argc) type = argv[++i];
         else if (a == "--scale" && i + 1 < argc) scale = std::stof(argv[++i]);
-        else if (a == "--theme" && i + 1 < argc) Theme::setDefault(Theme::named(argv[++i]));
+        else if (a == "--theme" && i + 1 < argc) Theme::setDefault(Theme::named(theme = argv[++i]));
+        else if (a == "--shot" && i + 1 < argc) shot = argv[++i];
+        else if (a == "--list") list = true;
         else wanted.push_back(a);
     }
-    if (folder.empty() && wanted.empty()) {
+
+    const auto named = [&](const std::string& name) { return std::ranges::find(gallery, name, [](const auto& entry) { return entry.first; }); };
+    const auto unknown = std::ranges::find_if(wanted, [&](const std::string& name) { return named(name) == gallery.end(); });
+    if (list || unknown != wanted.end()) {
+        if (!list) std::cerr << "there is no \"" << *unknown << "\" in the gallery" << std::endl;
         std::cout << "plot_gallery <name>, one of:";
         for (const auto& [name, make] : gallery) std::cout << " " << name;
         std::cout << std::endl;
+        return list ? 0 : 1;
+    }
+
+    if (folder.empty()) {
+        browse(gallery, wanted.empty() ? 0 : static_cast<size_t>(named(wanted.front()) - gallery.begin()), theme, shot);
         return 0;
     }
 
     for (const auto& [name, make] : gallery) {
         if (!wanted.empty() && std::find(wanted.begin(), wanted.end(), name) == wanted.end()) continue;
         const Figure figure = make();
-        if (folder.empty()) {
-            figure.show();
-            continue;
-        }
         const auto file = std::filesystem::path(folder) / (name + "." + type);
         const auto start = std::chrono::steady_clock::now();
         figure.save(file, scale);
