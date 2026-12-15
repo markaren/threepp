@@ -597,7 +597,7 @@ bool Document::pointerUp(int button, int mods) {
     return true;
 }
 
-bool Document::wheel(const Vector2& delta) {
+bool Document::wheel(const Vector2& delta, int mods) {
 
     if (sceneButtons_ != 0) return false;
     Element* target = elementAt(pointer_);
@@ -608,6 +608,7 @@ bool Document::wheel(const Vector2& delta) {
     const auto keep = target->shared_from_this();
     InputEvent event{InputEvent::Type::Wheel};
     event.delta = delta;
+    event.mods = mods;
     dispatch(event, *keep);
     if (event.handled || event.stopped) return true;
 
@@ -1032,29 +1033,29 @@ Vector2 Document::fromWindow(const Vector2& position) const {
             position.y / static_cast<float>(size.height()) * height_ / scale_};
 }
 
-int Document::heldMods() const {
+int Document::heldMods(const PeripheralsEventSource& window) {
     int mods = 0;
-    if (window_->isKeyDown(Key::LEFT_SHIFT)) mods |= InputEvent::Shift;
-    if (window_->isKeyDown(Key::LEFT_CONTROL)) mods |= InputEvent::Control;
-    if (window_->isKeyDown(Key::LEFT_ALT)) mods |= InputEvent::Alt;
+    if (window.isKeyDown(Key::LEFT_SHIFT)) mods |= InputEvent::Shift;
+    if (window.isKeyDown(Key::LEFT_CONTROL)) mods |= InputEvent::Control;
+    if (window.isKeyDown(Key::LEFT_ALT)) mods |= InputEvent::Alt;
     return mods;
 }
 
 bool Document::onMouseDown(int button, const Vector2& pos) {
-    const int mods = heldMods();
+    const int mods = heldMods(*window_);
     pointerMove(fromWindow(pos), mods);
     return pointerDown(button, mods);
 }
 
 bool Document::onMouseUp(int button, const Vector2& pos) {
-    const int mods = heldMods();
+    const int mods = heldMods(*window_);
     pointerMove(fromWindow(pos), mods);
     return pointerUp(button, mods);
 }
 
-bool Document::onMouseMove(const Vector2& pos) { return pointerMove(fromWindow(pos), heldMods()); }
+bool Document::onMouseMove(const Vector2& pos) { return pointerMove(fromWindow(pos), heldMods(*window_)); }
 
-bool Document::onMouseWheel(const Vector2& delta) { return wheel(delta); }
+bool Document::onMouseWheel(const Vector2& delta) { return wheel(delta, heldMods(*window_)); }
 
 void Document::onMouseLost() { pointerLeave(); }
 

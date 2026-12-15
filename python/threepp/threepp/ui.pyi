@@ -197,7 +197,7 @@ class Document:
         """
         What render() does, short of drawing.
         """
-    def wheel(self, notches: typing.SupportsFloat | typing.SupportsIndex) -> bool:
+    def wheel(self, notches: typing.SupportsFloat | typing.SupportsIndex, shift: bool = False) -> bool:
         ...
     @property
     def dialog(self) -> Dialog:

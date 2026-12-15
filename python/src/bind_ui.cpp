@@ -1097,7 +1097,7 @@ namespace threepp_py {
                          return used;
                      },
                      py::arg("x"), py::arg("y"), "A move, a press and a release.")
-                .def("wheel", [](Document& d, float dy) { return d.wheel({0.f, dy}); }, py::arg("notches"))
+                .def("wheel", [](Document& d, float dy, bool shift) { return d.wheel({0.f, dy}, modsOf(shift, false, false)); }, py::arg("notches"), py::arg("shift") = false)
                 .def("press_key", [](Document& d, const std::string& key, bool shift, bool control, bool alt) {
                          const int mods = modsOf(shift, control, alt);
                          // keyFromName keeps to the keys a script polls; a text field needs these too.

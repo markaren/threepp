@@ -109,7 +109,7 @@ bool Surface::onMouseMove(const Vector2& pos) {
         if (!pressed_) document_.pointerLeave();
         return pressed_ != 0;
     }
-    return document_.pointerMove(*at) || pressed_;
+    return document_.pointerMove(*at, Document::heldMods(*window_)) || pressed_;
 }
 
 bool Surface::onMouseDown(int button, const Vector2& pos) {
@@ -119,9 +119,10 @@ bool Surface::onMouseDown(int button, const Vector2& pos) {
         document_.focus(nullptr);
         return false;
     }
-    document_.pointerMove(*at);
-    if (!document_.pointerDown(button)) {
-        document_.pointerUp(button);
+    const int mods = Document::heldMods(*window_);
+    document_.pointerMove(*at, mods);
+    if (!document_.pointerDown(button, mods)) {
+        document_.pointerUp(button, mods);
         return false;
     }
     pressed_ |= 1 << button;
@@ -131,15 +132,16 @@ bool Surface::onMouseDown(int button, const Vector2& pos) {
 bool Surface::onMouseUp(int button, const Vector2& pos) {
     const int bit = 1 << button;
     if (!(pressed_ & bit)) return false;
-    if (const auto at = meets(pos)) document_.pointerMove(*at);
+    const int mods = Document::heldMods(*window_);
+    if (const auto at = meets(pos)) document_.pointerMove(*at, mods);
     else document_.pointerLeave();
     pressed_ &= ~bit;
-    document_.pointerUp(button);
+    document_.pointerUp(button, mods);
     return true;
 }
 
 bool Surface::onMouseWheel(const Vector2& delta) {
-    return meets(window_->mousePosition()) && document_.wheel(delta);
+    return meets(window_->mousePosition()) && document_.wheel(delta, Document::heldMods(*window_));
 }
 
 void Surface::onMouseLost() { document_.pointerLeave(); }
