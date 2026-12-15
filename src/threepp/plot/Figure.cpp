@@ -30,14 +30,6 @@ namespace {
         return e;
     }
 
-    Range widened(Range r, bool log) {
-        // What differs by no more than rounding is one value.
-        if (std::abs(r.second - r.first) > 5.0e-15 * std::max(std::abs(r.first), std::abs(r.second))) return r;
-        if (log) return {r.first / 2, r.first * 2};
-        const double by = r.first == 0 ? 0.5 : std::abs(r.first) * 0.1;
-        return {r.first - by, r.first + by};
-    }
-
     // The limits of one axis if nobody sets them; `most` ticks fit on it.
     Range automatic(const AxesState& a, const Extent::Axis& e, bool ofX, double most) {
 

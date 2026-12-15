@@ -384,6 +384,8 @@ namespace threepp {
         };
         // The parcels a spray (ParticleField::Spray) had in the air two frames ago; 0 for a field that is none. Free.
         [[nodiscard]] std::uint32_t sprayParcels(const ParticleField& field) const;
+        // The state of a ParticleField::GridLiquid after the last render(), also in the same animate iteration: it
+        // submits that frame first, as readRGBPixels() does. False for a field that is none.
         [[nodiscard]] bool readGridLiquid(const ParticleField& field, GridLiquidState& out,
                                           bool readParticles = false, bool readGrid = false);
 

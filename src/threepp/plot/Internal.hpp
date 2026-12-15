@@ -184,6 +184,8 @@ namespace threepp::plot {
 
     // At most `most` ticks (a few more or less) of steps 1, 2, 2.5 or 5.
     double niceStep(double lo, double hi, double most);
+    // Room about a range that is one value, or differs by no more than rounding.
+    Range widened(Range r, bool log);
     Ticks linearTicks(double lo, double hi, double most);
     Ticks logTicks(double lo, double hi, double most);
     Ticks timeTicks(double lo, double hi, double most);

@@ -47,6 +47,8 @@ namespace threepp {
             // The LOD fade: 0 none, 1 the mesh's (Mesh::setFade), 2 each instance's.
             int lodFade{};
 
+            // Whether `object` is an InstancedMesh with a colour for each instance.
+            static bool coloursInstances(Object3D* object);
             // Whether `material` draws `object` with its instances swaying
             // (InstancedMesh::sway), or its blades bending (GrassMesh). Not for
             // an object that wears a ShaderMaterial or RawShaderMaterial.

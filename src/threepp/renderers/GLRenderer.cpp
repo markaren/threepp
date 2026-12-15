@@ -1689,6 +1689,7 @@ struct GLRenderer::Impl {
 
         materialProperties->outputEncoding = parameters.outputEncoding;
         materialProperties->instancing = parameters.instancing;
+        materialProperties->instancingColor = parameters.instancingColor;
         materialProperties->instanceSway = parameters.instanceSway;
         materialProperties->grassWind = parameters.grassWind;
         materialProperties->lodFade = parameters.lodFade;
@@ -1781,6 +1782,10 @@ struct GLRenderer::Impl {
                 needsProgramChange = true;
 
             } else if (!isInstancedMesh && materialProperties->instancing) {
+
+                needsProgramChange = true;
+
+            } else if (materialProperties->instancingColor != gl::ProgramParameters::coloursInstances(object)) {
 
                 needsProgramChange = true;
 
@@ -2707,6 +2712,9 @@ struct GLRenderer::Impl {
         //    copy refuses.
         bool resized = false;
         Texture& snap = sensor_.snapshot(vpW, vpH, resized);
+        // GL may give the new texture the deleted one's name, which the framebuffer
+        // still has attached: the name alone does not say it is the same texture.
+        if (resized) sensorFboTex_ = 0;
         textures.setTexture2D(snap, 0);
         const auto glTex = textures.getGlTexture(snap);
         state.unbindTexture();

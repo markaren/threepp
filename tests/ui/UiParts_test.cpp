@@ -11,6 +11,7 @@
 
 #include <any>
 #include <clocale>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -1502,9 +1503,60 @@ namespace {
         void down(float x, float y, int button = 0) { onMousePressedEvent(button, {x, y}, MouseAction::PRESS); }
         void up(float x, float y, int button = 0) { onMousePressedEvent(button, {x, y}, MouseAction::RELEASE); }
         void press(Key key) { onKeyEvent({key, 0, 0}, KeyAction::PRESS); }
+        void release(Key key) { onKeyEvent({key, 0, 0}, KeyAction::RELEASE); }
+        void turn(float notches) { onMouseWheelEvent({0.f, notches}); }
     };
 
 }// namespace
+
+TEST_CASE("what hears of the wheel and the pointer hears of the keys held with them") {
+
+    Window window;
+    PerspectiveCamera camera(90, 4.f / 3.f, 0.1f, 100);
+    camera.position.z = 1;
+    camera.updateMatrixWorld();
+
+    using Type = ui::InputEvent::Type;
+    int seen = -1;
+    const auto listen = [&](ui::Document& doc) {
+        doc.root().setStyle("pointer-events: auto");
+        auto& all = doc.add<ui::Element>();
+        all.setStyle("position: absolute; left: 0; top: 0; width: 400px; height: 300px");
+        for (const auto type : {Type::PointerDown, Type::PointerMove, Type::PointerUp, Type::Wheel}) {
+            all.on(type, [&](ui::InputEvent& e) { seen = e.mods; });
+        }
+    };
+    const auto check = [&](int mods) {
+        for (const auto& act : std::vector<std::function<void()>>{
+                     [&] { window.move(200, 150); }, [&] { window.down(200, 150); },
+                     [&] { window.up(200, 150); }, [&] { window.turn(1); }}) {
+            seen = -1;
+            act();
+            CHECK(seen == mods);
+        }
+    };
+    const auto both = [&] {
+        check(0);
+        window.press(Key::LEFT_SHIFT);
+        check(ui::InputEvent::Shift);
+        window.release(Key::LEFT_SHIFT);
+    };
+
+    SECTION("over the window") {
+        ui::Document doc(window);
+        listen(doc);
+        doc.update(0.f);
+        both();
+    }
+    SECTION("on a surface") {
+        ui::Surface screen(200, 100, 1);
+        listen(screen.ui());
+        screen.update(0.f);
+        screen.mesh()->updateMatrixWorld();
+        screen.usePointer(window, camera);
+        both();
+    }
+}
 
 TEST_CASE("a surface and the pointer beside it") {
 

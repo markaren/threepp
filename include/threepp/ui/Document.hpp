@@ -187,7 +187,7 @@ namespace threepp::ui {
         bool pointerDown(int button = 0, int mods = 0);
         bool pointerUp(int button = 0, int mods = 0);
         bool pointerLeave();
-        bool wheel(const Vector2& delta);
+        bool wheel(const Vector2& delta, int mods = 0);
         bool key(Key key, bool down, int mods = 0);
         bool text(char32_t character);
 
@@ -228,6 +228,7 @@ namespace threepp::ui {
 
     private:
         friend class Element;
+        friend class Surface;
 
         struct Family {
             std::shared_ptr<FontFace> regular, bold;
@@ -319,7 +320,7 @@ namespace threepp::ui {
         void moveFocus(int direction);
         [[nodiscard]] Element* hit(Element& element, const Vector2& point, const Vector2& shift) const;
         [[nodiscard]] Vector2 fromWindow(const Vector2& position) const;
-        [[nodiscard]] int heldMods() const;
+        [[nodiscard]] static int heldMods(const PeripheralsEventSource& window);
 
         // InputLayer
         bool onMouseDown(int button, const Vector2& pos) override;

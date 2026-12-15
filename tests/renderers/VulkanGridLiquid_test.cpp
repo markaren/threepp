@@ -834,6 +834,33 @@ namespace {
         check(same, "I: run again, every slot holds the same particle");
     }
 
+    // Read in the iteration that rendered it, a frame's state is that frame's: the same as read after the iteration.
+    void caseReadInside(Rig& rig) {
+        std::printf("\nJ  read inside the iteration\n");
+        auto  field = tank(rig, 64, 1.f / 240.f);
+        auto& gl    = field->gridLiquid();
+        gl.fills.back() = {Vector3(-0.1f, 0.f, -0.1f), Vector3(-0.02f, 0.16f, 0.1f), Vector3()};
+        bool read = true, same = true;
+        // Past the solver's sort, every 24 steps (6 frames), which moves the particles to another buffer.
+        for (int f = 0; f <= 14; ++f) {
+            gl.time = f / 60.0;
+            State in, after;
+            rig.canvas.animateOnce([&] {
+                rig.renderer.render(rig.scene, rig.camera);
+                read = rig.renderer.readGridLiquid(*field, in, true, false) && read;
+            });
+            read = rig.renderer.readGridLiquid(*field, after, true, false) && read;
+            if (in.positions != after.positions || in.surface != after.surface) {
+                std::printf("  frame %d differs\n", f);
+                same = false;
+            }
+        }
+        check(read, "J: the state is read inside the iteration");
+        check(same, "J: it is the state of the frame just rendered");
+        rig.scene.remove(*field);
+        rig.render();
+    }
+
 }// namespace
 
 int main(int argc, char** argv) {
@@ -863,6 +890,7 @@ int main(int argc, char** argv) {
     if (want('G')) caseMomentum(rig);
     if (want('H')) caseCarriedPaddle(rig);
     if (want('I')) caseSortedTwice(rig);
+    if (want('J')) caseReadInside(rig);
 
     std::printf("\n");
     if (vulkan::validationActive()) {

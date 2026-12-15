@@ -916,3 +916,24 @@ TEST_CASE("GLSensorCamera: a fisheye frame leaves no state behind") {
     r.setClearColor(Color(0, 0, 0), 1.f);
     CHECK(same(grab(r, scene, *camera), untouched));
 }
+
+TEST_CASE("GLSensorCamera: the picture follows a change of size") {
+
+    // A canvas of its own: the others' size is the file's.
+    Canvas canvas(Canvas::Parameters().size(kW, kH).headless(true).vsync(false).antialiasing(0));
+    GLRenderer r(canvas);
+    Scene scene;
+    scene.background = Color(0.7f, 0.7f, 0.7f);
+    auto camera = smallCamera();
+    r.setVignetting({.enabled = true});
+
+    // Each new snapshot texture may be given the name of the one before it.
+    for (const auto& [w, h] : {std::pair{kW, kH}, std::pair{kW - 20, kH - 20}, std::pair{kW, kH}, std::pair{kW - 60, kH - 30}}) {
+        INFO(w << " x " << h);
+        r.setSize({w, h});
+        r.render(scene, *camera);
+        const auto px = r.readRGBPixels();
+        REQUIRE(px.size() == static_cast<size_t>(w) * h * 3);
+        CHECK(px[(static_cast<size_t>(h / 2) * w + w / 2) * 3 + 1] > 150);
+    }
+}

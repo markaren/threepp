@@ -154,6 +154,32 @@ TEST_CASE("A goal starts out as where the link is, and the robot stays there") {
     CHECK_THROWS_AS(arm.step(0.f), std::invalid_argument);
 }
 
+TEST_CASE("A target that is not finite is refused, and the arm goes on from where it was") {
+
+    const auto robot = dataRobot("franka/fr3.urdf", kFrankaHome);
+    if (!robot) return;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+
+    IkController arm(*robot);
+    auto& hand = arm.addGoal("fr3_hand_tcp");
+    const auto start = hand.target;
+    const auto q = arm.jointValues();
+    for (const int element : {0, 5, 12}) {
+        hand.target = start;
+        hand.target.elements[element] = nan;
+        CHECK_THROWS_AS(arm.step(0.01f), std::invalid_argument);
+    }
+    CHECK(arm.jointValues() == q);
+    hand.target = start;
+    CHECK(arm.step(0.01f).reached);
+
+    // What a goal does not read may be anything.
+    IkController pointer(*robot);
+    auto& tip = pointer.addGoal("fr3_hand_tcp", IkTask::Position);
+    tip.target.elements[0] = nan;
+    CHECK(pointer.step(0.01f).reached);
+}
+
 TEST_CASE("A far target is reached along a straight line, inside every limit, without overshoot") {
 
     const auto robot = dataRobot("franka/fr3.urdf", kFrankaHome);

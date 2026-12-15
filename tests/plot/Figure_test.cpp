@@ -356,6 +356,26 @@ TEST_CASE("contours at given levels") {
     CHECK(q.under(0.6, 0.5) != q.under(0.9, 0.5));
 }
 
+TEST_CASE("contours of a field that is one value but for rounding") {
+
+    for (const double v : {0.3, -101325.0, 5.0e-5}) {
+        INFO(v);
+        const double above = std::nextafter(std::nextafter(v, 1.0e9), 1.0e9);
+        const Grid z([&](double x, double) { return x < 0.5 ? v : above; }, {0, 1}, {0, 1}, 20, 20);
+        Figure one({.width = 400, .height = 300});
+        one.contour(z, {.bar = false});
+        const Bare p(one);
+        // One band all over, and no line along the rounding.
+        CHECK(p.under(0.2, 0.5) != kGround);
+        for (int i = 1; i < 20; ++i) CHECK(p.under(i / 20.0, 0.5) == p.under(0.2, 0.5));
+    }
+    // Many levels over a spread not far above rounding.
+    const Grid z([](double x, double) { return 0.3 * (1 + x * 1.0e-14); }, {0, 1}, {0, 1}, 20, 20);
+    Figure many({.width = 400, .height = 300});
+    many.contour(z, {.levels = 200, .bar = false});
+    CHECK(Bare(many).under(0.5, 0.5) != kGround);
+}
+
 TEST_CASE("arrows in a row are seen, and one alone") {
 
     Figure one, row;
@@ -579,6 +599,14 @@ TEST_CASE("the mouse zooms, moves, reads and hides") {
         desk.doc.pointerUp();
         desk.step(90);
         CHECK(fig.xLimits() == x);
+        CHECK(fig.yLimits() == y);
+    }
+
+    SECTION("with Shift the wheel zooms along x alone") {
+        desk.doc.pointerMove({400, 250});
+        CHECK(desk.doc.wheel({0, 2}, ui::InputEvent::Shift));
+        desk.step(60);
+        CHECK(span(fig.xLimits()) == Approx(span(x) * 0.82 * 0.82).epsilon(0.02));
         CHECK(fig.yLimits() == y);
     }
 
