@@ -32,6 +32,12 @@ namespace threepp::vulkan::impl {
         std::unique_ptr<vulkan::PathTracer> pathTracer_;
         bool probeGIEnabled_  = true;
         bool probeGridDirty_  = true;
+        // The box of what stood still (no EntrySpan::probeMoved) when the grid
+        // was last laid out, min [0..2] and max [3..5]; empty when nothing did.
+        // A re-fit whose standing part has the same box keeps the grid
+        // (fitProbeGridToScene). Not valid: the next fit lays it out.
+        float probeFitStill_[6]     = {};
+        bool  probeFitStillValid_   = false;
         // The primary camera's world position this frame: the centre the
         // probe cascades follow (ProbeGI::recentre) when the scene is too
         // large for one scene-fit grid. Taken from the primary's camera UBO

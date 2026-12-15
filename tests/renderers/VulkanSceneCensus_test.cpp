@@ -12,15 +12,23 @@
 //   red      a sprite and a red lamp added between two frames, then removed and
 //            destroyed: the frame after must neither draw nor touch them;
 //   cyan     a sprite in a second scene, rendered in turn with the first;
-//   yellow   a sprite in a HUD scene, drawn over the first in the same frame.
+//   yellow   a sprite in a HUD scene, drawn over the first in the same frame;
+//   white    a sprite and a white lamp of the first scene itself, hidden from the
+//            start and shown while small boxes fly far outside the probe grid, as a
+//            muzzle flash is with tracers in flight: no change of the meshes, so the
+//            grid stays as it was laid out and keeps its light. Nor does a mesh
+//            added inside the scene, or the tracers' count changed: the grid
+//            follows what stands still, and only a mesh beyond it re-fits it.
 
 #include "threepp/cameras/OrthographicCamera.hpp"
 #include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/geometries/PlaneGeometry.hpp"
 #include "threepp/lights/PointLight.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/materials/SpriteMaterial.hpp"
 #include "threepp/objects/Group.hpp"
+#include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/Sprite.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
@@ -29,6 +37,7 @@
 #include "threepp/textures/Texture.hpp"
 #include "vulkan_test_util.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -145,6 +154,31 @@ int main() {
     blue->position.set(-20.f, 20.f, 0.f);
     spriteGroup->add(blue);
 
+    auto flash = makeSprite(map, Color(1, 1, 1), 0.5f);
+    flash->position.set(0.f, -1.1f, 1.f);
+    flash->visible = false;
+    scene.add(flash);
+    auto flashLamp = PointLight::create(Color(1, 1, 1), 0.8f);
+    flashLamp->position.set(0.f, -0.9f, 0.7f);
+    flashLamp->visible = false;
+    scene.add(flashLamp);
+    // Behind the wall, inside the box of what stands still: a deep block,
+    // out of the camera's sight.
+    auto block = Mesh::create(BoxGeometry::create(2.f, 2.f, 2.f), wallMat);
+    block->position.set(4.f, 0.f, -1.5f);
+    scene.add(block);
+    auto tracers = InstancedMesh::create(BoxGeometry::create(0.05f, 0.05f, 0.05f), wallMat, 4);
+    const auto placeTracers = [&](float z) {
+        for (int i = 0; i < 4; ++i) {
+            Matrix4 m;
+            m.makeTranslation(-1.f + 0.5f * static_cast<float>(i), 1.f, z);
+            tracers->setMatrixAt(i, m);
+        }
+        tracers->instanceMatrix()->needsUpdate();
+    };
+    placeTracers(-1.f);
+    scene.add(tracers);
+
     Scene other;
     auto cyanSprite = makeSprite(map, Color(0, 1, 1), 0.5f);
     cyanSprite->position.set(0.f, 0.6f, 1.f);
@@ -165,6 +199,7 @@ int main() {
     };
     const auto pGreen = px(-1.5f, 0.6f, 1.f), pRed = px(1.5f, 0.6f, 1.f), pCyan = px(0.f, 0.6f, 1.f);
     const auto pLampWall = px(-1.5f, -0.9f, 0.f), pLateWall = px(1.5f, -0.9f, 0.f);
+    const auto pFlash = px(0.f, -1.1f, 1.f);
     const std::array<int, 2> pBlue{kW - 20, kH - 20}, pYellow{kW / 2, kH / 2};
 
     int failures = 0;
@@ -265,6 +300,85 @@ int main() {
         check("the scene under it keeps its sprites and lamp",
               leads(patchMean(im, pGreen), 1) && leads(patchMean(im, pBlue), 2) &&
                       luma(patchMean(im, pLampWall)) > dark + 40.0);
+
+        // A grid that is laid out again starts from nothing: every probe is
+        // cleared and traced anew, some 10 ms in that one frame.
+        struct Grid {
+            float origin[3]{}, spacing[3]{};
+            int dims[3]{};
+            bool operator==(const Grid& o) const {
+                return std::equal(origin, origin + 3, o.origin) && std::equal(spacing, spacing + 3, o.spacing) &&
+                       std::equal(dims, dims + 3, o.dims);
+            }
+        };
+        const auto grid = [&] {
+            Grid g;
+            renderer.probeGrid(g.origin, g.spacing, g.dims);
+            return g;
+        };
+        Grid g0;
+        if (renderer.probeGI() && renderer.probeGrid(g0.origin, g0.spacing, g0.dims)) {
+            // In flight: somewhere else on every frame from here on.
+            float z = -40.f;
+            const auto fly = [&](int frames) {
+                for (int i = 0; i < frames; ++i) {
+                    placeTracers(z -= 1.f);
+                    canvas.animateOnce([&] { renderer.render(scene, camera); });
+                }
+                return readback();
+            };
+            im = fly(kSettleFrames);
+            check("boxes flying off leave the probe grid as it was", grid() == g0);
+
+            const auto edits0 = renderer.tlasStats().slotEdits;
+            flash->visible = true;
+            flashLamp->visible = true;
+            im = fly(kSettleFrames);
+            const auto shown = patchMean(im, pFlash);
+            check("sprite of the scene itself drawn on its first show", luma(shown) > 200.0);
+            check("a sprite and a lamp shown: no edit of the entries", renderer.tlasStats().slotEdits == edits0);
+            check("a sprite and a lamp shown: the probe grid as it was", grid() == g0);
+            flash->visible = false;
+            flashLamp->visible = false;
+            im = fly(kSettleFrames);
+            check("hidden again: gone", luma(patchMean(im, pFlash)) < luma(shown) - 40.0);
+
+            auto added = makeSprite(map, Color(1, 1, 1), 0.5f);
+            added->position.copy(flash->position);
+            scene.add(added);
+            im = fly(kSettleFrames);
+            check("a sprite added: drawn", luma(patchMean(im, pFlash)) > 200.0);
+            check("a sprite added: the probe grid as it was", grid() == g0);
+            scene.remove(*added);
+            im = fly(kSettleFrames);
+            check("a sprite removed: the probe grid as it was", grid() == g0);
+
+            // Meshes: one added behind the wall, inside what stands still, and
+            // the tracers' count lowered, then raised again.
+            auto inside = Mesh::create(BoxGeometry::create(0.5f, 0.5f, 0.5f), wallMat);
+            inside->position.set(3.5f, 0.f, -1.f);
+            scene.add(inside);
+            im = fly(kSettleFrames);
+            check("a mesh added inside the scene: the probe grid as it was", grid() == g0);
+            inside->visible = false;
+            im = fly(kSettleFrames);
+            inside->visible = true;
+            im = fly(kSettleFrames);
+            check("that mesh hidden and shown: the probe grid as it was", grid() == g0);
+            tracers->setCount(2);
+            im = fly(kSettleFrames);
+            tracers->setCount(4);
+            im = fly(kSettleFrames);
+            check("the tracers' count changed: the probe grid as it was", grid() == g0);
+
+            // And the checks above can fail: a mesh added beyond what stands
+            // still lays the grid out again.
+            auto beyond = Mesh::create(BoxGeometry::create(0.5f, 0.5f, 0.5f), wallMat);
+            beyond->position.set(0.f, -2.f, 4.f);
+            scene.add(beyond);
+            im = fly(kSettleFrames);
+            check("a mesh added beyond the scene: the probe grid re-fitted", !(grid() == g0));
+        }
 
         if (vulkan::validationActive()) {
             check("no validation errors", vulkan::validationErrorCount() == 0u);

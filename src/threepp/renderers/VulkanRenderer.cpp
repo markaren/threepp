@@ -3063,7 +3063,10 @@ namespace threepp {
         pimpl_->probeGIEnabled_ = enabled;
         // Force a re-fit + SH clear on (re-)enable so a scene swap while the
         // feature was off can't leave the grid over stale bounds.
-        if (enabled) pimpl_->probeGridDirty_ = true;
+        if (enabled) {
+            pimpl_->probeGridDirty_      = true;
+            pimpl_->probeFitStillValid_ = false;
+        }
         // The probe term feeds the accumulated GI channel — toggling shifts
         // its converged mean, so reset accumulation to make the change land
         // immediately (same pattern as setRestirDIEnabled).

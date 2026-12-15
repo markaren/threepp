@@ -876,6 +876,7 @@ void VulkanRenderer::Impl::applyProbeCascades(uint32_t count) {
             // picks the layout. The probe term feeds the accumulated GI
             // channel, so its history restarts as it does for setProbeGI.
             probeGridDirty_ = true;
+            probeFitStillValid_ = false;
             if (sceneBuilt_) resetAccumulation();
         }
 

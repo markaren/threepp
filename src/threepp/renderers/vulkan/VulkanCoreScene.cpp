@@ -90,6 +90,9 @@ namespace {
         kNodeLight = 1u << 13,
         kNodeSprite = 1u << 14,
     };
+    // Kinds that hold no entry, shown or hidden: the passes that draw them, or
+    // are lit by them, take them from the scene census every frame.
+    constexpr uint32_t kNodeNoEntries = kNodeCamera | kNodeLight | kNodeSprite;
 
     uint32_t nodeKind(Object3D& o) {
         static thread_local std::unordered_map<std::type_index, uint32_t> kinds;
@@ -1218,10 +1221,12 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                 if (kind == kSnapKindOther) {
                     // A node recorded hidden, or a LOD. A group (a LOD's level)
                     // shown or hidden is its descendants' flips, which their own
-                    // nodes carry; a mesh recorded with no entries, or a LOD,
-                    // takes the replay.
+                    // nodes carry, and a sprite or a lamp has none to place. (As
+                    // a scene change, a muzzle flash re-fitted the probe grid.)
+                    // A mesh recorded with no entries, or a LOD, takes the
+                    // replay.
                     if (visFlip) {
-                        if ((sn.flags & kSnapLod) != 0u || (nodeKind(o) & ~kNodeCamera) != 0u) return false;
+                        if ((sn.flags & kSnapLod) != 0u || (nodeKind(o) & ~kNodeNoEntries) != 0u) return false;
                         groupFlips.emplace_back(k, !vis);
                     }
                     if ((sn.flags & kSnapLod) != 0u && vis && sn.lod->autoUpdate) sn.lod->update(camera);
@@ -1944,8 +1949,8 @@ void VulkanRenderer::Impl::matchSceneSnapshot(SceneBuildFrame& sb, Object3D& sce
 // Brings the entry list up to date. A lean frame refreshes the spans' and lines'
 // world matrices in place; otherwise the edit-proportional slot delta is tried and,
 // when it does not take the change, the full expansion runs (expandSceneEntries).
-// Either structural branch then bumps the snapshot, probe-grid, LOD and surface-bake
-// versions.
+// Either structural branch then bumps the snapshot version and, when it placed or
+// removed entries, the probe-grid, surface-bake and cutout ones.
 // Needs: sb.snapLean. Leaves: lastVisibleEntries_, entrySpans_, the snapshot.
 void VulkanRenderer::Impl::refreshSceneEntries(SceneBuildFrame& sb, Object3D& scene, Camera& camera) {
             const auto& snapLean = sb.snapLean;
@@ -1969,6 +1974,9 @@ void VulkanRenderer::Impl::refreshSceneEntries(SceneBuildFrame& sb, Object3D& sc
             // The edit-proportional path first (diffSceneWalk, trySlotDelta):
             // when it takes the change, the full expansion below is skipped.
             bool deltaApplied = false;
+            // Whether the change placed or removed entries. A delta of nothing
+            // but nodes that hold none (a sprite, a lamp, a group) did not.
+            bool entriesChanged = true;
             if (sceneBuilt_ && !slotsDisabled() && !deltaDisabled()) {
                 // Only the subtrees whose structure version moved are visited
                 // (when the scene's own did: otherwise the change is in a node's
@@ -1977,7 +1985,9 @@ void VulkanRenderer::Impl::refreshSceneEntries(SceneBuildFrame& sb, Object3D& sc
                                          sceneSnapshot_[0].obj == &scene &&
                                          sceneSnapshot_[0].ver != scene.structureVersion();
                 SceneDelta delta;
+                const auto holdsEntries = [](const SceneDelta& d) { return !d.spans.empty() || !d.removed.empty(); };
                 deltaApplied = diffSceneWalk(scene, camera, delta, useVersions) && trySlotDelta(delta);
+                if (deltaApplied) entriesChanged = holdsEntries(delta);
                 if (deltaApplied && useVersions) ++tlasStats_.versionedDeltas;
                 if (deltaApplied && useVersions && !flatSnapshotCheck(scene, camera)) {
                     // A state change inside a subtree the versions skipped: the
@@ -1988,6 +1998,7 @@ void VulkanRenderer::Impl::refreshSceneEntries(SceneBuildFrame& sb, Object3D& sc
                     if (!sceneSnapshotMatches(scene, camera)) {
                         SceneDelta again;
                         deltaApplied = diffSceneWalk(scene, camera, again, false) && trySlotDelta(again);
+                        entriesChanged = entriesChanged || !deltaApplied || holdsEntries(again);
                     }
                 }
                 static const bool deltaCheck = vulkan::env::flag("THREEPP_VULKAN_WALK_CHECK");
@@ -1997,14 +2008,20 @@ void VulkanRenderer::Impl::refreshSceneEntries(SceneBuildFrame& sb, Object3D& sc
             expandSceneEntries(scene, camera);
             }// !deltaApplied
             ++snapshotGen_;
-            probeGridDirty_     = true;// scene structure changed → re-fit the probe grid
-            // ...and re-bake every ParticleField surface height map (F5). The
-            // set of things a flake can land on is exactly what just changed,
-            // and this is the trigger the plan names ("the same trigger as
-            // entry rebuild"). Cheap: it bumps a counter, and only the fields
-            // that actually use a map pay for a re-trace.
-            if (particleFieldPass_) particleFieldPass_->invalidateSurfaceBakes();
-            cutoutRayClassified_ = false;// the fresh entries' rayFarOpaque bits are all reset
+            // All of this is derived from the entries. With the entries as they
+            // were it stands, and re-fitting the grid would cost: the fit takes
+            // in whatever is in flight, and a grid that comes out different
+            // clears every probe (about 10 ms that frame).
+            if (entriesChanged) {
+                probeGridDirty_ = true;// scene structure changed → re-fit the probe grid
+                // ...and re-bake every ParticleField surface height map (F5). The
+                // set of things a flake can land on is exactly what just changed,
+                // and this is the trigger the plan names ("the same trigger as
+                // entry rebuild"). Cheap: it bumps a counter, and only the fields
+                // that actually use a map pay for a re-trace.
+                if (particleFieldPass_) particleFieldPass_->invalidateSurfaceBakes();
+                cutoutRayClassified_ = false;// the fresh entries' rayFarOpaque bits are all reset
+            }
             }// !snapLean
         }
 
@@ -2372,6 +2389,20 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
             // after the removed one drew with its neighbour's material record
             // (the M350 at Trollstigen, 2026-11-03).
             slotsEditedThisFrame_ = false;
+            // What the old spans knew of their meshes' motion goes over to the
+            // new ones: a rebuild is no reason for the probe fit to count a
+            // mover as standing (fitProbeGridToScene).
+            {
+                std::unordered_map<const Mesh*, unsigned int> movers;
+                for (const auto& sp : entrySpans_)
+                    if (sp.probeMoved && !sp.isFree) movers.emplace(sp.mesh, sp.meshId);
+                if (!movers.empty()) {
+                    for (auto& sp : builtSpans) {
+                        const auto it = movers.find(sp.mesh);
+                        if (it != movers.end() && it->second == sp.meshId) sp.probeMoved = true;
+                    }
+                }
+            }
             lastVisibleEntries_ = std::move(built);
             lastVisibleLines_   = std::move(builtLines);
             entrySpans_         = std::move(builtSpans);
@@ -5325,6 +5356,7 @@ void VulkanRenderer::Impl::refreshSpanMatrices() {
                     sp.rowsRanged = ranged;
                     std::memcpy(sp.meshWorld.data(), mw, 64);
                     sp.movedThisFrame = true;
+                    sp.probeMoved = true;
                     if (ranged && (sp.aabbValid || sp.cullPartial)) {
                         // The bounds stay but for these rows' blocks.
                         sp.cullLo = sp.cullPartial ? std::min(sp.cullLo, j0) : j0;
@@ -5371,6 +5403,7 @@ void VulkanRenderer::Impl::refreshSpanMatrices() {
                     if (std::memcmp(sp.meshWorld.data(), mw, 64) == 0) continue;
                     std::memcpy(sp.meshWorld.data(), mw, 64);
                     sp.movedThisFrame = true;
+                    sp.probeMoved = true;
                     sp.aabbValid = false;
                     sp.cullPartial = false;
                     sp.probeChunksValid = 0;

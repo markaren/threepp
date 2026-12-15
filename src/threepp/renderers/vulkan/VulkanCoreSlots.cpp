@@ -1050,8 +1050,15 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
                 else atEnd.push_back(b);
             }
             std::vector<int32_t> newOfSpan(d.spans.size(), -1);
+            // A mesh recorded anew (its instance count changed) keeps what its
+            // old span knew of its motion (EntrySpan::probeMoved).
+            std::unordered_map<const Mesh*, unsigned int> movers;
+            for (const uint32_t r : d.removed)
+                if (entrySpans_[r].probeMoved) movers.emplace(entrySpans_[r].mesh, entrySpans_[r].meshId);
             const auto newSpanOf = [&](uint32_t b) {
                 EntrySpan ns = d.spans[b];
+                if (const auto it = movers.find(ns.mesh); it != movers.end() && it->second == ns.meshId)
+                    ns.probeMoved = true;
                 ns.first = places[b].dst;
                 ns.isFree = false;
                 ns.parkedUntil = 0u;
