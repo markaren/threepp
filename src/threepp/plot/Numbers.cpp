@@ -195,6 +195,14 @@ double threepp::plot::niceStep(double lo, double hi, double most) {
     return 10 * ten;
 }
 
+Range threepp::plot::widened(Range r, bool log) {
+    // What differs by no more than rounding is one value.
+    if (std::abs(r.second - r.first) > 5.0e-15 * std::max(std::abs(r.first), std::abs(r.second))) return r;
+    if (log) return {r.first / 2, r.first * 2};
+    const double by = r.first == 0 ? 0.5 : std::abs(r.first) * 0.1;
+    return {r.first - by, r.first + by};
+}
+
 double threepp::plot::commonStep(const std::vector<double>& values, int decimals) {
     double step = 1;
     for (int d = 0; d < decimals; ++d) {

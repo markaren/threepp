@@ -198,9 +198,16 @@ namespace {
         [[nodiscard]] std::vector<double> levels() const {
             if (!style.at.empty()) return style.at.data();
             const Range data = colorRange(style.range, style.map, grid_.range());
+            // A field that is one value but for rounding lies in one band: a line through
+            // it would follow the rounding.
+            if (const Range band = widened(data, false); band != data) return {band.first, band.second};
             const double step = niceStep(data.first, data.second, style.levels);
+            const double first = std::floor(data.first / step + 1.0e-9);
             std::vector<double> out;
-            for (double i = std::floor(data.first / step + 1.0e-9); out.size() < 2 || (i - 1) * step < data.second - 1.0e-9 * step; ++i) out.push_back(i * step);
+            // Counted in whole numbers: 1 added to a large `first` may be lost to rounding.
+            for (int i = 0; out.size() < 2 || (first + i - 1) * step < data.second - 1.0e-9 * step; ++i) {
+                if (const double level = (first + i) * step; out.empty() || level > out.back()) out.push_back(level);
+            }
             return out;
         }
 
