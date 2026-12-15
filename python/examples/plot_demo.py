@@ -7,10 +7,15 @@
 All data here is made up.
 """
 import argparse
+import os
+import sys
 import time
 from pathlib import Path
 
 import numpy as np
+
+# Make the built `threepp` module (in the parent python/ dir) importable.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import threepp.plot as plt
 

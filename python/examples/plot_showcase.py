@@ -6,8 +6,13 @@
 Everything is computed here, terrain included, and drawn on the CPU.
 """
 import argparse
+import os
+import sys
 
 import numpy as np
+
+# Make the built `threepp` module (in the parent python/ dir) importable.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import threepp.plot as plt
 
