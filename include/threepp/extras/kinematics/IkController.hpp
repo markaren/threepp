@@ -256,9 +256,13 @@ namespace threepp {
 
         // One control step of `dt` seconds. A long one is taken in pieces, with the
         // targets and the obstacles moving evenly from where they were, so that a
-        // loop at 60 Hz follows its path as closely as a faster one.
+        // loop at 60 Hz follows its path as closely as a faster one. Throws
+        // std::invalid_argument, with nothing moved, when a target is not finite.
         IkStep step(float dt) {
             if (!(dt > 0.f)) throw std::invalid_argument("IkController::step: dt must be positive");
+            for (const auto& g : goals_) {
+                if (!isFinite(*g)) throw std::invalid_argument("IkController::step: a goal's target is not finite");
+            }
 
             IkStep result;
             const int pieces = std::max(1, static_cast<int>(std::ceil(dt / kLongestStep - 1e-3)));
@@ -423,6 +427,18 @@ namespace threepp {
                 result.reached = result.reached && g->positionError < options_.positionTolerance &&
                                  g->orientationError < options_.orientationTolerance;
             }
+        }
+
+        // Whether what the goal reads of its target is finite.
+        [[nodiscard]] static bool isFinite(const Goal& g) {
+            const auto& m = g.target.elements;
+            const auto all = [&](int from) {
+                return std::isfinite(m[from]) && std::isfinite(m[from + 1]) && std::isfinite(m[from + 2]);
+            };
+            if (!all(12)) return false;
+            if (g.task == IkTask::Pose) return all(0) && all(4) && all(8);
+            const auto& a = g.targetAxis;
+            return g.task != IkTask::AxisAlign || (std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(a.z));
         }
 
         // `share` of the way from one frame to another.

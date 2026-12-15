@@ -61,15 +61,15 @@ namespace threepp {
         [[nodiscard]] size_t activeCount() const { return active_.size(); }
 
         // Put the minimum in `x`. False when H is not positive definite, or when no
-        // point meets every constraint; `x` is then as near as it got.
+        // point meets every constraint; `x` is then as near as it got, zero in the first case.
         bool solve(std::vector<double>& x) {
 
             active_.clear();
             u_.clear();
+            x.assign(n_, 0.0);
             if (!factor()) return false;
 
             // The unconstrained minimum, H^-1 g = J J' g.
-            x.assign(n_, 0.0);
             for (size_t c = 0; c < n_; ++c) {
                 double s = 0.0;
                 for (size_t r = 0; r < n_; ++r) s += J_[r * n_ + c] * g[r];
