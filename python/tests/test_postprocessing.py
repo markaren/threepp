@@ -83,3 +83,37 @@ def test_composer_with_gtao_renders(renderer, lit_scene):
     darkened = (plain - occluded).mean(axis=2)
     assert darkened[126:134, 80:120].mean() > 10, "no occlusion where the box meets the floor"
     assert darkened[75:105, 80:120].max() < 3, "occlusion on the open face of the box"
+
+
+def test_god_rays_glow_where_the_air_is_lit(renderer):
+    """The sun from the left, off screen; a wall keeps it from the lower half of the view."""
+    scene = tp.Scene()
+    scene.background = tp.Color(0, 0, 0)
+    black = tp.MeshBasicMaterial()
+    black.color = tp.Color(0, 0, 0)
+    wall = tp.Mesh(tp.BoxGeometry(0.5, 20, 40), black)
+    wall.position.set(-15, -10, -10)
+    wall.cast_shadow = True
+    sun, aim = tp.DirectionalLight(0xffffff, 3.0), tp.Object3D()
+    sun.position.set(-30, 0, -10)
+    aim.position.set(0, 0, -10)
+    sun.set_target(aim)
+    sun.cast_shadow = True
+    sun.set_shadow_frustum(-25.0, 25.0, 25.0, -25.0)
+    scene.add(wall, sun, aim)
+    cam = tp.PerspectiveCamera(50, 200 / 150, 0.1, 100)
+    was, renderer.shadow_map_enabled = renderer.shadow_map_enabled, True
+    try:
+        composer = tp.EffectComposer(renderer)
+        composer.add_pass(tp.RenderPass(scene, cam))
+        rays = tp.GodRaysPass(scene, cam, sun, density=0.05, max_distance=30.0, anisotropy=0.0)
+        composer.add_pass(rays)
+        composer.render()
+        hazy = renderer.read_pixels().astype(float)
+        rays.density = 0.0
+        composer.render()
+        clear = renderer.read_pixels()
+    finally:
+        renderer.shadow_map_enabled = was
+    assert hazy[:60].mean() > 2.0 * hazy[90:].mean() + 10.0
+    assert clear.max() == 0

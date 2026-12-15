@@ -297,7 +297,7 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 - **Rendering**: `Canvas` (window / headless), `GLRenderer`
   (`render`, `set_clear_color`, `read_pixels` → numpy, `save_frame`, shadows,
   `tone_mapping` / `tone_mapping_exposure`), `OrbitControls`, `Clock`.
-- **Post-processing** (`GLRenderer`): `EffectComposer`, a chain of `RenderPass`, `GTAOPass`, `BokehPass`,
+- **Post-processing** (`GLRenderer`): `EffectComposer`, a chain of `RenderPass`, `GTAOPass`, `BokehPass`, `GodRaysPass`,
   `UnrealBloomPass`, `OutlinePass` and `OutputPass`.
 - **Input and picking**: `Canvas.is_key_down` polling, `on_key_pressed` /
   `on_key_released` / `on_key_repeat` and `on_mouse_down` / `on_mouse_up` /

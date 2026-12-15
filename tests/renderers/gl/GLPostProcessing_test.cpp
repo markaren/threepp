@@ -907,3 +907,85 @@ TEST_CASE("GTAOPass: blendIntensity 0 leaves the image untouched", "[postprocess
     INFO("max channel difference " << maxDiff);
     CHECK(maxDiff <= 1);
 }
+
+// =============================================================================
+// GodRaysPass
+// =============================================================================
+
+namespace {
+
+    // Black scenery in hazy air, the sun from the left. A wall at the left shades
+    // the lower half of the view's air and leaves the upper half lit.
+    struct HazyScene {
+        std::shared_ptr<Scene> scene = Scene::create();
+        std::shared_ptr<PerspectiveCamera> camera = PerspectiveCamera::create(50, 1.f, 0.1f, 100.f);
+        std::shared_ptr<DirectionalLight> sun = DirectionalLight::create(0xffffff, 3.f);
+
+        HazyScene() {
+            scene->background = Color(0, 0, 0);
+            const auto black = MeshBasicMaterial::create();
+            black->color = Color(0, 0, 0);
+            auto wall = Mesh::create(BoxGeometry::create(0.5f, 20.f, 40.f), black);
+            wall->position.set(-15.f, -10.f, -10.f);
+            wall->castShadow = true;
+            auto back = Mesh::create(PlaneGeometry::create(60.f, 60.f), black);
+            back->position.z = -20.f;
+            back->receiveShadow = true;
+            scene->add(wall);
+            scene->add(back);
+            sun->position.set(-30.f, 0.f, -10.f);
+            sun->castShadow = true;
+            auto target = Object3D::create();
+            target->position.set(0.f, 0.f, -10.f);
+            scene->add(target);
+            sun->setTarget(*target);
+            auto* box = sun->shadow->camera->as<OrthographicCamera>();
+            box->left = box->bottom = -25.f;
+            box->right = box->top = 25.f;
+            box->farPlane = 80.f;
+            scene->add(sun);
+        }
+
+        // Mean brightness of the upper and of the lower half of the picture.
+        std::pair<double, double> halves(float density, ShadowMap type) {
+            GLRenderer renderer(glCanvas());
+            renderer.outputColorSpace = ColorSpace::NoColorSpace;
+            renderer.shadowMap().enabled = true;
+            renderer.shadowMap().type = type;
+            EffectComposer composer(renderer);
+            composer.addPass(std::make_shared<RenderPass>(*scene, *camera));
+            auto rays = std::make_shared<GodRaysPass>(*scene, *camera, *sun);
+            rays->density = density;
+            rays->maxDistance = 30.f;
+            rays->anisotropy = 0.f;
+            composer.addPass(rays);
+            composer.render();
+            const auto px = renderer.readRGBPixels();
+            double low = 0, high = 0;
+            const int n = RT_WIDTH * RT_HEIGHT * 3;
+            for (int i = 0; i < n; i++) (i < n / 2 ? low : high) += px[i];
+            return {high / (n / 2), low / (n / 2)};
+        }
+    };
+
+}// namespace
+
+TEST_CASE("GodRaysPass: lit air glows, air in shadow does not", "[postprocessing]") {
+
+    // The sun is outside the picture: a radial blur of the bright sky would show nothing.
+    for (const auto type : {ShadowMap::PFC, ShadowMap::Basic, ShadowMap::VSM}) {
+        HazyScene hazy;
+        const auto [upper, lower] = hazy.halves(0.05f, type);
+        INFO("shadow type " << static_cast<int>(type) << ": upper " << upper << ", lower " << lower);
+        CHECK(upper > 15.0);
+        CHECK(lower < 0.35 * upper);
+    }
+}
+
+TEST_CASE("GodRaysPass: clear air leaves the picture as it was", "[postprocessing]") {
+
+    HazyScene hazy;
+    const auto [upper, lower] = hazy.halves(0.f, ShadowMap::PFC);
+    CHECK(upper == 0.0);
+    CHECK(lower == 0.0);
+}

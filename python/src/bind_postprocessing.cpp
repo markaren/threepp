@@ -1,6 +1,6 @@
 // The GL studio kit: RoomEnvironment + PMREMGenerator (image-based light
 // without an HDR file) and the EffectComposer post-processing chain
-// (RenderPass, OutputPass, UnrealBloomPass, BokehPass, OutlinePass, GTAOPass).
+// (RenderPass, OutputPass, UnrealBloomPass, BokehPass, GodRaysPass, OutlinePass, GTAOPass).
 // All of it is OpenGL only: the Vulkan renderer owns its own post chain.
 #include "bindings.hpp"
 
@@ -10,11 +10,13 @@
 #include "threepp/cameras/Camera.hpp"
 #include "threepp/core/Object3D.hpp"
 #include "threepp/extras/environments/RoomEnvironment.hpp"
+#include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/math/Box3.hpp"
 #include "threepp/math/Vector2.hpp"
 #include "threepp/postprocessing/BokehPass.hpp"
 #include "threepp/postprocessing/EffectComposer.hpp"
 #include "threepp/postprocessing/GTAOPass.hpp"
+#include "threepp/postprocessing/GodRaysPass.hpp"
 #include "threepp/postprocessing/OutlinePass.hpp"
 #include "threepp/postprocessing/OutputPass.hpp"
 #include "threepp/postprocessing/Pass.hpp"
@@ -239,6 +241,35 @@ namespace threepp_py {
                 .def_readwrite("aperture", &BokehPass::aperture, "Larger is shallower (less in focus).")
                 .def_readwrite("maxblur", &BokehPass::maxblur, "Ceiling on the blur radius, in UV units.")
                 .def_readwrite("aspect", &BokehPass::aspect);
+
+        // ---- GodRaysPass -----------------------------------------------------
+        py::class_<GodRaysPass, Pass, std::shared_ptr<GodRaysPass>>(
+                m, "GodRaysPass",
+                "Sun shafts in hazy air, marched through a DirectionalLight's shadow map: they hold with the sun "
+                "beside or behind the camera. The light has to cast shadows, and its shadow camera to cover the air "
+                "that is seen (outside it all air is lit). Goes after the RenderPass. Renders the scene's depth once "
+                "more per frame. VulkanRenderer has its own: set_height_fog.")
+                .def(py::init([](Scene& scene, Camera& camera, DirectionalLight& light, float density, float intensity,
+                                 float maxDistance, float anisotropy) {
+                         auto p = std::make_shared<GodRaysPass>(scene, camera, light);
+                         p->density = density;
+                         p->intensity = intensity;
+                         p->maxDistance = maxDistance;
+                         p->anisotropy = anisotropy;
+                         return p;
+                     }),
+                     py::arg("scene"), py::arg("camera"), py::arg("light"), py::arg("density") = 0.015f,
+                     py::arg("intensity") = 1.f, py::arg("max_distance") = 80.f, py::arg("anisotropy") = 0.6f,
+                     py::keep_alive<1, 2>(), py::keep_alive<1, 3>(), py::keep_alive<1, 4>())
+                .def_readwrite("density", &GodRaysPass::density, "Share of light scattered per metre; 0 is clear air.")
+                .def_readwrite("intensity", &GodRaysPass::intensity, "Scale on the light the air sends to the camera.")
+                .def_readwrite("max_distance", &GodRaysPass::maxDistance, "How far the view rays are walked.")
+                .def_readwrite("anisotropy", &GodRaysPass::anisotropy,
+                               "0 scatters evenly; toward 1 the haze glows around the sun.")
+                .def_readwrite("base_height", &GodRaysPass::baseHeight, "World height up to which the haze is at its full density.")
+                .def_readwrite("height_falloff", &GodRaysPass::heightFalloff,
+                               "The haze thins to 1/e over this height above base_height; 0 = the same everywhere.")
+                .def_readwrite("steps", &GodRaysPass::steps, "Steps along a ray.");
 
         // ---- OutlinePass -----------------------------------------------------
         py::class_<OutlinePass, Pass, std::shared_ptr<OutlinePass>>(

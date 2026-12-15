@@ -307,6 +307,7 @@ set(publicHeaders
         "threepp/postprocessing/EffectComposer.hpp"
         "threepp/postprocessing/FXAAPass.hpp"
         "threepp/postprocessing/GTAOPass.hpp"
+        "threepp/postprocessing/GodRaysPass.hpp"
         "threepp/postprocessing/MaskPass.hpp"
         "threepp/postprocessing/OutlinePass.hpp"
         "threepp/postprocessing/OutputPass.hpp"
@@ -321,6 +322,7 @@ set(publicHeaders
         "threepp/postprocessing/shaders/CopyShader.hpp"
         "threepp/postprocessing/shaders/FXAAShader.hpp"
         "threepp/postprocessing/shaders/GTAOShader.hpp"
+        "threepp/postprocessing/shaders/GodRaysShader.hpp"
         "threepp/postprocessing/shaders/LuminosityHighPassShader.hpp"
         "threepp/postprocessing/shaders/PoissonDenoiseShader.hpp"
 
@@ -795,6 +797,7 @@ set(sources
         "threepp/postprocessing/ClearPass.cpp"
         "threepp/postprocessing/EffectComposer.cpp"
         "threepp/postprocessing/GTAOPass.cpp"
+        "threepp/postprocessing/GodRaysPass.cpp"
         "threepp/postprocessing/MaskPass.cpp"
         "threepp/postprocessing/OutlinePass.cpp"
         "threepp/postprocessing/OutputPass.cpp"
