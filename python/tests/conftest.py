@@ -36,6 +36,22 @@ if not os.environ.get("THREEPP_TEST_INSTALLED"):
 import threepp as tp  # noqa: E402
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _glfw_stays_up():
+    """Hold one canvas, without a window, for the whole session.
+
+    When the last Canvas of a process dies, GLFW is terminated, and the next Canvas
+    initialises it again. Under xvfb-run that reconnect can fail right after the
+    disconnect ("X11: Failed to open display", then no OSMesa to fall back on): the
+    python-bindings CI job failed that way in test_vision_labels.py, whose module
+    fixture drops its GL canvas just before the next test makes one. With this canvas
+    alive GLFW is initialised once, however the tests make and drop their own.
+    """
+    keeper = tp.Canvas("pytest-glfw", width=16, height=16, headless=True)
+    yield
+    del keeper
+
+
 @pytest.fixture(scope="session")
 def renderer():
     """One shared headless GL context for the whole session.
