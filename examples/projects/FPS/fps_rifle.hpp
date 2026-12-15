@@ -158,8 +158,8 @@ public:
             m.setFromMatrixPosition(*muzzle_->matrixWorld);
             rig_->worldToLocal(m);
             for (size_t i = 0; i < flashes_.size(); ++i) {
-                const bool burns = i == flash_ && flashTime_ > 0.f && !scoped();
-                flashes_[i]->position.copy(m + Vector3(0.f, burns ? 0.f : -kAway, -0.09f));
+                flashes_[i]->visible = i == flash_ && flashTime_ > 0.f && !scoped();
+                flashes_[i]->position.copy(m + Vector3(0.f, 0.f, -0.09f));
             }
             light_->position.copy(m + Vector3(0.f, 0.05f, -0.15f));
         }
