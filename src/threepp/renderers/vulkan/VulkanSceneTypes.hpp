@@ -456,6 +456,10 @@ namespace threepp::vulkan::impl {
         static constexpr uint32_t kProbeChunk = 512;
         std::vector<std::array<float, 6>> probeChunks;
         uint32_t probeChunksValid = 0;
+        // Its matrices changed since the probe grid was last laid out: the
+        // fit's decision whether the scene changed leaves it out (a mover is
+        // somewhere else every frame; see fitProbeGridToScene).
+        bool probeMoved = false;
         // The draw build's facts about the mesh (DrawFacts above). A span
         // made new starts without; a slot edit moves them with the span.
         DrawFacts drawFacts;

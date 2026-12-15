@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include "VulkanCoreImpl.hpp"
@@ -600,6 +602,8 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
 void VulkanRenderer::Impl::fitProbeGridToScene() {
             if (!probeGI_ || lastVisibleEntries_.empty()) return;
             Box3 sceneBox;
+            // The same over the spans that stood still since the last layout.
+            Box3 stillBox;
             // Per SPAN (all its entries share the mesh, the flags and the
             // hidden state), the union of each kProbeChunk entries cached
             // until its matrices or bounds move (EntrySpan::probeChunks).
@@ -636,12 +640,50 @@ void VulkanRenderer::Impl::fitProbeGridToScene() {
                 }
                 for (const auto& c : sp.probeChunks) {
                     if (c[0] > c[3] || c[1] > c[4] || c[2] > c[5]) continue;// empty
-                    sceneBox.union_(Box3(Vector3(c[0], c[1], c[2]), Vector3(c[3], c[4], c[5])));
+                    const Box3 b(Vector3(c[0], c[1], c[2]), Vector3(c[3], c[4], c[5]));
+                    sceneBox.union_(b);
+                    if (!sp.probeMoved) stillBox.union_(b);
                 }
             }
             if (sceneBox.isEmpty()) return;
             const float mn[3] = {sceneBox.min().x, sceneBox.min().y, sceneBox.min().z};
             const float mx[3] = {sceneBox.max().x, sceneBox.max().y, sceneBox.max().z};
+            // A re-fit comes after a structural change, wherever the movers
+            // happen to be at that moment: tracers past the end of the floor
+            // stretch the box, and a grid laid out again clears every probe
+            // (16 updates of the whole grid in one frame, some 10 ms). So the
+            // question is asked of what stood still since the last layout.
+            // Its box the same, to half a cell, the change was not one the
+            // grid has to follow (a mesh shown or added inside the scene, an
+            // instance count changed, a mover added or removed), and the grid
+            // stays. When it moved, the grid is laid out over the whole scene
+            // as always, movers included.
+            const bool stillEmpty = stillBox.isEmpty();
+            const float still[6] = {stillBox.min().x, stillBox.min().y, stillBox.min().z,
+                                    stillBox.max().x, stillBox.max().y, stillBox.max().z};
+            if (probeGI_->gridFitted() && probeFitStillValid_) {
+                const bool wasEmpty = probeFitStill_[0] > probeFitStill_[3];
+                bool same = stillEmpty == wasEmpty;
+                const float* cell = probeGI_->gridSpacing();
+                for (int a = 0; a < 3 && same && !stillEmpty; ++a) {
+                    const float tol = 0.5f * cell[a];
+                    same = std::abs(still[a] - probeFitStill_[a]) <= tol &&
+                           std::abs(still[a + 3] - probeFitStill_[a + 3]) <= tol;
+                }
+                if (same) {
+                    THREEPP_LOGF(vulkan::kLogProbe, Debug, "fit frame=%llu kept: what stands still has the same box",
+                                 static_cast<unsigned long long>(frameSerial_));
+                    return;
+                }
+            }
+            if (stillEmpty) {
+                probeFitStill_[0] = probeFitStill_[1] = probeFitStill_[2] = 1.f;
+                probeFitStill_[3] = probeFitStill_[4] = probeFitStill_[5] = -1.f;
+            } else {
+                std::copy(still, still + 6, probeFitStill_);
+            }
+            probeFitStillValid_ = true;
+            for (auto& sp : entrySpans_) sp.probeMoved = false;
             THREEPP_LOGF(vulkan::kLogProbe, Debug, "fit frame=%llu entries=%zu box=(%.6f %.6f %.6f)-(%.6f %.6f %.6f)",
                          static_cast<unsigned long long>(frameSerial_), lastVisibleEntries_.size(),
                          mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]);
