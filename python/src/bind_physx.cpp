@@ -1705,7 +1705,10 @@ namespace threepp_py {
                                 float suspension_attachment_y, float wheel_damping_rate,
                                 float engine_brake_torque, float engine_brake_idle_speed,
                                 const Vector3& position, const Quaternion& rotation,
-                                bool wheels_hit_other_vehicles, bool wheel_shapes) {
+                                bool wheels_hit_other_vehicles, bool wheel_shapes,
+                                float tire_force_height, float anti_roll_front, float anti_roll_rear,
+                                float chassis_linear_damping, float chassis_angular_damping,
+                                const std::optional<std::array<float, 3>>& chassis_inertia) {
                         PhysxVehicle::Settings s;
                         s.chassisWidth = chassis_width;
                         s.chassisHeight = chassis_height;
@@ -1734,6 +1737,18 @@ namespace threepp_py {
                         s.spawnRotation = rotation;
                         s.wheelsHitOtherVehicles = wheels_hit_other_vehicles;
                         s.wheelShapes = wheel_shapes;
+                        s.tireForceHeight = tire_force_height;
+                        s.antiRollStiffnessFront = anti_roll_front;
+                        s.antiRollStiffnessRear = anti_roll_rear;
+                        s.chassisLinearDamping = chassis_linear_damping;
+                        s.chassisAngularDamping = chassis_angular_damping;
+                        if (chassis_inertia) {
+                            const auto& I = *chassis_inertia;
+                            if (!(I[0] > 0.f && I[1] > 0.f && I[2] > 0.f)) {
+                                throw py::value_error("PhysxVehicle: chassis_inertia must be three positive numbers");
+                            }
+                            s.chassisInertia = Vector3(I[0], I[1], I[2]);
+                        }
                         return std::make_unique<PhysxVehicle>(world, s);
                     }),
                     py::arg("world"),
@@ -1753,6 +1768,10 @@ namespace threepp_py {
                     py::arg("engine_brake_torque") = 0.f, py::arg("engine_brake_idle_speed") = 1.5f,
                     py::arg("position") = Vector3(0, 1.2f, 0), py::arg("rotation") = Quaternion(),
                     py::arg("wheels_hit_other_vehicles") = false, py::arg("wheel_shapes") = false,
+                    py::arg("tire_force_height") = -1.f,
+                    py::arg("anti_roll_front") = 0.f, py::arg("anti_roll_rear") = 0.f,
+                    py::arg("chassis_linear_damping") = 0.1f, py::arg("chassis_angular_damping") = 0.5f,
+                    py::arg("chassis_inertia") = py::none(),
                     py::keep_alive<1, 2>(),// the world outlives the vehicle (it steps it)
                     "Spawn a vehicle in `world`. Defaults are the Range Rover Evoque tuning of the "
                     "C++ demo: 4WD direct drive, tire_friction 2.0 (dry asphalt). Dimensions are the "
@@ -1767,7 +1786,15 @@ namespace threepp_py {
                     "step) that collides with OTHER vehicles' wheels and chassis only: never the ground "
                     "or any static, prop or trigger, invisible to every scene query, frictionless, and "
                     "adding no mass or inertia. A contact watcher on the chassis hears its contacts. "
-                    "Off (the default), wheels pass through other cars.")
+                    "Off (the default), wheels pass through other cars. tire_force_height (m over the "
+                    "contact patch; negative = PhysX's own point, the wheel's centre at full compression) is "
+                    "where the tyre forces act on the chassis: the roll centre, 0.1-0.3 for a long-travel car "
+                    "whose centre of mass sits under PhysX's point (it would lean into turns). anti_roll_front "
+                    "/ anti_roll_rear (N/m of jounce difference across the axle, 0 = none) are PhysX's anti-roll "
+                    "bars. chassis_linear_damping / chassis_angular_damping are the chassis actor's own "
+                    "(1/s; linear is a drag of mass * damping * speed). chassis_inertia (kg m^2 about the "
+                    "chassis' x, y, z through its centre of mass; None = the box's) sets the moments of "
+                    "inertia apart from the collider box.")
                 // -- Inputs --
                 .def("set_throttle", &PhysxVehicle::setThrottle, py::arg("value"),
                      "Throttle, 0..1. Direct drive: torque straight to the driven wheels.")

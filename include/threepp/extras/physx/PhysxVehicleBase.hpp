@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <utility>
 
 namespace threepp {
 
@@ -38,6 +39,15 @@ namespace threepp {
         // Chassis mass (kg). Inertia computed from a box of these dims and this mass.
         float chassisMass = 1500.f;
 
+        // The chassis' moments of inertia (kg m^2) about its lateral (x), vertical
+        // (y) and longitudinal (z) axes through the centre of mass, in place of the
+        // box's. All zero (the default) keeps the box's. The box is a collider
+        // first: kept within the wheelbase, so that a nose-down chassis cannot dig
+        // its front edge into the face of the next bump before the tyre climbs it,
+        // its inertia is a short box's, well under a real car's, whose engine and
+        // people sit near its ends.
+        Vector3 chassisInertia{0, 0, 0};
+
         // Wheel geometry (meters / kg).
         float wheelRadius = 0.4f;
         float wheelHalfWidth = 0.15f;
@@ -56,6 +66,32 @@ namespace threepp {
         // Vertical offset (chassis frame) of suspension attachment - the wheel pose
         // at maximum compression. Negative => below chassis center.
         float suspensionAttachmentY = -0.4f;
+
+        // Where the tyre forces act on the chassis: this high (m) over the
+        // wheel's contact patch, at every jounce. Negative (the default) keeps
+        // PhysX's own point, the suspension attachment: the wheel's centre at
+        // full compression.
+        //
+        // The height is a roll centre. A lateral tyre force F acting h under the
+        // centre of mass rolls the body by F * h on the springs; acting above it,
+        // it rolls the body INTO the turn and moves load onto the inside wheels.
+        // PhysX's own point sits above the centre of mass whenever the travel is
+        // long or the centre of mass is low: with a 0.40 m wheel, 0.46 m of
+        // travel, 0.16 m of it taken at rest and the centre of mass 0.56 m up, the
+        // attachment is 0.14 m over it. A car like that leans in and never rolls
+        // over, and braking lifts its nose. 0.1 to 0.3 is where a double
+        // wishbone's roll centre sits; 0 is the contact patch, every metre of the
+        // centre of mass's height turned into roll.
+        float tireForceHeight = -1.f;
+
+        // Anti-roll bars (N/m of jounce difference across the axle; 0 = none,
+        // the default). Each one is PhysX's: a torque on the chassis of about
+        // stiffness * (jounce left - jounce right) * track, that resists the body
+        // rolling on its springs without stiffening the ride over a bump both
+        // wheels take. More of it at the front than the rear pushes the balance
+        // toward understeer.
+        float antiRollStiffnessFront = 0.f;
+        float antiRollStiffnessRear = 0.f;
 
         // Brakes / steering.
         float maxBrakeTorque = 5000.f;// N*m at full brake, applied to all wheels
@@ -456,6 +492,7 @@ namespace threepp {
         void resetSimulationStates() {
             using namespace ::physx;
             rigidBodyState_.setToDefault();
+            antiRollTorque_.setToDefault();
             for (PxU32 i = 0; i < 4; ++i) {
                 suspensionStates_[i].setToDefault();
                 suspensionComplianceStates_[i].setToDefault();
@@ -549,6 +586,10 @@ namespace threepp {
                     m / 12.f * (H * H + L * L),
                     m / 12.f * (W * W + L * L),
                     m / 12.f * (W * W + H * H));
+            if (hasInertiaOverride()) {
+                const auto& I = settings_.chassisInertia;
+                rigidBodyParams_.moi = PxVec3(I.x, I.y, I.z);
+            }
             // setToDefault, not `= PxVehicleRigidBodyState()`: the temp would be
             // built from the same untrustworthy PxVec3/PxTransform default ctors.
             rigidBodyState_.setToDefault();
@@ -597,6 +638,16 @@ namespace threepp {
                 suspensionComplianceParams_[i].wheelCamberAngle.clear();
                 suspensionComplianceParams_[i].suspForceAppPoint.clear();
                 suspensionComplianceParams_[i].tireForceAppPoint.clear();
+                // The tyre forces at tireForceHeight over the contact patch. The
+                // table's x is jounce / travel and its offset is from the
+                // attachment, where the wheel's centre is at x = 1; at x it is
+                // travel * (1 - x) under it, and the patch a radius further.
+                if (settings_.tireForceHeight >= 0.f) {
+                    const float T = settings_.suspensionTravelDist;
+                    const float below = settings_.wheelRadius - settings_.tireForceHeight;
+                    suspensionComplianceParams_[i].tireForceAppPoint.addPair(0.f, PxVec3(0, -(T + below), 0));
+                    suspensionComplianceParams_[i].tireForceAppPoint.addPair(1.f, PxVec3(0, -below, 0));
+                }
 
                 // Constraint params for the PhysXConstraintComponent. eROAD_GEOMETRY_NORMAL
                 // pushes wheels back to the ground along the road normal — recommended by the
@@ -610,6 +661,19 @@ namespace threepp {
             suspensionStateCalcParams_.suspensionJounceCalculationType =
                     ::physx::vehicle2::PxVehicleSuspensionJounceCalculationType::eRAYCAST;
             suspensionStateCalcParams_.limitSuspensionExpansionVelocity = false;
+
+            // Anti-roll bars across each axle that has one (wheels 0/1 front, 2/3 rear).
+            antiRollBarCount_ = 0;
+            const std::pair<float, std::array<PxU32, 2>> bars[2] = {
+                    {settings_.antiRollStiffnessFront, {0, 1}},
+                    {settings_.antiRollStiffnessRear, {2, 3}}};
+            for (const auto& [stiffness, wheels] : bars) {
+                if (stiffness <= 0.f) continue;
+                auto& bar = antiRollParams_[antiRollBarCount_++];
+                bar.wheel0 = wheels[0];
+                bar.wheel1 = wheels[1];
+                bar.stiffness = stiffness;
+            }
         }
 
         void buildTireParams() {
@@ -782,6 +846,7 @@ namespace threepp {
             // simulation shapes yet, so they add nothing (setMassAndUpdateInertia
             // skips non-simulation shapes).
             PxRigidBodyExt::setMassAndUpdateInertia(*chassisActor_, settings_.chassisMass);
+            if (hasInertiaOverride()) chassisActor_->setMassSpaceInertiaTensor(rigidBodyParams_.moi);
             if (wheelMesh) {
                 for (PxU32 i = 0; i < 4; ++i) {
                     physxActor_.wheelShapes[i]->setFlag(PxShapeFlag::eSIMULATION_SHAPE, true);
@@ -791,6 +856,11 @@ namespace threepp {
 
             queryFilter_.ignored = chassisActor_;
             queryFilter_.ignoreVehicles = !settings_.wheelsHitOtherVehicles;
+        }
+
+        bool hasInertiaOverride() const {
+            const auto& I = settings_.chassisInertia;
+            return I.x > 0.f && I.y > 0.f && I.z > 0.f;
         }
 
         // The wheel's collision cylinder (Settings::wheelShapes): 16 sides, axle
@@ -960,12 +1030,18 @@ namespace threepp {
             suspensionParams.setData(suspensionParams_.data());
             suspensionComplianceParams.setData(suspensionComplianceParams_.data());
             suspensionForceParams.setData(suspensionForceParams_.data());
-            antiRollForceParams.setEmpty();
+            // Both or neither (PhysX): the bars' params and the torque they sum into.
+            if (antiRollBarCount_ > 0) {
+                antiRollForceParams.setDataAndCount(antiRollParams_.data(), antiRollBarCount_);
+                antiRollTorque = &antiRollTorque_;
+            } else {
+                antiRollForceParams.setEmpty();
+                antiRollTorque = nullptr;
+            }
             wheelRoadGeomStates.setData(roadGeometryStates_.data());
             suspensionStates.setData(suspensionStates_.data());
             suspensionComplianceStates.setData(suspensionComplianceStates_.data());
             suspensionForces.setData(suspensionForces_.data());
-            antiRollTorque = nullptr;
         }
 
         void getDataForTireComponent(
@@ -1043,7 +1119,7 @@ namespace threepp {
             rigidBodyParams = &rigidBodyParams_;
             suspensionForces.setData(suspensionForces_.data());
             tireForces.setData(tireForces_.data());
-            antiRollTorque = nullptr;
+            antiRollTorque = antiRollBarCount_ > 0 ? &antiRollTorque_ : nullptr;
             rigidBodyState = &rigidBodyState_;
         }
 
@@ -1204,6 +1280,9 @@ namespace threepp {
         std::array<::physx::vehicle2::PxVehiclePhysXSuspensionLimitConstraintParams, 4> suspensionLimitParams_{};
         ::physx::vehicle2::PxVehicleSuspensionStateCalculationParams suspensionStateCalcParams_{};
         std::array<::physx::vehicle2::PxVehicleTireForceParams, 4> tireForceParams_{};
+        std::array<::physx::vehicle2::PxVehicleAntiRollForceParams, 2> antiRollParams_{};
+        ::physx::PxU32 antiRollBarCount_ = 0;
+        ::physx::vehicle2::PxVehicleAntiRollTorque antiRollTorque_{};
 
         std::array<::physx::vehicle2::PxVehicleSuspensionState, 4> suspensionStates_{};
         std::array<::physx::vehicle2::PxVehicleSuspensionComplianceState, 4> suspensionComplianceStates_{};
