@@ -1716,7 +1716,7 @@ namespace threepp_py {
                                            d["rtao_ms"] = t.rtaoMs;
                                            // The half-res sun fog march (fog_march_half_res); 0 when off.
                                            d["fog_march_ms"] = t.fogMarchMs;
-                                           // The half-res GI gather (gi_half_res); 0 when off.
+                                           // The half-res GI gather; 0 under Ray Reconstruction.
                                            d["gi_gather_ms"] = t.giGatherMs;
                                            // The primary's field billboards into the HDR sprite
                                            // layer (their fill); 0 without field billboards.
@@ -2382,15 +2382,6 @@ namespace threepp_py {
                               "denoise on. Interiors read physically dark — pair with "
                               "auto_exposure or a raised tone_mapping_exposure. False restores "
                               "the legacy cosmetic ambient.")
-                .def_property("gi_half_res",
-                              [](PyVulkanRenderer& r) { return r.native().giHalfRes(); },
-                              [](PyVulkanRenderer& r, bool v) { r.native().setGiHalfRes(v); },
-                              "Gather the diffuse GI at half resolution, in a pass of its own (frame_timings "
-                              "gi_gather_ms): a ray for a quarter of the pixels, another quarter each frame, and "
-                              "every pixel takes the rays near it that left its own surface, by how much its own "
-                              "normal faces their directions. Surface colour and direct light stay per pixel. "
-                              "Needs ray tracing, deferred_ao and denoise; changes nothing where one of them is "
-                              "off. Off by default.")
                 .def_property("probe_cascades",
                               [](PyVulkanRenderer& r) { return r.native().probeCascades(); },
                               [](PyVulkanRenderer& r, uint32_t v) { r.native().setProbeCascades(v); },

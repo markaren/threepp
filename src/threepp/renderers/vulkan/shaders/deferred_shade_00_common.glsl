@@ -284,7 +284,7 @@ layout(set = 0, binding = 18) uniform sampler2D gbufMotionTex;  // .rg = NDC mot
 // setFogMarchHalfRes: fog_march.comp's half-res sun march for this frame,
 // (in-scatter rgb, marched leg's length); read by fogDirPrimary while flags bit 30 is set.
 layout(set = 0, binding = 86) uniform sampler2D fogHalfTex;
-// setGiHalfRes: gi_gather.comp's rays for this frame, one 2x2 block a texel
+// gi_gather.comp's rays for this frame, one 2x2 block a texel
 // (written there, giHalfGather reads them).
 #ifndef GI_GATHER_PASS
 layout(set = 0, binding = 106, rgba16f) uniform readonly image2D giHalfImage;
@@ -406,7 +406,7 @@ layout(constant_id = 12) const uint kOceanClimate = 0u;
 // is about a sixth of the shade's compile (DeferredShade::shadePipeline).
 layout(constant_id = 10) const uint kSceneBare = 0u;
 // 1 = gi_gather.comp has gathered the diffuse GI at half resolution this frame
-// (VulkanRenderer::setGiHalfRes): the shade gives each pixel its neighbours' rays
+// (without Ray Reconstruction only): the shade gives each pixel its neighbours' rays
 // (giHalfGather) and gathers nothing itself, so the gather is not compiled in.
 layout(constant_id = 13) const uint kGiHalf = 0u;
 const bool kSM = kShadowMaps != 0u;

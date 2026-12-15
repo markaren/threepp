@@ -48,7 +48,7 @@ float giEffectiveHistory(float histLen, float motion, vec3 P, vec3 eye) {
 // the slightly higher fresh-pixel noise.
 int giRayTier(float effHistory) { return effHistory < 4.0 ? 6 : (effHistory < 16.0 ? 2 : 1); }
 
-// ── The gather at half resolution (gi_gather.comp, setGiHalfRes) ─────────────
+// ── The gather at half resolution (gi_gather.comp) ─────────────
 // One thread there stands for a 2x2 block and traces for one of its four pixels,
 // its anchor: the next of them each frame, so that in four frames every pixel has
 // had rays of its own, and nothing thinner than a block goes without for good.
@@ -78,13 +78,7 @@ ivec2 giHalfAnchor(ivec2 block) {
 // (a blade, a wire), those a little off the plane are used.
 //
 // The mean, not one ray drawn per pixel: each ray is shared by several pixels, and
-// noise that neighbours have in common passes the denoiser. With one drawn, Ray
-// Reconstruction dimmed the ceiling of a room lit from a small patch (rg_ab's
-// sunroom) by 11 %, with the mean by 4 %. A ray far brighter than expected would
-// still show as a spot in the mean, so under Ray Reconstruction its light beyond the
-// expected (gi_gather.comp: the share in .a) goes only to the pixel that traced it,
-// times four, as that pixel traces every fourth frame. Single bright pixels are what
-// Ray Reconstruction is given by a gather at every pixel too.
+// noise that neighbours have in common passes the denoiser.
 bool giHalfGather(ivec2 px, vec3 P, vec3 N, vec3 Ng, float viewDist, out vec3 E, out float moved) {
     const ivec2 hmax = paneHalfSize() - 1;
     const vec2  pos  = vec2(px - giHalfTurn()) * 0.5;// in blocks, from anchor to anchor
@@ -107,7 +101,6 @@ bool giHalfGather(ivec2 px, vec3 P, vec3 N, vec3 Ng, float viewDist, out vec3 E,
         const vec3  Na   = normalize(texelFetch(gbufNormalTex, a, 0).xyz * 2.0 - 1.0);
         const bool  same = abs(dot(way, Ng)) <= tol && dot(Na, Ng) > 0.5;
         if (!same && dot(way, way) > 100.0 * tol * tol) continue;
-        if (kRR) ray = vec4(ray.rgb * ray.a, 0.0);// what is shared of it
         const vec3  from = imageLoad(giHalfDirImage, tp).xyz;
         const float len2 = dot(from, from);// 1 for one ray, less the more its rays spread
         if (len2 > 1e-6) {
@@ -127,13 +120,6 @@ bool giHalfGather(ivec2 px, vec3 P, vec3 N, vec3 Ng, float viewDist, out vec3 E,
     const vec4 mean = wOn > 0.0 ? on / wOn : (wOff > 0.0 ? off / wOff : vec4(0.0));
     E     = mean.rgb;
     moved = mean.a;
-    if (kRR) {
-        const ivec2 own = px / 2;
-        if (all(equal(giHalfAnchor(own), px)) && all(lessThanEqual(own, hmax))) {
-            const vec4 ray = imageLoad(giHalfImage, own);
-            if (ray.a >= 0.0) E += ray.rgb * (4.0 * (1.0 - ray.a));
-        }
-    }
     return any_;
 }
 #endif

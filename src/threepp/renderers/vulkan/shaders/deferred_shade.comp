@@ -443,7 +443,7 @@ void shadeMain() {
     // checkerboarded); the inline path (glass, blends, denoise off) and
     // dispatch B keep the tap.
     const bool probeFinalGather = probesOn && demodIndirect && (probeGrid.probeFlags & 8) != 0;
-    // setGiHalfRes: the rays of the blocks round this pixel (giHalfGather). A pixel
+    // kGiHalf: the rays of the blocks round this pixel (giHalfGather). A pixel
     // none of them will do for (giMiss: what is thinner than a block and stands alone)
     // takes the indirect a pixel gets without rays, the probe tap and the sky.
     vec3  giHalfE     = vec3(0.0);

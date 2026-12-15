@@ -2295,7 +2295,9 @@ namespace threepp {
             float rtaoMs          = 0.f;
             // The half-res sun fog march (setFogMarchHalfRes); 0 while it is off.
             float fogMarchMs      = 0.f;
-            // The half-res GI gather (setGiHalfRes); 0 while it is off.
+            // The diffuse GI gather at half resolution, a pass of its own wherever
+            // the SVGF denoiser runs. 0 under DLSS Ray Reconstruction, where the
+            // shade gathers at every pixel.
             float giGatherMs      = 0.f;
             // The primary's ParticleField billboards drawn into the billboard
             // HDR layer: the sprites' fill (plus the layer's depth copy and
@@ -2423,21 +2425,6 @@ namespace threepp {
         // if occlusion-testing the IBL makes a bright HDRI look like it casts shadows.
         void setDeferredAO(bool enabled);
         [[nodiscard]] bool deferredAO() const;
-
-        // The diffuse GI gather at half resolution (off by default): a pass of its
-        // own traces a GI ray for a quarter of the pixels, another quarter each
-        // frame, and every pixel takes the mean of the rays near it that left its
-        // own surface, each scaled by how much its own normal faces the ray's
-        // direction. The surface's colour and its direct light stay per pixel. The
-        // rays are sent where light has come from lately. A pixel with no such ray
-        // (a wire, a lone blade) takes the probe grid's light instead, and glass
-        // and blends the sky they can see. Needs ray tracing, setDeferredAO and
-        // setDenoise; nothing changes where one of them is off. The first switch on
-        // or off compiles shaders, a minute or so: on a canvas that shows its frames
-        // a worker thread does, and frames draw as before until they are ready. Its
-        // cost is FrameTimings::giGatherMs.
-        void setGiHalfRes(bool on);
-        [[nodiscard]] bool giHalfRes() const;
 
         // Material displacementMap: Vulkan displaces the positions once, where
         // the mesh's geometry is built, so the raster and every ray see the

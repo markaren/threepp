@@ -182,7 +182,7 @@ cancelled: a renderer destroyed while one runs leaves it to process exit, or wit
 | `THREEPP_VK_PROBE_WARMUP` | flag | on | `0` turns off the boosted probe updates after a full clear (flat budget and the shader's flat history cap). | per renderer | A/B hatch |
 | `THREEPP_VK_PROBE_FAR` | flag | off | Beyond the coarsest probe cascade the probe path fills with the ray-free sky term instead of its gather. | once | |
 | `THREEPP_VK_FOG_HALF_RES` | flag | off | Starts the fog march (`fog_march.comp`) at half resolution, as `setFogMarchHalfRes(true)` would; the setter wins. | per renderer | A/B hatch |
-| `THREEPP_VK_GI_HALF_RES` | flag | off | Starts the diffuse GI gather at half resolution in its own pass (`gi_gather.comp`), as `setGiHalfRes(true)` would; the setter wins. | per renderer | A/B hatch |
+| `THREEPP_VK_GI_HALF_RES` | flag | on | `0` gathers the diffuse GI at every pixel under the SVGF denoiser too, in place of the half-resolution pass (`gi_gather.comp`). Under Ray Reconstruction it always is. | per renderer | A/B hatch |
 
 ## Path tracer
 

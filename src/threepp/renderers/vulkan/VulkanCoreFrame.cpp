@@ -1865,13 +1865,13 @@ void VulkanRenderer::Impl::applyDlssRayReconstruction() {
             const bool canRun = denoiseEnabled_ && useDlss() && dlss_ && dlss_->rayReconstructionAvailable();
             if (dlssRrRequested_ && canRun && !dlss_->rayReconstructionValid()) {
                 // About to start: DLSS SR draws until the RR shade is compiled.
-                if (shade && !shade->switchReady(std::nullopt, true)) {
+                if (shade && !shade->switchReady(std::nullopt, true, false)) {
                     dlssRrEnabled_ = false;
                     return;
                 }
             } else if (!dlssRrRequested_ && useDlssRayReconstruction()) {
                 // Turned off: RR runs on until the plain shade is compiled.
-                if (shade && !shade->switchReady(std::nullopt, false)) return;
+                if (shade && !shade->switchReady(std::nullopt, false, giHalfWanted())) return;
             }
             if (dlssRrEnabled_ == dlssRrRequested_) return;
             dlssRrEnabled_ = dlssRrRequested_;
@@ -1880,15 +1880,20 @@ void VulkanRenderer::Impl::applyDlssRayReconstruction() {
 #endif
         }
 
+bool VulkanRenderer::Impl::giHalfWanted() const {
+            // Not with the denoiser off (its deterministic gather), nor where the probe
+            // tap is the visible surface's indirect light
+            // (THREEPP_VK_PROBE_FINAL_GATHER=0).
+            return giHalfAllowed_ && denoiseEnabled_ && ctx->rayQuerySupported() &&
+                   (!probeGI_ || !probeGIEnabled_ || probeGI_->finalGather());
+        }
+
 void VulkanRenderer::Impl::applyGiHalfRes() {
-            // Only where the shade would trace GI rays for every pixel: not with the
-            // denoiser off (its deterministic gather), nor where the probe tap is the
-            // visible surface's indirect light (THREEPP_VK_PROBE_FINAL_GATHER=0).
-            const bool want = giHalfRequested_ && denoiseEnabled_ && ctx->rayQuerySupported() &&
-                              (!probeGI_ || !probeGIEnabled_ || probeGI_->finalGather());
+            const bool want = giHalfWanted();
             if (want == giHalfRes_) return;
+            // Under Ray Reconstruction the primary's kernel is the same either way.
             const auto& shade = primaryView().deferredShade_;
-            if (shade && !shade->switchReady(std::nullopt, std::nullopt, want)) return;
+            if (shade && !useDlssRayReconstruction() && !shade->switchReady(std::nullopt, std::nullopt, want)) return;
             giHalfRes_ = want;
         }
 

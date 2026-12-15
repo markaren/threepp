@@ -48,21 +48,28 @@ namespace threepp {
     // shade rays traverse them via ray query from COMPUTE) and the previous
     // frame-in-flight's writes to the GI/shadow/reflection histories this
     // frame reprojects from.
+    bool VulkanRenderer::Impl::viewRunsRayReconstruction() {
+        if (!view().secondary) return useDlssRayReconstruction();
+#if defined(THREEPP_WITH_DLSS)
+        // A fisheye side view, on its own RR feature.
+        const auto& s = view().dlss;
+        return viewTakesDlss() && useDlssRayReconstruction() && s.up && s.up->rayReconstructionValid() &&
+               !s.up->rayReconstructionFailing();
+#else
+        return false;
+#endif
+    }
+
     bool VulkanRenderer::Impl::rrShadeActive() {
         const auto& g0 = view().rasterGbufs[0];
-        bool rr = false;
-        if (!view().secondary) {
-            rr = useDlssRayReconstruction();
-        } else {
-#if defined(THREEPP_WITH_DLSS)
-            // A fisheye side view, on its own RR feature.
-            const auto& s = view().dlss;
-            rr = viewTakesDlss() && useDlssRayReconstruction() && s.up->rayReconstructionValid() &&
-                 !s.up->rayReconstructionFailing();
-#endif
-        }
-        return rr && g0.rrDiffuseAlbedo.width == region().renderExt.width &&
+        return viewRunsRayReconstruction() && g0.rrDiffuseAlbedo.width == region().renderExt.width &&
                g0.rrDiffuseAlbedo.height == region().renderExt.height;
+    }
+
+    bool VulkanRenderer::Impl::giHalfActive() {
+        const auto& rays = view().rasterGbufs[0].giHalf;
+        return giHalfRes_ && !rrShadeActive() && rays.width == (region().renderExt.width + 1u) / 2u &&
+               rays.height == (region().renderExt.height + 1u) / 2u;
     }
 
     void VulkanRenderer::Impl::addSceneDispatchPasses(vulkan::rg::RenderGraph& g) {
@@ -438,11 +445,11 @@ namespace threepp {
         // kRayRecon permutation stores raw channels and the guides, and the
         // filters below only recombine.
         shadeParams.rayRecon = rrShadeActive();
-        // setGiHalfRes: the diffuse GI gather at half res, its own pass and timer,
+        // Without it, the diffuse GI gather at half res, its own pass and timer,
         // ahead of the shade that shares its rays out. With AO off, or the denoiser
         // (until the shade's other kernel is there), the shade asks for none.
-        shadeParams.giHalf = giHalfRes_;
-        if (giHalfRes_ && rtaoOn && denoiseEnabled_) {
+        shadeParams.giHalf = giHalfActive();
+        if (shadeParams.giHalf && rtaoOn && denoiseEnabled_) {
             auto pass = g.addPass("giGather", [this, f, shadeParams](VkCommandBuffer c) {
                 gpuTimings_->begin(c, TP_GiGather, f);
                 view().deferredShade_->recordGiGather(c, f, shadeParams);
@@ -3040,14 +3047,6 @@ namespace threepp {
 
     bool VulkanRenderer::indirectOpaqueCutouts() const {
         return pimpl_->indirectOpaqueCutouts_;
-    }
-
-    void VulkanRenderer::setGiHalfRes(bool on) {
-        core()->giHalfRequested_ = on;
-    }
-
-    bool VulkanRenderer::giHalfRes() const {
-        return core()->giHalfRequested_;
     }
 
     void VulkanRenderer::setDownwash(std::shared_ptr<Downwash> downwash) {

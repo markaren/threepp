@@ -1118,9 +1118,16 @@ namespace threepp {
         // compiled; turned off, RR runs on until the plain one is. Called by the
         // setter and by every frame. Defined in VulkanCoreFrame.cpp.
         void applyDlssRayReconstruction();
-        // giHalfRes_ moves to what setGiHalfRes asked for, where a frame has a use
-        // for it, once its kernels are compiled (as above); called by every frame.
+        // Whether the views without Ray Reconstruction gather their GI at half res:
+        // wherever the shade would trace GI rays for every pixel.
+        [[nodiscard]] bool giHalfWanted() const;
+        // giHalfRes_ moves to that once the kernels are compiled (as above); called
+        // by every frame.
         void applyGiHalfRes();
+        // This view denoises with Ray Reconstruction, its guide images aside.
+        [[nodiscard]] bool viewRunsRayReconstruction();
+        // This view's frame takes the half-res GI gather (its shade's kGiHalf).
+        [[nodiscard]] bool giHalfActive();
         // RR is the DLSS evaluate this frame: knob on, DLSS running, the
         // denoiser on, the DLSSD feature live and not in a failure streak.
         [[nodiscard]] bool useDlssRayReconstruction() const {
@@ -3276,14 +3283,14 @@ namespace threepp {
         // shade's descriptors. Idles nothing itself: the caller does.
         bool ensureRrGuides();
         // The half-res GI gather's images for this view (RasterGbufImages gi*), the
-        // same way: half the render extent while it runs, 1x1 otherwise.
+        // same way: half the render extent while the view runs it, 1x1 otherwise.
         bool ensureGiHalfImages();
-        [[nodiscard]] VkExtent2D giHalfExtent() const {
+        [[nodiscard]] VkExtent2D giHalfExtent() {
             const VkExtent2D r = renderExtent();
-            return giHalfRes_ ? VkExtent2D{(r.width + 1u) / 2u, (r.height + 1u) / 2u} : VkExtent2D{1u, 1u};
+            return giHalfRes_ && !viewRunsRayReconstruction() ? VkExtent2D{(r.width + 1u) / 2u, (r.height + 1u) / 2u} : VkExtent2D{1u, 1u};
         }
-        // Every view's, at the top of a frame: idles the device when the setting
-        // has changed, and rewrites the descriptors.
+        // Every view's, at the top of a frame, once Ray Reconstruction is settled
+        // for it: idles the device where one changes, and rewrites the descriptors.
         void syncGiHalfImages();
 
         void createRasterCameraUbos();

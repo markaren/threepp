@@ -76,7 +76,7 @@ namespace threepp::vulkan::impl {
         Image2D       cloudSky;     // rgba16f 520x196 (FIXED) — the cloud layer as a panorama, seven levels (cloud_sky_map.glsl); STORAGE (cloud_sky) + SAMPLED (shade reflections + prev-fif history), ping-ponged
         Image2D       rtao;         // rgba16f HALF-res — RT ambient occlusion (rgb=bentN*0.5+0.5, a=ao); STORAGE (rtao pass) + SAMPLED (shade upsample + prev-fif reproject), ping-ponged
         Image2D       fogHalf;      // rgba16f HALF-res, the sun fog march (setFogMarchHalfRes): rgb in-scatter, a = leg length; STORAGE (fog_march) + SAMPLED (shade upsample + prev-fif history), ping-ponged
-        // The half-res GI gather's (setGiHalfRes); 1x1 while it is off
+        // The half-res GI gather's; 1x1 while this view runs none
         // (VulkanRenderer::Impl::ensureGiHalfImages).
         Image2D       giHalf;       // rgba16f HALF-res, its rays: rgb light, a = see gi_gather.comp, -1 none; STORAGE, current frame only, one copy for every slot
         Image2D       giHalfDir;    // rgba8 snorm HALF-res, the direction that light came from; STORAGE, current frame only, one copy for every slot

@@ -187,8 +187,8 @@ namespace threepp::vulkan {
             return VK_NULL_HANDLE;
         }
 
-        // The worker's key for a kernel of the half-res GI gather, beside its Ray
-        // Reconstruction bit. No shade variant has this bit.
+        // The worker's key for the half-res GI gather's kernel. No shade variant has
+        // this bit.
         constexpr uint64_t kGiGatherJob = 1ull << 63u;
 
         // The shade and GI gather modules and the layouts, destroyed with the last
@@ -239,9 +239,7 @@ namespace threepp::vulkan {
         if (cloudSkyPipe_)        vkDestroyPipeline(d, cloudSkyPipe_, nullptr);
         if (rtaoPipe_)            vkDestroyPipeline(d, rtaoPipe_, nullptr);
         if (fogMarchPipe_)        vkDestroyPipeline(d, fogMarchPipe_, nullptr);
-        for (VkPipeline p : giGatherPipes_) {
-            if (p) vkDestroyPipeline(d, p, nullptr);
-        }
+        if (giGatherPipe_)        vkDestroyPipeline(d, giGatherPipe_, nullptr);
         if (particleLightPipe_)   vkDestroyPipeline(d, particleLightPipe_, nullptr);
         if (particlePipeLayout_)  vkDestroyPipelineLayout(d, particlePipeLayout_, nullptr);
         if (particleIoLayout_)    vkDestroyDescriptorSetLayout(d, particleIoLayout_, nullptr);
@@ -479,7 +477,7 @@ namespace threepp::vulkan {
         set(103, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // cloud sky CUR (rgba16f, all levels)
         set(104, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// PREV cloud sky (other fif)
         set(105, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// cloud sky CUR (LINEAR)
-        // The half-res GI gather's rays (gi_gather.comp, setGiHalfRes): written by
+        // The half-res GI gather's rays (gi_gather.comp): written by
         // it and loaded by the shade's kGiHalf permutation, in the same frame.
         set(106, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // giHalf: the light (rgba16f)
         set(107, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // giHalfDir: where it came from (rgba8 snorm)
@@ -1413,7 +1411,7 @@ namespace threepp::vulkan {
         if (rayRecon) key = *rayRecon ? key | kShadeKeyRayRecon : key & ~kShadeKeyRayRecon;
         if (giHalf) key = *giHalf ? key | kShadeKeyGiHalf : key & ~kShadeKeyGiHalf;
         // The half-res GI gather has a kernel of its own, asked for at once with the shade's.
-        const bool gather = (key & kShadeKeyGiHalf) == 0u || giGatherReady((key & kShadeKeyRayRecon) != 0u);
+        const bool gather = (key & kShadeKeyGiHalf) == 0u || giGatherReady();
         takeFinished();
         // Anything that can draw it, the kernel itself included.
         if (standInShadePipeline(key)) return gather;
@@ -1727,54 +1725,50 @@ namespace threepp::vulkan {
         vkCmdDispatch(cb, (hw + 7u) / 8u, (hh + 7u) / 8u, 1);
     }
 
-    // The gather's kernels are the shade's create with this module: the masks and
-    // features it names are the runtime ones, but for Ray Reconstruction.
-    bool DeferredShade::giGatherReady(bool rayRecon) {
+    // The gather's kernel is the shade's create with this module: the masks and
+    // features it names are the runtime ones.
+    bool DeferredShade::giGatherReady() {
         using State = BackgroundPipelines::State;
-        VkPipeline& pipe = giGatherPipes_[rayRecon ? 1 : 0];
-        if (pipe != VK_NULL_HANDLE || !giGatherAvailable()) return true;
+        if (giGatherPipe_ != VK_NULL_HANDLE || !giGatherAvailable()) return true;
         BackgroundPipelines& worker = ctx_.backgroundPipelines();
-        const uint64_t       key    = rayRecon ? kShadeKeyRayRecon : 0ull;
         const VkDevice       device = ctx_.device();
-        const auto           job    = worker.take(device, ctx_.compiledCache(), kGiGatherJob | key);
+        const auto           job    = worker.take(device, ctx_.compiledCache(), kGiGatherJob);
         if (job.state == State::Compiling) return false;
         if (job.state == State::Ready) {
-            pipe = job.pipeline;
-            THREEPP_LOGF(kLogShade, Info, "gi_gather%s: %.0f ms on a worker thread",
-                         rayRecon ? " (ray reconstruction)" : "", job.ms);
+            giGatherPipe_ = job.pipeline;
+            THREEPP_LOGF(kLogShade, Info, "gi_gather: %.0f ms on a worker thread", job.ms);
             return true;
         }
         if (job.state == State::Failed) return true;// the render thread compiles it and reports
         return !worker.start(
-                device, kGiGatherJob | key, shadeHandles_, ctx_.compiledCache(),
-                [device, key, mod = giGatherMod_, layout = pipeLayout_, blob = ctx_.pipelineCache(),
+                device, kGiGatherJob, shadeHandles_, ctx_.compiledCache(),
+                [device, mod = giGatherMod_, layout = pipeLayout_, blob = ctx_.pipelineCache(),
                  second = ctx_.secondCache()](VkPipelineCache own) {
-                    VkPipeline built = servedShadePipeline(device, mod, layout, 0u, key, {blob, second, own});
+                    VkPipeline built = servedShadePipeline(device, mod, layout, 0u, 0ull, {blob, second, own});
                     if (built == VK_NULL_HANDLE) {
-                        check(createShadeComputePipeline(device, mod, layout, 0u, key, 0, own, &built),
+                        check(createShadeComputePipeline(device, mod, layout, 0u, 0ull, 0, own, &built),
                               "vkCreateComputePipelines(gi_gather)");
                     }
                     return built;
                 });
     }
 
-    VkPipeline DeferredShade::giGatherPipeline(bool rayRecon) {
-        VkPipeline& pipe = giGatherPipes_[rayRecon ? 1 : 0];
+    VkPipeline DeferredShade::giGatherPipeline() {
+        VkPipeline& pipe = giGatherPipe_;
         if (pipe != VK_NULL_HANDLE) return pipe;
-        const uint64_t key = rayRecon ? kShadeKeyRayRecon : 0ull;
         // Under way on the worker: wait for it rather than start it a second time.
-        if (ctx_.backgroundPipelines().has(kGiGatherJob | key)) {
-            ctx_.backgroundPipelines().wait(kGiGatherJob | key);
-            if (giGatherReady(rayRecon) && pipe != VK_NULL_HANDLE) return pipe;
+        if (ctx_.backgroundPipelines().has(kGiGatherJob)) {
+            ctx_.backgroundPipelines().wait(kGiGatherJob);
+            if (giGatherReady() && pipe != VK_NULL_HANDLE) return pipe;
         }
         const bool wantStats = ctx_.pipelineStatsEnabled();
         if (!wantStats) {
-            pipe = servedShadePipeline(ctx_.device(), giGatherMod_, pipeLayout_, 0u, key,
+            pipe = servedShadePipeline(ctx_.device(), giGatherMod_, pipeLayout_, 0u, 0ull,
                                        {ctx_.pipelineCache(), ctx_.secondCache(), ctx_.compiledCache()});
             if (pipe != VK_NULL_HANDLE) return pipe;
         }
         const auto t0 = std::chrono::steady_clock::now();
-        check(createShadeComputePipeline(ctx_.device(), giGatherMod_, pipeLayout_, 0u, key,
+        check(createShadeComputePipeline(ctx_.device(), giGatherMod_, pipeLayout_, 0u, 0ull,
                                          wantStats ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0,
                                          wantStats ? VK_NULL_HANDLE : ctx_.compiledCache(), &pipe),
               "vkCreateComputePipelines(gi_gather)");
@@ -1783,7 +1777,7 @@ namespace threepp::vulkan {
         if (const int64_t n = ctx_.pipelineStat(pipe, "Register Count"); n >= 0) {
             std::snprintf(regs, sizeof(regs), ", %lld registers", static_cast<long long>(n));
         }
-        THREEPP_LOGF(kLogShade, Info, "gi_gather%s: %.0f ms%s", rayRecon ? " (ray reconstruction)" : "", ms, regs);
+        THREEPP_LOGF(kLogShade, Info, "gi_gather: %.0f ms%s", ms, regs);
         ctx_.dumpPipelineStats(pipe, "gi_gather");
         return pipe;
     }
@@ -1793,7 +1787,7 @@ namespace threepp::vulkan {
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 pipeLayout_, 0, 1, &sets_[frame], 0, nullptr);
         const ShadePush push = shadePush(p);
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, giGatherPipeline(p.rayRecon));
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, giGatherPipeline());
         vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
         const uint32_t hw = (p.width + 1u) / 2u, hh = (p.height + 1u) / 2u;
         vkCmdDispatch(cb, (hw + 7u) / 8u, (hh + 7u) / 8u, 1);

@@ -171,7 +171,7 @@ namespace threepp::vulkan {
             // setFogMarchHalfRes (84 storage, 85 prev, 86 sampled): the half-res
             // sun march, (rgb, leg length), ping-ponged like rtao.
             const VkImageView* fogHalf = nullptr;// [framesInFlight] rgba16f half-res
-            // setGiHalfRes (106, 107, storage): this frame's half-res GI rays, the
+            // The half-res GI gather (106, 107, storage): this frame's half-res GI rays, the
             // light (rgba16f) and the direction it came from (rgba8 snorm).
             const VkImageView* giHalf    = nullptr;// [framesInFlight] half-res
             const VkImageView* giHalfDir = nullptr;// [framesInFlight] half-res
@@ -396,10 +396,11 @@ namespace threepp::vulkan {
             // This dispatch feeds DLSS Ray Reconstruction: the shade's
             // kRayRecon permutation (constant_id 5), raw channels and guides.
             bool rayRecon = false;
-            // setGiHalfRes: the shade's kGiHalf permutation (constant_id 13),
+            // The shade's kGiHalf permutation (constant_id 13),
             // which shares out the rays gi_gather.comp traced this frame
             // (recordGiGather, before this dispatch) instead of gathering per
-            // pixel. It reads them only with `ao` and the denoiser on.
+            // pixel. It reads them only with `ao` and the denoiser on. Never with
+            // rayRecon.
             bool giHalf = false;
         };
         // Dispatch the deferred shade over the render extent.
@@ -419,11 +420,9 @@ namespace threepp::vulkan {
         void recordFogMarch(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p);
         [[nodiscard]] bool fogMarchAvailable() const { return fogMarchPipe_ != VK_NULL_HANDLE; }
         // The diffuse GI gather at half resolution (gi_gather.comp), for the shade
-        // dispatch `p` describes (its flags, extent, frame and Ray Reconstruction;
-        // p.giHalf set). Record before that dispatch, as its own graph pass
-        // (Stage::GiGather). Its pipeline, one for Ray Reconstruction and one
-        // without, comes from switchReady or is built at the first call. Not
-        // without ray query.
+        // dispatch `p` describes (its flags, extent and frame; p.giHalf set). Record before that dispatch, as its own graph pass
+        // (Stage::GiGather). Its pipeline comes from switchReady or is built at the
+        // first call. Not without ray query.
         void recordGiGather(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p);
         [[nodiscard]] bool giGatherAvailable() const { return giGatherMod_ != VK_NULL_HANDLE; }
 
@@ -643,13 +642,13 @@ namespace threepp::vulkan {
         VkPipeline            rtaoPipe_            = VK_NULL_HANDLE;// half-res ray-traced AO + bent normals (rtao.comp)
         VkPipeline            fogMarchPipe_        = VK_NULL_HANDLE;// half-res sun fog march (fog_march.comp)
         // The half-res GI gather (gi_gather.comp): its module, kept for the
-        // pipelines built on first use, [0] without Ray Reconstruction, [1] with.
+        // pipeline, which is built on first use.
         VkShaderModule        giGatherMod_         = VK_NULL_HANDLE;
-        VkPipeline            giGatherPipes_[2]    = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-        VkPipeline giGatherPipeline(bool rayRecon);
+        VkPipeline            giGatherPipe_        = VK_NULL_HANDLE;
+        VkPipeline giGatherPipeline();
         // That pipeline is built, or takes a compile on this thread after all.
         // False while it compiles on a worker thread, which the first call starts.
-        bool giGatherReady(bool rayRecon);
+        bool giGatherReady();
         // The ShadePush the shade, the fog march and the GI gather push for dispatch `p`.
         [[nodiscard]] ShadePush shadePush(const DispatchParams& p) const;
         // Particle billboard lighting (particle_light.comp) — set 0 is the

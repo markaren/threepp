@@ -523,11 +523,11 @@ int main() {
     endPhase("shadow-mode switches");
 
     // ── Phase 10: half-resolution GI switches ───────────────────────────────
-    // The gather's images (setGiHalfRes) are 1x1 until it is on: each switch
-    // frees every view's, makes them anew and rewrites the deferred sets, while
-    // the frames before name the old ones. With a secondary view alive, and the
-    // render extent changed while they are in use. Without ray query the
-    // setting does nothing, and the phase is a resize.
+    // The gather runs while the denoiser does, and its images are 1x1 otherwise:
+    // each switch frees every view's, makes them anew and rewrites the deferred
+    // sets, while the frames before name the old ones. With a secondary view
+    // alive, and the render extent changed while they are in use. Ray
+    // Reconstruction, which takes the gather's place in the primary, off.
     {
         auto camB = PerspectiveCamera::create(50.f, float(kW) / float(kH), 0.1f, 100.f);
         camB->position.set(3.f, 2.f, 3.f);
@@ -535,18 +535,18 @@ int main() {
         const auto viewB = renderer.addView(*camB, kW / 2, kH / 2);
         const auto readB = [&](int) { (void) renderer.readViewRGBPixels(viewB); };
 
-        renderer.setGiHalfRes(true);
+        renderer.setDlssRayReconstruction(false);
         runFrames(canvas, renderer, scene, *camera, kPhaseFrames, readB);
         renderer.setRenderScale(0.6f);
         runFrames(canvas, renderer, scene, *camera, kPhaseFrames, readB);
         renderer.setRenderScale(1.0f);
-        renderer.setGiHalfRes(false);
+        renderer.setDenoise(false);
         runFrames(canvas, renderer, scene, *camera, kPhaseFrames, readB);
-        renderer.setGiHalfRes(true);
+        renderer.setDenoise(true);
         runFrames(canvas, renderer, scene, *camera, 3, readB);
 
         renderer.removeView(viewB);
-        renderer.setGiHalfRes(false);
+        renderer.setDlssRayReconstruction(true);
         runFrames(canvas, renderer, scene, *camera, 3);
     }
     endPhase("half-res GI switches");

@@ -155,7 +155,7 @@ namespace threepp::vulkan {
         // Thrown water (SpraySolver): the crests' map, the new parcels, their step, the light grid, the depth order. The
         // sprites it ends in are drawn in TP_BillboardLayer.
         TP_Spray          = 34,
-        // The half-res GI gather (gi_gather.comp, setGiHalfRes).
+        // The half-res GI gather (gi_gather.comp).
         TP_GiGather       = 35,
         TP_COUNT          = 36,
     };

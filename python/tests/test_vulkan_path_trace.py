@@ -146,21 +146,16 @@ def test_thin_haze_glows_alike_in_the_frame_a_mirror_and_the_trace(vk_renderer):
         r.disable_height_fog()
 
 
-@pytest.mark.parametrize("denoiser", ["ray reconstruction", "svgf"])
-def test_half_res_gi_lights_a_room_as_the_trace_does(vk_renderer, denoiser):
-    """gi_half_res in the case that is hardest on it: a closed white room with one
-    small window, where the sun makes a bright patch on the floor and the rest is lit
-    by what the patch sends back. Few of a surface's rays find the patch, and those
-    few carry nearly all its light; rays that several pixels share lose it to the
-    denoiser unless they are sent where the light is (gi_gather.comp's guide). The
-    denoisers take some of it whatever they are given: measured here, 7 to 17 % with
-    the half-resolution gather, 7 to 23 % with Ray Reconstruction and a gather at
-    every pixel, and up to 37 % with rays sent out blindly."""
+def test_half_res_gi_lights_a_room_as_the_trace_does(vk_renderer):
+    """The half-resolution GI gather, which the SVGF denoiser is given, in the case
+    that is hardest on it: a closed white room with one small window, where the sun
+    makes a bright patch on the floor and the rest is lit by what the patch sends
+    back. Few of a surface's rays find the patch, and those few carry nearly all its
+    light; rays that several pixels share lose it to the denoiser unless they are sent
+    where the light is (gi_gather.comp's guide). Ray Reconstruction gathers at every
+    pixel instead."""
     skip_without_ray_tracing(vk_renderer)
     r = vk_renderer
-    rr = denoiser == "ray reconstruction"
-    if rr and not r.dlss_ray_reconstruction_available:
-        pytest.skip("needs DLSS Ray Reconstruction")
     scene = tp.Scene()
     scene.background = 0x000000
 
@@ -202,11 +197,10 @@ def test_half_res_gi_lights_a_room_as_the_trace_does(vk_renderer, denoiser):
                "back wall": patch((-2.5, 1.2, -4.0), (2.5, 2.6, -4.0)),
                "left wall": patch((-3.0, 0.6, -0.5), (-3.0, 2.2, -3.5)),
                "right wall": patch((3.0, 0.8, -3.6), (3.0, 2.5, -2.0))}
-    was = {k: getattr(r, k) for k in ("dlss", "dlss_ray_reconstruction", "fsr", "gi_half_res")}
+    was = {k: getattr(r, k) for k in ("dlss", "dlss_ray_reconstruction", "fsr")}
     try:
         r.fsr = False
-        r.dlss = r.dlss_ray_reconstruction = rr
-        r.gi_half_res = True
+        r.dlss = r.dlss_ray_reconstruction = False
         r.reset_temporal_history()
         frame = np.zeros((H, W, 3))
         for i in range(96):
@@ -219,11 +213,12 @@ def test_half_res_gi_lights_a_room_as_the_trace_does(vk_renderer, denoiser):
         light = {name: (float(frame[p].mean()), float(traced[p].mean())) for name, p in patches.items()}
         for name, (seen, truth) in light.items():
             assert 0.02 < truth < 0.8, f"the light is out of range: {light}"
-            assert 0.78 * truth < seen < 1.1 * truth, (denoiser, name, light)
-        r.gi_half_res = False
-        for _ in range(4):
-            r.render(scene, cam)
-        assert r.frame_timings["gi_gather_ms"] == 0.0
+            assert 0.78 * truth < seen < 1.1 * truth, (name, light)
+        if r.dlss_ray_reconstruction_available:
+            r.dlss = r.dlss_ray_reconstruction = True
+            for _ in range(4):
+                r.render(scene, cam)
+            assert r.dlss_ray_reconstruction and r.frame_timings["gi_gather_ms"] == 0.0
     finally:
         for k, v in was.items():
             setattr(r, k, v)
