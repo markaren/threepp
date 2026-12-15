@@ -44,6 +44,12 @@ namespace {
 
 }// namespace
 
+bool ProgramParameters::coloursInstances(Object3D* object) {
+
+    const auto mesh = dynamic_cast<InstancedMesh*>(object);
+    return mesh && mesh->instanceColor();
+}
+
 bool ProgramParameters::sways(Object3D* object, Material* material) {
 
     const auto instanced = utils::typeCast<InstancedMesh>(object);
@@ -151,7 +157,7 @@ ProgramParameters::ProgramParameters(
 
     auto instancedMesh = dynamic_cast<InstancedMesh*>(object);
     instancing = instancedMesh != nullptr;
-    instancingColor = instancedMesh != nullptr && instancedMesh->instanceColor() != nullptr;
+    instancingColor = coloursInstances(object);
     instanceSway = sways(object, material);
     grassWind = bends(object, material);
     lodFade = fades(object, material);

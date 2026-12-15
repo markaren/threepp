@@ -151,3 +151,50 @@ TEST_CASE("GL: RenderTarget honours Options::generateMipmaps") {
     CHECK(c.b < 30);
     renderer.dispose();
 }
+
+TEST_CASE("GL: InstancedMeshes with and without instance colours share a material") {
+
+    GLRenderer renderer(glCanvas());
+    auto camera = OrthographicCamera::create(-1, 1, 1, -1, 0.1f, 10);
+    camera->position.z = 5;
+
+    const auto material = MeshBasicMaterial::create();
+    const auto half = [&](float x) {
+        auto mesh = InstancedMesh::create(PlaneGeometry::create(1, 2), material, 1);
+        mesh->setMatrixAt(0, Matrix4().makeTranslation(x, 0, 0));
+        mesh->frustumCulled = false;
+        return mesh;
+    };
+    const auto left = half(-0.5f), right = half(0.5f);
+    const auto isRed = [&](bool rightHalf) {
+        const auto px = renderer.readRGBPixels();
+        const size_t i = (RT_HEIGHT / 2 * RT_WIDTH + (rightHalf ? 3 : 1) * RT_WIDTH / 4) * 3;
+        CHECK(px[i] > 200);
+        return px[i + 1] < 50;
+    };
+
+    Scene scene;
+    scene.add(left);
+    scene.add(right);
+
+    SECTION("the first has them") {
+        left->setColorAt(0, Color(0xff0000));
+        renderer.render(scene, *camera);
+        CHECK(isRed(false));
+        CHECK_FALSE(isRed(true));
+    }
+    SECTION("the second has them") {
+        right->setColorAt(0, Color(0xff0000));
+        renderer.render(scene, *camera);
+        CHECK_FALSE(isRed(false));
+        CHECK(isRed(true));
+    }
+    SECTION("one is given them after it was drawn") {
+        renderer.render(scene, *camera);
+        CHECK_FALSE(isRed(false));
+        left->setColorAt(0, Color(0xff0000));
+        renderer.render(scene, *camera);
+        CHECK(isRed(false));
+        CHECK_FALSE(isRed(true));
+    }
+}
