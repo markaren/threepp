@@ -251,6 +251,9 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
             std::array<VkImageView, kFramesInFlight> rtaoViews{};
             std::array<VkImageView, kFramesInFlight> rtaoAuxViews{};
             std::array<VkImageView, kFramesInFlight> fogHalfViews{};
+            std::array<VkImageView, kFramesInFlight> giHalfViews{};
+            std::array<VkImageView, kFramesInFlight> giHalfDirViews{};
+            std::array<VkImageView, kFramesInFlight> giGuideViews{};
             std::array<VkImageView, kFramesInFlight> rrDiffuseAlbedoViews{};
             std::array<VkImageView, kFramesInFlight> rrSpecularAlbedoViews{};
             std::array<VkImageView, kFramesInFlight> rrNormalRoughViews{};
@@ -304,6 +307,9 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
                 rtaoViews[f]          = view().rasterGbufs[f].rtao.view;
                 rtaoAuxViews[f]       = view().rasterGbufs[f].rtaoAux.view;
                 fogHalfViews[f]       = view().rasterGbufs[f].fogHalf.view;
+                giHalfViews[f]        = view().rasterGbufs[f].giHalf.view;
+                giHalfDirViews[f]     = view().rasterGbufs[f].giHalfDir.view;
+                giGuideViews[f]       = view().rasterGbufs[f].giGuide.view;
                 rrDiffuseAlbedoViews[f]  = view().rasterGbufs[f].rrDiffuseAlbedo.view;
                 rrSpecularAlbedoViews[f] = view().rasterGbufs[f].rrSpecularAlbedo.view;
                 rrNormalRoughViews[f]    = view().rasterGbufs[f].rrNormalRough.view;
@@ -354,6 +360,9 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
             in.rtao             = rtaoViews.data();
             in.rtaoAux          = rtaoAuxViews.data();
             in.fogHalf          = fogHalfViews.data();
+            in.giHalf           = giHalfViews.data();
+            in.giHalfDir        = giHalfDirViews.data();
+            in.giGuide          = giGuideViews.data();
             in.rrDiffuseAlbedo  = rrDiffuseAlbedoViews.data();
             in.rrSpecularAlbedo = rrSpecularAlbedoViews.data();
             in.rrNormalRough    = rrNormalRoughViews.data();

@@ -1017,6 +1017,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // The fisheye side views' DLSS features, after the views exist and
             // the primary's DLSS state is settled for this frame.
             syncSideViewDlss();
+            syncGiHalfImages();
 
             uint32_t imageIndex = 0;
             // Third place the CPU can block on something that is not the CPU:
@@ -1879,6 +1880,18 @@ void VulkanRenderer::Impl::applyDlssRayReconstruction() {
 #endif
         }
 
+void VulkanRenderer::Impl::applyGiHalfRes() {
+            // Only where the shade would trace GI rays for every pixel: not with the
+            // denoiser off (its deterministic gather), nor where the probe tap is the
+            // visible surface's indirect light (THREEPP_VK_PROBE_FINAL_GATHER=0).
+            const bool want = giHalfRequested_ && denoiseEnabled_ && ctx->rayQuerySupported() &&
+                              (!probeGI_ || !probeGIEnabled_ || probeGI_->finalGather());
+            if (want == giHalfRes_) return;
+            const auto& shade = primaryView().deferredShade_;
+            if (shade && !shade->switchReady(std::nullopt, std::nullopt, want)) return;
+            giHalfRes_ = want;
+        }
+
 void VulkanRenderer::Impl::syncDlssRayReconstruction() {
 #if defined(THREEPP_WITH_DLSS)
             if (!dlss_ || !dlssActive_) return;
@@ -1949,6 +1962,7 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
                 // Switches held back while their shade compiles.
                 applyGbufferMsaa();
                 applyDlssRayReconstruction();
+                applyGiHalfRes();
                 if (isOrtho) {
                     if (!beginFrameOrthoOnly(scene)) {
                         if (canvas.isInsideAnimateLoop()) frameClosed_ = FrameClosed::Dropped;

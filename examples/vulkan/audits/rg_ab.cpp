@@ -60,6 +60,14 @@
 //   lamps_dense      the lamps hall with every weak lamp reaching 40 m in place
 //                    of 9: all 48 lamps reach every point of it, one more than
 //                    a lamp-grid cell's record holds, so every cell is full
+//   sunroom          a closed white room with one small window: the sun through it
+//                    makes one bright patch on the floor, and all the rest is lit
+//                    by what that patch sends back. The hard case for the GI
+//                    gather: few of a point's rays find the patch, and those few
+//                    carry nearly all its light (what a limit on a ray's brightness
+//                    would take away). A normal-mapped wall and a table on thin
+//                    legs, in bounce light only. Give it --autoexp 0: the meter
+//                    would hide a loss
 // Unless noted, DLSS and FSR are off. Assets: DATA_FOLDER/textures/three.png,
 // models/gltf/Soldier.glb, models/gltf/AnimatedMorphSphere.
 //
@@ -112,6 +120,7 @@
 //                    room_fx, room_dlss, or any scene with --dlss 1); never a
 //                    baseline, its output moves with every NGX DLL.
 //                    Off by default here, though the renderer's own default is on
+//   --gihalf 1       the diffuse GI gather at half resolution (setGiHalfRes)
 //   --dlss 0|1       DLSS off or on whatever the scene sets (render scale as
 //                    the scene has it: 1, DLAA, unless noted)
 //   --time N         after the run, N more frames; prints the median GPU frame
@@ -610,6 +619,51 @@ namespace {
         }
     }
 
+    void buildSunroom(Scene& scene) {
+        scene.background = Color::black;
+        auto white = stdMat(Color(0.7f, 0.7f, 0.7f), 0.95f);
+        const auto slab = [&](float w, float h, float d, float x, float y, float z, const std::shared_ptr<Material>& mat) {
+            auto m = Mesh::create(BoxGeometry::create(w, h, d), mat);
+            m->position.set(x, y, z);
+            scene.add(m);
+            return m;
+        };
+        // 6 x 3 x 8 m inside, walls 0.2 m thick.
+        slab(6.4f, 0.2f, 8.4f, 0.f, -0.1f, 0.f, white);
+        slab(6.4f, 0.2f, 8.4f, 0.f, 3.1f, 0.f, white);
+        slab(0.2f, 3.f, 8.4f, -3.1f, 1.5f, 0.f, stdMat(Color(0.65f, 0.25f, 0.15f), 0.95f));
+        slab(6.f, 3.f, 0.2f, 0.f, 1.5f, 4.1f, white);
+        TextureLoader tl;
+        auto relief = tl.load(std::string(DATA_FOLDER) + "/textures/waternormals.jpg");
+        relief->wrapS = relief->wrapT = TextureWrapping::Repeat;
+        relief->repeat.set(3.f, 1.5f);
+        auto rough = stdMat(Color(0.7f, 0.7f, 0.7f), 0.95f);
+        rough->normalMap = relief;
+        slab(6.f, 3.f, 0.2f, 0.f, 1.5f, -4.1f, rough);
+        // The wall with the window, 0.7 x 0.7 m.
+        slab(0.2f, 1.5f, 8.4f, 3.1f, 0.75f, 0.f, white);
+        slab(0.2f, 0.8f, 8.4f, 3.1f, 2.6f, 0.f, white);
+        slab(0.2f, 0.7f, 3.2f, 3.1f, 1.85f, -2.6f, white);
+        slab(0.2f, 0.7f, 4.5f, 3.1f, 1.85f, 1.95f, white);
+        // A table on thin legs, a ball and a box; on the table a small dim emitter,
+        // so that the shade is not the kernel for scenes without one.
+        auto wood = stdMat(Color(0.5f, 0.32f, 0.18f), 0.6f);
+        slab(1.4f, 0.05f, 0.8f, -1.4f, 0.75f, -1.6f, wood);
+        for (int i = 0; i < 4; ++i)
+            slab(0.035f, 0.73f, 0.035f, -1.4f + (i & 1 ? 0.65f : -0.65f), 0.365f, -1.6f + (i & 2 ? 0.35f : -0.35f), wood);
+        auto ball = Mesh::create(SphereGeometry::create(0.4f, 48, 32), white);
+        ball->position.set(1.7f, 0.4f, -2.5f);
+        scene.add(ball);
+        slab(0.6f, 0.6f, 0.6f, -0.2f, 0.3f, -3.1f, stdMat(Color(0.2f, 0.35f, 0.6f), 0.8f))->rotation.y = 0.5f;
+        auto led = MeshStandardMaterial::create(MeshStandardMaterial::Params{}.color(Color::black).emissive(Color(0.2f, 1.f, 0.3f)).emissiveIntensity(0.5f).roughness(1.f));
+        auto lamp = Mesh::create(SphereGeometry::create(0.02f, 12, 8), led);
+        lamp->position.set(-1.2f, 0.8f, -1.5f);
+        scene.add(lamp);
+        auto sun = DirectionalLight::create(Color(1.f, 0.95f, 0.88f), 100.f);
+        sun->position.set(8.f, 6.f, -1.f);
+        scene.add(sun);
+    }
+
     void buildOverlays(Scene& scene) {
         buildRoom(scene);
         // Lines, points, wireframe and a transparent unlit mesh: the overlay pass.
@@ -661,7 +715,7 @@ int main(int argc, char** argv) {
     bool noViews = false;// --noviews 1: skip addView (the primary alone)
     bool selfCheck = false;
     int probe = -1, restir = -1, ao = -1, denoise = -1;// -1 = renderer default
-    int occl = 0, msaa = 0, rayRecon = 0, dlss = -1;
+    int occl = 0, msaa = 0, rayRecon = 0, dlss = -1, giHalf = 0;
     std::string auditPath;
     int staticScene = 0;
     float pan = 0.f, shift = 0.f, slide = 0.f;// --pan (m/s), --shift (m), --slide (m/s)
@@ -691,6 +745,7 @@ int main(int argc, char** argv) {
         else if (const char* s = val("--tail")) tail = std::atoi(s);
         else if (const char* s = val("--msaa")) msaa = std::atoi(s);
         else if (const char* s = val("--rr")) rayRecon = std::atoi(s);
+        else if (const char* s = val("--gihalf")) giHalf = std::atoi(s);
         else if (const char* s = val("--dlss")) dlss = std::atoi(s);
         else if (const char* s = val("--time")) timeFrames = std::atoi(s);
         else if (std::strcmp(argv[i], "--rays") == 0) countRays = true;
@@ -758,6 +813,11 @@ int main(int argc, char** argv) {
         buildLamps(scene, sceneName == "lamps_long" ? 55 : 7, sceneName == "lamps_dense" ? 40.f : 9.f);
         camera.position.set(-3.6f, 2.2f, 22.5f);
         camera.lookAt(Vector3{3.4f, 1.7f, 9.f});
+    }
+    else if (sceneName == "sunroom") {
+        buildSunroom(scene);
+        camera.position.set(-2.2f, 1.6f, 3.4f);
+        camera.lookAt(Vector3{0.5f, 1.0f, -3.f});
     }
     else { std::printf("unknown scene %s\n", sceneName.c_str()); return 2; }
 
@@ -848,6 +908,7 @@ int main(int argc, char** argv) {
     if (denoise >= 0) renderer.setDenoise(denoise != 0);
     if (dlss >= 0) renderer.setDlss(dlss != 0);
     renderer.setDlssRayReconstruction(rayRecon != 0);// off unless --rr 1; the renderer's default is on
+    renderer.setGiHalfRes(giHalf != 0);
     if (occl) renderer.setOcclusionCulling(true);
     if (msaa > 1) renderer.setGbufferMsaa(static_cast<uint32_t>(msaa));
     if (ao >= 0) renderer.setDeferredAO(ao != 0);

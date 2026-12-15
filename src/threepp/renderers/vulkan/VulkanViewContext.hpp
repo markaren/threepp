@@ -76,6 +76,11 @@ namespace threepp::vulkan::impl {
         Image2D       cloudSky;     // rgba16f 520x196 (FIXED) — the cloud layer as a panorama, seven levels (cloud_sky_map.glsl); STORAGE (cloud_sky) + SAMPLED (shade reflections + prev-fif history), ping-ponged
         Image2D       rtao;         // rgba16f HALF-res — RT ambient occlusion (rgb=bentN*0.5+0.5, a=ao); STORAGE (rtao pass) + SAMPLED (shade upsample + prev-fif reproject), ping-ponged
         Image2D       fogHalf;      // rgba16f HALF-res, the sun fog march (setFogMarchHalfRes): rgb in-scatter, a = leg length; STORAGE (fog_march) + SAMPLED (shade upsample + prev-fif history), ping-ponged
+        // The half-res GI gather's (setGiHalfRes); 1x1 while it is off
+        // (VulkanRenderer::Impl::ensureGiHalfImages).
+        Image2D       giHalf;       // rgba16f HALF-res, its rays: rgb light, a = see gi_gather.comp, -1 none; STORAGE, current frame only, one copy for every slot
+        Image2D       giHalfDir;    // rgba8 snorm HALF-res, the direction that light came from; STORAGE, current frame only, one copy for every slot
+        Image2D       giGuide;      // r16f, 16x16 texels for each 16x16-pixel tile: the light the tile has had from 256 directions, a running mean; STORAGE + SAMPLED (prev-fif), ping-ponged
         Image2D       rtaoAux;      // rgba16f HALF-res — RTAO temporal aux (.r=histLen, .g=E[ao^2], .b=near-field ao, .a=skyVis); STORAGE (rtao pass) + SAMPLED (prev-fif history), ping-ponged
         Image2D       splatDepth;   // r32f — Gaussian-splat expected view distance in world units, 0 where no cloud owns the pixel (SplatPass); FULL-RES only under setSplatDepthAov, 1x1 otherwise. STORAGE + TRANSFER (clear + AOV copy), GENERAL for its whole life
         // DLSS Ray Reconstruction's guides, written by the shade's kRayRecon

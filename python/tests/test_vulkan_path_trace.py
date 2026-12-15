@@ -1,10 +1,10 @@
 """The path-trace feature of the Vulkan renderer (path_trace_begin / path_trace_read /
 path_trace) and the capture module's path_trace helper.
 
-The capture helper's encoding, a picture of its own extent, and the sun's glow in thin
-haze against the frame's (the furnace and the session API are the C++
-VulkanPathTrace_test's). Skipped without the Vulkan backend or without ray tracing
-(THREEPP_VULKAN_NO_RT=1).
+The capture helper's encoding, a picture of its own extent, and the frame against the
+trace: the sun's glow in thin haze, and a room lit by half-resolution GI (the furnace
+and the session API are the C++ VulkanPathTrace_test's). Skipped without the Vulkan
+backend or without ray tracing (THREEPP_VULKAN_NO_RT=1).
 """
 
 import numpy as np
@@ -144,3 +144,86 @@ def test_thin_haze_glows_alike_in_the_frame_a_mirror_and_the_trace(vk_renderer):
     finally:
         r.fog_anisotropy = anisotropy
         r.disable_height_fog()
+
+
+@pytest.mark.parametrize("denoiser", ["ray reconstruction", "svgf"])
+def test_half_res_gi_lights_a_room_as_the_trace_does(vk_renderer, denoiser):
+    """gi_half_res in the case that is hardest on it: a closed white room with one
+    small window, where the sun makes a bright patch on the floor and the rest is lit
+    by what the patch sends back. Few of a surface's rays find the patch, and those
+    few carry nearly all its light; rays that several pixels share lose it to the
+    denoiser unless they are sent where the light is (gi_gather.comp's guide). The
+    denoisers take some of it whatever they are given: measured here, 7 to 17 % with
+    the half-resolution gather, 7 to 23 % with Ray Reconstruction and a gather at
+    every pixel, and up to 37 % with rays sent out blindly."""
+    skip_without_ray_tracing(vk_renderer)
+    r = vk_renderer
+    rr = denoiser == "ray reconstruction"
+    if rr and not r.dlss_ray_reconstruction_available:
+        pytest.skip("needs DLSS Ray Reconstruction")
+    scene = tp.Scene()
+    scene.background = 0x000000
+
+    def slab(w, h, d, x, y, z, color=0xd8d8d8):
+        mat = tp.MeshStandardMaterial()
+        mat.color = color
+        mat.roughness = 1.0
+        mesh = tp.Mesh(tp.BoxGeometry(w, h, d), mat)
+        mesh.position.set(x, y, z)
+        scene.add(mesh)
+
+    # 6 x 3 x 8 m inside, the window 0.7 x 0.7 m in the right-hand wall.
+    slab(6.4, 0.2, 8.4, 0.0, -0.1, 0.0)
+    slab(6.4, 0.2, 8.4, 0.0, 3.1, 0.0)
+    slab(0.2, 3.0, 8.4, -3.1, 1.5, 0.0, 0xc87050)
+    slab(6.0, 3.0, 0.2, 0.0, 1.5, 4.1)
+    slab(6.0, 3.0, 0.2, 0.0, 1.5, -4.1)
+    slab(0.2, 1.5, 8.4, 3.1, 0.75, 0.0)
+    slab(0.2, 0.8, 8.4, 3.1, 2.6, 0.0)
+    slab(0.2, 0.7, 3.2, 3.1, 1.85, -2.6)
+    slab(0.2, 0.7, 4.5, 3.1, 1.85, 1.95)
+    sun = tp.DirectionalLight(0xffffff, 100.0)
+    sun.position.set(8.0, 6.0, -1.0)
+    scene.add(sun)
+    cam = tp.PerspectiveCamera(60, W / H, 0.1, 100)
+    cam.position.set(-2.2, 1.6, 3.4)
+    cam.look_at(0.5, 1.0, -3.0)
+    project = cam.projection_matrix.to_numpy() @ cam.matrix_world_inverse.to_numpy()
+
+    def patch(*corners):
+        """The pixels of the box about these points in the picture."""
+        at = [project @ np.array([*c, 1.0]) for c in corners]
+        u = [(c[0] / c[3] * 0.5 + 0.5) * W for c in at]
+        v = [(0.5 - c[1] / c[3] * 0.5) * H for c in at]
+        assert 0 <= min(u) < max(u) - 16 <= W and 0 <= min(v) < max(v) - 16 <= H, (u, v)
+        return slice(int(min(v)), int(max(v))), slice(int(min(u)), int(max(u)))
+
+    patches = {"ceiling": patch((-1.0, 3.0, -1.5), (1.5, 3.0, -1.5), (0.0, 3.0, -3.5)),
+               "back wall": patch((-2.5, 1.2, -4.0), (2.5, 2.6, -4.0)),
+               "left wall": patch((-3.0, 0.6, -0.5), (-3.0, 2.2, -3.5)),
+               "right wall": patch((3.0, 0.8, -3.6), (3.0, 2.5, -2.0))}
+    was = {k: getattr(r, k) for k in ("dlss", "dlss_ray_reconstruction", "fsr", "gi_half_res")}
+    try:
+        r.fsr = False
+        r.dlss = r.dlss_ray_reconstruction = rr
+        r.gi_half_res = True
+        r.reset_temporal_history()
+        frame = np.zeros((H, W, 3))
+        for i in range(96):
+            r.render(scene, cam)
+            if i >= 64:
+                v = r.read_pixels()[..., :3].astype(np.float64) / 255.0
+                frame += np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4) / 32
+        assert r.frame_timings["gi_gather_ms"] > 0.0
+        traced = r.path_trace(scene, cam, samples=1024, samples_per_frame=16)
+        light = {name: (float(frame[p].mean()), float(traced[p].mean())) for name, p in patches.items()}
+        for name, (seen, truth) in light.items():
+            assert 0.02 < truth < 0.8, f"the light is out of range: {light}"
+            assert 0.78 * truth < seen < 1.1 * truth, (denoiser, name, light)
+        r.gi_half_res = False
+        for _ in range(4):
+            r.render(scene, cam)
+        assert r.frame_timings["gi_gather_ms"] == 0.0
+    finally:
+        for k, v in was.items():
+            setattr(r, k, v)

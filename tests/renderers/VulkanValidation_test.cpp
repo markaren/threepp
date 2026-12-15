@@ -522,6 +522,35 @@ int main() {
     }
     endPhase("shadow-mode switches");
 
+    // ── Phase 10: half-resolution GI switches ───────────────────────────────
+    // The gather's images (setGiHalfRes) are 1x1 until it is on: each switch
+    // frees every view's, makes them anew and rewrites the deferred sets, while
+    // the frames before name the old ones. With a secondary view alive, and the
+    // render extent changed while they are in use. Without ray query the
+    // setting does nothing, and the phase is a resize.
+    {
+        auto camB = PerspectiveCamera::create(50.f, float(kW) / float(kH), 0.1f, 100.f);
+        camB->position.set(3.f, 2.f, 3.f);
+        camB->lookAt(Vector3(0.f, 0.8f, 0.f));
+        const auto viewB = renderer.addView(*camB, kW / 2, kH / 2);
+        const auto readB = [&](int) { (void) renderer.readViewRGBPixels(viewB); };
+
+        renderer.setGiHalfRes(true);
+        runFrames(canvas, renderer, scene, *camera, kPhaseFrames, readB);
+        renderer.setRenderScale(0.6f);
+        runFrames(canvas, renderer, scene, *camera, kPhaseFrames, readB);
+        renderer.setRenderScale(1.0f);
+        renderer.setGiHalfRes(false);
+        runFrames(canvas, renderer, scene, *camera, kPhaseFrames, readB);
+        renderer.setGiHalfRes(true);
+        runFrames(canvas, renderer, scene, *camera, 3, readB);
+
+        renderer.removeView(viewB);
+        renderer.setGiHalfRes(false);
+        runFrames(canvas, renderer, scene, *camera, 3);
+    }
+    endPhase("half-res GI switches");
+
     // ── Verdict ─────────────────────────────────────────────────────────────
     const auto errors   = vulkan::validationErrorCount();
     const auto warnings = vulkan::validationWarningCount();

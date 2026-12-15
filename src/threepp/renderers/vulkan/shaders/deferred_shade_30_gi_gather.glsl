@@ -24,6 +24,120 @@ SeaColumn giSeaColumn(MaterialDesc wm, vec3 V, vec3 d, vec3 light) {
     return c;
 }
 
+// How much history a pixel's GI will have after this frame: what it has (histLen),
+// and no more than the motion-scaled cap the accumulation will hold it to. So a fast
+// pan, which uncovers nothing but keeps every history short, gets more rays too.
+//
+// WORLD-MOTION term: a body panel that is SCREEN-static but WORLD-moving
+// (car paint under a chase/POV cam) has mv≈0 yet its GI integrand changes
+// every frame as the surrounding trees/road/grass sweep past. A screen-only
+// cap pins history at 48 and the 1/48 EMA chases a non-stationary signal
+// forever (colour boil + lag), AND keeps the pixel in the 1-ray static tier.
+// Fold in camera world motion (the chase-cam proxy reflHistCap already
+// uses) so these surfaces get a shorter responsive history and drop into the
+// 2-ray tier — more samples on a tracking mean = less boil. Collapses to
+// `motion` when the camera is still (byte-identical static-settle).
+float giEffectiveHistory(float histLen, float motion, vec3 P, vec3 eye) {
+    const float giCamNdc = pc.camRot * 1.7 + 1.7 * pc.camDelta / max(length(P - eye), 0.25);
+    return min(histLen, mix(48.0, 6.0, smoothstep(0.002, 0.03, max(motion, giCamNdc))));
+}
+// The rays that go with it. 6/2/1 (was 8/3/1): flattens the motion cost spike — a
+// fast pan puts the WHOLE frame in the mid tier, so its ray count dominates frame
+// time exactly when input responsiveness matters most. With the checkerboard
+// halving, the pan tier now costs ~the static tier; the SVGF variance blur carries
+// the slightly higher fresh-pixel noise.
+int giRayTier(float effHistory) { return effHistory < 4.0 ? 6 : (effHistory < 16.0 ? 2 : 1); }
+
+// ── The gather at half resolution (gi_gather.comp, setGiHalfRes) ─────────────
+// One thread there stands for a 2x2 block and traces for one of its four pixels,
+// its anchor: the next of them each frame, so that in four frames every pixel has
+// had rays of its own, and nothing thinner than a block goes without for good.
+ivec2 giHalfTurn() {
+    const uint k = pc.frame & 3u;// (0,0) (1,1) (1,0) (0,1)
+    return ivec2(int(k == 1u || k == 2u), int(k == 1u || k == 3u));
+}
+ivec2 giHalfAnchor(ivec2 block) {
+    return min(block * 2 + giHalfTurn(), ivec2(int(pc.width), int(pc.height)) - 1);
+}
+
+#ifndef GI_GATHER_PASS
+// This pixel's share of those rays: what its own gather would have returned, E, and
+// the share that met something moving. False where no block round it has a ray that
+// left a surface like this one.
+//
+// The mean over the nine blocks round the pixel, weighted by distance. A ray's light
+// was counted for the surface at its anchor. It counts for this pixel when the anchor
+// lies on the pixel's plane, to within four pixels' width, and faces its way: the two
+// then see the same surroundings. (Beside a corner the other wall's anchors are near
+// the plane too, but none of their rays lands on that wall, which fills half of what
+// this pixel sees. With them the two pixels next to a corner of rg_ab's sunroom came
+// out 3 and 2 levels of 255 darker than path traced.)
+// The light is scaled by the cosine of this pixel's normal to the ray's direction
+// over the cosine of the anchor's. Two pixels of one wall tilted apart by a normal
+// map thus get different light from the same nine rays. Where no such anchor is near
+// (a blade, a wire), those a little off the plane are used.
+//
+// The mean, not one ray drawn per pixel: each ray is shared by several pixels, and
+// noise that neighbours have in common passes the denoiser. With one drawn, Ray
+// Reconstruction dimmed the ceiling of a room lit from a small patch (rg_ab's
+// sunroom) by 11 %, with the mean by 4 %. A ray far brighter than expected would
+// still show as a spot in the mean, so under Ray Reconstruction its light beyond the
+// expected (gi_gather.comp: the share in .a) goes only to the pixel that traced it,
+// times four, as that pixel traces every fourth frame. Single bright pixels are what
+// Ray Reconstruction is given by a gather at every pixel too.
+bool giHalfGather(ivec2 px, vec3 P, vec3 N, vec3 Ng, float viewDist, out vec3 E, out float moved) {
+    const ivec2 hmax = paneHalfSize() - 1;
+    const vec2  pos  = vec2(px - giHalfTurn()) * 0.5;// in blocks, from anchor to anchor
+    const ivec2 mid  = ivec2(roundEven(pos));
+    const vec2  size = vec2(float(pc.width), float(pc.height));
+    // Four pixels' width at this distance.
+    const float tol  = 4.0 * (cam.camAux.x > 0.5 ? 1.0 : viewDist) * 2.0 * abs(cam.projInverse[1][1]) / size.y;
+    vec4  on = vec4(0.0), off = vec4(0.0);// on the pixel's plane, and near it: light, the moving share
+    float wOn = 0.0, wOff = 0.0;
+    for (int i = 0; i < 9; ++i) {
+        const ivec2 tp = mid + ivec2(i % 3, i / 3) - 1;
+        const vec2  t  = 1.0 - abs(vec2(tp) - pos) * (2.0 / 3.0);
+        if (t.x <= 1e-3 || t.y <= 1e-3 || any(lessThan(tp, ivec2(0))) || any(greaterThan(tp, hmax))) continue;
+        vec4 ray = imageLoad(giHalfImage, tp);
+        if (ray.a < 0.0) continue;
+        const ivec2 a    = giHalfAnchor(tp);
+        const vec2  auv  = (vec2(a) + 0.5) / size;
+        const vec2  andc = vec2(auv.x * 2.0 - 1.0, -(auv.y * 2.0 - 1.0)) + cam.jitter.xy;
+        const vec3  way  = dnWorldPos(andc, texelFetch(gbufDepthTex, a, 0).x) - P;
+        const vec3  Na   = normalize(texelFetch(gbufNormalTex, a, 0).xyz * 2.0 - 1.0);
+        const bool  same = abs(dot(way, Ng)) <= tol && dot(Na, Ng) > 0.5;
+        if (!same && dot(way, way) > 100.0 * tol * tol) continue;
+        if (kRR) ray = vec4(ray.rgb * ray.a, 0.0);// what is shared of it
+        const vec3  from = imageLoad(giHalfDirImage, tp).xyz;
+        const float len2 = dot(from, from);// 1 for one ray, less the more its rays spread
+        if (len2 > 1e-6) {
+            const vec3  d      = from * inversesqrt(len2);
+            ray.rgb *= mix(1.0, min(max(dot(N, d), 0.0) / max(dot(Na, d), 0.1), 3.0), min(len2, 1.0));
+        }
+        const float w = t.x * t.y;
+        if (same) {
+            on  += w * ray;
+            wOn += w;
+        } else {
+            off  += w * ray;
+            wOff += w;
+        }
+    }
+    const bool any_ = wOn > 0.0 || wOff > 0.0;
+    const vec4 mean = wOn > 0.0 ? on / wOn : (wOff > 0.0 ? off / wOff : vec4(0.0));
+    E     = mean.rgb;
+    moved = mean.a;
+    if (kRR) {
+        const ivec2 own = px / 2;
+        if (all(equal(giHalfAnchor(own), px)) && all(lessThanEqual(own, hmax))) {
+            const vec4 ray = imageLoad(giHalfImage, own);
+            if (ray.a >= 0.0) E += ray.rgb * (4.0 * (1.0 - ray.a));
+        }
+    }
+    return any_;
+}
+#endif
+
 // envInt = the shaded surface's MaterialDesc.envMapIntensity. It scales the
 // SKY the gather sees -- the rays that miss, and (deterministic path) the
 // near-hit env fill -- and nothing else: a ray that lands on geometry brings

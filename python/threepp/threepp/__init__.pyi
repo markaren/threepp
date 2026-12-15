@@ -16053,6 +16053,14 @@ class VulkanRenderer:
     def gbuffer_msaa(self, arg1: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
+    def gi_half_res(self) -> bool:
+        """
+        Gather the diffuse GI at half resolution, in a pass of its own (frame_timings gi_gather_ms): a ray for a quarter of the pixels, another quarter each frame, and every pixel takes the rays near it that left its own surface, by how much its own normal faces their directions. Surface colour and direct light stay per pixel. Needs ray tracing, deferred_ao and denoise; changes nothing where one of them is off. Off by default.
+        """
+    @gi_half_res.setter
+    def gi_half_res(self, arg1: bool) -> None:
+        ...
+    @property
     def gpu_instances(self) -> bool:
         """
         The instanced meshes' per-frame work on the GPU: their world matrices, G-buffer draw records (frustum cull included) and ray-tracing instances written by compute instead of the CPU, byte for byte the CPU's. Off by default; a script can A/B it on its own content.

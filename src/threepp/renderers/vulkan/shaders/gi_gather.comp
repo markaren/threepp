@@ -1,0 +1,306 @@
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_KHR_shader_subgroup_vote : require
+
+// The diffuse GI gather at HALF resolution (VulkanRenderer::setGiHalfRes).
+//
+// The gather is about half of what the deferred shade costs: a ray a pixel, and
+// where it lands the light of that place worked out with rays of its own. Here
+// one thread stands for a 2x2 block and traces for one of its pixels, the next of
+// the four each frame (giHalfAnchor). It starts from the shade's own prologue, so
+// its point, normal and ray offset are the shade's for that pixel to the bit, and
+// it traces the shade's own ray (giRadiance).
+//
+// It writes the light that came back with the direction it came from. The shade
+// (giHalfGather, deferred_shade_30_gi_gather.glsl) gives each pixel the mean of the
+// rays near it that left its own surface, each scaled by how much its own normal
+// faces that ray's direction: a normal map's relief is lit as finely as before, and
+// the surface colour, which is multiplied in afterwards, is not touched at all.
+//
+// THE GUIDE. Several pixels share a ray, so a ray far brighter than its neighbours
+// becomes a spot several pixels wide, which the denoiser keeps. Rays sent by the
+// cosine alone are that uneven wherever the light comes from something small. In a
+// room lit by the sun's patch on its floor (rg_ab's sunroom) one ray in seventy
+// finds the patch, seventy times as bright as the mean; Ray Reconstruction showed
+// blotches and lost about a sixth of the light. So each tile of 8x8 threads (16x16
+// pixels) keeps a running mean of the light from each of 256 directions, and sends
+// four rays in five by it, the fifth by the cosine. A ray's light is divided by the
+// probability of its direction, so the mean is the same whatever the guide holds: an
+// outdated one costs noise, and no light of an earlier frame is in the picture.
+//
+// Shares the DeferredShade descriptor set and push block. Specialised on
+// kRayRecon alone, as the shade is: the number of rays and their dither follow it.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define GI_GATHER_PASS
+#include "deferred_shade_00_common.glsl"
+#include "cluster_snap.glsl"// the prologue's: a pixel's own ray against the surfaces the rays trace
+
+// This frame's rays, one block a texel. Light: what the gather returns (the mean
+// of its rays); .a is -1 for a block that has none (giHalfNone), else the share of
+// them that met something moving, or under Ray Reconstruction, which has no use for
+// that, the share of the light its neighbours get (kGuideTrust). Direction: their
+// mean, each by its light.
+layout(set = 0, binding = 106, rgba16f) uniform writeonly image2D giHalfImage;
+layout(set = 0, binding = 107, rgba8_snorm) uniform writeonly image2D giHalfDirImage;
+// The guide, a tile's 256 directions in its own 16x16 texels: the light from each,
+// radiance times solid angle, as a running mean. This frame's and last frame's.
+layout(set = 0, binding = 108, r16f) uniform writeonly image2D giGuideImage;
+layout(set = 0, binding = 109) uniform sampler2D giGuidePrevTex;
+
+// Directions are drawn in two steps, one of 64 groups by what it holds and how the
+// surface faces it, then one of the group's four: as fine as 256, for the price of
+// 64 and 4. A thread to a group where the tile works on its guide.
+const int   kGuideSide  = 16;// directions along a side of the octahedral map
+const int   kGuideBins  = kGuideSide * kGuideSide;
+const int   kGroupSide  = 8; // groups along a side, and threads along a tile's
+const int   kGroups     = kGroupSide * kGroupSide;
+const float kGuideShare = 0.8;  // of the rays go by the guide
+const float kGuideBlend = 0.125;// a frame's share in the running mean
+const float kGuideFloor = 0.1;  // of the mean light every direction is taken to have at least
+const float kGuideTrust = 4.0;  // times the light it expects of them all, a ray is shared up to
+
+shared float gGuide[kGuideBins]; // the light from each direction lately, here and in the tiles around
+shared float gAngle[kGuideBins]; // each direction's solid angle
+shared vec2  gGroup[kGroups];    // both, summed over each group's four
+shared vec3  gGroupMid[kGroups]; // the middle of each group
+shared vec2  gSeen[kGroups];     // each thread's ray: its direction (-1: none), its light over its density
+
+// The octahedral map of the sphere on [-1, 1]^2. A step dA of the map is dA / r^3
+// of solid angle, r the length of the octahedron's point there.
+vec3 octDir(vec2 e) {
+    vec3 v = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (v.z < 0.0) v.xy = (1.0 - abs(v.yx)) * vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+    return normalize(v);
+}
+int octBin(vec3 d) {
+    d /= abs(d.x) + abs(d.y) + abs(d.z);
+    if (d.z < 0.0) d.xy = (1.0 - abs(d.yx)) * vec2(d.x >= 0.0 ? 1.0 : -1.0, d.y >= 0.0 ? 1.0 : -1.0);
+    const ivec2 q = clamp(ivec2((d.xy * 0.5 + 0.5) * float(kGuideSide)), ivec2(0), ivec2(kGuideSide - 1));
+    return q.y * kGuideSide + q.x;
+}
+float octR3(vec3 d) {// r^3 in the direction d
+    const float r = 1.0 / (abs(d.x) + abs(d.y) + abs(d.z));
+    return r * r * r;
+}
+
+// A group's k-th direction.
+int groupBin(int g, int k) {
+    return ((g / kGroupSide) * 2 + (k >> 1)) * kGuideSide + (g % kGroupSide) * 2 + (k & 1);
+}
+// What the guide makes of a group for a surface facing N: the light from there as N
+// takes it. `low`: the floor, a share of the mean radiance.
+float groupWeight(int g, vec3 N, float low) {
+    return (gGroup[g].x + low * gGroup[g].y) * max(dot(N, gGroupMid[g]), 0.0);
+}
+// How densely the guide draws the direction d, per solid angle; sum: of every group's weight.
+float guideDensity(vec3 d, vec3 N, float low, float sum) {
+    const int   b = octBin(d);
+    const int   g = (b / kGuideSide / 2) * kGroupSide + (b % kGuideSide) / 2;
+    const float w = gGroup[g].x + low * gGroup[g].y;
+    return groupWeight(g, N, low) / sum * ((gGuide[b] + low * gAngle[b]) / w)
+         * (float(kGuideBins) * 0.25) * octR3(d);// (directions a unit of the map's area, and the map's own stretch)
+}
+
+void giHalfNone(ivec2 hp) {
+    imageStore(giHalfImage, hp, vec4(0.0, 0.0, 0.0, -1.0));
+    imageStore(giHalfDirImage, hp, vec4(0.0));
+}
+
+// The guide of last frame's tile under this one, found by the motion of the surface
+// in its middle, for the four directions of this thread's group: its own values, and
+// with the four tiles round it.
+void guideBefore(ivec2 tile, ivec2 group, out vec4 own, out vec4 wide) {
+    own = wide = vec4(0.0);
+    if (flagOn(8192u)) return;// the histories were cleared
+    const ivec2 size = ivec2(int(pc.width), int(pc.height));
+    const ivec2 mid  = min(tile * 16 + 8, size - 1);
+    vec2 at = vec2(mid) + 0.5;
+    if (texelFetch(gbufIdsTex, mid, 0).x != 0u)
+        at += texelFetch(gbufMotionTex, mid, 0).rg * vec2(0.5, -0.5) * vec2(size);
+    const ivec2 grid = (paneHalfSize() + 7) / 8;
+    const ivec2 was  = ivec2(floor(at / 16.0));
+    if (any(lessThan(was, ivec2(0))) || any(greaterThanEqual(was, grid))) return;
+    float n = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        const ivec2 t = was + (i == 4 ? ivec2(0) : ivec2(i == 0 ? -1 : int(i == 1), i == 2 ? -1 : int(i == 3)));
+        if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, grid))) continue;
+        vec4 v;
+        for (int k = 0; k < 4; ++k)
+            v[k] = texelFetch(giGuidePrevTex, t * kGuideSide + group * 2 + ivec2(k & 1, k >> 1), 0).r;
+        const float w = i == 4 ? 2.0 : 1.0;
+        wide += w * v;
+        n    += w;
+        own   = v;// the last is the tile itself
+    }
+    wide /= n;
+}
+
+void gather() {
+    const ivec2 hp = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(hp, paneHalfSize()))) return;
+#define SHADE_PIXEL giHalfAnchor(hp)
+#include "deferred_shade_05_prologue_pixel.glsl"
+
+    // Nothing to gather for: the sky, an unlit surface, and whatever lets light
+    // through (water, glass and blends take their indirect another way, see the
+    // shade's kGiHalf branch).
+    if (id == 0u || nTap.w < 0.0 || mats[matIdxOf(id - 1u)].transmission > 0.0) {
+        giHalfNone(hp);
+        return;
+    }
+#define SHADE_PROLOGUE_NO_OCEAN
+#include "deferred_shade_06_prologue_surface.glsl"
+
+    const vec3 Ng = depthGeometricNormal(px, msSampleIdx, ndc, id, rasterPos, V, N);
+
+    // Ray Reconstruction takes one sample a pixel and keeps no history to read.
+    // Without it a block whose surface has just come into view traces more, as the
+    // shade does for a pixel; the blocks round it share them.
+    int rays = 1;
+    if (!kRR) {
+        const SurfHistory hist = surfaceHistory(uv, N, idsTap);
+        const int   t  = histNearest(hist, kHistWide);
+        const float ph = t >= 0 ? texelFetch(giPrevTex, histTexel(hist, t), 0).a : 0.0;
+        rays = giRayTier(giEffectiveHistory(ph, hist.motion, worldPos, camPos));
+    }
+
+    // The guide as this surface takes it: the sum its bins are drawn by, and the
+    // light it expects of them all.
+    float all = 0.0, sum = 0.0, expected = 0.0;
+    for (int g = 0; g < kGroups; ++g) all += gGroup[g].x;
+    const float low = kGuideFloor * all / (4.0 * PI) + 1e-9;
+    for (int g = 0; g < kGroups; ++g) {
+        sum      += groupWeight(g, N, low);
+        expected += gGroup[g].x * max(dot(N, gGroupMid[g]), 0.0) * (1.0 / PI);
+    }
+    const float share = all > 0.0 ? kGuideShare : 0.0;
+
+    const vec3 up   = abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    const vec3 T    = normalize(cross(up, N));
+    const vec3 B    = cross(N, T);
+    const vec3 orig = worldPos + Ng * SHADOW_EPS;
+    // The dither counts in blocks: it is blue over the rays there are.
+    const uvec2 np  = uvec2(hp);
+    const vec3  bn  = kRR ? vec3(giBlueNoiseRR(np, pc.frame, 0u), giBlueNoiseRR(np, pc.frame, 1u), blueNoiseAnim(np, pc.frame, 2u))
+                          : vec3(blueNoiseDef(np, pc.frame, 0u), blueNoiseDef(np, pc.frame, 1u), blueNoiseDef(np, pc.frame, 2u));
+    uint rng = np.x * 1973u + np.y * 9277u + pc.frame * 26699u + 0x9e3779b9u;
+
+    rayCatSet(kRayCatGi);
+    gHairGather = pm.hair > 0.0;// a hair card's rays pass the cards round it
+    vec3  light = vec3(0.0), from = vec3(0.0);
+    float lum = 0.0, moved = 0.0;
+    for (int s = 0; s < rays; ++s) {
+        const float u1 = fract((float(s) + 0.5) / float(rays) + bn.x);
+        const float u2 = fract(radicalInverse2(uint(s)) + bn.y);
+        float       u3 = fract((float(s) + 0.5) / float(rays) + bn.z);
+        vec3 dir;
+        if (u3 < share) {
+            // A group by its weight, one of its four, and a place in that.
+            float left = (u3 / share) * sum, w = 0.0;
+            int   g    = 0;
+            for (;; ++g) {
+                w = groupWeight(g, N, low);
+                if (left <= w || g == kGroups - 1) break;
+                left -= w;
+            }
+            left = clamp(left / max(w, 1e-30), 0.0, 1.0) * (gGroup[g].x + low * gGroup[g].y);
+            int k = 0;
+            for (; k < 3; ++k) {
+                const int   b  = groupBin(g, k);
+                const float wb = gGuide[b] + low * gAngle[b];
+                if (left <= wb) break;
+                left -= wb;
+            }
+            const int  b = groupBin(g, k);
+            const vec2 q = vec2(float(b % kGuideSide) + u1, float(b / kGuideSide) + u2);
+            dir = octDir(q * (2.0 / float(kGuideSide)) - 1.0);
+            const float dn = dot(dir, N);
+            if (dn < 0.0) dir -= (2.0 * dn) * N;// a direction across the horizon is turned back up
+        } else {
+            const float r   = sqrt(u1);
+            const float phi = TWO_PI * u2;
+            dir = normalize(T * (r * cos(phi)) + B * (r * sin(phi)) + N * sqrt(max(0.0, 1.0 - u1)));
+        }
+        // How likely that direction was, by either way of coming to it (turned back
+        // up or not). What the ray brings counts by the cosine over that.
+        const float cosN = max(dot(dir, N), 1e-4);
+        float density = (1.0 - share) * cosN * (1.0 / PI);
+        if (share > 0.0) {
+            const vec3 down = dir - (2.0 * cosN) * N;
+            density += share * (guideDensity(dir, N, low, sum) + guideDensity(down, N, low, sum));
+        }
+        const float dg = dot(dir, Ng);
+        if (dg < 0.0) dir -= (2.0 * dg) * Ng;// under the traced surface: mirror above it (gatherEnv)
+        bool missed;
+        vec3 gi = giRadiance(orig, Ng, camPos - worldPos, dir, shadowsOn, maxLod, rng, missed, pm.envMapIntensity);
+        if (gHairGather) gi *= hairGatherScale(gHairCrossed);
+        if (any(isnan(gi)) || any(isinf(gi))) gi = vec3(0.0);// the mean would spread it to the neighbours
+        const float l = dot(gi, vec3(0.2126, 0.7152, 0.0722));
+        if (s == 0) gSeen[gl_LocalInvocationIndex] = vec2(float(octBin(dir)), l / density);
+        vec3 worth = gi * (cosN * (1.0 / PI) / density);
+        const float w   = l * (cosN * (1.0 / PI) / density);
+        light += worth;
+        from  += dir * (w + 1e-6);
+        lum   += w + 1e-6;
+        if (gGiRayHitMoved) moved += 1.0;
+    }
+    // A direction the guide does not hold yet (a light's first frame, a small
+    // glint) still gives one ray far above the rest. Its light beyond kGuideTrust
+    // times the expected goes to its own pixel only (giHalfGather).
+    const float n     = float(rays);
+    const float trust = min(1.0, kGuideTrust * expected * n / lum);
+    imageStore(giHalfImage, hp, vec4(min(light / n, vec3(6.5e4)), kRR ? trust : moved / n));// fp16's range
+    imageStore(giHalfDirImage, hp, vec4(from / lum, 0.0));
+}
+
+void main() {
+    const ivec2 tile  = ivec2(gl_WorkGroupID.xy);
+    const ivec2 group = ivec2(gl_LocalInvocationID.xy);// one thread a ray, and one a group of directions
+    const int   me    = int(gl_LocalInvocationIndex);
+    vec4 own, wide;
+    guideBefore(tile, group, own, wide);
+    vec4 angle;
+    for (int k = 0; k < 4; ++k) {
+        const vec2 q = vec2(group * 2 + ivec2(k & 1, k >> 1)) + 0.5;
+        angle[k] = 4.0 / float(kGuideBins) / octR3(octDir(q * (2.0 / float(kGuideSide)) - 1.0));
+        gGuide[groupBin(me, k)] = wide[k];
+        gAngle[groupBin(me, k)] = angle[k];
+    }
+    gGroup[me]    = vec2(dot(wide, vec4(1.0)), dot(angle, vec4(1.0)));
+    gGroupMid[me] = octDir((vec2(group) + 0.5) * (2.0 / float(kGroupSide)) - 1.0);
+    gSeen[me]     = vec2(-1.0, 0.0);
+    barrier();
+
+    gather();
+    barrier();
+
+    // What this frame's rays found from this thread's directions, into the mean.
+    vec4  found = vec4(0.0);
+    float n     = 0.0;
+    for (int i = 0; i < kGroups; ++i) {
+        const int b = int(gSeen[i].x);
+        if (b < 0) continue;
+        n += 1.0;
+        for (int k = 0; k < 4; ++k) {
+            if (b == groupBin(me, k)) found[k] += gSeen[i].y;
+        }
+    }
+    // Where there is no guide yet, they are all of it. Blended in at an eighth, rg_ab's
+    // sunroom had 87 % of its light in the fourth frame after a cut, and has 92 % so
+    // (Ray Reconstruction).
+    float before = 0.0;
+    for (int g = 0; g < kGroups; ++g) before += gGroup[g].x;
+    const float share = before > 0.0 ? kGuideBlend : 1.0;
+    const vec4  now   = n > 0.0 ? min(mix(own, found / n, share), vec4(6.0e4)) : own;
+    for (int k = 0; k < 4; ++k)
+        imageStore(giGuideImage, tile * kGuideSide + group * 2 + ivec2(k & 1, k >> 1), vec4(now[k]));
+
+    rayCountFlush();
+}

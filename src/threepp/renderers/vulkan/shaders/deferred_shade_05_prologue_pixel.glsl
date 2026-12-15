@@ -5,7 +5,11 @@
 // derives agree to the bit between kernels; the parts are split where the
 // shade itself early-outs (sky, unlit, ocean), and each kernel puts its own
 // early-out between them.
-    const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    // A kernel whose threads do not stand for a pixel each names the one it opens on.
+#ifndef SHADE_PIXEL
+#define SHADE_PIXEL ivec2(gl_GlobalInvocationID.xy)
+#endif
+    const ivec2 px = SHADE_PIXEL;
     if (px.x >= int(pc.width) || px.y >= int(pc.height)) return;
     const vec2 size = vec2(float(pc.width), float(pc.height));
     const vec2 uv   = (vec2(px) + 0.5) / size;

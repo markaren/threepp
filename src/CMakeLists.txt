@@ -1464,6 +1464,9 @@ if (THREEPP_WITH_VULKAN)
     # The sun's fog march at half resolution, temporally accumulated (deferred):
     # the shade's own march over the shade's set. See DeferredShade::recordFogMarch.
     compile_vulkan_shader(threepp "${_vk_shaders}/fog_march.comp" kFogMarchCompSpv)
+    # The diffuse GI gather at half resolution (deferred): the shade's own ray over
+    # the shade's set, one thread per 2x2 block. See DeferredShade::recordGiGather.
+    compile_vulkan_shader(threepp "${_vk_shaders}/gi_gather.comp" kGiGatherCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/probe_update.comp" kProbeUpdateCompSpv)
     # Progressive path trace of the current view (VulkanRenderer::pathTraceBegin) —
     # see PathTracer.{hpp,cpp}.

@@ -284,6 +284,12 @@ layout(set = 0, binding = 18) uniform sampler2D gbufMotionTex;  // .rg = NDC mot
 // setFogMarchHalfRes: fog_march.comp's half-res sun march for this frame,
 // (in-scatter rgb, marched leg's length); read by fogDirPrimary while flags bit 30 is set.
 layout(set = 0, binding = 86) uniform sampler2D fogHalfTex;
+// setGiHalfRes: gi_gather.comp's rays for this frame, one 2x2 block a texel
+// (written there, giHalfGather reads them).
+#ifndef GI_GATHER_PASS
+layout(set = 0, binding = 106, rgba16f) uniform readonly image2D giHalfImage;
+layout(set = 0, binding = 107, rgba8_snorm) uniform readonly image2D giHalfDirImage;
+#endif
 layout(set = 0, binding = 19) uniform sampler2D gbufNormalPrevTex;// prev world normals (geometric disocclusion)
 layout(set = 0, binding = 20, rg32f) uniform image2D momentsImage; // .r = SVGF E[L²] accumulator (r32 — the square overflows fp16 at lum≈256); .g = GI content-change trend (antilag)
 layout(set = 0, binding = 21) uniform sampler2D momentsPrevTex;   // PREV E[L²] (reprojected SVGF history)
@@ -399,6 +405,10 @@ layout(constant_id = 12) const uint kOceanClimate = 0u;
 // counts): the loops and tests that would find none are compiled out, which
 // is about a sixth of the shade's compile (DeferredShade::shadePipeline).
 layout(constant_id = 10) const uint kSceneBare = 0u;
+// 1 = gi_gather.comp has gathered the diffuse GI at half resolution this frame
+// (VulkanRenderer::setGiHalfRes): the shade gives each pixel its neighbours' rays
+// (giHalfGather) and gathers nothing itself, so the gather is not compiled in.
+layout(constant_id = 13) const uint kGiHalf = 0u;
 const bool kSM = kShadowMaps != 0u;
 bool probesEnabled() { return kProbeGi == 0u ? probeGrid.enabled > 0.5 : kProbeGi == 2u; }
 // probe_common.glsl's own gate, made the same test here (its default is the UBO).

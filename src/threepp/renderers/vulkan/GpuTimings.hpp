@@ -155,7 +155,9 @@ namespace threepp::vulkan {
         // Thrown water (SpraySolver): the crests' map, the new parcels, their step, the light grid, the depth order. The
         // sprites it ends in are drawn in TP_BillboardLayer.
         TP_Spray          = 34,
-        TP_COUNT          = 35,
+        // The half-res GI gather (gi_gather.comp, setGiHalfRes).
+        TP_GiGather       = 35,
+        TP_COUNT          = 36,
     };
     inline constexpr uint32_t kTimingSlots = TP_COUNT * 2u;
     static_assert(TP_COUNT <= 64, "GpuTimings::maskRecorded_ holds a bit per TimingPass");

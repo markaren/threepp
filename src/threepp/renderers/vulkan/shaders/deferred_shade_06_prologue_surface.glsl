@@ -145,6 +145,7 @@
     // own worldPos.xz (the lantern glazing wobbled at ocean-wave frequency). A
     // DisplacedMesh that is not water (an opaque displaced surface) has no
     // transmission and keeps its own normal.
+#ifndef SHADE_PROLOGUE_NO_OCEAN// (gi_gather.comp has turned back from water by now)
     if (pm.transmission > 0.0 && pc.oceanFineTileSize > 0.0 && geoms[id - 1u].foamAddress != 0ul) {
         // The FFT DisplacedMesh's gbuffer normal comes out INVERTED (pointing down
         // into the water) → NdotV≈0 → Fresnel pinned at ~1 → the ocean read as a
@@ -689,3 +690,4 @@
         fineKernelSq = min(fineKernelSq, 0.25);
       }
     }
+#endif

@@ -171,6 +171,13 @@ namespace threepp::vulkan {
             // setFogMarchHalfRes (84 storage, 85 prev, 86 sampled): the half-res
             // sun march, (rgb, leg length), ping-ponged like rtao.
             const VkImageView* fogHalf = nullptr;// [framesInFlight] rgba16f half-res
+            // setGiHalfRes (106, 107, storage): this frame's half-res GI rays, the
+            // light (rgba16f) and the direction it came from (rgba8 snorm).
+            const VkImageView* giHalf    = nullptr;// [framesInFlight] half-res
+            const VkImageView* giHalfDir = nullptr;// [framesInFlight] half-res
+            // Its guide (108 storage, 109 prev): where each tile's light has come
+            // from lately, 16x16 directions a tile, ping-ponged like rtao.
+            const VkImageView* giGuide   = nullptr;// [framesInFlight] r16f, 16x16 texels a tile of 16x16 pixels
             // DLSS Ray Reconstruction's guides (87-90, storage, written by
             // the shade's kRayRecon permutation): diffuse albedo (rgba8),
             // specular albedo (rgba16f), normal + roughness (rgba16f) and
@@ -389,22 +396,36 @@ namespace threepp::vulkan {
             // This dispatch feeds DLSS Ray Reconstruction: the shade's
             // kRayRecon permutation (constant_id 5), raw channels and guides.
             bool rayRecon = false;
+            // setGiHalfRes: the shade's kGiHalf permutation (constant_id 13),
+            // which shares out the rays gi_gather.comp traced this frame
+            // (recordGiGather, before this dispatch) instead of gathering per
+            // pixel. It reads them only with `ao` and the denoiser on.
+            bool giHalf = false;
         };
         // Dispatch the deferred shade over the render extent.
         void recordDispatch(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p);
-        // Whether the next frames could be drawn with this G-buffer sample count
-        // or Ray Reconstruction state (the one not given: as the last frame had
-        // it) without waiting for a compile. False: the kernel they need is
-        // compiling on a worker thread, and the caller keeps drawing as before.
-        // Always true where nothing compiles in the background, and before the
-        // first frame, which compiles what it needs on its own.
-        [[nodiscard]] bool switchReady(std::optional<uint32_t> msaaSamples, std::optional<bool> rayRecon);
+        // Whether the next frames could be drawn with this G-buffer sample count,
+        // Ray Reconstruction state or half-res GI gather (those not given: as the
+        // last frame had them) without waiting for a compile. False: the kernels
+        // they need are compiling on worker threads, and the caller keeps drawing
+        // as before. Always true where nothing compiles in the background, and
+        // before the first frame, which compiles what it needs on its own.
+        [[nodiscard]] bool switchReady(std::optional<uint32_t> msaaSamples, std::optional<bool> rayRecon,
+                                       std::optional<bool> giHalf = std::nullopt);
         // The sun's fog march at half resolution with temporal accumulation
         // (fog_march.comp), for the shade dispatch `p` describes (its flags,
         // extent and frame; p.fogHalf set). Record before that dispatch, as its
         // own graph pass (Stage::FogMarch). Not without ray query.
         void recordFogMarch(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p);
         [[nodiscard]] bool fogMarchAvailable() const { return fogMarchPipe_ != VK_NULL_HANDLE; }
+        // The diffuse GI gather at half resolution (gi_gather.comp), for the shade
+        // dispatch `p` describes (its flags, extent, frame and Ray Reconstruction;
+        // p.giHalf set). Record before that dispatch, as its own graph pass
+        // (Stage::GiGather). Its pipeline, one for Ray Reconstruction and one
+        // without, comes from switchReady or is built at the first call. Not
+        // without ray query.
+        void recordGiGather(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p);
+        [[nodiscard]] bool giGatherAvailable() const { return giGatherMod_ != VK_NULL_HANDLE; }
 
         // Clustered light culling: one thread per cluster cell tests every
         // light's cull sphere against the cell's view-space AABB and writes
@@ -525,7 +546,7 @@ namespace threepp::vulkan {
         // SPIR-V, so each stage declares exactly that — no hand-written list.
         // The barriers BETWEEN a stage's own dispatches (froxel inject →
         // integrate, the à-trous chain) stay inside the record* functions.
-        enum class Stage { Shade, FilterComposite, ClusterBuild, Froxels, CloudMarch, CloudShadow, CloudSky, Rtao, ParticleLight, FogMarch, Count };
+        enum class Stage { Shade, FilterComposite, ClusterBuild, Froxels, CloudMarch, CloudShadow, CloudSky, Rtao, ParticleLight, FogMarch, GiGather, Count };
         void declare(rg::RenderGraph& graph, rg::PassBuilder& pass, Stage stage, uint32_t frame,
                      VkDescriptorSet particleIoSet = VK_NULL_HANDLE) const;
 
@@ -558,7 +579,7 @@ namespace threepp::vulkan {
         std::vector<std::pair<uint64_t, VkPipeline>> shadePerms_;// key -> permutation
         VkPipeline shadePipeline(uint32_t flags, bool probeGi, bool shadowMaps, uint32_t rayBudget, bool rayRecon,
                                  bool oceanChop, bool oceanCrestFoam, bool oceanWaveReflect, uint32_t oceanClimate,
-                                 bool sceneBare);
+                                 bool sceneBare, bool giHalf);
         VkPipeline createShadePipeline(uint64_t key);
         // The create itself. It reads only the module, the layout, the masks
         // and the context's pipeline caches (internally synchronised), so
@@ -582,8 +603,8 @@ namespace threepp::vulkan {
         void addShadePipeline(uint64_t key, VkPipeline perm);
         void reportFailed(uint64_t key, const std::exception_ptr& error);
         [[nodiscard]] bool hasFailed(uint64_t key) const;
-        // shadeMod_, pipeLayout_ and dsLayout_, which a background compile
-        // holds too: destroyed with the last holder.
+        // shadeMod_, giGatherMod_, pipeLayout_ and dsLayout_, which a background
+        // compile holds too: destroyed with the last holder.
         std::shared_ptr<const void> shadeHandles_;
         std::optional<uint64_t> wantedKey_;// the last frame's
         bool water_ = false;// the last frame had an ocean (see standInShadePipeline)
@@ -621,7 +642,15 @@ namespace threepp::vulkan {
         VkPipeline            cloudSkyPipe_        = VK_NULL_HANDLE;// cloud panorama (cloud_sky.comp)
         VkPipeline            rtaoPipe_            = VK_NULL_HANDLE;// half-res ray-traced AO + bent normals (rtao.comp)
         VkPipeline            fogMarchPipe_        = VK_NULL_HANDLE;// half-res sun fog march (fog_march.comp)
-        // The ShadePush both the shade and the fog march push for dispatch `p`.
+        // The half-res GI gather (gi_gather.comp): its module, kept for the
+        // pipelines built on first use, [0] without Ray Reconstruction, [1] with.
+        VkShaderModule        giGatherMod_         = VK_NULL_HANDLE;
+        VkPipeline            giGatherPipes_[2]    = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+        VkPipeline giGatherPipeline(bool rayRecon);
+        // That pipeline is built, or takes a compile on this thread after all.
+        // False while it compiles on a worker thread, which the first call starts.
+        bool giGatherReady(bool rayRecon);
+        // The ShadePush the shade, the fog march and the GI gather push for dispatch `p`.
         [[nodiscard]] ShadePush shadePush(const DispatchParams& p) const;
         // Particle billboard lighting (particle_light.comp) — set 0 is the
         // shared deferred set, set 1 the caller's particle IO buffers.

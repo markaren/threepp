@@ -252,6 +252,9 @@ namespace threepp::vulkan {
             scrollPending_  = false;
         }
         [[nodiscard]] bool gridFitted() const { return gridFitted_; }
+        // The visible surface gathers with rays of its own and the probes light
+        // where those land; false: the probe tap is its indirect.
+        [[nodiscard]] bool finalGather() const { return finalGather_; }
         // The fitted grid, or with cascades the FINEST window: the first probe's
         // world position and the step between probes (window coordinate
         // (i, j, k) sits at origin + (i, j, k) · spacing).

@@ -20,6 +20,7 @@
 #include "threepp/renderers/vulkan/shaders/particle_light.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/rtao.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/fog_march.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/gi_gather.comp.spv.h"
 // No-ray-query variants (ray_query_stub.glsl): every ray misses.
 #include "threepp/renderers/vulkan/shaders/deferred_shade.comp.nort.spv.h"
 #include "threepp/renderers/vulkan/shaders/particle_light.comp.nort.spv.h"
@@ -49,7 +50,7 @@ namespace threepp::vulkan {
     // that no validation layer can see). Both tables are std::array of this
     // size now, filled through .at(), and the fill count is checked, so the
     // failure mode is a loud throw at init instead.
-    constexpr uint32_t kDeferredBindingCount = 99;
+    constexpr uint32_t kDeferredBindingCount = 103;
 
     // ParticleField density volumes bound at once (binding 67 is an array of
     // this many). KEEP IN SYNC with kMaxDensityFields in
@@ -78,6 +79,7 @@ namespace threepp::vulkan {
     constexpr uint64_t kShadeKeyOceanChop   = 1ull << 46u;
     constexpr uint64_t kShadeKeyCrestFoam   = 1ull << 47u;
     constexpr uint64_t kShadeKeyBare        = 1ull << 48u;// no rect light and no emitter
+    constexpr uint64_t kShadeKeyGiHalf      = 1ull << 49u;// the half-res GI gather's rays, none of its own
     constexpr uint64_t kShadeKeyWaveReflect = 1ull << 56u;
     constexpr uint32_t kShadeKeyClimate     = 59u;// two bits, from here
 
@@ -95,15 +97,16 @@ namespace threepp::vulkan {
         // unused. `water`: an ocean is in the frame.
         std::optional<std::pair<int, int>> standInCost(uint64_t want, uint64_t have, bool water) {
             // The compile-time pc.flags (the MSAA sample count, diagnostics), the
-            // probe gate and Ray Reconstruction change what the pipeline reads and
-            // writes: only the same will do. The ocean's chop normals, crest foam
-            // and wave climate change what bindings 13, 91 and 93 and the ocean's
-            // UVs hold, so with water in the frame a kernel must not read one the
-            // frame has not got (without, no pixel reaches that code). Every other
-            // bit is a feature a frame can be drawn without, or with idle (without
-            // live maps the shadow-map kernel traces, a ray-budget knob's code
-            // asks the knob's value, the full kernel finds no rect light).
-            constexpr uint64_t kSame = ((1ull << 40u) - 1u) | kShadeKeyRayRecon;
+            // probe gate, Ray Reconstruction and the half-res GI gather change what
+            // the pipeline reads and writes: only the same will do. The ocean's
+            // chop normals, crest foam and wave climate change what bindings 13, 91
+            // and 93 and the ocean's UVs hold, so with water in the frame a kernel
+            // must not read one the frame has not got (without, no pixel reaches
+            // that code). Every other bit is a feature a frame can be drawn
+            // without, or with idle (without live maps the shadow-map kernel
+            // traces, a ray-budget knob's code asks the knob's value, the full
+            // kernel finds no rect light).
+            constexpr uint64_t kSame = ((1ull << 40u) - 1u) | kShadeKeyRayRecon | kShadeKeyGiHalf;
             constexpr uint64_t kData = kShadeKeyOceanChop | kShadeKeyCrestFoam | (3ull << kShadeKeyClimate);
             if (((want ^ have) & kSame) != 0u || (water && (have & ~want & kData) != 0u)) return std::nullopt;
             // A lean kernel draws no rect light and no emitter, so it never
@@ -119,7 +122,7 @@ namespace threepp::vulkan {
         VkResult createShadeComputePipeline(VkDevice device, VkShaderModule mod, VkPipelineLayout layout,
                                             uint32_t specMask, uint64_t key, VkPipelineCreateFlags flags,
                                             VkPipelineCache cache, VkPipeline* out) {
-            const std::array<uint32_t, 13> values{static_cast<uint32_t>(key & 0xFFFFFFFFu), specMask,
+            const std::array<uint32_t, 14> values{static_cast<uint32_t>(key & 0xFFFFFFFFu), specMask,
                                                   static_cast<uint32_t>((key >> 32u) & 0xFFu),
                                                   static_cast<uint32_t>((key & kShadeKeyShadowMaps) != 0u),
                                                   static_cast<uint32_t>((key >> kShadeKeyRayBudget) & kRayBudgetAll),
@@ -130,17 +133,18 @@ namespace threepp::vulkan {
                                                   static_cast<uint32_t>((key & kShadeKeyWaveReflect) != 0u),
                                                   static_cast<uint32_t>((key & kShadeKeyBare) != 0u),
                                                   0u,// spec constant 11 is retired
-                                                  static_cast<uint32_t>((key >> kShadeKeyClimate) & 3u)};
-            std::array<VkSpecializationMapEntry, 13> entries{};
+                                                  static_cast<uint32_t>((key >> kShadeKeyClimate) & 3u),
+                                                  static_cast<uint32_t>((key & kShadeKeyGiHalf) != 0u)};
+            std::array<VkSpecializationMapEntry, 14> entries{};
             // kSpecFlags, kSpecMask, kProbeGi, kShadowMaps, kRayBudget and
             // kRayRecon (0..5) always; kOceanChop (7), kOceanCrestFoam (8),
-            // kOceanWaveReflect (9), kSceneBare (10) and kOceanClimate (12, two
-            // bits) are specialised only for a pipeline that has them on, so every
+            // kOceanWaveReflect (9), kSceneBare (10), kOceanClimate (12, two bits)
+            // and kGiHalf (13) are specialised only for a pipeline that has them on, so every
             // other one passes the six entries it always did (the constants keep
             // their default 0; 6 and 11 are retired).
             uint32_t entryCount = 0;
             uint32_t dataWords  = 0;
-            for (uint32_t i = 0; i < 13; ++i) {
+            for (uint32_t i = 0; i < 14; ++i) {
                 if (i >= 6u && values[i] == 0u) continue;
                 entries[entryCount].constantID = i;
                 entries[entryCount].offset     = i * sizeof(uint32_t);
@@ -183,16 +187,22 @@ namespace threepp::vulkan {
             return VK_NULL_HANDLE;
         }
 
-        // The shade module and layouts, destroyed with the last holder: the
-        // pass, or a background compile that reads them.
+        // The worker's key for a kernel of the half-res GI gather, beside its Ray
+        // Reconstruction bit. No shade variant has this bit.
+        constexpr uint64_t kGiGatherJob = 1ull << 63u;
+
+        // The shade and GI gather modules and the layouts, destroyed with the last
+        // holder: the pass, or a background compile that reads them.
         struct ShadeHandles {
             VkDevice device              = VK_NULL_HANDLE;
             VkShaderModule mod           = VK_NULL_HANDLE;
+            VkShaderModule giGather      = VK_NULL_HANDLE;
             VkPipelineLayout layout      = VK_NULL_HANDLE;
             VkDescriptorSetLayout set    = VK_NULL_HANDLE;
 
             ~ShadeHandles() {
                 if (mod) vkDestroyShaderModule(device, mod, nullptr);
+                if (giGather) vkDestroyShaderModule(device, giGather, nullptr);
                 if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
                 if (set) vkDestroyDescriptorSetLayout(device, set, nullptr);
             }
@@ -206,18 +216,19 @@ namespace threepp::vulkan {
         createDescriptorPool();
         // Last: a construction that throws before this leaves them be, as the
         // start-up's queued pipelines read the layout.
-        auto handles    = std::make_shared<ShadeHandles>();
-        handles->device = ctx_.device();
-        handles->mod    = shadeMod_;
-        handles->layout = pipeLayout_;
-        handles->set    = dsLayout_;
-        shadeHandles_   = std::move(handles);
+        auto handles      = std::make_shared<ShadeHandles>();
+        handles->device   = ctx_.device();
+        handles->mod      = shadeMod_;
+        handles->giGather = giGatherMod_;
+        handles->layout   = pipeLayout_;
+        handles->set      = dsLayout_;
+        shadeHandles_     = std::move(handles);
     }
 
     DeferredShade::~DeferredShade() {
         VkDevice d = ctx_.device();
         for (auto& [key, perm] : shadePerms_) vkDestroyPipeline(d, perm, nullptr);
-        // shadeMod_, pipeLayout_ and dsLayout_ go with shadeHandles_.
+        // shadeMod_, giGatherMod_, pipeLayout_ and dsLayout_ go with shadeHandles_.
         if (giFilterPipe_)   vkDestroyPipeline(d, giFilterPipe_, nullptr);
         if (reflFilterPipe_) vkDestroyPipeline(d, reflFilterPipe_, nullptr);
         if (clusterPipe_) vkDestroyPipeline(d, clusterPipe_, nullptr);
@@ -228,6 +239,9 @@ namespace threepp::vulkan {
         if (cloudSkyPipe_)        vkDestroyPipeline(d, cloudSkyPipe_, nullptr);
         if (rtaoPipe_)            vkDestroyPipeline(d, rtaoPipe_, nullptr);
         if (fogMarchPipe_)        vkDestroyPipeline(d, fogMarchPipe_, nullptr);
+        for (VkPipeline p : giGatherPipes_) {
+            if (p) vkDestroyPipeline(d, p, nullptr);
+        }
         if (particleLightPipe_)   vkDestroyPipeline(d, particleLightPipe_, nullptr);
         if (particlePipeLayout_)  vkDestroyPipelineLayout(d, particlePipeLayout_, nullptr);
         if (particleIoLayout_)    vkDestroyDescriptorSetLayout(d, particleIoLayout_, nullptr);
@@ -465,6 +479,12 @@ namespace threepp::vulkan {
         set(103, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // cloud sky CUR (rgba16f, all levels)
         set(104, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// PREV cloud sky (other fif)
         set(105, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// cloud sky CUR (LINEAR)
+        // The half-res GI gather's rays (gi_gather.comp, setGiHalfRes): written by
+        // it and loaded by the shade's kGiHalf permutation, in the same frame.
+        set(106, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // giHalf: the light (rgba16f)
+        set(107, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // giHalfDir: where it came from (rgba8 snorm)
+        set(108, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // giGuide CUR: the light by direction, per tile (r16f)
+        set(109, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// PREV giGuide (other fif)
 
         // Exact fit is the contract: a new binding must bump
         // kDeferredBindingCount, and rewriteDescriptors must gain the matching
@@ -551,6 +571,7 @@ namespace threepp::vulkan {
             refl_[static_cast<int>(Stage::CloudSky)]        = reflectSpirvBindings(kCloudSkyCompSpv);
             if (rt) refl_[static_cast<int>(Stage::Rtao)] = reflectSpirvBindings(kRtaoCompSpv);
             if (rt) refl_[static_cast<int>(Stage::FogMarch)] = reflectSpirvBindings(kFogMarchCompSpv);
+            if (rt) refl_[static_cast<int>(Stage::GiGather)] = reflectSpirvBindings(kGiGatherCompSpv);
             refl_[static_cast<int>(Stage::ParticleLight)]   = reflectSpirvBindings(particleSpv.words, particleSpv.count);
         }
         smci.codeSize = shadeSpv.count * sizeof(uint32_t);
@@ -601,6 +622,13 @@ namespace threepp::vulkan {
             queueComputePipeline(ctx_, rtaoPipe_, pipeLayout_, kRtaoCompSpv, sizeof(kRtaoCompSpv), "rtao");
             queueComputePipeline(ctx_, fogMarchPipe_, pipeLayout_, kFogMarchCompSpv,
                                  sizeof(kFogMarchCompSpv), "fog_march");
+            // The half-res GI gather is compiled when it is first asked for
+            // (giGatherReady, giGatherPipeline).
+            VkShaderModuleCreateInfo gci{};
+            gci.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+            gci.codeSize = sizeof(kGiGatherCompSpv);
+            gci.pCode    = kGiGatherCompSpv;
+            check(vkCreateShaderModule(d, &gci, nullptr, &giGatherMod_), "vkCreateShaderModule(gi_gather)");
         }
 
         // Particle billboard lighting — set 0 is the shared deferred set; set 1
@@ -1228,6 +1256,14 @@ namespace threepp::vulkan {
             setw(96, 103, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          &cloudSkyInfo,     nullptr);
             setw(97, 104, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloudSkyPrevInfo, nullptr);
             setw(98, 105, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloudSkyInfo,     nullptr);
+            VkDescriptorImageInfo giHalfInfo{VK_NULL_HANDLE, in.giHalf[f], VK_IMAGE_LAYOUT_GENERAL};
+            VkDescriptorImageInfo giHalfDirInfo{VK_NULL_HANDLE, in.giHalfDir[f], VK_IMAGE_LAYOUT_GENERAL};
+            setw(99, 106, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          &giHalfInfo,       nullptr);
+            setw(100, 107, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,         &giHalfDirInfo,    nullptr);
+            VkDescriptorImageInfo giGuideInfo{VK_NULL_HANDLE, in.giGuide[f], VK_IMAGE_LAYOUT_GENERAL};
+            VkDescriptorImageInfo giGuidePrevInfo{gbufSampler_, in.giGuide[pf], VK_IMAGE_LAYOUT_GENERAL};
+            setw(101, 108, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          &giGuideInfo,     nullptr);
+            setw(102, 109, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &giGuidePrevInfo, nullptr);
             // Without ray query the layout has no binding 8: drop its write.
             uint32_t writeCount = static_cast<uint32_t>(w.size());
             if (!ctx_.rayQuerySupported()) {
@@ -1295,7 +1331,8 @@ namespace threepp::vulkan {
     // switches, each specialised only for a pipeline that has it on: chop
     // normals << 46 (spec constant 7), crest foam << 47 (8), wave reflections
     // << 56 (9) and the wave climate's two bits << 59 (12); a frame with no
-    // rect light and no emitter << 48 (10); bits 49-55, 57 and 58 are free.
+    // rect light and no emitter << 48 (10); the half-res GI gather << 49 (13);
+    // bits 50-55, 57 and 58 are free.
     // Built on first use (see createPipeline). With no knob set the key is the
     // MSAA code and the shadow mode alone, so an app holds one pipeline per
     // G-buffer sample count and shadow mode its views use, and one more for each
@@ -1309,7 +1346,8 @@ namespace threepp::vulkan {
     // takes seconds, whatever serves it.
     VkPipeline DeferredShade::shadePipeline(uint32_t flags, bool probeGi, bool shadowMaps, uint32_t rayBudget,
                                             bool rayRecon, bool oceanChop, bool oceanCrestFoam,
-                                            bool oceanWaveReflect, uint32_t oceanClimate, bool sceneBare) {
+                                            bool oceanWaveReflect, uint32_t oceanClimate, bool sceneBare,
+                                            bool giHalf) {
         const uint64_t probeState = specProbe_ ? (probeGi ? 2u : 1u) : 0u;
         const uint64_t general = static_cast<uint64_t>(flags & specMask_) | (probeState << 32u) |
                              (shadowMaps ? kShadeKeyShadowMaps : 0ull) |
@@ -1318,7 +1356,8 @@ namespace threepp::vulkan {
                              (oceanChop ? kShadeKeyOceanChop : 0ull) |
                              (oceanCrestFoam ? kShadeKeyCrestFoam : 0ull) |
                              (oceanWaveReflect ? kShadeKeyWaveReflect : 0ull) |
-                             (static_cast<uint64_t>(oceanClimate & 3u) << kShadeKeyClimate);
+                             (static_cast<uint64_t>(oceanClimate & 3u) << kShadeKeyClimate) |
+                             (giHalf ? kShadeKeyGiHalf : 0ull);
         // The lean kernel only where a variant compiles when it is asked for (a
         // headless canvas). Where frames draw while one compiles, lamps that
         // arrive after the first frame (a model loading in the background)
@@ -1365,26 +1404,30 @@ namespace threepp::vulkan {
         return p;
     }
 
-    bool DeferredShade::switchReady(std::optional<uint32_t> msaaSamples, std::optional<bool> rayRecon) {
+    bool DeferredShade::switchReady(std::optional<uint32_t> msaaSamples, std::optional<bool> rayRecon,
+                                    std::optional<bool> giHalf) {
         using State = BackgroundPipelines::State;
         if (!ctx_.backgroundShadeCompile() || !wantedKey_) return true;
         uint64_t key = *wantedKey_;
         if (msaaSamples) key = (key & ~uint64_t{kShadeSpecMsaa}) | shadeMsaaFlags(*msaaSamples);
         if (rayRecon) key = *rayRecon ? key | kShadeKeyRayRecon : key & ~kShadeKeyRayRecon;
+        if (giHalf) key = *giHalf ? key | kShadeKeyGiHalf : key & ~kShadeKeyGiHalf;
+        // The half-res GI gather has a kernel of its own, asked for at once with the shade's.
+        const bool gather = (key & kShadeKeyGiHalf) == 0u || giGatherReady((key & kShadeKeyRayRecon) != 0u);
         takeFinished();
         // Anything that can draw it, the kernel itself included.
-        if (standInShadePipeline(key)) return true;
+        if (standInShadePipeline(key)) return gather;
         BackgroundPipelines& worker = ctx_.backgroundPipelines();
         const auto job = worker.take(ctx_.device(), ctx_.compiledCache(), key);
         if (job.state == State::Compiling) return false;
         if (job.state == State::Ready) {
             noteShadePipeline(key, job.pipeline, job.ms, true);
             addShadePipeline(key, job.pipeline);
-            return true;
+            return gather;
         }
         if (job.state == State::Failed) reportFailed(key, job.error);
-        if (hasFailed(key)) return true;// the render thread compiles it and reports
-        return !compileInBackground(key, "the switch waits for it");
+        if (hasFailed(key)) return gather;// the render thread compiles it and reports
+        return !compileInBackground(key, "the switch waits for it") && gather;
     }
 
     VkPipeline DeferredShade::findShadePipeline(uint64_t key) const {
@@ -1665,7 +1708,8 @@ namespace threepp::vulkan {
             water_ = p.oceanFineTileSize > 0.f || p.oceanFoamTileSize > 0.f;
             takeFinished();
             boundShade_ = shadePipeline(push.flags, p.probeGi, p.shadowMaps, p.rayBudget, p.rayRecon, p.oceanChopNormals,
-                                        p.oceanCrestFoam, p.oceanWaveReflections, p.oceanClimate, p.sceneBare);
+                                        p.oceanCrestFoam, p.oceanWaveReflections, p.oceanClimate, p.sceneBare,
+                                        p.giHalf);
         }
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, boundShade_);
         vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
@@ -1678,6 +1722,78 @@ namespace threepp::vulkan {
                                 pipeLayout_, 0, 1, &sets_[frame], 0, nullptr);
         const ShadePush push = shadePush(p);
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, fogMarchPipe_);
+        vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+        const uint32_t hw = (p.width + 1u) / 2u, hh = (p.height + 1u) / 2u;
+        vkCmdDispatch(cb, (hw + 7u) / 8u, (hh + 7u) / 8u, 1);
+    }
+
+    // The gather's kernels are the shade's create with this module: the masks and
+    // features it names are the runtime ones, but for Ray Reconstruction.
+    bool DeferredShade::giGatherReady(bool rayRecon) {
+        using State = BackgroundPipelines::State;
+        VkPipeline& pipe = giGatherPipes_[rayRecon ? 1 : 0];
+        if (pipe != VK_NULL_HANDLE || !giGatherAvailable()) return true;
+        BackgroundPipelines& worker = ctx_.backgroundPipelines();
+        const uint64_t       key    = rayRecon ? kShadeKeyRayRecon : 0ull;
+        const VkDevice       device = ctx_.device();
+        const auto           job    = worker.take(device, ctx_.compiledCache(), kGiGatherJob | key);
+        if (job.state == State::Compiling) return false;
+        if (job.state == State::Ready) {
+            pipe = job.pipeline;
+            THREEPP_LOGF(kLogShade, Info, "gi_gather%s: %.0f ms on a worker thread",
+                         rayRecon ? " (ray reconstruction)" : "", job.ms);
+            return true;
+        }
+        if (job.state == State::Failed) return true;// the render thread compiles it and reports
+        return !worker.start(
+                device, kGiGatherJob | key, shadeHandles_, ctx_.compiledCache(),
+                [device, key, mod = giGatherMod_, layout = pipeLayout_, blob = ctx_.pipelineCache(),
+                 second = ctx_.secondCache()](VkPipelineCache own) {
+                    VkPipeline built = servedShadePipeline(device, mod, layout, 0u, key, {blob, second, own});
+                    if (built == VK_NULL_HANDLE) {
+                        check(createShadeComputePipeline(device, mod, layout, 0u, key, 0, own, &built),
+                              "vkCreateComputePipelines(gi_gather)");
+                    }
+                    return built;
+                });
+    }
+
+    VkPipeline DeferredShade::giGatherPipeline(bool rayRecon) {
+        VkPipeline& pipe = giGatherPipes_[rayRecon ? 1 : 0];
+        if (pipe != VK_NULL_HANDLE) return pipe;
+        const uint64_t key = rayRecon ? kShadeKeyRayRecon : 0ull;
+        // Under way on the worker: wait for it rather than start it a second time.
+        if (ctx_.backgroundPipelines().has(kGiGatherJob | key)) {
+            ctx_.backgroundPipelines().wait(kGiGatherJob | key);
+            if (giGatherReady(rayRecon) && pipe != VK_NULL_HANDLE) return pipe;
+        }
+        const bool wantStats = ctx_.pipelineStatsEnabled();
+        if (!wantStats) {
+            pipe = servedShadePipeline(ctx_.device(), giGatherMod_, pipeLayout_, 0u, key,
+                                       {ctx_.pipelineCache(), ctx_.secondCache(), ctx_.compiledCache()});
+            if (pipe != VK_NULL_HANDLE) return pipe;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        check(createShadeComputePipeline(ctx_.device(), giGatherMod_, pipeLayout_, 0u, key,
+                                         wantStats ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0,
+                                         wantStats ? VK_NULL_HANDLE : ctx_.compiledCache(), &pipe),
+              "vkCreateComputePipelines(gi_gather)");
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        char regs[32] = "";
+        if (const int64_t n = ctx_.pipelineStat(pipe, "Register Count"); n >= 0) {
+            std::snprintf(regs, sizeof(regs), ", %lld registers", static_cast<long long>(n));
+        }
+        THREEPP_LOGF(kLogShade, Info, "gi_gather%s: %.0f ms%s", rayRecon ? " (ray reconstruction)" : "", ms, regs);
+        ctx_.dumpPipelineStats(pipe, "gi_gather");
+        return pipe;
+    }
+
+    void DeferredShade::recordGiGather(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p) {
+        if (!giGatherAvailable()) return;
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                pipeLayout_, 0, 1, &sets_[frame], 0, nullptr);
+        const ShadePush push = shadePush(p);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, giGatherPipeline(p.rayRecon));
         vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
         const uint32_t hw = (p.width + 1u) / 2u, hh = (p.height + 1u) / 2u;
         vkCmdDispatch(cb, (hw + 7u) / 8u, (hh + 7u) / 8u, 1);

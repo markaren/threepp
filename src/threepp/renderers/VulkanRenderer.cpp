@@ -438,6 +438,19 @@ namespace threepp {
         // kRayRecon permutation stores raw channels and the guides, and the
         // filters below only recombine.
         shadeParams.rayRecon = rrShadeActive();
+        // setGiHalfRes: the diffuse GI gather at half res, its own pass and timer,
+        // ahead of the shade that shares its rays out. With AO off, or the denoiser
+        // (until the shade's other kernel is there), the shade asks for none.
+        shadeParams.giHalf = giHalfRes_;
+        if (giHalfRes_ && rtaoOn && denoiseEnabled_) {
+            auto pass = g.addPass("giGather", [this, f, shadeParams](VkCommandBuffer c) {
+                gpuTimings_->begin(c, TP_GiGather, f);
+                view().deferredShade_->recordGiGather(c, f, shadeParams);
+                gpuTimings_->end(c, TP_GiGather, f);
+            });
+            shade.declare(g, pass, Stage::GiGather, f);
+            pass.afterAll();// as the shade below: a ray dispatch not to start beside RTAO's
+        }
 
         {
             auto pass = g.addPass("shade", [this, f, shadeParams](VkCommandBuffer c) {
@@ -3027,6 +3040,14 @@ namespace threepp {
 
     bool VulkanRenderer::indirectOpaqueCutouts() const {
         return pimpl_->indirectOpaqueCutouts_;
+    }
+
+    void VulkanRenderer::setGiHalfRes(bool on) {
+        core()->giHalfRequested_ = on;
+    }
+
+    bool VulkanRenderer::giHalfRes() const {
+        return core()->giHalfRequested_;
     }
 
     void VulkanRenderer::setDownwash(std::shared_ptr<Downwash> downwash) {

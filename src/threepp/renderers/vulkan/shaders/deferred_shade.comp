@@ -395,30 +395,12 @@ void shadeMain() {
             if (sPrev.z >= 8.0 && (sPrev.y - sPrev.x * sPrev.x) < 0.005) nSRays = 1;
         }
         // EFFECTIVE history = min(prev history, the motion-scaled cap this pixel will
-        // get in the accumulation). So a fast camera PAN (no disocclusion, but a
-        // short effective history) ALSO gets more rays — killing the pan "cloud",
-        // not just disocclusions. Disoccl (ph=0) → 8, pan → 4, static → 2.
-        // WORLD-MOTION term: a body panel that is SCREEN-static but WORLD-moving
-        // (car paint under a chase/POV cam) has mv≈0 yet its GI integrand changes
-        // every frame as the surrounding trees/road/grass sweep past. A screen-only
-        // cap pins history at 48 and the 1/48 EMA chases a non-stationary signal
-        // forever (colour boil + lag), AND keeps the pixel in the 1-ray static tier.
-        // Fold in camera world motion (the chase-cam proxy reflHistCap already
-        // uses) so these surfaces get a shorter responsive history and drop into the
-        // 2-ray tier — more samples on a tracking mean = less boil. Collapses to
-        // hist.motion when the camera is still (byte-identical static-settle).
-        const float giCamNdc = pc.camRot * 1.7 + 1.7 * pc.camDelta / max(length(worldPos - camPos), 0.25);
-        const float capF  = mix(48.0, 6.0, smoothstep(0.002, 0.03, max(hist.motion, giCamNdc)));
-        const float effPh = min(ph, capF);
-        // Tiers 8/3/1 (was 8/4/2): converged static pixels ride 1 ray/frame —
-        // the TAA now actually converges statics, so the long-history tier can
-        // lean on accumulation instead of fresh rays.
-        giSpp = effPh < 4.0 ? 6 : (effPh < 16.0 ? 2 : 1);// 6/2/1 (was 8/3/1): flattens
-        // the motion cost spike — a fast pan puts the WHOLE frame in the mid
-        // tier, so its ray count dominates frame time exactly when input
-        // responsiveness matters most. With the checkerboard halving, the pan
-        // tier now costs ~the static tier; the SVGF variance blur carries the
-        // slightly higher fresh-pixel noise.
+        // get in the accumulation), and the rays that go with it (giRayTier,
+        // deferred_shade_30_gi_gather.glsl). So a fast camera PAN (no disocclusion,
+        // but a short effective history) ALSO gets more rays — killing the pan
+        // "cloud", not just disocclusions.
+        const float effPh = giEffectiveHistory(ph, hist.motion, worldPos, camPos);
+        giSpp = giRayTier(effPh);
         // CHECKERBOARD: with ≥8 frames of valid history, alternating pixels
         // skip the ENTIRE gather + ReSTIR this frame and carry their
         // accumulated history through — halves the gather cost at EVERY tier
@@ -461,7 +443,15 @@ void shadeMain() {
     // checkerboarded); the inline path (glass, blends, denoise off) and
     // dispatch B keep the tap.
     const bool probeFinalGather = probesOn && demodIndirect && (probeGrid.probeFlags & 8) != 0;
-    if (aoOn && probesOn && pc.shadeMode != 1u && !probeFinalGather && !glassSkip)
+    // setGiHalfRes: the rays of the blocks round this pixel (giHalfGather). A pixel
+    // none of them will do for (giMiss: what is thinner than a block and stands alone)
+    // takes the indirect a pixel gets without rays, the probe tap and the sky.
+    vec3  giHalfE     = vec3(0.0);
+    float giHalfMoved = 0.0;
+    bool  giMiss      = false;
+    if (kGiHalf != 0u && aoOn && demodIndirect && !giSkip)
+        giMiss = !giHalfGather(px, worldPos, N, Ng, length(worldPos - camPos), giHalfE, giHalfMoved);
+    if (aoOn && probesOn && pc.shadeMode != 1u && (!probeFinalGather || giMiss) && !glassSkip)
         probeE = probeIrradianceConf(worldPos + Ng * SHADOW_EPS, N, Ng, probeConf) * (1.0 / PI);
     // The share of the probe path's fill that its stochastic gather supplies
     // (see the UNMEASURED SHARE note in Phase B): all of it under the final
@@ -485,7 +475,19 @@ void shadeMain() {
     const bool gatherPath    = pc.shadeMode != 1u && !giSkip && !glassSkip && aoOn;
     const bool gatherProbeOn = gatherPath && probesOn && demodIndirect && probeGatherW > 0.0 && probeFarW < 1.0;
     vec3       gathered      = vec3(0.0);
-    if (gatherProbeOn || (gatherPath && !probesOn)) {
+    if (kGiHalf != 0u) {
+        // Half-res GI: no gather here. A pixel the denoiser does not reach (glass, a
+        // blend) takes the sky it can see, as it does where there are probes.
+        if (gatherPath) {
+            if (demodIndirect && !giMiss) {
+                gathered   = giHalfE;
+                gGiMovFrac = giHalfMoved;
+            } else {
+                gathered = mix(sampleEnvDiffuse(bentN) * gtaoMultiBounce(rtSkyVis, albedo),
+                               probeE * gtaoMultiBounce(rtAoNear, albedo), probeConf);
+            }
+        }
+    } else if (gatherProbeOn || (gatherPath && !probesOn)) {
         float openness;
         gGiMovFrac = 0.0;// set by gatherEnv: fraction of GI rays hitting moving geometry
         rayCatSet(kRayCatGi);

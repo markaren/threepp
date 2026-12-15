@@ -49,7 +49,7 @@ void VulkanRenderer::Impl::clearGbufImages() {
                 for (const VkImage img : {g.indirect.image, g.momentsSq.image, g.reflect.image,
                                           g.reflAux.image, g.shadowVis.image, g.froxelScatter.image,
                                           g.rtao.image, g.rtaoAux.image, g.cloudColor.image, g.cloudAux.image,
-                                          g.fogHalf.image}) {
+                                          g.fogHalf.image, g.giGuide.image}) {
                     if (img != VK_NULL_HANDLE) images.push_back(img);
                 }
             }
@@ -232,6 +232,8 @@ void VulkanRenderer::Impl::destroyRasterGbufImages() {
                                          std::pair{&g.shadowAtrousA, &g0.shadowAtrousA},
                                          std::pair{&g.shadowAtrousB, &g0.shadowAtrousB},
                                          std::pair{&g.froxelLut, &g0.froxelLut},
+                                         std::pair{&g.giHalf, &g0.giHalf},
+                                         std::pair{&g.giHalfDir, &g0.giHalfDir},
                                          std::pair{&g.rrDiffuseAlbedo, &g0.rrDiffuseAlbedo},
                                          std::pair{&g.rrSpecularAlbedo, &g0.rrSpecularAlbedo},
                                          std::pair{&g.rrNormalRough, &g0.rrNormalRough},
@@ -273,6 +275,9 @@ void VulkanRenderer::Impl::destroyRasterGbufImages() {
                 destroyImage2D(ctx->allocator(), d, g.rtao);
                 destroyImage2D(ctx->allocator(), d, g.rtaoAux);
                 destroyImage2D(ctx->allocator(), d, g.fogHalf);
+                destroyImage2D(ctx->allocator(), d, g.giHalf);
+                destroyImage2D(ctx->allocator(), d, g.giHalfDir);
+                destroyImage2D(ctx->allocator(), d, g.giGuide);
                 destroyImage2D(ctx->allocator(), d, g.splatDepth);
                 destroyImage2D(ctx->allocator(), d, g.rrDiffuseAlbedo);
                 destroyImage2D(ctx->allocator(), d, g.rrSpecularAlbedo);
@@ -1073,6 +1078,7 @@ void VulkanRenderer::Impl::createRasterGbufImages(uint32_t w, uint32_t h) {
             }
             endAndSubmitOneShot(initCb, "rasterGbuf init layouts");
             ensureRrGuides();
+            ensureGiHalfImages();
         }
 
 bool VulkanRenderer::Impl::ensureRrGuides() {
@@ -1135,6 +1141,92 @@ bool VulkanRenderer::Impl::ensureRrGuides() {
                                  0, 0, nullptr, 0, nullptr, 4, b);
             endAndSubmitOneShot(initCb, "RR guide images init layouts");
             return true;
+        }
+
+bool VulkanRenderer::Impl::ensureGiHalfImages() {
+            // Half the render extent while the half-res GI gather runs, 1x1
+            // otherwise: about 7 bytes a pixel of every view that no frame
+            // would write, and the descriptors only need something bound.
+            const VkExtent2D ext = giHalfExtent();
+            auto& g0 = view().rasterGbufs[0];
+            if (g0.giHalf.image != VK_NULL_HANDLE && g0.giHalf.width == ext.width &&
+                g0.giHalf.height == ext.height) return false;
+            VkDevice d = ctx->device();
+            for (size_t fi = 1; fi < view().rasterGbufs.size(); ++fi) {
+                view().rasterGbufs[fi].giHalf    = {};
+                view().rasterGbufs[fi].giHalfDir = {};
+            }
+            destroyImage2D(ctx->allocator(), d, g0.giHalf);
+            destroyImage2D(ctx->allocator(), d, g0.giHalfDir);
+            for (auto& g : view().rasterGbufs) destroyImage2D(ctx->allocator(), d, g.giGuide);
+            // The rays: written and read within one frame, so one copy for every
+            // slot, as demodColor.
+            g0.giHalf    = createAttachmentImage2D(ext.width, ext.height, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                                   VK_IMAGE_USAGE_STORAGE_BIT,
+                                                   VK_IMAGE_ASPECT_COLOR_BIT, "rasterGbuf.giHalf");
+            g0.giHalfDir = createAttachmentImage2D(ext.width, ext.height, VK_FORMAT_R8G8B8A8_SNORM,
+                                                   VK_IMAGE_USAGE_STORAGE_BIT,
+                                                   VK_IMAGE_ASPECT_COLOR_BIT, "rasterGbuf.giHalfDir");
+            for (size_t fi = 1; fi < view().rasterGbufs.size(); ++fi) {
+                view().rasterGbufs[fi].giHalf    = g0.giHalf;
+                view().rasterGbufs[fi].giHalfDir = g0.giHalfDir;
+            }
+            std::vector<VkImageMemoryBarrier> inits;
+            const auto init = [&](VkImage image) {
+                VkImageMemoryBarrier b{};
+                b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+                b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                b.image = image;
+                b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                b.subresourceRange.levelCount = 1;
+                b.subresourceRange.layerCount = 1;
+                b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+                inits.push_back(b);
+            };
+            init(g0.giHalf.image);
+            init(g0.giHalfDir.image);
+            // The guide: carried from frame to frame, so a copy for every slot,
+            // 16x16 texels for each of the gather's tiles of 8x8 blocks.
+            for (auto& g : view().rasterGbufs) {
+                g.giGuide = createAttachmentImage2D((ext.width + 7u) / 8u * 16u, (ext.height + 7u) / 8u * 16u,
+                                                    VK_FORMAT_R16_SFLOAT,
+                                                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                                            VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                                    VK_IMAGE_ASPECT_COLOR_BIT, "rasterGbuf.giGuide");
+                init(g.giGuide.image);
+            }
+            VkCommandBuffer initCb = beginOneShot();
+            vkCmdPipelineBarrier(initCb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                 0, 0, nullptr, 0, nullptr, static_cast<uint32_t>(inits.size()), inits.data());
+            // It starts empty: no light from anywhere is no guide.
+            const VkClearColorValue zero{};
+            const VkImageSubresourceRange full{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            for (auto& g : view().rasterGbufs)
+                vkCmdClearColorImage(initCb, g.giGuide.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &full);
+            VkMemoryBarrier mb{};
+            mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            vkCmdPipelineBarrier(initCb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                 0, 1, &mb, 0, nullptr, 0, nullptr);
+            endAndSubmitOneShot(initCb, "half-res GI images init");
+            return true;
+        }
+
+void VulkanRenderer::Impl::syncGiHalfImages() {
+            bool idle = false;
+            forEachLiveView([&] {
+                const auto& rays = view().rasterGbufs[0].giHalf;
+                const VkExtent2D ext = giHalfExtent();
+                // (A view without images yet gets them with its G-buffer.)
+                if (rays.image == VK_NULL_HANDLE || (rays.width == ext.width && rays.height == ext.height)) return;
+                if (!idle) vkDeviceWaitIdle(ctx->device());// what is being replaced may still be in flight
+                idle = true;
+                if (ensureGiHalfImages()) rewriteDeferredDescriptors();
+            });
         }
 
 void VulkanRenderer::Impl::createRasterDsLayoutAndPool() {

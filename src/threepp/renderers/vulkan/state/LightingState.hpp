@@ -163,6 +163,12 @@ namespace threepp::vulkan::impl {
         // per-frame flicker.
         bool  deferredAO_ = true;
 
+        // setGiHalfRes: the GI gather at half res, its own pass (gi_gather.comp):
+        // what was asked for, and what the frames run (applyGiHalfRes).
+        // THREEPP_VK_GI_HALF_RES=1 starts it on.
+        bool  giHalfRequested_ = vulkan::env::flag("THREEPP_VK_GI_HALF_RES");
+        bool  giHalfRes_       = false;
+
         bool  indirectOpaqueCutouts_  = false; // setIndirectOpaqueCutouts (shade flags bit 31 clear, probe flags bit 3 clear when on); off (the default) = the GI, probe and AO rays alpha-test cutouts
         // Procedural direction-space star field on deferred sky pixels (0 = off).
         float deferredStarIntensity_ = 0.f;
