@@ -59,11 +59,6 @@ std::shared_ptr<MeshStandardMaterial> glowing(const Color& color, float intensit
     return m;
 }
 
-// Where a flash waits until it is seen. It is moved and never hidden: on Vulkan
-// the frame a sprite appears in took 10 ms longer with a tracer in the air,
-// which was every shot of a burst but the first.
-constexpr float kAway = 150.f;// m, down
-
 // Stretches a 1 m box along a direction: a streak of light.
 Matrix4 streak(const Vector3& centre, const Vector3& direction, float length, float thickness) {
     Quaternion q;
@@ -401,7 +396,7 @@ std::shared_ptr<Sprite> flashSprite(const std::shared_ptr<Texture>& picture, con
     m->transparent = true;
     m->depthWrite = false;
     auto s = Sprite::create(m);
-    s->position.y = -kAway;
+    s->visible = false;// until it is seen
     return s;
 }
 
@@ -508,6 +503,7 @@ struct Effects {
         }
         b.light->position.copy(p);
         b.flash->position.copy(p);
+        b.flash->visible = true;
         b.flash->material()->as<SpriteMaterial>()->rotation = frand(0.f, 6.f);
         if (p.y - b.floor < 1.6f) {
             PxRaycastBuffer hit;
@@ -544,7 +540,7 @@ struct Effects {
             d.sigmaPerParticle = 1.5f / (1.f + 1.1f * b.age);
             b.light->intensity = 150.f * b.size * std::exp(-b.age * 10.f);
             const float f = b.age / 0.09f;
-            if (f >= 1.f) b.flash->position.y = -kAway;
+            if (f >= 1.f) b.flash->visible = false;
             const float s = b.size * (1.3f + 2.2f * std::min(1.f, f));
             b.flash->scale.set(s, s, 1.f);
             b.flash->material()->as<SpriteMaterial>()->opacity = std::max(0.f, 1.f - f * f);
