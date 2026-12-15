@@ -2003,6 +2003,9 @@ namespace threepp {
         auto& impl = *core();
         auto* ctx  = impl.ctx.get();
         if (!ctx || !impl.particleFieldPass_) return false;
+        // Recording a frame moves the state on to other buffers: after render() in
+        // the same iteration, they hold it once that frame has been submitted.
+        finishOpenFrameForReadback(impl);
         const vulkan::LiquidGrid* g = impl.particleFieldPass_->liquidGridFor(field);
         if (!g) return false;
 
