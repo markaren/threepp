@@ -481,11 +481,13 @@ namespace {
             vec3 backdrop = picture ? lightOf(texelFetch(behind, texel, 0).rgb) : vec3(1.0);
             vec3 whole = shown(backdrop);
             vec3 black = shown(vec3(0.0));
+            // A curve with a toe (ACES) shows a nearly black channel as black: 0 / 0.
+            const float tiny = 1e-4;
             #ifdef GLOW
-                vec3 dimmed = (shown(backdrop * air.a) - black) / (whole - black);
+                vec3 dimmed = (shown(backdrop * air.a) - black + tiny * air.a) / (whole - black + tiny);
                 gl_FragColor = vec4(shown(light) - black + (1.0 - dimmed) * haze, 1.0 - air.a);
             #else
-                gl_FragColor = vec4(max((shown(light + backdrop * air.a) - shown(light)) / (whole - black), 0.0), 1.0);
+                gl_FragColor = vec4(max((shown(light + backdrop * air.a) - shown(light) + tiny * air.a) / (whole - black + tiny), 0.0), 1.0);
             #endif
         }
 )";
