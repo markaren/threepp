@@ -49,17 +49,21 @@ def renderer():
     yield r
 
 
-def pytest_collection_modifyitems(items):
-    """Run test_imgui.py before everything else.
+# The modules that build a GL renderer of their own, on a canvas of their own.
+_OWN_GL_RENDERER = ("test_imgui.py", "test_vision_labels.py")
 
-    It is the one module that builds a second GL renderer, on a canvas of its own. A GL
-    canvas makes its context current when its window is created and nothing makes the
-    session renderer's context current again, so every test that draws with `renderer`
-    after that module would draw into the wrong context (flat frames, failed links, a
-    segfault under llvmpipe). Run first, its context is gone before `renderer` exists,
-    whichever test file asks for the session renderer first.
+
+def pytest_collection_modifyitems(items):
+    """Run the modules that build a GL renderer of their own before everything else.
+
+    A GL canvas makes its context current when its window is created and nothing makes
+    the session renderer's context current again, so every test that draws with
+    `renderer` after such a module would draw into the wrong context (flat frames,
+    failed links, a segfault under llvmpipe). Run first, their contexts are gone before
+    `renderer` exists, whichever test file asks for the session renderer first. A new
+    test that calls tp.GLRenderer(canvas) itself goes in the list above.
     """
-    items.sort(key=lambda item: item.path.name != "test_imgui.py")
+    items.sort(key=lambda item: item.path.name not in _OWN_GL_RENDERER)
 
 
 @pytest.fixture
