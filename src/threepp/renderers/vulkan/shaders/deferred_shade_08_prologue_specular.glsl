@@ -20,7 +20,12 @@
     // Fresnel energy hole (rough metals read soot-black under bright HDRIs).
     const vec3  R         = reflect(-V, N);
     const vec2  ab        = envBRDFApprox(NdotV, roughness);
-    const float reflBlend = 1.0 - smoothstep(0.55, 0.70, roughness);
+    // A METAL is traced at every roughness. It has no diffuse, so this lobe is all
+    // the light it returns, and the environment in its place is the sky alone: in
+    // a room a rough metal lost the room's light and the lamps' highlights, and
+    // what was left, the sky times the half-res sky visibility, crawled (Bistro's
+    // radiators). A dielectric's lobe past the band is a few percent.
+    const float reflBlend = mix(1.0 - smoothstep(0.55, 0.70, roughness), 1.0, metalness);
     // ONE SHARP MIRROR RAY → the reflection buffer (binding 25). A single ray has
     // NO discrete-GGX ghost copies (the doubled/tripled-object artifact the
     // 8-sample spiral produced) and no per-sample noise. The reflection filter
