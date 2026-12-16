@@ -2030,6 +2030,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     settle.renderHeight = region().renderExt.height;
                     // 0.05 of display white, in the scene's (pre-exposed) units.
                     settle.floorLum     = 0.05f * preExp / std::max(currentExposure(), 1e-3f);
+                    settle.skyReproj    = view().taaSkyReproj_;
                     settle.cut          = din.reset;
                     vulkan::TaaResolve* taa = view().taa_.get();
                     auto average = g.addPass("rr.settle", [taa, settle, f, serial = frameSerial_](VkCommandBuffer c) {

@@ -14,6 +14,20 @@
 
 namespace threepp::vulkan {
 
+    namespace {
+
+        // rr_settle.comp's push constants.
+        struct SettlePush {
+            std::array<float, 16> skyReproj;
+            uint32_t              outSize[2];
+            uint32_t              renderSize[2];
+            float                 floorLum;
+            uint32_t              restart;
+        };
+        static_assert(sizeof(SettlePush) == 88);
+
+    }// namespace
+
     TaaResolve::TaaResolve(VulkanContext& ctx,
                            VkCommandPool cmdPool,
                            uint32_t imageCount,
@@ -344,8 +358,7 @@ namespace threepp::vulkan {
 
         // ── Still-pixel average after Ray Reconstruction: storage @0 (RR's
         //    output), @1 (the average) and @4 (the history slot), samplers @2
-        //    (motion) and @3 (ids); 24-byte PC (outSize, renderSize, floorLum,
-        //    restart). ──────────────────────────────────────────────────────
+        //    (motion) and @3 (ids); push constants SettlePush. ──────────────
         {
             VkDescriptorSetLayoutBinding sb[5]{};
             for (int i = 0; i < 5; ++i) {
@@ -365,7 +378,7 @@ namespace threepp::vulkan {
             VkPushConstantRange spc{};
             spc.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
             spc.offset     = 0;
-            spc.size       = 24;
+            spc.size       = sizeof(SettlePush);
             VkPipelineLayoutCreateInfo splci{};
             splci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
             splci.setLayoutCount         = 1;
@@ -458,14 +471,15 @@ namespace threepp::vulkan {
         }
         vkUpdateDescriptorSets(ctx_.device(), 5, writes, 0, nullptr);
 
-        uint32_t floorBits;
-        std::memcpy(&floorBits, &in.floorLum, sizeof(floorBits));
-        const uint32_t pc[6] = {in.outWidth, in.outHeight, in.renderWidth, in.renderHeight,
-                                floorBits, restart ? 1u : 0u};
+        const SettlePush pc{in.skyReproj,
+                            {in.outWidth, in.outHeight},
+                            {in.renderWidth, in.renderHeight},
+                            in.floorLum,
+                            restart ? 1u : 0u};
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, settlePipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, settlePipeLayout_, 0, 1,
                                 &settleSets_[frame], 0, nullptr);
-        vkCmdPushConstants(cb, settlePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
+        vkCmdPushConstants(cb, settlePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
         vkCmdDispatch(cb, (in.outWidth + 7u) / 8u, (in.outHeight + 7u) / 8u, 1);
     }
 

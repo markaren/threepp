@@ -209,6 +209,7 @@ namespace threepp::vulkan {
             uint32_t    outWidth = 0, outHeight = 0;
             uint32_t    renderWidth = 0, renderHeight = 0;
             float       floorLum = 0.f;// see rr_settle.comp
+            std::array<float, 16> skyReproj{};// prevVP * inverse(currVP), unjittered
             bool        cut = false;
         };
         void ensureSettle();

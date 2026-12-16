@@ -36,6 +36,7 @@ layout(set = 0, binding = 3) uniform usampler2D gbufIds;             // rgba32ui
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D resolved;// what the rest of the frame reads
 
 layout(push_constant) uniform Pc {
+    mat4  skyReproj; // this frame's clip to the last one's, at the far plane
     uvec2 outSize;
     uvec2 renderSize;
     float floorLum;// added to the level a difference is measured against (scene units)
@@ -48,6 +49,20 @@ const float kLo      = 0.03; // relative difference the noise stays under
 const float kHi      = 0.15;
 
 bool usable(vec3 c) { return !any(isnan(c)) && !any(isinf(c)); }
+
+// The NDC step from this render texel to where its point was last frame. No
+// geometry writes the sky, which leaves exactly zero there: rebuilt from the
+// camera, or a turning camera would average the sky as if it stood still.
+vec2 motionAt(ivec2 q) {
+    vec2 m = texelFetch(gbufMotion, q, 0).xy;
+    if (m == vec2(0.0)) {
+        const vec2 uv  = (vec2(q) + 0.5) / vec2(pc.renderSize);
+        const vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        const vec4 p   = pc.skyReproj * vec4(ndc, 0.0, 1.0);// reversed-Z far
+        if (abs(p.w) > 1e-6) m = p.xy / p.w - ndc;
+    }
+    return m;
+}
 
 void main() {
     const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
@@ -68,7 +83,7 @@ void main() {
     for (int y = -1; still && y <= 1; ++y) {
         for (int x = -1; still && x <= 1; ++x) {
             const ivec2 q     = clamp(at + ivec2(x, y), ivec2(0), size - 1);
-            const vec2  m     = texelFetch(gbufMotion, q, 0).xy * 0.5 * vec2(pc.renderSize);
+            const vec2  m     = motionAt(q) * 0.5 * vec2(pc.renderSize);
             const uint  flags = texelFetch(gbufIds, q, 0).z;
             still = max(abs(m.x), abs(m.y)) < kStillPx
                     && ifShadingReactivity(flags) == 0.0 && (flags & kInstFlagWater) == 0u;
