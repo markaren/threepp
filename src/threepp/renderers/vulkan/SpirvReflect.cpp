@@ -188,6 +188,18 @@ namespace threepp::vulkan {
         std::sort(out.begin(), out.end(), [](const SpirvBinding& a, const SpirvBinding& c) {
             return a.set != c.set ? a.set < c.set : a.binding < c.binding;
         });
+        // Variables that alias a binding (two views of one buffer) are one
+        // descriptor: one entry, read and write ORed.
+        size_t kept = 0;
+        for (const auto& b : out) {
+            if (kept > 0 && out[kept - 1].set == b.set && out[kept - 1].binding == b.binding) {
+                out[kept - 1].read  = out[kept - 1].read || b.read;
+                out[kept - 1].write = out[kept - 1].write || b.write;
+            } else {
+                out[kept++] = b;
+            }
+        }
+        out.resize(kept);
         return out;
     }
 

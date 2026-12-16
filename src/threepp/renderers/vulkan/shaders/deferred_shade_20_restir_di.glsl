@@ -78,6 +78,7 @@ vec3 restirEmissiveDI(vec3 P, vec3 N, float NdotV, vec3 F0, bool doShadows) {
     if (emGateBound(P) < 1.0) return vec3(0.0);// out of every emitter's range: no candidates, no rays
     const vec3 shadowOrig = P + N * SHADOW_EPS;
     const int  emIters    = findMSB(max(pc.emissiveCount - 1u, 1u)) + 1;
+    const uint cdfFirst   = EM_CDF_FIRST;// the packed CDF (emissive_lights.glsl)
     // Per-(pixel,frame) seed → the candidates vary each frame, and the denoiser's
     // accumulation integrates them. Stable spatial key (pixel index) + a clean
     // per-frame increment (a jittered-worldPos key did not converge).
@@ -95,7 +96,7 @@ vec3 restirEmissiveDI(vec3 P, vec3 N, float NdotV, vec3 F0, bool doShadows) {
         for (int it = 0; it < emIters; ++it) {
             if (lo >= hi) break;
             const uint mid = (lo + hi) >> 1u;
-            if (emissiveTris[mid].v1.w < xi) lo = mid + 1u; else hi = mid;
+            if (EM_CDF(cdfFirst, mid) < xi) lo = mid + 1u; else hi = mid;
         }
         const EmTri t = emissiveTris[lo];
         const float r1 = rnd(seed), r2 = rnd(seed);

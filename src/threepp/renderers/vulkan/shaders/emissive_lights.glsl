@@ -27,7 +27,8 @@
 // BUFFER LAYOUT (host: buildAndUploadEmissiveTris):
 //   [0, N)        EmTri triangles, running power CDF in v1.w      (N = pc.emissiveCount)
 //   [N]           header: v0.x = light count L (float-int), v0.y = gateK (the range
-//                 gate's exposure term, 0 = gate off); v1.xyzw, v2.xyzw = the TLAS
+//                 gate's exposure term, 0 = gate off), v0.z = the float index of the
+//                 packed CDF (float-int); v1.xyzw, v2.xyzw = the TLAS
 //                 instanceCustomIndex of lights 0..7 (float-ints, -1 = none), written
 //                 when L <= kEmissiveCoverMaxLights (emLightOfInstance); rest 0
 //   [N+1, N+1+L)  EmLight records, written only when L ≤ kEmissiveGateMaxLights (the
@@ -36,8 +37,11 @@
 //                   v1.xyz Σ area·n̂ (world; ≈ 0 for a closed shell), v1.w CDF start
 //                   v2.x triBegin, v2.y triCount (float-ints), v2.z area, v2.w power
 //                   emission.rgb Le, emission.w gate = max(Le)·area
+//   then          N floats, each triangle's v1.w again, zero padded to a whole
+//                 record (the packed CDF, read through EM_CDF)
 // Needs, from the including shader: EmTri emissiveTris[], pc.emissiveCount,
-// pc.emissiveTotalPower. Callers check pc.emissiveCount > 0 before planning.
+// pc.emissiveTotalPower. EM_CDF_FIRST and EM_CDF are optional (below). Callers
+// check pc.emissiveCount > 0 before planning.
 
 #define kEmProxyMaxRatio 0.25// bounding radius / distance at or below which a light is a point
 // ...and only when the light is TESSELLATED (spheres, cylinders, lamp meshes). The
@@ -198,6 +202,14 @@ const vec3 kEmCoherent = vec3(0.5);
 #define EM_MAX_SAMPLE_SOLID_ANGLE 1e30
 #endif
 const float kEmMaxSampleSolidAngle = EM_MAX_SAMPLE_SOLID_ANGLE;
+// The running power CDF the binary searches walk. EM_CDF(first, i) is triangle
+// i's value and EM_CDF_FIRST the `first` it takes, evaluated once per search.
+// The default reads the triangle record's v1.w. An includer that declares a
+// float view of the buffer defines both and reads the packed copy.
+#ifndef EM_CDF
+#define EM_CDF_FIRST 0u
+#define EM_CDF(first, i) emissiveTris[i].v1.w
+#endif
 bool emPlanSample(in EmPlan pl, int s, vec3 P, bool twoSided, vec3 shift, out EmSample es) {
     uint lo, hi;
     float xi, pickDen;// CDF search range, stratum position, pick-pdf normaliser
@@ -240,11 +252,12 @@ bool emPlanSample(in EmPlan pl, int s, vec3 P, bool twoSided, vec3 shift, out Em
         es.w = 1.0 / float(pl.n[l]);
     }
     // Coherent stratified power-CDF pick within [lo, hi] (binary search on the running CDF).
+    const uint cdfFirst = EM_CDF_FIRST;
     const int iters = findMSB(max(hi - lo, 1u)) + 1;
     for (int it = 0; it < iters; ++it) {
         if (lo >= hi) break;
         const uint mid = (lo + hi) >> 1u;
-        if (emissiveTris[mid].v1.w < xi) lo = mid + 1u; else hi = mid;
+        if (EM_CDF(cdfFirst, mid) < xi) lo = mid + 1u; else hi = mid;
     }
     const EmTri t = emissiveTris[lo];
     // R2 barycentrics, turned by `shift` (kEmCoherent: the SAME lighting point at every pixel).

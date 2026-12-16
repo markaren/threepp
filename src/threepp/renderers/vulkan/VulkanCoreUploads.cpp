@@ -479,7 +479,8 @@ namespace threepp {
     //   from: 0 both (DoubleSide, or transmissive), 1 the front, 2 the back (the
     //   path tracer's photons leave from those alone)
     // followed by a 64-byte HEADER (v0.x = emissive-instance count L, v0.y =
-    // the range gate's exposure term, v1 and v2 = the entry index of lights
+    // the range gate's exposure term, v0.z = the float index of the packed CDF,
+    // v1 and v2 = the entry index of lights
     // 0..7 when L <= kEmissiveCoverMaxLights, which is the instanceCustomIndex
     // a reflection hit reads, so the hit knows which light it is on) and, when
     // L <= kEmissiveGateMaxLights,
@@ -488,7 +489,10 @@ namespace threepp {
     // range gate (a point no light reaches skips the emitter NEE) and, up to
     // kEmissiveCoverMaxLights, its coverage mode, which samples every light
     // instead of letting a few strata pick among them (emissive_lights.glsl).
-    // Capacity is sized on the whole record count.
+    // Last, the packed CDF: each triangle's v1.w again as one float, zero padded
+    // to a whole record. The deferred shade binary-searches it (4 bytes from one
+    // triangle to the next, not 64); the probe update and the path tracer search
+    // v1.w. Capacity is sized on the whole record count.
     //
     // Uniform-by-area within each tri × power-weighted picking across tris
     // gives a constant area-weighted-luminance pdf for closest_hit's NEE.
@@ -717,15 +721,23 @@ namespace threepp {
         const uint32_t triCount = static_cast<uint32_t>(data.size() / 16);
         emissiveTriCountThisFrame_ = triCount;
         emissiveTotalPowerThisFrame_ = cumPower;
-        // Tail: the header (light count, the range gate's exposure term), then the
-        // per-light table, only under the cap the shader reads it at; bigger scenes
-        // use the global pick, have no gate and skip the bytes. pc.emissiveCount stays
-        // the TRIANGLE count (the CDF search range).
+        // Tail: the header (light count, the range gate's exposure term, where the
+        // packed CDF starts), then the per-light table, only under the cap the shader
+        // reads it at (bigger scenes use the global pick, have no gate and skip the
+        // bytes), then the packed CDF. pc.emissiveCount stays the TRIANGLE count
+        // (the CDF search range).
         if (triCount > 0) {
-            float hdr[16] = {static_cast<float>(lightCount), gateK};// rest zero
+            const bool table = lightCount <= kEmissiveGateMaxLights;
+            // The packed CDF's first float, behind the header and the table. A
+            // multiple of 16, so the header's float holds it exactly below 2^28.
+            const size_t cdfFirst = data.size() + 16u + (table ? lights.size() : 0u);
+            float hdr[16] = {static_cast<float>(lightCount), gateK, static_cast<float>(cdfFirst)};// rest zero
             if (lightCount <= kEmissiveCoverMaxLights) std::copy(lightEntry, lightEntry + 8, hdr + 4);
             data.insert(data.end(), hdr, hdr + 16);
-            if (lightCount <= kEmissiveGateMaxLights) data.insert(data.end(), lights.begin(), lights.end());
+            if (table) data.insert(data.end(), lights.begin(), lights.end());
+            // Each triangle's v1.w, packed and zero padded to a whole record.
+            data.resize(cdfFirst + ((size_t(triCount) + 15u) & ~size_t(15)));
+            for (size_t t = 0; t < triCount; ++t) data[cdfFirst + t] = data[t * 16u + 7u];
         }
         cachedEmissiveGateK_ = gateK;
 

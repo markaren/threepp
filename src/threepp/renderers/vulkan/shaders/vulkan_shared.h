@@ -18,7 +18,7 @@
 #define kMaxMaterialTextures 2048
 
 // Emitter COVERAGE mode (emissive_lights.glsl): scenes with at most this many
-// emissive INSTANCES get a per-light table at the tail of the EmTri buffer and
+// emissive INSTANCES get a per-light table behind the EmTri records and
 // every light is sampled every time; above it the coherent NEE falls back to
 // the global power-CDF pick. Host (buildAndUploadEmissiveTris) writes the
 // table only under this cap; the shaders read it only under this cap.

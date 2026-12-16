@@ -175,6 +175,13 @@ struct EmTri {
     vec4 emission; // xyz = emissive × intensity
 };
 layout(set = 0, binding = 12, scalar) readonly buffer EmissiveTriBuf { EmTri emissiveTris[]; };
+// A float view of the same buffer. Behind the header and the light records the
+// host packs each triangle's v1.w again (the header's v0.z is the first
+// float's index), and the CDF binary searches read that: 4 bytes from one
+// triangle to the next, not 64.
+layout(set = 0, binding = 12, scalar) readonly buffer EmissiveCdfBuf { float emissiveCdf[]; };
+#define EM_CDF_FIRST uint(emissiveTris[pc.emissiveCount].v0.z + 0.5)
+#define EM_CDF(first, i) emissiveCdf[(first) + (i)]
 
 // Ocean FFT fine-cascade height (sub-mesh chop). Falls back to a 1×1 dummy
 // (and the tile-size push constant to 0) when no DisplacedMesh is in the

@@ -91,6 +91,8 @@ namespace threepp::vulkan::impl {
         //  next to prevWorldByEntry_.)
         // Per-frame emissive-triangle CDF buffer. Each entry is 4 vec4 (64 B):
         //   v0.xyz/area, v1.xyz/cumPower, v2.xyz/power, emission.rgb/_pad.
+        // Behind the entries: a header record, the per-light records and each
+        // triangle's cumPower again as one float.
         // Built fresh each frame from the visible scene; size = numEmissiveTris.
         // Capacity is grown 2× and a descriptor rewrite triggers when the
         // VkBuffer handle changes. Uploaded by buildAndUploadEmissiveTris.
@@ -121,7 +123,7 @@ namespace threepp::vulkan::impl {
         // shade 17 ms a frame.
         float    sunSoftDistance_ = 0.f;
 
-        // Cached CDF blob (16 floats per tri) reused across frames when no
+        // Cached CDF blob (the buffer's contents) reused across frames when no
         // emissive mesh moved + entries-list size unchanged. The CPU walk in
         // buildAndUploadEmissiveTris is the dominant per-frame cost on
         // texture-heavy scenes like Bistro; reusing the cache makes

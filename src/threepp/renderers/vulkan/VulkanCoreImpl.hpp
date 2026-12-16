@@ -2702,9 +2702,11 @@ namespace threepp {
         //   v2.xyz = world pos2,    v2.w = per-tri power (lum * area)
         //   emission.xyz = emissive*intensity, emission.w = unused
         // then a 64-byte header (v0.x = emissive-instance count, v0.y = the
-        // range gate's exposure term) and, under kEmissiveGateMaxLights, one
-        // 64-byte record per emissive instance for the shader's range gate
-        // and coverage mode (emissive_lights.glsl).
+        // range gate's exposure term, v0.z = the float index of the packed CDF)
+        // and, under kEmissiveGateMaxLights, one 64-byte record per emissive
+        // instance for the shader's range gate and coverage mode
+        // (emissive_lights.glsl), then every v1.w again, one float a triangle,
+        // for the deferred shade's binary search.
         //
         // Uniform-by-area within each tri × power-weighted picking across tris
         // gives a constant area-weighted-luminance pdf for closest_hit's NEE.
