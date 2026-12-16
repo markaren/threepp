@@ -1,5 +1,6 @@
 #include "EmitterTexture.hpp"
 
+#include "threepp/core/AttributeView.hpp"
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/renderers/common/BCnDecode.hpp"
 #include "threepp/textures/Texture.hpp"
@@ -262,7 +263,7 @@ namespace threepp::vulkan {
                                                               BufferGeometry& geometry,
                                                               const float (&uvTransform)[9]) {
         if (!map) return nullptr;
-        const auto* uvAttr  = geometry.getAttribute<float>("uv");
+        const auto* uvAttr  = geometry.getAttribute("uv");
         const auto* idxAttr = geometry.getIndex();
         const auto* posAttr = geometry.getAttribute<float>("position");
         if (!posAttr) return nullptr;
@@ -310,8 +311,10 @@ namespace threepp::vulkan {
         const std::uint32_t vcount   = static_cast<std::uint32_t>(posAttr->count());
         const std::uint32_t triCount = idxAttr ? static_cast<std::uint32_t>(idxAttr->count() / 3) : vcount / 3;
         const auto* indices          = idxAttr ? idxAttr->array().data() : nullptr;
-        AttributeItems<const float> uvs{};
-        if (uvAttr && uvAttr->itemSize() >= 2) uvs = static_cast<const TypedBufferAttribute<float>*>(uvAttr)->items();
+        // Float or packed (compressAttributes), as the G-buffer reads them.
+        const FloatAttributeView uvs{uvAttr};
+        const std::size_t uvStride = uvs && uvs.itemSize() >= 2 ? static_cast<std::size_t>(uvs.itemSize()) : 0u;
+        const std::size_t uvCount  = uvStride != 0u ? uvs.size() / uvStride : 0u;
 
         const std::size_t budget = std::max<std::size_t>(kMinPieceBudget, std::size_t(triCount) * 2);
         for (int depth = live ? kLiveDepth : kMaxDepth;; --depth) {
@@ -326,9 +329,9 @@ namespace threepp::vulkan {
                         ok = false;
                         break;
                     }
-                    const bool has      = i < uvs.count;
-                    cutter.corner[k][0] = has ? uvs.data[i * uvs.stride + 0] : 0.f;
-                    cutter.corner[k][1] = has ? uvs.data[i * uvs.stride + 1] : 0.f;
+                    const bool has      = i < uvCount;
+                    cutter.corner[k][0] = has ? uvs.data()[i * uvStride + 0] : 0.f;
+                    cutter.corner[k][1] = has ? uvs.data()[i * uvStride + 1] : 0.f;
                 }
                 if (!ok) continue;
                 cutter.tri = t;

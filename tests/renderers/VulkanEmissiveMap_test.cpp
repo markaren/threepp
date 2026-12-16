@@ -8,7 +8,9 @@
 //       map varies within its two triangles);
 //   [3] the map follows its edits: repainted black, or slid onto its black half
 //       by its uv transform, the panel lights nothing, and painted back it
-//       lights as before.
+//       lights as before;
+//   [4] a panel whose uvs are packed to 16 bits (compressAttributes) lights the
+//       floor as one with float uvs does.
 //
 // THREEPP_TEST_IMAGES=<dir>: the pictures are also written there as PPMs.
 // Exit 42 (SKIP) without a Vulkan device with ray query.
@@ -17,6 +19,7 @@
 
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
+#include "threepp/utils/BufferGeometryUtils.hpp"
 
 #include "vulkan_test_util.hpp"
 
@@ -267,6 +270,22 @@ int main() {
         check(std::abs(again / before - 1.0) < 0.1, "painted back, it lights as before");
         check(slid < 0.15 * before, "its uv transform slid onto the black half, it lights nothing");
         check(std::abs(back / before - 1.0) < 0.1, "and slid back, as before");
+    }
+
+    // ── 4. Packed uvs ───────────────────────────────────────────────────────
+    // The lit half is the one away from uv (0, 0): uvs that are not read would
+    // put the whole panel on a black texel.
+    std::printf("\n[4] packed uvs are read as float ones are\n");
+    {
+        auto rightHalf = map(kMap / 2, kMap, 0, kMap);
+        auto floats    = floorScene();
+        floats->add(panel(1.2f, 0.8f, 0.f, 1.f, 0.f, true, rightHalf));
+        auto packed     = floorScene();
+        auto packedLamp = panel(1.2f, 0.8f, 0.f, 1.f, 0.f, true, rightHalf);
+        compressAttributes(*packedLamp->geometry());
+        check(packedLamp->geometry()->getAttribute("uv")->type() != AttributeType::Float, "the uvs are packed");
+        packed->add(packedLamp);
+        compare(*packed, *floats, "packed");
     }
 
     if (failures) std::printf("\n%d check(s) failed\n", failures);
