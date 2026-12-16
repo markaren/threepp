@@ -26,6 +26,11 @@
 //     That covers what the motion vectors cannot tell: an edge, a surface come
 //     into view, a light or a shadow that changes.
 //
+// Where there is nothing but sky the noise is far smaller, and the average
+// follows from kSkyLo. It has to: after a new background RR ramps to it over
+// some 30 frames in steps under kLo, and averaged as noise that ramp ran on
+// several times longer.
+//
 // RR's image is only read here, and nothing else may write it either: RR reads
 // it again on a later frame. Written back in place, the average fed its own
 // history, and a moving camera's picture was no longer RR's.
@@ -57,6 +62,8 @@ const float kLo          = 0.03; // relative difference the noise stays under
 const float kHi          = 0.15;
 const float kMoveLo      = 0.02; // the same two, where the pixel moves
 const float kMoveHi      = 0.08;
+const float kSkyLo       = 0.01; // and where there is only sky, standing still
+const float kSkyHi       = 0.03;
 const float kFastFrames  = 4.0; // from 16 output pixels a frame up (2 and under: kMoveFrames)
 const float kEdge        = 0.15; // contrast from which a moving pixel is left alone
 
@@ -121,13 +128,15 @@ void main() {
     const ivec2 at       = ivec2((vec2(px) + 0.5) * vec2(pc.renderSize) / vec2(pc.outSize));
     bool        moving   = false;
     bool        animated = false;
+    bool        skyOnly  = true;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
-            const ivec2 q     = clamp(at + ivec2(x, y), ivec2(0), size - 1);
-            const vec2  step  = motionAt(q) * 0.5 * vec2(pc.renderSize);
-            const uint  flags = texelFetch(gbufIds, q, 0).z;
+            const ivec2 q    = clamp(at + ivec2(x, y), ivec2(0), size - 1);
+            const vec2  step = motionAt(q) * 0.5 * vec2(pc.renderSize);
+            const uvec4 id   = texelFetch(gbufIds, q, 0);// .x = 0: sky, .z = flags
             moving   = moving || max(abs(step.x), abs(step.y)) >= kStillPx;
-            animated = animated || ifShadingReactivity(flags) != 0.0 || (flags & kInstFlagWater) != 0u;
+            animated = animated || ifShadingReactivity(id.z) != 0.0 || (id.z & kInstFlagWater) != 0u;
+            skyOnly  = skyOnly && id.x == 0u;
         }
     }
 
@@ -162,7 +171,9 @@ void main() {
                     const vec3  diff = abs(cur.rgb - h);
                     const float d    = max(diff.r, max(diff.g, diff.b))
                                     / (max(dot(cur.rgb, kLum), dot(h, kLum)) + pc.floorLum);
-                    const float gone = smoothstep(moving ? kMoveLo : kLo, moving ? kMoveHi : kHi, d);
+                    const float lo   = moving ? kMoveLo : skyOnly ? kSkyLo : kLo;
+                    const float hi   = moving ? kMoveHi : skyOnly ? kSkyHi : kHi;
+                    const float gone = smoothstep(lo, hi, d);
                     n   = min(frames * (1.0 - gone) + 1.0, cap);
                     res = mix(h, cur.rgb, max(1.0 / n, gone));
                 }
