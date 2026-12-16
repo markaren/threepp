@@ -1978,6 +1978,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 // shade wrote (its kRayRecon permutation, the same
                 // rrShadeActive verdict) and the camera matrices.
                 const bool dlssRr = rrShadeActive();
+                vulkan::TaaResolve::SettleHistory settleHistory{};
                 if (dlssRr) {
                     din.rayReconstruction = true;
                     din.diffuseAlbedo  = {gb[f].rrDiffuseAlbedo.image, gb[f].rrDiffuseAlbedo.view, VK_FORMAT_R8G8B8A8_UNORM};
@@ -1989,7 +1990,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     // RR reads its output again on a later frame, so it gets a
                     // pair of images nothing else writes, and rr.settle below
                     // makes from them the picture the rest of the frame reads.
-                    view().taa_->ensureSettle();
+                    settleHistory = view().taa_->advanceSettle(frameSerial_);
                     din.outputImage = view().taa_->rrOutputImage(writeSlot);
                     din.outputView  = view().taa_->rrOutputView(writeSlot);
                 }
@@ -2015,8 +2016,8 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                             .use(g.importImage("rr.normalRough", gb[f].rrNormalRough.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.hitDist", gb[f].rrHitDist.image, kColor, 1, kGeneral), discard);
 
-                    // RR keeps changing its result on a surface that does not
-                    // move, so those pixels are averaged over frames here
+                    // RR keeps changing its result from frame to frame, so it
+                    // is averaged over frames along the motion vectors here
                     // (rr_settle.comp), ahead of the lens, the bloom and the
                     // tone map.
                     vulkan::TaaResolve::SettleInputs settle{};
@@ -2024,6 +2025,8 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     settle.resolved     = view().taa_->historyView(writeSlot);
                     settle.motion       = gb[f].motion.view;
                     settle.ids          = gb[f].ids.view;
+                    settle.history      = settleHistory.readView;
+                    settle.historyOut   = settleHistory.writeView;
                     settle.outWidth     = region().swapExt.width;
                     settle.outHeight    = region().swapExt.height;
                     settle.renderWidth  = region().renderExt.width;
@@ -2031,15 +2034,17 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     // 0.05 of display white, in the scene's (pre-exposed) units.
                     settle.floorLum     = 0.05f * preExp / std::max(currentExposure(), 1e-3f);
                     settle.skyReproj    = view().taaSkyReproj_;
-                    settle.cut          = din.reset;
+                    settle.restart      = din.reset || settleHistory.restart;
                     vulkan::TaaResolve* taa = view().taa_.get();
-                    auto average = g.addPass("rr.settle", [taa, settle, f, serial = frameSerial_](VkCommandBuffer c) {
-                        taa->recordSettle(c, f, serial, settle);
+                    auto average = g.addPass("rr.settle", [taa, settle, f](VkCommandBuffer c) {
+                        taa->recordSettle(c, f, settle);
                     });
                     average.use(upscaled, rg::storageRead())
                             .use(history, rg::storageWrite())
-                            .use(g.importImage("taa.settled", view().taa_->settleImage(), kColor, 1, kGeneral),
-                                 rg::storageReadWrite())
+                            .use(g.importImage("taa.settledPrev", settleHistory.read, kColor, 1, kGeneral),
+                                 rg::sampled(kGeneral))
+                            .use(g.importImage("taa.settled", settleHistory.write, kColor, 1, kGeneral),
+                                 rg::storageWrite())
                             .use(motion, rg::sampled(kShaderRO))
                             .use(ids, rg::sampled(kShaderRO));
                 }

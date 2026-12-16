@@ -26,6 +26,12 @@ namespace threepp::vulkan {
         };
         static_assert(sizeof(SettlePush) == 88);
 
+        // rr_settle.comp's bindings, in order.
+        constexpr VkDescriptorType kSettleTypes[6] = {
+                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
+
     }// namespace
 
     TaaResolve::TaaResolve(VulkanContext& ctx,
@@ -69,7 +75,7 @@ namespace threepp::vulkan {
         for (auto& img : tileMax_)         destroyImage2D(ctx_.allocator(), d, img);
         for (auto& img : mblurOut_)        destroyImage2D(ctx_.allocator(), d, img);
         for (auto& img : rrOut_)           destroyImage2D(ctx_.allocator(), d, img);
-        destroyImage2D(ctx_.allocator(), d, settled_);
+        for (auto& img : settled_)         destroyImage2D(ctx_.allocator(), d, img);
         historyValid_ = false;
         historyInvalidResolves_ = 2;
         settledValid_ = false;
@@ -356,21 +362,21 @@ namespace threepp::vulkan {
                                  kMotionBlurCompSpv, sizeof(kMotionBlurCompSpv), "mblur");
         }
 
-        // ── Still-pixel average after Ray Reconstruction: storage @0 (RR's
+        // ── Temporal average after Ray Reconstruction: storage @0 (RR's
         //    output), @1 (the average) and @4 (the history slot), samplers @2
-        //    (motion) and @3 (ids); push constants SettlePush. ──────────────
+        //    (motion), @3 (ids) and @5 (last frame's average); push constants
+        //    SettlePush. ────────────────────────────────────────────────────
         {
-            VkDescriptorSetLayoutBinding sb[5]{};
-            for (int i = 0; i < 5; ++i) {
+            VkDescriptorSetLayoutBinding sb[6]{};
+            for (int i = 0; i < 6; ++i) {
                 sb[i].binding         = static_cast<uint32_t>(i);
-                sb[i].descriptorType  = i == 2 || i == 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-                                                         : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                sb[i].descriptorType  = kSettleTypes[i];
                 sb[i].descriptorCount = 1;
                 sb[i].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
             }
             VkDescriptorSetLayoutCreateInfo sdlci{};
             sdlci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-            sdlci.bindingCount = 5;
+            sdlci.bindingCount = 6;
             sdlci.pBindings    = sb;
             check(vkCreateDescriptorSetLayout(ctx_.device(), &sdlci, nullptr, &settleDsLayout_),
                   "vkCreateDescriptorSetLayout(rr.settle)");
@@ -400,9 +406,9 @@ namespace threepp::vulkan {
         // storage (× 2 families: history-slot RCAS + FSR/DLSS postFinalize
         // RCAS). Motion blur: tilemax (1+1) + mblur→out (3+1) per frame,
         // mblur→swap (3+1) + rcas-from-mblur (1+1) per frame×image. The RR
-        // still-pixel average: (2+3) per frame. All families share this pool.
+        // temporal average: (3+3) per frame. All families share this pool.
         sizes[0].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        sizes[0].descriptorCount = totalSets * (6 + 1 + 3 + 1 + 1) + framesInFlight_ * (1 + 3 + 2);
+        sizes[0].descriptorCount = totalSets * (6 + 1 + 3 + 1 + 1) + framesInFlight_ * (1 + 3 + 3);
         sizes[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         sizes[1].descriptorCount = totalSets * (2 + 1 + 1 + 1 + 1) + framesInFlight_ * (1 + 1 + 3);
 
@@ -435,47 +441,51 @@ namespace threepp::vulkan {
         allocSets(settleDsLayout_, framesInFlight_, settleSets_,   "vkAllocateDescriptorSets(rr.settle)");
     }
 
-    void TaaResolve::ensureSettle() {
-        if (settled_.image != VK_NULL_HANDLE) return;
-        const Image2D& history = historyImagesPP_[0];
-        for (auto& img : rrOut_)
-            img = createStorageSampledImage(history.width, history.height,
-                                            history.format, "vmaCreateImage(taa.rrOutput)");
-        settled_      = createStorageSampledImage(history.width, history.height,
-                                                  VK_FORMAT_R32G32B32A32_SFLOAT,// see rr_settle.comp
-                                                  "vmaCreateImage(taa.settled)");
-        settledValid_ = false;
-    }
-
-    void TaaResolve::recordSettle(VkCommandBuffer cb, uint32_t frame, uint64_t serial, const SettleInputs& in) {
-        const bool restart = in.cut || !settledValid_ || serial != settledSerial_ + 1;
+    TaaResolve::SettleHistory TaaResolve::advanceSettle(uint64_t serial) {
+        if (settled_[0].image == VK_NULL_HANDLE) {
+            const Image2D& history = historyImagesPP_[0];
+            for (auto& img : rrOut_)
+                img = createStorageSampledImage(history.width, history.height,
+                                                history.format, "vmaCreateImage(taa.rrOutput)");
+            for (auto& img : settled_)
+                img = createStorageSampledImage(history.width, history.height,
+                                                history.format, "vmaCreateImage(taa.settled)");
+            settledValid_ = false;
+        }
+        const bool restart = !settledValid_ || serial != settledSerial_ + 1;
         settledValid_      = true;
         settledSerial_     = serial;
+        settledIndex_ ^= 1u;
+        const Image2D& write = settled_[settledIndex_];
+        const Image2D& read  = settled_[settledIndex_ ^ 1u];
+        return {read.image, write.image, read.view, write.view, restart};
+    }
 
+    void TaaResolve::recordSettle(VkCommandBuffer cb, uint32_t frame, const SettleInputs& in) {
         // This frame's set only: its last use has completed.
-        VkDescriptorImageInfo info[5]{};
-        info[0] = {VK_NULL_HANDLE, in.raw, VK_IMAGE_LAYOUT_GENERAL};
-        info[1] = {VK_NULL_HANDLE, settled_.view, VK_IMAGE_LAYOUT_GENERAL};
-        info[2] = {gbufSampler_, in.motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        info[3] = {gbufSampler_, in.ids, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        info[4] = {VK_NULL_HANDLE, in.resolved, VK_IMAGE_LAYOUT_GENERAL};
-        VkWriteDescriptorSet writes[5]{};
-        for (uint32_t i = 0; i < 5; ++i) {
+        const VkDescriptorImageInfo info[6] = {
+                {VK_NULL_HANDLE, in.raw, VK_IMAGE_LAYOUT_GENERAL},
+                {VK_NULL_HANDLE, in.historyOut, VK_IMAGE_LAYOUT_GENERAL},
+                {gbufSampler_, in.motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {gbufSampler_, in.ids, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, in.resolved, VK_IMAGE_LAYOUT_GENERAL},
+                {sampler_, in.history, VK_IMAGE_LAYOUT_GENERAL}};// linear: read between texels
+        VkWriteDescriptorSet writes[6]{};
+        for (uint32_t i = 0; i < 6; ++i) {
             writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[i].dstSet          = settleSets_[frame];
             writes[i].dstBinding      = i;
             writes[i].descriptorCount = 1;
-            writes[i].descriptorType  = i == 2 || i == 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-                                                         : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            writes[i].descriptorType  = kSettleTypes[i];
             writes[i].pImageInfo      = &info[i];
         }
-        vkUpdateDescriptorSets(ctx_.device(), 5, writes, 0, nullptr);
+        vkUpdateDescriptorSets(ctx_.device(), 6, writes, 0, nullptr);
 
         const SettlePush pc{in.skyReproj,
                             {in.outWidth, in.outHeight},
                             {in.renderWidth, in.renderHeight},
                             in.floorLum,
-                            restart ? 1u : 0u};
+                            in.restart ? 1u : 0u};
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, settlePipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, settlePipeLayout_, 0, 1,
                                 &settleSets_[frame], 0, nullptr);
