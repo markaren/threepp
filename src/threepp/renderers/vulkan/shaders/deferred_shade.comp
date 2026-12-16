@@ -455,9 +455,8 @@ void shadeMain() {
         probeE = probeIrradianceConf(worldPos + Ng * SHADOW_EPS, N, Ng, probeConf) * (1.0 / PI);
     // The share of the probe path's fill that its stochastic gather supplies
     // (see the UNMEASURED SHARE note in Phase B): all of it under the final
-    // gather. Flags bit 14 (THREEPP_VK_DIAG_NOGATHER): diagnostic, never gather.
-    const float probeGatherW = probeFinalGather ? 1.0
-                             : (flagOn(16384u) ? 0.0 : 1.0 - smoothstep(0.25, 0.5, probeConf));
+    // gather.
+    const float probeGatherW = probeFinalGather ? 1.0 : 1.0 - smoothstep(0.25, 0.5, probeConf);
     // Flags bit 15 (THREEPP_VK_PROBE_FAR): 1 beyond the coarsest cascade window,
     // where the probe path's fill is the ray-free sky term instead of the gather.
     const float probeFarW = (flagOn(32768u) && aoOn && probesOn && pc.shadeMode != 1u)
@@ -1787,7 +1786,7 @@ void shadeMain() {
                 // an ungated release TRAPPED those pixels at cap 2 forever
                 // (permanent shadow boil on the Bistro lamp walls).
                 const bool sRelease   = sTopUp && sValid && sPrev.z <= 2.5 && abs(visEst - sPrev.x) > 0.1;
-                if (!flagOn(512u) && (sOccMoved || sRelease))// bit 9 = dwell kill switch
+                if (sOccMoved || sRelease)
                     sCap = min(sCap, sTopUp ? 1.0 : 2.0);
                 const float sHist    = sValid ? min(sPrev.z + 1.0, sCap) : 1.0;
                 const float sAcc     = sValid ? mix(sPrev.x, visEst, 1.0 / sHist) : visEst;

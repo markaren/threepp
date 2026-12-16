@@ -188,7 +188,6 @@ uint splatSourceIndex(uint dst) {
 const uint kSplatFlagOrtho      = 1u;// parallel projection
 const uint kSplatFlagDebugNaN   = 2u;// paint non-finite results magenta
 const uint kSplatFlagDepthTest  = 4u;// terminate behind opaque geometry
-const uint kSplatFlagMotion     = 8u;// write gbufMotion + reactivity (V2)
 const uint kSplatFlagFog        = 16u;// apply height fog per splat (V2)
 const uint kSplatFlagChecksum   = 32u;// hash the composited result (determinism test)
 const uint kSplatFlagBgSolid    = 64u;// scene background is a solid colour

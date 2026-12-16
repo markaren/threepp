@@ -107,7 +107,7 @@ namespace threepp {
     // needs. Impl itself keeps the methods and the few members whose
     // initializers call its static methods (the shadow settings).
     //
-    //   CoreState.hpp             the canvas and its size, the clear colour, viewport, scissor and
+    //   CoreState.hpp             the canvas and its size, the clear colour, scissor and
     //                             split-screen pane, and the Vulkan context with the frame-local
     //                             transient memory pools everything else allocates from
     //   GeometryState.hpp         per-geometry GPU records (the BLAS cache) and the deformable meshes'
@@ -3910,14 +3910,11 @@ namespace threepp {
         // the map mode; activeShadowMode() resolves Auto, and RayTraced on a
         // device without ray query, to what runs.
         VulkanRenderer::ShadowMode shadowModeReq_ = shadowModeFromEnv();
-        // THREEPP_VK_SHADOW_CASCADES=<1..4> and THREEPP_VK_SHADOW_LAMPS=<spots>,<points>
-        // seed these (ablation knobs for the map pass's cost); the setters win.
-        uint32_t shadowCascades_   = shadowCascadesFromEnv();
-        uint32_t shadowedSpots_    = shadowedLampsFromEnv(0);
-        uint32_t shadowedPoints_   = shadowedLampsFromEnv(1);
+        // setShadowCascades and setShadowedLamps.
+        uint32_t shadowCascades_   = 4u;
+        uint32_t shadowedSpots_    = 4u;
+        uint32_t shadowedPoints_   = 8u;
         uint32_t shadowMapSizeCap_ = shadowMapSizeCapFromEnv();// THREEPP_VK_SHADOW_MAPSIZE, 0 = none
-        static uint32_t shadowCascadesFromEnv();
-        static uint32_t shadowedLampsFromEnv(int which);
         static VulkanRenderer::ShadowMode shadowModeFromEnv();
         static uint32_t shadowMapSizeCapFromEnv();
         [[nodiscard]] VulkanRenderer::ShadowMode activeShadowMode() const;

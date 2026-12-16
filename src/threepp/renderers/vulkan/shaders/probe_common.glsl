@@ -80,20 +80,10 @@ uint probeSlotIndex(int c, ivec3 w) {
     return uint(probeGrid.cBase[c].w) + uint(s.x + d.x * (s.y + d.y * s.z));
 }
 
-// Probe relocation (ProbeGI.hpp, THREEPP_VK_PROBE_RELOCATE): where probe pIdx
-// actually sits, relative to its grid point. Zero unless relocation is on.
-vec3 probeOffset(uint pIdx) {
-    return ((probeGrid.probeFlags & 4) != 0) ? probeSh[probeGrid.offsetBase + pIdx].xyz : vec3(0.0);
-}
-
 // How far the lookup point moves off the surface: biasScale (0.25 by default)
-// of the smallest spacing, or with probeFlags bit 0 of the cell's extent along
-// the normal. The two agree on cubic cells; on a 1.2 × 2.5 × 2.4 cell a wall
-// facing z got an eighth of its cell from the smallest spacing and the lookup
-// straddled the probes behind it.
-float probeBiasLength(vec3 sp, vec3 Ng) {
-    const float len = ((probeGrid.probeFlags & 1) != 0) ? length(Ng * sp) : min(sp.x, min(sp.y, sp.z));
-    return probeGrid.biasScale * len;
+// of the smallest spacing.
+float probeBiasLength(vec3 sp) {
+    return probeGrid.biasScale * min(sp.x, min(sp.y, sp.z));
 }
 
 // ── Probe depth (visibility) — DDGI Chebyshev test (Majercik et al. 2019) ───
@@ -255,7 +245,7 @@ const ProbeSide kProbeNoSide = ProbeSide(vec3(0.0), vec3(0.0), vec3(0.0), 0.0);
 vec3 probeIrradianceCascadeConf(int c, vec3 P, vec3 N, vec3 Ng, ProbeSide side, out float conf, out float edge) {
     conf = 0.0;
     const vec3  sp    = probeGrid.cSpacing[c].xyz;
-    vec3 Pb = P + Ng * probeBiasLength(sp, Ng);
+    vec3 Pb = P + Ng * probeBiasLength(sp);
     if (side.w > 0.0) {// a quarter cell down the clear way, at most half of it
         const float len = length(side.clear);
         if (len > 1e-4) Pb += side.clear * (side.w * min(0.25 * min(sp.x, min(sp.y, sp.z)) / len, 0.5));
@@ -277,7 +267,7 @@ vec3 probeIrradianceCascadeConf(int c, vec3 P, vec3 N, vec3 Ng, ProbeSide side, 
         const ivec3 pi   = base + o;// window coordinate
         const vec3  w3   = mix(1.0 - t, t, vec3(o));
         const uint  pIdx = probeSlotIndex(c, probeGrid.cBase[c].xyz + pi);
-        const vec3  pPos = probeGrid.cOrigin[c].xyz + vec3(pi) * sp + probeOffset(pIdx);
+        const vec3  pPos = probeGrid.cOrigin[c].xyz + vec3(pi) * sp;
         vec3 toP = pPos - P;
         const float dLen = length(toP);
         toP = (dLen > 1e-4) ? toP / dLen : Ng;
@@ -384,7 +374,7 @@ float probeBeyondWindows(vec3 P, vec3 N) {
     if (PROBE_GRID_OFF) return 1.0;
     const int   c     = max(probeGrid.cascadeCount, 1) - 1;
     const vec3  sp    = probeGrid.cSpacing[c].xyz;
-    const vec3  g     = (P + N * probeBiasLength(sp, N) - probeGrid.cOrigin[c].xyz) / sp;
+    const vec3  g     = (P + N * probeBiasLength(sp) - probeGrid.cOrigin[c].xyz) / sp;
     const vec3  ein   = min(g, vec3(probeGrid.dims) - 1.0 - g);
     return 1.0 - clamp(min(ein.x, min(ein.y, ein.z)), 0.0, 1.0);
 }

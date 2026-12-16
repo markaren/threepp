@@ -960,10 +960,10 @@ namespace threepp {
         //         shadowed light loops, and SHARP mirror reflections (rough
         //         metals lose their gloss). This toggle therefore changes MATERIAL
         //         APPEARANCE, not just noise.
-        // Intended as an A/B discriminator between the two shading paths
-        // (equivalent to THREEPP_DENOISE=0), NOT a quality/perf dial. Probe GI
-        // requires it ON. While DLSS runs, ON brings in DLSS Ray
-        // Reconstruction in place of the filters (setDlssRayReconstruction).
+        // Intended as an A/B discriminator between the two shading paths, NOT a
+        // quality/perf dial. Probe GI requires it ON. While DLSS runs, ON brings
+        // in DLSS Ray Reconstruction in place of the filters
+        // (setDlssRayReconstruction).
         void setDenoise(bool enabled);
         [[nodiscard]] bool denoise() const;
 

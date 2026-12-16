@@ -1800,15 +1800,6 @@ namespace threepp::vulkan {
         // weight folds back into the dominant surface (no energy loss). Sky
         // minority coverage is ALWAYS blended by dispatch A itself.
         const uint32_t msaaFlags = shadeMsaaFlags(p.gbufMsaaSamples);
-        // THREEPP_VK_SHADOW_DWELL=0: kill switch for the moving-caster shadow
-        // dwell/top-up machinery (perf-triage instrument — if FPS recovers with
-        // it set, the cost is the top-up RAYS; if not, it's deferred_shade
-        // kernel growth/occupancy, which a runtime flag cannot undo).
-        static const bool shadowDwellOff = !env::flag("THREEPP_VK_SHADOW_DWELL", true);
-        // THREEPP_VK_DIAG_NOGATHER=1: diagnostic only, never a default. The probe
-        // path never runs its stochastic gather (where the probes measured nothing
-        // the indirect goes dark): the gather's cost ceiling under the cascades.
-        static const bool diagNoGather = env::flag("THREEPP_VK_DIAG_NOGATHER");
         // THREEPP_VK_PROBE_FAR=1: beyond the coarsest probe cascade window the
         // probe path fills with the ray-free sky term instead of its gather.
         static const bool probeFar = env::flag("THREEPP_VK_PROBE_FAR");
@@ -1817,15 +1808,13 @@ namespace threepp::vulkan {
         push.width              = p.width;
         push.height             = p.height;
         push.flags = (p.shadows ? 1u : 0u) | (p.ao ? 2u : 0u) | (p.denoise ? 4u : 0u)
-                   | (p.restirDI ? 8u : 0u) | (p.volFog ? 16u : 0u) | msaaFlags
+                   | (p.restirDI ? 8u : 0u) | msaaFlags
                    | (p.shadeBActive ? 128u : 0u)
                    | (p.froxelsActive ? 256u : 0u)  // froxel LUT valid this frame
-                   | (shadowDwellOff ? 512u : 0u)   // bit 9: shadow dwell kill switch (was SSR)
                    | (p.bgIsSolidColor ? 1024u : 0u) // solid bg: sky store NOT pre-exposed
                    | (p.particleDensity ? 2048u : 0u) // bit 11: ParticleField dust live
                    | (p.splatVolume ? 4096u : 0u)     // bit 12: splat reflection volume live
                    | (p.historyStale ? 8192u : 0u)    // bit 13: histories cleared, prev G-buffer stale
-                   | (diagNoGather ? 16384u : 0u)     // bit 14: diagnostic, the probe path never gathers
                    | (probeFar ? 32768u : 0u)         // bit 15: far field beyond the probe windows
                    | (p.unlitScatter ? 268435456u : 0u)// bit 28: unlit surfaces take the in-scatter
                    | (p.fogShadowOpaqueCutouts ? 536870912u : 0u)// bit 29: fog shadow rays take cutouts as opaque
@@ -1878,19 +1867,18 @@ namespace threepp::vulkan {
 
     void DeferredShade::recordFroxels(VkCommandBuffer cb, uint32_t frame,
                                       uint32_t width, uint32_t height,
-                                      bool volFog, float volDensity, float volAniso,
+                                      float volDensity, float volAniso,
                                       uint32_t frameCounter,
                                       float camDeltaLen, float camRotAngle,
                                       uint32_t clusterLightCount, bool historyStale) {
         // Shared ShadePush block — the froxel passes consume width/height
-        // (cluster-cell mapping), the volFog flag, the stale-history flag,
-        // frame, the beam density/anisotropy, the camera-motion history gates
-        // and the cluster count.
+        // (cluster-cell mapping), the stale-history flag, frame, the beam
+        // density/anisotropy, the camera-motion history gates and the cluster
+        // count.
         ShadePush push{};
         push.width             = width;
         push.height            = height;
-        push.flags             = (volFog ? 16u : 0u)
-                               | (historyStale ? 8192u : 0u);// bit 13, as the shade's
+        push.flags             = historyStale ? 8192u : 0u;// bit 13, as the shade's
         push.frame             = frameCounter;
         push.volDensity        = volDensity;
         push.volAniso          = volAniso;

@@ -221,7 +221,7 @@ void main() {
     // own motion is the better answer for the majority of what is there, and a
     // thin translucent fringe reprojected by its own average depth is how you
     // get a halo that swims against the geometry it sits on.
-    if ((ubo.flags & kSplatFlagMotion) != 0u && !ortho && coverage > 0.5) {
+    if (!ortho && coverage > 0.5) {
         const vec4 prevClip = ubo.prevVPfromView * vec4(viewPos, 1.0);
         if (abs(prevClip.w) > 1e-6) {
             const vec2 prevNdc = prevClip.xy / prevClip.w;

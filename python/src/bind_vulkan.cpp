@@ -2083,8 +2083,7 @@ namespace threepp_py {
                 // Denoiser toggle (SVGF à-trous + temporal accumulation). ON by
                 // default. With it ON the deferred GI/AO is a stochastic ~1-spp gather
                 // cleaned by the denoiser; OFF switches to the deterministic 64-ray AO
-                // (noise-free, no GI colour, higher per-pixel cost). Equivalent to the
-                // THREEPP_DENOISE=0 startup env var, but flippable per frame.
+                // (noise-free, no GI colour, higher per-pixel cost).
                 .def_property("denoise",
                               [](PyVulkanRenderer& r) { return r.native().denoise(); },
                               [](PyVulkanRenderer& r, bool v) { r.native().setDenoise(v); },

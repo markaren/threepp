@@ -1,15 +1,6 @@
 // Split from deferred_shade.comp: thin-shell water shading (RasterFirst),
 // in-glass interior transit marching, and refractive glass shading.
 
-// Term isolation for water-artefact triage (-DSCOUT_WATER=N):
-//   1 = reflection only, 2 = transmission only, 3 = Fresnel F as grey,
-//   4 = foam mask as grey, 5 = |N - up| amplified, 6 = the reflection
-//   hit's distance class, 8 = how the reflection ray ended (see there).
-//   0 = normal shading. deferred_shade_40 is included first and sets the
-//   default, so a define given here alone does not take.
-#ifndef SCOUT_WATER
-#define SCOUT_WATER 0
-#endif
 // Crest foam triage (-DCREST_FOAM_SCOUT=N, kOceanCrestFoam frames only):
 //   1 = a 4 m checker on the rest coordinates q under the raw foam field F,
 //   2 = the foam cover as grey. 0 = normal shading.
@@ -901,9 +892,6 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // (Wave reflections, DisplacedMesh::Params::waveReflections, change what
     // the pass-through does when the ray never comes out of the wave it
     // entered: see traceRadiance's skip.)
-#if SCOUT_WATER == 8
-    gScoutKind = -1; gScoutWHits = 0;
-#endif
     gTraceSkipWater = true;
     const vec3 reflOrig = P + Nmacro * SHADOW_EPS;// this water's own reflection: pass through crests
 #ifdef THREEPP_NO_RAY_QUERY
@@ -1460,29 +1448,6 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         // (the cover's mean over the pixel, as a thickness, thinned by the plumes)
         transmitColor = mix(transmitColor, aerLit, 1.0 - pow(max(1.0 - gWakeDrawn.y, 1e-4), plumes));
     }
-
-#if SCOUT_WATER == 6
-    // Reflection hit classification: red = SELF-HIT on water (< 60 m),
-    // green = other geometry, blue = escaped to sky.
-    if (gTraceHitT < 0.0)      return vec3(0.0, 0.0, 1.0);
-    if (gTraceHitT < 60.0)     return vec3(1.0, 0.0, 0.0);
-    return vec3(0.0, 1.0, 0.0);
-#elif SCOUT_WATER == 8
-    // How the reflection ray ended (traceRadiance): blue escaped to the
-    // sky, green the face of a wave it went into; on something that is not
-    // water, red with no water crossed on the way, yellow after some.
-    if (gScoutKind == 0) return vec3(0.0, 0.0, 4.0);
-    if (gScoutKind == 1) return vec3(0.0, 4.0, 0.0);
-    return gScoutWHits == 0 ? vec3(4.0, 0.0, 0.0) : vec3(4.0, 4.0, 0.0);
-#elif SCOUT_WATER == 1
-    return reflectColor;
-#elif SCOUT_WATER == 2
-    return transmitColor;
-#elif SCOUT_WATER == 3
-    return vec3(F * 8.0);
-#elif SCOUT_WATER == 5
-    return vec3(length(N - vec3(0.0, 1.0, 0.0)) * 20.0);
-#endif
 
     vec3 col = mix(transmitColor, reflectColor, F);
 

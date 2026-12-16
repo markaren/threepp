@@ -108,17 +108,12 @@
 // instance carrying mask 0 until it is taken, so a scene that does not ask
 // renders and senses exactly as it did before.
 //
-// ENVIRONMENT KNOBS, all off by default and all A/B switches rather than
-// settings — each one turns off a term so its contribution can be MEASURED
-// rather than asserted (which is how the motion-vector +2.4 dB and the
-// blend-domain +9.6 dB numbers in the commit log were arrived at):
+// ENVIRONMENT KNOBS, none needed for a normal run:
 //
 //   THREEPP_VK_SPLAT_CHECKSUM=1   hash the sorted key/payload arrays, print the
 //                                 entry count, and assert two invariants (the
 //                                 scan really is the exclusive scan; the sorted
 //                                 keys really are non-decreasing)
-//   THREEPP_VK_SPLAT_NOMOTION=1   skip the gbufMotion write
-//   THREEPP_VK_SPLAT_NOFOG=1      skip the per-splat fog
 //   THREEPP_VK_SPLATVOL_OFF=1     never bake the reflection volume: no image,
 //                                 no dispatch, no VRAM, volumeEntries() empty.
 //                                 Read ONCE at construction, so it is an A/B
@@ -336,7 +331,6 @@ namespace threepp::vulkan {
             float preExposure = 1.f;
             bool  orthographic = false;
             bool  depthTest    = true;
-            bool  motionVectors = true;// write gbufMotion + the reactivity flag
             bool  fog           = false;// a medium is active this frame
             // Export a per-pixel view distance to the depth AOV
             // (VulkanRenderer::setSplatDepthAov). Off by default: the image is

@@ -311,7 +311,7 @@ namespace threepp {
             auto pass = g.addPass("froxels", [this, f, historyStale](VkCommandBuffer c) {
                 gpuTimings_->begin(c, TP_Froxel, f);
                 view().deferredShade_->recordFroxels(c, f, region().renderExt.width, region().renderExt.height,
-                                                     deferredVolFog_, deferredVolDensity_, deferredVolAniso_,
+                                                     deferredVolDensity_, deferredVolAniso_,
                                                      sampleIndex,
                                                      view().deferredCamDeltaLen_, prepOut().deferredCamRotAngle,
                                                      clusterLightCountThisFrame_, historyStale);
@@ -385,7 +385,6 @@ namespace threepp {
         shadeParams.sceneBare          = rectLightCountThisFrame_ == 0u && emissiveTriCountThisFrame_ == 0u;
         shadeParams.denoise            = denoiseEnabled_;
         shadeParams.restirDI           = restirDIEnabled_;
-        shadeParams.volFog             = deferredVolFog_;
         shadeParams.unlitScatter       = unlitFogScatter_;
         shadeParams.fogShadowOpaqueCutouts = fogShadowOpaqueCutouts_;
         shadeParams.indirectOpaqueCutouts  = indirectOpaqueCutouts_;
@@ -818,11 +817,9 @@ namespace threepp {
                 << "setPixelRatio is ignored: the swapchain is native-pixel; use setRenderScale for resolution scaling";
     }
 
-    void VulkanRenderer::setViewport(const Vector4& v) { core()->viewport = vulkan::finiteOr(v, core()->viewport, "setViewport"); }
-    void VulkanRenderer::setViewport(int x, int y, int w, int h) {
-        core()->viewport.set(static_cast<float>(x), static_cast<float>(y),
-                             static_cast<float>(w), static_cast<float>(h));
-    }
+    // Accepted and ignored: the pane follows the scissor rect alone.
+    void VulkanRenderer::setViewport(const Vector4&) {}
+    void VulkanRenderer::setViewport(int, int, int, int) {}
 
     void VulkanRenderer::setScissor(const Vector4& v) { core()->scissor = vulkan::finiteOr(v, core()->scissor, "setScissor"); }
     void VulkanRenderer::setScissor(int x, int y, int w, int h) {

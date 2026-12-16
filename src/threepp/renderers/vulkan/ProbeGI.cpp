@@ -30,16 +30,12 @@ namespace threepp::vulkan {
             int32_t cBase[ProbeGI::kCascadesMax][4];    // xyz world cell of (0,0,0); w first probe index
             int32_t cPrevBase[ProbeGI::kCascadesMax][4];// xyz world cell before this frame's scroll
             float    biasScale;     // lookup offset off the surface, in cells
-            int32_t  probeFlags;    // 1 bias along the normal's cell size, 4 relocation
-            float    relocMinFront; // relocation: nearest surface at least this × min spacing away
-            uint32_t offsetBase;    // vec4 index of the relocation offsets in the SH store
+            int32_t  probeFlags;    // 8 final gather, 32 warm-up, 64 warm-up's first half
         };
-        static_assert(sizeof(GridUboData) == 48 + 4 * 16 * ProbeGI::kCascadesMax + 16, "ProbeGridUbo layout drift");
+        static_assert(sizeof(GridUboData) == 48 + 4 * 16 * ProbeGI::kCascadesMax + 8, "ProbeGridUbo layout drift");
 
-        // SH store per probe: 4 vec4 of SH-L1 + 1 vec4 relocation offset (the
-        // offsets in a region of their own after all the SH records).
-        constexpr VkDeviceSize kShStride     = 4 * 16;
-        constexpr VkDeviceSize kOffsetStride = 16;
+        // SH store per probe: 4 vec4 of SH-L1.
+        constexpr VkDeviceSize kShStride = 4 * 16;
 
         // Near-cubic probe counts per axis for a scene-fit AABB of extent `ext`:
         // start every axis at its floor `minDims` and keep adding a probe to the
@@ -68,11 +64,6 @@ namespace threepp::vulkan {
                 ++out[best];
             }
         }
-
-        float envFloat(const char* name, float dflt) {
-            const auto v = env::number(name);
-            return (v && *v > 0.0) ? static_cast<float>(*v) : dflt;
-        }
     }// namespace
 
     ProbeGI::ProbeGI(VulkanContext& ctx, uint32_t framesInFlight, MakeImageFn makeImage)
@@ -81,14 +72,7 @@ namespace threepp::vulkan {
             cascadesWanted_ = static_cast<uint32_t>(std::clamp<long long>(*n, 0, kCascadesMax));
             cascadesPinned_ = true;
         }
-        cascadeBase_ = envFloat("THREEPP_VK_PROBE_CASCADE_BASE", kCascadeBaseSpacing);
-        sceneFitMax_ = envFloat("THREEPP_VK_PROBE_SCENE_FIT_MAX", kSceneFitMaxSpacing);
-        fitShape_      = envFloat("THREEPP_VK_PROBE_FIT_SHAPE", kFitShapeDefault);
-        biasScale_     = envFloat("THREEPP_VK_PROBE_BIAS", kBiasScaleDefault);
-        biasAxis_      = env::flag("THREEPP_VK_PROBE_BIAS_AXIS");
-        relocMinFront_ = envFloat("THREEPP_VK_PROBE_RELOCATE", 0.f);
-        finalGather_   = env::flag("THREEPP_VK_PROBE_FINAL_GATHER", kFinalGatherDefault);
-        warmup_        = env::flag("THREEPP_VK_PROBE_WARMUP", true);
+        finalGather_ = env::flag("THREEPP_VK_PROBE_FINAL_GATHER", kFinalGatherDefault);
         for (uint32_t c = 0; c < kCascadesMax; ++c)
             for (int a = 0; a < 3; ++a) cSpacing_[c][a] = 1.f;
         // The stores hold the cascades asked for (cascadeCount_ never exceeds
@@ -117,13 +101,12 @@ namespace threepp::vulkan {
     void ProbeGI::createStores(uint32_t cascades) {
         storeCascades_ = cascades;
         const VkDeviceSize storeProbes = static_cast<VkDeviceSize>(cascades) * kProbeCount;
-        // SH-L1 store: 4 vec4 per probe, then the relocation offsets (1 vec4
-        // per probe, see the header). TRANSFER_DST for the zero-fill on
+        // SH-L1 store: 4 vec4 per probe. TRANSFER_DST for the zero-fill on
         // (re)fit; STORAGE for the update pass + deferred_shade's reads.
         // TRANSFER_SRC: the determinism audit hashes this buffer per frame
         // (debugHashShadeImages' probeSh row) — pure capability bit.
         shBuf_ = createBuffer(ctx_.allocator(), ctx_.device(),
-                              storeProbes * (kShStride + kOffsetStride),
+                              storeProbes * kShStride,
                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                       VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                       VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -139,7 +122,7 @@ namespace threepp::vulkan {
                                  VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
         // Snapshot twins (see the header comment): copy targets, shader reads.
         prevShBuf_ = createBuffer(ctx_.allocator(), ctx_.device(),
-                                  storeProbes * (kShStride + kOffsetStride),
+                                  storeProbes * kShStride,
                                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                           VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                   VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
@@ -520,11 +503,8 @@ namespace threepp::vulkan {
         d.dims[1] = static_cast<int32_t>(gridDims_[1]);
         d.dims[2] = static_cast<int32_t>(gridDims_[2]);
         d.biasScale     = biasScale_;
-        d.probeFlags    = (biasAxis_ ? 1 : 0) | (relocMinFront_ > 0.f ? 4 : 0) | (finalGather_ ? 8 : 0) |
-                          (warmup_ ? 16 : 0) | (warmupLeft_ > 0 ? 32 : 0) |
+        d.probeFlags    = (finalGather_ ? 8 : 0) | (warmupLeft_ > 0 ? 32 : 0) |
                           (warmupLeft_ > kWarmupFrames / 2 ? 64 : 0);// the warm-up's first half
-        d.relocMinFront = relocMinFront_;
-        d.offsetBase    = static_cast<uint32_t>(storeCascades_ * kProbeCount * 4);
         // Cascades that recentre has not placed yet must not be sampled: the
         // UBO says "disabled" until the first placement (same frame as the
         // first update, so nothing visible changes).
@@ -606,10 +586,8 @@ namespace threepp::vulkan {
             needsClear_    = false;
             scrollPending_ = false;// the full clear supersedes a scroll reset
             fullCopy       = true;
-            if (warmup_) {
-                warmupLeft_ = kWarmupFrames;// the fresh grid fills at the boosted rate
-                replace     = true;
-            }
+            warmupLeft_    = kWarmupFrames;// the fresh grid fills at the boosted rate
+            replace        = true;
         } else if (scrollPending_) {
             // A cascade window moved: reset the slots whose world cell changed
             // (probe_update.comp scroll mode, flags bit 2), before the snapshot
@@ -696,21 +674,15 @@ namespace threepp::vulkan {
                 }
 
                 const VkDeviceSize kDepthStride = static_cast<VkDeviceSize>(kDepthTexels) * 4;
-                // The relocation offsets follow the same windows, in their region
-                // after every SH record of the store.
-                const VkDeviceSize offsetRegion = static_cast<VkDeviceSize>(storeCascades_) * kProbeCount * kShStride;
 
-                VkBufferCopy shCopy[4 * kCascadesMax]{}, depthCopy[2 * kCascadesMax]{};
+                VkBufferCopy shCopy[2 * kCascadesMax]{}, depthCopy[2 * kCascadesMax]{};
                 for (uint32_t i = 0; i < regionCount; ++i) {
                     shCopy[i].srcOffset = shCopy[i].dstOffset = spans[i][0] * kShStride;
                     shCopy[i].size                            = spans[i][1] * kShStride;
-                    VkBufferCopy& oc = shCopy[regionCount + i];
-                    oc.srcOffset = oc.dstOffset = offsetRegion + spans[i][0] * kOffsetStride;
-                    oc.size                     = spans[i][1] * kOffsetStride;
                     depthCopy[i].srcOffset = depthCopy[i].dstOffset = spans[i][0] * kDepthStride;
                     depthCopy[i].size                               = spans[i][1] * kDepthStride;
                 }
-                vkCmdCopyBuffer(cb, shBuf_.handle, prevShBuf_.handle, 2 * regionCount, shCopy);
+                vkCmdCopyBuffer(cb, shBuf_.handle, prevShBuf_.handle, regionCount, shCopy);
                 vkCmdCopyBuffer(cb, depthBuf_.handle, prevDepthBuf_.handle, regionCount, depthCopy);
 
                 VkMemoryBarrier2 toCompute{};

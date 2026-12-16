@@ -51,7 +51,6 @@ namespace threepp::vulkan {
         constexpr uint32_t kSplatFlagOrtho     = 1u;
         constexpr uint32_t kSplatFlagDebugNaN  = 2u;
         constexpr uint32_t kSplatFlagDepthTest = 4u;
-        constexpr uint32_t kSplatFlagMotion    = 8u;
         constexpr uint32_t kSplatFlagFog       = 16u;
         constexpr uint32_t kSplatFlagChecksum  = 32u;
         constexpr uint32_t kSplatFlagBgSolid   = 64u;
@@ -1411,8 +1410,7 @@ namespace threepp::vulkan {
                             const RecordParams& p) const {
         if (frameClouds_.empty() || !valid() || !targetValid(p.target)) return;
         const Target& tg = targets_[p.target];
-        const VkImage motion = (p.motionVectors && frame < tg.motionImages.size()) ? tg.motionImages[frame]
-                                                                                    : VK_NULL_HANDLE;
+        const VkImage motion = frame < tg.motionImages.size() ? tg.motionImages[frame] : VK_NULL_HANDLE;
         if (motion != VK_NULL_HANDLE) {
             pass.use(graph.importImage("gbuf.motion", motion, VK_IMAGE_ASPECT_COLOR_BIT, 1,
                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
@@ -1533,7 +1531,6 @@ namespace threepp::vulkan {
                       (fc.debugNonFinite ? kSplatFlagDebugNaN : 0u) |
                       (checksum ? kSplatFlagChecksum : 0u) |
                       (p.bgIsSolidColor ? kSplatFlagBgSolid : 0u) |
-                      (p.motionVectors ? kSplatFlagMotion : 0u) |
                       (p.fog ? kSplatFlagFog : 0u) |
                       // Belt and braces: without a real image bound the sets
                       // were never written, so the flag must not be set either.
@@ -1671,7 +1668,7 @@ namespace threepp::vulkan {
             // flip it back — leaving it in GENERAL would be a silent lie to
             // every consumer downstream that samples it in the layout the
             // render pass promised.
-            const bool flipMotion = p.motionVectors && tg.motionImages[frame] != VK_NULL_HANDLE;
+            const bool flipMotion = tg.motionImages[frame] != VK_NULL_HANDLE;
             auto motionLayout = [&](VkImageLayout from, VkImageLayout to,
                                     VkAccessFlags2 srcAccess, VkAccessFlags2 dstAccess) {
                 VkImageMemoryBarrier2 b{};

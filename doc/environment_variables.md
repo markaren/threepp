@@ -147,7 +147,6 @@ These variables were replaced by categories and are no longer read:
 | Variable | Kind | Default | Effect | Read | Notes |
 |---|---|---|---|---|---|
 | `THREEPP_DLSS_LOG` | flag | off | Turns on NGX's own verbose log, written to `vulkan.upscale` at info, each line with the time since the previous one. | per NGX init | diagnostic |
-| `THREEPP_DENOISE` | flag | on | `0` turns off the deferred SVGF denoiser, to tell a shading artifact from a temporal or denoise one. | per renderer | A/B hatch |
 
 ## Deferred shading and probe GI
 
@@ -169,19 +168,9 @@ cancelled: a renderer destroyed while one runs leaves it to process exit, or wit
 | `THREEPP_VK_SHADE_BACKGROUND` | flag | on for a canvas that shows its frames, off headless | Compiles a shade variant first needed mid-run on a worker thread, as above. `1` does so on a headless canvas too; `0` always compiles where the variant is asked for. | per renderer | A/B hatch |
 | `THREEPP_VK_SHADE_SPEC_MASK` | integer (decimal or `0x` hex) | 0 | Extra shade push-constant flag bits made compile-time specialisation constants, ORed onto the MSAA bits, so the driver drops the code they turn off. | per renderer | diagnostic |
 | `THREEPP_VK_SHADE_SPEC_PROBE` | flag | off | Makes the probe GI gate of the deferred shade a compile-time constant. | per renderer | diagnostic |
-| `THREEPP_VK_DIAG_NOGATHER` | flag | off | The probe path never runs its stochastic gather (measures the gather's cost ceiling). | once | diagnostic |
-| `THREEPP_VK_DIAG_NOCOAT` | flag | off | Uploads every material without its clearcoat (also drops the water glint's and the path tracer's coat). | once | diagnostic |
 | `THREEPP_VK_PROBE_CASCADES` | integer | unset: the renderer's setting (default 0) | Probe cascade count, clamped to 0..4 (0 = scene fit always); when set it wins over `setCascades`. | per renderer | |
-| `THREEPP_VK_PROBE_CASCADE_BASE` | number | 1 (metres) | Finest probe spacing of the cascades; values at or below 0 keep the default. | per renderer | |
-| `THREEPP_VK_PROBE_SCENE_FIT_MAX` | number | 2 (metres) | Largest probe spacing the scene fit may use before the camera-centred cascades take over; values at or below 0 keep the default. | per renderer | |
-| `THREEPP_VK_PROBE_FIT_SHAPE` | number | 2 | Shape factor of the scene fit's grid: the probe budget is split by the scene box's proportions, no axis below 1/v of its fixed count (1 = the fixed 32x16x32 grid). | per renderer | |
-| `THREEPP_VK_PROBE_BIAS` | number | 0.25 | Offset of the probe lookup point off the surface, in cells. | per renderer | |
-| `THREEPP_VK_PROBE_BIAS_AXIS` | flag | off | Measures that offset in the cell size along the surface normal instead of the smallest spacing. | per renderer | |
-| `THREEPP_VK_PROBE_RELOCATE` | number | 0 (off) | Probe relocation: each update moves its probe out of geometry and to at least this many minimum spacings from the nearest surface. | per renderer | |
 | `THREEPP_VK_PROBE_FINAL_GATHER` | flag | on | `0` turns off the final gather, so the probe field is no longer the visible surface's indirect light. | per renderer | A/B hatch |
-| `THREEPP_VK_PROBE_WARMUP` | flag | on | `0` turns off the boosted probe updates after a full clear (flat budget and the shader's flat history cap). | per renderer | A/B hatch |
 | `THREEPP_VK_PROBE_FAR` | flag | off | Beyond the coarsest probe cascade the probe path fills with the ray-free sky term instead of its gather. | once | |
-| `THREEPP_VK_FOG_HALF_RES` | flag | off | Starts the fog march (`fog_march.comp`) at half resolution, as `setFogMarchHalfRes(true)` would; the setter wins. | per renderer | A/B hatch |
 | `THREEPP_VK_GI_HALF_RES` | flag | on | `0` gathers the diffuse GI at every pixel under the SVGF denoiser too, in place of the half-resolution pass (`gi_gather.comp`). Under Ray Reconstruction it always is. | per renderer | A/B hatch |
 
 ## Path tracer
@@ -199,11 +188,8 @@ cancelled: a renderer destroyed while one runs leaves it to process exit, or wit
 |---|---|---|---|---|---|
 | `THREEPP_VK_SHADOW_MODE` | string | `auto` | Seeds the shadow mode: `auto`, `rt` (ray traced), `sm` (shadow maps) or `off`; anything else prints a warning and uses `auto`. The setter wins. The first frame logs the shadows that run and what asked for them (`[vulkan.shadow] shadows: ...`), and logs again when that changes. | per renderer | |
 | `THREEPP_VK_SHADOW_MAPSIZE` | integer | 0 (no cap) | Cap on the shadow map size. | per renderer | |
-| `THREEPP_VK_SHADOW_CASCADES` | integer | 4 | Number of directional shadow map cascades, clamped to 1..4; the setter wins. | per renderer | A/B hatch |
-| `THREEPP_VK_SHADOW_LAMPS` | string `<spots>,<points>` | 4 spots, 8 points | Number of shadowed spot and point lights, each clamped to the maximum; the points part is optional. The setters win. | per renderer | A/B hatch |
 | `THREEPP_VK_SHADOW_CACHE` | flag | on | `0` turns off the static shadow caches of the cascades and the lamp layers. | per renderer | A/B hatch |
 | `THREEPP_VK_SHADOW_CACHE_MARGIN` | number | 1.15 | How much wider than its slice a cached cascade's box is frozen, clamped to 1..2. | per renderer | |
-| `THREEPP_VK_SHADOW_DWELL` | flag | on | `0` turns off the moving-caster shadow dwell and top-up machinery. | once | A/B hatch |
 
 ## Geometry and acceleration structures
 
@@ -260,9 +246,6 @@ Vulkan frame prep). Its two variables are parsed with `std::atoi`:
 | Variable | Kind | Default | Effect | Read | Notes |
 |---|---|---|---|---|---|
 | `THREEPP_VK_SPLAT_CHECKSUM` | flag | off | Hashes the sorted splat key and payload arrays, prints the entry count and checks the scan and sort invariants. | per call | diagnostic |
-| `THREEPP_VK_SPLAT_NOMOTION` | flag | off | Splats skip the motion vector write. | once | A/B hatch |
-| `THREEPP_VK_SPLAT_NOFOG` | flag | off | Splats skip the per-splat fog. | once | A/B hatch |
-| `THREEPP_VK_SPLAT_RANGESPLIT` | integer | unset: the app's submit ranges | Values above 1 submit each cloud as that many contiguous ranges covering all of it (an identity, for proving the range path). | per call (each frame) | diagnostic |
 | `THREEPP_VK_SPLATVOL_OFF` | flag | off | Never bakes the splat reflection volume: no image, no dispatch, no VRAM. | per renderer | A/B hatch |
 | `THREEPP_VK_SPLATVOL_RES` | integer | 128 | Longest-axis voxel budget of the reflection volume bake, clamped to 16..256. | per renderer | |
 | `THREEPP_VK_SPLATVOL_SIGMA` | number | 1 | Multiplier on the reflection volume's sigma at sample time (values at or below 0 keep 1). | once | A/B hatch |

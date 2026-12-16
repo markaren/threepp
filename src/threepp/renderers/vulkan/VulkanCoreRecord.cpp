@@ -1583,10 +1583,6 @@ void VulkanRenderer::Impl::finishSplatParams(vulkan::SplatPass::RecordParams& p,
             // splatFog actually evaluates; with neither, the fog branch is
             // skipped outright and the frame is bit-identical to a fogless one.
             p.fog = (heightFogEnabled_ && heightFogDensity_ > 0.f) || murkDensity_ > 0.f;
-            static const bool noMotionEnv = vulkan::env::flag("THREEPP_VK_SPLAT_NOMOTION");
-            static const bool noFogEnv    = vulkan::env::flag("THREEPP_VK_SPLAT_NOFOG");
-            if (noMotionEnv) p.motionVectors = false;
-            if (noFogEnv)    p.fog = false;
             // The factor the shade already baked into every sceneHdr store.
             // Getting this wrong is invisible until the physical camera is on,
             // and then the splats are wrong by the whole exposure gain.

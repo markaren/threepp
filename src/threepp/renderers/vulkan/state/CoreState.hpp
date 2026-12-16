@@ -1,5 +1,5 @@
 // CoreState: one of the state groups VulkanRenderer::Impl inherits (VulkanCoreImpl.hpp).
-// Owns the canvas and its size, the clear colour, viewport, scissor and split-screen pane, and the Vulkan
+// Owns the canvas and its size, the clear colour, scissor and split-screen pane, and the Vulkan
 // context with the frame-local transient memory pools everything else allocates from.
 //
 // The members, their comments and their relative order are as they were in Impl;
@@ -26,7 +26,6 @@ namespace threepp::vulkan::impl {
         WindowSize lastCanvasSize;
         Color clearColor{0.f, 0.f, 0.f};
         float clearAlpha = 1.f;
-        Vector4 viewport;
         Vector4 scissor;
         bool scissorTest = false;
         bool autoClear_ = true;// mirrored from Renderer::autoClear each render()

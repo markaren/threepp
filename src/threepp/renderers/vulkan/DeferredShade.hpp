@@ -284,7 +284,6 @@ namespace threepp::vulkan {
             uint32_t oceanClimate    = 0u;
             bool denoise  = true;
             bool restirDI = false;
-            bool volFog   = false;// volumetric spot-light beams
             float volDensity    = 0.f;
             float volAniso      = 0.f;
             float starIntensity = 0.f;
@@ -444,7 +443,7 @@ namespace threepp::vulkan {
         // froxelsActive=true to recordDispatch the same frame.
         void recordFroxels(VkCommandBuffer cb, uint32_t frame,
                            uint32_t width, uint32_t height,
-                           bool volFog, float volDensity, float volAniso,
+                           float volDensity, float volAniso,
                            uint32_t frameCounter,
                            float camDeltaLen, float camRotAngle,
                            uint32_t clusterLightCount, bool historyStale);

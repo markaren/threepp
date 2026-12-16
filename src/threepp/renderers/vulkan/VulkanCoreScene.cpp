@@ -5770,25 +5770,6 @@ void VulkanRenderer::Impl::collectSplatClouds(Object3D& scene, Camera& camera) {
                 // setSubmitRanges); empty is the whole cloud.
                 e.ranges = sc->submitRanges();
 
-                // THREEPP_VK_SPLAT_RANGESPLIT=K submits the cloud as K
-                // contiguous ranges covering ALL of it, in order. That is the
-                // identity by construction — the compact index sequence is the
-                // original one — so it is how the range path is proved
-                // bit-for-bit against the whole-cloud path before a selection
-                // policy exists to submit anything more interesting.
-                if (const auto rs = vulkan::env::integer("THREEPP_VK_SPLAT_RANGESPLIT")) {
-
-                    const int k = static_cast<int>(*rs);
-                    if (k > 1) {
-                        e.ranges.clear();// the probe overrides the app's choice
-                        const uint32_t total = static_cast<uint32_t>(sc->splatCount());
-                        const uint32_t per   = (total + static_cast<uint32_t>(k) - 1u) /
-                                               static_cast<uint32_t>(k);
-                        for (uint32_t off = 0; off < total; off += per)
-                            e.ranges.emplace_back(off, std::min(per, total - off));
-                    }
-                }
-
                 // p1 / p99 of the view distances, from a fixed-stride sample —
                 // the same estimator, the same sample size and the same
                 // percentiles the GL path uses (SplatCloud.cpp's SORT_CLAMP_*),
@@ -6327,12 +6308,7 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 }
             }
             if (auto* cc = v.coat) {
-                // THREEPP_VK_DIAG_NOCOAT=1: diagnostic only, never a default. Every
-                // material uploads without its coat: the A/B for the opaque shade's
-                // clearcoat lobe in one binary (it also drops the water glint's and
-                // the path tracer's coat).
-                static const bool noCoat = vulkan::env::flag("THREEPP_VK_DIAG_NOCOAT");
-                d.clearcoat = noCoat ? 0.0f : cc->clearcoat;
+                d.clearcoat = cc->clearcoat;
                 d.clearcoatRoughness = cc->clearcoatRoughness;
             }
             if (auto* att = v.atten) {

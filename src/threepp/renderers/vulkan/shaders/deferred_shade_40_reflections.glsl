@@ -220,15 +220,6 @@ bool gTraceHitMoved = false;
 // Water reflected in OTHER surfaces is unaffected — only water's own
 // reflection sets this.
 bool gTraceSkipWater = false;
-// Water triage (SCOUT_WATER, see deferred_shade_50): mode 8 records how the
-// water's reflection ray ended.
-#ifndef SCOUT_WATER
-#define SCOUT_WATER 0
-#endif
-#if SCOUT_WATER == 8
-int gScoutKind  = -1;
-int gScoutWHits = 0;
-#endif
 
 // Escape before any reflective bounce, handed back instead of shaded. When the
 // caller sets gTraceDeferMiss, a ray that leaves the scene with b == 0 adds
@@ -508,9 +499,6 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         }
         if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
             if (diveId >= 0) {// dived into a wave and met nothing: the face it went in by
-#if SCOUT_WATER == 8
-                gScoutKind = 1;
-#endif
                 radiance += tput * diveRad;
                 if (gTraceHitT < 0.0) gTraceHitT = diveT;
                 break;
@@ -521,9 +509,6 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
             // the caller's business — the water's reflection starts in a trough).
             else if (b > 0) radiance += tput * murkAmbient(sampleEnvLod(d, curMissLod), legOrigin, d) * envInt;
             else radiance += tput * sampleEnvLod(d, curMissLod) * envInt;// escaped → environment
-#if SCOUT_WATER == 8
-            if (gScoutKind < 0) gScoutKind = 0;
-#endif
             break;
         }
         const int          hitId  = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
@@ -542,9 +527,6 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         // crest and keep tracing; the offset scales with the hit distance so a
         // far grazing hit doesn't re-hit the same triangle from float error.
         if (gTraceSkipWater && geoms[hitId].foamAddress != 0ul) {
-#if SCOUT_WATER == 8
-            ++gScoutWHits;
-#endif
             // Wave reflections (DisplacedMesh::Params::waveReflections, spec
             // constant 9). The pass-through is right for a crest the ray
             // clips: it goes in one side and out the other, and what it
@@ -566,7 +548,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
             // the limiter pinches it can lean past the ray even though the
             // ray meets the facet from the air: that entry was read as an
             // exit, the ray carried on through the wave to the seabed, and
-            // the crest showed a black slit (proven with SCOUT_WATER 8: on
+            // the crest showed a black slit (on
             // the slits the reflection ray ends on the seabed after a
             // crossing whose facet and smooth normal disagree). The face is
             // still shaded with the smooth normal, bent to the horizon of
@@ -608,9 +590,6 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
             o = o + d * (gWetSubmerged ? tHit - 1e-3 + 2e-5 : tHit + max(1e-3, tHit * 1e-4));
             continue;
         }
-#if SCOUT_WATER == 8
-        if (gScoutKind < 0) gScoutKind = diveId >= 0 ? 1 : 2;
-#endif
         if (diveId >= 0) {// met something under the surface of the wave it dived into
             radiance += tput * diveRad;
             if (gTraceHitT < 0.0) gTraceHitT = diveT;
@@ -631,9 +610,6 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
             while (rayQueryProceedEXT(uq)) {}
             if (rayQueryGetIntersectionTypeEXT(uq, true) != gl_RayQueryCommittedIntersectionNoneEXT &&
                 rayQueryGetIntersectionInstanceCustomIndexEXT(uq, true) == wetId) {
-#if SCOUT_WATER == 8
-                gScoutKind = 1;
-#endif
                 radiance += tput * wetRad;
                 if (gTraceHitT < 0.0) gTraceHitT = wetT;
                 break;

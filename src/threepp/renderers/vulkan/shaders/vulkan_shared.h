@@ -540,17 +540,33 @@ vec3 terrainFarTint(vec3 tint[4], float start, float invRange, vec4 w4, float di
 // C++ and GLSL. Every member is a 4-byte scalar, so the C++ layout, std430
 // and scalar block layout agree byte-for-byte (static_assert below).
 //
-// flags bits: 0 = shadows, 1 = RT env-visibility (AO/GI), 2 = denoise,
-// 3 = ReSTIR DI, 4 = volumetric dir-light fog, 5-6 = G-buffer MSAA code
-// (0 = 1x, 1 = 2x, 2 = 4x), 7 = dispatch B runs this frame, 8 = froxel LUT
-// valid this frame, 9 = shadow-dwell kill switch, 10 = solid display-
-// referred background (sky store skips the pre-exposure), 11 = a ParticleField
-// density volume is live, 12 = a baked splat reflection volume is live
-// (PRIMARY view only — see DeferredShade::DispatchParams::splatVolume),
-// 13 = histories cleared, 16-19 = cutout ray cap (0 = off; see shadowVis),
-// 20-27 = the distance from the eye it holds from, in 4 m steps.
-// 28 = unlit surfaces take the volumetric in-scatter (setUnlitFogScatter).
-// 29 = the sun march's shadow rays take cutouts as opaque (setFogShadowOpaqueCutouts).
+// flags bits (DeferredShade::shadePush):
+//     0  shadows
+//     1  RT env-visibility (AO/GI)
+//     2  denoise
+//     3  ReSTIR DI
+//     4  free
+//   5-6  G-buffer MSAA code (0 = 1x, 1 = 2x, 2 = 4x)
+//     7  dispatch B runs this frame
+//     8  froxel LUT valid this frame
+//     9  free
+//    10  solid display-referred background (sky store skips the pre-exposure)
+//    11  a ParticleField density volume is live
+//    12  a baked splat reflection volume is live (PRIMARY view only, see
+//        DeferredShade::DispatchParams::splatVolume)
+//    13  histories cleared (the froxel passes get this bit too)
+//    14  free
+//    15  ray-free sky term beyond the coarsest probe cascade
+//        (THREEPP_VK_PROBE_FAR)
+// 16-19  cutout ray cap (0 = off; see shadowVis)
+// 20-27  the distance from the eye the cap holds from, in 4 m steps
+//    28  unlit surfaces take the volumetric in-scatter (setUnlitFogScatter)
+//    29  the sun march's shadow rays take cutouts as opaque
+//        (setFogShadowOpaqueCutouts)
+//    30  the sun's fog march ran at half resolution (setFogMarchHalfRes)
+//    31  the GI bounce and the AO rays alpha-test cutouts (set while
+//        setIndirectOpaqueCutouts is off; rtao.comp is pushed this bit alone)
+// cloud_sky.comp takes the whole word as its count of history frames.
 //
 // NO default member initializers on the C++ side: `ShadePush p{};` must
 // zero-fill, exactly like the positional `uint32_t pc[19] = {}` blocks it

@@ -149,10 +149,8 @@ namespace threepp::vulkan::impl {
 
         std::array<uint32_t, kFramesInFlight> emissiveBufferVersion_{};
 
-        // THREEPP_DENOISE=0 disables the deferred SVGF denoiser from the
-        // environment — an A/B discriminator for "is this artifact shading or
-        // temporal/denoise?" without plumbing a flag through every example.
-        bool denoiseEnabled_ = vulkan::env::flag("THREEPP_DENOISE", true);
+        // setDenoise: the deferred SVGF denoiser.
+        bool denoiseEnabled_ = true;
 
         // Deferred GI path: ON activates stochastic 1-bounce GI (colour bleed) +
         // temporal accumulation + à-trous. OFF falls back to the deterministic

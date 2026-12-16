@@ -67,8 +67,7 @@ namespace threepp::vulkan {
         // kProbeCount / kProbesPerFrame = 8 frames. 2048 × 64 = 131 k rays
         // per frame — well inside the ~1 ms probe budget on an RTX 4070.
         static constexpr uint32_t kProbesPerFrame = 2048;
-        // WARM-UP (env THREEPP_VK_PROBE_WARMUP, on by default; =0 restores the
-        // flat budget and the shader's flat history cap, and no replace phase):
+        // WARM-UP:
         // for kWarmupFrames frames after a full clear (a grid fit, invalidateHistory) every frame
         // updates kWarmupBoost × kProbesPerFrame probes with their blend held at
         // 1/4 or more for the first half and 1/8 for the second (probeFlags bits
@@ -113,11 +112,9 @@ namespace threepp::vulkan {
         // opt-in (setCascades), because every window is updated every frame
         // and the shade taps a parent window and gathers beyond the coarsest
         // one (vulkan_ocean, RTX 4060 Laptop, 1600×900, three cascades: probe
-        // update 0.36 -> 0.94 ms, shade 6.6 -> 7.8 ms). Env overrides (read
+        // update 0.36 -> 0.94 ms, shade 6.6 -> 7.8 ms). Env override (read
         // once at construction):
         //   THREEPP_VK_PROBE_CASCADES       cascade count 0..4, 0 = scene fit always; when set it wins over setCascades
-        //   THREEPP_VK_PROBE_CASCADE_BASE   finest spacing, metres
-        //   THREEPP_VK_PROBE_SCENE_FIT_MAX  the scene fit's largest allowed spacing, metres
         // The SH and depth stores hold one window until more are asked for.
         static constexpr uint32_t kCascadesMax         = 4;
         static constexpr uint32_t kCascadesDefault     = 0;
@@ -128,9 +125,8 @@ namespace threepp::vulkan {
         // Wall-artifact levers (2026-11-08, gltf-research-scenes bathroom2: a
         // diamond lattice on flat walls and scalloped fringes along ledges, all
         // from the probe field). ON by default: the shaped scene fit (v = 2) and
-        // the final gather; the others are off. Env overrides, read once at
-        // construction:
-        //   THREEPP_VK_PROBE_FIT_SHAPE=v   scene fit with near-cubic cells: the
+        // the final gather.
+        //   kFitShapeDefault (v)           scene fit with near-cubic cells: the
         //       kProbeCount budget split by the AABB's proportions instead of a
         //       fixed 32×16×32, no axis below 1/v of its fixed count. 1 = the
         //       fixed grid. bathroom2's room + shell got 1.2 × 2.5 × 2.4 m cells
@@ -139,15 +135,10 @@ namespace threepp::vulkan {
         //       are clean. Fully cubic (a large v) took the teapot on its 160 m
         //       floor from 16 vertical layers to 3 and blotched its base; the
         //       floor of half the fixed count keeps 8 and the base as it was.
-        //   THREEPP_VK_PROBE_BIAS=k        the lookup point's offset off the
-        //       surface, in cells (default 0.25)
-        //   THREEPP_VK_PROBE_BIAS_AXIS=1   measure that offset in the cell size
-        //       ALONG the surface normal, not the smallest spacing (no change on
-        //       cubic cells)
-        //   THREEPP_VK_PROBE_RELOCATE=f    DDGI probe relocation: every update
-        //       moves its probe (within 0.45 of a cell) out of geometry it sits
-        //       inside and to at least f × min spacing from the nearest surface
-        //   THREEPP_VK_PROBE_FINAL_GATHER=0  turns OFF the final gather (on by
+        //   kBiasScaleDefault              the lookup point's offset off the
+        //       surface, in cells
+        //   THREEPP_VK_PROBE_FINAL_GATHER=0  (env, read once at construction)
+        //       turns OFF the final gather (on by
         //       default): the probe field is no longer the visible surface's
         //       indirect light. Every denoised pixel takes its indirect from its
         //       own GI rays (the per-pixel gather), and the probes light only
@@ -261,7 +252,7 @@ namespace threepp::vulkan {
         [[nodiscard]] const float* gridOrigin() const { return gridOrigin_; }
         [[nodiscard]] const float* gridSpacing() const { return gridSpacing_; }
         // Probes per axis of the grid gridOrigin/gridSpacing describe: the
-        // fixed 32×16×32, or the shaped scene fit (THREEPP_VK_PROBE_FIT_SHAPE).
+        // fixed 32×16×32, or the shaped scene fit (kFitShapeDefault).
         void gridDims(int out[3]) const {
             for (int a = 0; a < 3; ++a) out[a] = static_cast<int>(gridDims_[a]);
         }
@@ -301,12 +292,7 @@ namespace threepp::vulkan {
         VulkanContext& ctx_;
         uint32_t       framesInFlight_;
 
-        // kProbeCount × 4 × vec4 SH-L1 store per cascade, then ONE vec4 per
-        // probe slot of the whole store: the probe's relocation offset (xyz,
-        // world units from its grid point; 0 unless relocation is on). The
-        // offsets ride in this buffer, after every SH record, so the readbacks
-        // of the SH region and every existing index stay as they were, and the
-        // update's snapshot copies carry them with no binding of their own.
+        // kProbeCount × 4 × vec4 SH-L1 store per cascade.
         Buffer                shBuf_{};
         Buffer                depthBuf_{};// kProbeCount × kDepthTexels × uint Chebyshev depth
         // Start-of-dispatch snapshots (recordDispatch copies canonical → prev
@@ -336,12 +322,9 @@ namespace threepp::vulkan {
         // fixed grid).
         uint32_t gridDims_[3]    = {kDimX, kDimY, kDimZ};
         uint32_t probeCount_     = kProbeCount;
-        float    fitShape_       = kFitShapeDefault;// env THREEPP_VK_PROBE_FIT_SHAPE, 1 = fixed grid
-        float    biasScale_      = kBiasScaleDefault;// env THREEPP_VK_PROBE_BIAS
-        bool     biasAxis_       = false;           // env THREEPP_VK_PROBE_BIAS_AXIS
-        float    relocMinFront_  = 0.f;             // env THREEPP_VK_PROBE_RELOCATE, 0 = off
+        float    fitShape_       = kFitShapeDefault;// 1 = fixed grid
+        float    biasScale_      = kBiasScaleDefault;// lookup offset, in cells
         bool     finalGather_    = kFinalGatherDefault;// env THREEPP_VK_PROBE_FINAL_GATHER, 0 = the probe tap
-        bool     warmup_         = true;            // env THREEPP_VK_PROBE_WARMUP, 0 = flat budget + history cap
         uint32_t warmupLeft_     = 0;               // frames of boosted updates left after the last full clear
         // Layout state. cascadeCount_ is 1 for the scene fit, whose window is
         // cascade 0 with base 0. For cascades: per window, the world position
@@ -359,8 +342,8 @@ namespace threepp::vulkan {
         uint32_t cascadesWanted_ = kCascadesDefault;// setCascades, or env THREEPP_VK_PROBE_CASCADES
         bool     cascadesPinned_ = false;// the env var set the count: setCascades is a no-op
         uint32_t storeCascades_  = 0;    // windows the SH and depth stores hold
-        float    cascadeBase_    = kCascadeBaseSpacing;// env THREEPP_VK_PROBE_CASCADE_BASE
-        float    sceneFitMax_    = kSceneFitMaxSpacing;// env THREEPP_VK_PROBE_SCENE_FIT_MAX
+        float    cascadeBase_    = kCascadeBaseSpacing;// finest cascade spacing, metres
+        float    sceneFitMax_    = kSceneFitMaxSpacing;// the scene fit's largest spacing, metres
         bool     needsClear_     = true;// zero the SH store on first dispatch
         uint32_t probeOffset_    = 0;   // round-robin cursor
         uint32_t updateCounter_  = 0;   // rotates the per-probe ray sphere

@@ -45,25 +45,6 @@ namespace threepp {
         return static_cast<uint32_t>(vulkan::env::integer("THREEPP_VK_SHADOW_MAPSIZE").value_or(0));
     }
 
-    // Ablation knobs for the map pass's cost: THREEPP_VK_SHADOW_CASCADES=<1..4>,
-    // THREEPP_VK_SHADOW_LAMPS=<spots>,<points>. The setters still win.
-    uint32_t VulkanRenderer::Impl::shadowCascadesFromEnv() {
-        const auto n = vulkan::env::integer("THREEPP_VK_SHADOW_CASCADES");
-        if (!n) return 4u;
-        return std::clamp(static_cast<uint32_t>(*n), 1u, static_cast<uint32_t>(kMaxShadowCascades));
-    }
-
-    uint32_t VulkanRenderer::Impl::shadowedLampsFromEnv(int which) {
-        const char* e = std::getenv("THREEPP_VK_SHADOW_LAMPS");
-        if (!e || !*e) return which == 0 ? 4u : 8u;
-        char*          end   = nullptr;
-        const uint32_t spots = static_cast<uint32_t>(std::strtoul(e, &end, 10));
-        uint32_t       pts   = 8u;
-        if (end && *end == ',') pts = static_cast<uint32_t>(std::strtoul(end + 1, nullptr, 10));
-        return which == 0 ? std::min(spots, static_cast<uint32_t>(kMaxShadowSpots))
-                          : std::min(pts, static_cast<uint32_t>(kMaxShadowPoints));
-    }
-
     bool VulkanRenderer::Impl::shadowCacheFromEnv() {
         return vulkan::env::flag("THREEPP_VK_SHADOW_CACHE", true);
     }

@@ -723,8 +723,6 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     // ray-count hint) and treat "was dwell-pinned" like the dwell itself, so the
     // release comparison in the temporal is made against a CONFIDENT estimate,
     // not a 1-ray binary.
-    // flags bit 9 (512u) = THREEPP_VK_SHADOW_DWELL=0 kill switch (perf triage:
-    // separates the dwell machinery's ray cost from kernel-occupancy cost).
     // SUN-DOMINANCE gate (> 0.5 share, not > 0): the top-up re-estimates ONLY
     // the sun, so the folded visEst is confident only where the sun carries the
     // pixel's light mix. Where analytic point/spot lights dominate (night
@@ -738,7 +736,7 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     // Not under Ray Reconstruction (kRR): RR denoises the one-ray estimate
     // itself and has no history to protect from a sweeping shadow.
     gShadowSunTopUp = false;
-    if (!kRR && !flagOn(512u) && lights.dirCount > 0u && lw[0] > 0.5 * wSum) {
+    if (!kRR && lights.dirCount > 0u && lw[0] > 0.5 * wSum) {
         bool topUp = gShadowMovingOccluder;
         // Prev-aux fetch deferred behind the cheaper predicates: most pixels
         // (sun-minor, or flagged already) never pay it.

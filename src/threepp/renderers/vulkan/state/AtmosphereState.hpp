@@ -90,19 +90,13 @@ namespace threepp::vulkan::impl {
 
         uint32_t fogMarchSteps_   = 16u;
         float    fogMarchRtRange_ = 0.f;
-        // setFogMarchHalfRes: fog_march.comp at half res. THREEPP_VK_FOG_HALF_RES=1
-        // starts it on (an A/B on an app that does not set the knob).
-        bool     fogMarchHalfRes_ = vulkan::env::flag("THREEPP_VK_FOG_HALF_RES");
+        // setFogMarchHalfRes: fog_march.comp at half res.
+        bool     fogMarchHalfRes_ = false;
 
         // Deferred volumetric spot-light beams (ray-marched single scattering in
         // deferred_shade.comp). σ = 0 disables (the march is skipped entirely).
         float deferredVolDensity_ = 0.f;
         float deferredVolAniso_   = 0.55f;
-        // The directional sun shafts / aerial glow are ALWAYS on when the fog medium
-        // is present (froxels own the near field, volumetricDirScatter the > 512 m
-        // tail). There is no public toggle; this stays true and only feeds the
-        // shade/froxel volFog flag.
-        bool  deferredVolFog_     = true;
         // setUnlitFogScatter: the unlit branch of the shade takes the volumetric
         // in-scatter too (shade flags bit 28). Off = extinction and ambient only.
         bool  unlitFogScatter_    = false;
