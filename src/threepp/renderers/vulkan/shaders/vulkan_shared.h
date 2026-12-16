@@ -28,6 +28,9 @@
 // can reach with a visible amount of light skips the emitter NEE altogether.
 // Above it (Bistro's hundreds of lamps) there is no table and no gate.
 #define kEmissiveGateMaxLights 64
+// A light with fewer triangles than this is never shaded as a point proxy
+// (emissive_lights.glsl; the host marks a coarse mesh under a map).
+#define kEmProxyMinTris 32
 
 // Shadow maps (VulkanRenderer::setShadowMode, ShadowMapPass): compile-time
 // ceilings of the GpuShadowMapsUbo arrays. The sun takes up to four cascades;

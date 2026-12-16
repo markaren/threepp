@@ -9,6 +9,8 @@
 
 #include "StateCommon.hpp"
 
+#include "../EmitterTexture.hpp"
+
 namespace threepp::vulkan::impl {
 
     struct LightingState {
@@ -136,6 +138,13 @@ namespace threepp::vulkan::impl {
         // moved emitter invalidates the cache (buildAndUploadEmissiveTris).
         std::vector<uint32_t> cachedEmissiveEntryBits_;
         uint32_t cachedEmissiveVersion_ = 0;
+        // What each emissive map leaves of its meshes (the walk's pieces). A map
+        // edited since the walk invalidates the cache.
+        vulkan::EmitterPieceCache emitterPieces_;
+        // Material textures re-uploaded this frame (refreshDirtyMaterialTextures),
+        // and the frame each was last re-uploaded in (markRepaintedEmissiveMaps).
+        std::vector<const Texture*> repaintedMaps_;
+        std::unordered_map<const Texture*, uint64_t> emissiveRepaintFrame_;
         // The range gate's exposure term the cached header holds
         // (emissiveGateK(); the emitter NEE skips a point no light reaches).
         float cachedEmissiveGateK_ = 0.0f;

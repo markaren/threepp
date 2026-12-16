@@ -2700,7 +2700,9 @@ namespace threepp {
         //   v0.xyz = world pos0,    v0.w = triangle area
         //   v1.xyz = world pos1,    v1.w = running cumPower (CDF)
         //   v2.xyz = world pos2,    v2.w = per-tri power (lum * area)
-        //   emission.xyz = emissive*intensity, emission.w = unused
+        //   emission.xyz = emissive*intensity (under an emissive map times the
+        //   mean texel of the record, a triangle or a piece of one:
+        //   EmitterTexture.hpp), emission.w = the sides it shows from
         // then a 64-byte header (v0.x = emissive-instance count, v0.y = the
         // range gate's exposure term, v0.z = the float index of the packed CDF)
         // and, under kEmissiveGateMaxLights, one 64-byte record per emissive
@@ -2715,6 +2717,12 @@ namespace threepp {
         // must then rewrite descriptor binding 14 for this frame's sets.
         bool buildAndUploadEmissiveTris(uint32_t frame,
                                         const std::vector<MeshEntry>& entries);
+
+        // A repainted emissive map changes what its mesh lights the scene with,
+        // as an edit of the material does: its entries are marked moved, so the
+        // histories of the light they cast restart. Not for a map repainted
+        // frame after frame (a screen), whose light would never settle.
+        void markRepaintedEmissiveMaps();
 
         // Grow motionMatBuffers[frame] in-place if the current scene's
         // instance count exceeds capacity. Returns true when the buffer

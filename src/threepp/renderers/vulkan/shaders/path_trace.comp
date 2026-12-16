@@ -954,9 +954,29 @@ vec3 emitterNee(const Surf s, vec3 V, inout uint seed) {
     bool       crossed = false;
     const vec3 gv      = shadowVisFindableRgb(offsetOrigin(s, toL), toL, tMax, crossed);
     if (max(max(gv.r, gv.g), gv.b) <= 0.0) return vec3(0.0);// its caustics: shadowVisFindable
+    // A record under an emissive map carries the mean of its texels, and the
+    // table behind the CDF (header v0.w) its corners' uv and its entry. Read the
+    // texel under the point, as the bounce that lands there does, and weigh the
+    // two by the pdf that bounce can compute (the factor's, emitterHitPdf), not
+    // by the pick's own: the weights then still sum to one.
+    vec3        Le      = tri.emission.xyz;
+    float       pdfMis  = pdfSolid;
+    const uint  uvFirst = uint(emissiveTris[pc.emissiveCount].v0.w + 0.5);
+    if (uvFirst != 0u) {
+        const EmTri u = emissiveTris[(uvFirst >> 4u) + (lo >> 1u)];
+        const vec4  a = (lo & 1u) == 0u ? u.v0 : u.v2;      // uv of corners 0 and 1
+        const vec4  b = (lo & 1u) == 0u ? u.v1 : u.emission;// of corner 2, the entry
+        if (b.z >= 0.0) {
+            const MaterialDesc em     = entryMat(int(b.z + 0.5));
+            const vec2         uv     = (1.0 - su) * a.xy + su * (1.0 - r2) * a.zw + su * r2 * b.xy;
+            const vec3         factor = em.emissive * em.emissiveIntensity;
+            Le     = hitTex(em.emissiveTexIndex, em.uvTransformEmissive, uv, factor);
+            pdfMis = emitterHitPdf(factor, dist2, cosL);
+        }
+    }
     const float pdfB = pdfBsdf(s, V, toL);
-    float       w    = pdfSolid * pdfSolid / (pdfSolid * pdfSolid + pdfB * pdfB);
-    const vec3 Le = tri.emission.xyz * emitterShare(tri);
+    float       w    = pdfMis * pdfMis / (pdfMis * pdfMis + pdfB * pdfB);
+    Le *= emitterShare(tri);
     if (!thinGlassNeeOwns()) return fc * (w / pdfSolid) * Le;
     // Through a thin pane or a flat blend the light is this NEE's alone (the
     // bounce ray that finds it there adds nothing), dimmed and tinted by what

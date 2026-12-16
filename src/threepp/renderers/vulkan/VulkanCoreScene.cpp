@@ -3831,7 +3831,9 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                     // emitter (and so is in no emitter mask) gets found.
                     if (!patchMatDescs || was.emissiveIntensity != md.emissiveIntensity ||
                         was.emissive[0] != md.emissive[0] || was.emissive[1] != md.emissive[1] ||
-                        was.emissive[2] != md.emissive[2])
+                        was.emissive[2] != md.emissive[2] || was.emissiveTexIndex != md.emissiveTexIndex ||
+                        std::memcmp(was.uvTransformEmissive, md.uvTransformEmissive,
+                                    sizeof(md.uvTransformEmissive)) != 0)
                         cachedEmissiveEntryCount_ = static_cast<size_t>(-1);
                     // The record is rewritten (and its range dirtied) once
                     // per pass however many entries share it; the entry's

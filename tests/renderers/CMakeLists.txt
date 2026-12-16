@@ -361,6 +361,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # thin pane, each fix against its switch's old way.
     add_vulkan_test(VulkanPathTraceLights_test)
 
+    # Under an emissive map only what the map lights is a lamp: a mapped panel
+    # against geometry of the same lit shape, path traced and in the frame.
+    add_vulkan_test(VulkanEmissiveMap_test)
+
     # A glTF normal map leans the surface up the picture with and without a
     # TANGENT attribute, and Texture::flipY (GLRenderer's, see
     # GLGltfNormalMap_test) leaves the Vulkan frame as it is. Twice: ray

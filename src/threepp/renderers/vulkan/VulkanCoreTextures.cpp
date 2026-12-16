@@ -213,6 +213,7 @@ int32_t VulkanRenderer::Impl::ensureMaterialTexture(const std::shared_ptr<Textur
         }
 
 void VulkanRenderer::Impl::refreshDirtyMaterialTextures() {
+            repaintedMaps_.clear();
             bool any = false;
             for (auto& kv : textureCache) {
                 const auto sp = kv.second.ref.lock();
@@ -243,6 +244,7 @@ void VulkanRenderer::Impl::refreshDirtyMaterialTextures() {
                 if (!rebuilt.view) continue;// keep the old image on failure
                 retire(std::move(materialTextures[kv.second.slot]));
                 materialTextures[kv.second.slot] = rebuilt;// same slot index, new view
+                repaintedMaps_.push_back(kv.first);
                 if (materialTexClampUV_.size() <= kv.second.slot)
                     materialTexClampUV_.resize(kv.second.slot + 1, 0u);
                 materialTexClampUV_[kv.second.slot] =

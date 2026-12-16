@@ -1084,6 +1084,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // AFTERIMAGE of the car ("blinks" under engine jank, never on a
             // smooth gravity roll). Only re-uploads on a 0↔1 transition (the
             // countdown is host-side), so a settled scene still pays nothing.
+            markRepaintedEmissiveMaps();
             {
                 THREEPP_CPUPROF("frame.B_movedSticky");
                 constexpr uint32_t kMovedStickyFrames = 30;

@@ -1,0 +1,361 @@
+#include "EmitterTexture.hpp"
+
+#include "threepp/core/BufferGeometry.hpp"
+#include "threepp/renderers/common/BCnDecode.hpp"
+#include "threepp/textures/Texture.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace threepp::vulkan {
+
+    namespace {
+
+        constexpr int   kMaxTexels     = 512;// side of the finest level a map is measured on
+        constexpr int   kLiveTexels    = 128;// an edited map's, one texel read per block
+        constexpr int   kMaxDepth      = 4;  // cuts of one triangle: up to 4^4 pieces
+        constexpr int   kLiveDepth     = 2;
+        constexpr int   kMaxSamplesPerEdge = 8;
+        constexpr float kMinEdgeTexels = 8.f; // a piece this small is not cut further
+        constexpr float kEvenSpread    = 0.25f;// (max - min) / max under which a piece is one lamp
+        constexpr float kDark          = 1.f / 2048.f;// no channel's mean above this: no lamp
+        constexpr std::size_t kMinPieceBudget = 1024;
+        // A renderer that draws two scenes in turn walks them in turn.
+        constexpr std::uint32_t kKeptWalks = 16;
+
+        using Level = EmitterPieceCache::Level;
+
+        // The pixels as the renderer uploads them (prepareMaterialImage): mono
+        // replicated, floats clamped to [0, 1], BC blocks decoded, and decoded
+        // from sRGB when the texture is tagged so. Box filtered to at most
+        // maxSize a side; `point` reads one texel of each block instead.
+        bool readBase(const Texture& tex, int maxSize, bool point, Level& out) {
+            const auto& images = tex.images();
+            if (images.empty()) return false;
+            const Image* img = &images.front();
+            if (img->compressedFormat) {
+                // A level small enough, when the file carries its mips.
+                for (const Image& mip : tex.mipmaps()) {
+                    if (static_cast<int>(std::max(img->width(), img->height())) <= maxSize) break;
+                    if (!mip.compressedFormat) break;
+                    img = &mip;
+                }
+            }
+            const int w = static_cast<int>(img->width());
+            const int h = static_cast<int>(img->height());
+            if (w <= 0 || h <= 0 || img->isHalfFloat()) return false;
+            const std::size_t pixels = static_cast<std::size_t>(w) * h;
+
+            std::vector<std::uint8_t> decoded;
+            const std::uint8_t*       bytes    = nullptr;
+            const float*              floats   = nullptr;
+            std::size_t               channels = 0;
+            if (img->compressedFormat) {
+                const auto& blocks = img->data<unsigned char>();
+                decoded = bcn::bcnDecompress(blocks.data(), w, h, *img->compressedFormat);
+                if (decoded.size() < pixels * 4) return false;
+                bytes    = decoded.data();
+                channels = 4;
+            } else if (img->isFloat()) {
+                const auto& v = img->data<float>();
+                if (v.empty() || v.size() % pixels != 0) return false;
+                floats   = v.data();
+                channels = v.size() / pixels;
+            } else {
+                const auto& v = img->data<unsigned char>();
+                if (v.empty() || v.size() % pixels != 0) return false;
+                bytes    = v.data();
+                channels = v.size() / pixels;
+            }
+            if (channels < 1 || channels > 4) return false;
+
+            float toLinear[256];
+            const bool srgb = tex.colorSpace == ColorSpace::sRGB;
+            for (int i = 0; i < 256; ++i) {
+                const float c = static_cast<float>(i) / 255.f;
+                toLinear[i] = !srgb ? c : c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+            }
+            const auto texel = [&](std::size_t i, std::size_t c) {
+                if (bytes) return toLinear[bytes[i * channels + c]];
+                float v = floats[i * channels + c];
+                v = v > 0.f ? std::min(v, 1.f) : 0.f;// NaN to 0
+                return toLinear[static_cast<int>(v * 255.f + 0.5f)];
+            };
+
+            const int k = std::max(1, (std::max(w, h) + maxSize - 1) / maxSize);
+            out.w = std::max(1, w / k);
+            out.h = std::max(1, h / k);
+            out.rgb.assign(static_cast<std::size_t>(out.w) * out.h * 3, 0.f);
+            for (int y = 0; y < out.h; ++y) {
+                int y0 = static_cast<int>(static_cast<long long>(y) * h / out.h);
+                int y1 = std::max(y0 + 1, static_cast<int>(static_cast<long long>(y + 1) * h / out.h));
+                if (point) {
+                    y0 = (y0 + y1) / 2;
+                    y1 = y0 + 1;
+                }
+                for (int x = 0; x < out.w; ++x) {
+                    int x0 = static_cast<int>(static_cast<long long>(x) * w / out.w);
+                    int x1 = std::max(x0 + 1, static_cast<int>(static_cast<long long>(x + 1) * w / out.w));
+                    if (point) {
+                        x0 = (x0 + x1) / 2;
+                        x1 = x0 + 1;
+                    }
+                    float sum[3] = {0.f, 0.f, 0.f};
+                    for (int sy = y0; sy < y1; ++sy) {
+                        for (int sx = x0; sx < x1; ++sx) {
+                            const std::size_t i = static_cast<std::size_t>(sy) * w + sx;
+                            const float r = texel(i, 0);
+                            sum[0] += r;
+                            sum[1] += channels >= 2 ? texel(i, 1) : r;
+                            sum[2] += channels >= 3 ? texel(i, 2) : (channels == 1 ? r : 0.f);
+                        }
+                    }
+                    const float inv = 1.f / static_cast<float>((y1 - y0) * (x1 - x0));
+                    float* d = &out.rgb[(static_cast<std::size_t>(y) * out.w + x) * 3];
+                    d[0] = sum[0] * inv;
+                    d[1] = sum[1] * inv;
+                    d[2] = sum[2] * inv;
+                }
+            }
+            return true;
+        }
+
+        Level halve(const Level& src) {
+            Level out;
+            out.w = std::max(1, src.w / 2);
+            out.h = std::max(1, src.h / 2);
+            out.rgb.resize(static_cast<std::size_t>(out.w) * out.h * 3);
+            for (int y = 0; y < out.h; ++y) {
+                const int y0 = std::min(2 * y, src.h - 1), y1 = std::min(2 * y + 1, src.h - 1);
+                for (int x = 0; x < out.w; ++x) {
+                    const int x0 = std::min(2 * x, src.w - 1), x1 = std::min(2 * x + 1, src.w - 1);
+                    for (int c = 0; c < 3; ++c) {
+                        const auto at = [&](int px, int py) {
+                            return src.rgb[(static_cast<std::size_t>(py) * src.w + px) * 3 + c];
+                        };
+                        out.rgb[(static_cast<std::size_t>(y) * out.w + x) * 3 + c] =
+                                0.25f * (at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1));
+                    }
+                }
+            }
+            return out;
+        }
+
+        // Bilinear, wrapped as the sampler the renderer binds: clamp to edge
+        // when both axes ask for it, else repeat.
+        void sampleLevel(const Level& l, bool clamp, float u, float v, float (&out)[3]) {
+            const auto bounded = [](float a) { return std::isfinite(a) ? std::clamp(a, -1e4f, 1e4f) : 0.f; };
+            const float x  = bounded(u) * static_cast<float>(l.w) - 0.5f;
+            const float y  = bounded(v) * static_cast<float>(l.h) - 0.5f;
+            const float fx = x - std::floor(x), fy = y - std::floor(y);
+            const auto wrap = [clamp](int i, int n) {
+                if (clamp) return std::clamp(i, 0, n - 1);
+                const int m = i % n;
+                return m < 0 ? m + n : m;
+            };
+            const int x0 = wrap(static_cast<int>(std::floor(x)), l.w);
+            const int x1 = wrap(static_cast<int>(std::floor(x)) + 1, l.w);
+            const int y0 = wrap(static_cast<int>(std::floor(y)), l.h);
+            const int y1 = wrap(static_cast<int>(std::floor(y)) + 1, l.h);
+            const auto at = [&](int px, int py, int c) {
+                return l.rgb[(static_cast<std::size_t>(py) * l.w + px) * 3 + c];
+            };
+            for (int c = 0; c < 3; ++c) {
+                const float top = at(x0, y0, c) + (at(x1, y0, c) - at(x0, y0, c)) * fx;
+                const float bot = at(x0, y1, c) + (at(x1, y1, c) - at(x0, y1, c)) * fx;
+                out[c] = top + (bot - top) * fy;
+            }
+        }
+
+        struct Cutter {
+            const std::vector<Level>&  levels;
+            bool                       clamp;
+            const std::array<float, 9>& m;// the map's uv transform
+            float                      corner[3][2];// the source triangle's uv
+            std::uint32_t              tri;
+            int                        maxDepth;
+            std::vector<EmitterPiece>& out;
+
+            void cut(const float (&bary)[3][2], int depth) {
+                EmitterPiece p{};
+                p.tri = tri;
+                float t[3][2];// transformed uv
+                for (int k = 0; k < 3; ++k) {
+                    p.bary[k][0] = bary[k][0];
+                    p.bary[k][1] = bary[k][1];
+                    for (int a = 0; a < 2; ++a) {
+                        p.uv[k][a] = corner[0][a] + (corner[1][a] - corner[0][a]) * bary[k][0] +
+                                     (corner[2][a] - corner[0][a]) * bary[k][1];
+                    }
+                    t[k][0] = m[0] * p.uv[k][0] + m[3] * p.uv[k][1] + m[6];
+                    t[k][1] = m[1] * p.uv[k][0] + m[4] * p.uv[k][1] + m[7];
+                }
+                const float W = static_cast<float>(levels.front().w);
+                const float H = static_cast<float>(levels.front().h);
+                const float ax = (t[1][0] - t[0][0]) * W, ay = (t[1][1] - t[0][1]) * H;
+                const float bx = (t[2][0] - t[0][0]) * W, by = (t[2][1] - t[0][1]) * H;
+                const float area    = 0.5f * std::abs(ax * by - ay * bx);
+                const float longest = std::max({std::hypot(ax, ay), std::hypot(bx, by), std::hypot(bx - ax, by - ay)});
+
+                // n^2 samples at the centroids of the piece's n^2 sub-triangles,
+                // on the level whose texel is about one sample's footprint.
+                const float wanted = std::max(area, longest);
+                const int   n      = std::isfinite(wanted)
+                                             ? std::clamp(static_cast<int>(std::ceil(std::sqrt(std::min(wanted, 4096.f)))),
+                                                          1, kMaxSamplesPerEdge)
+                                             : 1;
+                const float side      = longest / static_cast<float>(2 * n);
+                const float footprint = std::max(area / static_cast<float>(n * n), side * side);
+                const int   level     = std::isfinite(footprint)
+                                                ? std::clamp(static_cast<int>(0.5f * std::log2(std::max(footprint, 1.f))),
+                                                             0, static_cast<int>(levels.size()) - 1)
+                                                : 0;
+
+                float sum[3] = {0.f, 0.f, 0.f};
+                float lo[3]  = {1.f, 1.f, 1.f};
+                float hi[3]  = {0.f, 0.f, 0.f};
+                const auto sample = [&](float b, float c) {
+                    const float u = t[0][0] + (t[1][0] - t[0][0]) * b + (t[2][0] - t[0][0]) * c;
+                    const float v = t[0][1] + (t[1][1] - t[0][1]) * b + (t[2][1] - t[0][1]) * c;
+                    float s[3];
+                    sampleLevel(levels[level], clamp, u, v, s);
+                    for (int k = 0; k < 3; ++k) {
+                        sum[k] += s[k];
+                        lo[k] = std::min(lo[k], s[k]);
+                        hi[k] = std::max(hi[k], s[k]);
+                    }
+                };
+                const float step = 1.f / static_cast<float>(n);
+                for (int i = 0; i < n; ++i) {
+                    for (int j = 0; i + j < n; ++j) {
+                        sample((static_cast<float>(i) + 1.f / 3.f) * step, (static_cast<float>(j) + 1.f / 3.f) * step);
+                        if (i + j < n - 1) {
+                            sample((static_cast<float>(i) + 2.f / 3.f) * step, (static_cast<float>(j) + 2.f / 3.f) * step);
+                        }
+                    }
+                }
+                for (int k = 0; k < 3; ++k) p.mean[k] = sum[k] / static_cast<float>(n * n);
+
+                const float peak   = std::max({hi[0], hi[1], hi[2]});
+                const float spread = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
+                if (depth < maxDepth && longest > kMinEdgeTexels && peak >= kDark && spread > kEvenSpread * peak) {
+                    float mid[3][2];// of the edges 01, 12, 20
+                    for (int k = 0; k < 3; ++k) {
+                        for (int a = 0; a < 2; ++a) mid[k][a] = 0.5f * (bary[k][a] + bary[(k + 1) % 3][a]);
+                    }
+                    // Each child keeps the parent's winding, which is its front.
+                    const float child[4][3][2] = {
+                            {{bary[0][0], bary[0][1]}, {mid[0][0], mid[0][1]}, {mid[2][0], mid[2][1]}},
+                            {{mid[0][0], mid[0][1]}, {bary[1][0], bary[1][1]}, {mid[1][0], mid[1][1]}},
+                            {{mid[2][0], mid[2][1]}, {mid[1][0], mid[1][1]}, {bary[2][0], bary[2][1]}},
+                            {{mid[1][0], mid[1][1]}, {mid[2][0], mid[2][1]}, {mid[0][0], mid[0][1]}}};
+                    for (const auto& c : child) cut(c, depth + 1);
+                    return;
+                }
+                if (std::max({p.mean[0], p.mean[1], p.mean[2]}) >= kDark) out.push_back(p);
+            }
+        };
+
+    }// namespace
+
+    const std::vector<EmitterPiece>* EmitterPieceCache::pieces(const std::shared_ptr<Texture>& map,
+                                                              BufferGeometry& geometry,
+                                                              const float (&uvTransform)[9]) {
+        if (!map) return nullptr;
+        const auto* uvAttr  = geometry.getAttribute<float>("uv");
+        const auto* idxAttr = geometry.getIndex();
+        const auto* posAttr = geometry.getAttribute<float>("position");
+        if (!posAttr) return nullptr;
+
+        const Key key{map->id, uvAttr ? uvAttr->id : posAttr->id, idxAttr ? idxAttr->id : 0u};
+        const unsigned int uvRevision    = uvAttr ? uvAttr->revision() : 0u;
+        const unsigned int indexRevision = idxAttr ? idxAttr->revision() : 0u;
+        std::array<float, 9> m{};
+        std::copy(uvTransform, uvTransform + 9, m.begin());
+
+        Entry& e = entries_[key];
+        e.walk   = walk_;
+        const bool seen = !e.map.expired();
+        if (seen && e.mapVersion == map->version() && e.uvRevision == uvRevision &&
+            e.indexRevision == indexRevision && e.uvTransform == m) {
+            return e.readable ? &e.pieces : nullptr;
+        }
+        if (seen && e.mapVersion != map->version()) live_.insert(map->id);
+        const bool live = live_.count(map->id) != 0;
+
+        e.map           = map;
+        e.mapVersion    = map->version();
+        e.uvRevision    = uvRevision;
+        e.indexRevision = indexRevision;
+        e.uvTransform   = m;
+        e.pieces.clear();
+
+        auto found = walkTexels_.find(map->id);
+        if (found == walkTexels_.end()) {
+            Texels texels;
+            texels.clamp = map->wrapS == TextureWrapping::ClampToEdge && map->wrapT == TextureWrapping::ClampToEdge;
+            Level base;
+            if (readBase(*map, live ? kLiveTexels : kMaxTexels, live, base)) {
+                texels.levels.push_back(std::move(base));
+                while (texels.levels.back().w > 1 || texels.levels.back().h > 1) {
+                    texels.levels.push_back(halve(texels.levels.back()));
+                }
+            }
+            found = walkTexels_.emplace(map->id, std::move(texels)).first;
+        }
+        const Texels& texels = found->second;
+        e.readable = !texels.levels.empty();
+        if (!e.readable) return nullptr;
+
+        const std::uint32_t vcount   = static_cast<std::uint32_t>(posAttr->count());
+        const std::uint32_t triCount = idxAttr ? static_cast<std::uint32_t>(idxAttr->count() / 3) : vcount / 3;
+        const auto* indices          = idxAttr ? idxAttr->array().data() : nullptr;
+        AttributeItems<const float> uvs{};
+        if (uvAttr && uvAttr->itemSize() >= 2) uvs = static_cast<const TypedBufferAttribute<float>*>(uvAttr)->items();
+
+        const std::size_t budget = std::max<std::size_t>(kMinPieceBudget, std::size_t(triCount) * 2);
+        for (int depth = live ? kLiveDepth : kMaxDepth;; --depth) {
+            e.pieces.clear();
+            Cutter cutter{texels.levels, texels.clamp, e.uvTransform, {}, 0u, depth, e.pieces};
+            std::uint32_t t = 0;
+            for (; t < triCount && (depth == 0 || e.pieces.size() <= budget); ++t) {
+                bool ok = true;
+                for (int k = 0; k < 3; ++k) {
+                    const auto i = indices ? static_cast<std::uint32_t>(indices[t * 3 + k]) : t * 3 + k;
+                    if (i >= vcount) {
+                        ok = false;
+                        break;
+                    }
+                    const bool has      = i < uvs.count;
+                    cutter.corner[k][0] = has ? uvs.data[i * uvs.stride + 0] : 0.f;
+                    cutter.corner[k][1] = has ? uvs.data[i * uvs.stride + 1] : 0.f;
+                }
+                if (!ok) continue;
+                cutter.tri = t;
+                const float whole[3][2] = {{0.f, 0.f}, {1.f, 0.f}, {0.f, 1.f}};
+                cutter.cut(whole, 0);
+            }
+            if (depth == 0 || (t == triCount && e.pieces.size() <= budget)) break;
+        }
+        return &e.pieces;
+    }
+
+    void EmitterPieceCache::endWalk() {
+        for (auto it = entries_.begin(); it != entries_.end();) {
+            if (it->second.map.expired() || walk_ - it->second.walk >= kKeptWalks) it = entries_.erase(it);
+            else ++it;
+        }
+        walkTexels_.clear();
+        ++walk_;
+    }
+
+    bool EmitterPieceCache::stale() const {
+        for (const auto& [key, e] : entries_) {
+            if (e.walk + 1 != walk_) continue;// not one of the last walk's
+            const auto map = e.map.lock();
+            if (!map || map->version() != e.mapVersion) return true;
+        }
+        return false;
+    }
+
+}// namespace threepp::vulkan

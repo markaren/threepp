@@ -35,10 +35,16 @@
 //                 coverage mode reads them only when L ≤ kEmissiveCoverMaxLights):
 //                   v0.xyz centre, v0.w bounding radius
 //                   v1.xyz Σ area·n̂ (world; ≈ 0 for a closed shell), v1.w CDF start
-//                   v2.x triBegin, v2.y triCount (float-ints), v2.z area, v2.w power
+//                   v2.x triBegin, v2.y triCount (float-ints; negative: never a
+//                   point proxy), v2.z area, v2.w power
 //                   emission.rgb Le, emission.w gate = max(Le)·area
 //   then          N floats, each triangle's v1.w again, zero padded to a whole
 //                 record (the packed CDF, read through EM_CDF)
+//   then          only when an emissive map lights some record (header v0.w is its
+//                 float index, else 0): eight floats a triangle, its corners' uv
+//                 and its entry (-1: no map), read by the path tracer's NEE. Under
+//                 a map a record is a triangle or a piece of one, and its emission
+//                 the mean of the texels there (host: EmitterTexture.hpp).
 // Needs, from the including shader: EmTri emissiveTris[], pc.emissiveCount,
 // pc.emissiveTotalPower. EM_CDF_FIRST and EM_CDF are optional (below). Callers
 // check pc.emissiveCount > 0 before planning.
@@ -48,7 +54,6 @@
 // proxy's closed-shell term is A/4 (exact for a sphere, ~20 % off for a cylinder, up
 // to 50 % off face-on for a box), so a coarse box-like emitter keeps its area strata
 // instead: a lone 12-tri emissive cube renders bit-identically to the global pick.
-#define kEmProxyMinTris 32u
 // A light's share of the spare strata, extra * power / areaPower, is an integer
 // for a lone area light (extra * P / P) and for lights of equal power (extra / k),
 // and the float quotient is that integer or one ulp under it depending on the
@@ -156,7 +161,7 @@ EmPlan emPlanBuild(vec3 P, int EM) {
         const EmTri r = emissiveTris[pc.emissiveCount + 1u + l];
         pw[l] = r.v2.w;
         const float d = length(r.v0.xyz - P);
-        const bool proxy = (r.v0.w <= kEmProxyMaxRatio * d) && (uint(r.v2.y + 0.5) >= kEmProxyMinTris);
+        const bool proxy = (r.v0.w <= kEmProxyMaxRatio * d) && (int(r.v2.y) >= kEmProxyMinTris);
         if (proxy) pl.proxyBits |= (1u << l); else areaPow += r.v2.w;
         pl.n[l] = 1u;// every light gets at least one
     }
@@ -244,7 +249,7 @@ bool emPlanSample(in EmPlan pl, int s, vec3 P, bool twoSided, vec3 shift, out Em
             es.gw = min(aProj / d2, kEmMaxSampleSolidAngle); es.w = 1.0;
             return true;
         }
-        const uint triBegin = uint(r.v2.x + 0.5), triCount = uint(r.v2.y + 0.5);
+        const uint triBegin = uint(r.v2.x + 0.5), triCount = uint(abs(r.v2.y) + 0.5);
         if (triCount == 0u || r.v2.w <= 0.0) return false;
         lo = triBegin; hi = triBegin + triCount - 1u;
         xi = r.v1.w + (float(s - base) + shift.x) / float(pl.n[l]) * r.v2.w;
