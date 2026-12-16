@@ -395,6 +395,10 @@ namespace threepp::vulkan {
             // This dispatch feeds DLSS Ray Reconstruction: the shade's
             // kRayRecon permutation (constant_id 5), raw channels and guides.
             bool rayRecon = false;
+            // A lighting view other than Final is shown (setLightingView):
+            // flags bit 4. Its filter reads every pixel's diffuse irradiance,
+            // so the shade skips none of it.
+            bool lightingViewShown = false;
             // The shade's kGiHalf permutation (constant_id 13),
             // which shares out the rays gi_gather.comp traced this frame
             // (recordGiGather, before this dispatch) instead of gathering per

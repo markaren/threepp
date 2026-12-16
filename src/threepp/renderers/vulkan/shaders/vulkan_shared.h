@@ -545,7 +545,7 @@ vec3 terrainFarTint(vec3 tint[4], float start, float invRange, vec4 w4, float di
 //     1  RT env-visibility (AO/GI)
 //     2  denoise
 //     3  ReSTIR DI
-//     4  free
+//     4  a lighting view other than Final is shown (setLightingView)
 //   5-6  G-buffer MSAA code (0 = 1x, 1 = 2x, 2 = 4x)
 //     7  dispatch B runs this frame
 //     8  froxel LUT valid this frame

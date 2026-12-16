@@ -444,6 +444,7 @@ namespace threepp {
         // kRayRecon permutation stores raw channels and the guides, and the
         // filters below only recombine.
         shadeParams.rayRecon = rrShadeActive();
+        shadeParams.lightingViewShown = !view().secondary && lightingView_ != 0u;
         // Without it, the diffuse GI gather at half res, its own pass and timer,
         // ahead of the shade that shares its rays out. With AO off, or the denoiser
         // (until the shade's other kernel is there), the shade asks for none.

@@ -1809,6 +1809,7 @@ namespace threepp::vulkan {
         push.height             = p.height;
         push.flags = (p.shadows ? 1u : 0u) | (p.ao ? 2u : 0u) | (p.denoise ? 4u : 0u)
                    | (p.restirDI ? 8u : 0u) | msaaFlags
+                   | (p.lightingViewShown ? 16u : 0u) // bit 4: a lighting view is shown
                    | (p.shadeBActive ? 128u : 0u)
                    | (p.froxelsActive ? 256u : 0u)  // froxel LUT valid this frame
                    | (p.bgIsSolidColor ? 1024u : 0u) // solid bg: sky store NOT pre-exposed
