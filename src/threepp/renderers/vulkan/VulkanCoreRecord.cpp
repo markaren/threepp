@@ -1986,8 +1986,16 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     din.hitDistance    = {gb[f].rrHitDist.image, gb[f].rrHitDist.view, VK_FORMAT_R16_SFLOAT};
                     std::copy(prepOut().dlssWorldToView.begin(), prepOut().dlssWorldToView.end(), din.worldToView);
                     std::copy(prepOut().dlssViewToClip.begin(), prepOut().dlssViewToClip.end(), din.viewToClip);
+                    // RR reads its output again on a later frame, so it gets a
+                    // pair of images nothing else writes, and rr.settle below
+                    // makes from them the picture the rest of the frame reads.
+                    view().taa_->ensureSettle();
+                    din.outputImage = view().taa_->rrOutputImage(writeSlot);
+                    din.outputView  = view().taa_->rrOutputView(writeSlot);
                 }
                 viewDlssReset = false;
+                const auto upscaled = dlssRr ? g.importImage("taa.rrOutput", din.outputImage, kColor, 1, kGeneral)
+                                             : history;
 
                 auto pass = g.addPass("dlss", [this, din, f, viewDlss](VkCommandBuffer c) mutable {
                     din.cmd = c;
@@ -1995,7 +2003,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     viewDlss->recordDispatch(din);
                     gpuTimings_->end(c, TP_TAA, f);
                 });
-                declareUpscaler(pass, history);
+                declareUpscaler(pass, upscaled);
                 if (dlssRr) {
                     // Borrowed from GENERAL and handed back with UNDEFINED as the
                     // old layout, like the colour (declareUpscaler): to the
@@ -2006,6 +2014,33 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                             .use(g.importImage("rr.specularAlbedo", gb[f].rrSpecularAlbedo.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.normalRough", gb[f].rrNormalRough.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.hitDist", gb[f].rrHitDist.image, kColor, 1, kGeneral), discard);
+
+                    // RR keeps changing its result on a surface that does not
+                    // move, so those pixels are averaged over frames here
+                    // (rr_settle.comp), ahead of the lens, the bloom and the
+                    // tone map.
+                    vulkan::TaaResolve::SettleInputs settle{};
+                    settle.raw          = din.outputView;
+                    settle.resolved     = view().taa_->historyView(writeSlot);
+                    settle.motion       = gb[f].motion.view;
+                    settle.ids          = gb[f].ids.view;
+                    settle.outWidth     = region().swapExt.width;
+                    settle.outHeight    = region().swapExt.height;
+                    settle.renderWidth  = region().renderExt.width;
+                    settle.renderHeight = region().renderExt.height;
+                    // 0.05 of display white, in the scene's (pre-exposed) units.
+                    settle.floorLum     = 0.05f * preExp / std::max(currentExposure(), 1e-3f);
+                    settle.cut          = din.reset;
+                    vulkan::TaaResolve* taa = view().taa_.get();
+                    auto average = g.addPass("rr.settle", [taa, settle, f, serial = frameSerial_](VkCommandBuffer c) {
+                        taa->recordSettle(c, f, serial, settle);
+                    });
+                    average.use(upscaled, rg::storageRead())
+                            .use(history, rg::storageWrite())
+                            .use(g.importImage("taa.settled", view().taa_->settleImage(), kColor, 1, kGeneral),
+                                 rg::storageReadWrite())
+                            .use(motion, rg::sampled(kShaderRO))
+                            .use(ids, rg::sampled(kShaderRO));
                 }
                 // The lens on the resolved picture (see dofOn above), before
                 // the bloom is built from it. The upscaler hands the depth back

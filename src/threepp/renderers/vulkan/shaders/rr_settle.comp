@@ -1,0 +1,94 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+
+// Still-pixel average after DLSS Ray Reconstruction.
+//
+// RR's output keeps changing from frame to frame on flat, bounce-lit surfaces
+// even when nothing moves: about a display level a pixel on a wall lit by one
+// indirect ray a pixel (research_scenes' kitchen, 2026-12-16: 46 % of the wall's
+// pixels changed every frame). It reads as a picture that never settles.
+//
+// RR writes into a pair of images of its own; this pass makes from them the
+// picture the lens blur, the bloom and the tone map read. A pixel that does not
+// move is averaged over its last kFrames frames, in linear HDR. The average is
+// given up where it would be wrong:
+//   * the pixel moves (any motion in the 3x3 render texels around it);
+//   * its surface changes without moving (water, soft bodies, animated
+//     textures, splats: the G-buffer's flags);
+//   * the new value is further from the average than the noise reaches: from
+//     kLo of the pixel's level on the average follows, by kHi it has restarted.
+//     A light or a shadow that changes therefore trails by no more than that.
+//
+// RR's image is only read here, and nothing else may write it either: RR reads
+// it again on a later frame. Written back in place, the average fed its own
+// history, and a moving camera's picture was no longer RR's.
+
+#include "instance_flags.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform readonly image2D rrOut;// RR's output
+// 32-bit: stored in 16, each frame's rounding (towards zero on this hardware) added
+// up over the average's length, and a still picture came out half a level darker.
+layout(set = 0, binding = 1, rgba32f) uniform image2D settled;       // rgb: the average, a: the frames in it
+layout(set = 0, binding = 2) uniform sampler2D  gbufMotion;          // NDC delta, render extent
+layout(set = 0, binding = 3) uniform usampler2D gbufIds;             // rgba32ui, .z = flags
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D resolved;// what the rest of the frame reads
+
+layout(push_constant) uniform Pc {
+    uvec2 outSize;
+    uvec2 renderSize;
+    float floorLum;// added to the level a difference is measured against (scene units)
+    uint  restart; // 1: there is no history to keep
+} pc;
+
+const float kFrames  = 64.0;
+const float kStillPx = 0.01; // motion under this, in render pixels, is none
+const float kLo      = 0.03; // relative difference the noise stays under
+const float kHi      = 0.15;
+
+bool usable(vec3 c) { return !any(isnan(c)) && !any(isinf(c)); }
+
+void main() {
+    const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(pc.outSize.x) || px.y >= int(pc.outSize.y)) return;
+
+    const vec4 cur = imageLoad(rrOut, px);
+    if (!usable(cur.rgb)) {// passed on untouched; the average starts over
+        imageStore(settled, px, vec4(0.0));
+        imageStore(resolved, px, cur);
+        return;
+    }
+
+    // Still: no motion and no animated surface in the 3x3 render texels here (a
+    // neighbour's motion covers the silhouette the upscaler softens).
+    const ivec2 size  = ivec2(pc.renderSize);
+    const ivec2 at    = ivec2((vec2(px) + 0.5) * vec2(pc.renderSize) / vec2(pc.outSize));
+    bool        still = pc.restart == 0u;
+    for (int y = -1; still && y <= 1; ++y) {
+        for (int x = -1; still && x <= 1; ++x) {
+            const ivec2 q     = clamp(at + ivec2(x, y), ivec2(0), size - 1);
+            const vec2  m     = texelFetch(gbufMotion, q, 0).xy * 0.5 * vec2(pc.renderSize);
+            const uint  flags = texelFetch(gbufIds, q, 0).z;
+            still = max(abs(m.x), abs(m.y)) < kStillPx
+                    && ifShadingReactivity(flags) == 0.0 && (flags & kInstFlagWater) == 0u;
+        }
+    }
+
+    float n   = 1.0;
+    vec3  res = cur.rgb;
+    if (still) {
+        const vec4 h = imageLoad(settled, px);
+        if (h.a > 0.0 && usable(h.rgb)) {
+            const vec3  kLum = vec3(0.2126, 0.7152, 0.0722);
+            const vec3  diff = abs(cur.rgb - h.rgb);
+            const float d    = max(diff.r, max(diff.g, diff.b))
+                            / (max(dot(cur.rgb, kLum), dot(h.rgb, kLum)) + pc.floorLum);
+            const float gone = smoothstep(kLo, kHi, d);
+            n   = min(h.a * (1.0 - gone) + 1.0, kFrames);
+            res = mix(h.rgb, cur.rgb, max(1.0 / n, gone));
+        }
+    }
+    imageStore(settled, px, vec4(res, n));
+    imageStore(resolved, px, vec4(res, cur.a));
+}
