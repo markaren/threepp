@@ -7,11 +7,32 @@
 #include "threepp/renderers/vulkan/shaders/rcas.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/motion_tilemax.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/motion_blur.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/rr_settle.comp.spv.h"
 
 #include <array>
 #include <cstring>
 
 namespace threepp::vulkan {
+
+    namespace {
+
+        // rr_settle.comp's push constants.
+        struct SettlePush {
+            std::array<float, 16> skyReproj;
+            uint32_t              outSize[2];
+            uint32_t              renderSize[2];
+            float                 floorLum;
+            uint32_t              restart;
+        };
+        static_assert(sizeof(SettlePush) == 88);
+
+        // rr_settle.comp's bindings, in order.
+        constexpr VkDescriptorType kSettleTypes[6] = {
+                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
+
+    }// namespace
 
     TaaResolve::TaaResolve(VulkanContext& ctx,
                            VkCommandPool cmdPool,
@@ -39,6 +60,9 @@ namespace threepp::vulkan {
         if (mblurPipe_)         vkDestroyPipeline(d, mblurPipe_, nullptr);
         if (mblurPipeLayout_)   vkDestroyPipelineLayout(d, mblurPipeLayout_, nullptr);
         if (mblurDsLayout_)     vkDestroyDescriptorSetLayout(d, mblurDsLayout_, nullptr);
+        if (settlePipe_)        vkDestroyPipeline(d, settlePipe_, nullptr);
+        if (settlePipeLayout_)  vkDestroyPipelineLayout(d, settlePipeLayout_, nullptr);
+        if (settleDsLayout_)    vkDestroyDescriptorSetLayout(d, settleDsLayout_, nullptr);
         if (descPool_)       vkDestroyDescriptorPool(d, descPool_, nullptr);
         if (sampler_)        vkDestroySampler(d, sampler_, nullptr);
         destroyImages();
@@ -50,8 +74,11 @@ namespace threepp::vulkan {
         for (auto& img : historyImagesPP_) destroyImage2D(ctx_.allocator(), d, img);
         for (auto& img : tileMax_)         destroyImage2D(ctx_.allocator(), d, img);
         for (auto& img : mblurOut_)        destroyImage2D(ctx_.allocator(), d, img);
+        for (auto& img : rrOut_)           destroyImage2D(ctx_.allocator(), d, img);
+        for (auto& img : settled_)         destroyImage2D(ctx_.allocator(), d, img);
         historyValid_ = false;
         historyInvalidResolves_ = 2;
+        settledValid_ = false;
     }
 
     Image2D TaaResolve::createStorageSampledImage(uint32_t w, uint32_t h,
@@ -243,7 +270,7 @@ namespace threepp::vulkan {
                              sizeof(kTaaResolveCompSpv), "taa");
 
         // ── RCAS sharpen pipeline: sampled resolved @0, storage swapchain @1;
-        //    16-byte PC (width, height, amount, pad). ──────────────────────
+        //    20-byte PC (width, height, amount, dstOffset, denoised). ──────────
         {
             VkDescriptorSetLayoutBinding rb[2]{};
             rb[0].binding = 0;
@@ -264,7 +291,7 @@ namespace threepp::vulkan {
             VkPushConstantRange rpc{};
             rpc.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
             rpc.offset     = 0;
-            rpc.size       = 16;
+            rpc.size       = 20;
             VkPipelineLayoutCreateInfo rplci{};
             rplci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
             rplci.setLayoutCount         = 1;
@@ -334,6 +361,42 @@ namespace threepp::vulkan {
             queueComputePipeline(ctx_, mblurPipe_, mblurPipeLayout_,
                                  kMotionBlurCompSpv, sizeof(kMotionBlurCompSpv), "mblur");
         }
+
+        // ── Temporal average after Ray Reconstruction: storage @0 (RR's
+        //    output), @1 (the average) and @4 (the history slot), samplers @2
+        //    (motion), @3 (ids) and @5 (last frame's average); push constants
+        //    SettlePush. ────────────────────────────────────────────────────
+        {
+            VkDescriptorSetLayoutBinding sb[6]{};
+            for (int i = 0; i < 6; ++i) {
+                sb[i].binding         = static_cast<uint32_t>(i);
+                sb[i].descriptorType  = kSettleTypes[i];
+                sb[i].descriptorCount = 1;
+                sb[i].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+            }
+            VkDescriptorSetLayoutCreateInfo sdlci{};
+            sdlci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+            sdlci.bindingCount = 6;
+            sdlci.pBindings    = sb;
+            check(vkCreateDescriptorSetLayout(ctx_.device(), &sdlci, nullptr, &settleDsLayout_),
+                  "vkCreateDescriptorSetLayout(rr.settle)");
+
+            VkPushConstantRange spc{};
+            spc.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            spc.offset     = 0;
+            spc.size       = sizeof(SettlePush);
+            VkPipelineLayoutCreateInfo splci{};
+            splci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            splci.setLayoutCount         = 1;
+            splci.pSetLayouts            = &settleDsLayout_;
+            splci.pushConstantRangeCount = 1;
+            splci.pPushConstantRanges    = &spc;
+            check(vkCreatePipelineLayout(ctx_.device(), &splci, nullptr, &settlePipeLayout_),
+                  "vkCreatePipelineLayout(rr.settle)");
+
+            queueComputePipeline(ctx_, settlePipe_, settlePipeLayout_, kRrSettleCompSpv,
+                                 sizeof(kRrSettleCompSpv), "rr.settle");
+        }
     }
 
     void TaaResolve::createDescriptorPool() {
@@ -342,16 +405,16 @@ namespace threepp::vulkan {
         // Main resolve set: 6 sampled + 2 storage. RCAS set: 1 sampled + 1
         // storage (× 2 families: history-slot RCAS + FSR/DLSS postFinalize
         // RCAS). Motion blur: tilemax (1+1) + mblur→out (3+1) per frame,
-        // mblur→swap (3+1) + rcas-from-mblur (1+1) per frame×image. All
-        // families share this pool.
+        // mblur→swap (3+1) + rcas-from-mblur (1+1) per frame×image. The RR
+        // temporal average: (3+3) per frame. All families share this pool.
         sizes[0].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        sizes[0].descriptorCount = totalSets * (6 + 1 + 3 + 1 + 1) + framesInFlight_ * (1 + 3);
+        sizes[0].descriptorCount = totalSets * (6 + 1 + 3 + 1 + 1) + framesInFlight_ * (1 + 3 + 3);
         sizes[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        sizes[1].descriptorCount = totalSets * (2 + 1 + 1 + 1 + 1) + framesInFlight_ * (1 + 1);
+        sizes[1].descriptorCount = totalSets * (2 + 1 + 1 + 1 + 1) + framesInFlight_ * (1 + 1 + 3);
 
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        dpci.maxSets       = totalSets * 5 + framesInFlight_ * 2;// main + rcas + mblurSwap + rcasMb + postFinalizeRcas + tilemax + mblurOut
+        dpci.maxSets       = totalSets * 5 + framesInFlight_ * 3;// main + rcas + mblurSwap + rcasMb + postFinalizeRcas + tilemax + mblurOut + rr.settle
         dpci.poolSizeCount = 2;
         dpci.pPoolSizes    = sizes;
         check(vkCreateDescriptorPool(ctx_.device(), &dpci, nullptr, &descPool_),
@@ -375,9 +438,63 @@ namespace threepp::vulkan {
         allocSets(mblurDsLayout_, framesInFlight_, mblurOutSets_,  "vkAllocateDescriptorSets(mblur.out)");
         allocSets(rcasDsLayout_,  totalSets,       rcasMbSets_,    "vkAllocateDescriptorSets(rcas.mblur)");
         allocSets(rcasDsLayout_,  totalSets,       postFinalizeRcasSets_, "vkAllocateDescriptorSets(rcas.postFinalize)");
+        allocSets(settleDsLayout_, framesInFlight_, settleSets_,   "vkAllocateDescriptorSets(rr.settle)");
+    }
+
+    TaaResolve::SettleHistory TaaResolve::advanceSettle(uint64_t serial) {
+        if (settled_[0].image == VK_NULL_HANDLE) {
+            const Image2D& history = historyImagesPP_[0];
+            for (auto& img : rrOut_)
+                img = createStorageSampledImage(history.width, history.height,
+                                                history.format, "vmaCreateImage(taa.rrOutput)");
+            for (auto& img : settled_)
+                img = createStorageSampledImage(history.width, history.height,
+                                                history.format, "vmaCreateImage(taa.settled)");
+            settledValid_ = false;
+        }
+        const bool restart = !settledValid_ || serial != settledSerial_ + 1;
+        settledValid_      = true;
+        settledSerial_     = serial;
+        settledIndex_ ^= 1u;
+        const Image2D& write = settled_[settledIndex_];
+        const Image2D& read  = settled_[settledIndex_ ^ 1u];
+        return {read.image, write.image, read.view, write.view, restart};
+    }
+
+    void TaaResolve::recordSettle(VkCommandBuffer cb, uint32_t frame, const SettleInputs& in) {
+        // This frame's set only: its last use has completed.
+        const VkDescriptorImageInfo info[6] = {
+                {VK_NULL_HANDLE, in.raw, VK_IMAGE_LAYOUT_GENERAL},
+                {VK_NULL_HANDLE, in.historyOut, VK_IMAGE_LAYOUT_GENERAL},
+                {gbufSampler_, in.motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {gbufSampler_, in.ids, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {VK_NULL_HANDLE, in.resolved, VK_IMAGE_LAYOUT_GENERAL},
+                {sampler_, in.history, VK_IMAGE_LAYOUT_GENERAL}};// linear: read between texels
+        VkWriteDescriptorSet writes[6]{};
+        for (uint32_t i = 0; i < 6; ++i) {
+            writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet          = settleSets_[frame];
+            writes[i].dstBinding      = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType  = kSettleTypes[i];
+            writes[i].pImageInfo      = &info[i];
+        }
+        vkUpdateDescriptorSets(ctx_.device(), 6, writes, 0, nullptr);
+
+        const SettlePush pc{in.skyReproj,
+                            {in.outWidth, in.outHeight},
+                            {in.renderWidth, in.renderHeight},
+                            in.floorLum,
+                            in.restart ? 1u : 0u};
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, settlePipe_);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, settlePipeLayout_, 0, 1,
+                                &settleSets_[frame], 0, nullptr);
+        vkCmdPushConstants(cb, settlePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cb, (in.outWidth + 7u) / 8u, (in.outHeight + 7u) / 8u, 1);
     }
 
     void TaaResolve::rewriteDescriptors(const DescriptorWriteInputs& inputs) {
+        gbufSampler_ = inputs.gbufSampler;// recordSettle writes its sets itself
         for (uint32_t f = 0; f < framesInFlight_; ++f) {
             for (uint32_t i = 0; i < imageCount_; ++i) {
                 const uint32_t idx = f * imageCount_ + i;
@@ -744,7 +861,7 @@ namespace threepp::vulkan {
                                     0, nullptr);
             uint32_t amountBits;
             std::memcpy(&amountBits, &sharpenAmount, sizeof(amountBits));
-            const uint32_t rpc[4] = {outWidth, outHeight, amountBits, packedDst};
+            const uint32_t rpc[5] = {outWidth, outHeight, amountBits, packedDst, 0u};
             vkCmdPushConstants(cb, rcasPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
                                0, sizeof(rpc), rpc);
             vkCmdDispatch(cb, gx, gy, 1);
@@ -828,7 +945,7 @@ namespace threepp::vulkan {
 
     void TaaResolve::recordPostFinalize(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex,
                                         uint32_t width, uint32_t height,
-                                        bool sharpen, float sharpenAmount) {
+                                        bool sharpen, float sharpenAmount, bool denoised) {
         const uint32_t descIdx = frame * imageCount_ + imageIndex;
         if (sharpen) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rcasPipe_);
@@ -837,7 +954,7 @@ namespace threepp::vulkan {
                                     &postFinalizeRcasSets_[descIdx], 0, nullptr);
             uint32_t amountBits;
             std::memcpy(&amountBits, &sharpenAmount, sizeof(amountBits));
-            const uint32_t rpc[4] = {width, height, amountBits, 0u};
+            const uint32_t rpc[5] = {width, height, amountBits, 0u, denoised ? 1u : 0u};
             vkCmdPushConstants(cb, rcasPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
                                0, sizeof(rpc), rpc);
             vkCmdDispatch(cb, (width + 7u) / 8u, (height + 7u) / 8u, 1);

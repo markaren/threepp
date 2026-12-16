@@ -1823,7 +1823,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             // Tonemap at DISPLAY res, reading the upscaler output (history slot
             // via PostComposite's HDR-mode binding 6), ADDING bloom, into
             // hdrOut_; then hdrOut_ → swapchain (display-referred RCAS or copy).
-            const auto addHdrPostAndFinalize = [&](rg::ImageHandle history) {
+            const auto addHdrPostAndFinalize = [&](rg::ImageHandle history, bool denoised = false) {
                 const auto hdrOut = g.importImage("post.hdrOut", view().post_->hdrOutImage(f), kColor, 1, kGeneral);
                 // ── The billboard HDR layer, into the scene before the tone map.
                 // Consequence: the display sharpening (RCAS) in "finalize" below
@@ -1870,10 +1870,10 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 view().post_->declare(g, post);
 
                 const bool sharpen = sharpenStrength_ > 0.0f;
-                auto fin = g.addPass("finalize", [this, f, imageIndex, sharpen](VkCommandBuffer c) {
+                auto fin = g.addPass("finalize", [this, f, imageIndex, sharpen, denoised](VkCommandBuffer c) {
                     view().taa_->recordPostFinalize(c, f, imageIndex,
                                                     region().swapExt.width, region().swapExt.height,
-                                                    sharpen, sharpenStrength_);
+                                                    sharpen, sharpenStrength_, denoised);
                 });
                 if (sharpen) {
                     fin.use(hdrOut, rg::sampled(kGeneral)).use(swap, rg::storageWrite());
@@ -1974,6 +1974,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 // shade wrote (its kRayRecon permutation, the same
                 // rrShadeActive verdict) and the camera matrices.
                 const bool dlssRr = rrShadeActive();
+                vulkan::TaaResolve::SettleHistory settleHistory{};
                 if (dlssRr) {
                     din.rayReconstruction = true;
                     din.diffuseAlbedo  = {gb[f].rrDiffuseAlbedo.image, gb[f].rrDiffuseAlbedo.view, VK_FORMAT_R8G8B8A8_UNORM};
@@ -1982,8 +1983,16 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     din.hitDistance    = {gb[f].rrHitDist.image, gb[f].rrHitDist.view, VK_FORMAT_R16_SFLOAT};
                     std::copy(prepOut().dlssWorldToView.begin(), prepOut().dlssWorldToView.end(), din.worldToView);
                     std::copy(prepOut().dlssViewToClip.begin(), prepOut().dlssViewToClip.end(), din.viewToClip);
+                    // RR reads its output again on a later frame, so it gets a
+                    // pair of images nothing else writes, and rr.settle below
+                    // makes from them the picture the rest of the frame reads.
+                    settleHistory = view().taa_->advanceSettle(frameSerial_);
+                    din.outputImage = view().taa_->rrOutputImage(writeSlot);
+                    din.outputView  = view().taa_->rrOutputView(writeSlot);
                 }
                 viewDlssReset = false;
+                const auto upscaled = dlssRr ? g.importImage("taa.rrOutput", din.outputImage, kColor, 1, kGeneral)
+                                             : history;
 
                 auto pass = g.addPass("dlss", [this, din, f, viewDlss](VkCommandBuffer c) mutable {
                     din.cmd = c;
@@ -1991,7 +2000,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     viewDlss->recordDispatch(din);
                     gpuTimings_->end(c, TP_TAA, f);
                 });
-                declareUpscaler(pass, history);
+                declareUpscaler(pass, upscaled);
                 if (dlssRr) {
                     // Borrowed from GENERAL and handed back with UNDEFINED as the
                     // old layout, like the colour (declareUpscaler): to the
@@ -2002,6 +2011,38 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                             .use(g.importImage("rr.specularAlbedo", gb[f].rrSpecularAlbedo.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.normalRough", gb[f].rrNormalRough.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.hitDist", gb[f].rrHitDist.image, kColor, 1, kGeneral), discard);
+
+                    // RR keeps changing its result from frame to frame, so it
+                    // is averaged over frames along the motion vectors here
+                    // (rr_settle.comp), ahead of the lens, the bloom and the
+                    // tone map.
+                    vulkan::TaaResolve::SettleInputs settle{};
+                    settle.raw          = din.outputView;
+                    settle.resolved     = view().taa_->historyView(writeSlot);
+                    settle.motion       = gb[f].motion.view;
+                    settle.ids          = gb[f].ids.view;
+                    settle.history      = settleHistory.readView;
+                    settle.historyOut   = settleHistory.writeView;
+                    settle.outWidth     = region().swapExt.width;
+                    settle.outHeight    = region().swapExt.height;
+                    settle.renderWidth  = region().renderExt.width;
+                    settle.renderHeight = region().renderExt.height;
+                    // 0.05 of display white, in the scene's (pre-exposed) units.
+                    settle.floorLum     = 0.05f * preExp / std::max(currentExposure(), 1e-3f);
+                    settle.skyReproj    = view().taaSkyReproj_;
+                    settle.restart      = din.reset || settleHistory.restart;
+                    vulkan::TaaResolve* taa = view().taa_.get();
+                    auto average = g.addPass("rr.settle", [taa, settle, f](VkCommandBuffer c) {
+                        taa->recordSettle(c, f, settle);
+                    });
+                    average.use(upscaled, rg::storageRead())
+                            .use(history, rg::storageWrite())
+                            .use(g.importImage("taa.settledPrev", settleHistory.read, kColor, 1, kGeneral),
+                                 rg::sampled(kGeneral))
+                            .use(g.importImage("taa.settled", settleHistory.write, kColor, 1, kGeneral),
+                                 rg::storageWrite())
+                            .use(motion, rg::sampled(kShaderRO))
+                            .use(ids, rg::sampled(kShaderRO));
                 }
                 // The lens on the resolved picture (see dofOn above), before
                 // the bloom is built from it. The upscaler hands the depth back
@@ -2010,7 +2051,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     addDof(*dofUpscaled_, history, region().swapExt, /*unjittered=*/true, "dof.upscaled");
                 }
                 addUpscaledBloom(history);
-                addHdrPostAndFinalize(history);
+                addHdrPostAndFinalize(history, dlssRr);
             }
 #endif
 #if defined(THREEPP_WITH_FSR)

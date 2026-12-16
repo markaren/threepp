@@ -7,14 +7,25 @@
 // detail — the standard pairing for any TAA/upscaler.
 //
 // CAS (not naive unsharp): a low-pass-subtraction whose weight ADAPTS to the
-// local 3×3 contrast and headroom — it sharpens edges/detail strongly while
-// backing off near black/white (no clipping) and on flat areas (no noise
-// amplification), with far less ringing than a fixed unsharp. Operates on the
-// LDR sRGB resolve, the perceptually correct space for sharpening.
+// local 3×3 headroom — it backs off near black/white (no clipping), with far
+// less ringing than a fixed unsharp. The weight is the headroom's, not the
+// contrast's: on a flat mid-tone area it is at its largest, so faint pixel-scale
+// noise there is lifted like detail (see the denoised picture below). Operates
+// on the LDR sRGB resolve, the perceptually correct space for sharpening.
 //
 // (Replaces an earlier min/max-clamped unsharp that clamped the center back
 //  to itself at every local extremum — i.e. exactly at the edges it was meant
 //  to sharpen — making it a near no-op on smooth content.)
+//
+// RAY RECONSTRUCTION'S PICTURE (pc.denoised). On a flat, bounce-lit surface its
+// output keeps a residual of about a display level at pixel scale, a weave of
+// period 2 px (the one-ray indirect term it denoises is that noisy). The kernel
+// passes a signal at the Nyquist rate up to 2.5 times stronger (4 times on a
+// checker), so this pass more than doubled the weave and the shimmer. Where the
+// whole 3x3 spans under kQuiet display levels the lobe is off and the pixel
+// stays as RR made it; from kLoud up it is as before. Edges, lines, text and
+// glints carry many times that; a texture of 4 to 8 levels keeps part of its
+// lift. SVGF's and the TAA's pictures are not RR's and take the pass as it was.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -26,7 +37,13 @@ layout(push_constant) uniform Pc {
     uint  height;
     float amount;// sharpness 0..1 (slider); 0 should not dispatch this pass
     uint  dstOffset;// split-screen: packed swapchain write offset (dstX | dstY<<16)
+    uint  denoised;// 1: the picture is DLSS Ray Reconstruction's (see above)
 } pc;
+
+// The 3x3's range (widest channel), in display levels of the 8-bit picture:
+// under kQuiet the lobe is off, from kLoud up it is on (pc.denoised only).
+const float kQuiet = 4.0 / 255.0;
+const float kLoud  = 8.0 / 255.0;
 
 vec3 fetch(ivec2 p) {
     return texelFetch(resolvedTex,
@@ -67,7 +84,13 @@ void main() {
     // (-1/8), 1 → strong (-1/5). CAS kernel: (e + w·(b+d+f+h)) / (1 + 4w).
     const float sharpness = clamp(pc.amount, 0.0, 1.0);
     const float peak = -1.0 / mix(8.0, 5.0, sharpness);
-    const vec3  w    = amp * peak;
+    vec3 w = amp * peak;
+    if (pc.denoised != 0u) {
+        const vec3  lo = min(min(min(min(a, b), min(c, d)), min(min(e, f), min(g, h))), i);
+        const vec3  hi = max(max(max(max(a, b), max(c, d)), max(max(e, f), max(g, h))), i);
+        const vec3  span = hi - lo;
+        w *= smoothstep(kQuiet, kLoud, max(max(span.x, span.y), span.z));
+    }
     vec3 res = (e + (b + d + f + h) * w) / (1.0 + 4.0 * w);
 
     imageStore(swapOut, px + ivec2(int(pc.dstOffset & 0xFFFFu), int(pc.dstOffset >> 16u)),

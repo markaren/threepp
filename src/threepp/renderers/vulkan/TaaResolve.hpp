@@ -188,7 +188,44 @@ namespace threepp::vulkan {
         void invalidateHistory() {
             historyValid_ = false;
             historyInvalidResolves_ = 2;
+            settledValid_ = false;
         }
+
+        // ── Temporal average after DLSS Ray Reconstruction (rr_settle.comp).
+        // RR writes into a pair of images of its own, slot for slot with the
+        // history: it reads its output again on a later frame, so nothing else
+        // may write it. recordSettle() makes the history slot the rest of the
+        // frame reads from `raw` (that output), averaged over frames along the
+        // motion vectors.
+        //
+        // advanceSettle() is called once a frame while the graph is declared:
+        // it makes the images if there are none (at the history slots' extent)
+        // and turns the pass's own history pair over. `serial` is the frame's:
+        // a gap since the last call, or an invalidateHistory(), sets `restart`.
+        struct SettleHistory {
+            VkImage     read = VK_NULL_HANDLE, write = VK_NULL_HANDLE;
+            VkImageView readView = VK_NULL_HANDLE, writeView = VK_NULL_HANDLE;
+            bool        restart = false;
+        };
+        SettleHistory advanceSettle(uint64_t serial);
+        [[nodiscard]] VkImage rrOutputImage(uint32_t slot) const { return rrOut_[slot].image; }
+        [[nodiscard]] VkImageView rrOutputView(uint32_t slot) const { return rrOut_[slot].view; }
+        // All views are in GENERAL but `motion` and `ids`, the G-buffer's,
+        // SHADER_READ_ONLY.
+        struct SettleInputs {
+            VkImageView raw        = VK_NULL_HANDLE;// rrOutputView of this frame's slot
+            VkImageView resolved   = VK_NULL_HANDLE;// historyView of the same
+            VkImageView motion     = VK_NULL_HANDLE;
+            VkImageView ids        = VK_NULL_HANDLE;
+            VkImageView history    = VK_NULL_HANDLE;// SettleHistory::readView
+            VkImageView historyOut = VK_NULL_HANDLE;// SettleHistory::writeView
+            uint32_t    outWidth = 0, outHeight = 0;
+            uint32_t    renderWidth = 0, renderHeight = 0;
+            float       floorLum = 0.f;// see rr_settle.comp
+            std::array<float, 16> skyReproj{};// prevVP * inverse(currVP), unjittered
+            bool        restart = false;
+        };
+        void recordSettle(VkCommandBuffer cb, uint32_t frame, const SettleInputs& in);
 
         // HDR-mode finalize: reads PostComposite's hdrOut_ (display-extent
         // bgra8 — PostComposite ran the tone map at display res but can't
@@ -198,10 +235,12 @@ namespace threepp::vulkan {
         // descriptor infrastructure — the same shape a downstream RCAS
         // already reads the (LDR-mode) history slot through. Call must be
         // preceded by rewritePostFinalizeDescriptors (after PostComposite's
-        // resizeHdrOutput) so hdrOutView is valid.
+        // resizeHdrOutput) so hdrOutView is valid. `denoised`: the picture is
+        // DLSS Ray Reconstruction's; the sharpen leaves its flat, faint pixel-scale
+        // contrast as it is (rcas.comp).
         void recordPostFinalize(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex,
                                 uint32_t width, uint32_t height,
-                                bool sharpen, float sharpenAmount);
+                                bool sharpen, float sharpenAmount, bool denoised = false);
 
         // Rewrite the descriptor sets recordPostFinalize uses. `hdrOutPerFrame`
         // / `hdrOutImagePerFrame` are PostComposite::hdrOutView / hdrOutImage
@@ -275,6 +314,19 @@ namespace threepp::vulkan {
         std::vector<VkDescriptorSet> postFinalizeRcasSets_;// [frame×image]: hdrOut → swapchain
         std::vector<VkImage> postFinalizeSrcImage_;// [framesInFlight]
         std::vector<VkImage> postFinalizeDstImage_;// [imageCount]
+
+        // Temporal average after Ray Reconstruction (recordSettle), made on
+        // first use, all rgba16f at the output extent.
+        std::array<Image2D, 2> rrOut_{};  // RR's output, slot for slot with the history
+        std::array<Image2D, 2> settled_{};// rgb: the average, a: frames in it; read one, write the other
+        uint32_t settledIndex_ = 0;       // the one written this frame
+        uint64_t settledSerial_ = 0;
+        bool settledValid_ = false;
+        VkDescriptorSetLayout settleDsLayout_   = VK_NULL_HANDLE;// storage@0,1,4 + samplers@2,3,5
+        VkPipelineLayout      settlePipeLayout_ = VK_NULL_HANDLE;
+        VkPipeline            settlePipe_       = VK_NULL_HANDLE;
+        std::vector<VkDescriptorSet> settleSets_;// [frame], written at each record
+        VkSampler gbufSampler_ = VK_NULL_HANDLE;// rewriteDescriptors' (not owned)
 
         bool historyValid_ = false;
         uint32_t historyInvalidResolves_ = 2;// forced-alpha resolves still owed

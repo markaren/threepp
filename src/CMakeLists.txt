@@ -1746,6 +1746,8 @@ if (THREEPP_WITH_VULKAN)
     # Post-TAA RCAS sharpen (FidelityFX-style) — restores detail the temporal
     # resolve softens. See vulkan/TaaResolve.cpp (folded into that pass).
     compile_vulkan_shader(threepp "${_vk_shaders}/rcas.comp" kRcasCompSpv)
+    # Still-pixel average after DLSS Ray Reconstruction, also vulkan/TaaResolve.cpp.
+    compile_vulkan_shader(threepp "${_vk_shaders}/rr_settle.comp" kRrSettleCompSpv)
     # Post-TAA motion blur (McGuire 2012 tile-max + reconstruction), also
     # folded into vulkan/TaaResolve.cpp. Opt-in via setMotionBlur.
     compile_vulkan_shader(threepp "${_vk_shaders}/motion_tilemax.comp" kMotionTilemaxCompSpv)
