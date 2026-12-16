@@ -198,10 +198,12 @@ namespace threepp::vulkan {
         // descriptor infrastructure — the same shape a downstream RCAS
         // already reads the (LDR-mode) history slot through. Call must be
         // preceded by rewritePostFinalizeDescriptors (after PostComposite's
-        // resizeHdrOutput) so hdrOutView is valid.
+        // resizeHdrOutput) so hdrOutView is valid. `denoised`: the picture is
+        // DLSS Ray Reconstruction's; the sharpen leaves its flat, faint pixel-scale
+        // contrast as it is (rcas.comp).
         void recordPostFinalize(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex,
                                 uint32_t width, uint32_t height,
-                                bool sharpen, float sharpenAmount);
+                                bool sharpen, float sharpenAmount, bool denoised = false);
 
         // Rewrite the descriptor sets recordPostFinalize uses. `hdrOutPerFrame`
         // / `hdrOutImagePerFrame` are PostComposite::hdrOutView / hdrOutImage

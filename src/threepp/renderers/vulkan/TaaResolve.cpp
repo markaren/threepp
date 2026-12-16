@@ -243,7 +243,7 @@ namespace threepp::vulkan {
                              sizeof(kTaaResolveCompSpv), "taa");
 
         // ── RCAS sharpen pipeline: sampled resolved @0, storage swapchain @1;
-        //    16-byte PC (width, height, amount, pad). ──────────────────────
+        //    20-byte PC (width, height, amount, dstOffset, denoised). ──────────
         {
             VkDescriptorSetLayoutBinding rb[2]{};
             rb[0].binding = 0;
@@ -264,7 +264,7 @@ namespace threepp::vulkan {
             VkPushConstantRange rpc{};
             rpc.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
             rpc.offset     = 0;
-            rpc.size       = 16;
+            rpc.size       = 20;
             VkPipelineLayoutCreateInfo rplci{};
             rplci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
             rplci.setLayoutCount         = 1;
@@ -744,7 +744,7 @@ namespace threepp::vulkan {
                                     0, nullptr);
             uint32_t amountBits;
             std::memcpy(&amountBits, &sharpenAmount, sizeof(amountBits));
-            const uint32_t rpc[4] = {outWidth, outHeight, amountBits, packedDst};
+            const uint32_t rpc[5] = {outWidth, outHeight, amountBits, packedDst, 0u};
             vkCmdPushConstants(cb, rcasPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
                                0, sizeof(rpc), rpc);
             vkCmdDispatch(cb, gx, gy, 1);
@@ -828,7 +828,7 @@ namespace threepp::vulkan {
 
     void TaaResolve::recordPostFinalize(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex,
                                         uint32_t width, uint32_t height,
-                                        bool sharpen, float sharpenAmount) {
+                                        bool sharpen, float sharpenAmount, bool denoised) {
         const uint32_t descIdx = frame * imageCount_ + imageIndex;
         if (sharpen) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rcasPipe_);
@@ -837,7 +837,7 @@ namespace threepp::vulkan {
                                     &postFinalizeRcasSets_[descIdx], 0, nullptr);
             uint32_t amountBits;
             std::memcpy(&amountBits, &sharpenAmount, sizeof(amountBits));
-            const uint32_t rpc[4] = {width, height, amountBits, 0u};
+            const uint32_t rpc[5] = {width, height, amountBits, 0u, denoised ? 1u : 0u};
             vkCmdPushConstants(cb, rcasPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
                                0, sizeof(rpc), rpc);
             vkCmdDispatch(cb, (width + 7u) / 8u, (height + 7u) / 8u, 1);

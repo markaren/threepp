@@ -1827,7 +1827,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             // Tonemap at DISPLAY res, reading the upscaler output (history slot
             // via PostComposite's HDR-mode binding 6), ADDING bloom, into
             // hdrOut_; then hdrOut_ → swapchain (display-referred RCAS or copy).
-            const auto addHdrPostAndFinalize = [&](rg::ImageHandle history) {
+            const auto addHdrPostAndFinalize = [&](rg::ImageHandle history, bool denoised = false) {
                 const auto hdrOut = g.importImage("post.hdrOut", view().post_->hdrOutImage(f), kColor, 1, kGeneral);
                 // ── The billboard HDR layer, into the scene before the tone map.
                 // Consequence: the display sharpening (RCAS) in "finalize" below
@@ -1874,10 +1874,10 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 view().post_->declare(g, post);
 
                 const bool sharpen = sharpenStrength_ > 0.0f;
-                auto fin = g.addPass("finalize", [this, f, imageIndex, sharpen](VkCommandBuffer c) {
+                auto fin = g.addPass("finalize", [this, f, imageIndex, sharpen, denoised](VkCommandBuffer c) {
                     view().taa_->recordPostFinalize(c, f, imageIndex,
                                                     region().swapExt.width, region().swapExt.height,
-                                                    sharpen, sharpenStrength_);
+                                                    sharpen, sharpenStrength_, denoised);
                 });
                 if (sharpen) {
                     fin.use(hdrOut, rg::sampled(kGeneral)).use(swap, rg::storageWrite());
@@ -2014,7 +2014,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     addDof(*dofUpscaled_, history, region().swapExt, /*unjittered=*/true, "dof.upscaled");
                 }
                 addUpscaledBloom(history);
-                addHdrPostAndFinalize(history);
+                addHdrPostAndFinalize(history, dlssRr);
             }
 #endif
 #if defined(THREEPP_WITH_FSR)
