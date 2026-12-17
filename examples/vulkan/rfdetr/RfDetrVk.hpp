@@ -68,6 +68,14 @@ namespace rfdetr {
         // every product in fp32, matching PyTorch's fp32 forward to ~1e-5.
         explicit RfDetrVk(threepp::VulkanRenderer& renderer,
                           RfDetrVariant variant = RfDetrVariant::Nano, bool tensorCores = true);
+        // The same on any Vulkan 1.3 device with a compute queue, for a program that has no
+        // VulkanRenderer (see vulkan_gl_interop for a device beside the OpenGL renderer).
+        // The device has to have the features the kernels use enabled: shaderInt64 not among
+        // them; for tensorCores, VK_KHR_cooperative_matrix with vulkanMemoryModel,
+        // shaderFloat16 and storageBuffer16BitAccess. Only this object may submit to `queue`
+        // while it works.
+        RfDetrVk(VkInstance instance, VkDevice device, VkPhysicalDevice physicalDevice, VkQueue queue,
+                 uint32_t queueFamily, RfDetrVariant variant = RfDetrVariant::Nano, bool tensorCores = true);
         ~RfDetrVk();
         RfDetrVk(const RfDetrVk&) = delete;
         RfDetrVk& operator=(const RfDetrVk&) = delete;
@@ -112,6 +120,10 @@ namespace rfdetr {
         // detections.
         std::vector<Detection> infer(const unsigned char* rgba, int width, int height,
                                      float scoreThresh = 0.5f);
+        // The same on an image that is in device memory already: a storage buffer of
+        // width x height RGBA8 pixels, top row first. Nothing is copied. The buffer's
+        // contents have to be complete before the call and left alone until it returns.
+        std::vector<Detection> infer(VkBuffer rgba, int width, int height, float scoreThresh = 0.5f);
         // infer()'s host postprocess on a forward pass's heads, for an image of
         // width x height pixels (the validator runs it on the reference input).
         [[nodiscard]] std::vector<Detection> postprocess(const ForwardOut& fw, int width, int height,
@@ -158,6 +170,8 @@ namespace rfdetr {
         VkTensor dimtBuf_;
         // The RGBA image infer() uploads; grows with the largest image seen.
         VkTensor rgbaInput_;
+        VkBuffer sharedInput_ = VK_NULL_HANDLE;// infer(VkBuffer)'s last image, and how many it has had
+        uint32_t sharedInputs_ = 0;
 
         std::unordered_map<std::string, VkTensor> weights_;
         // fp16 copies of the 2D weights for the tensor-core GEMMs (when VkInfer::coopMatF16()).

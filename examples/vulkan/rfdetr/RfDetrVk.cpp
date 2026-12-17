@@ -87,11 +87,15 @@ RfDetrConfig RfDetrConfig::forVariant(RfDetrVariant v) {
 }
 
 RfDetrVk::RfDetrVk(VulkanRenderer& r, RfDetrVariant variant, bool tensorCores)
-    : vk_(static_cast<VkInstance>(r.nativeInstance()),
-          static_cast<VkDevice>(r.nativeDevice()),
-          static_cast<VkPhysicalDevice>(r.nativePhysicalDevice()),
-          static_cast<VkQueue>(r.nativeGraphicsQueue()),
-          r.graphicsQueueFamily()),
+    : RfDetrVk(static_cast<VkInstance>(r.nativeInstance()),
+               static_cast<VkDevice>(r.nativeDevice()),
+               static_cast<VkPhysicalDevice>(r.nativePhysicalDevice()),
+               static_cast<VkQueue>(r.nativeGraphicsQueue()),
+               r.graphicsQueueFamily(), variant, tensorCores) {}
+
+RfDetrVk::RfDetrVk(VkInstance instance, VkDevice device, VkPhysicalDevice physicalDevice, VkQueue queue,
+                   uint32_t queueFamily, RfDetrVariant variant, bool tensorCores)
+    : vk_(instance, device, physicalDevice, queue, queueFamily),
       cfg_(RfDetrConfig::forVariant(variant)),
       tensorCores_(tensorCores && vk_.coopMatF16()),
       // Room for 4 split planes of [maxTokens, 512].
@@ -1012,6 +1016,33 @@ std::vector<Detection> RfDetrVk::infer(const unsigned char* rgba, int width, int
         Tensor input = vk_.createTensorV({3u, R, R});
         { PreprocessParams pp{uint32_t(width), uint32_t(height), R, 0u};
           vk_.dispatch(preprocessPipe_, {rgbaInput_.buffer, input.buffer}, &pp, sizeof(pp),
+                       divCeil(R, 16), divCeil(R, 16), 1); }
+        vk_.markTimestamp("preprocess");
+        inferRec_ = recordForward_(input);
+        vk_.endFrame();
+    }
+    const ForwardOut out = readHeads_(inferRec_);
+    vk_.resetArena();
+    return postprocess(out, width, height, scoreThresh);
+}
+
+std::vector<Detection> RfDetrVk::infer(VkBuffer rgba, int width, int height, float scoreThresh) {
+    const uint32_t R = cfg_.resolution;
+    vk_.reserveFrameIO(0, headReadbackBytes_());
+    // Recorded once for a buffer and a size, then submitted again.
+    if (rgba != sharedInput_) {
+        sharedInput_ = rgba;
+        ++sharedInputs_;
+    }
+    const uint64_t key = (1ull << 62) | (uint64_t(sharedInputs_ & 0xFFFFu) << 32) |
+                         (uint64_t(uint32_t(width) & 0xFFFFu) << 16) | uint64_t(uint32_t(height) & 0xFFFFu);
+    if (vk_.replayable(key)) {
+        vk_.replayFrame();
+    } else {
+        vk_.beginFrame(key);
+        Tensor input = vk_.createTensorV({3u, R, R});
+        { PreprocessParams pp{uint32_t(width), uint32_t(height), R, 0u};
+          vk_.dispatch(preprocessPipe_, {rgba, input.buffer}, &pp, sizeof(pp),
                        divCeil(R, 16), divCeil(R, 16), 1); }
         vk_.markTimestamp("preprocess");
         inferRec_ = recordForward_(input);
