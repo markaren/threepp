@@ -4190,6 +4190,26 @@ namespace threepp {
         bool queuePixelReadback(PixelReadback& r);
         VulkanRenderer::Pixels collectPixelReadback(PixelReadback& r);
         void destroyPixelReadbacks();
+        // The same for one view's picture and Ids (readViewDeferred).
+        bool queueViewReadback(ViewContext& v, ViewContext::DeferredRead& r, bool ids);
+        VulkanRenderer::ViewFrame collectViewReadback(ViewContext::DeferredRead& r);
+        void destroyViewReadbacks(ViewContext& v);
+        // armPrimaryCapture / takePrimaryCapture: recorded in the frame at the
+        // scene-capture point, taken once that frame's fence is behind us.
+        struct PrimaryCapture {
+            Image2D  colour{}, ids{};
+            Buffer   staging{};
+            uint32_t width = 0, height = 0;
+            bool     withIds = false, pending = false;
+            uint64_t serial = 0;
+        };
+        PrimaryCapture primaryCaptures_[3]{};
+        VkExtent2D     primaryCaptureWanted_{};// 0 x 0: none armed
+        bool           primaryCaptureIds_ = true;
+        bool armPrimaryCaptureImpl(int width, int height, bool ids);
+        VulkanRenderer::ViewFrame takePrimaryCaptureImpl();
+        void addPrimaryCapturePass(vulkan::rg::RenderGraph& g, uint32_t imageIndex);
+        void destroyPrimaryCaptures();
 
         // ── Event-camera shade compute ─────────────────────────────────
         // Creates the event_shade compute pipeline + descriptor set
@@ -4242,6 +4262,14 @@ namespace threepp {
         uint32_t addViewImpl(Camera& camera, uint32_t width, uint32_t height,
                              uint32_t renderWidth = 0u, uint32_t renderHeight = 0u);
         bool     removeViewImpl(uint32_t handle);
+        bool     setViewPausedImpl(uint32_t handle, bool paused);
+        // Nothing this view's next frame may look back at: its camera was
+        // changed, or it has not been drawn for a while.
+        void     cutViewHistory(ViewContext& v);
+        // The G-buffer slot that holds the view's last frame, between frames.
+        [[nodiscard]] uint32_t newestGbufSlot(const ViewContext& v) const {
+            return v.secondary ? v.gbufSlot : (currentFrame + kFramesInFlight - 1u) % kFramesInFlight;
+        }
         bool     setViewCameraImpl(uint32_t handle, Camera& camera);
         ViewContext* findView(uint32_t handle);
         // TAA switched off for the CURRENT view (setViewTaa). A secondary

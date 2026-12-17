@@ -459,6 +459,11 @@ namespace threepp {
         // unknown handle. Handles are never reused, so a stale one is inert
         // rather than dangerous.
         bool removeView(uint32_t handle);
+        // A paused view is not prepared or drawn, and costs nothing: for a
+        // second camera nobody is looking at. It keeps its resources; its last
+        // picture stays readable, and resuming is a cut (no history carried
+        // across the gap). Returns false for an unknown handle.
+        bool setViewPaused(uint32_t handle, bool paused);
         // Repoint a view at a different camera. Treated as a CUT: the view's
         // temporal history is dropped rather than reprojected across a
         // discontinuity that never happened in world space.
@@ -469,6 +474,31 @@ namespace threepp {
         // handle. Reads the view's own colour image, never the swapchain. Inside
         // canvas.animate() it finishes the frame first, as readRGBPixels() does.
         [[nodiscard]] std::vector<unsigned char> readViewRGBPixels(uint32_t handle);
+        // This view's picture, and with `ids` the Ids attachment of the same
+        // frame, one call behind and without waiting for the GPU: the call
+        // queues a copy of the frame just rendered and returns the copy the
+        // previous call queued (empty the first time, or for an unknown handle).
+        // readViewRGBPixels and readViewGBufferAOV stall until the device is
+        // idle; a loop that feeds a network every frame should not. Inside
+        // canvas.animate() it ends the frame first, as those do.
+        struct ViewFrame {
+            std::vector<unsigned char> rgb;  // tightly packed RGB8, top-down
+            std::vector<std::uint32_t> ids;  // four a pixel, as GBufferAOV::Ids
+            int width  = 0;
+            int height = 0;
+        };
+        [[nodiscard]] ViewFrame readViewDeferred(uint32_t handle, bool ids = false);
+
+        // The same for the picture on screen, for a detector that looks where
+        // you look. armPrimaryCapture asks the next render() to keep a copy of
+        // its picture (after the temporal resolve and the lens and sensor
+        // stage, before overlays) and of its object ids, both scaled to
+        // width x height on the GPU; takePrimaryCapture returns the oldest
+        // finished one not yet taken (empty until there is one, a few frames
+        // later). Nothing waits for the GPU. Needs a swapchain that can be
+        // copied from, as readRGBPixels does; false otherwise.
+        bool armPrimaryCapture(int width, int height, bool ids = true);
+        [[nodiscard]] ViewFrame takePrimaryCapture();
         // Pixel size of a view's output, as passed to addView. False if unknown.
         bool viewSize(uint32_t handle, int& width, int& height) const;
 

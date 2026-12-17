@@ -463,7 +463,7 @@ namespace threepp::vulkan {
         void recordCloudMarch(VkCommandBuffer cb, uint32_t frame,
                               uint32_t width, uint32_t height, uint32_t envMipCount,
                               uint32_t frameCounter,
-                              float camDeltaLen, float camRotAngle);
+                              float camDeltaLen, float camRotAngle, bool historyStale);
 
         // Cloud shadow map (cloud_shadow.comp): a 512² top-down cloud
         // transmittance field regenerated each frame. Record BEFORE the froxel
@@ -491,7 +491,7 @@ namespace threepp::vulkan {
         // start on the surface they are traced against, as the shade's do.
         void recordRtao(VkCommandBuffer cb, uint32_t frame,
                         uint32_t width, uint32_t height,
-                        uint32_t frameCounter, bool cutoutTest,
+                        uint32_t frameCounter, bool cutoutTest, bool historyStale,
                         float camDeltaLen, float lodTolPx = 0.f);
 
         // Particle billboard lighting (particle_light.comp): one thread per

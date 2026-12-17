@@ -377,6 +377,8 @@ namespace threepp::vulkan::impl {
         // frame boundary: post-fence, pre-record, device drained.
         bool pendingCreate  = false;
         bool pendingDestroy = false;
+        // setViewPaused: skipped by the frame until resumed.
+        bool paused = false;
         // Only meaningful when `secondary`: the primary derives both from
         // the swapchain on every call so it can never go stale on resize.
         // Native-res by scope fence, so these two are equal.
@@ -401,6 +403,16 @@ namespace threepp::vulkan::impl {
         // eagerly with the rest of the view so a readback never allocates
         // mid-frame.
         Buffer  readbackBuf{};
+        // readViewDeferred: two copies of picture and ids in flight, turn about.
+        struct DeferredRead {
+            VkCommandBuffer cb      = VK_NULL_HANDLE;
+            VkFence         fence   = VK_NULL_HANDLE;
+            Buffer          staging{};
+            std::uint32_t   width = 0, height = 0;
+            bool            ids = false, pending = false;
+        };
+        DeferredRead  deferredReads[2]{};
+        std::uint32_t deferredReadNext = 0;
         // Everything this view cost, in bytes, summed as it was allocated.
         // Reported at addView time — a robot rig with eight cameras should
         // find out what it just asked for, not discover it in a VRAM graph.
@@ -503,6 +515,12 @@ namespace threepp::vulkan::impl {
 
         // Group 1 — G-buffer + temporal accumulators.
         std::array<RasterGbufImages, kFramesInFlight> rasterGbufs{};
+        // The slot and the frame (frameSerial_) this view's G-buffer was last
+        // drawn in, set by addGbufferPasses. A paused view is not drawn every
+        // frame, so its newest G-buffer need not be in the slot before the
+        // current one (Impl::newestGbufSlot).
+        uint32_t gbufSlot   = 0;
+        uint64_t gbufSerial = ~uint64_t(0);// never
 
         // Group 2 — per-frame-in-flight description of this camera.
         //

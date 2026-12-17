@@ -1912,7 +1912,7 @@ namespace threepp::vulkan {
     void DeferredShade::recordCloudMarch(VkCommandBuffer cb, uint32_t frame,
                                          uint32_t width, uint32_t height, uint32_t envMipCount,
                                          uint32_t frameCounter,
-                                         float camDeltaLen, float camRotAngle) {
+                                         float camDeltaLen, float camRotAngle, bool historyStale) {
         // Shared ShadePush block — the cloud march consumes envMipCount
         // (ambient LOD), the FULL render extent (it derives half res + the
         // primary rays), frame (blue-noise jitter) and the camera-motion gates
@@ -1924,6 +1924,7 @@ namespace threepp::vulkan {
         push.frame       = frameCounter;
         push.camDelta    = camDeltaLen;
         push.camRot      = camRotAngle;
+        push.flags       = historyStale ? 8192u : 0u;// bit 13, as the shade's
 
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cloudMarchPipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -1976,7 +1977,7 @@ namespace threepp::vulkan {
 
     void DeferredShade::recordRtao(VkCommandBuffer cb, uint32_t frame,
                                    uint32_t width, uint32_t height,
-                                   uint32_t frameCounter, bool cutoutTest,
+                                   uint32_t frameCounter, bool cutoutTest, bool historyStale,
                                    float camDeltaLen, float lodTolPx) {
         // Shared ShadePush block — the RTAO pass consumes the FULL render
         // extent (it derives half res), frame (blue-noise jitter) and reads the
@@ -1987,7 +1988,8 @@ namespace threepp::vulkan {
         push.width  = width;
         push.height = height;
         push.frame  = frameCounter;
-        push.flags  = cutoutTest ? 2147483648u : 0u;// bit 31: the AO rays alpha-test cutouts (rtao.comp)
+        push.flags  = (cutoutTest ? 2147483648u : 0u)// bit 31: the AO rays alpha-test cutouts (rtao.comp)
+                      | (historyStale ? 8192u : 0u);// bit 13, as the shade's
         push.camDelta = camDeltaLen;// which of last frame's texels hold a surface
         push.lodTolPx = lodTolPx;
 

@@ -877,6 +877,176 @@ namespace {
         runFrames(canvas, r, scene, primaryCam, 3);
     }
 
+    // ── Gate: a paused view ─────────────────────────────────────────────────
+    // setViewPaused leaves a view out of the frame. Two things can go wrong at
+    // its edges, and neither is loud.
+    //
+    // While paused, the frame slots go on turning without the view, so "the slot
+    // before the current one" is its last G-buffer only every other frame: ids
+    // and depth would then belong to another frame than the picture they label.
+    // Something moves on every frame here, so a neighbouring frame shows.
+    //
+    // On resuming, the scene is another one (a box is gone), and no history from
+    // before may show. The reference is a view added on that same frame, which has
+    // no history at all. The measure is taken on the floor the box had darkened:
+    // 0 = the resumed view shows what the new one does, 1 = the floor as it was.
+    // Once with the sun (its shadow) and once without (occlusion and bounce alone),
+    // after an odd and an even number of frames away.
+    void gatePause(Canvas& canvas, VulkanRenderer& r, Scene& shared, Camera& primaryCam) {
+        std::printf("\n[pause] a paused view keeps its last frame, and resumes without history\n");
+        constexpr int w = 320, h = 200;
+        using AOV = VulkanRenderer::GBufferAOV;
+
+        Scene scene;
+        scene.background = Color(0.5f, 0.6f, 0.8f);
+        const auto solid = [&](const std::shared_ptr<BufferGeometry>& g, const Color& c) {
+            auto m = Mesh::create(g, MeshStandardMaterial::create(
+                                             MeshStandardMaterial::Params{}.color(c).roughness(0.9f).metalness(0.f)));
+            scene.add(m);
+            return m;
+        };
+        solid(PlaneGeometry::create(40.f, 40.f), Color(0.7f, 0.7f, 0.7f))->rotateX(-math::PI / 2.f);
+        auto box = solid(BoxGeometry::create(2.f, 2.5f, 2.f), Color(0.6f, 0.6f, 0.6f));
+        box->position.set(0.f, 1.25f, 0.f);
+        auto mover = solid(SphereGeometry::create(0.5f, 24, 16), Color(0.9f, 0.4f, 0.2f));
+        auto sun = DirectionalLight::create(0xffffff, 3.f);
+        sun->position.set(5.f, 6.f, 3.f);
+        scene.add(sun);
+        scene.add(AmbientLight::create(0xffffff, 0.8f));
+
+        const Vector3 eye(-3.f, 6.f, 6.f), at(0.f, 0.f, 0.f);
+        auto cam = makeCam(eye, at);
+        const uint32_t vh = r.addView(*cam, w, h);
+        if (!vh) {
+            check(false, "addView returned a handle");
+            return;
+        }
+        const auto ids = [&] {
+            std::vector<uint8_t> out;
+            int iw = 0, ih = 0, bpp = 0;
+            (void) r.readViewGBufferAOV(vh, AOV::Ids, out, iw, ih, bpp);
+            return out;
+        };
+
+        // ── the pause ──
+        int moved = 0;
+        const auto step = [&] {
+            ++moved;
+            mover->position.set(-2.f + 0.35f * static_cast<float>(moved % 12), 0.5f, 2.5f);
+            runFrames(canvas, r, scene, primaryCam, 1);
+        };
+        for (int i = 0; i < 5; ++i) step();
+        const auto idsBefore = ids();
+        step();
+        const auto lastIds = ids();
+        const auto lastRgb = r.readViewRGBPixels(vh);
+        (void) r.readViewDeferred(vh, true);// queues a copy of this frame
+        check(lastIds.size() == size_t(w) * h * 16 && idsBefore != lastIds, "two frames of the scene differ in their ids");
+
+        check(r.setViewPaused(vh, true), "setViewPaused honours a live handle");
+        int wrongRgb = 0, wrongIds = 0, wrongDeferred = 0;
+        for (int i = 0; i < 5; ++i) {
+            step();
+            if (r.readViewRGBPixels(vh) != lastRgb) ++wrongRgb;
+            if (ids() != lastIds) ++wrongIds;
+            const auto got = r.readViewDeferred(vh, true);// the copy queued the round before
+            if (got.rgb != lastRgb || got.ids.size() * 4 != lastIds.size() ||
+                std::memcmp(got.ids.data(), lastIds.data(), lastIds.size()) != 0) ++wrongDeferred;
+        }
+        std::printf("  of 5 paused frames, another frame's: picture %d  ids %d  deferred pair %d\n",
+                    wrongRgb, wrongIds, wrongDeferred);
+        check(wrongRgb == 0, "a paused view's picture stays its last");
+        check(wrongIds == 0, "a paused view's ids stay those of that picture");
+        check(wrongDeferred == 0, "readViewDeferred pairs the two while paused");
+        const auto inFrame = [&](const std::function<bool(const std::string&, uint32_t)>& is) {
+            for (const auto& p : r.lastFrameTimings().passes)
+                if (is(p.name, p.view)) return true;
+            return false;
+        };
+        check(!inFrame([&](const std::string&, uint32_t view) { return view == vh; }),
+              "a paused view has no passes in the frame");
+        check(!r.setViewPaused(vh + 1000u, true) && !r.setViewPaused(0u, true),
+              "setViewPaused refuses an unknown handle and the primary");
+
+        // Its exports (enableFrameInterop) are left alone too: they would be
+        // filled from the wrong slot every other frame. Checked where the device
+        // can export and has timestamps.
+        const auto copies = [](const std::string& name, uint32_t) { return name == "frameInterop"; };
+        if (!r.enableFrameInterop(vh, {VulkanRenderer::FrameChannel::Ids}).empty()) {
+            for (int i = 0; i < 5; ++i) step();
+            const bool whilePaused = inFrame(copies);
+            (void) r.setViewPaused(vh, false);
+            for (int i = 0; i < 5; ++i) step();
+            if (!r.lastFrameTimings().passes.empty()) {
+                check(!whilePaused, "a paused view's exports are not copied into");
+                check(inFrame(copies), "they are once it is resumed");
+            }
+            r.disableFrameInterop(vh);
+        }
+
+        // ── resuming ──
+        mover->visible = false;
+        const auto resume = [&](bool sunny, int away, const char* what) {
+            sun->visible = sunny;
+            box->position.y = 1.25f;
+            (void) r.setViewPaused(vh, false);
+            runFrames(canvas, r, scene, primaryCam, 80);
+            const auto then = r.readViewRGBPixels(vh);
+            const auto thenIds = ids();
+
+            (void) r.setViewPaused(vh, true);
+            box->position.y = -50.f;
+            // Past the frames a moved object counts as moving for, which would
+            // shorten the histories by itself.
+            runFrames(canvas, r, scene, primaryCam, away);
+
+            auto freshCam = makeCam(eye, at);
+            const uint32_t fresh = r.addView(*freshCam, w, h);
+            (void) r.setViewPaused(vh, false);
+            runFrames(canvas, r, scene, primaryCam, 1);
+            const auto now = r.readViewRGBPixels(vh);
+            const auto want = r.readViewRGBPixels(fresh);
+            const auto nowIds = ids();
+            (void) r.removeView(fresh);
+            shot((std::string("pause_") + what + "_before").c_str(), then, w, h);
+            shot((std::string("pause_") + what + "_resumed").c_str(), now, w, h);
+            shot((std::string("pause_") + what + "_fresh").c_str(), want, w, h);
+            if (then.size() != size_t(w) * h * 3 || now.size() != then.size() || want.size() != then.size() ||
+                thenIds.size() != size_t(w) * h * 16 || nowIds.size() != thenIds.size()) {
+                check(false, "resume: every image came back");
+                return;
+            }
+
+            // The floor's pixels, then and now, that the box had darkened.
+            const auto* a = reinterpret_cast<const uint32_t*>(thenIds.data());
+            const auto* b = reinterpret_cast<const uint32_t*>(nowIds.data());
+            long n = 0;
+            double gone = 0.0, left = 0.0;
+            for (size_t i = 0; i < size_t(w) * h; ++i) {
+                if (a[i * 4] == 0u || a[i * 4] != b[i * 4]) continue;
+                const int t = then[i * 3] + then[i * 3 + 1] + then[i * 3 + 2];
+                const int f = want[i * 3] + want[i * 3 + 1] + want[i * 3 + 2];
+                const int m = now[i * 3] + now[i * 3 + 1] + now[i * 3 + 2];
+                if (f - t < 30) continue;
+                ++n;
+                gone += f - t;
+                left += f - m;
+            }
+            const double leak = gone > 0.0 ? left / gone : 1.0;
+            std::printf("  %-8s %2d frames away: %ld px had been darker, by %.1f; %.1f%% of it left on resuming\n",
+                        what, away, n, n ? gone / (3.0 * n) : 0.0, 100.0 * leak);
+            check(n > 500, "the box had darkened the floor (not vacuous)");
+            check(std::abs(leak) < 0.05, "nothing of it is left on resuming");
+        };
+        resume(true, 41, "sun");
+        resume(true, 42, "sun");
+        resume(false, 41, "ambient");
+        resume(false, 42, "ambient");
+
+        (void) r.removeView(vh);
+        runFrames(canvas, r, shared, primaryCam, 3);
+    }
+
     // ── Opt-in measurement: 0 vs 3 secondary views, interleaved ─────────────
     // Interleaved within ONE run, alternating in blocks, because per-session
     // clock/thermal drift makes two separate runs untrustworthy. Not a gate —
@@ -1016,6 +1186,7 @@ int main(int argc, char** argv) {
     gateSplats(canvas, renderer, scene, *primaryCam);
     gateProbeDeterminism(canvas, renderer, scene, *primaryCam);
     gateAutoExposure(canvas, renderer, scene, *primaryCam);
+    gatePause(canvas, renderer, scene, *primaryCam);
 
     // Every gate above renders through one frame graph (secondary views, the
     // MSAA G-buffer pool, per-view splat sorts); none may produce a

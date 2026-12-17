@@ -152,6 +152,7 @@ bool aoFetch(ivec2 tp, out vec4 R, out vec4 A) {
 bool aoHistory(ivec2 pf, vec2 ndc, vec3 N, uvec4 ids, out vec4 R, out vec4 A) {
     R = vec4(0.0);
     A = vec4(0.0);
+    if ((pc.flags & 8192u) != 0u) return false;// a cut: last frame's is of another moment
     const vec4 mot     = texelFetch(gbufMotionTex, pf, 0);
     const vec2 prevNdc = ndc + mot.rg;
     const vec2 prevUv  = vec2(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);

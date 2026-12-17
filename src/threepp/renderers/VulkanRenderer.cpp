@@ -325,10 +325,12 @@ namespace threepp {
         // image-identical). The shade's depth-aware upsample reads its
         // cloudColor + cloudAux writes.
         if (cloudsEnabled_) {
-            auto pass = g.addPass("cloudMarch", [this, f](VkCommandBuffer c) {
+            const bool historyStale = view().shadeHistoryStale;// read now, as for the froxels
+            auto pass = g.addPass("cloudMarch", [this, f, historyStale](VkCommandBuffer c) {
                 view().deferredShade_->recordCloudMarch(c, f, region().renderExt.width, region().renderExt.height,
                                                         envImage.mipLevels, sampleIndex,
-                                                        view().deferredCamDeltaLen_, prepOut().deferredCamRotAngle);
+                                                        view().deferredCamDeltaLen_, prepOut().deferredCamRotAngle,
+                                                        historyStale);
             });
             shade.declare(g, pass, Stage::CloudMarch, f);
             // The layer as reflections and windows see it.
@@ -351,12 +353,13 @@ namespace threepp {
         // RTAO traces; without ray query it is off and the shade's AO is 1.
         const bool rtaoOn = deferredAO_ && ctx->rayQuerySupported();
         if (rtaoOn) {
-            auto pass = g.addPass("rtao", [this, f](VkCommandBuffer c) {
+            const bool historyStale = view().shadeHistoryStale;// read now, as for the froxels
+            auto pass = g.addPass("rtao", [this, f, historyStale](VkCommandBuffer c) {
                 gpuTimings_->begin(c, TP_Rtao, f);
                 view().deferredShade_->recordRtao(c, f, region().renderExt.width, region().renderExt.height,
                                                   sampleIndex,
                                                   /*cutoutTest=*/!indirectOpaqueCutouts_,
-                                                  view().deferredCamDeltaLen_,
+                                                  historyStale, view().deferredCamDeltaLen_,
                                                   view().secondary ? 0.f : vgeoRayLiftPx_);
                 gpuTimings_->end(c, TP_Rtao, f);
             });
@@ -1002,6 +1005,10 @@ namespace threepp {
         return core()->removeViewImpl(handle);
     }
 
+    bool VulkanRenderer::setViewPaused(uint32_t handle, bool paused) {
+        return core()->setViewPausedImpl(handle, paused);
+    }
+
     bool VulkanRenderer::setViewCamera(uint32_t handle, Camera& camera) {
         return core()->setViewCameraImpl(handle, camera);
     }
@@ -1009,6 +1016,25 @@ namespace threepp {
     std::vector<unsigned char> VulkanRenderer::readViewRGBPixels(uint32_t handle) {
         if (core()->findView(handle)) finishOpenFrameForReadback(*core());
         return core()->readViewPixelsImpl(handle);
+    }
+
+    VulkanRenderer::ViewFrame VulkanRenderer::readViewDeferred(uint32_t handle, bool ids) {
+        auto& impl = *core();
+        auto* view = impl.findView(handle);
+        if (!view || !view->secondary) return {};
+        finishOpenFrameForReadback(impl);
+        auto& now    = view->deferredReads[view->deferredReadNext];
+        auto& before = view->deferredReads[1u - view->deferredReadNext];
+        if (impl.queueViewReadback(*view, now, ids)) view->deferredReadNext = 1u - view->deferredReadNext;
+        return impl.collectViewReadback(before);
+    }
+
+    bool VulkanRenderer::armPrimaryCapture(int width, int height, bool ids) {
+        return core()->armPrimaryCaptureImpl(width, height, ids);
+    }
+
+    VulkanRenderer::ViewFrame VulkanRenderer::takePrimaryCapture() {
+        return core()->takePrimaryCaptureImpl();
     }
 
     bool VulkanRenderer::setViewDisplayRect(uint32_t handle, int x, int y, int width, int height) {
@@ -1427,10 +1453,10 @@ namespace threepp {
         // contents are in there" predicate the header promises.
         if (impl.frameSerial_ == 0 || !impl.sceneBuilt_) return false;
 
-        // The just-rendered G-buffer sits in the slot BEFORE the current one:
-        // endFrame advances currentFrame after recording (VulkanCoreFrame.cpp),
-        // so the freshest attachment contents are (currentFrame - 1) mod N —
-        // the same slot arithmetic the fog history uses.
+        // The primary's just-rendered G-buffer sits in the slot BEFORE the
+        // current one: endFrame advances currentFrame after recording
+        // (VulkanCoreFrame.cpp). A secondary's is in the slot it was last drawn
+        // in, which a pause leaves behind (newestGbufSlot).
         // Which view's G-buffer. 0 = the primary; anything else must name a
         // live secondary, and a stale handle answers false rather than
         // silently falling back to the primary — a segmentation dataset
@@ -1438,9 +1464,7 @@ namespace threepp {
         auto* src = viewHandle == 0u ? &impl.primaryView() : impl.findView(viewHandle);
         if (!src || src->rasterGbufs[0].width == 0) return false;
 
-        const uint32_t n    = static_cast<uint32_t>(src->rasterGbufs.size());
-        const uint32_t slot = (impl.currentFrame + n - 1u) % n;
-        const auto& g       = src->rasterGbufs[slot];
+        const auto& g = src->rasterGbufs[impl.newestGbufSlot(*src)];
 
         // Select each attachment, its aspect, and the layout it rests in after
         // a frame (the raster render pass' finalLayout; the MSAA resolve leaves

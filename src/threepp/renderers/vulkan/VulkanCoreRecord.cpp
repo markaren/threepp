@@ -1146,6 +1146,8 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
             if (rasterGbufIndirectPipeline == VK_NULL_HANDLE) return;
             const uint32_t f = currentFrame;
             auto& gb = view().rasterGbufs[f];
+            view().gbufSlot   = f;
+            view().gbufSerial = frameSerial_;
             constexpr auto kColor   = VK_IMAGE_ASPECT_COLOR_BIT;
             constexpr auto kDepth   = VK_IMAGE_ASPECT_DEPTH_BIT;
             constexpr auto kRO      = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -4192,6 +4194,105 @@ void VulkanRenderer::Impl::addPrimaryViewPasses(rg::RenderGraph& g, uint32_t ima
             // The graph leaves the swapchain image in GENERAL — endFrame
             // handles the ImGui overlay pass + GENERAL → PRESENT_SRC transition,
             // closes the command buffer, and submits.
+        }
+
+void VulkanRenderer::Impl::addPrimaryCapturePass(vulkan::rg::RenderGraph& g, uint32_t imageIndex) {
+            const VkExtent2D want = primaryCaptureWanted_;
+            primaryCaptureWanted_ = {};
+            const VkExtent2D ext = ctx->swapchainExtent();
+            if (ext.width == 0 || ext.height == 0 || !ctx->swapchainSupportsTransferSrc()) return;
+            auto& gbufs = primaryView().rasterGbufs;
+            if (gbufs.empty()) return;
+            const Image2D& gbufIds = gbufs[currentFrame % gbufs.size()].ids;
+
+            // A free slot, or else the oldest whose frame is done and that was never taken.
+            PrimaryCapture* s = nullptr;
+            for (auto& c : primaryCaptures_) {
+                if (!c.pending) {
+                    s = &c;
+                    break;
+                }
+                if (c.serial + vulkan::impl::kFramesInFlight < frameSerial_ && (!s || c.serial < s->serial)) s = &c;
+            }
+            if (!s) return;
+
+            if (s->width != want.width || s->height != want.height) {
+                VkDevice d = ctx->device();
+                destroyImage2D(ctx->allocator(), d, s->colour);
+                destroyImage2D(ctx->allocator(), d, s->ids);
+                destroyBuffer(ctx->allocator(), s->staging);
+                const auto image = [&](VkFormat format, const char* label) {
+                    Image2D out{};
+                    out.width = want.width;
+                    out.height = want.height;
+                    out.format = format;
+                    VkImageCreateInfo ici{};
+                    ici.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+                    ici.imageType     = VK_IMAGE_TYPE_2D;
+                    ici.format        = format;
+                    ici.extent        = {want.width, want.height, 1};
+                    ici.mipLevels     = 1;
+                    ici.arrayLayers   = 1;
+                    ici.samples       = VK_SAMPLE_COUNT_1_BIT;
+                    ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
+                    ici.usage         = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+                    ici.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
+                    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                    VmaAllocationCreateInfo aci{};
+                    aci.usage = VMA_MEMORY_USAGE_AUTO;
+                    check(vmaCreateImage(ctx->allocator(), &ici, &aci, &out.image, &out.alloc, nullptr), label);
+                    ctx->setObjectName(out.image, label);
+                    return out;
+                };
+                s->colour = image(VK_FORMAT_B8G8R8A8_UNORM, "primaryCaptureColour");
+                s->ids = image(VK_FORMAT_R32G32B32A32_UINT, "primaryCaptureIds");
+                const VkDeviceSize pixels = static_cast<VkDeviceSize>(want.width) * want.height;
+                s->staging = createBuffer(ctx->allocator(), d, ((pixels * 4 + 15) & ~VkDeviceSize(15)) + pixels * 16,
+                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                          VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
+                s->width = want.width;
+                s->height = want.height;
+            }
+            s->withIds = primaryCaptureIds_ && gbufIds.image != VK_NULL_HANDLE;
+            s->serial = frameSerial_;
+            s->pending = true;
+
+            const VkImage img = ctx->swapchainImages()[imageIndex];
+            const VkImage colour = s->colour.image, ids = s->ids.image, idSrc = gbufIds.image;
+            const VkExtent2D idExt{gbufIds.width, gbufIds.height};
+            const VkBuffer out = s->staging.handle;
+            const bool withIds = s->withIds;
+            const auto swap = g.importImage("swapchain", img, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_GENERAL);
+            const auto small = g.importImage("primaryCaptureColour", colour, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_UNDEFINED);
+            const auto smallIds = g.importImage("primaryCaptureIds", ids, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_UNDEFINED);
+            const auto blit = [](VkCommandBuffer c, VkImage from, VkExtent2D a, VkImage to, VkExtent2D b, VkFilter filter) {
+                VkImageBlit r{};
+                r.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                r.dstSubresource = r.srcSubresource;
+                r.srcOffsets[1]  = {static_cast<int32_t>(a.width), static_cast<int32_t>(a.height), 1};
+                r.dstOffsets[1]  = {static_cast<int32_t>(b.width), static_cast<int32_t>(b.height), 1};
+                vkCmdBlitImage(c, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, filter);
+            };
+            auto shrink = g.addPass("primaryCaptureBlit", [blit, img, colour, ids, idSrc, idExt, ext, want, withIds](VkCommandBuffer c) {
+                blit(c, img, ext, colour, want, VK_FILTER_LINEAR);
+                if (withIds) blit(c, idSrc, idExt, ids, want, VK_FILTER_NEAREST);
+            });
+            shrink.use(swap, rg::transferSrc()).use(small, rg::transferDst()).use(smallIds, rg::transferDst());
+            if (withIds) shrink.use(g.importImage("gbufIds", idSrc, VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), rg::transferSrc());
+            g.addPass("primaryCaptureCopy", [colour, ids, out, want, withIds](VkCommandBuffer c) {
+                 VkBufferImageCopy region{};
+                 region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                 region.imageExtent      = {want.width, want.height, 1};
+                 vkCmdCopyImageToBuffer(c, colour, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out, 1, &region);
+                 if (withIds) {
+                     region.bufferOffset = ((static_cast<VkDeviceSize>(want.width) * want.height * 4) + 15) & ~VkDeviceSize(15);
+                     vkCmdCopyImageToBuffer(c, ids, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out, 1, &region);
+                 }
+             })
+                    .use(small, rg::transferSrc())
+                    .use(smallIds, rg::transferSrc())
+                    .use(g.importBuffer("primaryCaptureStaging", out),
+                         rg::Access{VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, true});
         }
 
 void VulkanRenderer::Impl::addSceneCapturePass(rg::RenderGraph& g, uint32_t imageIndex) {

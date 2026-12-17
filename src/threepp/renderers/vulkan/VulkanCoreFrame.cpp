@@ -2233,6 +2233,7 @@ void VulkanRenderer::Impl::destroySecondaryViewResources(ViewContext& v) {
             for (auto& b : v.indirectCmdBuffers) destroyBuffer(ctx->allocator(), b);
             destroyImage2D(ctx->allocator(), d, v.colorTarget);
             destroyBuffer(ctx->allocator(), v.readbackBuf);
+            destroyViewReadbacks(v);
             // One pool destroy frees every set allocated from it.
             if (v.rasterDescPool) vkDestroyDescriptorPool(d, v.rasterDescPool, nullptr);
             v.rasterDescPool = VK_NULL_HANDLE;
@@ -2324,6 +2325,27 @@ bool VulkanRenderer::Impl::removeViewImpl(uint32_t handle) {
             return false;
         }
 
+bool VulkanRenderer::Impl::setViewPausedImpl(uint32_t handle, bool paused) {
+            ViewContext* v = findView(handle);
+            if (!v || !v->secondary) return false;
+            // What the camera saw before the pause is not this moment: a cut.
+            if (v->paused && !paused) cutViewHistory(*v);
+            v->paused = paused;
+            return true;
+        }
+
+void VulkanRenderer::Impl::cutViewHistory(ViewContext& v) {
+            v.rasterPrevVPValid_     = false;
+            v.rasterPrevJitterValid_ = false;
+            v.deferredCamPrevValid_  = false;
+            if (v.taa_) v.taa_->invalidateHistory();
+            // The shade's own: GI, shadows, reflections, AO, fog, clouds. With
+            // no previous camera they would look for each surface at its own
+            // pixel of the old G-buffer, and find one often enough.
+            v.shadeHistoryStale = true;
+            v.cloudSkyFrames    = 0;
+        }
+
 bool VulkanRenderer::Impl::setViewCameraImpl(uint32_t handle, Camera& camera) {
             ViewContext* v = findView(handle);
             if (!v || !v->secondary) return false;
@@ -2332,12 +2354,7 @@ bool VulkanRenderer::Impl::setViewCameraImpl(uint32_t handle, Camera& camera) {
             // across the discontinuity. Compared by uuid, never by pointer —
             // pointers get recycled here, and a recycled Camera* landing on the
             // same address would inherit the previous camera's history.
-            if (v->cameraUuid != camera.uuid) {
-                v->rasterPrevVPValid_     = false;
-                v->rasterPrevJitterValid_ = false;
-                v->deferredCamPrevValid_  = false;
-                if (v->taa_) v->taa_->invalidateHistory();
-            }
+            if (v->cameraUuid != camera.uuid) cutViewHistory(*v);
             v->camera     = &camera;
             v->cameraUuid = camera.uuid;
             return true;
@@ -2575,7 +2592,7 @@ bool VulkanRenderer::Impl::addSecondaryViewPasses(rg::RenderGraph& g) {
                 ViewContext& v = *views_[i];
                 // pendingCreate → no resources yet; pendingDestroy → going away
                 // at the next frame boundary, so don't spend a frame on it.
-                if (v.pendingCreate || v.pendingDestroy) continue;
+                if (v.pendingCreate || v.pendingDestroy || v.paused) continue;
                 if (!v.camera || !v.taa_ || !v.deferredShade_) continue;
 
                 enterView(v);
@@ -2679,7 +2696,7 @@ bool VulkanRenderer::Impl::startSecondaryViewPrep(Camera& primaryCamera) {
             list.clear();
             for (size_t i = 1; i < views_.size(); ++i) {
                 ViewContext& v = *views_[i];
-                if (v.pendingCreate || v.pendingDestroy) continue;
+                if (v.pendingCreate || v.pendingDestroy || v.paused) continue;
                 if (!v.camera || !v.taa_ || !v.deferredShade_) continue;
                 list.push_back(&v);
             }
@@ -2922,6 +2939,7 @@ void VulkanRenderer::Impl::addPostViewTailPasses(rg::RenderGraph& g, uint32_t im
             // of it, otherwise they'd see their own readout as scene motion and
             // feedback-loop.
             if (sceneCaptureEnabled_) addSceneCapturePass(g, imageIndex);
+            if (primaryCaptureWanted_.width != 0) addPrimaryCapturePass(g, imageIndex);
 
             // Zero-copy frames out (enableFrameInterop). The SAME point in the
             // frame as the scene capture, and for the same reason: the Color
@@ -3143,7 +3161,202 @@ VulkanRenderer::Pixels VulkanRenderer::Impl::collectPixelReadback(PixelReadback&
             return out;
         }
 
+bool VulkanRenderer::Impl::queueViewReadback(ViewContext& v, ViewContext::DeferredRead& r, bool ids) {
+            if (frameSerial_ == 0 || !sceneBuilt_ || v.colorTarget.image == VK_NULL_HANDLE) return false;
+            const auto& idImage = v.rasterGbufs[newestGbufSlot(v)].ids;// of the same frame as colorTarget
+            const uint32_t w = v.outExt.width, h = v.outExt.height;
+            if (ids && (idImage.image == VK_NULL_HANDLE || idImage.width != w || idImage.height != h)) return false;
+
+            VkDevice d = ctx->device();
+            if (readbackPool_ == VK_NULL_HANDLE) {
+                VkCommandPoolCreateInfo pci{};
+                pci.sType            = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+                pci.flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+                pci.queueFamilyIndex = ctx->queueFamilies().graphics;
+                check(vkCreateCommandPool(d, &pci, nullptr, &readbackPool_), "vkCreateCommandPool(view readback)");
+            }
+            if (r.cb == VK_NULL_HANDLE) {
+                VkCommandBufferAllocateInfo ai{};
+                ai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+                ai.commandPool        = readbackPool_;
+                ai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+                ai.commandBufferCount = 1;
+                check(vkAllocateCommandBuffers(d, &ai, &r.cb), "vkAllocateCommandBuffers(view readback)");
+            }
+            if (r.fence == VK_NULL_HANDLE) {
+                VkFenceCreateInfo fci{};
+                fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+                check(vkCreateFence(d, &fci, nullptr, &r.fence), "vkCreateFence(view readback)");
+            }
+            if (r.pending) {// never collected: its command buffer and memory are still in use
+                check(vkWaitForFences(d, 1, &r.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences(view readback)");
+                r.pending = false;
+            }
+            const VkDeviceSize colourBytes = static_cast<VkDeviceSize>(w) * h * 4;
+            const VkDeviceSize idBytes     = ids ? static_cast<VkDeviceSize>(w) * h * 16 : 0;
+            const VkDeviceSize idOffset    = (colourBytes + 15) & ~VkDeviceSize(15);
+            if (r.staging.size < idOffset + idBytes) {
+                destroyBuffer(ctx->allocator(), r.staging);
+                r.staging = createBuffer(ctx->allocator(), d, idOffset + idBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                         VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                         VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
+                                                 VMA_ALLOCATION_CREATE_MAPPED_BIT);
+            }
+            r.width  = w;
+            r.height = h;
+            r.ids    = ids;
+
+            VkCommandBufferBeginInfo bi{};
+            bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            check(vkBeginCommandBuffer(r.cb, &bi), "vkBeginCommandBuffer(view readback)");
+
+            VkImageMemoryBarrier2 toCopy[2]{};
+            for (auto& b : toCopy) {
+                b.sType                       = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                b.srcStageMask                = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                b.srcAccessMask               = VK_ACCESS_2_MEMORY_WRITE_BIT;
+                b.dstStageMask                = VK_PIPELINE_STAGE_2_COPY_BIT;
+                b.dstAccessMask               = VK_ACCESS_2_TRANSFER_READ_BIT;
+                b.srcQueueFamilyIndex         = VK_QUEUE_FAMILY_IGNORED;
+                b.dstQueueFamilyIndex         = VK_QUEUE_FAMILY_IGNORED;
+                b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+                b.subresourceRange.levelCount = 1;
+                b.subresourceRange.layerCount = 1;
+            }
+            toCopy[0].image     = v.colorTarget.image;// GENERAL for good
+            toCopy[0].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+            toCopy[0].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            toCopy[1].image     = idImage.image;
+            toCopy[1].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            toCopy[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            VkDependencyInfo dep{};
+            dep.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            dep.imageMemoryBarrierCount = ids ? 2u : 1u;
+            dep.pImageMemoryBarriers    = toCopy;
+            vkCmdPipelineBarrier2(r.cb, &dep);
+
+            VkBufferImageCopy region{};
+            region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            region.imageSubresource.layerCount = 1;
+            region.imageExtent                 = {w, h, 1};
+            vkCmdCopyImageToBuffer(r.cb, v.colorTarget.image, VK_IMAGE_LAYOUT_GENERAL, r.staging.handle, 1, &region);
+            if (ids) {
+                region.bufferOffset = idOffset;
+                vkCmdCopyImageToBuffer(r.cb, idImage.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, r.staging.handle, 1, &region);
+            }
+
+            // Back, and every later command (the next frame's writes) after the copies.
+            VkImageMemoryBarrier2 toRest[2]{toCopy[0], toCopy[1]};
+            for (auto& b : toRest) {
+                b.srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+                b.srcAccessMask = 0;
+                b.dstStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                b.dstAccessMask = 0;
+            }
+            toRest[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            toRest[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            VkBufferMemoryBarrier2 toHost{};
+            toHost.sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+            toHost.srcStageMask        = VK_PIPELINE_STAGE_2_COPY_BIT;
+            toHost.srcAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            toHost.dstStageMask        = VK_PIPELINE_STAGE_2_HOST_BIT;
+            toHost.dstAccessMask       = VK_ACCESS_2_HOST_READ_BIT;
+            toHost.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toHost.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toHost.buffer              = r.staging.handle;
+            toHost.size                = VK_WHOLE_SIZE;
+            dep.pImageMemoryBarriers     = toRest;
+            dep.bufferMemoryBarrierCount = 1;
+            dep.pBufferMemoryBarriers    = &toHost;
+            vkCmdPipelineBarrier2(r.cb, &dep);
+            check(vkEndCommandBuffer(r.cb), "vkEndCommandBuffer(view readback)");
+
+            check(vkResetFences(d, 1, &r.fence), "vkResetFences(view readback)");
+            VkSubmitInfo si{};
+            si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.commandBufferCount = 1;
+            si.pCommandBuffers    = &r.cb;
+            check(vkQueueSubmit(ctx->graphicsQueue(), 1, &si, r.fence), "vkQueueSubmit(view readback)");
+            r.pending = true;
+            return true;
+        }
+
+VulkanRenderer::ViewFrame VulkanRenderer::Impl::collectViewReadback(ViewContext::DeferredRead& r) {
+            VulkanRenderer::ViewFrame out;
+            if (!r.pending) return out;
+            check(vkWaitForFences(ctx->device(), 1, &r.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences(view readback)");
+            r.pending = false;
+            void* mapped = nullptr;
+            check(vmaMapMemory(ctx->allocator(), r.staging.alloc, &mapped), "vmaMapMemory(view readback)");
+            invalidateHostReads(ctx->allocator(), r.staging.alloc);
+            out.rgb    = vulkan::rgbFromBgra(mapped, r.width, r.height);
+            out.width  = static_cast<int>(r.width);
+            out.height = static_cast<int>(r.height);
+            if (r.ids) {
+                const size_t pixels = static_cast<size_t>(r.width) * r.height;
+                const auto*  from   = static_cast<const unsigned char*>(mapped) + ((pixels * 4 + 15) & ~size_t(15));
+                out.ids.resize(pixels * 4);
+                std::memcpy(out.ids.data(), from, pixels * 16);
+            }
+            vmaUnmapMemory(ctx->allocator(), r.staging.alloc);
+            return out;
+        }
+
+void VulkanRenderer::Impl::destroyViewReadbacks(ViewContext& v) {
+            for (auto& r : v.deferredReads) {
+                if (r.pending) vkWaitForFences(ctx->device(), 1, &r.fence, VK_TRUE, UINT64_MAX);
+                destroyBuffer(ctx->allocator(), r.staging);
+                if (r.fence) vkDestroyFence(ctx->device(), r.fence, nullptr);
+                if (r.cb && readbackPool_) vkFreeCommandBuffers(ctx->device(), readbackPool_, 1, &r.cb);
+                r = {};
+            }
+        }
+
+bool VulkanRenderer::Impl::armPrimaryCaptureImpl(int width, int height, bool ids) {
+            if (width <= 0 || height <= 0 || !ctx || !ctx->swapchainSupportsTransferSrc()) return false;
+            primaryCaptureWanted_ = {static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
+            primaryCaptureIds_    = ids;
+            return true;
+        }
+
+VulkanRenderer::ViewFrame VulkanRenderer::Impl::takePrimaryCaptureImpl() {
+            VulkanRenderer::ViewFrame out;
+            // A frame is done once a later frame of its slot has waited for its
+            // fence and been submitted: kFramesInFlight frames after it.
+            PrimaryCapture* done = nullptr;
+            for (auto& s : primaryCaptures_)
+                if (s.pending && s.serial + vulkan::impl::kFramesInFlight < frameSerial_ && (!done || s.serial < done->serial)) done = &s;
+            if (!done) return out;
+            done->pending = false;
+            void* mapped = nullptr;
+            check(vmaMapMemory(ctx->allocator(), done->staging.alloc, &mapped), "vmaMapMemory(primary capture)");
+            invalidateHostReads(ctx->allocator(), done->staging.alloc);
+            const size_t pixels = static_cast<size_t>(done->width) * done->height;
+            out.rgb    = vulkan::rgbFromBgra(mapped, done->width, done->height);
+            out.width  = static_cast<int>(done->width);
+            out.height = static_cast<int>(done->height);
+            if (done->withIds) {
+                const auto* from = static_cast<const unsigned char*>(mapped) + ((pixels * 4 + 15) & ~size_t(15));
+                out.ids.resize(pixels * 4);
+                std::memcpy(out.ids.data(), from, pixels * 16);
+            }
+            vmaUnmapMemory(ctx->allocator(), done->staging.alloc);
+            return out;
+        }
+
+void VulkanRenderer::Impl::destroyPrimaryCaptures() {
+            for (auto& s : primaryCaptures_) {
+                destroyImage2D(ctx->allocator(), ctx->device(), s.colour);
+                destroyImage2D(ctx->allocator(), ctx->device(), s.ids);
+                destroyBuffer(ctx->allocator(), s.staging);
+                s = {};
+            }
+        }
+
 void VulkanRenderer::Impl::destroyPixelReadbacks() {
+            destroyPrimaryCaptures();
+            for (auto& v : views_) destroyViewReadbacks(*v);// their command buffers are from the pool below
             for (auto* r : {&readbackNow_, &readbackDeferred_[0], &readbackDeferred_[1]}) {
                 destroyBuffer(ctx->allocator(), r->staging);
                 if (r->fence) vkDestroyFence(ctx->device(), r->fence, nullptr);
@@ -3403,6 +3616,10 @@ void VulkanRenderer::Impl::addFrameInteropPass(rg::RenderGraph& g, uint32_t imag
             auto& copies = frameInteropCopies_;
             copies.clear();
             for (const auto& s : frameInterops_) {
+                // A secondary not drawn this frame (setViewPaused) has nothing
+                // new: its exports keep the last frame it drew.
+                const ViewContext* v = s.viewHandle == 0u ? nullptr : findView(s.viewHandle);
+                if (v && v->gbufSerial != frameSerial_) continue;
                 for (const auto& c : s.channels) {
                     FrameInteropSource src{};
                     // Slot `currentFrame`: this copy is recorded into the frame

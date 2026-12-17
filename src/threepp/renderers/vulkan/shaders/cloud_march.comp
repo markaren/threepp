@@ -140,7 +140,7 @@ void main() {
     vec3  outScat = cur.rgb;
     float outT    = cur.a;
     float hist    = 1.0;
-    if (meanDepth >= 0.0) {
+    if (meanDepth >= 0.0 && (pc.flags & 8192u) == 0u) {// (bit 13: a cut, no history)
         const vec3 wpMean = camPos + rd * meanDepth;
         const vec4 pClip  = rcam.prevVP * vec4(wpMean, 1.0);
         if (pClip.w > 1e-4) {
