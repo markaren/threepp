@@ -1967,8 +1967,24 @@ vec3 lastBounceEmission(vec3 o, vec3 d, float pdf, bool inside, vec3 insideAtt, 
     return sum;
 }
 
-// ── One path ────────────────────────────────────────────────────────────────
-vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
+// ── The paths of a pixel ────────────────────────────────────────────────────
+// The sum of a pixel's samples s to end - 1, in ONE loop over path events: a
+// path that ends makes room for the pixel's next sample on the loop's next
+// turn. With a loop over samples round a loop over bounces, a thread whose path
+// ended early waited for the longest path of its group at every sample. How
+// many samples a call takes is main's choice.
+// (As a ray generation shader this ran 1.3 to 1.8 times faster still, for some
+// 11 seconds: then NVIDIA's driver (621.47) swaps in its own background
+// recompile, 2 to 3.5 times slower. Measure a change here over half a minute.)
+void ptCameraRay(vec2 uv, inout uint seed, out vec3 ro, out vec3 rd);// the camera, below
+vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
+    vec3  sum = vec3(0.0);// the finished paths
+    uint  seed = 0u;
+    uint  bounce = 0u;
+    bool  fresh = true;   // the next turn starts a path
+    vec3  o = vec3(0.0), d = vec3(0.0);
+
+    // The path's state. What a new path starts from is set below, under `fresh`.
     vec3  L          = vec3(0.0);
     vec3  throughput = vec3(1.0);
     float lastPdf    = 0.0;  // BSDF pdf of the bounce that produced the current ray
@@ -2016,7 +2032,45 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
     bool  pvLive     = false;
     vec3  pvP        = vec3(0.0);
 
-    for (uint bounce = 0u; bounce <= pc.maxBounces; ++bounce) {
+    while (true) {
+        if (fresh) {
+            if (s >= end) break;
+            seed = pcgHash(idx * 7919u ^ pcgHash((pc.sampleIndex + s) * 104729u + pc.seed * 2654435761u));
+            // Sub-pixel jitter; pixel (0,0) is the top-left, NDC y = +1 the top.
+            const vec2 jit = vec2(rnd(seed), rnd(seed));
+            ptCameraRay((vec2(px) + jit) / vec2(float(pc.width), float(pc.height)), seed, o, d);
+            L             = vec3(0.0);
+            throughput    = vec3(1.0);
+            lastPdf       = 0.0;
+            delta         = true;
+            camChain      = true;
+            camRay        = true;
+            everyTriangle = false;
+            camKey        = 0u;
+            causticPath   = false;
+            neeChain      = false;
+            legDist       = 0.0;
+            blendPasses   = 0u;
+            pmVertex      = 0u;
+            pmChain       = false;
+            pmGlass       = false;
+            pmOcean       = false;
+            pmKeep        = vec3(1.0);
+            inside        = false;
+            insideAtt     = vec3(1.0);
+            insideDist    = 0.0;
+            pvLive        = false;
+            pvP           = vec3(0.0);
+            media.n       = 0;
+            SHADOW_EPS    = 1e-3;
+            bounce        = 0u;
+            fresh         = false;
+        }
+        // One event of the path. Left by `break` the path has ended; alive
+        // says it goes on (set by every way on, the `continue`s included: in
+        // this block they, too, leave it).
+        bool alive = false;
+        do {
         const bool fromGuideVertex = pvLive;// any event on the way (glass, a pass) ends it
         pvLive = false;
         rayQueryEXT rq;
@@ -2045,6 +2099,7 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
             everyTriangle = true;
             camKey        = rayKey;
             bounce -= 1u;// the loop's ++ undoes this (unsigned, wraps at 0)
+            alive = true;
             continue;
         }
         everyTriangle = false;
@@ -2196,6 +2251,7 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
                     ++blendPasses;
                     bounce -= 1u;
                 }
+                alive = true;
                 continue;
             }
         }
@@ -2287,6 +2343,7 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
             if (!thin && cr.falseFace) {
                 mediaApply(media, cr, hitId, ior, mAtt, hm.attenuationDistance);
                 o = P - Ng * (SHADOW_EPS * 0.05);
+                alive = true;
                 continue;
             }
             float fIor = ior, eta = 1.0;
@@ -2327,6 +2384,7 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
             if (isOcean || reflected || !thin) neeChain = false;
             if (isOcean) pmOcean = true;
             else if (reflected || !thin) pmGlass = true;
+            alive = true;
             continue;
         }
 
@@ -2432,8 +2490,21 @@ vec3 tracePath(vec3 o, vec3 d, inout uint seed) {
         // An opaque surface inside a dielectric (a seabed under the water, a
         // stone in a glass block) leaves the path inside it: the next leg is
         // still absorbed, until the path refracts out through the boundary.
+        alive = true;
+        } while (false);
+
+        ++bounce;
+        if (alive && bounce <= pc.maxBounces) continue;
+        if (any(isnan(L)) || any(isinf(L))) L = vec3(0.0);
+        if (pc.fireflyClamp > 0.0) {
+            const float lum = max(max(L.r, L.g), L.b);
+            if (lum > pc.fireflyClamp) L *= pc.fireflyClamp / lum;
+        }
+        sum += L;
+        ++s;
+        fresh = true;
     }
-    return L;
+    return sum;
 }
 
 // ── The photons ─────────────────────────────────────────────────────────────
@@ -2894,21 +2965,12 @@ void main() {
     const uint idx = px.y * pc.width + px.x;
 
     vec3 sum = vec3(0.0);
-    for (uint s = 0u; s < pc.samples; ++s) {
-        const uint sampleId = pc.sampleIndex + s;
-        uint seed = pcgHash(idx * 7919u ^ pcgHash(sampleId * 104729u + pc.seed * 2654435761u));
-        // Sub-pixel jitter; pixel (0,0) is the top-left, NDC y = +1 the top.
-        const vec2 jit = vec2(rnd(seed), rnd(seed));
-        const vec2 uv  = (vec2(px) + jit) / vec2(float(pc.width), float(pc.height));
-        vec3 ro, rd;
-        ptCameraRay(uv, seed, ro, rd);
-        vec3 Ls = tracePath(ro, rd, seed);
-        if (any(isnan(Ls)) || any(isinf(Ls))) Ls = vec3(0.0);
-        if (pc.fireflyClamp > 0.0) {
-            const float lum = max(max(Ls.r, Ls.g), Ls.b);
-            if (lum > pc.fireflyClamp) Ls *= pc.fireflyClamp / lum;
-        }
-        sum += Ls;
+    if (kPhotons) {
+        // A sample a call: the paths that gather photons lost up to a tenth of
+        // their speed to the shared loop (an ocean, RTX 5080).
+        for (uint s = 0u; s < pc.samples; ++s) sum += tracePaths(px, idx, s, s + 1u);
+    } else {
+        sum = tracePaths(px, idx, 0u, pc.samples);
     }
 
     const vec4 prev = (pc.flags & 1u) != 0u ? vec4(0.0) : accum[idx];
