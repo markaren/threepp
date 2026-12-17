@@ -72,6 +72,17 @@
 // LIMITS: no self-collision, no tearing, no collision against meshes (spheres,
 // capsules and planes only). Topology is fixed at construction.
 //
+// SHORT STEPS: step() takes any dt >= 0. The constraints move the particles by
+// the error the last steps left, however short this one is, and the velocity
+// is that move over the substep h: after a 60 Hz step, a 1e-6 s sliver (what a
+// fixed-step loop leaves over) sent a flag's particles to 6e4 m/s and the drag
+// on that to infinity. So no substep is shorter than half a reference substep,
+// which follows the substeps taken and forgets longer ones over a tenth of a
+// second. A short step is taken in fewer substeps; one too short for even one
+// (or under a microsecond, so h * h cannot underflow) waits and is added to the
+// next. A steady rate, or one that changes by less than half within a tenth of
+// a second, keeps all `substeps`.
+//
 // DETERMINISM: single-threaded and order-fixed; the same binary, inputs and
 // dt sequence give bit-identical positions.
 //
@@ -106,6 +117,7 @@ namespace threepp {
         struct Params {
             Vector3 gravity{0.f, -9.81f, 0.f};
             // Substeps per step(); each runs one pass over the constraints.
+            // A step much shorter than the last ones takes fewer (SHORT STEPS).
             int substeps = 12;
             // A step() longer than this is clamped (a hitch must not launch
             // the cloth).
@@ -274,14 +286,27 @@ namespace threepp {
 
         [[nodiscard]] float time() const { return time_; }
 
-        // Advances the cloth by dt seconds (clamped to params.maxStep).
+        // Advances the cloth by dt seconds (clamped to params.maxStep). A step
+        // much shorter than the last ones takes fewer substeps, or waits for
+        // the next (SHORT STEPS).
         void step(float dt) {
 
-            dt = std::min(dt, params.maxStep);
-            if (!(dt > 0.f)) return;
+            if (!(dt > 0.f)) return;// zero, negative or NaN
+            owed_ += dt;
+            if (owed_ < std::max(kShortestStep, 0.5f * substepRef_)) return;
+            dt = std::min(owed_, params.maxStep);
+            owed_ = 0.f;
+            if (!(dt >= kShortestStep)) return;// maxStep set below it
 
-            const int substeps = std::max(1, params.substeps);
+            // No substep shorter than half the reference.
+            substepRef_ *= std::exp(-dt / kSubstepMemory);
+            const int most = std::max(1, params.substeps);
+            const float shortest = 0.5f * substepRef_;
+            const int substeps = dt >= shortest * static_cast<float>(most)
+                                         ? most
+                                         : std::max(1, static_cast<int>(dt / shortest));
             const float h = dt / static_cast<float>(substeps);
+            substepRef_ = std::max(substepRef_, h);
             const float keep = std::exp(-std::max(0.f, params.damping) * h);
             const size_t n = x_.size();
 
@@ -312,9 +337,11 @@ namespace threepp {
                     x_[i].addScaledVector(v_[i], h);
                 }
 
+                // h >= kShortestStep / substeps keeps h2 a normal float. A
+                // negative compliance could zero (w + alpha) in solveDistance.
                 const float h2 = h * h;
-                solveDistance(stretch_, params.stretchCompliance / h2);
-                solveDistance(bend_, params.bendCompliance / h2);
+                solveDistance(stretch_, std::max(0.f, params.stretchCompliance) / h2);
+                solveDistance(bend_, std::max(0.f, params.bendCompliance) / h2);
                 collide();
 
                 for (size_t i = 0; i < n; ++i) {
@@ -358,6 +385,13 @@ namespace threepp {
         Vector3 wind_;
         std::function<Vector3(const Vector3&, float)> windField_;
         float time_ = 0.f;
+
+        // SHORT STEPS: time handed to step() and not yet integrated, and the
+        // reference substep: the longest recent one, forgotten over
+        // kSubstepMemory seconds.
+        static constexpr float kShortestStep = 1e-6f;
+        static constexpr float kSubstepMemory = 0.1f;
+        float owed_ = 0.f, substepRef_ = 0.f;
 
         // The flapping wave's speed as a fraction of the flow's, and its
         // wavelength over the square root of the cloth's area (FLAPPING).

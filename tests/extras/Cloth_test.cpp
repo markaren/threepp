@@ -1,6 +1,7 @@
 // Cloth_test — the contracts Cloth.hpp states: constraints hold, pins hold,
 // colliders keep the sheet out, wind pushes downwind, a replay is bit-identical,
-// and ClothMesh welds split vertices and writes the geometry.
+// steps of any length stay finite, and ClothMesh welds split vertices and
+// writes the geometry.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <vector>
 
 using namespace threepp;
@@ -325,6 +327,82 @@ TEST_CASE("A long step is clamped and does not blow up", "[cloth]") {
     CHECK(allFinite(c));
     CHECK(c.time() < 60 * c.params.maxStep + 1e-3f);
     CHECK(maxStretch(c) < 0.1f);
+}
+
+TEST_CASE("A sliver waits for the next step, and a steady rate is stepped as given", "[cloth]") {
+
+    Cloth c = makeSheet();
+    pinTopRow(c);
+    c.setWind({0.f, 0.f, 6.f});
+    for (int i = 0; i < 60; ++i) c.step(kDt);
+    const auto before = c.positions();
+    const float t0 = c.time();
+
+    // 0.5 ms in slivers: under half a 60 Hz substep, so nothing moves yet.
+    for (int i = 0; i < 50; ++i) c.step(1e-5f);
+    CHECK(c.time() == t0);
+    bool still = true;
+    for (size_t i = 0; i < before.size(); ++i) {
+        still = still && c.positions()[i].x == before[i].x && c.positions()[i].y == before[i].y && c.positions()[i].z == before[i].z;
+    }
+    CHECK(still);
+
+    // The next frame takes it along.
+    c.step(kDt);
+    CHECK(std::abs(c.time() - (t0 + kDt + 5e-4f)) < 1e-5f);
+
+    // Every step of a steady rate is taken, however short.
+    for (const float dt : {1.f / 240.f, 1e-3f, 1e-5f}) {
+        Cloth s = makeSheet();
+        pinTopRow(s);
+        float last = s.time();
+        bool advanced = true;
+        for (int i = 0; i < 50; ++i) {
+            s.step(dt);
+            advanced = advanced && s.time() > last;
+            last = s.time();
+        }
+        CHECK(advanced);
+    }
+}
+
+TEST_CASE("Steps of any length keep the cloth finite", "[cloth]") {
+
+    // A flag on a pole in a gusty gale, stepped by frames, slivers down to
+    // denormals, zero, runs of halving steps and hitches, in random order.
+    Cloth::Params p;
+    p.gustiness = 0.75f;
+    Cloth c = makeSheet(p);
+    for (int j = 0; j <= kNy; ++j) c.pin(static_cast<size_t>(j * (kNx + 1)));
+    const float pole = -0.5f * kW - 0.08f;
+    c.addCapsule({pole, -3.f, 0.f}, {pole, 0.5f * kH, 0.f}, 0.07f);
+    c.setWind({4.f, 0.f, 10.f});
+
+    std::mt19937 rng(1217);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    int firstBad = -1;
+    float fastest = 0.f;
+    for (int i = 0; i < 20000 && firstBad < 0; ++i) {
+        const float pick = u(rng);
+        if (pick < 0.40f) c.step(kDt * (0.5f + u(rng)));// a frame
+        else if (pick < 0.80f)
+            c.step(std::pow(10.f, -12.f + 10.f * u(rng)));// a sliver, 1e-12 to 1e-2 s
+        else if (pick < 0.90f)
+            c.step(u(rng) < 0.5f ? 0.f : 1e-40f);// nothing, or a denormal
+        else if (pick < 0.99f)
+            c.step(u(rng) * kDt);// anything up to a frame
+        else if (pick < 0.995f)
+            for (float dt = kDt; dt > 1e-9f; dt *= 0.5f) c.step(dt);// each half the last
+        else
+            c.step(0.5f);// a hitch
+        if (!allFinite(c)) firstBad = i;
+        for (const auto& v : c.velocities()) fastest = std::max(fastest, v.length());
+    }
+
+    CHECK(firstBad == -1);
+    // A sliver taken as a step of its own turned the constraints' leftover
+    // error into hundreds of m/s and more; this gale whips the fly at ~50.
+    CHECK(fastest < 250.f);
 }
 
 TEST_CASE("ClothMesh maps a grid one to one and writes the geometry", "[cloth]") {
