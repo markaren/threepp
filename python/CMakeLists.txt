@@ -146,11 +146,14 @@ if (THREEPP_WITH_DLSS)
     # card. Dev builds only: there is deliberately no install() rule, so the DLL
     # never reaches a wheel (56 to 66 MB, and NVIDIA's licence), the copy is skipped
     # under scikit-build-core, and python/.gitignore already ignores *.dll.
+    # A target of its own, as threepp_py_runtime_dlls above: another
+    # DLSS_SDK_VERSION does not relink the module, and Python went on loading the
+    # old runtime.
     if (WIN32 AND NGX_DLSS_DLL AND NOT DEFINED SKBUILD)
-        add_custom_command(TARGET threepp_py POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NGX_DLSS_DLL}" $<TARGET_FILE_DIR:threepp_py>
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NGX_DLSSD_DLL}" $<TARGET_FILE_DIR:threepp_py>
-                COMMENT "Copying nvngx_dlss.dll and nvngx_dlssd.dll next to the Python module (dev build only)")
+        add_custom_target(threepp_py_dlss_dlls
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${NGX_DLSS_DLL}" "${NGX_DLSSD_DLL}" $<TARGET_FILE_DIR:threepp_py>
+                COMMENT "Staging nvngx_dlss.dll and nvngx_dlssd.dll next to the Python module (dev build only)")
+        add_dependencies(threepp_py threepp_py_dlss_dlls)
     endif ()
 endif ()
 

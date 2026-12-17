@@ -16,7 +16,7 @@
 
 include(FetchContent)
 
-set(DLSS_SDK_VERSION "v310.7.0" CACHE STRING "NVIDIA DLSS SDK release tag")
+set(DLSS_SDK_VERSION "v310.9.16" CACHE STRING "NVIDIA DLSS SDK release tag")
 
 set(_dlss_url "https://github.com/NVIDIA/DLSS/archive/refs/tags/${DLSS_SDK_VERSION}.zip")
 
