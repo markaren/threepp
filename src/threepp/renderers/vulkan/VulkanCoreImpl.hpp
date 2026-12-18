@@ -510,7 +510,8 @@ namespace threepp {
         // path that compares against the record.
         static uint32_t materialStateBits(const Material* mat, const MaterialWithWireframe* wf,
                                           const MeshBasicMaterial* basic);
-        uint32_t nodeStateBits(const Object3D& o, const SkinnedMesh* skin) const;
+        // `skinned`: o is a SkinnedMesh (kSnapSkinned).
+        uint32_t nodeStateBits(const Object3D& o, const Mesh* mesh, bool skinned) const;
         // The replay's test of one node against its record: false = the node
         // changed. A mesh with entries hidden or shown is no change: `flip`
         // says so, applied once the walk is accepted.

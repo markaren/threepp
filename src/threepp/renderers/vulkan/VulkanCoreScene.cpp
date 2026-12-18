@@ -384,11 +384,11 @@ uint32_t VulkanRenderer::Impl::materialStateBits(const Material* mat, const Mate
             return bits;
         }
 
-uint32_t VulkanRenderer::Impl::nodeStateBits(const Object3D& o, const SkinnedMesh* skin) const {
+uint32_t VulkanRenderer::Impl::nodeStateBits(const Object3D& o, const Mesh* mesh, bool skinned) const {
             uint32_t bits = 0u;
             if (overlayLayer_ >= 0 && o.layers.isEnabled(static_cast<unsigned>(overlayLayer_))) bits |= kSnapOverlay;
             if (o.layers.isEnabled(VulkanRenderer::kSensorOnlyLayer)) bits |= kSnapSensorOnly;
-            if (skin && hasSkeletonBones(*skin)) bits |= kSnapPosed;
+            if (skinned && hasSkeletonBones(static_cast<const SkinnedMesh&>(*mesh))) bits |= kSnapPosed;
             return bits;
         }
 
@@ -398,7 +398,9 @@ uint32_t VulkanRenderer::Impl::snapMeshFlags(Mesh& m, const SnapNode& sn) const 
                 if (sn.geomB->hasAttribute("position")) fl |= kSnapHasPos;
                 if (sn.geomB->hasAttribute("normal")) fl |= kSnapHasNorm;
             }
-            return fl | materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(m, sn.skin);
+            const bool skinned = (nodeKind(m) & kNodeSkinned) != 0u;
+            if (skinned) fl |= kSnapSkinned;
+            return fl | materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(m, &m, skinned);
         }
 
 bool VulkanRenderer::Impl::hadEntriesBefore(SceneWalkOut& w, const Mesh& mesh) {
@@ -541,7 +543,6 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                                    ? dynamic_cast<const MeshBasicMaterial*>(sn.mat)
                                    : nullptr;
             sn.instCount = inst ? static_cast<int32_t>(inst->count()) : -1;
-            sn.skin      = (kind & kNodeSkinned) ? static_cast<SkinnedMesh*>(m) : nullptr;
             sn.flags     = snapMeshFlags(*m, sn);
             // material()->visible == false: record the full mesh node (so a
             // re-show is caught by the replay walk) but build no entries, so
@@ -806,7 +807,7 @@ bool VulkanRenderer::Impl::snapNodeUnchanged(const SnapNode& sn, Object3D& o, bo
             // pointed-to material is alive (the mesh holding it just
             // compared equal) and its dynamic type is fixed. A material
             // hidden or shown is a flip, below; anything else is a change.
-            const uint32_t state = materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(o, sn.skin);
+            const uint32_t state = materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(o, sn.mesh, (sn.flags & kSnapSkinned) != 0u);
             if (((state ^ sn.flags) & ((kSnapMaterialState & ~kSnapMatHidden) | kSnapNodeState)) != 0u)
                 return false;
             if (sn.instCount >= 0 &&
@@ -1231,7 +1232,7 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                         return false;
                     continue;
                 }
-                if (((nodeStateBits(o, sn.skin) ^ sn.flags) & kSnapNodeState) != 0u) return false;
+                if (((nodeStateBits(o, sn.mesh, (sn.flags & kSnapSkinned) != 0u) ^ sn.flags) & kSnapNodeState) != 0u) return false;
                 if (sn.instCount >= 0 && sn.inst->count() != static_cast<size_t>(sn.instCount)) return false;
                 const bool matHidden = sn.mat && !sn.mat->visible;
                 if (!visFlip && matHidden == ((sn.flags & kSnapMatHidden) != 0u)) continue;
@@ -2127,7 +2128,7 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                     return false;
                 if (!geom || geom->attributesVersion() != sn.attrVer || !geom->boundingBox) return false;
                 // The state no version covers, as the replay reads it.
-                const uint32_t state = materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(o, sn.skin);
+                const uint32_t state = materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(o, sn.mesh, (sn.flags & kSnapSkinned) != 0u);
                 if (((state ^ sn.flags) & (kSnapMaterialState | kSnapNodeState)) != 0u) return false;
                 const bool matHidden = (state & kSnapMatHidden) != 0u;
                 InstancedMesh* inst = sn.inst;

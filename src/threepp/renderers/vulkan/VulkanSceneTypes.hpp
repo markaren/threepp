@@ -22,7 +22,6 @@
 #include "threepp/objects/Line.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/Points.hpp"
-#include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/textures/Texture.hpp"
 
 #include <array>
@@ -230,7 +229,6 @@ namespace threepp::vulkan::impl {
         // same address ⇒ same dynamic type ⇒ pointers still valid).
         Mesh*          mesh = nullptr;
         InstancedMesh* inst = nullptr;
-        SkinnedMesh*   skin = nullptr;
         Line*          line = nullptr;
         Points*        pts  = nullptr;
         LOD*           lod  = nullptr;// kSnapLod nodes: replay walk re-runs level selection

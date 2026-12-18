@@ -96,6 +96,8 @@ namespace threepp::vulkan::impl {
         // SnapNode::flags bit: a SkinnedMesh that had bones when recorded (the
         // one case with a posed BLAS of its own, MeshEntry::isSkinned).
         static constexpr uint32_t kSnapPosed      = 65536u;
+        // SnapNode::flags bit: the mesh is a SkinnedMesh (bones or not).
+        static constexpr uint32_t kSnapSkinned    = 131072u;
         // The bits of a mesh node that a plain field write can change with no
         // version moving, by where they are read from (Impl::materialStateBits,
         // Impl::nodeStateBits). Every path that asks whether a recorded mesh
