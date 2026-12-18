@@ -258,6 +258,57 @@ void VulkanRenderer::Impl::slotTombRow(size_t i, const MeshEntry& tombEntry, con
             lastVisibleCullMode_[i] = VK_CULL_MODE_BACK_BIT;
         }
 
+VulkanRenderer::Impl::SlotMeshData VulkanRenderer::Impl::slotMeshDataOf(const MeshEntry& proto) {
+            Mesh& m = *proto.mesh;
+            SlotMeshData r;
+            if (slotRecordOf(proto)) r.md = buildMaterialDesc(m);
+            // The fingerprint the full path's slow branch derives.
+            r.fp = slotFingerprintOf(m);
+            r.fp.deform = proto.deformClass();
+            r.stableId = stableIdIfAssigned(m);
+            return r;
+        }
+
+void VulkanRenderer::Impl::slotBuildRecords(const std::vector<std::pair<const BufferGeometry*, Mesh*>>& toBuild,
+                                            const std::vector<std::pair<GrassMesh*, bool>>& newGrass,
+                                            const std::unordered_set<const Mesh*>& deferredGrass) {
+            const bool rq = ctx->rayQuerySupported();
+            for (const auto& [gk, mesh] : toBuild) {
+                const auto geomSp = mesh->geometry();
+                noteGpuSurface(*mesh);
+                auto rec = buildBlasFor(*geomSp, /*allowPacked=*/true, /*updatable=*/false, nullptr,
+                                        VertexWriter::Host, /*traced=*/rq);
+                if (!rec) continue;// degenerate: its entries get default rows and no instance, as in a rebuild
+                rec->liveCheck = geomSp;
+                blasCache.emplace(gk, std::move(rec));
+            }
+            // New grass fields: their records and inputs in this batch, their
+            // first wind pose in the frame (no blocking prime).
+            for (const auto& [gm, shown] : newGrass) {
+                if (deferredGrass.count(gm) == 0u) admitGrassState(*gm);
+                grassPlacedThisFrame_.push_back(gm);
+            }
+        }
+
+void VulkanRenderer::Impl::finishSlotEdit(bool texturesAdded) {
+            cachedEmissiveEntryCount_ = static_cast<size_t>(-1);
+            ++drawInputsVersion_;
+            if (texturesAdded) {
+                // A map new to the bindless array: published through the same
+                // per-FIF deferred rewrite an in-place texture refresh uses.
+                deferredDescDirty_.fill(true);
+                for (auto& v : views_) {
+                    v->rasterMatTexValid_.fill(0);
+                    v->shadowMatTexValid_.fill(0);
+                }
+            }
+            // The geometries and textures the removed meshes were the last to
+            // hold have died by now (or die before a later edit sees them).
+            pruneFreedAssets();
+            stableIdsPending_ = true;
+            slotsEditedThisFrame_ = true;
+        }
+
 bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vector<EntrySpan>& builtSpans,
                                        const std::vector<std::pair<ParticleField*, uint32_t>>& builtFields) {
             THREEPP_CPUPROF("scene.3c_slotEdit");
@@ -583,24 +634,10 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
             beginOneShotBatch();
             const OneShotBatchScope batch(*this);
             THREEPP_CPUPROF_NAMED(seBlas, "scene.S3a_slotBlas");
-            for (const auto& [gk, mesh] : toBuild) {
-                const auto geomSp = mesh->geometry();
-                noteGpuSurface(*mesh);
-                auto rec = buildBlasFor(*geomSp, /*allowPacked=*/true, /*updatable=*/false, nullptr,
-                                        VertexWriter::Host, /*traced=*/rq);
-                if (!rec) continue;// degenerate: its entries get default rows and no instance, as in a rebuild
-                rec->liveCheck = geomSp;
-                blasCache.emplace(gk, std::move(rec));
-            }
             // A field's MeshRepr proxy is nobody's Mesh geometry: the rebuild
             // admits it per field, and so does this (a lookup when it has one).
             for (const auto& fe : builtFields) ensureCachedBlas(fe.first->meshRepr().geometry);
-            // New grass fields: their records and inputs in this batch, their
-            // first wind pose in the frame (no blocking prime).
-            for (const auto& [gm, shown] : newGrass) {
-                if (deferredGrass.count(gm) == 0u) admitGrassState(*gm);
-                grassPlacedThisFrame_.push_back(gm);
-            }
+            slotBuildRecords(toBuild, newGrass, deferredGrass);
             seBlas.stop();
             admitPendingSpans_ += static_cast<uint32_t>(admitNow.size());
             tlasStats_.admissionsDeferred += admitNow.size();
@@ -625,23 +662,13 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
             struct MeshRows {
                 const MeshEntry* proto = nullptr;
                 const BlasRecord* rec = nullptr;
-                MaterialDesc md{};
-                MeshFingerprint fp{};
-                uint32_t stableId = 0;
+                SlotMeshData data;
             };
             std::unordered_map<const Mesh*, MeshRows> meshRows;
             for (const RowFill& fl : fills) {
                 const MeshEntry& proto = built[builtSpans[fl.builtSpan].first];
-                Mesh& m = *proto.mesh;
-                if (meshRows.count(&m)) continue;
-                MeshRows r;
-                r.proto = &proto;
-                if (recordOf(proto)) r.md = buildMaterialDesc(m);
-                // The fingerprint the full path's slow branch derives.
-                r.fp = slotFingerprintOf(m);
-                r.fp.deform = proto.deformClass();
-                r.stableId = stableIdIfAssigned(m);
-                meshRows.emplace(&m, std::move(r));
+                if (meshRows.count(proto.mesh)) continue;
+                meshRows.emplace(proto.mesh, MeshRows{&proto, nullptr, slotMeshDataOf(proto)});
             }
             seMats.stop();
             THREEPP_CPUPROF_NAMED(seSubmit, "scene.S3c_slotSubmit");
@@ -710,7 +737,7 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
                         std::memcpy(derived.worldMatrix.data(), world.elements.data(), 64);
                     }
                     const MeshEntry& be = instArr ? derived : built[size_t(fl.builtFirst) + j];
-                    slotFillRow(i, be, r.fp, r.rec, gd, r.md, r.stableId);
+                    slotFillRow(i, be, r.data.fp, r.rec, gd, r.data.md, r.data.stableId);
                 }
                 markGeomDescsDirty(fl.dst, fl.count);
             }
@@ -794,22 +821,7 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
             ++motionScratchVersion_;
             ++lodFadeVersion_;// rows written, the high-water mark moved
             markLodFadeWhole();
-            cachedEmissiveEntryCount_ = static_cast<size_t>(-1);
-            ++drawInputsVersion_;
-            if (texturesAdded) {
-                // A map new to the bindless array: published through the same
-                // per-FIF deferred rewrite an in-place texture refresh uses.
-                deferredDescDirty_.fill(true);
-                for (auto& v : views_) {
-                    v->rasterMatTexValid_.fill(0);
-                    v->shadowMatTexValid_.fill(0);
-                }
-            }
-            // The geometries and textures the removed meshes were the last to
-            // hold have died by now (or die before a later edit sees them).
-            pruneFreedAssets();
-            stableIdsPending_ = true;
-            slotsEditedThisFrame_ = true;
+            finishSlotEdit(texturesAdded);
             if (edited || !hiddenFlips.empty()) ++tlasStats_.slotEdits;
             return true;
         }
@@ -953,19 +965,7 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
             // ── 3. The new spans' records and maps (trySlotEdit's step 3) ──────
             beginOneShotBatch();
             const OneShotBatchScope batchScope(*this);
-            for (const auto& [gk, mesh] : toBuild) {
-                const auto geomSp = mesh->geometry();
-                noteGpuSurface(*mesh);
-                auto rec = buildBlasFor(*geomSp, /*allowPacked=*/true, /*updatable=*/false, nullptr,
-                                        VertexWriter::Host, /*traced=*/rq);
-                if (!rec) continue;// degenerate: default rows and no instance, as in a rebuild
-                rec->liveCheck = geomSp;
-                blasCache.emplace(gk, std::move(rec));
-            }
-            for (const auto& [gm, shown] : newGrass) {
-                if (deferredGrass.count(gm) == 0u) admitGrassState(*gm);
-                grassPlacedThisFrame_.push_back(gm);
-            }
+            slotBuildRecords(toBuild, newGrass, deferredGrass);
             std::vector<uint8_t> pending(d.spans.size(), 0u);
             std::vector<Mesh*> admitNow;
             for (size_t b = 0; b < d.spans.size(); ++b) {
@@ -984,20 +984,8 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
             }
             const size_t texCount0 = materialTextures.size();
             const size_t texFree0 = freeTextureSlots.size();
-            struct MeshRows {
-                MaterialDesc md{};
-                MeshFingerprint fp{};
-                uint32_t stableId = 0;
-            };
-            std::vector<MeshRows> rows(d.spans.size());
-            for (size_t b = 0; b < d.spans.size(); ++b) {
-                const MeshEntry& proto = d.built[d.spans[b].first];
-                Mesh& m = *proto.mesh;
-                if (slotRecordOf(proto)) rows[b].md = buildMaterialDesc(m);
-                rows[b].fp = slotFingerprintOf(m);
-                rows[b].fp.deform = proto.deformClass();
-                rows[b].stableId = stableIdIfAssigned(m);
-            }
+            std::vector<SlotMeshData> rows(d.spans.size());
+            for (size_t b = 0; b < d.spans.size(); ++b) rows[b] = slotMeshDataOf(d.built[d.spans[b].first]);
             flushOneShotBatchAsync();
             const bool texturesAdded = materialTextures.size() != texCount0 || freeTextureSlots.size() != texFree0;
 
@@ -1186,18 +1174,7 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
             dSpans.stop();
             ++motionScratchVersion_;
             ++lodFadeVersion_;
-            cachedEmissiveEntryCount_ = static_cast<size_t>(-1);
-            ++drawInputsVersion_;
-            if (texturesAdded) {
-                deferredDescDirty_.fill(true);
-                for (auto& v : views_) {
-                    v->rasterMatTexValid_.fill(0);
-                    v->shadowMatTexValid_.fill(0);
-                }
-            }
-            pruneFreedAssets();
-            stableIdsPending_ = true;
-            slotsEditedThisFrame_ = true;
+            finishSlotEdit(texturesAdded);
             ++tlasStats_.slotEdits;
             ++tlasStats_.slotDeltas;
             tlasStats_.swapEdits += d.swaps;

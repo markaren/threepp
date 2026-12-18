@@ -740,6 +740,21 @@ namespace threepp {
         // row written as new or as a tombstone.
         const BlasRecord* slotRecordOf(const MeshEntry& e);
         MeshFingerprint slotFingerprintOf(Mesh& m);
+        // What every row of one new mesh shares, derived from its entry as the
+        // structural build derives it. Both slot paths fill rows from this.
+        struct SlotMeshData {
+            MaterialDesc md{};
+            MeshFingerprint fp{};
+            uint32_t stableId = 0;
+        };
+        SlotMeshData slotMeshDataOf(const MeshEntry& proto);
+        // The records of the geometries a slot edit brings in (the caller holds
+        // a one-shot batch open), and its grass fields but the deferred ones.
+        void slotBuildRecords(const std::vector<std::pair<const BufferGeometry*, Mesh*>>& toBuild,
+                              const std::vector<std::pair<GrassMesh*, bool>>& newGrass,
+                              const std::unordered_set<const Mesh*>& deferredGrass);
+        // What both slot paths do once the rows and spans are written.
+        void finishSlotEdit(bool texturesAdded);
         void slotTombRows(MeshEntry& e, MeshFingerprint& fp);
         void slotGrowRows(size_t oldSize, size_t newSize, const MeshEntry& tombEntry, const MeshFingerprint& tombFp);
         void slotFillRow(size_t i, const MeshEntry& be, const MeshFingerprint& fp0, const BlasRecord* rec,
