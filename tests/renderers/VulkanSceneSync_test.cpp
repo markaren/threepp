@@ -4,8 +4,10 @@
 // by one of several paths: a check of the recorded nodes, a replay of the walk,
 // an edit of the entry slots, or a rebuild. Each edit below is made on a settled
 // scene, alone and together with a mesh or a line added in the same frame (which
-// sends the frame down the other paths), and the G-buffer is compared with the
-// one the same renderer makes after it has drawn another scene and come back.
+// sends the frame down the other paths), and what the camera then sees is
+// compared with what the same renderer makes of the scene after it has drawn
+// another one and come back: the G-buffer for the raster side, a grid of lidar
+// beams for the acceleration structure.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -13,6 +15,7 @@
 #include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/geometries/PlaneGeometry.hpp"
 #include "threepp/materials/LineBasicMaterial.hpp"
+#include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/Bone.hpp"
@@ -25,6 +28,7 @@
 #include "threepp/scenes/Scene.hpp"
 #include "vulkan_test_util.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -40,6 +44,7 @@ using namespace threepp;
 namespace {
 
     constexpr int kW = 96, kH = 96;
+    constexpr int kRays = 48;// lidar beams along each axis of the view
 
     std::shared_ptr<Texture> checker(int cells, unsigned char low) {
         constexpr int N = 16;
@@ -305,11 +310,120 @@ namespace {
             s.material->detailMap = checker(1, 20);
             s.material->needsUpdate();
         });
+        add("displacement map added", [](Stage& s) {
+            s.geometry = PlaneGeometry::create(1.6f, 1.6f, 16, 16);
+            s.addSubject();
+        }, [](Stage& s) {
+            s.material->displacementMap = checker(2, 0);
+            s.material->displacementScale = 0.6f;
+            s.material->needsUpdate();
+        });
+        add("displacement scale", [](Stage& s) {
+            s.geometry = PlaneGeometry::create(1.6f, 1.6f, 16, 16);
+            s.material->displacementMap = checker(2, 0);
+            s.material->displacementScale = 0.2f;
+            s.addSubject();
+        }, [](Stage& s) { s.material->displacementScale = 1.2f; });
+        add("displacement map removed", [](Stage& s) {
+            s.geometry = PlaneGeometry::create(1.6f, 1.6f, 16, 16);
+            s.material->displacementMap = checker(2, 0);
+            s.material->displacementScale = 1.2f;
+            s.addSubject();
+        }, [](Stage& s) {
+            s.material->displacementMap = nullptr;
+            s.material->needsUpdate();
+        });
+        add("turned transparent overlay", [](Stage& s) {
+            s.subject = Mesh::create(s.geometry, MeshBasicMaterial::create());
+            s.subject->position.x = -1.f;
+            s.group->add(s.subject);
+        }, [](Stage& s) {
+            s.subject->material()->transparent = true;
+            s.subject->material()->needsUpdate();
+        });
+        add("turned opaque again", [](Stage& s) {
+            auto m = MeshBasicMaterial::create();
+            m->transparent = true;
+            s.subject = Mesh::create(s.geometry, m);
+            s.subject->position.x = -1.f;
+            s.group->add(s.subject);
+        }, [](Stage& s) {
+            s.subject->material()->transparent = false;
+            s.subject->material()->needsUpdate();
+        });
+        add("wireframe off", [](Stage& s) {
+            s.material->wireframe = true;
+            s.addSubject();
+        }, [](Stage& s) {
+            s.material->wireframe = false;
+            s.material->needsUpdate();
+        });
+        add("sensor-only layer", plain, [](Stage& s) { s.subject->layers.set(VulkanRenderer::kSensorOnlyLayer); });
+        add("alpha test", [](Stage& s) {
+            auto tex = checker(2, 20);
+            auto& data = tex->image().data<unsigned char>();
+            for (size_t i = 0; i < data.size(); i += 4)
+                if (data[i] < 128) data[i + 3] = 0;
+            s.material->map = tex;
+            s.addSubject();
+        }, [](Stage& s) {
+            s.material->alphaTest = 0.5f;
+            s.material->needsUpdate();
+        });
+        add("normals edited", plain, [](Stage& s) {
+            auto* n = s.geometry->getAttribute<float>("normal");
+            for (int i = 0; i < n->count(); ++i) n->setXYZ(i, 0.7f, 0.f, 0.7f);
+            n->needsUpdate();
+        });
+        add("uvs edited", mapped, [](Stage& s) {
+            auto* uv = s.geometry->getAttribute<float>("uv");
+            for (int i = 0; i < uv->count(); ++i) uv->setXY(i, uv->getX(i) * 0.4f, uv->getY(i) * 0.4f);
+            uv->needsUpdate();
+        });
+        add("vertex count changed", plain, [](Stage& s) {
+            s.geometry->setAttribute("position", FloatBufferAttribute::create(
+                    std::vector<float>{-0.8f, -0.8f, 0.f, 0.8f, -0.8f, 0.f, 0.f, 0.5f, 0.f}, 3));
+            s.geometry->setAttribute("normal", FloatBufferAttribute::create(
+                    std::vector<float>{0.f, 0.f, 1.f, 0.f, 0.f, 1.f, 0.f, 0.f, 1.f}, 3));
+            s.geometry->setAttribute("uv", FloatBufferAttribute::create(std::vector<float>{0, 0, 1, 0, 0.5f, 1}, 2));
+            s.geometry->setIndex(std::vector<unsigned int>{0, 1, 2});
+            s.geometry->computeBoundingSphere();
+        });
+        add("instanced mesh added", plain, [](Stage& s) {
+            s.subject->removeFromParent();
+            s.addInstances(4, 6);
+        });
+        add("instanced mesh removed", [](Stage& s) { s.addInstances(4, 6); },
+            [](Stage& s) { s.instances->removeFromParent(); });
+        add("instanced mesh hidden", [](Stage& s) { s.addInstances(4, 6); },
+            [](Stage& s) { s.instances->visible = false; });
+        add("instanced mesh moved", [](Stage& s) { s.addInstances(4, 6); },
+            [](Stage& s) { s.instances->position.y = -0.6f; });
+        add("instanced geometry replaced", [](Stage& s) { s.addInstances(4, 6); },
+            [](Stage& s) { s.instances->setGeometry(PlaneGeometry::create(0.2f, 0.2f)); });
+        add("instanced material replaced", [](Stage& s) { s.addInstances(4, 6); },
+            [](Stage& s) { s.instances->setMaterial(paint(0x20ff60)); });
+        add("instanced count from zero", [](Stage& s) { s.addInstances(0, 6); },
+            [](Stage& s) { s.instances->setCount(5); });
+        add("instanced count to zero", [](Stage& s) { s.addInstances(5, 6); },
+            [](Stage& s) { s.instances->setCount(0); });
+        add("instances over a removed mesh", [](Stage& s) {
+            s.addSubject();
+            s.addInstances(2, 6);
+        }, [](Stage& s) {
+            s.subject->removeFromParent();
+            s.instances->setCount(6);
+        });
+        add("resident, then hidden", plain, [](Stage& s) {
+            s.subject->resident = true;
+            s.subject->visible = false;
+        });
         return out;
     }
 
     struct Shot {
         std::vector<std::uint8_t> depth, albedo, normal;
+        std::vector<LidarReturn> rays;
     };
 
     float half(const std::uint8_t* p) {
@@ -352,6 +466,34 @@ namespace {
         return static_cast<float>(count) / (kW * kH);
     }
 
+    bool sameRay(const LidarReturn& a, const LidarReturn& b) {
+        return a.hitInstanceId == b.hitInstanceId && (a.returnNo > 0) == (b.returnNo > 0) &&
+               std::abs(a.distance - b.distance) <= 0.01f;
+    }
+
+    // A beam whose neighbour met something else: the two scans' range noise or
+    // a silhouette may put it on either side.
+    bool onRayEdge(const Shot& s, int x, int y) {
+        const int i = y * kRays + x;
+        const auto differs = [&](int j) {
+            return s.rays[i].hitInstanceId != s.rays[j].hitInstanceId ||
+                   std::abs(s.rays[i].distance - s.rays[j].distance) > 0.2f;
+        };
+        return (x > 0 && differs(i - 1)) || (x + 1 < kRays && differs(i + 1)) || (y > 0 && differs(i - kRays)) ||
+               (y + 1 < kRays && differs(i + kRays));
+    }
+
+    // The share of beams, edges aside, that met something else.
+    float differRays(const Shot& a, const Shot& b) {
+        int count = 0;
+        for (int y = 0; y < kRays; ++y)
+            for (int x = 0; x < kRays; ++x) {
+                const int i = y * kRays + x;
+                if (!sameRay(a.rays[i], b.rays[i]) && !(onRayEdge(a, x, y) || onRayEdge(b, x, y))) ++count;
+            }
+        return static_cast<float>(count) / (kRays * kRays);
+    }
+
     struct Bench {
         vktest::HeadlessVulkan gpu = vktest::openHeadlessVulkan("VulkanSceneSync_test", kW, kH);
         PerspectiveCamera camera{60.f, 1.f, 0.1f, 100.f};
@@ -380,6 +522,17 @@ namespace {
                 if (a.aov == VulkanRenderer::GBufferAOV::Normal) s.normal = std::move(a.data);
             }
             REQUIRE(s.depth.size() == size_t(kW) * kH * 4);
+            const float half = std::tan(0.5f * camera.fov * math::DEG2RAD);
+            std::vector<LidarBeam> beams;
+            for (int y = 0; y < kRays; ++y)
+                for (int x = 0; x < kRays; ++x) {
+                    Vector3 d(half * ((2.f * x + 1.f) / kRays - 1.f), half * (1.f - (2.f * y + 1.f) / kRays), -1.f);
+                    beams.push_back({camera.position, d.normalize()});
+                }
+            LidarParams params;
+            params.detectorThreshold = 0.f;// every surface hit counts
+            gpu.renderer->scanLidar(beams, s.rays, params);
+            REQUIRE(s.rays.size() == beams.size());
             return s;
         }
     };
@@ -429,13 +582,19 @@ TEST_CASE("Vulkan: an edit is drawn as a new walk of the scene draws it") {
 
             const float wrong = differ(edited, anew);
             const float changed = differ(before, anew);
-            std::printf("%-32s%-8s changed %5.1f %%  wrong %5.2f %%  rebuild %d slot %d delta %d flat %d\n",
-                        edit.name, company, changed * 100.f, wrong * 100.f,
+            // A scan that meets nothing would agree with any other.
+            CHECK(std::count_if(anew.rays.begin(), anew.rays.end(),
+                                [](const LidarReturn& r) { return r.returnNo > 0; }) > 20);
+            const float wrongRays = differRays(edited, anew);
+            const float raysChanged = differRays(before, anew);
+            std::printf("%-32s%-8s changed %5.1f %%  wrong %5.2f %%  rays %5.2f %% of %5.1f %%  rebuild %d slot %d delta %d flat %d\n",
+                        edit.name, company, changed * 100.f, wrong * 100.f, wrongRays * 100.f, raysChanged * 100.f,
                         int(after.structuralRebuilds - stats.structuralRebuilds), int(after.slotEdits - stats.slotEdits),
                         int(after.slotDeltas - stats.slotDeltas), int(after.flatChecks - stats.flatChecks));
             // An edit that shows nothing proves nothing about how it is drawn.
             CHECK(changed > 0.01f);
             CHECK(wrong < 0.001f);
+            CHECK(wrongRays < 0.001f);
         }
     }
 }
@@ -521,8 +680,11 @@ TEST_CASE("Vulkan: a long run of edits is drawn as a new walk of the scene draws
         bench.frames(*bench.elsewhere, 2);
         const Shot anew = bench.shot(*scene);
         const float wrong = differ(edited, anew);
-        if (wrong >= 0.001f) std::printf("%s wrong %.2f %%\n", log.c_str(), wrong * 100.f);
+        const float wrongRays = differRays(edited, anew);
+        if (wrong >= 0.001f || wrongRays >= 0.001f)
+            std::printf("%s wrong %.2f %%, rays %.2f %%\n", log.c_str(), wrong * 100.f, wrongRays * 100.f);
         INFO(log);
         REQUIRE(wrong < 0.001f);
+        REQUIRE(wrongRays < 0.001f);
     }
 }
