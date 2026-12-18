@@ -1,8 +1,7 @@
 // Procedural forest demo.
 //
 // Combines the two procedural generators:
-//   - terrain::TerrainGenerator  → a rolling heightfield with a slope/altitude
-//                                   splat albedo map.
+//   - terrain::TerrainGenerator  → a rolling heightfield.
 //   - vegetation::TreeGenerator  → a handful of prototype trees (oak, spruce,
 //                                   birch, pine), drawn with InstancedMesh.
 //
@@ -10,7 +9,12 @@
 // pine on the dry rises, birch round the glades and now and then an oak, in
 // stands and groups with open ground between. Lit by an outdoor-sky HDR (IBL)
 // and a shadow-casting sun, with distance fog for depth.
+//
+// The ground is painted and planted by the same rules (forest_floor.hpp):
+// litter and moss under the crowns, meadow and flowers in the open, heath on
+// the dry rises, and clumps of grass, heather and fern round the camera.
 
+#include "forest_floor.hpp"
 #include "renderer_factory.hpp"
 
 #include "threepp/extras/imgui/RendererSettings.hpp"
@@ -23,12 +27,8 @@
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/loaders/RGBELoader.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
-#include "threepp/extras/vegetation/GrassField.hpp"
-#include "threepp/extras/vegetation/GrassTiles.hpp"
 #include "threepp/math/ImprovedNoise.hpp"
-#include "threepp/objects/GrassMesh.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
-#include "threepp/textures/DataTexture.hpp"
 #include "threepp/threepp.hpp"
 
 #ifdef THREEPP_WITH_VULKAN
@@ -36,7 +36,6 @@
 #endif
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -66,21 +65,6 @@ namespace {
         // How large the species is planted, against the others.
         float size = 1.f;
     };
-
-    // ── Grass ────────────────────────────────────────────────────────────
-    // GL drives the blades with a GrassField (instanced GPU vertex-shader
-    // wind — threepp/extras/vegetation/GrassField.hpp). Vulkan
-    // bakes them into a merged GrassMesh (compute deform) built below.
-
-    // Per-blade static placement data. On GL it drives the CPU tilt; on
-    // Vulkan it's baked into the merged GrassMesh geometry below.
-    struct Blade {
-        Vector3 pos;
-        Vector3 scale;
-        Quaternion yaw;// base orientation about +Y
-        float phase;   // wind phase offset
-    };
-
 
     // Cutout threshold for every foliage card in the scene.
     //
@@ -209,99 +193,6 @@ namespace {
         return v;
     }
 
-    // A crossed-quad card (two perpendicular upright quads, uv 0..1, rooted at
-    // y=0) for textured billboards like flowers.
-    std::shared_ptr<BufferGeometry> makeFlowerCard() {
-        std::vector<float> pos, nrm, uv;
-        std::vector<unsigned int> idx;
-        const float hw = 0.5f;
-        const Vector3 up{0.f, 1.f, 0.f};
-        auto addQuad = [&](const Vector3& right, const Vector3& face) {
-            const auto base = static_cast<unsigned int>(pos.size() / 3);
-            Vector3 n;
-            n.copy(face).multiplyScalar(0.4f).add(up).normalize();
-            Vector3 c[4];
-            c[0].set(0.f, 0.f, 0.f).addScaledVector(right, -hw);
-            c[1].set(0.f, 0.f, 0.f).addScaledVector(right, hw);
-            c[2].set(0.f, 1.f, 0.f).addScaledVector(right, hw);
-            c[3].set(0.f, 1.f, 0.f).addScaledVector(right, -hw);
-            const float us[4] = {0.f, 1.f, 1.f, 0.f};
-            const float vs[4] = {0.f, 0.f, 1.f, 1.f};
-            for (int i = 0; i < 4; ++i) {
-                pos.push_back(c[i].x); pos.push_back(c[i].y); pos.push_back(c[i].z);
-                nrm.push_back(n.x); nrm.push_back(n.y); nrm.push_back(n.z);
-                uv.push_back(us[i]); uv.push_back(vs[i]);
-            }
-            idx.push_back(base); idx.push_back(base + 1); idx.push_back(base + 2);
-            idx.push_back(base); idx.push_back(base + 2); idx.push_back(base + 3);
-        };
-        addQuad(Vector3(1.f, 0.f, 0.f), Vector3(0.f, 0.f, 1.f));
-        addQuad(Vector3(0.f, 0.f, 1.f), Vector3(1.f, 0.f, 0.f));
-        auto geo = BufferGeometry::create();
-        geo->setIndex(idx);
-        geo->setAttribute("position", FloatBufferAttribute::create(pos, 3));
-        geo->setAttribute("normal", FloatBufferAttribute::create(nrm, 3));
-        geo->setAttribute("uv", FloatBufferAttribute::create(uv, 2));
-        return geo;
-    }
-
-    // Bake flower cards into ONE merged geometry for the Vulkan GrassMesh path
-    // (same GPU-deform + BLAS-refit treatment as grass). Per-vertex heightFrac
-    // = card-local y (0 base, 1 top) so the bloom sways and the stem stays put.
-    // No vertex colour — flowers carry their colour in the alpha-cutout texture.
-    std::shared_ptr<BufferGeometry> makeFlowerField(const std::vector<Blade>& blades) {
-        struct V { Vector3 p; Vector3 n; float u, vv, hf; };
-        std::vector<V> tmpl;
-        std::vector<unsigned int> tidx;
-        const float hw = 0.5f;
-        const Vector3 up{0.f, 1.f, 0.f};
-        auto addQuad = [&](const Vector3& right, const Vector3& face) {
-            const auto base = static_cast<unsigned int>(tmpl.size());
-            Vector3 n;
-            n.copy(face).multiplyScalar(0.4f).add(up).normalize();
-            Vector3 c[4] = {Vector3{0.f, 0.f, 0.f}, Vector3{0.f, 0.f, 0.f},
-                            Vector3{0.f, 1.f, 0.f}, Vector3{0.f, 1.f, 0.f}};
-            c[0].addScaledVector(right, -hw);
-            c[1].addScaledVector(right, hw);
-            c[2].addScaledVector(right, hw);
-            c[3].addScaledVector(right, -hw);
-            const float vs[4] = {0.f, 0.f, 1.f, 1.f};
-            const float us[4] = {0.f, 1.f, 1.f, 0.f};
-            for (int i = 0; i < 4; ++i) tmpl.push_back({c[i], n, us[i], vs[i], vs[i]});
-            tidx.insert(tidx.end(), {base, base + 1u, base + 2u, base, base + 2u, base + 3u});
-        };
-        addQuad(Vector3{1.f, 0.f, 0.f}, Vector3{0.f, 0.f, 1.f});
-        addQuad(Vector3{0.f, 0.f, 1.f}, Vector3{1.f, 0.f, 0.f});
-
-        std::vector<float> pos, nrm, uv, hfrac;
-        std::vector<unsigned int> idx;
-        Matrix4 m;
-        for (const auto& bl : blades) {
-            const auto base = static_cast<unsigned int>(pos.size() / 3);
-            m.compose(bl.pos, bl.yaw, bl.scale);
-            for (const auto& tv : tmpl) {
-                Vector3 p = tv.p;
-                p.applyMatrix4(m);
-                Vector3 n = tv.n;
-                n.applyQuaternion(bl.yaw);
-                n.normalize();
-                pos.push_back(p.x); pos.push_back(p.y); pos.push_back(p.z);
-                nrm.push_back(n.x); nrm.push_back(n.y); nrm.push_back(n.z);
-                uv.push_back(tv.u); uv.push_back(tv.vv);
-                hfrac.push_back(tv.hf);
-            }
-            for (unsigned int t : tidx) idx.push_back(base + t);
-        }
-        auto geo = BufferGeometry::create();
-        geo->setIndex(idx);
-        geo->setAttribute("position", FloatBufferAttribute::create(pos, 3));
-        geo->setAttribute("normal", FloatBufferAttribute::create(nrm, 3));
-        geo->setAttribute("uv", FloatBufferAttribute::create(uv, 2));
-        geo->setAttribute("heightFrac", FloatBufferAttribute::create(hfrac, 1));
-        return geo;
-    }
-
-
 }// namespace
 
 int main(int argc, char** argv) {
@@ -352,13 +243,6 @@ int main(int argc, char** argv) {
     }
 #endif
 
-    // Grass wind path:
-    //  - GL (raster): cheap GPU vertex-shader (ShaderMaterial on an
-    //    InstancedMesh), so the blades are driven entirely on the GPU.
-    //  - Vulkan: grass baked into a merged GrassMesh (GPU deform);
-    //    no generic ShaderMaterial path.
-    const bool shaderGrass = !vulkanBackend;
-
     renderer->setClearColor(Color(0.62f, 0.72f, 0.84f));
     renderer->toneMapping = ToneMapping::Neutral;
     renderer->toneMappingExposure = 1.0f;
@@ -405,26 +289,12 @@ int main(int argc, char** argv) {
     terr.warp = 0.3f;
     terr.heightExponent = 1.0f;
     terr.erosion = terrain::ErosionType::None;
-    // Grassy meadow palette.
-    terr.grassColor = {0.27f, 0.34f, 0.17f};
-    terr.screeColor = {0.45f, 0.42f, 0.34f};
-    terr.rockColor = {0.40f, 0.37f, 0.33f};
-    terr.snowLine = 2.0f;// effectively no snow
-    terr.turfSlope = 60.f;
 
     terrain::TerrainGenerator terrainGen(terr.seed);
     auto terrainMat = MeshStandardMaterial::create(
             MeshStandardMaterial::Params{}.color(Color::white).roughness(0.97f).metalness(0.f));
     auto terrainMesh = Mesh::create(terrainGen.createGeometry(terr, false), terrainMat);
-    {
-        auto tex = DataTexture::create(ImageData{terrainGen.bakeSplatColors(terr)},
-                                       static_cast<unsigned int>(terrainGen.dim()),
-                                       static_cast<unsigned int>(terrainGen.dim()));
-        tex->colorSpace = ColorSpace::sRGB;
-        tex->magFilter = Filter::Linear;
-        tex->minFilter = Filter::Linear;
-        terrainMat->map = tex;
-    }
+    forestfloor::addGrain(*terrainMat, !vulkanBackend);// the map itself is painted once the trees stand
     terrainMesh->receiveShadow = true;
     scene.add(terrainMesh);
 
@@ -490,6 +360,10 @@ int main(int argc, char** argv) {
         return site;
     };
 
+    // What grows near the camera, on the ground as it is painted.
+    auto floorPlants = std::make_shared<forestfloor::PlantCover>(vulkanBackend ? 36.f : 44.f, !vulkanBackend);
+    scene.add(floorPlants);
+
     // ── Plant the wood ───────────────────────────────────────────────────
     int treeCount = 0;
     std::vector<std::shared_ptr<Object3D>> forest;
@@ -507,6 +381,7 @@ int main(int argc, char** argv) {
         // Collect per-variant instance transforms.
         std::vector<std::vector<Matrix4>> xforms(variants.size());
         std::vector<Vector2> trunkAt;
+        std::vector<forestfloor::Crown> crowns;
         const Vector3 up{0.f, 1.f, 0.f};
         const auto room = [&](float x, float z, float radius) {
             if (std::abs(x) > plantHalf || std::abs(z) > plantHalf) return false;
@@ -522,6 +397,9 @@ int main(int argc, char** argv) {
             m.compose(Vector3(x, terrainGen.heightAt(x, z, terr) - 0.2f, z), q, Vector3(s, s, s));
             xforms[vi].push_back(m);
             trunkAt.emplace_back(x, z);
+            // How far each kind shades and litters the ground.
+            const bool conifer = vi == 1 || vi == 2 || vi >= 5;
+            crowns.push_back({x, z, s * (vi == 0 ? 6.5f : vi <= 2 ? 2.4f : vi <= 4 ? 3.6f : 3.f), conifer});
         };
 
         enum Kind { Oak, Spruce, Birch, Pine };
@@ -642,6 +520,7 @@ int main(int argc, char** argv) {
                 Matrix4 m;
                 m.compose(Vector3(bx, terrainGen.heightAt(bx, bz, terr) - 0.05f, bz), q, Vector3(s, s, s));
                 bushes[kind].push_back(m);
+                crowns.push_back({bx, bz, 1.4f * s, false});
             }
         }
         for (size_t vi = 0; vi < shrubs.size(); ++vi) {
@@ -661,6 +540,18 @@ int main(int argc, char** argv) {
             forest.push_back(trunks);
             forest.push_back(leaves);
         }
+
+        // The ground under it all, and what grows on it.
+        const auto ground = std::make_shared<forestfloor::GroundMap>(
+                0.5f * terr.worldSize,
+                [&](float x, float z) {
+                    const Site site = siteAt(x, z, field);
+                    return forestfloor::Ground{site.height, site.wet, site.glade ? 1.f : site.edge,
+                                               std::clamp((0.9f - site.ny) / 0.2f, 0.f, 1.f)};
+                },
+                crowns);
+        terrainMat->map = forestfloor::paintGround(*ground, terr.worldSize);
+        floorPlants->grow(ground);
     };
 
     float spacing = 11.f;
@@ -680,147 +571,36 @@ int main(int argc, char** argv) {
     const float fogFar = terr.worldSize * 1.05f * fogScale;
     scene.fog = Fog(fogColor, fogNear, fogFar);
 
-    // ── Swaying grass ────────────────────────────────────────────────────
-    // GL: a dense GrassField (GPU vertex-shader wind, nearly free).
-    // Vulkan: a merged GrassMesh (compute deform + one TLAS refit) → sparser.
-    const int bladeCount = shaderGrass ? 90000 : (vulkanBackend ? 9000 : 30000);
-    const float grassRadius = shaderGrass ? 70.f : (vulkanBackend ? 42.f : 58.f);
-    const Vector3 windAxis = Vector3(0.6f, 0.f, -0.8f).normalize();// flower CPU-tilt axis ⟂ wind
     const Vector2 windDir2(0.8f, 0.6f);
-
-    // Blade placements — filled once, then either instanced (GL) or baked
-    // into a merged GrassMesh (Vulkan GPU deform).
-    std::vector<Blade> blades(static_cast<size_t>(bladeCount));
-    {
-        std::mt19937 grng(7u);
-        std::uniform_real_distribution<float> u01(0.f, 1.f);
-        const Vector3 up{0.f, 1.f, 0.f};
-        for (int i = 0; i < bladeCount; ++i) {
-            const float ang = u01(grng) * 6.28318530718f;
-            const float rr = std::sqrt(u01(grng)) * grassRadius;// uniform over disk
-            const float x = std::cos(ang) * rr;
-            const float z = std::sin(ang) * rr;
-            const float h = terrainGen.heightAt(x, z, terr);
-            const float s = 0.5f + u01(grng) * 0.5f;  // width scale
-            const float hgt = 0.3f + u01(grng) * 0.4f;// height 0.3–0.7 world units
-
-            Blade& bl = blades[static_cast<size_t>(i)];
-            bl.pos.set(x, h - 0.05f, z);
-            bl.scale.set(s, hgt, s);
-            bl.yaw.setFromAxisAngle(up, u01(grng) * 6.28318530718f);
-            bl.phase = u01(grng) * 6.28318530718f;
-        }
-    }
-
-    // Vulkan: one GPU-wind GrassMesh (compute-deform + BLAS refit → one TLAS
-    // instance). GL: a GrassField (instanced GPU vertex-shader wind).
-    std::shared_ptr<GrassMesh> grassFieldVk;
-    std::shared_ptr<GrassField> grass;
-    if (vulkanBackend) {
-        auto grassMat = MeshStandardMaterial::create(
-                MeshStandardMaterial::Params{}.color(Color::white).roughness(0.97f).metalness(0.f));
-        grassMat->vertexColors = true;
-        grassMat->side = Side::Double;
-        grassMat->envMapIntensity = 0.45f;
-        // Bake into ONE merged geometry via the shared helper (GrassTiles.hpp),
-        // with the palette this demo has always used (brighter than the fjord-
-        // meadow default). One mesh → one BLAS → one TLAS instance.
-        std::vector<vegetation::GrassBlade> vkBlades;
-        vkBlades.reserve(blades.size());
-        for (const auto& bl : blades) vkBlades.push_back({bl.pos, bl.scale, bl.yaw});
-        vegetation::GrassBladeStyle bladeStyle;
-        bladeStyle.bottomColor = {0.06f, 0.13f, 0.04f};
-        bladeStyle.topColor = {0.20f, 0.34f, 0.11f};
-        grassFieldVk = GrassMesh::create(vegetation::buildGrassGeometry(vkBlades, bladeStyle), grassMat);
-        grassFieldVk->params.windDir = windDir2;
-        grassFieldVk->params.windStrength = 0.18f;
-        scene.add(grassFieldVk);
-    } else {
-        GrassField::Params gp;
-        gp.windDir = windDir2;
-        gp.windStrength = 0.18f;
-        gp.topColor = {0.30f, 0.42f, 0.14f};
-        gp.bottomColor = {0.08f, 0.16f, 0.05f};
-        gp.sunColor = {0.55f, 0.55f, 0.50f};
-        gp.ambient = {0.30f, 0.34f, 0.30f};
-        gp.fogColor = {fogColor.r, fogColor.g, fogColor.b};
-        gp.fogNear = fogNear;
-        gp.fogFar = fogFar;
-        grass = GrassField::create(static_cast<size_t>(bladeCount), gp);
-        Matrix4 m;
-        for (size_t i = 0; i < blades.size(); ++i) {
-            m.compose(blades[i].pos, blades[i].yaw, blades[i].scale);
-            grass->setMatrixAt(i, m);
-        }
-        grass->instanceMatrix()->needsUpdate();
-        scene.add(grass);
-    }
-
     const float groundHalf = terr.worldSize * 0.5f * 0.9f;
-
-    // ── Wildflowers ──────────────────────────────────────────────────────
-    // Vulkan: one GPU-wind GrassMesh per colour variant (compute-deform + BLAS
-    // refit, like the grass) so they add no per-frame TLAS rebuild. GL:
-    // instanced cards with the gentle CPU tilt in the animate loop.
-    std::vector<std::shared_ptr<InstancedMesh>> flowerMeshes;// GL
-    std::vector<std::vector<Blade>> flowerBlades;
-    std::vector<std::shared_ptr<GrassMesh>> flowerFieldsVk;  // Vulkan
-    {
-        const int perVariant = shaderGrass ? 1100 : (vulkanBackend ? 800 : 900);
-        const Vector3 up{0.f, 1.f, 0.f};
-        for (int fv = 0; fv < 3; ++fv) {
-            auto mat = MeshStandardMaterial::create(
-                    MeshStandardMaterial::Params{}.color(Color::white).roughness(0.9f).metalness(0.f));
-            mat->map = vegetation::makeFlowerTexture(128, static_cast<unsigned int>(1 + fv));
-            mat->alphaTest = vegetation::kLeafAlphaTest;
-            mat->side = Side::Double;
-            mat->envMapIntensity = 0.6f;
-
-            std::vector<Blade> fb(static_cast<size_t>(perVariant));
-            std::mt19937 rng(static_cast<unsigned int>(200 + fv));
-            std::uniform_real_distribution<float> u01(0.f, 1.f);
-            for (int i = 0; i < perVariant; ++i) {
-                const float ang = u01(rng) * 6.28318530718f;
-                const float rr = std::sqrt(u01(rng)) * grassRadius;
-                const float x = std::cos(ang) * rr, z = std::sin(ang) * rr;
-                const float s = 0.25f + u01(rng) * 0.25f;
-                Blade& bl = fb[static_cast<size_t>(i)];
-                bl.pos.set(x, terrainGen.heightAt(x, z, terr) - 0.03f, z);
-                bl.scale.set(s, s * (1.0f + u01(rng) * 0.6f), s);
-                bl.yaw.setFromAxisAngle(up, u01(rng) * 6.28318530718f);
-                bl.phase = u01(rng) * 6.28318530718f;
-            }
-
-            if (vulkanBackend) {
-                auto ff = GrassMesh::create(makeFlowerField(fb), mat);
-                ff->params.windDir = windDir2;
-                ff->params.windStrength = 0.18f * 0.7f;// gentler than grass
-                scene.add(ff);
-                flowerFieldsVk.push_back(ff);
-            } else {
-                auto fm = InstancedMesh::create(makeFlowerCard(), mat, static_cast<size_t>(perVariant));
-                Matrix4 m;
-                for (size_t i = 0; i < fb.size(); ++i) {
-                    m.compose(fb[i].pos, fb[i].yaw, fb[i].scale);
-                    fm->setMatrixAt(i, m);
-                }
-                fm->instanceMatrix()->needsUpdate();
-                scene.add(fm);
-                flowerMeshes.push_back(fm);
-            }
-            flowerBlades.push_back(std::move(fb));
-        }
-    }
 
     // ── Rocks / boulders (instanced, flat-shaded) ────────────────────────
     {
         auto rockMat = MeshStandardMaterial::create(
-                MeshStandardMaterial::Params{}.color(Color(0.30f, 0.28f, 0.25f)).roughness(1.f).metalness(0.f));
+                MeshStandardMaterial::Params{}.color(Color::white).roughness(1.f).metalness(0.f));
         rockMat->flatShading = true;
+        rockMat->vertexColors = true;
         rockMat->envMapIntensity = 0.3f;// keep boulders grey stone, not white blobs
         std::vector<std::shared_ptr<BufferGeometry>> rgeos{terrain::makeRockGeometry(1u),
                                                            terrain::makeRockGeometry(2u),
                                                            terrain::makeRockGeometry(3u)};
+        // Grey stone, pale with lichen in places, mossed where it faces up.
+        for (size_t gi = 0; gi < rgeos.size(); ++gi) {
+            const auto* at = rgeos[gi]->getAttribute<float>("position");
+            const auto* way = rgeos[gi]->getAttribute<float>("normal");
+            std::vector<float> colors;
+            for (size_t i = 0; i < static_cast<size_t>(at->count()); ++i) {
+                const float x = at->getX(i), y = at->getY(i), z = at->getZ(i);
+                const float grain = forestfloor::noise(5.f * (x + z), 5.f * y, static_cast<int>(gi));
+                const float lichen = forestfloor::ramp(0.6f, 0.75f, forestfloor::noise(2.3f * x + y, 2.3f * z, 7));
+                const float moss = forestfloor::ramp(0.35f, 0.75f, way->getY(i) + 0.8f * (forestfloor::noise(1.7f * x, 1.7f * z + y, 9) - 0.5f));
+                const float stone = 0.055f + 0.07f * grain;
+                Vector3 c{stone, stone * 0.96f, stone * 0.88f};
+                c.lerp({0.21f, 0.22f, 0.17f}, lichen).lerp({0.035f, 0.075f, 0.012f}, moss);
+                colors.insert(colors.end(), {c.x, c.y, c.z});
+            }
+            rgeos[gi]->setAttribute("color", FloatBufferAttribute::create(colors, 3));
+        }
         std::vector<std::vector<Matrix4>> xf(rgeos.size());
         std::mt19937 rng(99u);
         std::uniform_real_distribution<float> u01(0.f, 1.f);
@@ -830,11 +610,12 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 80; ++i) {
             const float x = (u01(rng) - 0.5f) * 2.f * groundHalf;
             const float z = (u01(rng) - 0.5f) * 2.f * groundHalf;
-            const float sc = 0.4f + u01(rng) * 1.1f;
-            axis.set(u01(rng) - 0.5f, u01(rng) - 0.5f, u01(rng) - 0.5f).normalize();
+            const float sc = 0.3f + u01(rng) * u01(rng) * 1.3f;
+            // Lying as it settled: turned any way, tipped a little.
+            axis.set(u01(rng) - 0.5f, 3.f, u01(rng) - 0.5f).normalize();
             q.setFromAxisAngle(axis, u01(rng) * 6.28318530718f);
-            m.compose(Vector3(x, terrainGen.heightAt(x, z, terr) - sc * 0.25f, z), q,
-                      Vector3(sc, sc * (0.75f + u01(rng) * 0.35f), sc));
+            m.compose(Vector3(x, terrainGen.heightAt(x, z, terr) - sc * 0.4f, z), q,
+                      Vector3(sc, sc * (0.6f + u01(rng) * 0.3f), sc));
             xf[static_cast<size_t>(u01(rng) * static_cast<float>(rgeos.size())) % rgeos.size()].push_back(m);
         }
         for (size_t gi = 0; gi < rgeos.size(); ++gi) {
@@ -866,12 +647,9 @@ int main(int argc, char** argv) {
     // come from the shared panel; only the forest knobs live here.
     bool regen = false;
     float windStrength = 0.18f;
-    float foliageUpdateMs = 0.f;// CPU cost of rewriting grass/flower matrices
     std::unique_ptr<RendererSettingsUi> ui;
     if (!capturing) ui = std::make_unique<RendererSettingsUi>(canvas, *renderer, [&] {
         ImGui::Text("trees: %d", treeCount);
-        ImGui::Text("grass path: %s", shaderGrass ? "GPU shader" : "CPU tilt");
-        ImGui::Text("foliage CPU update: %.3f ms", foliageUpdateMs);
         ImGui::Separator();
         ImGui::SliderFloat("Spacing", &spacing, 6.f, 24.f, "%.1f");
         ImGui::SliderFloat("Fill", &fillProb, 0.1f, 1.0f, "%.2f");
@@ -885,8 +663,6 @@ int main(int argc, char** argv) {
 
     Clock clock;
     float tElapsed = 0.f;
-    Matrix4 m;
-    Quaternion qLean, qOut;
     canvas.animate([&] {
         // Capture runs on a fixed dt so the wind state at frame N is identical
         // between two builds — otherwise an A/B pair differs by frame timing
@@ -895,50 +671,9 @@ int main(int argc, char** argv) {
         tElapsed += dt;
         controls.update();
 
-        const auto tFoliage0 = std::chrono::high_resolution_clock::now();
-
-        // Wind sway.
-        if (vulkanBackend) {
-            // Vulkan: GPU compute-deform GrassMesh — just hand it the clock;
-            // the renderer runs grass_wind.comp + a one-instance BLAS refit.
-            grassFieldVk->params.time = tElapsed;
-            grassFieldVk->params.windStrength = windStrength;
-        } else {
-            // GL: advance the GrassField's GPU vertex-shader wind clock
-            // (no per-frame CPU work).
-            grass->setTime(tElapsed);
-            grass->setWind(windStrength, windDir2);
-        }
-
-        // Wildflowers.
-        if (vulkanBackend) {
-            // GPU compute-deform GrassMesh per variant — just advance the clock.
-            for (auto& ff : flowerFieldsVk) {
-                ff->params.time = tElapsed;
-                ff->params.windStrength = windStrength * 0.7f;
-            }
-        } else {
-            // GL: gentle CPU tilt over the instanced cards.
-            for (size_t v = 0; v < flowerMeshes.size(); ++v) {
-                const auto& fb = flowerBlades[v];
-                for (size_t i = 0; i < fb.size(); ++i) {
-                    const Blade& bl = fb[i];
-                    const float gust = std::sin(tElapsed * 1.5f + bl.phase) * 0.6f +
-                                       std::sin(tElapsed * 3.3f + bl.phase * 2.1f) * 0.2f;
-                    qLean.setFromAxisAngle(windAxis, gust * windStrength * 0.7f);
-                    qOut.multiplyQuaternions(qLean, bl.yaw);
-                    m.compose(bl.pos, qOut, bl.scale);
-                    flowerMeshes[v]->setMatrixAt(i, m);
-                }
-                flowerMeshes[v]->instanceMatrix()->needsUpdate();
-            }
-        }
-
-        {
-            const auto tFoliage1 = std::chrono::high_resolution_clock::now();
-            const float ms = std::chrono::duration<float, std::milli>(tFoliage1 - tFoliage0).count();
-            foliageUpdateMs += (ms - foliageUpdateMs) * 0.1f;// smoothed
-        }
+        // The wind through the grass, and the plants round the camera.
+        scene.wind = {windDir2, windStrength / 0.18f, tElapsed};
+        floorPlants->update(camera.position);
 
         if (regen && !ImGui::IsAnyItemActive()) {
             buildForest(scatterSeed, spacing, fillProb);
