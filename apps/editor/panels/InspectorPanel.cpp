@@ -4123,6 +4123,7 @@ void EditorApp::drawTreeSection(Object3D& object) {
 
     ImGui::SeparatorText("Trunk");
     sliderFloat("Height", &TreeParams::trunkHeight, 0.5f, 12.f, "%.1f");
+    sliderFloat("Crown Base Spread", &TreeParams::crownBaseSpread, 0.f, 0.9f);
     sliderFloat("Radius", &TreeParams::trunkRadius, 0.02f, 0.5f, "%.3f");
     sliderFloat("Lean", &TreeParams::trunkLean, 0.f, 0.25f, "%.3f");
     sliderFloat("Bend", &TreeParams::trunkBend, 0.f, 3.f);

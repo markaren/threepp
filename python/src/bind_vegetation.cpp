@@ -57,6 +57,7 @@ namespace threepp_py {
                 .def(py::init<>())
                 .def_readwrite("seed",               &TreeParams::seed)
                 .def_readwrite("trunk_height",       &TreeParams::trunkHeight)
+                .def_readwrite("crown_base_spread",  &TreeParams::crownBaseSpread)
                 .def_readwrite("trunk_radius",       &TreeParams::trunkRadius)
                 .def_readwrite("crown_shape",        &TreeParams::crownShape)
                 .def_readwrite("crown_radius_x",     &TreeParams::crownRadiusX)

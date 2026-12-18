@@ -198,6 +198,7 @@ std::string TreeConfig::encode() const {
     addF("limbRise", p.limbRise);
     addF("limbSag", p.limbSag);
     addI("deadLimbs", p.deadLimbs);
+    addF("crownBaseSpread", p.crownBaseSpread);
 
     addI("attractorCount", p.attractorCount);
     addF("influenceDistance", p.influenceDistance);
@@ -300,6 +301,8 @@ std::optional<TreeConfig> TreeConfig::decode(const std::string& text) {
             p.limbSag = toFloat(value, p.limbSag);
         } else if (key == "limbRise") {
             p.limbRise = toFloat(value, p.limbRise);
+        } else if (key == "crownBaseSpread") {
+            p.crownBaseSpread = toFloat(value, p.crownBaseSpread);
         } else if (key == "deadLimbs") {
             p.deadLimbs = toInt(value, p.deadLimbs);
         } else if (key == "attractorCount") {

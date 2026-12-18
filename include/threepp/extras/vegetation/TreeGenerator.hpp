@@ -85,6 +85,11 @@ namespace threepp::vegetation {
 
         // ── Trunk ────────────────────────────────────────────────────────
         float trunkHeight = 4.0f;
+        // How much of trunkHeight a tree may do without, drawn from its seed:
+        // its crown then starts that much lower and reaches the same top. A
+        // pine in a wood has lost its low limbs, one in the open keeps them.
+        // 0: every seed alike. (BranchingMode::Colonise.)
+        float crownBaseSpread = 0.f;
         float trunkRadius = 0.12f;
 
         // ── Crown envelope ───────────────────────────────────────────────
@@ -371,14 +376,15 @@ namespace threepp::vegetation {
         // the active tips.  This is what produces branching — when several
         // nodes claim disjoint attractor subsets they each grow a child,
         // splitting the tree.
-        void buildSkeleton(const TreeParams& tp) {
+        void buildSkeleton(const TreeParams& species) {
             // Conifers use the explicit whorl builder; broadleaf crowns use space
             // colonisation. Both fill the same nodes_ structure.
-            if (tp.branchingMode == BranchingMode::Whorl) {
-                buildWhorlSkeleton(tp);
+            if (species.branchingMode == BranchingMode::Whorl) {
+                buildWhorlSkeleton(species);
                 return;
             }
 
+            const TreeParams tp = withOwnCrownBase(species);
             math::Rng rng(tp.seed ? tp.seed : 1u);
             nodes_.clear();
 
@@ -526,6 +532,7 @@ namespace threepp::vegetation {
                 auto& p = nodes_[i].position;
                 p.y = std::max(p.y + limbSweep(tp, p), std::min(p.y, 0.6f));
             }
+            if (leader && tp.leafStyle == LeafStyle::Needle) stripStubLimbs(tp, trunkNodes);
             // Hang the whip shoots off the crown the loop just grew.
             measureTips();
             growPendants(tp, rng);
@@ -1180,6 +1187,30 @@ namespace threepp::vegetation {
                     return true;
                 };
 
+                // A conifer grown into a crown (the pine) bears its needles on
+                // short shoots standing round the ends of its branches too, a
+                // brush each, leavesPerCluster to a stretch. Placed by a hash
+                // of the node, so a reduced mesh has them where the full one does.
+                const int brushesPerNode = tp.branchingMode == BranchingMode::Colonise ? std::max(tp.leavesPerCluster, 0) : 0;
+                auto brushAt = [&](size_t ni, int k, Vector3& from, Vector3& axis, float& length) {
+                    const auto& node = nodes_[ni];
+                    const int id = static_cast<int>(ni);
+                    const Vector3 p0 = startOf(node);
+                    Vector3 along;
+                    along.subVectors(node.position, p0);
+                    if (along.lengthSq() < 1e-8f) return false;
+                    along.normalize();
+                    Vector3 side, up;
+                    buildFrame(along, side, up);
+                    const float a = 6.2831853f * hashf(id, k, 11);
+                    axis.copy(along).multiplyScalar(0.7f).addScaledVector(side, std::cos(a)).addScaledVector(up, std::sin(a));
+                    axis.y += 0.5f;// the shoots turn up
+                    axis.normalize();
+                    from.copy(p0).lerp(node.position, hashf(id, k, 12));
+                    length = tp.shootLength * (0.6f + 0.8f * hashf(id, k, 13));
+                    return true;
+                };
+
                 // Without all of its foliage a mesh has no needles: every axis
                 // is drawn as thin pieces with sky between them, in as few
                 // triangles as still read, since every tree of a stand pays for
@@ -1208,6 +1239,33 @@ namespace threepp::vegetation {
                     for (size_t ni = 0; ni < nodes_.size(); ++ni) {
                         const auto& last = nodes_[ni];
                         if (!bearsFoliage(last, tp)) continue;
+
+                        // Its brushes: one triangle each close by, and far off
+                        // one wider one for all of a stretch's, on some stretches.
+                        for (int k = 0; k < (light ? std::min(brushesPerNode, 1) : brushesPerNode); ++k) {
+                            if (light ? hashf(static_cast<int>(ni), 0, 72) > 1.4f * keep : dropped(ni, k + 1)) continue;
+                            Vector3 from, axis;
+                            float length;
+                            if (!brushAt(ni, k, from, axis, length)) continue;
+                            Vector3 side, up, out;
+                            frame(from, axis, last.up, side, up, out);
+                            const float reach = light ? 1.6f * (length + tp.leafSize) : length + 0.7f * tp.leafSize;
+                            const float half = light ? 0.22f * (tp.shootLength + tp.leafSize) * cover : 0.30f * tp.leafSize * grow;
+                            Vector3 col = tint(ni, from, false);
+                            col.multiplyScalar(1.15f);
+                            // Two narrow ones crossed: a wide flat one reads
+                            // as a leaf.
+                            for (const bool flat : {true, false}) {
+                                Vector3 across = flat ? side : up;
+                                across.multiplyScalar(half);
+                                Vector3 a = from, b = from, c = from;
+                                a.sub(across);
+                                b.add(across);
+                                c.addScaledVector(axis, reach);
+                                triangle(a, b, c, facing(flat ? up : side, out), col);
+                            }
+                        }
+                        if (light && brushesPerNode > 0) continue;// far off the brushes are the whole of it
 
                         if (last.order >= 3) {// a shoot: one triangle, and only close by
                             if (light || dropped(ni, 0)) continue;
@@ -1302,35 +1360,19 @@ namespace threepp::vegetation {
                     }
                 }
 
-                for (size_t ni = 0; full && ni < nodes_.size(); ++ni) {
-                    const auto& node = nodes_[ni];
-                    if (!bearsFoliage(node, tp)) continue;
-                    const Vector3 p0 = startOf(node);
-                    const Vector3& p1 = node.position;
-                    Vector3 axis;
-                    axis.subVectors(p1, p0);
-                    const float length = axis.length();
-                    if (length < 1e-4f) continue;
-                    axis.divideScalar(length);
-                    Vector3 side, up, out;
-                    frame(p0, axis, node.up, side, up, out);
-                    const bool end = endsAxis(node);
-                    const Vector3 col = tint(ni, p0, end);
-
-                    const float w0 = tp.needleCore * node.leafScale, w1 = end ? 0.25f * w0 : w0;
-                    Vector3 core = col;
-                    core.multiplyScalar(0.55f);
-                    strip(p0, p1, side, w0, w1, facing(up, out), core);
-                    if (node.order < 4) strip(p0, p1, up, w0, w1, facing(side, out), core);
-
+                // The needles of one stretch of shoot, from p0 along its axis.
+                auto needlesAlong = [&](const Vector3& p0, const Vector3& axis, float length, const Vector3& side,
+                                        const Vector3& up, const Vector3& out, float w0, bool end, const Vector3& col) {
                     const int count = static_cast<int>(length * tp.needleDensity * tp.leafDensity + unit(rng));
+                    // A whorled conifer's needles part to the sides of the shoot
+                    // and leave its underside bare; a pine's stand all round it.
+                    const float spread = tp.branchingMode == BranchingMode::Colonise ? 3.14159265f : 1.3f;
                     for (int k = 0; k < count; ++k) {
                         const float f = unit(rng);
-                        // Most part to the two sides, the rest stand over the shoot;
-                        // none underneath.
+                        // Most part to the two sides, the rest stand over the shoot.
                         const float theta = unit(rng) < tp.needleParting
                                                     ? (unit(rng) < 0.5f ? 1.f : -1.f) * (1.5708f + 0.42f * rng.nextGaussian())
-                                                    : rng.nextFloat(-1.3f, 1.3f);
+                                                    : rng.nextFloat(-spread, spread);
                         const float lean = 1.047f + 0.157f * rng.nextGaussian();// forward, about 60 degrees off the shoot
                         Vector3 radial, dir, base, half, tip, nrm;
                         radial.copy(up).multiplyScalar(std::cos(theta)).addScaledVector(side, std::sin(theta));
@@ -1357,6 +1399,41 @@ namespace threepp::vegetation {
                         indices.push_back(baseVert + (flip ? 2u : 1u));
                         indices.push_back(baseVert + (flip ? 1u : 2u));
                         baseVert += 3;
+                    }
+                };
+
+                for (size_t ni = 0; full && ni < nodes_.size(); ++ni) {
+                    const auto& node = nodes_[ni];
+                    if (!bearsFoliage(node, tp)) continue;
+                    const Vector3 p0 = startOf(node);
+                    const Vector3& p1 = node.position;
+                    Vector3 axis;
+                    axis.subVectors(p1, p0);
+                    const float length = axis.length();
+                    if (length < 1e-4f) continue;
+                    axis.divideScalar(length);
+                    Vector3 side, up, out;
+                    frame(p0, axis, node.up, side, up, out);
+                    const bool end = endsAxis(node);
+                    const Vector3 col = tint(ni, p0, end);
+
+                    const float w0 = tp.needleCore * node.leafScale, w1 = end ? 0.25f * w0 : w0;
+                    Vector3 core = col;
+                    core.multiplyScalar(0.55f);
+                    strip(p0, p1, side, w0, w1, facing(up, out), core);
+                    if (node.order < 4) strip(p0, p1, up, w0, w1, facing(side, out), core);
+                    needlesAlong(p0, axis, length, side, up, out, w0, end, col);
+
+                    for (int k = 0; k < brushesPerNode; ++k) {
+                        Vector3 from, stem, across, over, away;
+                        float reach;
+                        if (!brushAt(ni, k, from, stem, reach)) continue;
+                        frame(from, stem, node.up, across, over, away);
+                        Vector3 to = from;
+                        to.addScaledVector(stem, reach);
+                        strip(from, to, across, w0, 0.4f * w0, facing(over, away), core);
+                        strip(from, to, over, w0, 0.4f * w0, facing(across, away), core);
+                        needlesAlong(from, stem, reach, across, over, away, w0, false, col);
                     }
                 }
             }
@@ -1759,7 +1836,12 @@ namespace threepp::vegetation {
         // canopy's outline looks grown and not trimmed.
         [[nodiscard]] static bool bearsFoliage(const detail::TreeNode& n, const TreeParams& tp) {
             if (n.dead) return false;
-            if (tp.leafStyle == LeafStyle::Needle) return n.parent >= 0 && n.leafScale > 0.f;
+            if (tp.leafStyle == LeafStyle::Needle) {
+                if (n.parent < 0 || n.leafScale <= 0.f) return false;
+                // A whorled conifer says which wood is bare (leafScale); one
+                // grown into a crown keeps its needles toward the tips.
+                return tp.branchingMode != BranchingMode::Colonise || n.terminal || (!n.trunk && n.tipDistance <= tp.needledLength);
+            }
             if (tp.leafStyle == LeafStyle::Frond) {
                 if (n.parent < 0 || n.leafScale <= 0.f) return false;
                 // A whorled conifer says which wood is bare (leafScale); one
@@ -2289,6 +2371,49 @@ namespace threepp::vegetation {
             }
         }
 
+        // A low limb that found nothing to grow into is a stub, and needles on
+        // it are a ball stuck to the trunk: it keeps its wood and loses them.
+        void stripStubLimbs(const TreeParams& tp, int trunkNodes) {
+            // Children have higher indices than parents.
+            std::vector<float> reach(nodes_.size(), 0.f);
+            for (size_t i = nodes_.size(); i-- > static_cast<size_t>(trunkNodes);) {
+                const auto parent = static_cast<size_t>(nodes_[i].parent);
+                reach[parent] = std::max(reach[parent], reach[i] + nodes_[i].position.distanceTo(nodes_[parent].position));
+            }
+            std::vector<bool> stub(nodes_.size(), false);
+            for (size_t i = static_cast<size_t>(trunkNodes); i < nodes_.size(); ++i) {
+                const int parent = nodes_[i].parent;
+                stub[i] = parent < trunkNodes ? reach[i] < 0.9f && nodes_[i].position.y < tp.trunkHeight + 0.25f * tp.crownHeight
+                                              : stub[static_cast<size_t>(parent)];
+                if (stub[i]) nodes_[i].leafScale = 0.f;
+            }
+        }
+
+        // ── This seed's own crown base ───────────────────────────────────
+        // (TreeParams::crownBaseSpread.) The trunk ends where it did. A crown
+        // that starts lower is wider, has more to grow into and leaves little
+        // bare trunk for dead limbs.
+        [[nodiscard]] static TreeParams withOwnCrownBase(const TreeParams& tp) {
+            if (tp.crownBaseSpread <= 0.f || tp.trunkHeight <= 0.f || tp.crownHeight <= 0.f) return tp;
+            // Toward the two ends: a long bare bole or limbs low down, fewer between.
+            const float u = hashf(static_cast<int>(tp.seed), 3, 97);
+            const float drop = std::min(tp.crownBaseSpread, 0.9f) * u * u * (3.f - 2.f * u) * tp.trunkHeight;
+            const float bare = 1.f - drop / tp.trunkHeight;// of the bare trunk, what is left
+            TreeParams own = tp;
+            own.trunkHeight -= drop;
+            own.crownHeight += drop;
+            own.crownRadiusX *= 1.f + 0.3f * (1.f - bare);
+            own.crownRadiusZ *= 1.f + 0.3f * (1.f - bare);
+            const float fuller = own.crownHeight / tp.crownHeight;
+            own.attractorCount = static_cast<int>(static_cast<float>(tp.attractorCount) * fuller);
+            own.crownClumps = static_cast<int>(static_cast<float>(tp.crownClumps) * fuller);
+            if (tp.leaderFraction > 0.f) {
+                own.leaderFraction = (tp.trunkHeight + tp.leaderFraction * tp.crownHeight - own.trunkHeight) / own.crownHeight;
+            }
+            own.deadLimbs = static_cast<int>(std::round(static_cast<float>(tp.deadLimbs) * std::clamp(2.f * bare - 1.f, 0.f, 1.f)));
+            return own;
+        }
+
         // ── Dead limbs ───────────────────────────────────────────────────
         void growDeadLimbs(const TreeParams& tp, math::Rng& rng, int trunkNodes, float trunkStep) {
             for (int i = 0; i < tp.deadLimbs; ++i) {
@@ -2296,24 +2421,39 @@ namespace threepp::vegetation {
                 const float u = std::sqrt(rng.nextFloat());
                 const float y = tp.trunkHeight * (0.38f + 0.64f * u);
                 int prev = std::clamp(static_cast<int>(std::round(y / trunkStep)), 1, trunkNodes - 1);
-                const float az = rng.nextFloat(0.f, 6.28318530718f), length = (0.25f + 1.1f * u * u) * rng.nextFloat(0.5f, 1.2f);
+                // As long, against the crown, as the limbs they once were.
+                const float az = rng.nextFloat(0.f, 6.28318530718f),
+                            length = (0.25f + 1.1f * u * u) * rng.nextFloat(0.5f, 1.2f) * std::max(tp.crownRadiusX / 1.3f, 1.f);
                 Vector3 dir{std::cos(az), rng.nextFloat(-0.25f, 0.25f), std::sin(az)};
-                constexpr int segs = 4;
-                for (int s = 0; s < segs; ++s) {
-                    dir.x += rng.nextFloat(-0.22f, 0.22f);
-                    dir.z += rng.nextFloat(-0.22f, 0.22f);
-                    dir.y += rng.nextFloat(-0.30f, 0.18f);
-                    dir.normalize();
+                auto grow = [&](int from, const Vector3& way, float step) {
                     detail::TreeNode n;
-                    n.position.copy(nodes_[static_cast<size_t>(prev)].position).addScaledVector(dir, length / segs);
-                    n.parent = prev;
-                    n.depth = nodes_[static_cast<size_t>(prev)].depth + 1;
+                    n.position.copy(nodes_[static_cast<size_t>(from)].position).addScaledVector(way, step);
+                    n.parent = from;
+                    n.depth = nodes_[static_cast<size_t>(from)].depth + 1;
                     n.dead = true;
                     n.leafScale = 0.f;
                     const int idx = static_cast<int>(nodes_.size());
-                    nodes_[static_cast<size_t>(prev)].children.push_back(idx);
+                    nodes_[static_cast<size_t>(from)].children.push_back(idx);
                     nodes_.push_back(n);
-                    prev = idx;
+                    return idx;
+                };
+                constexpr int segs = 7;
+                for (int s = 0; s < segs; ++s) {
+                    dir.x += rng.nextFloat(-0.30f, 0.30f);
+                    dir.z += rng.nextFloat(-0.30f, 0.30f);
+                    dir.y += rng.nextFloat(-0.34f, 0.24f);
+                    dir.normalize();
+                    prev = grow(prev, dir, length / segs);
+                    // What is left of its own side branches.
+                    if (s < 2 || s == segs - 1 || rng.nextFloat() > 0.65f) continue;
+                    Vector3 side{dir.x + rng.nextFloat(-1.f, 1.f), dir.y + rng.nextFloat(-0.7f, 0.5f), dir.z + rng.nextFloat(-1.f, 1.f)};
+                    int twig = prev;
+                    const float step = length / segs * rng.nextFloat(0.5f, 1.3f);
+                    for (int k = 0; k < 2; ++k) {
+                        side.y += rng.nextFloat(-0.45f, 0.35f);
+                        side.normalize();
+                        twig = grow(twig, side, step);
+                    }
                 }
             }
         }
@@ -2682,37 +2822,40 @@ namespace threepp::vegetation {
         p.seed = keepSeed;
 
         switch (preset) {
-            case 0: {// Oak — a short stout trunk, heavy limbs, a broad clouded crown
-                p.trunkHeight = 2.3f;
-                p.trunkRadius = 0.32f;
-                p.crownShape = CrownShape::Ovoid;
-                p.crownRadiusX = 4.9f;
-                p.crownRadiusZ = 4.9f;
-                p.crownHeight = 7.2f;
-                p.crownClumps = 64;
-                // The trunk gives up its lead a third of the way into the crown.
-                p.leaderFraction = 0.30f;
-                p.limbSpacing = 0.30f;
-                p.limbPitch = 0.55f;
-                p.trunkBend = 1.2f;
+            case 0: {// Oak — a short stout trunk, heavy crooked limbs, a broad dense dome
+                p.trunkHeight = 1.8f;
+                p.trunkRadius = 0.48f;
+                p.crownShape = CrownShape::Ellipsoid;
+                p.crownRadiusX = 4.8f;
+                p.crownRadiusZ = 4.8f;
+                p.crownHeight = 8.2f;
+                // Fewer, deeper masses of leaves: many thin ones leave the
+                // crown a flat screen with sky all through it.
+                p.crownClumps = 40;
+                p.clumpHeight = 0.85f;
+                // The trunk gives up its lead half way into the crown.
+                p.leaderFraction = 0.45f;
+                p.limbSpacing = 0.40f;
+                p.limbPitch = 0.30f;// the low limbs leave nearly level
+                p.trunkBend = 0.9f;
                 // Kill distance is the twig resolution: see the birch.
-                p.attractorCount = 5200;
+                p.attractorCount = 5800;
                 p.influenceDistance = 2.8f;
-                p.killDistance = 0.30f;
-                p.segmentLength = 0.24f;
+                p.killDistance = 0.33f;
+                p.segmentLength = 0.28f;
                 p.maxIterations = 300;
-                p.randomness = 0.12f;
+                p.randomness = 0.22f;
                 p.tropism = 0.02f;
                 p.radiusExponent = 2.2f;
                 p.minBranchRadius = 0.004f;
                 p.radialSegments = 8;
                 p.leafStyle = LeafStyle::Blade;
                 p.leafShape = LeafShape::Lobed;// deeply scalloped oak blade
-                p.leafSize = 0.125f;
+                p.leafSize = 0.155f;
                 p.leafDensity = 1.0f;
-                p.leavesPerCluster = 13;
-                p.leafSpread = 0.05f;
-                p.barkColor = {0.43f, 0.38f, 0.32f};
+                p.leavesPerCluster = 20;
+                p.leafSpread = 0.09f;
+                p.barkColor = {0.30f, 0.26f, 0.21f};
                 p.leafColor = {0.28f, 0.38f, 0.14f};
                 // Oak: gnarly, deeply-ridged bark + strong buttress roots.
                 p.barkBumpAmp = 0.07f; p.barkBumpLobes = 5;
@@ -2832,8 +2975,10 @@ namespace threepp::vegetation {
                 p.limbSag = 0.17f;
                 p.leafAtlasCells = 4;
                 p.foliageOcclusion = 0.40f;
-                p.footHeight = 1.25f;
-                p.footBark = {0.055f, 0.048f, 0.045f};
+                // A stand's birches are not old ones: a short grey foot, not a
+                // black one that reaches head height on a large tree.
+                p.footHeight = 0.6f;
+                p.footBark = {0.22f, 0.20f, 0.19f};
                 p.limbRise = 1.0f;
                 break;
             }
@@ -2882,6 +3027,7 @@ namespace threepp::vegetation {
                 // Grown like a broadleaf: an old pine has long lost the rings of
                 // branches that a spruce keeps.
                 p.trunkHeight = 5.0f;
+                p.crownBaseSpread = 0.8f;// from a long bare bole to limbs a man's height up
                 p.trunkRadius = 0.165f;
                 p.crownShape = CrownShape::Ovoid;
                 p.crownRadiusX = 2.55f;
@@ -2902,29 +3048,33 @@ namespace threepp::vegetation {
                 p.radiusExponent = 2.2f;
                 p.minBranchRadius = 0.003f;
                 p.radialSegments = 6;
-                p.leafStyle = LeafStyle::Frond;
-                p.leafSize = 0.150f;
-                p.leavesPerCluster = 8;
-                p.leafSpread = 0.70f;
-                p.leafDroop = -0.50f;// the shoots turn up
+                // Needles as geometry, on the last half metre of each branch
+                // and on brushes standing round it.
+                p.leafStyle = LeafStyle::Needle;
+                p.leafSize = 0.090f;// a needle
+                p.needleWidth = 0.0065f;
+                p.needleDensity = 140.f;
+                p.needleCore = 0.014f;
+                p.needleParting = 0.f;// all round the shoot
+                p.needledLength = 0.5f;
+                p.shootLength = 0.19f;// of a brush
+                p.leavesPerCluster = 4;// brushes to a stretch of branch
                 p.leafDensity = 1.0f;
-                p.leafAtlasCells = 4;
                 p.foliageOcclusion = 0.10f;
                 p.trunkBend = 0.5f;
                 p.trunkLean = 0.04f;
                 p.barkColor = {0.42f, 0.36f, 0.31f};
-                p.leafColor = {0.22f, 0.28f, 0.13f};
+                p.leafColor = {0.165f, 0.215f, 0.135f};
                 p.upperBark = {1.75f, 0.98f, 0.55f};
                 p.barkBumpAmp = 0.03f; p.barkBumpLobes = 4;
                 p.barkBumpAmp2 = 0.02f; p.barkBumpLobes2 = 5;
                 p.rootFlareAsym = 0.3f; p.trunkTwist = 0.2f;
                 p.barkStyle = BarkStyle::Plated;
-                p.deadLimbs = 9;
+                p.deadLimbs = 14;
                 p.clumpHeight = 0.54f;
                 p.limbRise = -0.10f;
-                p.footBark = {0.30f, 0.27f, 0.26f};
+                p.footBark = {0.55f, 0.50f, 0.47f};// grey, not black, where little light reaches
                 p.footHeight = 3.2f;
-                p.sprayWidth = 0.42f;
                 p.twigShade = 0.6f;
                 break;
             }
