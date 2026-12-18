@@ -223,6 +223,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
 
     # A large span's draw records, kept between frames, stay true to the entries
     # through every kind of row edit (THREEPP_VK_SPAN_RECORDS_CHECK).
+    # Each kind of scene edit drawn as a new walk of the scene draws it.
+    add_test_executable(VulkanSceneSync_test)
+    set_tests_properties(VulkanSceneSync_test PROPERTIES TIMEOUT 600
+            SKIP_REGULAR_EXPRESSION "no Vulkan device")
+
     add_vulkan_test(VulkanSpanRecords_test)
     # The same with the rows shared out between threads, which at its instance
     # count they otherwise are not (CpuPar.hpp).
