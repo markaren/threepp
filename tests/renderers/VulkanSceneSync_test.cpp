@@ -10,6 +10,7 @@
 // beams for the acceleration structure.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
@@ -32,6 +33,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -418,6 +420,79 @@ namespace {
             s.subject->resident = true;
             s.subject->visible = false;
         });
+        // Two meshes on one displaced geometry: its record is shared, so an
+        // edit of the displacement has to reach both.
+        const auto pair = [](Stage& s, bool mapped) {
+            s.geometry = PlaneGeometry::create(1.1f, 1.1f, 8, 8);
+            if (mapped) s.material->displacementMap = checker(2, 0);
+            s.material->displacementScale = 0.3f;
+            s.addSubject();
+            auto twin = Mesh::create(s.geometry, s.material);
+            twin->position.set(0.5f, 0.9f, 0.f);
+            s.group->add(twin);
+        };
+        add("shared displacement scale", [pair](Stage& s) { pair(s, true); },
+            [](Stage& s) { s.material->displacementScale = 1.2f; });
+        add("shared displacement added", [pair](Stage& s) { pair(s, false); }, [](Stage& s) {
+            s.material->displacementMap = checker(2, 0);
+            s.material->displacementScale = 1.2f;
+            s.material->needsUpdate();
+        });
+        add("shared displacement, one hidden", [pair](Stage& s) { pair(s, true); }, [](Stage& s) {
+            s.material->displacementScale = 1.2f;
+            s.subject->visible = false;
+        });
+        add("shared displacement, one removed", [pair](Stage& s) { pair(s, true); }, [](Stage& s) {
+            s.material->displacementScale = 1.2f;
+            s.subject->removeFromParent();
+        });
+        add("displacement added, other shown", [](Stage& s) {
+            s.geometry = PlaneGeometry::create(1.6f, 1.6f, 8, 8);
+            s.addSubject();
+            s.witness->material()->visible = false;
+        }, [](Stage& s) {
+            s.material->displacementMap = checker(2, 0);
+            s.material->displacementScale = 0.8f;
+            s.material->needsUpdate();
+            s.witness->material()->visible = true;
+        });
+        add("shared displacement added, a geometry swapped", [pair](Stage& s) { pair(s, false); }, [](Stage& s) {
+            s.material->displacementMap = checker(2, 0);
+            s.material->displacementScale = 1.2f;
+            s.material->needsUpdate();
+            s.witness->setGeometry(BoxGeometry::create(0.5f, 0.5f, 0.5f));
+        });
+        add("displacement added, a geometry swapped", [](Stage& s) {
+            s.geometry = PlaneGeometry::create(1.6f, 1.6f, 8, 8);
+            s.addSubject();
+        }, [](Stage& s) {
+            s.material->displacementMap = checker(2, 0);
+            s.material->displacementScale = 0.8f;
+            s.material->needsUpdate();
+            s.witness->setGeometry(BoxGeometry::create(0.5f, 0.5f, 0.5f));
+        });
+        add("displacement removed, a geometry swapped", [pair](Stage& s) {
+            pair(s, true);
+            s.material->displacementScale = 1.2f;
+        }, [](Stage& s) {
+            s.material->displacementMap = nullptr;
+            s.material->needsUpdate();
+            s.witness->setGeometry(BoxGeometry::create(0.5f, 0.5f, 0.5f));
+        });
+        // A texture swapped elsewhere sends the frame down the full compare,
+        // which stops at the first difference it finds.
+        add("displacement added, a texture swapped", [pair](Stage& s) {
+            auto* m = dynamic_cast<MeshStandardMaterial*>(s.witness->material().get());
+            m->map = checker(2, 20);
+            pair(s, false);
+        }, [](Stage& s) {
+            auto* m = dynamic_cast<MeshStandardMaterial*>(s.witness->material().get());
+            m->map = checker(1, 20);
+            m->needsUpdate();
+            s.material->displacementMap = checker(2, 0);
+            s.material->displacementScale = 1.2f;
+            s.material->needsUpdate();
+        });
         return out;
     }
 
@@ -547,7 +622,9 @@ TEST_CASE("Vulkan: an edit is drawn as a new walk of the scene draws it") {
     Bench bench;
     if (!bench.gpu) SKIP("no Vulkan device");
 
+    const char* only = std::getenv("SCENESYNC_ONLY");// a part of an edit's name
     for (const Edit& edit : edits()) {
+        if (only && std::strstr(edit.name, only) == nullptr) continue;
         for (const With with : {With::Nothing, With::Mesh, With::Line}) {
             const char* company = with == With::Nothing ? "" : with == With::Mesh ? " + mesh"
                                                                                  : " + line";
@@ -611,7 +688,8 @@ TEST_CASE("Vulkan: a long run of edits is drawn as a new walk of the scene draws
     auto group = Group::create();
     scene->add(group);
 
-    std::mt19937 rng(20261219);
+    const unsigned seed = GENERATE(20261219u, 1u, 2u, 3u, 4u, 5u);
+    std::mt19937 rng(seed);
     const auto upTo = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
     const auto at = [&](int i) { return Vector3(-1.6f + 0.8f * static_cast<float>(i % 5), 1.6f - 0.8f * static_cast<float>(i / 5), 0.f); };
 
@@ -621,6 +699,13 @@ TEST_CASE("Vulkan: a long run of edits is drawn as a new walk of the scene draws
     std::vector<std::shared_ptr<MeshStandardMaterial>> materials{paint(0xff4020), paint(0x20ff60), paint(0x2060ff),
                                                                  paint(0xffffff)};
     materials[3]->map = checker(2, 20);
+    materials.push_back(paint(0xffff40));// drawn displaced
+    materials[4]->displacementMap = checker(2, 0);
+    materials[4]->displacementScale = 0.3f;
+    // A line in the scene, or one added in a frame, takes the full walk.
+    auto lineGeometry = BufferGeometry::create();
+    lineGeometry->setAttribute("position", FloatBufferAttribute::create(std::vector<float>{0, 0, 50, 1, 0, 50}, 3));
+    auto line = Line::create(lineGeometry, LineBasicMaterial::create());
     std::vector<std::shared_ptr<Mesh>> cells(25);
     auto instances = InstancedMesh::create(PlaneGeometry::create(0.2f, 0.2f), materials[1], 16);
     for (int i = 0; i < 16; ++i) {
@@ -631,19 +716,28 @@ TEST_CASE("Vulkan: a long run of edits is drawn as a new walk of the scene draws
     instances->setCount(4);
     scene->add(instances);
 
+    // A displaced mesh has a geometry to itself. One that two transforms share
+    // is tessellated for one of them (the last noted), which a new walk may
+    // choose otherwise.
+    const auto geometryFor = [&](int material) -> std::shared_ptr<BufferGeometry> {
+        if (material == 4) return PlaneGeometry::create(0.6f, 0.6f, 4, 4);
+        return geometries[static_cast<size_t>(upTo(3))];
+    };
+
     std::string log;
     bench.frames(*scene, 3);
 
-    for (int step = 0; step < 300; ++step) {
+    for (int step = 0; step < 240; ++step) {
         const int edits = 1 + upTo(4);
-        log = "step " + std::to_string(step) + ":";
+        log = "seed " + std::to_string(seed) + " step " + std::to_string(step) + ":";
         for (int k = 0; k < edits; ++k) {
             const int i = upTo(25);
-            const int op = upTo(12);
+            const int op = upTo(16);
             auto& m = cells[static_cast<size_t>(i)];
             log += " " + std::to_string(op) + "@" + std::to_string(i);
             if (!m) {
-                m = Mesh::create(geometries[upTo(3)], materials[upTo(4)]);
+                const int mi = upTo(5);
+                m = Mesh::create(geometryFor(mi), materials[static_cast<size_t>(mi)]);
                 m->position.copy(at(i));
                 (upTo(2) ? static_cast<Object3D&>(*group) : *scene).add(m);
                 continue;
@@ -651,14 +745,22 @@ TEST_CASE("Vulkan: a long run of edits is drawn as a new walk of the scene draws
             switch (op) {
                 case 0: m->removeFromParent(); m.reset(); break;
                 case 1: m->visible = !m->visible; break;
-                case 2: m->setGeometry(geometries[upTo(3)]); break;
-                case 3: m->setMaterial(materials[upTo(4)]); break;
+                case 2:
+                    if (m->material() != materials[4]) m->setGeometry(geometries[static_cast<size_t>(upTo(3))]);
+                    break;
+                case 3: {
+                    const int mi = upTo(5);
+                    m->setMaterial(materials[static_cast<size_t>(mi)]);
+                    m->setGeometry(geometryFor(mi));
+                    break;
+                }
                 case 4: m->position.z = 0.1f * static_cast<float>(upTo(8)); break;
                 case 5: instances->setCount(static_cast<size_t>(upTo(17))); break;
                 case 6: group->visible = !group->visible; break;
                 case 7: {
                     // a geometry of its own, freed with the mesh
-                    m->setGeometry(PlaneGeometry::create(0.3f + 0.05f * static_cast<float>(upTo(8)), 0.5f));
+                    if (m->material() != materials[4])
+                        m->setGeometry(PlaneGeometry::create(0.3f + 0.05f * static_cast<float>(upTo(8)), 0.5f));
                     break;
                 }
                 case 8: materials[upTo(4)]->visible = !materials[0]->visible; break;
@@ -669,6 +771,29 @@ TEST_CASE("Vulkan: a long run of edits is drawn as a new walk of the scene draws
                     break;
                 }
                 case 10: materials[upTo(4)]->color = Color(static_cast<unsigned int>(rng() & 0xffffff)); break;
+                case 11:
+                    if (line->parent) line->removeFromParent();
+                    else scene->add(line);
+                    break;
+                case 12: {
+                    materials[4]->displacementScale = 0.1f * static_cast<float>(1 + upTo(6));
+                    if (upTo(2)) materials[4]->needsUpdate();
+                    break;
+                }
+                case 13: {
+                    materials[4]->displacementMap = materials[4]->displacementMap ? nullptr : checker(2, 0);
+                    materials[4]->needsUpdate();
+                    break;
+                }
+                case 14: {
+                    auto& g = geometries[static_cast<size_t>(upTo(2))];
+                    auto* p = g->getAttribute<float>("position");
+                    const float f = upTo(2) ? 1.1f : 0.9f;
+                    for (int v = 0; v < p->count(); ++v) p->setXY(v, p->getX(v) * f, p->getY(v) * f);
+                    p->needsUpdate();
+                    g->computeBoundingSphere();
+                    break;
+                }
                 default: group->position.y = 0.1f * static_cast<float>(upTo(5)); break;
             }
         }
