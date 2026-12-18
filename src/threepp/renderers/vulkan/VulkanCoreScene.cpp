@@ -461,7 +461,9 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                                    ? dynamic_cast<const MeshBasicMaterial*>(sn.mat)
                                    : nullptr;
             sn.instCount = inst ? static_cast<int32_t>(inst->count()) : -1;
+            sn.skin      = (kind & kNodeSkinned) ? static_cast<SkinnedMesh*>(m) : nullptr;
             sn.flags     = snapMeshFlags(*m, wf);
+            if (sn.skin && hasSkeletonBones(*sn.skin)) sn.flags |= kSnapPosed;
             // material()->visible == false: record the full mesh node (so a
             // re-show is caught by the replay walk) but build no entries, so
             // the TLAS / raster G-buffer / overlay / emissive NEE never see it.
@@ -517,7 +519,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             // not at all (the cached entry flags are reused). Consumed by
             // raster pass loops, resolveBlasForEntry, TLAS refit, and
             // dirty-detection.
-            const bool isSkinned   = (kind & kNodeSkinned) != 0u;
+            const bool isSkinned   = (w.snap[snIdx].flags & kSnapPosed) != 0u;
             const bool isDisplaced = (kind & kNodeDisplaced) != 0u;
             const bool isGrass     = (kind & kNodeGrass) != 0u;
             // A ParticleField expands to exactly one entry whatever its
@@ -788,6 +790,8 @@ bool VulkanRenderer::Impl::snapNodeUnchanged(const SnapNode& sn, Object3D& o, bo
             }
             // An attribute added/replaced/removed: the full pass re-derives.
             if (sn.geomB && sn.geomB->attributesVersion() != sn.attrVer) return false;
+            // Bones bound or dropped: another kind of mesh from here on.
+            if (sn.skin && hasSkeletonBones(*sn.skin) != ((sn.flags & kSnapPosed) != 0u)) return false;
             // A texture swapped on its material (a bumped version and a map
             // that is not the one its rows hold): the full pass, whose slot
             // edit places the mesh again. Only read on a version bump; a
@@ -1247,6 +1251,7 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                 if (over != ((sn.flags & kSnapOverlay) != 0u) || sensor != ((sn.flags & kSnapSensorOnly) != 0u))
                     return false;
                 if (sn.instCount >= 0 && sn.inst->count() != static_cast<size_t>(sn.instCount)) return false;
+                if (sn.skin && hasSkeletonBones(*sn.skin) != ((sn.flags & kSnapPosed) != 0u)) return false;
                 const bool matHidden = sn.mat && !sn.mat->visible;
                 if (!visFlip && matHidden == ((sn.flags & kSnapMatHidden) != 0u)) continue;
                 // Hidden or shown: a flip of its span, as the replay's (a LOD's
@@ -2140,6 +2145,7 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                     (mat && mat->id != sn.matId))
                     return false;
                 if (!geom || geom->attributesVersion() != sn.attrVer || !geom->boundingBox) return false;
+                if (sn.skin && hasSkeletonBones(*sn.skin) != ((sn.flags & kSnapPosed) != 0u)) return false;
                 // The routing bits, as the replay reads them.
                 const bool wire = sn.wf && sn.wf->wireframe;
                 const bool over = overlayLayer_ >= 0 && o.layers.isEnabled(static_cast<unsigned>(overlayLayer_));
@@ -2664,6 +2670,7 @@ void VulkanRenderer::Impl::fingerprintEntries(SceneBuildFrame& sb) {
                         fp = p;
                         fp.matrix = en.worldMatrix;
                         fp.overlay = en.isOverlay;
+                        fp.deform = en.deformClass();
                         fastPath = true;
                     }
                 }
@@ -2691,6 +2698,7 @@ void VulkanRenderer::Impl::fingerprintEntries(SceneBuildFrame& sb) {
                     fp.tex           = d.tex;
                     fp.instanceIndex = en.instanceIndex;
                     fp.overlay       = en.isOverlay;
+                    fp.deform        = en.deformClass();
                     fp.matrix        = en.worldMatrix;
                     fp.pbr           = d.pbr;
                 }
@@ -3016,7 +3024,7 @@ void VulkanRenderer::Impl::compareFingerprints(SceneBuildFrame& sb) {
                     // instance set changed, so a refit would MODE_UPDATE with
                     // a different instance count than the last build (spec
                     // violation → corrupt TLAS → traversal hang). Rebuild.
-                    a.overlay != b.overlay || a.tex != b.tex) {
+                    a.overlay != b.overlay || a.tex != b.tex || a.deform != b.deform) {
                     structuralSame = false;
                     break;
                 }

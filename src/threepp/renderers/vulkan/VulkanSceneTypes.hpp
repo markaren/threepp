@@ -22,6 +22,7 @@
 #include "threepp/objects/Line.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/Points.hpp"
+#include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/textures/Texture.hpp"
 
 #include <array>
@@ -111,6 +112,11 @@ namespace threepp::vulkan::impl {
         // (resolveBlasForEntry, recordRasterGbufPass, TLAS refit, bone /
         // displaced / morph dirty-detection) read these flags instead of
         // casting every frame.
+        // Which vertex records the entry is drawn and traced from, as bits.
+        uint8_t deformClass() const {
+            return static_cast<uint8_t>((isSkinned ? 1u : 0u) | (isDisplaced ? 2u : 0u) | (isGrass ? 4u : 0u) |
+                                        (isMorphed ? 8u : 0u) | (isTet ? 16u : 0u));
+        }
         bool     isSkinned   = false;
         bool     isDisplaced = false;
         bool     isGrass     = false;// GPU wind-deformed grass field
@@ -224,6 +230,7 @@ namespace threepp::vulkan::impl {
         // same address ⇒ same dynamic type ⇒ pointers still valid).
         Mesh*          mesh = nullptr;
         InstancedMesh* inst = nullptr;
+        SkinnedMesh*   skin = nullptr;
         Line*          line = nullptr;
         Points*        pts  = nullptr;
         LOD*           lod  = nullptr;// kSnapLod nodes: replay walk re-runs level selection

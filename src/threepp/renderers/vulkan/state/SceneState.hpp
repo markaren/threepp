@@ -93,6 +93,9 @@ namespace threepp::vulkan::impl {
         // which a snapshot node's spanIndex names). A change at or under one
         // takes the full expansion.
         static constexpr uint32_t kSnapNoDelta    = 32768u;
+        // SnapNode::flags bit: a SkinnedMesh that had bones when recorded (the
+        // one case with a posed BLAS of its own, MeshEntry::isSkinned).
+        static constexpr uint32_t kSnapPosed      = 65536u;
         std::vector<SnapNode> sceneSnapshot_;
         // The full expansion's reuse of the last one (VulkanCoreScene.cpp,
         // reuseNode): the last walk's nodes, and their index by object (built

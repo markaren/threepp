@@ -639,6 +639,7 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
                 if (recordOf(proto)) r.md = buildMaterialDesc(m);
                 // The fingerprint the full path's slow branch derives.
                 r.fp = slotFingerprintOf(m);
+                r.fp.deform = proto.deformClass();
                 r.stableId = stableIdIfAssigned(m);
                 meshRows.emplace(&m, std::move(r));
             }
@@ -994,6 +995,7 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
                 Mesh& m = *proto.mesh;
                 if (slotRecordOf(proto)) rows[b].md = buildMaterialDesc(m);
                 rows[b].fp = slotFingerprintOf(m);
+                rows[b].fp.deform = proto.deformClass();
                 rows[b].stableId = stableIdIfAssigned(m);
             }
             flushOneShotBatchAsync();
