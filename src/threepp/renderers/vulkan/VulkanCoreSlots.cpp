@@ -634,10 +634,11 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
             beginOneShotBatch();
             const OneShotBatchScope batch(*this);
             THREEPP_CPUPROF_NAMED(seBlas, "scene.S3a_slotBlas");
-            // A field's MeshRepr proxy is nobody's Mesh geometry: the rebuild
-            // admits it per field, and so does this (a lookup when it has one).
-            for (const auto& fe : builtFields) ensureCachedBlas(fe.first->meshRepr().geometry);
             slotBuildRecords(toBuild, newGrass, deferredGrass);
+            // A field's MeshRepr proxy is nobody's Mesh geometry: the rebuild
+            // admits it per field, and so does this (a lookup when it has one,
+            // a new mesh's record included).
+            for (const auto& fe : builtFields) ensureCachedBlas(fe.first->meshRepr().geometry);
             seBlas.stop();
             admitPendingSpans_ += static_cast<uint32_t>(admitNow.size());
             tlasStats_.admissionsDeferred += admitNow.size();

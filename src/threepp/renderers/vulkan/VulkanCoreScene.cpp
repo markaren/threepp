@@ -320,6 +320,13 @@ bool VulkanRenderer::Impl::displacementChanged(Mesh& m) {
             DisplacementSpec spec;
             const bool has = displacementSpecOf(m, isMorphedMesh(m), spec);
             const uint64_t now = has ? spec.signature : 0u;
+            // A mesh that shares the geometry and does not displace it has no
+            // say while the one that does is another (noteDisplacement).
+            if (!has) {
+                if (const auto it = geomDisplacement_.find(g);
+                    it != geomDisplacement_.end() && (it->second.owner != &m || it->second.ownerId != m.id))
+                    return false;
+            }
             // Against what the record was built with: geomDisplacement_ may
             // already hold this frame's spec, noted by a walk that recorded
             // the mesh anew.
@@ -4550,8 +4557,10 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
             // first structural difference.
             for (size_t i = 0; i < entries.size(); ++i) {
                 const MeshEntry& e0 = entries[i];
-                if (e0.isOverlay || !e0.mesh) continue;
+                if (!e0.mesh) continue;
                 if (i > 0 && entries[i - 1].mesh == e0.mesh) continue;
+                const auto mat = e0.mesh->material();
+                if (geomDisplacement_.empty() && (!mat || !(materialKind(*mat) & kMatDisplacement))) continue;
                 noteDisplacement(*e0.mesh);
             }
 

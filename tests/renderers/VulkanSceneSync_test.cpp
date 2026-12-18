@@ -819,3 +819,34 @@ TEST_CASE("Vulkan: a long run of edits is drawn as a new walk of the scene draws
         REQUIRE(wrongRays < 0.001f);
     }
 }
+
+// A mesh that shares a displaced mesh's geometry without displacing it: an edit
+// of its material is no change to the record, so it must not rebuild the scene
+// each time.
+TEST_CASE("Vulkan: editing a mesh that shares a displaced geometry does not rebuild each time") {
+
+    Bench bench;
+    if (!bench.gpu) SKIP("no Vulkan device");
+
+    Stage stage;
+    stage.geometry = PlaneGeometry::create(1.1f, 1.1f, 8, 8);
+    stage.material->displacementMap = checker(2, 0);
+    stage.material->displacementScale = 0.5f;
+    stage.addSubject();
+    const auto plain = paint(0x20ff60);
+    auto other = Mesh::create(stage.geometry, plain);
+    other->position.set(0.8f, 0.9f, 0.f);
+    stage.scene->add(other);
+    bench.frames(*stage.scene, 3);
+
+    const auto rebuildsOfAnEdit = [&](unsigned int colour) {
+        const auto before = bench.gpu.renderer->tlasStats().structuralRebuilds;
+        plain->color = Color(colour);
+        plain->needsUpdate();
+        bench.frames(*stage.scene, 3);
+        return bench.gpu.renderer->tlasStats().structuralRebuilds - before;
+    };
+    rebuildsOfAnEdit(0x2060ff);// the first may still settle the shared record
+    CHECK(rebuildsOfAnEdit(0xff4020) == 0u);
+    CHECK(rebuildsOfAnEdit(0xffffff) == 0u);
+}
