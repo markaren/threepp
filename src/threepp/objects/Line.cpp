@@ -190,6 +190,7 @@ void Line::copy(const Object3D& source, bool recursive) {
 
         materials_ = l->materials_;
         geometry_ = l->geometry_;
+        structureChanged();// geometry or material swapped
     }
 }
 

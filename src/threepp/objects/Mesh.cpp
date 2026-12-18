@@ -403,6 +403,7 @@ void Mesh::copy(const Object3D& source, bool recursive) {
         geometry_ = m->geometry_;
         fade_ = m->fade_;
         fadeComplement_ = m->fadeComplement_;
+        structureChanged();// geometry or material swapped
     }
 }
 

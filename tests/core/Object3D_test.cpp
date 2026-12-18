@@ -3,13 +3,20 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/core/BufferGeometry.hpp"
 #include "threepp/core/Object3D.hpp"
 #include "threepp/helpers/CameraHelper.hpp"
+#include "threepp/materials/LineBasicMaterial.hpp"
+#include "threepp/materials/MeshBasicMaterial.hpp"
+#include "threepp/materials/PointsMaterial.hpp"
 #include "threepp/math/Euler.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Matrix3.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/math/Vector3.hpp"
+#include "threepp/objects/Line.hpp"
+#include "threepp/objects/Mesh.hpp"
+#include "threepp/objects/Points.hpp"
 #include "threepp/textures/Texture.hpp"
 
 #include "../equals_util.hpp"
@@ -1180,4 +1187,25 @@ TEST_CASE("the mapping an application sets as the Texture default reaches the te
     Texture::DEFAULT_MAPPING = Mapping::EquirectangularReflection;
 
     CHECK(Texture::create()->mapping == Mapping::EquirectangularReflection);
+}
+
+TEST_CASE("copy onto an attached mesh, line or points moves the structure version") {
+
+    const auto check = [](const auto& target, const auto& source) {
+        auto root = Object3D::create();
+        root->add(target);
+        const auto recorded = root->structureVersion();
+
+        target->copy(*source, false);
+
+        CHECK(target->geometry() == source->geometry());
+        CHECK(root->structureVersion() != recorded);
+    };
+
+    check(Mesh::create(BufferGeometry::create(), MeshBasicMaterial::create()),
+          Mesh::create(BufferGeometry::create(), MeshBasicMaterial::create()));
+    check(Line::create(BufferGeometry::create(), LineBasicMaterial::create()),
+          Line::create(BufferGeometry::create(), LineBasicMaterial::create()));
+    check(Points::create(BufferGeometry::create(), PointsMaterial::create()),
+          Points::create(BufferGeometry::create(), PointsMaterial::create()));
 }

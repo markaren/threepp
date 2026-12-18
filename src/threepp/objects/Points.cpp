@@ -139,6 +139,7 @@ void Points::copy(const Object3D& source, bool recursive) {
         morphTargetInfluences() = const_cast<Points*>(p)->morphTargetInfluences();// only read
         materials_ = p->materials_;
         geometry_ = p->geometry_;
+        structureChanged();// geometry or material swapped
     }
 }
 
