@@ -641,6 +641,8 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             if (inst && inst->count() > 0) {
                 sp.inst           = inst;
                 sp.instMatVersion = inst->instanceMatrix()->version;
+                // so that the first edit already goes by the rows it recorded
+                sp.rowsCount      = static_cast<uint32_t>(inst->count());
                 deferRows = w.lazyRows && hadEntriesBefore(w, *m);
                 // Read the instance matrices straight off the attribute
                 // rather than through getMatrixAt. The loop stops at
@@ -2217,6 +2219,7 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 if (inst) {
                     sp.inst           = inst;
                     sp.instMatVersion = inst->instanceMatrix()->version;
+                    sp.rowsCount      = static_cast<uint32_t>(inst->count());
                     Matrix4 instMat;
                     Matrix4 world;
                     std::memcpy(instMat.elements.data(), inst->instanceMatrix()->array().data(), 64);

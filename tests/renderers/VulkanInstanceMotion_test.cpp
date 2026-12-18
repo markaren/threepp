@@ -296,6 +296,38 @@ int main() {
         })(g);
     });
 
+    // A row given to another object was never anywhere else, from the mesh's
+    // first such edit on.
+    run("rows re-used for new objects (placed)", r, c, [&](Rig& g) {
+        auto im = InstancedMesh::create(BoxGeometry::create(), grey(), 15);
+        g.now.resize(15);
+        for (size_t k = 0; k < 15; ++k) im->setMatrixAt(k, g.now[k] = pose(slot(k), float(k)));
+        g.scene.add(im);
+        return [im](Rig& g, int f) {
+            if (f < 4) return;// built and drawn before its first edit
+            for (size_t k = 0; k < 15; ++k) {
+                g.now[k] = pose(slot(k) + Vector3(0.2f * float((f + 1) % 2), 0.f, 0.f), float(k) + 0.3f * float((f + 1) % 2));
+                im->setMatrices(k, 1, g.now[k].elements.data(), true);
+            }
+            g.before = g.now;
+        };
+    });
+    run("first edit moving some rows, re-using others", r, c, [&](Rig& g) {
+        auto im = InstancedMesh::create(BoxGeometry::create(), grey(), 15);
+        g.now.resize(15);
+        for (size_t k = 0; k < 15; ++k) im->setMatrixAt(k, g.now[k] = pose(slot(k), float(k)));
+        g.scene.add(im);
+        return [im](Rig& g, int f) {
+            if (f < 4) return;
+            for (size_t k = 0; k < 10; ++k) {// the last five are left alone
+                g.now[k] = pose(slot(k) + Vector3(0.2f * float((f + 1) % 2), 0.f, 0.f), float(k) + 0.3f * float((f + 1) % 2));
+                const bool placed = k < 5;
+                im->setMatrices(k, 1, g.now[k].elements.data(), placed);
+                if (placed) g.before[k] = g.now[k];
+            }
+        };
+    });
+
     // Geometry in millimetres, as CAD files have it, scaled to metres.
     const auto mm = BoxGeometry::create(1000, 1000, 1000);
     const auto turning = [&](float perFrame) {
