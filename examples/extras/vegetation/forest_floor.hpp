@@ -446,14 +446,17 @@ namespace forestfloor {
 
         void update(const Vector3& camera) {
             if (!map_) return;
-            const std::pair<int, int> centre{static_cast<int>(std::floor(camera.x / cell_)),
-                                             static_cast<int>(std::floor(camera.z / cell_))};
-            if (centre == centre_) return;
-            centre_ = centre;
+            // The ring stays put until the camera is a little past its cell, so
+            // hovering on a line does not drop and regrow the rim each time.
+            const float x = camera.x - static_cast<float>(centre_.first) * cell_;
+            const float z = camera.z - static_cast<float>(centre_.second) * cell_;
+            if (x > -kHold && x < cell_ + kHold && z > -kHold && z < cell_ + kHold) return;
+            centre_ = {static_cast<int>(std::floor(camera.x / cell_)),
+                       static_cast<int>(std::floor(camera.z / cell_))};
 
             std::map<std::pair<int, int>, Cell> kept;
             for (const auto& [i, j] : ring_) {
-                const std::pair<int, int> at{centre.first + i, centre.second + j};
+                const std::pair<int, int> at{centre_.first + i, centre_.second + j};
                 const auto old = cells_.find(at);
                 kept[at] = old != cells_.end() ? std::move(old->second) : grown(at.first, at.second);
             }
@@ -471,12 +474,14 @@ namespace forestfloor {
                 } else {
                     for (const size_t all = capacity_[k] * ring_.size(); rows < all; ++rows) meshes_[k]->setMatrixAt(rows, parked);
                 }
-                meshes_[k]->instanceMatrix()->needsUpdate();
+                // The rows hold other plants now; none of them has moved.
+                meshes_[k]->markMatrixRows(0, rows, true);
             }
         }
 
     private:
         static constexpr int kKinds = 8;
+        static constexpr float kHold = 1.f;// past its cell before the ring moves (m)
         using Cell = std::array<std::vector<Matrix4>, kKinds>;
         float radius_;
         bool trimmed_;
