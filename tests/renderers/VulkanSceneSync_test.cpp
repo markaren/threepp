@@ -6,8 +6,8 @@
 // scene, alone and together with a mesh or a line added in the same frame (which
 // sends the frame down the other paths), and what the camera then sees is
 // compared with what the same renderer makes of the scene after it has drawn
-// another one and come back: the G-buffer for the raster side, a grid of lidar
-// beams for the acceleration structure.
+// another one and come back: the G-buffer for the raster side and, where the
+// device traces rays, a grid of lidar beams for the acceleration structure.
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -563,6 +563,7 @@ namespace {
 
     // The share of beams, edges aside, that met something else.
     float differRays(const Shot& a, const Shot& b) {
+        if (a.rays.empty() || b.rays.empty()) return 0.f;// no ray tracing
         int count = 0;
         for (int y = 0; y < kRays; ++y)
             for (int x = 0; x < kRays; ++x) {
@@ -600,6 +601,7 @@ namespace {
                 if (a.aov == VulkanRenderer::GBufferAOV::Normal) s.normal = std::move(a.data);
             }
             REQUIRE(s.depth.size() == size_t(kW) * kH * 4);
+            if (!gpu.renderer->rayTracingSupported()) return s;
             const float half = std::tan(0.5f * camera.fov * math::DEG2RAD);
             std::vector<LidarBeam> beams;
             for (int y = 0; y < kRays; ++y)
@@ -663,8 +665,9 @@ TEST_CASE("Vulkan: an edit is drawn as a new walk of the scene draws it") {
             const float wrong = differ(edited, anew);
             const float changed = differ(before, anew);
             // A scan that meets nothing would agree with any other.
-            CHECK(std::count_if(anew.rays.begin(), anew.rays.end(),
-                                [](const LidarReturn& r) { return r.returnNo > 0; }) > 20);
+            if (bench.gpu.renderer->rayTracingSupported())
+                CHECK(std::count_if(anew.rays.begin(), anew.rays.end(),
+                                    [](const LidarReturn& r) { return r.returnNo > 0; }) > 20);
             const float wrongRays = differRays(edited, anew);
             const float raysChanged = differRays(before, anew);
             std::printf("%-32s%-8s changed %5.1f %%  wrong %5.2f %%  rays %5.2f %% of %5.1f %%  rebuild %d slot %d delta %d flat %d\n",
