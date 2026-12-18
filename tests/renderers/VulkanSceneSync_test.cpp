@@ -509,14 +509,17 @@ namespace {
         return (h & 0x8000) != 0 ? -v : v;
     }
 
-    bool samePixel(const Shot& a, int i, const Shot& b, int j) {
+    // `tolerance` scales the depth and normal thresholds: 1 to find the edges,
+    // more to compare two pictures, since one pixel's step on a steep displaced
+    // face changes both by about that much and the camera jitters.
+    bool samePixel(const Shot& a, int i, const Shot& b, int j, float tolerance = 1.f) {
         float za, zb;
         std::memcpy(&za, a.depth.data() + i * 4, 4);
         std::memcpy(&zb, b.depth.data() + j * 4, 4);
-        if (std::abs(za - zb) > 0.01f * std::max(std::abs(za), std::abs(zb))) return false;
+        if (std::abs(za - zb) > 0.01f * tolerance * std::max(std::abs(za), std::abs(zb))) return false;
         for (int c = 0; c < 4; ++c) {
             if (std::abs(int(a.albedo[i * 4 + c]) - int(b.albedo[j * 4 + c])) > 6) return false;
-            if (za > 0.f && std::abs(half(&a.normal[i * 8 + c * 2]) - half(&b.normal[j * 8 + c * 2])) > 0.05f)
+            if (za > 0.f && std::abs(half(&a.normal[i * 8 + c * 2]) - half(&b.normal[j * 8 + c * 2])) > 0.05f * tolerance)
                 return false;
         }
         return true;
@@ -536,7 +539,7 @@ namespace {
         for (int y = 0; y < kH; ++y)
             for (int x = 0; x < kW; ++x) {
                 const int i = y * kW + x;
-                if (!samePixel(a, i, b, i) && !(onEdge(a, x, y) || onEdge(b, x, y))) ++count;
+                if (!samePixel(a, i, b, i, 2.5f) && !(onEdge(a, x, y) || onEdge(b, x, y))) ++count;
             }
         return static_cast<float>(count) / (kW * kH);
     }
