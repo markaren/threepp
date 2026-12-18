@@ -10,6 +10,7 @@
 #include <optional>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace threepp {
 
@@ -105,7 +106,9 @@ namespace threepp {
             DepthBuffer depthBuffer;
             StencilBuffer stencilBuffer;
 
-            std::unordered_map<int, bool> enabledCapabilities;
+            // A handful of capabilities, asked about on every draw: a list to
+            // scan, not a map to hash into.
+            std::vector<std::pair<int, bool>> enabledCapabilities;
 
             std::unordered_map<int, unsigned int> currentBoundFramebuffers;
 

@@ -9,8 +9,6 @@
 
 namespace threepp {
 
-    class Object3D;
-
     namespace gl {
 
         class GLInfo;
@@ -21,7 +19,9 @@ namespace threepp {
         public:
             GLGeometries(GLAttributes& attributes, GLInfo& info, GLBindingStates& bindingStates);
 
-            void get(Object3D* object, BufferGeometry* geometry);
+            // What the walk over the scene calls: takes the geometry in the
+            // first time it is seen, and updates it once a frame.
+            void updateOncePerFrame(BufferGeometry* geometry, std::size_t frame);
 
             void update(BufferGeometry* geometry);
 

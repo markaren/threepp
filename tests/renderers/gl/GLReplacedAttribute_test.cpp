@@ -197,3 +197,69 @@ TEST_CASE("GL: an attribute two geometries share outlives the one that lets go o
     renderer.render(*scene, *camera);
     checkHalf(renderer.readRGBPixels(), false);
 }
+
+TEST_CASE("GL: an index edited in place is drawn under every program") {
+
+    GLRenderer renderer(glCanvas());
+    const auto camera = frontCamera();
+    auto scene = Scene::create();
+
+    std::vector<float> positions;
+    for (const bool right : {false, true}) {
+        const auto half = halfSquare(right);
+        positions.insert(positions.end(), half.begin(), half.end());
+    }
+    auto geometry = BufferGeometry::create();
+    geometry->setAttribute("position", FloatBufferAttribute::create(positions, 3));
+    geometry->setIndex(std::vector<unsigned int>{0, 1, 2, 3, 4, 5});
+
+    // Two programs, so two vertex arrays, and each misses the edits made while
+    // the other one draws.
+    auto basic = MeshBasicMaterial::create();
+    auto custom = ShaderMaterial::create();
+    custom->vertexShader = "void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }";
+    custom->fragmentShader = "void main() { gl_FragColor = vec4(1.0); }";
+    auto mesh = Mesh::create(geometry, basic);
+    mesh->frustumCulled = false;
+    scene->add(mesh);
+
+    for (int i = 0; i < 12; ++i) {
+        INFO("round " << i);
+        const bool right = i % 2 == 1;
+        const unsigned int o = right ? 6 : 0;
+        auto* index = geometry->getIndex();
+        index->array() = {o, o + 1, o + 2, o + 3, o + 4, o + 5};
+        index->needsUpdate();
+        mesh->setMaterial(i % 3 == 0 ? std::shared_ptr<Material>(custom) : basic);
+        renderer.render(*scene, *camera);
+        checkHalf(renderer.readRGBPixels(), right);
+    }
+}
+
+TEST_CASE("GL: a geometry disposed of while it is drawn is still watched") {
+
+    GLRenderer renderer(glCanvas());
+    const auto camera = frontCamera();
+    auto scene = Scene::create();
+    {
+        auto geometry = BufferGeometry::create();
+        geometry->setAttribute("position", FloatBufferAttribute::create(halfSquare(false), 3));
+        auto mesh = Mesh::create(geometry, MeshBasicMaterial::create());
+        mesh->frustumCulled = false;
+        bool once = true;
+        mesh->onBeforeRender = [&once](void*, Object3D*, Camera*, BufferGeometry* drawn, Material*, std::optional<GeometryGroup>) {
+            if (once) drawn->dispose();
+            once = false;
+        };
+        scene->add(mesh);
+
+        renderer.render(*scene, *camera);
+        checkHalf(renderer.readRGBPixels(), false);
+        // uploaded again, so counted again, and its end will be heard of
+        CHECK(renderer.info().memory.geometries == 1);
+        renderer.render(*scene, *camera);
+        checkHalf(renderer.readRGBPixels(), false);
+        scene->remove(*mesh);
+    }
+    CHECK(renderer.info().memory.geometries == 0);
+}

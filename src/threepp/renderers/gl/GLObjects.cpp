@@ -49,7 +49,6 @@ struct GLObjects::Impl {
 
     OnInstancedMeshDispose onInstancedMeshDispose;
 
-    std::unordered_map<BufferGeometry*, size_t> updateMap_;
     std::vector<InstancedMesh*> registeredInstancedMeshes_;
 
     Impl(GLGeometries& geometries, GLAttributes& attributes, GLInfo& info)
@@ -60,19 +59,8 @@ struct GLObjects::Impl {
 
     BufferGeometry* update(Object3D* object) {
 
-        const auto frame = info_.render.frame;
-
         const auto geometry = object->geometry().get();
-        geometries_.get(object, geometry);
-
-        // Update once per frame
-
-        if (!updateMap_.contains(geometry) || updateMap_[geometry] != frame) {
-
-            geometries_.update(geometry);
-
-            updateMap_[geometry] = frame;
-        }
+        geometries_.updateOncePerFrame(geometry, info_.render.frame);
 
         if (auto instancedMesh = utils::typeCast<InstancedMesh>(object)) {
 
@@ -109,7 +97,6 @@ struct GLObjects::Impl {
             im->removeEventListener("dispose", onInstancedMeshDispose);
         }
         registeredInstancedMeshes_.clear();
-        updateMap_.clear();
     }
 };
 

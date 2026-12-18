@@ -18,10 +18,14 @@
 using namespace threepp;
 using namespace threepp::gl;
 
-typedef std::unordered_map<bool, std::shared_ptr<GLBindingState>> StateMap;
-typedef std::unordered_map<int, StateMap> ProgramMap;
-
 struct GLBindingStates::Impl {
+
+    // The vertex array of a geometry under one program, filled or wireframe.
+    struct Bound {
+        int program;
+        bool wireframe;
+        std::shared_ptr<GLBindingState> state;
+    };
 
     GLAttributes& attributes_;
     unsigned int maxVertexAttributes_;
@@ -29,7 +33,8 @@ struct GLBindingStates::Impl {
     const std::shared_ptr<GLBindingState> defaultState_;
     std::shared_ptr<GLBindingState> currentState_;
 
-    std::unordered_map<unsigned int, ProgramMap> bindingStates;
+    // by geometry id; a geometry is drawn by one or two programs, so a short list
+    std::unordered_map<unsigned int, std::vector<Bound>> bindingStates;
 
     explicit Impl(GLAttributes& attributes)
         : attributes_(attributes),
@@ -40,9 +45,9 @@ struct GLBindingStates::Impl {
 
     void setup(Object3D* object, Material* material, GLProgram* program, BufferGeometry* geometry, BufferAttribute* index) {
 
-        auto state = getBindingState(geometry, program, material);
+        const auto& state = getBindingState(geometry, program, material);
 
-        if (!(currentState_ == state)) {
+        if (currentState_ != state) {
 
             currentState_ = state;
             bindVertexArrayObject(*currentState_->object);
@@ -59,9 +64,12 @@ struct GLBindingStates::Impl {
             updateBuffers = true;
         }
 
-        if (index) {
+        // The index is sent here, with the array bound. Only when it changed or
+        // the array is set up again: looking its buffer up on every draw costs.
+        if (index && (updateBuffers || currentState_->indexVersion != index->version)) {
 
             attributes_.update(index, GL_ELEMENT_ARRAY_BUFFER);
+            currentState_->indexVersion = index->version;
         }
 
         if (updateBuffers) {
@@ -92,7 +100,7 @@ struct GLBindingStates::Impl {
         glDeleteVertexArrays(1, &vao);
     }
 
-    std::shared_ptr<GLBindingState> getBindingState(BufferGeometry* geometry, GLProgram* program, Material* material) {
+    const std::shared_ptr<GLBindingState>& getBindingState(BufferGeometry* geometry, GLProgram* program, Material* material) {
 
         bool wireframe = false;
 
@@ -101,16 +109,14 @@ struct GLBindingStates::Impl {
             wireframe = wm->wireframe;
         }
 
-        auto& programMap = bindingStates[geometry->id];
+        auto& states = bindingStates[geometry->id];
 
-        auto& stateMap = programMap[program->id];
+        for (const auto& bound : states) {
 
-        if (!stateMap.contains(wireframe)) {
-
-            stateMap[wireframe] = createBindingState(createVertexArrayObject());
+            if (bound.program == program->id && bound.wireframe == wireframe) return bound.state;
         }
 
-        return stateMap.at(wireframe);
+        return states.emplace_back(Bound{program->id, wireframe, createBindingState(createVertexArrayObject())}).state;
     }
 
     [[nodiscard]] std::shared_ptr<GLBindingState> createBindingState(std::optional<GLuint> vao) const {
@@ -124,47 +130,15 @@ struct GLBindingStates::Impl {
 
     bool needsUpdate(BufferGeometry* geometry, BufferAttribute* index) const {
 
-        const auto& cachedAttributes = currentState_->attributes;
-        const auto& geometryAttributes = geometry->getAttributes();
+        // the geometry counts every attribute set, replaced or removed
+        if (currentState_->attributesVersion != geometry->attributesVersion()) return true;
 
-        int attributesNum = 0;
-
-        for (const auto& [key, value] : geometryAttributes) {
-
-            const auto cached = cachedAttributes.find(key);
-
-            if (cached == cachedAttributes.end()) return true;
-
-            if (cached->second != value->id) return true;
-
-            //          if (cachedAttribute.data != geometryAttribute.data) return true;
-
-            ++attributesNum;
-        }
-
-        if (currentState_->attributesNum != attributesNum) return true;
-
-        if (currentState_->index != (index ? index->id : 0)) return true;
-
-        return false;
+        return currentState_->index != (index ? index->id : 0);
     }
 
     void saveCache(BufferGeometry* geometry, BufferAttribute* index) const {
 
-        std::unordered_map<std::string, std::uint64_t> cache;
-        const auto& attributes = geometry->getAttributes();
-        int attributesNum = 0;
-
-        for (const auto& [key, attribute] : attributes) {
-
-            cache[key] = attribute->id;
-
-            ++attributesNum;
-        }
-
-        currentState_->attributes = cache;
-        currentState_->attributesNum = attributesNum;
-
+        currentState_->attributesVersion = geometry->attributesVersion();
         currentState_->index = index ? index->id : 0;
     }
 
@@ -394,68 +368,33 @@ struct GLBindingStates::Impl {
 
         reset();
 
-        for (auto geoIt = bindingStates.begin(); geoIt != bindingStates.end();) {
-            auto& programMap = geoIt->second;
+        for (const auto& [geometry, states] : bindingStates) {
 
-            for (auto progIt = programMap.begin(); progIt != programMap.end();) {
-                auto& stateMap = progIt->second;
-
-                for (auto it = stateMap.begin(); it != stateMap.end();) {
-                    // const auto& wireframe = *it;
-
-                    deleteVertexArrayObject(*it->second->object);
-
-                    it = stateMap.erase(it);
-                }
-
-                progIt = programMap.erase(progIt);
-            }
-
-            geoIt = bindingStates.erase(geoIt);
+            for (const auto& bound : states) deleteVertexArrayObject(*bound.state->object);
         }
+
+        bindingStates.clear();
     }
 
     void releaseStatesOfGeometry(BufferGeometry* geometry) {
 
-        if (!bindingStates.contains(geometry->id)) return;
+        const auto it = bindingStates.find(geometry->id);
+        if (it == bindingStates.end()) return;
 
-        ProgramMap& programMap = bindingStates[geometry->id];
+        for (const auto& bound : it->second) deleteVertexArrayObject(*bound.state->object);
 
-        for (const auto& programId : programMap) {
-
-            StateMap& stateMap = programMap.at(programId.first);
-
-            for (const auto& wireframe : stateMap) {
-
-                deleteVertexArrayObject(*stateMap.at(wireframe.first)->object);
-            }
-
-            stateMap.clear();
-        }
-
-        programMap.clear();
-
-        bindingStates.erase(geometry->id);
+        bindingStates.erase(it);
     }
 
     void releaseStatesOfProgram(GLProgram& program) {
 
-        for (const auto& geometryId : bindingStates) {
+        for (auto& [geometry, states] : bindingStates) {
 
-            auto& programMap = bindingStates[geometryId.first];
-
-            if (!programMap.contains(program.id)) continue;
-
-            auto& stateMap = programMap.at(program.id);
-
-            for (const auto& wireframe : stateMap) {
-
-                auto& value = stateMap.at(wireframe.first);
-                deleteVertexArrayObject(*value->object);
-            }
-            stateMap.clear();
-
-            programMap.erase(program.id);
+            std::erase_if(states, [this, &program](const Bound& bound) {
+                if (bound.program != program.id) return false;
+                deleteVertexArrayObject(*bound.state->object);
+                return true;
+            });
         }
     }
 

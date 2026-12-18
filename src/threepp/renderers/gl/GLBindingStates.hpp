@@ -23,11 +23,13 @@ namespace threepp::gl {
         std::vector<int> enabledAttributes;
         std::vector<int> attributeDivisors;
         std::optional<unsigned int> object;
-        // By id: a replaced attribute may have the address of the one before.
-        std::unordered_map<std::string, std::uint64_t> attributes;
-        std::uint64_t index = 0;// 0 = none
-
-        int attributesNum = 0;
+        // What the array was set up from: the geometry's set of attributes
+        // (BufferGeometry::attributesVersion, empty before the first set-up) and
+        // the id of the index, 0 for none.
+        std::optional<unsigned int> attributesVersion;
+        std::uint64_t index = 0;
+        // The version of the index last sent to its buffer.
+        unsigned int indexVersion = 0;
 
         GLBindingState(
                 std::vector<int> newAttributes,

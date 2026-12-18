@@ -1,6 +1,9 @@
 
 #include "threepp/renderers/gl/GLGeometries.hpp"
 
+#include "threepp/core/InterleavedBufferAttribute.hpp"
+#include "threepp/utils/TypeCast.hpp"
+
 #include "threepp/renderers/gl/GLAttributes.hpp"
 #include "threepp/renderers/gl/GLBindingStates.hpp"
 #include "threepp/renderers/gl/GLInfo.hpp"
@@ -72,6 +75,11 @@ struct GLGeometries::Impl {
     struct Known {
         std::optional<unsigned int> attributesVersion;
         std::vector<std::uint64_t> attributes;
+        // Those sent to a buffer here (not the index: GLBindingStates sends that
+        // one, with its vertex array bound), each with the version last sent.
+        // The geometry owns them for as long as attributesVersion holds.
+        std::vector<std::pair<BufferAttribute*, std::optional<unsigned int>>> sent;
+        std::optional<std::size_t> frame;
     };
 
     // The line indices made from a geometry's triangles, and the attribute they
@@ -92,15 +100,31 @@ struct GLGeometries::Impl {
           bindingStates_(bindingStates),
           onGeometryDispose_(this) {}
 
-    void get(Object3D* /*object*/, BufferGeometry* geometry) {
+    // The record of a geometry, made on first sight. Its "dispose" is listened
+    // for from then on: a record holds attribute pointers, and must not outlive
+    // the geometry.
+    Known& knownOf(BufferGeometry* geometry) {
 
-        if (geometries_.contains(geometry)) return;
+        const auto [it, fresh] = geometries_.try_emplace(geometry);
 
-        geometry->addEventListener("dispose", onGeometryDispose_);
+        if (fresh) {
 
-        geometries_.try_emplace(geometry);
+            geometry->addEventListener("dispose", onGeometryDispose_);
 
-        ++info_.memory.geometries;
+            ++info_.memory.geometries;
+        }
+
+        return it->second;
+    }
+
+    void updateOncePerFrame(BufferGeometry* geometry, std::size_t frame) {
+
+        auto& known = knownOf(geometry);
+
+        if (known.frame == frame) return;
+        known.frame = frame;
+
+        update(geometry, known);
     }
 
     void release(std::uint64_t key) {
@@ -117,7 +141,11 @@ struct GLGeometries::Impl {
     // say so itself.
     void recordAttributes(BufferGeometry* geometry) {
 
-        auto& known = geometries_[geometry];
+        recordAttributes(geometry, geometries_[geometry]);
+    }
+
+    void recordAttributes(BufferGeometry* geometry, Known& known) {
+
         if (known.attributesVersion == geometry->attributesVersion()) return;
 
         std::vector<std::uint64_t> now;
@@ -134,22 +162,36 @@ struct GLGeometries::Impl {
 
         known.attributes = std::move(now);
         known.attributesVersion = geometry->attributesVersion();
+
+        // Morph attributes get no buffers: GLMorphTargets reads them into a texture.
+        known.sent.clear();
+        for (const auto& attribute : geometry->getAttributes() | std::views::values) {
+
+            BufferAttribute* source = attribute.get();
+            if (auto* interleaved = utils::typeCast<InterleavedBufferAttribute>(source)) source = interleaved->data.get();
+            known.sent.emplace_back(source, std::nullopt);
+        }
     }
 
     void update(BufferGeometry* geometry) {
 
-        recordAttributes(geometry);
+        // it may have been disposed of since the walk collected it
+        update(geometry, knownOf(geometry));
+    }
 
-        auto& geometryAttributes = geometry->getAttributes();
+    void update(BufferGeometry* geometry, Known& known) {
 
-        // Updating index buffer in VAO now. See WebGLBindingStates.
+        recordAttributes(geometry, known);
 
-        for (auto& [name, attribute] : geometryAttributes) {
+        // a buffer is looked up only for what moved: on a scene of many
+        // geometries the look-ups were most of this walk
+        for (auto& [attribute, version] : known.sent) {
 
-            attributes_.update(attribute.get(), GL_ARRAY_BUFFER);
+            if (version == attribute->version) continue;
+
+            attributes_.update(attribute, GL_ARRAY_BUFFER);
+            version = attribute->version;
         }
-
-        // Morph attributes get no buffers: GLMorphTargets reads them into a texture.
     }
 
     void updateWireframeAttribute(BufferGeometry* geometry) {
@@ -245,9 +287,9 @@ struct GLGeometries::Impl {
 GLGeometries::GLGeometries(GLAttributes& attributes, GLInfo& info, GLBindingStates& bindingStates)
     : pimpl_(std::make_unique<Impl>(attributes, info, bindingStates)) {}
 
-void GLGeometries::get(Object3D* object, BufferGeometry* geometry) {
+void GLGeometries::updateOncePerFrame(BufferGeometry* geometry, std::size_t frame) {
 
-    pimpl_->get(object, geometry);
+    pimpl_->updateOncePerFrame(geometry, frame);
 }
 
 void GLGeometries::update(BufferGeometry* geometry) {

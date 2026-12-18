@@ -366,18 +366,29 @@ gl::GLState::GLState(): maxTextures(glGetParameteri(GL_MAX_COMBINED_TEXTURE_IMAG
 }
 
 void gl::GLState::enable(int id) {
-    if (!enabledCapabilities.contains(id) || enabledCapabilities.at(id) == false) {
+    for (auto& [capability, enabled] : enabledCapabilities) {
 
-        glEnable(id);
-        enabledCapabilities[id] = true;
+        if (capability != id) continue;
+
+        if (!enabled) {
+            glEnable(id);
+            enabled = true;
+        }
+        return;
     }
+
+    glEnable(id);
+    enabledCapabilities.emplace_back(id, true);
 }
 
 void gl::GLState::disable(int id) {
-    if (enabledCapabilities.contains(id) && enabledCapabilities.at(id) == true) {
+    for (auto& [capability, enabled] : enabledCapabilities) {
 
-        glDisable(id);
-        enabledCapabilities[id] = false;
+        if (capability == id && enabled) {
+
+            glDisable(id);
+            enabled = false;
+        }
     }
 }
 

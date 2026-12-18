@@ -46,7 +46,8 @@ namespace {
 
 bool ProgramParameters::coloursInstances(Object3D* object) {
 
-    const auto mesh = dynamic_cast<InstancedMesh*>(object);
+    // asked on every draw: typeCast, not a dynamic_cast through the virtual base
+    const auto mesh = utils::typeCast<InstancedMesh>(object);
     return mesh && mesh->instanceColor();
 }
 

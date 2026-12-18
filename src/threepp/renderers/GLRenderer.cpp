@@ -1725,14 +1725,15 @@ struct GLRenderer::Impl {
 
         auto& fog = scene->fog;
         // three.js r184 (#32791, #32795): Lambert and Phong read scene.environment too.
-        auto environment = (isMeshStandardMaterial || isMeshPhongMaterial || isMeshLambertMaterial) ? scene->environment : nullptr;
+        // no shared_ptr copy: this runs on every draw
+        Texture* environment = (isMeshStandardMaterial || isMeshPhongMaterial || isMeshLambertMaterial) ? scene->environment.get() : nullptr;
         ColorSpace encoding = currentOutputColorSpace();
 
         Texture* envMap;
         if (materialWithEnvMap && materialWithEnvMap->envMap) {
             envMap = cubemaps.getPMREM(materialWithEnvMap->envMap.get());
         } else {
-            envMap = cubemaps.getPMREM(environment.get());
+            envMap = cubemaps.getPMREM(environment);
         }
         // Untyped lookup — the typed getter is null for narrowed color attributes.
         bool vertexAlphas = material->vertexColors &&
@@ -2190,25 +2191,22 @@ struct GLRenderer::Impl {
 
         // common matrices
 
-        p_uniforms->setValue("modelViewMatrix", object->modelViewMatrix);
-        p_uniforms->setValue("normalMatrix", object->normalMatrix);
-        p_uniforms->setValue("modelMatrix", *object->matrixWorld);
+        p_uniforms->setObjectMatrices(object->modelViewMatrix, object->normalMatrix, *object->matrixWorld);
 
         return program;
     }
 
     void markUniformsLightsNeedsUpdate(UniformMap& uniforms, bool value) {
-        uniforms.at("ambientLightColor").needsUpdate = value;
-        uniforms.at("lightProbe").needsUpdate = value;
+        // Built once: this runs on every material switch, and a temporary for
+        // each of the longer names was a heap allocation.
+        static const std::array<std::string, 10> names{
+                "ambientLightColor", "lightProbe",
+                "directionalLights", "directionalLightShadows",
+                "pointLights", "pointLightShadows",
+                "spotLights", "spotLightShadows",
+                "rectAreaLights", "hemisphereLights"};
 
-        uniforms.at("directionalLights").needsUpdate = value;
-        uniforms.at("directionalLightShadows").needsUpdate = value;
-        uniforms.at("pointLights").needsUpdate = value;
-        uniforms.at("pointLightShadows").needsUpdate = value;
-        uniforms.at("spotLights").needsUpdate = value;
-        uniforms.at("spotLightShadows").needsUpdate = value;
-        uniforms.at("rectAreaLights").needsUpdate = value;
-        uniforms.at("hemisphereLights").needsUpdate = value;
+        for (const auto& name : names) uniforms.at(name).needsUpdate = value;
     }
 
     bool materialNeedsLights(Material* material) {

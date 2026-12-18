@@ -56,6 +56,18 @@ namespace {
             setValueFun(value, textures);
         }
 
+        bool setMatrix(const std::array<float, 16>& elements) override {
+            if (activeInfo.type != 0x8b5c) return false;// _MAT4
+            setValueM4Helper(elements);
+            return true;
+        }
+
+        bool setMatrix(const std::array<float, 9>& elements) override {
+            if (activeInfo.type != 0x8b5b) return false;// _MAT3
+            setValueM3Helper(elements);
+            return true;
+        }
+
     private:
         int addr;
         std::vector<float> cache;
@@ -582,13 +594,32 @@ GLUniforms::GLUniforms(unsigned int program) {
 
         parseUniform(info, addr, dynamic_cast<Container*>(this));
     }
+
+    const auto find = [this](std::string_view name) -> UniformObject* {
+        const auto it = map.find(name);
+        return it == map.end() ? nullptr : it->second;
+    };
+    modelViewMatrix_ = find("modelViewMatrix");
+    normalMatrix_ = find("normalMatrix");
+    modelMatrix_ = find("modelMatrix");
 }
 
-void GLUniforms::setValue(const std::string& name, const UniformValue& value, GLTextures* textures) {
+void GLUniforms::setObjectMatrices(const Matrix4& modelView, const Matrix3& normal, const Matrix4& model) {
 
-    if (map.contains(name)) {
+    // one declared as something else takes the ordinary way in, which says so
+    const auto set = [](UniformObject* uniform, const auto& matrix) {
+        if (uniform && !uniform->setMatrix(matrix.elements)) uniform->setValue(matrix);
+    };
+    set(modelViewMatrix_, modelView);
+    set(normalMatrix_, normal);
+    set(modelMatrix_, model);
+}
 
-        map.at(name)->setValue(value, textures);
+void GLUniforms::setValue(std::string_view name, const UniformValue& value, GLTextures* textures) {
+
+    if (const auto it = map.find(name); it != map.end()) {
+
+        it->second->setValue(value, textures);
     }
 }
 
