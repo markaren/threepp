@@ -3,14 +3,13 @@
 // Combines the two procedural generators:
 //   - terrain::TerrainGenerator  → a rolling heightfield with a slope/altitude
 //                                   splat albedo map.
-//   - vegetation::TreeGenerator  → a handful of prototype trees (trunk tubes +
-//                                   alpha-cutout leaf cards) that are scattered
-//                                   across the terrain with InstancedMesh, so a
-//                                   few hundred trees cost only a few draw calls.
+//   - vegetation::TreeGenerator  → a handful of prototype trees (oak, spruce,
+//                                   birch, pine), drawn with InstancedMesh.
 //
-// Trees are placed on a jittered grid, dropped onto the terrain surface, and
-// rejected on steep slopes.  Lit by an outdoor-sky HDR (IBL) + a shadow-casting
-// sun, with distance fog for depth.
+// Trees stand where the ground would have them: spruce in the moist hollows,
+// pine on the dry rises, birch round the glades and now and then an oak, in
+// stands and groups with open ground between. Lit by an outdoor-sky HDR (IBL)
+// and a shadow-casting sun, with distance fog for depth.
 
 #include "renderer_factory.hpp"
 
@@ -26,6 +25,7 @@
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/extras/vegetation/GrassField.hpp"
 #include "threepp/extras/vegetation/GrassTiles.hpp"
+#include "threepp/math/ImprovedNoise.hpp"
 #include "threepp/objects/GrassMesh.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/textures/DataTexture.hpp"
@@ -43,6 +43,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -59,9 +60,11 @@ namespace {
         std::shared_ptr<BufferGeometry> leafGeo;
         std::shared_ptr<MeshStandardMaterial> barkMat;
         std::shared_ptr<MeshStandardMaterial> leafMat;
-        // For a tree of needles, the meshes drawn close by: the two above are
-        // then its stand form (vegetation::makeStand).
+        // For a tree of needles or an oak, the meshes drawn close by: the two
+        // above are then its stand form (vegetation::makeStand).
         std::shared_ptr<BufferGeometry> closeTrunkGeo, closeLeafGeo;
+        // How large the species is planted, against the others.
+        float size = 1.f;
     };
 
     // ── Grass ────────────────────────────────────────────────────────────
@@ -127,6 +130,9 @@ namespace {
         gen.buildSkeleton(tp);
 
         TreeVariant v;
+        // The presets grow all three about 10 m tall. In a wood the spruce
+        // stands well above the birches.
+        v.size = preset == 1 ? 1.3f : preset == 2 ? 0.85f : 1.f;
         // Every tree of the stand is drawn from one of these, so they are the
         // reduced form and not the full one (see TreeLod.hpp).
         const auto detail = vegetation::standDetail(tp);
@@ -136,6 +142,11 @@ namespace {
             const auto close = vegetation::closeDetail(tp);
             v.closeTrunkGeo = gen.makeTrunkGeometry(tp, close);
             v.closeLeafGeo = gen.makeLeafGeometry(tp, close);
+        } else if (preset == 0) {
+            // The stand form keeps a third of the leaves, each grown to cover
+            // for the rest, and on an oak that shows: near by it has them all.
+            v.closeTrunkGeo = gen.makeTrunkGeometry(tp);
+            v.closeLeafGeo = gen.makeLeafGeometry(tp);
         }
 
         auto bark = vegetation::makeBarkTextures(256, seed, tp.barkColor, tp.barkStyle);
@@ -420,14 +431,66 @@ int main(int argc, char** argv) {
     // ── Tree prototypes ──────────────────────────────────────────────────
     std::vector<TreeVariant> variants;
     variants.push_back(makeVariant(0, 101u, -0.25f, 0.02f));// Oak, sunlit yellow-green
-    variants.push_back(makeVariant(0, 202u, 0.30f));        // Oak, deep blue-green
     // A spruce's needles carry their whole colour, already a dark blue-green:
-    // the shift an oak takes turns them teal.
+    // the shift a broadleaf takes turns them teal.
     variants.push_back(makeVariant(1, 303u, 0.08f, -0.012f));// Spruce, dark
     variants.push_back(makeVariant(1, 505u, -0.06f));        // Spruce, lighter
-    variants.push_back(makeVariant(2, 404u, -0.35f, 0.03f));// Birch (accent — 1 in 5)
+    variants.push_back(makeVariant(2, 404u, -0.35f, 0.03f));// Birch, sunlit yellow-green
+    variants.push_back(makeVariant(2, 606u, -0.10f));        // Birch, its own green
+    variants.push_back(makeVariant(4, 8u));                // Pine of the wood: a long bare bole
+    variants.push_back(makeVariant(4, 5u));                // Pine of the open: limbs low down
 
-    // ── Scatter trees onto the terrain (jittered grid + slope rejection) ──
+    // ── Where the trees stand ────────────────────────────────────────────
+    // A wood is not a random scatter. The ground decides what grows where:
+    // spruce in the moist hollows, pine on the dry ridges and high ground,
+    // birch round the glades and in the wet, now and then an oak on a warm
+    // low slope. A kind holds a patch of ground, its trees come in groups of
+    // about one age, and young ones come up where a glade lets the light in.
+    const std::vector<TreeVariant> shrubs{makeShrubVariant(11u), makeShrubVariant(22u)};
+    const math::ImprovedNoise noise;
+    const float plantHalf = terr.worldSize * 0.5f * 0.92f;
+    float lowest = std::numeric_limits<float>::max(), highest = std::numeric_limits<float>::lowest();
+    for (int i = 0; i <= 48; ++i) {
+        for (int j = 0; j <= 48; ++j) {
+            const float h = terrainGen.heightAt(plantHalf * (i / 24.f - 1.f), plantHalf * (j / 24.f - 1.f), terr);
+            lowest = std::min(lowest, h);
+            highest = std::max(highest, h);
+        }
+    }
+
+    struct Site {
+        float height;
+        float ny;   // 1 on the flat
+        float ridge;// above (+) or below (-) the ground around (m)
+        float low;  // 1 in the lowest ground, 0 on the tops
+        float warm; // how far the slope faces the sun
+        float wet;  // above 0 a moist hollow, below it a dry rise
+        float edge; // 1 at the rim of a glade, 0 deep in the wood
+        bool glade;
+    };
+    const auto siteAt = [&](float x, float z, float field) {
+        Site site{};
+        site.height = terrainGen.heightAt(x, z, terr);
+        const float hx = 0.5f * (terrainGen.heightAt(x + 1.f, z, terr) - terrainGen.heightAt(x - 1.f, z, terr));
+        const float hz = 0.5f * (terrainGen.heightAt(x, z + 1.f, terr) - terrainGen.heightAt(x, z - 1.f, terr));
+        const float len = std::sqrt(hx * hx + hz * hz + 1.f);
+        site.ny = 1.f / len;
+        site.warm = -(0.6f * hx + 0.8f * hz) / len;// toward the sun, +x +z
+        float around = 0.f;
+        for (int i = 0; i < 8; ++i) {
+            const float a = 0.785398f * static_cast<float>(i);
+            around += terrainGen.heightAt(x + 14.f * std::cos(a), z + 14.f * std::sin(a), terr);
+        }
+        site.ridge = site.height - around / 8.f;
+        site.low = 1.f - std::clamp((site.height - lowest) / std::max(highest - lowest, 0.1f), 0.f, 1.f);
+        site.wet = std::clamp(-0.3f * site.ridge + 0.7f * (site.low - 0.5f) + 0.9f * noise.noise(x / 60.f, z / 60.f, field + 3.f), -1.f, 1.f);
+        const float open = noise.noise(x / 52.f, z / 52.f, field);
+        site.glade = open < -0.14f;
+        site.edge = std::clamp(1.f - (open + 0.14f) / 0.16f, 0.f, 1.f);
+        return site;
+    };
+
+    // ── Plant the wood ───────────────────────────────────────────────────
     int treeCount = 0;
     std::vector<std::shared_ptr<Object3D>> forest;
 
@@ -438,37 +501,94 @@ int main(int argc, char** argv) {
 
         std::mt19937 rng(scatterSeed);
         std::uniform_real_distribution<float> u01(0.f, 1.f);
-
-        const float half = terr.worldSize * 0.5f * 0.92f;
-        const int cells = std::max(1, static_cast<int>((2.f * half) / spacing));
+        const float field = 0.37f + 5.13f * static_cast<float>(scatterSeed);// which stands this seed has
+        const auto anywhere = [&] { return (u01(rng) - 0.5f) * 2.f * plantHalf; };
 
         // Collect per-variant instance transforms.
         std::vector<std::vector<Matrix4>> xforms(variants.size());
-        Quaternion q;
+        std::vector<Vector2> trunkAt;
         const Vector3 up{0.f, 1.f, 0.f};
+        const auto room = [&](float x, float z, float radius) {
+            if (std::abs(x) > plantHalf || std::abs(z) > plantHalf) return false;
+            return std::none_of(trunkAt.begin(), trunkAt.end(), [&](const Vector2& t) {
+                return (t.x - x) * (t.x - x) + (t.y - z) * (t.y - z) < radius * radius;
+            });
+        };
+        const auto stand = [&](size_t vi, float x, float z, float size) {
+            Quaternion q;
+            q.setFromAxisAngle(up, u01(rng) * 6.28318530718f);
+            const float s = size * variants[vi].size;
+            Matrix4 m;
+            m.compose(Vector3(x, terrainGen.heightAt(x, z, terr) - 0.2f, z), q, Vector3(s, s, s));
+            xforms[vi].push_back(m);
+            trunkAt.emplace_back(x, z);
+        };
 
-        for (int cz = 0; cz < cells; ++cz) {
-            for (int cx = 0; cx < cells; ++cx) {
-                if (u01(rng) > fillProb) continue;
-                const float jx = (u01(rng) - 0.5f) * spacing * 0.8f;
-                const float jz = (u01(rng) - 0.5f) * spacing * 0.8f;
-                const float x = -half + (static_cast<float>(cx) + 0.5f) * (2.f * half / static_cast<float>(cells)) + jx;
-                const float z = -half + (static_cast<float>(cz) + 0.5f) * (2.f * half / static_cast<float>(cells)) + jz;
+        enum Kind { Oak, Spruce, Birch, Pine };
+        const float closeness = spacing / 11.f;
+        const int wanted = static_cast<int>(fillProb * 4.f * plantHalf * plantHalf / (spacing * spacing));
+        int grown = 0, young = 0;
+        for (int attempt = 0; attempt < wanted * 30 && grown < wanted; ++attempt) {
+            const float x = anywhere(), z = anywhere();
+            const Site site = siteAt(x, z, field);
+            if (site.glade || site.ny < 0.86f) continue;// open ground, or too steep
+            // Thick here, thin there.
+            const float density = std::clamp(0.45f + 2.4f * noise.noise(x / 28.f, z / 28.f, field + 31.f), 0.04f, 1.f);
+            if (u01(rng) > density) continue;
 
-                // Surface height + slope (central differences on procedural height).
-                const float e = 1.0f;
-                const float h = terrainGen.heightAt(x, z, terr);
-                const float hx = terrainGen.heightAt(x + e, z, terr) - terrainGen.heightAt(x - e, z, terr);
-                const float hz = terrainGen.heightAt(x, z + e, terr) - terrainGen.heightAt(x, z - e, terr);
-                const float ny = (2.f * e) / std::sqrt(hx * hx + hz * hz + (2.f * e) * (2.f * e));
-                if (ny < 0.86f) continue;// too steep — bare slope
+            // What holds this patch.
+            const float spruce = std::exp(4.5f * (noise.noise(x / 55.f, z / 55.f, field + 7.f) + 0.35f * site.wet));
+            const float pine = std::exp(4.5f * (noise.noise(x / 55.f, z / 55.f, field + 13.f) - 0.35f * site.wet));
+            const float birch = std::exp(4.5f * noise.noise(x / 35.f, z / 35.f, field + 19.f)) *
+                                (0.3f + 1.6f * site.edge + 0.8f * std::max(site.wet - 0.3f, 0.f));
+            const float oak = 0.3f * std::clamp(8.f * site.warm, 0.f, 1.f) * std::clamp(3.f * (site.low - 0.45f), 0.f, 1.f);
+            Kind kind;
+            if (u01(rng) < oak) {
+                kind = Oak;
+            } else {
+                const float pick = u01(rng) * (spruce + pine + birch);
+                kind = pick < spruce ? Spruce : pick < spruce + pine ? Pine
+                                                                     : Birch;
+            }
+            const float radius = closeness * (kind == Oak ? 11.f : kind == Pine ? 5.5f
+                                                           : kind == Birch      ? 4.5f
+                                                                                : 3.8f);
+            if (!room(x, z, radius)) continue;
 
-                const size_t vi = static_cast<size_t>(u01(rng) * static_cast<float>(variants.size())) % variants.size();
-                const float s = 1.1f + u01(rng) * 0.9f;// scale variety
-                q.setFromAxisAngle(up, u01(rng) * 6.28318530718f);
-                Matrix4 m;
-                m.compose(Vector3(x, h - 0.2f, z), q, Vector3(s, s, s));
-                xforms[vi].push_back(m);
+            // About one age to a patch; smaller toward the open and on poor rises.
+            const float age = std::clamp(0.5f + 1.1f * noise.noise(x / 35.f, z / 35.f, field + 23.f), 0.f, 1.f);
+            float size = (1.2f + 0.85f * age + 0.3f * (u01(rng) - 0.5f)) * (1.f - 0.2f * site.edge);
+            if (kind == Pine) size *= 1.f - 0.25f * std::clamp(site.ridge / 3.f, 0.f, 1.f);
+            // A pine with light round it keeps its low limbs.
+            const bool open = site.edge > 0.3f || site.ridge > 1.2f || density < 0.3f;
+            const auto variant = [&]() -> size_t {
+                if (kind == Oak) return 0;
+                if (kind == Pine) return open ? 6 : 5;
+                return (kind == Spruce ? 1u : 3u) + (u01(rng) < 0.5f ? 1u : 0u);
+            };
+            stand(variant(), x, z, size);
+            ++grown;
+            if (kind == Oak) continue;
+
+            const auto beside = [&](float nearest, float farthest, float clear, float scale) {
+                const float a = u01(rng) * 6.28318530718f, d = nearest + (farthest - nearest) * u01(rng);
+                const float bx = x + d * std::cos(a), bz = z + d * std::sin(a);
+                if (!room(bx, bz, clear) || siteAt(bx, bz, field).ny < 0.86f) return false;
+                stand(variant(), bx, bz, size * scale);
+                return true;
+            };
+            // Company: birches in clumps of stems, the conifers in groups.
+            if (u01(rng) < 0.45f) {
+                for (int i = u01(rng) < 0.35f ? 2 : 1; i > 0; --i) {
+                    const bool birches = kind == Birch;
+                    if (beside(birches ? 1.3f : 2.5f, birches ? 2.6f : 5.f, birches ? 1.2f : 2.2f, 0.7f + 0.25f * u01(rng))) ++grown;
+                }
+            }
+            // Young growth where a glade lets the light in.
+            if (site.edge > 0.25f && young < wanted / 6 && u01(rng) < 0.6f) {
+                for (int i = 2 + static_cast<int>(3.f * u01(rng)); i > 0; --i) {
+                    if (beside(2.f, 7.f, 1.2f, 0.2f + 0.2f * u01(rng))) ++young;
+                }
             }
         }
 
@@ -480,12 +600,12 @@ int main(int argc, char** argv) {
 
             const auto& v = variants[vi];
             if (v.closeLeafGeo) {
-                auto stand = vegetation::makeStand({{v.closeTrunkGeo, v.closeLeafGeo, v.barkMat, v.leafMat, 0.f},
+                auto group = vegetation::makeStand({{v.closeTrunkGeo, v.closeLeafGeo, v.barkMat, v.leafMat, 0.f},
                                                     {v.trunkGeo, v.leafGeo, v.barkMat, v.leafMat, vegetation::kStandFormFrom}},
                                                    xf);
-                stand->traverseType<InstancedMesh>([](InstancedMesh& m) { m.castShadow = m.receiveShadow = true; });
-                scene.add(stand);
-                forest.push_back(stand);
+                group->traverseType<InstancedMesh>([](InstancedMesh& m) { m.castShadow = m.receiveShadow = true; });
+                scene.add(group);
+                forest.push_back(group);
                 continue;
             }
 
@@ -505,10 +625,46 @@ int main(int argc, char** argv) {
             forest.push_back(trunks);
             forest.push_back(leaves);
         }
+
+        // Bushes in thickets, round the glades and in the wet.
+        std::vector<std::vector<Matrix4>> bushes(shrubs.size());
+        for (int attempt = 0, thickets = 0; attempt < 800 && thickets < 34; ++attempt) {
+            const float x = anywhere(), z = anywhere();
+            const Site site = siteAt(x, z, field);
+            if (site.ny < 0.85f || (site.edge < 0.3f && site.wet < 0.45f)) continue;
+            ++thickets;
+            const size_t kind = u01(rng) < 0.5f ? 0 : 1;
+            for (int i = 3 + static_cast<int>(5.f * u01(rng)); i > 0; --i) {
+                const float bx = x + 6.f * (u01(rng) - 0.5f), bz = z + 6.f * (u01(rng) - 0.5f);
+                const float s = 0.5f + u01(rng) * 0.8f;
+                Quaternion q;
+                q.setFromAxisAngle(up, u01(rng) * 6.28318530718f);
+                Matrix4 m;
+                m.compose(Vector3(bx, terrainGen.heightAt(bx, bz, terr) - 0.05f, bz), q, Vector3(s, s, s));
+                bushes[kind].push_back(m);
+            }
+        }
+        for (size_t vi = 0; vi < shrubs.size(); ++vi) {
+            if (bushes[vi].empty()) continue;
+            auto trunks = InstancedMesh::create(shrubs[vi].trunkGeo, shrubs[vi].barkMat, bushes[vi].size());
+            auto leaves = InstancedMesh::create(shrubs[vi].leafGeo, shrubs[vi].leafMat, bushes[vi].size());
+            trunks->castShadow = leaves->castShadow = true;
+            trunks->receiveShadow = true;
+            for (size_t i = 0; i < bushes[vi].size(); ++i) {
+                trunks->setMatrixAt(i, bushes[vi][i]);
+                leaves->setMatrixAt(i, bushes[vi][i]);
+            }
+            trunks->instanceMatrix()->needsUpdate();
+            leaves->instanceMatrix()->needsUpdate();
+            scene.add(trunks);
+            scene.add(leaves);
+            forest.push_back(trunks);
+            forest.push_back(leaves);
+        }
     };
 
     float spacing = 11.f;
-    float fillProb = 0.8f;
+    float fillProb = 0.75f;
     unsigned int scatterSeed = 1u;
     buildForest(scatterSeed, spacing, fillProb);
 
@@ -601,47 +757,6 @@ int main(int argc, char** argv) {
     }
 
     const float groundHalf = terr.worldSize * 0.5f * 0.9f;
-    auto slopeOk = [&](float x, float z, float minNy) {
-        const float e = 1.0f;
-        const float hx = terrainGen.heightAt(x + e, z, terr) - terrainGen.heightAt(x - e, z, terr);
-        const float hz = terrainGen.heightAt(x, z + e, terr) - terrainGen.heightAt(x, z - e, terr);
-        return (2.f * e) / std::sqrt(hx * hx + hz * hz + (2.f * e) * (2.f * e)) >= minNy;
-    };
-
-    // ── Understory bushes (instanced TreeVariants) ───────────────────────
-    {
-        std::vector<TreeVariant> shrubs{makeShrubVariant(11u), makeShrubVariant(22u)};
-        std::vector<std::vector<Matrix4>> xf(shrubs.size());
-        std::mt19937 rng(55u);
-        std::uniform_real_distribution<float> u01(0.f, 1.f);
-        Quaternion q;
-        const Vector3 up{0.f, 1.f, 0.f};
-        Matrix4 m;
-        for (int i = 0; i < 160; ++i) {
-            const float x = (u01(rng) - 0.5f) * 2.f * groundHalf;
-            const float z = (u01(rng) - 0.5f) * 2.f * groundHalf;
-            if (!slopeOk(x, z, 0.85f)) continue;
-            const float s = 0.7f + u01(rng) * 0.7f;
-            q.setFromAxisAngle(up, u01(rng) * 6.28318530718f);
-            m.compose(Vector3(x, terrainGen.heightAt(x, z, terr) - 0.05f, z), q, Vector3(s, s, s));
-            xf[static_cast<size_t>(u01(rng) * static_cast<float>(shrubs.size())) % shrubs.size()].push_back(m);
-        }
-        for (size_t vi = 0; vi < shrubs.size(); ++vi) {
-            if (xf[vi].empty()) continue;
-            auto trunks = InstancedMesh::create(shrubs[vi].trunkGeo, shrubs[vi].barkMat, xf[vi].size());
-            auto leaves = InstancedMesh::create(shrubs[vi].leafGeo, shrubs[vi].leafMat, xf[vi].size());
-            trunks->castShadow = leaves->castShadow = true;
-            trunks->receiveShadow = true;
-            for (size_t i = 0; i < xf[vi].size(); ++i) {
-                trunks->setMatrixAt(i, xf[vi][i]);
-                leaves->setMatrixAt(i, xf[vi][i]);
-            }
-            trunks->instanceMatrix()->needsUpdate();
-            leaves->instanceMatrix()->needsUpdate();
-            scene.add(trunks);
-            scene.add(leaves);
-        }
-    }
 
     // ── Wildflowers ──────────────────────────────────────────────────────
     // Vulkan: one GPU-wind GrassMesh per colour variant (compute-deform + BLAS
